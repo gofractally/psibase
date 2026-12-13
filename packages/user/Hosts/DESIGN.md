@@ -137,6 +137,33 @@ Adding receipts adds fields to the host's part (price, cumulative charge) and
 the third signature. No stored row has to be rewritten: the chain of `previous`
 digests carries on from the update that is there.
 
+### What is decided, and built in x-files v1 (2026-12-13)
+
+- **What bounds what an account can use at a host, and what a public file
+  can cost its owner, is money and nothing else**: the deposit the account
+  made for that host, plus the host's grace, which is `credit_limit` in its
+  listing. No cap per file, no monthly byte allowance of the operator's
+  beside it. x-files refuses reads and relay credentials with
+  `over-allowance` while `charge > balance + credit_limit`, deletes
+  nothing, and says the three figures in the refusal, in `Stats` and in the
+  signed statement (`grace`, `balance`), so that the Resources page shows
+  what is left.
+- **The deposit is therefore part of the model, not an option.** It is not
+  built: x-files says `balance` as absent and every account has the host's
+  `credit_limit` afresh each month. What is still to rule is only HOW A
+  HOST CLAIMS (co-signed receipts, or the host's own word capped by the
+  deposit), below.
+- **Who pays for a read** (`XFILES.md`, "Who may read a file"): a public
+  file's owner, for everybody's reads; at the two other levels the reader
+  (our reading; one line to flip).
+- **The relay** is accounted per account under the app whose session asked
+  for the credential: `home` when the dock holds the session and hands
+  servers to apps (`dock.peer.iceServers()`). No "on behalf of" field: a
+  statement then says only what the host can itself know (which session
+  asked), and nothing a caller could put a false name in. A host's relay is
+  ONE source of servers among any the person configured; a host that
+  offers none is a normal host.
+
 ### Open (the owner's)
 
 1. Which reading of "triple signed".

@@ -22,7 +22,8 @@ export class FakeHost {
     tokens = new Map<string, number>();
     quota = 1 << 30;
     /** The blocks anyone may read. */
-    published = new Set<string>();
+    /** Who may read a block that is not its owner's alone: the level (`READ`), and for a list its accounts. */
+    permitted = new Map<string, { read: number; readers: string[] }>();
     /** What its statement says is charged; the key it signs statements with, where that is not its own. */
     charge = 0;
     signsWith: string | null = null;
@@ -87,12 +88,12 @@ export class FakeHost {
             this.root = { record: update.record, countersigned: this.key };
             return { status: 200, state: "", body: enc(this.root) };
         }
-        if (request.path === "/publish") {
-            const ask = dec<{ cids: string[]; public: boolean }>(request.body!);
+        if (request.path === "/permission") {
+            const ask = dec<{ cids: string[]; read: number; readers: string[] }>(request.body!);
             const mine = ask.cids.filter((cid) => this.blocks.has(cid));
             for (const cid of mine) {
-                if (ask.public) this.published.add(cid);
-                else this.published.delete(cid);
+                if (ask.read === 3 && ask.readers.length === 0) this.permitted.delete(cid);
+                else this.permitted.set(cid, { read: ask.read, readers: ask.readers });
             }
             return { status: 200, state: "", body: enc({ blocks: mine.length }) };
         }
@@ -101,13 +102,14 @@ export class FakeHost {
         if (request.path === "/statements") return { status: 200, state: "", body: enc({ periods: [202611, 202612] }) };
         if (request.path === "/ice") return this.relay ? { status: 200, state: "", body: enc({ urls: this.relay, username: "1800003600:alice.ipfs", credential: "word", expires_ms: this.now() + 3_600_000, refresh_ms: 600_000 }) } : words(404, "this host runs no relay", "no-relay");
         if (request.path === "/stats")
-            return { status: 200, state: "", body: enc({ bytes: String(this.used), blocks: this.blocks.size, files: this.root?.record.files ?? 0, storage_price: "8000", net_price: "200", cpu_price: "4", credit_limit: "20000", bytes_in: 0, bytes_out: 0, requests: this.requests.length, quota: String(this.quota) }) };
+            return { status: 200, state: "", body: enc({ bytes: String(this.used), blocks: this.blocks.size, files: this.root?.record.files ?? 0, storage_price: "8000", net_price: "200", cpu_price: "4", credit_limit: "20000", bytes_in: 0, bytes_out: 0, requests: this.requests.length, quota: String(this.quota), charge: String(this.charge), balance: null, grace: "20000" }) };
         return words(404, "");
     };
 }
 
 /** The registry (the chain's word) and the person's keys, as the plugin has them. */
 export class FakeKeys implements HostKeys {
+    readonly app = "ipfs";
     /** domain -> the account and key the chain has for it. */
     registry = new Map<string, { account: string; key: string }>();
     user = "alice";
@@ -189,13 +191,13 @@ export class FakeKeys implements HostKeys {
         if (!this.rooted) return null;
         return enc({ tree: this.user, files: files.map((f) => ({ ...f, sealedKey: hex(f.sealedKey), parts: f.parts.map(hex) })) });
     }
-    async publishBody(cids: Uint8Array[], isPublic: boolean) {
-        return enc({ cids: cids.map(cidText), public: isPublic });
+    async permitBody(cids: Uint8Array[], read: number, readers: string[]) {
+        return enc({ cids: cids.map(cidText), read, readers });
     }
     async statement(domain: string, body: Uint8Array): Promise<Statement> {
         const said = dec<{ host: string; domain: string; period: number; closed: boolean; bytes: number; blocks: number; charge: number; signedBy: string }>(body);
         const at = this.verified.get(domain);
-        const none = { period: 0, closed: false, bytes: 0, blocks: 0, byteMs: "0", bytesIn: 0, bytesOut: 0, publicOut: 0, relayBytes: 0, requests: 0, storagePrice: 0, netPrice: 0, charge: 0, rootSequence: 0 };
+        const none = { period: 0, closed: false, bytes: 0, blocks: 0, byteMs: "0", bytesIn: 0, bytesOut: 0, publicOut: 0, relayBytes: 0, requests: 0, storagePrice: 0, netPrice: 0, charge: 0, grace: 0, balance: null, unlimited: false, rootSequence: 0 };
         if (!at || said.host !== at.account || said.domain !== domain || said.signedBy !== at.key) return { ...none, state: "not-verified", why: "the statement is not signed by this host's key on chain" };
         return { ...none, state: "ok", period: said.period, closed: said.closed, bytes: said.bytes, blocks: said.blocks, charge: said.charge };
     }

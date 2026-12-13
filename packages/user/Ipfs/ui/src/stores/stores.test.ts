@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { FakeHost, FakeKeys } from "../test/fake-host";
 import { CHUNK, fileCid } from "./cid";
 import { DeviceStore, MemoryDir } from "./device-store";
-import { HostStore, SEALED_PART, publicAddress } from "./host-store";
+import { HostStore, READ, SEALED_PART, readAddress } from "./host-store";
 import { NotAllowed, Seam } from "./seam";
 import { NameTaken, Transfers, alsoAt, freeName, memoryJournal, readBack } from "./transfer";
 import { StoreState, collect, pieces } from "./types";
@@ -51,34 +51,41 @@ beforeEach(() => {
     w = world();
 });
 
-describe("a public file, a statement, a relay", () => {
-    it("is a file stored unsealed whose every part, and the block that names them, anyone may read", async () => {
+describe("who may read a file, a statement, a relay", () => {
+    it("is read by whoever its owner lets: anyone, anyone signed in, or a list; the owner alone until then", async () => {
         const file = bytesOf(2 * CHUNK + 5000);
         await w.device.put("clip.mp4", file.length, pieces(file));
         await w.device.put("note.txt", 20, pieces(bytesOf(20)));
         await w.transfers.copy(w.device, "clip.mp4", w.hostA, "clip.mp4", "ask", false);
         await w.transfers.copy(w.device, "note.txt", w.hostA, "note.txt", "ask", false);
         await w.transfers.copy(w.device, "clip.mp4", w.hostA, "sealed.mp4", "ask", true);
-        // Nothing is public until it is published.
-        expect(w.a.published.size).toBe(0);
-        const id = await w.hostA.publish("clip.mp4");
-        // The id anyone reads it by IS the file's content id; the host holds the block that names its three parts.
+        // Nothing is anybody else's to read until its owner says so.
+        expect(w.a.permitted.size).toBe(0);
+        const id = await w.hostA.permit("clip.mp4", "public");
+        // The id it is read by IS the file's content id; the host holds the block that names its three parts, and
+        // the permission is that block's alone.
         expect(id).toBe(await fileCid(file));
         expect(w.a.blocks.has(id)).toBe(true);
-        expect(w.a.published.size).toBe(3 + 1);
-        expect(w.a.published.has(id)).toBe(true);
-        expect(publicAddress(A, "alice", "ipfs", id, "video/mp4")).toBe(`https://x-files.${A}/v1/pub/alice/ipfs/${id}?type=video%2Fmp4`);
+        expect([...w.a.permitted]).toEqual([[id, { read: READ.public, readers: [] }]]);
+        expect(readAddress(A, "alice", "ipfs", id, "video/mp4")).toBe(`https://x-files.${A}/v1/read/alice/ipfs/${id}?type=video%2Fmp4`);
+        // A list of accounts, replaced whole; anyone signed in.
+        await w.hostA.permit("clip.mp4", "list", ["bob", "carol"]);
+        expect(w.a.permitted.get(id)).toEqual({ read: READ.list, readers: ["bob", "carol"] });
+        await w.hostA.permit("clip.mp4", "signed-in");
+        expect(w.a.permitted.get(id)).toEqual({ read: READ["signed-in"], readers: [] });
         // A file of one part is that part.
-        const small = await w.hostA.publish("note.txt");
+        const small = await w.hostA.permit("note.txt", "public");
         expect(small).toBe(await fileCid(bytesOf(20)));
-        expect(w.a.published.size).toBe(5);
-        // A SEALED FILE IS NOT MADE PUBLIC: nobody else could open it, and its parts say nothing.
-        await expect(w.hostA.publish("sealed.mp4")).rejects.toMatchObject({ state: "sealed" });
-        await expect(w.hostA.publish("nothing.bin")).rejects.toThrow(/is not at/);
-        // Taken back: no part is public, and the block that named them is gone.
-        await w.hostA.publish("clip.mp4", false);
-        expect(w.a.published.size).toBe(1);
+        expect(w.a.permitted.size).toBe(2);
+        // A SEALED FILE IS OPENED TO NOBODY ELSE: they could not open it, and its parts say nothing.
+        await expect(w.hostA.permit("sealed.mp4", "public")).rejects.toMatchObject({ state: "sealed" });
+        await expect(w.hostA.permit("sealed.mp4", "list", ["bob"])).rejects.toMatchObject({ state: "sealed" });
+        await expect(w.hostA.permit("nothing.bin", "public")).rejects.toThrow(/is not at/);
+        // Taken back: the owner alone, and the block that named the parts is gone.
+        await w.hostA.permit("clip.mp4", "list");
+        expect(w.a.permitted.has(id)).toBe(false);
         expect(w.a.blocks.has(id)).toBe(false);
+        await w.hostA.permit("sealed.mp4", "list");
         // The file itself is still the account's.
         expect(await collect(w.hostA.get("clip.mp4"))).toEqual(file);
     });

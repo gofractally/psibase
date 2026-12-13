@@ -33,6 +33,8 @@ export type Live = {
  * (`dock.hosts`). What the dock would not do is told as the seam tells it: `NotAllowed` "not-approved".
  */
 export const homeTransport: Transport = async (domain, request) => {
+    // (The dock's request has no `Range`: a part of another account's file is read at hosts of the network only, for now.)
+    if (request.range) throw new Error(`reading part of a file at ${domain}, a host outside the network, is not built`);
     try {
         const got = await dock.hosts.fetch(domain, { method: request.method, path: doorPath(request.path), body: request.body, token: request.token, json: request.json });
         return { status: got.status, state: got.state, body: got.body };

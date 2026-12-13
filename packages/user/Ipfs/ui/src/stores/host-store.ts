@@ -35,8 +35,10 @@ export interface HostKeys {
     openKeys(sealed: Uint8Array[]): Promise<Uint8Array[]>;
     treeSeal(files: HostFile[]): Promise<Uint8Array | null>;
     treeOpen(block: Uint8Array): Promise<HostFile[] | null>;
-    /** The body of `POST /publish` for these blocks. */
-    publishBody(cids: Uint8Array[], isPublic: boolean): Promise<Uint8Array>;
+    /** The body of `POST /permission`: who may read these files (`READ`), and for a list, which accounts. */
+    permitBody(cids: Uint8Array[], read: number, readers: string[]): Promise<Uint8Array>;
+    /** The app these keys are the account's in (the app of every session they open): "ipfs" for Files. */
+    readonly app: string;
     /** A host's signed statement, checked against the host's key on chain. */
     statement(domain: string, body: Uint8Array): Promise<Statement>;
 }
@@ -64,6 +66,12 @@ export type Statement = {
     storagePrice: number;
     netPrice: number;
     charge: number;
+    /** What the host lets an account run up before it must have paid (its credit limit on chain). */
+    grace: number;
+    /** What the account had paid in advance and not used. null: the host reads no deposits (not built). */
+    balance: number | null;
+    /** The node's administrator carries this account. */
+    unlimited: boolean;
     rootSequence: number;
 };
 
@@ -84,13 +92,32 @@ export type HostStats = {
     requests: number;
     /** The most bytes the host keeps for the account. */
     quota: number;
-    /** The most bytes the host moves for the account in a month (`bytesOut + publicOut + relayBytes`); 0: no limit. */
-    transfer: number;
-    /** Bytes of the account's public files read by people who did not sign in. */
+    /** What this month costs so far at the host's prices. */
+    charge: string;
+    /** What the account paid this host in advance and has not used. null: this host reads no deposits (not built). */
+    balance: string | null;
+    /**
+     * WHAT IS LEFT before the host stops answering reads: `balance + grace - charge` (never below 0; it does not
+     * matter where `unlimited`). The host's `creditLimit`, in its listing, is what it lets any account run up.
+     */
+    left: string;
+    /** What THIS account may run up before paying: the host's `creditLimit`, or what the node's administrator set for it. */
+    grace: string;
+    /** The node's administrator carries this account: it is never refused for what it used (it is still counted). */
+    unlimited: boolean;
+    /** Bytes of the account's PUBLIC files read by anybody else: the account pays for them. */
     publicOut: number;
     /** Bytes the host's relay carried for the account. */
     relayBytes: number;
 };
+
+/**
+ * WHO MAY READ A FILE AT A HOST. "public": anyone, with no sign-in, AND ITS OWNER PAYS FOR THEIR READS (a page says
+ * so when the person chooses it). "signed-in": anyone signed in at the host; the reader pays. "list": the accounts
+ * named and the owner (none named: the owner alone, which is how every file is stored); the reader pays.
+ */
+export type ReadLevel = "public" | "signed-in" | "list";
+export const READ: Record<ReadLevel, number> = { public: 1, "signed-in": 2, list: 3 };
 
 const NONE = new Uint8Array();
 /** A sealed part's plain bytes: a block is at most 1 MiB, and sealing adds 16. */
@@ -98,6 +125,7 @@ export const SEALED_PART = CHUNK - 16;
 const PART_LABEL = new TextEncoder().encode("x-files.part.v1");
 
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+const max0 = (n: bigint) => (n < 0n ? 0n : n);
 const num = (value: unknown): number => (typeof value === "string" ? Number(value) : typeof value === "number" ? value : 0);
 
 const partNonce = (index: number): Uint8Array => {
@@ -112,7 +140,8 @@ const aesKey = (key: Uint8Array) => crypto.subtle.importKey("raw", key as Buffer
 const refusal = (domain: string, answer: HostAnswer, doing: string): Error => {
     if (answer.status === 503 && answer.state) return new StoreState(answer.state, text(answer.body));
     if (answer.status === 507) return new StoreState("over-quota", text(answer.body));
-    if (answer.status === 429 && answer.state) return new StoreState(answer.state, text(answer.body));
+    // (over-allowance; and at the read door: sign-in, not-listed.)
+    if ([429, 401, 404].includes(answer.status) && answer.state) return new StoreState(answer.state, text(answer.body));
     if (answer.status === 403 && text(answer.body).includes("no key roots")) return new StoreState("no-roots", text(answer.body));
     return new Error(`${domain}, ${doing}: ${answer.status} ${text(answer.body).slice(0, 200)}`);
 };
@@ -168,14 +197,14 @@ export class HostStore implements Store {
         this.expires = num(got.expires_ms);
     }
 
-    private async call(method: "GET" | "POST", path: string, body?: Uint8Array, json = false): Promise<HostAnswer> {
+    private async call(method: "GET" | "POST", path: string, body?: Uint8Array, json = false, range?: string): Promise<HostAnswer> {
         await this.connect();
-        let answer = await this.seam.send(this.domain, { method, path, body, token: this.token, json });
+        let answer = await this.seam.send(this.domain, { method, path, body, token: this.token, json, range });
         if (answer.status === 401) {
             // The session ended at the host: verify again, once.
             this.token = "";
             await this.connect();
-            answer = await this.seam.send(this.domain, { method, path, body, token: this.token, json });
+            answer = await this.seam.send(this.domain, { method, path, body, token: this.token, json, range });
         }
         return answer;
     }
@@ -337,30 +366,50 @@ export class HostStore implements Store {
     }
 
     /**
-     * ANYONE MAY READ THIS FILE (or, with `false`, only the account again). Only a file stored unsealed: a sealed
-     * one is bytes nobody else can open. Returns the content id it is read by, at
-     * `/v1/pub/<account>/<app>/<id>` of the host (`publicAddress`). A file of several parts is read in ranges.
+     * WHO MAY READ THIS FILE (`ReadLevel`), from now on; `readers`: for "list", the accounts beside the owner (none:
+     * the owner alone again). Only a file stored unsealed is opened to anybody else: a sealed one is bytes nobody
+     * else can open. Returns the content id it is read by, at `/v1/read/<account>/<app>/<id>` of the host
+     * (`readAddress`); a file of several parts is read in ranges. The permission is the file's top block's: its
+     * parts need none of their own.
      */
-    async publish(path: string, isPublic = true): Promise<string> {
+    async permit(path: string, level: ReadLevel, readers: string[] = []): Promise<string> {
         const file = (await this.tree()).find((f) => f.path === path);
         if (!file) throw new Error(`${path} is not at ${this.domain}`);
-        if (file.sealedKey.length) throw new StoreState("sealed", `${path} is sealed: store it unsealed to make it public`);
-        const cids = [...file.parts];
+        const alone = level === "list" && readers.length === 0;
+        if (file.sealedKey.length && !alone) throw new StoreState("sealed", `${path} is sealed: store it unsealed to let others read it`);
+        // (A sealed file was never anybody else's: there is nothing to take back.)
+        if (file.sealedKey.length) return file.cid;
+        let top = file.parts[0];
         if (file.parts.length > 1) {
-            const top = await fileTop(file.parts, file.size);
-            if (!top) throw new StoreState("too-large", `${path} has more parts than a public file may have`);
-            if (cidText(top.cid) !== file.cid) throw new Error(`${path}: its parts do not make the file it is listed as`);
-            if (isPublic) {
-                const stored = await this.call("POST", `/block/${cidText(top.cid)}`, top.block);
+            const made = await fileTop(file.parts, file.size);
+            if (!made) throw new StoreState("too-large", `${path} has more parts than a file others read may have`);
+            if (cidText(made.cid) !== file.cid) throw new Error(`${path}: its parts do not make the file it is listed as`);
+            if (!alone) {
+                const stored = await this.call("POST", `/block/${cidText(made.cid)}`, made.block);
                 if (stored.status !== 200 && stored.status !== 201) throw refusal(this.domain, stored, "storing the file's top part");
             }
-            cids.push(top.cid);
+            top = made.cid;
         }
-        const answer = await this.call("POST", "/publish", await this.keys.publishBody(cids, isPublic), true);
-        if (answer.status !== 200) throw refusal(this.domain, answer, "making the file public");
-        if (num((JSON.parse(text(answer.body)) as { blocks?: unknown }).blocks) !== cids.length) throw new Error(`${this.domain} does not hold every part of ${path}`);
-        if (!isPublic && file.parts.length > 1) await this.call("POST", `/delete/${cidText(cids[cids.length - 1])}`).catch(() => undefined);
+        if (!top) throw new Error(`${path} is empty`);
+        const answer = await this.call("POST", "/permission", await this.keys.permitBody([top], READ[level], readers), true);
+        if (answer.status !== 200) throw refusal(this.domain, answer, "saying who may read the file");
+        const set = num((JSON.parse(text(answer.body)) as { blocks?: unknown }).blocks);
+        // (The owner alone again: the block that named the parts is not kept, and may be gone already.)
+        if (alone && file.parts.length > 1) await this.call("POST", `/delete/${cidText(top)}`).catch(() => undefined);
+        else if (set !== 1) throw new Error(`${this.domain} does not hold ${path}`);
         return file.cid;
+    }
+
+    /**
+     * BYTES OF ANOTHER ACCOUNT'S FILE that its owner lets this account read (or anyone signed in), asked with this
+     * account's own session: `from`..`to` (inclusive; none: to where the part they begin in ends). Answers the
+     * bytes and the file's whole size; the reader asks again from where they ended. Refused: `StoreState`
+     * "not-listed" (not there, or not for this account), "over-allowance".
+     */
+    async readOf(owner: string, cid: string, from = 0, to?: number): Promise<{ bytes: Uint8Array; size: number }> {
+        const answer = await this.call("GET", `/read/${owner}/${this.keys.app}/${cid}`, undefined, false, `bytes=${from}-${to ?? ""}`);
+        if (answer.status !== 206 && answer.status !== 200) throw refusal(this.domain, answer, "reading the file");
+        return { bytes: answer.body, size: answer.size ?? answer.body.length };
     }
 
     /** The host's signed statement of a month (`period`: year * 100 + month; none: the present one), checked. */
@@ -408,7 +457,11 @@ export class HostStore implements Store {
             bytesOut: num(s.bytes_out),
             requests: num(s.requests),
             quota: num(s.quota),
-            transfer: num(s.transfer),
+            charge: String(s.charge ?? "0"),
+            balance: s.balance === null || s.balance === undefined ? null : String(s.balance),
+            left: String(max0(BigInt(String(s.balance ?? "0")) + BigInt(String(s.grace ?? s.credit_limit ?? "0")) - BigInt(String(s.charge ?? "0")))),
+            grace: String(s.grace ?? s.credit_limit ?? "0"),
+            unlimited: s.unlimited === true,
             publicOut: num(s.public_out),
             relayBytes: num(s.relay_bytes),
         };
@@ -423,6 +476,10 @@ export class HostStore implements Store {
 
 export { NotAllowed, cidFromText };
 
-/** Where anyone reads a public file of `account`'s at a host (`publish`): `type` is the content type to show it as (a video's, an image's). */
-export const publicAddress = (domain: string, account: string, app: string, cid: string, type = ""): string =>
-    `https://x-files.${domain}/v1/pub/${account}/${app}/${cid}${type ? `?type=${encodeURIComponent(type)}` : ""}`;
+/**
+ * Where a file of `account`'s at a host is read by whoever its owner lets (`permit`): `type` is the content type to
+ * show it as (a video's, an image's). A PUBLIC file plays from this address as it is (a `src`). One that is not
+ * needs the reader's session with each request (`HostStore.readOf`): a plain `src` cannot carry it.
+ */
+export const readAddress = (domain: string, account: string, app: string, cid: string, type = ""): string =>
+    `https://x-files.${domain}/v1/read/${account}/${app}/${cid}${type ? `?type=${encodeURIComponent(type)}` : ""}`;

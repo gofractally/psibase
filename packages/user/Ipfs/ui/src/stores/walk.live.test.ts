@@ -72,6 +72,7 @@ class Helper {
 }
 
 const keysOf = (helper: Helper): HostKeys => ({
+    app: "ipfs",
     async hello(domain) {
         return unhex((await helper.ask<{ body: string }>({ do: "hello", domain })).body);
     },
@@ -98,8 +99,8 @@ const keysOf = (helper: Helper): HostKeys => ({
     async treeSeal(files) {
         return unhex((await helper.ask<{ block: string }>({ do: "treeSeal", files: files.map((f) => ({ ...f, sealedKey: hex(f.sealedKey), parts: f.parts.map(hex) })) })).block);
     },
-    async publishBody(cids, isPublic) {
-        return unhex((await helper.ask<{ body: string }>({ do: "publishBody", cids: cids.map(hex), public: isPublic })).body);
+    async permitBody(cids, read, readers) {
+        return unhex((await helper.ask<{ body: string }>({ do: "permitBody", cids: cids.map(hex), read, readers })).body);
     },
     async statement(domain, body) {
         return helper.ask<Statement>({ do: "statement", domain, body: hex(body) });
@@ -288,14 +289,26 @@ describe.skipIf(!live)("a walk against two running hosts", () => {
                 expect(changedStatement).toMatchObject({ state: "not-verified" });
                 say.push("in the middle, changing a root, a part, a statement on the way back: each refused by the client");
 
-                // ---- A PUBLIC FILE, read by anyone in parts (as a player reads a video), no sign-in
+                // ---- WHO MAY READ A FILE: its owner alone, until the owner says otherwise. Then: anyone signed in;
+                // ---- or anyone at all, in parts (as a player reads a video), with no sign-in, the owner paying
                 const clip = bytesOf(3 * MB + 777, 5);
                 await device.put("clip.mp4", clip.length, pieces(clip));
                 await transfers.copy(device, "clip.mp4", hostB, "clip.mp4", "ask", false);
-                const pub = (id: string) => `http://x-files.${OUTSIDE}:${OUTSIDE_PORT}/v1/pub/${account}/ipfs/${id}`;
+                const pub = (id: string) => `http://x-files.${OUTSIDE}:${OUTSIDE_PORT}/v1/read/${account}/ipfs/${id}`;
                 const clipId = await fileCid(clip);
-                expect((await fetch(pub(clipId), { headers: { Range: "bytes=0-" } })).status).toBe(404);
-                expect(await hostB.publish("clip.mp4")).toBe(clipId);
+                const anonymous = async (id: string) => {
+                    const answer = await fetch(pub(id), { headers: { Range: "bytes=0-" } });
+                    return [answer.status, answer.headers.get("x-files-state")];
+                };
+                expect(await anonymous(clipId)).toEqual([401, "sign-in"]);
+                // Anyone signed in: not somebody who is not; the owner, by the same door, with the session.
+                expect(await hostB.permit("clip.mp4", "signed-in")).toBe(clipId);
+                expect(await anonymous(clipId)).toEqual([401, "sign-in"]);
+                const own = await hostB.readOf(account, clipId, MB + 10, MB + 19);
+                expect([own.size, Buffer.from(own.bytes).equals(Buffer.from(clip.subarray(MB + 10, MB + 20)))]).toEqual([clip.length, true]);
+                // A file that is not there is answered as one that may not be read.
+                await expect(hostB.readOf(account, await fileCid(bytesOf(99, 9)))).rejects.toMatchObject({ state: "not-listed" });
+                expect(await hostB.permit("clip.mp4", "public")).toBe(clipId);
                 const read: Uint8Array[] = [];
                 let at = 0;
                 t = performance.now();
@@ -315,7 +328,7 @@ describe.skipIf(!live)("a walk against two running hosts", () => {
                 expect([whole.status, whole.headers.get("x-files-size")]).toEqual([400, String(clip.length)]);
                 expect((await fetch(pub(clipId), { headers: { Range: `bytes=${clip.length}-` } })).status).toBe(416);
                 // The sealed file beside it stays the account's own.
-                expect((await fetch(pub(up.cid), { headers: { Range: "bytes=0-" } })).status).toBe(404);
+                expect(await anonymous(up.cid)).toEqual([401, "sign-in"]);
                 // Counted to the account whose file it is.
                 expect((await hostB.hostStats()).publicOut).toBe(clip.length + 10);
 
@@ -325,11 +338,11 @@ describe.skipIf(!live)("a walk against two running hosts", () => {
                 expect(statement).toMatchObject({ state: "ok", closed: false, publicOut: clip.length + 10, bytes: numbers.bytes, blocks: numbers.blocks, relayBytes: 0 });
                 expect(statement.bytesIn).toBeGreaterThan(big.length + clip.length);
                 expect(await hostB.statements()).toEqual([statement.period]);
-                say.push(`statement of ${OUTSIDE} for ${statement.period}: kept ${statement.bytes} bytes in ${statement.blocks} blocks, in ${statement.bytesIn}, out ${statement.bytesOut}, public ${statement.publicOut}, ${statement.requests} requests, prices ${statement.storagePrice}/GB-month ${statement.netPrice}/GB, charge ${statement.charge}`);
+                say.push(`statement of ${OUTSIDE} for ${statement.period}: kept ${statement.bytes} bytes in ${statement.blocks} blocks, in ${statement.bytesIn}, out ${statement.bytesOut}, public ${statement.publicOut}, ${statement.requests} requests, prices ${statement.storagePrice}/GB-month ${statement.netPrice}/GB, charge ${statement.charge}; the host lets an account run up ${statement.grace}, left ${numbers.left}`);
 
                 // ---- taken back: nobody reads it any more
-                await hostB.publish("clip.mp4", false);
-                expect((await fetch(pub(clipId), { headers: { Range: "bytes=0-" } })).status).toBe(404);
+                await hostB.permit("clip.mp4", "list");
+                expect(await anonymous(clipId)).toEqual([401, "sign-in"]);
 
                 // ---- THE RELAY: none, until the node's owner says where it is and shares its secret
                 expect(await hostB.ice()).toBeNull();
@@ -358,12 +371,64 @@ describe.skipIf(!live)("a walk against two running hosts", () => {
                     expect(await hostB.ice()).toBeNull();
                 }
 
+                // ---- A REAL RELAY beside the node (asked for with WALK_RELAY_URL, …: a coturn on this machine, RELAY.md)
+                if (OUTSIDE_SOCKET && env.WALK_RELAY_URL) {
+                    const url = env.WALK_RELAY_URL;
+                    const secret = readFileSync(env.WALK_RELAY_SECRET_FILE!, "utf8").trim();
+                    const pair = (username: string, credential: string, megabytes: number) =>
+                        JSON.parse(execFileSync("node", [env.WALK_RELAY_PAIR!, url, username, credential, String(megabytes)], { encoding: "utf8", timeout: 120_000 }).trim().split("\n").pop()!) as { connected: boolean; pairs?: string[]; same?: boolean; sent?: number; errors?: string[] };
+                    const report = () => execFileSync("sh", [env.WALK_RELAY_SCRIPT!, env.WALK_RELAY_LOG!, OUTSIDE_SOCKET, `x-files.${OUTSIDE}:${OUTSIDE_PORT}`], { encoding: "utf8" });
+                    const listing = await hostB.hostStats();
+                    const register = (netPrice: string, creditLimit: string) => {
+                        push([{ sender: "hostb", service: "hosts", method: "register", data: { cpu_price: listing.cpuPrice, net_price: netPrice, storage_price: listing.storagePrice, credit_limit: creditLimit } }]);
+                    };
+                    try {
+                        owner("/config", { account: "hostb", relay: { urls: [url], secret } });
+                        const ice = (await hostB.ice())!;
+                        // TWO BROWSER PEERS, CONNECTED ONLY THROUGH THE RELAY, with the credential the node gave.
+                        const call = pair(ice.username, ice.credential, 2);
+                        expect(call).toMatchObject({ connected: true, same: true, pairs: ["a: relay -> relay", "b: relay -> relay"] });
+                        // A password that is not the node's: the relay lets nobody in.
+                        expect(pair(ice.username, `x${ice.credential}`, 1)).toMatchObject({ connected: false });
+                        // An ended one (the name says when it ends; the password is right for the name).
+                        const ended = `${Math.floor(Date.now() / 1000) - 60}:${account}.ipfs`;
+                        expect(pair(ended, (await helper.ask<{ credential: string }>({ do: "relayPassword", secret, username: ended })).credential, 1)).toMatchObject({ connected: false });
+                        // WHAT THE RELAY CARRIED, read from its own log by the operator's script, is in the signed statement, once.
+                        const before = (await hostB.statement()).relayBytes;
+                        await new Promise((r) => setTimeout(r, 1500));
+                        const first = report();
+                        const carried = (await hostB.statement()).relayBytes - before;
+                        expect(carried).toBeGreaterThan(2 * 2 * MB);
+                        expect(carried).toBeLessThan(2 * 2 * MB * 1.25);
+                        writeFileSync(`${env.WALK_RELAY_LOG}.posted`, "0");
+                        const again = report();
+                        expect((await hostB.statement()).relayBytes - before).toBe(carried);
+                        say.push(`REAL RELAY ${url}: two browser peers connected only through it with the node's credential, 2 MiB carried and the same; a forged and an ended credential let nobody in; the relay's log posted by relay-usage.sh: ${carried} relay bytes in the signed statement (${first.trim().split("\n").pop()}), the whole log posted again adds nothing (${again.trim().split("\n").pop()})`);
+                        // NOTHING LEFT, NO CREDENTIAL: at a price, with nothing the host lets an account run up.
+                        register(String(1_000_000_000), "0");
+                        await new Promise((r) => setTimeout(r, 2500));
+                        await expect(hostB.ice()).rejects.toMatchObject({ state: "over-allowance" });
+                        // ...unless the node's administrator carries the account.
+                        owner("/grace", { account, unlimited: true });
+                        expect((await hostB.ice())?.username).toMatch(new RegExp(`:${account}\\.ipfs$`));
+                        expect((await hostB.hostStats()).unlimited).toBe(true);
+                        owner("/grace", { account });
+                        await expect(hostB.ice()).rejects.toMatchObject({ state: "over-allowance" });
+                        say.push("with nothing left (a price, and no credit from the host): no relay credential; carried by the node's administrator (unlimited): given; cleared: refused again");
+                    } finally {
+                        register(listing.netPrice, listing.creditLimit);
+                        owner("/grace", { account });
+                        owner("/config", { account: "hostb", relay: { urls: [] } });
+                        await new Promise((r) => setTimeout(r, 2500));
+                    }
+                }
+
                 // ---- (asked for with WALK_VIDEO=<a file>: it is left at the outside host, public, and its address written beside it, for a player to try)
                 if (env.WALK_VIDEO) {
                     const video = new Uint8Array(readFileSync(env.WALK_VIDEO));
                     await device.put("walk-video", video.length, pieces(video));
                     await transfers.copy(device, "walk-video", hostB, "walk-video", "replace", false);
-                    writeFileSync(`${env.WALK_VIDEO}.url`, `${pub(await hostB.publish("walk-video"))}?type=video/webm`);
+                    writeFileSync(`${env.WALK_VIDEO}.url`, `${pub(await hostB.permit("walk-video", "public"))}?type=video/webm`);
                     say.push(`left public at ${OUTSIDE}: ${video.length} bytes in ${Math.ceil(video.length / MB)} blocks`);
                 }
 

@@ -25,6 +25,8 @@ export type HostRequest = {
     token?: string;
     /** Ask for the record as JSON (a page shows it); else its bytes. */
     json?: boolean;
+    /** `bytes=<from>-<to>`: part of what is read (`Range`). */
+    range?: string;
 };
 
 export type HostAnswer = {
@@ -32,6 +34,8 @@ export type HostAnswer = {
     /** The host's `X-Files-State` ("catching-up", …), or "". */
     state: string;
     body: Uint8Array;
+    /** For a part (`range`): how long the whole is. */
+    size?: number;
 };
 
 /** One request to `x-files.<domain>`: by the page's own fetch, or by Home. */
@@ -157,6 +161,7 @@ export const directTransport =
         if (request.token) headers.Authorization = `Bearer ${request.token}`;
         if (request.json) headers.Accept = "application/json";
         if (request.body) headers["Content-Type"] = "application/octet-stream";
+        if (request.range) headers.Range = request.range;
         const answer = await fetcher(`${scheme}//x-files.${domain}${port ? `:${port}` : ""}${doorPath(request.path)}`, {
             method: request.method,
             headers,
@@ -170,5 +175,6 @@ export const directTransport =
             status: answer.status,
             state: answer.headers.get("X-Files-State") ?? "",
             body: new Uint8Array(await answer.arrayBuffer()),
+            size: Number(/\/(\d+)$/.exec(answer.headers.get("Content-Range") ?? "")?.[1] ?? NaN) || undefined,
         };
     };
