@@ -345,11 +345,29 @@ fn a_slow_or_silent_client_is_dropped_at_the_idle_timeout() {
         assert_eq!(reply.status, 408);
         assert_eq!(
             reply.text(),
-            "the request did not arrive in whole within 1 s (http-timeout): it is not served"
+            "the request did not arrive in whole within 1 s, nor 64 KiB of it (http-timeout): it is not served"
         );
         assert_eq!(reply.header("connection"), Some("close"));
         assert!(closed_after(&mut stream, Duration::from_secs(10)).is_some());
     }
+    // A large body on a slow line is not a slow client: while 64 KiB
+    // arrive in every http-timeout the request has the time again (a
+    // chain's boot is one request of 11 MB, and took longer than the
+    // timeout over a line with latency). Here 100 KiB every 600 ms, for
+    // 2.4 s, with a timeout of 1 s.
+    let mut stream = node.connect();
+    stream
+        .write_all(
+            format!("POST /nothing HTTP/1.1\r\nHost: x-admin.{ROOT}\r\nContent-Type: text/plain\r\nContent-Length: 409600\r\n\r\n")
+                .as_bytes(),
+        )
+        .unwrap();
+    for _ in 0..4 {
+        std::thread::sleep(Duration::from_millis(600));
+        stream.write_all(&[b' '; 102400]).unwrap();
+    }
+    let reply = read_reply(&mut stream).expect("a body that keeps arriving is taken");
+    assert_ne!(reply.status, 408, "{}", reply.text());
     // Slowloris: a byte of the head every 100 ms does not keep it open:
     // the timer runs from the accept, not from the last byte.
     let mut stream = node.connect();
