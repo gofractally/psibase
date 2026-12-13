@@ -327,6 +327,7 @@ async fn walk() -> Result<String> {
             1,
             &[late.clone(), top.clone()],
             &[wire::cid_from_text(&live_before[0]).unwrap()],
+            &[],
         )
         .await?;
     check(
@@ -344,13 +345,62 @@ async fn walk() -> Result<String> {
         .map(|n| wire::cid_bytes(0x55, &wire::sha256(&n.to_le_bytes())))
         .collect();
     let (before, signed) = (mark(), SIGNED.with(|s| *s.borrow()));
-    let over = store.move_root(&top, 0, 1, &many, &[]).await;
+    let over = store.move_root(&top, 0, 1, &many, &[], &[]).await;
     check(
         over.as_ref().err().map(word) == Some(kind::TOO_MANY)
             && asked_since(before).is_empty()
             && SIGNED.with(|s| *s.borrow()) == signed,
         "an update over the bound is not signed and not sent",
     )?;
+    // ---- THE REPAIR NEVER UNDOES ANOTHER DEVICE'S UPDATE. Device x is refused (its picture is wrong). Before it
+    // repairs, device y moves the root. x's repair reads the root again: it is not the one x built its tree from,
+    // so NOTHING IS SIGNED against it (an order made from the host's own list would be taken, drop y's entry and
+    // free y's blocks at once): x is told the root moved, and builds again from y's root as after any lost race.
+    clock(NOW);
+    played::device(0);
+    let mut x = Store::open(DOMAIN, Wire).await?;
+    x.root().await?;
+    played::device(1);
+    let mut y = Store::open(DOMAIN, Wire).await?;
+    y.root().await?;
+    played::device(0);
+    let x_top = x.put(b"x's list, made from the root x read").await?;
+    let ghost = wire::cid_bytes(0x55, &wire::sha256(b"a block x believes is kept live"));
+    let refused = x
+        .move_root(&x_top, 0, 1, std::slice::from_ref(&x_top), &[ghost], &[])
+        .await?;
+    check(
+        matches!(refused, Moved::Mismatch),
+        "x's update is refused: its picture is wrong",
+    )?;
+    played::device(1);
+    let y_block = y.put(b"what y wrote meanwhile").await?;
+    let y_top = y.put(b"y's list, naming it").await?;
+    let taken = y
+        .move_root(&y_top, 0, 1, &[y_block.clone(), y_top.clone()], &[], &[])
+        .await?;
+    let Moved::Taken(y_root) = taken else {
+        return Err(Error::new("NOT SO: y's update is taken"));
+    };
+    played::device(0);
+    let (before, signed) = (mark(), SIGNED.with(|s| *s.borrow()));
+    let repaired = x
+        .move_root_to(&x_top, 0, 1, std::slice::from_ref(&x_top), &[])
+        .await?;
+    check(
+        matches!(repaired, Moved::Stale),
+        "x's repair finds the root moved and signs nothing against it",
+    )?;
+    check(
+        SIGNED.with(|s| *s.borrow()) == signed
+            && !asked_since(before).iter().any(|r| r == "POST /root"),
+        &format!("no order was signed or sent: {:?}", asked_since(before)),
+    )?;
+    check(
+        has(&y_block) && has(&y_top) && x.root().await?.sequence == y_root.sequence,
+        "y's update stands and its blocks are kept",
+    )?;
+
     Ok("the host keeps what the root names: (a) nothing left after an update, (b) freed at its time, a lost race, a repair, not-stored, the bound, the window".into())
 }
 

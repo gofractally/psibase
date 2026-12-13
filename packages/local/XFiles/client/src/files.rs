@@ -1,7 +1,6 @@
 //! THE ACCOUNT'S FILES AT A HOST, read and written in Rust (a terminal
-//! view, a plugin with no page) IN THE LAYOUT THE TS STORE WRITES
-//! (`../stores/src/host-store.ts`), so that either reads what the other
-//! wrote:
+//! view, a plugin with no page, or a page through its plugin:
+//! `crate::page`), in this layout:
 //!
 //! - the root names ONE block: the list of files (`xfiles_wire::Tree`,
 //!   pssz) sealed to the account under `context::TREE`;
@@ -13,11 +12,10 @@
 //!   is kept beside the file, sealed to the account (`context::FILE_KEY`);
 //! - `cid` is the content id of the PLAIN bytes (`unixfs-v1-2025`).
 //!
-//! WHAT DIFFERS, and why it does not matter to a reader: a request from a
-//! plugin carries at most 1 MiB (`store::MAX_BLOCK`), so parts written
-//! here are `PART` bytes sealed where the TS store's are 1 MiB, and a
-//! block of 1 MiB is read in two ranges. A reader of either opens each
-//! part by its number, whatever its size. An UNSEALED file of more than
+//! A request from a plugin carries at most 1 MiB (`store::MAX_BLOCK`), so
+//! a sealed part is `PART` bytes, and a block is read in ranges. A reader
+//! opens each part by its number, whatever its size (a writer that could
+//! send 1 MiB parts may). An UNSEALED file of more than
 //! one block is not written from here (its parts must be the 1 MiB chunks
 //! its content id names, and one does not fit a request): it is refused.
 //!
@@ -42,6 +40,20 @@ pub const PART: usize = 1_000_000;
 const LABEL: &[u8] = b"x-files.part.v1";
 /// What one ranged request asks of a block.
 const PIECE: u64 = 786_432;
+
+/// The most parts one file may have: its parts and the list's own blocks
+/// go in one root update (`wire::live::ORDER_IDS`).
+pub const MAX_PARTS: usize = wire::live::ORDER_IDS - 8;
+
+/// The content id of a file's plain bytes from its chunks' digests, in
+/// order (each chunk `CHUNK` bytes but the last): what `file_id` gives,
+/// for a writer that never holds the file whole.
+pub fn file_id_of(chunks: &[(ipfs_core::Digest, u32)]) -> String {
+    if chunks.is_empty() {
+        return file_id(&[]);
+    }
+    wire::cid_text(&ipfs_core::file_link(chunks).0.to_bytes())
+}
 
 /// The account has published no key roots: nothing can be sealed to it.
 pub const NO_ROOTS: &str = "no-roots";
@@ -221,6 +233,21 @@ impl<T: Transport> Files<T> {
         Ok(out)
     }
 
+    /// The plain bytes of part `index` of a file, the block checked
+    /// against its id and opened where the file is sealed.
+    pub async fn part(&mut self, path: &str, index: usize) -> Result<Vec<u8>> {
+        let file = self.file(path).await?;
+        let id = file
+            .parts
+            .get(index)
+            .ok_or_else(|| Error::new(format!("{path} has {} parts", file.parts.len())))?;
+        let block = self.block(id).await?;
+        match self.key_of(&file).await? {
+            Some(key) => open_part(&key, index, &block),
+            None => Ok(block),
+        }
+    }
+
     /// Bytes `first..=last` of a file: only the parts that hold them are
     /// fetched and opened. (The size of a part is asked of the first:
     /// every part but the last is of that size, whoever wrote the file.)
@@ -295,6 +322,9 @@ impl<T: Transport> Files<T> {
             sealed_key: key.map(|k| k.sealed.clone()).unwrap_or_default(),
             parts: self.put_all(&blocks).await?,
             time_ms: now_ms,
+            // (Who the path is shared with stays as the list has it: `change`.)
+            read: 0,
+            readers: Vec::new(),
         };
         match self.change(path, Some(file.clone())).await {
             // The host no longer keeps a part (the write took longer than the host's window): all are stored
@@ -340,6 +370,12 @@ impl<T: Transport> Files<T> {
     /// adopts what the new list names that the one before did not (the
     /// file's parts, the list's own block) and releases the reverse, so
     /// the parts of a file deleted or replaced are gone with the move.
+    ///
+    /// WHO THE PATH IS SHARED WITH STAYS: a file put where a shared file
+    /// was is shared the same, and its new blocks are adopted WITH that
+    /// level, in the one update (`RootOrder::share`): readers of the file
+    /// are never refused a block the root names. A new path is the
+    /// owner's alone, whatever `file` says. Only `share` changes a level.
     async fn change(&mut self, path: &str, file: Option<HostFile>) -> Result<()> {
         for _ in 0..TRIES {
             let mut files = self.list().await?;
@@ -351,68 +387,222 @@ impl<T: Transport> Files<T> {
             if file.is_none() && old.is_none() {
                 return Ok(());
             }
-            files.extend(file.clone());
+            files.extend(file.clone().map(|file| {
+                HostFile {
+                    read: old.as_ref().map_or(0, |old| old.read),
+                    readers: old
+                        .as_ref()
+                        .map(|old| old.readers.clone())
+                        .unwrap_or_default(),
+                    ..file
+                }
+            }));
             files.sort_by(|a, b| a.path.cmp(&b.path));
-            let sealed = tree_seal(files.clone())
-                .await?
-                .ok_or_else(|| Error::of(NO_ROOTS, "this account has published no key roots"))?;
-            let top = self.store.put(&sealed).await?;
-            let after = crate::named(&files, &top);
-            let (adopt, release) = wire::live::delta(&before, &after);
-            if adopt.len() + release.len() > wire::live::ORDER_IDS
-                && old.is_some()
-                && file.is_some()
-            {
-                // A large file in the place of a large file is more than one update carries: the old one goes
-                // first (a root of its own), then this one is named.
-                self.fresh = true;
-                Box::pin(self.change(path, None)).await?;
-                continue;
-            }
-            let (bytes, count) = (files.iter().map(|f| f.size).sum(), files.len() as u32);
-            let mut moved = self
-                .store
-                .move_root(&top, bytes, count, &adopt, &release)
-                .await?;
-            if matches!(moved, Moved::Mismatch) {
-                // This device's picture of what the host keeps live was wrong: once, against the host's own.
-                moved = self.store.move_root_to(&top, bytes, count, &after).await?;
-            }
-            match moved {
+            match self.settle(files, &before, path).await? {
+                Step::Taken => return Ok(()),
                 // Another device moved the root first: its list is read, and the change made to that. (This
                 // try's list block was stored and is not adopted: the host frees it at its time.)
-                Moved::Stale => self.fresh = false,
-                Moved::Taken(_) => {
-                    self.files = files;
-                    self.top = top;
-                    return Ok(());
+                Step::Stale => self.fresh = false,
+                // A large file in the place of a large file is more than one update carries: the old one goes
+                // first (a root of its own), then this one is named.
+                Step::TooMany if old.is_some() && file.is_some() => {
+                    self.fresh = true;
+                    Box::pin(self.change(path, None)).await?;
                 }
-                Moved::NotStored(_) => {
-                    return Err(Error::of(
-                        kind::NOT_STORED,
-                        format!(
-                        "{} does not keep a block of {path} for you: it is stored (again) first",
-                        self.store.domain
-                    ),
-                    ))
-                }
-                Moved::Mismatch => {
-                    return Err(Error::of(
-                        kind::NOT_VERIFIED,
-                        format!(
-                            "{} does not keep the blocks its own list says it keeps",
-                            self.store.domain
-                        ),
-                    ))
-                }
+                Step::TooMany => return Err(too_many()),
             }
         }
-        Err(Error::of(
+        Err(self.busy())
+    }
+
+    fn busy(&self) -> Error {
+        Error::of(
             kind::BUSY,
             format!(
                 "{}: the list of files kept changing on other devices",
                 self.store.domain
             ),
-        ))
+        )
     }
+
+    /// THE LIST BECOMES `files`: sealed, stored, and the root moved to it
+    /// with what that adopts and releases against `before` (what the list
+    /// this store read names), each adopted block with its file's level.
+    async fn settle(
+        &mut self,
+        files: Vec<HostFile>,
+        before: &[Vec<u8>],
+        path: &str,
+    ) -> Result<Step> {
+        let sealed = tree_seal(files.clone())
+            .await?
+            .ok_or_else(|| Error::of(NO_ROOTS, "this account has published no key roots"))?;
+        let top = self.store.put(&sealed).await?;
+        let after = crate::named(&files, &top);
+        let (adopt, release) = wire::live::delta(before, &after);
+        if adopt.len() + release.len() > wire::live::ORDER_IDS {
+            return Ok(Step::TooMany);
+        }
+        let shares = crate::shares(&files, &after)?;
+        let (bytes, count) = (files.iter().map(|f| f.size).sum(), files.len() as u32);
+        let mut moved = self
+            .store
+            .move_root(&top, bytes, count, &adopt, &release, &shares)
+            .await?;
+        if matches!(moved, Moved::Mismatch) {
+            // This device's picture of what the host keeps live was wrong: once, against the host's own.
+            moved = self
+                .store
+                .move_root_to(&top, bytes, count, &after, &shares)
+                .await?;
+        }
+        match moved {
+            Moved::Stale => Ok(Step::Stale),
+            Moved::Taken(_) => {
+                self.files = files;
+                self.top = top;
+                Ok(Step::Taken)
+            }
+            Moved::NotStored(_) => Err(Error::of(
+                kind::NOT_STORED,
+                format!(
+                    "{} does not keep a block of {path} for you: it is stored (again) first",
+                    self.store.domain
+                ),
+            )),
+            Moved::Mismatch => Err(Error::of(
+                kind::NOT_VERIFIED,
+                format!(
+                    "{} does not keep the blocks its own list says it keeps",
+                    self.store.domain
+                ),
+            )),
+        }
+    }
+
+    /// WHO MAY READ a file, or every file of a folder (`path`: the file's
+    /// path, or a folder's with no `/` after it). `read`: 0, the owner
+    /// alone; otherwise a level of `wire::read`, `readers` for the list.
+    /// How many files it is said of.
+    ///
+    /// THE HOST KNOWS NO FILE, only blocks, each with its own level. So
+    /// the level is given to EVERY BLOCK the files name (parts, and an
+    /// unsealed file's own id's block), in permission orders of at most
+    /// 2,048 blocks, AND WRITTEN IN THE LIST, which is what carries it to
+    /// the blocks of a file changed later (`change`). A block of two
+    /// files (the same bytes at two paths) has the more open of their
+    /// levels.
+    ///
+    /// IN WHICH ORDER. Opening: the list first, then the blocks (cut
+    /// between the two, the list says more than the host gives; saying it
+    /// again finishes it). Closing (`read` 0): the blocks first, then the
+    /// list (cut between, nobody reads what the list still calls shared).
+    /// Never the other way about: the list never says a file is the
+    /// owner's alone while the host still gives it out.
+    ///
+    /// A FILE PUT INTO A SHARED FOLDER LATER is not shared by that: a
+    /// folder is not a thing of the list, only its files are. The folder
+    /// is shared again.
+    pub async fn share(&mut self, path: &str, read: u8, readers: &[String]) -> Result<u32> {
+        if let Some(fault) = crate::level_fault(read, readers) {
+            return Err(Error::new(fault));
+        }
+        let mut readers = readers.to_vec();
+        readers.sort();
+        readers.dedup();
+        for _ in 0..TRIES {
+            let mut files = self.list().await?;
+            let before = crate::named(&files, &self.top);
+            let (mut hit, mut changed) = (Vec::new(), false);
+            for file in files.iter_mut().filter(|f| is_under(&f.path, path)) {
+                if file.read != read || file.readers != readers {
+                    changed = true;
+                    file.read = read;
+                    file.readers = readers.clone();
+                }
+                hit.push(file.clone());
+            }
+            if hit.is_empty() {
+                return Err(Error::new(format!(
+                    "{path} is not at {}",
+                    self.store.domain
+                )));
+            }
+            // What each of their blocks is to be, by the whole list as it will be.
+            let ids = crate::named(&hit, &[]);
+            let mut open = crate::shares(&files, &ids)?;
+            let said: Vec<&Vec<u8>> = open.iter().flat_map(|share| &share.cids).collect();
+            let alone: Vec<Vec<u8>> = ids
+                .iter()
+                .filter(|id| !said.contains(id))
+                .cloned()
+                .collect();
+            if !alone.is_empty() {
+                open.push(wire::Share {
+                    read: wire::read::LIST,
+                    readers: Vec::new(),
+                    cids: alone,
+                });
+            }
+            let closing = read == 0;
+            if closing && !self.permit_all(&open).await? {
+                self.fresh = false;
+                continue;
+            }
+            if changed {
+                match self.settle(files, &before, path).await? {
+                    Step::Taken => {}
+                    Step::Stale => {
+                        self.fresh = false;
+                        continue;
+                    }
+                    Step::TooMany => return Err(too_many()),
+                }
+            }
+            if !closing && !self.permit_all(&open).await? {
+                self.fresh = false;
+                continue;
+            }
+            return Ok(hit.len() as u32);
+        }
+        Err(self.busy())
+    }
+
+    async fn permit_all(&mut self, shares: &[wire::Share]) -> Result<bool> {
+        for share in shares {
+            if !self
+                .store
+                .permit(&share.cids, share.read, &share.readers)
+                .await?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+enum Step {
+    Taken,
+    Stale,
+    TooMany,
+}
+
+fn too_many() -> Error {
+    Error::of(
+        wire::state::TOO_MANY,
+        "at most 2,048 blocks are adopted and released in one root update: a larger change goes in several",
+    )
+}
+
+fn is_under(file: &str, path: &str) -> bool {
+    file == path
+        || (file.len() > path.len()
+            && file.starts_with(path)
+            && file.as_bytes()[path.len()] == b'/')
+}
+
+/// The files `path` names: the file itself, or every file of the folder.
+pub fn under<'a>(files: &'a [HostFile], path: &str) -> Vec<&'a HostFile> {
+    files.iter().filter(|f| is_under(&f.path, path)).collect()
 }

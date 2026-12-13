@@ -18,7 +18,8 @@
 //! file) and `LIVE_APP` (default `ipfs`). `LIVE_SOCKET`: the node's unix
 //! socket, in place of the port and the CA. `LIVE_TEST_WINDOW`: the host
 //! is set up for tests with a window of that many milliseconds, and the
-//! walk waits it out.
+//! walk waits it out. `LIVE_SLOW_READ` (with `LIVE_SOCKET`): also looks at
+//! what the node does when a file is removed while a reply is sending it.
 
 use hosts_client_api::Host as Row;
 use key_roots_client_api::keys::{self, KIND_ENC, KIND_SIG};
@@ -42,6 +43,15 @@ fn bytes32(name: &str) -> [u8; 32] {
     wire::from_hex(&env(name).to_lowercase())
         .and_then(|b| b.try_into().ok())
         .unwrap_or_else(|| panic!("{name} is 32 bytes of hex"))
+}
+thread_local! {
+    /// Who is signed in (none: `LIVE_ACCOUNT`), and the token of the session the plugin opened last.
+    static WHO: RefCell<Option<String>> = const { RefCell::new(None) };
+    static TOKEN: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+fn who() -> String {
+    WHO.with(|w| w.borrow().clone())
+        .unwrap_or_else(|| env("LIVE_ACCOUNT"))
 }
 fn app() -> String {
     std::env::var("LIVE_APP").unwrap_or_else(|_| "ipfs".into())
@@ -80,6 +90,9 @@ struct Curl;
 impl Transport for Curl {
     async fn send(&self, domain: &str, asked: wire::Enveloped) -> Result<wire::EnvelopedAnswer> {
         broker::set_now(now_ms());
+        if !asked.token.is_empty() {
+            TOKEN.with(|t| *t.borrow_mut() = asked.token.clone());
+        }
         COUNT.with(|c| {
             let mut c = c.borrow_mut();
             c.0.push(format!(
@@ -102,7 +115,13 @@ impl Transport for Curl {
         };
         let reach: Vec<String> = match socket {
             Some(socket) => vec!["--unix-socket".into(), socket],
-            None => vec!["--cacert".into(), env("LIVE_CA")],
+            // (The name is never asked of a name server: it is this machine.)
+            None => vec![
+                "--cacert".into(),
+                env("LIVE_CA"),
+                "--resolve".into(),
+                format!("{}.{domain}:{}:127.0.0.1", wire::SERVICE, env("LIVE_PORT")),
+            ],
         };
         let mut child = Command::new("curl")
             .args(["-s", "-m", "30", "-X", "POST"])
@@ -149,6 +168,127 @@ impl Seal for Bound {
         }
         Ok(block[at..].to_vec())
     }
+}
+
+/// WHAT THE NODE DOES WHEN A FILE IS REMOVED WHILE A REPLY IS STILL SENDING IT (`LIVE_SLOW_READ`, over the node's
+/// socket). A block of the largest size, anybody's to read; a reader that asks for it at the public door, takes
+/// the first bytes and stops; the account releases the block (its file goes with the root move); the reader goes
+/// on. Says what arrived. Nothing is asserted but that the block is gone afterwards: this is a look.
+async fn removed_while_sending(store: &mut Store<Curl>, domain: &str) -> Result<String> {
+    use std::io::Read;
+    let block: Vec<u8> = (0..1_040_000u32)
+        .map(|i| (i.wrapping_mul(2654435761) >> 24) as u8)
+        .collect();
+    // (The node's owner's count of files on the disk: its own door, on the node's socket.)
+    let on_disk = || -> u64 {
+        let out = Command::new("curl")
+            .args(["-sS", "-m", "10", "--unix-socket", &env("LIVE_SOCKET")])
+            .arg(format!("http://x-files.{domain}/config"))
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        let at = text.find("\"files\":").expect("the owner's disk count") + 8;
+        text[at..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .parse()
+            .unwrap()
+    };
+    let cid = store.put(&block).await?;
+    let files_with = on_disk();
+    let now = store.root().await?;
+    let moved = store
+        .move_root(
+            &now.root,
+            0,
+            1,
+            std::slice::from_ref(&cid),
+            &[],
+            &[wire::Share {
+                read: wire::read::PUBLIC,
+                readers: Vec::new(),
+                cids: vec![cid.clone()],
+            }],
+        )
+        .await?;
+    check(
+        matches!(moved, xfiles_client::store::Moved::Taken(_)),
+        "the block is adopted, public",
+    )?;
+    let mut reader = std::os::unix::net::UnixStream::connect(env("LIVE_SOCKET"))
+        .map_err(|e| Error::new(format!("the node's socket: {e}")))?;
+    reader
+        .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+        .unwrap();
+    let request = format!(
+        "GET /v1/read/{}/{}/{} HTTP/1.1\r\nHost: x-files.{domain}\r\nConnection: close\r\n\r\n",
+        env("LIVE_ACCOUNT"),
+        app(),
+        wire::cid_text(&cid)
+    );
+    reader.write_all(request.as_bytes()).unwrap();
+    let mut got = vec![0u8; 4096];
+    let first = reader.read(&mut got).unwrap_or(0);
+    got.truncate(first);
+    let head = String::from_utf8_lossy(&got[..got.len().min(300)]).to_string();
+    // The reader stops; the account lets the block go.
+    let now = store.root().await?;
+    let moved = store
+        .move_root(&now.root, 0, 1, &[], std::slice::from_ref(&cid), &[])
+        .await?;
+    check(
+        matches!(moved, xfiles_client::store::Moved::Taken(_)),
+        "the block is released",
+    )?;
+    check(
+        store.get(&cid).await.is_err(),
+        "and it is the account's no more",
+    )?;
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let files_without = on_disk();
+    check(
+        files_without + 1 == files_with,
+        "the file is off the disk while the reader has 4,096 of its bytes",
+    )?;
+    // The reader goes on.
+    let mut rest = Vec::new();
+    let ended = match reader.read_to_end(&mut rest) {
+        Ok(_) => "the node closed the connection".to_string(),
+        Err(e) => format!("the read ended with: {e}"),
+    };
+    got.extend(rest);
+    let body = got
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|at| got[at + 4..].to_vec())
+        .unwrap_or_default();
+    let whole = body == block;
+    let prefix = body.len() <= block.len() && body[..] == block[..body.len()];
+    // And a reader who comes now.
+    let mut late = std::os::unix::net::UnixStream::connect(env("LIVE_SOCKET")).unwrap();
+    late.write_all(request.as_bytes()).unwrap();
+    let mut answer = Vec::new();
+    let _ = late.read_to_end(&mut answer);
+    let late_line = String::from_utf8_lossy(&answer[..answer.len().min(40)])
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_string();
+    Ok(format!(
+        "REMOVED WHILE SENDING: the reader had taken {first} bytes ({}) when the block of {} bytes was released and its file removed (the owner's count of files went {files_with} -> {files_without}); then {}: {} body bytes arrived in all, {}; a reader who asks afterwards gets: {late_line}",
+        head.lines().next().unwrap_or(""),
+        block.len(),
+        ended,
+        body.len(),
+        if whole {
+            "THE WHOLE BLOCK, byte for byte"
+        } else if prefix {
+            "A PREFIX of the block (cut short)"
+        } else {
+            "bytes that are NOT the block's"
+        }
+    ))
 }
 
 fn check(ok: bool, what: &str) -> Result<()> {
@@ -462,6 +602,9 @@ async fn walk() -> Result<String> {
             kept.len()
         ));
     }
+    if std::env::var("LIVE_SLOW_READ").is_ok() {
+        said.push(removed_while_sending(&mut b.store, &domain).await?);
+    }
     let room = b.store.room().await?;
     said.push(format!(
         "the host now keeps {} bytes for the account in this app",
@@ -474,6 +617,8 @@ mod t {
     psibase_client_plugin::interface! {
         pub trait Api = "live.walk" {
             fn walk() -> String;
+            fn shared(reader: String) -> Vec<Vec<u8>>;
+            fn session() -> bool;
         }
     }
 }
@@ -482,6 +627,55 @@ impl t::ApiHandler for Plugin {
     async fn walk(&self) -> Result<String> {
         walk().await
     }
+    /// The signed-in account keeps four blocks live, each shared as it is adopted: with anybody, with anybody
+    /// signed in, with `reader` alone, with nobody. Their ids, in that order.
+    async fn shared(&self, reader: String) -> Result<Vec<Vec<u8>>> {
+        let mut store = Store::open(&env("LIVE_DOMAIN"), Curl).await?;
+        let mut ids = Vec::new();
+        for n in 0..4u32 {
+            ids.push(store.put(&level_block(n)).await?);
+        }
+        let top = store.put(b"the root's own block").await?;
+        let mut adopt = ids.clone();
+        adopt.push(top.clone());
+        let share = |read: u8, readers: Vec<String>, cid: &Vec<u8>| wire::Share {
+            read,
+            readers,
+            cids: vec![cid.clone()],
+        };
+        let moved = store
+            .move_root(
+                &top,
+                0,
+                4,
+                &adopt,
+                &[],
+                &[
+                    share(wire::read::PUBLIC, vec![], &ids[0]),
+                    share(wire::read::SIGNED_IN, vec![], &ids[1]),
+                    share(wire::read::LIST, vec![reader], &ids[2]),
+                ],
+            )
+            .await?;
+        check(
+            matches!(moved, xfiles_client::store::Moved::Taken(_)),
+            "the four blocks are adopted, each with its level",
+        )?;
+        Ok(ids)
+    }
+    /// The signed-in account opens a session (its token is the test's from then on: `TOKEN`).
+    async fn session(&self) -> Result<bool> {
+        // (One question with the session, so that the way out has seen its token.)
+        let store = Store::open(&env("LIVE_DOMAIN"), Curl).await?;
+        store.room().await.map(|_| true)
+    }
+}
+
+/// The blocks of the levels walk: 300,000 bytes each, told apart by `n`.
+fn level_block(n: u32) -> Vec<u8> {
+    (0..300_000u32)
+        .map(|i| ((i ^ (n * 7919)).wrapping_mul(2654435761) >> 24) as u8)
+        .collect()
 }
 psibase_client_plugin::export! {
     interfaces: [t::api::Tag],
@@ -493,7 +687,7 @@ use __dispatcher as plugin;
 /// Plays the supervisor until the plugin answers `request`: the registry's row and the account's key roots as
 /// the chain has them (the runner read them), and the vault from the seed.
 fn serve(request: u64) -> Envelope {
-    let (chain, account, app) = (bytes32("LIVE_CHAIN"), env("LIVE_ACCOUNT"), app());
+    let (chain, account, app) = (bytes32("LIVE_CHAIN"), who(), app());
     let (number, app_number) = (number_of(&account).unwrap(), number_of(&app).unwrap());
     let seed = bytes32("LIVE_SEED");
     let root = |kind| keys::root_private(&seed, &chain, number, kind).unwrap();
@@ -619,4 +813,466 @@ fn the_rust_store_and_the_logs_at_a_real_node() {
         String::from_utf8_lossy(&reply.body)
     );
     println!("{}", psio::from_pssz::<String>(&reply.body).unwrap());
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// READ LEVELS, AND WHAT IS LEFT: BALANCE, GRACE, DEPOSITS AND THE CAP (`XFILES_LEVELS`, over the node's socket).
+// Every claim is one a wrong host would fail: each read is asked by the one who may and by one who may not, and
+// each bound is tried one unit under and at it. The host's prices are set by the runner so that what is owed is
+// EXACTLY the bytes moved (transfer one unit a byte, storage nothing): the figures asserted are computed here.
+// ---------------------------------------------------------------------------------------------------------
+
+/// One request at the node's socket, as a reader with no plugin makes it: (status, headers in small letters, body).
+fn raw(
+    method: &str,
+    host: &str,
+    path: &str,
+    token: &[u8],
+    more: &[&str],
+    body: Option<&str>,
+) -> (u16, String, Vec<u8>) {
+    let mut curl = Command::new("curl");
+    curl.args([
+        "-sS",
+        "-m",
+        "30",
+        "-i",
+        "-X",
+        method,
+        "--unix-socket",
+        &env("LIVE_SOCKET"),
+    ]);
+    if !token.is_empty() {
+        curl.args(["-H", &format!("Authorization: Bearer {}", wire::hex(token))]);
+    }
+    for header in more {
+        curl.args(["-H", header]);
+    }
+    if let Some(body) = body {
+        curl.args(["-H", "Content-Type: application/json", "-d", body]);
+    }
+    let out = curl
+        .arg(format!("http://{host}{path}"))
+        .output()
+        .expect("curl");
+    let at = out
+        .stdout
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or_else(|| {
+            panic!(
+                "no answer to {method} {path}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            )
+        });
+    let head = String::from_utf8_lossy(&out.stdout[..at]).to_lowercase();
+    let status = head
+        .split(' ')
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    (status, head, out.stdout[at + 4..].to_vec())
+}
+fn header(head: &str, name: &str) -> String {
+    head.lines()
+        .find_map(|line| line.strip_prefix(&format!("{name}:")))
+        .map(|v| v.trim().to_string())
+        .unwrap_or_default()
+}
+/// An action pushed to the chain through the node's socket (the scratch chain's accounts sign with no key).
+fn push(sender: &str, service: &str, method: &str, data: &str) -> (bool, String) {
+    let mut child = Command::new(env("LIVE_PSIBASE"))
+        .args([
+            "push",
+            "-a",
+            &env("LIVE_API"),
+            "--proxy",
+            &format!("unix:{}", env("LIVE_SOCKET")),
+            "-",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("psibase");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            format!("[{{\"sender\":\"{sender}\",\"service\":\"{service}\",\"method\":\"{method}\",\"data\":{data}}}]")
+                .as_bytes(),
+        )
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // (The node reads the chain at its head: the next block.)
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    (out.status.success(), said)
+}
+/// The plugin, called as `account`'s own app code.
+fn as_account<A: psio::pssz::PsszPack<psio::pssz::Pssz>>(
+    account: &str,
+    request: u64,
+    method: &str,
+    args: &A,
+) -> Vec<u8> {
+    WHO.with(|w| *w.borrow_mut() = Some(account.to_string()));
+    let app = app();
+    broker::login(plugin, account, &app, &env("LIVE_CHAIN"));
+    rt::deliver(
+        Envelope {
+            instance: rt::instance(),
+            request,
+            from: app.clone(),
+            origin: Some(app),
+            method: method.to_string(),
+            body: psio::to_pssz(args),
+            ..Envelope::default()
+        },
+        plugin,
+    );
+    let reply = serve(request);
+    assert_ne!(
+        reply.method,
+        ERROR,
+        "{method} as {account}: {}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    reply.body
+}
+
+#[test]
+fn read_levels_and_what_is_left_at_a_real_node() {
+    if std::env::var("XFILES_LEVELS").is_err() {
+        println!(
+            "skipped: XFILES_LEVELS is not set (this test needs a running node and three accounts)"
+        );
+        return;
+    }
+    use wire::state::OVER_ALLOWANCE;
+    let (domain, host) = (env("LIVE_DOMAIN"), env("LIVE_HOST"));
+    let (owner, reader, stranger) = (
+        env("LIVE_ACCOUNT"),
+        env("LIVE_READER"),
+        env("LIVE_STRANGER"),
+    );
+    let at = format!("{}.{domain}", wire::SERVICE);
+    broker::reset();
+    broker::set_now(now_ms());
+    let token_of = |account: &str, request: u64| -> Vec<u8> {
+        let opened: bool = psio::from_pssz(&as_account(account, request, "session", &())).unwrap();
+        assert!(opened);
+        TOKEN.with(|t| t.borrow().clone())
+    };
+    let stats = |token: &[u8]| -> wire::Stats {
+        let (status, _, body) = raw("GET", &at, "/v1/stats", token, &[], None);
+        assert_eq!(status, 200);
+        psio::from_pssz(&body).unwrap()
+    };
+
+    // WHAT AN ACCOUNT MAY RUN UP is the host's `credit_limit` on chain until the node's owner says another
+    // figure for it. For this walk the owner of the files is carried (it stores 1.2 MB at a unit a byte), and
+    // the two readers may run up ten million units.
+    let set = |body: String| {
+        let (status, _, said) = raw("POST", &at, "/grace", &[], &[], Some(&body));
+        assert_eq!(
+            status,
+            200,
+            "the node's owner's door: {}",
+            String::from_utf8_lossy(&said)
+        );
+    };
+    let stranger_token = token_of(&stranger, 9);
+    assert_eq!(
+        stats(&stranger_token).grace,
+        env("LIVE_CREDIT").parse::<u64>().unwrap(),
+        "with no figure of its own an account has the host's listed credit limit"
+    );
+    const RUN_UP: u64 = 10_000_000;
+    set(format!("{{\"account\":\"{owner}\",\"unlimited\":true}}"));
+    for account in [&reader, &stranger] {
+        set(format!("{{\"account\":\"{account}\",\"grace\":{RUN_UP}}}"));
+    }
+    // ---- THE OWNER keeps four blocks, each with its level from the order that adopted it.
+    let ids: Vec<Vec<u8>> =
+        psio::from_pssz(&as_account(&owner, 11, "shared", &(reader.clone(),))).unwrap();
+    let owner_token = TOKEN.with(|t| t.borrow().clone());
+    let (public, signed_in, listed, alone) = (0usize, 1usize, 2usize, 3usize);
+    let size = level_block(0).len() as u64;
+    let path = |n: usize| format!("/v1/read/{owner}/{}/{}", app(), wire::cid_text(&ids[n]));
+    let read = |n: usize, token: &[u8]| raw("GET", &at, &path(n), token, &[], None);
+    let owner_before = stats(&owner_token);
+    let reader_token = token_of(&reader, 12);
+    let (reader_before, stranger_before) = (stats(&reader_token), stats(&stranger_token));
+
+    // WITH NO SESSION: the public block, whole and by a range; nothing else, whatever its level.
+    let (status, _, body) = read(public, &[]);
+    assert_eq!(
+        (status, body == level_block(0)),
+        (200, true),
+        "anyone reads a public block"
+    );
+    let (status, head, body) = raw(
+        "GET",
+        &at,
+        &path(public),
+        &[],
+        &["Range: bytes=1000-1099"],
+        None,
+    );
+    assert_eq!(
+        (
+            status,
+            body.as_slice(),
+            header(&head, "content-range").as_str()
+        ),
+        (
+            206,
+            &level_block(0)[1000..1100],
+            format!("bytes 1000-1099/{size}").as_str()
+        ),
+        "and a part of it"
+    );
+    for n in [signed_in, listed, alone] {
+        assert_eq!(
+            read(n, &[]).0,
+            401,
+            "block {n} is not for one who has not signed in"
+        );
+    }
+    // SIGNED IN, ON THE LIST: the signed-in block and the listed one; not the owner's own.
+    for (n, want) in [(signed_in, 200), (listed, 200), (alone, 404)] {
+        let (status, _, body) = read(n, &reader_token);
+        assert_eq!(status, want, "the listed reader, block {n}");
+        assert!(status != 200 || body == level_block(n as u32));
+    }
+    // SIGNED IN, NOT ON THE LIST: the signed-in block only. The listed block answers as one that is not there.
+    for (n, want) in [(signed_in, 200), (listed, 404), (alone, 404)] {
+        assert_eq!(
+            read(n, &stranger_token).0,
+            want,
+            "an account not listed, block {n}"
+        );
+    }
+    // WHO IS CHARGED. A public read: the owner (`public_out`), by the bytes sent. Any other: the reader.
+    let (owner_now, reader_now, stranger_now) = (
+        stats(&owner_token),
+        stats(&reader_token),
+        stats(&stranger_token),
+    );
+    assert_eq!(
+        (
+            owner_now.public_out - owner_before.public_out,
+            owner_now.bytes_out - owner_before.bytes_out
+        ),
+        (size + 100, 0),
+        "the owner pays for the public reads (the block, and 100 bytes of it), and for nobody's other reads"
+    );
+    assert_eq!(
+        (
+            reader_now.bytes_out - reader_before.bytes_out,
+            reader_now.public_out,
+            stranger_now.bytes_out - stranger_before.bytes_out
+        ),
+        (2 * size, 0, size),
+        "each reader pays for what it was sent, and for nothing it was refused"
+    );
+    println!(
+        "READ LEVELS: with no session the public block (whole, and bytes 1000-1099 of it) and nothing else (401 x3); the listed reader the signed-in and the listed block, not the owner's own (404); an account not listed the signed-in block only (404 x2). Charged: the owner {} bytes of public reads, the listed reader {}, the other {}.",
+        size + 100,
+        2 * size,
+        size
+    );
+
+    // ---- WHAT IS LEFT. The reader has used exactly what it was sent (its sessions and questions move no bytes);
+    // the host lets an account run up `credit_limit`, and the node's owner sets another figure for one account.
+    assert_eq!(
+        (reader_now.owed, reader_now.balance, reader_now.grace),
+        (2 * size, Some(0), RUN_UP)
+    );
+    let owed = reader_now.owed;
+    let grace = |figure: u64| set(format!("{{\"account\":\"{reader}\",\"grace\":{figure}}}"));
+    // ONE UNIT UNDER WHAT IS OWED: refused, with the figures; nothing is sent and nothing is charged for it.
+    grace(owed - 1);
+    let (status, head, body) = read(signed_in, &reader_token);
+    assert_eq!(
+        (
+            status,
+            header(&head, "x-files-state"),
+            header(&head, "x-files-owed"),
+            header(&head, "x-files-grace"),
+            header(&head, "x-files-balance")
+        ),
+        (
+            429,
+            OVER_ALLOWANCE.to_string(),
+            owed.to_string(),
+            (owed - 1).to_string(),
+            "0".to_string()
+        )
+    );
+    assert!(body.len() < 1000, "no block is sent with the refusal");
+    assert_eq!(
+        stats(&reader_token).owed,
+        owed,
+        "a refused read costs nothing"
+    );
+    // The owner's public block is the OWNER's allowance: this reader is still sent it.
+    assert_eq!(read(public, &reader_token).0, 200);
+    assert_eq!(stats(&reader_token).owed, owed);
+    // AT WHAT IS OWED: allowed (the bound is "owes MORE than"); and that read is owed from then on.
+    grace(owed);
+    assert_eq!(read(signed_in, &reader_token).0, 200);
+    let owed = owed + size;
+    assert_eq!(stats(&reader_token).owed, owed);
+    assert_eq!(
+        read(signed_in, &reader_token).0,
+        429,
+        "and now it owes more than it may"
+    );
+
+    // ---- A DEPOSIT, AND THE CAP. Nothing the account pays in counts until it set this host a cap: the chain
+    // lets the host draw none of it before.
+    grace(0);
+    let number = number_of(&host).unwrap();
+    let deposit = |amount: u64| {
+        let (ok, said) = push(&reader, "tokens", "transfer", &format!(
+            "{{\"token_id\":1,\"from\":{{\"trustee\":\"{reader}\",\"beneficiary\":\"{reader}\",\"kind\":0,\"tag\":\"\"}},\"to\":{{\"trustee\":\"hosts\",\"beneficiary\":\"{reader}\",\"kind\":16,\"tag\":\"{:032x}\"}},\"amount\":{{\"value\":{amount}}},\"memo\":\"\",\"data\":\"\",\"flags\":0,\"terms\":0}}",
+            number as u128
+        ));
+        assert!(ok, "the account's own transfer to its deposit: {said}");
+    };
+    deposit(owed - 1);
+    assert_eq!(
+        stats(&reader_token).balance,
+        Some(0),
+        "paid in, and no cap: not counted"
+    );
+    assert_eq!(read(signed_in, &reader_token).0, 429);
+    let cap = 100_000u64;
+    let (ok, said) = push(
+        &reader,
+        "hosts",
+        "setCap",
+        &format!("{{\"host\":\"{host}\",\"cap\":{cap}}}"),
+    );
+    assert!(ok, "{said}");
+    // ONE UNIT SHORT of what is owed: counted, and still refused. One unit more: allowed.
+    assert_eq!(stats(&reader_token).balance, Some(owed - 1));
+    assert_eq!(
+        read(signed_in, &reader_token).0,
+        429,
+        "the deposit is one unit short"
+    );
+    deposit(1);
+    assert_eq!(stats(&reader_token).balance, Some(owed));
+    assert_eq!(
+        read(signed_in, &reader_token).0,
+        200,
+        "the deposit covers what is owed"
+    );
+    let (owed, balance) = (owed + size, owed);
+    assert_eq!(stats(&reader_token).owed, owed);
+
+    // ---- THE HOST DRAWS, within the cap of the month and within what is there.
+    let period: u32 = env("LIVE_PERIOD").parse().unwrap();
+    let claim = |amount: u64| {
+        push(&host, "hosts", "claim", &format!(
+            "{{\"account\":\"{reader}\",\"app\":\"{}\",\"period\":{period},\"amount\":{amount},\"statement\":\"{}\"}}",
+            app(),
+            "00".repeat(32)
+        ))
+    };
+    let (ok, said) = claim(cap + 1);
+    assert!(
+        !ok && said.contains("over the account's cap"),
+        "one unit over the cap: {said}"
+    );
+    assert_eq!(
+        stats(&reader_token).balance,
+        Some(balance),
+        "and nothing was drawn"
+    );
+    let (ok, said) = claim(cap);
+    assert!(ok, "the cap itself: {said}");
+    let (ok, said) = claim(1);
+    assert!(
+        !ok && said.contains("over the account's cap"),
+        "the cap is of the month, not of a claim: {said}"
+    );
+    // What was drawn is owed no more and is in the deposit no more: what is left is as it was.
+    let now = stats(&reader_token);
+    assert_eq!((now.owed, now.balance), (owed - cap, Some(balance - cap)));
+    // OVER WHAT IS THERE: the account raises the cap above its deposit; the ledger refuses a draw of one unit
+    // more than the deposit holds, and gives exactly what it holds.
+    let (ok, said) = push(
+        &reader,
+        "hosts",
+        "setCap",
+        &format!("{{\"host\":\"{host}\",\"cap\":{}}}", 10 * balance),
+    );
+    assert!(ok, "{said}");
+    let there = balance - cap;
+    let (ok, said) = claim(there + 1);
+    assert!(!ok, "one unit more than the deposit holds: {said}");
+    assert_eq!(stats(&reader_token).balance, Some(there));
+    let (ok, said) = claim(there);
+    assert!(ok, "all that is there: {said}");
+    let now = stats(&reader_token);
+    assert_eq!((now.owed, now.balance), (owed - cap - there, Some(0)));
+    assert_eq!(
+        read(signed_in, &reader_token).0,
+        429,
+        "it owes the last read, and nothing is left to cover it"
+    );
+
+    // ---- NOTICE. From the moment the account gives notice, what is under it is money that leaves: the host
+    // counts none of it. Taken back before its time: refused. Cancelled: counted again.
+    deposit(size);
+    assert_eq!(
+        read(signed_in, &reader_token).0,
+        200,
+        "paid in again: read again"
+    );
+    let owed_now = stats(&reader_token).owed;
+    assert_eq!(owed_now, 2 * size);
+    deposit(2 * size);
+    assert_eq!(stats(&reader_token).balance, Some(3 * size));
+    let (ok, said) = push(
+        &reader,
+        "hosts",
+        "giveNotice",
+        &format!("{{\"host\":\"{host}\"}}"),
+    );
+    assert!(ok, "{said}");
+    assert_eq!(
+        stats(&reader_token).balance,
+        Some(0),
+        "under notice: not relied on"
+    );
+    assert_eq!(read(signed_in, &reader_token).0, 429);
+    let (ok, said) = push(
+        &reader,
+        "hosts",
+        "takeBack",
+        &format!("{{\"host\":\"{host}\"}}"),
+    );
+    assert!(!ok && said.contains("the notice has not run out"), "{said}");
+    let (ok, said) = push(
+        &reader,
+        "hosts",
+        "cancelNotice",
+        &format!("{{\"host\":\"{host}\"}}"),
+    );
+    assert!(ok, "{said}");
+    assert_eq!(stats(&reader_token).balance, Some(3 * size));
+    assert_eq!(read(signed_in, &reader_token).0, 200);
+    println!(
+        "WHAT IS LEFT: a read refused one unit under what is owed (429 over-allowance with the figures, nothing charged) and allowed at it; a deposit not counted before the cap, refused one unit short and allowed at what is owed; a claim one unit over the month's cap refused, the cap drawn, one unit more refused; a claim one unit over what the deposit holds refused, all of it drawn; under notice nothing counted, taking back before its time refused, cancelled and counted again."
+    );
 }

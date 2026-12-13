@@ -112,6 +112,57 @@ pub mod tables {
         fn pk(&self) {}
     }
 
+    /// A BLOCK WHOSE LAST PIN WENT AND WHOSE FILE IS STILL TO GO. Written in
+    /// the very write that lets the last pin go, erased when the file and
+    /// its row are gone (or the block was pinned again). The request that
+    /// let the pin go removes the file when it has answered; if the node
+    /// stops before that, the row is what is left to say so, and ANY LATER
+    /// REQUEST removes the file (`free_left`). Without it such a file
+    /// would stay for ever: nothing else looks for a block with no pin.
+    #[table(name = "ToFreeTable", index = 17, db = "Subjective")]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct ToFree {
+        pub digest: Checksum256,
+    }
+    impl ToFree {
+        #[primary_key]
+        fn pk(&self) -> Checksum256 {
+            self.digest.clone()
+        }
+    }
+
+    /// ONLY ON A HOST SET UP FOR TESTS (`test_window`): the request that
+    /// lets a block's last pin go does not go on to remove the file, as a
+    /// node that stopped at that point. (A setting and not a build: the
+    /// chain tests run the one service that is shipped.)
+    #[table(name = "TestTable", index = 16, db = "Subjective")]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Test {
+        pub stop_before_free: bool,
+    }
+    impl Test {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+
     /// A HOST NONCE THAT WAS TAKEN: the statement that carried it made a
     /// session, and no second one will. Written only when a session is
     /// made (so only by an account's own signature), kept until the nonce
@@ -201,11 +252,30 @@ pub mod tables {
         /// own clock, unless a root update adopts it or the account stores
         /// it again first (`wire::live`).
         pub due_ms: u64,
+        /// How open the pin is to others, kept in step by `kept()` (a key is made of members only): 0, live
+        /// and for anybody or anybody signed in; 1, live with a list of readers; 2, the owner's alone or
+        /// not adopted yet.
+        pub open: u8,
     }
     impl Pin {
         #[primary_key]
         pub fn pk(&self) -> (AccountNumber, AccountNumber, Checksum256) {
             (self.account, self.app, self.digest.clone())
+        }
+        /// The row with `open` as its other members make it: EVERY WRITE OF A PIN GOES THROUGH HERE.
+        pub fn kept(mut self) -> Self {
+            self.open = if !self.is_live() {
+                2
+            } else if self.read == xfiles_wire::read::PUBLIC
+                || self.read == xfiles_wire::read::SIGNED_IN
+            {
+                0
+            } else if !self.readers.is_empty() {
+                1
+            } else {
+                2
+            };
+            self
         }
         pub fn is_live(&self) -> bool {
             self.due_ms == u64::MAX
@@ -230,9 +300,12 @@ pub mod tables {
         }
         /// Who keeps a block: looked at when an account adopts by its id
         /// a block it did not send (`service::readable`).
+        /// The pins of a block, THOSE THAT LET SOMEBODY ELSE READ IT FIRST: 0, live and for anybody or anybody
+        /// signed in; 1, live with a list of readers; 2, the owner's alone (or not adopted yet). Who asks
+        /// whether a block may be pinned by its id looks at the first kinds only, however many hold it alone.
         #[secondary_key(3)]
-        pub fn by_digest(&self) -> (Checksum256, AccountNumber, AccountNumber) {
-            (self.digest.clone(), self.account, self.app)
+        pub fn by_digest(&self) -> (Checksum256, u8, AccountNumber, AccountNumber) {
+            (self.digest.clone(), self.open, self.account, self.app)
         }
     }
 
@@ -851,6 +924,12 @@ pub mod service {
             block.pins = kept.pins;
             blocks.put(&block).unwrap();
             if last {
+                // (Written down in this same write: a node that stops before the file is removed still knows.)
+                ToFreeTable::new()
+                    .put(&ToFree {
+                        digest: digest.clone(),
+                    })
+                    .unwrap();
                 FREED.with(|freed| freed.borrow_mut().push(crate::digest_of(digest)));
             }
         }
@@ -1521,6 +1600,8 @@ pub mod service {
             /// host for tests (`test_window`), which then says so in `/v1/whoami`.
             window_ms: Option<u64>,
             test_window: Option<bool>,
+            /// On a host for tests only: see `TestTable`.
+            test_stop_before_free: Option<bool>,
         }
         if request.method == "POST" {
             let Ok(set) = serde_json::from_slice::<Set>(&request.body) else {
@@ -1550,6 +1631,9 @@ pub mod service {
                 let window = set.window_ms.unwrap_or(old.window_ms);
                 window_refused = window != 0 && !wire::live::window_ok(window, test_window);
                 if !window_refused {
+                    if let Some(stop) = set.test_stop_before_free {
+                        TestTable::new().put(&Test { stop_before_free: stop && test_window }).unwrap();
+                    }
                     table.put(&Config { account, key: old.key, quota: set.quota.unwrap_or(if old.quota == 0 { DEFAULT_QUOTA } else { old.quota }), relay_urls: set.relay.clone().unwrap_or(old.relay_urls), window_ms: window, test_window }).unwrap();
                 }
             }
@@ -2245,8 +2329,8 @@ pub mod service {
             return text(403, "this order was signed too long ago");
         }
         let ask = signed.order.permit;
-        if ask.cids.len() > wire::LIST_PAGE {
-            return text(413, "at most 1,000 at a time");
+        if ask.cids.len() > wire::live::ORDER_IDS {
+            return text(413, "at most 2,048 at a time");
         }
         if !wire::read::known(ask.read) {
             return text(
@@ -2301,7 +2385,7 @@ pub mod service {
                     if let Some(mut pin) = pins.get_index_pk().get(&(who.account, who.app, Checksum256::from(digest))) {
                         pin.read = ask.read;
                         pin.readers = readers.clone();
-                        pins.put(&pin).unwrap();
+                        pins.put(&pin.kept()).unwrap();
                         blocks += 1;
                     }
                 }
@@ -2516,7 +2600,8 @@ pub mod service {
 
     /// THE FILES OF BLOCKS NOBODY PINS GO, each in the steps of `wire::keep`: marked where no pin is left
     /// (a pin taken meanwhile stops it here), then the file, then the row. A node that stops in the middle
-    /// leaves a mark that the next store of the block ends, or a file with no pin: lost space, never a lost file.
+    /// leaves a mark, or a file with no pin: either way the block's `ToFree` row, which the next request of
+    /// anybody goes on from (`free_left`). Never a lost file, and no space lost for longer than that.
     fn retire(digests: &[[u8; 32]], now: u64) {
         for digest in digests {
             let id = Checksum256::from(*digest);
@@ -2524,8 +2609,14 @@ pub mod service {
             subjective_tx! {
                 let blocks = BlockTable::new();
                 let row = blocks.get_index_pk().get(&id);
-                let marked = wire::keep::begin(row.as_ref().map(|r| wire::keep::Kept { pins: r.pins, removing_ms: r.removing_ms }), now);
+                // (No row: another request removed the file already, row and all. Nothing is left to do, and
+                // nothing is counted twice.)
+                let marked = row.as_ref().and_then(|r| wire::keep::begin(Some(wire::keep::Kept { pins: r.pins, removing_ms: r.removing_ms }), now));
                 mine = marked.is_some();
+                // (Gone, or pinned again meanwhile: it is not to go.)
+                if row.as_ref().is_none_or(|r| r.pins > 0) {
+                    ToFreeTable::new().erase(&id);
+                }
                 if let Some(marked) = marked {
                     blocks.put(&Stored { digest: id.clone(), pins: marked.pins, size: row.map_or(0, |r| r.size), removing_ms: marked.removing_ms }).unwrap();
                 }
@@ -2545,6 +2636,7 @@ pub mod service {
             let row = blocks.get_index_pk().get(&id);
             if wire::keep::end(row.as_ref().map(|r| wire::keep::Kept { pins: r.pins, removing_ms: r.removing_ms }), mine) {
                 blocks.erase(&id);
+                ToFreeTable::new().erase(&id);
                 let size = row.map_or(0, |r| r.size as u64);
                 disk(|d| {
                     d.files = d.files.saturating_sub(1);
@@ -2670,6 +2762,7 @@ pub mod service {
                 // STORED AGAIN BEFORE ITS TIME: its time is counted anew. (A live block has none.)
                 if !pin.is_live() {
                     pin.due_ms = now + window;
+                    pin = pin.kept();
                     pins.put(&pin).unwrap();
                 }
                 stored = wire::StoredBlock { live: pin.is_live(), free_at_ms: pin.free_at_ms() };
@@ -2677,7 +2770,7 @@ pub mod service {
                 answer = (507, "this would be more than this host keeps for one account");
             } else if let Some(kept) = wire::keep::pin(kept) {
                 answer = (201, "stored");
-                pins.put(&Pin { account: who.account, app: who.app, digest: digest.into(), codec, size, read: wire::read::LIST, readers: Vec::new(), stored_ms: now, due_ms: now + window }).unwrap();
+                pins.put(&Pin { account: who.account, app: who.app, digest: digest.into(), codec, size, read: wire::read::LIST, readers: Vec::new(), stored_ms: now, due_ms: now + window, open: 2 }.kept()).unwrap();
                 stored = wire::StoredBlock { live: false, free_at_ms: now + window };
                 blocks.put(&Stored { digest: id.clone(), pins: kept.pins, size, removing_ms: 0 }).unwrap();
                 disk(|d| {
@@ -2796,9 +2889,33 @@ pub mod service {
             Err((413, word)) => return refused(413, word, "at most 2,048 blocks are adopted and released in one root update: a larger change is several, each a root of its own"),
             Err(_) => return text(400, "the update's lists are not ones: each a content id, each once, and the two the root signs"),
         };
+        // WHO MAY READ WHAT THE ORDER ADOPTS (`share`), for each adopted block in its order: the owner alone
+        // where the order says nothing.
+        let Ok(shared) = wire::live::shares(&order) else {
+            return text(400, "the update's read levels are not ones: 1 (anyone), 2 (anyone signed in) or 3 with a list of 1 to 64 accounts, each for blocks the update adopts, each block once");
+        };
+        let mut lists = Vec::with_capacity(order.share.len());
+        for share in &order.share {
+            let mut readers = Vec::new();
+            for name in &share.readers {
+                let Some(account) = account_of(name) else {
+                    return text(400, "not an account");
+                };
+                if account != who.account && !readers.contains(&account) {
+                    readers.push(account);
+                }
+            }
+            lists.push((share.read, readers));
+        }
+        let levels: Vec<(u8, Vec<AccountNumber>)> = shared
+            .iter()
+            .map(|at| at.map_or((wire::read::LIST, Vec::new()), |at| lists[at].clone()))
+            .collect();
         if vault::locked() {
             return unready(LOCKED);
         }
+        // (What the account owes, for an order that pins by id: the bound of `POST /block`.)
+        let owes = owed(&usage(who, now));
         let mut taken = Taken::Stale("not taken");
         subjective_tx! {
             let table = RootTable::new();
@@ -2808,7 +2925,7 @@ pub mod service {
                 Ok(()) => {
                     // (Blocks whose time passed go first: an update cannot adopt one of them.)
                     let mut row = touch(who, now);
-                    let taken = take_order(who, now, &order, &adopt, &release, &mut row, &table);
+                    let taken = take_order(who, now, &order, &adopt, &levels, &release, &mut row, &table, &owes);
                     UsageTable::new().put(&row).unwrap();
                     taken
                 }
@@ -2826,6 +2943,7 @@ pub mod service {
             Taken::NotLive => refused(422, wire::state::NOT_LIVE, "the update releases a block that is not one of your live blocks here: read what this host keeps for you and sign again"),
             Taken::Mismatch(why) => refused(422, wire::state::MISMATCH, why),
             Taken::Full => text(507, "this would be more than this host keeps for one account"),
+            Taken::Over => over_allowance(owes),
         }
     }
 
@@ -2840,9 +2958,11 @@ pub mod service {
         Mismatch(&'static str),
         /// 507: the blocks adopted by id would take the account over what this host keeps for one.
         Full,
+        /// 429 `over-allowance`: the order pins by id, and the account has used more than it paid and may run up.
+        Over,
     }
 
-    /// How many pins of one block are looked at for one the asker may read.
+    /// How many pins of one block THAT HAVE A LIST OF READERS are looked at for one the asker is on.
     const COPY_LOOKS: usize = 64;
 
     /// A BLOCK THE ACCOUNT DID NOT SEND, ADOPTED BY ITS ID (the owner: "if
@@ -2856,14 +2976,18 @@ pub mod service {
     fn readable(pins: &PinTable, who: &Who, digest: &[u8; 32]) -> Option<u32> {
         let id = Checksum256::from(*digest);
         let none = AccountNumber::new(0);
+        // (Pins that let nobody else read sort last and are not looked at: `by_digest`. A pin for anybody
+        // is the first row; of pins with a list, the first `COPY_LOOKS` are looked at.)
         let may = pins
             .get_index_by_digest()
-            .range((id.clone(), none, none)..)
-            .take_while(|pin| pin.digest == id)
+            .range((id.clone(), 0, none, none)..(id.clone(), 2, none, none))
             .take(COPY_LOOKS)
-            .any(|pin| match pin.read {
-                wire::read::PUBLIC | wire::read::SIGNED_IN => true,
-                _ => pin.app == who.app && pin.readers.contains(&who.account),
+            .any(|pin| {
+                pin.is_live()
+                    && match pin.read {
+                        wire::read::PUBLIC | wire::read::SIGNED_IN => true,
+                        _ => pin.app == who.app && pin.readers.contains(&who.account),
+                    }
             });
         let kept = BlockTable::new()
             .get_index_pk()
@@ -2876,14 +3000,17 @@ pub mod service {
     /// the caller puts). Everything is looked at first, the node signs, and only then is anything changed.
     /// A block the asker has no pin of is adopted only if it may read it here (`readable`); any other id,
     /// kept here by somebody or by nobody, has the one answer.
+    #[allow(clippy::too_many_arguments)]
     fn take_order(
         who: &Who,
         now: u64,
         order: &wire::RootOrder,
         adopt: &[[u8; 32]],
+        levels: &[(u8, Vec<AccountNumber>)],
         release: &[[u8; 32]],
         row: &mut Usage,
         roots: &RootTable,
+        owes: &Owed,
     ) -> Taken {
         let pins = PinTable::new();
         let mine = |digest: &[u8; 32]| {
@@ -2894,12 +3021,12 @@ pub mod service {
         // (Blocks of others that the account may read: pinned for it without their bytes being sent again.)
         let mut copying = Vec::new();
         let mut missing = Vec::new();
-        for (cid, digest) in order.adopt.iter().zip(adopt) {
+        for ((cid, digest), level) in order.adopt.iter().zip(adopt).zip(levels) {
             match mine(digest) {
-                Some(pin) if !pin.is_live() => adopting.push(pin),
+                Some(pin) if !pin.is_live() => adopting.push((pin, level)),
                 Some(_) => return Taken::Mismatch("the update adopts a block that is live already: read what this host keeps for you and sign again"),
                 None => match (readable(&pins, who, digest), wire::cid_parts(cid)) {
-                    (Some(size), Some((codec, _))) => copying.push((*digest, codec, size)),
+                    (Some(size), Some((codec, _))) => copying.push((*digest, codec, size, level)),
                     _ if missing.len() < wire::live::MISSING_NAMED => missing.push(cid.clone()),
                     _ => {}
                 },
@@ -2907,6 +3034,12 @@ pub mod service {
         }
         if !missing.is_empty() {
             return Taken::NotStored(missing);
+        }
+        // A COPY IS AN UPLOAD FOR THE ALLOWANCE TOO: an account that is over is refused a block it sends
+        // (`POST /block`), and a block it pins by its id the same way. An order that only releases, or adopts
+        // what the account itself sent, is never refused for it: an account can always keep less.
+        if !copying.is_empty() && owes.over() {
+            return Taken::Over;
         }
         let mut releasing = Vec::with_capacity(release.len());
         for digest in release {
@@ -2923,7 +3056,8 @@ pub mod service {
         for digest in adopt.iter().chain(release) {
             wire::live::toggle(&mut set, &wire::live::mark_of(digest));
         }
-        let live = row.live + (adopting.len() + copying.len()) as u64 - releasing.len() as u64;
+        let live = (row.live + (adopting.len() + copying.len()) as u64)
+            .saturating_sub(releasing.len() as u64);
         if live != order.root.blocks || set[..] != order.root.set[..] {
             return Taken::Mismatch("after this update the blocks you keep live here would not be the ones the root says it names: read what this host keeps for you and sign again");
         }
@@ -2940,8 +3074,13 @@ pub mod service {
         }
         // A COPY IS THE ACCOUNT'S OWN STORAGE, counted and charged as if it had sent the bytes: within what this
         // host keeps for one account.
-        let host_bytes = row.bytes - releasing.iter().map(|pin| pin.size as u64).sum::<u64>()
-            + copying.iter().map(|(_, _, size)| *size as u64).sum::<u64>();
+        let host_bytes = row
+            .bytes
+            .saturating_sub(releasing.iter().map(|pin| pin.size as u64).sum::<u64>())
+            + copying
+                .iter()
+                .map(|(_, _, size, _)| *size as u64)
+                .sum::<u64>();
         if !copying.is_empty() && host_bytes > config().map_or(DEFAULT_QUOTA, |c| c.quota) {
             return Taken::Full;
         }
@@ -2963,14 +3102,18 @@ pub mod service {
             host_bytes,
             host_signature,
         };
-        for mut pin in adopting {
+        // WHO MAY READ IT IS SET AS IT IS ADOPTED, in this one write: a block is never named by a root and not
+        // yet readable by those the account shares it with.
+        for (mut pin, (read, readers)) in adopting {
             pin.due_ms = u64::MAX;
-            pins.put(&pin).unwrap();
+            pin.read = *read;
+            pin.readers = readers.clone();
+            pins.put(&pin.kept()).unwrap();
         }
         let blocks = BlockTable::new();
-        for (digest, codec, size) in copying {
-            // THE COPY'S PIN IS ITS OWN: the owner alone reads it, whatever the pin it was read through says now
-            // or later; the one file stays while this pin does.
+        for (digest, codec, size, (read, readers)) in copying {
+            // THE COPY'S PIN IS ITS OWN: read by whom THIS order says (the owner alone, if it says nothing),
+            // whatever the pin it was read through says now or later; the one file stays while this pin does.
             let id = Checksum256::from(digest);
             let kept = blocks.get_index_pk().get(&id).map(|r| wire::keep::Kept {
                 pins: r.pins,
@@ -2985,17 +3128,21 @@ pub mod service {
                     removing_ms: 0,
                 })
                 .unwrap();
-            pins.put(&Pin {
-                account: who.account,
-                app: who.app,
-                digest: id,
-                codec,
-                size,
-                read: wire::read::LIST,
-                readers: Vec::new(),
-                stored_ms: now,
-                due_ms: u64::MAX,
-            })
+            pins.put(
+                &Pin {
+                    account: who.account,
+                    app: who.app,
+                    digest: id,
+                    codec,
+                    size,
+                    read: *read,
+                    readers: readers.clone(),
+                    stored_ms: now,
+                    due_ms: u64::MAX,
+                    open: 2,
+                }
+                .kept(),
+            )
             .unwrap();
             row.blocks += 1;
             disk(|d| {
@@ -3122,10 +3269,20 @@ pub mod service {
     /// Every door but the envelope's.
     fn answer(request: HttpRequest, socket: Option<i32>) -> Option<HttpReply> {
         let now = now_ms();
+        // (What an earlier request left first: what this one frees is its own to remove, when it has answered.)
+        free_left(now);
         free_due(now);
         let reply = answer_one(request, socket, now);
         // (The files of blocks whose last pin went in this request, after its writes.)
         let freed = FREED.with(|freed| std::mem::take(&mut *freed.borrow_mut()));
+        if !freed.is_empty()
+            && TestTable::read()
+                .get_index_pk()
+                .get(&())
+                .is_some_and(|t| t.stop_before_free)
+        {
+            return reply;
+        }
         retire(&freed, now);
         reply
     }
@@ -3138,10 +3295,16 @@ pub mod service {
         let none = AccountNumber::new(0);
         let all = AccountNumber::new(u64::MAX);
         let mut due: Vec<Who> = Vec::new();
-        for pin in PinTable::read().get_index_by_due().range(
-            (0, none, none, Checksum256::from([0u8; 32]))
-                ..=(now, all, all, Checksum256::from([0xffu8; 32])),
-        ) {
+        // (At most `DUE_LOOKS` rows are read, however many are due: one account with many due blocks goes
+        // `FREE_AT_ONCE` a request, and no request reads more than this for it.)
+        for pin in PinTable::read()
+            .get_index_by_due()
+            .range(
+                (0, none, none, Checksum256::from([0u8; 32]))
+                    ..=(now, all, all, Checksum256::from([0xffu8; 32])),
+            )
+            .take(DUE_LOOKS)
+        {
             let who = Who {
                 account: pin.account,
                 app: pin.app,
@@ -3160,6 +3323,53 @@ pub mod service {
             for who in &due {
                 let row = touch(who, now);
                 UsageTable::new().put(&row).unwrap();
+            }
+        }
+    }
+
+    /// How many due rows one request reads at most to find the accounts to bring to now.
+    /// NOT TESTED, and said so: the bound changes how much one request reads, never what is freed or charged
+    /// (rows past it are found by the next request, and each account is charged to its block's own time
+    /// whenever it is found); a test could only count rows read in one request, which is this number.
+    const DUE_LOOKS: usize = 64;
+
+    /// FILES LEFT BY A REQUEST THAT DID NOT GET TO REMOVE THEM (the node stopped after the write that let a
+    /// block's last pin go): the first few are removed here, at any request. A block pinned again is not to
+    /// go; one whose removal was begun and not ended is taken over once that is old (`REMOVING_MS`).
+    fn free_left(now: u64) {
+        let left: Vec<Checksum256> = ToFreeTable::read()
+            .get_index_pk()
+            .iter()
+            .take(SWEEP)
+            .map(|row| row.digest)
+            .collect();
+        for id in left {
+            let digest = crate::digest_of(&id);
+            match BlockTable::read().get_index_pk().get(&id) {
+                Some(row) if row.pins == 0 && row.removing_ms == 0 => retire(&[digest], now),
+                Some(row) if row.pins == 0 => {
+                    if now.saturating_sub(row.removing_ms) < REMOVING_MS {
+                        continue;
+                    }
+                    let mut mine = false;
+                    subjective_tx! {
+                        let blocks = BlockTable::new();
+                        let taken = wire::keep::take_over(blocks.get_index_pk().get(&id).map(|r| wire::keep::Kept { pins: r.pins, removing_ms: r.removing_ms }), row.removing_ms, now);
+                        mine = taken.is_some();
+                        if let Some(taken) = taken {
+                            blocks.put(&Stored { digest: id.clone(), pins: taken.pins, size: row.size, removing_ms: taken.removing_ms }).unwrap();
+                        }
+                    }
+                    if mine {
+                        remove_marked(&digest, now);
+                    }
+                }
+                // (Gone already, or pinned again.)
+                _ => {
+                    subjective_tx! {
+                        ToFreeTable::new().erase(&id);
+                    }
+                }
             }
         }
     }

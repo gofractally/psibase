@@ -1,61 +1,24 @@
-//! A SESSION WITH A HOST (`x-files`), FOR ANY APP: the interface.
+//! AN ACCOUNT'S FILES AT A HOST (`x-files`), FOR AN APP'S PAGE: the
+//! interface, and the records the library hands about.
 //!
-//! An app that keeps files at a host, or asks a host for a relay
-//! credential, does so AS ITSELF: its plugin opens the session, the
-//! person's key IN THAT APP signs it, and the host accounts what follows
-//! to (account, that app). This crate is the interface every such plugin
-//! exports, under its own name (`hosts_interface!("chat.hosts")`); the
-//! crate `xfiles-client` is what answers it. `packages/local/XFiles/XFILES.md`
-//! is the contract with the host; the records are `xfiles_wire`'s.
+//! An app that keeps files at a host does so AS ITSELF: its plugin opens
+//! the session, the person's key IN THAT APP signs it, and the host
+//! accounts what follows to (account, that app). `hosts_interface!` is the
+//! interface such a plugin exports to ITS OWN PAGE, under its own name;
+//! the crate `xfiles-client` answers it (`page_files`) and is also the
+//! library an app's plugin code uses directly (`store`, `files`, `logs`).
+//! `packages/local/XFiles/XFILES.md` is the contract with the host; the
+//! records on the wire are `xfiles_wire`'s.
 //!
-//! WHAT IT DOES for the app's page, which holds no key and decides nothing
-//! about who a host is:
-//!
-//! 1. `host_hello` / `host_open`: IS THIS DOMAIN THE HOST IT CLAIMS TO BE,
-//!    and if so, a session statement for it. The plugin makes the nonce,
-//!    reads the host's row from the Hosts registry THROUGH THE PERSON'S OWN
-//!    NODE (never from the host), checks that the registry lists the domain
-//!    for that account and that the node's answer is signed by the key in
-//!    that row, and only then signs the statement.
-//! 2. `host_root` / `host_seen`: a signed root update, and the check of
-//!    what the host answered (its countersignature, by the same key).
-//! 3. `seal_keys`: fresh content keys, each with its box sealed to the
-//!    person's own encryption key in this app.
-//! 4. `open_keys`: the content keys of boxes, opened by the person's vault.
-//! 5. `tree_seal` / `tree_open`: the list of the account's files at a host
-//!    (a pssz record), sealed to the account and opened by its vault. The
-//!    host stores it as one block it cannot read.
-//!
-//! 6. `permit_body`: the record that says who may read files, as bytes
-//!    to post (no key is used). `host_statement`: a host's signed statement
-//!    of a month, checked against the host's key on chain.
-//!
-//! WHO MAY CALL is the exporting plugin's choice of gate (`xfiles-client`:
-//! `own_page`, the app's own page and nobody else, is the one Files uses).
+//! WHAT A PAGE CAN ASK: the list of files, a file in parts, a part back,
+//! a removal, a copy by pin, who may read. WHAT IT IS NEVER HANDED: a
+//! session token, a content key, a signed body, the sealed list. The
+//! plugin verifies the host against the Hosts registry on the person's
+//! own node, signs with the person's key in this app (which signs nothing
+//! on chain), seals, and talks to the host itself.
 //!
 //! THE APP IS NEVER AN ARGUMENT. No method takes an app's name: every
 //! record names the service the plugin was loaded as.
-//!
-//! NO SIGNING ORACLE. Nothing a caller passes is signed as given. The
-//! plugin signs exactly two records, each built here, each under its own
-//! context label, by the person's signing key IN THIS APP (which signs
-//! nothing on chain):
-//!
-//! - `xfiles_wire::Session` (`x-files.Session.v1`): host account and domain
-//!   as VERIFIED in step 1 (the caller names only a domain it has just had
-//!   verified), the signed-in account, this app, an expiry the plugin sets
-//!   (30 minutes), the host's one-time nonce from its signed answer.
-//! - `xfiles_wire::Root` (`x-files.Root.v1`): the same verified host and
-//!   domain, the signed-in account, this app, the plugin's clock; from the
-//!   caller: the root's content id (checked to be one), the byte and file
-//!   counts, and the previous root as the host answered it (checked: both
-//!   signatures), from which the sequence and the link are derived here.
-//!
-//! WHAT LEAVES THE PLUGIN, to the page: bytes to post (a challenge, a
-//! signed statement, a signed update), verdicts, and CONTENT KEYS: one
-//! random 32-byte key per file, used for that file's parts and nothing
-//! else. No key of the person's leaves the vault, and none is in the
-//! plugin. A page of another origin gets none of it: it cannot call.
 
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
@@ -78,16 +41,6 @@ pub mod state {
     /// in this one, moved it): read the root again. Not the host's fault
     /// until the host itself answers the older one (`WENT_BACK`).
     pub const STALE: &str = "stale";
-}
-
-/// A new list of files, sealed, and the signed update that makes it the
-/// account's root at a host.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct TreeRoot {
-    /// The list's block: to store at the host before the update is sent.
-    pub block: Vec<u8>,
-    /// `RootOrder` bytes: to `POST …/v1/root`.
-    pub update: Vec<u8>,
 }
 
 /// The last root of the account's this device saw a host hold (in the
@@ -165,6 +118,12 @@ pub struct HostFile {
     /// The content ids (binary) of its blocks at the host, in order.
     pub parts: Vec<Vec<u8>>,
     pub time_ms: u64,
+    /// Who the account shares it with: 0, nobody; 1, anyone; 2, anyone
+    /// signed in at the host; 3, the accounts of `readers`. WHAT THE
+    /// LIST SAYS: a page reads it here and changes it only by the
+    /// `share` call (what a page writes here is not taken).
+    pub read: u8,
+    pub readers: Vec<String>,
 }
 
 /// A month's use at a host, as the host signed it (`xfiles_wire::Statement`).
@@ -209,84 +168,60 @@ pub struct Statement {
 }
 
 /// The most keys one `seal_keys` or `open_keys` handles.
+/// An upload a page began (`put_begin`): its number, the size of every
+/// part but the last (plain bytes), and how many parts the plugin has
+/// already (always 0 today: an upload cut off begins again, and what it
+/// had stored is freed by the host after its window).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Upload {
+    pub upload: u64,
+    pub part_size: u32,
+    pub have: u32,
+}
+
+/// A file as it was named in the list (`put_end`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Put {
+    pub cid: String,
+    pub parts: u32,
+}
+
 pub const MAX_KEYS: usize = 256;
 
-/// The interface, under the exporting app's own name: in the app's api
-/// crate, `xfiles_client_api::hosts_interface!("<app>.hosts");` makes
-/// `Api`, `ApiHandler`, `api_dispatch` and `api::Tag` there.
+/// THE ACCOUNT'S FILES AT A HOST THROUGH THE APP'S PLUGIN, under the
+/// exporting app's own name: in the app's api crate,
+/// `xfiles_client_api::hosts_interface!("<app>.hosts");` makes `Api`,
+/// `ApiHandler`, `api_dispatch` and `api::Tag` there. The page hands
+/// parts and names to its plugin and the plugin's own store talks to the
+/// host: the page contacts no host, signs nothing and is handed no key.
+/// (The list of files is the app's root at the host: the Files app's.)
 #[macro_export]
 macro_rules! hosts_interface {
     ($name:literal) => {
         ::psibase_client_plugin::interface! {
             pub trait Api = $name {
-        /// A question for the node at `domain`, with a fresh nonce the
-        /// plugin keeps for two minutes. For a domain that is not one a
-        /// host can register: an error.
-        fn host_hello(domain: String) -> $crate::Hello;
-        /// The accounts that claim `domain` in the Hosts registry, as
-        /// the person's own node has it (empty: nobody does). What the
-        /// page asks BEFORE it contacts a name at all: nothing is sent to
-        /// a domain no host registered.
-        fn host_listed(domain: String) -> Vec<String>;
-        /// `answer`: what the node answered to the last `host_hello` for
-        /// `domain` (the bytes, as they came). See the module's words for
-        /// what is checked. A nonce is used once: ask `host_hello` again
-        /// for another session.
-        fn host_open(domain: String, answer: Vec<u8>) -> $crate::Opening;
-        /// Checks a root the host answered (`RootAck` bytes): signed by
-        /// this account, countersigned by the host's key on chain, and
-        /// NOT OLDER than the last this device saw from this host
-        /// (`state::WENT_BACK`). `sent`: the update it answers
-        /// (`tree_root`'s), or empty for a root read back. `ack` empty:
-        /// the host says the account has no root there, which is so only
-        /// where this device never saw one.
-        fn host_seen(domain: String, sent: Vec<u8>, ack: Vec<u8>) -> $crate::Seen;
-        /// `count` fresh content keys with their boxes. None: the account
-        /// has no key roots.
-        fn seal_keys(count: u32) -> Option<Vec<$crate::FileKey>>;
-        /// THE CONTENT KEY OF ONE FILE: one box a call (the file being
-        /// opened), empty where it is not a box of this account in this
-        /// app. After `OPEN_FREELY` keys in ten minutes the person is asked
-        /// (by the client, not the page) before more are opened.
-        fn open_keys(sealed: Vec<Vec<u8>>) -> Vec<Vec<u8>>;
-        /// The files of a tree block. None: it is not this account's tree
-        /// (not a box of its key in this app, or not a tree).
-        fn tree_open(block: Vec<u8>) -> Option<Vec<$crate::HostFile>>;
-        /// THE ACCOUNT'S NEW LIST OF FILES AT A HOST, sealed, and the
-        /// signed update that makes it the root. `last`: the root as the
-        /// host last answered it (`RootAck` bytes; empty: none). `tree`:
-        /// the block of the list that root names (empty: none). The plugin
-        /// opens that list ITSELF and compares: where a file that was kept
-        /// is no longer kept by the new list (deleted, or replaced by
-        /// other content), THE PERSON IS ASKED by the client, naming the
-        /// files and the host, before anything is signed. None: the
-        /// account has no key roots. THE UPDATE SAYS WHAT IS KEPT: it
-        /// adopts the blocks the new list names that the old one did not
-        /// (every file's parts; for a file kept unsealed the block of its
-        /// own content id; the list's block) and releases the reverse, as
-        /// the plugin works them out from the two lists. The page stores
-        /// those blocks BEFORE it sends the update: a host answers 422
-        /// `not-stored` with the ids it lacks. More than 2,048 blocks
-        /// changed: a failure of kind `too-many`, and the page makes the
-        /// change in several lists.
-        fn tree_root(domain: String, last: Vec<u8>, tree: Vec<u8>, files: Vec<$crate::HostFile>) -> Option<$crate::TreeRoot>;
-        /// WHO MAY READ ONE FILE of the list the host holds now (`last`,
-        /// `tree`): the account's signed word (`SignedPermit` bytes, to
-        /// `POST …/v1/permission`). `read` 1 anyone, with no sign-in, AND
-        /// THE ACCOUNT PAYS FOR THEIR READS: the person is asked by the
-        /// client first, with the file's name, the host, and that they pay
-        /// for every read. 2 anyone signed in at the host (the reader
-        /// pays); 3 the accounts in `readers` and the owner (at most 64;
-        /// none: the owner alone).
-        fn permit_body(domain: String, last: Vec<u8>, tree: Vec<u8>, path: String, read: u8, readers: Vec<String>) -> Vec<u8>;
-        /// A HOST'S SIGNED STATEMENT of what this account used in a month
-        /// (`…/v1/statement`, the bytes as they came), CHECKED: about this
-        /// account in this app at the host verified for `domain`, signed
-        /// by that host's key on chain, and charging what its own numbers
-        /// give at its own prices. `state::OK`, or `state::NOT_VERIFIED`
-        /// with the numbers left at zero.
-        fn host_statement(domain: String, body: Vec<u8>) -> $crate::Statement;
-    }
+            /// The files the account keeps at the host in this app.
+            fn files(domain: String) -> Vec<$crate::HostFile>;
+            /// Begins a file at `path`. Refused HERE where the file is larger than a host can take.
+            fn put_begin(domain: String, path: String, size: u64, sealed: bool) -> $crate::Upload;
+            /// Part `index` (in order), `part_size` plain bytes but for the last.
+            fn put_part(upload: u64, index: u32, bytes: Vec<u8>) -> bool;
+            /// Names the file in the list: one root update that adopts its parts.
+            fn put_end(upload: u64) -> $crate::Put;
+            /// Forgets the upload. Nothing is sent: the host frees what no root adopted.
+            fn put_abort(upload: u64);
+            /// The plain bytes of one part of a file, checked.
+            fn get_part(domain: String, path: String, index: u32) -> Vec<u8>;
+            /// The file is no longer kept (the person is asked by the client).
+            fn remove(domain: String, path: String);
+            /// A COPY BY PIN: names under `file.path` an unsealed file whose blocks the host holds already
+            /// and this account may read there. No byte is sent. `not-stored` where it may not.
+            fn copy(domain: String, file: $crate::HostFile) -> $crate::Put;
+            /// WHO MAY READ the file `path`, or every file in the folder `path`: 0 the owner alone, 1 anyone
+            /// (the person is asked: they pay for the reads), 2 anyone signed in at the host, 3 `readers`.
+            /// Every block the files name is given the level. The number of files.
+            fn share(domain: String, path: String, read: u8, readers: Vec<String>) -> u32;
+            }
         }
     };
 }

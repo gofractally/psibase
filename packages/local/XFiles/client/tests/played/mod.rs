@@ -13,6 +13,7 @@ use psibase_client_plugin::rt::testing as broker;
 use psibase_client_plugin::Result;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::future::Future;
 use xfiles_client::store::Transport;
 use xfiles_wire as wire;
 
@@ -76,12 +77,22 @@ pub struct Node {
     pub readable: BTreeMap<String, Vec<u8>>,
     /// Blocks another account keeps here for itself alone.
     pub private: BTreeMap<String, Vec<u8>>,
-    /// Blocks somebody was let read: (level, accounts on the list).
-    pub shared: BTreeMap<String, (u8, u32)>,
+    /// Blocks somebody was let read: (level, the accounts on the list).
+    /// Set by a root order's `share` as a block is adopted, and by a
+    /// permission order; gone with the block's release.
+    pub shared: BTreeMap<String, (u8, Vec<String>)>,
+    /// When the last permission order taken was signed.
+    pub permit_ms: u64,
     /// How many blocks a page of the list names (0: `wire::LIST_PAGE`).
     pub page: usize,
 }
 
+thread_local! {
+    /// Requests that left by the platform's way out.
+    pub static OUTSIDE: RefCell<u32> = const { RefCell::new(0) };
+    /// The bytes of their bodies.
+    pub static SENT: RefCell<u64> = const { RefCell::new(0) };
+}
 thread_local! {
     pub static NODE: RefCell<Node> = RefCell::new(Node { quota: 8 << 20, ..Node::default() });
     pub static SIGNED: RefCell<u32> = const { RefCell::new(0) };
@@ -272,6 +283,12 @@ impl Transport for Wire {
                                 Ok(lists) => lists,
                                 Err((status, word)) => return refused(status, word, Vec::new()),
                             };
+                            let Ok(levels) = wire::live::shares(&update) else {
+                                return says(
+                                    400,
+                                    b"the update's read levels are not ones".to_vec(),
+                                );
+                            };
                             let raw =
                                 |digest: &[u8; 32]| wire::cid_text(&wire::cid_bytes(0x55, digest));
                             let missing: Vec<Vec<u8>> = adopt
@@ -319,14 +336,22 @@ impl Transport for Wire {
                             {
                                 return refused(422, wire::state::MISMATCH, Vec::new());
                             }
-                            for digest in &adopt {
+                            for (digest, level) in adopt.iter().zip(&levels) {
                                 let id = raw(digest);
                                 if let Some(copy) = node.readable.get(&id).cloned() {
                                     node.blocks.entry(id.clone()).or_insert(copy);
                                 }
+                                // (Who may read it, from the moment it is adopted; unsaid, the owner alone.)
+                                match level.map(|at| &update.share[at]) {
+                                    Some(share) => node
+                                        .shared
+                                        .insert(id.clone(), (share.read, share.readers.clone())),
+                                    None => node.shared.remove(&id),
+                                };
                                 node.due.insert(id, LIVE);
                             }
                             for digest in &release {
+                                node.shared.remove(&raw(digest));
                                 node.due.remove(&raw(digest));
                                 node.blocks.remove(&raw(digest));
                             }
@@ -352,6 +377,53 @@ impl Transport for Wire {
                             says(200, psio::to_pssz(&ack))
                         }
                     }
+                }
+                ("POST", "/permission") => {
+                    let signed: wire::SignedPermit = psio::from_pssz(&asked.body).unwrap();
+                    let o = &signed.order;
+                    if let Err(why) = wire::check_order(
+                        (&o.account, &o.app, &o.host, &o.domain),
+                        "hosta",
+                        DOMAIN,
+                        "alice",
+                        app(),
+                        &CHAIN,
+                        &sig_key(),
+                        wire::context::PERMIT,
+                        &wire::permit_digest(o),
+                        &signed.signature,
+                    ) {
+                        return says(403, why.into());
+                    }
+                    let ask = &o.permit;
+                    if ask.cids.len() > wire::live::ORDER_IDS {
+                        return says(413, b"at most 2,048 at a time".to_vec());
+                    }
+                    let ids: Vec<String> = ask.cids.iter().map(|cid| wire::cid_text(cid)).collect();
+                    if ids
+                        .iter()
+                        .any(|id| node.due.get(id).is_some_and(|due| *due != LIVE))
+                    {
+                        return says(422, b"a permission is for a block a root names".to_vec());
+                    }
+                    if node.root.as_ref().map_or(0, |ack| ack.root.sequence) != o.sequence
+                        || o.time_ms <= node.permit_ms
+                    {
+                        return says(409, b"the root moved since this was signed".to_vec());
+                    }
+                    node.permit_ms = o.time_ms;
+                    let mut blocks = 0u32;
+                    for id in ids {
+                        if node.due.contains_key(&id) {
+                            blocks += 1;
+                            if ask.read == wire::read::LIST && ask.readers.is_empty() {
+                                node.shared.remove(&id);
+                            } else {
+                                node.shared.insert(id, (ask.read, ask.readers.clone()));
+                            }
+                        }
+                    }
+                    says(200, psio::to_pssz(&wire::Permitted { blocks }))
                 }
                 ("POST", path) if path.starts_with("/block/") => {
                     let id = &path["/block/".len()..];
@@ -415,8 +487,9 @@ impl Transport for Wire {
                         let (read, readers) = node
                             .shared
                             .get(id)
-                            .copied()
-                            .unwrap_or((wire::read::LIST, 0));
+                            .map_or((wire::read::LIST, 0), |(read, readers)| {
+                                (*read, readers.len() as u32)
+                            });
                         list.blocks.push(wire::BlockRef {
                             cid: wire::cid_from_text(id).unwrap(),
                             size: block.len() as u32,
@@ -533,6 +606,29 @@ pub fn serve(request: u64, reply: impl Fn(u64, Vec<u8>)) -> Envelope {
                             ))
                         });
                         psio::to_pssz(&ANSWER.with(|answer| *answer.borrow()))
+                    }
+                    // THE WAY OUT (`host::outside`), played: the enveloped request reaches the played node.
+                    (HOST, "outside") => {
+                        let a: args::outside = psio::from_pssz(&envelope.body).unwrap();
+                        assert_eq!(a.host, format!("x-files.{DOMAIN}"));
+                        assert_eq!(a.request.path, "/v1/as");
+                        OUTSIDE.with(|n| *n.borrow_mut() += 1);
+                        SENT.with(|n| *n.borrow_mut() += a.request.body.len() as u64);
+                        let asked: wire::Enveloped = psio::from_pssz(&a.request.body).unwrap();
+                        let mut sending = std::pin::pin!(Wire.send(DOMAIN, asked));
+                        let waker = std::task::Waker::noop();
+                        let answer = match sending
+                            .as_mut()
+                            .poll(&mut std::task::Context::from_waker(waker))
+                        {
+                            std::task::Poll::Ready(Ok(answer)) => answer,
+                            _ => panic!("the played node did not answer"),
+                        };
+                        psio::to_pssz(&psibase_client_plugin::host::OutsideResponse {
+                            status: 200,
+                            content_type: "application/octet-stream".into(),
+                            body: psio::to_pssz(&answer),
+                        })
                     }
                     (HOST, "subscribe") => continue,
                     (to, method) => panic!("the plugin asked {to} for {method}"),
