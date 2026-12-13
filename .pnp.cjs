@@ -3347,6 +3347,7 @@ const RAW_RUNTIME_STATE =
       ["workspace:packages/local/XFiles/stores", {\
         "packageLocation": "./packages/local/XFiles/stores/",\
         "packageDependencies": [\
+          ["@psibase/common-lib", "workspace:packages/user/CommonApi/common/packages/common-lib"],\
           ["@psibase/host-stores", "workspace:packages/local/XFiles/stores"],\
           ["@types/node", "npm:22.19.21"],\
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\

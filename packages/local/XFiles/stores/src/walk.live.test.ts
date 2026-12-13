@@ -11,7 +11,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { describe, expect, it } from "vitest";
 
-import { cidFromText, fileCid, rawCid } from "./cid";
+import { cidFromText, fileCid, rawCid } from "@psibase/common-lib/cid";
 import { DeviceStore, MemoryDir } from "./device-store";
 import { type HostFile, type HostKeys, HostStore, type Opening, SEALED_PART, type Seen, type Statement } from "./host-store";
 import { measure, quality } from "./ping";

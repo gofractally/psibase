@@ -1,9 +1,17 @@
-// Content ids, as the chain's store and the IPFS tools compute them
-// (../../../FORMAT.md: profile unixfs-v1-2025): CID version 1, sha2-256, a
-// file of at most 1,048,576 bytes is one raw chunk; a larger one is a
-// balanced tree, 1,024 links a node, over chunks of exactly that size.
-// The id of a file's PLAIN bytes is what says two copies are the same file,
-// wherever they are kept.
+// CONTENT IDS: the id of a byte string or of a stream of bytes, as the
+// chain's own Files (the `ipfs` service) and the IPFS tools compute it.
+// IPFS profile unixfs-v1-2025: CID version 1, sha2-256, raw leaves; a file
+// of at most 1,048,576 bytes is one raw chunk, and a larger one is a
+// balanced dag-pb UnixFS tree, 1,024 links a node, over chunks of exactly
+// that size. Written as text: `b`, then base32 in lower case, no padding
+// (59 characters).
+//
+// The id of a file's PLAIN bytes is what says two copies are the same
+// file, wherever they are kept; and it is the handle Files gives the same
+// bytes. ONE IMPLEMENTATION for every page and for the supervisor: nothing
+// else in the tree computes one in TypeScript.
+//
+// It needs `crypto.subtle` (a page, a worker, Node) and nothing else.
 
 export const CHUNK = 1048576;
 export const LINKS = 1024;

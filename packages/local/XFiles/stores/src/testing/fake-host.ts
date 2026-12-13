@@ -4,7 +4,7 @@
 // with a mark. What is real is everything the page's code decides: which
 // requests leave and to whom, the parts and their ids, the list of files,
 // the sequence of roots, what is cleaned up, what is refused.
-import { cidFromText, cidText, rawCid } from "../cid";
+import { cidFromText, cidText, rawCid } from "@psibase/common-lib/cid";
 import type { HostFile, HostKeys, Opening, Seen, Statement } from "../host-store";
 import type { HostAnswer, HostRequest, Transport } from "../seam";
 

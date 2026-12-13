@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { FakeHost, FakeKeys } from "./testing/fake-host";
-import { CHUNK, cidText, fileCid, rawCid } from "./cid";
+import { CHUNK, cidText, fileCid, rawCid } from "@psibase/common-lib/cid";
 import { DeviceStore, MemoryDir } from "./device-store";
 import { type HostFile, HostStore, READ, SEALED_PART, readAddress } from "./host-store";
 import { NotAllowed, Seam } from "./seam";

@@ -8,7 +8,7 @@
 //  - a file may be stored compressed, and then the id the chain names it by
 //    is of the stored bytes, not the file's: `cid` is "" for such a file
 //    until it has been read (`get` hands out the file's own bytes).
-import { FileId } from "./cid";
+import { FileId } from "@psibase/common-lib/cid";
 import { type ChainPlugin, TIER, all } from "./chain-plugin";
 import { fromHex, toHex } from "./hex";
 import { type Bytes, type FileInfo, type PutOptions, type Store, type Usage, validPath } from "./types";

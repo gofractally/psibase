@@ -12,7 +12,7 @@
 // was: a copy that did not finish is made again from the start of that file
 // (what a host already holds of it is not kept twice); a file that was
 // verified is never copied again; a delete that was due is done.
-import { FileId } from "./cid";
+import { FileId } from "@psibase/common-lib/cid";
 import { type Bytes, type FileInfo, type PutResume, type Store, StoreState } from "./types";
 
 export type Conflict = "ask" | "replace" | "keep-both" | "skip";

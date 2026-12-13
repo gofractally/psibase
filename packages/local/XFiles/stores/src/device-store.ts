@@ -3,7 +3,7 @@
 // else can read it, and another device does not have it. The browser may
 // clear it when the device runs short of space unless it was asked to
 // persist it; the page says so.
-import { FileId } from "./cid";
+import { FileId } from "@psibase/common-lib/cid";
 import { type Bytes, type FileInfo, type PutOptions, type Store, type Usage, validPath } from "./types";
 
 /** The little of a directory this needs: the browser's, or one in memory for the tests. */

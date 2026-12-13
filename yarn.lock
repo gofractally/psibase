@@ -2301,6 +2301,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@psibase/host-stores@workspace:packages/local/XFiles/stores"
   dependencies:
+    "@psibase/common-lib": "workspace:*"
     "@types/node": "npm:^22.15.0"
     typescript: "npm:^5.7.3"
     vitest: "npm:2.1.9"

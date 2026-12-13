@@ -4,7 +4,9 @@
 // app's page that keeps files at a host or asks one for a relay credential
 // (import "@psibase/host-stores").
 export * from "./types";
-export * from "./cid";
+// Content ids are common-lib's (`@psibase/common-lib/cid`): the one implementation, said again here for the pages
+// that have this library open.
+export * from "@psibase/common-lib/cid";
 export * from "./seam";
 export * from "./ping";
 export { DeviceStore, MemoryDir, browserDir, type Dir } from "./device-store";

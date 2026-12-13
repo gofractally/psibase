@@ -6,7 +6,7 @@
 // into parts, seals each with the file's own content key, stores them by
 // content id, and keeps the account's list of files there as one sealed
 // block whose id is the account's signed root.
-import { CHUNK, FileId, cidFromText, cidText, fileTop, rawCid } from "./cid";
+import { CHUNK, FileId, cidFromText, cidText, fileTop, rawCid } from "@psibase/common-lib/cid";
 import { fromHex, toHex } from "./hex";
 import { NotAllowed, type HostAnswer, type Seam } from "./seam";
 import { type Bytes, type FileInfo, type PutOptions, type PutResume, type Store, StoreState, type Usage, rechunk, validPath } from "./types";
