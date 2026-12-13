@@ -39,6 +39,42 @@ export const exe =
     );
 export const browser = await chromium.launch({ executablePath: exe, headless: true });
 
+/**
+ * What a page of a visitor is given: this script's ears on it, and the device's passkeys (a virtual authenticator
+ * is one page's). `from`: another page of the same visitor, whose passkeys this one is to have too.
+ */
+const equip = async (p, page, hasPrf, from) => {
+    page.on("console", (m) => {
+        const at = /^PASSKEY_PROMPT .* at=(\S+)/.exec(m.text());
+        if (at) promptedAt.push(at[1]);
+        p.log.push(`[console.${m.type()}] ${m.text().slice(0, 300)}`);
+    });
+    page.on("pageerror", (e) => p.log.push(`[pageerror] ${e.message.slice(0, 300)}`));
+    page.on("response", (r) => {
+        if (r.status() >= 400) p.log.push(`[http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 150)}`);
+    });
+    page.on("framenavigated", (f) => f === page.mainFrame() && p.visited.push(f.url()));
+    const cdp = await p.context.newCDPSession(page);
+    await cdp.send("WebAuthn.enable");
+    const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
+        options: {
+            protocol: "ctap2",
+            ctap2Version: "ctap2_1",
+            transport: "internal",
+            hasResidentKey: true,
+            hasUserVerification: true,
+            isUserVerified: true,
+            hasPrf,
+            hasLargeBlob: true,
+            automaticPresenceSimulation: true,
+        },
+    });
+    if (from)
+        for (const credential of (await from.cdp.send("WebAuthn.getCredentials", { authenticatorId: from.authenticatorId })).credentials)
+            await cdp.send("WebAuthn.addCredential", { authenticatorId, credential });
+    return { cdp, authenticatorId };
+};
+
 /** Every host a passkey was asked for on, by anyone, in the whole run. */
 export const promptedAt = [];
 export const people = [];
@@ -61,32 +97,8 @@ export const person = async (label, hasPrf) => {
     const page = await context.newPage();
     const log = [];
     const visited = [];
-    page.on("console", (m) => {
-        const at = /^PASSKEY_PROMPT .* at=(\S+)/.exec(m.text());
-        if (at) promptedAt.push(at[1]);
-        log.push(`[console.${m.type()}] ${m.text().slice(0, 300)}`);
-    });
-    page.on("pageerror", (e) => log.push(`[pageerror] ${e.message.slice(0, 300)}`));
-    page.on("response", (r) => {
-        if (r.status() >= 400) log.push(`[http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 150)}`);
-    });
-    page.on("framenavigated", (f) => f === page.mainFrame() && visited.push(f.url()));
-    const cdp = await context.newCDPSession(page);
-    await cdp.send("WebAuthn.enable");
-    const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
-        options: {
-            protocol: "ctap2",
-            ctap2Version: "ctap2_1",
-            transport: "internal",
-            hasResidentKey: true,
-            hasUserVerification: true,
-            isUserVerified: true,
-            hasPrf,
-            hasLargeBlob: true,
-            automaticPresenceSimulation: true,
-        },
-    });
-    const one = { context, page, log, visited, cdp, label, authenticatorId };
+    const { cdp, authenticatorId } = await equip({ context, log, visited }, page, hasPrf);
+    const one = { context, page, log, visited, cdp, label, authenticatorId, hasPrf };
     people.push(one);
     return one;
 };
@@ -187,7 +199,8 @@ export const toFirstScreen = async (page) => {
  * what it did.
  */
 export const carryOn = async (p, name, { password, host = `${app}.${root}` } = {}) => {
-    const { page } = p;
+    // (The page the visitor is on: it becomes the vault's window when a sign-up's passkey is made there.)
+    let page = p.page;
     const did = [];
     const once = async (what, run) => {
         if (did.includes(what)) return;
@@ -238,14 +251,31 @@ export const carryOn = async (p, name, { password, host = `${app}.${root}` } = {
                 p.how = { said: (await page.locator("#lede").innerText()).trim(), ways: await page.locator("#providers button").allInnerTexts() };
                 await page.click("#providers button >> nth=0");
             });
-        } else if (new URL(page.url()).host.startsWith("x-signup.") && (await visible(page, "#form:not([hidden]) #create"))) {
-            // Its second: the username, proposed from the provider's handle, and the button that goes to the vault for the passkey.
+        } else if (new URL(page.url()).host.startsWith("invite.") && (await visible(page, "form #name:not([disabled])"))) {
+            // EVERY NEW ACCOUNT ENTERS BY AN INVITE (gofractally/psibase#2532): the sign-up service made one, and
+            // this is its own page. The name, and the button that opens the vault's window for the passkey. THE
+            // VISITOR GOES ON IN THAT WINDOW (it ends in Home, signed in), so it is their page from here on; the
+            // invite's page, which says the account is made, is closed.
             await once("name", async () => {
-                p.nameForm = { proposed: await page.inputValue("#name"), said: (await page.locator("#lede").innerText()).trim() };
-                if (p.nameForm.proposed !== name) await page.fill("#name", name);
-                await page.waitForSelector("#create:not([disabled])", { timeout: T });
-                p.nameForm.button = (await page.locator("#create").innerText()).trim();
-                await page.click("#create");
+                p.nameForm = { proposed: await page.inputValue("#name"), said: (await page.locator("h1").innerText()).trim() };
+                await page.fill("#name", name);
+                await page.waitForFunction((want) => document.getElementById("name-says")?.textContent?.includes(`${want} is free`), name, { timeout: T });
+                p.nameForm.button = (await page.locator('form button[type="submit"]').innerText()).trim();
+                const [vault] = await Promise.all([p.context.waitForEvent("page", { timeout: T }), page.click('form button[type="submit"]')]);
+                const invitePage = page;
+                const had = { cdp: p.cdp, authenticatorId: p.authenticatorId };
+                Object.assign(p, await equip(p, vault, p.hasPrf ?? true, had));
+                p.page = page = vault;
+                p.invitePage = invitePage;
+            });
+        } else if (new URL(page.url()).host.startsWith("vault.") && (await visible(page, "#act:not([hidden])"))) {
+            // (A passkey asked for before this window had the device, or without a press: the page offers the press.)
+            await page.click("#act").catch(() => {});
+        } else if (p.invitePage && new URL(page.url()).host === `home.${root}` && !new URL(page.url()).pathname.startsWith("/common/enter") && host !== `home.${root}`) {
+            // A sign-up lands in Home. The visitor then goes where they were going, as the account they now are.
+            await once("to-app", async () => {
+                await p.invitePage.close().catch(() => {});
+                await page.goto(`${S}://${host}/`);
             });
         } else if (await visible(page, "#login")) {
             await once("provider-page", async () => {
@@ -266,7 +296,8 @@ export const signUp = async (p, name, options) => {
 /** From the first screen through the provider to the screen that asks for the username. */
 export const toNameScreen = async (p, handle) => {
     await p.page.click(PROVIDER);
-    // The sign-up service's own pages (gofractally/psibase#2390): the ways it offers, its provider, then the name.
+    // The sign-up service's own page (gofractally/psibase#2390): the ways it offers, its provider; then the invite
+    // it made, on the invite's own page, which asks for the name (gofractally/psibase#2532).
     await p.page.waitForSelector(HOW, { timeout: T });
     await p.page.click(HOW);
     await p.page.waitForSelector("#login", { timeout: T });
@@ -274,10 +305,10 @@ export const toNameScreen = async (p, handle) => {
     await p.page.click("#approve");
     await p.page.waitForSelector(`${NAME_FORM} #name`, { timeout: T });
 };
-/** The sign-up service's first page: its first way. And its name page's form. */
+/** The sign-up service's first page: its first way. And the form of the invite's page, where the name is chosen. */
 export const HOW = "#providers button >> nth=0";
-export const NAME_FORM = "#form:not([hidden])";
-export const nameHint = async (page) => ((await page.locator("#hint").innerText().catch(() => "")) ?? "").trim();
+export const NAME_FORM = "main form";
+export const nameHint = async (page) => ((await page.locator("#name-says").innerText().catch(() => "")) ?? "").trim();
 export const acctNotice = async (page) => ((await page.locator("#notice").innerText().catch(() => "")) ?? "").trim();
 /** What a sign-up keeps for itself while it has no passkey (signup.ts): for this tab, on the supervisor's origin. */
 export const signUpKept = (p) => p.page.evaluate(() => sessionStorage.getItem("psibase.sign-up.v1"));

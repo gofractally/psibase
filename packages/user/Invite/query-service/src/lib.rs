@@ -12,7 +12,10 @@
 //!
 //! What is answered is public: an invite's terms hold no secret (the secret
 //! is in the link's fragment, which no server is sent; the key it unlocks is
-//! stored encrypted under it).
+//! stored encrypted under it). ONE QUERY IS NOT: `consumed`, the stored
+//! events that say which account each of an inviter's invites made, is
+//! answered to that inviter's own session and refused to everybody else
+//! (gofractally/psibase#2532).
 
 pub mod card;
 pub mod page;
@@ -198,6 +201,43 @@ pub fn reached_at(host: &str, headers: &[psibase::HttpHeader]) -> String {
     }
 }
 
+/// The header the node puts on a request it passes on for another app's
+/// page (`/proxy/<app>/...`, gofractally/psibase#2328): the session of such
+/// a request is that app's visitor, and it is the app's page that asks.
+pub const VIA_HEADER: &str = "X-Psibase-Via";
+
+/// Whether the request was made by another app's page, through the node.
+pub fn came_through_another_app(request: &psibase::HttpRequest) -> bool {
+    request
+        .headers
+        .iter()
+        .any(|header| header.matches(VIA_HEADER))
+}
+
+/// The refusal of `consumed` to anybody but the inviter.
+pub fn not_the_inviter(inviter: &str) -> String {
+    format!("permission denied: which accounts the invites of '{inviter}' made is answered to '{inviter}' only, signed in to invite")
+}
+
+/// The most stored events one page of `consumed` holds, and how many it
+/// holds when none is asked for.
+pub const MAX_PAGE: i32 = 100;
+pub const DEFAULT_PAGE: i32 = 50;
+
+/// A number of the events reader, which writes it as digits or as a number.
+pub fn number<'de, D: serde::Deserializer<'de>>(from: D) -> Result<u32, D::Error> {
+    use serde::de::Error;
+    use serde::Deserialize;
+    match serde_json::Value::deserialize(from)? {
+        serde_json::Value::Number(n) => n
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| D::Error::custom("not a 32-bit number")),
+        serde_json::Value::String(text) => text.parse().map_err(D::Error::custom),
+        other => Err(D::Error::custom(format!("not a number: {other}"))),
+    }
+}
+
 pub fn unhex(text: &str) -> Option<Vec<u8>> {
     if text.len() % 2 != 0 || !text.is_ascii() {
         return None;
@@ -306,9 +346,20 @@ pub mod tokens_query {
 mod service {
     use crate::page::Shown;
     use crate::tokens_query::held;
+    use psibase::pql::EventConnection;
     use psibase::services::token_types::Quantity;
-    use psibase::services::{accounts, invite, tokens, transact, virtual_server};
+    use psibase::services::{accounts, http_server, invite, tokens, transact, virtual_server};
     use psibase::*;
+
+    /// An invite was used (the invite service's stored event `consumed`):
+    /// the invite `invite_id`, which `inviter` made, created `account`.
+    #[derive(serde::Deserialize, psio::GraphqlObject)]
+    struct Consumed {
+        #[serde(rename = "inviteId", deserialize_with = "crate::number")]
+        invite_id: u32,
+        inviter: AccountNumber,
+        account: AccountNumber,
+    }
 
     /// A gift invite, as the page that previews it and the page that
     /// accepts it show it.
@@ -500,10 +551,50 @@ mod service {
         }
     }
 
-    struct Query;
+    struct Query {
+        /// Who is signed in to the invite service's own host; nobody otherwise.
+        user: Option<AccountNumber>,
+    }
 
     #[psio::graphql_object]
     impl Query {
+        /// THE INVITES OF `inviter` THAT WERE USED, each with the account
+        /// it made, in the order they were used (the stored event
+        /// `consumed`). The inviter only: anybody else, and a request
+        /// with no session, is refused. `last` and `before` page back
+        /// from the newest; with neither `first` nor `last` the newest
+        /// 50; at most 100 a page. A cursor is an event's row number, so
+        /// an inviter that keeps the last one it saw asks `after` it and
+        /// is told only of what was used since.
+        fn consumed(
+            &self,
+            inviter: AccountNumber,
+            first: Option<i32>,
+            last: Option<i32>,
+            before: Option<String>,
+            after: Option<String>,
+        ) -> Result<EventConnection<Consumed>, String> {
+            if self.user != Some(inviter) {
+                return Err(crate::not_the_inviter(&inviter.to_string()));
+            }
+            if first.is_some() && last.is_some() {
+                return Err("give `first` or `last`, not both".into());
+            }
+            let size = |asked: Option<i32>| asked.map(|n| n.clamp(0, crate::MAX_PAGE));
+            let first = size(first);
+            let last = match (first, size(last)) {
+                (None, None) => Some(crate::DEFAULT_PAGE),
+                (_, last) => last,
+            };
+            EventQuery::new("history.invite.consumed")
+                .condition_with_params("inviter = ?", vec![inviter.to_string()])
+                .first(first)
+                .last(last)
+                .before(before)
+                .after(after)
+                .pql()
+        }
+
         /// The gift invite with this id, whatever became of it; null for an
         /// id that never was a gift invite. Public.
         fn gift_invite(&self, id: u32) -> Option<GiftInvite> {
@@ -748,8 +839,25 @@ mod service {
         socket: Option<i32>,
         user: Option<AccountNumber>,
     ) -> Option<HttpReply> {
-        // Nothing here depends on who asks.
-        serve_pql(&request, &Query).or_else(|| serve_invite(&request))
+        // WHO ASKS matters to one query (`consumed`). It is the word of the
+        // invite service's first query service (`invite+1`, which hands
+        // these paths here and takes it from `http-server`), for a request
+        // to the invite service's own host that no other app's page made
+        // through the node: any other caller, host or route is nobody.
+        let user = user.filter(|_| {
+            if get_sender() != psibase::account!("invite+1")
+                || crate::came_through_another_app(&request)
+            {
+                return false;
+            }
+            let root = http_server::Wrapper::call().rootHost(request.host.clone());
+            request.host.eq_ignore_ascii_case(&format!(
+                "{}.{}",
+                invite::SERVICE,
+                root.to_string_lossy()
+            ))
+        });
+        serve_pql(&request, &Query { user }).or_else(|| serve_invite(&request))
     }
 }
 

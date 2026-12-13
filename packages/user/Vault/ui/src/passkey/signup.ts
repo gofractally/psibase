@@ -1,60 +1,14 @@
-// A SIGN-UP FINISHED ON THE VAULT'S OWN PAGE (gofractally/psibase#2390,
-// "Signing up belongs to the node's sign-up service").
+// A SIGN-UP FINISHED ON THE VAULT'S OWN PAGE (gofractally/psibase#2390), which
+// is always a sign-up with an invite (gofractally/psibase#2532; invite.ts:
+// the window that opened the page, the invite's own, creates the account).
 //
-// The node's sign-up service has satisfied itself about the visitor on its
-// own pages, where the name was chosen, and sends them here with an opaque
-// TICKET, the name, ONE ADDRESS to be told the account's public keys (its
-// "finalise" address), and optionally a line for the visitor to read while
-// that address answers. This module is what the page does with them that is
-// not on the screen: what it accepts, what it sends, how it reads the
-// answer, and the sign-in it signs for the app.
-//
-// WHAT CROSSES: two public keys, the name and the ticket go to the finalise
-// address; lines of JSON come back, read as data and shown as text. No code
-// of another host runs here, and it is the one address besides the vault's
-// own host that this page ever asks.
+// This module is what the page does that is not on the screen: how the
+// answer about the account is read, when it asks once more, and the
+// sign-in it signs for the app.
 import { sha256 } from "@noble/hashes/sha256";
 
 import { toB64Url } from "../enter/transport";
 import { signDigest } from "./account-keys";
-
-/** The sign-up service's host label: the one host the page may tell. */
-const SIGNUP_HOST = "x-signup";
-
-/** The finalise address, if `value` is exactly that of this network's sign-up service. */
-export const finaliseAddress = (value: string | null, root: string, protocol: string): string | undefined => {
-    try {
-        const url = new URL(value ?? "");
-        if (url.protocol !== protocol || url.host !== `${SIGNUP_HOST}.${root}`) return undefined;
-        if (url.pathname !== "/finalise" || url.search || url.hash || url.username || url.password) return undefined;
-        return url.href;
-    } catch {
-        return undefined;
-    }
-};
-
-/** A ticket is the service's own: 16 to 128 characters of the base64url alphabet. */
-export const isTicket = (value: string | null): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{16,128}$/.test(value);
-
-export const MAX_SAID = 120;
-
-/**
- * A line another host gave for the visitor to read: ONE line of plain
- * text, with nothing in it that is not a printing character, at most
- * `MAX_SAID` characters. It is set as text and never as markup; this only
- * keeps it to a line that cannot take the page over by its length or by
- * characters that hide or reorder what is around it.
- */
-export const sanitiseSaid = (value: unknown): string => {
-    if (typeof value !== "string") return "";
-    const line = value
-        // Control characters, line and paragraph separators, and the characters that reorder or hide text.
-        // eslint-disable-next-line no-control-regex
-        .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, " ")
-        .replace(/\s+/g, " ")
-        .trim();
-    return line.length > MAX_SAID ? `${line.slice(0, MAX_SAID - 1)}\u2026` : line;
-};
 
 export type FinaliseCode =
     | "name-taken"
@@ -70,79 +24,6 @@ export type FinaliseCode =
     | "refused";
 
 export type Outcome = { created: true } | { created: false; code: FinaliseCode };
-
-const CODES: FinaliseCode[] = ["name-taken", "name-invalid", "ticket-unknown", "ticket-expired", "not-verified", "closed", "no-funds", "not-confirmed", "other-browser"];
-
-/** What one line of the answer says: a status to show, the result, or nothing this page reads. */
-export const readLine = (line: string, name: string): { status: string } | Outcome | undefined => {
-    let said: { status?: unknown; created?: unknown; account?: unknown; error?: unknown; code?: unknown };
-    try {
-        said = JSON.parse(line);
-    } catch {
-        return undefined;
-    }
-    if (!said || typeof said !== "object") return undefined;
-    // (Created, and it is the account this page asked for: a line that names another is not an answer to this request.)
-    if (said.created === true) return said.account === undefined || said.account === name ? { created: true } : { created: false, code: "refused" };
-    if (said.error !== undefined || said.code !== undefined)
-        return { created: false, code: CODES.includes(said.code as FinaliseCode) ? (said.code as FinaliseCode) : "refused" };
-    if (typeof said.status === "string") return { status: sanitiseSaid(said.status) };
-    return undefined;
-};
-
-/**
- * Asks the finalise address, and reads its answer line by line as it comes.
- * `body`: the ticket alone asks where that sign-up stands. `onStatus`: each
- * status line, already made safe to show. Never rejects.
- */
-export const finalise = async (address: string, body: object, name: string, onStatus: (text: string) => void): Promise<Outcome> => {
-    let reply: Response;
-    try {
-        reply = await fetch(address, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(body),
-            // (With the sign-up service's own cookie for this ticket: a ticket counts only in the browser it was
-            // issued to, and the service answers this origin, and no other, with credentials.)
-            credentials: "include",
-            cache: "no-store",
-            referrerPolicy: "no-referrer",
-        });
-    } catch {
-        return { created: false, code: "unreachable" };
-    }
-    if (!reply.ok || !reply.body) return { created: false, code: reply.status === 403 || reply.status === 400 ? "refused" : "unreachable" };
-    const reader = reply.body.getReader();
-    const decoder = new TextDecoder();
-    let rest = "";
-    let outcome: Outcome | undefined;
-    const take = (line: string) => {
-        if (!line.trim() || line.length > 2048) return;
-        const said = readLine(line, name);
-        if (!said) return;
-        if ("status" in said) {
-            if (said.status) onStatus(said.status);
-        } else outcome = said;
-    };
-    try {
-        for (;;) {
-            const { value, done } = await reader.read();
-            if (value) rest += decoder.decode(value, { stream: true });
-            // (An answer is a few short lines: one that never ends is not read on.)
-            if (rest.length > 16 * 1024) break;
-            let end: number;
-            while ((end = rest.indexOf("\n")) >= 0) {
-                take(rest.slice(0, end));
-                rest = rest.slice(end + 1);
-            }
-            if (done) break;
-        }
-        take(rest);
-    } catch {
-        // The connection was lost: whatever was read stands; the caller asks where it stands.
-    }
-    return outcome ?? { created: false, code: "unreachable" };
-};
 
 /**
  * HAS THE ACCOUNT MADE, AND ASKS AGAIN ONCE (gofractally/psibase#2512).

@@ -143,6 +143,12 @@ namespace UserService
          /// `createAccount` for an account with an owner key and an active key,
          /// each with the sequence value it was derived with: the account a
          /// sign-up makes (`auth-sig::newAccount`). Called by an invite credential.
+         ///
+         /// The new account's recovery partner is the account that made the
+         /// invite. The caller does not say who: it holds the invite's key and
+         /// nothing else, and could name anybody.
+         ///
+         /// Emits `consumed`.
          void newAccount(psibase::AccountNumber              account,
                          SystemService::AuthSig::KeySpec     owner,
                          SystemService::AuthSig::KeySpec     active);
@@ -194,6 +200,15 @@ namespace UserService
             struct History
             {
                void updated(uint32_t inviteId, psibase::AccountNumber actor, std::string_view event);
+               /// The invite `inviteId`, which `inviter` made, was used: it
+               /// created `account`. Emitted once for each account an invite
+               /// creates. It is the inviter's to read: stored events are
+               /// read by this service's query service alone, which answers
+               /// this one (`consumed`) to the inviter's own session and to
+               /// nobody else.
+               void consumed(uint32_t               inviteId,
+                             psibase::AccountNumber inviter,
+                             psibase::AccountNumber account);
             };
          };
          // clang-format on
@@ -220,6 +235,7 @@ namespace UserService
       );
       PSIBASE_REFLECT_HISTORY_EVENTS(Invite,
          method(updated, inviteId, actor, attr(event, utf8)),
+         method(consumed, inviteId, inviter, account),
       );
       PSIBASE_REFLECT_TABLES(Invite, Invite::Tables)
       // clang-format on

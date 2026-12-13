@@ -468,12 +468,28 @@ pub mod service {
     }
 
     #[action]
-    fn newAccount(name: AccountNumber, owner: KeySpec, active: KeySpec) {
+    fn newAccount(
+        name: AccountNumber,
+        owner: KeySpec,
+        active: KeySpec,
+        partner: Option<AccountNumber>,
+    ) {
+        // The partner is who the caller names: the rules of requestPartnerChange.
+        if let Some(partner) = partner {
+            check(
+                partner != name,
+                "an account cannot be its own recovery partner",
+            );
+            check(
+                accounts::Wrapper::call().exists(partner),
+                "recovery partner does not exist",
+            );
+        }
         let table = AuthTable::read_write();
         let owner = resolve(owner);
         let active = resolve(active);
         table
-            .put(&AuthRecord::new(name, owner, active, Some(get_sender())))
+            .put(&AuthRecord::new(name, owner, active, partner))
             .unwrap();
         // Aborts, and with it the record above, if the account exists.
         accounts::Wrapper::call().newAccount(name, get_service(), NewAccountMode::RequireNew);

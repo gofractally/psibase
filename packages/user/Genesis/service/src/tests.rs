@@ -1,7 +1,4 @@
-use crate::{
-    Wrapper, ACCOUNTS_FUEL, MAX_ISSUED, PRODUCER_FUEL, PSI, ROOT_FUEL, SPONSOR_FUEL, SYMBOL,
-    TREASURY, WELCOME_BALANCE,
-};
+use crate::{Wrapper, ACCOUNTS_FUEL, MAX_ISSUED, PRODUCER_FUEL, PSI, ROOT_FUEL, SYMBOL, TREASURY};
 use psibase::services::accounts::{NewAccountMode, Wrapper as Accounts};
 use psibase::services::producers;
 use psibase::services::symbol::Wrapper as Symbol;
@@ -178,7 +175,7 @@ fn a_booted_network_has_its_token_and_billing(chain: Chain) -> Result<(), Error>
     assert_eq!(balance(&chain, token, PRODUCER_ACCOUNT), TREASURY);
     assert_eq!(fuel(&chain, token, producers::ROOT), ROOT_FUEL);
 
-    // Everything else is held to fund new accounts.
+    // Everything else stays with this service until a producer releases it.
     assert_eq!(
         Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
             .get_remaining()
@@ -202,164 +199,125 @@ fn a_booted_network_has_its_token_and_billing(chain: Chain) -> Result<(), Error>
     Ok(())
 }
 
-// The sign-up sponsor creates an account and has it funded
-// (gofractally/psibase#2404: nothing lands in an account's own balance
-// without that account's act, and holding a token means having accepted
-// its issuer's terms):
-//
-// * 100 PSI that WAIT for it, held by this service (`{genesis, account,
-//   waiting}`): the account has not accepted PSI and its own balance is 0;
-// * one standard resource buffer of fuel, held by `vserver` for it, which
-//   needs no acceptance: the account can send a transaction, which is
-//   billed, before it has accepted anything;
-// * once the account accepts PSI (its own act) and claims the payment (its
-//   own transfer), it holds 100 PSI.
+// WHAT IS LEFT IS RELEASED BY A PRODUCER, AND BY NOBODY ELSE
+// (gofractally/psibase#2532). Nothing of what this service holds after the
+// boot moves by itself: no sign-up draws on it (a new account is given what
+// its invite carries, at its inviter's cost). `release(to, amount)` is the
+// one action that moves it: an ordinary payment of PSI to `to`.
 #[psibase::test_case(packages("Genesis", "StagedTx"))]
-fn a_new_account_is_funded_and_can_act(chain: Chain) -> Result<(), Error> {
+fn what_is_left_is_released_by_a_producer_only(chain: Chain) -> Result<(), Error> {
     start(&chain)?;
     let token = Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
         .get_token()
         .get()?
         .unwrap();
-    let sponsor = account!("signupsvc");
+    let operator = account!("signupsvc");
     let carol = account!("carolcarol");
-    new_account(&chain, sponsor)?;
-
-    // Only a producer names a sponsor, and only a sponsor funds accounts.
-    assert!(Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
-        .welcome(PRODUCER_ACCOUNT)
-        .trace
-        .error_text()
-        .is_some_and(|e| e.contains("only a sign-up sponsor funds new accounts")));
-    Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
-        .set_sponsor(sponsor, true)
-        .get()?;
-    assert_eq!(fuel(&chain, token, sponsor), SPONSOR_FUEL);
-    assert!(Wrapper::push_from(&chain, sponsor)
-        .set_sponsor(carol, true)
-        .trace
-        .error_text()
-        .is_some_and(|e| e.contains("only a producer names a sign-up sponsor")));
-
-    // The sponsor creates the account and welcomes it.
-    let before = Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
-        .get_remaining()
-        .get()?
-        .value;
-    Accounts::push_from(&chain, sponsor)
-        .newAccount(carol, account!("auth-any"), NewAccountMode::KeepExisting)
-        .get()?;
-    let welcome_fuel = VirtualServer::push_from(&chain, PRODUCER_ACCOUNT)
-        .std_buffer_cost()
-        .get()?
-        .value;
-    assert!(welcome_fuel > 0);
-    Wrapper::push_from(&chain, sponsor).welcome(carol).get()?;
-
-    // NOTHING WAS ACCEPTED FOR HER AND NOTHING LANDED: she has no balance
-    // row of PSI, and what she can spend is 0.
-    assert!(
-        !accepted(&chain, token, carol),
-        "the sign-up accepted PSI for the account"
+    new_account(&chain, operator)?;
+    new_account(&chain, carol)?;
+    // (Fuel, from the producer's treasury: an account acts on its own fuel.)
+    for account in [operator, carol] {
+        Tokens::push_from(&chain, PRODUCER_ACCOUNT)
+            .transfer(
+                token,
+                Address::own(PRODUCER_ACCOUNT),
+                fuel_address(account, None),
+                Quantity::new(100 * PSI),
+                "".into(),
+                vec![],
+                0,
+                0,
+            )
+            .get()?;
+    }
+    let left = |chain: &Chain| -> Result<u64, Error> {
+        Ok(Wrapper::push_from(chain, PRODUCER_ACCOUNT)
+            .get_remaining()
+            .get()?
+            .value)
+    };
+    let before = left(&chain)?;
+    assert_eq!(
+        before,
+        MAX_ISSUED - TREASURY - PRODUCER_FUEL - ROOT_FUEL - ACCOUNTS_FUEL
     );
+
+    // NOBODY BUT A PRODUCER: not the account it would go to, not another.
+    for sender in [operator, carol] {
+        let refused =
+            Wrapper::push_from(&chain, sender).release(operator, Quantity::new(1000 * PSI));
+        assert!(
+            refused.trace.error_text().is_some_and(
+                |e| e.contains("only a producer releases what the genesis service holds")
+            ),
+            "{sender}: {:?}",
+            refused.trace.error_text()
+        );
+    }
+    assert_eq!(left(&chain)?, before);
+    assert_eq!(balance(&chain, token, operator), 0);
+
+    // A PRODUCER RELEASES: to an account that accepts PSI it is an ordinary
+    // payment, in its balance at once.
+    Tokens::push_from(&chain, operator).accept(token).get()?;
+    Tokens::push_from(&chain, operator)
+        .setState(token, tokens::STATE_ACCEPT)
+        .get()?;
+    Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
+        .release(operator, Quantity::new(1000 * PSI))
+        .get()?;
+    assert_eq!(balance(&chain, token, operator), 1000 * PSI);
+    assert_eq!(left(&chain)?, before - 1000 * PSI);
+
+    // Nothing is accepted FOR an account: to one that has not accepted PSI
+    // the payment waits, as any payment to it does, until its own two acts.
+    Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
+        .release(carol, Quantity::new(5 * PSI))
+        .get()?;
+    assert!(!accepted(&chain, token, carol));
     assert_eq!(balance(&chain, token, carol), 0);
-    // The 100 PSI wait for her, held by this service on the waiting terms:
-    // either party takes the whole of it, nobody a part.
     let held = waiting(&chain, token, carol);
     assert_eq!(held.len(), 1, "{held:?}");
     assert_eq!(
-        (held[0].trustee, held[0].beneficiary, held[0].kind),
-        (Wrapper::SERVICE, carol, KIND_PENDING)
+        (
+            held[0].trustee,
+            held[0].beneficiary,
+            held[0].kind,
+            held[0].amount
+        ),
+        (Wrapper::SERVICE, carol, KIND_PENDING, 5 * PSI)
     );
-    assert_eq!(held[0].amount, WELCOME_BALANCE);
-    assert_eq!(
-        held[0].terms,
-        tokens::TRUSTEE_WITHDRAWS | tokens::BENEFICIARY_WITHDRAWS | tokens::ALL_OR_NOTHING
-    );
-    let welcome = waiting_address(&held[0]);
-    // Her fuel is held by `vserver` for her, which needed no acceptance.
-    // (The price of a buffer moves a little with every block.)
-    let given = fuel(&chain, token, carol);
-    assert!(
-        given >= welcome_fuel * 9 / 10 && given <= welcome_fuel * 11 / 10,
-        "{given} {welcome_fuel}"
-    );
-    println!("a standard buffer of fuel at boot prices: {given} (1/10000 PSI)");
-    // The sponsor's fuel was topped back up before its own transaction was
-    // billed, and the funds for new accounts paid for all of it: the
-    // payment that waits has left what this service holds to fund accounts.
-    let sponsor_fuel = fuel(&chain, token, sponsor);
-    assert!(sponsor_fuel <= SPONSOR_FUEL && sponsor_fuel > SPONSOR_FUEL - 20 * PSI);
-    let after = Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
-        .get_remaining()
-        .get()?
-        .value;
-    assert!(before - after >= WELCOME_BALANCE + given);
-    assert!(before - after < WELCOME_BALANCE + given + 20 * PSI);
-
-    // SHE CAN ACT FROM HER FIRST MINUTE, without having accepted PSI: a
-    // transaction of hers goes through and her fuel pays for it.
-    Wrapper::push_from(&chain, carol).get_token().get()?;
-    let after_first = fuel(&chain, token, carol);
-    assert!(
-        after_first < given && after_first > 0,
-        "{after_first} {given}"
-    );
-    assert!(!accepted(&chain, token, carol));
-
-    // She cannot take the payment before she accepts PSI: a claim does not
-    // accept by itself. Nor has she anything to send.
-    let claim = |chain: &Chain| {
-        Tokens::push_from(chain, carol).transfer(
-            token,
-            welcome.clone(),
-            Address::own(carol),
-            Quantity::new(WELCOME_BALANCE),
-            "".into(),
-            vec![],
-            0,
-            0,
-        )
-    };
-    assert!(
-        claim(&chain)
-            .trace
-            .error_text()
-            .is_some_and(|e| e.contains("has not accepted this token")),
-        "a claim before the acceptance went through"
-    );
-    assert!(Tokens::push_from(&chain, carol)
+    Tokens::push_from(&chain, carol).accept(token).get()?;
+    Tokens::push_from(&chain, carol)
         .transfer(
             token,
+            waiting_address(&held[0]),
             Address::own(carol),
-            Address::own(PRODUCER_ACCOUNT),
-            Quantity::new(PSI),
+            Quantity::new(5 * PSI),
             "".into(),
             vec![],
             0,
-            0
+            0,
         )
-        .trace
-        .error
-        .is_some());
-    assert_eq!(waiting(&chain, token, carol).len(), 1);
+        .get()?;
+    assert_eq!(balance(&chain, token, carol), 5 * PSI);
+    assert_eq!(left(&chain)?, before - 1005 * PSI);
 
-    // HER OWN TWO ACTS: she accepts PSI, and still holds none; she claims
-    // the payment, and holds 100. Nothing waits any more.
-    Tokens::push_from(&chain, carol).accept(token).get()?;
-    assert!(accepted(&chain, token, carol));
-    assert_eq!(balance(&chain, token, carol), 0);
-    claim(&chain).get()?;
-    assert_eq!(balance(&chain, token, carol), WELCOME_BALANCE);
-    assert!(waiting(&chain, token, carol).is_empty());
-    // The claim moved nothing of what is left to fund accounts.
-    assert_eq!(
-        Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
-            .get_remaining()
-            .get()?
-            .value,
-        after
-    );
+    // Not more than is held, not nothing, and not to an account that is none.
+    for (to, amount, why) in [
+        (operator, MAX_ISSUED, "more than the genesis service holds"),
+        (operator, 0, "nothing to release"),
+        (account!("nosuchacct"), PSI, "no such account"),
+    ] {
+        let refused =
+            Wrapper::push_from(&chain, PRODUCER_ACCOUNT).release(to, Quantity::new(amount));
+        assert!(
+            refused.trace.error_text().is_some_and(|e| e.contains(why)),
+            "{why}: {:?}",
+            refused.trace.error_text()
+        );
+    }
+    assert_eq!(left(&chain)?, before - 1005 * PSI);
 
     // THE NETWORK TOKEN'S ISSUER (this service) HAS GIVEN UP BOTH RIGHTS:
     // the token says so, for good, and nobody freezes an address of it.
@@ -372,7 +330,7 @@ fn a_new_account_is_funded_and_can_act(chain: Chain) -> Result<(), Error> {
     for (who, address) in [
         (PRODUCER_ACCOUNT, Address::own(account!("vserver"))),
         (carol, fuel_address(carol, None)),
-        (sponsor, Address::own(carol)),
+        (operator, Address::own(carol)),
     ] {
         assert!(Tokens::push_from(&chain, who)
             .freeze(token, address, true)
@@ -380,47 +338,6 @@ fn a_new_account_is_funded_and_can_act(chain: Chain) -> Result<(), Error> {
             .error
             .is_some());
     }
-
-    // Carol pays the producer one PSI: it lands (the producer accepts PSI),
-    // and her fuel pays for the transaction.
-    Tokens::push_from(&chain, carol)
-        .transfer(
-            token,
-            Address::own(carol),
-            Address::own(PRODUCER_ACCOUNT),
-            Quantity::new(PSI),
-            "".into(),
-            vec![],
-            0,
-            0,
-        )
-        .get()?;
-    assert_eq!(balance(&chain, token, carol), WELCOME_BALANCE - PSI);
-    let carol_fuel = fuel(&chain, token, carol);
-    assert!(carol_fuel < after_first && carol_fuel > 0, "{carol_fuel}");
-
-    // A SECOND WELCOME is as it was: `welcome` is paid each time a sponsor
-    // asks (the sign-up asks once, in the transaction that creates the
-    // account). It waits too, although she now accepts PSI: nothing of a
-    // welcome lands by itself.
-    Tokens::push_from(&chain, carol)
-        .setState(token, tokens::STATE_ACCEPT)
-        .get()?;
-    Wrapper::push_from(&chain, sponsor).welcome(carol).get()?;
-    assert_eq!(balance(&chain, token, carol), WELCOME_BALANCE - PSI);
-    let again = waiting(&chain, token, carol);
-    assert_eq!(again.len(), 1);
-    assert_eq!(again[0].amount, WELCOME_BALANCE);
-
-    // A sponsor that is no longer one funds nobody.
-    Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
-        .set_sponsor(sponsor, false)
-        .get()?;
-    assert!(Wrapper::push_from(&chain, sponsor)
-        .welcome(carol)
-        .trace
-        .error_text()
-        .is_some_and(|e| e.contains("only a sign-up sponsor funds new accounts")));
     Ok(())
 }
 

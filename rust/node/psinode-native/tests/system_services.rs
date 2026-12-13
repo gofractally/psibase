@@ -2823,12 +2823,17 @@ fn auth_sig_keys_and_the_states_of_an_account() {
                         NewAccountMode::RequireNew,
                     )),
                 ),
-                // alice makes the account, and is its recovery partner
+                // alice makes the account, and names herself its recovery partner
                 action(
                     "alice",
                     "auth-sig",
                     "newAccount",
-                    psio::to_pssz(&(account(USER), owner.spec(), active.spec())),
+                    psio::to_pssz(&(
+                        account(USER),
+                        owner.spec(),
+                        active.spec(),
+                        Some(account("alice")),
+                    )),
                 ),
                 action("transact", "transact", "finishBoot", Vec::new()),
             ],

@@ -217,6 +217,7 @@ mod service {
     /// `createAccount` for an account with an owner key and an active key,
     /// each with the sequence value it was derived with: the account a
     /// sign-up makes (`auth-sig::newAccount`). Called by an invite credential.
+    /// The new account's recovery partner is the account that made the invite.
     #[action]
     fn newAccount(account: AccountNumber, owner: KeySpec, active: KeySpec) {
         unimplemented!()
@@ -287,6 +288,13 @@ mod service {
 
     #[event(history)]
     pub fn updated(inviteId: u32, actor: AccountNumber, event: String) {
+        unimplemented!()
+    }
+
+    /// The invite `inviteId`, which `inviter` made, was used: it created
+    /// `account`. The inviter's to read (the query `consumed`).
+    #[event(history)]
+    pub fn consumed(inviteId: u32, inviter: AccountNumber, account: AccountNumber) {
         unimplemented!()
     }
 }

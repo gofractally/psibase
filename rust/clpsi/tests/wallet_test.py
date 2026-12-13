@@ -159,11 +159,20 @@ def boot():
     packages = ['--package-source', NODE + '/share/psibase/packages']
     psibase('install', *packages, '--local', '-y', 'XIndex', 'XEvents')
     psibase('install', *packages, '-y', 'Tokens')
-    # `prod` may have the accounts the command line makes funded as a
-    # sign-up is: fuel, and 100.0000 PSI that wait until the account accepts
-    # PSI and claims them (`User.claim_welcome`).
-    push([{'sender': 'prod', 'service': 'genesis', 'method': 'set_sponsor',
-           'data': {'account': 'prod', 'enabled': True}}])
+
+
+def welcome(name):
+    """Funds an account the command line made much as a sign-up's invite
+    funds one (gofractally/psibase#2532): fuel, from the treasury, and
+    100.0000 PSI that a producer releases from what genesis holds
+    (`genesis.release`). They wait, held by genesis, until the account
+    accepts PSI and claims them (`User.claim_welcome`)."""
+    push([{'sender': 'prod', 'service': 'tokens', 'method': 'transfer',
+           'data': {'token_id': 1, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': ''},
+                    'to': {'trustee': 'vserver', 'beneficiary': name, 'kind': 31, 'tag': ''},
+                    'amount': {'value': 1000000}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}},
+          {'sender': 'prod', 'service': 'genesis', 'method': 'release',
+           'data': {'to': name, 'amount': {'value': 1000000}}}])
 
 
 def stop():
@@ -256,7 +265,7 @@ class User:
         path = self.home + '/%s.pub' % self.name
         open(path, 'w').write(public.strip() + '\n')
         psibase('create', '-k', path, self.name)
-        push([{'sender': 'prod', 'service': 'genesis', 'method': 'welcome', 'data': {'account': self.name}}])
+        welcome(self.name)
         out = self.clpsi('login', self.name)
         check('signed in as ' + self.name in out, '%s signs in: the node gives a token' % self.name)
         self.claim_welcome()
@@ -264,7 +273,7 @@ class User:
     def claim_welcome(self):
         """THE ACCOUNT ACCEPTS PSI AND CLAIMS ITS WELCOME PAYMENT, through
         its own wallet (gofractally/psibase#2404): the sign-up accepts
-        nothing for an account, so the 100.0000 PSI `genesis.welcome` sends
+        nothing for an account, so the 100.0000 PSI `genesis.release` sends
         wait, held by genesis, and the account's own balance is 0 until it
         does this. The wallet's `accept` sends the acceptance of the token
         and the claim in one transaction. It then lets PSI land from now
@@ -1402,7 +1411,7 @@ def v2_key_types(alice):
     check('BEGIN PUBLIC KEY' in public, 'key import: a secp256k1 key in WIF is taken; its public key is given')
     open(kay.home + '/kay.pub', 'w').write(public.strip() + '\n')
     psibase('create', '-k', kay.home + '/kay.pub', 'kay')
-    push([{'sender': 'prod', 'service': 'genesis', 'method': 'welcome', 'data': {'account': 'kay'}}])
+    welcome('kay')
     out = kay.clpsi('login', 'kay')
     check('signed in as kay' in out, 'the node takes the sign-in it signed: the claim names the key as the account stores it')
     # (kay's own PSI: it accepts the token and claims the welcome payment.)
@@ -2214,7 +2223,7 @@ def c11_fuel(alice, bob):
         open(user.home + '/%s.pub' % name, 'w').write(public.strip() + '\n')
         psibase('create', '-k', user.home + '/%s.pub' % name, name)
         if welcome:
-            push([{'sender': 'prod', 'service': 'genesis', 'method': 'welcome', 'data': {'account': name}}])
+            welcome(name)
         user.clpsi('login', name)
         if welcome:
             # Its 100 PSI are its own once it has accepted PSI and claimed

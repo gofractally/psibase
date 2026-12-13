@@ -125,23 +125,20 @@ export function findCli(port) {
             },
         ]);
     };
-    let sponsorNamed = false;
     /**
-     * Funds an account that exists as a page sign-up is funded: a buffer
-     * of fuel, and 100.0000 of the network's token that WAIT for it, held
-     * by genesis (the sign-up accepts nothing for an account:
-     * gofractally/psibase#2404); and then gives it fuel for a script's
-     * worth of transactions. It has NO balance of its own after this: for
-     * an account that is to act (it has fuel) and not to pay. Once for an
-     * account: the welcome is paid each time it is asked for.
+     * Funds an account that exists much as a page sign-up is funded:
+     * 100.0000 of the network's token that WAIT for it (nothing is
+     * accepted for an account: gofractally/psibase#2404), and fuel for a
+     * script's worth of transactions. The payment is released by the
+     * producer from what genesis holds (`genesis.release`), so it waits
+     * held by genesis; a page sign-up's waits held by the invite service
+     * (gofractally/psibase#2532). It has NO balance of its own after this:
+     * for an account that is to act (it has fuel) and not to pay. Once for
+     * an account: the payment is made each time it is asked for.
      */
     cli.fund = (name) => {
         if (!cli.networkToken()) return;
-        if (!sponsorNamed) {
-            push([{ sender: "prod", service: "genesis", method: "set_sponsor", data: { account: "prod", enabled: true } }]);
-            sponsorNamed = true;
-        }
-        push([{ sender: "prod", service: "genesis", method: "welcome", data: { account: name } }]);
+        push([{ sender: "prod", service: "genesis", method: "release", data: { to: name, amount: { value: 1_000_000 } } }]);
         cli.fuel(name);
     };
     /**
