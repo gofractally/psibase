@@ -70,6 +70,8 @@ const kept: Record<string, Kept[]> = is("empty")
 
 const rows = (location: string): FileRow[] =>
     (kept[location] ?? []).map((f) => ({ ...f, alsoAt: Object.keys(kept).filter((other) => other !== location && kept[other].some((g) => g.cid === f.cid)) }));
+/** The room the person gave ChainMail in their own Files. */
+let appQuota = 2 * MB;
 /** The person said yes to the browser’s question: from then on this is the installed app. */
 let installedNow = false;
 const of = (id: string) => places.find((l) => l.id === id);
@@ -166,6 +168,11 @@ export const data: Data = {
     askForSpace: async (location, quotaBytes) => {
         await act("Your room was not changed: the host did not answer.");
         of(location)!.quotaBytes = quotaBytes;
+    },
+    appSpace: (app) => answer(() => ({ app, name: "ChainMail", quotaBytes: appQuota, usedBytes: 1.5 * MB, needBytes: Math.max(0, 1.5 * MB + 512 * KB - appQuota), what: "this attachment", pricePerMb: "0.42" }), { words: "Files could not read what ChainMail uses. Try again." }),
+    giveAppSpace: async (_app, quotaBytes) => {
+        await act("ChainMail's room was not changed: the network did not answer.");
+        appQuota = quotaBytes;
     },
     checkAgain: async (location) => {
         await wait(900);

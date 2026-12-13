@@ -110,6 +110,24 @@ export type MoreSpace = {
     prepaid: string;
 };
 
+/**
+ * AN APP'S ROOM IN THE PERSON'S OWN FILES, and what the app says it is short of. The other kind of "more space":
+ * here an app asks the PERSON for more of the person's room (ChainMail's way: it says how much more it needs and
+ * sends the person to Files, where alone a quota is changed). `MoreSpace` above is the person asking a HOST.
+ */
+export type AppSpace = {
+    app: string;
+    name: string;
+    /** What the person gave it, and what it uses of that. */
+    quotaBytes: number;
+    usedBytes: number;
+    /** How much more it says it needs, and for what ("this attachment"); 0 and "": it asked for nothing. */
+    needBytes: number;
+    what: string;
+    /** What keeping one more MB on the network costs the person now, in PSI. */
+    pricePerMb: string;
+};
+
 /** Where a content id is kept, among the person's own locations. */
 export type Found = { cid: string; name: string; size: number; at: string[] };
 
@@ -175,6 +193,10 @@ export interface Data {
     moreSpace(location: string): Promise<MoreSpace>;
     /** Asks the host for this much room from now on. One transaction when it costs more. */
     askForSpace(location: string, quotaBytes: number): Promise<void>;
+    /** An app's room in the person's own Files, and what it asked for. */
+    appSpace(app: string): Promise<AppSpace>;
+    /** Sets the room the person gives an app in their own Files: one transaction. Only Files' own page does this. */
+    giveAppSpace(app: string, quotaBytes: number): Promise<void>;
     /** Asks a place that did not answer, or did not prove itself, once more. */
     checkAgain(location: string): Promise<Location>;
     /** Forgets a host kept on this device only. */

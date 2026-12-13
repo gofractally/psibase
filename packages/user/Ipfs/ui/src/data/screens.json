@@ -1,31 +1,285 @@
 {
     "screens": [
-        { "id": "places", "title": "Where your files are (a phone's first screen)", "path": "#/", "scenarios": ["typical", "no-hosts", "host-down", "no-keys", "slow", "error"] },
-        { "id": "host", "title": "A host: files, state, room", "path": "#/at/host:psiber.psinet.example", "scenarios": ["typical", "empty", "quota-full", "transfers", "slow", "error"] },
-        { "id": "device", "title": "This device", "path": "#/at/device", "light": "all", "scenarios": ["typical", "safari-tab", "tab-no-prompt", "tab-has-app", "persisted", "installed", "empty"] },
-        { "id": "device-install", "title": "This device: Install pressed (the dock answers)", "path": "#/at/device", "light": "all", "install": {"typical": "prompt", "safari-tab": "howto", "tab-no-prompt": "howto", "tab-has-app": "installed"}, "scenarios": ["typical", "safari-tab", "tab-no-prompt", "tab-has-app"] },
-        { "id": "network", "title": "The network", "path": "#/at/network", "scenarios": ["typical", "open-mirror"], "light": "all" },
-        { "id": "upload-net-open", "title": "The network, uploading not sealed", "path": "#/at/network?seal=0", "light": "all", "scenarios": ["typical", "open-mirror"] },
-        { "id": "upload-host-open", "title": "A host, uploading not sealed", "path": "#/at/host:psiber.psinet.example?seal=0", "light": "all", "scenarios": ["typical"] },
-        { "id": "ipfs", "title": "By content id", "path": "#/at/ipfs?cid=bafy…m7e", "scenarios": ["typical", "empty"] },
-        { "id": "file", "title": "A file at a host: only you · sealed", "path": "#/at/host:psiber.psinet.example?sheet=file&pick=holiday.mov", "scenarios": ["typical"], "light": "all" },
-        { "id": "file-host-open", "title": "A file at a host: only you · not sealed (Seal offered)", "path": "#/at/host:psiber.psinet.example?sheet=file&pick=talk-slides.pdf", "light": "all", "scenarios": ["typical"] },
-        { "id": "file-host-readers", "title": "A file at a host: listed readers · not sealed", "path": "#/at/host:psiber.psinet.example?sheet=file&pick=club-minutes.pdf", "light": "all", "scenarios": ["typical"] },
-        { "id": "file-host-signed-in", "title": "A file at a host: anyone signed in · not sealed", "path": "#/at/host:psiber.psinet.example?sheet=file&pick=handbook.pdf", "light": "all", "scenarios": ["typical"] },
-        { "id": "file-host-public", "title": "A file at a host: public", "path": "#/at/host:psiber.psinet.example?sheet=file&pick=press-kit.zip", "light": "all", "scenarios": ["typical"] },
-        { "id": "file-net-sealed", "title": "A file on the network: only you · sealed", "path": "#/at/network?sheet=file&pick=journal.md", "light": "all", "scenarios": ["typical", "open-mirror"] },
-        { "id": "file-net-open", "title": "A file on the network: only you · not sealed (Seal offered)", "path": "#/at/network?sheet=file&pick=notes.md", "light": "all", "scenarios": ["typical", "open-mirror"] },
-        { "id": "file-net-readers", "title": "A file on the network: listed readers · not sealed", "path": "#/at/network?sheet=file&pick=club-minutes.pdf", "light": "all", "scenarios": ["typical", "open-mirror"] },
-        { "id": "file-net-signed-in", "title": "A file on the network: anyone signed in · not sealed", "path": "#/at/network?sheet=file&pick=handbook.pdf", "light": "all", "scenarios": ["typical", "open-mirror"] },
-        { "id": "file-net-public", "title": "A file on the network: public", "path": "#/at/network?sheet=file&pick=avatar.png", "light": "all", "scenarios": ["typical", "open-mirror"] },
-        { "id": "file-device", "title": "A file on this device", "path": "#/at/device?sheet=file&pick=notes.md", "light": "all", "scenarios": ["typical"] },
-        { "id": "copy", "title": "Copy to…", "path": "#/at/host:psiber.psinet.example?sheet=copy&pick=holiday.mov", "scenarios": ["typical", "host-down"] },
-        { "id": "copy-open", "title": "Copy to…, the copy not sealed: what each place could read", "path": "#/at/host:psiber.psinet.example?sheet=copy&pick=holiday.mov&seal=0", "light": "all", "scenarios": ["typical", "open-mirror"] },
-        { "id": "move", "title": "Move to…", "path": "#/at/device?sheet=move&pick=scan-passport.pdf", "scenarios": ["typical"] },
-        { "id": "space", "title": "No room: asks for more space", "path": "#/at/host:psiber.psinet.example?sheet=space", "scenarios": ["quota-full", "error"] },
-        { "id": "unreachable", "title": "A host that does not answer", "path": "#/at/host:nordhost.example", "scenarios": ["host-down"] },
-        { "id": "outside", "title": "Outside host: not allowed yet", "path": "#/at/host:kumo.example", "scenarios": ["typical"] },
-        { "id": "outside-ask", "title": "Outside host: Home asks", "path": "#/at/host:kumo.example", "ask": "kumo.example", "scenarios": ["typical"] },
-        { "id": "not-verified", "title": "A host that is not verified", "path": "#/at/host:attic.example", "scenarios": ["typical"] }
+        {
+            "id": "places",
+            "title": "Where your files are (a phone's first screen)",
+            "path": "#/",
+            "scenarios": [
+                "typical",
+                "no-hosts",
+                "host-down",
+                "no-keys",
+                "slow",
+                "error"
+            ]
+        },
+        {
+            "id": "host",
+            "title": "A host: files, state, room",
+            "path": "#/at/host:psiber.psinet.example",
+            "scenarios": [
+                "typical",
+                "empty",
+                "quota-full",
+                "transfers",
+                "slow",
+                "error"
+            ]
+        },
+        {
+            "id": "device",
+            "title": "This device",
+            "path": "#/at/device",
+            "light": "all",
+            "scenarios": [
+                "typical",
+                "safari-tab",
+                "tab-no-prompt",
+                "tab-has-app",
+                "persisted",
+                "installed",
+                "empty"
+            ]
+        },
+        {
+            "id": "device-install",
+            "title": "This device: Install pressed (the dock answers)",
+            "path": "#/at/device",
+            "light": "all",
+            "install": {
+                "typical": "prompt",
+                "safari-tab": "howto",
+                "tab-no-prompt": "howto",
+                "tab-has-app": "installed"
+            },
+            "scenarios": [
+                "typical",
+                "safari-tab",
+                "tab-no-prompt",
+                "tab-has-app"
+            ]
+        },
+        {
+            "id": "network",
+            "title": "The network",
+            "path": "#/at/network",
+            "scenarios": [
+                "typical",
+                "open-mirror"
+            ],
+            "light": "all"
+        },
+        {
+            "id": "upload-net-open",
+            "title": "The network, uploading not sealed",
+            "path": "#/at/network?seal=0",
+            "light": "all",
+            "scenarios": [
+                "typical",
+                "open-mirror"
+            ]
+        },
+        {
+            "id": "upload-host-open",
+            "title": "A host, uploading not sealed",
+            "path": "#/at/host:psiber.psinet.example?seal=0",
+            "light": "all",
+            "scenarios": [
+                "typical"
+            ]
+        },
+        {
+            "id": "ipfs",
+            "title": "By content id",
+            "path": "#/at/ipfs?cid=bafy…m7e",
+            "scenarios": [
+                "typical",
+                "empty"
+            ]
+        },
+        {
+            "id": "file",
+            "title": "A file at a host: only you · sealed",
+            "path": "#/at/host:psiber.psinet.example?sheet=file&pick=holiday.mov",
+            "scenarios": [
+                "typical"
+            ],
+            "light": "all"
+        },
+        {
+            "id": "file-host-open",
+            "title": "A file at a host: only you · not sealed (Seal offered)",
+            "path": "#/at/host:psiber.psinet.example?sheet=file&pick=talk-slides.pdf",
+            "light": "all",
+            "scenarios": [
+                "typical"
+            ]
+        },
+        {
+            "id": "file-host-readers",
+            "title": "A file at a host: listed readers · not sealed",
+            "path": "#/at/host:psiber.psinet.example?sheet=file&pick=club-minutes.pdf",
+            "light": "all",
+            "scenarios": [
+                "typical"
+            ]
+        },
+        {
+            "id": "file-host-signed-in",
+            "title": "A file at a host: anyone signed in · not sealed",
+            "path": "#/at/host:psiber.psinet.example?sheet=file&pick=handbook.pdf",
+            "light": "all",
+            "scenarios": [
+                "typical"
+            ]
+        },
+        {
+            "id": "file-host-public",
+            "title": "A file at a host: public",
+            "path": "#/at/host:psiber.psinet.example?sheet=file&pick=press-kit.zip",
+            "light": "all",
+            "scenarios": [
+                "typical"
+            ]
+        },
+        {
+            "id": "file-net-sealed",
+            "title": "A file on the network: only you · sealed",
+            "path": "#/at/network?sheet=file&pick=journal.md",
+            "light": "all",
+            "scenarios": [
+                "typical",
+                "open-mirror"
+            ]
+        },
+        {
+            "id": "file-net-open",
+            "title": "A file on the network: only you · not sealed (Seal offered)",
+            "path": "#/at/network?sheet=file&pick=notes.md",
+            "light": "all",
+            "scenarios": [
+                "typical",
+                "open-mirror"
+            ]
+        },
+        {
+            "id": "file-net-readers",
+            "title": "A file on the network: listed readers · not sealed",
+            "path": "#/at/network?sheet=file&pick=club-minutes.pdf",
+            "light": "all",
+            "scenarios": [
+                "typical",
+                "open-mirror"
+            ]
+        },
+        {
+            "id": "file-net-signed-in",
+            "title": "A file on the network: anyone signed in · not sealed",
+            "path": "#/at/network?sheet=file&pick=handbook.pdf",
+            "light": "all",
+            "scenarios": [
+                "typical",
+                "open-mirror"
+            ]
+        },
+        {
+            "id": "file-net-public",
+            "title": "A file on the network: public",
+            "path": "#/at/network?sheet=file&pick=avatar.png",
+            "light": "all",
+            "scenarios": [
+                "typical",
+                "open-mirror"
+            ]
+        },
+        {
+            "id": "file-device",
+            "title": "A file on this device",
+            "path": "#/at/device?sheet=file&pick=notes.md",
+            "light": "all",
+            "scenarios": [
+                "typical"
+            ]
+        },
+        {
+            "id": "copy",
+            "title": "Copy to…",
+            "path": "#/at/host:psiber.psinet.example?sheet=copy&pick=holiday.mov",
+            "scenarios": [
+                "typical",
+                "host-down"
+            ]
+        },
+        {
+            "id": "copy-open",
+            "title": "Copy to…, the copy not sealed: what each place could read",
+            "path": "#/at/host:psiber.psinet.example?sheet=copy&pick=holiday.mov&seal=0",
+            "light": "all",
+            "scenarios": [
+                "typical",
+                "open-mirror"
+            ]
+        },
+        {
+            "id": "move",
+            "title": "Move to…",
+            "path": "#/at/device?sheet=move&pick=scan-passport.pdf",
+            "scenarios": [
+                "typical"
+            ]
+        },
+        {
+            "id": "space",
+            "title": "More space, kind 1: you ask a host for more room",
+            "path": "#/at/host:psiber.psinet.example?sheet=space",
+            "scenarios": [
+                "quota-full",
+                "error"
+            ],
+            "light": "all"
+        },
+        {
+            "id": "app-space",
+            "title": "More space, kind 2: an app asks you for more of your own space",
+            "path": "#/at/network?sheet=app-space&app=mail",
+            "light": "all",
+            "scenarios": [
+                "typical",
+                "error"
+            ]
+        },
+        {
+            "id": "unreachable",
+            "title": "A host that does not answer",
+            "path": "#/at/host:nordhost.example",
+            "scenarios": [
+                "host-down"
+            ]
+        },
+        {
+            "id": "outside",
+            "title": "Outside host: not allowed yet",
+            "path": "#/at/host:kumo.example",
+            "scenarios": [
+                "typical"
+            ]
+        },
+        {
+            "id": "outside-ask",
+            "title": "Outside host: Home asks",
+            "path": "#/at/host:kumo.example",
+            "ask": "kumo.example",
+            "scenarios": [
+                "typical"
+            ]
+        },
+        {
+            "id": "not-verified",
+            "title": "A host that is not verified",
+            "path": "#/at/host:attic.example",
+            "scenarios": [
+                "typical"
+            ]
+        }
     ]
 }

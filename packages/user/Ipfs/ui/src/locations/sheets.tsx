@@ -202,7 +202,80 @@ export const FileSheet = ({ file, at, places, shut, act }: { file: FileRow; at: 
     );
 };
 
-/** A host has no room left: what more costs, and asking for it. */
+/** Which of the two kinds of "more space" a sheet is, said over its title so that they are never taken for each other. */
+const Kind = ({ children }: { children: string }) => <p className="text-muted-foreground text-xs font-medium tracking-wide uppercase">{children}</p>;
+
+/**
+ * AN APP ASKS YOU FOR MORE OF YOUR SPACE: the app keeps its files in the person's own Files, inside the room the
+ * person gave it, and it is short. It said how much more it needs and sent the person here: only Files changes
+ * that room. (Not to be taken for `SpaceSheet`, where the person asks a host.)
+ */
+export const AppSpaceSheet = ({ app, network, shut }: { app: string; network: string; shut: () => void }) => {
+    const client = useQueryClient();
+    const asked = useQuery({ queryKey: ["app-space", app], queryFn: () => data.appSpace(app) });
+    const [chosen, setChosen] = useState<number | null>(null);
+    const give = useMutation({ mutationFn: (quota: number) => data.giveAppSpace(app, quota), onSuccess: () => client.invalidateQueries({ queryKey: ["app-space", app] }) });
+    const a = asked.data;
+    const MB = 2 ** 20;
+    // (What is needed, rounded up to whole MB, then twice and four times that.)
+    const least = a ? Math.ceil((a.usedBytes + a.needBytes) / MB) * MB : 0;
+    const choices = [least, least * 2, least * 4];
+    const pick = chosen ?? least;
+    return (
+        <Dialog open onOpenChange={(now) => !now && shut()}>
+            <DialogContent>
+                <DialogHeader>
+                    <Kind>An app asks you · your own space</Kind>
+                    <DialogTitle>{a ? (give.isSuccess ? `${a.name} now has ${size(a.quotaBytes)}` : `${a.name} asks for more of your space`) : "An app asks for more of your space"}</DialogTitle>
+                    {a && (
+                        <DialogDescription>
+                            {give.isSuccess
+                                ? `Go back to ${a.name} and add ${a.what} again.`
+                                : `${a.name} keeps its files in your own Files on ${network}, inside the room you gave it: it uses ${size(a.usedBytes)} of ${size(a.quotaBytes)}. It needs ${size(a.needBytes)} more to keep ${a.what}.`}
+                        </DialogDescription>
+                    )}
+                </DialogHeader>
+                {asked.isPending ? (
+                    <Skeleton className="h-36 rounded-xl" />
+                ) : asked.isError ? (
+                    <p role="alert" className="text-destructive text-sm">
+                        {why(asked.error)}{" "}
+                        <button className="underline" onClick={() => asked.refetch()}>
+                            Try again
+                        </button>
+                    </p>
+                ) : give.isSuccess ? null : (
+                    <>
+                        <div role="radiogroup" aria-label={`Room for ${asked.data.name}`} className="grid gap-2">
+                            {choices.map((quota, i) => (
+                                <button key={quota} role="radio" aria-checked={pick === quota} onClick={() => setChosen(quota)} className={cn("hover:bg-muted flex min-h-11 items-center justify-between gap-3 rounded-xl border p-3 text-left", pick === quota && "border-primary bg-muted")}>
+                                    <b>{size(quota)}</b>
+                                    <span className="text-muted-foreground text-sm">{i === 0 ? "what it needs now" : "room to spare"}</span>
+                                </button>
+                            ))}
+                        </div>
+                        <p className="text-muted-foreground text-sm">
+                            This is a limit on what {asked.data.name} may keep for you, not a payment. You pay for what is kept, as it is kept: {asked.data.pricePerMb} PSI to keep 1 MB on {network} now. No host is asked: this is your own room.
+                        </p>
+                    </>
+                )}
+                {give.isError && <p className="text-destructive text-sm">{why(give.error)}</p>}
+                <DialogFooter>
+                    <Button variant="ghost" size="lg" className={tall} onClick={shut}>
+                        {give.isSuccess ? "Done" : "Not now"}
+                    </Button>
+                    {a && !give.isSuccess && (
+                        <Button size="lg" className={tall} disabled={give.isPending} onClick={() => give.mutate(pick)}>
+                            Give {a.name} {size(pick)}
+                        </Button>
+                    )}
+                </DialogFooter>
+            </DialogContent>
+        </Dialog>
+    );
+};
+
+/** YOU ASK A HOST FOR MORE ROOM: a host has no room left for the person; what more costs there, and asking for it. */
 export const SpaceSheet = ({ at, shut }: { at: Location; shut: () => void }) => {
     const client = useQueryClient();
     const offer = useQuery({ queryKey: ["more-space", at.id], queryFn: () => data.moreSpace(at.id) });
@@ -212,6 +285,7 @@ export const SpaceSheet = ({ at, shut }: { at: Location; shut: () => void }) => 
         <Dialog open onOpenChange={(now) => !now && shut()}>
             <DialogContent>
                 <DialogHeader>
+                    <Kind>You ask a host · the host's space</Kind>
                     <DialogTitle>{at.title} has no room left for you</DialogTitle>
                     <DialogDescription>
                         You keep {size(at.usedBytes)} of the {size(at.quotaBytes)} you have there. Ask {at.title} for more, or make room: delete files there, or move some to another place.

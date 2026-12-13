@@ -13,7 +13,7 @@ import { Button } from "@shared/shadcn/ui/button";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
 
 import { go, useRoute } from "./route";
-import { FileSheet, PlaceIcon, SendSheet, SpaceSheet, useTrust } from "./sheets";
+import { AppSpaceSheet, FileSheet, PlaceIcon, SendSheet, SpaceSheet, useTrust } from "./sheets";
 import { about, ago, chip, networkWords, room, secrecy, size, usable, why } from "./words";
 
 const tall = "narrow:h-11 narrow:px-4";
@@ -263,7 +263,7 @@ const Row = ({ file, at, places, picked, pick, open, dim }: { file: FileRow; at:
 );
 
 /** One place: how it stands, what is in it, and what can be done there. */
-const Pane = ({ at, places, sheet, pick: picked0, sealFirst, transfers }: { at: Location; places: Location[]; sheet: string | null; pick: string | null; /** Whether "Seal" starts ticked (it does, unless the address says `seal=0`). */ sealFirst: boolean; transfers: Transfer[] }) => {
+const Pane = ({ at, places, sheet, pick: picked0, sealFirst, appAsking, transfers }: { at: Location; /** The app whose "more space" is asked about (`app=<account>` of the address). */ appAsking: string | null; places: Location[]; sheet: string | null; pick: string | null; /** Whether "Seal" starts ticked (it does, unless the address says `seal=0`). */ sealFirst: boolean; transfers: Transfer[] }) => {
     const client = useQueryClient();
     const files = useQuery({ queryKey: ["files", at.id], queryFn: () => data.files(at.id), enabled: at.kind !== "ipfs" && at.state !== "not-verified" && at.state !== "needs-approval" });
     const [picked, setPicked] = useState<Set<string>>(new Set(picked0 ? [picked0] : []));
@@ -448,6 +448,7 @@ const Pane = ({ at, places, sheet, pick: picked0, sealFirst, transfers }: { at: 
                 <FileSheet file={open} at={at} places={places} shut={shut} act={(what) => (what === "delete" ? (shut(), remove.mutate()) : go(`${here}?sheet=${what}`))} />
             )}
             {sheet === "space" && <SpaceSheet at={at} shut={shut} />}
+            {sheet === "app-space" && appAsking && <AppSpaceSheet app={appAsking} network={places.find((l) => l.kind === "network")?.title ?? "the network"} shut={shut} />}
         </section>
     );
 };
@@ -479,7 +480,7 @@ export const Locations = () => {
                 <Places places={places} at={at.id} opened={!!asked} />
             </nav>
             <div className={cn("flex min-w-0 flex-1", !asked && "narrow:hidden")}>
-                <Pane key={at.id} at={at} places={places} sheet={route.asked.get("sheet")} pick={route.asked.get("pick")} sealFirst={route.asked.get("seal") !== "0"} transfers={transfers} />
+                <Pane key={at.id} at={at} places={places} sheet={route.asked.get("sheet")} pick={route.asked.get("pick")} sealFirst={route.asked.get("seal") !== "0"} appAsking={route.asked.get("app")} transfers={transfers} />
             </div>
         </div>
     );
