@@ -8,6 +8,9 @@
 //! (`$PSINODE_CPP_BUILD/share/psibase/packages`); without them the tests
 //! print SKIPPED, and under `PSINODE_REQUIRE=1` they fail.
 
+#[path = "common/spawn.rs"]
+mod spawn;
+
 use psinode_http::tls::rustls;
 use psinode_http::tls::rustls::pki_types::pem::PemObject;
 use psinode_http::tls::rustls::pki_types::{CertificateDer, ServerName};
@@ -53,7 +56,8 @@ fn install(name: &str) -> Option<(tempfile::TempDir, PathBuf)> {
 }
 
 fn node(dir: &Path, binary: &Path, args: &[&str]) -> Child {
-    Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .current_dir(dir)
         .arg("db")
         .args(["--host", "psibase.localhost"])
@@ -65,9 +69,8 @@ fn node(dir: &Path, binary: &Path, args: &[&str]) -> Child {
         .env("PSIBASE_ADMIN_ENROLL_PASSWORD", ENROL_PASSWORD)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap()
+        .stderr(Stdio::piped());
+    spawn::spawn(&mut command)
 }
 
 /// The node's log to its end, killing the node after `limit`.

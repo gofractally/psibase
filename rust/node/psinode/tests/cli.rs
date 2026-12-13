@@ -7,6 +7,9 @@
 //!
 //! Nothing here needs a C++ node, a peer or a capture.
 
+#[path = "common/spawn.rs"]
+mod spawn;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -49,12 +52,8 @@ impl Drop for Scratch {
 
 /// Runs a command to its end, killing it after `limit`.
 fn finish(mut command: Command, limit: Duration) -> (Option<i32>, String, String) {
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = spawn::spawn(&mut command);
     let started = Instant::now();
     loop {
         if child.try_wait().unwrap().is_some() {
@@ -225,7 +224,7 @@ fn a_node_started_on_the_stock_config() {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        command.spawn().unwrap()
+        spawn::spawn(&mut command)
     };
     // (A failed wait leaves the child to end by itself: it is given a
     // block to stop at.)

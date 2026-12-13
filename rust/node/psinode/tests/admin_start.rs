@@ -17,6 +17,9 @@
 //! x-admin without them) and asserts what that x-admin does. Under
 //! `PSINODE_REQUIRE_ADMIN_RULES=1` an old package fails the test.
 
+#[path = "common/spawn.rs"]
+mod spawn;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -75,12 +78,8 @@ fn start(dir: &Path, binary: &Path, db: &str, listen: &[&str], password: Option<
     if let Some(password) = password {
         command.env(VARIABLE, password);
     }
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let mut child = spawn::spawn(&mut command);
     let stderr = child.stderr.take().unwrap();
     let (tx, lines) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
