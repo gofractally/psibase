@@ -202,8 +202,11 @@ not a year.
 
 **Who pays for a read** (`XFILES.md`, "Who may read a file"): a public
 file's owner, for everybody's reads; at the two other levels the reader
-(our reading; one line to flip). Files at those two levels are kept
-unsealed: the host can read them.
+(our reading; one line to flip). The read level and sealed/unsealed are
+stated separately in the UI. Files shared at any level are not encrypted:
+a conforming host discloses them only to who the owner said, but a host
+running modified software could read them, and what is open to mirror may
+leak (`XFILES.md`).
 
 **The relay** is accounted per account under the app whose session asked
 for the credential: `home` when the dock holds the session and hands

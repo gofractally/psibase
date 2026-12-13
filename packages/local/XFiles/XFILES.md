@@ -228,11 +228,18 @@ nothing.
   left → 429 `over-allowance`, for every reader: that is the owner's
   exposure and the owner's to mend.
 
-**What levels 2 and 3 are in v1: kept unsealed and guarded by the host.
-THE HOST CAN READ SUCH A FILE**, as it can a public one; it answers it only
-to who the owner said. A page that lets a person share a file with a list
-or with everyone signed in says so at that moment: "The host can read this
-file. Only the people you choose can fetch it." A page refuses to open a SEALED file to anybody
+**The read level and sealing are two separate things, and a page states
+them separately.** The level says who the host answers; sealed or not says
+who could read the bytes. In v1 a file shared at any level is NOT SEALED
+(not encrypted). The owner's words for such a file: "files are not
+encrypted, the host can read it if they run modified software. Conforming
+software does not disclose... If the network is open for anyone to mirror
+then the data may leak". So: a conforming host answers an unsealed file
+only to who the owner said, but nothing in the bytes stops the host (or,
+for a file kept on the network, its node operators and anyone allowed to
+mirror it) from reading it. A page that lets a person share a file says
+both at that moment: who may fetch it (the level), and that it is not
+encrypted and the host could read it. A page refuses to open a SEALED file to anybody
 else (they could not open it). Sealing a file to each listed reader (its
 content key boxed to each reader's own key, with `seal_keys`) needs nothing
 new from the host, only from clients, and is reserved as `sealed-readers`.
