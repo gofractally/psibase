@@ -4,14 +4,14 @@
 //! Four times a second the recorder copies the segments' meta through the
 //! engine's passive reader (no lock a writer takes) and writes down what
 //! changed since the frame before: a segment whose freed bytes or state
-//! moved, and the store's own counters. The file is binary and
-//! little-endian, with fixed-size parts, so that a reader does no parsing:
-//! it reads integers.
+//! moved, a segment that was read, and the store's own counters. The file is
+//! binary and little-endian, with fixed-size parts, so that a reader does no
+//! parsing: it reads integers.
 //!
 //! ```text
 //! file    = header frame*
 //! header  = "PSISEGT1"            8   magic
-//!           version: u32          4   1
+//!           version: u32          4   2 (1: see below)
 //!           interval_ms: u32      4   the time between frames, as asked
 //!           segment_bytes: u64    8   the size of a segment
 //!           started_ms: u64       8   Unix time of the recording's start
@@ -19,24 +19,53 @@
 //!           segments: u32         4   segments in the file now
 //!           changed: u32          4   entries that follow
 //!           store_bytes: u64      8
-//!           bytes_written: u64    8   total since the store was opened
+//!           bytes_written: u64    8   bytes synced, total since the store was opened
 //!           operations: u64       8   total since the store was opened
 //!           reclaimable: u64      8
 //!           reader_lag: u32       4   oldest read lock behind the recycle queue's end
 //!           recycled: u32         4   emptied segments in the recycle queue
 //!           sessions: u32         4
 //!           flags: u32            4   1 compactor running, 2 cannot grow, 4 key frame
+//!           heated: u32           4   heat entries that follow the entries
+//!           read_sessions: u32    4   sessions by what they were started for
+//!           write_sessions: u32   4
+//!           background_sessions: u32  4
+//!           user_read_bytes: u64  8   these twelve: totals since the store was opened
+//!           user_write_bytes: u64 8
+//!           allocated_bytes: u64  8   the advance of the allocation positions, all sessions
+//!           background_allocated_bytes: u64  8   the background sessions' part of it
+//!           sync_padding_bytes: u64  8  what syncs left unused of that advance
+//!           compactor_bytes_copied: u64  8
+//!           promoted_bytes: u64   8   moved by the read cache (total since the store was made)
+//!           read_samples: u64     8   reads that won the read cache's draw
+//!           hot_reads: u64        8   estimated reads of objects in pinned segments
+//!           hot_read_bytes: u64   8
+//!           cold_reads: u64       8   and in the others
+//!           cold_read_bytes: u64  8
+//!           cache_difficulty: u64 8   the read cache's difficulty now
 //!           entry*                    `changed` of them
+//!           heat*                     `heated` of them
 //! entry   = index: u32            4   the segment's place in the file
 //!           freed: u32            4   bytes freed in it
 //!           state: u32            4   the engine's segment flags
 //!           age: u64              8   the engine's virtual age
+//! heat    = index: u32            4   the segment's place in the file
+//!           reads: f64            8   estimated reads of its objects since the store was opened
 //! ```
 //!
-//! A key frame has every segment (so a reader can start there, and a torn
-//! tail costs at most what follows the last one); there is one at the
-//! start and then every [`KEY_EVERY`] frames. A frame that is cut short at
-//! the end of the file is not a frame.
+//! A key frame has every segment, and the reads of every segment that has
+//! any (so a reader can start there, and a torn tail costs at most what
+//! follows the last one); there is one at the start and then every
+//! [`KEY_EVERY`] frames. A frame that is cut short at the end of the file is
+//! not a frame.
+//!
+//! The counters are the engine's (`sal::session_io`): totals, of which two
+//! frames give a rate. The reads are estimates from the reads the read cache
+//! samples, and are of a segment's number: a segment that was emptied and
+//! given out again keeps counting from where it was.
+//!
+//! Version 1 had no `heated` and nothing after `flags` in a frame's fixed
+//! part, and no heat entries. It is still read: what it lacks reads as 0.
 
 // Two programs are made of this file (the recorder's and the simulator's)
 // and each uses a part of it.
@@ -45,9 +74,15 @@
 use std::io::{self, Read, Write};
 
 pub const MAGIC: &[u8; 8] = b"PSISEGT1";
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// A key frame every this many frames (a minute at four a second).
 pub const KEY_EVERY: u32 = 240;
+
+/// The fixed part of a frame in a recording of version 1, and of this one.
+const FIXED_V1: usize = 64;
+const FIXED: usize = 184;
+const ENTRY: usize = 20;
+const HEAT: usize = 12;
 
 pub const FLAG_COMPACTOR_RUNNING: u32 = 1;
 pub const FLAG_CANNOT_GROW: u32 = 2;
@@ -55,6 +90,7 @@ pub const FLAG_KEY_FRAME: u32 = 4;
 
 /// The engine's segment flags (`segment_meta::segment_flags`).
 pub const STATE_READ_ONLY: u32 = 1;
+pub const STATE_PINNED: u32 = 2;
 pub const STATE_ACTIVE: u32 = 4;
 pub const STATE_PENDING: u32 = 8;
 pub const STATE_FREE: u32 = 16;
@@ -80,7 +116,73 @@ pub struct Store {
     pub recycled: u32,
     pub sessions: u32,
     pub flags: u32,
+    pub read_sessions: u32,
+    pub write_sessions: u32,
+    pub background_sessions: u32,
+    pub io: Io,
 }
+
+/// The engine's I/O counters at a frame (`sal::StoreHealth`: `io`,
+/// `sync_padding_bytes`, `compactor_bytes_copied`, `read_cache.promoted_bytes`,
+/// `cache_difficulty`), in the order they are in a frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Io {
+    pub user_read_bytes: u64,
+    pub user_write_bytes: u64,
+    pub allocated_bytes: u64,
+    pub background_allocated_bytes: u64,
+    pub sync_padding_bytes: u64,
+    pub compactor_bytes_copied: u64,
+    pub promoted_bytes: u64,
+    pub read_samples: u64,
+    pub hot_reads: u64,
+    pub hot_read_bytes: u64,
+    pub cold_reads: u64,
+    pub cold_read_bytes: u64,
+    pub cache_difficulty: u64,
+}
+
+impl Io {
+    const WORDS: usize = 13;
+
+    fn words(&self) -> [u64; Io::WORDS] {
+        [
+            self.user_read_bytes,
+            self.user_write_bytes,
+            self.allocated_bytes,
+            self.background_allocated_bytes,
+            self.sync_padding_bytes,
+            self.compactor_bytes_copied,
+            self.promoted_bytes,
+            self.read_samples,
+            self.hot_reads,
+            self.hot_read_bytes,
+            self.cold_reads,
+            self.cold_read_bytes,
+            self.cache_difficulty,
+        ]
+    }
+
+    fn from_words(w: [u64; Io::WORDS]) -> Io {
+        Io {
+            user_read_bytes: w[0],
+            user_write_bytes: w[1],
+            allocated_bytes: w[2],
+            background_allocated_bytes: w[3],
+            sync_padding_bytes: w[4],
+            compactor_bytes_copied: w[5],
+            promoted_bytes: w[6],
+            read_samples: w[7],
+            hot_reads: w[8],
+            hot_read_bytes: w[9],
+            cold_reads: w[10],
+            cold_read_bytes: w[11],
+            cache_difficulty: w[12],
+        }
+    }
+}
+
+const _: () = assert!(FIXED == FIXED_V1 + 16 + Io::WORDS * 8);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Header {
@@ -93,6 +195,7 @@ pub struct Header {
 pub struct Writer<W: Write> {
     out: W,
     before: Vec<Segment>,
+    reads_before: Vec<f64>,
     frames: u32,
 }
 
@@ -106,13 +209,20 @@ impl<W: Write> Writer<W> {
         Ok(Writer {
             out,
             before: Vec::new(),
+            reads_before: Vec::new(),
             frames: 0,
         })
     }
 
-    /// One frame: what of `segments` differs from the frame before (all of
-    /// it, in a key frame).
-    pub fn frame(&mut self, mut store: Store, segments: &[Segment]) -> io::Result<()> {
+    /// One frame: what of `segments` and of their `reads` (a value for each
+    /// segment; a segment without one has none) differs from the frame
+    /// before, or all of it, in a key frame.
+    pub fn frame(
+        &mut self,
+        mut store: Store,
+        segments: &[Segment],
+        reads: &[f64],
+    ) -> io::Result<()> {
         let key = self.frames.is_multiple_of(KEY_EVERY);
         let changed: Vec<u32> = (0..segments.len() as u32)
             .filter(|&i| {
@@ -124,8 +234,19 @@ impl<W: Write> Writer<W> {
                     .is_none_or(|b| b.freed != now.freed || b.state != now.state)
             })
             .collect();
+        let read_of = |reads: &[f64], i: usize| reads.get(i).copied().unwrap_or(0.0);
+        let heated: Vec<u32> = (0..segments.len() as u32)
+            .filter(|&i| {
+                let now = read_of(reads, i as usize);
+                if key {
+                    now != 0.0
+                } else {
+                    now != read_of(&self.reads_before, i as usize)
+                }
+            })
+            .collect();
         store.flags = (store.flags & !FLAG_KEY_FRAME) | if key { FLAG_KEY_FRAME } else { 0 };
-        let mut frame = Vec::with_capacity(64 + changed.len() * 20);
+        let mut frame = Vec::with_capacity(FIXED + changed.len() * ENTRY + heated.len() * HEAT);
         frame.extend_from_slice(&store.time_ms.to_le_bytes());
         frame.extend_from_slice(&(segments.len() as u32).to_le_bytes());
         frame.extend_from_slice(&(changed.len() as u32).to_le_bytes());
@@ -142,9 +263,17 @@ impl<W: Write> Writer<W> {
             store.recycled,
             store.sessions,
             store.flags,
+            heated.len() as u32,
+            store.read_sessions,
+            store.write_sessions,
+            store.background_sessions,
         ] {
             frame.extend_from_slice(&value.to_le_bytes());
         }
+        for value in store.io.words() {
+            frame.extend_from_slice(&value.to_le_bytes());
+        }
+        debug_assert_eq!(frame.len(), FIXED);
         for index in changed {
             let segment = &segments[index as usize];
             frame.extend_from_slice(&index.to_le_bytes());
@@ -152,11 +281,18 @@ impl<W: Write> Writer<W> {
             frame.extend_from_slice(&segment.state.to_le_bytes());
             frame.extend_from_slice(&segment.age.to_le_bytes());
         }
+        for index in heated {
+            frame.extend_from_slice(&index.to_le_bytes());
+            frame.extend_from_slice(&read_of(reads, index as usize).to_le_bytes());
+        }
         // One write a frame: a frame is whole in the file or (at a crash)
         // cut short at its end, never interleaved.
         self.out.write_all(&frame)?;
         self.before.clear();
         self.before.extend_from_slice(segments);
+        self.reads_before.clear();
+        self.reads_before
+            .extend((0..segments.len()).map(|i| read_of(reads, i)));
         self.frames += 1;
         Ok(())
     }
@@ -170,22 +306,41 @@ impl<W: Write> Writer<W> {
 pub struct Reader<R: Read> {
     input: R,
     pub header: Header,
+    /// The recording's version (1 or 2).
+    pub version: u32,
     /// Every segment as of the last frame read.
     pub segments: Vec<Segment>,
     /// The places of the segments the last frame changed.
     pub changed: Vec<u32>,
+    /// Every segment's estimated reads since the store was opened, as of the
+    /// last frame read (all 0 in a recording of version 1).
+    pub reads: Vec<f64>,
 }
 
+/// `N` bytes, or `None` where the input ends before them.
 fn exact<R: Read, const N: usize>(input: &mut R) -> io::Result<Option<[u8; N]>> {
     let mut bytes = [0u8; N];
+    Ok(filled(input, &mut bytes)?.then_some(bytes))
+}
+
+/// Fills `bytes`; false where the input ends first.
+fn filled<R: Read>(input: &mut R, bytes: &mut [u8]) -> io::Result<bool> {
     let mut have = 0;
-    while have < N {
+    while have < bytes.len() {
         match input.read(&mut bytes[have..])? {
-            0 => return Ok(None),
+            0 => return Ok(false),
             n => have += n,
         }
     }
-    Ok(Some(bytes))
+    Ok(true)
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"))
+}
+
+fn u64_at(bytes: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight bytes"))
 }
 
 impl<R: Read> Reader<R> {
@@ -196,72 +351,93 @@ impl<R: Read> Reader<R> {
         if &head[..8] != MAGIC {
             return Err(bad("not a segment recording"));
         }
-        let u32_at =
-            |at: usize| u32::from_le_bytes(head[at..at + 4].try_into().expect("four bytes"));
-        let u64_at =
-            |at: usize| u64::from_le_bytes(head[at..at + 8].try_into().expect("eight bytes"));
-        if u32_at(8) != VERSION {
+        let version = u32_at(&head, 8);
+        if version != 1 && version != VERSION {
             return Err(bad("a segment recording of another version"));
         }
         let header = Header {
-            interval_ms: u32_at(12),
-            segment_bytes: u64_at(16),
-            started_ms: u64_at(24),
+            interval_ms: u32_at(&head, 12),
+            segment_bytes: u64_at(&head, 16),
+            started_ms: u64_at(&head, 24),
         };
         Ok(Reader {
             input,
             header,
+            version,
             segments: Vec::new(),
             changed: Vec::new(),
+            reads: Vec::new(),
         })
     }
 
     /// The next frame's store figures; `None` at the end (a frame cut
     /// short there is the end too).
     pub fn next_frame(&mut self) -> io::Result<Option<Store>> {
-        let Some(fixed) = exact::<_, 64>(&mut self.input)? else {
+        let mut fixed = [0u8; FIXED];
+        let size = if self.version == 1 { FIXED_V1 } else { FIXED };
+        // (what a version 1 frame does not have stays 0)
+        if !filled(&mut self.input, &mut fixed[..size])? {
             return Ok(None);
-        };
-        let u32_at =
-            |at: usize| u32::from_le_bytes(fixed[at..at + 4].try_into().expect("four bytes"));
-        let u64_at =
-            |at: usize| u64::from_le_bytes(fixed[at..at + 8].try_into().expect("eight bytes"));
-        let (count, changed) = (u32_at(8) as usize, u32_at(12) as usize);
+        }
+        let (count, changed) = (u32_at(&fixed, 8) as usize, u32_at(&fixed, 12) as usize);
+        let heated = u32_at(&fixed, 64) as usize;
+        let mut io_words = [0u64; Io::WORDS];
+        for (index, word) in io_words.iter_mut().enumerate() {
+            *word = u64_at(&fixed, 80 + index * 8);
+        }
         let store = Store {
-            time_ms: u64_at(0),
-            store_bytes: u64_at(16),
-            bytes_written: u64_at(24),
-            operations: u64_at(32),
-            reclaimable: u64_at(40),
-            reader_lag: u32_at(48),
-            recycled: u32_at(52),
-            sessions: u32_at(56),
-            flags: u32_at(60),
+            time_ms: u64_at(&fixed, 0),
+            store_bytes: u64_at(&fixed, 16),
+            bytes_written: u64_at(&fixed, 24),
+            operations: u64_at(&fixed, 32),
+            reclaimable: u64_at(&fixed, 40),
+            reader_lag: u32_at(&fixed, 48),
+            recycled: u32_at(&fixed, 52),
+            sessions: u32_at(&fixed, 56),
+            flags: u32_at(&fixed, 60),
+            read_sessions: u32_at(&fixed, 68),
+            write_sessions: u32_at(&fixed, 72),
+            background_sessions: u32_at(&fixed, 76),
+            io: Io::from_words(io_words),
         };
-        let mut entries = vec![0u8; changed * 20];
-        let mut have = 0;
-        while have < entries.len() {
-            match self.input.read(&mut entries[have..])? {
-                0 => return Ok(None),
-                n => have += n,
-            }
+        let outside = || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "an entry for a segment the frame does not have",
+            )
+        };
+        // A segment has at most one entry of each kind in a frame.
+        if changed > count || heated > count {
+            return Err(outside());
+        }
+        let mut entries = vec![0u8; changed * ENTRY + heated * HEAT];
+        if !filled(&mut self.input, &mut entries)? {
+            return Ok(None);
         }
         self.segments.resize(count, Segment::default());
+        self.reads.resize(count, 0.0);
+        if store.flags & FLAG_KEY_FRAME != 0 {
+            // A key frame says every segment that has reads.
+            self.reads.fill(0.0);
+        }
         self.changed.clear();
-        for entry in entries.as_chunks::<20>().0 {
-            let index = u32::from_le_bytes(entry[0..4].try_into().expect("four bytes"));
-            let Some(segment) = self.segments.get_mut(index as usize) else {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "an entry for a segment the frame does not have",
-                ));
-            };
+        let (entries, heats) = entries.split_at(changed * ENTRY);
+        for entry in entries.as_chunks::<ENTRY>().0 {
+            let index = u32_at(entry, 0);
+            let segment = self.segments.get_mut(index as usize).ok_or_else(outside)?;
             *segment = Segment {
-                freed: u32::from_le_bytes(entry[4..8].try_into().expect("four bytes")),
-                state: u32::from_le_bytes(entry[8..12].try_into().expect("four bytes")),
-                age: u64::from_le_bytes(entry[12..20].try_into().expect("eight bytes")),
+                freed: u32_at(entry, 4),
+                state: u32_at(entry, 8),
+                age: u64_at(entry, 12),
             };
             self.changed.push(index);
+        }
+        for heat in heats.as_chunks::<HEAT>().0 {
+            let reads = self
+                .reads
+                .get_mut(u32_at(heat, 0) as usize)
+                .ok_or_else(outside)?;
+            *reads = f64::from_bits(u64_at(heat, 4));
         }
         Ok(Some(store))
     }
@@ -270,9 +446,50 @@ impl<R: Read> Reader<R> {
 /// How often the recorder looks: four times a second.
 pub const INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// A frame's store figures from the engine's.
+pub fn store_of(health: &psinode_storage::StoreHealth, time_ms: u64) -> Store {
+    let mut flags = 0;
+    if health.compactor_running {
+        flags |= FLAG_COMPACTOR_RUNNING;
+    }
+    if health.cannot_grow {
+        flags |= FLAG_CANNOT_GROW;
+    }
+    Store {
+        time_ms,
+        store_bytes: health.store_bytes,
+        bytes_written: health.bytes_written,
+        operations: health.operations.iter().sum(),
+        reclaimable: health.reclaimable_bytes,
+        reader_lag: health.oldest_reader_lag,
+        recycled: health.recycled_queue_depth,
+        sessions: health.sessions,
+        flags,
+        read_sessions: health.read_sessions,
+        write_sessions: health.write_sessions,
+        background_sessions: health.background_sessions,
+        io: Io {
+            user_read_bytes: health.io.user_read_bytes,
+            user_write_bytes: health.io.user_write_bytes,
+            allocated_bytes: health.io.allocated_bytes,
+            background_allocated_bytes: health.io.background_allocated_bytes,
+            sync_padding_bytes: health.sync_padding_bytes,
+            compactor_bytes_copied: health.compactor_bytes_copied,
+            promoted_bytes: health.read_cache.promoted_bytes,
+            read_samples: health.io.read_samples,
+            hot_reads: health.io.hot_reads,
+            hot_read_bytes: health.io.hot_read_bytes,
+            cold_reads: health.io.cold_reads,
+            cold_read_bytes: health.io.cold_read_bytes,
+            cache_difficulty: health.cache_difficulty,
+        },
+    }
+}
+
 /// Records the store behind `reader` to `path` until the store is gone
 /// (the node stopped), on a thread of its own. A frame is one passive read
-/// of the store's header; nothing is asked of the node.
+/// of the store's header and of the sessions' counters; nothing is asked of
+/// the node.
 pub fn record(
     reader: psinode_storage::HealthReader,
     path: &std::path::Path,
@@ -297,6 +514,7 @@ pub fn record(
         .spawn(move || {
             let mut meta: Vec<psinode_storage::SegmentHealth> = Vec::new();
             let mut segments: Vec<Segment> = Vec::new();
+            let mut reads: Vec<f64> = Vec::new();
             let mut due = Instant::now();
             let mut frames = 0u32;
             while let Some(health) = reader.sample() {
@@ -310,26 +528,13 @@ pub fn record(
                     state: m.flags,
                     age: m.vage,
                 }));
-                let store = Store {
-                    time_ms: now_ms(),
-                    store_bytes: health.store_bytes,
-                    bytes_written: health.bytes_written,
-                    operations: health.operations.iter().sum(),
-                    reclaimable: health.reclaimable_bytes,
-                    reader_lag: health.oldest_reader_lag,
-                    recycled: health.recycled_queue_depth,
-                    sessions: health.sessions,
-                    flags: if health.compactor_running {
-                        FLAG_COMPACTOR_RUNNING
-                    } else {
-                        0
-                    } | if health.cannot_grow {
-                        FLAG_CANNOT_GROW
-                    } else {
-                        0
-                    },
-                };
-                if writer.frame(store, &segments).is_err() {
+                reads.clear();
+                reads.resize(read, 0.0);
+                reader.segment_reads(&mut reads);
+                if writer
+                    .frame(store_of(&health, now_ms()), &segments, &reads)
+                    .is_err()
+                {
                     break;
                 }
                 frames += 1;
@@ -380,28 +585,42 @@ mod tests {
             store_bytes: 3 << 25,
             bytes_written: time_ms * 2,
             flags: FLAG_COMPACTOR_RUNNING,
+            read_sessions: 2,
+            write_sessions: 1,
+            background_sessions: 3,
+            io: Io {
+                user_read_bytes: time_ms * 3,
+                cold_read_bytes: time_ms * 5,
+                cache_difficulty: u64::MAX - 7,
+                ..Default::default()
+            },
             ..Default::default()
         };
-        writer.frame(store(1000), &now).unwrap();
+        writer.frame(store(1000), &now, &[]).unwrap();
         let first = file_len(&writer);
         // Nothing changed: a frame of its fixed part only.
-        writer.frame(store(1250), &now).unwrap();
-        assert_eq!(file_len(&writer) - first, 64);
+        writer.frame(store(1250), &now, &[]).unwrap();
+        assert_eq!(file_len(&writer) - first, FIXED);
         // One segment's freed bytes, a new segment, and an age alone.
         now[1].freed = 500;
         now[0].age = 99;
         now.push(segment(0, STATE_ACTIVE));
-        writer.frame(store(1500), &now).unwrap();
-        assert_eq!(file_len(&writer) - first, 64 + 64 + 2 * 20);
+        writer.frame(store(1500), &now, &[]).unwrap();
+        assert_eq!(file_len(&writer) - first, FIXED + FIXED + 2 * ENTRY);
         drop(writer);
 
         let mut reader = Reader::new(file.as_slice()).unwrap();
-        assert_eq!(reader.header, header);
+        assert_eq!((reader.header, reader.version), (header, 2));
         let frame = reader.next_frame().unwrap().unwrap();
         assert_eq!(
             (frame.time_ms, frame.flags),
             (1000, FLAG_COMPACTOR_RUNNING | FLAG_KEY_FRAME)
         );
+        let said = Store {
+            flags: frame.flags,
+            ..store(1000)
+        };
+        assert_eq!(frame, said, "every figure of the store");
         assert_eq!(reader.changed, [0, 1, 2]);
         assert_eq!(reader.segments[1], segment(10, STATE_READ_ONLY));
         let frame = reader.next_frame().unwrap().unwrap();
@@ -409,6 +628,7 @@ mod tests {
             (frame.time_ms, frame.flags, frame.bytes_written),
             (1250, FLAG_COMPACTOR_RUNNING, 2500)
         );
+        assert_eq!(frame.io.user_read_bytes, 3750);
         assert!(reader.changed.is_empty());
         reader.next_frame().unwrap().unwrap();
         assert_eq!(reader.changed, [1, 3]);
@@ -418,6 +638,7 @@ mod tests {
             reader.segments[0].age, 7,
             "an age that moved alone is not written"
         );
+        assert_eq!(reader.reads, [0.0; 4]);
         assert!(reader.next_frame().unwrap().is_none());
 
         // A frame cut short at the end is not a frame; what came before is.
@@ -433,28 +654,105 @@ mod tests {
     }
 
     #[test]
+    fn the_reads_of_a_segment_are_written_when_they_move() {
+        let mut file = Vec::new();
+        let header = Header {
+            interval_ms: 250,
+            segment_bytes: 1,
+            started_ms: 0,
+        };
+        let mut writer = Writer::new(&mut file, header).unwrap();
+        let segments = [
+            segment(0, STATE_READ_ONLY | STATE_PINNED),
+            segment(0, STATE_READ_ONLY),
+            segment(0, STATE_ACTIVE),
+        ];
+        // The key frame: the segments that have reads.
+        writer
+            .frame(Store::default(), &segments, &[0.0, 2.5, 0.0])
+            .unwrap();
+        let first = file_len(&writer);
+        assert_eq!(first, 32 + FIXED + 3 * ENTRY + HEAT);
+        // One moved; a segment the reads do not reach has none.
+        writer
+            .frame(Store::default(), &segments, &[16.0, 2.5])
+            .unwrap();
+        assert_eq!(file_len(&writer) - first, FIXED + HEAT);
+        writer
+            .frame(Store::default(), &segments, &[16.0, 2.5, 1.0e12])
+            .unwrap();
+        drop(writer);
+
+        let mut reader = Reader::new(file.as_slice()).unwrap();
+        reader.next_frame().unwrap().unwrap();
+        assert_eq!(reader.reads, [0.0, 2.5, 0.0]);
+        reader.next_frame().unwrap().unwrap();
+        assert_eq!(reader.reads, [16.0, 2.5, 0.0]);
+        assert!(reader.changed.is_empty());
+        reader.next_frame().unwrap().unwrap();
+        assert_eq!(reader.reads, [16.0, 2.5, 1.0e12]);
+        assert!(reader.next_frame().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_recording_of_version_1_is_still_read() {
+        // As version 1 wrote it: a frame's fixed part ends with `flags`.
+        let mut file = Vec::new();
+        file.extend_from_slice(MAGIC);
+        for value in [1u32, 250] {
+            file.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in [32u64 << 20, 1000] {
+            file.extend_from_slice(&value.to_le_bytes());
+        }
+        let frames = [(1000u64, vec![(0u32, 0u32, STATE_ACTIVE)]), (1250, vec![])];
+        for (time_ms, entries) in frames {
+            file.extend_from_slice(&time_ms.to_le_bytes());
+            file.extend_from_slice(&1u32.to_le_bytes());
+            file.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+            for value in [1u64 << 25, time_ms * 2, 9, 0] {
+                file.extend_from_slice(&value.to_le_bytes());
+            }
+            for value in [0u32, 0, 5, FLAG_KEY_FRAME] {
+                file.extend_from_slice(&value.to_le_bytes());
+            }
+            for (index, freed, state) in entries {
+                for value in [index, freed, state] {
+                    file.extend_from_slice(&value.to_le_bytes());
+                }
+                file.extend_from_slice(&7u64.to_le_bytes());
+            }
+        }
+        let mut reader = Reader::new(file.as_slice()).unwrap();
+        assert_eq!(reader.version, 1);
+        let frame = reader.next_frame().unwrap().unwrap();
+        assert_eq!((frame.time_ms, frame.sessions), (1000, 5));
+        assert_eq!((frame.io, frame.read_sessions), (Io::default(), 0));
+        assert_eq!(reader.segments, [segment(0, STATE_ACTIVE)]);
+        assert_eq!(reader.reads, [0.0]);
+        let frame = reader.next_frame().unwrap().unwrap();
+        assert_eq!((frame.time_ms, frame.bytes_written), (1250, 2500));
+        assert!(reader.next_frame().unwrap().is_none());
+    }
+
+    #[test]
     fn a_key_frame_comes_round() {
         let mut file = Vec::new();
-        let mut writer = Writer::new(
-            &mut file,
-            Header {
-                interval_ms: 250,
-                segment_bytes: 1,
-                started_ms: 0,
-            },
-        )
-        .unwrap();
+        let header = Header {
+            interval_ms: 250,
+            segment_bytes: 1,
+            started_ms: 0,
+        };
+        let mut writer = Writer::new(&mut file, header).unwrap();
         let segments = [segment(1, STATE_READ_ONLY), segment(2, STATE_READ_ONLY)];
         for frame in 0..=KEY_EVERY {
-            writer
-                .frame(
-                    Store {
-                        time_ms: u64::from(frame),
-                        ..Default::default()
-                    },
-                    &segments,
-                )
-                .unwrap();
+            let store = Store {
+                time_ms: u64::from(frame),
+                ..Default::default()
+            };
+            // (the second segment is read once, in the second frame)
+            let reads = [0.0, if frame == 0 { 0.0 } else { 4.0 }];
+            writer.frame(store, &segments, &reads).unwrap();
         }
         drop(writer);
         let mut reader = Reader::new(file.as_slice()).unwrap();
@@ -468,5 +766,6 @@ mod tests {
             frames += 1;
         }
         assert_eq!(keys, [0, KEY_EVERY]);
+        assert_eq!(reader.reads, [0.0, 4.0], "and the reads there are");
     }
 }

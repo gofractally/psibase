@@ -25,6 +25,19 @@
 //!   the recording and at their peak; and as a share of what was held.
 //! * **segments held**: at the end and at the peak.
 //!
+//! # What went through
+//!
+//! Before the policies, the report says what the store was doing while it
+//! was recorded, from the engine's counters in the first frame and in the
+//! last (a recording of version 2): what users read and wrote, what the
+//! sessions allocated and what part of that the background sessions and
+//! the syncs' padding were, and how well the read cache had parted what is
+//! read from what is not: the share of the sampled reads that found their
+//! object in a pinned segment, against the share of the live bytes that is
+//! pinned (their quotient is the lift: 1 is chance). The reads are of
+//! objects and are estimates from the reads the cache samples; with the
+//! cache off there are none.
+//!
 //! # What this cannot say
 //!
 //! The recording was made with a compactor running. A life that the real
@@ -40,7 +53,10 @@
 mod trace;
 
 use std::collections::BTreeMap;
-use trace::{Reader, STATE_ACTIVE, STATE_FREE, STATE_PENDING, STATE_READ_ONLY};
+use trace::{
+    Io, Reader, STATE_ACTIVE, STATE_FREE, STATE_PENDING, STATE_PINNED, STATE_QUEUED,
+    STATE_READ_ONLY,
+};
 
 /// What a policy is shown of a segment.
 #[derive(Debug, Clone, Copy)]
@@ -160,11 +176,78 @@ impl Life {
     }
 }
 
+/// What went through the store while it was recorded.
+struct Through {
+    /// The engine's counters at the first frame and at the last.
+    first: Io,
+    last: Io,
+    /// Live bytes, and those of them in pinned segments, on average over
+    /// the frames: a segment's size less what is freed in it, for every
+    /// segment that holds data. (The recording has no more: the unwritten
+    /// tail of a segment that is being written counts as live.)
+    live: f64,
+    pinned: f64,
+    /// The estimated reads of each segment's place between the first frame
+    /// and the last.
+    reads: Vec<f64>,
+}
+
+impl Through {
+    /// The share of the sampled reads that found their object in a pinned
+    /// segment. `None` without samples.
+    fn hot_share(&self) -> Option<f64> {
+        let hot = self.last.hot_reads.saturating_sub(self.first.hot_reads) as f64;
+        let cold = self.last.cold_reads.saturating_sub(self.first.cold_reads) as f64;
+        (hot + cold > 0.0).then(|| hot / (hot + cold))
+    }
+
+    /// The hot share over the pinned share of the live bytes: how many
+    /// times more often a pinned byte is read than a byte of the store at
+    /// large.
+    fn lift(&self) -> Option<f64> {
+        let share = self.hot_share()?;
+        (self.live > 0.0 && self.pinned > 0.0).then(|| share / (self.pinned / self.live))
+    }
+
+    /// Bytes written into the segments for each byte the users gave.
+    fn write_amplification(&self) -> Option<f64> {
+        let users = self
+            .last
+            .user_write_bytes
+            .saturating_sub(self.first.user_write_bytes);
+        let allocated = self
+            .last
+            .allocated_bytes
+            .saturating_sub(self.first.allocated_bytes);
+        let padding = self
+            .last
+            .sync_padding_bytes
+            .saturating_sub(self.first.sync_padding_bytes);
+        (users > 0).then(|| allocated.saturating_sub(padding) as f64 / users as f64)
+    }
+
+    /// How many of the segments that were read the most make a tenth of
+    /// the segments, and the share of all the estimated reads they took.
+    /// `None` where nothing was read.
+    fn most_read(&self) -> Option<(usize, f64)> {
+        let all: f64 = self.reads.iter().sum();
+        if all <= 0.0 {
+            return None;
+        }
+        let mut reads = self.reads.clone();
+        reads.sort_by(|a, b| b.total_cmp(a));
+        let tenth = self.reads.len().div_ceil(10);
+        Some((tenth, reads[..tenth].iter().sum::<f64>() / all))
+    }
+}
+
 struct Recording {
     segment_bytes: f64,
     times_ms: Vec<u64>,
     lives: Vec<Life>,
     bytes_written: (u64, u64),
+    /// `None`: a recording of version 1, which has no such figures.
+    through: Option<Through>,
 }
 
 fn read(path: &str) -> Result<Recording, String> {
@@ -178,11 +261,44 @@ fn read(path: &str) -> Result<Recording, String> {
     let mut current: Vec<Option<usize>> = Vec::new();
     let mut written = None;
     let mut last_written = 0;
+    let mut through: Option<Through> = None;
+    let mut reads_first: Vec<f64> = Vec::new();
     while let Some(store) = reader.next_frame().map_err(|e| format!("{path}: {e}"))? {
         let frame = times_ms.len();
         times_ms.push(store.time_ms);
         written.get_or_insert(store.bytes_written);
         last_written = store.bytes_written;
+        if reader.version >= 2 {
+            let through = through.get_or_insert_with(|| {
+                reads_first = reader.reads.clone();
+                Through {
+                    first: store.io,
+                    last: store.io,
+                    live: 0.0,
+                    pinned: 0.0,
+                    reads: Vec::new(),
+                }
+            });
+            through.last = store.io;
+            for segment in &reader.segments {
+                if segment.state & (STATE_FREE | STATE_PENDING | STATE_QUEUED) != 0 {
+                    continue;
+                }
+                let live = (segment_bytes - f64::from(segment.freed)).max(0.0);
+                through.live += live;
+                if segment.state & STATE_PINNED != 0 {
+                    through.pinned += live;
+                }
+            }
+            through.reads.clear();
+            through.reads.extend(
+                reader
+                    .reads
+                    .iter()
+                    .enumerate()
+                    .map(|(place, now)| (now - reads_first.get(place).unwrap_or(&0.0)).max(0.0)),
+            );
+        }
         current.resize(reader.segments.len(), None);
         for (place, segment) in reader.segments.iter().enumerate() {
             let free = segment.state & STATE_FREE != 0;
@@ -251,11 +367,17 @@ fn read(path: &str) -> Result<Recording, String> {
     if times_ms.len() < 2 {
         return Err(format!("{path}: fewer than two frames"));
     }
+    if let Some(through) = &mut through {
+        // (sums over the frames, to averages)
+        through.live /= times_ms.len() as f64;
+        through.pinned /= times_ms.len() as f64;
+    }
     Ok(Recording {
         segment_bytes,
         times_ms,
         lives,
         bytes_written: (written.unwrap_or(0), last_written),
+        through,
     })
 }
 
@@ -433,6 +555,82 @@ fn mib(bytes: f64) -> String {
     format!("{:.1}", bytes / (1 << 20) as f64)
 }
 
+/// What went through the store, a second, over `seconds`.
+fn through_text(through: &Through, seconds: f64) -> String {
+    let (first, last) = (&through.first, &through.last);
+    let moved = |of: fn(&Io) -> u64| of(last).saturating_sub(of(first)) as f64;
+    let kib = |bytes: f64| format!("{:.1} KiB/s", bytes / seconds.max(0.001) / 1024.0);
+    let of_100 = |part: f64, whole: f64| {
+        if whole > 0.0 {
+            format!("{:.1} %", 100.0 * part / whole)
+        } else {
+            "-".to_string()
+        }
+    };
+    let or_none = |value: Option<f64>, digits: usize| match value {
+        Some(value) => format!("{value:.digits$}"),
+        None => "-".to_string(),
+    };
+    let allocated = moved(|io| io.allocated_bytes);
+    let mut out = format!(
+        "through the store while recorded:\n  \
+         users read {}, wrote {}\n  \
+         allocated {} (the advance of the allocation positions, by all sessions): \
+         {} of it by background sessions, {} left unused by syncs\n  \
+         write amplification {} (allocated less that padding, for a byte users wrote)\n  \
+         the read cache promoted {}; the compactor copied {}\n",
+        kib(moved(|io| io.user_read_bytes)),
+        kib(moved(|io| io.user_write_bytes)),
+        kib(allocated),
+        of_100(moved(|io| io.background_allocated_bytes), allocated),
+        of_100(moved(|io| io.sync_padding_bytes), allocated),
+        or_none(through.write_amplification(), 2),
+        kib(moved(|io| io.promoted_bytes)),
+        kib(moved(|io| io.compactor_bytes_copied)),
+    );
+    let samples = moved(|io| io.read_samples);
+    match through.hot_share() {
+        None => out.push_str(
+            "  no read was sampled (the read cache is off, or nothing was read): \
+             no hot share, no lift, no reads by segment\n",
+        ),
+        Some(share) => {
+            out.push_str(&format!(
+                "  hot share {:.1} % of the sampled reads of objects ({:.0} samples, {:.1} a second, \
+                 standing for {:.0} reads of pinned segments and {:.0} of the others)\n",
+                100.0 * share,
+                samples,
+                samples / seconds.max(0.001),
+                moved(|io| io.hot_reads),
+                moved(|io| io.cold_reads),
+            ));
+            out.push_str(&format!(
+                "  pinned {} of the live bytes ({} of {} MiB on average; live is size less freed, \
+                 the unwritten tail of a segment being written counted as live); lift {}\n",
+                of_100(through.pinned, through.live),
+                mib(through.pinned),
+                mib(through.live),
+                or_none(through.lift(), 2),
+            ));
+            if let Some((tenth, share)) = through.most_read() {
+                out.push_str(&format!(
+                    "  the tenth of the segments that was read the most ({tenth} of {}) took {:.1} % of the estimated reads\n",
+                    through.reads.len(),
+                    100.0 * share,
+                ));
+            }
+        }
+    }
+    let promoted = moved(|io| io.promoted_bytes);
+    if promoted > 0.0 && through.pinned > 0.0 {
+        out.push_str(&format!(
+            "  the pinned set is rewritten every {:.1} min (its live bytes over the promotion rate)\n",
+            through.pinned / (promoted / seconds.max(0.001)) / 60.0,
+        ));
+    }
+    out
+}
+
 fn report(recording: &Recording, policies: &[(String, Policy)], rates: Rates) -> String {
     let size = recording.segment_bytes;
     let seconds =
@@ -456,6 +654,9 @@ fn report(recording: &Recording, policies: &[(String, Policy)], rates: Rates) ->
         sealed,
         mib((recording.bytes_written.1.saturating_sub(recording.bytes_written.0)) as f64),
     );
+    if let Some(through) = &recording.through {
+        out.push_str(&through_text(through, seconds));
+    }
     if ended_live > 0 {
         out.push_str(&format!(
             "NOTE: {ended_live} lives ended with data still in them: the recorded compactor moved their survivors, and from then on they count as dead here. Costs below are too low and data looks shorter-lived than it was; record with the compactor's threshold at the segment size to avoid it.\n"
@@ -622,15 +823,18 @@ mod tests {
                         ..Default::default()
                     },
                     &now,
+                    &[],
                 )
                 .unwrap();
         }
         drop(writer);
-        let path = std::env::temp_dir().join(format!(
-            "segment-sim-{}-{frames}-{segments}",
-            std::process::id()
-        ));
-        std::fs::write(&path, &file).unwrap();
+        read_back(&file, &format!("{frames}-{segments}"))
+    }
+
+    /// Reads a recording, by way of a file of its own.
+    fn read_back(file: &[u8], name: &str) -> Recording {
+        let path = std::env::temp_dir().join(format!("segment-sim-{}-{name}", std::process::id()));
+        std::fs::write(&path, file).unwrap();
         let recording = read(path.to_str().unwrap()).unwrap();
         std::fs::remove_file(path).unwrap();
         recording
@@ -738,6 +942,114 @@ mod tests {
         let never = simulate(&r, Policy::Fixed { share: 1.0 }, RATES);
         assert_eq!((never.moves, never.copied, never.held_end), (0, 0.0, 0));
         assert!(never.dead_sum > fixed.dead_sum);
+    }
+
+    #[test]
+    fn what_went_through_is_the_last_frame_less_the_first() {
+        let mut file = Vec::new();
+        let mut writer = Writer::new(
+            &mut file,
+            Header {
+                interval_ms: 250,
+                segment_bytes: u64::from(SIZE),
+                started_ms: 0,
+            },
+        )
+        .unwrap();
+        // Half a segment live and pinned, two whole ones live (one of them
+        // being written), one free: a fifth of the live bytes is pinned.
+        let segments = [
+            Segment {
+                freed: SIZE / 2,
+                state: STATE_READ_ONLY | STATE_PINNED,
+                age: 0,
+            },
+            Segment {
+                freed: 0,
+                state: STATE_READ_ONLY,
+                age: 0,
+            },
+            Segment {
+                freed: 0,
+                state: STATE_ACTIVE,
+                age: 0,
+            },
+            Segment {
+                freed: 0,
+                state: STATE_FREE,
+                age: 0,
+            },
+        ];
+        // Ten seconds, four frames a second. What the store had counted
+        // before the recording (1000, 7, 500) is not the recording's.
+        for frame in 0..=40u64 {
+            let io = Io {
+                user_read_bytes: 1000 + frame * 5120,
+                user_write_bytes: frame * 1024,
+                allocated_bytes: 7 + frame * 4096,
+                background_allocated_bytes: frame * 1024,
+                sync_padding_bytes: frame * 1024,
+                compactor_bytes_copied: frame * 256,
+                promoted_bytes: frame * 768,
+                read_samples: frame * 2,
+                hot_reads: frame * 30,
+                cold_reads: frame * 10,
+                ..Default::default()
+            };
+            let reads = [
+                500.0 + 30.0 * frame as f64,
+                9.0 * frame as f64,
+                frame as f64,
+                0.0,
+            ];
+            writer
+                .frame(
+                    Store {
+                        time_ms: frame * 250,
+                        io,
+                        ..Default::default()
+                    },
+                    &segments,
+                    &reads,
+                )
+                .unwrap();
+        }
+        drop(writer);
+        let recorded = read_back(&file, "through");
+        let through = recorded.through.as_ref().expect("a recording of version 2");
+        assert_eq!(through.hot_share(), Some(0.75));
+        let lift = through.lift().unwrap();
+        assert!(
+            (lift - 3.75).abs() < 1e-9,
+            "{lift}: 75 % of the reads in 20 % of the bytes"
+        );
+        // 4096 allocated, 1024 of them left unused, for 1024 written.
+        assert_eq!(through.write_amplification(), Some(3.0));
+        // 1200 of the 1600 reads were of the first segment, one of four.
+        assert_eq!(through.reads, [1200.0, 360.0, 40.0, 0.0]);
+        assert_eq!(through.most_read(), Some((1, 0.75)));
+        let text = report(&recorded, &[], RATES);
+        for part in [
+            "users read 20.0 KiB/s, wrote 4.0 KiB/s",
+            "allocated 16.0 KiB/s",
+            "25.0 % of it by background sessions, 25.0 % left unused by syncs",
+            "write amplification 3.00",
+            "the read cache promoted 3.0 KiB/s; the compactor copied 1.0 KiB/s",
+            "hot share 75.0 % of the sampled reads of objects (80 samples, 8.0 a second",
+            "pinned 20.0 % of the live bytes (16.0 of 80.0 MiB on average",
+            "lift 3.75",
+            "the tenth of the segments that was read the most (1 of 4) took 75.0 %",
+            // 16 MiB at 3 KiB a second.
+            "the pinned set is rewritten every 91.0 min",
+        ] {
+            assert!(text.contains(part), "{part}\n{text}");
+        }
+
+        // Without samples (the read cache off) there is no share to state.
+        let quiet = recording(3, 1, |_, _| 0);
+        let text = report(&quiet, &[], RATES);
+        assert!(text.contains("no read was sampled"), "{text}");
+        assert!(!text.contains("of the live bytes"), "{text}");
     }
 
     #[test]
