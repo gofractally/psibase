@@ -506,7 +506,7 @@ def tour(terminal, what):
           what + ': the tty is in raw mode, on the alternate screen, the mouse captured, the cursor hidden')
     # Arrows: the selection moves, and back.
     terminal.send(b'\x1b[B')
-    terminal.until(lambda s: '▸ 2  Profiles' in s.text() and '▸ 1' not in s.text(), 'Down selects the second app')
+    terminal.until(lambda s: '▸ 2  Profile' in s.text() and '▸ 1' not in s.text(), 'Down selects the second app')
     terminal.send(b'\x1b[A')
     terminal.until(lambda s: '▸ 1  Wallet' in s.text() and '▸ 2' not in s.text(), 'Up selects the first again')
     check(True, what + ': the arrow keys (ESC [ B, ESC [ A) move the selection down and up')
@@ -552,7 +552,7 @@ def tour(terminal, what):
               % (cols, rows, cols, rows))
     # And it still takes keys at the new size.
     terminal.send(b'\x1b[B')
-    terminal.until(lambda s: '▸ 2  Profiles' in s.text(), 'Down after the resizes')
+    terminal.until(lambda s: '▸ 2  Profile' in s.text(), 'Down after the resizes')
     terminal.send(b'\x1b[A')
     terminal.until(lambda s: '▸ 1  Wallet' in s.text(), 'Up after the resizes')
 
@@ -599,14 +599,14 @@ def p1_attached(bob, broker, transcripts):
     bar = landing(second)
     check('second view' not in bar, 'a second terminal while one is attached is a terminal of the same broker process, and no second view: `%s`' % bar[:70].strip())
     second.send(b'\x1b[B')
-    second.until(lambda s: '▸ 2  Profiles' in s.text(), 'the second terminal takes keys')
+    second.until(lambda s: '▸ 2  Profile' in s.text(), 'the second terminal takes keys')
     first.pump(1)
-    check('▸ 2  Profiles' not in first.screen.text(), 'a key at the second terminal moved nothing on the first\'s screen')
+    check('▸ 2  Profile' not in first.screen.text(), 'a key at the second terminal moved nothing on the first\'s screen')
     check(broker.pid() == pid and broker.started() == started + 1, 'the second terminal started no broker process: it is attached to the first\'s')
     leaves(second, 'the second terminal')
     second.close()
     first.send(b'\x1b[B')
-    first.until(lambda s: '▸ 2  Profiles' in s.text(), 'the first terminal still takes keys')
+    first.until(lambda s: '▸ 2  Profile' in s.text(), 'the first terminal still takes keys')
     check(broker.pid() == pid, 'the first terminal goes on with its broker process when the second terminal has left')
     leaves(first, 'attached')
     broker.none_left(pid, 'after Ctrl-C')
@@ -654,7 +654,7 @@ def p3_nobodys_terminal(bob, broker, transcripts):
     a.close()
     # B keeps working: keys, and an app whose plugin lives in that process.
     b.send(b'\x1b[B')
-    b.until(lambda s: '▸ 2  Profiles' in s.text(), 'the other terminal takes keys after the hang-up')
+    b.until(lambda s: '▸ 2  Profile' in s.text(), 'the other terminal takes keys after the hang-up')
     b.send(b'\x1b[A')
     b.until(lambda s: '▸ 1  Wallet' in s.text(), 'and again')
     b.send(b'\r')
@@ -728,7 +728,7 @@ def p5_the_process_dies(bob, broker, transcripts):
     check('the broker process of this session ended' in terminal.screen.transcript.split('\x1b[?1049l')[1],
           'between the two it left the alternate screen and said why on the plain one')
     terminal.send(b'\x1b[B')
-    terminal.until(lambda s: '▸ 2  Profiles' in s.text(), 'keys after the restart')
+    terminal.until(lambda s: '▸ 2  Profile' in s.text(), 'keys after the restart')
     check(terminal.raw() and terminal.screen.mouse(), 'the terminal takes keys again (raw mode, the mouse captured), with the one reader it had')
     leaves(terminal, 'that terminal')
     transcripts.append(terminal.screen.transcript)
@@ -794,6 +794,10 @@ def p7_the_vault_is_no_terminals(bob, broker, transcripts):
         bob.clpsi('vault', 'stop')
         check(old is None or wait_exit(old, WAIT), '%s: no vault process runs' % name)
         terminal = Terminal(bob, *args, command=command)
+        # The vault process this terminal starts is LOCKED: clpsi asks the person at the terminal for the vault's
+        # password (and nobody else: the test gave none in the environment), and goes on when it is typed.
+        terminal.until("The vault's password:", '%s: the vault it started is locked, and its password is asked at this terminal' % name)
+        terminal.send((w.VAULT_PASSWORD + '\r').encode())
         if command == 'open':
             landing(terminal)
             under = terminal.clpsi()
@@ -820,7 +824,8 @@ def p7_the_vault_is_no_terminals(bob, broker, transcripts):
     pid = vault()
     bob.clpsi('vault', 'stop')
     check(wait_exit(pid, WAIT) and not signs_unasked()[0], 'and with the vault process ended the key is locked (the same probe says so)')
-    # The rest of the run's clean-up signs nothing; the key is unlocked again for whoever runs after.
+    # The rest of the run's clean-up signs nothing; the vault and the key are unlocked again for whoever runs after.
+    w.unlock_vault(bob.env)
     bob.clpsi('login', bob.name)
 
 
@@ -1083,7 +1088,7 @@ def main():
                 os.kill(pid, signal.SIGKILL)
         except Exception:
             pass
-        subprocess.run([w.CLPSI, 'vault', 'stop'], env=bob.env, capture_output=True)
+        w.stop_vaults()
         if '--keep' not in sys.argv:
             w.stop()
 
