@@ -86,8 +86,15 @@ const settle = async (rounds = 20) => {
 const wait = (ms: number) => act(async () => { await new Promise((done) => setTimeout(done, ms)); });
 
 /** The dock, as the page is given it: what it was asked, and its answer about being reached while closed. */
-const dockSaid = { settings: 0, reached: true };
-const dockPort = { settings: () => void dockSaid.settings++, reachesClosed: async () => dockSaid.reached };
+const dockSaid = { settings: 0, reached: true, rings: true };
+const dockPort = {
+    settings: () => void dockSaid.settings++,
+    reachesClosed: async () => dockSaid.reached,
+    ringAllowed: async () => dockSaid.rings,
+    // (The page under test is shown: a call rings by its own sheet, and the dock is asked nothing. rtc/dock-ring.test.ts has the rest.)
+    ring: { visible: () => true, start: async () => "not-allowed", stop: () => undefined },
+    onVisibility: () => () => undefined,
+};
 
 type Shown = { pressed: string[]; setMedia: (call: Hex, patch: Partial<CallMedia>) => void; routed: (account: string, route: "direct" | "relayed") => void; signIn: ReturnType<typeof vi.fn>; refuses: { kind?: MediaRefusal } };
 const openedFiles = vi.fn();
@@ -1197,11 +1204,13 @@ describe("a call", () => {
     it("not reached while closed is said at the top of the list and in Settings, with the way to the dock's Settings; allowed, or on a page of its own, nothing is said", async () => {
         dockSaid.settings = 0;
         dockSaid.reached = false;
+        dockSaid.rings = false;
         try {
             await show(talking());
             const notice = find("reach-notice")!;
-            expect(text(notice.querySelector("h2"))).toBe("Chat is reached only while it is open");
-            expect(text(notice)).toContain("turn Chat on in Settings under “May reach you when closed”");
+            expect(text(notice.querySelector("h2"))).toBe("Chat does not ring while it is closed");
+            expect(text(notice)).toContain("a call does not ring, nothing here tells you that somebody is writing to you");
+            expect(text(notice)).toContain("turn it on in Settings under “May ring you”. For messages only, turn it on under “May reach you when closed”.");
             await press(find("reach-settings"));
             expect(dockSaid.settings).toBe(1);
             // "Not now" puts it away; Chat's own Settings still say it.
@@ -1210,24 +1219,32 @@ describe("a call", () => {
             await act(async () => void router.navigate("/settings"));
             await settle();
             expect(find("settings-reach")!.dataset.reached).toBe("0");
-            expect(text(find("settings-reach"))).toContain("Chat is reached only while it is open");
+            expect(text(find("settings-reach"))).toContain("Chat does not ring while it is closed");
             await press(find("settings-reach-open"));
             expect(dockSaid.settings).toBe(2);
         } finally {
             dockSaid.reached = true;
+            dockSaid.rings = true;
         }
     });
 
-    it("reached while closed, or with no dock: no notice", async () => {
+    it("rung and reached while closed, or with no dock: no notice; reached but not rung: the shorter words", async () => {
         await show(talking());
         expect(find("reach-notice")).toBeNull();
         await act(async () => root.unmount());
-        dockSaid.reached = false;
+        // Reached while closed but not rung: said in the shorter words.
+        dockSaid.rings = false;
         try {
+            await show(talking());
+            expect(find("reach-notice")!.dataset.reached).toBe("1");
+            expect(text(find("reach-notice"))).toContain("Messages reach you while Chat is closed, but a call does not ring.");
+            await act(async () => root.unmount());
+            dockSaid.reached = false;
             await show(talking(), "/", { noDock: true });
             expect(find("reach-notice")).toBeNull();
         } finally {
             dockSaid.reached = true;
+            dockSaid.rings = true;
         }
     });
 

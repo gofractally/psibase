@@ -2040,6 +2040,12 @@ pub async fn peer_in(me: Account, from: Account, instance: &str, bytes: &[u8]) -
             return Ok(());
         }
     };
+    // WHAT CAME BEFORE CHAT IS OPEN IS SAID NOT TO BE TAKEN (a knock apart, which needs no key): it could only be
+    // dropped here, and a call's offer handed to a page the dock had just loaded behind was lost that way, in
+    // silence. The page keeps what is refused like this and hands it again when Chat is open (ui/src/peer.ts).
+    if !matches!(message, ChatWire::Knock(_)) {
+        keyring()?;
+    }
     match message {
         ChatWire::Knock(knock) => {
             let Some(sender) = chain_pin(from, knock.knock.from_version).await? else { return Ok(()) };

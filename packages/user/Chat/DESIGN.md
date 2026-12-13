@@ -428,7 +428,8 @@ read when the frame is made), and "Open Settings". REACHED WHILE CLOSED: Chat as
 reached only while it is open" at the top of the list ("Not now" puts it away until the page is loaded again) and,
 for as long as it is so, in Chat's own Settings; when the person turns it on the notice goes by itself. "Open
 Settings" is `dock.settings()`: the DOCK shows its own Settings panel over the app; asking changes nothing. A page
-of its own (no dock) is asked by the browser alone and has no introducer: it says neither.
+of its own (no dock) is asked by the browser alone and has no introducer: it says neither. (The notice's words
+are now about ringing, below: "Chat does not ring while it is closed".)
 A NEW DEVICE (found by the walk, fixed in the dock): the grant is the account's, kept in its files, and a device
 that has just signed in has only the defaults until that file is read; a frame made by then lacked the microphone
 until Chat's next opening (4 of 4 first openings on a device with no copy). THE DOCK NOW MAKES NO APP FRAME BEFORE
@@ -437,9 +438,39 @@ read that never settles keeps no app away). Measured here, navigation to the app
 that has a copy, 102 -> 295 ms on one that has none. The read must start at the supervisor's hello, as the store's
 answer does, so that the two waits overlap.
 
-**What "may reach me when closed" does for calls today: nothing.** A call rings only where Chat's frame is open in
-a dock that is on the screen or in a background tab of a running browser. With Chat closed, the browser closed or
-the phone locked, nothing rings; the caller's `Missed` mail makes the line "Missed call" the next time Chat opens.
+**A call while Chat is closed and the dock is open: THE DOCK RINGS, with the person's grant** (the owner,
+2026-12-13: "home should be able to ring for the chat app... if the user grants chat permission to ring"; a dock
+feature any app can be granted: Home `ui/src/ring.ts`, common-lib `dock.ring`, DOCK-APPS.md). Until 2026-12-13
+nothing rang: without "May reach you when closed" the offer was dropped at the dock; with it the dock woke Chat's
+frame behind, the offer was handed to the page before the plugin had opened Chat and was REFUSED AND LOST, and a
+sheet in a frame nobody sees would have rung for nobody anyway. AS BUILT:
+- THE GRANT: "May ring you", Chat's row in the dock's Settings, off until the person turns it on; on also turns
+  "May reach you when closed" on, and reach off turns ring off. Chat asks the dock what it may
+  (`dock.ring.allowed()`, `dock.peer.reachesClosed()`), and where it may not ring says "Chat does not ring while it
+  is closed" at the top of the list and in its Settings, with "Open Settings".
+- ARRIVAL: nothing new on the wire, and the dock learns nothing of the call (the offer is sealed to Chat). The dock
+  holds the blob and loads Chat's page behind. THE PAGE KEEPS WHAT ARRIVES BEFORE CHAT IS OPEN (`ui/src/peer.ts`:
+  32 blobs, 120 s) and hands it to the plugin again when the plugin says Chat is open, and 400 ms later whether
+  or not it says so. For that the plugin REFUSES what comes through the introducer before Chat is open
+  (`engine::peer_in`: "Chat is not open on this device"; a knock apart, which needs no key) where it used to drop
+  it in silence. The plugin verifies the offer under the caller's pinned key as for any call; only then is there a
+  call line. And A PAGE'S START NO LONGER ENDS A CALL THAT ONLY RINGS (`calls::page_started`): a starting page
+  ends the call that was on (its connections went with the page before), but a call that rings in has no
+  connection, and the offer can now be taken before the page says it started; leaving it then declined the call
+  by nobody's press (found by the walk: the second call to a closed Chat was "Declined" 19 ms after it rang).
+- THE RING: for a call that rings in while the page is not shown (woken behind, or open behind another app) the
+  page asks the dock (`ui/src/rtc/dock-ring.ts`): the call's id, the VERIFIED caller's account, voice or video. The
+  dock's own bar says `@chat ("Chat"): @alice is calling.` with Accept, Decline and "Stop @chat ringing", and plays
+  the dock's own sound where the browser lets the dock's page start one (the person has pressed in it at some
+  time); the tab's title says who is calling either way. 45 s at most; one ring at a time in the dock; 6 in ten
+  minutes for an app. Accept: the dock brings Chat to the front and Chat accepts the call it verified. Decline:
+  Chat sends its Decline. The caller gave up, or another device answered: Chat tells the dock to stop. When the
+  page comes to be shown, its own sheet is what rings and the dock's bar goes.
+- EVERY DEVICE of the callee rings so, each through its own dock; one answering stops the others as before
+  (`Taken`).
+- NOT BUILT: no dock tab open at all (the browser closed, the phone locked): nothing rings; the caller's `Missed`
+  mail makes the line "Missed call" the next time Chat opens. That needs the browser's notifications and push,
+  which is a separate permission and a separate design.
 
 ## Hide message length (AS BUILT; schema version 4)
 

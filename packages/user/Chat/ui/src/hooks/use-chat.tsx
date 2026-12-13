@@ -10,6 +10,7 @@
 import { type ReactNode, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 
 import { type CallLine, type ChatPlugin, type Connection, type ConvInfo, type ConvLine, type Edge, type EventName, type Events, type Hex, type MessageLine, type Page, type Person, first, last, why } from "@/plugin";
+import { type RingPort, dockRinger } from "@/rtc/dock-ring";
 import { MediaRefused, type MediaRefusal, type Rtc } from "@/rtc/types";
 
 /** The dock calls a frame this wide or narrower "narrow": a phone. One pane at a time, the navigation at the bottom. */
@@ -86,6 +87,12 @@ export type DockPort = {
     settings(): void;
     /** Whether the account lets Chat be reached while it is closed. */
     reachesClosed(): Promise<boolean>;
+    /** Whether the account lets Chat ring it through the dock (`dock.ring.allowed`). */
+    ringAllowed(): Promise<boolean>;
+    /** The dock's ring, for a call that comes in while this page is not shown (rtc/dock-ring.ts). */
+    ring: RingPort;
+    /** Told whenever the page is shown or hidden (`dock.onVisibility`). Returns how to stop. */
+    onVisibility(handler: (visible: boolean) => void): () => void;
 };
 
 const Context = createContext<Chat | null>(null);
@@ -161,6 +168,12 @@ export const ChatProvider = ({
     const startCall = useCallback((conv: Hex, video: boolean) => media(() => rtc.startCall(conv, video).then(() => showCall(true))), [rtc, media]);
     const acceptCall = useCallback((call: Hex, video: boolean) => media(() => rtc.accept(call, video).then(() => showCall(true))), [rtc, media]);
     const setCamera = useCallback((call: Hex, on: boolean) => media(() => rtc.setCamera(call, on)), [rtc, media]);
+    // A CALL THAT RINGS IN WHILE THIS PAGE IS NOT SHOWN RINGS IN THE DOCK (rtc/dock-ring.ts), where the person lets it.
+    const ringer = useMemo(() => (dockPort ? dockRinger({ port: dockPort.ring, accept: (call, video) => acceptCall(call, video), decline: (call) => rtc.decline(call).catch(() => undefined) }) : undefined), [dockPort, acceptCall, rtc]);
+    const callsNow = useRef(calls);
+    callsNow.current = calls;
+    useEffect(() => ringer?.see(calls), [ringer, calls]);
+    useEffect(() => dockPort?.onVisibility(() => ringer?.see(callsNow.current)), [dockPort, ringer]);
     useEvent(plugin, "call", ({ info: line }) => {
         setCalls((had) => (had.some((c) => c.call === line.call) ? had.map((c) => (c.call === line.call ? line : c)) : [...had, line]));
         if (line.state === "ended") setTimeout(() => dismissCall(line.call), ENDED_SHOWN_MS);

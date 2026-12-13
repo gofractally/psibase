@@ -100,27 +100,35 @@ const Request = ({ line }: { line: ConvLine }) => {
     );
 };
 
-export const REACH_TITLE = "Chat is reached only while it is open";
+export const REACH_TITLE = "Chat does not ring while it is closed";
+/** Neither rung nor reached while closed. */
 export const REACH_SAID =
-    "While Chat is closed nothing here tells you that somebody is writing to you, and what people send waits in your mailbox on the chain. To be reached while it is closed, turn Chat on in Settings under “May reach you when closed”.";
+    "While Chat is closed a call does not ring, nothing here tells you that somebody is writing to you, and what people send waits in your mailbox on the chain. To let Chat ring you, turn it on in Settings under “May ring you”. For messages only, turn it on under “May reach you when closed”.";
+/** Reached while closed, not rung. */
+export const RING_SAID = "Messages reach you while Chat is closed, but a call does not ring. To let Chat ring you, turn it on in Settings under “May ring you”.";
 
 /** How often, and for how long, the dock is asked again after the person went to its Settings. */
 const REACH_AGAIN_MS = 2000;
 const REACH_AGAIN_TIMES = 90;
 
 /**
- * NOT REACHED WHILE CLOSED, SAID PLAINLY. No app is until the person allows it in the dock's Settings; Chat asks the
- * dock whether it is, and where it is not says so at the top of the list, with the way there. "Not now" puts the
+ * NOT RUNG, NOT REACHED WHILE CLOSED, SAID PLAINLY. No app is until the person allows it in the dock's Settings
+ * ("May ring you", which also lets it reach them; or "May reach you when closed" for messages alone). Chat asks the
+ * dock what it may, and where it may not ring says so at the top of the list, with the way there. "Not now" puts the
  * notice away until the page is loaded again; Chat's own Settings say it for as long as it is so.
  */
-export const useReach = (): { reached: boolean | undefined; open: () => void } => {
+export const useReach = (): { reached: boolean | undefined; rings: boolean | undefined; open: () => void } => {
     const { dockPort } = useChat();
     const [reached, setReached] = useState<boolean | undefined>(undefined);
+    const [rings, setRings] = useState<boolean | undefined>(undefined);
     const [asking, setAsking] = useState(0);
     useEffect(() => {
         if (!dockPort) return;
         let live = true;
-        const ask = () => void dockPort.reachesClosed().then((is) => live && setReached(is), () => undefined);
+        const ask = () => {
+            void dockPort.reachesClosed().then((is) => live && setReached(is), () => undefined);
+            void dockPort.ringAllowed().then((is) => live && setRings(is), () => undefined);
+        };
         ask();
         if (!asking) return () => void (live = false);
         // (The person is in the dock's Settings: the answer is asked again until it is yes, for three minutes.)
@@ -135,17 +143,17 @@ export const useReach = (): { reached: boolean | undefined; open: () => void } =
         setAsking((n) => n + 1);
         dockPort?.settings();
     }, [dockPort]);
-    return { reached: dockPort ? reached : undefined, open };
+    return { reached: dockPort ? reached : undefined, rings: dockPort ? rings : undefined, open };
 };
 
 const ReachNotice = () => {
-    const { reached, open } = useReach();
+    const { reached, rings, open } = useReach();
     const [away, setAway] = useState(false);
-    if (reached !== false || away) return null;
+    if (rings !== false || reached === undefined || away) return null;
     return (
-        <section className="reach-notice" role="status" aria-label={REACH_TITLE} data-testid="reach-notice">
+        <section className="reach-notice" role="status" aria-label={REACH_TITLE} data-testid="reach-notice" data-reached={reached ? "1" : "0"}>
             <h2>{REACH_TITLE}</h2>
-            <p>{REACH_SAID}</p>
+            <p>{reached ? RING_SAID : REACH_SAID}</p>
             <div className="reach-actions">
                 <button type="button" className="btn primary" data-testid="reach-settings" onClick={open}>
                     Open Settings

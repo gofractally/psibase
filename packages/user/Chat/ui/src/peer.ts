@@ -23,10 +23,43 @@ export interface PeerPort {
     call(account: string, bytes: Uint8Array, options?: { instance?: string; onReply?(reply: { from: string; instance: string; data: Uint8Array }): void }): { replies: Promise<unknown[]>; close(): void };
 }
 
+/** How many blobs that came before Chat was open are kept for it, and for how long (a call's offer is good for two minutes). */
+export const EARLY_MAX = 32;
+export const EARLY_MS = 120_000;
+export const EARLY_AGAIN_MS = 400;
+
 export const startPeer = (plugin: ChatPlugin, port: PeerPort): (() => void) => {
     let over = false;
     const quiet = () => undefined;
-    const heard = (message: { from: string; instance: string; data: Uint8Array }) => void plugin.call("peer_in", { from: message.from, instance: message.instance, bytes: toHex(message.data) }).catch(quiet);
+    // WHAT ARRIVES BEFORE CHAT IS OPEN WAITS FOR IT. A page the dock loaded behind (for what it held while Chat was
+    // closed) is handed those blobs the moment it says it is here, which is before the plugin has opened Chat for
+    // the account (its keys): the plugin refuses them then, and a call's offer among them was lost. They are kept
+    // here, a few and not for long, and handed again when the plugin says Chat is open (`status`).
+    type Blob = { from: string; instance: string; data: Uint8Array };
+    let early: { blob: Blob; at: number }[] = [];
+    let again: ReturnType<typeof setTimeout> | undefined;
+    // (The plugin speaks (`status`) more than once while Chat is being opened: a blob it still refuses as "not open"
+    // is kept again, with the time it first came, until Chat is open or its time is up.)
+    const hand = (blob: Blob, at: number) =>
+        void plugin.call("peer_in", { from: blob.from, instance: blob.instance, bytes: toHex(blob.data) }).catch((error: unknown) => {
+            const why = String((error as { message?: unknown } | null)?.message ?? error);
+            console.debug(`chat: what arrived from @${blob.from} was not taken: ${why.slice(0, 200)}`);
+            if (over || !/not open/i.test(why)) return;
+            early = [...early.filter((kept) => Date.now() - kept.at < EARLY_MS), { blob, at }].slice(-EARLY_MAX);
+            // (Tried again shortly whether or not the plugin speaks: it need not say anything when Chat was open
+            // on this device before and opens again.)
+            again ??= setTimeout(() => {
+                again = undefined;
+                opened();
+            }, EARLY_AGAIN_MS);
+        });
+    const heard = (message: Blob) => hand(message, Date.now());
+    const opened = () => {
+        if (over) return;
+        const kept = early.filter((one) => Date.now() - one.at < EARLY_MS);
+        early = [];
+        for (const one of kept) hand(one.blob, one.at);
+    };
     /** The accounts a knock is on its way to. */
     const knocking = new Set<string>();
     const knock = async () => {
@@ -58,11 +91,12 @@ export const startPeer = (plugin: ChatPlugin, port: PeerPort): (() => void) => {
         ),
         plugin.on("knock_wanted", () => void knock()),
         // (Chat was opened: what is held is known now.)
-        plugin.on("status", () => void knock()),
+        plugin.on("status", () => (opened(), void knock())),
     ];
     void port.present().then(knock, quiet);
     return () => {
         over = true;
+        if (again !== undefined) clearTimeout(again);
         stops.forEach((stop) => stop());
     };
 };

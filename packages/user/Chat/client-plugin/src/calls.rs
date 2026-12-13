@@ -430,8 +430,14 @@ async fn leg_gone(keyring: &Keyring, id: Id, leg: LegId, tell_why: Option<u8>, w
 
 /// A PAGE JUST STARTED: the connections of the page before went with it,
 /// so the call that was on is over here, and the others are told. Under the lock.
+///
+/// A CALL THAT ONLY RINGS HERE GOES ON RINGING: it has no connection yet,
+/// so nothing of it went with a page. (A page the dock loaded behind for a
+/// call is handed the offer as it starts; the offer may be taken before
+/// the page says that it started, and leaving the call then DECLINED it,
+/// by nobody's press.)
 pub async fn page_started(keyring: &Keyring) -> Result<()> {
-    let Some(id) = c(|calls| calls.current.as_ref().map(|call| call.id)) else { return Ok(()) };
+    let Some(id) = c(|calls| calls.current.as_ref().filter(|call| call.state != State::RingingIn).map(|call| call.id)) else { return Ok(()) };
     leave(keyring, id).await
 }
 

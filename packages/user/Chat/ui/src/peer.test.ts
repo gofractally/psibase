@@ -1,20 +1,21 @@
 // The page between the plugin and `dock.peer` (./peer.ts): it carries bytes both ways and says when a knock went.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { startPeer } from "@/peer";
+import { EARLY_AGAIN_MS, startPeer } from "@/peer";
 import type { ChatPlugin } from "@/plugin";
 
 const settle = async () => {
     for (let i = 0; i < 10; ++i) await Promise.resolve();
 };
 
-const made = (more: { inDock?: boolean; sendFails?: string } = {}) => {
+const made = (more: { inDock?: boolean; sendFails?: string; closed?: { is: boolean } } = {}) => {
     const calls: { method: string; args: unknown }[] = [];
     const handlers = new Map<string, ((args: never) => void)[]>();
     let knocks = [{ to: "dave", instance: "", bytes: "0a0b" }];
     const plugin = {
         call: async (method: string, args: unknown) => {
             calls.push({ method, args });
+            if (method === "peer_in" && more.closed?.is) throw new Error("Chat is not open on this device (what stands in the way is `status().keys`)");
             if (method === "knocks_out") return knocks;
             if (method === "knock_sent") knocks = [];
             return null;
@@ -56,6 +57,50 @@ describe("Chat and the peer introducer", () => {
         await settle();
         t.arrive("alice", "00000000000000a1", [1, 2, 255]);
         expect(t.calls.at(-1)).toEqual({ method: "peer_in", args: { from: "alice", instance: "00000000000000a1", bytes: "0102ff" } });
+    });
+
+    it("what arrives before Chat is open (a page the dock loaded behind) waits, and is handed again, once, when the plugin says Chat is open", async () => {
+        const closed = { is: true };
+        const t = made({ closed });
+        await settle();
+        t.arrive("alice", "00000000000000a1", [7]);
+        t.arrive("alice", "00000000000000a1", [8]);
+        await settle();
+        const before = t.calls.filter((c) => c.method === "peer_in").length;
+        expect(before).toBe(2);
+        // The plugin speaks while Chat is still being opened: handed again, refused again, AND STILL KEPT.
+        t.emit("status", {});
+        await settle();
+        expect(t.calls.filter((c) => c.method === "peer_in")).toHaveLength(4);
+        // Chat is open when the plugin says so: handed again, in the order they came, and taken; nothing is handed after that.
+        closed.is = false;
+        t.emit("status", {});
+        await settle();
+        expect(t.calls.filter((c) => c.method === "peer_in").map((c) => (c.args as { bytes: string }).bytes)).toEqual(["07", "08", "07", "08", "07", "08"]);
+        t.emit("status", {});
+        await settle();
+        expect(t.calls.filter((c) => c.method === "peer_in")).toHaveLength(6);
+        t.stop();
+    });
+
+    it("a blob that came before Chat was open is tried again shortly, whether or not the plugin says anything", async () => {
+        vi.useFakeTimers();
+        try {
+            const closed = { is: true };
+            const t = made({ closed });
+            await settle();
+            t.arrive("alice", "00000000000000a1", [9]);
+            await settle();
+            closed.is = false;
+            await vi.advanceTimersByTimeAsync(EARLY_AGAIN_MS + 10);
+            await settle();
+            expect(t.calls.filter((c) => c.method === "peer_in")).toHaveLength(2);
+            await vi.advanceTimersByTimeAsync(5 * EARLY_AGAIN_MS);
+            expect(t.calls.filter((c) => c.method === "peer_in")).toHaveLength(2);
+            t.stop();
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it("sends what the plugin asks: to one instance, or to all of them", async () => {
