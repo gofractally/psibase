@@ -477,10 +477,15 @@ sheet in a frame nobody sees would have rung for nobody anyway. AS BUILT:
   - At most 3 rings in ten minutes for ONE caller inside the 6 for the app (the dock counts per app and caller). A
     ring the dock refuses as "busy" (it is ringing for something else) is asked again every 2 s while the call
     still rings.
-  - Only an app IN THE ACCOUNT'S DOCK rings. An app taken out of the dock rings no more and reaches nobody while
-    closed; its grants leave the settings file with the person's next change there (the dock writes no file by
-    itself: that would be a transaction nobody asked for). KNOWN GAP: put back into the dock before any such
-    change, the app has its grants again.
+  - A GRANT HOLDS ONLY FOR AN APP IN THE ACCOUNT'S DOCK NOW, checked where it is used (Home `grants()`): taken
+    out, Chat rings no more, reaches nobody while closed, and a frame of it opened by address may not ask for the
+    camera or microphone. What lingers in the settings file goes with the person's next change there (the dock
+    writes no file by itself: that would be a transaction nobody asked for). PUT BACK, CHAT STARTS WITH NO
+    GRANTS on a device that saw it taken out. THE LIMIT: a device that never saw it gone (it was taken out and put
+    back before that device next asked the store, and before any Settings change) goes by the lingering entries.
+  - An older copy of the settings file put back is refused by the shared reader (common-lib `settings.ts`,
+    `older`), so a grant taken away does not come back with an old file; a device with no memory takes what is
+    there.
   - "Stop @chat ringing" leaves "May reach you when closed" on, and the bar says so.
 - EVERY DEVICE of the callee rings so, each through its own dock; one answering stops the others as before
   (`Taken`).
@@ -844,7 +849,10 @@ coordinator says so.
 - THE TERMINAL VIEW sends and fetches the same way once the hosts' transport runs under clpsi; until then it
   reads what a browser of the account stored. (Not settled: see the open points.)
 
-### The dock call shape Chat would want of Home (`dock.mail`, beside `dock.peer`)
+### The dock call shape Chat would want of Home (`dock.mail`, beside `dock.peer`): THE FIRST PROPOSAL, WITHDRAWN
+
+(Kept for the comparison below. The one shape Chat would accept is the Hosts builder's `dock.pass` with seven
+changes: "One API", after the open points.)
 
 The app is the frame's, never the message's, as for `dock.peer`. Every call is for the signed-in account. Bytes
 are opaque to Home: Chat's sealed envelopes, already padded.
@@ -925,6 +933,69 @@ Why this shape, point by point:
    learn how many. Acceptable, as for the chain today (which shows it to everybody), but it should be said.
 5. THE TERMINAL VIEW has no dock. Either Home's part is a library the terminal also runs, or the terminal reads
    and writes only through a browser of the account.
+
+### One API: `dock.mail` (above) against `dock.pass` (XFILES.md 3A), and the one shape Chat would accept
+
+Read at `claude/hosts` 51a79a35c1, "Inbox and outbox" and its 3A, as the model stands now: every account has an
+inbox and an outbox on the chain besides those at its hosts; one entry for a pair of accounts; the coordinator
+(Home in the dock, clpsi in a terminal) builds the root, posts, fetches, clears and acks, and hands an app only
+its own sub-folder. Nothing of it is built, here or there.
+
+| | `dock.mail` (Chat's first) | `dock.pass` (3A) | Which, and why |
+|---|---|---|---|
+| What an app hands over | items with the app's own ids; Home keeps the list for a receiver | sealed files (`put`), and THE APP'S OWN SUB-FOLDER BLOCK that lists them (`offer(to, folder, files, replaces)`) | 3A. The coordinator cannot open a sub-folder and should not have to: the list is the app's, and no item id of an app is told to Home |
+| The name of a thing | the app's id (a message id) | a content id; the handle of an offer is the content id of the app's own block | 3A. Both are the app's own; Chat keeps message id to content id in its store |
+| The pair's sequence | hidden behind ids | never shown ("Never the pair's sequence") | the same |
+| Two devices of the sender at once | Home must merge | each device's block stands (`mine(to)` gives more than one) until a device folds them | 3A. No loss without anybody coordinating; Chat's rule is below |
+| The ack | `ack(from, ids)` after the item is in Chat's store | `done(from, folder)`: "I have what I need of that sub-folder in my own store" | 3A: for a sub-folder, after the durable store. As asked |
+| What the sender learns | `onAcked(ids)` | `sent`: posted, received, declined, never-fetched, refused, for a handle | 3A, with "received" made exact (change 3) |
+| A stranger | one question, Home's | one question, Home's, asked at the first `offer`; `waiting()` says `accepted: "contact" or "just-now"` | the same; 3A's is more complete |
+| A sender with no host | open point 1 | pins in the chain's Files, 64 KiB a file | 3A answers it |
+| The rate | open point 2 | the coordinator gathers for 2 seconds before it posts | 3A answers it |
+| What it may hold, asked before | `can()` | only by failing (`too-large`) | `dock.mail`: change 2 |
+| The name | `mail` | `pass` | `pass`: it passes any sealed files between accounts, not letters only |
+
+THE ONE SHAPE CHAT WOULD ACCEPT IS `dock.pass` AS 3A HAS IT, WITH THESE SEVEN CHANGES:
+
+1. LISTENERS ARE NAMED AND STOPPED AS THE DOCK'S OTHERS ARE (`dock.peer.onMessage`): `onSent(listener)` and
+   `onChanged(listener)`, each returning the function that stops it. The rest keeps 3A's names: `put`, `mine`,
+   `offer`, `waiting`, `read`, `done`.
+2. `limits() -> { fileBytes, guests, pinsOnChain }`: what a `put` may be NOW for this account (1 MiB at a host, 64
+   KiB where the person pins in the chain's Files). Chat must say "this is delivered when @x is online" before
+   the person sends, not after a `too-large`.
+3. "RECEIVED" MEANS DURABLE AT THE RECEIVER: the sub-folder and its files are in the receiver's coordinator's
+   store AT A HOST OF THEIRS (or on the chain), or the receiver's app said `done`. Not "in the memory of a
+   device". It is what lets the sender offer a line without those files, so it must survive the loss of the
+   device that fetched.
+4. `waiting()` AND `read` ANSWER THE SAME ON EVERY DEVICE OF THE RECEIVER UNTIL `done`: a sub-folder is handed to
+   the app on each device that asks until one of them says `done`. (After that the others learn it only from the
+   app's own store. Chat's own-device store is not built: until it is, the device that says `done` is the one
+   that has the messages, as with the chain's `ack` today.)
+5. THE SUB-FOLDER BLOCK IS THE APP'S BYTES, SEALED OR NOT AS THE APP CHOOSES. It is fetched under the sender's
+   signed offer by its content id, so it is the sender's whatever it holds. Chat's would be a plain list (message
+   id, content id): each file is already sealed with a slot for each member, and a second sealing of the list
+   for each of up to 31 members is a question to the vault each for nothing the sender's host does not see
+   in the permission's list of files and guests.
+6. A CLOSED APP: where the person let the app reach them while closed ("May reach you when closed"), a change of
+   its sub-folder is held and its page loaded behind, as for a blob the introducer held; without it `onChanged`
+   is for an open page and `waiting()` says it at the next opening. The same grant, read through the dock's list
+   as every grant is.
+7. `replaces`, THE RULE FOR AN APP WITH SEVERAL DEVICES, said in 3A as the app's duty: a device names in
+   `replaces` only a block IT made, or one whose every file `onSent` has said is received. Chat would keep to
+   that; with it two devices never lose each other's line, and the blocks of a device that is gone go when their
+   files are received or at their expiry.
+
+WHAT CHAT WOULD DO WITH IT (nothing is built): a message that falls back from the channel is `put` once for all
+its recipients; for each recipient the device's block for them is offered again with the file added
+(`replaces`: its own last block); `onSent` "received" ticks the line delivered and lets the next block leave the
+file out; "declined" and "never-fetched" make the line `failed` with those words; `asked` shows "waiting for
+your answer" on the line. Arriving: `onChanged` (or `waiting()` at opening), `read` each file not yet in the
+store, verify as mail is verified today, store, `done`. Deleting for everybody: an `offer` whose block leaves
+the file out.
+
+OF THE OPEN POINTS ABOVE: 1 and 2 are answered by 3A (the chain's Files; the 2 seconds). 3 (acks against the cap
+on different receivers) and 4 (what the hosts learn from acks) are the coordinator's now and should be said in
+XFILES.md 5 and 6. 5 is answered: clpsi is the coordinator in a terminal.
 
 ## Who is who
 
