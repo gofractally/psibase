@@ -302,9 +302,9 @@ fn a_mail_needs_no_key_of_this_service(chain: psibase::Chain) -> Outcome {
 
 // ------------------------------------------------------------------ cleanup
 
-/// `cleanup`: anybody's, bounded, and nothing where no table of the service is retiring (the Keys table,
-/// number 0, is gone from the schema: on a chain that had it, `packages` lists it and this sweeps its
-/// rows; a chain that never had it has nothing to sweep). No row of a live table is touched.
+/// `cleanup`: anybody's, bounded, and nothing where nothing is stored under a retired number (the Keys
+/// table, number 0, is gone from the schema: on a chain that had it this sweeps its rows; a chain that
+/// never had it has nothing to sweep). No row of a live table is touched.
 #[psibase::test_case(packages("Chat"))]
 fn cleanup_is_anybodys_and_does_nothing_where_nothing_is_retiring(chain: psibase::Chain) -> Outcome {
     let [alice, bob, _, mallory] = people(&chain)?;

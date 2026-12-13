@@ -21,7 +21,7 @@ Ipfs = "0.29.0"
 Transact = "0.29.0"
 # The account's key roots, from which its keys in Chat are derived (read by the client plugin).
 KeyRoots = "0.29.0"
-# `cleanup` asks it which of this service's tables are retiring.
+# Its `setSchema` is the one that takes a schema without the table this service retired (the key directory).
 Packages = "0.29.0"
 
 [lib]

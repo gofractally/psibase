@@ -77,7 +77,7 @@ pub mod tables {
     use psibase::AccountNumber;
 
     // (Table 0 was the key directory. It is RETIRED: left out of the schema, its rows deleted by `cleanup`.
-    // Its number is not used again while `packages` lists it as retiring.)
+    // Its number is not declared again: it could come back only empty, or with the type it had.)
     #[allow(dead_code)]
     const RETIRED_TABLES: &[u16] = &[0];
 
@@ -709,14 +709,15 @@ pub mod service {
 
     // --------------------------------------------------- the retired table
 
-    /// Deletes up to `max` keys of this service's RETIRED tables (the key
-    /// directory, table 0, which the schema no longer declares) and says
-    /// how many it deleted. Anybody. It does nothing, and writes nothing,
-    /// when no table is retiring; whoever calls is credited the storage
+    /// Deletes up to `max` keys of this service's RETIRED tables
+    /// (`RETIRED_TABLES`: the key directory, table 0, which the schema no
+    /// longer declares) and says how many it deleted. Anybody. It asks no
+    /// other service: where nothing is left under those numbers it deletes
+    /// nothing and writes nothing. Whoever calls is credited the storage
     /// the deleted rows free, as for any delete.
     #[action]
     fn cleanup(max: u32) -> u32 {
-        psibase_retire::sweep_retired(max)
+        psibase_retire::sweep_tables(RETIRED_TABLES, max)
     }
 
     // ------------------------------------------------------------- mail
