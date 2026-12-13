@@ -1,0 +1,26 @@
+<!doctype html>
+<!--
+    ChainMail: the page of the `mail` app, at mail.<network>.
+    A VIEW of the app's client plugin (/client/client-plugin.wasm, under the
+    supervisor): it draws what the plugin answers and tells it what the
+    person did. It builds no transaction, seals and opens nothing itself and
+    holds no key (../DESIGN.md).
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+        <meta name="referrer" content="no-referrer" />
+        <!-- This page uses only the host. -->
+        <meta name="psibase-plugins" content="host-only" />
+        <title>ChainMail</title>
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23c2410c'/%3E%3Cpath d='M7 10h18v12H7z' fill='%23fff'/%3E%3Cpath d='M7 10l9 7 9-7' fill='none' stroke='%23c2410c' stroke-width='2'/%3E%3C/svg%3E" />
+        <!-- The person's scheme before the first picture (common-lib `preferences.ts`). -->
+        <script src="/common/preferences.js"></script>
+        <link rel="modulepreload" href="/common/common-lib.js" />
+    </head>
+    <body>
+        <div id="root"></div>
+        <script type="module" src="/src/main.tsx"></script>
+    </body>
+</html>
