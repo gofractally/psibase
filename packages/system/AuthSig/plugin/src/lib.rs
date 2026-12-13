@@ -157,6 +157,9 @@ impl Actions for AuthSig {
                 name,
                 owner: psibase::services::auth_sig::KeySpec::of(key.clone().into()),
                 active: psibase::services::auth_sig::KeySpec::of(key.into()),
+                // No recovery partner: this plugin is not told which account sends the
+                // transaction. The account names one with `requestPartnerChange`.
+                partner: None,
             }),
         )?;
 
@@ -181,6 +184,8 @@ impl Actions for AuthSig {
                 name: account_number(&name)?,
                 owner: key_spec(&owner_key, owner_seq)?,
                 active: key_spec(&active_key, active_seq)?,
+                // (As above: none.)
+                partner: None,
             }),
         )?;
         // On a network that bills, an account with no fuel can send nothing:

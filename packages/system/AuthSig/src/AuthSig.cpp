@@ -50,8 +50,6 @@ using namespace psibase;
 //   out of reach of pause and freeze. Making it a pending change means
 //   accounts asking the current auth service before it changes; that is a
 //   change to accounts and is not made here.
-// - An account created by a service (invite) has that service as its
-//   recovery partner, and the service does not act as one.
 
 namespace SystemService
 {
@@ -287,14 +285,23 @@ namespace SystemService
          check(row.has_value(), "sender does not have a public key");
       }
 
-      void AuthSig::newAccount(psibase::AccountNumber name, KeySpec owner, KeySpec active)
+      void AuthSig::newAccount(psibase::AccountNumber                name,
+                               KeySpec                               owner,
+                               KeySpec                               active,
+                               std::optional<psibase::AccountNumber> partner)
       {
+         // The partner is who the caller names: the rules of requestPartnerChange.
+         if (partner)
+         {
+            check(*partner != name, "an account cannot be its own recovery partner");
+            check(to<Accounts>().exists(*partner), "recovery partner does not exist");
+         }
          auto authTable = open<AuthTable>(KvMode::readWrite);
          authTable.put(AuthRecord{
              .account = name,
              .owner   = resolve(std::move(owner)),
              .active  = resolve(std::move(active)),
-             .partner = getSender(),
+             .partner = partner,
          });
          // Aborts, and with it the record above, if the account exists.
          to<Accounts>().newAccount(name, AuthSig::service, NewAccountMode::requireNew);

@@ -424,10 +424,13 @@ mod service {
     }
 
     /// Create a new account using this auth service, with the specified
-    /// keys. The sender becomes the account's recovery partner. A caller
-    /// that has a single key passes it as both (`KeySpec::of`).
+    /// keys. `partner` is the account's recovery partner, or nothing for an
+    /// account that has none: what the caller says, and nothing else (the
+    /// sender is not made the partner by sending this). It must exist and
+    /// not be the new account. A caller that has a single key passes it as
+    /// both (`KeySpec::of`).
     #[action]
-    fn newAccount(name: AccountNumber, owner: KeySpec, active: KeySpec) {
+    fn newAccount(name: AccountNumber, owner: KeySpec, active: KeySpec, partner: Option<AccountNumber>) {
         unimplemented!()
     }
 
