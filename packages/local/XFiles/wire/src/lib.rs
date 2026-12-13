@@ -206,6 +206,50 @@ pub struct Tree {
     pub version: u32,
     /// In the order of their paths, each path once.
     pub files: Vec<TreeFile>,
+    /// THE FOLDERS THE ACCOUNT SHARED, each with the level it was shared
+    /// at, in the order of their paths, each once. A folder is not a thing
+    /// a host knows, nor one the list has otherwise: this is what a file
+    /// put into a shared folder LATER takes its level from
+    /// ([`folder_of`]), so that it is adopted shared in its own root
+    /// order.
+    pub folders: Vec<TreeFolder>,
+}
+
+/// A folder the account shared whole.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct TreeFolder {
+    /// As a file's path, with no `/` after it.
+    pub path: String,
+    /// A level of [`read`]; never 0 (a folder shared with nobody is not
+    /// in the list).
+    pub read: u8,
+    /// For `read::LIST`: the accounts.
+    pub readers: Vec<String>,
+}
+
+fn path_fault(path: &str) -> bool {
+    path.is_empty()
+        || path.len() > 1024
+        || path
+            .split('/')
+            .any(|name| name.is_empty() || name == "." || name == "..")
+}
+
+/// Whether `path` is `folder` itself or under it.
+pub fn is_under(path: &str, folder: &str) -> bool {
+    path == folder
+        || (path.len() > folder.len()
+            && path.starts_with(folder)
+            && path.as_bytes()[folder.len()] == b'/')
+}
+
+/// THE SHARED FOLDER A NEW FILE AT `path` IS IN: the nearest one above
+/// it (the deepest), if any. Its level is the file's.
+pub fn folder_of<'a>(folders: &'a [TreeFolder], path: &str) -> Option<&'a TreeFolder> {
+    folders
+        .iter()
+        .filter(|folder| folder.path != path && is_under(path, &folder.path))
+        .max_by_key(|folder| folder.path.len())
 }
 
 /// Why `tree` is not one, in words; `None`: it is.
@@ -215,13 +259,7 @@ pub fn tree_fault(tree: &Tree) -> Option<&'static str> {
     }
     let mut last: Option<&str> = None;
     for file in &tree.files {
-        if file.path.is_empty()
-            || file.path.len() > 1024
-            || file
-                .path
-                .split('/')
-                .any(|name| name.is_empty() || name == "." || name == "..")
-        {
+        if path_fault(&file.path) {
             return Some("a path that is not one");
         }
         if last.is_some_and(|last| last >= file.path.as_str()) {
@@ -239,6 +277,22 @@ pub fn tree_fault(tree: &Tree) -> Option<&'static str> {
             || (file.read == read::LIST) == file.readers.is_empty()
         {
             return Some("a file shared with a level that is not one");
+        }
+    }
+    let mut last: Option<&str> = None;
+    for folder in &tree.folders {
+        if path_fault(&folder.path) {
+            return Some("a path that is not one");
+        }
+        if last.is_some_and(|last| last >= folder.path.as_str()) {
+            return Some("the folders are not in the order of their paths, each once");
+        }
+        last = Some(&folder.path);
+        if !read::known(folder.read)
+            || folder.readers.len() > read::MAX_READERS
+            || (folder.read == read::LIST) == folder.readers.is_empty()
+        {
+            return Some("a folder shared with a level that is not one");
         }
     }
     None

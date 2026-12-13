@@ -245,10 +245,21 @@ folder unreadable and uncopiable. So:
   blocks. Closing: the blocks first, then the list. Cut between the two,
   the list says MORE than the host gives, never less; saying it again
   finishes it.
-- STATED LIMITS. A file put into a shared folder LATER is not shared by
-  that (the list has files, not folders): the folder is shared again.
-  The readers a file was shared with are in the sealed list; a second
-  device reads them there. Built in the library
+- A FOLDER SHARED WHOLE IS REMEMBERED. The sealed list has, beside its
+  files, the folders the account shared whole, each with its level
+  (`Tree.folders`, `TreeFolder`). A file put into such a folder LATER
+  takes the level of the nearest shared folder above it
+  (`wire::folder_of`) and its blocks are adopted WITH that level in the
+  root order that names them: no permission order follows, and there is
+  no moment at which it is in the folder and not shared. Sharing a
+  folder replaces what was remembered of the folders inside it; sharing
+  it with nobody forgets it; a folder whose last file is gone is
+  forgotten (a folder is its files). A file's OWN level, said after the
+  folder's, stays the file's when the file changes. A file MOVED into a
+  shared folder is a new path there and takes the folder's level; the
+  host is told nothing of folders.
+- The readers a file or a folder was shared with are in the sealed
+  list; a second device reads them there. Built in the library
   (`files::Files::share`) and as the Files page's plugin call
   `share(domain, path, read, readers)`; no button in the page yet.
 
@@ -383,9 +394,12 @@ what it has used and the host has not drawn for (`owed`).
 While `owed > balance + grace`, reads (the account's own, and everybody's of
 its public files) and relay credentials are refused with 429
 `over-allowance`, carrying `X-Files-Owed`, `X-Files-Grace` and
-`X-Files-Balance`. Storing (within `quota`), deleting, root updates,
-permissions and statements are never refused for it, and **nothing is ever
-deleted for it**. This is also what bounds what a public file can cost its
+`X-Files-Balance`. STORING IS REFUSED THE SAME WAY (`POST /block`, and a
+block pinned by its id; the library says `files-full`: seen live, an
+account with the listed credit of 20,000 units was refused a 300,000-byte
+block at one unit a byte). Releasing, root updates that adopt nothing new
+by id, permissions and statements are never refused for it, and **nothing
+is ever deleted for it**. This is also what bounds what a public file can cost its
 owner: there is no separate cap. An account the administrator carries
 (`unlimited`) is never refused; it is counted, and has statements, all the
 same. A host draws only what was deposited: what it lets an account use
@@ -542,6 +556,14 @@ What holds with the stand-in and will hold with the vault:
   `/session`, `POST /root`, `/statement`, `/ice`) with 503 and
   `X-Files-State: locked`. So no new session opens and no root moves until it
   is unlocked.
+- **RULED, NOT YET IN THE NODE (psinode-rs first, the C++ node after):
+  every node needs a key and does nothing until it has it.** A node with no
+  vault, or a locked one, will answer ONLY x-admin's host. From that commit
+  on `x-files.<domain>` is UNREACHABLE on a locked node: none of the doors of
+  the point above answers, `/ping` and the reads of open sessions included,
+  and a client sees a refused request, not `X-Files-State: locked`. A client
+  must take "no answer from this host" as "try later", never as "the files
+  are gone". When the node does this, the point above is rewritten to it.
 - The node remembers the public half of the key it was first given and
   afterwards refuses another (403), unless the operator says the host
   changes its key (`"replace": true`; the operator then publishes the new
@@ -631,6 +653,33 @@ more.
 The questions are `host::ask`: drawn by the client (the supervisor, the
 dock, the terminal), never by the page, with the plugin's words: before
 a file is replaced or removed, and before one is made public.
+
+**IN A BROWSER NOBODY CAN BE ASKED YET.** The supervisor's host answers
+`host::ask` "declined: this client cannot ask that question yet". So
+from the Files page today a file can be stored, read, copied by pin and
+shared with named accounts or with anybody signed in, and it CANNOT be
+replaced, removed or made public: each is declined and nothing changes
+at the host (shown, below).
+
+RULED (the owner, 2026-12-13), NOT BUILT: **a permission prompt is a
+modal Home draws over the app in front, and its body is the asking
+app's own permission dialog.** Home's title bar says who asks; the body
+is a new frame at the fixed address `https://<app>.<root>/ask.html`,
+ALWAYS (also when the app's own page made the call). For Files:
+replacing, removing and making public are confirmed in Files' own
+`ask.html` (what is replaced, removed or made public, in words; "@A
+wants to …" when another app's page called; two buttons; closing the
+modal is a no). An app with no `ask.html` cannot ask: its plugin is
+declined. The supervisor hands the question to that frame alone and
+takes the answer from it alone; `ask.html` is to be framed by Home
+only. The message shapes are the supervisor's and are not settled:
+nothing of it is built here but the page's mock. WHAT THIS LEAVES of
+the paragraph below: the question is drawn by Files' OWN code, in a
+frame the Files page did not make and cannot reach into from another
+origin's page; whether a Files page that runs hostile code (same
+origin) can reach the dialog's frame is the supervisor's and Home's to
+close (a frame Home makes is not the page's child), and is TO BE SHOWN
+when it is built.
 
 **What a Files page that runs hostile code can and cannot do** (a preview
 that runs script; it IS the own page, so the gate passes). It can read
@@ -1000,6 +1049,39 @@ a wrong host would fail:
   again.
 NOT IN IT: storage charged over time (the storage price is nothing in
 the walk), and a second app of the account.
+
+FROM A BROWSER, AS SHOWN 2026-12-13 (headless Chromium; the head C++
+node; two new accounts made by the invite page, each with the Files page
+open in Home and the Files plugin of this branch; the walk is
+`files-live-set.mjs` of the scratch notes, not in the tree). WHAT IS
+PLAYED: the calls a button of the page would make are made from the
+page's own frame through its own connection to its plugin (the page has
+no button for a host's files yet); the page's question to the dock is
+posted by a button the walk puts there, pressed by a real pointer press,
+as Home's "Allow" is; and Home's question to the registry about the
+account's own hosts is answered for a twin account that lists the host
+(NOTHING IN A BROWSER SETS `hosts.setMyHosts` YET). The person's press of
+"Publish my keys" in the account panel is real, and NEEDED: a new
+account has no key roots, and `put_begin` answers `no-roots` until then.
+Each line is one a wrong host would fail:
+- a file of 1,000,000 bytes stored: the list at the host names it with
+  the id the plugin computed, and its part reads back as the bytes sent;
+- replacing it, removing it, making it public: each `declined` (nobody
+  could be asked); the list, the level and the owner's count of the disk
+  are as they were, and no block left the device;
+- another account names the file by its ids under a path of its own
+  BEFORE it is shared: `not-stored`, and its list does not have it;
+- shared with that account alone (no question), the same call is taken:
+  its device sent the host 890 bytes in three requests for the 1,000,000,
+  the disk grew by 226 bytes, and it reads the same bytes.
+NOT SHOWN FROM A BROWSER: a replacement and a removal carried out (the
+library's own walk at this node shows them); a file larger than one
+block (an unsealed file is one block for now, and only an unsealed file
+is copied by pin).
+A FAULT THE BROWSER FOUND that nothing native had: the Files plugin could
+not state its schema (two types named `Upload`) and never started; every
+call of the page was answered "unreachable". `Ipfs/client-plugin/tests/
+files.rs` now asks the plugin for its schema.
 
 **What is missing, and is not this package's to build (the supervisor's):**
 

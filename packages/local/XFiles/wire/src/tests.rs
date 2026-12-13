@@ -1161,6 +1161,7 @@ fn a_root_order_says_who_may_read_what_it_adopts() {
     let tree = |f: TreeFile| Tree {
         version: VERSION,
         files: vec![f],
+        folders: vec![],
     };
     assert!(tree_fault(&tree(sealed)).is_none() && tree_fault(&tree(own)).is_none());
     assert!(tree_fault(&tree(file("a", 1, &[2], true, read::LIST, &[]))).is_some());
@@ -1234,5 +1235,60 @@ fn a_swarm_pass_admits_only_as_the_host_signed_it_and_only_for_seconds() {
     }
     for junk in ["", "zz", "00", &text[..text.len() - 2], &format!("{text}00"), &"0".repeat(SWARM_PASS_TEXT + 2)] {
         assert!(swarm_pass_open(junk, now, registry).is_err(), "{junk:?}");
+    }
+}
+
+/// THE FAULTS THIS CATCHES: a new file taking the level of a folder it
+/// is not in (one whose name only begins the same, or the folder OUTSIDE
+/// a nearer one that is shared otherwise), and a list taken that names a
+/// folder shared with a level that is none.
+#[test]
+fn a_new_file_is_in_the_nearest_shared_folder_above_it() {
+    let folder = |path: &str, read: u8, readers: &[&str]| TreeFolder {
+        path: path.to_string(),
+        read,
+        readers: readers.iter().map(|r| r.to_string()).collect(),
+    };
+    let folders = vec![
+        folder("docs", read::SIGNED_IN, &[]),
+        folder("docs/deep", read::LIST, &["bob"]),
+    ];
+    let of = |path: &str| folder_of(&folders, path).map(|f| f.path.as_str());
+    assert_eq!(of("docs/a.txt"), Some("docs"));
+    assert_eq!(of("docs/deep/b.txt"), Some("docs/deep"));
+    assert_eq!(of("docs/deep/er/c.txt"), Some("docs/deep"));
+    assert_eq!(of("docs/deeper/c.txt"), Some("docs"));
+    // A file is in no folder of its own name, nor in one whose name only begins the same.
+    for path in ["docs", "docs-other/x.txt", "doc/x.txt", "x/docs/a.txt"] {
+        assert_eq!(of(path), None, "{path}");
+    }
+    assert_eq!(of("docs/deep"), Some("docs"));
+
+    let tree = |folders: Vec<TreeFolder>| Tree {
+        version: VERSION,
+        files: vec![],
+        folders,
+    };
+    assert!(tree_fault(&tree(folders.clone())).is_none());
+    // It crosses sealed as it is.
+    let packed = psio::to_pssz(&tree(folders.clone()));
+    assert_eq!(psio::from_pssz::<Tree>(&packed).unwrap().folders, folders);
+    for bad in [
+        vec![folder("docs", 0, &[])],
+        vec![folder("docs", 7, &[])],
+        vec![folder("docs", read::LIST, &[])],
+        vec![folder("docs", read::PUBLIC, &["bob"])],
+        vec![folder("docs/", read::PUBLIC, &[])],
+        vec![folder("../docs", read::PUBLIC, &[])],
+        vec![
+            folder("b", read::PUBLIC, &[]),
+            folder("a", read::PUBLIC, &[]),
+        ],
+        vec![
+            folder("a", read::PUBLIC, &[]),
+            folder("a", read::SIGNED_IN, &[]),
+        ],
+    ] {
+        assert!(tree_fault(&tree(bad.clone())).is_some(), "{bad:?}");
     }
 }

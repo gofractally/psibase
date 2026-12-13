@@ -115,6 +115,8 @@ pub struct Files<T: Transport> {
     /// The size of a sealed part written from here.
     pub part: usize,
     files: Vec<HostFile>,
+    /// The folders shared whole, as the list has them.
+    folders: Vec<wire::TreeFolder>,
     /// The list's own block.
     top: Vec<u8>,
     fresh: bool,
@@ -126,6 +128,7 @@ impl<T: Transport> Files<T> {
             store,
             part: PART,
             files: Vec::new(),
+            folders: Vec::new(),
             top: Vec::new(),
             fresh: false,
         }
@@ -158,8 +161,8 @@ impl<T: Transport> Files<T> {
     /// Reads the list as the host holds it now.
     pub async fn refresh(&mut self) -> Result<()> {
         let now = self.store.root().await?;
-        self.files = if now.root.is_empty() {
-            Vec::new()
+        (self.files, self.folders) = if now.root.is_empty() {
+            (Vec::new(), Vec::new())
         } else {
             let block = self.block(&now.root).await?;
             tree_open(block).await?.ok_or_else(|| {
@@ -175,6 +178,12 @@ impl<T: Transport> Files<T> {
         self.top = now.root;
         self.fresh = true;
         Ok(())
+    }
+
+    /// The folders the account shared whole, each with its level.
+    pub async fn folders(&mut self) -> Result<Vec<wire::TreeFolder>> {
+        self.list().await?;
+        Ok(self.folders.clone())
     }
 
     /// The files, in the order of their paths.
@@ -374,8 +383,11 @@ impl<T: Transport> Files<T> {
     /// WHO THE PATH IS SHARED WITH STAYS: a file put where a shared file
     /// was is shared the same, and its new blocks are adopted WITH that
     /// level, in the one update (`RootOrder::share`): readers of the file
-    /// are never refused a block the root names. A new path is the
-    /// owner's alone, whatever `file` says. Only `share` changes a level.
+    /// are never refused a block the root names. A NEW PATH IN A FOLDER
+    /// THE ACCOUNT SHARED WHOLE takes that folder's level (the nearest
+    /// one above it, `wire::folder_of`), in the same way and the same
+    /// update. Any other new path is the owner's alone, whatever `file`
+    /// says. Only `share` changes a level.
     async fn change(&mut self, path: &str, file: Option<HostFile>) -> Result<()> {
         for _ in 0..TRIES {
             let mut files = self.list().await?;
@@ -387,18 +399,21 @@ impl<T: Transport> Files<T> {
             if file.is_none() && old.is_none() {
                 return Ok(());
             }
-            files.extend(file.clone().map(|file| {
-                HostFile {
-                    read: old.as_ref().map_or(0, |old| old.read),
-                    readers: old
-                        .as_ref()
-                        .map(|old| old.readers.clone())
-                        .unwrap_or_default(),
-                    ..file
-                }
+            let mut folders = self.folders.clone();
+            let (read, readers) = match (&old, wire::folder_of(&folders, path)) {
+                (Some(old), _) => (old.read, old.readers.clone()),
+                (None, Some(folder)) => (folder.read, folder.readers.clone()),
+                (None, None) => (0, Vec::new()),
+            };
+            files.extend(file.clone().map(|file| HostFile {
+                read,
+                readers,
+                ..file
             }));
             files.sort_by(|a, b| a.path.cmp(&b.path));
-            match self.settle(files, &before, path).await? {
+            // (A folder is its files: with the last of them gone there is none, and nothing to remember of it.)
+            folders.retain(|folder| files.iter().any(|f| wire::is_under(&f.path, &folder.path)));
+            match self.settle(files, folders, &before, path).await? {
                 Step::Taken => return Ok(()),
                 // Another device moved the root first: its list is read, and the change made to that. (This
                 // try's list block was stored and is not adopted: the host frees it at its time.)
@@ -431,10 +446,11 @@ impl<T: Transport> Files<T> {
     async fn settle(
         &mut self,
         files: Vec<HostFile>,
+        folders: Vec<wire::TreeFolder>,
         before: &[Vec<u8>],
         path: &str,
     ) -> Result<Step> {
-        let sealed = tree_seal(files.clone())
+        let sealed = tree_seal(files.clone(), folders.clone())
             .await?
             .ok_or_else(|| Error::of(NO_ROOTS, "this account has published no key roots"))?;
         let top = self.store.put(&sealed).await?;
@@ -460,6 +476,7 @@ impl<T: Transport> Files<T> {
             Moved::Stale => Ok(Step::Stale),
             Moved::Taken(_) => {
                 self.files = files;
+                self.folders = folders;
                 self.top = top;
                 Ok(Step::Taken)
             }
@@ -500,9 +517,12 @@ impl<T: Transport> Files<T> {
     /// Never the other way about: the list never says a file is the
     /// owner's alone while the host still gives it out.
     ///
-    /// A FILE PUT INTO A SHARED FOLDER LATER is not shared by that: a
-    /// folder is not a thing of the list, only its files are. The folder
-    /// is shared again.
+    /// A FOLDER SHARED WHOLE IS REMEMBERED IN THE LIST with its level
+    /// (`wire::TreeFolder`), and a file put into it later is adopted with
+    /// that level by its own root update (`change`). Sharing a folder
+    /// replaces what was remembered of the folders inside it; sharing it
+    /// with nobody forgets it. A FILE's own level, said after the
+    /// folder's, stays the file's.
     pub async fn share(&mut self, path: &str, read: u8, readers: &[String]) -> Result<u32> {
         if let Some(fault) = crate::level_fault(read, readers) {
             return Err(Error::new(fault));
@@ -514,7 +534,7 @@ impl<T: Transport> Files<T> {
             let mut files = self.list().await?;
             let before = crate::named(&files, &self.top);
             let (mut hit, mut changed) = (Vec::new(), false);
-            for file in files.iter_mut().filter(|f| is_under(&f.path, path)) {
+            for file in files.iter_mut().filter(|f| wire::is_under(&f.path, path)) {
                 if file.read != read || file.readers != readers {
                     changed = true;
                     file.read = read;
@@ -528,6 +548,18 @@ impl<T: Transport> Files<T> {
                     self.store.domain
                 )));
             }
+            // A folder (anything but one file of exactly this path): remembered, for the files put in it later.
+            let mut folders = self.folders.clone();
+            folders.retain(|folder| !wire::is_under(&folder.path, path));
+            if read != 0 && hit.iter().any(|f| f.path != path) {
+                folders.push(wire::TreeFolder {
+                    path: path.to_string(),
+                    read,
+                    readers: readers.clone(),
+                });
+                folders.sort_by(|a, b| a.path.cmp(&b.path));
+            }
+            changed |= folders != self.folders;
             // What each of their blocks is to be, by the whole list as it will be.
             let ids = crate::named(&hit, &[]);
             let mut open = crate::shares(&files, &ids)?;
@@ -550,7 +582,7 @@ impl<T: Transport> Files<T> {
                 continue;
             }
             if changed {
-                match self.settle(files, &before, path).await? {
+                match self.settle(files, folders, &before, path).await? {
                     Step::Taken => {}
                     Step::Stale => {
                         self.fresh = false;
@@ -595,14 +627,10 @@ fn too_many() -> Error {
     )
 }
 
-fn is_under(file: &str, path: &str) -> bool {
-    file == path
-        || (file.len() > path.len()
-            && file.starts_with(path)
-            && file.as_bytes()[path.len()] == b'/')
-}
-
 /// The files `path` names: the file itself, or every file of the folder.
 pub fn under<'a>(files: &'a [HostFile], path: &str) -> Vec<&'a HostFile> {
-    files.iter().filter(|f| is_under(&f.path, path)).collect()
+    files
+        .iter()
+        .filter(|f| wire::is_under(&f.path, path))
+        .collect()
 }

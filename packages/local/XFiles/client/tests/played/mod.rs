@@ -30,6 +30,13 @@ pub const CHAIN_HEX: &str = "070707070707070707070707070707070707070707070707070
 pub const CHAIN: [u8; 32] = [7; 32];
 pub const DOMAIN: &str = "psinet.example";
 pub const NOW: u64 = 1_800_000_000_000;
+thread_local! {
+    /// What time the played host says it is (a test that lets time pass sets it with the client's).
+    pub static CLOCK: std::cell::Cell<u64> = const { std::cell::Cell::new(NOW) };
+}
+fn clock() -> u64 {
+    CLOCK.with(|c| c.get())
+}
 pub const HOST_SECRET: [u8; 32] = [0xA1; 32];
 /// A block's time when it is live.
 pub const LIVE: u64 = u64::MAX;
@@ -216,7 +223,7 @@ impl Transport for Wire {
                     let signed = wire::ChallengeSigned {
                         account: "hosta".into(),
                         domain: c.domain,
-                        time_ms: NOW,
+                        time_ms: clock(),
                         nonce: c.nonce,
                         host_nonce: vec![9; 16],
                     };
@@ -229,7 +236,14 @@ impl Transport for Wire {
                 }
                 ("POST", "/session") => {
                     let request: wire::SessionRequest = psio::from_pssz(&asked.body).unwrap();
-                    match wire::check_session(&request, "hosta", DOMAIN, &CHAIN, &sig_key(), NOW) {
+                    match wire::check_session(
+                        &request,
+                        "hosta",
+                        DOMAIN,
+                        &CHAIN,
+                        &sig_key(),
+                        clock(),
+                    ) {
                         Ok(()) => says(
                             200,
                             psio::to_pssz(&wire::SessionAnswer {
@@ -361,7 +375,7 @@ impl Transport for Wire {
                                 &wire::ack_digest(
                                     &update.root,
                                     &update.signature,
-                                    NOW + 5,
+                                    clock() + 5,
                                     host_bytes,
                                 ),
                             )
@@ -369,7 +383,7 @@ impl Transport for Wire {
                             let ack = wire::RootAck {
                                 root: update.root,
                                 signature: update.signature,
-                                host_time_ms: NOW + 5,
+                                host_time_ms: clock() + 5,
                                 host_bytes,
                                 host_signature,
                             };

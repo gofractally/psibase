@@ -167,13 +167,16 @@ pub struct Statement {
     pub digest: Vec<u8>,
 }
 
-/// The most keys one `seal_keys` or `open_keys` handles.
+/// An upload a page began (named `HostUpload`, as `HostFile` is: a plugin's
+/// schema takes one type of a name, and the app's own interface may have
+/// an `Upload`).
+///
 /// An upload a page began (`put_begin`): its number, the size of every
 /// part but the last (plain bytes), and how many parts the plugin has
 /// already (always 0 today: an upload cut off begins again, and what it
 /// had stored is freed by the host after its window).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Upload {
+pub struct HostUpload {
     pub upload: u64,
     pub part_size: u32,
     pub have: u32,
@@ -186,6 +189,7 @@ pub struct Put {
     pub parts: u32,
 }
 
+/// The most keys one `seal_keys` or `open_keys` handles.
 pub const MAX_KEYS: usize = 256;
 
 /// THE ACCOUNT'S FILES AT A HOST THROUGH THE APP'S PLUGIN, under the
@@ -203,7 +207,7 @@ macro_rules! hosts_interface {
             /// The files the account keeps at the host in this app.
             fn files(domain: String) -> Vec<$crate::HostFile>;
             /// Begins a file at `path`. Refused HERE where the file is larger than a host can take.
-            fn put_begin(domain: String, path: String, size: u64, sealed: bool) -> $crate::Upload;
+            fn put_begin(domain: String, path: String, size: u64, sealed: bool) -> $crate::HostUpload;
             /// Part `index` (in order), `part_size` plain bytes but for the last.
             fn put_part(upload: u64, index: u32, bytes: Vec<u8>) -> bool;
             /// Names the file in the list: one root update that adopts its parts.
