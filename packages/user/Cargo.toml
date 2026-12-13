@@ -97,6 +97,7 @@ members = [
     "../local/XFiles/client",
     "../local/XFiles/client/api",
     "../local/XSwarm/core",
+    "../local/XSwarm/service",
     "Hosts/service",
     "Hosts/query-service",
     "Mailbox",

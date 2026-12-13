@@ -1100,6 +1100,16 @@ cargo_psibase_package(
     TARGET_DIR ${USER_WORKSPACE_TARGET}
 )
 
+# The network's tracker for PsiTube's viewers (node-local; a websocket a
+# host's pass admits). Not one of a node's default services: a node of the
+# network that carries `x-swarm.<root>` installs it
+# (`psibase install --local XSwarm`).
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/XSwarm.psi
+    PATH packages/local/XSwarm/service
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+)
+
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Evaluations.psi
     PATH packages/user/Evaluations
