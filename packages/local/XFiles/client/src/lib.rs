@@ -457,10 +457,10 @@ pub async fn host_statement(domain: String, body: Vec<u8>) -> Result<Statement> 
         block: s.block,
         charge: s.charge,
         root_sequence: s.root_sequence,
-        grace: s.grace.unwrap_or(0),
+        grace: s.grace,
         balance: s.balance,
-        unlimited: s.unlimited == Some(true),
-        owed: s.owed.unwrap_or(0),
+        unlimited: s.unlimited,
+        owed: s.owed,
         digest,
     })
 }

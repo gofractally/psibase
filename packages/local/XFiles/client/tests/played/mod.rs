@@ -135,8 +135,8 @@ impl Transport for Wire {
                     psio::to_pssz(&wire::Stats {
                         bytes: used(&node),
                         quota: node.quota,
-                        grace: Some(100),
-                        owed: Some(0),
+                        grace: 100,
+                        owed: 0,
                         ..Default::default()
                     }),
                 ),

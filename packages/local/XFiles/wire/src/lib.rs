@@ -427,16 +427,16 @@ pub struct Stats {
     /// What THIS account may run up before it must have paid: the host's
     /// `credit_limit`, or the figure the node's administrator set for this
     /// account (higher, lower, or 0).
-    pub grace: Option<u64>,
+    pub grace: u64,
     /// The node's administrator carries this account: it is never refused
     /// for what it has used. It is metered and has statements all the same.
-    pub unlimited: Option<bool>,
+    pub unlimited: bool,
     /// WHAT THE ACCOUNT HAS USED AT THIS HOST AND THE HOST HAS NOT DRAWN
     /// FOR: every month's charge, in every app, less all the host's claims
     /// on chain. It does not start again with a month. WHAT IS LEFT is
     /// `balance + grace - owed`: when nothing is, reads and relay
     /// credentials are refused (`over-allowance`) and nothing is deleted.
-    pub owed: Option<u64>,
+    pub owed: u64,
 }
 
 /// `GET /v1/statement[?period=<year * 100 + month>]`: what an account
@@ -488,14 +488,14 @@ pub struct Statement {
     /// What the host lets THIS account run up before it must have paid:
     /// its `credit_limit` on chain at `block`, or the figure its
     /// administrator set for this account.
-    pub grace: Option<u64>,
+    pub grace: u64,
     /// What the account had paid in advance and not used, when the
     /// statement was made. None: see `Stats.balance`.
     pub balance: Option<u64>,
     /// See `Stats.unlimited`.
-    pub unlimited: Option<bool>,
+    pub unlimited: bool,
     /// See `Stats.owed`: when the statement was made.
-    pub owed: Option<u64>,
+    pub owed: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -798,6 +798,128 @@ pub fn ice_credential(secret: &[u8], username: &str) -> String {
     let mut mac = hmac::Hmac::<sha1::Sha1>::new_from_slice(secret).expect("any length of key");
     mac.update(username.as_bytes());
     base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes())
+}
+
+// ---- the host's nonce ------------------------------------------------------
+//
+// A CHALLENGE COSTS THE HOST NO ROW. The 16 bytes a session statement must
+// carry are not kept anywhere when they are given: they SAY when they were
+// made and carry a tag only this host can make (its key is in its memory).
+//
+//     seconds (4, big endian) | salt (4, random) | tag (8)
+//     tag = HMAC-SHA256(nonce key, "x-files.nonce.v1" | seconds | salt | domain)[..8]
+//     nonce key = sha256("x-files.nonce-key.v1" | the host's secret)
+//
+// The host checks the tag and the age with one hash and no read, BEFORE it
+// reads anything or checks any signature. The tag is not what makes a
+// session the account's (its signature over the statement is); it is what
+// lets the host throw away, for a hash, a statement that answers no
+// challenge of its own. That a nonce is taken ONCE is a row written when a
+// session is made, which only an account's signature causes.
+
+/// The key the host's nonces are tagged with, from its secret.
+pub fn nonce_key(secret: &[u8]) -> [u8; 32] {
+    tagged(b"x-files.nonce-key.v1", &[secret])
+}
+
+fn nonce_tag(key: &[u8; 32], seconds: &[u8], salt: &[u8], domain: &str) -> [u8; 8] {
+    use hmac::Mac;
+    let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(key).expect("any length of key");
+    mac.update(b"x-files.nonce.v1");
+    mac.update(seconds);
+    mac.update(salt);
+    mac.update(domain.as_bytes());
+    let mut tag = [0u8; 8];
+    tag.copy_from_slice(&mac.finalize().into_bytes()[..8]);
+    tag
+}
+
+/// The nonce a challenge at `domain` is answered with at `now_ms`.
+pub fn host_nonce(key: &[u8; 32], domain: &str, now_ms: u64, salt: [u8; 4]) -> [u8; 16] {
+    let seconds = ((now_ms / 1000) as u32).to_be_bytes();
+    let mut nonce = [0u8; 16];
+    nonce[..4].copy_from_slice(&seconds);
+    nonce[4..8].copy_from_slice(&salt);
+    nonce[8..].copy_from_slice(&nonce_tag(key, &seconds, &salt, domain));
+    nonce
+}
+
+/// Whether `nonce` is one this host gave at `domain` and it is not older
+/// than [`NONCE_MS`] (nor from later than now, beyond a second's rounding).
+pub fn host_nonce_live(key: &[u8; 32], domain: &str, nonce: &[u8], now_ms: u64) -> bool {
+    if nonce.len() != 16 {
+        return false;
+    }
+    let made_ms = u32::from_be_bytes([nonce[0], nonce[1], nonce[2], nonce[3]]) as u64 * 1000;
+    // (Compared in full whatever the tag: nothing is learnt from how long this takes that 8 bytes would hide.)
+    let tag = nonce_tag(key, &nonce[..4], &nonce[4..8], domain);
+    let same = tag.iter().zip(&nonce[8..]).fold(0u8, |d, (a, b)| d | (a ^ b)) == 0;
+    same && made_ms <= now_ms.saturating_add(1000) && now_ms.saturating_sub(made_ms) <= NONCE_MS
+}
+
+// ---- keeping a block's file while anybody pins it ---------------------------
+
+/// THE RULE BY WHICH A HOST REMOVES THE FILE OF A BLOCK NOBODY PINS, and
+/// stores a block, so that NO PIN IS EVER LEFT WITHOUT ITS FILE, whatever
+/// two requests do at the same time. A file is not written or removed in
+/// the same step as a row, so the row says what is going on:
+///
+///   removing: (1) `begin`, in one step on the row: only where no pin is
+///   left, the row is MARKED; (2) the file is removed; (3) `end`: the row
+///   goes, if it is still this removal's.
+///
+///   storing: (1) the file is written if it is not there; (2) `pin`, in one
+///   step on the row: a MARKED row means wait (the file is going), anything
+///   else takes the pin; (3) the file is looked for again and written if a
+///   removal that had finished in between took it.
+///
+/// A pin taken before the mark stops the removal at (1); one asked for
+/// after it waits. A removal that was begun and never ended (the node
+/// stopped) is taken over after a time by `take_over`, by one request only.
+/// `tests::no_pin_is_left_without_its_file` runs every order of the steps
+/// of a removal and two stores.
+pub mod keep {
+    /// A block's row, as far as this rule reads it.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct Kept {
+        pub pins: u32,
+        /// 0: kept. Otherwise when its removal began.
+        pub removing_ms: u64,
+    }
+
+    /// Removal, step 1: the row to write, if this removal may go on.
+    pub fn begin(row: Option<Kept>, now_ms: u64) -> Option<Kept> {
+        match row {
+            None => Some(Kept { pins: 0, removing_ms: now_ms }),
+            Some(row) if row.pins == 0 && row.removing_ms == 0 => Some(Kept { pins: 0, removing_ms: now_ms }),
+            Some(_) => None,
+        }
+    }
+
+    /// A removal begun at `seen_ms` and not ended: the row to write, if this request is the one that ends it.
+    pub fn take_over(row: Option<Kept>, seen_ms: u64, now_ms: u64) -> Option<Kept> {
+        row.filter(|row| row.pins == 0 && row.removing_ms == seen_ms && seen_ms != 0 && now_ms != seen_ms).map(|_| Kept { pins: 0, removing_ms: now_ms })
+    }
+
+    /// Removal, step 3: whether the row goes (it is still the removal begun at `mine_ms`).
+    pub fn end(row: Option<Kept>, mine_ms: u64) -> bool {
+        row.is_some_and(|row| row.pins == 0 && row.removing_ms == mine_ms)
+    }
+
+    /// Storing, step 2: the row with one pin more; None: its file is being removed, wait.
+    pub fn pin(row: Option<Kept>) -> Option<Kept> {
+        match row {
+            Some(row) if row.removing_ms != 0 => None,
+            Some(row) => Some(Kept { pins: row.pins + 1, removing_ms: 0 }),
+            None => Some(Kept { pins: 1, removing_ms: 0 }),
+        }
+    }
+
+    /// A pin is dropped: the row, and whether it was the last (a removal then begins).
+    pub fn unpin(row: Kept) -> (Kept, bool) {
+        let pins = row.pins.saturating_sub(1);
+        (Kept { pins, ..row }, pins == 0)
+    }
 }
 
 // ---- reading part of a file ------------------------------------------------

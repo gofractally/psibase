@@ -61,13 +61,24 @@ pub mod tables {
         fn pk(&self) {}
     }
 
-    #[table(name = "NonceTable", index = 1, db = "Subjective")]
+    /// A HOST NONCE THAT WAS TAKEN: the statement that carried it made a
+    /// session, and no second one will. Written only when a session is
+    /// made (so only by an account's own signature), kept until the nonce
+    /// would have expired anyway. A nonce that was only GIVEN has no row
+    /// anywhere (`xfiles_wire::host_nonce`).
+    #[table(name = "UsedTable", index = 1, db = "Subjective")]
     #[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct Nonce {
+    pub struct Used {
         /// sha256 of the 16 bytes.
         #[primary_key]
         pub id: Checksum256,
         pub exp_ms: u64,
+    }
+    impl Used {
+        #[secondary_key(1)]
+        pub fn by_exp(&self) -> (u64, Checksum256) {
+            (self.exp_ms, self.id.clone())
+        }
     }
 
     #[table(name = "SessionTable", index = 2, db = "Subjective")]
@@ -79,6 +90,15 @@ pub mod tables {
         pub account: AccountNumber,
         pub app: AccountNumber,
         pub exp_ms: u64,
+        /// When it was opened, by this node's clock.
+        pub made_ms: u64,
+    }
+    impl Session {
+        /// An account's sessions in an app, the oldest first.
+        #[secondary_key(1)]
+        pub fn by_account(&self) -> (AccountNumber, AccountNumber, u64, Checksum256) {
+            (self.account, self.app, self.made_ms, self.id.clone())
+        }
     }
 
     /// A block an account keeps here, in an app.
@@ -90,11 +110,11 @@ pub mod tables {
         pub digest: Checksum256,
         pub codec: u8,
         pub size: u32,
-        /// Who may read it (`wire::read`); absent: the list, which without
-        /// `readers` is the owner alone.
-        pub read: Option<u8>,
+        /// Who may read it (`wire::read`). The list without `readers` is
+        /// the owner alone: how a block is stored.
+        pub read: u8,
         /// The accounts on its list, beside the owner.
-        pub readers: Option<Vec<AccountNumber>>,
+        pub readers: Vec<AccountNumber>,
     }
     impl Pin {
         #[primary_key]
@@ -103,7 +123,12 @@ pub mod tables {
         }
     }
 
-    /// How many pins a stored block has. The file goes with the last.
+    /// How many pins a stored block has. The file goes with the last, IN
+    /// TWO STEPS (`service::retire`): the row is first marked
+    /// (`removing_ms`, with no pin left), then the file is removed, then
+    /// the row. While it is marked nothing is stored under this digest: a
+    /// store that committed its pin before the mark stops the removal, one
+    /// that comes after waits. So no pin is ever left without its file.
     #[table(name = "BlockTable", index = 4, db = "Subjective")]
     #[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Stored {
@@ -111,6 +136,8 @@ pub mod tables {
         pub digest: Checksum256,
         pub pins: u32,
         pub size: u32,
+        /// 0: kept. Otherwise when its removal began.
+        pub removing_ms: u64,
     }
 
     /// What an account keeps and uses here, in an app.
@@ -130,9 +157,9 @@ pub mod tables {
         pub byte_ms: u128,
         pub at_ms: u64,
         /// Bytes of its PUBLIC files read by anybody else (signed in or not): the owner pays for them.
-        pub public_out: Option<u64>,
+        pub public_out: u64,
         /// Bytes the host's relay carried for it.
-        pub relay_bytes: Option<u64>,
+        pub relay_bytes: u64,
     }
     impl Usage {
         #[primary_key]
@@ -184,8 +211,8 @@ pub mod tables {
         pub closed_ms: u64,
         pub root_sequence: u64,
         pub root_hash: Vec<u8>,
-        /// The host's `credit_limit` when it was closed.
-        pub grace: Option<u64>,
+        /// What the host let this account run up when it was closed.
+        pub grace: u64,
     }
     impl Closed {
         #[primary_key]
@@ -249,12 +276,36 @@ pub mod tables {
         pub account: AccountNumber,
         pub closed: u128,
     }
+
+    /// HOW MANY CHALLENGES THIS NODE SIGNED IN THE SECOND `second`, in its
+    /// memory only: what bounds the signatures anybody can have it make
+    /// (`MAX_CHALLENGES_A_SECOND`).
+    #[table(name = "SignedTable", index = 13, db = "Session")]
+    #[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Signed {
+        pub second: u64,
+        pub count: u32,
+    }
+    impl Signed {
+        #[primary_key]
+        fn pk(&self) {}
+    }
 }
 
 /// The quota an account has where the node's owner set none: 1 GiB.
 pub const DEFAULT_QUOTA: u64 = 1 << 30;
-/// The most sessions and nonces kept; the expired go first.
-pub const MAX_NONCES: usize = 10_000;
+/// The most sessions one account has open in one app at a time (a device
+/// each, and some to spare): one more ends the oldest.
+pub const MAX_SESSIONS: usize = 16;
+/// The most expired rows one request clears away (`UsedTable`).
+pub const SWEEP: usize = 8;
+/// The most challenges this node signs in one second, for everybody
+/// together. A challenge is the one thing a stranger can have the host
+/// sign; beyond this it is answered 429 for the price of two reads.
+pub const MAX_CHALLENGES_A_SECOND: u32 = 20;
+/// A removal that was begun and not finished (the node stopped in
+/// between) is finished by whoever next stores that block, after this.
+pub const REMOVING_MS: u64 = 30_000;
 /// How long a counted relay session is remembered (so that the same
 /// report, sent again, is not counted again): 40 days.
 pub const RELAY_SEEN_MS: u64 = 40 * 86_400_000;
@@ -341,7 +392,7 @@ fn account_of(name: &str) -> Option<AccountNumber> {
 #[psibase::service(name = "x-files", tables = "tables")]
 pub mod service {
     use crate::tables::*;
-    use crate::{account_of, files, DEFAULT_QUOTA, MAX_NONCES, RELAY_SEEN_MS};
+    use crate::{account_of, files, DEFAULT_QUOTA, MAX_CHALLENGES_A_SECOND, MAX_SESSIONS, RELAY_SEEN_MS, REMOVING_MS, SWEEP};
     use psibase::services::x_admin::Wrapper as XAdmin;
     use psibase::*;
     use xfiles_wire as wire;
@@ -574,8 +625,8 @@ pub mod service {
             row.bytes_in = 0;
             row.bytes_out = 0;
             row.requests = 0;
-            row.public_out = None;
-            row.relay_bytes = None;
+            row.public_out = 0;
+            row.relay_bytes = 0;
         });
         row.period = meter.period;
         row.byte_ms = meter.byte_ms;
@@ -615,8 +666,8 @@ pub mod service {
                     byte_ms: row.byte_ms,
                     bytes_in: row.bytes_in,
                     bytes_out: row.bytes_out,
-                    public_out: row.public_out.unwrap_or(0),
-                    relay_bytes: row.relay_bytes.unwrap_or(0),
+                    public_out: row.public_out,
+                    relay_bytes: row.relay_bytes,
                     requests: row.requests,
                     storage_price: prices.storage_price,
                     net_price: prices.net_price,
@@ -625,7 +676,7 @@ pub mod service {
                     closed_ms: now,
                     root_sequence: root.as_ref().map_or(0, |a| a.root.sequence),
                     root_hash: root.as_ref().map_or(Vec::new(), |a| wire::sha256(&psio::to_pssz(&a.root)).to_vec()),
-                    grace: Some(GraceTable::read().get_index_pk().get(&row.account).map_or(prices.credit_limit, |g| g.grace)),
+                    grace: GraceTable::read().get_index_pk().get(&row.account).map_or(prices.credit_limit, |g| g.grace),
                 })
                 .unwrap();
             // What the month cost is owed from here on, whatever the prices become.
@@ -637,7 +688,7 @@ pub mod service {
     }
 
     fn moved(row: &Usage) -> u128 {
-        row.bytes_in as u128 + row.bytes_out as u128 + row.public_out.unwrap_or(0) as u128 + row.relay_bytes.unwrap_or(0) as u128
+        row.bytes_in as u128 + row.bytes_out as u128 + row.public_out as u128 + row.relay_bytes as u128
     }
 
     /// What `account` has paid this host in advance and the host has not
@@ -682,10 +733,7 @@ pub mod service {
     /// `GET`: the list. `POST {"account": "<name>", "grace": <figure>}`,
     /// `{"account": …, "unlimited": true}`, or `{"account": …}` alone:
     /// back to the host's `credit_limit`.
-    fn serve_grace(request: &HttpRequest, socket: Option<i32>, now: u64) -> Option<HttpReply> {
-        if let Some(refused) = XAdmin::call().checkAuth(request.clone(), socket) {
-            return Some(refused);
-        }
+    fn serve_grace(request: &HttpRequest, now: u64) -> Option<HttpReply> {
         #[derive(serde::Deserialize)]
         struct Set {
             account: String,
@@ -722,26 +770,51 @@ pub mod service {
         Some(HttpReply { status: 200, contentType: "application/json".into(), body: serde_json::json!({ "default": default, "accounts": rows }).to_string().into_bytes().into(), headers: cors() })
     }
 
-    fn sweep(now: u64) {
-        let nonces = NonceTable::new();
-        let old: Vec<Nonce> = nonces.get_index_pk().iter().take(MAX_NONCES).filter(|n| n.exp_ms <= now).collect();
-        for n in old {
-            nonces.erase(&n.id);
+    // ---- the operator's doors ---------------------------------------------
+    //
+    // `/config`, `/unlock`, `/lock`, `/grace`, `/relay-usage`: ANSWERED ON
+    // THE NODE'S OWN (UNIX) SOCKET AND ON NO OTHER. Whoever can open that
+    // socket file is the operator: the node's set-up decides who that is,
+    // by the file's permissions. Nothing that arrives over TCP is heard
+    // here, whatever it carries: not loopback, not an admin sign-in, not an
+    // admin token, not basic auth (x-admin's own check admits all of
+    // those, for its own doors). What a proxy on that socket passes on from
+    // another address is refused by x-admin's check, which is asked too.
+    // No page is answered: a request that names an `Origin` is refused, no
+    // answer carries a header that would let a page read it, and what is
+    // posted must say it is JSON (which no page can send across origins
+    // without asking first, and the asking is refused).
+
+    const OPERATOR: [&str; 5] = ["/config", "/unlock", "/lock", "/relay-usage", "/grace"];
+
+    fn on_node_socket(socket: Option<i32>) -> bool {
+        let Some(fd) = socket else { return false };
+        let db = KvHandle::new(DbId::NativeSession, &[], KvMode::Read);
+        let row: Option<SocketRow> = kv_get(&db, &socket_key(fd)).ok().flatten();
+        matches!(row.map(|row| row.info), Some(SocketInfo::HttpSocketInfo(HttpSocketInfo { endpoint: Some(SocketEndpoint::LocalEndpoint(_)), .. })))
+    }
+
+    /// Why this request is not the operator's; None: it is.
+    fn not_the_operator(request: &HttpRequest, socket: Option<i32>) -> Option<HttpReply> {
+        let no = |status: u16, message: &str| Some(HttpReply { status, contentType: "text/plain".into(), body: message.as_bytes().to_vec().into(), headers: Vec::new() });
+        if !on_node_socket(socket) {
+            return no(403, "this door is answered on the node's own socket only");
         }
-        let sessions = SessionTable::new();
-        let old: Vec<Session> = sessions.get_index_pk().iter().take(MAX_NONCES).filter(|s| s.exp_ms <= now).collect();
-        for s in old {
-            sessions.erase(&s.id);
+        if request.get_header("origin").is_some() {
+            return no(403, "this door answers no page");
         }
+        if let Some(refused) = XAdmin::call().checkAuth(request.clone(), socket) {
+            return Some(refused);
+        }
+        if request.method == "POST" && !request.contentType.to_ascii_lowercase().starts_with("application/json") {
+            return no(415, "post application/json");
+        }
+        None
     }
 
     // ---- the doors ---------------------------------------------------------
 
-    fn serve_config(request: &HttpRequest, socket: Option<i32>) -> Option<HttpReply> {
-        // Only the node's administrator (its own socket, or its admin login).
-        if let Some(refused) = XAdmin::call().checkAuth(request.clone(), socket) {
-            return Some(refused);
-        }
+    fn serve_config(request: &HttpRequest) -> Option<HttpReply> {
         #[derive(serde::Deserialize)]
         struct Set {
             account: String,
@@ -788,10 +861,7 @@ pub mod service {
     /// and afterwards takes only the secret of that key (`"replace":
     /// true` says the host changes its key: the operator then publishes
     /// the new one on chain).
-    fn serve_unlock(request: &HttpRequest, socket: Option<i32>, lock: bool) -> Option<HttpReply> {
-        if let Some(refused) = XAdmin::call().checkAuth(request.clone(), socket) {
-            return Some(refused);
-        }
+    fn serve_unlock(request: &HttpRequest, lock: bool) -> Option<HttpReply> {
         if request.method != "POST" {
             return text(405, "POST");
         }
@@ -835,10 +905,7 @@ pub mod service {
     /// same door-keeper as `/config`): one entry for each relay session
     /// that ended, by the relay's own name for it. Each is counted once
     /// into the account's transfer for the month it is reported in.
-    fn serve_relay_usage(request: &HttpRequest, socket: Option<i32>, now: u64) -> Option<HttpReply> {
-        if let Some(refused) = XAdmin::call().checkAuth(request.clone(), socket) {
-            return Some(refused);
-        }
+    fn serve_relay_usage(request: &HttpRequest, now: u64) -> Option<HttpReply> {
         #[derive(serde::Deserialize)]
         struct Entry {
             id: String,
@@ -877,7 +944,7 @@ pub mod service {
                 }
                 seen.put(&RelaySeen { id, exp_ms: now + RELAY_SEEN_MS }).unwrap();
                 let mut row = touch(&who, now);
-                row.relay_bytes = Some(row.relay_bytes.unwrap_or(0).saturating_add(entry.bytes));
+                row.relay_bytes = row.relay_bytes.saturating_add(entry.bytes);
                 UsageTable::new().put(&row).unwrap();
                 counted += 1;
             }
@@ -911,6 +978,12 @@ pub mod service {
         })
     }
 
+    /// `POST /v1/challenge`, FOR ANYBODY, and so bounded for anybody: it
+    /// reads this node's own rows, signs once, and WRITES NOTHING TO DISK
+    /// (the nonce it gives is not kept: `wire::host_nonce`). The one
+    /// signature is what a stranger can have the host make, so the node
+    /// makes at most `MAX_CHALLENGES_A_SECOND` of them, counted in its
+    /// memory; beyond that it answers 429 and signs nothing.
     fn serve_challenge(request: &HttpRequest, now: u64) -> Option<HttpReply> {
         let Ok(asked) = psio::from_pssz::<wire::Challenge>(&request.body) else { return text(400, "not a challenge") };
         if asked.nonce.len() != 32 {
@@ -928,18 +1001,36 @@ pub mod service {
         if !my_domains(config.account).contains(&asked.domain) {
             return text(403, "this host has not registered this domain");
         }
-        let host_nonce = random::<16>();
-        let signed = wire::ChallengeSigned { account: config.account.to_string(), domain: asked.domain, time_ms: now, nonce: asked.nonce, host_nonce: host_nonce.to_vec() };
         let Some(held) = held() else { return unready(LOCKED) };
-        let Some(signature) = wire::host_sign(&held.secret, &wire::challenge_digest(&signed)) else { return text(500, "this node could not sign") };
+        let second = now / 1000;
+        let mut over = false;
         subjective_tx! {
-            sweep(now);
-            NonceTable::new().put(&Nonce { id: id_of(&host_nonce), exp_ms: now + wire::NONCE_MS }).unwrap();
+            let table = SignedTable::new();
+            let count = table.get_index_pk().get(&()).filter(|row| row.second == second).map_or(0, |row| row.count);
+            over = count >= MAX_CHALLENGES_A_SECOND;
+            if !over {
+                table.put(&Signed { second, count: count + 1 }).unwrap();
+            }
         }
+        if over {
+            let mut reply = text(429, "this host is answering as many challenges as it does at once: ask again in a second")?;
+            reply.headers.push(HttpHeader::new("Retry-After", "1"));
+            return Some(reply);
+        }
+        let host_nonce = wire::host_nonce(&wire::nonce_key(&held.secret), &asked.domain, now, random::<4>());
+        let signed = wire::ChallengeSigned { account: config.account.to_string(), domain: asked.domain, time_ms: now, nonce: asked.nonce, host_nonce: host_nonce.to_vec() };
+        let Some(signature) = wire::host_sign(&held.secret, &wire::challenge_digest(&signed)) else { return text(500, "this node could not sign") };
         packed(&wire::ChallengeAnswer { signed, signature })
     }
 
+    /// `POST /v1/session`, FOR ANYBODY TOO. In the order of what each
+    /// check costs, so that what is not an answer to a challenge of this
+    /// host's costs it a hash: (1) the nonce's own tag and age, no read;
+    /// (2) that it was not taken already, one read; (3) only then the
+    /// account's key (three derivations from its roots on chain) and its
+    /// signature. A row is written only for a statement an account signed.
     fn serve_session(request: &HttpRequest, now: u64) -> Option<HttpReply> {
+        const NOT_FRESH: &str = "this statement was used already, or its nonce is not one of this host's: ask for a new challenge";
         let Ok(asked) = psio::from_pssz::<wire::SessionRequest>(&request.body) else { return text(400, "not a session statement") };
         let Some(config) = config() else { return unready(NOT_SET_UP) };
         let head = match head(now) {
@@ -947,7 +1038,15 @@ pub mod service {
             Err(why) => return unready(why),
         };
         let Some(domain) = domain_of(request) else { return text(400, "not a domain of x-files") };
+        let Some(held) = held() else { return unready(LOCKED) };
         let s = &asked.session;
+        if !wire::host_nonce_live(&wire::nonce_key(&held.secret), &domain, &s.host_nonce, now) {
+            return text(403, NOT_FRESH);
+        }
+        let nonce_id = id_of(&s.host_nonce);
+        if UsedTable::read().get_index_pk().get(&nonce_id).is_some() {
+            return text(403, NOT_FRESH);
+        }
         let (Some(account), Some(app)) = (account_of(&s.account), account_of(&s.app)) else { return text(400, "not an account and an app") };
         let (key, roots_version) = match app_sig_key(account, app) {
             Ok(found) => found,
@@ -956,22 +1055,44 @@ pub mod service {
         if let Err(why) = wire::check_session(&asked, &config.account.to_string(), &domain, &head.chain_id, &key, now) {
             return text(403, why);
         }
-        // The nonce: this node issued it, it has not expired, and it is
-        // taken HERE, once. A statement seen again finds it gone.
-        let nonce_id = id_of(&s.host_nonce);
+        // The nonce is taken HERE, once. A statement seen again finds it taken.
         let token = random::<32>();
         let expires_ms = s.expires_ms.min(now + wire::MAX_SESSION_MS);
         let mut fresh = false;
         subjective_tx! {
-            let nonces = NonceTable::new();
-            fresh = nonces.get_index_pk().get(&nonce_id).is_some_and(|n| n.exp_ms > now);
+            let used = UsedTable::new();
+            fresh = used.get_index_pk().get(&nonce_id).is_none();
             if fresh {
-                nonces.erase(&nonce_id);
-                SessionTable::new().put(&Session { id: id_of(&token), account, app, exp_ms: expires_ms }).unwrap();
+                // (Kept for as long as the nonce could still be shown, and a second for its rounding.)
+                used.put(&Used { id: nonce_id.clone(), exp_ms: now + wire::NONCE_MS + 2000 }).unwrap();
+                // A FEW ROWS THAT ARE OVER GO WITH EACH ONE THAT COMES: the first by their end, never a walk.
+                let over: Vec<Used> = used.get_index_by_exp().iter().take(SWEEP).take_while(|row| row.exp_ms <= now).collect();
+                for row in over {
+                    used.erase(&row.id);
+                }
+                // THIS ACCOUNT'S SESSIONS IN THIS APP: those that ended go; of the rest at most
+                // `MAX_SESSIONS` stay with the new one, the oldest going first.
+                let sessions = SessionTable::new();
+                let mine: Vec<Session> = sessions
+                    .get_index_by_account()
+                    .range((account, app, 0u64, Checksum256::from([0u8; 32]))..)
+                    .take_while(|row| row.account == account && row.app == app)
+                    .take(MAX_SESSIONS * 2)
+                    .collect();
+                let mut spare = (mine.iter().filter(|row| row.exp_ms > now).count() + 1).saturating_sub(MAX_SESSIONS);
+                for row in mine {
+                    if row.exp_ms <= now {
+                        sessions.erase(&row.id);
+                    } else if spare > 0 {
+                        sessions.erase(&row.id);
+                        spare -= 1;
+                    }
+                }
+                sessions.put(&Session { id: id_of(&token), account, app, exp_ms: expires_ms, made_ms: now }).unwrap();
             }
         }
         if !fresh {
-            return text(403, "this statement was used already, or its nonce is not one of this host's: ask for a new challenge");
+            return text(403, NOT_FRESH);
         }
         packed(&wire::SessionAnswer { token: token.to_vec(), expires_ms, block: head.block, roots_version })
     }
@@ -1004,12 +1125,12 @@ pub mod service {
             block: head(now).map_or(0, |h| h.block),
             quota: config.quota,
             charge: wire::charge(row.byte_ms, moved(&row), mine.storage_price, mine.net_price),
-            public_out: row.public_out.unwrap_or(0),
-            relay_bytes: row.relay_bytes.unwrap_or(0),
+            public_out: row.public_out,
+            relay_bytes: row.relay_bytes,
             balance: owed(&row).balance,
-            grace: Some(owed(&row).grace),
-            unlimited: owed(&row).unlimited.then_some(true),
-            owed: Some(owed(&row).owed),
+            grace: owed(&row).grace,
+            unlimited: owed(&row).unlimited,
+            owed: owed(&row).owed,
         })
     }
 
@@ -1030,8 +1151,8 @@ pub mod service {
                     period: row.period,
                     bytes_in: row.bytes_in,
                     bytes_out: row.bytes_out,
-                    public_out: row.public_out.unwrap_or(0),
-                    relay_bytes: row.relay_bytes.unwrap_or(0),
+                    public_out: row.public_out,
+                    relay_bytes: row.relay_bytes,
                     requests: row.requests,
                     byte_ms: row.byte_ms,
                     charge: wire::charge(row.byte_ms, moved(&row), mine.storage_price, mine.net_price),
@@ -1092,8 +1213,8 @@ pub mod service {
                 byte_ms: row.byte_ms,
                 bytes_in: row.bytes_in,
                 bytes_out: row.bytes_out,
-                public_out: row.public_out.unwrap_or(0),
-                relay_bytes: row.relay_bytes.unwrap_or(0),
+                public_out: row.public_out,
+                relay_bytes: row.relay_bytes,
                 requests: row.requests,
                 storage_price: prices.storage_price,
                 net_price: prices.net_price,
@@ -1101,10 +1222,10 @@ pub mod service {
                 block: head(now).map_or(0, |h| h.block),
                 root_sequence: root.as_ref().map_or(0, |a| a.root.sequence),
                 root_hash: root.as_ref().map_or(Vec::new(), |a| wire::sha256(&psio::to_pssz(&a.root)).to_vec()),
-                grace: Some(owed(&row).grace),
+                grace: owed(&row).grace,
                 balance: owed(&row).balance,
-                unlimited: owed(&row).unlimited.then_some(true),
-                owed: Some(owed(&row).owed),
+                unlimited: owed(&row).unlimited,
+                owed: owed(&row).owed,
                 ..base
             });
         }
@@ -1230,10 +1351,8 @@ pub mod service {
             for cid in &ask.cids {
                 let Some((_, digest)) = wire::cid_parts(cid) else { continue };
                 if let Some(mut pin) = pins.get_index_pk().get(&(who.account, who.app, Checksum256::from(digest))) {
-                    // (The owner alone is how a block is stored: written the same way again.)
-                    let alone = ask.read == wire::read::LIST && readers.is_empty();
-                    pin.read = (!alone).then_some(ask.read);
-                    pin.readers = (!readers.is_empty()).then(|| readers.clone());
+                    pin.read = ask.read;
+                    pin.readers = readers.clone();
                     pins.put(&pin).unwrap();
                     blocks += 1;
                 }
@@ -1287,12 +1406,12 @@ pub mod service {
         // WHO MAY: by the permission of the block asked for. What is not there and what the reader may not read
         // are answered alike, so that nobody learns from this door what an account keeps.
         let top = kept(&digest);
-        let level = top.as_ref().map_or(wire::read::LIST, |pin| pin.read.unwrap_or(wire::read::LIST));
+        let level = top.as_ref().map_or(wire::read::LIST, |pin| pin.read);
         let may = top.as_ref().is_some_and(|pin| {
             own || match (level, &reader) {
                 (wire::read::PUBLIC, _) => true,
                 (wire::read::SIGNED_IN, reader) => reader.is_some(),
-                (_, Some(reader)) => reader.app == owner.app && pin.readers.as_ref().is_some_and(|list| list.contains(&reader.account)),
+                (_, Some(reader)) => reader.app == owner.app && pin.readers.contains(&reader.account),
                 (_, None) => false,
             }
         });
@@ -1351,7 +1470,7 @@ pub mod service {
                 if own || by_reader {
                     row.bytes_out += length;
                 } else {
-                    row.public_out = Some(row.public_out.unwrap_or(0) + length);
+                    row.public_out += length;
                 }
             }
             UsageTable::new().put(&row).unwrap();
@@ -1360,6 +1479,40 @@ pub mod service {
             return over_allowance(owes);
         }
         send(&block, at, length, from, whole, range.is_some(), wire::public_type(request.query().get("type").map(String::as_str)), read_headers(id, level == wire::read::PUBLIC))
+    }
+
+    /// THE FILES OF BLOCKS NOBODY PINS GO, each in the steps of `wire::keep`: marked where no pin is left
+    /// (a pin taken meanwhile stops it here), then the file, then the row. A node that stops in the middle
+    /// leaves a mark that the next store of the block ends, or a file with no pin: lost space, never a lost file.
+    fn retire(digests: &[[u8; 32]], now: u64) {
+        for digest in digests {
+            let id = Checksum256::from(*digest);
+            let mut mine = false;
+            subjective_tx! {
+                let blocks = BlockTable::new();
+                let row = blocks.get_index_pk().get(&id);
+                let marked = wire::keep::begin(row.as_ref().map(|r| wire::keep::Kept { pins: r.pins, removing_ms: r.removing_ms }), now);
+                mine = marked.is_some();
+                if let Some(marked) = marked {
+                    blocks.put(&Stored { digest: id.clone(), pins: marked.pins, size: row.map_or(0, |r| r.size), removing_ms: marked.removing_ms }).unwrap();
+                }
+            }
+            if mine {
+                remove_marked(digest, now);
+            }
+        }
+    }
+
+    /// The file of a block this request marked at `mine`, then its row.
+    fn remove_marked(digest: &[u8; 32], mine: u64) {
+        let id = Checksum256::from(*digest);
+        files::remove(digest);
+        subjective_tx! {
+            let blocks = BlockTable::new();
+            if wire::keep::end(blocks.get_index_pk().get(&id).map(|r| wire::keep::Kept { pins: r.pins, removing_ms: r.removing_ms }), mine) {
+                blocks.erase(&id);
+            }
+        }
     }
 
     fn serve_block(request: &HttpRequest, who: &Who, id: &str, now: u64) -> Option<HttpReply> {
@@ -1410,6 +1563,32 @@ pub mod service {
                 return over_allowance(owes);
             }
         }
+        let id = Checksum256::from(digest);
+        let busy = || {
+            let mut reply = text(503, "this block is being removed here just now: store it again in a second")?;
+            reply.headers.push(HttpHeader::new("Retry-After", "1"));
+            Some(reply)
+        };
+        // ITS FILE IS BEING REMOVED (`wire::keep`): wait. A removal that never ended (the node stopped in the
+        // middle) is ended here, by one request only.
+        if let Some(row) = BlockTable::read().get_index_pk().get(&id).filter(|row| row.removing_ms != 0) {
+            if now.saturating_sub(row.removing_ms) < REMOVING_MS {
+                return busy();
+            }
+            let mut mine = false;
+            subjective_tx! {
+                let blocks = BlockTable::new();
+                let taken = wire::keep::take_over(blocks.get_index_pk().get(&id).map(|r| wire::keep::Kept { pins: r.pins, removing_ms: r.removing_ms }), row.removing_ms, now);
+                mine = taken.is_some();
+                if let Some(taken) = taken {
+                    blocks.put(&Stored { digest: id.clone(), pins: taken.pins, size: row.size, removing_ms: taken.removing_ms }).unwrap();
+                }
+            }
+            if !mine {
+                return busy();
+            }
+            remove_marked(&digest, now);
+        }
         let mut answer = (201, "stored");
         // The file first: a block whose row says it is here is here.
         if !files::store(&digest, &request.body) {
@@ -1420,24 +1599,35 @@ pub mod service {
             let mut row = touch(who, now);
             row.requests += 1;
             row.bytes_in += size as u64;
+            let blocks = BlockTable::new();
+            let kept = blocks.get_index_pk().get(&id).map(|r| wire::keep::Kept { pins: r.pins, removing_ms: r.removing_ms });
             if pins.get_index_pk().get(&key).is_some() {
                 answer = (200, "stored already");
             } else if row.bytes + size as u64 > quota {
                 answer = (507, "this would be more than this host keeps for one account");
-            } else {
+            } else if let Some(kept) = wire::keep::pin(kept) {
                 answer = (201, "stored");
-                pins.put(&Pin { account: who.account, app: who.app, digest: digest.into(), codec, size, read: None, readers: None }).unwrap();
-                let blocks = BlockTable::new();
-                let mut block = blocks.get_index_pk().get(&Checksum256::from(digest)).unwrap_or(Stored { digest: digest.into(), pins: 0, size });
-                block.pins += 1;
-                blocks.put(&block).unwrap();
+                pins.put(&Pin { account: who.account, app: who.app, digest: digest.into(), codec, size, read: wire::read::LIST, readers: Vec::new() }).unwrap();
+                blocks.put(&Stored { digest: id.clone(), pins: kept.pins, size, removing_ms: 0 }).unwrap();
                 row.bytes += size as u64;
                 row.blocks += 1;
+            } else {
+                // (A removal began between the look above and here.)
+                answer = (503, "");
             }
             UsageTable::new().put(&row).unwrap();
         }
-        if answer.0 == 507 && BlockTable::read().get_index_pk().get(&Checksum256::from(digest)).is_none() {
-            files::remove(&digest);
+        match answer.0 {
+            503 => return busy(),
+            // (The file written above is nobody's, unless somebody else pins the block.)
+            507 => retire(&[digest], now),
+            // THE FILE IS LOOKED FOR AGAIN, now that the pin is there: a removal that had ended between the
+            // write above and the pin took it, and none can begin while the pin is held.
+            _ => {
+                if files::size(&files::name('b', &digest)).is_none() && !files::store(&digest, &request.body) {
+                    return text(500, "could not store the block");
+                }
+            }
         }
         text(answer.0, answer.1)
     }
@@ -1486,12 +1676,12 @@ pub mod service {
                         row.bytes = row.bytes.saturating_sub(pin.size as u64);
                         row.blocks = row.blocks.saturating_sub(1);
                         if let Some(mut block) = blocks.get_index_pk().get(&Checksum256::from(*digest)) {
-                            block.pins = block.pins.saturating_sub(1);
-                            if block.pins == 0 {
-                                blocks.erase(&block.digest);
+                            // (The row stays, with no pin, until its file is gone: `retire`.)
+                            let (kept, last) = wire::keep::unpin(wire::keep::Kept { pins: block.pins, removing_ms: block.removing_ms });
+                            block.pins = kept.pins;
+                            blocks.put(&block).unwrap();
+                            if last {
                                 unpinned.push(*digest);
-                            } else {
-                                blocks.put(&block).unwrap();
                             }
                         }
                     }
@@ -1502,10 +1692,7 @@ pub mod service {
         if stale {
             return text(409, "the root moved since this was signed: read it again");
         }
-        // The rows first, then the files: a file with no row is only lost space.
-        for digest in &unpinned {
-            files::remove(digest);
-        }
+        retire(&unpinned, now);
         packed(&wire::Dropped { blocks: dropped })
     }
 
@@ -1529,7 +1716,7 @@ pub mod service {
                 list.more = true;
                 break;
             }
-            list.blocks.push(wire::BlockRef { cid: wire::cid_bytes(pin.codec, &crate::digest_of(&pin.digest)), size: pin.size, read: pin.read.unwrap_or(wire::read::LIST) });
+            list.blocks.push(wire::BlockRef { cid: wire::cid_bytes(pin.codec, &crate::digest_of(&pin.digest)), size: pin.size, read: pin.read });
         }
         packed(&list)
     }
@@ -1587,6 +1774,10 @@ pub mod service {
             abort_message("Wrong sender");
         }
         if request.method == "OPTIONS" {
+            // (A page's question whether it may ask. Of the operator's doors: no.)
+            if OPERATOR.contains(&&*request.path()) {
+                return Some(HttpReply { status: 403, contentType: "text/plain".into(), body: Vec::new().into(), headers: Vec::new() });
+            }
             return Some(HttpReply { status: 200, contentType: String::new(), body: Vec::new().into(), headers: cors() });
         }
         // ONE REQUEST IN AN ENVELOPE (`wire::Enveloped`): answered as the request itself, the answer in an envelope.
@@ -1634,13 +1825,22 @@ pub mod service {
         let now = now_ms();
         // THE NODE'S OWNER'S DOORS, with no version: they are not part of
         // what a host and a client say to each other.
-        match whole.as_str() {
-            "/config" => return serve_config(&request, socket),
-            "/unlock" => return serve_unlock(&request, socket, false),
-            "/lock" => return serve_unlock(&request, socket, true),
-            "/relay-usage" => return serve_relay_usage(&request, socket, now),
-            "/grace" => return serve_grace(&request, socket, now),
-            _ => {}
+        if OPERATOR.contains(&whole.as_str()) {
+            if let Some(refusal) = not_the_operator(&request, socket) {
+                return Some(refusal);
+            }
+            let reply = match whole.as_str() {
+                "/config" => serve_config(&request),
+                "/unlock" => serve_unlock(&request, false),
+                "/lock" => serve_unlock(&request, true),
+                "/relay-usage" => serve_relay_usage(&request, now),
+                _ => serve_grace(&request, now),
+            };
+            // (No page reads an answer of these doors.)
+            return reply.map(|mut reply| {
+                reply.headers.retain(|h| !h.name.to_ascii_lowercase().starts_with("access-control-"));
+                reply
+            });
         }
         // EVERYTHING ELSE IS UNDER /v1 (`wire::PATH`). A later version is
         // served beside it; what is not a door of this one is not answered

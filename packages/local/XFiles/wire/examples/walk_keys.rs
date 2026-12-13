@@ -170,7 +170,7 @@ fn main() {
                 (Some(at), Ok(signed)) => match wire::check_statement(&signed, &at.0, &domain, &user, &app, &at.1) {
                     Ok(()) => {
                         let s = &signed.statement;
-                        json!({ "state": "ok", "owed": s.owed.unwrap_or(0), "digest": wire::hex(&wire::statement_digest(s)), "grace": s.grace.unwrap_or(0), "balance": s.balance, "unlimited": s.unlimited == Some(true), "period": s.period, "closed": s.closed, "bytes": s.bytes, "blocks": s.blocks, "byteMs": s.byte_ms.to_string(), "bytesIn": s.bytes_in, "bytesOut": s.bytes_out, "publicOut": s.public_out, "relayBytes": s.relay_bytes, "requests": s.requests, "storagePrice": s.storage_price, "netPrice": s.net_price, "charge": s.charge, "rootSequence": s.root_sequence })
+                        json!({ "state": "ok", "owed": s.owed, "digest": wire::hex(&wire::statement_digest(s)), "grace": s.grace, "balance": s.balance, "unlimited": s.unlimited, "period": s.period, "closed": s.closed, "bytes": s.bytes, "blocks": s.blocks, "byteMs": s.byte_ms.to_string(), "bytesIn": s.bytes_in, "bytesOut": s.bytes_out, "publicOut": s.public_out, "relayBytes": s.relay_bytes, "requests": s.requests, "storagePrice": s.storage_price, "netPrice": s.net_price, "charge": s.charge, "rootSequence": s.root_sequence })
                     }
                     Err(why) => json!({ "state": "not-verified", "why": why }),
                 },

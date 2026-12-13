@@ -73,12 +73,14 @@ Three rules keep v1 itself open:
    and not served: `receipts`, `mirror`, `host-keys`, `charge`, `ticket`,
    `sealed-readers`, `trial`, `sponsored` (each said where it belongs
    below).
-2. **A record grows only by optional fields at its end** (pssz: an older
-   reader skips what it does not know; a newer reader finds what is missing
-   absent). Tested in `wire/src/tests.rs`,
-   `a_record_that_grew_is_read_by_both_ages`. The same rule holds for the
-   node's own rows, so an upgraded package reads what the one before wrote
-   (the rows this version added are written that way already).
+2. **Nothing here has shipped, so no record carries a slot for an older
+   reader.** Every field of every record and of every row of the node is
+   plain; a figure that may truly be absent (`balance`: this network has no
+   deposits) is the only optional kind. Until the first release a change of
+   a record or a row is a change of this version, made everywhere at once,
+   and a node of before is set up again. From the first release on, a
+   record grows only by optional fields at its end, and that rule is then
+   written here with its test.
 3. **What is signed is checked over the bytes that crossed**, never over a
    record read and written again; and every signature begins with a tag or
    context that names its record and version, so a new record can never be
@@ -118,8 +120,26 @@ the request came to (a statement for host A is refused by host B, whoever
 relays it); it has not expired and lasts at most one hour; the signature
 verifies under the key derived from the account's **key roots read from the
 chain at this node's head block, now** (`roots_version` and `block` say which);
-and `host_nonce` is one this node issued, unexpired, **which it deletes in the
-same step** (a statement seen twice is refused the second time).
+and `host_nonce` is one this node gave, not older than two minutes, **which it
+marks taken in the same step** (a statement seen twice is refused the second
+time).
+
+**What these two doors cost the host, since anybody may knock.**
+`/challenge` reads the node's own rows, signs once and writes nothing to
+disk: the nonce it gives is not kept anywhere. Its 16 bytes are the second it
+was made (4), a random salt (4) and a tag (8) that only this host can make
+(HMAC-SHA256 under a key from the host's secret, over the second, the salt
+and the domain). The node signs at most 20 challenges a second for everybody
+together, counted in its memory; beyond that it answers 429 with
+`Retry-After: 1` and signs nothing. (Who floods it can make others wait a
+second for a session; nobody can make it sign without end, and a session once
+open needs no challenge for up to an hour.) `/session` checks in the order of
+cost: the nonce's tag and age (one hash, no read), then that it was not taken
+(one read), and only then derives the account's key and checks its
+signature. A row is written only for a statement an account signed: the
+taken nonce (kept two minutes; a few expired ones are cleared with each new
+one, never a walk of the table) and the session. An account has at most 16
+sessions open in one app; one more ends the oldest.
 
 **When the host cannot answer** it says 503 with a header `X-Files-State`
 (readable by a page: it is in `Access-Control-Expose-Headers`) and
@@ -384,19 +404,20 @@ claim an update was taken that was not. This pair is the hook for receipts
 
 ### Who can configure a host
 
-The node's administrator, as the node's other admin doors decide it
-(`x-admin`'s `checkAuth`): **by the socket the request arrives on, not by the
-name it asks for**.
+**Whoever can open the node's own UNIX socket, and nobody else.** The
+operator's doors (`/config`, `/unlock`, `/lock`, `/grace`, `/relay-usage`)
+are answered only for a request that arrived on that socket: the service
+reads the socket's own row and refuses anything that came over TCP, whatever
+it carries. Loopback is not the operator, nor is an admin sign-in, an admin
+token, a chain admin account or basic auth (`x-admin`'s `checkAuth` admits
+all of those for its own doors; it is asked here too, after the socket, and
+it is what refuses a request a proxy on the socket passes on from another
+address). So who the operator is, is decided by the permissions of the socket
+file, on every kind of node.
 
-- A node administered by passkey (one started with an enrol password, or
-  with a passkey enrolled: every node that listens on TCP as the scripts here
-  start them): the node's own UNIX socket, or the admin sign-in. Loopback TCP
-  is **not** the administrator. Seen on the scratch node: `GET /config` over
-  TCP from the same machine answers 401, over the socket 200.
-- A node with neither: loopback TCP and the addresses of `PSIBASE_ADMIN_IP`
-  too, when no `Forwarded` / `X-Forwarded-For` names another address. There,
-  **any program on the machine that reaches the node's port can say which
-  account the node is.** Accepted for v1 and to be known.
+No page is answered at these doors: a request that names an `Origin` is
+refused, a page's `OPTIONS` is refused, no answer carries an
+`Access-Control-` header, and what is posted must be `application/json`.
 
 Whoever configures it cannot read the host's key (no door returns a
 secret), and naming another account gains nothing without that account's
@@ -642,9 +663,9 @@ It calls one service: `x-admin.checkAuth`, for the operator's doors. It sends no
 transaction and writes nothing to the chain.
 
 **Node-local rows (subjective database, this service's own):** its config
-(host account, quota, the host's PUBLIC key, the relay's addresses; no secret), unspent nonces, open sessions
-(token hash, account, app, expiry), which blocks each account and app pins,
-each stored block's size and pin count, each account and app's usage, its
+(host account, quota, the host's PUBLIC key, the relay's addresses; no secret), the nonces taken in the last
+two minutes, open sessions (token hash, account, app, expiry, when opened), which blocks each account and app pins,
+each stored block's size, pin count and whether its file is being removed, each account and app's usage, its
 last root with both signatures, each closed month, what each account's
 closed months cost in all, and the administrator's figures for single
 accounts.
@@ -724,6 +745,44 @@ cannot be changed with it.
 For each (account, app): the whole last `RootAck` (statement with sequence,
 `previous`, bytes, files, time; the account's signature; the host's time, its
 measured bytes, its signature), and usage as byte-milliseconds in the month.
+
+### A block's file and its pins
+
+A file is not written or removed in the same step as a row. So that no pin
+is ever left without its file when a store and a removal of the same bytes
+meet (two accounts, one unsealed file): the last pin's going only MARKS the
+block's row; then the file is removed; then the row. A store that pinned
+before the mark stops the removal; one that comes while the mark is there is
+answered 503 `Retry-After: 1`; every store looks for the file once more after
+its pin is written and writes it again if a removal that had ended took it.
+A removal the node stopped in the middle of is ended by the next store of
+that block, by one request only, after 30 seconds. The rule is
+`xfiles_wire::keep`; `no_pin_is_left_without_its_file` runs every order of
+the steps of one removal and two stores.
+
+### Every read writes one row, and what would end that
+
+A read that is charged (every read: the owner's own, a reader's, a public
+file's) adds to one usage row, in a transaction of the node-local database,
+before the bytes are sent. The figures are exact, and they stay exact: a
+host signs them and draws money on them, so they are not sampled.
+
+The cost is not which row. On this node every write to a node-local
+database goes through one writer, whichever row it is, so splitting the row
+by thread or by reader would change nothing: a popular public file makes
+its readers wait for one another.
+
+What would end it is in the node, not here. PROPOSED TO THE NODE SIDE, not
+built: the node already counts requests and bytes for each identity in
+counters it adds to without a lock and writes down off the request path
+(its usage meter); it takes the identity of a request only from `x-http`.
+Either of two additions lets a local service use it: (a) a header on the
+reply, read by `x-http` and not sent on, that names who is charged
+(`<account>/<app>`); or (b) a row a local service may write for the socket,
+as `x-http` writes the identity's. `x-files` would then name the payer on
+each read, write nothing, and read the meter's rows for an account when it
+closes a month, signs a statement or checks what is owed. Until then the
+read path is as described above.
 
 ## What the node itself limits
 

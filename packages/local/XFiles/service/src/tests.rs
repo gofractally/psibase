@@ -42,10 +42,14 @@ impl Vault {
     }
 }
 
+fn operators(target: &str) -> bool {
+    ["/config", "/unlock", "/lock", "/relay-usage", "/grace"].iter().any(|door| target.starts_with(door))
+}
+
 /// A door as a client asks it: under `/v1`, but for the node's owner's two.
 fn door(target: &str) -> String {
-    if target.starts_with("/config") || target.starts_with("/unlock") || target.starts_with("/lock") || target.starts_with("/relay-usage") || target.starts_with("/grace") || target.starts_with("/old/") {
-        target.trim_start_matches("/old").to_string()
+    if operators(target) {
+        target.to_string()
     } else {
         format!("{}{target}", wire::PATH)
     }
@@ -60,7 +64,7 @@ fn ask_with(chain: &Chain, host: &str, method: &str, target: &str, body: Vec<u8>
     if !token.is_empty() {
         headers.push(HttpHeader::new("Authorization", &format!("Bearer {}", wire::hex(token))));
     }
-    chain.http(&HttpRequest { host: host.into(), method: method.into(), target: door(target).into(), contentType: "application/octet-stream".into(), headers, body: body.into() }).unwrap()
+    chain.http(&HttpRequest { host: host.into(), method: method.into(), target: door(target).into(), contentType: if operators(target) { "application/json" } else { "application/octet-stream" }.into(), headers, body: body.into() }).unwrap()
 }
 
 fn header(reply: &HttpReply, name: &str) -> Option<String> {
@@ -112,8 +116,20 @@ fn host(chain: &mut Chain) -> (Vault, Vec<u8>) {
     // on that socket forwards from another address.
     let refused = chain.http(&HttpRequest { host: AT.into(), method: "POST".into(), target: "/config".to_string().into(), contentType: "application/json".into(), headers: vec![HttpHeader::new("Forwarded", "for=203.0.113.9")], body: br#"{"account":"hosta"}"#.to_vec().into() }).unwrap();
     assert!(refused.status == 401 || refused.status == 403, "config from outside: {} {}", refused.status, says(&refused));
+    // NO PAGE: a request that names an origin, a page's question whether it may ask (OPTIONS), and a post that
+    // does not say it is JSON (what a page can send across origins without asking) are refused, and no answer of
+    // these doors can be read by a page.
+    let page = ask_with(chain, "x-files.\0", "POST", "/config", br#"{"account":"mallory"}"#.to_vec(), &[], &[("Origin", "http://evil.example")]);
+    assert_eq!(page.status, 403, "{}", says(&page));
+    let plain = chain.http(&HttpRequest { host: "x-files.\0".into(), method: "POST".into(), target: "/config".to_string().into(), contentType: "text/plain".into(), headers: vec![], body: br#"{"account":"mallory"}"#.to_vec().into() }).unwrap();
+    assert_eq!(plain.status, 415, "{}", says(&plain));
+    for door in ["/config", "/unlock", "/lock", "/grace", "/relay-usage"] {
+        let may = ask(chain, "x-files.\0", "OPTIONS", door, vec![], &[]);
+        assert!(may.status == 403 && header(&may, "Access-Control-Allow-Origin").is_none(), "{door}");
+    }
     let set = ask(chain, "x-files.\0", "POST", "/config", br#"{"account":"hosta"}"#.to_vec(), &[]);
     assert_eq!(set.status, 200, "{}", says(&set));
+    assert!(header(&set, "Access-Control-Allow-Origin").is_none());
     let config: serde_json::Value = serde_json::from_slice(&set.body).unwrap();
     // THE HOST'S KEY IS NOT MADE HERE AND IS IN NO ROW: until its operator gives it, the node has none, says so,
     // and signs nothing.
@@ -149,7 +165,14 @@ fn host(chain: &mut Chain) -> (Vault, Vec<u8>) {
 
 fn challenge(chain: &Chain, key: &[u8], nonce: u8) -> wire::ChallengeAnswer {
     let nonce = vec![nonce; 32];
-    let reply = ask(chain, AT, "POST", "/challenge", psio::to_pssz(&wire::Challenge { nonce: nonce.clone(), domain: DOMAIN.into() }), &[]);
+    let ask_it = || ask(chain, AT, "POST", "/challenge", psio::to_pssz(&wire::Challenge { nonce: nonce.clone(), domain: DOMAIN.into() }), &[]);
+    let mut reply = ask_it();
+    // (The node signs only so many challenges a second, for everybody together: a test that asks faster waits.)
+    while reply.status == 429 {
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(250);
+        while std::time::Instant::now() < until {}
+        reply = ask_it();
+    }
     assert_eq!(reply.status, 200, "{}", says(&reply));
     let answer: wire::ChallengeAnswer = psio::from_pssz(&reply.body).unwrap();
     // The key is the one ON CHAIN (the caller read it there).
@@ -270,6 +293,44 @@ fn sessions(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
     // (None of those spent the nonce: the good statement still opens.)
     assert_eq!(ask(&chain, AT, "POST", "/session", psio::to_pssz(&statement(&chain, &vault, ALICE, &fresh)), &[]).status, 200);
 
+    // WHAT IS NOT AN ANSWER TO A CHALLENGE OF THIS HOST'S IS TURNED AWAY BEFORE ANY KEY IS LOOKED FOR: a nonce
+    // with a wrong tag is refused the same for an account that has no roots at all (whose key could not have
+    // been found), and for a statement that names no account.
+    let mut no_challenge = statement(&chain, &vault, CAROL, &fresh);
+    no_challenge.session.host_nonce[15] ^= 1;
+    let reply = ask(&chain, AT, "POST", "/session", psio::to_pssz(&no_challenge), &[]);
+    assert!(reply.status == 403 && says(&reply).contains("not one of this host's"), "{}", says(&reply));
+    no_challenge.session.account = "Not An Account".into();
+    let reply = ask(&chain, AT, "POST", "/session", psio::to_pssz(&no_challenge), &[]);
+    assert!(reply.status == 403 && says(&reply).contains("not one of this host's"), "{}", says(&reply));
+
+    // AN ACCOUNT HAS AT MOST 16 SESSIONS OPEN IN AN APP: more end the ones that would end first, so nobody
+    // fills the host with sessions. (Another account's are not touched.)
+    let bob = open(&chain, &vault, &key, BOB, 6);
+    let tokens: Vec<Vec<u8>> = (0..20).map(|i| open(&chain, &vault, &key, ALICE, 10 + i)).collect();
+    let live = tokens.iter().filter(|token| ask(&chain, AT, "GET", "/stats", vec![], token).status == 200).count();
+    assert_eq!(live, 16, "the 16 opened last, of the 22 this account opened here");
+    assert!(tokens[4..].iter().all(|token| ask(&chain, AT, "GET", "/stats", vec![], token).status == 200));
+    assert_eq!(ask(&chain, AT, "GET", "/stats", vec![], tokens.last().unwrap()).status, 200, "the newest is among them");
+    assert_eq!(ask(&chain, AT, "GET", "/stats", vec![], &token).status, 401, "the oldest went");
+    assert_eq!(ask(&chain, AT, "GET", "/stats", vec![], &bob).status, 200);
+
+    // ANYBODY MAY ASK FOR A CHALLENGE, AND NOBODY CAN HAVE THE HOST SIGN WITHOUT END: beyond so many a second it
+    // signs nothing and says when to ask again.
+    let wait = |ms: u64| {
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        while std::time::Instant::now() < until {}
+    };
+    wait(1100);
+    let asked: Vec<HttpReply> = (0..120).map(|_| ask(&chain, AT, "POST", "/challenge", psio::to_pssz(&wire::Challenge { nonce: vec![1; 32], domain: DOMAIN.into() }), &[])).collect();
+    let refused: Vec<&HttpReply> = asked.iter().filter(|reply| reply.status == 429).collect();
+    assert!(asked.iter().all(|reply| reply.status == 200 || reply.status == 429));
+    assert!(!refused.is_empty(), "120 at once are not all signed");
+    assert_eq!(header(refused[0], "Retry-After").as_deref(), Some("1"));
+    assert!(refused[0].body.len() < 200 && psio::from_pssz::<wire::ChallengeAnswer>(&refused[0].body).is_err(), "nothing signed");
+    wait(1100);
+    challenge(&chain, &key, 7);
+
     // A session ends with its statement. The node goes by its own clock,
     // which a test cannot move: so a statement good for a second and a half,
     // and a wait.
@@ -339,6 +400,15 @@ fn blocks_and_roots(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
     assert_eq!(ask(&chain, AT, "GET", &format!("/block/{}", cid(&one)), vec![], &alice).status, 404);
     assert_eq!(ask(&chain, AT, "GET", &format!("/block/{}", cid(&one)), vec![], &bob).status, 200);
     assert_eq!(ask(&chain, AT, "POST", &format!("/block/{}", cid(&one)), one.clone(), &alice).status, 201);
+    // THE LAST PIN OF A BLOCK GOES: its file goes with it, in the steps of `wire::keep` (whose every order is
+    // tested there), and the row with it: the same bytes are stored again as new and are read again.
+    let three = vec![0x33u8; 5_000];
+    for _ in 0..2 {
+        assert_eq!(ask(&chain, AT, "POST", &format!("/block/{}", cid(&three)), three.clone(), &alice).status, 201);
+        assert_eq!(ask(&chain, AT, "GET", &format!("/block/{}", cid(&three)), vec![], &alice).status, 200);
+        assert_eq!(dropped(ask(&chain, AT, "POST", "/drop", drop_order(vec![raw(&three)], 0, ALICE), &alice)), 1);
+        assert_eq!(ask(&chain, AT, "GET", &format!("/block/{}", cid(&three)), vec![], &alice).status, 404);
+    }
 
     // THE ROOT: signed by the account, counter-signed by the host with the key on chain.
     let sig_key = vault.sig_key(ALICE, APP);
@@ -378,12 +448,12 @@ fn blocks_and_roots(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
     assert_eq!((stats.account.as_str(), stats.app.as_str(), stats.bytes, stats.blocks, stats.files), ("alice", APP, one.len() as u64 + 70_000, 2, 2));
     assert_eq!((stats.storage_price, stats.net_price, stats.cpu_price, stats.credit_limit), (3_000, 2, 1, 4));
     assert_eq!(stats.root.as_ref().map(|a| a.root.sequence), Some(2));
-    assert!(stats.bytes_in >= (one.len() * 2 + 70_000) as u64 && stats.bytes_out == 2 * one.len() as u64 && stats.requests > 5, "{stats:?}");
+    assert!(stats.bytes_in >= (one.len() * 2 + 70_000) as u64 && stats.bytes_out == 2 * one.len() as u64 + 10_000 && stats.requests > 5, "{stats:?}");
     assert!(stats.period > 202000 && stats.block > 0);
     // THE ACCOUNT IN EVERY APP, for a session of any one of its apps: the same owed, grace and balance as the stats.
     let whole: wire::AccountUse = psio::from_pssz(&ask(&chain, AT, "GET", "/account", vec![], &alice).body).unwrap();
     assert_eq!((whole.account.as_str(), whole.apps.len(), whole.apps[0].app.as_str(), whole.apps[0].bytes, whole.apps[0].blocks), ("alice", 1, APP, stats.bytes, 2));
-    assert_eq!((whole.owed, whole.grace, whole.balance, whole.storage_price), (stats.owed.unwrap(), stats.grace.unwrap(), stats.balance, 3_000));
+    assert_eq!((whole.owed, whole.grace, whole.balance, whole.storage_price), (stats.owed, stats.grace, stats.balance, 3_000));
     assert!(whole.apps.iter().map(|a| a.charge).sum::<u64>() <= whole.owed + 1);
     assert_eq!(ask(&chain, AT, "GET", "/account", vec![], &[0u8; 32]).status, 401);
     // THE SAME IN AN ENVELOPE (a client that can say no header): the token in the body, the door's own status,
@@ -446,8 +516,10 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
     let stats = |token: &[u8]| psio::from_pssz::<wire::Stats>(&ask(&chain, AT, "GET", "/stats", vec![], token).body).unwrap();
 
     // The doors are under /v1 and nowhere else.
-    assert_ne!(ask(&chain, AT, "GET", "/old/whoami", vec![], &[]).status, 200);
-    assert_ne!(ask(&chain, AT, "GET", "/old/ping", vec![], &[]).status, 200);
+    for unversioned in ["/whoami", "/ping"] {
+        let reply = chain.http(&HttpRequest { host: AT.into(), method: "GET".into(), target: unversioned.to_string().into(), contentType: String::new(), headers: vec![], body: Vec::new().into() });
+        assert!(reply.map_or(true, |reply| reply.status != 200), "{unversioned} with no version");
+    }
     let who: wire::WhoAmI = psio::from_pssz(&ask(&chain, AT, "GET", "/whoami", vec![], &[]).body).unwrap();
     for word in ["blocks", "roots", "permissions", "range", "allowance", "statement"] {
         assert!(who.features.iter().any(|f| f == word), "{word}");
@@ -603,7 +675,7 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
     // moved, the month's charge is the bytes moved (stored, read, read by others from her public files).
     const UNIT_A_BYTE: u64 = wire::GB as u64;
     let was = stats(&alice);
-    assert_eq!((was.credit_limit, was.balance, was.charge, was.owed), (4, None, 0, Some(0)), "at 2 a gigabyte, nothing yet; deposits are not set up on this chain");
+    assert_eq!((was.credit_limit, was.balance, was.charge, was.owed), (4, None, 0, 0), "at 2 a gigabyte, nothing yet; deposits are not set up on this chain");
     let used = was.bytes_in + was.bytes_out + was.public_out;
     hosts::Wrapper::push_from(&chain, HOSTA).register(1, UNIT_A_BYTE, 0, used).get().unwrap();
     chain.start_block();
@@ -629,26 +701,26 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
     // Raised: she reads again, and her numbers say the figure in force.
     let listed = grace(&format!(r#"{{"account":"alice","grace":{}}}"#, used + 10));
     assert_eq!((listed["default"].as_u64(), listed["accounts"][0]["account"].as_str(), listed["accounts"][0]["grace"].as_u64()), (Some(used), Some("alice"), Some(used + 10)));
-    assert_eq!((stats(&alice).grace, stats(&alice).credit_limit, stats(&alice).unlimited), (Some(used + 10), used, None));
+    assert_eq!((stats(&alice).grace, stats(&alice).credit_limit, stats(&alice).unlimited), (used + 10, used, false));
     assert_eq!(read(&at, "bytes=0-0", &[]).status, 206);
     // Lowered to nothing: refused, with that figure.
     grace(r#"{"account":"alice","grace":0}"#);
     let refused = read(&at, "bytes=0-0", &[]);
     assert_eq!((refused.status, header(&refused, "X-Files-Grace").as_deref()), (429, Some("0")));
     // Bob is not hers to stop: the host's own figure holds for him.
-    assert_eq!(stats(&bob).grace, Some(used));
+    assert_eq!(stats(&bob).grace, used);
     // No limit: never refused; still counted, and the statement says so.
     grace(r#"{"account":"alice","unlimited":true}"#);
     let before = stats(&alice).public_out;
     assert_eq!(read(&at, "bytes=0-", &[]).status, 206);
-    assert_eq!((stats(&alice).public_out, stats(&alice).unlimited), (before + 1000, Some(true)));
+    assert_eq!((stats(&alice).public_out, stats(&alice).unlimited), (before + 1000, true));
     let carried: wire::SignedStatement = psio::from_pssz(&ask(&chain, AT, "GET", "/statement", vec![], &alice).body).unwrap();
     assert_eq!(wire::check_statement(&carried, "hosta", DOMAIN, "alice", APP, &key), Ok(()));
-    assert_eq!((carried.statement.unlimited, carried.statement.public_out), (Some(true), before + 1000));
+    assert_eq!((carried.statement.unlimited, carried.statement.public_out), (true, before + 1000));
     assert_eq!(ask(&chain, "x-files.\0", "POST", "/grace", br#"{"account":"alice","grace":5,"unlimited":true}"#.to_vec(), &[]).status, 400);
     // Cleared: the host's own figure again.
     assert_eq!(grace(r#"{"account":"alice"}"#)["accounts"].as_array().map(Vec::len), Some(0));
-    assert_eq!((stats(&alice).grace, stats(&alice).unlimited), (Some(used), None));
+    assert_eq!((stats(&alice).grace, stats(&alice).unlimited), (used, false));
     assert_eq!(read(&at, "bytes=0-0", &[]).status, 429);
     // What bob pays for himself he still reads: he has used less.
     assert_eq!(permit(vec![file_id.clone()], SIGNED_IN, &[], &alice), 1);
@@ -670,7 +742,7 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
     hosts::Wrapper::push_from(&chain, hosts::Wrapper::SERVICE).setToken(token).get().unwrap();
     chain.start_block();
     let before = stats(&alice);
-    let (owed, allowed) = (before.owed.unwrap(), before.grace.unwrap());
+    let (owed, allowed) = (before.owed, before.grace);
     assert_eq!(before.balance, Some(0), "set up, and nothing paid");
     assert!(owed > allowed);
     assert_eq!(read(&at, "bytes=0-0", &[]).status, 429);
@@ -678,17 +750,17 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
     let paid = owed - allowed + 500;
     Tokens::push_from(&chain, ALICE).transfer(token, Address::own(ALICE), hosts::deposits::address(hosts::Wrapper::SERVICE, ALICE, HOSTA), paid.into(), "".into(), vec![], 0, 0).get().unwrap();
     chain.start_block();
-    assert_eq!((stats(&alice).balance, stats(&alice).owed), (Some(paid), Some(owed)));
+    assert_eq!((stats(&alice).balance, stats(&alice).owed), (Some(paid), owed));
     assert_eq!(read(&at, "bytes=0-99", &[]).status, 206, "500 left: she reads");
     // THE HOST DRAWS what she owed, naming the month and the statement it signed. What is left to her is the
     // same: what she paid is less by it, and so is what she owes.
     let stated: wire::SignedStatement = psio::from_pssz(&ask(&chain, AT, "GET", "/statement", vec![], &alice).body).unwrap();
-    assert_eq!((stated.statement.balance, stated.statement.owed), (Some(paid), Some(owed + 100)));
+    assert_eq!((stated.statement.balance, stated.statement.owed), (Some(paid), owed + 100));
     let drawn = paid - 50;
     hosts::Wrapper::push_from(&chain, HOSTA).claim(ALICE, account!("ipfs"), stated.statement.period, drawn, Checksum256::from(wire::statement_digest(&stated.statement))).get().unwrap();
     chain.start_block();
     let after = stats(&alice);
-    assert_eq!((after.balance, after.owed), (Some(50), Some(owed + 100 - drawn)));
+    assert_eq!((after.balance, after.owed), (Some(50), owed + 100 - drawn));
     assert_eq!(read(&at, "bytes=0-399", &[]).status, 206, "400 more: exactly what she has");
     assert_eq!(read(&at, "bytes=0-0", &[]).status, 206, "at the limit, not over it");
     let spent = read(&at, "bytes=0-0", &[]);
@@ -763,8 +835,8 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
     assert!(!s.closed);
     assert_eq!((s.bytes, s.blocks, s.bytes_in, s.bytes_out, s.public_out, s.relay_bytes), (now_stats.bytes, now_stats.blocks, now_stats.bytes_in, now_stats.bytes_out, now_stats.public_out, 5000));
     assert_eq!((s.storage_price, s.net_price, s.cpu_price), (3_000, 2, 1), "the prices of the host's row on chain");
-    assert_eq!(s.grace, Some(4), "what the host lets an account run up");
-    assert!(s.balance.is_some() && s.owed.is_some());
+    assert_eq!(s.grace, 4, "what the host lets an account run up");
+    assert!(s.balance.is_some());
     assert!(s.block > 0);
     // Bob's statement is not hers, and hers does not pass as his.
     let his: wire::SignedStatement = psio::from_pssz(&ask(&chain, AT, "GET", "/statement", vec![], &bob).body).unwrap();

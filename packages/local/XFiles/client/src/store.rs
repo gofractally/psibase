@@ -307,8 +307,8 @@ impl<T: Transport> Store<T> {
             return Err(fault(&self.domain, "reading the numbers", &answer));
         }
         let s: wire::Stats = psio::from_pssz(&answer.body).map_err(|_| Error::new("the node's numbers are not numbers"))?;
-        let may = s.balance.unwrap_or(0).saturating_add(s.grace.unwrap_or(s.credit_limit));
-        Ok(Room { used: s.bytes, quota: s.quota, left: may.saturating_sub(s.owed.unwrap_or(0)), unlimited: s.unlimited == Some(true) })
+        let may = s.balance.unwrap_or(0).saturating_add(s.grace);
+        Ok(Room { used: s.bytes, quota: s.quota, left: may.saturating_sub(s.owed), unlimited: s.unlimited })
     }
 }
 

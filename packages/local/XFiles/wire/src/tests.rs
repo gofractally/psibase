@@ -163,39 +163,28 @@ fn records_cross_as_they_were_packed() {
     assert_eq!(psio::from_pssz::<Stats>(&psio::to_pssz(&stats)).unwrap(), stats);
 }
 
-/// THE RULE THAT LETS A HOST AND A CLIENT OF DIFFERENT AGES TALK: a record
-/// grows only by optional fields at its end. One written by newer code is
-/// read by older code (what it does not know is skipped); one written by
-/// older code is read by newer code (what is missing is none).
+/// A host's nonce is checked by the host with no row: it says when it was
+/// made, and only the host's key makes its tag.
 #[test]
-fn a_record_that_grew_is_read_by_both_ages() {
-    use psio::{PsszPack, PsszUnpack};
-    #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
-    struct Before {
-        account: String,
-        bytes: u64,
-        parts: Vec<Vec<u8>>,
+fn a_host_nonce_is_checked_with_one_hash_and_no_row() {
+    let key = nonce_key(&[7u8; 32]);
+    let nonce = host_nonce(&key, "a.example", NOW, [1, 2, 3, 4]);
+    assert!(host_nonce_live(&key, "a.example", &nonce, NOW));
+    assert!(host_nonce_live(&key, "a.example", &nonce, NOW + NONCE_MS));
+    // Too old; from the future; for another domain; another host's; changed anywhere; not 16 bytes.
+    assert!(!host_nonce_live(&key, "a.example", &nonce, NOW + NONCE_MS + 1000));
+    assert!(!host_nonce_live(&key, "a.example", &nonce, NOW - 5000));
+    assert!(!host_nonce_live(&key, "b.example", &nonce, NOW));
+    assert!(!host_nonce_live(&nonce_key(&[8u8; 32]), "a.example", &nonce, NOW));
+    for at in 0..16 {
+        let mut other = nonce;
+        other[at] ^= 1;
+        assert!(!host_nonce_live(&key, "a.example", &other, NOW), "byte {at}");
     }
-    #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
-    struct After {
-        account: String,
-        bytes: u64,
-        parts: Vec<Vec<u8>>,
-        relay: Option<u64>,
-        note: Option<String>,
-    }
-    let old = Before { account: "alice".into(), bytes: 7, parts: vec![vec![1, 2], vec![3]] };
-    let new = After { account: "alice".into(), bytes: 7, parts: vec![vec![1, 2], vec![3]], relay: Some(9), note: Some("x".into()) };
-    // Newer writes, older reads.
-    assert_eq!(psio::from_pssz::<Before>(&psio::to_pssz(&new)).unwrap(), old);
-    // Older writes, newer reads.
-    assert_eq!(psio::from_pssz::<After>(&psio::to_pssz(&old)).unwrap(), After { relay: None, note: None, ..new.clone() });
-    // A record that did not use what was added is, byte for byte, the old one.
-    assert_eq!(psio::to_pssz(&After { relay: None, note: None, ..new }), psio::to_pssz(&old));
-    // What is SIGNED is checked over the bytes that crossed, never over a
-    // record read and written again: an older reader would drop the end.
-    let grown = psio::to_pssz(&After { account: "alice".into(), bytes: 7, parts: vec![], relay: Some(1), note: None });
-    assert_ne!(psio::to_pssz(&psio::from_pssz::<Before>(&grown).unwrap()), grown);
+    assert!(!host_nonce_live(&key, "a.example", &nonce[..15], NOW));
+    assert!(!host_nonce_live(&key, "a.example", &[0u8; 16], NOW));
+    // Two challenges in the same second differ by their salt.
+    assert_ne!(host_nonce(&key, "a.example", NOW, [1, 2, 3, 5]), nonce);
 }
 
 #[test]
@@ -357,4 +346,121 @@ fn a_files_blocks_are_read_from_its_top_block() {
         assert_eq!(public_type(Some(never)), "application/octet-stream", "{never}");
     }
     assert_eq!(public_type(None), "application/octet-stream");
+}
+
+/// EVERY ORDER of the steps of one removal (the last pin of a block is
+/// dropped) and two stores of the same bytes by others: whoever is told
+/// "stored" has the file, then and at the end.
+#[test]
+fn no_pin_is_left_without_its_file() {
+    use keep::*;
+    #[derive(Clone, Default)]
+    struct World {
+        row: Option<Kept>,
+        file: bool,
+        /// The removal: its next step, and when it marked.
+        drop_at: u8,
+        /// Each store: its next step, whether it holds a pin, whether it was told "stored".
+        stores: [(u8, bool, bool); 2],
+    }
+    const MARK: u64 = 5;
+    fn step(w: &mut World, who: usize) -> bool {
+        if who == 2 {
+            match w.drop_at {
+                0 => {
+                    let (row, last) = unpin(w.row.unwrap());
+                    w.row = Some(row);
+                    w.drop_at = if last { 1 } else { 9 };
+                }
+                1 => match begin(w.row, MARK) {
+                    Some(row) => {
+                        w.row = Some(row);
+                        w.drop_at = 2;
+                    }
+                    None => w.drop_at = 9,
+                },
+                2 => {
+                    w.file = false;
+                    w.drop_at = 3;
+                }
+                3 => {
+                    if end(w.row, MARK) {
+                        w.row = None;
+                    }
+                    w.drop_at = 9;
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        let me = &mut w.stores[who];
+        match me.0 {
+            0 => {
+                w.file = true;
+                me.0 = 1;
+            }
+            1 => match pin(w.row) {
+                Some(row) => {
+                    w.row = Some(row);
+                    me.1 = true;
+                    me.0 = 2;
+                }
+                // Told to wait: it asks again from the start.
+                None => me.0 = 0,
+            },
+            2 => {
+                w.file = true;
+                me.2 = true;
+                me.0 = 9;
+            }
+            _ => return false,
+        }
+        true
+    }
+    fn run(w: World, depth: u32, ends: &mut u32) {
+        // Whoever was told "stored" has the file, at every moment after.
+        assert!(!w.stores.iter().any(|s| s.2) || w.file, "told stored, and the file is gone");
+        let mut moved = false;
+        // (A store told to wait asks again: bounded here, as a client's patience is.)
+        if depth < 18 {
+            for who in 0..3 {
+                let mut next = w.clone();
+                if step(&mut next, who) {
+                    moved = true;
+                    run(next, depth + 1, ends);
+                }
+            }
+        }
+        if !moved && depth < 18 {
+            *ends += 1;
+            let pins = w.stores.iter().filter(|s| s.1).count() as u32;
+            assert_eq!(w.row.map_or(0, |r| r.pins), pins, "the row counts the pins that are held");
+            assert!(pins == 0 || w.file, "a pin without its file");
+            assert!(w.row.is_none_or(|r| r.removing_ms == 0), "a removal that ended left its mark");
+            assert!(w.stores.iter().all(|s| s.2), "both stores end stored");
+        }
+    }
+    let mut ends = 0;
+    run(World { row: Some(Kept { pins: 1, removing_ms: 0 }), file: true, ..Default::default() }, 0, &mut ends);
+    assert!(ends > 1000, "{ends} orders");
+
+    // WITHOUT THE MARK the same orders lose a file: the rule is what holds it. (A store that does not look again
+    // after its pin, against a removal that does not mark.)
+    let mut w = World { row: Some(Kept { pins: 1, removing_ms: 0 }), file: true, ..Default::default() };
+    w.row = Some(unpin(w.row.unwrap()).0); // the last pin goes
+    w.file = true; // a store sees the file there
+    w.row = None; // the unmarked removal erases the row...
+    w.row = pin(w.row); // ...the store pins...
+    w.file = false; // ...and the removal takes the file.
+    assert!(w.row.unwrap().pins == 1 && !w.file);
+
+    // A removal that never ended is ended by ONE of those who find it, and only after it is old.
+    let stuck = Some(Kept { pins: 0, removing_ms: 100 });
+    assert_eq!(pin(stuck), None);
+    let first = take_over(stuck, 100, 40_000);
+    assert_eq!(first, Some(Kept { pins: 0, removing_ms: 40_000 }));
+    assert_eq!(take_over(first, 100, 40_001), None, "the second finds it taken");
+    assert!(end(first, 40_000) && !end(first, 100));
+    assert_eq!(begin(Some(Kept { pins: 2, removing_ms: 0 }), 7), None, "a block somebody pins is not removed");
+    assert_eq!(begin(stuck, 7), None, "nor one already being removed");
 }
