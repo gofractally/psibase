@@ -1047,11 +1047,30 @@ impl<R: Read + Seek> PackagedService<R> {
         schemas: &SchemaMap,
         packages: &PackageList,
     ) -> Result<(), anyhow::Error> {
+        self.install_but_site(actions, uploader, sender, install_ui, compression_level, schemas, packages, true)
+    }
+
+    /// `install`; with `site` false the package's site is NOT stored: the
+    /// caller stores it (`store_site`) once every package it installs
+    /// with this one is in place (a test chain; see `order_services`).
+    pub fn install_but_site(
+        &mut self,
+        actions: &mut Vec<Action>,
+        uploader: Option<&mut StagedUpload>,
+        sender: AccountNumber,
+        install_ui: bool,
+        compression_level: u32,
+        schemas: &SchemaMap,
+        packages: &PackageList,
+        site: bool,
+    ) -> Result<(), anyhow::Error> {
         let mut uploader = uploader;
         if install_ui {
             self.reg_server(actions)?;
             self.store_data(actions, uploader.as_deref_mut(), compression_level)?;
-            self.store_site(actions, uploader)?;
+            if site {
+                self.store_site(actions, uploader)?;
+            }
         }
 
         self.link(packages, actions)?;
@@ -1068,6 +1087,34 @@ impl<R: Read + Seek> PackagedService<R> {
         &self,
         schemas: &SchemaMap,
     ) -> Result<(Vec<AccountNumber>, Vec<AccountNumber>), anyhow::Error> {
+        self.required_accounts(schemas, true)
+    }
+
+    /// The services whose packages must be INSTALLED BEFORE this one: what
+    /// `get_required_accounts` says, less the file store where it is
+    /// needed only to hold this package's site.
+    ///
+    /// A SITE'S NEED FOR FILES ORDERS ONLY THE SITE STEP. Storing a site is
+    /// the last thing an install does to a package, and nothing of the
+    /// package waits for it. In a boot every package's site is stored
+    /// after every package's code is set and every postinstall has run
+    /// (boot.rs); a test chain does the same (tester.rs); on a running
+    /// chain the file store is there before any package with a site is
+    /// installed (`psibase install` refuses otherwise). So the file store
+    /// need not be ordered before the package. If it were, a package that
+    /// the file store itself needs (the service that sets code, the common
+    /// api, an auth service) could not keep its site in Files: each would
+    /// have to be installed before the other. The package still names
+    /// `Ipfs` as a dependency (`get_required_accounts`).
+    fn order_services(&self, schemas: &SchemaMap) -> Result<Vec<AccountNumber>, anyhow::Error> {
+        Ok(self.required_accounts(schemas, false)?.1)
+    }
+
+    fn required_accounts(
+        &self,
+        schemas: &SchemaMap,
+        site_step: bool,
+    ) -> Result<(Vec<AccountNumber>, Vec<AccountNumber>), anyhow::Error> {
         let mut accounts = vec![];
         let mut services = vec![];
 
@@ -1082,15 +1129,17 @@ impl<R: Read + Seek> PackagedService<R> {
         }
 
         // A site kept in Files: the package must depend on the package
-        // that defines the file store (`Ipfs`), which also orders it
-        // before this one in a boot.
+        // that defines the file store (`Ipfs`). That does not order the
+        // file store before this package (`order_services`).
         if !self.site.is_empty() {
             if local {
                 Err(Error::LocalSiteInFiles {
                     package: self.meta.name.clone(),
                 })?
             }
-            services.push(ipfs::SERVICE);
+            if site_step {
+                services.push(ipfs::SERVICE);
+            }
         }
 
         for (_, _, info) in &self.services {
@@ -1764,14 +1813,14 @@ pub async fn fetch_packages<R: PackageRegistry + ?Sized, F: SchemaFetcher>(
 // Packages that should not be considered should be excluded from deps.
 fn get_transitive_services<'a>(
     package: &'a str,
-    deps: &'a HashMap<String, &Vec<PackageRef>>,
+    deps: &'a HashMap<String, Vec<&'a PackageRef>>,
     visited: &mut HashSet<&'a str>,
     out: &mut Vec<String>,
 ) -> Result<(), anyhow::Error> {
     if let Some(children) = deps.get(package) {
         if visited.insert(package) {
             out.push(package.to_string());
-            for dep in *children {
+            for dep in children {
                 get_transitive_services(&dep.name, deps, visited, out)?;
             }
         }
@@ -1786,7 +1835,7 @@ fn build_package_order_graph<R: Read + Seek>(
 ) -> Result<HashMap<String, Vec<String>>, anyhow::Error> {
     let mut result: HashMap<String, Vec<String>> = HashMap::new();
     let mut provides_service: HashMap<AccountNumber, &Meta> = HashMap::new();
-    let mut service_deps = HashMap::new();
+    let mut service_deps: HashMap<String, Vec<&PackageRef>> = HashMap::new();
     // Build the graph of service dependencies. Service dependencies
     // can be cyclic as long as nothing calls any of the services in
     // the cycle before all of them are installed.
@@ -1808,7 +1857,10 @@ fn build_package_order_graph<R: Read + Seek>(
                     // If a package provides any services, direct dependents can
                     // assume they are installed. This transitively requires all
                     // services that this package might use to be installed.
-                    service_deps.insert(package.name().to_string(), &package.meta().depends);
+                    service_deps.insert(
+                        package.name().to_string(),
+                        package.meta().depends.iter().collect(),
+                    );
                 }
             }
             PackageOpFull::Remove(_) => {}
@@ -1849,8 +1901,27 @@ fn build_package_order_graph<R: Read + Seek>(
                 // Transitive dependencies need to be in a consistent
                 // state, when any services in this package are called
                 if !meta.services.is_empty() {
-                    service_deps.insert(name.clone(), &meta.depends);
+                    service_deps.insert(name.clone(), meta.depends.iter().collect());
                 }
+            }
+        }
+    }
+    // A site's need for Files orders only the site step (`order_services`):
+    // a package that names the file store's package only to keep its site
+    // there does not make its dependents wait for the file store either.
+    if let Some(files) = provides_service.get(&ipfs::SERVICE).map(|meta| meta.name.clone()) {
+        for package in packages {
+            match package {
+                PackageOpFull::Install(package) | PackageOpFull::Replace(_, package) => {
+                    if !package.site.is_empty()
+                        && !package.order_services(schemas)?.contains(&ipfs::SERVICE)
+                    {
+                        if let Some(deps) = service_deps.get_mut(package.name()) {
+                            deps.retain(|dep| dep.name != files);
+                        }
+                    }
+                }
+                PackageOpFull::Remove(_) => {}
             }
         }
     }
@@ -1862,7 +1933,7 @@ fn build_package_order_graph<R: Read + Seek>(
             PackageOpFull::Install(package) | PackageOpFull::Replace(_, package) => {
                 let mut all_required_packages = Vec::new();
                 let mut visited = HashSet::new();
-                for service in package.get_required_accounts(schemas)?.1 {
+                for service in package.order_services(schemas)? {
                     let Some(required_package) = provides_service.get(&service) else {
                         Err(Error::MissingDepAccount {
                             name: service,
@@ -1874,7 +1945,11 @@ fn build_package_order_graph<R: Read + Seek>(
                             all_required_packages.push(required_package.name.clone());
                         }
                     }
-                    for dep in &required_package.depends {
+                    for dep in service_deps
+                        .get(&required_package.name)
+                        .into_iter()
+                        .flatten()
+                    {
                         get_transitive_services(
                             &dep.name,
                             &service_deps,

@@ -887,6 +887,9 @@ impl Chain {
 
         const TARGET_SIZE: usize = 1024 * 1024;
         const COMPRESSION_LEVEL: u32 = 4;
+        // The sites kept in Files are stored after every package is
+        // installed (PackagedService::order_services).
+        let mut sites: Vec<Vec<Action>> = Vec::new();
         for op in packages {
             match op {
                 PackageOpFull::Install(mut package) => {
@@ -900,7 +903,7 @@ impl Chain {
                     package.install_accounts(&mut account_actions, None, sender)?;
                     builder.push_all(account_actions)?;
                     let mut actions = vec![];
-                    package.install(
+                    package.install_but_site(
                         &mut actions,
                         None,
                         sender,
@@ -908,15 +911,27 @@ impl Chain {
                         COMPRESSION_LEVEL,
                         &mut schemas,
                         &updated_packages,
+                        false,
                     )?;
                     builder.push_all(actions)?;
 
                     self.push_transactions(builder.finish()?)?;
+                    if package.has_site() {
+                        let mut site = Vec::new();
+                        package.store_site(&mut site, None)?;
+                        sites.push(site);
+                    }
                 }
                 _ => {
                     unimplemented!("Replacing or removing packages")
                 }
             }
+        }
+        for site in sites {
+            let mut builder = TransactionBuilder::new(TARGET_SIZE, |actions| Ok(actions));
+            builder.set_label("Storing a site".to_string());
+            builder.push_all(site)?;
+            self.push_transactions(builder.finish()?)?;
         }
         Ok(())
     }
