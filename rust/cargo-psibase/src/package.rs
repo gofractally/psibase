@@ -582,7 +582,10 @@ impl<'a> PackageBuilder<'a> {
                 in_files.insert(crate_to_account[p.name.as_str()]);
             }
         }
-        if !in_files.is_empty() && !depends.iter().any(|dep| dep.name == "Ipfs") {
+        // (The file store's own package keeps its site in itself: it is
+        // the one package that cannot depend on the package Ipfs.)
+        let is_file_store = services.contains(&psibase::services::ipfs::SERVICE);
+        if !in_files.is_empty() && !is_file_store && !depends.iter().any(|dep| dep.name == "Ipfs") {
             return Err(anyhow!(
                 "{package_name} keeps a site in Files (site-store = \"files\") and must depend on the package Ipfs: add it to [package.metadata.psibase.dependencies]"
             ));
