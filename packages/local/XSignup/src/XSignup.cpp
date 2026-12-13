@@ -2975,8 +2975,82 @@ namespace
       // Invites this node has not finished with: unused, or used and not
       // yet deleted
       std::uint32_t unfinished = 0;
-      PSIO_REFLECT(InviterInfo, account, attr(key, utf8), ready, made_today, made_total, unfinished)
+      // WHAT THE ACCOUNT HOLDS, asked as the account itself (askAsInviter),
+      // as decimals of the token called `unit`; left out while there is no
+      // account to ask as or the network bills in no token.
+      //   balance      what it can spend: invites are paid out of this
+      //   deposit      what it has with the invite service (each invite's
+      //                payment passes through it; between invites, nothing)
+      //   fuel         what its transactions are billed to
+      //   invite_cost  what one invite made now takes out of the balance:
+      //                the gift, the fuel, and what the invite service
+      //                keeps for the transaction that uses the invite
+      std::optional<std::string> balance;
+      std::optional<std::string> deposit;
+      std::optional<std::string> fuel;
+      std::optional<std::string> invite_cost;
+      std::optional<std::string> unit;
+      // How many more invites that funds: the least of what the balance
+      // with the deposit pays for and of what the fuel carries. (The fuel a
+      // transaction that makes an invite costs is reckoned at what the
+      // invite service reckons for the one that uses it: an estimate.)
+      std::optional<std::uint64_t> covers;
+      PSIO_REFLECT(InviterInfo,
+                   account,
+                   attr(key, utf8),
+                   ready,
+                   made_today,
+                   made_total,
+                   unfinished,
+                   attr(balance, utf8),
+                   attr(deposit, utf8),
+                   attr(fuel, utf8),
+                   attr(invite_cost, utf8),
+                   attr(unit, utf8),
+                   covers)
    };
+
+   // What a service tells the inviting account about itself, asked AS the
+   // account: this node holds its key (x-keys), and whoever may sign as an
+   // account may ask as it. No service is made to tell anybody else.
+   template <typename R>
+   R askAsInviter(AccountNumber inviter, AccountNumber service, std::string_view method,
+                  std::vector<char> args)
+   {
+      return psio::from_pssz<R>(
+          to<XKeys>().askAs(actionAs(inviter, service, method, std::move(args))));
+   }
+
+   void tellFunds(const SignupConfig& config, InviterInfo& info)
+   {
+      std::string why;
+      auto        terms = termsNow(config, why);
+      if (!terms)
+         return;
+      auto inviter = config.inviter;
+      auto balance = askAsInviter<Quantity>(inviter, Tokens::service, "getBalance",
+                                            psio::to_pssz(std::tuple{terms->token, inviter}))
+                         .value;
+      auto deposit =
+          askAsInviter<UserService::TokensEscrow>(
+              inviter, Tokens::service, "getEscrow",
+              psio::to_pssz(std::tuple{terms->token, depositOf(inviter)}))
+              .amount.value;
+      auto held = askAsInviter<VirtualServer::Fuel>(inviter, VirtualServer::service,
+                                                    "get_resources",
+                                                    psio::to_pssz(std::tuple{inviter}));
+      auto fuel = held.fuel + held.escrow;
+      auto each = terms->fuel + terms->gift + terms->cost;
+      info.balance     = decimalOf(balance, terms->precision);
+      info.deposit     = decimalOf(deposit, terms->precision);
+      info.fuel        = decimalOf(fuel, terms->precision);
+      info.invite_cost = decimalOf(each, terms->precision);
+      info.unit        = terms->unit;
+      auto covers      = (balance + deposit) / each;
+      if (terms->cost)
+         covers = std::min(covers, fuel / terms->cost);
+      info.covers = covers;
+   }
 
    // A configuration as an administrator writes it: what is left out has
    // its default.
@@ -3090,6 +3164,8 @@ namespace
                if (++info.unfinished >= 10000)
                   break;
          }
+         if (info.ready)
+            tellFunds(config, info);
          HttpReply   reply{.contentType = "application/json", .headers = std::move(headers)};
          psio::to_ijson(info, reply.body);
          return reply;
