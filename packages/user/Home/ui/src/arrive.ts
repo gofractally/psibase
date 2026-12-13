@@ -42,6 +42,16 @@ export const isOwn = (app: string): boolean => app === STORE_APP || app === KEYS
 export const mayFrame = (app: { app: string; inDock: boolean }): boolean => app.inDock || isOwn(app.app);
 
 /**
+ * WHETHER AN APP'S FRAME WAITS FOR THE STORE'S ANSWER (main.ts `show`). On a visit after the first the dock draws its
+ * list from THIS DEVICE'S COPY of the store's last answer, so that the first picture is not held up. It used to frame
+ * from that copy too: an app the person had removed on another device was loaded, entered as the account and asked
+ * of its host before the store's answer took the frame away again (review 3; the walk counted one request). A frame
+ * is the one thing that cannot be taken back, so NO APP IS FRAMED UNTIL THE STORE HAS ANSWERED for this account
+ * since the dock started as it. The dock's own two wait for nothing: they are in nobody's list.
+ */
+export const waitsForStore = (app: string, storeAnswered: boolean): boolean => !storeAnswered && !isOwn(app);
+
+/**
  * WHETHER ANOTHER APP'S APPROVAL PAGE IS PUT ON TOP of the app in front (main.ts `ask`; the supervisor said that
  * `app`'s plugin needs the person's decision for a call of `askerApp`'s page). One at a time, only for the app in
  * front whose page is loaded, and ONLY A PAGE OF AN APP THE DOCK MAY FRAME (`mayFrame`): the approval page is a frame

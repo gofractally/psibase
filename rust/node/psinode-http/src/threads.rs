@@ -1017,8 +1017,11 @@ pub fn timeout_reply(limits: &Arc<Limits>, req: &Request, peer: &Peer, produced:
     produced.unwrap_or_else(|| {
         // The refusal, as for any run of `serve` that failed
         let body = crate::handle_request::serve_refusal(&psinode_native::Error::Timeout, false);
-        HttpReplyBuilder::detached(limits.clone(), req, peer.secure)
-            .error_with(500, &body, false, "application/json")
+        // (and, as that one, readable by the sibling page that asked)
+        let builder = HttpReplyBuilder::detached_for(limits.clone(), req, peer.secure);
+        let mut response = builder.error_with(500, &body, false, "application/json");
+        builder.failure_for_sibling(&mut response);
+        response
     })
 }
 

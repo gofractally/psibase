@@ -47,7 +47,7 @@
 // the other, and then that landing page.
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
-import { type Carried, askedOnce, atListing, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, mayPutOnTop, signInFirst } from "./arrive";
+import { type Carried, askedOnce, atListing, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, mayPutOnTop, signInFirst, waitsForStore } from "./arrive";
 import { type Asked, type Carrier, type PageId, CARRIES, startCarrier } from "./carry";
 import { introLink } from "./intro-link";
 import { isAccount, peerRouter } from "./peer";
@@ -145,7 +145,7 @@ let carried: (Carried & { who: string }) | undefined;
 /** An address that names an account that is not one of the dock's apps: said in a line, with no frame. */
 let stray: { app: string; path: string } | undefined;
 /** What the address asked for before the network's apps were known. */
-let pending: { app: string; path: string | undefined; push: boolean } | undefined;
+let pending: { app: string; path: string | undefined; push: boolean; asker?: string; how?: Carried["how"] } | undefined;
 /** How long the approval page that was just put on top takes no press: a press already on its way is not its answer. */
 const ASK_HOLD_MS = 1200;
 /** app → its frame, for the account signed in. */
@@ -361,7 +361,13 @@ const unloadAll = () => {
 const show = (app: string, path: string | undefined, push: boolean, asker?: string, how?: Carried["how"]): void => {
     if (!who || !isApp(app)) return;
     // Which apps this network has is not known yet: shown when it is.
-    if (!appsRead) return void (pending = { app, path, push });
+    // (Or the list is only this device's copy of the store's last answer: NO APP IS FRAMED FROM THE COPY. What was
+    // asked for waits for the store's answer and is shown through here again, by the list as it is now: `known`.)
+    if (!appsRead || waitsForStore(app, dockRead)) {
+        pending = { app, path, push, ...(asker ? { asker } : {}), ...(how ? { how } : {}) };
+        // (The list is drawn already, from the device's copy: the landing page is not flashed under an app's address.)
+        return void (appsRead && draw());
+    }
     // A WELCOME STANDS AT THIS APP, and the address names the app alone: it is that step's page ("the welcome", below).
     const step = welcomeStep();
     if (step?.app === app && (path === undefined || path === "/")) path = step.path;
@@ -417,6 +423,8 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
     // (The person is going somewhere else than the store's page of the app a place is kept for: it is let go.)
     if (carried && (app !== STORE_APP || (path !== undefined && !atListing(path, carried.app)))) carried = undefined;
     stray = undefined;
+    // (The person went somewhere while another app waited for the store's answer: that one no longer comes up.)
+    pending = undefined;
     active = app;
     const url = placeOf(app, route);
     if (push && url !== `${location.pathname}${location.search}${location.hash}`) history.pushState(null, "", url);
@@ -486,6 +494,7 @@ const keyboardTo = (app: string) => {
 const showDesktop = (push: boolean) => {
     active = undefined;
     carried = undefined;
+    pending = undefined;
     if (stray) {
         stray = undefined;
         drawDesktop();
@@ -542,7 +551,9 @@ const draw = () => {
     drawPanels();
 
     for (const [app, frame] of frames) frame.classList.toggle("on", app === active);
-    $("desktop").hidden = !!active || !who || apart !== undefined;
+    // (An app waits for the store's answer on a visit after the first, `show`: the stage is the dock's plain ground for
+    // that moment, not the landing page. If the store does not answer at the first asking, the landing page says so.)
+    $("desktop").hidden = !!active || !who || apart !== undefined || (!!pending && appsRead && !dockRead && dockTries === 0);
     $("tiles").hidden = !!stray;
     $("welcome").hidden = !!who;
     // (Signed out at an app's address: where the person was going, as text. Signing in comes back to this address,
@@ -746,8 +757,10 @@ const readDockSoon = (then: () => void) => {
             dockTries = 0;
             return then();
         }
-        drawDesktop();
         setTimeout(() => who === as && readDockSoon(then), Math.min(30_000, 1500 * 2 ** dockTries++));
+        // (After the count: the landing page says it is waiting, also where an app waited with the stage plain.)
+        drawDesktop();
+        draw();
     });
 };
 
@@ -2152,7 +2165,14 @@ const start = (account_: string | null) => {
             if (!kept) return void drawDesktop();
             apps = kept;
         }
-        if (settled) return void (drawDesktop(), draw());
+        // (What waited for the store's answer, `show`: shown now, by the list the store just gave.)
+        const waited = dockRead ? pending : undefined;
+        if (waited) pending = undefined;
+        if (settled) {
+            drawDesktop();
+            draw();
+            return void (waited && (!waited.asker || active === waited.asker) && show(waited.app, waited.path, waited.push, waited.asker, waited.how));
+        }
         settled = true;
         appsRead = true;
         // WHAT WAS KEPT FROM BEFORE is held to the list too: an app that is not one of the network's is not kept open.
@@ -2161,9 +2181,9 @@ const start = (account_: string | null) => {
         save();
         drawDesktop();
         draw();
-        const wanted = pending;
+        const wanted = waited ?? pending;
         pending = undefined;
-        if (wanted) show(wanted.app, wanted.path, wanted.push);
+        if (wanted) show(wanted.app, wanted.path, wanted.push, wanted.asker, wanted.how);
         // A WELCOME: asked for by this address (`/?welcome=<inviter>`), or one this account was in the middle of
         // and the tab is at the dock's own page again. (At an app's address the app is shown: the step itself, or
         // wherever the person went.)
