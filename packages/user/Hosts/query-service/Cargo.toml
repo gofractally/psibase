@@ -1,22 +1,17 @@
 [package]
-name = "provider"
+name = "r-hosts"
+description = "The queries of Hosts: the hosts, one host's page, its reviews, an account's hosts"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-[package.metadata.psibase]
-server = "r-provider"
-
 [dependencies]
 psio.workspace = true
 psibase.workspace = true
 psibase_service.workspace = true
-psibase_macros.workspace = true
-async-graphql.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+hosts = { path = "../service", version = "0.29.0" }
+profiles = { path = "../../Profiles/service", version = "0.29.0" }
 psibase-user-workspace-hack.workspace = true
-
-[dev-dependencies]
-provider-pkg = { path = "..", version = "0.29.0" }

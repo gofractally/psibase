@@ -2193,6 +2193,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "hosts"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "hosts-pkg",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "hosts-pkg"
+version = "0.29.0"
+dependencies = [
+ "hosts",
+ "psibase-user-workspace-hack",
+ "r-hosts",
+]
+
+[[package]]
 name = "http"
 version = "1.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3697,30 +3721,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "provider"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "provider-pkg",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "provider-pkg"
-version = "0.29.0"
-dependencies = [
- "provider",
- "psibase-user-workspace-hack",
- "r-provider",
-]
-
-[[package]]
 name = "psibase"
 version = "0.29.0"
 dependencies = [
@@ -4125,6 +4125,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "r-hosts"
+version = "0.29.0"
+dependencies = [
+ "hosts",
+ "profiles",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "r-invite-pql"
 version = "0.29.0"
 dependencies = [
@@ -4240,20 +4254,6 @@ name = "r-profiles"
 version = "0.29.0"
 dependencies = [
  "profiles",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "r-provider"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "provider",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_service",
