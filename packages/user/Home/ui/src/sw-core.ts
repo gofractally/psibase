@@ -75,10 +75,17 @@ export const cleanMeta = (said: unknown): Meta => {
 
 /**
  * THE MANIFEST AS SENT: the file as built, with the network's own name (the file says "Home": a build does not
- * know which network it will be installed on) and the bar's colour in the person's scheme. Nothing else changes:
- * the id, the start, the scope and the icons are the file's.
+ * know which network it will be installed on), the bar's colour in the person's scheme, and THE APP'S ID AS A WHOLE
+ * ADDRESS in the entry by which the manifest names itself as a related web app. Nothing else changes: the id, the
+ * start, the scope and the icons are the file's.
+ *
+ * WHY THE ID IS WRITTEN IN (README, decision 44): a page asks the browser whether the dock is installed with
+ * `navigator.getInstalledRelatedApps()`, and Chrome and Edge on a computer answer only for an entry of platform
+ * `webapp` whose `id` is the installed app's id AS AN ABSOLUTE ADDRESS (`https://<host>/`; an entry with a `url`
+ * alone is passed over, and a relative id is no address). A file cannot say which host it is served from; the
+ * worker can (`origin`), so it does, as it does the name.
  */
-export const personalise = (manifest: Record<string, unknown>, meta: Meta): Record<string, unknown> => {
+export const personalise = (manifest: Record<string, unknown>, meta: Meta, origin: string): Record<string, unknown> => {
     const made = { ...manifest };
     if (meta.name) {
         made.name = meta.name;
@@ -90,6 +97,16 @@ export const personalise = (manifest: Record<string, unknown>, meta: Meta): Reco
         made.theme_color = BAR[meta.scheme];
         made.background_color = BAR[meta.scheme];
     }
+    // (The app's id is the manifest's `id`, else its start address, taken at the host it is served from.)
+    const said = typeof manifest.id === "string" ? manifest.id : typeof manifest.start_url === "string" ? manifest.start_url : "/";
+    let id: string | undefined;
+    try {
+        id = new URL(said, origin).href;
+    } catch {
+        id = undefined;
+    }
+    if (id && Array.isArray(manifest.related_applications))
+        made.related_applications = (manifest.related_applications as unknown[]).map((one) => (one && typeof one === "object" && (one as { platform?: unknown }).platform === "webapp" ? { ...one, id } : one));
     return made;
 };
 

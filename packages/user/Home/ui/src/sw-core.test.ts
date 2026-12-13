@@ -45,20 +45,33 @@ describe("what the worker answers, and from where", () => {
 
 describe("the manifest as sent", () => {
     const file = { id: "/", name: "Home", short_name: "Home", start_url: "/", scope: "/", theme_color: "#151923", background_color: "#151923", icons: [{ src: "/icons/icon-192.png" }] };
-    it("is the file as built until the page has said anything", () => expect(personalise(file, {})).toEqual(file));
-    it("carries through what the file says of itself as a related app (by which a page asks the browser whether the dock is installed): the worker adds and removes nothing of it", () => {
+    const at = "https://home.net.example";
+    it("is the file as built until the page has said anything", () => expect(personalise(file, {}, at)).toEqual(file));
+    // WHAT CHROMIUM ASKS OF THE ENTRY (README, decision 44): on a computer `getInstalledRelatedApps()` passes over an
+    // entry of platform "webapp" that has no `id`, and takes the id only as a whole address.
+    it("THE APP'S ID IS WRITTEN INTO THE ENTRY BY WHICH THE MANIFEST NAMES ITSELF, as a whole address at the host it is served from: without it a browser on a computer never says the dock is installed", () => {
         const related = { ...file, related_applications: [{ platform: "webapp", url: "/manifest.webmanifest" }], prefer_related_applications: false };
-        const made = personalise(related, { name: "Psinet", scheme: "light" });
-        expect(made.related_applications).toEqual(related.related_applications);
+        const made = personalise(related, { name: "Psinet", scheme: "light" }, at);
+        expect(made.related_applications).toEqual([{ platform: "webapp", url: "/manifest.webmanifest", id: "https://home.net.example/" }]);
         expect(made.prefer_related_applications).toBe(false);
+        // (With nothing said by the page too: the id does not wait for the name.)
+        expect(personalise(related, {}, "http://home.psibase.localhost:8180").related_applications).toEqual([{ platform: "webapp", url: "/manifest.webmanifest", id: "http://home.psibase.localhost:8180/" }]);
+        // (The file is not changed under the worker.)
+        expect(related.related_applications).toEqual([{ platform: "webapp", url: "/manifest.webmanifest" }]);
+    });
+    it("the id is the manifest's own id, else its start address; an entry of another platform is left as it is", () => {
+        const other = { platform: "play", id: "com.example.app" };
+        expect(personalise({ ...file, id: "/dock", related_applications: [{ platform: "webapp" }, other] }, {}, at).related_applications).toEqual([{ platform: "webapp", id: "https://home.net.example/dock" }, other]);
+        expect(personalise({ start_url: "/start", related_applications: [{ platform: "webapp" }] }, {}, at).related_applications).toEqual([{ platform: "webapp", id: "https://home.net.example/start" }]);
+        expect("related_applications" in personalise(file, {}, at)).toBe(false);
     });
     it("carries the network's own name, and the bar's colour in the scheme in use", () => {
-        const made = personalise(file, { name: "Fractally", scheme: "light" });
+        const made = personalise(file, { name: "Fractally", scheme: "light" }, at);
         expect(made).toMatchObject({ name: "Fractally", short_name: "Fractally", theme_color: BAR.light, background_color: BAR.light });
         expect([made.id, made.start_url, made.scope, made.icons]).toEqual([file.id, file.start_url, file.scope, file.icons]);
     });
     it("makes up no short form of a long name", () => {
-        const made = personalise(file, { name: "psibase.localhost" });
+        const made = personalise(file, { name: "psibase.localhost" }, at);
         expect(made.name).toBe("psibase.localhost");
         expect("short_name" in made).toBe(false);
     });

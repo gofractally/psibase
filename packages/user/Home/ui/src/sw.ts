@@ -139,7 +139,7 @@ const file = async (request: Request, path: string) => (await kept(path).catch((
 const manifest = async (request: Request) => {
     const base = (await kept(MANIFEST)) ?? (await fetch(request));
     try {
-        const made = personalise((await base.clone().json()) as Record<string, unknown>, await readMeta());
+        const made = personalise((await base.clone().json()) as Record<string, unknown>, await readMeta(), self.location.origin);
         return new Response(JSON.stringify(made), { headers: { "Content-Type": "application/manifest+json", "Cache-Control": "no-cache" } });
     } catch {
         return base;
