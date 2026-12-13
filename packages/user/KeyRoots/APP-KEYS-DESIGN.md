@@ -1684,9 +1684,20 @@ KeyNotes is moved to it as the walk's app.
   adoption or when the chain's key is again the remembered one). The panel's list is read from it, paged whole,
   each entry checked against the chain again. Where it cannot be read the panel says "Could not read whether
   anybody's key has changed."
-- ONE APP CAN MAKE THE DEVICE REMEMBER 1024 KEYS (`MAX_REMEMBERED_BY_APP`, counted by the app that asked). Past
-  it, `key_of` still answers from the chain for that app, remembers nothing new, and so cannot tell a later
-  change for those accounts; accounts already remembered are checked as before.
+- ONE APP CAN MAKE THE DEVICE REMEMBER 1024 KEYS (`MAX_REMEMBERED_BY_APP`, counted by the app that asked; a new
+  contact costs up to two, the account's key and the app's, and the count never goes down). Past it, `key_of`
+  still answers from the chain for that app and remembers nothing new, SO A LATER CHANGE OF THOSE ACCOUNTS' KEYS
+  IS USED UNSHOWN: the one place a differing key is taken without the person. IT IS SAID, twice (the second
+  review's S5): the answer carries `unremembered` (the app can show it), and Home's panel says of each such app
+  "<app> has more contacts than this device remembers keys for; a changed key among them would not be shown."
+  Not eviction: forgetting the oldest would drop the watch on a key the person relies on, in silence. Accounts
+  already remembered are checked as before. The count is read and then written, so two asks at once can count
+  one too few (soft). The number, and what an app does with the flag, are the owner's. The sentence is tested
+  in units and NOT WALKED (it needs 1024 keys remembered).
+- THE LIST OF CHANGED KEYS SHOWS 128 AND SAYS WHEN THERE ARE MORE ("And more: the rest are listed once some of
+  these are settled."; the second review's S4). STILL SO: a changed key leaves the list only by being adopted
+  or by the chain holding the remembered key again; there is no "forget this key" press, and nothing bounds how
+  many changed rows one app's asks can cause. An account that republishes many app rows can fill the list.
 
 **The account's row and `removeAccount`** (corrected after the landing review). An account that removes its row
 leaves a tombstone (`Removed`, table 4, never erased) that keeps the row's `statement`. So (1) `initAccount`
@@ -1704,9 +1715,15 @@ THE REQUEST SILENTLY and Home's panel shows, after twenty seconds, "Could not re
 rows (seen exactly so on the scratch chain, with a borrowed platform build; fixed by building common-lib from
 this branch). A full build does it; a partial deploy of Home and Supervisor alone does not.
 
+**AND EVERY PLUGIN THAT CALLS `key_of` MUST BE BUILT WITH THE DIRECTORY'S PLUGIN.** `KeyOf` gained a member
+(`unremembered`) and `changed_keys` answers a record. A plugin built against the older interface crate fails to
+read the answer ("pssz: partial unknown optional slot"; seen on the scratch chain with KeyNotes built before
+it, fixed by building it again). A full build does it.
+
 **Walked** (headless Chromium, two new accounts with a virtual passkey each, the scratch chain
 `psiappk.localhost:8655`, Rust node, billing on; the scripts are in `forum-build/app-keys/notes/e2e/`, outside
-the tree). BOTH WALKS WERE RUN AGAIN AFTER THE REVIEW'S FIXES (2229cab114 installed): 18 of 18 and 13 of 13.
+the tree). BOTH WALKS WERE RUN AGAIN AFTER THE FIRST REVIEW'S FIXES (2229cab114 installed) AND AGAIN AFTER THE SECOND'S
+(the `unremembered` flag, the list's "and more"; Home, KeyRoots and KeyNotes built again): 18 of 18 and 13 of 13.
 `app-keys.mjs`:
 1. a new account has no published key: sealing to it answers "has published no key" and seals nothing;
 2. the app says its key "goes with the next note you send"; the FIRST ordinary transaction carries the account's
@@ -1751,15 +1768,19 @@ chain that bills, so the host's two reads of the resource service work in the br
   where a refill rides the same transaction; or the resource service SAYS it does not bill (`getBillingConfig`
   null or not enabled); or both figures were read and the balance is at least a fifth of a new account's fuel.
   ANYTHING ELSE, an unread balance or a service that errs or does not know the query, and the rows WAIT for a
-  later transaction (logged once). So against a VirtualServer without `getBillingConfig` nothing is ever
-  appended: build it from the same head. Two queries, because an error in one field empties the whole answer.
+  later transaction. So against a VirtualServer without `getBillingConfig` NOTHING IS EVER APPENDED, and the
+  person is not told: each transaction with a row waiting writes "the account's fuel could not be read" to the
+  host's log, every time, and nothing is shown in Home. Build it from the same head. And "enough" can still be
+  short of the cost: then the transaction fails and the guard of part 5 bounds it (skip one, then a day). Two queries, because an error in one field empties the whole answer.
 - "THE CHAIN REFUSED" is now said only of what the chain answered (a transaction's error, out of fuel). A node
   that could not be reached, a lost or slow answer, or an HTTP refusal is not counted as a refused publication.
 - REMOVE: a wrong-key mark is this device's memory and can be stale, so Remove asks the chain and the vault at
   the press. The account's row is removed only where it is known not to hold this device's key; a stale mark is
   released and nothing removed; where it cannot be told the press says so. An app's own key is HELD BEFORE the
   transaction is sent (released if it is not sent), so that a press that half fails does not leave the app
-  publishing again.
+  publishing again. THE MIRROR GAP (the second review's N13): where the send throws after the transaction was
+  pushed and its end is not known, the hold is released and the removal may still land, removed and free to
+  come back.
 - A row of an APP that another passkey published is known as such only on a device where that app has asked to
   publish (the mark is the device's). The account's own row is checked against the vault directly.
 - `flying` (a row that rode a transaction whose end was not seen) is cleared only by "applied" or "failed"; a

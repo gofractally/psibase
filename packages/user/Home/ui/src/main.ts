@@ -1197,13 +1197,24 @@ let changedSaid = "";
 const UNREAD_CHANGED = "Could not read whether anybody's key has changed.";
 let changedBusy = "";
 const changedId = (key: ChangedKey) => `${key.account} ${key.app}`;
-const changedOf = (answer: unknown): ChangedKey[] =>
-    Array.isArray(answer)
+/** There are more changed keys than are listed; and the apps past what one app makes this device remember (`ChangedKeys` of the directory's plugin). */
+let changedMore = false;
+let fullApps: string[] = [];
+const MORE_CHANGED = "And more: the rest are listed once some of these are settled.";
+const fullSentence = (app: string) => `${app} has more contacts than this device remembers keys for; a changed key among them would not be shown.`;
+const fullOf = (answer: unknown): string[] => {
+    const full = (answer as { full?: unknown } | undefined)?.full;
+    return Array.isArray(full) ? full.filter((app): app is string => typeof app === "string" && /^[a-z][a-z0-9-]{0,17}$/.test(app)).slice(0, 16) : [];
+};
+const changedOf = (said: unknown): ChangedKey[] => {
+    const answer = (said as { keys?: unknown } | undefined)?.keys;
+    return Array.isArray(answer)
         ? (answer as ChangedKey[])
               .filter((k) => typeof k?.account === "string" && /^[a-z][a-z0-9-]{0,17}$/.test(k.account) && typeof k.app === "string" && (k.app === "" || /^[a-z][a-z0-9-]{0,17}$/.test(k.app)) && FINGERPRINT.test(String(k.was)) && FINGERPRINT.test(String(k.now)))
               .slice(0, 128)
               .map((k) => ({ account: k.account, app: k.app, was: k.was, now: k.now }))
         : [];
+};
 const readChangedKeys = () => {
     const as = who;
     if (!as || !carry || apart !== undefined || changedBusy) return;
@@ -1211,6 +1222,8 @@ const readChangedKeys = () => {
         (answer) => {
             if (who !== as || changedBusy) return;
             changedKeys = changedOf(answer);
+            changedMore = (answer as { more?: unknown } | undefined)?.more === true;
+            fullApps = fullOf(answer);
             changedUnread = false;
             drawPanels();
         },
@@ -1249,6 +1262,8 @@ const changedKeysList = (): Node[] => {
     const said = [
         ...(changedUnread ? [el("div", { class: "item", id: "me-changed-keys-unread", role: "status" }, el("small", {}, UNREAD_CHANGED))] : []),
         ...(changedSaid ? [el("div", { class: "item", id: "me-changed-keys-said", role: "status" }, el("small", {}, changedSaid))] : []),
+        // (An app past what it makes this device remember: said here, since for its later contacts nothing would be listed.)
+        ...fullApps.map((app) => el("div", { class: "item", "data-full-app": app, role: "status" }, el("small", {}, fullSentence(app)))),
     ];
     if (!changedKeys.length) return said.length ? [el("div", { class: "head", id: "me-changed-keys" }, el("span", {}, "Keys that changed")), ...said] : [];
     return [
@@ -1270,6 +1285,7 @@ const changedKeysList = (): Node[] => {
                 ),
             );
         }),
+        ...(changedMore ? [el("div", { class: "item", id: "me-changed-keys-more", role: "status" }, el("small", {}, MORE_CHANGED))] : []),
         ...said,
     ];
 };
@@ -2403,6 +2419,8 @@ const start = (account_: string | null) => {
     keysSaid = "";
     rows = undefined;
     changedKeys = [];
+    changedMore = false;
+    fullApps = [];
     changedUnread = false;
     changedSaid = "";
     changedBusy = "";

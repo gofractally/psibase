@@ -70,7 +70,7 @@ fn a_changed_key_is_answered_with_no_key_and_is_not_remembered() {
     let (_, another) = published(1);
     let held = Remembered { account: alice.clone(), first_contact: first.clone(), block: 41 };
     let (answer, remember) = decide(&alice, "chat", &row(&another, 500), Some(&held)).unwrap();
-    assert_eq!(answer, KeyOf { account: alice.clone(), app: "chat".into(), state: key_state::CHANGED, key: vec![], kind: 0, changed: 1, first_contact: another.clone(), block: 500, was: first.clone() });
+    assert_eq!(answer, KeyOf { account: alice.clone(), app: "chat".into(), state: key_state::CHANGED, key: vec![], kind: 0, changed: 1, first_contact: another.clone(), block: 500, was: first.clone(), unremembered: false });
     // NOT ADOPTED: nothing is written, so the next read says the same; and nothing seals to either key.
     assert_eq!(remember, None);
     assert_eq!(answer.seal(&[8; 32], b"note/1", b"hello", &[9; 32]), Err(NoKeys::NoRoots));
@@ -267,6 +267,20 @@ fn an_app_makes_the_device_remember_only_so_many_keys() {
     assert!(!may_remember(MAX_REMEMBERED_BY_APP, 1));
     assert!(!may_remember(u32::MAX, 1));
     assert!(may_remember(MAX_REMEMBERED_BY_APP, 0));
+    // AT THE BOUND THE ANSWER IS THE CHAIN'S KEY AND SAYS IT WAS NOT REMEMBERED; under it, and where nothing was
+    // to be remembered (a key the device has), it does not.
+    use key_roots_client_api::capped;
+    let (alice, first) = published(0);
+    let (answer, remember) = decide(&alice, "chat", &row(&first, 7), None).unwrap();
+    assert!(remember.is_some() && answer.state == key_state::KEY && !answer.unremembered);
+    let full = capped(answer.clone(), MAX_REMEMBERED_BY_APP, 1);
+    assert!(full.unremembered);
+    assert_eq!(KeyOf { unremembered: false, ..full }, answer);
+    assert!(!capped(answer.clone(), MAX_REMEMBERED_BY_APP - 1, 1).unremembered);
+    assert!(capped(answer.clone(), MAX_REMEMBERED_BY_APP - 1, 2).unremembered);
+    let held = remember.unwrap();
+    let (again, nothing) = decide(&alice, "chat", &row(&first, 9), Some(&held)).unwrap();
+    assert!(nothing.is_none() && !capped(again, MAX_REMEMBERED_BY_APP, 0).unremembered);
     // The app an ask is counted against: the plugin's own name, and a view's app.
     assert_eq!(asking_app("chat"), "chat");
     assert_eq!(asking_app("chat/view"), "chat");

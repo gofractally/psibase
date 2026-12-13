@@ -217,7 +217,31 @@ pub struct KeyOf {
     /// [`key_state::CHANGED`] only: the key this device used before (the
     /// account's, 65 bytes; or the app's row's).
     pub was: Vec<u8>,
+    /// THE KEY IS THE CHAIN'S AND THIS DEVICE DID NOT REMEMBER IT: the
+    /// asking app has made the device remember as many keys as one app
+    /// may ([`MAX_REMEMBERED_BY_APP`]). So if this account's key changes
+    /// later, this device WILL NOT NOTICE and will seal to the new one
+    /// unshown. An app that is told this should say so to the person;
+    /// their account's panel says it of the app.
+    pub unremembered: bool,
 }
+
+/// What [`Api::changed_keys`](api) answers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct ChangedKeys {
+    /// At most [`MAX_REVIEWED`] of them.
+    pub keys: Vec<Changed>,
+    /// THERE ARE MORE THAN THESE: the rest come once some of these have
+    /// been adopted.
+    pub more: bool,
+    /// The apps (at most [`MAX_FULL_SAID`]) that have made this device
+    /// remember as many keys as one app may: a changed key among the
+    /// accounts they asked about since would not be shown.
+    pub full: Vec<String>,
+}
+
+/// The most apps `changed_keys` names as full.
+pub const MAX_FULL_SAID: usize = 16;
 
 /// A key that changed ([`Api::changed_keys`](api)): whose, in which app
 /// (empty: the account's own published key), and the two fingerprints.
@@ -252,6 +276,9 @@ psibase_client_plugin::table!(ChangedSeen as "ChangedKey", persistent, (String, 
 pub struct AskedBy {
     pub app: String,
     pub remembered: u32,
+    /// The app asked about a key that could then not be remembered: said
+    /// in the account's panel ([`ChangedKeys::full`]).
+    pub full: bool,
 }
 psibase_client_plugin::table!(AskedBy as "AskedBy", persistent, String, |row| row.app.clone());
 
@@ -268,6 +295,14 @@ pub const MAX_REMEMBERED_BY_APP: u32 = 1024;
 /// may make it remember `more`.
 pub fn may_remember(remembered: u32, more: u32) -> bool {
     remembered.saturating_add(more) <= MAX_REMEMBERED_BY_APP
+}
+
+/// THE ANSWER AS IT IS GIVEN where the device was to remember `more` keys
+/// for it and the asking app has made it remember `remembered` already:
+/// past the bound the key is the chain's all the same, AND THE ANSWER SAYS
+/// THAT IT WAS NOT REMEMBERED ([`KeyOf::unremembered`]).
+pub fn capped(answer: KeyOf, remembered: u32, more: u32) -> KeyOf {
+    KeyOf { unremembered: more > 0 && !may_remember(remembered, more), ..answer }
 }
 
 /// The app a request came from: the sender's own name, or the app whose
@@ -496,8 +531,10 @@ interface! {
         /// Listed from the keys `key_of` found changed (a table of its
         /// own, so that however many keys the device remembers, none
         /// that changed is left out); reads the chain once for each, at
-        /// most [`MAX_REVIEWED`]; sends nothing.
-        fn changed_keys() -> Vec<Changed>;
+        /// most [`MAX_REVIEWED`], and says whether there are more; and
+        /// which apps are past what one app makes the device remember.
+        /// Sends nothing.
+        fn changed_keys() -> ChangedKeys;
 
         /// THE PERSON'S PRESS in that panel on one of them: the key the
         /// chain holds now is the one remembered, IF it is still the one

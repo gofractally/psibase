@@ -13,7 +13,7 @@
 
 pub use key_roots_client_api as api;
 
-use api::{key_state, state, AccountRead, ApiHandler, Changed, Entry, KeyOf, Remembered, RememberedApp};
+use api::{key_state, state, AccountRead, ApiHandler, Changed, ChangedKeys, Entry, KeyOf, Remembered, RememberedApp};
 use psibase_client_plugin::page::Page;
 use psibase_client_plugin::table::Table;
 use psibase_client_plugin::{host, kind, Error, Result};
@@ -192,6 +192,11 @@ impl ApiHandler for KeyRoots {
             let (asked, by) = (Table::<api::AskedBy>::new(), api::asking_app(&host::sender()).to_string());
             let before = asked.get(&by).await?;
             let count = before.as_ref().map_or(0, |row| row.remembered);
+            // PAST THE BOUND THE ANSWER SAYS SO, and the app is noted as full for the account's panel.
+            answer = api::capped(answer, count, more);
+            if answer.unremembered && !before.as_ref().is_some_and(|row| row.full) {
+                asked.put(&api::AskedBy { app: by.clone(), remembered: count, full: true }).await?;
+            }
             if api::may_remember(count, more) {
                 // (Only where nothing was remembered: another task that remembered one meanwhile is not written
                 // over, and the answer is made again from what it wrote.)
@@ -208,7 +213,7 @@ impl ApiHandler for KeyRoots {
                     put += done as u32;
                 }
                 if put > 0 {
-                    asked.put(&api::AskedBy { app: by, remembered: count.saturating_add(put) }).await?;
+                    asked.put(&api::AskedBy { app: by, remembered: count.saturating_add(put), full: false }).await?;
                 }
                 if again {
                     answer = decided(&account, &app, &read, accounts.get(&account).await?.as_ref(), apps.get(&key).await?.as_ref())?.0;
@@ -246,8 +251,26 @@ impl ApiHandler for KeyRoots {
         }
     }
 
-    async fn changed_keys(&self) -> Result<Vec<Changed>> {
+    async fn changed_keys(&self) -> Result<ChangedKeys> {
         own_view()?;
+        // THE APPS THAT ARE FULL: a changed key among what they asked about since would not be shown.
+        let mut full = Vec::new();
+        let asked = Table::<api::AskedBy>::new();
+        let mut page = Page::first(psibase_client_plugin::page::MAX_PAGE);
+        'apps: loop {
+            let rows = asked.range(page).await?;
+            for row in rows.edges.iter().map(|edge| &edge.node).filter(|row| row.full) {
+                if full.len() >= api::MAX_FULL_SAID {
+                    break 'apps;
+                }
+                full.push(row.app.clone());
+            }
+            if !rows.page_info.has_next_page {
+                break;
+            }
+            page = Page::after(psibase_client_plugin::page::MAX_PAGE, rows.page_info.end_cursor.clone());
+        }
+        let answer = |keys: Vec<Changed>, more: bool| ChangedKeys { keys, more, full: full.clone() };
         // FROM THE TABLE OF WHAT `key_of` FOUND CHANGED, every row of it: however many keys the device
         // remembers, none that changed is left out. Each is checked against the chain now.
         let seen = Table::<api::ChangedSeen>::new();
@@ -256,8 +279,9 @@ impl ApiHandler for KeyRoots {
         loop {
             let rows = seen.range(page).await?;
             for row in rows.edges.iter().map(|edge| &edge.node) {
+                // (One more than is listed was found in the table: said, not hidden.)
                 if found.len() >= api::MAX_REVIEWED {
-                    return Ok(found);
+                    return Ok(answer(found, true));
                 }
                 let key = (row.account.clone(), row.app.clone());
                 let held = Table::<Remembered>::new().get(&row.account).await?;
@@ -287,7 +311,7 @@ impl ApiHandler for KeyRoots {
                 }
             }
             if !rows.page_info.has_next_page {
-                return Ok(found);
+                return Ok(answer(found, false));
             }
             page = Page::after(psibase_client_plugin::page::MAX_PAGE, rows.page_info.end_cursor.clone());
         }
@@ -331,7 +355,7 @@ impl ApiHandler for KeyRoots {
 
 psibase_client_plugin::export! {
     interfaces: [api::api::Tag],
-    tables: [Remembered, RememberedApp],
+    tables: [Remembered, RememberedApp, api::ChangedSeen, api::AskedBy],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&KeyRoots, &m.method, &m.body).await
     },
