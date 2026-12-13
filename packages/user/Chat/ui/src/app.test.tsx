@@ -1395,4 +1395,16 @@ describe("the account's chat key", () => {
         expect(find("gate-starting")).toBeTruthy();
         expect(plugin.calls).toEqual([]);
     });
+
+    it("an account that has not opened its chat key on this device is told who knocked, and nothing else", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.knocked = ["bob"];
+        const vault = new FakeVault();
+        vault.locked = true;
+        await show(plugin, "/", { vault });
+        const told = document.querySelector(".knocks");
+        expect(text(told)).toContain("bob wants to write to you");
+        expect(told?.getAttribute("data-knocks")).toBe("bob");
+        expect(find("gate-locked")).toBeTruthy();
+    });
 });

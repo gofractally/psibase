@@ -123,6 +123,8 @@ export class FakePlugin implements ChatPlugin {
         conv.messages.push(line);
         return line;
     }
+    /** Who knocked ("X wants to write to you"). */
+    knocked: string[] = [];
     made(method: keyof Methods) {
         return this.calls.filter((call) => call.method === method).map((call) => call.args);
     }
@@ -320,6 +322,13 @@ export class FakePlugin implements ChatPlugin {
                 }
                 case "set_draft":
                     this.conv(a.conv).draft = a.text;
+                    return null;
+                case "knocks":
+                    return this.knocked;
+                case "knocks_out":
+                    return [];
+                case "peer_in":
+                case "knock_sent":
                     return null;
                 case "typing":
                     if (!this.built) throw new Error("not built yet");

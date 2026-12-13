@@ -11,6 +11,7 @@ import { account, clientPlugin, dock, ownsTab } from "@psibase/common-lib";
 import { App, routes } from "@/app";
 import { vaultSeedStore } from "@/identity";
 import type { Events, Methods } from "@/plugin";
+import { startPeer } from "@/peer";
 import { noRtc } from "@/rtc/none";
 import type { Rtc } from "@/rtc/types";
 
@@ -29,6 +30,11 @@ const plugin = clientPlugin<Methods, Events>();
 
 // THE CARRIERS (WebRTC, the dock's channel to the introducer, a call's media): the ONE place the module is chosen.
 const rtc: Rtc = noRtc();
+
+// THE PEER INTRODUCER (./peer.ts): Chat's page is present for the account in the dock, hands what arrives to the
+// plugin, and sends what the plugin asks (today: a knock at an account that has no chat key, and its welcome).
+// At this page's own address there is no introducer, and nothing is sent.
+startPeer(plugin, dock.peer);
 
 const router = createBrowserRouter(routes);
 // The dock names a place in this app (its Back, a link from another app): the page goes there itself.

@@ -261,8 +261,22 @@ export type Methods = {
      * answer; it fails with Contacts' refusal ("declined: …", or "needs-user: …" where the question was put off).
      */
     people_in_contacts: In<{ filter: string }, Person[]>;
+    /**
+     * THE PEER INTRODUCER (`dock.peer`, which only the page reaches; ./peer.ts): what arrived there for Chat, from
+     * `instance` of `from` (the dock's words). An envelope of Chat's message schema, or it is dropped.
+     */
+    peer_in: In<{ from: string; instance: string; bytes: Hex }, null>;
+    /** The accounts that knocked: "X wants to write to you", and nothing else (a knock has no content). */
+    knocks: In<Record<string, never>, string[]>;
+    /** The knocks to send now: one for each account a message waits for because it has no chat key, once. */
+    knocks_out: In<Record<string, never>, PeerOut[]>;
+    /** The node took the knock for `to`: it is not sent again. */
+    knock_sent: In<{ to: string }, null>;
 } & CallMethods &
     RtcMethods;
+
+/** Something for the page to send through `dock.peer`: `instance` "" is every instance of `to`. */
+export type PeerOut = { to: string; instance: string; bytes: Hex };
 
 export type Events = {
     /** Read that conversation's line and its thread again. An empty `conv`: the list of conversations. */
@@ -273,6 +287,12 @@ export type Events = {
     /** What `status()` answers changed: ask again. */
     status: Record<string, never>;
     call: CallLine;
+    /** Send this through `dock.peer`. */
+    peer_send: PeerOut;
+    /** What `knocks()` answers changed. */
+    knock: { from: string };
+    /** What `knocks_out()` answers changed. */
+    knock_wanted: Record<string, never>;
 } & RtcEvents;
 
 export type EventName = keyof Events;
