@@ -805,6 +805,127 @@ A host that keeps a block it was told to delete holds sealed bytes it cannot rea
 - NOT ANSWERED, kept as designed: with several hosts in the person's list the store is at the FIRST only; a
   device with years of history loads the snapshot and the newest segments first, older ones when scrolled into.
 
+## When the hosts' inbox and outbox land: what moves, and what Chat asks of Home (A PROPOSAL; nothing is built)
+
+For the Hosts builder and psibase-ea to read. The design is `packages/local/XFiles/XFILES.md`, "Inbox and outbox",
+on `claude/hosts`, as amended by the owner's ruling of 2026-12-13: ONE ENTRY FOR AN ACCOUNT, NOT FOR AN ACCOUNT AND
+APP ("whoever is coordinating the account organizes all apps under one IPFS root. so this should be a feature
+coordinated by Home as part of message passing. Home fetches the IPFS root, then takes the folder for the app in
+question and returns just the sub folder"). So Chat never posts an offer, never sees the root, and reaches no
+host for this: it asks Home through the dock. Chat builds nothing of it until the design is amended and the
+coordinator says so.
+
+### What moves
+
+- `chat::send`, `chat::ack` and `chat::sweep`, with the mailbox's tables (the body row, the inbox row for each
+  recipient) and the `inbox` query, RETIRE WHOLE. No second path is kept (no legacy fallbacks): the `Carrier`
+  that is the chain's mailbox is replaced by one that asks Home. What the plugin seals is unchanged: the same
+  `Sealed` envelope, one slot for each member and the sender's own, padded as today.
+- `chat::signal` STAYS (a live event that is kept nowhere: introductions where there is no introducer). THE ROOMS
+  STAY as they are.
+- THE ORDER STAYS: direct first. A message goes over a verified channel where every recipient has one, and then
+  nothing is put anywhere and no host learns of it. The outbox and inbox are the fallback: after 10 s with no
+  `ack` on the channel (`ACK_MS`), when the channel closes, or when there is no channel.
+- ARRIVAL IS HOME'S NOTICE, not the chain's event: "your sub-folder from @x changed". Chat fetches (through Home),
+  verifies each envelope as it verifies mail today (signature under the pinned key, slot, conversation,
+  membership, replay), stores, and then acks.
+- THE 16 KiB CAP OF THE MAILBOX GOES. A whole `Sealed` up to the 256 KiB a channel carries can wait for somebody
+  who is away: "Above 14 KB a message is delivered when the other side is online" is no longer true and the words
+  go with it.
+- A GROUP MESSAGE IS STORED ONCE, with the members as its guests (the cap of a group is 32, under the 64 readers
+  of a permission): one put, and Home offers it to each member.
+- A STRANGER'S FIRST MESSAGE: ONE QUESTION, ASKED BY HOME ("@x has sent you something kept at <host>. Fetch
+  it?"). Chat's request row then shows what was fetched, as today; Chat asks no second question before it. Home
+  must tell Chat nothing of an offer the person has not let it fetch.
+- KEYS: unchanged. The account's keys in Chat are its app keys, and the row of an account's key is looked up by
+  `key_of` (being built on `claude/app-keys`): Chat takes its answer and carries no key ask of its own in its
+  messages. An account `key_of` has nothing for is held on the device ("Waiting for @name to sign in") as today.
+- DELETING FOR EVERYBODY takes the item out of the outbox as well, where it still waits there.
+- THE TERMINAL VIEW sends and fetches the same way once the hosts' transport runs under clpsi; until then it
+  reads what a browser of the account stored. (Not settled: see the open points.)
+
+### The dock call shape Chat would want of Home (`dock.mail`, beside `dock.peer`)
+
+The app is the frame's, never the message's, as for `dock.peer`. Every call is for the signed-in account. Bytes
+are opaque to Home: Chat's sealed envelopes, already padded.
+
+```ts
+interface Mail {
+    /** Whether this account can keep an outbox at all (it has a host that takes one), and what a send may be. */
+    can(): Promise<{ send: boolean; maxBytes: number; maxGuests: number }>;
+
+    /**
+     * PUT `bytes` IN MY SUB-FOLDER FOR EACH OF `to`, stored once, and offer it to each. `id` is the app's own id
+     * of the item (Chat: the message id, 16 bytes hex): putting the same id again is the same item, not a second.
+     * Resolves when the item is kept at the sender's host AND each receiver's host took the offer, or says for
+     * which accounts it did not and why. Nothing is retried in silence: Chat keeps its outbox row until this
+     * resolves and shows "waiting".
+     */
+    put(item: { id: string; to: string[]; bytes: Uint8Array; expiresMs?: number }): Promise<{ account: string; offered: boolean; why?: "no-host" | "inbox-full" | "no-keys" | "unreachable" | "last-resort-declined" }[]>;
+
+    /** Take an item of mine out of my outbox (deleted for everybody, or every guest has acked it). */
+    drop(ids: string[]): Promise<void>;
+
+    /**
+     * WHAT WAITS FOR ME IN THIS APP, from each sender: the items of my sub-folder of their folder that I have not
+     * acked. Home has fetched and checked the offer and the folder; Chat is handed only the items of ITS app.
+     * `from` is the account whose signed offer named the folder (the host's word is not taken for it).
+     */
+    waiting(): Promise<{ from: string; items: { id: string; bytes: Uint8Array }[] }[]>;
+
+    /** Told when `waiting()` would say something new for this app ("your sub-folder from @x changed"). */
+    onChanged(handler: (from: string) => void): () => void;
+
+    /**
+     * I HAVE THESE, in my own store: Home may clear my inbox entry for `from` when every app's part of it is
+     * acked, and tells `from` (the ack that rides an offer back, or over the channel where there is one).
+     */
+    ack(from: string, ids: string[]): Promise<void>;
+
+    /** Told when a receiver has acked items I put: Chat ticks "delivered" and may `drop` when all guests have. */
+    onAcked(handler: (acked: { by: string; ids: string[] }) => void): () => void;
+}
+```
+
+Why this shape, point by point:
+
+- ITEMS HAVE THE APP'S OWN IDS, and the ack names ids, not "everything up to a sequence": the sequence is the
+  account's (one entry for an account, all apps), so no app can know what a number covers; and Chat's receipts
+  are for a message. Home maps ids to whatever it counts.
+- SEVERAL DEVICES OF THE SENDER write the same outbox: two of them putting at once must both keep their item
+  (merge and retry at Home, as the store's root does). Chat cannot coordinate them: its own-device store is not
+  built.
+- `put` SAYS WHY for each account: Chat must tell the person the truth about a line ("waiting for @x to sign
+  in", "@x has no host you can write to").
+- THE LAST RESORT (an offer row on the chain, recorded for good) is asked of the person by Home, once for a
+  receiver, in Home's words; `last-resort-declined` is what Chat is told if they say no. Chat sends no transaction
+  for a message any more.
+- `ack` ONLY AFTER THE ITEM IS IN CHAT'S OWN STORE at the account's host, where its other devices read it (the
+  rule Chat already has for the chain's mailbox once it has a store). Until Chat has that store the first device
+  to ack takes the item from the others, as today.
+- WHAT WAKES A CLOSED CHAT: nothing new is asked. Home's notice is for an open page. Where the person let Chat
+  reach them while closed, Home may load Chat's page behind for a change in its sub-folder as it does for a blob
+  the introducer held; that is the same grant and the same hold.
+- WHAT AN OPEN CHAT IS TOLD AND HOW SOON is Home's to say: a look when the dock opens and then at Home's own pace,
+  and at once when the sender's dock says "look now" through the introducer (the receiver is here). Chat does no
+  timer of its own for it.
+
+### Open points (for the amended design; none is Chat's to decide)
+
+1. A SENDER WITH NO HOST has no outbox, and the last resort carries only a root. Chat works without a host
+   today (the chain's mailbox). After the move such a sender can write only to somebody who is online. Is that
+   accepted, or does the last resort carry a small body?
+2. THE RATE: 60 offers an hour to one receiver is one a minute. Every message, receipt, reaction and group
+   change of Chat is an item. With one entry for an account all apps share it. Home would have to gather items
+   for a moment before it offers, and the figure should allow a burst.
+3. ACKS AND THE CAP ON DIFFERENT RECEIVERS (50 a day at a host): an ack is an offer back to the sender. A person
+   who fetched from more than 50 senders at one host in a day could not ack them. Acks to somebody who holds an
+   entry for you should not count.
+4. THE READ RECEIPT AND "DELIVERED": today both hosts learn who writes to whom; with ids in the ack they also
+   learn how many. Acceptable, as for the chain today (which shows it to everybody), but it should be said.
+5. THE TERMINAL VIEW has no dock. Either Home's part is a library the terminal also runs, or the terminal reads
+   and writes only through a browser of the account.
+
 ## Who is who
 
 Names and avatars come from Profiles; "who do I know" from Contacts. A first message from an account that is
