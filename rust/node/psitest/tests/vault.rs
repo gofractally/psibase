@@ -130,3 +130,60 @@ fn a_chain_has_a_vault_when_a_test_asks_for_one() {
     );
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// A program that makes a temporary chain, unlocks its vault and destroys
+/// it, `rounds` times, and then sets a secret on one more new chain
+/// without asking for its vault.
+fn chain_after_chains(rounds: u32, fork: bool) -> String {
+    let mut wat = String::from(
+        r#"(module
+  (import "psibase" "createChain" (func $create (param i64 i64 i64 i64) (result i32)))
+  (import "psibase" "destroyChain" (func $destroy (param i32)))
+  (import "psibase" "cloneChain" (func $clone (param i32) (result i32)))
+  (import "psibase" "testerVault" (func $vault (param i32 i32)))
+  (import "psibase" "testerVaultSecret" (func $secret (param i32 i32 i32 i32 i32)))
+  (data (i32.const 512) "x-test.relayabc")
+  (memory (export "memory") 2)
+  (func $new (result i32)
+    (call $create (i64.const 134217728) (i64.const 134217728) (i64.const 134217728) (i64.const 134217728)))
+  (func (export "_start") (local $chain i32)
+"#,
+    );
+    for _ in 0..rounds {
+        wat.push_str(
+            "    (local.set $chain (call $new))\n    (call $vault (local.get $chain) (i32.const 1))\n    (call $destroy (local.get $chain))\n",
+        );
+    }
+    wat.push_str(
+        if fork {
+            // (the way of `psibase::Chain::new`: every chain a fork of one)
+            "    (local.set $chain (call $new))\n    (call $vault (call $clone (local.get $chain)) (i32.const 1))\n    (call $vault (call $clone (local.get $chain)) (i32.const 1))\n    (local.set $chain (call $clone (local.get $chain)))\n    (call $secret (local.get $chain) (i32.const 512) (i32.const 12) (i32.const 524) (i32.const 3))\n  )\n)\n"
+        } else {
+            "    (local.set $chain (call $new))\n    (call $secret (local.get $chain) (i32.const 512) (i32.const 12) (i32.const 524) (i32.const 3))\n  )\n)\n"
+        },
+    );
+    wat
+}
+
+/// A chain made after another one was unlocked and destroyed is a new
+/// chain: it has no vault, whatever directory it was given (a temporary
+/// chain may get the path of one that is gone).
+#[test]
+fn a_new_chain_does_not_have_the_vault_of_a_chain_that_is_gone() {
+    let scratch = std::env::temp_dir().join(format!("psitest-vault-gone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    // (and a fork of a chain is a chain of its own: the forks before it
+    // that were unlocked are other nodes)
+    for (name, rounds, fork) in [("gone.wat", 3, false), ("forks.wat", 0, true)] {
+        let wat = scratch.join(name);
+        std::fs::write(&wat, chain_after_chains(rounds, fork)).unwrap();
+        let (status, stderr) = psitest(&wat);
+        assert_ne!(status, 0, "{name}: {stderr}");
+        assert!(
+            stderr.contains("testerVaultSecret: a secret is set without a passkey only in a vault unlocked for development"),
+            "{name}: {stderr}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+}
