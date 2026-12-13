@@ -4,7 +4,7 @@
 //
 // Each app's dummy server must be running (`yarn dev` in its ui folder). Headless Chromium only. For each screen of
 // `src/data/screens.json`: every scenario at a phone's width (390 x 844) and a desk's (1280 x 800), in Dark; and
-// the first scenario in Light as well. `<out>/index.html` lists them all, each picture linking to the same screen
+// the first scenario in Light as well (every scenario, for a screen listed with `"light": "all"`). `<out>/index.html` lists them all, each picture linking to the same screen
 // in the running stand-in (packages/user/UI-LOOP.md). With `--index-only` no picture is taken.
 import fs from "fs";
 import { createRequire } from "module";
@@ -27,7 +27,7 @@ for (const dir of apps) {
     for (const screen of screens)
         for (const [n, scenario] of screen.scenarios.entries())
             for (const width of ["narrow", "wide"])
-                for (const look of n === 0 ? ["dark", "light"] : ["dark"]) {
+                for (const look of n === 0 || screen.light === "all" ? ["dark", "light"] : ["dark"]) {
                     const at = new URLSearchParams({ screen: screen.id, scenario, width, look });
                     shots.push({ facts, screen, scenario, width, look, url: `http://127.0.0.1:${facts.devPort}/__loop?${at}`, file: `${facts.account}-${screen.id}-${scenario}-${width}-${look}.png` });
                 }

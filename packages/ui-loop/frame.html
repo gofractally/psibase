@@ -5,8 +5,9 @@
     the app that is open, notifications, the account), and the app's page in a frame under it, as Home frames it.
     Outside the box, a panel for whoever is looking: which screen, which scenario, the width, Dark / Auto / Light.
     Nothing here is Home's code: it is a picture of the bar, for judging a page where it will sit.
-    The one piece of the dock that answers: the sheet Home draws from the top when a page asks to contact a host
-    outside the network (shared-ui/lib/dummy-dock.ts asks; this page answers).
+    The pieces of the dock that answer (shared-ui/lib/dummy-dock.ts asks; this page answers): the sheet Home draws
+    from the top when a page asks to contact a host outside the network, and what a press of "Install" in a page
+    comes to (the browser’s own question, Home’s how-to, or "already installed").
 -->
 <html lang="en">
 <head>
@@ -84,7 +85,7 @@ body[data-width="narrow"] #ask .sheet { font-size:16px; }
             <span class="b"><span class="avatar" style="--h:20">A</span><span class="name">alice</span></span>
         </div>
         <iframe id="app" title="The app's page"></iframe>
-        <div id="ask"><div class="sheet"><div class="by">Psinet asks · not the app</div><h2 id="askq"></h2><p id="ask1"></p><p id="ask2"></p><div class="acts"><button id="askno">Don't allow</button><button class="pri" id="askyes">Allow</button></div></div></div>
+        <div id="ask"><div class="sheet"><div class="by" id="askby"></div><h2 id="askq"></h2><p id="ask1"></p><p id="ask2"></p><div class="acts"><button id="askno">Don't allow</button><button class="pri" id="askyes">Allow</button></div></div></div>
     </div>
 </div>
 <script>
@@ -133,19 +134,39 @@ for (const key of ["width", "look"]) $(key).onclick = (e) => { const v = e.targe
 // HOME'S SHEET. A page's dummy layer asks (`ui-loop:ask`); the answer goes back to it. The words are Home's.
 let asking = null;
 const shut = (allowed) => { $("ask").classList.remove("open"); if (asking) asking.source.postMessage({ type: "ui-loop:answer", id: asking.id, allowed }, "*"); asking = null; };
+const sheet = (by, no, yes) => { $("askby").textContent = by; $("askno").textContent = no; $("askyes").textContent = yes; $("askyes").hidden = !yes; $("ask").classList.add("open"); };
 const ask = (domain, from) => {
     asking = from;
     $("askq").textContent = `Allow ${LOOP.title} to contact ${domain}?`;
     $("ask1").textContent = `${domain} is outside Psinet. If you allow it, ${LOOP.title} can send that host anything it knows about you here, and the host learns which network you came from and your internet address.`;
     $("ask2").textContent = `You can take this back in Settings → Apps → ${LOOP.title}.`;
-    $("ask").classList.add("open");
+    sheet("Psinet asks · not the app", "Don’t allow", "Allow");
+};
+// A PRESS OF "INSTALL" IN A PAGE. The page asks the dock (`ui-loop:install`, with what the press comes to here):
+// "prompt", the browser’s own question, which the dock held and now shows (answered true if installed);
+// "howto", Home’s own how-to for this browser and device; "installed", this browser has the app already.
+const install = (how, from) => {
+    asking = from;
+    const says = {
+        prompt: ["The browser asks · not Psinet, not the app", "Install app?", "Psinet · home.psinet.example", "", "Cancel", "Install"],
+        howto: ["Psinet shows · not the app", "Improve your experience", "Home’s own how-to opens here: the steps to install Psinet on this browser and this device.", "A stand-in: the sheet itself is Home’s, and this browser gave it no question to show.", "Close", ""],
+        installed: ["Psinet shows · not the app", "Already installed", "Psinet is installed in this browser already. Home says here how to open it.", "A stand-in: the sheet itself is Home’s.", "Close", ""],
+    }[how];
+    if (!says) return shut(false);
+    $("askq").textContent = says[1];
+    $("ask1").textContent = says[2];
+    $("ask2").textContent = says[3];
+    sheet(says[0], says[4], says[5]);
 };
 addEventListener("message", (e) => { if (e.source === $("app").contentWindow && e.data && e.data.type === "ui-loop:ask" && typeof e.data.domain === "string") ask(e.data.domain, { source: e.source, id: e.data.id }); });
+addEventListener("message", (e) => { if (e.source === $("app").contentWindow && e.data && e.data.type === "ui-loop:install") install(e.data.how, { source: e.source, id: e.data.id }); });
 $("askno").onclick = () => shut(false);
 $("askyes").onclick = () => shut(true);
 fill();
 show();
 if (screen().ask) ask(screen().ask, null);
+// (A screen may be listed with the press already made: `"install": { "<scenario>": "prompt" | "howto" | "installed" }`.)
+if (screen().install && screen().install[state.scenario]) install(screen().install[state.scenario], null);
 </script>
 </body>
 </html>

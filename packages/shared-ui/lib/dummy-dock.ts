@@ -4,12 +4,8 @@
 
 let next = 0;
 
-/**
- * Home asks the person whether this app may contact `domain`, a host outside the network. The app cannot draw the
- * question or answer it. Opened alone (no stand-in around the page) the answer is yes.
- */
-export const askHomeToAllow = (domain: string): Promise<boolean> => {
-    if (window.parent === window) return Promise.resolve(true);
+/** One question put to the stand-in, and its yes or no. */
+const put = (message: object): Promise<boolean> => {
     const id = ++next;
     return new Promise((done) => {
         const heard = (event: MessageEvent) => {
@@ -18,6 +14,24 @@ export const askHomeToAllow = (domain: string): Promise<boolean> => {
             done(event.data.allowed === true);
         };
         window.addEventListener("message", heard);
-        window.parent.postMessage({ type: "ui-loop:ask", id, domain }, "*");
+        window.parent.postMessage({ ...message, id }, "*");
     });
+};
+
+/**
+ * A press of "Install" in a page: the dock is asked, and `how` is what the press comes to in this scenario.
+ * "prompt": the browser gave the dock its own question to install, and the dock shows it now; "howto": it gave
+ * none, and the dock opens Home’s how-to; "installed": this browser has the app already, and the dock says so.
+ * Answers whether the person installed it. Opened alone (no stand-in around the page): no.
+ */
+export const askDockToInstall = (how: "prompt" | "howto" | "installed"): Promise<boolean> =>
+    window.parent === window ? Promise.resolve(false) : put({ type: "ui-loop:install", how });
+
+/**
+ * Home asks the person whether this app may contact `domain`, a host outside the network. The app cannot draw the
+ * question or answer it. Opened alone (no stand-in around the page) the answer is yes.
+ */
+export const askHomeToAllow = (domain: string): Promise<boolean> => {
+    if (window.parent === window) return Promise.resolve(true);
+    return put({ type: "ui-loop:ask", domain });
 };
