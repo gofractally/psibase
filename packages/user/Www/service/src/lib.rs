@@ -9,8 +9,9 @@
 //! front page, and Files (`r-ipfs`) for a site that is kept there. There is no registry: an app that can be opened at
 //! `<app>.<network>/` is one that is installed.
 //!
-//! Every other request to `www.<network>` is not answered here and goes on
-//! to the site, as before.
+//! Every other request to `www.<network>` is answered with the site: the
+//! folder `site` of this account's files in Files (`serve_site`), as any
+//! app's that keeps its site there. Nothing of www is in `sites`.
 
 #[psibase::service(name = "www")]
 #[allow(non_snake_case)]
@@ -62,6 +63,7 @@ pub mod service {
         user: Option<AccountNumber>,
     ) -> Option<HttpReply> {
         None.or_else(|| serve_graphql(&request, Query))
+            .or_else(|| serve_site(&request, "site"))
     }
 }
 

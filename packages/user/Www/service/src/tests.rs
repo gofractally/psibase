@@ -232,4 +232,95 @@ mod tests {
         Ok(())
     }
 
+    // WWW IS AN ACCOUNT WHOSE SITE IS KEPT IN FILES, as any account's is:
+    // the folder `site` of its files, served to a visitor who is not signed
+    // in. Nothing of it is in `sites`.
+
+    /// A file of a site, asked as a browser asks (a site in Files is kept
+    /// compressed, and is answered to who accepts that).
+    fn browsed(chain: &psibase::Chain, host: &str, target: &str) -> psibase::HttpReply {
+        chain
+            .http(&psibase::HttpRequest {
+                host: host.into(),
+                method: "GET".into(),
+                target: target.into(),
+                contentType: "".into(),
+                body: <Vec<u8>>::new().into(),
+                headers: vec![psibase::HttpHeader::new("Accept-Encoding", "gzip, br")],
+            })
+            .unwrap()
+    }
+    /// The landing page's front page, from Files (which says the folder's
+    /// id with what it serves).
+    fn assert_landing_page(page: &psibase::HttpReply) {
+        assert_eq!(page.status, 200, "the front page");
+        assert_eq!(page.contentType, "text/html", "the front page's type");
+        assert_eq!(header(page, "Psibase-Site-Version").len(), 1, "answered by Files");
+    }
+
+    /// What `sites` holds of `account`: its file rows, and its settings.
+    fn in_sites(chain: &psibase::Chain, account: &str) -> Value {
+        chain
+            .graphql::<Value>(
+                account!("sites"),
+                &format!(
+                    r#"query {{ getContent(account: "{account}", first: 100) {{ edges {{ node {{ path }} }} }} getConfig(account: "{account}") {{ spa globalCsp proxy }} }}"#
+                ),
+            )
+            .unwrap()
+    }
+
+    #[psibase::test_case(packages("Www"))]
+    fn the_landing_page_is_served_from_files_with_its_policy_and_sites_holds_nothing_of_www(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        // Nobody is signed in.
+        let page = browsed(&chain, "www.psibase.io", "/");
+        assert_landing_page(&page);
+        // The policy is the file `_csp` of the site, word for word, with
+        // the network's host where the file says `{{root}}`.
+        let policy = include_str!("../../site-settings/_csp").trim_end().replace("{{root}}", "psibase.io");
+        assert_eq!(header(&page, "Content-Security-Policy"), vec![policy], "the policy");
+        // The file itself is a setting, not a page of the site.
+        assert_eq!(browsed(&chain, "www.psibase.io", "/_csp").status, 404, "the policy file is not served");
+        // The client plugin and the terminal view are files of the site.
+        for path in ["/client/client-plugin.wasm", "/cli/cli.wasm", "/signing.html"] {
+            assert_eq!(browsed(&chain, "www.psibase.io", path).status, 200, "{path}");
+        }
+
+        // `sites` has no file and no setting of www's.
+        assert_eq!(
+            in_sites(&chain, "www"),
+            json!({ "data": {
+                "getContent": { "edges": [] },
+                "getConfig": { "spa": false, "globalCsp": "", "proxy": "" },
+            } })
+        );
+        Ok(())
+    }
+
+    // THE HOST OF THE NETWORK'S NAME (this package names the network
+    // `network`): the http service's own redirect to www's host, with the
+    // path and the query. `sites` has no part in it: the name's account has
+    // no proxy there and no file.
+    #[psibase::test_case(packages("Www"))]
+    fn the_host_of_the_networks_name_leads_to_the_landing_page_without_sites(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let reply = asked(&chain, "network.psibase.io", "GET", "/signing.html?case=1");
+        assert_redirected(&reply, "www", "/signing.html?case=1", "the network's name");
+        assert_redirected(&asked(&chain, "network.psibase.io", "GET", "/"), "www", "/", "the network's name, its front page");
+        // Followed, it is the landing page.
+        assert_landing_page(&browsed(&chain, "www.psibase.io", "/"));
+
+        assert_eq!(
+            in_sites(&chain, "network"),
+            json!({ "data": {
+                "getContent": { "edges": [] },
+                "getConfig": { "spa": false, "globalCsp": "", "proxy": "" },
+            } })
+        );
+        Ok(())
+    }
+
 }
