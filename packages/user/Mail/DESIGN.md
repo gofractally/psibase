@@ -73,36 +73,48 @@ Knock       { from, from_version, to, at_ms, nonce[16], sig }      Welcome { fro
 - Addresses: `name` (this network) or `name@network`. Threads: `references` begins with the thread's first id;
   a reply appends its parent (16 at most, the first kept). A thread's key is `references[0]` or the id.
 
-## The text is Markdown; what is sealed is compressed first (schema version 2)
+## The text is Markdown; what is sealed is compressed, then padded (schema version 3)
 
 A message's `body` is MARKDOWN: what the editor writes, what is sent, what is kept. The page's editor is a text
 box with a toolbar that writes the Markdown (bold, italic, strikethrough, heading, lists, quote, link, code, code
 block, rule, table; ⌘/Ctrl B, I, K, E; ⌘⇧X, 7, 8, 9) and a Preview drawn by the reader's own component. A toolbar and
 a preview rather than text formatted as it is typed: what is in the box is exactly what is sent, a paste brings no
 HTML, the device's keyboard, spelling and dictation work as in any text box, and it is the same on a phone.
-READING (`ui/src/lib/markdown.ts`, `components/markdown.tsx`) parses to a small tree that has NO node for HTML
-(a `<` is text) and no node that loads anything: a link is an `http(s)` address, whole, with no user part, or it is
-not a link; it opens in a new tab with `noopener noreferrer`, and its real address is shown beside its words; an
-image in the text is a LINK that says "Picture", never fetched (no tracking pixel); a picture to be seen is an
-attachment. Nothing sets HTML from text. The tree has no Markdown library (looked: yarn cache and Cargo.lock);
-Forum's parser is inside Forum's page and cannot be depended on, so this is the same design written here, with
-more nodes: PROPOSED as one parser in shared-ui for both. For a place with no formatting, `mail-core::markdown`:
+READING. THE PARSER IS NOT OURS (owner's ruling: an established CommonMark implementation). On the page:
+micromark through `mdast-util-from-markdown` with the GFM extension, named in ONE module of shared-ui
+(`packages/shared-ui/lib/markdown/parse.ts`: text in, syntax tree out), and drawn by ONE shared component
+(`packages/shared-ui/components/markdown.tsx`: the tree as React elements, never an HTML string). The rules are
+the component's: raw HTML in a message is drawn as the characters it is; nothing loads (a picture in the text is a
+LINK that says "Picture", never fetched: no tracking pixel; a picture to be seen is an attachment); a link is a
+whole `http(s)` address with no user part or it is not a link, opens in a new tab with `noopener noreferrer
+nofollow`, and shows its real address beside its words; references are not resolved. Mail's own parser is deleted;
+its safety cases are the shared component's tests (`ui/src/lib/markdown.test.tsx`, run from Mail because shared-ui
+has no test runner of its own). The libraries are bundled into the built site (Files); the site's `_csp` is
+unchanged (`script-src 'self'`). Licences: `packages/shared-ui/lib/markdown/NOTICE.md` (58 packages, all MIT).
+For a place with no formatting, `mail-core::markdown` over `pulldown-cmark` (MIT; the one place it is named):
 `readable` (the terminal: shape kept, marks gone), `plain` (a list's snippet), `searchable` (the search index).
+It is app-independent and should move to a crate of its own (`rust/psibase_markdown`) when a second app wants it.
+CommonMark's own behaviour to know: a line of `-- ` directly under text makes that text a heading, so the
+signature is written after a blank line.
 
 COMPRESSION (`mail-core::pack`): `seal` compresses the packed `Mail` (headers and body together) with Brotli
 (level 11 up to 32 KiB, level 9 above; window 256 KiB), then seals; `open` unseals, then decompresses into a buffer bounded by the largest
 message (128 KiB) AND by 1024 times the bytes that came (floor 4 KiB): a bomb costs its reader the bound, no
 more; a sender never seals what would be refused (kilobytes of one repeated byte are "too large").
-One format, no flag: the schema's version (2) says it; version 1 envelopes (scratch chains only) no longer open.
+One format, no flag: the schema's version says it; envelopes of versions 1 and 2 (scratch chains only) no longer open.
 An attachment's chunks are compressed (level 5) before they are sealed UNLESS the file's type is compressed
 already (`pack::already_compressed`: images but svg/bmp/tiff, audio but wav/aiff, video, zip/gzip/7z/rar/xz/bz2/
 zstd, pdf, epub, office documents, woff; with no type, by the name's ending); the attachment record says which
 (`packed`), and a chunk must open to exactly the slice of the file it stands for.
-LENGTH: compressing before sealing makes the sealed length depend on the content, not only on its size (and where
-an attacker can get their words quoted beside a secret and watch lengths, it leaks a little of the secret each
-time). Padding (open decision 4) is the remedy for both this and plain size-watching, and matters MORE now.
-Recommended: pad the compressed bytes before sealing to the next of a fixed ladder (256 B steps to 4 KiB, then
-steps of 1/16 of the size): about 6% more bytes on chain on average, and every message of a rung looks the same.
+PADDING (`mail-core::pack`: `bucket`, `pad`, `unpad`; owner's ruling). Compressing before sealing makes the sealed
+length depend on the content, and sealed lengths are public. So the compressed bytes are padded INSIDE the seal,
+always, messages and attachment chunks alike: `u32 LE count | compressed bytes | zeros` up to the next bucket: a
+multiple of 256 bytes up to 4 KiB, above that a multiple of 1/16 of the power of two at or below the length. At
+most 255 bytes more for a short message, at most 6.25% for a long one. A reader refuses what is not exactly this
+(another length than a bucket's, padding that is not zeros, a count beyond the bytes): a sender cannot signal in
+the padding. Chunks are padded the same way for one reason: one form. A full chunk is the largest bucket that fits
+a file of Files with the seal's 16 bytes (1,015,808 + 16), so the file's part of a chunk is 1,014,780 bytes.
+What still shows: the bucket, the number of chunks of a file, who sent to whom and when.
 
 ## Room in the account's Files (attachments)
 
@@ -221,10 +233,12 @@ signed fetch; the carrier paying for `accept`.
 2. Minimum and maximum self-destruct period (built: 1 hour to 365 days, default 30 days).
 3. May `take` (a reader's own copy made) remove the pointer before the sender's date? Built: yes, it is the
    reader's row to drop; the body goes with the last pointer.
-4. Padding of envelopes to size buckets (not built: sizes are visible to the chain; since messages are compressed
-   before sealing, the size also depends on the content: recommended, see "compressed first").
+4. (Decided and built: padding to buckets, see "compressed, then padded".)
 5. Knocks as spam: built as Chat's rule (one per account, held 30 days).
-6. One Markdown parser for the tree (shared-ui), in place of Forum's and this one.
-7. Files: a way for an app to ask for MORE room (see "Room in the account's Files").
+6. (Decided and built: one shared Markdown module on micromark; Forum's and Chat's adoption is their builders'.)
+7. Files: a way for an app to ask for MORE room (taken by the Files owner as #2528; Mail's stopgap stands).
 8. Pictures inside the text: today an image in Markdown is a link, and a picture is an attachment the reader
    presses to fetch. Showing attached pictures inline (from the sealed chunks, nothing else fetched) is not built.
+9. THE PRICE OF A FILE. Measured on the scratch chain at DevDefault prices: 236.6 PSI per MiB kept in Files (about
+   56% disk, 44% the network price of pushing the bytes in a transaction); a new account has about 10 PSI. An
+   attachment of any size is out of a new account's reach until bodies and chunks live at hosts or prices change.

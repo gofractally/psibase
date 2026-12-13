@@ -25,6 +25,8 @@ aes-gcm = { version = "0.10", default-features = false, features = ["aes", "allo
 sha2 = { version = "0.10", default-features = false }
 # The tree's compressor (as Files uses it): a message is compressed, then sealed.
 brotli = "7.0.0"
+# CommonMark, for the text of a message where no formatting is drawn (a snippet, search, a terminal): markdown.rs.
+pulldown-cmark = { version = "0.13", default-features = false }
 
 [dev-dependencies]
 mail-core = { path = ".", features = ["double"] }

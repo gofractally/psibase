@@ -1,5 +1,5 @@
 // A THREAD: its messages oldest first, the latest open, with what can be done to it and the ways to answer.
-import { Markdown } from "@/components/markdown";
+import { Markdown } from "@shared/components/markdown";
 import { Archive, ArrowLeft, ChevronDown, Forward, Inbox, Mail as MailIcon, OctagonAlert, Paperclip, Reply, ReplyAll, Star, Timer, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
@@ -69,7 +69,7 @@ const Message = ({ message, open, onToggle, me }: { message: MessageView; open: 
                             {message.state === "sending" ? "On its way directly, device to device. If it is not taken in a few seconds it goes by the mailbox." : message.mine ? "Delivered directly, device to device: no transaction." : "Came directly, device to device: no transaction."}
                         </p>
                     )}
-                    <Markdown text={message.body} />
+                    <Markdown text={message.body} className="body markdown" />
                     {message.attachments.length > 0 && (
                         <ul className="files">
                             {message.attachments.map((file) => (
