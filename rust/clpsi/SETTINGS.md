@@ -23,6 +23,18 @@ trait), `screens.rs` (the screens), `text.rs` (blocks to lines; colour),
 for looking), `real.rs` (what a terminal answers today), `mod.rs` (the
 frame, and what a press does).
 
+## Where it lives
+
+In clpsi itself, not in a terminal view of Home's (`/cli/cli.wasm`). On the
+web, Settings is the dock's own frame and not an app's page; in a terminal
+clpsi is the dock. And one section is about the vault process, which no
+view can address. The screens are functions of the hooks, so moving them
+behind a view later changes where they are called from, not what they are.
+
+NOT BUILT: a way into Settings from clpsi's full-screen pages (the landing
+page, an app's view). Today it is the two commands, printed as text; the
+full screen has no "Settings" entry and no keys for these screens.
+
 ## The frame
 
 | Web | Terminal |
@@ -160,8 +172,10 @@ the gate's functions take its place there and nowhere else.
 ## Tests
 
 `cargo test -p clpsi settings::` (in `rust/`). Each test's comment names
-the fault of the implementation it catches, and the fault it was run
-against and seen to fail on. Three are weak, and say so:
+the fault of the implementation it catches. Every one of them was run
+against a fault planted in the code for it (one line changed, the test run,
+the line put back) and failed on it; most comments name that fault under
+"Shown failing". Three are weak, and say so:
 
 - `the_sections_are_the_webs_six…` compares the sections with a list
   written beside it. It catches an accidental rename or reorder here; it
