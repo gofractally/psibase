@@ -2,6 +2,16 @@
 //! and of the form of finality, and the auth service of the producers'
 //! accounts. The Rust form of `../../src/Producers.cpp`: the same tables,
 //! rows, order of checks and texts. Privileged: it writes the status row.
+//!
+//! PROTOTYPE (gofractally/psibase#2536), in this Rust form ONLY; the C++
+//! service is unchanged, so the two no longer agree in these two points:
+//!
+//! - `checkAuthSys` no longer accepts block-signing claims: a producer's
+//!   block key signs blocks and nothing else. The producers' two
+//!   authority accounts are authorized through accounts (`auth-multi`).
+//! - every change of the producers also sets, in `auth-multi`, the set of
+//!   each of the two authority accounts that named this service its
+//!   definer: the producers' accounts, with the weak or strong threshold.
 
 #[psibase::service_tables]
 pub mod tables {
@@ -92,6 +102,7 @@ pub mod service {
     const STRONG: AccountNumber = account!("producers+3");
     const ACCOUNTS: AccountNumber = account!("accounts");
     const AUTH_DELEGATE: AccountNumber = account!("auth-delg");
+    const AUTH_MULTI: AccountNumber = account!("auth-multi");
     const CANDIDATE_KEY_TAG: &[u8] = b"psibase:candidate-key:v1";
     const SENDER_IS_NOT_THE_SERVICE: &str = "sender must match service account";
     const PENDING: &str = "a change of consensus is pending";
@@ -366,12 +377,47 @@ pub mod service {
         }
     }
 
+    // PROTOTYPE (#2536). The producers' authority follows the producers:
+    // the set of each of the two authority accounts in `auth-multi` becomes
+    // the producers' accounts of `data`, with its threshold. It is set
+    // when the change is ASKED FOR (no code of this service runs when the
+    // node makes a pending change current), so from this block the NEW
+    // producers' accounts authorize, where the block-key check read the
+    // consensus in force. Only for an account that named this service the
+    // definer of its set, and only where `auth-multi` exists: a chain that
+    // has not moved its authority accounts is left as it is.
+    fn set_authority(data: &ConsensusData) {
+        if code_row(AUTH_MULTI).is_none() {
+            return;
+        }
+        let names: Vec<AccountNumber> = producers_of(data).iter().map(|p| p.name).collect();
+        for account in [WEAK, STRONG] {
+            let defined = call_or_abort(
+                get_service(),
+                AUTH_MULTI,
+                method!("isDefiner"),
+                &psio::to_pssz(&(account,)),
+                0,
+            );
+            if psio::from_pssz::<bool>(&defined).unwrap() {
+                call_or_abort(
+                    get_service(),
+                    AUTH_MULTI,
+                    method!("setAuth"),
+                    &psio::to_pssz(&(account, names.clone(), threshold_of(data, account) as u8)),
+                    0,
+                );
+            }
+        }
+    }
+
     fn set_next(
         native: &KvHandle,
         mut status: StatusRow,
         data: ConsensusData,
         aggregate_finality: Option<AccountNumber>,
     ) {
+        set_authority(&data);
         status.consensus.next = Some(PendingConsensus {
             consensus: Consensus {
                 data,
@@ -719,18 +765,16 @@ pub mod service {
         action: ServiceMethod,
         claims: Vec<Claim>,
     ) -> bool {
-        // verify that all claims are valid
-        let expected: Vec<Claim> = current_producers().into_iter().map(|p| p.auth).collect();
-        let matching = expected
-            .iter()
-            .filter(|claim| no_claim(claim) || claims.contains(claim))
-            .count();
-        let needed = if expected.is_empty() {
-            0
-        } else {
-            threshold(sender) as usize
-        };
-        matching >= needed
+        // PROTOTYPE (#2536): block-signing claims authorize nothing. While
+        // the chain has no producers (its first block, before the first
+        // set is in force) nothing is needed, as before; from then on this
+        // service authorizes nobody by keys: the two authority accounts
+        // are authorized through the producers' accounts.
+        if current_producers().is_empty() {
+            return true;
+        }
+        check(sender == WEAK || sender == STRONG, "Invalid account");
+        false
     }
 
     #[action]

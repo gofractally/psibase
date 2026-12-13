@@ -1743,9 +1743,11 @@ fn producers_its_rows_checks_and_texts() {
             Vec::<Claim>::new(),
         ))
     };
+    // (PROTOTYPE, gofractally/psibase#2536: the Rust service authorizes
+    // nobody by block keys, so neither by the absence of one.)
     assert_eq!(
         pr(&mut chain, "alice", "checkAuthSys", auth("producers+3")),
-        Ok(psio::to_pssz(&true))
+        Ok(psio::to_pssz(&false))
     );
     no(
         pr(&mut chain, "alice", "checkAuthSys", auth("alice")),
