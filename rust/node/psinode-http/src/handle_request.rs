@@ -1762,6 +1762,18 @@ pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: Repl
             return Ok(());
         }
         let host = split_port(&req_host).to_string();
+        // A node that has no key yet does nothing but answer x-admin's
+        // host, where an admin signs in (`psinode/VAULT.md`, section 8).
+        if node.system.vault_gate.closed()
+            && !host
+                .get(..8)
+                .is_some_and(|label| label.eq_ignore_ascii_case("x-admin."))
+        {
+            let mut res = builder.error(503, psinode_vault::Gate::CLOSED);
+            res.headers.set("Retry-After", "10");
+            send_now(res);
+            return Ok(());
+        }
 
         let mut data = HttpRequest {
             host,
