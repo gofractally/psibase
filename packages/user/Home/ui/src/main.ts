@@ -1118,6 +1118,9 @@ let rowBusy = "";
 /** (The account's own row has no app's name: whether a row is being removed is said apart.) */
 let rowBusyOn = false;
 let rowSaid = "";
+/** The last read of the rows got no answer or a refusal: the panel says so (the supervisor's frame may be one that does not know the request). */
+let rowsUnread = false;
+const UNREAD_KEYS = "Could not read your published keys.";
 const readKeyRows = () => {
     const as = who;
     if (!as || !carry || apart !== undefined || rowBusyOn) return;
@@ -1125,12 +1128,18 @@ const readKeyRows = () => {
         (said) => {
             if (who !== as || rowBusyOn) return;
             rows = said;
+            rowsUnread = false;
             // (The top bar says it too: ./dock notice, `drawTop`.)
             drawTop();
             drawPanels();
         },
-        // (Not said: the panel shows no rows. Why, for whoever looks at the console.)
-        (why: unknown) => console.debug(`dock: the account's published keys were not said: ${String((why as Error)?.message ?? why)}`),
+        // (Not said: the panel says so in a sentence. Why, for whoever looks at the console.)
+        (why: unknown) => {
+            console.debug(`dock: the account's published keys were not said: ${String((why as Error)?.message ?? why)}`);
+            if (who !== as) return;
+            rowsUnread = true;
+            drawPanels();
+        },
     );
 };
 /** THE PERSON'S PRESS on "Remove" of `app`'s row. `pressed`: the browser's word that a person made the press (`isTrusted`); anything else sends nothing. */
@@ -1249,7 +1258,8 @@ const changedKeysList = (): Node[] => {
 };
 /** The rows: a head, then an app a row with its "Remove". Nothing where the account has published no key. */
 const keyRowsList = (): Node[] => {
-    if (!rows?.length) return [];
+    const unread = rowsUnread ? [el("div", { class: "item", id: "me-key-rows-unread", role: "status" }, el("small", {}, UNREAD_KEYS))] : [];
+    if (!rows?.length) return unread.length ? [el("div", { class: "head", id: "me-key-rows" }, el("span", {}, "Published keys")), ...unread] : [];
     return [
         el("div", { class: "head", id: "me-key-rows" }, el("span", {}, "Published keys")),
         ...rows.map((row) =>
@@ -1274,6 +1284,7 @@ const keyRowsList = (): Node[] => {
                   ),
         ),
         ...(rowSaid ? [el("div", { class: "item", id: "me-key-rows-said" }, el("small", {}, rowSaid))] : []),
+        ...unread,
     ];
 };
 /** The system token: the one the network bills in, as the resource service says. 0: not known. */
@@ -2378,6 +2389,7 @@ const start = (account_: string | null) => {
     changedBusy = "";
     rowBusy = "";
     rowSaid = "";
+    rowsUnread = false;
     sysToken = 0;
     active = undefined;
     stray = undefined;
@@ -2646,7 +2658,7 @@ const onDevice = (user: string) => {
     },
     /** The account's published keys, an app each, as the supervisor's frame said (null: not said); the app whose row is being removed. */
     get keyRows() {
-        return { rows: rows ?? null, busy: rowBusy, said: rowSaid };
+        return { rows: rows ?? null, busy: rowBusy, said: rowSaid, unread: rowsUnread };
     },
     get favourites() {
         return favouritesOf(desk, apps.map((a) => a.app));
