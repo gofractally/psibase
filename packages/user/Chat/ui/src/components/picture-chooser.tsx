@@ -1,6 +1,7 @@
 // WHERE A GROUP'S PICTURE IS CHOSEN: the New group form and the group's
-// sheet. The round picture is the button (and there is one in words beside
-// it); what is picked is made small on this device first
+// sheet, at the top and in the middle. The round picture is the button
+// (and there is one in words under it); what is picked is made small on
+// this device first
 // (lib/group-picture.ts: a 128 px square, up to 8 KB), and only that
 // is handed on. "Remove" where there is one.
 import { Camera } from "lucide-react";
@@ -9,7 +10,7 @@ import { type ReactNode, useRef, useState } from "react";
 import { PICTURE_WORDS, type SmallPicture, shrink } from "@/lib/group-picture";
 import { why } from "@/plugin";
 
-export const PICTURE_SHOWN = 72;
+export const PICTURE_SHOWN = 96;
 
 export const PictureChooser = ({
     shown,
@@ -62,11 +63,11 @@ export const PictureChooser = ({
             />
             <span className="picture-words">
                 <span className="acts">
-                    <button type="button" className="btn" data-testid="picture-choose" disabled={off} onClick={open}>
+                    <button type="button" className="text-btn" data-testid="picture-choose" disabled={off} onClick={open}>
                         {shown ? "Change picture" : "Choose picture"}
                     </button>
                     {shown && onRemove && (
-                        <button type="button" className="btn" data-testid="picture-remove" disabled={off} onClick={onRemove}>
+                        <button type="button" className="text-btn danger" data-testid="picture-remove" disabled={off} onClick={onRemove}>
                             Remove picture
                         </button>
                     )}

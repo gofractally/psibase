@@ -252,9 +252,9 @@ body {
 }
 .picture-chooser {
     display: flex;
+    flex-direction: column;
     align-items: center;
-    gap: 14px;
-    padding: 14px 14px 4px;
+    gap: 8px;
 }
 .picture-btn {
     position: relative;
@@ -276,32 +276,37 @@ body {
 }
 .picture-badge {
     position: absolute;
-    right: -2px;
-    bottom: -2px;
+    right: 0;
+    bottom: 0;
     display: grid;
     place-items: center;
-    width: 26px;
-    height: 26px;
+    width: 30px;
+    height: 30px;
     border-radius: 50%;
     background: var(--primary);
     color: var(--primary-foreground);
     border: 2px solid var(--background);
 }
 .picture-badge svg {
-    width: 14px;
-    height: 14px;
+    width: 15px;
+    height: 15px;
 }
 .picture-words {
     display: flex;
     flex-direction: column;
-    align-items: flex-start;
-    gap: 6px;
+    align-items: center;
+    gap: 4px;
     min-width: 0;
+    text-align: center;
 }
 .picture-words .acts {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
+    justify-content: center;
+    gap: 4px 16px;
+}
+.picture-words small {
+    max-width: 34ch;
+    font-size: 12px;
+    line-height: 1.35;
 }
 .online-dot {
     position: absolute;
@@ -782,67 +787,124 @@ p.quote {
 }
 
 /* ------------------------------------------------------------ pickers and sheets */
+/* A SHEET'S BODY: one column, never wider than a hand reads comfortably, in the middle of a wide pane. */
+.sheet-body,
+.sheet > .picker {
+    width: 100%;
+    max-width: 560px;
+    margin: 0 auto;
+    padding: 16px 16px 32px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+.sheet > .picker {
+    gap: 8px;
+}
 .picker {
     display: flex;
     flex-direction: column;
+    gap: 8px;
     min-height: 0;
+    min-width: 0;
 }
-.search {
+/* THE SEARCH ROW: the magnifier and the field on ONE line, the field taking what is left. It is a row of its own
+   kind, not a `label` (a rule for a form's labels once reached it and stood the magnifier on top of the field:
+   nothing here is styled by what it happens to be inside). */
+.search-row {
     display: flex;
+    flex-direction: row;
     align-items: center;
     gap: 8px;
-    margin: 10px 12px;
+    min-height: 40px;
     padding: 0 12px;
-    border: 1px solid var(--input);
     border-radius: 10px;
+    background: var(--muted);
+    border: 1px solid transparent;
 }
-.search svg {
-    width: 16px;
-    height: 16px;
+.search-row:focus-within {
+    border-color: var(--ring);
+    background: var(--background);
+}
+.search-row > svg {
+    width: 17px;
+    height: 17px;
     color: var(--muted-foreground);
     flex: none;
 }
-.search input,
-.form input {
-    flex: 1;
+/* (Every property a browser's own search field, or a forms stylesheet, would bring is said here: a field is as
+   wide as its row leaves it, whatever the engine thinks a search field's own width is.) */
+.search-row > input {
+    flex: 1 1 0;
+    width: 0;
     min-width: 0;
     min-height: 38px;
+    margin: 0;
+    padding: 0;
     border: 0;
+    border-radius: 0;
     background: transparent;
     color: inherit;
-    font-size: 15px;
+    font: inherit;
+    font-size: 16px;
+    line-height: 1.25;
     outline: none;
     box-shadow: none;
-    padding: 0;
+    appearance: none;
+    -webkit-appearance: none;
 }
-.form {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 10px;
-    padding: 12px 14px;
+.search-row > input:focus {
+    outline: none;
+    box-shadow: none;
+    border: 0;
 }
-.form label {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    width: 100%;
-    max-width: 420px;
-    font-size: 12px;
+.search-row > input::-webkit-search-decoration {
+    -webkit-appearance: none;
+}
+.search-row > input::placeholder {
+    color: var(--muted-foreground);
+    opacity: 1;
+}
+.helper {
+    margin: 0;
+    padding: 0 4px;
+    font-size: 13px;
+    line-height: 1.4;
     color: var(--muted-foreground);
 }
-.form label input {
-    border: 1px solid var(--input);
-    border-radius: 10px;
-    padding: 0 12px;
-    color: var(--foreground);
+.chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
 }
-.form .picker {
-    width: 100%;
+.person-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    min-height: 32px;
+    padding: 0 4px 0 12px;
+    border-radius: 99px;
+    background: var(--muted);
+    font-size: 14px;
+}
+.chip-x {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    color: var(--muted-foreground);
+    cursor: pointer;
+}
+.chip-x:hover {
+    background: var(--border);
+}
+.chip-x svg {
+    width: 14px;
+    height: 14px;
 }
 /* NAMES IN CONTACTS: the one button that makes Contacts ask (a control: 44 pt at every width), and what is said after. */
 .contacts-ask {
-    margin: 0 12px 6px;
     display: flex;
     flex-direction: column;
     align-items: flex-start;
@@ -854,25 +916,151 @@ p.quote {
     white-space: normal;
     text-align: left;
 }
+
+/* THE TOP OF A GROUP'S SHEET AND OF THE NEW-GROUP FORM: the picture, the title under it, a line under that. */
+.group-top {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding-top: 8px;
+}
+.group-title-field,
+.group-title-words {
+    width: 100%;
+    max-width: 420px;
+    min-height: 44px;
+    margin: 0;
+    padding: 4px 12px;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 22px;
+    font-weight: 650;
+    line-height: 1.2;
+    text-align: center;
+    outline: none;
+    box-shadow: none;
+    appearance: none;
+    -webkit-appearance: none;
+}
+.group-title-words {
+    display: grid;
+    place-items: center;
+    overflow-wrap: anywhere;
+}
+.group-title-field:hover {
+    background: var(--muted);
+}
+.group-title-field:focus {
+    background: var(--background);
+    border-color: var(--ring);
+    outline: none;
+    box-shadow: none;
+}
+.group-title-field::placeholder {
+    color: var(--muted-foreground);
+    font-weight: 500;
+    opacity: 1;
+}
+/* (Where it is still empty it must look like a place to write.) */
+.group-title-field:placeholder-shown {
+    background: var(--muted);
+}
+.group-under {
+    margin: -6px 0 0;
+    font-size: 14px;
+    color: var(--muted-foreground);
+}
+.acts.centre {
+    justify-content: center;
+}
+
+/* CARDS: rows with a hairline between them. */
+.card-section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+.card-section > .section {
+    padding: 0 4px;
+}
+.card {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--card);
+    overflow: hidden;
+}
+.card > li + li {
+    border-top: 1px solid var(--border);
+}
+.card.add-panel {
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    overflow: visible;
+}
+.card.confirm {
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.card.confirm p {
+    margin: 0;
+}
+.card.confirm .acts {
+    margin-top: 6px;
+}
+.panel-acts {
+    justify-content: flex-end;
+}
+.card-section.leave {
+    margin-top: 12px;
+}
 .person {
     display: flex;
     align-items: center;
-    gap: 11px;
+    gap: 12px;
     width: 100%;
     text-align: left;
     padding: 8px 14px;
-    min-height: 58px;
+    min-height: 60px;
 }
-button.person {
+button.person,
+.person.option {
     cursor: pointer;
 }
 button.person:hover:not(:disabled),
-button.person[aria-pressed="true"] {
+.person.option:hover:not([aria-disabled="true"]),
+.person.option[data-on-keys="1"],
+.person.option[aria-selected="true"] {
     background: var(--muted);
 }
-button.person:disabled {
-    opacity: 0.55;
+button.person:disabled,
+.person.option[aria-disabled="true"] {
+    opacity: 0.5;
     cursor: default;
+}
+/* The results: rows of their own, not a card's. */
+.results {
+    margin: 0 -6px;
+    padding: 0;
+    list-style: none;
+}
+.results:empty {
+    display: none;
+}
+.results > .person {
+    padding: 8px 6px;
+    border-radius: 10px;
 }
 .person-names {
     flex: 1;
@@ -880,17 +1068,39 @@ button.person:disabled {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
+    gap: 1px;
 }
 .person-name {
     font-weight: 600;
-    font-size: 15px;
+    font-size: 16px;
+    line-height: 1.25;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
-/* What is said of an account under its row (it has not opened Chat yet): in line with the names, past the face. */
+.person-line {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 2px 8px;
+    font-size: 14px;
+}
+.mark {
+    font-size: 12px;
+    line-height: 1;
+    padding: 3px 7px;
+    border-radius: 99px;
+    background: var(--muted);
+    color: var(--muted-foreground);
+}
+/* What is said of an account in its row (it has not opened Chat yet). */
 .person-note {
-    margin: 0;
-    padding: 0 14px 10px 65px;
+    display: block;
+    line-height: 1.4;
+    white-space: normal;
 }
-/* "+": the row that opens the picker, where a face would be. */
+/* "+": the row that opens the search, where a face would be. */
 .add-plus {
     display: grid;
     place-items: center;
@@ -898,12 +1108,72 @@ button.person:disabled {
     height: 40px;
     flex: none;
     border-radius: 50%;
-    border: 1px dashed var(--border);
-    color: var(--muted-foreground);
+    background: color-mix(in oklch, var(--link) 14%, transparent);
+    color: var(--link);
 }
 .add-plus svg {
     width: 20px;
     height: 20px;
+}
+.add-row .person-name {
+    color: var(--link);
+    font-weight: 500;
+}
+/* A row that takes something away for good: said in the colour for that, apart from the rest. */
+.row-danger {
+    color: var(--destructive);
+    font-size: 16px;
+    cursor: pointer;
+}
+.row-danger svg {
+    width: 20px;
+    height: 20px;
+    margin: 0 10px;
+    flex: none;
+}
+.row-danger:hover {
+    background: var(--muted);
+}
+/* A button that is words: for what is done to a row or a picture, beside it. */
+.text-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 34px;
+    padding: 0 6px;
+    border-radius: 8px;
+    font-size: 14px;
+    color: var(--link);
+    cursor: pointer;
+    white-space: nowrap;
+    flex: none;
+}
+.text-btn:hover {
+    background: var(--muted);
+}
+.text-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+.text-btn.danger {
+    color: var(--destructive);
+}
+.text-btn svg {
+    width: 16px;
+    height: 16px;
+    flex: none;
+}
+.btn.danger.solid {
+    background: var(--destructive);
+    color: #fff;
+    border-color: transparent;
+}
+.wide-btn {
+    align-self: stretch;
+    min-height: 46px;
+    font-size: 16px;
+    font-weight: 600;
+    border-radius: 12px;
 }
 .tick {
     width: 18px;
@@ -1043,14 +1313,24 @@ button.person:disabled {
     .row-title,
     .person-name,
     .composer textarea,
-    .search input,
-    .form input {
+    .search-row > input {
         font-size: 17px;
     }
     .composer textarea,
-    .search input,
-    .form input {
+    .search-row > input {
         min-height: 44px;
+    }
+    .text-btn,
+    .person-chip {
+        min-height: 44px;
+    }
+    .chip-x {
+        width: 40px;
+        height: 40px;
+    }
+    .sheet-body,
+    .sheet > .picker {
+        padding: 12px 12px 28px;
     }
     .row-last,
     .banner,

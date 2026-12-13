@@ -5,12 +5,15 @@
 // what was pressed: what each screen draws from the plugin's answers, what
 // a press becomes as a call of the plugin, and that the page reads again
 // when the plugin says something changed.
+import fs from "node:fs";
+import path from "node:path";
 import { act } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import { createMemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DRAFT_MS } from "@/components/composer";
+import { WORDS_A_MANAGER_READS } from "@/components/fields";
 import { REACTIONS } from "@/components/message";
 import { THREAD_MAX, THREAD_PAGE } from "@/hooks/use-chat";
 import { type Vault, vaultSeedStore } from "@/identity";
@@ -729,7 +732,7 @@ describe("a request", () => {
 
 describe("a new message", () => {
     const people = () => all("person").map((p) => p.dataset.person);
-    const person = (account: string) => document.querySelector<HTMLButtonElement>(`[data-testid="person"][data-person="${account}"]`);
+    const person = (account: string) => document.querySelector<HTMLElement>(`[data-testid="person"][data-person="${account}"]`);
 
     it("offers the account itself first, then the people it knows with their names; one who never opened Chat can be written to", async () => {
         const plugin = talking();
@@ -739,8 +742,8 @@ describe("a new message", () => {
         expect(text(person("alice"))).toBe("Notes to self@aliceFor you alone, kept on this device");
         expect(text(person("bob"))).toBe("Bobby@bob");
         expect(text(person("carol"))).toBe("Carol Jones@carol");
-        expect(person("dave")!.disabled).toBe(false);
-        expect(text(person("dave"))).toBe("@davehas not opened Chat yet");
+        expect(person("dave")!.getAttribute("aria-disabled")).toBeNull();
+        expect(text(person("dave"))).toBe("@dave@dave has not opened Chat yet, so there is no key to seal a message to. You can write now: the message waits on this device and is sent the first time they open Chat.");
         expect(all("person").map((p) => p.dataset.state)).toEqual(["me", "ready", "ready", "no-key"]);
         expect(accountsIn(find("people"))).toEqual(["alice", "bob", "carol", "dave", "dave"]);
     });
@@ -762,7 +765,7 @@ describe("a new message", () => {
         expect(text(find("person-waits"))).toBe(
             "@frank has not opened Chat yet, so there is no key to seal a message to. You can write now: the message waits on this device and is sent the first time they open Chat.",
         );
-        expect(person("frank")!.disabled).toBe(false);
+        expect(person("frank")!.getAttribute("aria-disabled")).toBeNull();
         expect(text()).not.toContain("not an account");
         // 3. Ready: the account, and nothing said about it.
         await type(filter(), "erin");
@@ -846,7 +849,7 @@ describe("a new message", () => {
 // ------------------------------------------------------------------ groups
 
 describe("a group", () => {
-    const person = (account: string) => document.querySelector<HTMLButtonElement>(`[data-testid="person"][data-person="${account}"]`);
+    const person = (account: string) => document.querySelector<HTMLElement>(`[data-testid="person"][data-person="${account}"]`);
     const members = () => all("member").map((m) => m.dataset.member);
 
     const formMembers = () => all("group-member").map((m) => m.dataset.member);
@@ -873,8 +876,11 @@ describe("a group", () => {
         await press(person("bob"));
         await press(person("carol"));
         // Nobody is put in a group before they have opened Chat, and the account itself is in it already.
-        expect(person("dave")!.disabled).toBe(true);
-        expect(text(person("dave"))).toBe("@davehas not opened Chat yet: can be added after they open Chat");
+        expect(person("dave")!.getAttribute("aria-disabled")).toBe("true");
+        expect(text(person("dave"))).toBe("@daveHas not opened Chat yet: can be added after they do");
+        // (What cannot be pressed does nothing when it is pressed.)
+        await press(person("dave"));
+        expect(formMembers()).toEqual(["alice", "bob", "carol"]);
         expect(find("person-waits")).toBeNull();
         expect(person("alice")).toBeNull();
         expect(formMembers()).toEqual(["alice", "bob", "carol"]);
@@ -890,7 +896,7 @@ describe("a group", () => {
         expect(plugin.made("create_group")).toEqual([{ name: "Book club", members: ["carol", "bob"], picture: null }]);
         expect(find("info")).toBeTruthy();
         expect(members()).toEqual(["alice", "carol", "bob"]);
-        expect(text(document.querySelector('[data-member="alice"]'))).toContain("you · admin");
+        expect(text(document.querySelector('[data-member="alice"]'))).toBe("@aliceYouAdmin");
         expect(find<HTMLInputElement>("group-name")!.value).toBe("Book club");
     });
 
@@ -919,8 +925,11 @@ describe("a group", () => {
         // Add people: from the conversation's own line, with what the added will and will not see.
         await press(find("alone-add"));
         await press(find("members-add"));
-        expect(text(find("members-add-note"))).toBe("31 more can join (32 at most). People you add see what is written after they join, not what was written before.");
-        expect(person("dave")!.disabled).toBe(true);
+        expect(text(find("members-add-note"))).toBe("31 more can join. They see what is written after they join, not before.");
+        expect(person("dave")!.getAttribute("aria-disabled")).toBe("true");
+        // ONE primary button, which waits for somebody to be chosen; who is chosen is a chip with its way out.
+        expect(find<HTMLButtonElement>("members-add-done")!.disabled).toBe(true);
+        expect(find("people-chosen")).toBeNull();
         await press(person("bob"));
         await press(find("members-add-done"));
         expect(plugin.made("add_members")).toEqual([{ conv: plugin.convs.at(-1)!.conv, members: ["bob"] }]);
@@ -955,7 +964,7 @@ describe("a group", () => {
         // The round one is the button; the words say what becomes of what is picked. Nothing to remove yet.
         expect(labelled("Choose a picture for the group")).toBe(find("picture-pick"));
         expect(find<HTMLInputElement>("picture-input")!.accept).toBe("image/*");
-        expect(text(find("picture-cap"))).toBe("Made small on this device: a 128 px square, up to 8 KB, sealed to the members like a message.");
+        expect(text(find("picture-cap"))).toBe("Made small on this device (128 px, up to 8 KB) and sealed like a message.");
         expect(find("picture-preview")).toBeNull();
         expect(find("picture-remove")).toBeNull();
         // A file that is no picture: said, and nothing is taken.
@@ -1042,7 +1051,9 @@ describe("a group", () => {
         expect(members()).toEqual(["alice", "bob"]);
         // Add: the people who are not members.
         await press(find("members-add"));
-        expect(all("person").map((p) => p.dataset.person)).toEqual(["carol", "dave"]);
+        // Who is in already is shown as that, and cannot be pressed.
+        expect(all("person").map((p) => [p.dataset.person, p.dataset.state, p.getAttribute("aria-disabled")])).toEqual([["bob", "in", "true"], ["carol", "ready", null], ["dave", "no-key", "true"]]);
+        expect(text(person("bob"))).toBe("Bobby@bobAlready in this group");
         await press(person("carol"));
         await press(find("members-add-done"));
         expect(plugin.made("add_members")).toEqual([{ conv: hex16(3), members: ["carol"] }]);
@@ -1064,7 +1075,7 @@ describe("a group", () => {
         await show(plugin, `/c/${hex16(3)}/info`);
         expect(members()).toEqual(["bob", "alice", "carol"]);
         expect(all("member-remove")).toEqual([]);
-        expect(text(document.querySelector('[data-member="bob"]'))).toContain("admin");
+        expect(text(document.querySelector('[data-member="bob"]'))).toBe("Bobby@bobAdmin");
         expect(find("members-add")).toBeTruthy();
         await press(find("group-leave"));
         expect(plugin.made("leave_group")).toEqual([]);
@@ -1449,5 +1460,144 @@ describe("the account's chat key", () => {
         expect(text(told)).toContain("bob wants to write to you");
         expect(told?.getAttribute("data-knocks")).toBe("bob");
         expect(find("gate-locked")).toBeTruthy();
+    });
+});
+
+// ------------------------------------------------------------------ the fields (components/fields.tsx)
+
+/** The words of a field that a password manager reads. */
+const wordsOf = (field: Element) => ["name", "id", "placeholder", "aria-label", "title", "autocomplete"].map((attr) => field.getAttribute(attr) ?? "");
+/** EVERY field that takes text on the page as it is now is one of the shared ones, and says so to a browser's password manager. */
+const quietFields = () => {
+    const fields = Array.from(document.querySelectorAll<HTMLElement>('input:not([type="file"]), textarea, [contenteditable]'));
+    for (const field of fields) {
+        const what = `${field.tagName} ${field.dataset.testid}`;
+        expect(field.dataset.field, what).toMatch(/^(search|line|message)$/);
+        expect(field.getAttribute("autocomplete"), what).toBe("off");
+        expect([field.getAttribute("data-1p-ignore"), field.getAttribute("data-lpignore"), field.getAttribute("data-bwignore"), field.getAttribute("data-form-type")], what).toEqual(["true", "true", "true", "other"]);
+        expect(field.hasAttribute("name") || field.hasAttribute("id"), what).toBe(false);
+        for (const words of wordsOf(field).slice(0, 5)) expect(words, what).not.toMatch(WORDS_A_MANAGER_READS);
+        expect(field.closest("form"), what).toBeNull();
+        expect(field.getAttribute("type") ?? "", what).not.toMatch(/^(password|email|tel)$/);
+    }
+    return fields.map((field) => `${field.dataset.field}:${field.dataset.testid}`);
+};
+
+describe("every field that takes text", () => {
+    it("is made in components/fields.tsx and nowhere else, and no page has a form", () => {
+        const src = path.resolve(__dirname);
+        const files = (dir: string): string[] => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? files(path.join(dir, entry.name)) : /\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name) && entry.name !== "fields.tsx" ? [path.join(dir, entry.name)] : []));
+        const found: string[] = [];
+        for (const file of files(src)) {
+            const text = fs.readFileSync(file, "utf8");
+            // (A tag in the code, not the word in a comment: a tag is followed by a space, a line's end or its close.)
+            for (const made of text.matchAll(/<(input|textarea|form|select)(?=[\s/>])[^>]*/g)) {
+                const hiddenFile = made[1] === "input" && /type="file"/.test(made[0]) && /\bhidden\b/.test(made[0]);
+                if (!hiddenFile && !/^\s*(\/\/|\*)/.test(text.slice(text.lastIndexOf("\n", made.index) + 1, made.index))) found.push(`${path.relative(src, file)}: <${made[1]}`);
+            }
+            expect(text, file).not.toMatch(/contentEditable/);
+        }
+        expect(found).toEqual([]);
+        // And the shared ones themselves: three, each with what tells a manager it is nobody's sign-in.
+        const fields = fs.readFileSync(path.join(src, "components/fields.tsx"), "utf8");
+        expect(Array.from(fields.matchAll(/^\s*(?:return )?<(input|textarea)\b/gm), (m) => m[1])).toEqual(["input", "input", "textarea"]);
+        expect(fields.match(/\{\.\.\.QUIET\}/g)).toHaveLength(3);
+    });
+
+    it("says nothing a password manager reads as a sign-in's, on every screen that has one", async () => {
+        const plugin = talking();
+        // A new message: the search.
+        await show(plugin, "/new");
+        expect(quietFields()).toEqual(["search:people-filter"]);
+        const search = find<HTMLInputElement>("people-filter")!;
+        expect([search.type, search.getAttribute("role"), search.getAttribute("autocorrect"), search.getAttribute("autocapitalize"), search.getAttribute("spellcheck"), search.getAttribute("enterkeyhint")]).toEqual(["search", "combobox", "off", "none", "false", "search"]);
+        expect([search.placeholder, search.getAttribute("aria-label")]).toEqual(["Search people", "Search people"]);
+        // What a person needs told at length is beside the field, not in it.
+        expect(text(find("people-hint"))).toBe("Type a nickname from your contacts, or somebody’s exact @account.");
+        // A new group: the title, and with "+" the search.
+        await act(async () => void router.navigate("/new-group"));
+        await settle();
+        await press(find("group-add"));
+        expect(quietFields()).toEqual(["line:group-name", "search:people-filter"]);
+        expect([find<HTMLInputElement>("group-name")!.type, find<HTMLInputElement>("group-name")!.placeholder]).toEqual(["text", "Group title"]);
+        // A group's sheet with "Add people" open: the title and the search.
+        await act(async () => void router.navigate(`/c/${hex16(3)}/info`));
+        await settle();
+        await press(find("members-add"));
+        expect(quietFields()).toEqual(["line:group-name", "search:people-filter"]);
+        // A conversation: the message.
+        await act(async () => void router.navigate(`/c/${hex16(1)}`));
+        await settle();
+        expect(quietFields()).toEqual(["message:composer-text"]);
+    });
+
+    it("refuses, as it is made, words that would make a manager take it for a sign-in's field", () => {
+        for (const words of ["Account name", "Username", "Your e-mail", "Login", "Name"]) expect(WORDS_A_MANAGER_READS.test(words), words).toBe(true);
+        for (const words of ["Search people", "Group title", "Message"]) expect(WORDS_A_MANAGER_READS.test(words), words).toBe(false);
+    });
+});
+
+describe("the search for people", () => {
+    const person = (account: string) => document.querySelector<HTMLElement>(`[data-testid="person"][data-person="${account}"]`);
+    it("is a combobox over its results: the arrows move, Enter presses, Escape empties", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(3)}/info`);
+        await press(find("members-add"));
+        const search = find<HTMLInputElement>("people-filter")!;
+        const list = find("people")!;
+        expect([list.getAttribute("role"), search.getAttribute("aria-controls"), search.getAttribute("aria-expanded"), search.getAttribute("aria-activedescendant")]).toEqual(["listbox", list.id, "true", null]);
+        expect(all("person").map((p) => p.getAttribute("role"))).toEqual(["option", "option", "option"]);
+        // erin is no member, has a key and is found by her exact name: with dave (no key) and the members (in already), she alone can be pressed.
+        await type(search, "erin");
+        expect(all("person").map((p) => [p.dataset.person, p.getAttribute("aria-disabled")])).toEqual([["erin", null]]);
+        await key(search, { key: "ArrowDown" });
+        expect(search.getAttribute("aria-activedescendant")).toBe(person("erin")!.id);
+        expect(person("erin")!.dataset.onKeys).toBe("1");
+        await key(search, { key: "Enter" });
+        // Chosen: a chip with its way out, and the one primary button counts.
+        expect(all("person-chip").map((chip) => chip.dataset.person)).toEqual(["erin"]);
+        expect(person("erin")!.getAttribute("aria-selected")).toBe("true");
+        expect(find<HTMLButtonElement>("members-add-done")!.disabled).toBe(false);
+        await key(search, { key: "Escape" });
+        expect(search.value).toBe("");
+        // The keys pass over what cannot be pressed (bob and carol are in already, dave has no key).
+        await key(search, { key: "ArrowDown" });
+        expect(search.getAttribute("aria-activedescendant")).toBeNull();
+        // The chip's way out.
+        await press(labelled("Take out @erin"));
+        expect(find("people-chosen")).toBeNull();
+        expect(find<HTMLButtonElement>("members-add-done")!.disabled).toBe(true);
+        expect(plugin.made("add_members")).toEqual([]);
+        await press(find("members-add-cancel"));
+        expect(find("people-filter")).toBeNull();
+        expect(find("members-add")).toBeTruthy();
+    });
+});
+
+describe("leaving a group", () => {
+    it("is a row apart from the rest, and asks once more before it is done", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(3)}/info`);
+        expect(text(find("group-count"))).toBe("3 members");
+        expect(find("group-leave")!.closest(".leave")).toBeTruthy();
+        expect(find("group-leave-ask")).toBeNull();
+        await press(find("group-leave"));
+        expect(find("group-leave-ask")!.getAttribute("role")).toBe("alertdialog");
+        expect(text(find("group-leave-ask"))).toContain("Leave “Garden”?");
+        await press(find("group-leave-stay"));
+        expect(find("group-leave-ask")).toBeNull();
+        expect(plugin.made("leave_group")).toEqual([]);
+    });
+
+    it("the title is edited in place: Enter or Save keeps it, Cancel puts it back", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(3)}/info`);
+        await type(find<HTMLInputElement>("group-name"), "Orchard");
+        await press(find("group-rename-cancel"));
+        expect(find<HTMLInputElement>("group-name")!.value).toBe("Garden");
+        await type(find<HTMLInputElement>("group-name"), "Orchard");
+        await key(find("group-name"), { key: "Enter" });
+        expect(plugin.made("rename_group")).toEqual([{ conv: hex16(3), name: "Orchard" }]);
+        expect(find("group-rename")).toBeNull();
     });
 });

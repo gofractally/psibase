@@ -7,6 +7,7 @@
 import { CornerUpLeft, Paperclip, SendHorizontal, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { MessageField } from "@/components/fields";
 import { useChat, useEvent } from "@/hooks/use-chat";
 import { CAP_WORDS, OFFLINE_CAP, type Picked, TEXT_CAP, refusal } from "@/lib/attachments";
 import { sizeOf } from "@/lib/format";
@@ -182,11 +183,10 @@ export const Composer = ({
                 <button type="button" className="icon-btn" aria-label="Attach a picture or a file" title={CAP_WORDS} onClick={() => files.current?.click()}>
                     <Paperclip aria-hidden />
                 </button>
-                <textarea
+                <MessageField
                     ref={input}
                     data-testid="composer-text"
-                    aria-label="Message"
-                    placeholder="Message"
+                    words="Message"
                     rows={1}
                     maxLength={TEXT_CAP}
                     value={text}

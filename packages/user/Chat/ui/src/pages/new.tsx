@@ -7,12 +7,13 @@
 // said only when it is reached. ITS PICTURE is chosen at the top (the round
 // one; components/picture-chooser.tsx) and can be changed later from the
 // group's sheet; without one the group has its generated picture.
-import { ArrowLeft, Plus, X } from "lucide-react";
+// The form is made of the parts the group's sheet is made of
+// (components/group-sheet.tsx), and its fields are components/fields.tsx's.
+import { ArrowLeft, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
-import { Account } from "@/components/account";
-import { Face } from "@/components/face";
+import { AddRow, Card, GroupTop, PersonRow } from "@/components/group-sheet";
 import { PeoplePicker } from "@/components/people-picker";
 import { NoPicture, PictureChooser } from "@/components/picture-chooser";
 import { blobUrl } from "@/hooks/use-blob";
@@ -50,7 +51,6 @@ export const NewMessage = () => {
                 </p>
             )}
             <PeoplePicker
-                label="To"
                 onPick={(person) => {
                     setError("");
                     plugin.call("open_dm", { account: person.account }).then(
@@ -94,73 +94,46 @@ export const NewGroup = () => {
     return (
         <div className="sheet" data-testid="new-group">
             <Head title="New group" />
-            <PictureChooser shown={preview} placeholder={<NoPicture />} busy={busy} onPick={setPicture} onRemove={() => setPicture(null)} />
-            <form
-                className="form"
-                onSubmit={(e) => {
-                    e.preventDefault();
-                    create();
-                }}
-            >
-                <label>
-                    <span>Name</span>
-                    <input data-testid="group-name" value={name} maxLength={64} onChange={(e) => setName(e.target.value)} />
-                </label>
-            </form>
-            <h2 className="section">Members</h2>
-            <ul className="people" data-testid="group-members">
-                <li className="person" data-testid="group-member" data-member={user}>
-                    <Face account={user} avatar={me?.avatar} size={40} />
-                    <span className="person-names">
-                        <span className="person-name">You</span>
-                        <Account name={user} />
-                    </span>
-                </li>
-                {members.map((member) => {
-                    const words = member.nickname || member.name;
-                    return (
-                        <li key={member.account} className="person" data-testid="group-member" data-member={member.account}>
-                            <Face account={member.account} avatar={member.avatar} size={40} />
-                            <span className="person-names">
-                                {words && <span className="person-name">{words}</span>}
-                                <Account name={member.account} />
-                            </span>
-                            <button type="button" className="icon-btn" data-testid="group-member-remove" aria-label={`Remove @${member.account}`} onClick={() => drop(member.account)}>
-                                <X aria-hidden />
-                            </button>
-                        </li>
-                    );
-                })}
-                {!full && (
-                    <li>
-                        <button type="button" className="person add-row" data-testid="group-add" aria-expanded={adding} onClick={() => setAdding(!adding)}>
-                            <span className="add-plus" aria-hidden>
-                                <Plus />
-                            </span>
-                            <span className="person-name">Add people</span>
-                        </button>
-                    </li>
+            <div className="sheet-body">
+                <GroupTop picture={<PictureChooser shown={preview} placeholder={<NoPicture />} busy={busy} onPick={setPicture} onRemove={() => setPicture(null)} />} title={name} onTitle={setName} onEnter={create} />
+                <Card heading="Members" data-testid="group-members">
+                    <PersonRow data-testid="group-member" data-member={user} account={user} avatar={me?.avatar} words="You" />
+                    {members.map((member) => (
+                        <PersonRow
+                            key={member.account}
+                            data-testid="group-member"
+                            data-member={member.account}
+                            account={member.account}
+                            avatar={member.avatar}
+                            words={member.nickname || member.name}
+                            action={
+                                <button type="button" className="icon-btn" data-testid="group-member-remove" aria-label={`Remove @${member.account}`} onClick={() => drop(member.account)}>
+                                    <X aria-hidden />
+                                </button>
+                            }
+                        />
+                    ))}
+                    {!full && <AddRow testid="group-add" open={adding} onPress={() => setAdding(!adding)} />}
+                </Card>
+                {full && (
+                    <p className="helper" data-testid="group-full">
+                        A group has at most {GROUP_CAP} members, you included.
+                    </p>
                 )}
-            </ul>
-            {full && (
-                <p className="muted small pad" data-testid="group-full">
-                    A group has at most {GROUP_CAP} members, you included.
-                </p>
-            )}
-            {adding && !full && (
-                <PeoplePicker
-                    label="Add people"
-                    chosen={members.map((m) => m.account)}
-                    onPick={(picked) => (members.some((m) => m.account === picked.account) ? drop(picked.account) : setMembers([...members, picked]))}
-                />
-            )}
-            <div className="form">
+                {adding && !full && (
+                    <section className="card-section" data-testid="members-adding">
+                        <h2 className="section">Add people</h2>
+                        <div className="card add-panel">
+                            <PeoplePicker chosen={members.map((m) => m.account)} onPick={(picked) => (members.some((m) => m.account === picked.account) ? drop(picked.account) : setMembers([...members, picked]))} />
+                        </div>
+                    </section>
+                )}
                 {error && (
                     <p role="alert" className="error">
                         {error}
                     </p>
                 )}
-                <button type="button" className="btn primary" data-testid="group-create" disabled={!ready} onClick={create}>
+                <button type="button" className="btn primary wide-btn" data-testid="group-create" disabled={!ready} onClick={create}>
                     Create
                 </button>
             </div>
