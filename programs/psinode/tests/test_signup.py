@@ -117,10 +117,6 @@ class TestSignup(unittest.TestCase):
                     self.assertTrue(reply.headers['Content-Type'].startswith(kind), reply.headers['Content-Type'])
                     self.assertEqual(reply.headers['Referrer-Policy'], 'no-referrer')
                     self.assertGreater(len(reply.content), 100)
-            # What made accounts here is gone
-            for path in ['/name', '/name.js']:
-                with a.get(path, 'x-signup') as reply:
-                    self.assertEqual(reply.status_code, 404, path)
         def begin(provider, headers=own):
             return a.post('/begin', 'x-signup', json={'provider': provider}, headers=headers)
         def info(ticket, headers=own, browser=browser):
@@ -155,6 +151,11 @@ class TestSignup(unittest.TestCase):
             self.assertEqual((inviter['account'], inviter['ready'], inviter['made_total']), (INVITER, False, 0))
             self.assertIn('BEGIN PUBLIC KEY', inviter['key'])
         pages()
+        # What made accounts here is gone. (Asked on a chain: a path that is none of the service's
+        # own pages is the sign-in page's, with a session, which a node without a chain cannot read.)
+        for path in ['/name', '/name.js']:
+            with a.get(path, 'x-signup') as reply:
+                self.assertEqual(reply.status_code, 404, path)
         # What the first page reads. This chain bills in no token: there is nothing an invite could
         # give, and the node says it is not inviting.
         with a.get('/status', 'x-signup') as reply:
