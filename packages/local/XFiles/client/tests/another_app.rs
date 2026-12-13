@@ -89,7 +89,7 @@ fn serve(request: Option<u64>) -> Option<Envelope> {
                 ("hosts", "host") => psio::to_pssz(&Some(Row {
                     account: "hosta".into(),
                     domains: vec![DOMAIN.into()],
-                    key: wire::host_public(&HOST_SECRET).unwrap().to_vec(),
+                    key: wire::played::host_public(&HOST_SECRET).unwrap().to_vec(),
                     ..Row::default()
                 })),
                 ("key-roots", "roots_of") => {
@@ -186,7 +186,8 @@ fn another_app_opens_a_session_as_itself_and_as_nobody_else() {
         nonce: asked.nonce,
         host_nonce: vec![9; 16],
     };
-    let signature = wire::host_sign(&HOST_SECRET, &wire::challenge_digest(&signed)).unwrap();
+    let signature =
+        wire::played::host_sign(&HOST_SECRET, &wire::challenge_digest(&signed)).unwrap();
     let answer = psio::to_pssz(&wire::ChallengeAnswer { signed, signature });
     let opening: Opening = psio::from_pssz(
         &call(

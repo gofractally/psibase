@@ -11,7 +11,7 @@ workspace = "../../../user"
 psio.workspace = true
 psibase_app_keys = { path = "../../../../rust/psibase_app_keys" }
 psibase_names = { path = "../../../../rust/psibase_names" }
-k256 = { version = "0.13", default-features = false, features = ["ecdsa", "arithmetic", "alloc"] }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "arithmetic", "alloc"] }
 sha2 = { version = "0.10", default-features = false }
 
 # The relay credential (the TURN servers' shared-secret scheme: HMAC-SHA1, base64).

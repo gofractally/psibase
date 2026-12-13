@@ -146,7 +146,7 @@ struct Node {
 
 impl Node {
     fn key(&self) -> Vec<u8> {
-        wire::host_public(&self.secret).unwrap().to_vec()
+        wire::played::host_public(&self.secret).unwrap().to_vec()
     }
     /// What it answers to a challenge.
     fn answer(&self, hello: &Hello, now: u64, host_nonce: u8) -> Vec<u8> {
@@ -158,14 +158,15 @@ impl Node {
             nonce: asked.nonce,
             host_nonce: vec![host_nonce; 16],
         };
-        let signature = wire::host_sign(&self.secret, &wire::challenge_digest(&signed)).unwrap();
+        let signature =
+            wire::played::host_sign(&self.secret, &wire::challenge_digest(&signed)).unwrap();
         psio::to_pssz(&wire::ChallengeAnswer { signed, signature })
     }
     /// What it answers to a root update it takes.
     fn ack(&self, update: &[u8], host_bytes: u64) -> Vec<u8> {
         let update: wire::RootOrder = psio::from_pssz(update).unwrap();
         let host_time_ms = NOW + 5;
-        let host_signature = wire::host_sign(
+        let host_signature = wire::played::host_sign(
             &self.secret,
             &wire::ack_digest(&update.root, &update.signature, host_time_ms, host_bytes),
         )
@@ -1119,7 +1120,8 @@ fn a_statement_is_shown_only_as_the_verified_hosts_signed_word_about_this_accoun
         };
         s.charge = wire::charge_of(&s);
         change(&mut s);
-        let host_signature = wire::host_sign(&node.secret, &wire::statement_digest(&s)).unwrap();
+        let host_signature =
+            wire::played::host_sign(&node.secret, &wire::statement_digest(&s)).unwrap();
         psio::to_pssz(&wire::SignedStatement {
             statement: s,
             host_signature,

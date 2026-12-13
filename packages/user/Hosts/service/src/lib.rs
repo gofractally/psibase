@@ -52,7 +52,7 @@ pub const MAX_PROP: usize = 80;
 pub const MAX_ABOUT: usize = 4000;
 /// The most hosts an account lists.
 pub const MAX_MY_HOSTS: usize = 5;
-/// A host key: a compressed secp256k1 public key.
+/// A host key: a compressed P-256 public key (a key of the host node's vault).
 pub const HOST_KEY_LEN: usize = 33;
 
 /// What a host offers (`Host::services` is a sum of these).
@@ -166,7 +166,7 @@ pub mod tables {
         pub addresses: Vec<String>,
         /// The key this host's nodes sign with (`x-files`: `/challenge`,
         /// and its counter-signature of a root update): a compressed
-        /// secp256k1 public key, or empty where the host has published none.
+        /// P-256 public key, or empty where the host has published none.
         pub host_key: Vec<u8>,
         /// What it offers: a sum of `crate::offers`.
         pub services: u8,
@@ -922,7 +922,7 @@ pub mod service {
     }
 
     /// The key the sender's nodes sign with: 33 bytes (a compressed
-    /// secp256k1 public key), or empty to publish none. A page shows the
+    /// P-256 public key), or empty to publish none. A page shows the
     /// host as verified only when the node at its domain signs a fresh
     /// challenge with this key.
     #[action]
@@ -930,7 +930,7 @@ pub mod service {
         let mut row = registered(get_sender());
         check(
             host_key_ok(&key),
-            "a host key is 33 bytes: a compressed secp256k1 public key",
+            "a host key is 33 bytes: a compressed P-256 public key",
         );
         if row.host_key != key {
             row.host_key = key;

@@ -5,7 +5,7 @@
 //! signs is, byte for byte, what the other checks.
 //!
 //! TWO KINDS OF SIGNATURE, never mixed:
-//! - THE HOST'S, under the key in its `hosts` row (secp256k1; r‖s, low s)
+//! - THE HOST'S, under the key in its `hosts` row (P-256, a key of the node's vault; r‖s, low s)
 //!   over `sha256(tag ‖ pssz(record))` with a tag for each use
 //!   ([`CHALLENGE_TAG`], [`ACK_TAG`]).
 //! - THE ACCOUNT'S, under its signing key IN ONE APP (key roots;
@@ -1767,38 +1767,228 @@ pub fn ack_digest(root: &Root, signature: &[u8], host_time_ms: u64, host_bytes: 
 }
 
 // ---- the host's key --------------------------------------------------------
+//
+// A HOST'S KEY IS A P-256 KEY OF ITS NODE'S VAULT (`vault`, below): the node
+// makes it, signs with it, and never gives it out. On chain and at `/whoami`
+// it is the 33 bytes of the compressed point. (Until 2026-12-13 it was a
+// secp256k1 key the operator handed to the node; no host of that kind is
+// verified any more.)
 
-/// The public key (33 bytes) of a host secret; None: not a secret.
-pub fn host_public(secret: &[u8]) -> Option<[u8; 33]> {
-    let key = k256::ecdsa::SigningKey::from_slice(secret).ok()?;
-    key.verifying_key()
-        .to_encoded_point(true)
-        .as_bytes()
-        .try_into()
-        .ok()
-}
-
-/// r‖s, 64 bytes, low s, RFC 6979.
-pub fn host_sign(secret: &[u8], digest: &[u8; 32]) -> Option<Vec<u8>> {
-    use k256::ecdsa::signature::hazmat::PrehashSigner;
-    let key = k256::ecdsa::SigningKey::from_slice(secret).ok()?;
-    let signature: k256::ecdsa::Signature = key.sign_prehash(digest).ok()?;
-    let signature = signature.normalize_s().unwrap_or(signature);
-    Some(signature.to_bytes().to_vec())
-}
-
+/// Whether `signature` (r‖s, 64 bytes, low s) is the host key's over
+/// `digest`. `key`: 33 bytes, a compressed P-256 point.
 pub fn host_verify(key: &[u8], digest: &[u8; 32], signature: &[u8]) -> bool {
-    use k256::ecdsa::signature::hazmat::PrehashVerifier;
+    use p256::ecdsa::signature::hazmat::PrehashVerifier;
     if key.len() != 33 || signature.len() != 64 {
         return false;
     }
     let (Ok(key), Ok(signature)) = (
-        k256::ecdsa::VerifyingKey::from_sec1_bytes(key),
-        k256::ecdsa::Signature::from_slice(signature),
+        p256::ecdsa::VerifyingKey::from_sec1_bytes(key),
+        p256::ecdsa::Signature::from_slice(signature),
     ) else {
         return false;
     };
     signature.normalize_s().is_none() && key.verify_prehash(digest, &signature).is_ok()
+}
+
+/// A HOST THAT IS PLAYED, in tests: a key made from 32 bytes the test
+/// chose, as no host's is. A node's host has no such bytes: its key is the
+/// vault's, and the service names nothing of this module (its own test
+/// holds its source to that).
+pub mod played {
+    /// The public key (33 bytes) of a played host; None: not a secret.
+    pub fn host_public(secret: &[u8]) -> Option<[u8; 33]> {
+        let key = p256::ecdsa::SigningKey::from_slice(secret).ok()?;
+        key.verifying_key()
+            .to_encoded_point(true)
+            .as_bytes()
+            .try_into()
+            .ok()
+    }
+
+    /// r‖s, 64 bytes, low s, RFC 6979.
+    pub fn host_sign(secret: &[u8], digest: &[u8; 32]) -> Option<Vec<u8>> {
+        use p256::ecdsa::signature::hazmat::PrehashSigner;
+        let key = p256::ecdsa::SigningKey::from_slice(secret).ok()?;
+        let signature: p256::ecdsa::Signature = key.sign_prehash(digest).ok()?;
+        let signature = signature.normalize_s().unwrap_or(signature);
+        Some(signature.to_bytes().to_vec())
+    }
+}
+
+/// THE NODE'S VAULT, AS A NODE-LOCAL SERVICE ASKS IT (the host function
+/// `vault`: `doc/consensus/host-api.md` section 17 and
+/// `rust/node/psinode/VAULT.md` section 7). The service hands the node a
+/// packed [`Request`](vault::Request) and is given a packed
+/// [`Reply`](vault::Reply); the node puts the service's account and a `.`
+/// before every name, so `host` here is the vault's `x-files.host`.
+/// Everything a host does with a key or a secret is one of the functions
+/// below, over whatever carries the request ([`Vault`](vault::Vault): the
+/// host function in the service, a played vault in the tests).
+///
+/// A VAULT THAT IS LOCKED, OR NOT THERE, is an `Err` with the vault's own
+/// words ("the node's vault is locked", "the node has no vault yet"),
+/// never a key and never a panic. The caller answers its own caller in
+/// words (503) and goes on with what needs no key.
+pub mod vault {
+    use psio::{PsszPack, PsszUnpack};
+
+    /// The host's signing key (P-256): challenges, root counter-signatures,
+    /// statements. Its public half is what the host publishes on chain.
+    pub const HOST: &str = "host";
+    /// The key the host's nonces are tagged with (HMAC-SHA256 under a key
+    /// the vault derives; nothing is stored for it).
+    pub const NONCE: &str = "nonce";
+    /// The secret the host shares with its relay (the relay's
+    /// `static-auth-secret`), typed into the vault by an admin. The one
+    /// secret the service is handed: the relay scheme's credential is
+    /// HMAC-SHA1 under it, which the vault does not compute.
+    pub const RELAY: &str = "relay";
+
+    /// The vault module's request, field for field (`rust/psibase_vault`).
+    #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
+    pub struct Request {
+        pub method: String,
+        pub name: String,
+        pub passphrase: String,
+        pub text: String,
+        pub bytes: Vec<u8>,
+        pub file: Vec<u8>,
+        pub entropy: Vec<u8>,
+    }
+    /// The vault module's reply, field for field.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
+    pub struct Reply {
+        /// Why not, if it was not done.
+        pub error: Option<String>,
+        pub text: String,
+        pub bytes: Vec<u8>,
+        pub file: Vec<u8>,
+        pub flag: bool,
+    }
+
+    /// What carries a request to the node's vault and brings its reply.
+    pub trait Vault {
+        fn ask(&mut self, request: &Request) -> Reply;
+    }
+
+    /// The words for a reply that is not what the method answers.
+    const NOT_AN_ANSWER: &str = "the node's vault answered what is not an answer";
+
+    fn asked(
+        vault: &mut dyn Vault,
+        method: &str,
+        name: &str,
+        text: String,
+        bytes: &[u8],
+    ) -> Result<Reply, String> {
+        let reply = vault.ask(&Request {
+            method: method.to_string(),
+            name: name.to_string(),
+            text,
+            bytes: bytes.to_vec(),
+            ..Request::default()
+        });
+        match reply.error {
+            Some(why) => Err(why),
+            None => Ok(reply),
+        }
+    }
+
+    /// Whether the vault is open now. A node with no vault: false.
+    pub fn unlocked(vault: &mut dyn Vault) -> bool {
+        asked(vault, "unlocked", "", String::new(), &[]).is_ok_and(|reply| reply.flag)
+    }
+
+    /// The beginning of every P-256 public key in DER
+    /// (SubjectPublicKeyInfo: id-ecPublicKey, prime256v1, a bit string of
+    /// 66 bytes); the uncompressed point follows.
+    const SPKI_HEAD: [u8; 26] = [
+        0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08,
+        0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+    ];
+
+    /// The 33 bytes of a P-256 public key given as the vault gives it
+    /// (DER); None for anything else, a point not on the curve included.
+    pub fn key_of_spki(der: &[u8]) -> Option<[u8; 33]> {
+        let point = der.strip_prefix(&SPKI_HEAD)?;
+        if point.len() != 65 || point[0] != 4 {
+            return None;
+        }
+        let mut key = [0u8; 33];
+        key[0] = 2 + (point[64] & 1);
+        key[1..].copy_from_slice(&point[1..33]);
+        // (The curve's own check, and that the bytes compress to this.)
+        let checked = p256::ecdsa::VerifyingKey::from_sec1_bytes(point).ok()?;
+        (checked.to_encoded_point(true).as_bytes() == key).then_some(key)
+    }
+
+    /// THE KEY THAT SIGNS NOW under a label: its epoch, its public key, and
+    /// the next epoch's public key while an admin has prepared a rotation
+    /// (so that it can be published before it signs).
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Signer {
+        pub epoch: u32,
+        pub key: [u8; 33],
+        pub next: Option<[u8; 33]>,
+    }
+
+    fn public(vault: &mut dyn Vault, label: &str, epoch: u32) -> Result<[u8; 33], String> {
+        let reply = asked(vault, "spki", label, epoch.to_string(), &[])?;
+        key_of_spki(&reply.bytes).ok_or_else(|| NOT_AN_ANSWER.to_string())
+    }
+
+    /// The key that signs now under `label`. THE EPOCH IS ASKED FIRST AND
+    /// THE KEY IS THAT EPOCH'S BY NAME: never "whichever is current" twice,
+    /// which a rotation between the two questions would make two keys.
+    pub fn signer(vault: &mut dyn Vault, label: &str) -> Result<Signer, String> {
+        let reply = asked(vault, "epoch", label, String::new(), &[])?;
+        let epoch: u32 = reply.text.parse().map_err(|_| NOT_AN_ANSWER.to_string())?;
+        let key = public(vault, label, epoch)?;
+        let next = match reply.flag {
+            true => Some(public(vault, label, epoch + 1)?),
+            false => None,
+        };
+        Ok(Signer { epoch, key, next })
+    }
+
+    /// The signature (r‖s, low s) of `digest` by THE KEY OF `signer`: the
+    /// epoch is named, so what is signed verifies under the key that was
+    /// shown, or nothing is signed (an epoch the vault has moved on from is
+    /// refused by it: the caller answers "try again", and the next request
+    /// reads the new key).
+    pub fn sign(
+        vault: &mut dyn Vault,
+        label: &str,
+        signer: &Signer,
+        digest: &[u8; 32],
+    ) -> Result<Vec<u8>, String> {
+        let reply = asked(vault, "sign", label, signer.epoch.to_string(), digest)?;
+        (reply.bytes.len() == 64)
+            .then_some(reply.bytes)
+            .ok_or_else(|| NOT_AN_ANSWER.to_string())
+    }
+
+    /// HMAC-SHA256 of `bytes` under the vault's MAC key of `label`.
+    pub fn mac(vault: &mut dyn Vault, label: &str, bytes: &[u8]) -> Result<[u8; 32], String> {
+        asked(vault, "mac", label, String::new(), bytes)?
+            .bytes
+            .try_into()
+            .map_err(|_| NOT_AN_ANSWER.to_string())
+    }
+
+    /// The secret an admin typed in under `label`; `None`: there is none.
+    pub fn secret(vault: &mut dyn Vault, label: &str) -> Result<Option<Vec<u8>>, String> {
+        let reply = asked(vault, "secret", label, String::new(), &[])?;
+        Ok(reply.flag.then_some(reply.bytes))
+    }
+
+    /// WHETHER THE HOST CAN BE VERIFIED NOW: the key on chain for its
+    /// account is the key that signs. Not the prepared one: a host whose
+    /// next key is on chain before it signs is, for that time, a host
+    /// nobody can verify, and its operator is shown so.
+    pub fn published(on_chain: &[u8], signer: &Signer) -> bool {
+        on_chain == signer.key
+    }
 }
 
 // ---- the checks ------------------------------------------------------------

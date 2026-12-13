@@ -85,7 +85,7 @@ fn content_ids() {
 #[test]
 fn a_challenge_is_answered_only_by_the_key_on_chain() {
     let secret = [3u8; 32];
-    let key = host_public(&secret).unwrap();
+    let key = played::host_public(&secret).unwrap();
     let nonce = vec![1u8; 32];
     let signed = ChallengeSigned {
         account: "hosta".into(),
@@ -95,7 +95,7 @@ fn a_challenge_is_answered_only_by_the_key_on_chain() {
         host_nonce: vec![5; 16],
     };
     let answer = ChallengeAnswer {
-        signature: host_sign(&secret, &challenge_digest(&signed)).unwrap(),
+        signature: played::host_sign(&secret, &challenge_digest(&signed)).unwrap(),
         signed,
     };
     assert_eq!(
@@ -134,7 +134,7 @@ fn a_challenge_is_answered_only_by_the_key_on_chain() {
             .unwrap_err()
             .contains("no key")
     );
-    let other = host_public(&[4u8; 32]).unwrap();
+    let other = played::host_public(&[4u8; 32]).unwrap();
     assert!(
         check_challenge(&answer, "hosta", "a.example", &other, &nonce, NOW)
             .unwrap_err()
@@ -300,7 +300,7 @@ fn signed_root(r: Root, secret: &[u8; 32]) -> RootOrder {
 fn root_updates_follow_each_other_and_both_sign() {
     let (secret, key) = vault(1, "alice", "ipfs");
     let host_secret = [3u8; 32];
-    let host_key = host_public(&host_secret).unwrap();
+    let host_key = played::host_public(&host_secret).unwrap();
     let cid = cid_bytes(CODEC_RAW, &[7u8; 32]);
     let check = |u: &RootOrder, last: Option<&Root>| {
         check_root(u, last, "hosta", "a.example", "alice", "ipfs", &CHAIN, &key)
@@ -379,7 +379,7 @@ fn root_updates_follow_each_other_and_both_sign() {
         signature: u.signature.clone(),
         host_time_ms: time,
         host_bytes: bytes,
-        host_signature: host_sign(
+        host_signature: played::host_sign(
             &host_secret,
             &ack_digest(&u.root, &u.signature, time, bytes),
         )
@@ -390,9 +390,11 @@ fn root_updates_follow_each_other_and_both_sign() {
     assert!(check_ack(&taken, &second, &host_key)
         .unwrap_err()
         .contains("another update"));
-    assert!(check_ack(&taken, &first, &host_public(&[4u8; 32]).unwrap())
-        .unwrap_err()
-        .contains("not by the key"));
+    assert!(
+        check_ack(&taken, &first, &played::host_public(&[4u8; 32]).unwrap())
+            .unwrap_err()
+            .contains("not by the key")
+    );
     let mut forged = taken.clone();
     forged.host_bytes = 13;
     assert!(
@@ -579,7 +581,7 @@ fn what_is_stored_is_counted_in_each_month_for_the_time_it_was_there() {
 #[test]
 fn a_statement_is_the_hosts_signed_word_and_its_charge_follows_from_its_numbers() {
     let host_secret = [3u8; 32];
-    let host_key = host_public(&host_secret).unwrap();
+    let host_key = played::host_public(&host_secret).unwrap();
     let mut s = Statement {
         host: "hosta".into(),
         domain: "a.example".into(),
@@ -603,7 +605,7 @@ fn a_statement_is_the_hosts_signed_word_and_its_charge_follows_from_its_numbers(
     s.charge = charge_of(&s);
     let sign = |s: &Statement| SignedStatement {
         statement: s.clone(),
-        host_signature: host_sign(&host_secret, &statement_digest(s)).unwrap(),
+        host_signature: played::host_sign(&host_secret, &statement_digest(s)).unwrap(),
     };
     let signed = sign(&s);
     let check = |signed: &SignedStatement| {
@@ -627,7 +629,7 @@ fn a_statement_is_the_hosts_signed_word_and_its_charge_follows_from_its_numbers(
         "a.example",
         "alice",
         "ipfs",
-        &host_public(&[4u8; 32]).unwrap()
+        &played::host_public(&[4u8; 32]).unwrap()
     )
     .unwrap_err()
     .contains("not signed"));
@@ -1235,4 +1237,348 @@ fn a_signed_in_reader_pays_at_every_level_and_the_owner_only_for_a_public_read_w
     }
     assert_eq!(pays(PUBLIC, false), Some(Pays::Owner));
     assert_eq!((pays(SIGNED_IN, false), pays(LIST, false)), (None, None));
+}
+
+// ---- the node's vault, as the host asks it ---------------------------------
+
+/// A VAULT THAT IS PLAYED, keeping what `rust/node/psinode/VAULT.md` section 7 says a node-local service is
+/// answered: `unlocked`, `spki`, `sign`, `epoch` (which make the key at first use), `mac`, `secret`; any other
+/// method refused whatever the state; "the node has no vault yet" and "the node's vault is locked" as the
+/// reply's error; an epoch that is neither the one that signs nor a prepared next one refused by name.
+struct PlayedVault {
+    /// 0: the node has none. 1: locked. 2: unlocked.
+    state: u8,
+    epoch: u32,
+    prepared: bool,
+    secrets: std::collections::BTreeMap<String, Vec<u8>>,
+    /// The methods asked, in order.
+    asked: Vec<String>,
+    /// An admin activates the prepared key when this many requests have been answered.
+    activate_after: Option<usize>,
+}
+impl PlayedVault {
+    fn unlocked() -> PlayedVault {
+        PlayedVault {
+            state: 2,
+            epoch: 0,
+            prepared: false,
+            secrets: Default::default(),
+            asked: Vec::new(),
+            activate_after: None,
+        }
+    }
+    fn secret_of(label: &str, epoch: u32) -> [u8; 32] {
+        sha256_of(&[b"played vault", label.as_bytes(), &epoch.to_le_bytes()])
+    }
+    fn key(label: &str, epoch: u32) -> [u8; 33] {
+        played::host_public(&Self::secret_of(label, epoch)).unwrap()
+    }
+    fn spki(label: &str, epoch: u32) -> Vec<u8> {
+        let key = p256::ecdsa::SigningKey::from_slice(&Self::secret_of(label, epoch)).unwrap();
+        let mut der = hex_bytes("3059301306072a8648ce3d020106082a8648ce3d030107034200");
+        der.extend_from_slice(key.verifying_key().to_encoded_point(false).as_bytes());
+        der
+    }
+    fn epoch_for(&self, name: &str, text: &str) -> Result<u32, String> {
+        if text.is_empty() {
+            return Ok(self.epoch);
+        }
+        let asked: u32 = text.parse().map_err(|_| "not an epoch".to_string())?;
+        if asked == self.epoch || (self.prepared && asked == self.epoch + 1) {
+            Ok(asked)
+        } else {
+            Err(format!("x-files.{name} has no epoch {asked}"))
+        }
+    }
+    fn step(&mut self, r: &vault::Request) -> Result<vault::Reply, String> {
+        let reply = vault::Reply::default();
+        if !["unlocked", "spki", "sign", "mac", "secret", "epoch"].contains(&r.method.as_str()) {
+            return Err(format!(
+                "{} is not a method a service may ask of the vault",
+                r.method
+            ));
+        }
+        if r.method == "unlocked" {
+            return Ok(vault::Reply {
+                flag: self.state == 2,
+                ..reply
+            });
+        }
+        match self.state {
+            0 => return Err("the node has no vault yet".to_string()),
+            1 => return Err("the node's vault is locked".to_string()),
+            _ => {}
+        }
+        Ok(match r.method.as_str() {
+            "spki" => vault::Reply {
+                bytes: Self::spki(&r.name, self.epoch_for(&r.name, &r.text)?),
+                ..reply
+            },
+            "sign" => {
+                let epoch = self.epoch_for(&r.name, &r.text)?;
+                let digest: [u8; 32] = r
+                    .bytes
+                    .clone()
+                    .try_into()
+                    .map_err(|_| "a digest is 32 bytes".to_string())?;
+                vault::Reply {
+                    bytes: played::host_sign(&Self::secret_of(&r.name, epoch), &digest).unwrap(),
+                    ..reply
+                }
+            }
+            "mac" => vault::Reply {
+                bytes: hmac_sha256(&Self::secret_of(&r.name, u32::MAX), &r.bytes).to_vec(),
+                ..reply
+            },
+            "secret" => vault::Reply {
+                flag: self.secrets.contains_key(&r.name),
+                bytes: self.secrets.get(&r.name).cloned().unwrap_or_default(),
+                ..reply
+            },
+            _ => vault::Reply {
+                text: self.epoch.to_string(),
+                flag: self.prepared,
+                ..reply
+            },
+        })
+    }
+}
+impl vault::Vault for PlayedVault {
+    fn ask(&mut self, request: &vault::Request) -> vault::Reply {
+        let reply = self.step(request).unwrap_or_else(|error| vault::Reply {
+            error: Some(error),
+            ..vault::Reply::default()
+        });
+        self.asked.push(request.method.clone());
+        if self.activate_after == Some(self.asked.len()) && self.prepared {
+            (self.epoch, self.prepared) = (self.epoch + 1, false);
+        }
+        reply
+    }
+}
+fn sha256_of(parts: &[&[u8]]) -> [u8; 32] {
+    use sha2::Digest;
+    let mut hash = sha2::Sha256::new();
+    for part in parts {
+        hash.update(part);
+    }
+    hash.finalize().into()
+}
+fn hex_bytes(text: &str) -> Vec<u8> {
+    from_hex(text).unwrap()
+}
+
+/// The request and the reply are the vault module's, byte for byte: the two byte strings both nodes fix
+/// (`doc/consensus/host-api.md`, section 17). A field out of order, or one more or less, fails here.
+#[test]
+fn the_request_and_the_reply_are_packed_as_the_nodes_vault_packs_them() {
+    assert_eq!(
+        hex(&psio::to_pssz(&vault::Request {
+            method: "spki".into(),
+            name: "host".into(),
+            ..Default::default()
+        })),
+        "1c0000001c00000020000000240000002400000024000000240000002400000073706b69686f7374"
+    );
+    let none: vault::Reply = psio::from_pssz(&hex_bytes(
+        "11000000110000002b0000002b0000002b0000000001746865206e6f646520686173206e6f207661756c7420796574",
+    ))
+    .unwrap();
+    assert_eq!(
+        none,
+        vault::Reply {
+            error: Some("the node has no vault yet".into()),
+            ..Default::default()
+        }
+    );
+}
+
+/// A public key as a node's vault gives it (this one read from head's Rust node, `GET /native/admin/keys`) is
+/// the 33 bytes the chain holds; anything that is not exactly a P-256 key in that form is no key.
+#[test]
+fn a_public_key_of_the_vault_is_its_33_bytes_and_nothing_else_is_a_key() {
+    let der = hex_bytes("3059301306072a8648ce3d020106082a8648ce3d0301070342000442a6706a1b36bfc838d15294c03008e5b43f7190bb6f4f11fe1b45b2397113757e844e21d5aacefd0c9de6849e8fcd62590c2f6e62a9f2dd06074edf4b249371");
+    assert_eq!(
+        vault::key_of_spki(&der).map(|key| hex(&key)).as_deref(),
+        Some("0342a6706a1b36bfc838d15294c03008e5b43f7190bb6f4f11fe1b45b239711375")
+    );
+    // An even y: 02.
+    let even = (0u32..)
+        .map(|epoch| PlayedVault::spki("host", epoch))
+        .find(|der| der[90] & 1 == 0)
+        .unwrap();
+    assert_eq!(vault::key_of_spki(&even).unwrap()[0], 2);
+    // Not the curve named (secp256k1's object id in place of prime256v1's), cut short, one byte more, a point
+    // that is not on the curve.
+    let mut other_curve = der.clone();
+    other_curve[22] ^= 1;
+    let mut off_curve = der.clone();
+    off_curve[90] ^= 1;
+    let mut longer = der.clone();
+    longer.push(0);
+    for not_a_key in [
+        &other_curve,
+        &der[..90].to_vec(),
+        &longer,
+        &off_curve,
+        &Vec::new(),
+    ] {
+        assert_eq!(vault::key_of_spki(not_a_key), None);
+    }
+}
+
+/// A VAULT THAT IS LOCKED, OR NOT THERE, gives the host nothing and its own words: no key, no signature, no
+/// tag, no secret. Planted and caught here: a locked vault taken for an unlocked one (`unlocked` answering
+/// from the reply's being there; a reply's error not read).
+#[test]
+fn a_locked_or_absent_vault_gives_nothing_and_says_why() {
+    for (state, words) in [
+        (0, "the node has no vault yet"),
+        (1, "the node's vault is locked"),
+    ] {
+        let mut played = PlayedVault {
+            state,
+            ..PlayedVault::unlocked()
+        };
+        assert!(!vault::unlocked(&mut played));
+        assert_eq!(
+            vault::signer(&mut played, vault::HOST),
+            Err(words.to_string())
+        );
+        let shown = vault::Signer {
+            epoch: 0,
+            key: PlayedVault::key("host", 0),
+            next: None,
+        };
+        assert_eq!(
+            vault::sign(&mut played, vault::HOST, &shown, &[7; 32]),
+            Err(words.to_string())
+        );
+        assert_eq!(
+            vault::mac(&mut played, vault::NONCE, b"nonce"),
+            Err(words.to_string())
+        );
+        assert_eq!(
+            vault::secret(&mut played, vault::RELAY),
+            Err(words.to_string())
+        );
+    }
+    let mut open = PlayedVault::unlocked();
+    assert!(vault::unlocked(&mut open));
+    assert_eq!(vault::secret(&mut open, vault::RELAY), Ok(None));
+    open.secrets
+        .insert("relay".into(), b"the relay's secret".to_vec());
+    assert_eq!(
+        vault::secret(&mut open, vault::RELAY),
+        Ok(Some(b"the relay's secret".to_vec()))
+    );
+    assert_eq!(
+        vault::mac(&mut open, vault::NONCE, b"nonce"),
+        Ok(hmac_sha256(
+            &PlayedVault::secret_of("nonce", u32::MAX),
+            b"nonce"
+        ))
+    );
+}
+
+/// THE KEY THE HOST SHOWS IS THE KEY IT SIGNS WITH, through a rotation. Planted and caught here: the epoch
+/// ignored when signing (the vault then signs with whichever key is current, and after a rotation that is
+/// not the key shown); the epoch ignored when the next key is read (the prepared key shown is the old one).
+#[test]
+fn what_is_signed_verifies_under_the_key_shown_or_nothing_is_signed() {
+    let digest = [9u8; 32];
+    let mut played = PlayedVault::unlocked();
+    let signer = vault::signer(&mut played, vault::HOST).unwrap();
+    assert_eq!(
+        signer,
+        vault::Signer {
+            epoch: 0,
+            key: PlayedVault::key("host", 0),
+            next: None
+        }
+    );
+    let signature = vault::sign(&mut played, vault::HOST, &signer, &digest).unwrap();
+    assert!(host_verify(&signer.key, &digest, &signature));
+
+    // AN ADMIN PREPARES THE NEXT KEY: it is shown, to be published; the old one still signs.
+    played.prepared = true;
+    let signer = vault::signer(&mut played, vault::HOST).unwrap();
+    assert_eq!(
+        (signer.epoch, signer.key, signer.next),
+        (
+            0,
+            PlayedVault::key("host", 0),
+            Some(PlayedVault::key("host", 1))
+        )
+    );
+    assert_ne!(signer.next, Some(signer.key));
+    let signature = vault::sign(&mut played, vault::HOST, &signer, &digest).unwrap();
+    assert!(host_verify(&signer.key, &digest, &signature));
+
+    // THE ADMIN ACTIVATES IT BETWEEN the host's reading the key and its signing: nothing is signed (the vault
+    // has no such epoch any more), rather than a signature under a key other than the one shown.
+    played.asked.clear();
+    played.activate_after = Some(3);
+    let shown = vault::signer(&mut played, vault::HOST).unwrap();
+    assert_eq!(played.asked, ["epoch", "spki", "spki"]);
+    assert_eq!((played.epoch, shown.epoch), (1, 0));
+    match vault::sign(&mut played, vault::HOST, &shown, &digest) {
+        Err(why) => assert_eq!(why, "x-files.host has no epoch 0"),
+        Ok(signature) => panic!(
+            "signed after the rotation; under the key shown: {}",
+            host_verify(&shown.key, &digest, &signature)
+        ),
+    }
+    // The next request reads the new key and signs with it.
+    let signer = vault::signer(&mut played, vault::HOST).unwrap();
+    assert_eq!(
+        (signer.epoch, signer.key, signer.next),
+        (1, PlayedVault::key("host", 1), None)
+    );
+    let signature = vault::sign(&mut played, vault::HOST, &signer, &digest).unwrap();
+    assert!(host_verify(&signer.key, &digest, &signature));
+    assert!(!host_verify(&shown.key, &digest, &signature));
+}
+
+/// A HOST IS PUBLISHED when the key on chain is the key that signs. Planted and caught here: a rotation not
+/// published shown as published (the chain's key compared with either of the vault's two, or with the
+/// prepared one).
+#[test]
+fn a_rotation_that_is_not_published_is_not_shown_as_published() {
+    let (old, new) = (PlayedVault::key("host", 0), PlayedVault::key("host", 1));
+    let before = vault::Signer {
+        epoch: 0,
+        key: old,
+        next: None,
+    };
+    let prepared = vault::Signer {
+        epoch: 0,
+        key: old,
+        next: Some(new),
+    };
+    let after = vault::Signer {
+        epoch: 1,
+        key: new,
+        next: None,
+    };
+    for (on_chain, signer, want, what) in [
+        (&old[..], &before, true, "the key on chain signs"),
+        (&[][..], &before, false, "no key on chain"),
+        (
+            &old[..],
+            &prepared,
+            true,
+            "prepared, the old key signs and is on chain",
+        ),
+        (
+            &new[..],
+            &prepared,
+            false,
+            "the next key published before it signs: nobody can verify this host now",
+        ),
+        (&old[..], &after, false, "ACTIVATED AND NOT PUBLISHED"),
+        (&new[..], &after, true, "activated and published"),
+    ] {
+        assert_eq!(vault::published(on_chain, signer), want, "{what}");
+    }
 }
