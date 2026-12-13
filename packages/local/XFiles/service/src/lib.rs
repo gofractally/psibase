@@ -34,8 +34,9 @@ pub mod tables {
         pub quota: u64,
         // (Added after the first installs: optional, at the end, so that a
         // node's rows of before are still read. The rule for every row here.)
-        /// The most bytes moved for one (account, app) in a month; 0: no limit.
-        pub transfer: Option<u64>,
+        /// (A slot of a setting that was dropped before the surface was
+        /// frozen. Never read; kept so that rows written before are read.)
+        pub unused: Option<u64>,
         /// The relay this host runs beside the node, if any: its addresses
         /// (`stun:`, `turn:`, `turns:`) and the secret it shares with this
         /// node. The secret is never answered by any door.
@@ -78,8 +79,11 @@ pub mod tables {
         pub digest: Checksum256,
         pub codec: u8,
         pub size: u32,
-        /// Anyone may read it.
-        pub public: Option<bool>,
+        /// Who may read it (`wire::read`); absent: the list, which without
+        /// `readers` is the owner alone.
+        pub read: Option<u8>,
+        /// The accounts on its list, beside the owner.
+        pub readers: Option<Vec<AccountNumber>>,
     }
     impl Pin {
         #[primary_key]
@@ -114,7 +118,7 @@ pub mod tables {
         /// Byte-milliseconds stored in `period`, up to `at_ms`.
         pub byte_ms: u128,
         pub at_ms: u64,
-        /// Bytes of its public blocks read by readers who did not sign in.
+        /// Bytes of its PUBLIC files read by anybody else (signed in or not): the owner pays for them.
         pub public_out: Option<u64>,
         /// Bytes the host's relay carried for it.
         pub relay_bytes: Option<u64>,
@@ -169,6 +173,8 @@ pub mod tables {
         pub closed_ms: u64,
         pub root_sequence: u64,
         pub root_hash: Vec<u8>,
+        /// The host's `credit_limit` when it was closed.
+        pub grace: Option<u64>,
     }
     impl Closed {
         #[primary_key]
@@ -203,14 +209,29 @@ pub mod tables {
         pub id: Checksum256,
         pub exp_ms: u64,
     }
+
+    /// WHAT THE NODE'S ADMINISTRATOR SET FOR ONE ACCOUNT, in place of the
+    /// host's `credit_limit`: a figure of its own, or no limit at all. No
+    /// row: the host's `credit_limit`. An account in every app it uses,
+    /// and whichever it is: a person, or an app's own account (which pays
+    /// for what it lets everyone read).
+    #[table(name = "GraceTable", index = 10, db = "Subjective")]
+    #[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Grace {
+        #[primary_key]
+        pub account: AccountNumber,
+        /// What it may run up before it must have paid (0: nothing).
+        pub grace: u64,
+        /// Never refused for what it has used; `grace` is then not read.
+        pub unlimited: bool,
+        pub set_ms: u64,
+    }
 }
 
 /// The quota an account has where the node's owner set none: 1 GiB.
 pub const DEFAULT_QUOTA: u64 = 1 << 30;
 /// The most sessions and nonces kept; the expired go first.
 pub const MAX_NONCES: usize = 10_000;
-/// The transfer an account has in a month where the node's owner set none: 10 GiB.
-pub const DEFAULT_TRANSFER: u64 = 10 << 30;
 /// How long a counted relay session is remembered (so that the same
 /// report, sent again, is not counted again): 40 days.
 pub const RELAY_SEEN_MS: u64 = 40 * 86_400_000;
@@ -286,7 +307,7 @@ fn account_of(name: &str) -> Option<AccountNumber> {
 #[psibase::service(name = "x-files", tables = "tables")]
 pub mod service {
     use crate::tables::*;
-    use crate::{account_of, files, DEFAULT_QUOTA, DEFAULT_TRANSFER, MAX_NONCES, RELAY_SEEN_MS};
+    use crate::{account_of, files, DEFAULT_QUOTA, MAX_NONCES, RELAY_SEEN_MS};
     use psibase::services::x_admin::Wrapper as XAdmin;
     use psibase::*;
     use xfiles_wire as wire;
@@ -308,7 +329,7 @@ pub mod service {
             HttpHeader::new("Access-Control-Allow-Methods", "GET, POST, OPTIONS"),
             HttpHeader::new("Access-Control-Allow-Headers", "Authorization, Content-Type, Range"),
             HttpHeader::new("Access-Control-Max-Age", "600"),
-            HttpHeader::new("Access-Control-Expose-Headers", "X-Files-State, X-Files-Size, Retry-After, Content-Range, Accept-Ranges, Content-Length, ETag"),
+            HttpHeader::new("Access-Control-Expose-Headers", "X-Files-State, X-Files-Size, X-Files-Charge, X-Files-Grace, X-Files-Balance, Retry-After, Content-Range, Accept-Ranges, Content-Length, ETag"),
             HttpHeader::new("Cache-Control", "no-store"),
         ]
     }
@@ -329,8 +350,31 @@ pub mod service {
         Some(HttpReply { status, contentType: "text/plain".into(), body: message.as_bytes().to_vec().into(), headers })
     }
 
-    fn over_allowance() -> Option<HttpReply> {
-        refused(429, wire::state::OVER_ALLOWANCE, "this account has moved as much this month as this host moves for one account")
+    /// What an account has used this month, what it may: the three figures.
+    #[derive(Clone, Copy, Default)]
+    struct Owed {
+        charge: u64,
+        grace: u64,
+        /// None: this node does not read deposits.
+        balance: Option<u64>,
+        /// The node's administrator carries this account.
+        unlimited: bool,
+    }
+    impl Owed {
+        /// Nothing is left. (A host that charges nothing never says so.)
+        fn over(&self) -> bool {
+            !self.unlimited && self.charge > self.grace.saturating_add(self.balance.unwrap_or(0))
+        }
+    }
+
+    fn over_allowance(owed: Owed) -> Option<HttpReply> {
+        let mut reply = refused(429, wire::state::OVER_ALLOWANCE, "what this account used here this month is more than it has paid for and than this host lets an account run up")?;
+        reply.headers.push(HttpHeader::new("X-Files-Charge", &owed.charge.to_string()));
+        reply.headers.push(HttpHeader::new("X-Files-Grace", &owed.grace.to_string()));
+        if let Some(balance) = owed.balance {
+            reply.headers.push(HttpHeader::new("X-Files-Balance", &balance.to_string()));
+        }
+        Some(reply)
     }
 
     /// The reply that has the node send (part of) one stored block: the
@@ -454,6 +498,7 @@ pub mod service {
 
     // ---- who asks ----------------------------------------------------------
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
     struct Who {
         account: AccountNumber,
         app: AccountNumber,
@@ -539,24 +584,77 @@ pub mod service {
                     closed_ms: now,
                     root_sequence: root.as_ref().map_or(0, |a| a.root.sequence),
                     root_hash: root.as_ref().map_or(Vec::new(), |a| wire::sha256(&psio::to_pssz(&a.root)).to_vec()),
+                    grace: Some(GraceTable::read().get_index_pk().get(&row.account).map_or(prices.credit_limit, |g| g.grace)),
                 })
                 .unwrap();
         })
     }
 
-    /// The most the host moves for one account in a month; 0: no limit.
-    fn transfer_limit() -> u64 {
-        config().and_then(|c| c.transfer).unwrap_or(DEFAULT_TRANSFER)
+    fn moved(row: &Usage) -> u128 {
+        row.bytes_in as u128 + row.bytes_out as u128 + row.public_out.unwrap_or(0) as u128 + row.relay_bytes.unwrap_or(0) as u128
     }
 
-    fn moved(row: &Usage) -> u64 {
-        row.bytes_out.saturating_add(row.public_out.unwrap_or(0)).saturating_add(row.relay_bytes.unwrap_or(0))
+    /// WHAT BOUNDS WHAT AN ACCOUNT CAN USE HERE (and so what its public
+    /// files can cost it): what it paid in advance, plus what this host
+    /// lets an account run up, `credit_limit` in the host's own listing on
+    /// chain. One figure of the host's, stated where everyone reads it.
+    /// (Deposits are on chain and not built: `balance` is None, and every
+    /// account has the host's `credit_limit` each month.)
+    fn owed(row: &Usage) -> Owed {
+        let mine = config().and_then(|c| my_row(c.account)).unwrap_or_default();
+        // The administrator's figure for this account, where there is one.
+        let set = GraceTable::read().get_index_pk().get(&row.account);
+        Owed {
+            charge: wire::charge(row.byte_ms, moved(row), mine.storage_price, mine.net_price),
+            grace: set.as_ref().map_or(mine.credit_limit, |g| g.grace),
+            balance: None,
+            unlimited: set.is_some_and(|g| g.unlimited),
+        }
     }
 
-    /// Whether the account has used its month's transfer.
-    fn spent(row: &Usage) -> bool {
-        let limit = transfer_limit();
-        limit != 0 && moved(row) >= limit
+    /// `/grace`, THE ADMINISTRATOR'S (as `/config`): what single accounts
+    /// may run up, where that is not the host's `credit_limit`.
+    /// `GET`: the list. `POST {"account": "<name>", "grace": <figure>}`,
+    /// `{"account": …, "unlimited": true}`, or `{"account": …}` alone:
+    /// back to the host's `credit_limit`.
+    fn serve_grace(request: &HttpRequest, socket: Option<i32>, now: u64) -> Option<HttpReply> {
+        if let Some(refused) = XAdmin::call().checkAuth(request.clone(), socket) {
+            return Some(refused);
+        }
+        #[derive(serde::Deserialize)]
+        struct Set {
+            account: String,
+            grace: Option<u64>,
+            unlimited: Option<bool>,
+        }
+        if request.method == "POST" {
+            let Ok(set) = serde_json::from_slice::<Set>(&request.body) else {
+                return text(400, "{\"account\": \"<name>\", \"grace\": <what it may run up> | \"unlimited\": true} (neither: back to the host's credit limit)");
+            };
+            let Some(account) = account_of(&set.account) else { return text(400, "not an account") };
+            let unlimited = set.unlimited == Some(true);
+            if unlimited && set.grace.is_some() {
+                return text(400, "a figure or unlimited, not both");
+            }
+            subjective_tx! {
+                let table = GraceTable::new();
+                if unlimited || set.grace.is_some() {
+                    table.put(&Grace { account, grace: set.grace.unwrap_or(0), unlimited, set_ms: now }).unwrap();
+                } else {
+                    table.erase(&account);
+                }
+            }
+        } else if request.method != "GET" {
+            return text(405, "GET or POST /grace");
+        }
+        let rows: Vec<serde_json::Value> = GraceTable::read()
+            .get_index_pk()
+            .iter()
+            .take(wire::LIST_PAGE)
+            .map(|g| if g.unlimited { serde_json::json!({ "account": g.account.to_string(), "unlimited": true }) } else { serde_json::json!({ "account": g.account.to_string(), "grace": g.grace }) })
+            .collect();
+        let default = config().and_then(|c| my_row(c.account)).map_or(0, |row| row.credit_limit);
+        Some(HttpReply { status: 200, contentType: "application/json".into(), body: serde_json::json!({ "default": default, "accounts": rows }).to_string().into_bytes().into(), headers: cors() })
     }
 
     fn sweep(now: u64) {
@@ -589,13 +687,12 @@ pub mod service {
         struct Set {
             account: String,
             quota: Option<u64>,
-            transfer: Option<u64>,
             /// `{"urls": [...], "secret": "..."}`; `{"urls": []}` ends it. Absent: as before.
             relay: Option<Relay>,
         }
         if request.method == "POST" {
             let Ok(set) = serde_json::from_slice::<Set>(&request.body) else {
-                return text(400, "{\"account\": \"<the host's account>\", \"quota\": <bytes kept for each account, optional>, \"transfer\": <bytes moved for each account in a month, optional; 0: no limit>, \"relay\": {\"urls\": [\"stun:...\", \"turn:...\"], \"secret\": \"<the relay's shared secret>\"} (optional)}");
+                return text(400, "{\"account\": \"<the host's account>\", \"quota\": <bytes kept for each account, optional>, \"relay\": {\"urls\": [\"stun:...\", \"turn:...\"], \"secret\": \"<the relay's shared secret>\"} (optional)}");
             };
             let Some(account) = account_of(&set.account) else { return text(400, "not an account") };
             if let Some(relay) = &set.relay {
@@ -622,7 +719,6 @@ pub mod service {
                     },
                 };
                 let quota = set.quota.or(old.as_ref().map(|o| o.quota)).unwrap_or(DEFAULT_QUOTA);
-                let transfer = set.transfer.or(old.as_ref().and_then(|o| o.transfer));
                 let (relay_urls, relay_secret) = match &set.relay {
                     None => (old.as_ref().and_then(|o| o.relay_urls.clone()), old.as_ref().and_then(|o| o.relay_secret.clone())),
                     Some(relay) if relay.urls.is_empty() => (None, None),
@@ -632,7 +728,7 @@ pub mod service {
                 if relay_urls.is_some() && relay_secret.is_none() {
                     fault = Some("a relay needs its secret the first time");
                 } else {
-                    table.put(&Config { account, secret, quota, transfer, relay_urls, relay_secret }).unwrap();
+                    table.put(&Config { account, secret, quota, unused: None, relay_urls, relay_secret }).unwrap();
                 }
             }
             if let Some(fault) = fault {
@@ -646,7 +742,6 @@ pub mod service {
             "account": config.as_ref().map(|c| c.account.to_string()).unwrap_or_default(),
             "key": config.as_ref().and_then(|c| wire::host_public(&c.secret)).map(|k| wire::hex(&k)).unwrap_or_default(),
             "quota": config.as_ref().map(|c| c.quota).unwrap_or(DEFAULT_QUOTA),
-            "transfer": transfer_limit(),
             // (The relay's secret is never answered.)
             "relay": config.as_ref().and_then(|c| c.relay_urls.clone()).unwrap_or_default(),
         });
@@ -724,7 +819,7 @@ pub mod service {
             block_ms: head.as_ref().map_or(0, |h| h.block_ms),
             features: {
                 use wire::feature::*;
-                let mut features: Vec<String> = [BLOCKS, ROOTS, PUBLIC, RANGE, ALLOWANCE, STATEMENT].iter().map(|f| f.to_string()).collect();
+                let mut features: Vec<String> = [BLOCKS, ROOTS, PERMISSIONS, RANGE, ALLOWANCE, STATEMENT].iter().map(|f| f.to_string()).collect();
                 if config.as_ref().is_some_and(|c| c.relay_urls.is_some()) {
                     features.push(ICE.to_string());
                 }
@@ -824,9 +919,12 @@ pub mod service {
             byte_ms: row.byte_ms,
             block: head(now).map_or(0, |h| h.block),
             quota: config.quota,
-            transfer: transfer_limit(),
+            charge: owed(&row).charge,
             public_out: row.public_out.unwrap_or(0),
             relay_bytes: row.relay_bytes.unwrap_or(0),
+            balance: owed(&row).balance,
+            grace: Some(owed(&row).grace),
+            unlimited: owed(&row).unlimited.then_some(true),
         })
     }
 
@@ -877,6 +975,9 @@ pub mod service {
                 block: head(now).map_or(0, |h| h.block),
                 root_sequence: root.as_ref().map_or(0, |a| a.root.sequence),
                 root_hash: root.as_ref().map_or(Vec::new(), |a| wire::sha256(&psio::to_pssz(&a.root)).to_vec()),
+                grace: Some(owed(&row).grace),
+                balance: owed(&row).balance,
+                unlimited: owed(&row).unlimited.then_some(true),
                 ..base
             });
         }
@@ -897,6 +998,7 @@ pub mod service {
             block: row.block,
             root_sequence: row.root_sequence,
             root_hash: row.root_hash,
+            grace: row.grace,
             ..base
         })
     }
@@ -919,8 +1021,9 @@ pub mod service {
     fn serve_ice(who: &Who, now: u64) -> Option<HttpReply> {
         let relay = config().and_then(|c| Some((c.relay_urls?, c.relay_secret?)));
         let Some((urls, secret)) = relay else { return refused(404, wire::state::NO_RELAY, "this host runs no relay") };
-        if spent(&usage(who, now)) {
-            return over_allowance();
+        let owes = owed(&usage(who, now));
+        if owes.over() {
+            return over_allowance(owes);
         }
         let mut often = false;
         subjective_tx! {
@@ -947,13 +1050,26 @@ pub mod service {
         packed(&wire::Ice { urls, username, credential, expires_ms: expires_ms / 1000 * 1000, refresh_ms: wire::ICE_REFRESH_MS })
     }
 
-    // ---- public blocks and files -------------------------------------------
+    // ---- who may read a file, and reading it ---------------------------------
 
-    /// `POST /v1/publish`.
-    fn serve_publish(request: &HttpRequest, who: &Who) -> Option<HttpReply> {
-        let Ok(ask) = psio::from_pssz::<wire::Publish>(&request.body) else { return text(400, "not a list of content ids") };
+    /// `POST /v1/permission` (`wire::Permit`).
+    fn serve_permission(request: &HttpRequest, who: &Who) -> Option<HttpReply> {
+        let Ok(ask) = psio::from_pssz::<wire::Permit>(&request.body) else { return text(400, "not a permission") };
         if ask.cids.len() > wire::LIST_PAGE {
             return text(413, "at most 1,000 at a time");
+        }
+        if !wire::read::known(ask.read) {
+            return text(400, "who may read is 1 (anyone), 2 (anyone signed in) or 3 (a list)");
+        }
+        if ask.readers.len() > wire::read::MAX_READERS || (ask.read != wire::read::LIST && !ask.readers.is_empty()) {
+            return text(400, "a list is at most 64 accounts, and only the list level has one");
+        }
+        let mut readers = Vec::new();
+        for name in &ask.readers {
+            let Some(account) = account_of(name) else { return text(400, "not an account") };
+            if account != who.account && !readers.contains(&account) {
+                readers.push(account);
+            }
         }
         let mut blocks = 0u32;
         subjective_tx! {
@@ -962,20 +1078,25 @@ pub mod service {
             for cid in &ask.cids {
                 let Some((_, digest)) = wire::cid_parts(cid) else { continue };
                 if let Some(mut pin) = pins.get_index_pk().get(&(who.account, who.app, Checksum256::from(digest))) {
-                    pin.public = ask.public.then_some(true);
+                    // (The owner alone is how a block is stored: written the same way again.)
+                    let alone = ask.read == wire::read::LIST && readers.is_empty();
+                    pin.read = (!alone).then_some(ask.read);
+                    pin.readers = (!readers.is_empty()).then(|| readers.clone());
                     pins.put(&pin).unwrap();
                     blocks += 1;
                 }
             }
         }
-        packed(&wire::Published { blocks })
+        packed(&wire::Permitted { blocks })
     }
 
-    /// What a public read is answered with, beside the bytes: a browser
+    /// What a read by this door is answered with, beside the bytes: a browser
     /// never runs it, whatever it is, and any page may show it.
-    fn public_headers(cid: &str) -> Vec<HttpHeader> {
+    fn read_headers(cid: &str, public: bool) -> Vec<HttpHeader> {
         let mut headers: Vec<HttpHeader> = cors().into_iter().filter(|h| !h.matches("Cache-Control")).collect();
-        headers.push(HttpHeader::new("Cache-Control", "public, max-age=3600"));
+        // (What not everyone may read is kept by the reader's own browser and by nothing between.)
+        headers.push(HttpHeader::new("Cache-Control", if public { "public, max-age=3600" } else { "private, max-age=3600" }));
+        headers.push(HttpHeader::new("Referrer-Policy", "no-referrer"));
         headers.push(HttpHeader::new("ETag", &format!("\"{cid}\"")));
         headers.push(HttpHeader::new("X-Content-Type-Options", "nosniff"));
         headers.push(HttpHeader::new("Content-Security-Policy", "sandbox; default-src 'none'"));
@@ -983,25 +1104,52 @@ pub mod service {
         headers
     }
 
-    /// `GET /v1/pub/<account>/<app>/<content id>[?type=<content type>]`:
-    /// a block, or a whole file by its top block, that the account marked
-    /// public. NO SIGN-IN. With `Range`, the bytes asked for, as far as the
-    /// block they begin in goes (a reader asks again from where that
-    /// ended, as players do). WHO IS COUNTED: a reader who sends a session
-    /// of its own is (its `bytes_out`, its allowance); otherwise the
-    /// account whose file it is (`public_out`, its allowance).
-    fn serve_pub(request: &HttpRequest, rest: &str, now: u64) -> Option<HttpReply> {
+    /// `GET /v1/read/<account>/<app>/<content id>[?type=<content type>]`:
+    /// a block, or a whole file by its top block, of an account's, FOR
+    /// WHOEVER ITS OWNER LETS READ IT (`wire::read`): anyone; anyone
+    /// signed in here; the accounts on its list. With `Range`, the bytes
+    /// asked for, as far as the block they begin in goes (a reader asks
+    /// again from where that ended, as players do).
+    ///
+    /// WHO PAYS. The owner's own read: the owner. A PUBLIC file read by
+    /// anybody else, signed in or not: THE OWNER (`public_out`, the
+    /// owner's allowance; when that is used, 429): the owner accepted it
+    /// by marking the file public. Any other file: the reader, who is
+    /// known (`bytes_out`, the reader's allowance).
+    fn serve_read(request: &HttpRequest, rest: &str, now: u64) -> Option<HttpReply> {
         if request.method != "GET" {
-            return text(405, "GET /v1/pub/<account>/<app>/<content id>");
+            return text(405, "GET /v1/read/<account>/<app>/<content id>");
         }
         let mut names = rest.split('/');
         let (Some(account), Some(app), Some(id), None) = (names.next().and_then(account_of), names.next().and_then(account_of), names.next(), names.next()) else {
-            return text(404, "GET /v1/pub/<account>/<app>/<content id>");
+            return text(404, "GET /v1/read/<account>/<app>/<content id>");
         };
+        if request.query().contains_key("t") {
+            return refused(400, wire::state::UNKNOWN_FEATURE, "this host does not serve reader tickets");
+        }
         let owner = Who { account, app };
         let Some((codec, digest)) = wire::cid_from_text(id).and_then(|cid| wire::cid_parts(&cid)) else { return text(400, "not a content id this host stores") };
-        let public = |digest: &[u8; 32]| PinTable::read().get_index_pk().get(&(owner.account, owner.app, Checksum256::from(*digest))).filter(|pin| pin.public == Some(true));
-        let Some(top) = public(&digest) else { return text(404, "no such public file") };
+        let kept = |digest: &[u8; 32]| PinTable::read().get_index_pk().get(&(owner.account, owner.app, Checksum256::from(*digest)));
+        let reader = bearer(request, now);
+        let own = reader == Some(owner);
+        // WHO MAY: by the permission of the block asked for. What is not there and what the reader may not read
+        // are answered alike, so that nobody learns from this door what an account keeps.
+        let top = kept(&digest);
+        let level = top.as_ref().map_or(wire::read::LIST, |pin| pin.read.unwrap_or(wire::read::LIST));
+        let may = top.as_ref().is_some_and(|pin| {
+            own || match (level, &reader) {
+                (wire::read::PUBLIC, _) => true,
+                (wire::read::SIGNED_IN, reader) => reader.is_some(),
+                (_, Some(reader)) => reader.app == owner.app && pin.readers.as_ref().is_some_and(|list| list.contains(&reader.account)),
+                (_, None) => false,
+            }
+        });
+        let Some(top) = top.filter(|_| may) else {
+            return match reader {
+                None => refused(401, wire::state::SIGN_IN, "sign in at this host to read this"),
+                Some(_) => refused(404, wire::state::NOT_LISTED, "no file of that id here that you may read"),
+            };
+        };
         // The blocks the bytes are in, in order: the block itself, or those its top block names.
         let mut parts: Vec<([u8; 32], u64)> = Vec::new();
         if codec == wire::CODEC_RAW {
@@ -1010,7 +1158,8 @@ pub mod service {
             let Some(links) = files::read(&digest).and_then(|node| wire::file_links(&node)) else { return text(404, "not a file") };
             for link in links {
                 let Some((wire::CODEC_RAW, leaf)) = wire::cid_parts(&link) else { return text(501, "a file of more than 1,024 blocks is read block by block") };
-                let Some(pin) = public(&leaf) else { return text(404, "a part of this file is not public here") };
+                // (Its parts are the owner's own blocks: read through the file, by the file's permission.)
+                let Some(pin) = kept(&leaf) else { return text(404, "a part of this file is not kept here") };
                 parts.push((leaf, pin.size as u64));
             }
         }
@@ -1037,15 +1186,17 @@ pub mod service {
             start += size;
         }
         let Some((block, at, length)) = found else { return unsatisfiable(whole) };
-        let reader = bearer(request, now);
-        let mut over = false;
+        // WHO PAYS (see above).
+        let by_reader = !own && wire::read::reader_pays(level);
+        let counted = if by_reader { reader.unwrap_or(owner) } else { owner };
+        let (mut over, mut owes) = (false, Owed::default());
         subjective_tx! {
-            let counted = reader.as_ref().unwrap_or(&owner);
-            let mut row = touch(counted, now);
-            over = spent(&row);
+            let mut row = touch(&counted, now);
+            owes = owed(&row);
+                over = owes.over();
             if !over {
                 row.requests += 1;
-                if reader.is_some() {
+                if own || by_reader {
                     row.bytes_out += length;
                 } else {
                     row.public_out = Some(row.public_out.unwrap_or(0) + length);
@@ -1054,9 +1205,9 @@ pub mod service {
             UsageTable::new().put(&row).unwrap();
         }
         if over {
-            return over_allowance();
+            return over_allowance(owes);
         }
-        send(&block, at, length, from, whole, range.is_some(), wire::public_type(request.query().get("type").map(String::as_str)), public_headers(id))
+        send(&block, at, length, from, whole, range.is_some(), wire::public_type(request.query().get("type").map(String::as_str)), read_headers(id, level == wire::read::PUBLIC))
     }
 
     fn serve_block(request: &HttpRequest, who: &Who, id: &str, now: u64) -> Option<HttpReply> {
@@ -1072,10 +1223,11 @@ pub mod service {
                 Err(()) => return unsatisfiable(whole),
             };
             let (from, length) = range.unwrap_or((0, whole));
-            let mut over = false;
+            let (mut over, mut owes) = (false, Owed::default());
             subjective_tx! {
                 let mut row = touch(who, now);
-                over = spent(&row);
+                owes = owed(&row);
+                over = owes.over();
                 if !over {
                     row.requests += 1;
                     row.bytes_out += length;
@@ -1083,7 +1235,7 @@ pub mod service {
                 UsageTable::new().put(&row).unwrap();
             }
             if over {
-                return over_allowance();
+                return over_allowance(owes);
             }
             return send(&digest, from, length, from, whole, range.is_some(), "application/octet-stream", cors());
         }
@@ -1114,7 +1266,7 @@ pub mod service {
                 answer = (507, "this would be more than this host keeps for one account");
             } else {
                 answer = (201, "stored");
-                pins.put(&Pin { account: who.account, app: who.app, digest: digest.into(), codec, size, public: None }).unwrap();
+                pins.put(&Pin { account: who.account, app: who.app, digest: digest.into(), codec, size, read: None, readers: None }).unwrap();
                 let blocks = BlockTable::new();
                 let mut block = blocks.get_index_pk().get(&Checksum256::from(digest)).unwrap_or(Stored { digest: digest.into(), pins: 0, size });
                 block.pins += 1;
@@ -1191,7 +1343,7 @@ pub mod service {
                 list.more = true;
                 break;
             }
-            list.blocks.push(wire::BlockRef { cid: wire::cid_bytes(pin.codec, &crate::digest_of(&pin.digest)), size: pin.size, public: pin.public == Some(true) });
+            list.blocks.push(wire::BlockRef { cid: wire::cid_bytes(pin.codec, &crate::digest_of(&pin.digest)), size: pin.size, read: pin.read.unwrap_or(wire::read::LIST) });
         }
         packed(&list)
     }
@@ -1258,6 +1410,7 @@ pub mod service {
         match whole.as_str() {
             "/config" => return serve_config(&request, socket),
             "/relay-usage" => return serve_relay_usage(&request, socket, now),
+            "/grace" => return serve_grace(&request, socket, now),
             _ => {}
         }
         // EVERYTHING ELSE IS UNDER /v1 (`wire::PATH`). A later version is
@@ -1270,10 +1423,10 @@ pub mod service {
             "/whoami" => return if request.method == "GET" { serve_whoami(now) } else { text(405, "GET /v1/whoami") },
             "/challenge" => return if request.method == "POST" { serve_challenge(&request, now) } else { text(405, "POST /v1/challenge") },
             "/session" => return if request.method == "POST" { serve_session(&request, now) } else { text(405, "POST /v1/session") },
-            _ if path.starts_with("/pub/") => return serve_pub(&request, &path["/pub/".len()..], now),
+            _ if path.starts_with("/read/") => return serve_read(&request, &path["/read/".len()..], now),
             _ => {}
         }
-        let known = ["/stats", "/blocks", "/root", "/publish", "/statement", "/statements", "/ice"].contains(&path) || path.starts_with("/block/") || path.starts_with("/delete/");
+        let known = ["/stats", "/blocks", "/root", "/permission", "/statement", "/statements", "/ice"].contains(&path) || path.starts_with("/block/") || path.starts_with("/delete/");
         if !known {
             return None;
         }
@@ -1282,7 +1435,7 @@ pub mod service {
             "/stats" if request.method == "GET" => serve_stats(&who, now),
             "/blocks" if request.method == "GET" => serve_blocks(&request, &who),
             "/root" => serve_root(&request, &who, now),
-            "/publish" if request.method == "POST" => serve_publish(&request, &who),
+            "/permission" if request.method == "POST" => serve_permission(&request, &who),
             "/statement" if request.method == "GET" => serve_statement(&request, &who, now),
             "/statements" if request.method == "GET" => serve_statements(&who, now),
             "/ice" if request.method == "GET" => serve_ice(&who, now),

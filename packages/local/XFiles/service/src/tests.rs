@@ -42,7 +42,7 @@ impl Vault {
 
 /// A door as a client asks it: under `/v1`, but for the node's owner's two.
 fn door(target: &str) -> String {
-    if target.starts_with("/config") || target.starts_with("/relay-usage") || target.starts_with("/old/") {
+    if target.starts_with("/config") || target.starts_with("/relay-usage") || target.starts_with("/grace") || target.starts_with("/old/") {
         target.trim_start_matches("/old").to_string()
     } else {
         format!("{}{target}", wire::PATH)
@@ -390,7 +390,7 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
     assert_ne!(ask(&chain, AT, "GET", "/old/whoami", vec![], &[]).status, 200);
     assert_ne!(ask(&chain, AT, "GET", "/old/ping", vec![], &[]).status, 200);
     let who: wire::WhoAmI = psio::from_pssz(&ask(&chain, AT, "GET", "/whoami", vec![], &[]).body).unwrap();
-    for word in ["blocks", "roots", "public", "range", "allowance", "statement"] {
+    for word in ["blocks", "roots", "permissions", "range", "allowance", "statement"] {
         assert!(who.features.iter().any(|f| f == word), "{word}");
     }
     assert!(!who.features.iter().any(|f| f == "ice"), "no relay until the owner configures one");
@@ -412,8 +412,8 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
     let file_id = wire::cid_bytes(wire::CODEC_DAG_PB, &wire::sha256(&node));
     let file = wire::cid_text(&file_id);
     assert_eq!(ask(&chain, AT, "POST", &format!("/block/{file}"), node.clone(), &alice).status, 201);
-    let at = format!("/pub/alice/{APP}/{file}");
-    let leaf_at = |n: usize| format!("/pub/alice/{APP}/{}", cid(&leaves[n]));
+    let at = format!("/read/alice/{APP}/{file}");
+    let leaf_at = |n: usize| format!("/read/alice/{APP}/{}", cid(&leaves[n]));
     let read = |target: &str, range: &str, token: &[u8]| {
         let asked = [("Range", range)];
         ask_with(&chain, AT, "GET", target, vec![], token, if range.is_empty() { &[] } else { &asked })
@@ -422,20 +422,52 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
     let sent = |reply: &HttpReply| header(reply, "X-Psibase-Send-File").unwrap_or_default();
     let block_file = |n: usize| format!("b{}", wire::hex(&wire::sha256(&leaves[n])));
 
-    // NOTHING IS PUBLIC UNTIL ITS OWNER SAYS SO, and every part must be.
-    assert_eq!(read(&at, "bytes=0-", &[]).status, 404);
-    let publish = |cids: Vec<Vec<u8>>, public: bool, token: &[u8]| psio::from_pssz::<wire::Published>(&ask(&chain, AT, "POST", "/publish", psio::to_pssz(&wire::Publish { cids, public }), token).body).unwrap().blocks;
-    assert_eq!(publish(vec![file_id.clone()], true, &alice), 1);
-    let part = read(&at, "bytes=0-", &[]);
-    assert_eq!(part.status, 404, "{}", says(&part));
-    assert!(says(&part).contains("not public"));
+    // NOTHING IS READ BY ANYONE ELSE UNTIL ITS OWNER SAYS SO. What is not there and what one may not read are
+    // answered alike: nobody learns from this door what an account keeps.
+    let state = |reply: &HttpReply| (reply.status, header(reply, "X-Files-State").unwrap_or_default());
+    let absent = format!("/read/alice/{APP}/{}", cid(b"nothing of hers"));
+    assert_eq!(state(&read(&at, "bytes=0-", &[])), (401, wire::state::SIGN_IN.to_string()));
+    assert_eq!(state(&read(&absent, "", &[])), (401, wire::state::SIGN_IN.to_string()));
+    assert_eq!(state(&read(&at, "bytes=0-", &bob)), (404, wire::state::NOT_LISTED.to_string()));
+    assert_eq!(state(&read(&absent, "", &bob)), (404, wire::state::NOT_LISTED.to_string()));
+    // Its owner reads it by this door too, in the owner's own count.
+    assert_eq!(read(&at, "bytes=0-", &alice).status, 206);
+    assert_eq!((stats(&alice).bytes_out, stats(&alice).public_out), (1000, 0));
+    let permit_reply = |cids: Vec<Vec<u8>>, level: u8, readers: &[&str], token: &[u8]| ask(&chain, AT, "POST", "/permission", psio::to_pssz(&wire::Permit { cids, read: level, readers: readers.iter().map(|r| r.to_string()).collect() }), token);
+    let permit = |cids: Vec<Vec<u8>>, level: u8, readers: &[&str], token: &[u8]| psio::from_pssz::<wire::Permitted>(&permit_reply(cids, level, readers, token).body).unwrap().blocks;
     let all: Vec<Vec<u8>> = leaves.iter().map(|leaf| wire::cid_bytes(wire::CODEC_RAW, &wire::sha256(leaf))).chain([file_id.clone()]).collect();
-    // Another account cannot publish what is not its own.
-    assert_eq!(publish(all.clone(), true, &bob), 0);
-    assert_eq!(publish(all.clone(), true, &alice), 4);
-    assert_eq!(ask(&chain, AT, "POST", "/publish", psio::to_pssz(&wire::Publish { cids: all.clone(), public: true }), &[]).status, 401);
+    use wire::read::{LIST, PUBLIC, SIGNED_IN};
+    // Only its owner sets it, signed in; the level is one of the three; only the list level has a list.
+    assert_eq!(permit(all.clone(), PUBLIC, &[], &bob), 0, "not his");
+    assert_eq!(permit_reply(all.clone(), PUBLIC, &[], &[]).status, 401);
+    assert_eq!(permit_reply(all.clone(), 0, &[], &alice).status, 400);
+    assert_eq!(permit_reply(all.clone(), 4, &[], &alice).status, 400);
+    assert_eq!(permit_reply(all.clone(), PUBLIC, &["bob"], &alice).status, 400);
+
+    // ---- LEVEL 3, A LIST: the accounts on it, signed in. THE READER PAYS. The file's permission is its top block's.
+    assert_eq!(permit(vec![file_id.clone()], LIST, &["bob", "alice"], &alice), 1);
+    let listed = read(&at, "bytes=0-", &bob);
+    assert_eq!(listed.status, 206, "{}", says(&listed));
+    assert_eq!(header(&listed, "Cache-Control").as_deref(), Some("private, max-age=3600"));
+    assert_eq!((stats(&bob).bytes_out, stats(&alice).public_out, stats(&alice).bytes_out), (1000, 0, 1000));
+    assert_eq!(state(&read(&at, "bytes=0-", &[])).0, 401);
+    assert_eq!(state(&read(&leaf_at(0), "", &bob)), (404, wire::state::NOT_LISTED.to_string()), "a part by its own id has its own permission");
+    // The list is replaced whole: taken off it, he reads no more.
+    assert_eq!(permit(vec![file_id.clone()], LIST, &["carol"], &alice), 1);
+    assert_eq!(read(&at, "bytes=0-", &bob).status, 404);
+
+    // ---- LEVEL 2, ANYONE SIGNED IN. The reader pays.
+    assert_eq!(permit(vec![file_id.clone()], SIGNED_IN, &[], &alice), 1);
+    assert_eq!(read(&at, "bytes=0-", &bob).status, 206);
+    assert_eq!((stats(&bob).bytes_out, stats(&alice).public_out), (2000, 0));
+    assert_eq!(state(&read(&at, "bytes=0-", &[])), (401, wire::state::SIGN_IN.to_string()));
+    // A reader's ticket is of a later version: refused by its word.
+    assert_eq!(state(&read(&format!("{at}?t=abc"), "bytes=0-", &bob)), (400, wire::state::UNKNOWN_FEATURE.to_string()));
+
+    // ---- LEVEL 1, PUBLIC: anyone, no sign-in. THE OWNER PAYS: marking it public is accepting that.
+    assert_eq!(permit(all.clone(), PUBLIC, &[], &alice), 4);
     let list: wire::BlockList = psio::from_pssz(&ask(&chain, AT, "GET", "/blocks", vec![], &alice).body).unwrap();
-    assert!(list.blocks.len() == 4 && list.blocks.iter().all(|b| b.public));
+    assert!(list.blocks.len() == 4 && list.blocks.iter().all(|b| b.read == PUBLIC));
 
     // ---- read by anyone, in parts: each answer is the bytes of one block
     let whole = read(&at, "", &[]);
@@ -467,40 +499,89 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
     assert_eq!(read(&format!("{}?type=video/mp4", leaf_at(0)), "", &[]).contentType, "video/mp4");
     assert_eq!(read(&format!("{}?type=text/html", leaf_at(0)), "", &[]).contentType, "application/octet-stream");
     // Not under another account's name, nor another app's.
-    assert_eq!(read(&format!("/pub/bob/{APP}/{file}"), "bytes=0-", &[]).status, 404);
-    assert_eq!(read(&format!("/pub/alice/chat/{file}"), "bytes=0-", &[]).status, 404);
+    assert_eq!(read(&format!("/read/bob/{APP}/{file}"), "bytes=0-", &[]).status, 401);
+    assert_eq!(read(&format!("/read/alice/chat/{file}"), "bytes=0-", &[]).status, 401);
 
-    // ---- WHO IS COUNTED: the owner for readers who did not sign in...
+    assert_eq!((header(&one, "Cache-Control").as_deref(), header(&one, "Referrer-Policy").as_deref()), (Some("public, max-age=3600"), Some("no-referrer")));
+
+    // ---- WHO IS COUNTED for a public file: its owner, whoever reads (signed in or not)
     let read_so_far = 1000 + 100 + 10 + 500 + 1 + 1000 + 10 + 1000 + 1000;
     let hers = stats(&alice);
-    assert_eq!((hers.public_out, hers.bytes_out), (read_so_far, 0));
-    // ...and a reader who did, in the reader's own count.
+    assert_eq!((hers.public_out, hers.bytes_out), (read_so_far, 1000));
     assert_eq!(read(&at, "bytes=1000-", &bob).status, 206);
-    assert_eq!(stats(&alice).public_out, read_so_far);
-    assert_eq!(stats(&bob).bytes_out, 2000);
+    assert_eq!(stats(&alice).public_out, read_so_far + 2000);
+    assert_eq!(stats(&bob).bytes_out, 2000, "a public file costs its reader nothing");
     // The owner's own reads, in part too.
     let mine = read(&format!("/block/{}", cid(&leaves[1])), "bytes=100-199", &alice);
     assert_eq!((mine.status, header(&mine, "Content-Range").as_deref()), (206, Some("bytes 100-199/2000")));
-    assert_eq!(stats(&alice).bytes_out, 100);
+    assert_eq!(stats(&alice).bytes_out, 1100);
 
-    // ---- THE MONTH'S ALLOWANCE: reads stop with a word a client shows; storing and the statement do not
-    let limit = read_so_far + 100;
-    assert_eq!(ask(&chain, "x-files.\0", "POST", "/config", format!(r#"{{"account":"hosta","transfer":{limit}}}"#).into_bytes(), &[]).status, 200);
-    assert_eq!(stats(&alice).transfer, limit);
+    // ---- WHAT BOUNDS IT: what the account paid in advance (none here: deposits are not built) plus what the
+    // host lets an account run up, `credit_limit` IN THE HOST'S LISTING ON CHAIN. At a price of one unit a byte
+    // moved, the month's charge is the bytes moved (stored, read, read by others from her public files).
+    const UNIT_A_BYTE: u64 = wire::GB as u64;
+    let was = stats(&alice);
+    assert_eq!((was.credit_limit, was.balance, was.charge), (4, None, 0), "at 2 a gigabyte, nothing yet");
+    let used = was.bytes_in + was.bytes_out + was.public_out;
+    hosts::Wrapper::push_from(&chain, HOSTA).register(1, UNIT_A_BYTE, 0, used).get().unwrap();
+    chain.start_block();
+    let now_is = stats(&alice);
+    assert_eq!((now_is.charge, now_is.credit_limit), (used, used));
+    assert_eq!(read(&at, "bytes=0-0", &[]).status, 206, "at the limit, not over it");
     let refused = read(&at, "bytes=0-", &[]);
     assert_eq!((refused.status, header(&refused, "X-Files-State").as_deref()), (429, Some(wire::state::OVER_ALLOWANCE)), "{}", says(&refused));
+    // The answer says what was used and what the host allows (no balance: this node reads no deposits).
+    assert_eq!((header(&refused, "X-Files-Charge"), header(&refused, "X-Files-Grace"), header(&refused, "X-Files-Balance")), (Some((used + 1).to_string()), Some(used.to_string()), None));
     assert_eq!(read(&format!("/block/{}", cid(&leaves[1])), "", &alice).status, 429);
-    assert_eq!(stats(&alice).public_out, read_so_far, "a refused read is not counted");
-    // Bob has moved less: he still reads her public file, in his own count.
+    assert_eq!(read(&at, "bytes=0-", &bob).status, 429, "signed in or not: a public file is its owner's to pay");
+    assert_eq!(stats(&alice).public_out, read_so_far + 2000 + 1, "a refused read is not counted");
+    // ---- THE NODE'S ADMINISTRATOR SETS WHAT ONE ACCOUNT MAY RUN UP: more, less, nothing, or no limit at all
+    let grace = |body: &str| -> serde_json::Value { serde_json::from_slice(&ask(&chain, "x-files.\0", "POST", "/grace", body.as_bytes().to_vec(), &[]).body).unwrap() };
+    let outsider = chain.http(&HttpRequest { host: AT.into(), method: "POST".into(), target: "/grace".to_string().into(), contentType: "application/json".into(), headers: vec![HttpHeader::new("Forwarded", "for=203.0.113.9")], body: br#"{"account":"alice","unlimited":true}"#.to_vec().into() }).unwrap();
+    assert_ne!(outsider.status, 200, "only the node's administrator");
+    assert_eq!(read(&at, "bytes=0-0", &[]).status, 429);
+    // Raised: she reads again, and her numbers say the figure in force.
+    let listed = grace(&format!(r#"{{"account":"alice","grace":{}}}"#, used + 10));
+    assert_eq!((listed["default"].as_u64(), listed["accounts"][0]["account"].as_str(), listed["accounts"][0]["grace"].as_u64()), (Some(used), Some("alice"), Some(used + 10)));
+    assert_eq!((stats(&alice).grace, stats(&alice).credit_limit, stats(&alice).unlimited), (Some(used + 10), used, None));
+    assert_eq!(read(&at, "bytes=0-0", &[]).status, 206);
+    // Lowered to nothing: refused, with that figure.
+    grace(r#"{"account":"alice","grace":0}"#);
+    let refused = read(&at, "bytes=0-0", &[]);
+    assert_eq!((refused.status, header(&refused, "X-Files-Grace").as_deref()), (429, Some("0")));
+    // Bob is not hers to stop: the host's own figure holds for him.
+    assert_eq!(stats(&bob).grace, Some(used));
+    // No limit: never refused; still counted, and the statement says so.
+    grace(r#"{"account":"alice","unlimited":true}"#);
+    let before = stats(&alice).public_out;
+    assert_eq!(read(&at, "bytes=0-", &[]).status, 206);
+    assert_eq!((stats(&alice).public_out, stats(&alice).unlimited), (before + 1000, Some(true)));
+    let carried: wire::SignedStatement = psio::from_pssz(&ask(&chain, AT, "GET", "/statement", vec![], &alice).body).unwrap();
+    assert_eq!(wire::check_statement(&carried, "hosta", DOMAIN, "alice", APP, &key), Ok(()));
+    assert_eq!((carried.statement.unlimited, carried.statement.public_out), (Some(true), before + 1000));
+    assert_eq!(ask(&chain, "x-files.\0", "POST", "/grace", br#"{"account":"alice","grace":5,"unlimited":true}"#.to_vec(), &[]).status, 400);
+    // Cleared: the host's own figure again.
+    assert_eq!(grace(r#"{"account":"alice"}"#)["accounts"].as_array().map(Vec::len), Some(0));
+    assert_eq!((stats(&alice).grace, stats(&alice).unlimited), (Some(used), None));
+    assert_eq!(read(&at, "bytes=0-0", &[]).status, 429);
+    // What bob pays for himself he still reads: he has used less.
+    assert_eq!(permit(vec![file_id.clone()], SIGNED_IN, &[], &alice), 1);
     assert_eq!(read(&at, "bytes=0-", &bob).status, 206);
+    assert_eq!(permit(vec![file_id.clone()], PUBLIC, &[], &alice), 1);
+    // Nothing is deleted, and storing, permissions and the statement do not stop.
     assert_eq!(ask(&chain, AT, "POST", &format!("/block/{}", cid(b"more")), b"more".to_vec(), &alice).status, 201);
-    assert_eq!(ask(&chain, "x-files.\0", "POST", "/config", br#"{"account":"hosta","transfer":0}"#.to_vec(), &[]).status, 200);
-    assert_eq!(read(&at, "bytes=0-99", &[]).status, 206, "0: no limit");
+    assert_eq!(ask(&chain, AT, "GET", "/statement", vec![], &alice).status, 200);
+    // The host raises what it allows, in its listing: she reads again.
+    hosts::Wrapper::push_from(&chain, HOSTA).register(1, 2, 3_000, 4).get().unwrap();
+    chain.start_block();
+    assert_eq!(read(&at, "bytes=0-99", &[]).status, 206);
 
-    // ---- TAKEN BACK
-    assert_eq!(publish(all.clone(), false, &alice), 4);
-    assert_eq!(read(&at, "bytes=0-", &[]).status, 404);
+    // ---- TAKEN BACK: the owner alone again, as a block is when stored
+    assert_eq!(permit(all.clone(), LIST, &[], &alice), 4);
+    assert_eq!(read(&at, "bytes=0-", &[]).status, 401);
     assert_eq!(read(&leaf_at(0), "", &bob).status, 404);
+    let list: wire::BlockList = psio::from_pssz(&ask(&chain, AT, "GET", "/blocks", vec![], &alice).body).unwrap();
+    assert!(list.blocks.iter().all(|b| b.read == LIST));
 
     // ---- THE RELAY: none until the node's owner says where it is
     let none = ask(&chain, AT, "GET", "/ice", vec![], &alice);
@@ -553,6 +634,7 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
     assert!(!s.closed);
     assert_eq!((s.bytes, s.blocks, s.bytes_in, s.bytes_out, s.public_out, s.relay_bytes), (now_stats.bytes, now_stats.blocks, now_stats.bytes_in, now_stats.bytes_out, now_stats.public_out, 5000));
     assert_eq!((s.storage_price, s.net_price, s.cpu_price), (3_000, 2, 1), "the prices of the host's row on chain");
+    assert_eq!((s.grace, s.balance), (Some(4), None), "what the host lets an account run up; no deposit is read");
     assert!(s.block > 0);
     // Bob's statement is not hers, and hers does not pass as his.
     let his: wire::SignedStatement = psio::from_pssz(&ask(&chain, AT, "GET", "/statement", vec![], &bob).body).unwrap();

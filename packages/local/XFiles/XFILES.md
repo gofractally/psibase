@@ -66,10 +66,12 @@ preflight) before each.
 Three rules keep v1 itself open:
 
 1. **`/v1/whoami` lists `features`** (`xfiles_wire::feature`): `blocks`,
-   `roots`, `public`, `range`, `allowance`, `statement`, and `ice` where the
-   owner configured a relay. A client uses a door only if its word is
+   `roots`, `permissions`, `range`, `allowance`, `statement`, and `ice`
+   where the owner configured a relay. A client uses a door only if its word is
    listed. New doors come with new words; a word is never reused. Reserved
-   and not served: `receipts`, `mirror`, `host-keys`, `charge`.
+   and not served: `receipts`, `mirror`, `host-keys`, `charge`, `ticket`,
+   `sealed-readers`, `trial`, `sponsored` (each said where it belongs
+   below).
 2. **A record grows only by optional fields at its end** (pssz: an older
    reader skips what it does not know; a newer reader finds what is missing
    absent). Tested in `wire/src/tests.rs`,
@@ -127,7 +129,10 @@ same step** (a statement seen twice is refused the second time).
 | `catching-up` | the node's head block is more than `MAX_LAG_MS` (60 s) older than the node's own clock: it cannot vouch for what the chain says now | "This host is catching up with the network. Try again shortly." |
 | `not-set-up` | the node's owner has not said which host account it is | "This host is not set up yet." |
 | `no-chain` | the node has no chain | the same |
-| `over-allowance` (429) | the account has moved as much this month as this host moves for one account | "You have used this month's transfer at this host." |
+| `over-allowance` (429) | what the account used this month costs more than it paid in advance plus what this host lets an account run up; the answer says the figures (`X-Files-Charge`, `X-Files-Grace`, and `X-Files-Balance` where the node reads deposits) | "You have used what this host allows before paying. Nothing is deleted." |
+| `sign-in` (401, the read door) | the file is not one anyone may read, and no session was sent | "Sign in at this host to read this." |
+| `not-listed` (404, the read door) | there is no file of that id that this signed-in reader may read (not there, or not for them: answered alike) | "This file is not shared with you." |
+| `unknown-feature` (400) | the request uses something of a later version (`?t=` at the read door) | (a client that sent it falls back) |
 | `too-often` (429) | relay credentials asked for more than 30 times in an hour | (nothing: the last ones are still good) |
 | `no-relay` (404) | `GET /ice` at a host that runs no relay | (nothing: a host without a relay is a host) |
 
@@ -146,16 +151,16 @@ Everything below is about the session's own (account, app) and nothing else.
 | | |
 |---|---|
 | `POST /block/<cid>` | the block's bytes → 201 stored, 200 stored already, 400 the bytes are not the id's, 413 over 1 MiB, 507 over the account's quota. |
-| `GET /block/<cid>` | → the bytes, if this account stored it here; else 404. With `Range: bytes=a-b`, those bytes (206). 429 `over-allowance` when the month's transfer is used. (The node sends the file itself.) |
+| `GET /block/<cid>` | → the bytes, if this account stored it here; else 404. With `Range: bytes=a-b`, those bytes (206). 429 `over-allowance` when nothing is left (below). (The node sends the file itself.) |
 | `POST /delete/<cid>` | → 200, or 404. The file goes when no account keeps it. |
-| `GET /blocks[?after=<cid>]` | → `BlockList { blocks: [{ cid, size, public }], more }`, 1,000 at a time. |
-| `POST /publish` | `Publish { cids, public }` → `Published { blocks }`: marks blocks of the account's as readable by anyone, or as its own again. |
+| `GET /blocks[?after=<cid>]` | → `BlockList { blocks: [{ cid, size, read }], more }`, 1,000 at a time. |
+| `POST /permission` | `Permit { cids, read, readers }` → `Permitted { blocks }`: who may read these files of the account's from now on (below). |
 | `GET /statement[?period=YYYYMM]` | → `SignedStatement` (below). |
 | `GET /statements` | → `Periods { periods }`: the months a statement can be asked for. |
 | `GET /ice` | → `Ice { urls, username, credential, expires_ms, refresh_ms }` (below); 404 `no-relay` where the host runs none. |
 | `GET /root` | → the stored `RootAck`, or 404. |
 | `POST /root` | `RootUpdate { root, signature }` → `RootAck`; 409 if it is not the next. |
-| `GET /stats` | → `Stats { account, app, bytes, blocks, files, root, storage_price, net_price, cpu_price, credit_limit, period, bytes_in, bytes_out, requests, byte_ms, block, quota, transfer, public_out, relay_bytes }`. Prices are the host's row on chain; `storage_price` is per GB for thirty days. Not signed: for showing. The signed word is the statement. |
+| `GET /stats` | → `Stats { account, app, bytes, blocks, files, root, storage_price, net_price, cpu_price, credit_limit, period, bytes_in, bytes_out, requests, byte_ms, block, quota, charge, public_out, relay_bytes, balance }`. What is left before reads stop is `balance + credit_limit - charge`. Prices are the host's row on chain; `storage_price` is per GB for thirty days. Not signed: for showing. The signed word is the statement. |
 
 ### Large files: in pieces, resumed, and read in part
 
@@ -167,55 +172,105 @@ between requests. **Reading in part**: every read takes `Range`; a sealed
 file is read part by part by its client (a part is one block: the client
 asks for the blocks its range falls in and opens those).
 
-### Public files: read by anyone, no sign-in
+### Who may read a file: three levels, set by its owner
 
-A block the account marked public (`POST /publish`) is read at
+Every block an account keeps here has a read permission, one of three
+(`xfiles_wire::read`; the numbers are stored and sent and do not change):
 
-`GET /pub/<account>/<app>/<content id>[?type=<content type>]`
+| level | who reads | who pays for a read by somebody else |
+|---|---|---|
+| 1 `PUBLIC` | anyone, with no sign-in | **the owner** (`public_out`), whether the reader is signed in or not. Marking a file public is accepting that charge. |
+| 2 `SIGNED_IN` | anyone signed in at this host, in any app | the reader (`bytes_out`) |
+| 3 `LIST` | the owner, and the accounts on the file's list, signed in **in the file's app** | the reader (`bytes_out`) |
+
+**Every block is stored at level 3 with an empty list: the owner alone.**
+That is what a sealed file is and stays. The owner changes it, and changes
+it back, with `POST /permission`: `Permit { cids, read, readers }` (up to
+1,000 ids; `readers` only at level 3, at most 64 accounts, the whole list
+each time, replacing the one before; the owner need not be on it).
+
+*That the reader pays at levels 2 and 3 is our reading of the rule ("there
+is a user, so the user is billed"). It is decided in one line,
+`xfiles_wire::read::reader_pays`.*
+
+**A page that lets a person mark a file public says, at that moment:
+"Anyone can read this, and you pay for their reads."**
+
+They are read at
+
+`GET /read/<account>/<app>/<content id>[?type=<content type>]`
+
+with the reader's session (`Authorization`) or, for a public file, with
+nothing.
 
 - a **raw** id: that block (whole, or the `Range` asked for);
 - a **file's** id (the dag-pb top block of `unixfs-v1-2025`, up to 1,024
-  blocks, 1 GiB): the bytes of the file. Every block it names must be public
-  too, or 404. `Range: bytes=a-b` is answered with 206 and the bytes from
-  `a` **as far as the block they begin in goes**; the reader asks again from
-  where that ended, as a media player does by itself. A file of several
-  blocks asked for with no `Range` is answered 400 with `X-Files-Size` (see
-  "What the node itself limits").
+  blocks, 1 GiB): the bytes of the file. **The file's permission is its top
+  block's**: its parts are the owner's own blocks, read through the file,
+  and need no permission of their own (by their own ids they are read as
+  their own permission says). `Range: bytes=a-b` is answered with 206 and
+  the bytes from `a` **as far as the block they begin in goes**; the reader
+  asks again from where that ended, as a media player does by itself. A
+  file of several blocks asked for with no `Range` is answered 400 with
+  `X-Files-Size` (see "What the node itself limits").
 - `type` may be one of a short list of media types (video, audio, images,
   `text/plain`, `text/vtt`, pdf); anything else, and the default, is
   `application/octet-stream`. Never `text/html`, never a script or a
   stylesheet. Every answer carries `X-Content-Type-Options: nosniff`,
-  `Content-Security-Policy: sandbox; default-src 'none'` and
-  `Cross-Origin-Resource-Policy: cross-origin`: whatever the bytes are, a
-  browser shows them and never runs them, on any page.
+  `Content-Security-Policy: sandbox; default-src 'none'`,
+  `Cross-Origin-Resource-Policy: cross-origin` and `Referrer-Policy:
+  no-referrer`: whatever the bytes are, a browser shows them and never runs
+  them, on any page. `Cache-Control` is `public` only for a public file.
+- **Refused**: no session and the file is not public → 401 `sign-in`;
+  signed in and not allowed → 404 `not-listed`. A file that is not there is
+  answered exactly as one the reader may not read, so this door tells
+  nobody what an account keeps. The owner of a public file has nothing
+  left → 429 `over-allowance`, for every reader: that is the owner's
+  exposure and the owner's to mend.
 
-Public means **stored unsealed and readable by anyone who has the id**.
-There is no list of an account's public files at the host: an app publishes
-ids where it wants them found.
+**What levels 2 and 3 are in v1: kept unsealed and guarded by the host.**
+The host can read such a file, as it can a public one; it answers it only
+to who the owner said. A page refuses to open a SEALED file to anybody
+else (they could not open it). Sealing a file to each listed reader (its
+content key boxed to each reader's own key, with `seal_keys`) needs nothing
+new from the host, only from clients, and is reserved as `sealed-readers`.
 
-### What is counted, for whom, and the month's allowance
+**Playing a file that is not public in a plain `<video src>`** needs the
+reader's session, which a `src` cannot carry. Until the reserved `ticket`
+(a signed-in reader's own short-lived address for one file; `?t=` at this
+door is refused as `unknown-feature` today) a page reads such a file with
+its own requests (`HostStore.readOf`) and hands the bytes to the player. A
+public file plays from its address as it is.
+
+There is no list of an account's readable files at the host: an app
+publishes ids where it wants them found.
+
+### What is counted, for whom, and what bounds it
 
 For each (account, app) and calendar month (UTC): `bytes_in` (what it
-stored), `bytes_out` (what it read, with its own session), `public_out`,
-`relay_bytes`, `requests`, and storage as byte-milliseconds.
+stored), `bytes_out` (what it read: its own files, and others' at levels 2
+and 3), `public_out` (what anybody else read of its public files),
+`relay_bytes`, `requests`, and storage as byte-milliseconds. The month's
+`charge` is those at the host's prices on chain (`charge_of`, below).
 
-**Who is counted for a public read**: a reader who sends a session of their
-own (`Authorization`) is — in the reader's `bytes_out`, against the reader's
-allowance. A reader with no session is nobody the host knows, so the read is
-counted to the account whose file it is (`public_out`), against that
-account's allowance. An app that wants its viewers to carry the traffic (a
-video page) has them open a session at the host and read with it; the same
-door serves both.
+**There is one bound, and it is money**: what the account has paid this
+host in advance (`balance`) plus what the host lets any account run up
+before paying, **`credit_limit` in the host's own listing on chain**: one
+figure of the host's, stated where everyone reads it; the node's owner has
+no second setting for it. While `charge > balance + credit_limit`, reads
+(the account's own, and everybody's of its public files) and relay
+credentials are refused with 429 `over-allowance`, carrying the figures.
+Storing (within `quota`), deleting, root updates, permissions and
+statements are never refused for it, and **nothing is ever deleted for
+it**. This is also what bounds what a public file can cost its owner:
+there is no separate cap.
 
-**The allowance**: beside `quota` (bytes kept) the node's owner sets
-`transfer` (bytes moved in a month for one account in one app:
-`bytes_out + public_out + relay_bytes`; 10 GiB if never set; 0 for no
-limit). When it is used, reads and relay credentials are refused with 429
-and `X-Files-State: over-allowance`, until the month ends or the owner
-raises it. Storing, deleting, root updates and statements are never refused
-for it, and **nothing is ever deleted for it**. These two numbers are the
-free allowance of v1; an allowance per account (for one who paid) is what
-the reserved `charge` feature adds.
+**Deposits are on chain and not built** (`Hosts/DESIGN.md`, part A): this
+version reads none, says `balance` as absent, and so gives every account
+the host's `credit_limit` afresh each month. `Stats.balance` and
+`Statement.{grace, balance}` are in the records now, so that a node that
+reads deposits changes no record. A host whose prices are zero never
+refuses for this; its `quota` still holds.
 
 ### The statement: the host's signed word on a month
 
@@ -225,7 +280,8 @@ other signatures).
 `Statement { host, domain, account, app, period, closed, time_ms, bytes,
 blocks, byte_ms, bytes_in, bytes_out, public_out, relay_bytes, requests,
 storage_price, net_price, cpu_price, block, charge, root_sequence,
-root_hash }`.
+root_hash, grace, balance }` (`grace`: the host's `credit_limit` at
+`block`; `balance`: absent until a node reads deposits).
 
 - The present month is made when asked (`closed: false`). A month that is
   over is written down once, when the account's row is next touched after
@@ -269,7 +325,7 @@ without this door.
   allocations need a fresh one). The relay checks it with the same secret
   and needs no list of accounts and nothing from the chain.
 - At most 30 credentials an hour for one account in one app (429
-  `too-often`); none when the month's transfer is used (429
+  `too-often`); none when the account has nothing left (429
   `over-allowance`).
 - What the relay carried is counted into the account's `relay_bytes` by
   `POST /relay-usage` (the node's owner's door): one entry for each relay
@@ -314,11 +370,11 @@ secret), and naming another account gains nothing without that account's
 ### The node's owner
 
 `POST /config {"account": "<host account>", "quota": <bytes kept per account
-and app; 1 GiB if never set>, "transfer": <bytes moved per account and app in
-a month; 10 GiB if never set, 0: no limit>, "relay": {"urls": ["stun:…",
+and app; 1 GiB if never set>, "relay": {"urls": ["stun:…",
 "turn:…", "turns:…"], "secret": "<the relay's shared secret>"}}` (all but
 `account` optional; `"relay": {"urls": []}` ends the relay) → `{account, key,
-quota, transfer, relay}`; `GET /config` the same. No door answers the relay's
+quota, relay}`; `GET /config` the same. (What an account may use before
+paying is not set here: it is `credit_limit` in the host's listing.) No door answers the relay's
 secret.
 
 `POST /relay-usage {"entries": [{"id", "username", "bytes"}]}` →
@@ -382,9 +438,9 @@ version lists several.
   v1 holds some thousands of files per host (a 36-byte id for each MiB of
   each file, plus about 200 bytes a file): past that the client says so. A
   tree of several blocks is not built.
-- "Public" for a file at a host means stored unsealed: the host can read it.
-  It is served to others only once the account marks its blocks public
-  (`POST /publish`).
+- A file that anybody but its owner reads (any of the three levels) is
+  stored unsealed: the host can read it. It is served to others only once
+  its owner says who (`POST /permission`).
 
 Two copies of a file are known to be the same by the content id of the plain
 bytes, which the client computes and checks after every copy; a host cannot
@@ -435,20 +491,24 @@ measured bytes, its signature), and usage as byte-milliseconds in the month.
 shapes a door: **a local service's answer can hand the node one stretch of
 one stored file** (`X-Psibase-Send-File: <file>;<offset>;<length>`), and
 each block is its own file. So one answer carries the bytes of one block:
-a ranged read ends at its block's end, and a public file of several blocks
+a ranged read ends at its block's end, and a file of several blocks
 is not sent whole in one plain `GET`. Players and this library read by
 ranges, so nothing here waits for it. If the node later takes a list of
-stretches, `GET /pub/…` with no `Range` answers 200 with the whole file and
+stretches, `GET /read/…` with no `Range` answers 200 with the whole file and
 nothing else changes: it is the same door.
 
 ## Not built
 
-Charging and balances (`charge`); receipts and settlement (`receipts`);
+Deposits, balances and charging (`charge`); a reader's address for a plain
+`src` (`ticket`); a file sealed to each of its readers (`sealed-readers`); a
+host giving bytes away to readers who are not signed in (`trial`,
+`sponsored`: today a file anyone reads is always its owner's to pay);
+receipts and settlement (`receipts`);
 several keys per host (`host-keys`); a host keeping a copy of another's
 blocks (`mirror`); several nodes of one host sharing a store; removal of an
 account's data after it stops paying; garbage collection of blocks no root
 reaches (the client deletes what it replaces); files of more than 1,024
-blocks through the public door (they are read block by block); measuring
+blocks through the read door (they are read block by block); measuring
 the time a request takes (`cpu_price`).
 
 ## Trying it

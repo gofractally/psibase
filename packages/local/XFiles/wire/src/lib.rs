@@ -29,11 +29,14 @@ pub mod feature {
     pub const BLOCKS: &str = "blocks";
     /// Countersigned root updates.
     pub const ROOTS: &str = "roots";
-    /// Blocks and files marked public, read by anyone.
-    pub const PUBLIC: &str = "public";
+    /// Who may read each file, set by its owner: anyone, anyone signed
+    /// in, or the accounts on a list (`read`, `POST /v1/permission`,
+    /// `GET /v1/read/...`).
+    pub const PERMISSIONS: &str = "permissions";
     /// `Range` on every read.
     pub const RANGE: &str = "range";
-    /// A monthly transfer allowance beside the storage quota.
+    /// Reads stop when the month's charge passes what the account paid in
+    /// advance plus the host's `credit_limit`.
     pub const ALLOWANCE: &str = "allowance";
     /// Signed statements of use, month by month.
     pub const STATEMENT: &str = "statement";
@@ -44,7 +47,11 @@ pub mod feature {
     /// receipts over root updates, settlement), `mirror` (a host keeping a
     /// copy of another host's blocks), `host-keys` (several keys for one
     /// host), `charge` (refusal by prepaid balance).
-    pub const RESERVED: &[&str] = &["receipts", "mirror", "host-keys", "charge"];
+    /// Also reserved: `ticket` (a signed-in reader's short-lived address
+    /// for one file, so that a plain `src` plays it), `sealed-readers` (a sealed file's key boxed to each listed reader),
+    /// `trial` and `sponsored` (a host giving bytes away to readers who
+    /// are not signed in).
+    pub const RESERVED: &[&str] = &["receipts", "mirror", "host-keys", "charge", "ticket", "sealed-readers", "trial", "sponsored"];
 }
 /// What begins the bytes a host signs under a statement of use.
 pub const STATEMENT_TAG: &[u8] = b"psibase/x-files/statement/v1";
@@ -86,11 +93,26 @@ pub mod state {
     /// Its owner has not said which host account it is.
     pub const NOT_SET_UP: &str = "not-set-up";
     pub const NO_CHAIN: &str = "no-chain";
-    /// 429: the account has moved more this month than this host lets one
-    /// account move (reads, public reads, relay).
+    /// 429: what the account has used this month costs more than it has
+    /// paid in advance plus what this host lets an account run up
+    /// (`credit_limit` in its listing). Reads and relay credentials stop;
+    /// nothing is deleted. The answer says the three figures
+    /// (`X-Files-Charge`, `X-Files-Grace`, `X-Files-Balance`).
     pub const OVER_ALLOWANCE: &str = "over-allowance";
     /// 429: asked too often (credentials for the relay).
     pub const TOO_OFTEN: &str = "too-often";
+    /// 401 at `/v1/read/...`: the file is not one anyone may read, and no
+    /// session was sent. (Also what is answered for a file that is not
+    /// there: who is not signed in learns nothing about what an account
+    /// keeps.)
+    pub const SIGN_IN: &str = "sign-in";
+    /// 404 at `/v1/read/...`, to a signed-in reader: there is no file of
+    /// that id there that this reader may read (not on its list, or not
+    /// there at all: the two are answered alike).
+    pub const NOT_LISTED: &str = "not-listed";
+    /// 400: the request uses something of a later version (`?t=` at
+    /// `/v1/read/...`) that this node does not serve.
+    pub const UNKNOWN_FEATURE: &str = "unknown-feature";
     /// 404 at `/v1/ice`: this host runs no relay.
     pub const NO_RELAY: &str = "no-relay";
 }
@@ -300,15 +322,27 @@ pub struct Stats {
     pub block: u32,
     /// The most bytes the host keeps for one account in one app.
     pub quota: u64,
-    /// The most bytes the host moves for one account in one app in a
-    /// month: `bytes_out + public_out + relay_bytes`. 0: no limit.
-    pub transfer: u64,
-    /// Bytes of this account's PUBLIC blocks read this period by readers
-    /// who did not sign in (a reader who did is counted in the reader's
-    /// own `bytes_out`).
+    /// What this period costs so far at the prices above (`charge`).
+    /// WHAT IS LEFT is `balance + credit_limit - charge`: when nothing is,
+    /// reads and relay credentials are refused (`over-allowance`) and
+    /// nothing is deleted.
+    pub charge: u64,
+    /// Bytes of this account's PUBLIC files read this period by anybody
+    /// else, signed in or not: the account pays for them.
     pub public_out: u64,
     /// Bytes the host's relay carried for this account this period.
     pub relay_bytes: u64,
+    /// What the account has paid this host in advance and not yet used.
+    /// None: this node does not read deposits (the part on chain is not
+    /// built): the account has the host's `credit_limit` and no more.
+    pub balance: Option<u64>,
+    /// What THIS account may run up before it must have paid: the host's
+    /// `credit_limit`, or the figure the node's administrator set for this
+    /// account (higher, lower, or 0).
+    pub grace: Option<u64>,
+    /// The node's administrator carries this account: it is never refused
+    /// for what it has used. It is metered and has statements all the same.
+    pub unlimited: Option<bool>,
 }
 
 /// `GET /v1/statement[?period=<year * 100 + month>]`: what an account
@@ -357,6 +391,15 @@ pub struct Statement {
     pub root_sequence: u64,
     /// `sha256(pssz(that Root))`.
     pub root_hash: Vec<u8>,
+    /// What the host lets THIS account run up before it must have paid:
+    /// its `credit_limit` on chain at `block`, or the figure its
+    /// administrator set for this account.
+    pub grace: Option<u64>,
+    /// What the account had paid in advance and not used, when the
+    /// statement was made. None: see `Stats.balance`.
+    pub balance: Option<u64>,
+    /// See `Stats.unlimited`.
+    pub unlimited: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -453,9 +496,14 @@ pub const PRICE_MONTH_MS: u128 = 30 * 86_400_000;
 /// relay). `cpu_price` (per second of handling) is in the statement and
 /// NOT charged in v1: this version does not measure that time.
 pub fn charge_of(statement: &Statement) -> u64 {
-    let storage = statement.byte_ms.saturating_mul(statement.storage_price as u128) / (GB * PRICE_MONTH_MS);
     let moved = statement.bytes_in as u128 + statement.bytes_out as u128 + statement.public_out as u128 + statement.relay_bytes as u128;
-    let transfer = moved.saturating_mul(statement.net_price as u128) / GB;
+    charge(statement.byte_ms, moved, statement.storage_price, statement.net_price)
+}
+
+/// The same, from the numbers: byte-milliseconds kept and bytes moved.
+pub fn charge(byte_ms: u128, moved: u128, storage_price: u64, net_price: u64) -> u64 {
+    let storage = byte_ms.saturating_mul(storage_price as u128) / (GB * PRICE_MONTH_MS);
+    let transfer = moved.saturating_mul(net_price as u128) / GB;
     u64::try_from(storage.saturating_add(transfer)).unwrap_or(u64::MAX)
 }
 
@@ -481,16 +529,53 @@ pub fn check_statement(signed: &SignedStatement, host: &str, domain: &str, accou
     Ok(())
 }
 
-/// `POST /v1/publish`: marks blocks of the account's as public (anyone
-/// may read them at `/v1/pub/...`) or as its own again.
+/// WHO MAY READ A FILE, one of three levels, set by the account that keeps
+/// it (`POST /v1/permission`) and changed by it at any time. The numbers
+/// are stored and sent: they do not change.
+pub mod read {
+    /// ANYONE, with no sign-in. THE OWNER PAYS for every read by somebody
+    /// else: marking a file public is accepting that charge
+    /// (`public_out`, the owner's allowance).
+    pub const PUBLIC: u8 = 1;
+    /// Anyone signed in at this host, in any app. The reader pays.
+    pub const SIGNED_IN: u8 = 2;
+    /// The accounts on the file's list, signed in in the file's app; the
+    /// owner always. With an empty list (what every block is when stored):
+    /// the owner alone. The reader pays.
+    pub const LIST: u8 = 3;
+    /// The most accounts on one file's list.
+    pub const MAX_READERS: usize = 64;
+
+    pub fn known(level: u8) -> bool {
+        (PUBLIC..=LIST).contains(&level)
+    }
+    /// WHO PAYS for a read by somebody other than the owner: the reader
+    /// (who is known), except of a public file. THE ONE PLACE THIS IS
+    /// DECIDED: were readers of listed or signed-in files to be the
+    /// owner's charge too, it is this line.
+    pub fn reader_pays(level: u8) -> bool {
+        level != PUBLIC
+    }
+}
+
+/// `POST /v1/permission`: who may read these files of the account's (each
+/// by its top block's id, or a single block by its own), from now on.
+/// A file read by its top block is governed by THAT block's permission;
+/// its parts need none of their own (and by their own ids are read as
+/// their own permission says: the owner alone, unless set).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Publish {
+pub struct Permit {
     /// Content ids (36 bytes each), at most `LIST_PAGE`.
     pub cids: Vec<Vec<u8>>,
-    pub public: bool,
+    /// `read::PUBLIC`, `read::SIGNED_IN` or `read::LIST`.
+    pub read: u8,
+    /// For `read::LIST`: the accounts that may read, beside the owner
+    /// (at most `read::MAX_READERS`; the whole list, replacing the one
+    /// before). Empty otherwise.
+    pub readers: Vec<String>,
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Published {
+pub struct Permitted {
     /// How many of them are the account's and are now as asked.
     pub blocks: u32,
 }
@@ -649,8 +734,8 @@ pub struct BlockRef {
     /// The content id (36 bytes).
     pub cid: Vec<u8>,
     pub size: u32,
-    /// Anyone may read it (`/v1/pub/...`).
-    pub public: bool,
+    /// Who may read it (`read::…`).
+    pub read: u8,
 }
 
 /// `GET /blocks`.

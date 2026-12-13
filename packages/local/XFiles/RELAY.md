@@ -1,12 +1,21 @@
 # A host's relay (STUN/TURN) beside the node
 
-**UNTESTED.** No relay was installed where this was written, so nothing
-below has run: not the configuration, not the script. The option names are
-coturn's as its documentation gives them, written from memory; check each
-against the `turnserver` you install (`turnserver --help`, its
-`turnserver.conf` sample) before relying on it. What IS tested is the node's
-side: `GET /v1/ice` and `POST /relay-usage` of `x-files` (`XFILES.md`, "The
-relay"; `service/src/tests.rs`, `public_files_statements_and_the_relay`).
+**TESTED ON ONE MACHINE, ON LOOPBACK (coturn 4.19.2, 2026-12-13); NOT
+TESTED on a public address, with TLS, or through a firewall.** What ran:
+the node's credential (`/v1/ice`) accepted by the relay; a forged and an
+ended credential refused (401); two peers in a headless Chromium connected
+ONLY through the relay (`iceTransportPolicy: "relay"`, both ends `relay`
+candidates) carrying 2 MiB compared byte for byte; `relay-usage.sh` (beside
+this file) reading the relay's real log and the bytes appearing once in the
+account's signed statement; no credential for an account with nothing
+left. The TEST configuration differed from the one recommended below in
+exactly three things, because both test peers were on the same machine: it
+listened and relayed on 127.0.0.1 only, had no TLS, and had
+`allow-loopback-peers`, **which a real relay must never have**. So the
+`denied-peer-ip` list below, TLS (`turns:`), `external-ip` and the
+firewall's port range are written from coturn's own `--help` of that
+version and have NOT run. Option names were checked against
+`turnserver --help` of 4.19.2; check them against yours.
 
 A relay is optional. A host without one is a host like any other, and a
 person's calls do not depend on any host's relay: `/v1/ice` is one source
@@ -56,7 +65,8 @@ max-port=49999
 
 # NOT AN OPEN RELAY, AND NOT A WAY INTO THE OPERATOR'S OWN NETWORK:
 # refuse to relay to loopback, private, link-local and multicast addresses.
-no-loopback-peers
+# (coturn 4.19 refuses loopback peers unless `allow-loopback-peers` is
+# given: never give it. The 127/8 and ::1 lines below say it again.)
 no-multicast-peers
 denied-peer-ip=0.0.0.0-0.255.255.255
 denied-peer-ip=10.0.0.0-10.255.255.255
@@ -81,8 +91,6 @@ max-bps=3000000
 
 # Nothing but relaying.
 no-cli
-no-tlsv1
-no-tlsv1_1
 fingerprint
 stale-nonce=600
 
@@ -128,53 +136,39 @@ an id once and remembers it for 40 days), `username` is the relay user name
 exactly as the node issued it, `bytes` is what the relay sent plus what it
 received for that session.
 
-coturn writes a line when a session ends, of this kind (**check the exact
-form your version writes**):
+coturn (with `log-file=` and `simple-log`) writes, for each session, lines
+of this form (as 4.19.2 wrote them here):
 
 ```
-<time>: session 001000000000000001: usage: realm=<…>, username=<1797144188:alice.chat>, rp=…, rb=<bytes received>, sp=…, sb=<bytes sent>
+2026-12-13T00:17:45.197-0600 INFO usage: realm=<hostb.localhost>, username=<1797146262:walker.ipfs>, rp=40, rb=21588, sp=40, sb=… (session 017000000000000003)
 ```
 
-A script of this shape, run every few minutes, posts them. It is safe to
-run over the same lines again: an id is counted once.
+**one about every 2,048 packets and one when the session ends, each with
+what was carried since the one before** (not a running total: a 2 MiB
+transfer here made two lines per session whose sum was the transfer). So
+every such line is one entry, and a long call is counted while it goes on.
+The `peer usage:` lines beside them are the other side of the same packets
+and are not counted again.
 
-```sh
-#!/bin/sh
-# relay-usage.sh <turn log> <node socket> <x-files host name>
-# UNTESTED: written without a relay to try it on.
-# Posts each ended relay session in the log to the node, once.
-set -eu
-LOG=$1; SOCKET=$2; HOST=$3
-awk '
-  /session [0-9]+: usage:/ {
-    id = ""; user = ""; rb = 0; sb = 0
-    for (i = 1; i <= NF; i++) {
-      if ($i == "session") { id = $(i + 1); sub(/:$/, "", id) }
-      if ($i ~ /^username=</) { user = $i; sub(/^username=</, "", user); sub(/>,?$/, "", user) }
-      if ($i ~ /^rb=/) { v = $i; sub(/^rb=/, "", v); sub(/,$/, "", v); rb = v + 0 }
-      if ($i ~ /^sb=/) { v = $i; sub(/^sb=/, "", v); sub(/,$/, "", v); sb = v + 0 }
-    }
-    # Only names of the node'"'"'s own making: digits, a colon, account.app.
-    if (id != "" && user ~ /^[0-9]+:[a-z0-9-]+\.[a-z0-9-]+$/)
-      printf "%s{\"id\":\"%s %s\",\"username\":\"%s\",\"bytes\":%d}", (n++ ? "," : ""), FILENAME, id, user, rb + sb
-  }
-  BEGIN { printf "{\"entries\":[" } END { printf "]}" }
-' "$LOG" > "$LOG.report"
-curl -sS --fail --unix-socket "$SOCKET" -H "Host: $HOST" -H 'Content-Type: application/json' \
-  --data-binary @"$LOG.report" http://localhost/relay-usage
-```
+**`relay-usage.sh <turn log> <node socket> <x-files host name>`** (beside
+this file) posts them; run it every few minutes. It is safe to run over the
+same lines again: an entry's id is the line's own time and session, and the
+node counts an id once.
+
+**It counts only sessions the relay let in.** coturn also writes a usage
+line, under the user name the caller CLAIMED, for a session it refused (a
+wrong or ended password: about 236 bytes each, seen here). A script that
+counted those would let anybody add to somebody else's bill by knocking with
+their name; this one takes a session only if the log has its
+`allocation new` line, which the relay writes after the password checked.
 
 Limits of this, to know:
 
-- at most 1,000 entries a post: rotate the log, or split the report;
-- a session's id in the log may be reused after the relay restarts, so the
-  id posted here is the log file's name and the session's number together:
-  rotate the log when the relay restarts;
-- a session that has not ended is not in the log yet: a long call is counted
-  when it ends. coturn can also publish running totals to a redis database;
-  a script reading those could post interim figures under one id only if
-  the node summed differences, which this version does not: use the ended
-  sessions;
+- start a new log file when the relay restarts (its session numbers begin
+  again), and keep a log whole while sessions that began in it are open
+  (the script reads where each session began);
+- what two accounts' ends of one call carry is counted to each of them, for
+  its own end (each end has its own session at the relay);
 - the figures are the relay's own. The account sees them in its statement
   and cannot recompute them (`XFILES.md`, "The statement").
 
@@ -187,5 +181,6 @@ Limits of this, to know:
 - A credential read off somebody's device works until its hour ends, only
   for relaying, only to addresses the configuration above allows, within
   the quotas; what it relays is counted to the account it names.
-- An account is given at most 30 credentials an hour, and none once its
-  month's transfer at the host is used.
+- An account is given at most 30 credentials an hour, and none once what
+  it used this month costs more than it paid in advance plus the host's
+  `credit_limit` (its listing on chain).
