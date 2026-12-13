@@ -78,8 +78,7 @@ pub mod tables {
 
     // (Table 0 was the key directory. It is RETIRED: left out of the schema, its rows deleted by `cleanup`.
     // Its number is not declared again: it could come back only empty, or with the type it had.)
-    #[allow(dead_code)]
-    const RETIRED_TABLES: &[u16] = &[0];
+    pub const RETIRED_TABLES: &[u16] = &[0];
 
     /// The id of the last mail stored: one row.
     #[table(name = "CounterTable", index = 1)]
