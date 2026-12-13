@@ -539,11 +539,7 @@ pub fn run_action(
             // and compiling services taken out. For a pushed transaction
             // that part is charged too, as its own counter (C++
             // `reportSpeculativeCompile`, gofractally/psibase#2256).
-            let mut time = tc.get_billable_time();
-            if budget.is_some() {
-                // (No watchdog was paused for it.)
-                time = time.saturating_sub(tc.unbilled_time());
-            }
+            let time = tc.get_billable_time();
             if row.mode == RunMode::SPECULATIVE {
                 usage.add(
                     if result.is_err() {

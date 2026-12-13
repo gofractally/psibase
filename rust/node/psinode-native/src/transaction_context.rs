@@ -1074,13 +1074,20 @@ impl TransactionContext {
         Ok(())
     }
 
-    /// C++ `getBillableTime`: the watchdog's elapsed time. Without a
-    /// watchdog, the time since the context was made (nothing is paused for
-    /// compiles).
+    /// C++ `getBillableTime`: the watchdog's elapsed time, which is paused
+    /// while a service's module is loaded or compiled. Without a watchdog
+    /// (a thread with a budget has none) it is the time since the context
+    /// was made, less what [`TransactionContext::unbilled`] took: the same
+    /// time on either kind of thread. It is what a service reads as its
+    /// CPU clock, and so what a transaction is charged for.
     pub fn get_billable_time(&self) -> std::time::Duration {
         match &self.imp.watchdog {
             Some(watchdog) => watchdog.elapsed(),
-            None => self.imp.started.elapsed(),
+            None => self
+                .imp
+                .started
+                .elapsed()
+                .saturating_sub(self.imp.unbilled_time.get()),
         }
     }
 
