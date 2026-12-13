@@ -280,3 +280,86 @@ fn asking_to_produce(chain: psibase::Chain) -> Result<(), psibase::Error> {
     assert!(VoteTable::with_service(HOSTS).get_index_pk().get(&(ALICE, PROD)).is_none());
     Ok(())
 }
+
+#[psibase::test_case(packages("Hosts"))]
+fn paid_in_advance(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    use crate::deposits;
+    use psibase::services::token_types::Precision;
+    use psibase::services::tokens::{Address, Wrapper as Tokens};
+    people(&chain);
+    let app = account!("ipfs");
+    let digest = Checksum256::from([7u8; 32]);
+    // (The ledger tells a balance only to its parties.)
+    let own = |who: AccountNumber, token: u32| Tokens::push_from(&chain, who).getBalance(token, who).get().unwrap().value;
+    let held = |token: u32, at: &Address| Tokens::push_from(&chain, BOB).getEscrow(token, at.clone()).get().unwrap().amount.value;
+
+    // A token (carol's), and bob with some of it.
+    let token = Tokens::push_from(&chain, CAROL).create(Precision::new(4).unwrap(), 1_000_000_000.into()).get()?;
+    Tokens::push_from(&chain, CAROL).mint(token, 1_000_000.into(), "".into()).get()?;
+    for who in [ALICE, BOB] {
+        Tokens::push_from(&chain, who).accept(token).get()?;
+        // (What others pay them lands; without this it waits to be taken, as any first payment does.)
+        Tokens::push_from(&chain, who).setState(token, psibase::services::tokens::STATE_ACCEPT).get()?;
+    }
+    Tokens::push_from(&chain, CAROL).transfer(token, Address::own(CAROL), Address::own(BOB), 50_000.into(), "".into(), vec![], 0, 0).get()?;
+    Tokens::push_from(&chain, CAROL).transfer(token, Address::own(CAROL), Address::own(ALICE), 1_000.into(), "".into(), vec![], 0, 0).get()?;
+    Wrapper::push_from(&chain, ALICE).register(1, 2, 3, 4).get()?;
+    let at = deposits::address(HOSTS, BOB, ALICE);
+
+    // NOTHING BEFORE THE TOKEN IS SAID, and only this service's own account says it, once.
+    assert!(error!(Wrapper::push_from(&chain, ALICE).claim(BOB, app, 202612, 1, digest.clone())).contains("not set up"));
+    assert!(Tokens::push_from(&chain, BOB).transfer(token, Address::own(BOB), at.clone(), 10_000.into(), "".into(), vec![], 0, 0).get().is_err(), "no offer yet: no address opens");
+    assert!(error!(Wrapper::push_from(&chain, ALICE).setToken(token)).contains("own account"));
+    Wrapper::push_from(&chain, HOSTS).setToken(token).get()?;
+    assert!(error!(Wrapper::push_from(&chain, HOSTS).setToken(token)).contains("for good"));
+
+    // A DEPOSIT IS THE ACCOUNT'S OWN TRANSFER to its address for that host. Nobody else pays into it, and the
+    // account does not take from it by itself.
+    Tokens::push_from(&chain, BOB).transfer(token, Address::own(BOB), at.clone(), 10_000.into(), "".into(), vec![], 0, 0).get()?;
+    assert_eq!((held(token, &at), own(BOB, token)), (10_000, 40_000));
+    // (A stranger: here the host itself, which has funds. The token's ISSUER may pay into any address of its
+    // token: that is the token's rule, not this service's.)
+    assert!(Tokens::push_from(&chain, ALICE).transfer(token, Address::own(ALICE), at.clone(), 5.into(), "".into(), vec![], 0, 0).get().is_err(), "a stranger's deposit");
+    assert!(Tokens::push_from(&chain, BOB).transfer(token, at.clone(), Address::own(BOB), 5.into(), "".into(), vec![], 0, 0).get().is_err(), "the account takes nothing out by itself");
+    assert!(Tokens::push_from(&chain, ALICE).transfer(token, at.clone(), Address::own(ALICE), 5.into(), "".into(), vec![], 0, 0).get().is_err(), "nor does the host, but by a claim");
+
+    // THE HOST ALONE DRAWS, naming the month and its statement; never beyond what is there.
+    Wrapper::push_from(&chain, ALICE).claim(BOB, app, 202612, 4_000, digest.clone()).get()?;
+    assert_eq!((held(token, &at), own(ALICE, token)), (6_000, 5_000));
+    Wrapper::push_from(&chain, ALICE).claim(BOB, app, 202612, 1_000, Checksum256::from([8u8; 32])).get()?;
+    let month = ClaimTable::with_service(HOSTS).get_index_pk().get(&(ALICE, BOB, app, 202612)).unwrap();
+    assert_eq!((month.amount, month.statement), (5_000, Checksum256::from([8u8; 32])));
+    assert_eq!(ClaimedTable::with_service(HOSTS).get_index_pk().get(&(ALICE, BOB)).unwrap().total, 5_000);
+    assert!(Wrapper::push_from(&chain, ALICE).claim(BOB, app, 202612, 5_001, digest.clone()).get().is_err(), "more than is there");
+    assert_eq!(held(token, &at), 5_000);
+    assert!(error!(Wrapper::push_from(&chain, CAROL).claim(BOB, app, 202612, 1, digest.clone())).contains("not a registered host"));
+    // Another host has no claim on what was paid to this one.
+    Wrapper::push_from(&chain, CAROL).register(1, 2, 3, 4).get()?;
+    assert!(Wrapper::push_from(&chain, CAROL).claim(BOB, app, 202612, 1, digest.clone()).get().is_err());
+    assert!(error!(Wrapper::push_from(&chain, ALICE).claim(BOB, app, 202613, 1, digest.clone())).contains("year * 100 + month"));
+    assert!(error!(Wrapper::push_from(&chain, ALICE).claim(BOB, app, 202612, 0, digest.clone())).contains("nothing to draw"));
+
+    // TAKING IT BACK: by notice, and the host's published wait. Meanwhile the host still draws.
+    assert!(error!(Wrapper::push_from(&chain, BOB).takeBack(ALICE)).contains("give notice first"));
+    assert!(error!(Wrapper::push_from(&chain, ALICE).setNotice(deposits::MAX_NOTICE + 1)).contains("ninety days"));
+    Wrapper::push_from(&chain, ALICE).setNotice(3_600).get()?;
+    Wrapper::push_from(&chain, BOB).giveNotice(ALICE).get()?;
+    assert!(error!(Wrapper::push_from(&chain, BOB).giveNotice(ALICE)).contains("already"));
+    let given = NoticeTable::with_service(HOSTS).get_index_pk().get(&(BOB, ALICE)).unwrap();
+    assert_eq!(given.until - given.given, 3_600);
+    // (A longer wait set afterwards does not hold for a notice already given.)
+    Wrapper::push_from(&chain, ALICE).setNotice(deposits::MAX_NOTICE).get()?;
+    assert!(error!(Wrapper::push_from(&chain, BOB).takeBack(ALICE)).contains("not run out"));
+    Wrapper::push_from(&chain, ALICE).claim(BOB, app, 202701, 1_000, digest.clone()).get()?;
+    chain.start_block_after(MicroSeconds::from_ticks(3_601 * 1_000_000));
+    Wrapper::push_from(&chain, BOB).takeBack(ALICE).get()?;
+    assert_eq!((held(token, &at), own(BOB, token)), (0, 44_000));
+    assert!(NoticeTable::with_service(HOSTS).get_index_pk().get(&(BOB, ALICE)).is_none());
+    // A notice taken back: the deposit stays where it is.
+    Tokens::push_from(&chain, BOB).transfer(token, Address::own(BOB), at.clone(), 2_000.into(), "".into(), vec![], 0, 0).get()?;
+    Wrapper::push_from(&chain, BOB).giveNotice(ALICE).get()?;
+    Wrapper::push_from(&chain, BOB).cancelNotice(ALICE).get()?;
+    assert!(error!(Wrapper::push_from(&chain, BOB).takeBack(ALICE)).contains("give notice first"));
+    assert_eq!(held(token, &at), 2_000);
+    Ok(())
+}

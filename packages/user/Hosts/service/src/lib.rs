@@ -161,6 +161,12 @@ pub mod tables {
         pub about: String,
         /// Seconds: when the account became a host.
         pub since: u32,
+        // (Added later: optional, at the end. The rule for every row that a
+        // node reads by itself.)
+        /// Seconds an account waits, after giving notice, before it takes
+        /// back what it paid this host in advance. Absent:
+        /// `crate::deposits::DEFAULT_NOTICE`.
+        pub notice_secs: Option<u32>,
     }
 
     #[table(name = "DomainTable", index = 1)]
@@ -280,6 +286,115 @@ pub mod tables {
             (self.host, self.producer)
         }
     }
+
+    /// The token deposits are in: the network's. Set once by this
+    /// service's own account.
+    #[table(name = "ConfigTable", index = 8)]
+    #[derive(Default, Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Config {
+        pub token: u32,
+    }
+    impl Config {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+
+    /// What a host has drawn from one account's deposit against one month
+    /// of one app's use, and the statement it named when it last did.
+    #[table(name = "ClaimTable", index = 9)]
+    #[derive(Default, Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct ClaimRow {
+        pub host: AccountNumber,
+        pub account: AccountNumber,
+        pub app: AccountNumber,
+        /// Year * 100 + month.
+        pub period: u32,
+        /// All it has drawn against this month.
+        pub amount: u64,
+        /// The digest of the host's signed statement of that month (what
+        /// its key signed), as the host gave it with its last claim.
+        pub statement: psibase::Checksum256,
+        pub time: u32,
+    }
+    impl ClaimRow {
+        #[primary_key]
+        pub fn pk(&self) -> (AccountNumber, AccountNumber, AccountNumber, u32) {
+            (self.host, self.account, self.app, self.period)
+        }
+        #[secondary_key(1)]
+        pub fn by_account(&self) -> (AccountNumber, AccountNumber, AccountNumber, u32) {
+            (self.account, self.host, self.app, self.period)
+        }
+    }
+
+    /// All a host has ever drawn from one account. A host's node reads
+    /// this row by itself: what the account still owes is what it used
+    /// less this.
+    #[table(name = "ClaimedTable", index = 10)]
+    #[derive(Default, Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Claimed {
+        pub host: AccountNumber,
+        pub account: AccountNumber,
+        pub total: u64,
+    }
+    impl Claimed {
+        #[primary_key]
+        pub fn pk(&self) -> (AccountNumber, AccountNumber) {
+            (self.host, self.account)
+        }
+    }
+
+    /// An account has said it will take back what it paid a host in
+    /// advance: it may, from `until`.
+    #[table(name = "NoticeTable", index = 11)]
+    #[derive(Default, Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Notice {
+        pub account: AccountNumber,
+        pub host: AccountNumber,
+        pub given: u32,
+        pub until: u32,
+    }
+    impl Notice {
+        #[primary_key]
+        pub fn pk(&self) -> (AccountNumber, AccountNumber) {
+            (self.account, self.host)
+        }
+    }
+}
+
+/// PAID IN ADVANCE: what an account has deposited for a host, what the host
+/// has drawn of it, and how the account gets the rest back. `DESIGN.md`,
+/// part A.
+///
+/// THE BALANCE IS A ROW OF THE TOKEN LEDGER, not of this service: the
+/// address `{trustee: hosts, beneficiary: <account>, kind: KIND_DEPOSIT,
+/// tag: <host>}` in the network's token (`Config.token`), opened under this
+/// service's standing offer on terms by which ONLY THE TRUSTEE TAKES OUT
+/// and only the account itself (and the trustee) pays in. So:
+/// - **depositing** is the account's own `tokens.transfer` from its balance
+///   to that address: no action of this service, and nobody else can do it;
+/// - **the host alone draws on it** (`claim`), never beyond what is there:
+///   the ledger refuses more;
+/// - **the account takes the rest back** only through `giveNotice` and,
+///   after the host's published notice, `takeBack`.
+pub mod deposits {
+    use psibase::services::tokens::{Address, TRUSTEE_WITHDRAWS};
+    use psibase::AccountNumber;
+
+    /// The kind of a deposit's address under this service as trustee.
+    pub const KIND_DEPOSIT: u8 = 16;
+    /// Only the trustee (this service, on a host's `claim` or the
+    /// account's `takeBack`) takes funds out; no third party pays in.
+    pub const DEPOSIT_TERMS: u8 = TRUSTEE_WITHDRAWS;
+    /// The notice a host has where it set none: seven days.
+    pub const DEFAULT_NOTICE: u32 = 7 * 86_400;
+    /// The longest notice a host may ask: ninety days.
+    pub const MAX_NOTICE: u32 = 90 * 86_400;
+
+    /// Where what `account` paid `host` in advance is.
+    pub fn address(service: AccountNumber, account: AccountNumber, host: AccountNumber) -> Address {
+        Address { trustee: service, beneficiary: account, kind: KIND_DEPOSIT, tag: format!("{:032x}", host.value as u128) }
+    }
 }
 
 /// `Candidacy::state`.
@@ -339,6 +454,23 @@ pub mod service {
     /// A host asked to produce (`asked`), or accepted its admission.
     #[event(history)]
     pub fn candidacy(host: AccountNumber, state: u8, time: u32) {}
+
+    /// `host` drew `amount` from what `account` paid it in advance, for
+    /// `app`'s use in `period`, naming the statement it signed. `month`:
+    /// all it has drawn against that month; `total`: all it ever drew from
+    /// this account. (A DEPOSIT has no event here: it is the account's own
+    /// transfer in the token ledger, to the deposit's address.)
+    #[event(history)]
+    pub fn claimed(host: AccountNumber, account: AccountNumber, app: AccountNumber, period: u32, amount: u64, statement: Checksum256, month: u64, total: u64, time: u32) {}
+
+    /// `account` gave `host` notice (it may take its deposit back from
+    /// `until`), or took the notice back (`until` 0).
+    #[event(history)]
+    pub fn notice(account: AccountNumber, host: AccountNumber, until: u32, time: u32) {}
+
+    /// `account` took back `amount`, all that was left of what it paid `host`.
+    #[event(history)]
+    pub fn tookBack(account: AccountNumber, host: AccountNumber, amount: u64, time: u32) {}
 
     fn check(condition: bool, message: &str) {
         if !condition {
@@ -669,6 +801,117 @@ pub mod service {
         row.accepted = time;
         CandidacyTable::new().put(&row).unwrap();
         Wrapper::emit().history().candidacy(host, asking::ACCEPTED, time);
+    }
+
+    // ---- paid in advance (`crate::deposits`) -----------------------------
+
+    fn token() -> u32 {
+        ConfigTable::read().get_index_pk().get(&()).map(|c| c.token).unwrap_or_else(|| abort_message("deposits are not set up on this network"))
+    }
+
+    fn deposit_of(account: AccountNumber, host: AccountNumber) -> psibase::services::tokens::Address {
+        crate::deposits::address(get_service(), account, host)
+    }
+
+    /// THE TOKEN DEPOSITS ARE IN, said once, by this service's own
+    /// account: the network's token. It opens the standing offer under
+    /// which an account's own transfer makes its deposit's address.
+    #[action]
+    fn setToken(token: u32) {
+        check(get_sender() == get_service(), "only the hosts service's own account");
+        check(ConfigTable::read().get_index_pk().get(&()).is_none(), "the token is set, for good");
+        let tokens = psibase::services::tokens::Wrapper::call();
+        check(tokens.getToken(token).is_some(), "no such token");
+        // (A trustee offers escrows only in a token it has accepted.)
+        tokens.accept(token);
+        tokens.setOffer(token, crate::deposits::KIND_DEPOSIT, Some(crate::deposits::DEPOSIT_TERMS));
+        ConfigTable::new().put(&Config { token }).unwrap();
+    }
+
+    /// The sender, a host, says how long an account waits after giving
+    /// notice before it takes its deposit back (at most ninety days). It
+    /// holds for notices given from now on.
+    #[action]
+    fn setNotice(seconds: u32) {
+        let mut row = registered(get_sender());
+        check(seconds <= crate::deposits::MAX_NOTICE, "a notice is at most ninety days");
+        row.notice_secs = Some(seconds);
+        HostTable::new().put(&row).unwrap();
+    }
+
+    /// THE SENDER, A HOST, DRAWS `amount` from what `account` paid it in
+    /// advance, for `app`'s use in `period` (year * 100 + month), naming
+    /// the digest of the statement it signed for that month.
+    ///
+    /// THE HOST ALONE DRAWS, AND ONLY WHAT IS THERE: the ledger refuses a
+    /// claim over the deposit, and nothing here lets a host take from
+    /// anywhere else. What a host lets an account use beyond its deposit
+    /// (its credit limit) is the host's own risk. NOTHING ON CHAIN CHECKS
+    /// THE AMOUNT AGAINST THE STATEMENT: the chain does not see the
+    /// statement. The claim is public, with the month and the digest, so
+    /// the account (which holds the statement) and anyone it shows it to
+    /// can compare; the account's remedy for a claim it disputes is that
+    /// record, its review, and leaving.
+    #[action]
+    fn claim(account: AccountNumber, app: AccountNumber, period: u32, amount: u64, statement: Checksum256) {
+        let host = get_sender();
+        registered(host);
+        check(amount > 0, "nothing to draw");
+        check((197_001..=999_912).contains(&period) && (1..=12).contains(&(period % 100)), "a period is year * 100 + month");
+        psibase::services::tokens::Wrapper::call().transfer(token(), deposit_of(account, host), psibase::services::tokens::Address::own(host), amount.into(), "host claim".into(), vec![], 0, 0);
+        let time = now();
+        let claims = ClaimTable::new();
+        let mut month = claims.get_index_pk().get(&(host, account, app, period)).unwrap_or(ClaimRow { host, account, app, period, ..Default::default() });
+        month.amount = month.amount.checked_add(amount).unwrap_or_else(|| abort_message("too much"));
+        month.statement = statement.clone();
+        month.time = time;
+        claims.put(&month).unwrap();
+        let totals = ClaimedTable::new();
+        let mut all = totals.get_index_pk().get(&(host, account)).unwrap_or(Claimed { host, account, total: 0 });
+        all.total = all.total.checked_add(amount).unwrap_or_else(|| abort_message("too much"));
+        totals.put(&all).unwrap();
+        Wrapper::emit().history().claimed(host, account, app, period, amount, statement, month.amount, all.total, time);
+    }
+
+    /// The sender will take back what it paid `host` in advance: it may
+    /// from the end of the host's notice, counted from now. Until then the
+    /// host still draws what the account uses.
+    #[action]
+    fn giveNotice(host: AccountNumber) {
+        let account = get_sender();
+        check(NoticeTable::read().get_index_pk().get(&(account, host)).is_none(), "notice is given already");
+        let time = now();
+        // (An account that is no host any more keeps nobody waiting.)
+        let wait = HostTable::read().get_index_pk().get(&host).map_or(0, |row| row.notice_secs.unwrap_or(crate::deposits::DEFAULT_NOTICE));
+        let until = time.saturating_add(wait);
+        NoticeTable::new().put(&Notice { account, host, given: time, until }).unwrap();
+        Wrapper::emit().history().notice(account, host, until, time);
+    }
+
+    /// The sender takes its notice to `host` back: its deposit stays.
+    #[action]
+    fn cancelNotice(host: AccountNumber) {
+        let account = get_sender();
+        check(NoticeTable::read().get_index_pk().get(&(account, host)).is_some(), "no notice was given");
+        NoticeTable::new().erase(&(account, host));
+        Wrapper::emit().history().notice(account, host, 0, now());
+    }
+
+    /// The sender takes back all that is left of what it paid `host` in
+    /// advance, its notice having run out.
+    #[action]
+    fn takeBack(host: AccountNumber) {
+        let account = get_sender();
+        let Some(given) = NoticeTable::read().get_index_pk().get(&(account, host)) else { abort_message("give notice first") };
+        let time = now();
+        check(time >= given.until, "the notice has not run out");
+        let tokens = psibase::services::tokens::Wrapper::call();
+        let left = tokens.getEscrow(token(), deposit_of(account, host)).amount.value;
+        if left > 0 {
+            tokens.transfer(token(), deposit_of(account, host), psibase::services::tokens::Address::own(account), left.into(), "deposit taken back".into(), vec![], 0, 0);
+        }
+        NoticeTable::new().erase(&(account, host));
+        Wrapper::emit().history().tookBack(account, host, left, time);
     }
 }
 

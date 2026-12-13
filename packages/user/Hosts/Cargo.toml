@@ -18,6 +18,7 @@ HttpServer = "0.29.0"
 Ipfs = "0.29.0"
 Producers = "0.29.0"
 Profiles = "0.29.0"
+Tokens = "0.29.0"
 Transact = "0.29.0"
 
 [lib]

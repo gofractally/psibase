@@ -135,11 +135,59 @@ mod service {
         both: u32,
     }
 
+    /// An account's deposit with a host: where it is paid, what the host
+    /// drew, the notice. Amounts are in the smallest unit of `token`, as
+    /// digits. WHAT IS THERE NOW is not said here: the token ledger tells
+    /// a balance only to its two parties (the account reads it in its
+    /// wallet, or from the host itself: `x-files` `/v1/stats`).
+    #[derive(psio::GraphqlObject, Clone, Default)]
+    struct Deposit {
+        account: String,
+        host: String,
+        /// The token deposits are in (the network's); 0: deposits are not set up.
+        token: u32,
+        /// All the host has ever drawn from this account.
+        claimed: String,
+        /// The host's wait between notice and taking back, in seconds.
+        noticeSecs: u32,
+        /// When the account gave notice (seconds), 0: it has not.
+        noticeGiven: u32,
+        /// From when it may take the rest back, 0: no notice.
+        noticeUntil: u32,
+        /// The address in the token ledger a deposit is paid to, by the
+        /// account's own transfer: trustee, kind and tag (the beneficiary
+        /// is the account).
+        trustee: String,
+        kind: u32,
+        tag: String,
+    }
+
+    /// One month's claims of a host on an account's deposit.
+    #[derive(psio::GraphqlObject, Clone, Default)]
+    struct ClaimNode {
+        host: String,
+        account: String,
+        app: String,
+        /// Year * 100 + month.
+        period: u32,
+        /// All drawn against that month.
+        amount: String,
+        /// The digest (hex) of the statement the host named with its last
+        /// claim: `sha256` as the host's key signed it. Whoever holds the
+        /// statement compares.
+        statement: String,
+        time: u32,
+    }
+
     struct Query {
         user: Option<AccountNumber>,
     }
 
     type Answer<T> = Result<T, String>;
+
+    fn account_of(text: &str) -> Answer<AccountNumber> {
+        account(text)
+    }
 
     fn account(text: &str) -> Answer<AccountNumber> {
         AccountNumber::from_exact(text).map_err(|_| "that is not an account".to_string())
@@ -365,6 +413,44 @@ mod service {
             all.sort_by(|a, b| a.asked.cmp(&b.asked).then(a.host.cmp(&b.host)));
             all.truncate(MAX_PAGE);
             all
+        }
+
+        /// `account`'s deposit with `host`: what the chain's public rows say of it.
+        fn deposit(&self, account: String, host: String) -> Answer<Deposit> {
+            let (who, at) = (account_of(&account)?, account_of(&host)?);
+            let token = ConfigTable::with_service(HOSTS).get_index_pk().get(&()).map_or(0, |c| c.token);
+            let address = hosts::deposits::address(HOSTS, who, at);
+            let notice = NoticeTable::with_service(HOSTS).get_index_pk().get(&(who, at));
+            Ok(Deposit {
+                account,
+                host,
+                token,
+                claimed: ClaimedTable::with_service(HOSTS).get_index_pk().get(&(at, who)).map_or(0, |c| c.total).to_string(),
+                noticeSecs: HostTable::with_service(HOSTS).get_index_pk().get(&at).map_or(0, |row| row.notice_secs.unwrap_or(hosts::deposits::DEFAULT_NOTICE)),
+                noticeGiven: notice.as_ref().map_or(0, |n| n.given),
+                noticeUntil: notice.as_ref().map_or(0, |n| n.until),
+                trustee: HOSTS.to_string(),
+                kind: hosts::deposits::KIND_DEPOSIT as u32,
+                tag: address.tag,
+            })
+        }
+
+        /// The claims of `host` on `account`'s deposit, the latest month
+        /// first, at most 48. PUBLIC: a claim names the month and the
+        /// statement, so that it can be held against the statement.
+        fn drawn(&self, account: String, host: String) -> Answer<Vec<ClaimNode>> {
+            let (who, at) = (account_of(&account)?, account_of(&host)?);
+            let zero = AccountNumber::new(0);
+            let mut rows: Vec<ClaimNode> = ClaimTable::with_service(HOSTS)
+                .get_index_pk()
+                .range((at, who, zero, 0u32)..)
+                .take_while(|c| c.host == at && c.account == who)
+                .take(MAX_SCAN)
+                .map(|c| ClaimNode { host: c.host.to_string(), account: c.account.to_string(), app: c.app.to_string(), period: c.period, amount: c.amount.to_string(), statement: hex(c.statement.as_ref()), time: c.time })
+                .collect();
+            rows.sort_by(|a, b| b.period.cmp(&a.period).then(a.app.cmp(&b.app)));
+            rows.truncate(MAX_PAGE);
+            Ok(rows)
         }
 
         /// Whether the asker is a producer now (it may vote on a host).
