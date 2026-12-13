@@ -18,7 +18,11 @@ use event_wire::{Account, Audience, Kind};
 pub enum Event {
     /// A new symbol. `nft` is the NFT whose owner owns the symbol; it
     /// was offered to `recipient`.
-    Created { symbol: Account, nft: u32, recipient: Account },
+    Created {
+        symbol: Account,
+        nft: u32,
+        recipient: Account,
+    },
     /// The symbol was put on a token of the `tokens` service.
     Assigned { symbol: Account, token: u32 },
     /// The symbol was taken off that token and can be used again.
@@ -45,9 +49,9 @@ impl Event {
 
     pub fn kind(&self) -> Kind {
         match self {
-            Event::Created { .. }
-            | Event::Assigned { .. }
-            | Event::Unassigned { .. } => Kind::History,
+            Event::Created { .. } | Event::Assigned { .. } | Event::Unassigned { .. } => {
+                Kind::History
+            }
             Event::LengthListed { .. } | Event::LengthDelisted { .. } => Kind::Ui,
         }
     }
@@ -59,11 +63,14 @@ impl Event {
     pub fn data(&self) -> Vec<u8> {
         let mut w = Writer::new();
         match self {
-            Event::Created { symbol, nft, recipient } => {
+            Event::Created {
+                symbol,
+                nft,
+                recipient,
+            } => {
                 w.u64(*symbol).u32(*nft).u64(*recipient);
             }
-            Event::Assigned { symbol, token }
-            | Event::Unassigned { symbol, token } => {
+            Event::Assigned { symbol, token } | Event::Unassigned { symbol, token } => {
                 w.u64(*symbol).u32(*token);
             }
             Event::LengthListed { length, nft } => {
@@ -79,11 +86,24 @@ impl Event {
     pub fn from_data(index: u8, data: &[u8]) -> Option<Event> {
         let mut r = Reader(data);
         let event = match index {
-            0 => Event::Created { symbol: r.u64()?, nft: r.u32()?, recipient: r.u64()? },
-            2 => Event::LengthListed { length: r.u8()?, nft: r.u32()? },
+            0 => Event::Created {
+                symbol: r.u64()?,
+                nft: r.u32()?,
+                recipient: r.u64()?,
+            },
+            2 => Event::LengthListed {
+                length: r.u8()?,
+                nft: r.u32()?,
+            },
             3 => Event::LengthDelisted { length: r.u8()? },
-            4 => Event::Assigned { symbol: r.u64()?, token: r.u32()? },
-            5 => Event::Unassigned { symbol: r.u64()?, token: r.u32()? },
+            4 => Event::Assigned {
+                symbol: r.u64()?,
+                token: r.u32()?,
+            },
+            5 => Event::Unassigned {
+                symbol: r.u64()?,
+                token: r.u32()?,
+            },
             _ => return None,
         };
         r.end()?;

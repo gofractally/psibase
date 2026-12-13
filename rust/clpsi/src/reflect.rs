@@ -31,7 +31,11 @@ impl Plugin {
         // Standing in for the app's view: its events come here.
         driver.broker.listen(service);
         driver.settle();
-        Ok(Plugin { service: service.to_string(), schema, reflect })
+        Ok(Plugin {
+            service: service.to_string(),
+            schema,
+            reflect,
+        })
     }
 
     /// An app's client plugin under the driver's broker, for calls made
@@ -44,24 +48,41 @@ impl Plugin {
         // (Only its schema is read from this instance; it is not added.)
         let schema = driver.apps.plugin(service)?.start()?.schema()?;
         let reflect = Reflect::of(service, schema.clone())?;
-        Ok(Plugin { service: service.to_string(), schema, reflect })
+        Ok(Plugin {
+            service: service.to_string(),
+            schema,
+            reflect,
+        })
     }
 
     /// Calls a method with its arguments as JSON (an object by parameter
     /// name, or an array in order) and returns the result as JSON.
-    pub async fn call(&self, driver: &mut Driver, method: &str, json: &str, events: &mut VecDeque<String>) -> Result<String> {
+    pub async fn call(
+        &self,
+        driver: &mut Driver,
+        method: &str,
+        json: &str,
+        events: &mut VecDeque<String>,
+    ) -> Result<String> {
         let body = self
             .reflect
             .request_body(method, json)
             .map_err(|e| anyhow!("{e:#} (see `clpsi describe {}`)", self.service))?;
-        let id = driver.broker.request_as(&view_address(&self.service), &self.service, method, body);
+        let id =
+            driver
+                .broker
+                .request_as(&view_address(&self.service), &self.service, method, body);
         loop {
             driver.settle();
             for message in driver.broker.take_outside() {
                 match message.in_reply_to {
                     Some(reply) if reply == id => {
                         if message.method == ERROR {
-                            bail!("{}", psio::from_pssz::<String>(&message.body).unwrap_or_else(|_| "failed".into()));
+                            bail!(
+                                "{}",
+                                psio::from_pssz::<String>(&message.body)
+                                    .unwrap_or_else(|_| "failed".into())
+                            );
                         }
                         return self.reflect.result_json(method, &message.body);
                     }
@@ -78,13 +99,25 @@ impl Plugin {
     pub fn commands(&self) -> Vec<(String, String)> {
         use psibase_client_plugin::command::{NEXT, PREFIX};
         let mut out = Vec::new();
-        for func in self.schema.interfaces.iter().filter(|i| !i.name.ends_with(".events")).flat_map(|i| i.funcs.iter()) {
-            let Some(word) = func.name.strip_prefix(PREFIX).filter(|_| func.name != NEXT) else { continue };
+        for func in self
+            .schema
+            .interfaces
+            .iter()
+            .filter(|i| !i.name.ends_with(".events"))
+            .flat_map(|i| i.funcs.iter())
+        {
+            let Some(word) = func.name.strip_prefix(PREFIX).filter(|_| func.name != NEXT) else {
+                continue;
+            };
             let mut usage = format!("clpsi {} {}", self.service, word.replace('_', "-"));
             for param in &func.params {
                 let ty = psibase_broker::reflect::type_text(&self.schema, &param.r#type);
                 match ty.strip_suffix('?') {
-                    Some(_) => usage.push_str(&format!(" [--{} <{}>]", param.name.replace('_', "-"), param.name)),
+                    Some(_) => usage.push_str(&format!(
+                        " [--{} <{}>]",
+                        param.name.replace('_', "-"),
+                        param.name
+                    )),
                     None => usage.push_str(&format!(" <{}>", param.name)),
                 }
             }
@@ -98,15 +131,38 @@ impl Plugin {
     pub fn command_line(&self, word: &str, words: &[String]) -> Result<CommandLine> {
         let method = psibase_client_plugin::command::method_of(word);
         let Some((_, func)) = self.reflect.func(&method, false) else {
-            let known: Vec<String> = self.commands().into_iter().map(|(_, usage)| format!("  {usage}")).collect();
+            let known: Vec<String> = self
+                .commands()
+                .into_iter()
+                .map(|(_, usage)| format!("  {usage}"))
+                .collect();
             if known.is_empty() {
                 bail!("{} has no commands; `clpsi {}` opens it, `clpsi call {} <method> [json]` calls a method", self.service, self.service, self.service);
             }
-            bail!("{} has no command `{word}`. Its commands:\n{}\n{COMMAND_NOTE}", self.service, known.join("\n"));
+            bail!(
+                "{} has no command `{word}`. Its commands:\n{}\n{COMMAND_NOTE}",
+                self.service,
+                known.join("\n")
+            );
         };
-        let params: Vec<(String, String)> = func.params.iter().map(|p| (p.name.clone(), psibase_broker::reflect::type_text(&self.schema, &p.r#type))).collect();
+        let params: Vec<(String, String)> = func
+            .params
+            .iter()
+            .map(|p| {
+                (
+                    p.name.clone(),
+                    psibase_broker::reflect::type_text(&self.schema, &p.r#type),
+                )
+            })
+            .collect();
         let mut values: Vec<Option<String>> = vec![None; params.len()];
-        let mut line = CommandLine { method, json: String::new(), files: Vec::new(), save: None, yes: false };
+        let mut line = CommandLine {
+            method,
+            json: String::new(),
+            files: Vec::new(),
+            save: None,
+            yes: false,
+        };
         let mut free: Vec<&String> = Vec::new();
         let mut at = 0;
         let mut only_words = false;
@@ -125,17 +181,29 @@ impl Plugin {
                 line.yes = true;
                 continue;
             }
-            let (name, mut value) = match text.strip_prefix("--").and_then(|rest| rest.split_once('=')) {
+            let (name, mut value) = match text
+                .strip_prefix("--")
+                .and_then(|rest| rest.split_once('='))
+            {
                 Some((name, value)) => (name.to_string(), Some(value.to_string())),
                 None => (text.trim_start_matches('-').to_string(), None),
             };
-            let name = if text == "-o" { "output".to_string() } else { name.replace('-', "_") };
+            let name = if text == "-o" {
+                "output".to_string()
+            } else {
+                name.replace('-', "_")
+            };
             let found = params.iter().position(|(param, _)| *param == name);
             if found.is_none() && name != "output" {
                 bail!("`{word}` has no option {text}");
             }
             if value.is_none() {
-                value = Some(words.get(at).ok_or_else(|| anyhow!("{text} needs a value"))?.clone());
+                value = Some(
+                    words
+                        .get(at)
+                        .ok_or_else(|| anyhow!("{text} needs a value"))?
+                        .clone(),
+                );
                 at += 1;
             }
             match found {
@@ -152,11 +220,17 @@ impl Plugin {
             let value = match value {
                 Some(value) => Some(value),
                 None if optional => None,
-                None => Some(free.next().ok_or_else(|| anyhow!("`{word}` needs <{name}>"))?.clone()),
+                None => Some(
+                    free.next()
+                        .ok_or_else(|| anyhow!("`{word}` needs <{name}>"))?
+                        .clone(),
+                ),
             };
             let json = match value {
                 None => "null".to_string(),
-                Some(value) if ty.trim_end_matches('?') == "string" => psibase_broker::reflect::quoted(&value),
+                Some(value) if ty.trim_end_matches('?') == "string" => {
+                    psibase_broker::reflect::quoted(&value)
+                }
                 // A number, true or false: as it is written.
                 Some(value) => match serde_json::from_str::<serde_json::Value>(&value) {
                     Ok(json) => json.to_string(),
@@ -182,7 +256,13 @@ impl Plugin {
     }
 
     /// Waits for an event named `name` (any, if empty), at most `limit`.
-    pub async fn wait(&self, driver: &mut Driver, name: &str, limit: Duration, events: &mut VecDeque<String>) -> Result<String> {
+    pub async fn wait(
+        &self,
+        driver: &mut Driver,
+        name: &str,
+        limit: Duration,
+        events: &mut VecDeque<String>,
+    ) -> Result<String> {
         let wanted = format!("{{\"event\":{},", psibase_broker::reflect::quoted(name));
         let end = Instant::now() + limit;
         loop {
@@ -201,7 +281,9 @@ impl Plugin {
             if now >= end {
                 bail!("no event `{name}` in {} s", limit.as_secs());
             }
-            driver.step((end - now).min(Duration::from_millis(500))).await;
+            driver
+                .step((end - now).min(Duration::from_millis(500)))
+                .await;
         }
     }
 }
@@ -234,9 +316,16 @@ pub async fn command(driver: &mut Driver, plugin: &Plugin, line: CommandLine) ->
     terminal.given_files = (!line.files.is_empty()).then_some(line.files);
     terminal.given_save = line.save;
     let mut events = VecDeque::new();
-    let mut answer = plugin.call(driver, &line.method, &line.json, &mut events).await?;
+    let mut answer = plugin
+        .call(driver, &line.method, &line.json, &mut events)
+        .await?;
     loop {
-        let progress: Progress = serde_json::from_str(&answer).map_err(|_| anyhow!("{} is not a command: it does not answer with lines", line.method))?;
+        let progress: Progress = serde_json::from_str(&answer).map_err(|_| {
+            anyhow!(
+                "{} is not a command: it does not answer with lines",
+                line.method
+            )
+        })?;
         for text in progress.lines {
             println!("{text}");
         }
@@ -244,7 +333,14 @@ pub async fn command(driver: &mut Driver, plugin: &Plugin, line: CommandLine) ->
             return Ok(());
         }
         events.clear();
-        answer = plugin.call(driver, psibase_client_plugin::command::NEXT, "", &mut events).await?;
+        answer = plugin
+            .call(
+                driver,
+                psibase_client_plugin::command::NEXT,
+                "",
+                &mut events,
+            )
+            .await?;
     }
 }
 
@@ -270,7 +366,12 @@ pub async fn session(driver: &mut Driver, plugin: &Plugin) -> Result<()> {
         }
     });
     let mut events = VecDeque::new();
-    let error = |e: anyhow::Error| format!("{{\"error\":{}}}", serde_json::Value::String(format!("{e:#}")));
+    let error = |e: anyhow::Error| {
+        format!(
+            "{{\"error\":{}}}",
+            serde_json::Value::String(format!("{e:#}"))
+        )
+    };
     loop {
         let line = tokio::select! {
             line = rx.recv() => match line { Some(line) => line, None => return Ok(()) },
@@ -291,7 +392,10 @@ pub async fn session(driver: &mut Driver, plugin: &Plugin) -> Result<()> {
                 let mut parts = rest.split_whitespace();
                 let name = parts.next().unwrap_or("");
                 let seconds: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(30);
-                plugin.wait(driver, name, Duration::from_secs(seconds), &mut events).await.unwrap_or_else(error)
+                plugin
+                    .wait(driver, name, Duration::from_secs(seconds), &mut events)
+                    .await
+                    .unwrap_or_else(error)
             }
             "events" => {
                 for message in driver.broker.take_outside() {
@@ -335,7 +439,11 @@ mod tests {
         builder.insert_interface::<probe::api::Tag>().unwrap();
         builder.insert_argument_lists::<probe::api::Tag>().unwrap();
         let schema = builder.finish();
-        Plugin { service: "probe".to_string(), schema: schema.clone(), reflect: Reflect::of("probe", schema).unwrap() }
+        Plugin {
+            service: "probe".to_string(),
+            schema: schema.clone(),
+            reflect: Reflect::of("probe", schema).unwrap(),
+        }
     }
 
     fn words(text: &str) -> Vec<String> {
@@ -357,22 +465,62 @@ mod tests {
         let plugin = plugin();
         let dir = here();
         // An optional parameter is an option by name; the words left over are the user's files.
-        let line = plugin.command_line("upload", &words("a.txt site --to @me/docs --yes")).unwrap();
-        assert_eq!((line.method.as_str(), line.json.as_str(), line.yes), ("cmd_upload", r#"{"to":"@me/docs"}"#, true));
+        let line = plugin
+            .command_line("upload", &words("a.txt site --to @me/docs --yes"))
+            .unwrap();
+        assert_eq!(
+            (line.method.as_str(), line.json.as_str(), line.yes),
+            ("cmd_upload", r#"{"to":"@me/docs"}"#, true)
+        );
         assert_eq!(line.files, [dir.join("a.txt"), dir.join("site")]);
         assert!(line.save.is_none());
         // Not given: null, written. `--name=value` is the same option.
-        assert_eq!(plugin.command_line("upload", &words("a.txt")).unwrap().json, r#"{"to":null}"#);
-        assert_eq!(plugin.command_line("upload", &words("--to=/x a.txt")).unwrap().json, r#"{"to":"/x"}"#);
+        assert_eq!(
+            plugin.command_line("upload", &words("a.txt")).unwrap().json,
+            r#"{"to":null}"#
+        );
+        assert_eq!(
+            plugin
+                .command_line("upload", &words("--to=/x a.txt"))
+                .unwrap()
+                .json,
+            r#"{"to":"/x"}"#
+        );
         // A required parameter is the next word, and is not a file; `-o` is where a file is kept.
-        let line = plugin.command_line("ls", &words("@bob/site -o out.bin")).unwrap();
-        assert_eq!((line.json.as_str(), line.files.len(), line.save), (r#"{"path":"@bob/site"}"#, 0, Some(std::path::PathBuf::from("out.bin"))));
+        let line = plugin
+            .command_line("ls", &words("@bob/site -o out.bin"))
+            .unwrap();
+        assert_eq!(
+            (line.json.as_str(), line.files.len(), line.save),
+            (
+                r#"{"path":"@bob/site"}"#,
+                0,
+                Some(std::path::PathBuf::from("out.bin"))
+            )
+        );
         // A number is written as one; text that looks like one stays text where text is asked for.
-        assert_eq!(plugin.command_line("resize", &words("640 --name 7")).unwrap().json, r#"{"width":640,"name":"7"}"#);
+        assert_eq!(
+            plugin
+                .command_line("resize", &words("640 --name 7"))
+                .unwrap()
+                .json,
+            r#"{"width":640,"name":"7"}"#
+        );
         // After `--` everything is a word, whatever it begins with.
-        assert_eq!(plugin.command_line("upload", &words("-- --odd")).unwrap().files, [dir.join("--odd")]);
+        assert_eq!(
+            plugin
+                .command_line("upload", &words("-- --odd"))
+                .unwrap()
+                .files,
+            [dir.join("--odd")]
+        );
         // What is wrong is said in words.
-        let error = |word: &str, rest: &str| format!("{:#}", plugin.command_line(word, &words(rest)).err().unwrap());
+        let error = |word: &str, rest: &str| {
+            format!(
+                "{:#}",
+                plugin.command_line(word, &words(rest)).err().unwrap()
+            )
+        };
         assert_eq!(error("ls", ""), "`ls` needs <path>");
         assert_eq!(error("upload", "--too x"), "`upload` has no option --too");
         assert_eq!(error("upload", "--to"), "--to needs a value");
@@ -380,7 +528,10 @@ mod tests {
         // A method that is not a command is not one; the commands are listed, with how files are named.
         let unknown = error("other", "");
         assert!(unknown.starts_with("probe has no command `other`. Its commands:\n  clpsi probe upload [--to <to>]\n  clpsi probe ls <path>\n  clpsi probe resize <width> [--name <name>]\n"), "{unknown}");
-        assert!(unknown.contains("your shell completes it (Tab)") && !unknown.contains("clpsi probe next"));
+        assert!(
+            unknown.contains("your shell completes it (Tab)")
+                && !unknown.contains("clpsi probe next")
+        );
         std::env::set_current_dir(std::env::temp_dir()).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }

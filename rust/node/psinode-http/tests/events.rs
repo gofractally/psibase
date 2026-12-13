@@ -58,7 +58,10 @@ fn account(name: &str) -> AccountNumber {
 }
 
 /// A node, with an event hub if `limits` says so.
-fn events_node(name: &str, limits: Option<EventLimits>) -> Option<(TestNode, Option<Arc<UiEventHub>>)> {
+fn events_node(
+    name: &str,
+    limits: Option<EventLimits>,
+) -> Option<(TestNode, Option<Arc<UiEventHub>>)> {
     let node = TestNode::start(name, Setup::default())?;
     let hub = limits.map(|limits| {
         let hub = UiEventHub::new(limits);
@@ -94,11 +97,18 @@ impl Ws {
         let mut head = Vec::new();
         let mut byte = [0u8; 1];
         while !head.ends_with(b"\r\n\r\n") {
-            assert_eq!(stream.read(&mut byte).unwrap(), 1, "the handshake reply ended early");
+            assert_eq!(
+                stream.read(&mut byte).unwrap(),
+                1,
+                "the handshake reply ended early"
+            );
             head.push(byte[0]);
         }
         let head = String::from_utf8(head).unwrap();
-        assert!(head.starts_with("HTTP/1.1 101 Switching Protocols\r\n"), "{head}");
+        assert!(
+            head.starts_with("HTTP/1.1 101 Switching Protocols\r\n"),
+            "{head}"
+        );
         Ws {
             stream,
             buf: Vec::new(),
@@ -244,7 +254,10 @@ fn a_subscribed_socket_is_sent_the_events_of_each_block() {
     // `block` follow." The bytes are the C++'s: which message, the size
     // of its fixed part, the block.
     let (opcode, payload) = ws.recv().unwrap();
-    assert_eq!((opcode, payload.as_slice()), (BINARY, &[0u8, 4, 0, 0, 0, 0][..]));
+    assert_eq!(
+        (opcode, payload.as_slice()),
+        (BINARY, &[0u8, 4, 0, 0, 0, 0][..])
+    );
     assert_eq!(hub.subscribers(), 1);
 
     // A block becomes the head: what was emitted in it that this socket
@@ -262,11 +275,23 @@ fn a_subscribed_socket_is_sent_the_events_of_each_block() {
     let (num, sub, events) = ws.events();
     assert_eq!((num, sub), (5, 0));
     assert_eq!(events.len(), 3, "{events:?}");
-    assert_eq!(events[0], ("tokens".to_string(), UI | 1, b"public".to_vec()));
-    assert_eq!(events[1], ("tokens".to_string(), UI | 4, b"public too".to_vec()));
-    assert_eq!((events[2].0.as_str(), events[2].1), ("transact", UI | BLOCK_EVENT_BIT));
+    assert_eq!(
+        events[0],
+        ("tokens".to_string(), UI | 1, b"public".to_vec())
+    );
+    assert_eq!(
+        events[1],
+        ("tokens".to_string(), UI | 4, b"public too".to_vec())
+    );
+    assert_eq!(
+        (events[2].0.as_str(), events[2].1),
+        ("transact", UI | BLOCK_EVENT_BIT)
+    );
     let head: psinode_native::ui_events::BlockEvent = psio::from_pssz(&events[2].2).unwrap();
-    assert_eq!((head.blockNum, head.commitNum, head.time), (5, 4, 5_000_000));
+    assert_eq!(
+        (head.blockNum, head.commitNum, head.time),
+        (5, 4, 5_000_000)
+    );
     // A block that holds nothing else for it: the block event alone
     hub.publish(block(6, vec![]));
     let (num, _, events) = ws.events();
@@ -281,7 +306,9 @@ fn a_subscribed_socket_is_sent_the_events_of_each_block() {
     // without a number is told where it goes on from, as on a C++ node
     assert!(matches!(
         ws.message(),
-        EventSocketMessage::EventsSubscribed(psinode_native::ui_events::EventsSubscribed { block: 6 })
+        EventSocketMessage::EventsSubscribed(psinode_native::ui_events::EventsSubscribed {
+            block: 6
+        })
     ));
     assert_eq!(hub.subscribers(), 1);
     hub.publish(block(7, vec![event("tokens", None, 1, b"not wanted")]));
@@ -303,7 +330,8 @@ fn a_subscribed_socket_is_sent_the_events_of_each_block() {
 /// head; and a block that is given up is one `EventsReset`.
 #[test]
 fn a_subscribed_socket_is_sent_each_transactions_events_as_it_is_applied() {
-    let Some((node, hub)) = events_node("events-per-transaction", Some(EventLimits::default())) else {
+    let Some((node, hub)) = events_node("events-per-transaction", Some(EventLimits::default()))
+    else {
         return;
     };
     let hub = hub.unwrap();
@@ -314,21 +342,34 @@ fn a_subscribed_socket_is_sent_each_transactions_events_as_it_is_applied() {
     };
     hub.head_changed(4, id(4));
     let mut ws = Ws::connect(&node);
-    ws.stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    ws.stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
     ws.subscribe(&[("tokens", None), ("transact", Some(BLOCK_EVENT_BIT))]);
     assert!(matches!(
         ws.message(),
-        EventSocketMessage::EventsSubscribed(psinode_native::ui_events::EventsSubscribed { block: 4 })
+        EventSocketMessage::EventsSubscribed(psinode_native::ui_events::EventsSubscribed {
+            block: 4
+        })
     ));
 
     // Block 5 is being built. Nothing but the transaction's own events is
     // handed over, and they are on the socket before the block exists.
-    let first = vec![event("tokens", None, 1, b"one"), event("tokens", None, 2, b"two")];
-    let second = vec![event("symbol", None, 1, b"not asked for"), event("tokens", None, 1, b"three")];
+    let first = vec![
+        event("tokens", None, 1, b"one"),
+        event("tokens", None, 2, b"two"),
+    ];
+    let second = vec![
+        event("symbol", None, 1, b"not asked for"),
+        event("tokens", None, 1, b"three"),
+    ];
     hub.publish_transaction(5, 1, id(51), &first.clone());
     let (num, _, events) = ws.events();
     assert_eq!(num, 5);
-    assert_eq!(events.iter().map(|e| e.2.as_slice()).collect::<Vec<_>>(), [&b"one"[..], b"two"]);
+    assert_eq!(
+        events.iter().map(|e| e.2.as_slice()).collect::<Vec<_>>(),
+        [&b"one"[..], b"two"]
+    );
     hub.publish_transaction(5, 2, id(52), &second.clone());
     let (num, _, events) = ws.events();
     assert_eq!((num, events.len()), (5, 1));
@@ -337,7 +378,10 @@ fn a_subscribed_socket_is_sent_each_transactions_events_as_it_is_applied() {
     hub.publish(block(5, first.into_iter().chain(second).collect()));
     let (num, _, events) = ws.events();
     assert_eq!((num, events.len()), (5, 1));
-    assert_eq!((events[0].0.as_str(), events[0].1), ("transact", UI | BLOCK_EVENT_BIT));
+    assert_eq!(
+        (events[0].0.as_str(), events[0].1),
+        ("transact", UI | BLOCK_EVENT_BIT)
+    );
 
     // Block 6 is given up after a transaction of it was sent: the socket
     // is told to read again, as of block 5, once
@@ -377,10 +421,16 @@ fn a_subscriber_that_does_not_read_is_closed_and_nobody_waits_for_it() {
     let mut reader = Ws::connect(&node);
     let mut stalled = Ws::connect(&node);
     // (set now: a socket whose peer has gone cannot be given one)
-    stalled.stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    stalled
+        .stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     reader.subscribe(&[("tokens", None)]);
     stalled.subscribe(&[("tokens", None)]);
-    assert!(matches!(reader.message(), EventSocketMessage::EventsSubscribed(_)));
+    assert!(matches!(
+        reader.message(),
+        EventSocketMessage::EventsSubscribed(_)
+    ));
     node.eventually("both are subscribed", || {
         hub.drain();
         hub.subscribers() == 2
@@ -388,7 +438,11 @@ fn a_subscriber_that_does_not_read_is_closed_and_nobody_waits_for_it() {
     // Blocks of about 80 kB of events each. One socket reads every one;
     // the other reads nothing at all.
     let data = vec![b'x'; 2000];
-    let events = || (0..40).map(|_| event("tokens", None, 1, &data)).collect::<Vec<_>>();
+    let events = || {
+        (0..40)
+            .map(|_| event("tokens", None, 1, &data))
+            .collect::<Vec<_>>()
+    };
     let mut handing_over = Duration::ZERO;
     let blocks = 60u32;
     for n in 2..2 + blocks {
@@ -401,13 +455,18 @@ fn a_subscriber_that_does_not_read_is_closed_and_nobody_waits_for_it() {
     }
     // What the chain thread paid for 60 blocks with a subscriber that
     // takes nothing: the hand-off of each, and no wait
-    assert!(handing_over < Duration::from_millis(500), "{handing_over:?}");
+    assert!(
+        handing_over < Duration::from_millis(500),
+        "{handing_over:?}"
+    );
     hub.drain();
     // The stalled socket was ended, by its share of memory, and it alone
     assert_eq!(hub.counters.shed.load(Ordering::Relaxed), 1);
     assert_eq!(hub.subscribers(), 1);
     // The node let go of it within the close deadline, read or not
-    node.eventually("the stalled socket is gone", || node.sockets().0 == baseline.0 + 1);
+    node.eventually("the stalled socket is gone", || {
+        node.sockets().0 == baseline.0 + 1
+    });
     // What it finds when it reads at last: the first blocks, then the
     // close that says why (if the frame still fitted), then the end; not
     // the blocks the node dropped for it
@@ -441,19 +500,28 @@ fn one_subscriber_too_many_only_answers_queries_and_is_closed() {
     let hub = hub.unwrap();
     let mut first = Ws::connect(&node);
     first.subscribe(&[("tokens", None)]);
-    assert!(matches!(first.message(), EventSocketMessage::EventsSubscribed(_)));
+    assert!(matches!(
+        first.message(),
+        EventSocketMessage::EventsSubscribed(_)
+    ));
     let mut second = Ws::connect(&node);
     let asked = Instant::now();
     second.subscribe(&[("tokens", None)]);
     // It is not subscribed and is told nothing; when it has asked nothing
     // for 2 s it is closed: try again later
-    second.stream.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+    second
+        .stream
+        .set_read_timeout(Some(Duration::from_secs(8)))
+        .unwrap();
     let (opcode, payload) = second.recv().expect("a close frame");
     assert_eq!(opcode, CLOSE);
     assert_eq!(&payload[..2], &CLOSE_TRY_AGAIN_LATER.to_be_bytes());
     assert_eq!(&payload[2..], b"too many subscribers");
     let waited = asked.elapsed();
-    assert!(waited >= Duration::from_millis(1900) && waited < Duration::from_secs(6), "{waited:?}");
+    assert!(
+        waited >= Duration::from_millis(1900) && waited < Duration::from_secs(6),
+        "{waited:?}"
+    );
     assert_eq!(hub.counters.refused.load(Ordering::Relaxed), 1);
     // The other goes on
     hub.publish(block(3, vec![event("tokens", None, 1, b"x")]));
@@ -470,7 +538,9 @@ fn a_node_that_keeps_no_events_closes_a_socket_that_subscribes() {
     };
     let mut ws = Ws::connect(&node);
     ws.subscribe(&[("tokens", None)]);
-    ws.stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    ws.stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     match ws.recv() {
         None => {}
         Some((opcode, _)) => assert_eq!(opcode, CLOSE),

@@ -22,9 +22,9 @@ use psibase::{
     BlockNum, Checksum256, DbId, SignedBlock, StateChecksum, StatusRow, TransactionTrace,
 };
 use psinode_difftest::{capture, snapshot_file::SnapshotFile};
+use psinode_native::block_context::BlockContext;
 use psinode_native::block_context::EmittedEvent;
 use psinode_native::db::{ConstRevisionPtr, Database, SharedDatabase, WriterPtr};
-use psinode_native::block_context::BlockContext;
 use psinode_native::fork_db::{build_state_checksum, execute_block, BlockHeaderState};
 use psinode_native::system_context::SystemContext;
 use psinode_native::vm_engine::WasmCache;
@@ -90,7 +90,8 @@ impl Chain {
         let num = block.block.header.blockNum;
         match self.blocks.get(&num) {
             Some(existing) => {
-                if psibase::block_id(&existing.block.header) != psibase::block_id(&block.block.header)
+                if psibase::block_id(&existing.block.header)
+                    != psibase::block_id(&block.block.header)
                 {
                     return Err(format!(
                         "{from}: block {num} is not the block {num} of the other files (a fork?)"
@@ -148,9 +149,7 @@ impl Chain {
             }
         }
         let checksum = file.footer().ok().and_then(|footer| footer.hash);
-        let head = databases
-            .get(&(DbId::Native as u32))
-            .and_then(head_of);
+        let head = databases.get(&(DbId::Native as u32)).and_then(head_of);
         self.notes.push(format!(
             "{name}: {whole} blocks, {headers_only} headers without transactions, {} rows of state",
             databases
@@ -169,7 +168,9 @@ impl Chain {
             // Block data rows are node-local.
             databases.remove(&(DbId::NativeSubjective as u32));
             if let Some(checksum) = &checksum {
-                self.checksums.entry(head).or_insert_with(|| checksum.clone());
+                self.checksums
+                    .entry(head)
+                    .or_insert_with(|| checksum.clone());
             }
             self.expected.push(ExpectedState {
                 name,
@@ -221,7 +222,8 @@ impl Chain {
         // (The history index, `events0`, is node-local too: what is in
         // it depends on the node's settings.)
         databases.retain(|db, _| {
-            DbId::from_u32(*db).is_some_and(|db| db.is_chain_database() && db.events_thread() != Some(0))
+            DbId::from_u32(*db)
+                .is_some_and(|db| db.is_chain_database() && db.events_thread() != Some(0))
         });
         self.notes.push(format!(
             "{name}: databases {:?} at block {}",
@@ -316,7 +318,10 @@ impl Chain {
             } else if name.ends_with(".statedump") {
                 dumps.push(path.clone());
             } else {
-                return Err(format!("{}: not a snapshot, recording or state dump", path.display()));
+                return Err(format!(
+                    "{}: not a snapshot, recording or state dump",
+                    path.display()
+                ));
             }
         }
         self.add_state_dumps(&dumps)
@@ -525,7 +530,11 @@ pub fn summarize(expected: &Rows, actual: &Rows) -> String {
     // The rows themselves, where there are few.
     for (key, value) in expected {
         if !actual.contains_key(key) && only_cpp.get(&owner(key)).is_some_and(|n| *n <= 4) {
-            text.push_str(&format!("\n    only in C++: {} = {}", hex(key), show(value)));
+            text.push_str(&format!(
+                "\n    only in C++: {} = {}",
+                hex(key),
+                show(value)
+            ));
         }
     }
     for (key, value) in actual {
@@ -563,16 +572,19 @@ fn open(options: &Options) -> Result<Node, String> {
         use psinode_native::index_threads::{IndexThreads, Spawn};
         let shared = shared.clone();
         let artifacts = options.artifacts.clone();
-        *system_context.index_threads.borrow_mut() =
-            Some(Rc::new(IndexThreads::new(Spawn::Inline(Box::new(move |metered| {
-                let artifacts = artifacts.as_ref().map(psizam::engine::ArtifactCache::in_directory);
+        *system_context.index_threads.borrow_mut() = Some(Rc::new(IndexThreads::new(
+            Spawn::Inline(Box::new(move |metered| {
+                let artifacts = artifacts
+                    .as_ref()
+                    .map(psizam::engine::ArtifactCache::in_directory);
                 let cache = if metered {
                     WasmCache::metered(128, artifacts)?
                 } else {
                     WasmCache::new(128, artifacts)?
                 };
                 Ok(SystemContext::new(shared.clone(), cache))
-            })))));
+            })),
+        )));
     }
     let writer = shared.create_writer();
     Ok(Node {
@@ -609,7 +621,12 @@ impl Replayer {
         &self,
         block: &SignedBlock,
     ) -> Result<psinode_native::fork_db::ExecutedBlock, psinode_native::fork_db::BlockFailure> {
-        execute_block(&self.node.system_context, &self.node.writer, &self.prev, block)
+        execute_block(
+            &self.node.system_context,
+            &self.node.writer,
+            &self.prev,
+            block,
+        )
     }
 
     /// The node's system context: what executes the blocks (for a caller
@@ -688,11 +705,16 @@ fn speculate(
         .map_err(|e| e.to_string())?;
     let (producer, term, commit) = match next {
         Some(header) => (header.producer, header.term, header.commitNum),
-        None => (state.info.header.producer, state.info.header.term, state.info.header.commitNum),
+        None => (
+            state.info.header.producer,
+            state.info.header.term,
+            state.info.header.commitNum,
+        ),
     };
     bc.start(time, producer, term, commit)
         .map_err(|e| e.to_string())?;
-    bc.call_start_block().map_err(|e| format!("startBlock: {e}"))?;
+    bc.call_start_block()
+        .map_err(|e| format!("startBlock: {e}"))?;
     let (trace, _) = bc.exec(&shared, true, false);
     Ok(trace)
 }
@@ -828,7 +850,12 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
     let in_blocks: std::collections::BTreeSet<Checksum256> = chain
         .blocks
         .values()
-        .flat_map(|b| b.block.transactions.iter().map(psibase::packed_transaction_id))
+        .flat_map(|b| {
+            b.block
+                .transactions
+                .iter()
+                .map(psibase::packed_transaction_id)
+        })
         .collect();
     //
     // **Which head a transaction that was not applied ran on.** The capture
@@ -1004,7 +1031,12 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
                 let events = |checksum: &StateChecksum| match &checksum.eventsRoots {
                     None => "none".to_string(),
                     Some(roots) => {
-                        format!("{} {} {}", hex(&roots.events1), hex(&roots.events2), hex(&roots.events3))
+                        format!(
+                            "{} {} {}",
+                            hex(&roots.events1),
+                            hex(&roots.events2),
+                            hex(&roots.events3)
+                        )
                     }
                 };
                 checksum_differs = Some(format!(
@@ -1090,8 +1122,10 @@ pub fn replay(chain: &Chain, options: &Options) -> Result<Report, String> {
             let here = match here {
                 Ok(trace) => trace,
                 Err(e) => {
-                    tr.skipped
-                        .push(format!("after block {num}, {}: {e}", describe(&trx.transaction)));
+                    tr.skipped.push(format!(
+                        "after block {num}, {}: {e}",
+                        describe(&trx.transaction)
+                    ));
                     continue;
                 }
             };

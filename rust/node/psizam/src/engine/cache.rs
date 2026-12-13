@@ -81,7 +81,8 @@ impl<T: 'static> Runtimes<T> {
                 Err(_) => Runtime::new(with(EngineOptions::unpooled(profile, debug)), imports),
             }
         };
-        let unpooled = |profile| Runtime::new(with(EngineOptions::unpooled(profile, debug)), imports);
+        let unpooled =
+            |profile| Runtime::new(with(EngineOptions::unpooled(profile, debug)), imports);
         Ok(Runtimes {
             pooled: [
                 pooled(FloatProfile::Strict)?,
@@ -462,11 +463,11 @@ impl<'r, T: 'static> ModuleCache<'r, T> {
             return Err(CallError::Engine("vmVersion is not supported".into()));
         };
         if compiled.poolless {
-            return node_failure(
-                self.runtimes
-                    .unpooled(profile)
-                    .instantiate(&compiled.module, host(), limits),
-            );
+            return node_failure(self.runtimes.unpooled(profile).instantiate(
+                &compiled.module,
+                host(),
+                limits,
+            ));
         }
         match self
             .runtimes

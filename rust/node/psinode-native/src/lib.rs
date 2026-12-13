@@ -44,13 +44,13 @@ pub mod db_mode;
 pub mod delta_attest;
 pub mod error;
 pub mod event_indexer;
-pub mod index_gas;
-pub mod index_threads;
 pub mod execution_context;
 pub mod file_store;
 pub mod fork_db;
 pub mod header_validation;
 pub mod health;
+pub mod index_gas;
+pub mod index_threads;
 pub mod log_socket;
 pub mod mount;
 pub mod native_functions;
@@ -95,8 +95,14 @@ mod sha256_tests {
     #[test]
     fn known_answers() {
         let cases: [(&[u8], &str); 3] = [
-            (b"", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
-            (b"abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+            (
+                b"",
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            ),
+            (
+                b"abc",
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            ),
             (
                 b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
                 "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",

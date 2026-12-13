@@ -34,7 +34,18 @@ pub mod tables {
     /// THE RULES, set once (`start`), with the pot (`setPot`) and the
     /// newest window that has a row.
     #[table(name = "StateTable", index = 0)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct State {
         /// Blocks in a window.
         pub windowBlocks: u32,
@@ -75,7 +86,18 @@ pub mod tables {
     /// of it is unpaid. A window that no action was sent in never has a
     /// row: it had no proof.
     #[table(name = "WindowTable", index = 1)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Window {
         #[primary_key]
         pub window: u32,
@@ -94,7 +116,19 @@ pub mod tables {
     /// older than the freshness limit. See `chain::recent_block` for why
     /// the service keeps them itself.
     #[table(name = "NotedTable", index = 3)]
-    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Noted {
         pub ids: Vec<Hash>,
     }
@@ -106,7 +140,18 @@ pub mod tables {
     /// A PROOF NOT YET PAID: the header's hash (as the hash function
     /// gives it), which is what is paid for once.
     #[table(name = "ProofTable", index = 2)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct ProofRow {
         #[primary_key]
         pub header: Hash,
@@ -148,15 +193,63 @@ pub mod service {
     /// `keep`: how many windows behind the newest stay readable by
     /// `hashRate`, 2 to 4096.
     #[action]
-    fn start(windowBlocks: u32, freshness: u32, proofBlocks: u32, target: Target, easiest: Target, chainNumber: u32, keep: u32) {
-        require(get_sender() == get_service(), "only the service's own account starts mining");
+    fn start(
+        windowBlocks: u32,
+        freshness: u32,
+        proofBlocks: u32,
+        target: Target,
+        easiest: Target,
+        chainNumber: u32,
+        keep: u32,
+    ) {
+        require(
+            get_sender() == get_service(),
+            "only the service's own account starts mining",
+        );
         let table = StateTable::new();
-        require(table.get_index_pk().get(&()).is_none(), "mining has been started");
-        let rules = Rules { window_blocks: windowBlocks, freshness, proof_blocks: proofBlocks, easiest };
-        require(rules.valid() && target != [0u8; 32] && target <= easiest && (2..=mining_core::MAX_KEEP).contains(&keep), "rules that cannot be kept");
+        require(
+            table.get_index_pk().get(&()).is_none(),
+            "mining has been started",
+        );
+        let rules = Rules {
+            window_blocks: windowBlocks,
+            freshness,
+            proof_blocks: proofBlocks,
+            easiest,
+        };
+        require(
+            rules.valid()
+                && target != [0u8; 32]
+                && target <= easiest
+                && (2..=mining_core::MAX_KEEP).contains(&keep),
+            "rules that cannot be kept",
+        );
         let window = rules.window_of(chain::now().block);
-        table.put(&State { windowBlocks, freshness, proofBlocks, easiest, chainNumber, token: 0, pot: 0, first: window, keep, window, pruned: window }).unwrap();
-        WindowTable::new().put(&Window { window, target, token: 0, pot: 0, count: 0, paid: 0 }).unwrap();
+        table
+            .put(&State {
+                windowBlocks,
+                freshness,
+                proofBlocks,
+                easiest,
+                chainNumber,
+                token: 0,
+                pot: 0,
+                first: window,
+                keep,
+                window,
+                pruned: window,
+            })
+            .unwrap();
+        WindowTable::new()
+            .put(&Window {
+                window,
+                target,
+                token: 0,
+                pot: 0,
+                count: 0,
+                paid: 0,
+            })
+            .unwrap();
         Wrapper::emit().history().opened(window, target, 0, 0);
     }
 
@@ -165,7 +258,10 @@ pub mod service {
     /// pays nothing. Windows already open keep theirs.
     #[action]
     fn setPot(token: u32, pot: u64) {
-        require(get_sender() == get_service(), "only the service's own account sets the pot");
+        require(
+            get_sender() == get_service(),
+            "only the service's own account sets the pot",
+        );
         let mut state = state();
         state.token = token;
         state.pot = pot;
@@ -194,24 +290,45 @@ pub mod service {
         chain::note(&now, &rules);
         let block = match chain::recent_block(&now, &blockId) {
             Some(block) if rules.fresh(block, now.block) => block,
-            _ => abort_message("the block id is not a block of this chain within the freshness limit"),
+            _ => abort_message(
+                "the block id is not a block of this chain within the freshness limit",
+            ),
         };
-        require(psibase::services::accounts::Wrapper::call().exists(account), "the account does not exist");
+        require(
+            psibase::services::accounts::Wrapper::call().exists(account),
+            "the account does not exist",
+        );
         let state = chain::advance(state, &rules, now.block);
         let table = WindowTable::new();
         let Some(mut window) = table.get_index_pk().get(&rules.window_of(block)) else {
             abort_message("mining had not started in that block's window");
         };
-        let header = match check_proof(&proof, &commitment(&now.chain_id, &blockId, account.value), state.chainNumber, &window.target) {
+        let header = match check_proof(
+            &proof,
+            &commitment(&now.chain_id, &blockId, account.value),
+            state.chainNumber,
+            &window.target,
+        ) {
             Ok(hash) => hash,
             Err(refusal) => abort_message(refusal.message()),
         };
         let proofs = ProofTable::new();
-        require(proofs.get_index_pk().get(&header).is_none(), "that header has been paid for");
-        proofs.put(&ProofRow { header, window: window.window, account }).unwrap();
+        require(
+            proofs.get_index_pk().get(&header).is_none(),
+            "that header has been paid for",
+        );
+        proofs
+            .put(&ProofRow {
+                header,
+                window: window.window,
+                account,
+            })
+            .unwrap();
         window.count += 1;
         table.put(&window).unwrap();
-        Wrapper::emit().history().proved(window.window, blockId, header, account);
+        Wrapper::emit()
+            .history()
+            .proved(window.window, blockId, header, account);
         header
     }
 
@@ -246,27 +363,47 @@ pub mod service {
         let Some(proof) = proofs.get_index_pk().get(&header) else {
             abort_message("no such proof waits to be paid");
         };
-        require(rules.closed(proof.window, now.block), "the window can still receive proofs");
+        require(
+            rules.closed(proof.window, now.block),
+            "the window can still receive proofs",
+        );
         let state = chain::advance(state, &rules, now.block);
         let table = WindowTable::new();
         let mut window = table.get_index_pk().get(&proof.window).unwrap();
         let share = window.pot / u64::from(window.count);
         if share > 0 {
             let me = get_service();
-            Tokens::call().transfer(window.token, Address::own(me), Address::own(proof.account), share.into(), Memo::new("mining".into()).unwrap(), Vec::new(), 0, 0);
+            Tokens::call().transfer(
+                window.token,
+                Address::own(me),
+                Address::own(proof.account),
+                share.into(),
+                Memo::new("mining".into()).unwrap(),
+                Vec::new(),
+                0,
+                0,
+            );
         }
         proofs.remove(&proof);
         window.paid += 1;
         if window.paid == window.count {
             // The record of the window, for when its row is gone.
-            Wrapper::emit().history().settled(window.window, window.target, window.count, window.token, window.pot);
+            Wrapper::emit().history().settled(
+                window.window,
+                window.target,
+                window.count,
+                window.token,
+                window.pot,
+            );
         }
         if window.paid == window.count && window.window < state.pruned {
             table.remove(&window);
         } else {
             table.put(&window).unwrap();
         }
-        Wrapper::emit().history().paid(proof.window, header, proof.account, window.token, share);
+        Wrapper::emit()
+            .history()
+            .paid(proof.window, header, proof.account, window.token, share);
     }
 
     /// THE HASH RATE THAT MINED A WINDOW (psi.md PS-R10), for any service
@@ -303,7 +440,12 @@ pub mod service {
         let rate = chain::hash_rate(&chain::Rows::read(), &state, chain::now().block, window)?;
         let (height, target) = chain::bitcoin_target()?;
         Some(chain::Share {
-            partsPerBillion: mining_core::hash_share(&rate.target, rate.proofs, state.windowBlocks, &target),
+            partsPerBillion: mining_core::hash_share(
+                &rate.target,
+                rate.proofs,
+                state.windowBlocks,
+                &target,
+            ),
             bitcoinHeight: height,
             bitcoinTarget: target,
             proofs: rate.proofs,

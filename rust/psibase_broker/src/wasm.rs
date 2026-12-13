@@ -109,7 +109,10 @@ impl ModuleIo for Member {
         if trapped != 0 {
             anyhow::bail!("the module trapped");
         }
-        Ok(sent.iter().filter_map(|bytes| psio::from_pssz::<Envelope>(bytes).ok()).collect())
+        Ok(sent
+            .iter()
+            .filter_map(|bytes| psio::from_pssz::<Envelope>(bytes).ok())
+            .collect())
     }
 }
 
@@ -178,8 +181,12 @@ struct Outcome {
 
 fn host_schema() -> Reflect {
     let mut builder = psio::pssz::schema_ir::SchemaBuilder::new();
-    builder.insert_interface::<host::api::Tag>().expect("the host's interface");
-    builder.insert_argument_lists::<host::api::Tag>().expect("the host's interface");
+    builder
+        .insert_interface::<host::api::Tag>()
+        .expect("the host's interface");
+    builder
+        .insert_argument_lists::<host::api::Tag>()
+        .expect("the host's interface");
     Reflect::of("host", builder.finish()).expect("the host's interface")
 }
 
@@ -199,22 +206,35 @@ fn give(outcome: &Outcome) -> u64 {
 impl State {
     fn host_call(&mut self, call: HostCall) -> HostCallOut {
         let json = if call.method == SUBMIT {
-            psio::from_pssz::<Submit>(&call.body).map(|s| psio::to_json(&s)).map_err(|e| e.to_string())
-        } else if call.method == crate::broker::LOAD_FUEL || call.method == crate::broker::VERIFIERS || (call.method == crate::broker::LOAD_PLUGIN && call.from == psibase_client_plugin::envelope::HOST) {
-            psio::from_pssz::<String>(&call.body).map(|app| format!("{{\"app\":{}}}", quoted(&app))).map_err(|e| e.to_string())
+            psio::from_pssz::<Submit>(&call.body)
+                .map(|s| psio::to_json(&s))
+                .map_err(|e| e.to_string())
+        } else if call.method == crate::broker::LOAD_FUEL
+            || call.method == crate::broker::VERIFIERS
+            || (call.method == crate::broker::LOAD_PLUGIN
+                && call.from == psibase_client_plugin::envelope::HOST)
+        {
+            psio::from_pssz::<String>(&call.body)
+                .map(|app| format!("{{\"app\":{}}}", quoted(&app)))
+                .map_err(|e| e.to_string())
         } else if call.method == crate::broker::VOUCH || call.method == crate::broker::UNVOUCH {
-            psio::from_pssz::<crate::broker::Vouch>(&call.body).map(|v| psio::to_json(&v)).map_err(|e| e.to_string())
+            psio::from_pssz::<crate::broker::Vouch>(&call.body)
+                .map(|v| psio::to_json(&v))
+                .map_err(|e| e.to_string())
         } else if call.method == crate::broker::PRESENT || call.method == crate::broker::DISMISS {
             psio::from_pssz::<crate::broker::Presentation>(&call.body)
                 .map(|p| {
                     if call.method == crate::broker::PRESENT && !call.notification {
-                        self.presenting.insert(call.id, (p.app.clone(), p.request.clone()));
+                        self.presenting
+                            .insert(call.id, (p.app.clone(), p.request.clone()));
                     }
                     psio::to_json(&p)
                 })
                 .map_err(|e| e.to_string())
         } else {
-            self.host.request_json(&call.method, &call.body).map_err(|e| format!("{e:#}"))
+            self.host
+                .request_json(&call.method, &call.body)
+                .map_err(|e| format!("{e:#}"))
         };
         if !call.notification {
             self.host_calls.insert(call.id, call.method.clone());
@@ -231,7 +251,14 @@ impl State {
             notification: call.notification,
             confirm: call.confirm,
             under: call.under,
-            joined: call.joined.into_iter().map(|j| JoinedOut { service: j.service, how: j.how }).collect(),
+            joined: call
+                .joined
+                .into_iter()
+                .map(|j| JoinedOut {
+                    service: j.service,
+                    how: j.how,
+                })
+                .collect(),
             fuel: call.fuel,
         }
     }
@@ -243,11 +270,16 @@ impl State {
                 let asked = self.calls.remove(&id);
                 self.broker.forget_shown(id);
                 if message.method == ERROR {
-                    let why = psio::from_pssz::<String>(&message.body).unwrap_or_else(|_| "failed".to_string());
+                    let why = psio::from_pssz::<String>(&message.body)
+                        .unwrap_or_else(|_| "failed".to_string());
                     (ERROR.to_string(), quoted(&why))
                 } else {
                     let json = asked
-                        .and_then(|(app, method)| self.plugins.get(&app).map(|p| p.result_json(&method, &message.body)))
+                        .and_then(|(app, method)| {
+                            self.plugins
+                                .get(&app)
+                                .map(|p| p.result_json(&method, &message.body))
+                        })
                         .unwrap_or_else(|| Ok("null".to_string()));
                     match json {
                         Ok(json) => (message.method, json),
@@ -256,11 +288,19 @@ impl State {
                 }
             }
             None => {
-                let json = self.plugins.get(&app).map_or("null".to_string(), |p| p.event_args_json(&message.method, &message.body));
+                let json = self.plugins.get(&app).map_or("null".to_string(), |p| {
+                    p.event_args_json(&message.method, &message.body)
+                });
                 (message.method, json)
             }
         };
-        OutsideOut { to: message.to, from: message.from, in_reply_to: message.in_reply_to, method, json }
+        OutsideOut {
+            to: message.to,
+            from: message.from,
+            in_reply_to: message.in_reply_to,
+            method,
+            json,
+        }
     }
 
     /// Carries messages until every module waits, and says what came of it.
@@ -268,7 +308,12 @@ impl State {
         self.broker.set_now(now);
         let calls = self.broker.pump();
         outcome.host_calls = calls.into_iter().map(|c| self.host_call(c)).collect();
-        outcome.outside = self.broker.take_outside().into_iter().map(|m| self.outside(m)).collect();
+        outcome.outside = self
+            .broker
+            .take_outside()
+            .into_iter()
+            .map(|m| self.outside(m))
+            .collect();
         outcome.log = std::mem::take(&mut self.broker.log);
         outcome.next_deadline = self.broker.next_deadline().unwrap_or(0);
         give(&outcome)
@@ -278,7 +323,10 @@ impl State {
 fn with(run: impl FnOnce(&mut State) -> u64) -> u64 {
     STATE.with(|state| match state.borrow_mut().as_mut() {
         Some(state) => run(state),
-        None => give(&Outcome { error: Some("not started".to_string()), ..Outcome::default() }),
+        None => give(&Outcome {
+            error: Some("not started".to_string()),
+            ..Outcome::default()
+        }),
     })
 }
 
@@ -298,7 +346,12 @@ pub unsafe extern "C" fn sent(ptr: *const u8, len: usize) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn start(user: *const u8, user_len: usize, chain: *const u8, chain_len: usize) {
+pub unsafe extern "C" fn start(
+    user: *const u8,
+    user_len: usize,
+    chain: *const u8,
+    chain_len: usize,
+) {
     std::panic::set_hook(Box::new(|info| {
         let text = info.to_string();
         unsafe { log(text.as_ptr(), text.len()) };
@@ -336,10 +389,16 @@ pub unsafe extern "C" fn add_plugin(
     let app = text(app, app_len);
     let schema = std::slice::from_raw_parts(schema, schema_len);
     if !crate::broker::valid_app(&app) {
-        return give(&Outcome { error: Some(format!("{app:?} is not an account's name")), ..Outcome::default() });
+        return give(&Outcome {
+            error: Some(format!("{app:?} is not an account's name")),
+            ..Outcome::default()
+        });
     }
     with(|state| match Reflect::new(&app, schema) {
-        Err(e) => give(&Outcome { error: Some(format!("{e:#}")), ..Outcome::default() }),
+        Err(e) => give(&Outcome {
+            error: Some(format!("{e:#}")),
+            ..Outcome::default()
+        }),
         Ok(reflect) => {
             state.plugins.insert(app.clone(), reflect);
             state.broker.set_now(now);
@@ -385,7 +444,12 @@ pub extern "C" fn host_loads_plugins() {
 /// The answer to `load_plugin` for `app`: its plugin was added
 /// (`add_plugin`, before this) or it has none here. What waited goes on.
 #[no_mangle]
-pub unsafe extern "C" fn plugin_loaded(app: *const u8, app_len: usize, added: u32, now: u64) -> u64 {
+pub unsafe extern "C" fn plugin_loaded(
+    app: *const u8,
+    app_len: usize,
+    added: u32,
+    now: u64,
+) -> u64 {
     let app = text(app, app_len);
     with(|state| {
         state.broker.set_now(now);
@@ -411,11 +475,21 @@ pub extern "C" fn host_lists_verifiers() {
 /// Anything that is not a list of names, or an `app` that is not an
 /// account's name, is taken as "could not be read".
 #[no_mangle]
-pub unsafe extern "C" fn set_verifiers(app: *const u8, app_len: usize, json: *const u8, json_len: usize, now: u64) -> u64 {
+pub unsafe extern "C" fn set_verifiers(
+    app: *const u8,
+    app_len: usize,
+    json: *const u8,
+    json_len: usize,
+    now: u64,
+) -> u64 {
     let (app, json) = (text(app, app_len), text(json, json_len));
     with(|state| {
         state.broker.set_now(now);
-        let list = if crate::broker::valid_app(&app) { psio::from_json::<Vec<String>>(&json).ok() } else { None };
+        let list = if crate::broker::valid_app(&app) {
+            psio::from_json::<Vec<String>>(&json).ok()
+        } else {
+            None
+        };
         match list {
             Some(list) => state.broker.set_allowed_verifiers(&app, list),
             None => {
@@ -447,7 +521,13 @@ pub unsafe extern "C" fn call(
     json_len: usize,
     now: u64,
 ) -> u64 {
-    request(text(app, app_len), text(method, method_len), text(json, json_len), now, false)
+    request(
+        text(app, app_len),
+        text(method, method_len),
+        text(json, json_len),
+        now,
+        false,
+    )
 }
 
 /// `call`, for a request made through a page that can show ANOTHER app's
@@ -464,14 +544,26 @@ pub unsafe extern "C" fn call_shown(
     json_len: usize,
     now: u64,
 ) -> u64 {
-    request(text(app, app_len), text(method, method_len), text(json, json_len), now, true)
+    request(
+        text(app, app_len),
+        text(method, method_len),
+        text(json, json_len),
+        now,
+        true,
+    )
 }
 
 /// A presentation that was shown ended with nothing decided (the person
 /// closed the owning app's view): what waited for it is answered with the
 /// refusal it was held with, and nothing is delivered again.
 #[no_mangle]
-pub unsafe extern "C" fn presentation_undecided(app: *const u8, app_len: usize, request: *const u8, request_len: usize, now: u64) -> u64 {
+pub unsafe extern "C" fn presentation_undecided(
+    app: *const u8,
+    app_len: usize,
+    request: *const u8,
+    request_len: usize,
+    now: u64,
+) -> u64 {
     let (app, request) = (text(app, app_len), text(request, request_len));
     with(|state| {
         state.broker.set_now(now);
@@ -482,24 +574,40 @@ pub unsafe extern "C" fn presentation_undecided(app: *const u8, app_len: usize, 
 
 fn request(app: String, method: String, json: String, now: u64, shown: bool) -> u64 {
     if !crate::broker::valid_app(&app) {
-        return give(&Outcome { error: Some(format!("{app:?} is not an account's name")), ..Outcome::default() });
+        return give(&Outcome {
+            error: Some(format!("{app:?} is not an account's name")),
+            ..Outcome::default()
+        });
     }
     with(|state| {
         let body = match state.plugins.get(&app) {
             None => Err(format!("{app} has no client plugin here")),
-            Some(plugin) => plugin.request_body(&method, &json).map_err(|e| format!("{e:#}")),
+            Some(plugin) => plugin
+                .request_body(&method, &json)
+                .map_err(|e| format!("{e:#}")),
         };
         match body {
-            Err(error) => give(&Outcome { error: Some(error), ..Outcome::default() }),
+            Err(error) => give(&Outcome {
+                error: Some(error),
+                ..Outcome::default()
+            }),
             Ok(body) => {
                 state.broker.set_now(now);
                 // As the app's own view: it reaches its own app's plugin only.
-                let request = state.broker.request_as(&view_address(&app), &app, &method, body);
+                let request = state
+                    .broker
+                    .request_as(&view_address(&app), &app, &method, body);
                 if shown {
                     state.broker.show_others_for(request);
                 }
                 state.calls.insert(request, (app, method));
-                state.settle(now, Outcome { request, ..Outcome::default() })
+                state.settle(
+                    now,
+                    Outcome {
+                        request,
+                        ..Outcome::default()
+                    },
+                )
             }
         }
     })
@@ -531,7 +639,11 @@ pub unsafe extern "C" fn host_reply(
         // shown; one that was parked already is released as it was sent,
         // and nothing is delivered to the plugin again (what the
         // terminal's host does natively, rust/clpsi/src/driver.rs, `PRESENT`).
-        let presenting = if method != psibase_client_plugin::envelope::NEXT { state.presenting.remove(&id) } else { None };
+        let presenting = if method != psibase_client_plugin::envelope::NEXT {
+            state.presenting.remove(&id)
+        } else {
+            None
+        };
         if method == ERROR {
             if let Some((app, request)) = presenting {
                 state.broker.presentation_undecided(&app, &request);
@@ -546,15 +658,28 @@ pub unsafe extern "C" fn host_reply(
             return state.settle(now, Outcome::default());
         }
         // `submit` is the broker's word for the plugin's `submit` or `tx_submit`: both give `Applied`.
-        let asked = if asked == SUBMIT { "tx_submit".to_string() } else { asked };
+        let asked = if asked == SUBMIT {
+            "tx_submit".to_string()
+        } else {
+            asked
+        };
         match state.host.result_body(&asked, &json) {
             Ok(body) => {
                 state.broker.host_reply(id, &method, body);
                 state.settle(now, Outcome::default())
             }
             Err(e) => {
-                state.broker.host_fail(id, &format!("the host answered what is not a result: {e:#}"));
-                state.settle(now, Outcome { error: Some(format!("{e:#}")), ..Outcome::default() })
+                state.broker.host_fail(
+                    id,
+                    &format!("the host answered what is not a result: {e:#}"),
+                );
+                state.settle(
+                    now,
+                    Outcome {
+                        error: Some(format!("{e:#}")),
+                        ..Outcome::default()
+                    },
+                )
             }
         }
     })

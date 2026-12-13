@@ -191,5 +191,6 @@ This is the owner's flow for one app asking another to act for the user (decided
 - For the action service's wasm, report the memory it declares, where its constants end, and its stack size (`wasm-objdump -x -j Memory`, `-j Data`, `-j Global`), and the size of its largest action as added up under [One page](#one-page).
 - Native `#[cfg(test)]` tests for plugin logic that does not touch the host.
 - The UI builds with no type or lint errors (`yarn build` in `ui/`).
+- Rust is formatted with `tools/check-rustfmt.sh --write` before a commit; the landing call checks it (`rs-test-fmt`).
 - Go through the checklist at the end of the guide and report any item you could not meet, with the reason.
 - State what you ran and what you did not. A plugin or UI that was built but never run in a browser has not been tested.

@@ -205,12 +205,20 @@ fn wide_arithmetic(chain: psibase::Chain) -> Result<(), psibase::Error> {
         assert_eq!(sum[i], add(a, b), "add, {case}");
         assert_eq!(difference[i], sub(a, b), "sub, {case}");
         assert_eq!(product[i], mul(a, b), "mul, {case}");
-        assert_eq!(wide_u[i], mul(limbs(0, a_lo), limbs(0, b_lo)), "unsigned widening mul, {case}");
+        assert_eq!(
+            wide_u[i],
+            mul(limbs(0, a_lo), limbs(0, b_lo)),
+            "unsigned widening mul, {case}"
+        );
 
         // Sign-extend each operand to 128 bits; the low 128 bits of that
         // product are the signed 64x64 product.
         let extend = |x: u64| limbs(if (x as i64) < 0 { u64::MAX } else { 0 }, x);
-        assert_eq!(wide_s[i], mul(extend(a_lo), extend(b_lo)), "signed widening mul, {case}");
+        assert_eq!(
+            wide_s[i],
+            mul(extend(a_lo), extend(b_lo)),
+            "signed widening mul, {case}"
+        );
 
         // a == q * b + r with r < b and q * b <= a identifies q and r.
         assert!(less(remainder[i], b), "remainder not below divisor, {case}");
@@ -253,14 +261,22 @@ fn block_headers_by_number(chain: psibase::Chain) -> Result<(), psibase::Error> 
     // Every block of the log, from the head back to the first: its header
     // is the block's, by its id, and each names the one before it.
     while number >= 2 {
-        let bytes = chain.block_header_bytes(number).expect("a block of the log");
+        let bytes = chain
+            .block_header_bytes(number)
+            .expect("a block of the log");
         let header = chain.block_header(number).unwrap();
         assert_eq!(psio::to_pssz(&header), bytes);
         assert_eq!(header.blockNum, number);
         assert_eq!(block_id(&header), next);
         assert_eq!(packed_header_block_id(&bytes).unwrap(), next);
         let hashed = chain.block_header_hashed(number).unwrap();
-        assert_eq!(hashed, psio::to_pssz(&BlockHeader { authCode: None, ..header.clone() }));
+        assert_eq!(
+            hashed,
+            psio::to_pssz(&BlockHeader {
+                authCode: None,
+                ..header.clone()
+            })
+        );
         assert_eq!(packed_header_block_id(&hashed).unwrap(), next);
         next = header.previous;
         number -= 1;

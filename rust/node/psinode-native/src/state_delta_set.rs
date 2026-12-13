@@ -40,7 +40,11 @@ pub struct Params {
 
 impl Default for Params {
     fn default() -> Params {
-        Params { fan_out: 16, lowest_level: 2, rate: 100_000_000 }
+        Params {
+            fan_out: 16,
+            lowest_level: 2,
+            rate: 100_000_000,
+        }
     }
 }
 
@@ -51,13 +55,18 @@ impl Params {
         }
         match (self.fan_out as u64).checked_pow(self.lowest_level) {
             Some(span) if (3..=1 << 30).contains(&span) => Ok(()),
-            _ => Err("state delta merge: a range of the lowest level has from 3 to 2^30 blocks".to_string()),
+            _ => Err(
+                "state delta merge: a range of the lowest level has from 3 to 2^30 blocks"
+                    .to_string(),
+            ),
         }
     }
 
     /// The blocks of a range of level `level`. `None`: more than any chain has.
     pub fn span(&self, level: u32) -> Option<u64> {
-        (self.fan_out as u64).checked_pow(level).filter(|span| *span <= 1 << 32)
+        (self.fan_out as u64)
+            .checked_pow(level)
+            .filter(|span| *span <= 1 << 32)
     }
 
     fn lowest_span(&self) -> u64 {
@@ -73,7 +82,10 @@ impl Params {
     /// The blocks of the level-L range that ends at `checkpoint`: from
     /// the chain's first block if the range holds it.
     pub fn range_at(&self, checkpoint: u32) -> (u32, u32) {
-        ((checkpoint as u64 + 1 - self.lowest_span()).max(FIRST_BLOCK as u64) as u32, checkpoint)
+        (
+            (checkpoint as u64 + 1 - self.lowest_span()).max(FIRST_BLOCK as u64) as u32,
+            checkpoint,
+        )
     }
 }
 
@@ -136,7 +148,12 @@ pub struct Schedule {
 
 impl Schedule {
     pub fn new(params: Params) -> Schedule {
-        Schedule { params, entries: Vec::new(), decided: Vec::new(), checkpoint: None }
+        Schedule {
+            params,
+            entries: Vec::new(),
+            decided: Vec::new(),
+            checkpoint: None,
+        }
     }
 
     pub fn next_checkpoint(&self) -> u64 {
@@ -149,36 +166,72 @@ impl Schedule {
     /// Step 0: the decided merges that take their place at `checkpoint`,
     /// in the order of their places, then of their ranges.
     pub fn due(&self, checkpoint: u32) -> Vec<Decided> {
-        let mut due: Vec<Decided> = self.decided.iter().filter(|d| d.place <= checkpoint).copied().collect();
+        let mut due: Vec<Decided> = self
+            .decided
+            .iter()
+            .filter(|d| d.place <= checkpoint)
+            .copied()
+            .collect();
         due.sort_by_key(|d| (d.place, d.first));
         due
     }
 
     /// The entries that are the inputs of `decided`.
     pub fn inputs_of(&self, decided: &Decided) -> Vec<&Entry> {
-        self.entries.iter().filter(|e| e.first >= decided.first && e.last <= decided.last).collect()
+        self.entries
+            .iter()
+            .filter(|e| e.first >= decided.first && e.last <= decided.last)
+            .collect()
     }
 
     /// Step 0 for one merge: its inputs leave the set and its result stands.
     pub fn place(&mut self, decided: &Decided, made: Made) {
-        let from = self.entries.iter().position(|e| e.first == decided.first).expect("the inputs stand");
-        let to = self.entries.iter().position(|e| e.last == decided.last).expect("the inputs stand");
-        let entry = Entry { first: decided.first, last: decided.last, kind: decided.kind, made, reserved: false };
+        let from = self
+            .entries
+            .iter()
+            .position(|e| e.first == decided.first)
+            .expect("the inputs stand");
+        let to = self
+            .entries
+            .iter()
+            .position(|e| e.last == decided.last)
+            .expect("the inputs stand");
+        let entry = Entry {
+            first: decided.first,
+            last: decided.last,
+            kind: decided.kind,
+            made,
+            reserved: false,
+        };
         self.entries.splice(from..=to, [entry]);
         self.decided.retain(|d| d != decided);
     }
 
     /// Step 1: the level-L delta of the range that ends at the checkpoint stands.
     pub fn stand(&mut self, first: u32, last: u32, made: Made) {
-        assert!(self.entries.last().is_none_or(|e| e.last + 1 == first), "the ranges adjoin");
-        self.entries.push(Entry { first, last, kind: Kind::Level(self.params.lowest_level), made, reserved: false });
+        assert!(
+            self.entries.last().is_none_or(|e| e.last + 1 == first),
+            "the ranges adjoin"
+        );
+        self.entries.push(Entry {
+            first,
+            last,
+            kind: Kind::Level(self.params.lowest_level),
+            made,
+            reserved: false,
+        });
     }
 
     fn decide(&mut self, checkpoint: u32, from: usize, to: usize, kind: Kind) -> Decided {
-        let bytes: u64 = self.entries[from..to].iter().map(|e| e.made.reference.size).sum();
+        let bytes: u64 = self.entries[from..to]
+            .iter()
+            .map(|e| e.made.reference.size)
+            .sum();
         // PROVISIONAL: R. The result is never in the deciding checkpoint's set.
         let delay = bytes.div_ceil(self.params.rate).max(1);
-        let place = self.params.checkpoint_at_or_after(checkpoint as u64 + delay);
+        let place = self
+            .params
+            .checkpoint_at_or_after(checkpoint as u64 + delay);
         for entry in &mut self.entries[from..to] {
             entry.reserved = true;
         }
@@ -206,9 +259,15 @@ impl Schedule {
             while i + fan_out <= self.entries.len() {
                 let first = &self.entries[i];
                 // (the chain's first range begins at its first block)
-                let nominal = if first.first == FIRST_BLOCK { 0 } else { first.first as u64 };
+                let nominal = if first.first == FIRST_BLOCK {
+                    0
+                } else {
+                    first.first as u64
+                };
                 let whole = nominal % span == 0
-                    && self.entries[i..i + fan_out].iter().all(|e| e.kind == Kind::Level(level - 1) && !e.reserved);
+                    && self.entries[i..i + fan_out]
+                        .iter()
+                        .all(|e| e.kind == Kind::Level(level - 1) && !e.reserved);
                 if whole {
                     out.push(self.decide(checkpoint, i, i + fan_out, Kind::Level(level)));
                     i += fan_out;
@@ -223,9 +282,19 @@ impl Schedule {
         if !self.decided.iter().any(|d| d.kind == Kind::Base) {
             let has_base = self.entries.first().is_some_and(|e| e.kind == Kind::Base);
             let from = has_base as usize;
-            let run = self.entries[from..].iter().take_while(|e| !e.reserved).count();
-            let sum: u64 = self.entries[from..from + run].iter().map(|e| e.made.reference.size).sum();
-            let base = if has_base { self.entries[0].made.reference.size } else { 0 };
+            let run = self.entries[from..]
+                .iter()
+                .take_while(|e| !e.reserved)
+                .count();
+            let sum: u64 = self.entries[from..from + run]
+                .iter()
+                .map(|e| e.made.reference.size)
+                .sum();
+            let base = if has_base {
+                self.entries[0].made.reference.size
+            } else {
+                0
+            };
             if run > 0 && 2 * sum >= base {
                 out.push(self.decide(checkpoint, 0, from + run, Kind::Base));
             }
@@ -250,7 +319,8 @@ impl Schedule {
             self.params.fan_out,
             self.params.lowest_level,
             self.params.rate,
-            self.checkpoint.map_or("none".to_string(), |c| c.to_string())
+            self.checkpoint
+                .map_or("none".to_string(), |c| c.to_string())
         );
         for e in &self.entries {
             out += &format!(
@@ -265,19 +335,34 @@ impl Schedule {
             );
         }
         for d in &self.decided {
-            out += &format!("decided {} {} {} {} {}\n", d.first, d.last, kind(d.kind), d.place, d.bytes);
+            out += &format!(
+                "decided {} {} {} {} {}\n",
+                d.first,
+                d.last,
+                kind(d.kind),
+                d.place,
+                d.bytes
+            );
         }
         out
     }
 
     /// [`Self::to_text`] read back; lines of other kinds are given to `other`.
-    pub fn from_text(text: &str, mut other: impl FnMut(&[&str]) -> Option<()>) -> Result<Schedule, String> {
+    pub fn from_text(
+        text: &str,
+        mut other: impl FnMut(&[&str]) -> Option<()>,
+    ) -> Result<Schedule, String> {
         let bad = || "not the state of a state delta merge".to_string();
         fn number<T: std::str::FromStr>(text: &str) -> Result<T, String> {
-            text.parse().map_err(|_| "not the state of a state delta merge".to_string())
+            text.parse()
+                .map_err(|_| "not the state of a state delta merge".to_string())
         }
         let kind = |text: &str| -> Result<Kind, String> {
-            Ok(if text == "base" { Kind::Base } else { Kind::Level(number(text)?) })
+            Ok(if text == "base" {
+                Kind::Base
+            } else {
+                Kind::Level(number(text)?)
+            })
         };
         let mut lines = text.lines();
         if lines.next() != Some("state-delta-merge 1") {
@@ -288,16 +373,29 @@ impl Schedule {
             let words: Vec<&str> = line.split(' ').collect();
             match (words[0], words.len()) {
                 ("params", 4) => {
-                    schedule.params = Params { fan_out: number(words[1])?, lowest_level: number(words[2])?, rate: number(words[3])? };
+                    schedule.params = Params {
+                        fan_out: number(words[1])?,
+                        lowest_level: number(words[2])?,
+                        rate: number(words[3])?,
+                    };
                     schedule.params.check()?;
                 }
-                ("checkpoint", 2) => schedule.checkpoint = if words[1] == "none" { None } else { Some(number(words[1])?) },
+                ("checkpoint", 2) => {
+                    schedule.checkpoint = if words[1] == "none" {
+                        None
+                    } else {
+                        Some(number(words[1])?)
+                    }
+                }
                 ("entry", 8) => schedule.entries.push(Entry {
                     first: number(words[1])?,
                     last: number(words[2])?,
                     kind: kind(words[3])?,
                     made: Made {
-                        reference: StateDeltaRef { id: id_of_hex(words[4]).ok_or_else(bad)?, size: number(words[5])? },
+                        reference: StateDeltaRef {
+                            id: id_of_hex(words[4]).ok_or_else(bad)?,
+                            size: number(words[5])?,
+                        },
                         tsize: number(words[6])?,
                     },
                     reserved: words[7] == "1",
@@ -361,9 +459,18 @@ impl SetAt {
     /// `checkpoint <block> set <set id> : <name> <delta id> <size> ...`:
     /// the line the two nodes' tools print, to be compared.
     pub fn line(&self) -> String {
-        let mut line = format!("checkpoint {} set {} :", self.checkpoint, files_format::hex(&self.id));
+        let mut line = format!(
+            "checkpoint {} set {} :",
+            self.checkpoint,
+            files_format::hex(&self.id)
+        );
         for e in &self.entries {
-            line += &format!(" {} {} {}", e.name(), files_format::hex(&e.made.reference.id), e.made.reference.size);
+            line += &format!(
+                " {} {} {}",
+                e.name(),
+                files_format::hex(&e.made.reference.id),
+                e.made.reference.size
+            );
         }
         line
     }
@@ -375,7 +482,13 @@ impl SetAt {
 /// of its bytes), and the bytes of every block of its file.
 pub fn made_of(chunks: &[(Checksum256, u32)]) -> Made {
     let (cid, tsize) = files_format::file_link(chunks);
-    Made { reference: StateDeltaRef { id: cid.digest, size: chunks.iter().map(|c| c.1 as u64).sum() }, tsize }
+    Made {
+        reference: StateDeltaRef {
+            id: cid.digest,
+            size: chunks.iter().map(|c| c.1 as u64).sum(),
+        },
+        tsize,
+    }
 }
 
 /// [`made_of`] of bytes in memory.
@@ -399,14 +512,29 @@ impl Mapped {
         let file = std::fs::File::open(path)?;
         let len = file.metadata()?.len() as usize;
         if len == 0 {
-            return Ok(Mapped { at: std::ptr::NonNull::dangling().as_ptr(), len: 0 });
+            return Ok(Mapped {
+                at: std::ptr::NonNull::dangling().as_ptr(),
+                len: 0,
+            });
         }
         // SAFETY: a private read-only mapping of a file this process has open.
-        let at = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd(), 0) };
+        let at = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ,
+                libc::MAP_PRIVATE,
+                file.as_raw_fd(),
+                0,
+            )
+        };
         if at == libc::MAP_FAILED {
             return Err(std::io::Error::last_os_error());
         }
-        Ok(Mapped { at: at as *const u8, len })
+        Ok(Mapped {
+            at: at as *const u8,
+            len,
+        })
     }
 }
 
@@ -470,7 +598,13 @@ impl Output {
         std::fs::create_dir_all(directory)?;
         let partial = directory.join(format!("{first:08x}-{last:08x}.partial"));
         let file = std::fs::File::create(&partial)?;
-        Ok(Output { directory: directory.to_path_buf(), partial, file, buffer: Vec::with_capacity(2 * CHUNK), chunks: Vec::new() })
+        Ok(Output {
+            directory: directory.to_path_buf(),
+            partial,
+            file,
+            buffer: Vec::with_capacity(2 * CHUNK),
+            chunks: Vec::new(),
+        })
     }
 
     /// Hashes and writes the whole chunks of the buffer (all of it at the end).
@@ -479,7 +613,8 @@ impl Output {
         while self.buffer.len() - at >= CHUNK || (end && at < self.buffer.len()) {
             let chunk = &self.buffer[at..(at + CHUNK).min(self.buffer.len())];
             let started = Instant::now();
-            self.chunks.push((psibase::sha256(chunk), chunk.len() as u32));
+            self.chunks
+                .push((psibase::sha256(chunk), chunk.len() as u32));
             let hashed = Instant::now();
             self.file.write_all(chunk)?;
             times.hash += hashed - started;
@@ -525,7 +660,10 @@ struct Job {
 impl Job {
     fn step(&mut self, at_least: usize, times: &mut Times) -> Result<bool, String> {
         let started = Instant::now();
-        let done = self.merge.step(&mut self.output.buffer, at_least).map_err(|e: Refused| e.to_string())?;
+        let done = self
+            .merge
+            .step(&mut self.output.buffer, at_least)
+            .map_err(|e: Refused| e.to_string())?;
         times.merge += started.elapsed();
         self.output.flush(false, times).map_err(|e| e.to_string())?;
         Ok(done)
@@ -541,7 +679,9 @@ pub fn schedule_file(sets: &Path, checkpoint: u32) -> PathBuf {
 /// Keeps `schedule` beside the set of its checkpoint: written under
 /// another name and renamed when whole.
 pub fn keep_schedule(sets: &Path, schedule: &Schedule) -> Result<(), String> {
-    let Some(checkpoint) = schedule.checkpoint else { return Ok(()) };
+    let Some(checkpoint) = schedule.checkpoint else {
+        return Ok(());
+    };
     let path = schedule_file(sets, checkpoint);
     let partial = path.with_extension("state-partial");
     std::fs::write(&partial, schedule.to_text())
@@ -565,7 +705,11 @@ pub fn checkpoint_of_name(name: &str, suffix: &str) -> Option<u32> {
 /// block's id begins with its number. Any other name names no block.
 pub fn block_of_delta_name(name: &str) -> Option<u32> {
     let id = name.strip_suffix(".delta")?;
-    if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b)) {
+    if id.len() != 64
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
+    {
         return None;
     }
     u32::from_str_radix(&id[..8], 16).ok()
@@ -577,7 +721,10 @@ pub fn schedule_before(sets: &Path, before: u32) -> Option<Schedule> {
     let mut found: Option<u32> = None;
     for file in std::fs::read_dir(sets).ok()?.flatten() {
         let name = file.file_name();
-        let Some(checkpoint) = name.to_str().and_then(|name| checkpoint_of_name(name, ".state")) else {
+        let Some(checkpoint) = name
+            .to_str()
+            .and_then(|name| checkpoint_of_name(name, ".state"))
+        else {
             continue;
         };
         if checkpoint < before && found.is_none_or(|best| checkpoint > best) {
@@ -586,7 +733,9 @@ pub fn schedule_before(sets: &Path, before: u32) -> Option<Schedule> {
     }
     let checkpoint = found?;
     let text = std::fs::read_to_string(schedule_file(sets, checkpoint)).ok()?;
-    Schedule::from_text(&text, |_| None).ok().filter(|schedule| schedule.checkpoint == Some(checkpoint))
+    Schedule::from_text(&text, |_| None)
+        .ok()
+        .filter(|schedule| schedule.checkpoint == Some(checkpoint))
 }
 
 /// The schedule with the files. One owner.
@@ -611,7 +760,12 @@ impl Merger {
     /// `merged`: the directory of the merged deltas. `sets`, `state`:
     /// where the sets and the state are kept, if they are. A state that
     /// is there is taken up: it must be of the same parameters.
-    pub fn open(params: Params, merged: &Path, sets: Option<&Path>, state: Option<&Path>) -> Result<Merger, String> {
+    pub fn open(
+        params: Params,
+        merged: &Path,
+        sets: Option<&Path>,
+        state: Option<&Path>,
+    ) -> Result<Merger, String> {
         params.check()?;
         std::fs::create_dir_all(merged).map_err(|e| format!("{}: {e}", merged.display()))?;
         let mut merger = Merger {
@@ -657,7 +811,10 @@ impl Merger {
                 return None;
             }
             let made = Made {
-                reference: StateDeltaRef { id: id_of_hex(words[3])?, size: words[4].parse().ok()? },
+                reference: StateDeltaRef {
+                    id: id_of_hex(words[3])?,
+                    size: words[4].parse().ok()?,
+                },
                 tsize: words[5].parse().ok()?,
             };
             ready.insert((words[1].parse().ok()?, words[2].parse().ok()?), made);
@@ -676,13 +833,20 @@ impl Merger {
         let mut ready: Vec<_> = self.ready.iter().collect();
         ready.sort_by_key(|(range, _)| **range);
         for ((first, last), made) in ready {
-            text += &format!("ready {first} {last} {} {} {}\n", files_format::hex(&made.reference.id), made.reference.size, made.tsize);
+            text += &format!(
+                "ready {first} {last} {} {} {}\n",
+                files_format::hex(&made.reference.id),
+                made.reference.size,
+                made.tsize
+            );
         }
         text
     }
 
     fn keep_state(&self) -> Result<(), String> {
-        let Some(path) = &self.state else { return Ok(()) };
+        let Some(path) = &self.state else {
+            return Ok(());
+        };
         let partial = path.with_extension("partial");
         std::fs::write(&partial, self.state_text())
             .and_then(|()| std::fs::rename(&partial, path))
@@ -696,13 +860,22 @@ impl Merger {
     /// Every delta this state names: those that stand, and the merges
     /// that are done before their place.
     pub fn names(&self) -> std::collections::BTreeSet<Checksum256> {
-        let standing = self.schedule.entries.iter().map(|entry| entry.made.reference.id);
-        standing.chain(self.ready.values().map(|made| made.reference.id)).collect()
+        let standing = self
+            .schedule
+            .entries
+            .iter()
+            .map(|entry| entry.made.reference.id);
+        standing
+            .chain(self.ready.values().map(|made| made.reference.id))
+            .collect()
     }
 
     /// The files the merges under way are writing.
     pub fn writing(&self) -> std::collections::BTreeSet<PathBuf> {
-        self.jobs.values().map(|job| job.output.partial.clone()).collect()
+        self.jobs
+            .values()
+            .map(|job| job.output.partial.clone())
+            .collect()
     }
 
     fn job_of(&mut self, decided: &Decided) -> Result<&mut Job, String> {
@@ -713,13 +886,19 @@ impl Merger {
                 let path = file_of(&self.merged, &entry.made.reference.id);
                 let mapped = Mapped::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
                 if mapped.as_ref().len() as u64 != entry.made.reference.size {
-                    return Err(format!("{}: not the {} bytes of the delta", path.display(), entry.made.reference.size));
+                    return Err(format!(
+                        "{}: not the {} bytes of the delta",
+                        path.display(),
+                        entry.made.reference.size
+                    ));
                 }
                 self.times.input_bytes += entry.made.reference.size;
                 inputs.push(Bytes::Mapped(mapped));
             }
-            let merge = Merge::new(inputs, decided.kind == Kind::Base).map_err(|e| e.to_string())?;
-            let output = Output::new(&self.merged, decided.first, decided.last).map_err(|e| e.to_string())?;
+            let merge =
+                Merge::new(inputs, decided.kind == Kind::Base).map_err(|e| e.to_string())?;
+            let output = Output::new(&self.merged, decided.first, decided.last)
+                .map_err(|e| e.to_string())?;
             self.times.merges += 1;
             self.jobs.insert(range, Job { merge, output });
         }
@@ -736,7 +915,11 @@ impl Merger {
         let mut times = self.times;
         let job = self.job_of(decided)?;
         let done = job.step(at_least, &mut times);
-        self.times = Times { input_bytes: self.times.input_bytes, merges: self.times.merges, ..times };
+        self.times = Times {
+            input_bytes: self.times.input_bytes,
+            merges: self.times.merges,
+            ..times
+        };
         match done {
             Ok(false) => Ok(false),
             Ok(true) => {
@@ -786,7 +969,11 @@ impl Merger {
         checkpoint: u32,
         block_delta: &mut dyn FnMut(u32) -> Result<Vec<u8>, String>,
     ) -> Result<SetAt, String> {
-        assert_eq!(checkpoint as u64, self.schedule.next_checkpoint(), "checkpoints are done in order");
+        assert_eq!(
+            checkpoint as u64,
+            self.schedule.next_checkpoint(),
+            "checkpoints are done in order"
+        );
         // The level-L merge first, into its file: nothing of the schedule
         // is changed until every result of this checkpoint is at hand.
         let (first, last) = self.schedule.params.range_at(checkpoint);
@@ -801,12 +988,14 @@ impl Merger {
             let bytes = inputs.pop().expect("one");
             let made = made_of_bytes(bytes.as_ref());
             let path = file_of(&self.merged, &made.reference.id);
-            std::fs::write(&path, bytes.as_ref()).map_err(|e| format!("{}: {e}", path.display()))?;
+            std::fs::write(&path, bytes.as_ref())
+                .map_err(|e| format!("{}: {e}", path.display()))?;
             made
         } else {
             self.times.merges += 1;
             let mut job = Job {
-                merge: Merge::new(inputs, false).map_err(|e| format!("blocks {first} to {last}: {e}"))?,
+                merge: Merge::new(inputs, false)
+                    .map_err(|e| format!("blocks {first} to {last}: {e}"))?,
                 output: Output::new(&self.merged, first, last).map_err(|e| e.to_string())?,
             };
             let mut times = self.times;
@@ -834,7 +1023,10 @@ impl Merger {
             while !self.step(decided, 8 * CHUNK)? {}
         }
         for decided in &due {
-            let made = self.ready.remove(&(decided.first, decided.last)).expect("finished");
+            let made = self
+                .ready
+                .remove(&(decided.first, decided.last))
+                .expect("finished");
             self.schedule.place(decided, made);
         }
         // Step 1.
@@ -844,11 +1036,17 @@ impl Merger {
         // Step 4.
         self.schedule.done(checkpoint);
         let directory = set_directory(&self.schedule.entries);
-        let set = SetAt { checkpoint, id: set_id(&directory), directory, entries: self.schedule.entries.clone() };
+        let set = SetAt {
+            checkpoint,
+            id: set_id(&directory),
+            directory,
+            entries: self.schedule.entries.clone(),
+        };
         if let Some(sets) = &self.sets {
             std::fs::create_dir_all(sets).map_err(|e| format!("{}: {e}", sets.display()))?;
             let path = sets.join(format!("{checkpoint:08x}.set"));
-            std::fs::write(&path, &set.directory).map_err(|e| format!("{}: {e}", path.display()))?;
+            std::fs::write(&path, &set.directory)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
             // The schedule at this checkpoint, beside its set: what a node
             // that joins from this set (and not from the newest) is given
             // to go on merging from.
@@ -862,7 +1060,12 @@ impl Merger {
     pub fn set(&self) -> Option<SetAt> {
         let checkpoint = self.schedule.checkpoint?;
         let directory = set_directory(&self.schedule.entries);
-        Some(SetAt { checkpoint, id: set_id(&directory), directory, entries: self.schedule.entries.clone() })
+        Some(SetAt {
+            checkpoint,
+            id: set_id(&directory),
+            directory,
+            entries: self.schedule.entries.clone(),
+        })
     }
 }
 
@@ -871,7 +1074,13 @@ mod tests {
     use super::*;
 
     fn made(size: u64) -> Made {
-        Made { reference: StateDeltaRef { id: [size as u8; 32], size }, tsize: size }
+        Made {
+            reference: StateDeltaRef {
+                id: [size as u8; 32],
+                size,
+            },
+            tsize: size,
+        }
     }
 
     /// The rule alone, with made-up sizes: every level-L delta is 100
@@ -881,8 +1090,15 @@ mod tests {
         for _ in 0..checkpoints {
             let checkpoint = schedule.next_checkpoint() as u32;
             for decided in schedule.due(checkpoint) {
-                assert!(decided.place == checkpoint, "a result takes its place at its checkpoint");
-                let size = schedule.inputs_of(&decided).iter().map(|e| e.made.reference.size).sum();
+                assert!(
+                    decided.place == checkpoint,
+                    "a result takes its place at its checkpoint"
+                );
+                let size = schedule
+                    .inputs_of(&decided)
+                    .iter()
+                    .map(|e| e.made.reference.size)
+                    .sum();
                 assert_eq!(size, decided.bytes);
                 assert!(schedule.inputs_of(&decided).iter().all(|e| e.reserved));
                 schedule.place(&decided, made(size));
@@ -899,10 +1115,17 @@ mod tests {
             }
             // every reserved entry is the input of one decided merge
             for entry in &schedule.entries {
-                let within = schedule.decided.iter().filter(|d| d.first <= entry.first && entry.last <= d.last).count();
+                let within = schedule
+                    .decided
+                    .iter()
+                    .filter(|d| d.first <= entry.first && entry.last <= d.last)
+                    .count();
                 assert_eq!(within, entry.reserved as usize);
             }
-            assert_eq!(Schedule::from_text(&schedule.to_text(), |_| None).unwrap(), schedule);
+            assert_eq!(
+                Schedule::from_text(&schedule.to_text(), |_| None).unwrap(),
+                schedule
+            );
             see(checkpoint, &schedule, &decided);
         }
     }
@@ -916,7 +1139,12 @@ mod tests {
                     Kind::Base => "b".to_string(),
                     Kind::Level(level) => level.to_string(),
                 };
-                format!("{}-{}:{kind}{}", e.first, e.last, if e.reserved { "*" } else { "" })
+                format!(
+                    "{}-{}:{kind}{}",
+                    e.first,
+                    e.last,
+                    if e.reserved { "*" } else { "" }
+                )
             })
             .collect::<Vec<_>>()
             .join(" ")
@@ -924,9 +1152,15 @@ mod tests {
 
     #[test]
     fn the_schedule_with_a_fan_out_of_four() {
-        let params = Params { fan_out: 4, lowest_level: 1, rate: 100_000_000 };
+        let params = Params {
+            fan_out: 4,
+            lowest_level: 1,
+            rate: 100_000_000,
+        };
         let mut seen = Vec::new();
-        run(params, 13, |checkpoint, schedule, _| seen.push(format!("{checkpoint}: {}", shape(schedule))));
+        run(params, 13, |checkpoint, schedule, _| {
+            seen.push(format!("{checkpoint}: {}", shape(schedule)))
+        });
         assert_eq!(
             seen,
             [
@@ -953,13 +1187,20 @@ mod tests {
     fn a_result_takes_its_place_at_the_first_checkpoint_the_rate_allows() {
         // 100 bytes a level-1 delta, 30 bytes a block: a merge of 400
         // bytes is 14 blocks, so the first checkpoint at 47 + 14 or after: 63.
-        let params = Params { fan_out: 4, lowest_level: 1, rate: 30 };
+        let params = Params {
+            fan_out: 4,
+            lowest_level: 1,
+            rate: 30,
+        };
         let mut places = Vec::new();
         run(params, 40, |checkpoint, _, decided| {
             for d in decided {
                 assert!(d.place > checkpoint);
                 let least = checkpoint as u64 + d.bytes.div_ceil(30);
-                assert!(d.place as u64 >= least && (d.place as u64) < least + 4, "{d:?}");
+                assert!(
+                    d.place as u64 >= least && (d.place as u64) < least + 4,
+                    "{d:?}"
+                );
                 assert_eq!((d.place + 1) % 4, 0);
                 places.push((checkpoint, d.first, d.last, d.kind, d.place));
             }
@@ -968,7 +1209,11 @@ mod tests {
         assert_eq!(places[0], (3, 2, 3, Kind::Base, 7));
         assert!(places.iter().any(|p| matches!(p.3, Kind::Level(2))));
         // a level and a move of the base decided at one checkpoint
-        assert!(places.contains(&(47, 32, 47, Kind::Level(2), 63)) && places.contains(&(47, 2, 31, Kind::Base, 75)), "{places:?}");
+        assert!(
+            places.contains(&(47, 32, 47, Kind::Level(2), 63))
+                && places.contains(&(47, 2, 31, Kind::Base, 75)),
+            "{places:?}"
+        );
     }
 
     #[test]
@@ -979,12 +1224,36 @@ mod tests {
         assert_eq!(params.checkpoint_at_or_after(256), 511);
         assert_eq!(params.range_at(255), (2, 255));
         assert_eq!(params.range_at(511), (256, 511));
-        let small = Params { fan_out: 2, lowest_level: 2, rate: 1 };
+        let small = Params {
+            fan_out: 2,
+            lowest_level: 2,
+            rate: 1,
+        };
         assert_eq!(small.checkpoint_at_or_after(2), 3);
         assert_eq!(small.range_at(3), (2, 3));
-        assert!(Params { fan_out: 2, lowest_level: 1, rate: 1 }.check().is_err());
-        assert!(Params { fan_out: 3, lowest_level: 1, rate: 1 }.check().is_ok());
-        assert_eq!(Params { fan_out: 3, lowest_level: 1, rate: 1 }.range_at(2), (2, 2));
+        assert!(Params {
+            fan_out: 2,
+            lowest_level: 1,
+            rate: 1
+        }
+        .check()
+        .is_err());
+        assert!(Params {
+            fan_out: 3,
+            lowest_level: 1,
+            rate: 1
+        }
+        .check()
+        .is_ok());
+        assert_eq!(
+            Params {
+                fan_out: 3,
+                lowest_level: 1,
+                rate: 1
+            }
+            .range_at(2),
+            (2, 2)
+        );
     }
 
     #[test]
@@ -998,8 +1267,20 @@ mod tests {
         assert!(b.tsize > b.reference.size);
         assert_eq!(b.reference, state_delta::reference(&large));
         let entries = [
-            Entry { first: 2, last: 3, kind: Kind::Base, made: a, reserved: false },
-            Entry { first: 4, last: 0x1ff, kind: Kind::Level(1), made: b, reserved: true },
+            Entry {
+                first: 2,
+                last: 3,
+                kind: Kind::Base,
+                made: a,
+                reserved: false,
+            },
+            Entry {
+                first: 4,
+                last: 0x1ff,
+                kind: Kind::Level(1),
+                made: b,
+                reserved: true,
+            },
         ];
         let directory = set_directory(&entries);
         // link: 0x12 len { 0x0a 36 cid, 0x12 17 name, 0x18 tsize }
@@ -1023,11 +1304,25 @@ mod tests {
     fn an_id_in_the_other_letter_case_names_nothing() {
         let id: Checksum256 = psibase::sha256(b"a merged delta");
         let written = files_format::hex(&id);
-        let other = if written.to_uppercase() != written { written.to_uppercase() } else { written.to_lowercase() };
+        let other = if written.to_uppercase() != written {
+            written.to_uppercase()
+        } else {
+            written.to_lowercase()
+        };
         assert_ne!(other, written);
-        assert_eq!(files_format::digest_of_hex(&other), Some(id), "a reader of hex takes both");
+        assert_eq!(
+            files_format::digest_of_hex(&other),
+            Some(id),
+            "a reader of hex takes both"
+        );
         assert_eq!(id_of_hex(&written), Some(id));
-        for word in [other.clone(), format!("+{}", &written[1..]), written[1..].to_string(), format!("{written}0"), String::new()] {
+        for word in [
+            other.clone(),
+            format!("+{}", &written[1..]),
+            written[1..].to_string(),
+            format!("{written}0"),
+            String::new(),
+        ] {
             assert_eq!(id_of_hex(&word), None, "{word}");
         }
         let mut schedule = Schedule::new(Params::default());
@@ -1035,13 +1330,19 @@ mod tests {
             first: FIRST_BLOCK,
             last: FIRST_BLOCK + 3,
             kind: Kind::Level(0),
-            made: Made { reference: StateDeltaRef { id, size: 1000 }, tsize: 1000 },
+            made: Made {
+                reference: StateDeltaRef { id, size: 1000 },
+                tsize: 1000,
+            },
             reserved: false,
         });
         let text = schedule.to_text();
         assert!(text.contains(&written));
         assert_eq!(Schedule::from_text(&text, |_| None).unwrap(), schedule);
-        assert!(Schedule::from_text(&text.replace(&written, &other), |_| None).is_err(), "an entry whose id is in the other case");
+        assert!(
+            Schedule::from_text(&text.replace(&written, &other), |_| None).is_err(),
+            "an entry whose id is in the other case"
+        );
         // A "ready" line of the merge state.
         let ready = |word: &str| {
             let mut merger_ready = Vec::new();

@@ -9,8 +9,8 @@
 
 use super::helpers::{
     account_row, account_row_bytes, assert_error, billing_events, block_cpu_cost, buy_fuel,
-    called_in, credit_of, enable_billing, escrow_balance, initial_setup, own_balance, refused_at,
-    records, reserve_row, send, system_writes, token_calls, Tokens, FEES,
+    called_in, credit_of, enable_billing, escrow_balance, initial_setup, own_balance, records,
+    refused_at, reserve_row, send, system_writes, token_calls, Tokens, FEES,
 };
 use super::query::{get_billed_history, get_user_resources};
 use crate::tables::tables::{CapacityPricingTable, CreditTable, DiskAccountTable, FeesOwedTable};
@@ -19,8 +19,8 @@ use psibase::services::token_types::{Quantity, TID};
 use psibase::services::tokens::Address;
 use psibase::services::virtual_server::{fuel_address, BILLING_HISTORY, BILLING_QUIET};
 use psibase::{
-    account, tester::PRODUCER_ACCOUNT, AccountNumber, ActionTrace, Chain, InnerTraceEnum,
-    Push, RunMode, ServiceWrapper, Table, TransactionTrace,
+    account, tester::PRODUCER_ACCOUNT, AccountNumber, ActionTrace, Chain, InnerTraceEnum, Push,
+    RunMode, ServiceWrapper, Table, TransactionTrace,
 };
 
 const REFUSED: &str = "has insufficient resource balance";
@@ -39,7 +39,11 @@ fn set_params(chain: &Chain, history_price: u64, quiet_discount_ppm: u32) {
 fn fees_owed(chain: &Chain, receiver: AccountNumber) -> u64 {
     psio::from_pssz::<Quantity>(
         &chain
-            .run_action(RunMode::RPC, false, Wrapper::pack_from(receiver).get_fees_owed(receiver))
+            .run_action(
+                RunMode::RPC,
+                false,
+                Wrapper::pack_from(receiver).get_fees_owed(receiver),
+            )
             .action_traces[0]
             .raw_retval,
     )
@@ -125,7 +129,11 @@ fn many_transactions_enter_the_token_service_once(chain: Chain) -> Result<(), ps
     assert_eq!(escrow_balance(&chain, token, fuel.clone()), bought);
     let has = get_user_resources(&chain, alice, &auth)?;
     assert_eq!(
-        (has.credit.quantity.value, has.escrow.quantity.value, has.balance.quantity.value),
+        (
+            has.credit.quantity.value,
+            has.escrow.quantity.value,
+            has.balance.quantity.value
+        ),
         (0, bought, bought)
     );
 
@@ -138,13 +146,27 @@ fn many_transactions_enter_the_token_service_once(chain: Chain) -> Result<(), ps
     assert_eq!(escrow_balance(&chain, token, fuel.clone()), 0);
     assert_eq!(own_balance(&chain, token, Wrapper::SERVICE), held + bought);
     let row = account_row(&chain, alice).expect("her row");
-    assert!(row.fuel < bought && row.fuel > bought - bought / 10, "{}", row.fuel);
+    assert!(
+        row.fuel < bought && row.fuel > bought - bought / 10,
+        "{}",
+        row.fuel
+    );
     // The row is the system account's: the one thing that transaction
     // wrote on it.
-    assert_eq!(system_writes(&before, &chain, &first.trace), vec![account_row_bytes(&chain, &row)]);
-    println!("an account row: {} billed bytes ({} of value)", account_row_bytes(&chain, &row), psio::to_pssz(&row).len());
+    assert_eq!(
+        system_writes(&before, &chain, &first.trace),
+        vec![account_row_bytes(&chain, &row)]
+    );
+    println!(
+        "an account row: {} billed bytes ({} of value)",
+        account_row_bytes(&chain, &row),
+        psio::to_pssz(&row).len()
+    );
     let has = get_user_resources(&chain, alice, &auth)?;
-    assert_eq!((has.credit.quantity.value, has.escrow.quantity.value), (row.fuel, 0));
+    assert_eq!(
+        (has.credit.quantity.value, has.escrow.quantity.value),
+        (row.fuel, 0)
+    );
 
     // Fifty more: billing does not call the token service once. No token
     // moves for them: the service's balance is what it was, and each
@@ -155,8 +177,16 @@ fn many_transactions_enter_the_token_service_once(chain: Chain) -> Result<(), ps
         let before = records(&chain);
         let sent = send(&chain, token, alice, bob, 1);
         sent.get()?;
-        assert_eq!(token_calls(&sent.trace), Vec::<String>::new(), "transaction {i}");
-        assert_eq!(system_writes(&before, &chain, &sent.trace), Vec::<i64>::new(), "transaction {i}");
+        assert_eq!(
+            token_calls(&sent.trace),
+            Vec::<String>::new(),
+            "transaction {i}"
+        );
+        assert_eq!(
+            system_writes(&before, &chain, &sent.trace),
+            Vec::<i64>::new(),
+            "transaction {i}"
+        );
         let now = credit_of(&chain, alice, None);
         assert!(now < credit, "transaction {i} cost nothing");
         credit = now;
@@ -185,7 +215,9 @@ fn many_transactions_enter_the_token_service_once(chain: Chain) -> Result<(), ps
 // of transactions that the fuel covers, and is taken whole, once, by the
 // first one that needs it.
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
-fn a_purchase_waits_in_the_escrow_until_the_fuel_needs_it(chain: Chain) -> Result<(), psibase::Error> {
+fn a_purchase_waits_in_the_escrow_until_the_fuel_needs_it(
+    chain: Chain,
+) -> Result<(), psibase::Error> {
     let token = initial_setup(&chain)?;
     let (alice, bob) = (account!("alice"), account!("bob"));
     enable_billing(&chain, token)?;
@@ -225,12 +257,19 @@ fn a_purchase_waits_in_the_escrow_until_the_fuel_needs_it(chain: Chain) -> Resul
             // The fuel afforded a block's CPU when it started and covered
             // the transaction: the token service is not entered, and the
             // purchase still waits. She has both.
-            assert!(credit >= block, "not refilled at the start with a fuel of {credit}");
+            assert!(
+                credit >= block,
+                "not refilled at the start with a fuel of {credit}"
+            );
             assert_eq!(escrow_balance(&chain, token, fuel.clone()), waiting);
             assert!(now < credit);
             let has = get_user_resources(&chain, alice, &auth)?;
             assert_eq!(
-                (has.credit.quantity.value, has.escrow.quantity.value, has.balance.quantity.value),
+                (
+                    has.credit.quantity.value,
+                    has.escrow.quantity.value,
+                    has.balance.quantity.value
+                ),
                 (now, waiting, now + waiting)
             );
             credit = now;
@@ -241,7 +280,10 @@ fn a_purchase_waits_in_the_escrow_until_the_fuel_needs_it(chain: Chain) -> Resul
         // into her fuel, which the same transaction is charged to.
         assert_eq!(calls, vec!["transfer".to_string()]);
         assert_eq!(escrow_balance(&chain, token, fuel.clone()), 0);
-        assert!(now > credit && now < credit + waiting, "{credit} then {now}");
+        assert!(
+            now > credit && now < credit + waiting,
+            "{credit} then {now}"
+        );
         if credit < block {
             // It afforded less CPU than a block holds: before the
             // transaction ran.
@@ -250,15 +292,35 @@ fn a_purchase_waits_in_the_escrow_until_the_fuel_needs_it(chain: Chain) -> Resul
         } else {
             // It afforded that, and did not cover the transaction: where
             // its size is charged, or when it is settled.
-            assert_eq!(called_in(&sent.trace, "usenetsys", "transfer") + called_in(&sent.trace, "finishtx", "transfer"), 1);
-            assert!(credit < 2 * cost, "refilled with a fuel of {credit} for a cost of {cost}");
+            assert_eq!(
+                called_in(&sent.trace, "usenetsys", "transfer")
+                    + called_in(&sent.trace, "finishtx", "transfer"),
+                1
+            );
+            assert!(
+                credit < 2 * cost,
+                "refilled with a fuel of {credit} for a cost of {cost}"
+            );
         }
         // Her row was there: nothing is written on the system account.
-        assert_eq!(system_writes(&before, &chain, &sent.trace), Vec::<i64>::new());
+        assert_eq!(
+            system_writes(&before, &chain, &sent.trace),
+            Vec::<i64>::new()
+        );
         break;
     }
-    println!("the purchase waited through {waited} transactions; taken {}", if at_start { "at the start" } else { "at settlement" });
-    assert!(waited >= 3, "the purchase waited through {waited} transactions only");
+    println!(
+        "the purchase waited through {waited} transactions; taken {}",
+        if at_start {
+            "at the start"
+        } else {
+            "at settlement"
+        }
+    );
+    assert!(
+        waited >= 3,
+        "the purchase waited through {waited} transactions only"
+    );
     // And from there on, nothing again.
     let sent = send(&chain, token, alice, bob, 1);
     sent.get()?;
@@ -274,13 +336,22 @@ fn a_purchase_waits_in_the_escrow_until_the_fuel_needs_it(chain: Chain) -> Resul
 // whose fuel is under that, which reads the escrow and moves nothing when
 // nothing waits.
 #[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
-fn a_transaction_that_outruns_the_fuel_is_refilled_at_settlement(chain: Chain) -> Result<(), psibase::Error> {
+fn a_transaction_that_outruns_the_fuel_is_refilled_at_settlement(
+    chain: Chain,
+) -> Result<(), psibase::Error> {
     let token = initial_setup(&chain)?;
     let (alice, bob) = (account!("alice"), account!("bob"));
     enable_billing(&chain, token)?;
     let block = block_cpu_cost(&chain);
     let fuel = fuel_address(alice, None);
-    buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 100 * block + 1_000_0000).get()?;
+    buy_fuel(
+        &chain,
+        token,
+        PRODUCER_ACCOUNT,
+        alice,
+        100 * block + 1_000_0000,
+    )
+    .get()?;
     send(&chain, token, alice, bob, 1).get()?;
     let credit = credit_of(&chain, alice, None);
     assert!(credit >= block);
@@ -288,7 +359,11 @@ fn a_transaction_that_outruns_the_fuel_is_refilled_at_settlement(chain: Chain) -
     let disk = |bytes: u64| {
         psio::from_pssz::<Quantity>(
             &chain
-                .run_action(RunMode::RPC, false, Wrapper::pack_from(alice).get_disk_cost(bytes))
+                .run_action(
+                    RunMode::RPC,
+                    false,
+                    Wrapper::pack_from(alice).get_disk_cost(bytes),
+                )
                 .action_traces[0]
                 .raw_retval,
         )
@@ -301,7 +376,11 @@ fn a_transaction_that_outruns_the_fuel_is_refilled_at_settlement(chain: Chain) -
     while disk(bytes) <= credit + credit / 4 {
         bytes *= 2;
     }
-    assert!(disk(bytes) < 3 * credit - credit / 4, "{} for {bytes} bytes, fuel {credit}", disk(bytes));
+    assert!(
+        disk(bytes) < 3 * credit - credit / 4,
+        "{} for {bytes} bytes, fuel {credit}",
+        disk(bytes)
+    );
     let charged = super::helpers::store(&chain, alice, 1, bytes.max(256));
     assert!(charged.error.is_none(), "{:?}", charged.error_text());
     assert_eq!(token_calls(&charged), vec!["transfer".to_string()]);
@@ -328,7 +407,10 @@ fn a_transaction_nothing_can_pay_for_is_refused(chain: Chain) -> Result<(), psib
     // One unit: taken, and not enough. Refused whole: the unit is back in
     // her escrow and she has no row.
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 1).get()?;
-    assert_error(send(&chain, token, alice, bob, 1), "alice has insufficient resource balance");
+    assert_error(
+        send(&chain, token, alice, bob, 1),
+        "alice has insufficient resource balance",
+    );
     assert_eq!(escrow_balance(&chain, token, fuel_address(alice, None)), 1);
     assert!(account_row(&chain, alice).is_none());
 
@@ -338,8 +420,17 @@ fn a_transaction_nothing_can_pay_for_is_refused(chain: Chain) -> Result<(), psib
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, floor).get()?;
     let big = super::helpers::store(&chain, alice, 1, BIG_WRITE);
     assert_eq!(refused_at(&big), "finishtx");
-    assert!(big.error_text().unwrap().contains("alice has insufficient resource balance"), "{:?}", big.error_text());
-    assert_eq!(escrow_balance(&chain, token, fuel_address(alice, None)), floor + 1);
+    assert!(
+        big.error_text()
+            .unwrap()
+            .contains("alice has insufficient resource balance"),
+        "{:?}",
+        big.error_text()
+    );
+    assert_eq!(
+        escrow_balance(&chain, token, fuel_address(alice, None)),
+        floor + 1
+    );
     assert!(holds_what_it_owes(&chain, token));
     Ok(())
 }
@@ -381,43 +472,100 @@ fn a_payer_is_told_what_each_transaction_cost(chain: Chain) -> Result<(), psibas
         // A transfer between rows that exist stores nothing of the
         // payer's: the transaction's record is the system's
         // (gofractally/psibase#2437).
-        assert_eq!((told.disk_bytes, told.disk_added, told.disk_removed), (0, 0, 0));
+        assert_eq!(
+            (told.disk_bytes, told.disk_added, told.disk_removed),
+            (0, 0, 0)
+        );
         // What each resource cost, and nothing besides.
         assert!(told.net_cost > 0 && told.cpu_cost > 0 && told.disk_cost == 0);
-        assert_eq!(told.cost, (told.net_cost + told.cpu_cost) as i64 + told.disk_cost);
+        assert_eq!(
+            told.cost,
+            (told.net_cost + told.cpu_cost) as i64 + told.disk_cost
+        );
         credit = now;
     }
-    assert_eq!(get_user_resources(&chain, alice, &auth_alice)?.billingEvents, 0);
+    assert_eq!(
+        get_user_resources(&chain, alice, &auth_alice)?.billingEvents,
+        0
+    );
     assert!(get_billed_history(&chain, alice, &auth_alice).is_empty());
 
     // A transaction that frees a row is paid no tokens for it: the bytes
     // return to her reserved disk (gofractally/psibase#2445). Its storage
     // is told as what it wrote less what it freed.
-    let buffer = crate::tables::tables::BufferConfig { threshold_percent: 0, capacity: 0 };
-    Wrapper::push_from(&chain, alice).conf_buffer(Some(buffer)).get()?;
+    let buffer = crate::tables::tables::BufferConfig {
+        threshold_percent: 0,
+        capacity: 0,
+    };
+    Wrapper::push_from(&chain, alice)
+        .conf_buffer(Some(buffer))
+        .get()?;
     let wrote = billing_events(&chain).ui[0].1;
     // (Her row of settings: a key of 19 bytes and a value of 18, and so
     // 37 + 12 + 5.)
     let settings = super::helpers::table_row_bytes::<_, crate::tables::tables::UserSettingsTable>(
         &chain,
-        &crate::tables::tables::UserSettings { user: alice, auto_fill_threshold_percent: 0, buffer_capacity: 0 },
+        &crate::tables::tables::UserSettings {
+            user: alice,
+            auto_fill_threshold_percent: 0,
+            buffer_capacity: 0,
+        },
     );
     assert_eq!(settings, 54);
     let row = settings as u64;
-    assert_eq!((wrote.disk_bytes, wrote.disk_added), (settings, row), "{wrote:?}");
+    assert_eq!(
+        (wrote.disk_bytes, wrote.disk_added),
+        (settings, row),
+        "{wrote:?}"
+    );
     assert!(wrote.disk_cost > 0);
     // WHAT IT DID TO HER DISK is in the same record, and her disk after
     // it: the row's bytes from the market, at the curve's price (no surge on a
     // quiet chain), now bytes she has paid for.
-    assert_eq!((wrote.disk_from_market, wrote.disk_from_reserve, wrote.disk_freed), (row, 0, 0), "{wrote:?}");
-    assert_eq!((wrote.disk_curve as i64, wrote.disk_surge), (wrote.disk_cost, 0));
-    assert_eq!((wrote.reserved, wrote.paid, wrote.cost_basis, wrote.cost_in_use), (0, row, 0, wrote.disk_curve));
+    assert_eq!(
+        (
+            wrote.disk_from_market,
+            wrote.disk_from_reserve,
+            wrote.disk_freed
+        ),
+        (row, 0, 0),
+        "{wrote:?}"
+    );
+    assert_eq!(
+        (wrote.disk_curve as i64, wrote.disk_surge),
+        (wrote.disk_cost, 0)
+    );
+    assert_eq!(
+        (
+            wrote.reserved,
+            wrote.paid,
+            wrote.cost_basis,
+            wrote.cost_in_use
+        ),
+        (0, row, 0, wrote.disk_curve)
+    );
     Wrapper::push_from(&chain, alice).conf_buffer(None).get()?;
     let freed = billing_events(&chain).ui[0].1;
-    assert_eq!((freed.disk_bytes, freed.disk_removed), (-settings, row), "{freed:?}");
+    assert_eq!(
+        (freed.disk_bytes, freed.disk_removed),
+        (-settings, row),
+        "{freed:?}"
+    );
     assert_eq!(freed.disk_cost, 0);
-    assert_eq!((freed.disk_freed, freed.disk_from_market, freed.disk_pooled), (row, 0, 0), "{freed:?}");
-    assert_eq!((freed.reserved, freed.paid, freed.cost_basis, freed.cost_in_use), (row, 0, wrote.disk_curve, 0));
+    assert_eq!(
+        (freed.disk_freed, freed.disk_from_market, freed.disk_pooled),
+        (row, 0, 0),
+        "{freed:?}"
+    );
+    assert_eq!(
+        (
+            freed.reserved,
+            freed.paid,
+            freed.cost_basis,
+            freed.cost_in_use
+        ),
+        (row, 0, wrote.disk_curve, 0)
+    );
     // She stores a large row, and then removes it: the removal costs her
     // its bytes and its time, and her credit falls by that.
     let stored = super::helpers::store(&chain, alice, 1, 4096);
@@ -427,23 +575,42 @@ fn a_payer_is_told_what_each_transaction_cost(chain: Chain) -> Result<(), psibas
     let removed = super::helpers::unstore(&chain, alice, 1, 1);
     assert!(removed.error.is_none(), "{:?}", removed.error_text());
     let events = billing_events(&chain);
-    let told = events.ui.iter().find(|(readers, _)| readers == &vec![alice]).expect("alice's").1;
+    let told = events
+        .ui
+        .iter()
+        .find(|(readers, _)| readers == &vec![alice])
+        .expect("alice's")
+        .1;
     assert_eq!(told.disk_bytes, -4096);
     assert!(told.cost > 0 && told.disk_cost == 0, "{told:?}");
-    assert_eq!(told.cost, (told.net_cost + told.cpu_cost) as i64 + told.disk_cost);
-    assert_eq!(credit_of(&chain, alice, None), credit - told.cost.unsigned_abs());
+    assert_eq!(
+        told.cost,
+        (told.net_cost + told.cpu_cost) as i64 + told.disk_cost
+    );
+    assert_eq!(
+        credit_of(&chain, alice, None),
+        credit - told.cost.unsigned_abs()
+    );
     assert_eq!(told.credit, credit_of(&chain, alice, None));
 
     // ALICE HAS HER BILLING KEPT. From her next transaction on, each has
     // a history event too, with the same figures, read back through the
     // query. Bob's are not kept.
-    assert_error(Wrapper::push_from(&chain, alice).set_billing_events(3), "billing events");
+    assert_error(
+        Wrapper::push_from(&chain, alice).set_billing_events(3),
+        "billing events",
+    );
     assert_error(
         Wrapper::push_from(&chain, alice).set_billing_events(BILLING_HISTORY | BILLING_QUIET),
         "billing events",
     );
-    Wrapper::push_from(&chain, alice).set_billing_events(BILLING_HISTORY).get()?;
-    assert_eq!(get_user_resources(&chain, alice, &auth_alice)?.billingEvents, BILLING_HISTORY);
+    Wrapper::push_from(&chain, alice)
+        .set_billing_events(BILLING_HISTORY)
+        .get()?;
+    assert_eq!(
+        get_user_resources(&chain, alice, &auth_alice)?.billingEvents,
+        BILLING_HISTORY
+    );
     // (The transaction that turned it on is the first to be kept.)
     let events = billing_events(&chain);
     assert_eq!((events.ui.len(), events.history), (1, 1));
@@ -467,7 +634,14 @@ fn a_payer_is_told_what_each_transaction_cost(chain: Chain) -> Result<(), psibas
         assert_eq!(record.cpuMs, event.cpu_ns.div_ceil(1_000_000));
         assert_eq!(record.diskBytes, event.disk_bytes);
         // The costs as decimals of the billing token (4 places here).
-        let decimal = |units: i64| format!("{}{}.{:04}", if units < 0 { "-" } else { "" }, units.unsigned_abs() / 10_000, units.unsigned_abs() % 10_000);
+        let decimal = |units: i64| {
+            format!(
+                "{}{}.{:04}",
+                if units < 0 { "-" } else { "" },
+                units.unsigned_abs() / 10_000,
+                units.unsigned_abs() % 10_000
+            )
+        };
         assert_eq!(record.netCost, decimal(event.net_cost as i64));
         assert_eq!(record.cpuCost, decimal(event.cpu_cost as i64));
         assert_eq!(record.diskCost, decimal(event.disk_cost));
@@ -502,7 +676,10 @@ fn a_payer_is_told_what_each_transaction_cost(chain: Chain) -> Result<(), psibas
     let owed = fees_owed(&chain, FEES);
     send(&chain, token, alice, bob, 1).get()?;
     let with_record = billing_events(&chain).ui[0].1.cost as u64;
-    assert!(with_record >= price && with_record < price + 2 * plain, "{with_record} for a record of {price}");
+    assert!(
+        with_record >= price && with_record < price + 2 * plain,
+        "{with_record} for a record of {price}"
+    );
     assert!(fees_owed(&chain, FEES) >= owed + price);
     // Bob, whose billing is not kept, pays what he paid.
     send(&chain, token, bob, alice, 1).get()?;
@@ -511,7 +688,9 @@ fn a_payer_is_told_what_each_transaction_cost(chain: Chain) -> Result<(), psibas
 
     // ALICE ASKS FOR NO EVENT AT ALL: none of either kind. Her credit is
     // charged all the same.
-    Wrapper::push_from(&chain, alice).set_billing_events(BILLING_QUIET).get()?;
+    Wrapper::push_from(&chain, alice)
+        .set_billing_events(BILLING_QUIET)
+        .get()?;
     billing_events(&chain);
     let credit = credit_of(&chain, alice, None);
     send(&chain, token, alice, bob, 1).get()?;
@@ -525,7 +704,10 @@ fn a_payer_is_told_what_each_transaction_cost(chain: Chain) -> Result<(), psibas
     // stores alone, and the fee receiver is owed nothing more for it.
     let owed = fees_owed(&chain, FEES);
     send(&chain, token, alice, bob, 1).get()?;
-    assert!(fees_owed(&chain, FEES) > owed, "with no discount set the fees are owed");
+    assert!(
+        fees_owed(&chain, FEES) > owed,
+        "with no discount set the fees are owed"
+    );
     set_params(&chain, price, 1_000_000);
     let owed = fees_owed(&chain, FEES);
     let credit = credit_of(&chain, alice, None);
@@ -553,7 +735,9 @@ fn a_payer_is_told_what_each_transaction_cost(chain: Chain) -> Result<(), psibas
 
     // Back to the default: told again.
     billing_events(&chain);
-    Wrapper::push_from(&chain, alice).set_billing_events(0).get()?;
+    Wrapper::push_from(&chain, alice)
+        .set_billing_events(0)
+        .get()?;
     let events = billing_events(&chain);
     assert_eq!((events.ui.len(), events.history), (1, 0));
     assert!(holds_what_it_owes(&chain, token));
@@ -569,7 +753,9 @@ fn the_choice_of_events_is_kept_in_the_account_row(chain: Chain) -> Result<(), p
     // Billing off: nobody is charged, and the choice is still kept.
     Wrapper::push(&chain).init().get()?;
     chain.finish_block();
-    Wrapper::push_from(&chain, alice).set_billing_events(BILLING_HISTORY).get()?;
+    Wrapper::push_from(&chain, alice)
+        .set_billing_events(BILLING_HISTORY)
+        .get()?;
     let row = account_row(&chain, alice).expect("the row");
     assert_eq!((row.fuel, row.events), (0, BILLING_HISTORY));
     // Taking her escrow later keeps it.
@@ -578,7 +764,14 @@ fn the_choice_of_events_is_kept_in_the_account_row(chain: Chain) -> Result<(), p
         .init_billing(FEES, token)
         .get()?;
     send(&chain, token, alice, PRODUCER_ACCOUNT, 60_000_0000).get()?;
-    buy_fuel(&chain, token, PRODUCER_ACCOUNT, PRODUCER_ACCOUNT, 10_000_0000).get()?;
+    buy_fuel(
+        &chain,
+        token,
+        PRODUCER_ACCOUNT,
+        PRODUCER_ACCOUNT,
+        10_000_0000,
+    )
+    .get()?;
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 1_000_0000).get()?;
     chain
         .propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE)
@@ -590,7 +783,10 @@ fn the_choice_of_events_is_kept_in_the_account_row(chain: Chain) -> Result<(), p
     sent.get()?;
     // (Her row was there: taking her escrow wrote nothing on the system
     // account.)
-    assert_eq!(system_writes(&before, &chain, &sent.trace), Vec::<i64>::new());
+    assert_eq!(
+        system_writes(&before, &chain, &sent.trace),
+        Vec::<i64>::new()
+    );
     let row = account_row(&chain, alice).unwrap();
     assert!(row.fuel > 0);
     assert_eq!(row.events, BILLING_HISTORY);
@@ -614,7 +810,16 @@ fn a_named_reserve_has_a_credit_of_its_own(chain: Chain) -> Result<(), psibase::
     let games = fuel_address(alice, Some("games"));
     let pay_in = |amount: u64| {
         Tokens::push_from(&chain, PRODUCER_ACCOUNT)
-            .transfer(token, Address::own(PRODUCER_ACCOUNT), games.clone(), amount.into(), "".into(), vec![], 0, 0)
+            .transfer(
+                token,
+                Address::own(PRODUCER_ACCOUNT),
+                games.clone(),
+                amount.into(),
+                "".into(),
+                vec![],
+                0,
+                0,
+            )
             .get()
     };
     pay_in(500_0000)?;
@@ -634,8 +839,18 @@ fn a_named_reserve_has_a_credit_of_its_own(chain: Chain) -> Result<(), psibase::
     // She is told of both, each with its own credit.
     let events = billing_events(&chain);
     assert_eq!(events.ui.len(), 2);
-    let of_main = events.ui.iter().find(|(_, e)| !e.reserve).expect("the main credit's").1;
-    let of_reserve = events.ui.iter().find(|(_, e)| e.reserve).expect("the reserve's").1;
+    let of_main = events
+        .ui
+        .iter()
+        .find(|(_, e)| !e.reserve)
+        .expect("the main credit's")
+        .1;
+    let of_reserve = events
+        .ui
+        .iter()
+        .find(|(_, e)| e.reserve)
+        .expect("the reserve's")
+        .1;
     assert_eq!((of_main.account, of_main.credit), (alice, main_now));
     assert_eq!((of_reserve.account, of_reserve.credit), (alice, reserve));
     assert_eq!(of_main.cost as u64, main - main_now);
@@ -662,12 +877,18 @@ fn a_named_reserve_has_a_credit_of_its_own(chain: Chain) -> Result<(), psibase::
     assert_eq!(escrow_balance(&chain, token, games.clone()), 0);
     let main_now = credit_of(&chain, alice, None);
     let moved = reserve + 300_0000;
-    assert!(main_now > main && main_now < main + moved, "{main} then {main_now}, moved {moved}");
+    assert!(
+        main_now > main && main_now < main + moved,
+        "{main} then {main_now}, moved {moved}"
+    );
     // She is told what closing it cost her; what was moved is not a cost.
     let events = billing_events(&chain);
     assert_eq!(events.ui.len(), 1);
     let told = events.ui[0].1;
-    assert_eq!((told.account, told.reserve, told.credit), (alice, false, main_now));
+    assert_eq!(
+        (told.account, told.reserve, told.credit),
+        (alice, false, main_now)
+    );
     assert_eq!(main + moved - main_now, told.cost as u64);
 
     // A reserve nobody has paid into is billed like any other that holds
@@ -725,7 +946,10 @@ fn a_merkle_event_is_not_billed_after_settlement(chain: Chain) -> Result<(), psi
     proven.get()?;
     assert_eq!(token_calls(&proven.trace), Vec::<String>::new());
     let grown = after(&proven.trace);
-    assert!((0..=4096).contains(&grown), "the tree grew by {grown} billed bytes");
+    assert!(
+        (0..=4096).contains(&grown),
+        "the tree grew by {grown} billed bytes"
+    );
     // Without one, nothing is written after settlement at all.
     let plain = send(&chain, token, alice, bob, 1);
     plain.get()?;
@@ -736,13 +960,19 @@ fn a_merkle_event_is_not_billed_after_settlement(chain: Chain) -> Result<(), psi
     //    settlement, when the storage charge, which is made there, is more
     //    than his credit: the proof is emitted there.
     let fuel = fuel_address(bob, None);
-    Tokens::push_from(&chain, bob).setOrder(token, fuel.clone(), true, None).get()?;
+    Tokens::push_from(&chain, bob)
+        .setOrder(token, fuel.clone(), true, None)
+        .get()?;
     let credit = credit_of(&chain, bob, None);
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, bob, 2 * credit).get()?;
     let disk = |bytes: u64| {
         psio::from_pssz::<Quantity>(
             &chain
-                .run_action(RunMode::RPC, false, Wrapper::pack_from(bob).get_disk_cost(bytes))
+                .run_action(
+                    RunMode::RPC,
+                    false,
+                    Wrapper::pack_from(bob).get_disk_cost(bytes),
+                )
                 .action_traces[0]
                 .raw_retval,
         )
@@ -755,7 +985,11 @@ fn a_merkle_event_is_not_billed_after_settlement(chain: Chain) -> Result<(), psi
     while disk(bytes) <= credit + credit / 4 {
         bytes *= 2;
     }
-    assert!(disk(bytes) < 3 * credit - credit / 4, "{} for {bytes} bytes, credit {credit}", disk(bytes));
+    assert!(
+        disk(bytes) < 3 * credit - credit / 4,
+        "{} for {bytes} bytes, credit {credit}",
+        disk(bytes)
+    );
     let charged = super::helpers::store(&chain, bob, 1, bytes.max(256));
     assert!(charged.error.is_none(), "{:?}", charged.error_text());
     // Taken inside settlement, in one transfer...
@@ -767,7 +1001,10 @@ fn a_merkle_event_is_not_billed_after_settlement(chain: Chain) -> Result<(), psi
     // ... which was proven: the tree grew, after settlement, on the
     // system account, and the transaction was settled once.
     let grown = after(&charged);
-    assert!((0..=4096).contains(&grown), "the tree grew by {grown} billed bytes");
+    assert!(
+        (0..=4096).contains(&grown),
+        "the tree grew by {grown} billed bytes"
+    );
 
     // 3. The same before a transaction runs: an account whose fuel
     //    affords less CPU than a block holds is refilled at the start of
@@ -777,20 +1014,31 @@ fn a_merkle_event_is_not_billed_after_settlement(chain: Chain) -> Result<(), psi
     let block = block_cpu_cost(&chain);
     let (dave, erin) = (account!("dave"), account!("erin"));
     let order = |who: AccountNumber, bought: u64| {
-        buy_fuel(&chain, token, PRODUCER_ACCOUNT, who, bought).get().unwrap();
-        Tokens::push_from(&chain, who).setOrder(token, fuel_address(who, None), true, None).get().unwrap();
+        buy_fuel(&chain, token, PRODUCER_ACCOUNT, who, bought)
+            .get()
+            .unwrap();
+        Tokens::push_from(&chain, who)
+            .setOrder(token, fuel_address(who, None), true, None)
+            .get()
+            .unwrap();
         credit_of(&chain, who, None)
     };
     let cost = 100_0000 - order(erin, 100_0000);
     let left = order(dave, cost + block / 2);
-    assert!(left < block, "dave has {left} left, a block's CPU costs {block}");
+    assert!(
+        left < block,
+        "dave has {left} left, a block's CPU costs {block}"
+    );
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, dave, 100_0000).get()?;
     let sent = Wrapper::push_from(&chain, dave).conf_buffer(None);
     sent.get()?;
     assert_eq!(token_calls(&sent.trace), vec!["transfer".to_string()]);
     assert_eq!(called_in(&sent.trace, "setbillableacc", "transfer"), 1);
     let grown = after(&sent.trace);
-    assert!((0..=4096).contains(&grown), "the tree grew by {grown} billed bytes");
+    assert!(
+        (0..=4096).contains(&grown),
+        "the tree grew by {grown} billed bytes"
+    );
     // And with nothing waiting, nothing moves.
     let sent = Wrapper::push_from(&chain, dave).conf_buffer(None);
     sent.get()?;

@@ -5,10 +5,12 @@
 //! and scripts: a list of keys in, the screen as text out.
 
 use crate::driver::{Answer, Driver};
-use crate::views::SeatId;
 use crate::screen::{self, Chrome, Grid};
+use crate::views::SeatId;
 use anyhow::{anyhow, bail, Result};
-use crossterm::event::{self as ct, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
+use crossterm::event::{
+    self as ct, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+};
 use psibase_client_plugin::term::{self, Key, Mouse};
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -40,7 +42,13 @@ pub enum Seat {
 impl Seat {
     /// A session in this process. `first`: the app to open at once; none:
     /// the home screen.
-    pub fn local(mut driver: Driver, first: Option<&str>, available: Vec<String>, network: &str, size: (u16, u16)) -> Result<Seat> {
+    pub fn local(
+        mut driver: Driver,
+        first: Option<&str>,
+        available: Vec<String>,
+        network: &str,
+        size: (u16, u16),
+    ) -> Result<Seat> {
         let mut app = App::new(&mut driver, 0, first.is_some(), available, network, size);
         app.first(&mut driver, first)?;
         Ok(Seat::Local(app, driver))
@@ -183,10 +191,20 @@ impl App {
     /// terminal (a broker process) has the driver back from
     /// [`App::leave`] when the first app does not open.
     /// `named`: an app was asked for by name (`clpsi <app>`).
-    pub fn new(driver: &mut Driver, seat: SeatId, named: bool, available: Vec<String>, network: &str, size: (u16, u16)) -> App {
+    pub fn new(
+        driver: &mut Driver,
+        seat: SeatId,
+        named: bool,
+        available: Vec<String>,
+        network: &str,
+        size: (u16, u16),
+    ) -> App {
         // The landing page is an app; the others are what it lists.
         let landing = psibase_client_plugin::card::LANDING;
-        let home = available.iter().any(|app| app == landing).then(|| landing.to_string());
+        let home = available
+            .iter()
+            .any(|app| app == landing)
+            .then(|| landing.to_string());
         let available: Vec<String> = available.into_iter().filter(|app| app != landing).collect();
         driver.terminal(seat).listed = available.clone();
         let direct = named && home.is_none();
@@ -244,7 +262,10 @@ impl App {
                 Ok(modules) => modules,
                 Err(error) => {
                     let text = format!("{error:#}");
-                    let Some(why) = [crate::wasm::BUILT_FOR_NEWER, crate::wasm::BUILT_FOR_OLDER].into_iter().find(|why| text.contains(why)) else {
+                    let Some(why) = [crate::wasm::BUILT_FOR_NEWER, crate::wasm::BUILT_FOR_OLDER]
+                        .into_iter()
+                        .find(|why| text.contains(why))
+                    else {
                         return Err(error);
                     };
                     // A module of a contract this client does not run: the
@@ -252,15 +273,57 @@ impl App {
                     // shown the client says so, in its own words. Every
                     // other app keeps working; the way home is the client's.
                     let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
-                    let line = |y: u16, text: String, fg: term::Color, style: u16| term::Run { x: 2, y, text, fg, bg: 0, style };
+                    let line = |y: u16, text: String, fg: term::Color, style: u16| term::Run {
+                        x: 2,
+                        y,
+                        text,
+                        fg,
+                        bg: 0,
+                        style,
+                    };
                     let runs = vec![
-                        line(1, format!("{service} cannot be shown here"), term::indexed(11), term::style::BOLD),
-                        line(3, format!("This app's part for a terminal does not fit this clpsi: {why}."), term::COLOR_DEFAULT, 0),
-                        line(4, "Nothing of it was started. Your other apps are not affected.".to_string(), term::COLOR_DEFAULT, 0),
-                        line(6, "F1 (or Esc twice): back.".to_string(), term::indexed(8), 0),
+                        line(
+                            1,
+                            format!("{service} cannot be shown here"),
+                            term::indexed(11),
+                            term::style::BOLD,
+                        ),
+                        line(
+                            3,
+                            format!(
+                                "This app's part for a terminal does not fit this clpsi: {why}."
+                            ),
+                            term::COLOR_DEFAULT,
+                            0,
+                        ),
+                        line(
+                            4,
+                            "Nothing of it was started. Your other apps are not affected."
+                                .to_string(),
+                            term::COLOR_DEFAULT,
+                            0,
+                        ),
+                        line(
+                            6,
+                            "F1 (or Esc twice): back.".to_string(),
+                            term::indexed(8),
+                            0,
+                        ),
                     ];
-                    driver.terminal(self.seat).frames.insert(service.to_string(), term::Frame { cols, rows, runs, cursor: None, hits: None });
-                    driver.terminal(self.seat).hints.insert(service.to_string(), String::new());
+                    driver.terminal(self.seat).frames.insert(
+                        service.to_string(),
+                        term::Frame {
+                            cols,
+                            rows,
+                            runs,
+                            cursor: None,
+                            hits: None,
+                        },
+                    );
+                    driver
+                        .terminal(self.seat)
+                        .hints
+                        .insert(service.to_string(), String::new());
                     self.front = Some(service.to_string());
                     self.notice.clear();
                     return Ok(());
@@ -365,7 +428,9 @@ impl App {
     /// For tests: whether this terminal's sign-in screen shows the link.
     #[cfg(test)]
     pub fn waits_for_the_browser(&self) -> bool {
-        self.signin.as_ref().is_some_and(|signin| signin.waits_for_the_browser())
+        self.signin
+            .as_ref()
+            .is_some_and(|signin| signin.waits_for_the_browser())
     }
 
     /// Whether this terminal's session is over (see [`App::outcome`]).
@@ -394,7 +459,12 @@ impl App {
     /// gave beforehand, what it keeps or lent, and its own word on whether
     /// a browser is opened from it (`headless`, from its hello; never a
     /// variable of the process, which every terminal would share).
-    fn sign_in_screen(&self, driver: &Driver, accounts: Vec<String>, then: &str) -> crate::signin::SignIn {
+    fn sign_in_screen(
+        &self,
+        driver: &Driver,
+        accounts: Vec<String>,
+        then: &str,
+    ) -> crate::signin::SignIn {
         let terminal = driver.term(self.seat);
         crate::signin::SignIn::new(&driver.user, accounts, then)
             .given(terminal.passphrase.clone())
@@ -409,16 +479,37 @@ impl App {
     fn sync_chooser(&mut self, driver: &Driver) {
         use crate::driver::QuestionKind;
         use crate::files::{Mode, Picker};
-        let Some(question) = driver.question(self.seat).filter(|question| question.is_chooser()) else {
+        let Some(question) = driver
+            .question(self.seat)
+            .filter(|question| question.is_chooser())
+        else {
             self.chooser = None;
             return;
         };
-        if self.chooser.as_ref().is_some_and(|(call, _)| *call == question.call()) {
+        if self
+            .chooser
+            .as_ref()
+            .is_some_and(|(call, _)| *call == question.call())
+        {
             return;
         }
-        let start = driver.term(self.seat).cwd.clone().or_else(|| std::env::current_dir().ok()).unwrap_or_default();
+        let start = driver
+            .term(self.seat)
+            .cwd
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_default();
         let picker = match &question.kind {
-            QuestionKind::Pick { options, .. } => Picker::new(Mode::Open { files: options.files, folders: options.folders, multiple: options.multiple }, &options.title, &start, ""),
+            QuestionKind::Pick { options, .. } => Picker::new(
+                Mode::Open {
+                    files: options.files,
+                    folders: options.folders,
+                    multiple: options.multiple,
+                },
+                &options.title,
+                &start,
+                "",
+            ),
             QuestionKind::Save { name, .. } => Picker::new(Mode::Save, "", &start, name),
             _ => return,
         };
@@ -428,7 +519,9 @@ impl App {
     /// A key while the chooser of files is shown: it is the chooser's.
     fn chooser_key(&mut self, driver: &mut Driver, key: &Key) {
         self.sync_chooser(driver);
-        let Some((_, picker)) = self.chooser.as_mut() else { return };
+        let Some((_, picker)) = self.chooser.as_mut() else {
+            return;
+        };
         let answer = match picker.key(key) {
             crate::files::Step::Stay => return,
             crate::files::Step::Cancel => Answer::Dismiss,
@@ -458,7 +551,8 @@ impl App {
         }
         // A view asked the client to open an app, or for the sign-in screen.
         if let Some(app) = driver.terminal(self.seat).open_request.take() {
-            let known = driver.term(self.seat).listed.contains(&app) || self.home.as_deref() == Some(app.as_str());
+            let known = driver.term(self.seat).listed.contains(&app)
+                || self.home.as_deref() == Some(app.as_str());
             if !known {
                 self.notice = format!("{app} has no view for a terminal");
             } else if let Err(error) = self.open(driver, &app) {
@@ -472,7 +566,10 @@ impl App {
         }
         // The account's key was replaced: said on the frame, and the
         // client's sign-in screen comes up for signing in again.
-        if std::mem::take(&mut driver.terminal(self.seat).key_replaced) && self.signin.is_none() && !self.key_replaced_shown {
+        if std::mem::take(&mut driver.terminal(self.seat).key_replaced)
+            && self.signin.is_none()
+            && !self.key_replaced_shown
+        {
             self.key_replaced_shown = true;
             self.notice = format!("{}'s key was replaced: sign in again", driver.user);
             let signin = self.sign_in_screen(driver, driver.accounts(), "").again();
@@ -491,9 +588,15 @@ impl App {
                     let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
                     driver.tell_view(self.seat, &app, "resize", psio::to_pssz(&(cols, rows)));
                     driver.settle();
-                    self.notice = format!("{app} was updated on the network: {} started again", if plugin { "it was" } else { "its view was" });
+                    self.notice = format!(
+                        "{app} was updated on the network: {} started again",
+                        if plugin { "it was" } else { "its view was" }
+                    );
                 }
-                Err(error) => self.notice = format!("{app} was updated, and its view does not start: {error:#}"),
+                Err(error) => {
+                    self.notice =
+                        format!("{app} was updated, and its view does not start: {error:#}")
+                }
             }
         }
         // A plugin asked for its own app's view, for a decision: the view
@@ -501,13 +604,20 @@ impl App {
         // says who asked. Input goes to that view: the decision is its
         // app's to explain and to take.
         while let Some(presentation) = driver.terminal(self.seat).presentations.pop_front() {
-            let already = self.presenting.as_ref().map_or(false, |(p, _)| p.app == presentation.app && p.request == presentation.request);
+            let already = self.presenting.as_ref().map_or(false, |(p, _)| {
+                p.app == presentation.app && p.request == presentation.request
+            });
             if already {
                 continue;
             }
-            if self.left.contains(&(presentation.app.clone(), presentation.request.clone())) {
+            if self
+                .left
+                .contains(&(presentation.app.clone(), presentation.request.clone()))
+            {
                 // The user walked away from this one: it waits in its app.
-                driver.broker.presentation_undecided(&presentation.app, &presentation.request);
+                driver
+                    .broker
+                    .presentation_undecided(&presentation.app, &presentation.request);
                 driver.settle();
                 continue;
             }
@@ -516,29 +626,41 @@ impl App {
             let back = self.front.clone();
             match self.open(driver, &presentation.app) {
                 Ok(()) => {
-                    let body = psio::to_pssz(&(presentation.route.clone(), presentation.request.clone()));
+                    let body =
+                        psio::to_pssz(&(presentation.route.clone(), presentation.request.clone()));
                     driver.tell_view(self.seat, &presentation.app, "present", body);
                     self.presenting = Some((presentation, back));
                     driver.settle();
                 }
                 Err(error) => {
-                    crate::dev_log(&format!("{} could not be presented: {error:#}", presentation.app));
+                    crate::dev_log(&format!(
+                        "{} could not be presented: {error:#}",
+                        presentation.app
+                    ));
                     self.front = back;
-                    driver.broker.presentation_undecided(&presentation.app, &presentation.request);
+                    driver
+                        .broker
+                        .presentation_undecided(&presentation.app, &presentation.request);
                     driver.settle();
                 }
             }
         }
         // The decision is made: back to where the user was.
         while let Some(done) = driver.terminal(self.seat).dismissed.pop_front() {
-            if self.presenting.as_ref().map_or(false, |(p, _)| p.app == done.app && p.request == done.request) {
+            if self.presenting.as_ref().map_or(false, |(p, _)| {
+                p.app == done.app && p.request == done.request
+            }) {
                 let (_, back) = self.presenting.take().unwrap();
                 self.front = back;
             }
         }
         // A view said it is done: back to the home screen, or out.
         if let Some(done) = driver.terminal(self.seat).view_done.take() {
-            if self.presenting.as_ref().map_or(false, |(p, _)| p.app == done) {
+            if self
+                .presenting
+                .as_ref()
+                .map_or(false, |(p, _)| p.app == done)
+            {
                 // The user left the presented view without deciding.
                 self.leave_presentation(driver);
             } else if self.direct || self.home.as_deref() == Some(done.as_str()) {
@@ -560,8 +682,11 @@ impl App {
     fn leave_presentation(&mut self, driver: &mut Driver) {
         if let Some((presentation, back)) = self.presenting.take() {
             self.front = back;
-            self.left.insert((presentation.app.clone(), presentation.request.clone()));
-            driver.broker.presentation_undecided(&presentation.app, &presentation.request);
+            self.left
+                .insert((presentation.app.clone(), presentation.request.clone()));
+            driver
+                .broker
+                .presentation_undecided(&presentation.app, &presentation.request);
             driver.settle();
         }
     }
@@ -593,7 +718,11 @@ impl App {
             handled |= signin.poll(driver.vault());
         }
         // The sign-in screen has something to ask the node.
-        if let Some(attempt) = self.signin.as_mut().and_then(|signin| signin.attempt.take()) {
+        if let Some(attempt) = self
+            .signin
+            .as_mut()
+            .and_then(|signin| signin.attempt.take())
+        {
             let result = driver.try_sign_in(&attempt.account, &attempt.key).await;
             if let Some(signin) = self.signin.as_mut() {
                 match result {
@@ -670,7 +799,8 @@ impl App {
                     // nothing with it twice in a row is left by the client:
                     // no view can keep the user in.
                     let app = self.front.clone().unwrap_or_default();
-                    let before = (key.code == "Esc").then(|| driver.term(self.seat).frames.get(&app).cloned());
+                    let before = (key.code == "Esc")
+                        .then(|| driver.term(self.seat).frames.get(&app).cloned());
                     driver.tell_view(self.seat, &view, "key", psio::to_pssz(&(key,)));
                     self.settle(driver);
                     match before {
@@ -681,7 +811,11 @@ impl App {
                                 && driver.question(self.seat).is_none()
                                 && !driver.term(self.seat).quit;
                             self.esc_idle = if nothing { self.esc_idle + 1 } else { 0 };
-                            if self.esc_idle >= 2 && !self.direct && !self.at_home() && self.presenting.is_none() {
+                            if self.esc_idle >= 2
+                                && !self.direct
+                                && !self.at_home()
+                                && self.presenting.is_none()
+                            {
                                 self.toggle_home(driver);
                             }
                         }
@@ -719,7 +853,12 @@ impl App {
             }
             code if !secret && code.len() == 1 => {
                 // A number picks a choice; it is still confirmed with Enter.
-                if let Some(n) = code.chars().next().and_then(|c| c.to_digit(10)).filter(|n| *n >= 1 && *n as usize <= choices) {
+                if let Some(n) = code
+                    .chars()
+                    .next()
+                    .and_then(|c| c.to_digit(10))
+                    .filter(|n| *n >= 1 && *n as usize <= choices)
+                {
                     self.selected = n as usize - 1;
                 }
                 None
@@ -741,7 +880,9 @@ impl App {
         match key.code.as_str() {
             "q" => driver.terminal(self.seat).quit = true,
             "Up" | "k" => self.home_selected = self.home_selected.saturating_sub(1),
-            "Down" | "j" => self.home_selected = (self.home_selected + 1).min(count.saturating_sub(1)),
+            "Down" | "j" => {
+                self.home_selected = (self.home_selected + 1).min(count.saturating_sub(1))
+            }
             "Enter" => self.open_listed(driver, self.home_selected),
             "u" => {
                 let accounts = driver.accounts();
@@ -755,7 +896,12 @@ impl App {
                 driver.terminal(self.seat).quit = true;
             }
             code => {
-                if let Some(n) = code.chars().next().and_then(|c| c.to_digit(10)).filter(|n| *n >= 1 && *n as usize <= count) {
+                if let Some(n) = code
+                    .chars()
+                    .next()
+                    .and_then(|c| c.to_digit(10))
+                    .filter(|n| *n >= 1 && *n as usize <= count)
+                {
                     self.open_listed(driver, n as usize - 1);
                 }
             }
@@ -763,7 +909,9 @@ impl App {
     }
 
     fn open_listed(&mut self, driver: &mut Driver, index: usize) {
-        let Some(service) = self.available.get(index).cloned() else { return };
+        let Some(service) = self.available.get(index).cloned() else {
+            return;
+        };
         self.home_selected = index;
         if let Err(error) = self.open(driver, &service) {
             self.notice = format!("{service} could not be opened: {error:#}");
@@ -776,11 +924,26 @@ impl App {
             return;
         }
         // The chooser of files declares its rows as a view does.
-        if let Some((_, picker)) = self.chooser.as_ref().filter(|_| driver.question(self.seat).is_some_and(|question| question.is_chooser())) {
+        if let Some((_, picker)) = self.chooser.as_ref().filter(|_| {
+            driver
+                .question(self.seat)
+                .is_some_and(|question| question.is_chooser())
+        }) {
             let (vx, vy, cols, rows) = screen::view_region(self.size.0, self.size.1);
             if kind == "down" && x >= vx && y >= vy && x < vx + cols && y < vy + rows {
-                if let Some(code) = picker.frame(cols, rows).hit_at(x - vx, y - vy).map(str::to_string) {
-                    self.chooser_key(driver, &Key { code, ctrl: false, alt: false });
+                if let Some(code) = picker
+                    .frame(cols, rows)
+                    .hit_at(x - vx, y - vy)
+                    .map(str::to_string)
+                {
+                    self.chooser_key(
+                        driver,
+                        &Key {
+                            code,
+                            ctrl: false,
+                            alt: false,
+                        },
+                    );
                 }
             }
             return;
@@ -802,8 +965,19 @@ impl App {
         // The client's own sign-in screen declares its rows as a view does.
         if let Some(signin) = self.signin.as_ref() {
             if kind == "down" {
-                if let Some(code) = signin.frame(cols, rows).hit_at(x - vx, y - vy).map(str::to_string) {
-                    self.key(driver, Key { code, ctrl: false, alt: false });
+                if let Some(code) = signin
+                    .frame(cols, rows)
+                    .hit_at(x - vx, y - vy)
+                    .map(str::to_string)
+                {
+                    self.key(
+                        driver,
+                        Key {
+                            code,
+                            ctrl: false,
+                            alt: false,
+                        },
+                    );
                 }
             }
             return;
@@ -822,15 +996,30 @@ impl App {
                     _ => None,
                 };
                 if let Some(code) = key {
-                    return self.key(driver, Key { code, ctrl: false, alt: false });
+                    return self.key(
+                        driver,
+                        Key {
+                            code,
+                            ctrl: false,
+                            alt: false,
+                        },
+                    );
                 }
-                let mouse = Mouse { kind: kind.to_string(), x: x - vx, y: y - vy };
+                let mouse = Mouse {
+                    kind: kind.to_string(),
+                    x: x - vx,
+                    y: y - vy,
+                };
                 driver.tell_view(self.seat, &view, "mouse", psio::to_pssz(&(mouse,)));
                 self.settle(driver);
             }
             // The home screen: a click on an app's row opens it.
             None if kind == "down" => {
-                if let Some(index) = (y - vy).checked_sub(HOME_FIRST_ROW).map(usize::from).filter(|i| *i < self.available.len()) {
+                if let Some(index) = (y - vy)
+                    .checked_sub(HOME_FIRST_ROW)
+                    .map(usize::from)
+                    .filter(|i| *i < self.available.len())
+                {
                     self.open_listed(driver, index);
                 }
             }
@@ -867,31 +1056,78 @@ impl App {
         let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
         let mut runs = Vec::new();
         let mut line = |y: u16, text: String, fg: term::Color, style: u16| {
-            runs.push(term::Run { x: 2, y, text, fg, bg: 0, style });
+            runs.push(term::Run {
+                x: 2,
+                y,
+                text,
+                fg,
+                bg: 0,
+                style,
+            });
         };
         line(1, "Your apps".to_string(), 15, term::style::BOLD);
         if self.available.is_empty() {
-            line(HOME_FIRST_ROW, "No app with a terminal view was found. (`clpsi apps` says what there is.)".to_string(), 9, 0);
+            line(
+                HOME_FIRST_ROW,
+                "No app with a terminal view was found. (`clpsi apps` says what there is.)"
+                    .to_string(),
+                9,
+                0,
+            );
         }
         for (i, service) in self.available.iter().enumerate() {
             let open = self.open.iter().any(|o| o == service);
             let mark = if i == self.home_selected { "▸" } else { " " };
             // (By the name a person reads, where the app has one: the one list, psibase_client_plugin::apps.)
             let name = psibase_client_plugin::apps::name_of(service);
-            let text = format!("{mark} {}  {name:<14}{}", i + 1, if open { "open, live in the background" } else { "" });
-            line(HOME_FIRST_ROW + i as u16, text, 0, if i == self.home_selected { term::style::BOLD } else { 0 });
+            let text = format!(
+                "{mark} {}  {name:<14}{}",
+                i + 1,
+                if open {
+                    "open, live in the background"
+                } else {
+                    ""
+                }
+            );
+            line(
+                HOME_FIRST_ROW + i as u16,
+                text,
+                0,
+                if i == self.home_selected {
+                    term::style::BOLD
+                } else {
+                    0
+                },
+            );
         }
         let below = HOME_FIRST_ROW + self.available.len().max(1) as u16 + 1;
         let accounts = driver.accounts();
-        let who = if driver.user.is_empty() { "nobody is signed in".to_string() } else { format!("signed in as {}", driver.user) };
+        let who = if driver.user.is_empty() {
+            "nobody is signed in".to_string()
+        } else {
+            format!("signed in as {}", driver.user)
+        };
         line(below, format!("Accounts: {who}"), 15, term::style::BOLD);
         let others: Vec<&String> = accounts.iter().filter(|a| **a != driver.user).collect();
         let text = match others.len() {
             0 => "No other account's key is in the vault (`clpsi key import`).".to_string(),
-            _ => format!("Also in the vault: {}.  u switches to the next.", others.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(", ")),
+            _ => format!(
+                "Also in the vault: {}.  u switches to the next.",
+                others
+                    .iter()
+                    .map(|a| a.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
         };
         line(below + 1, text, 9, 0);
-        term::Frame { cols, rows, runs, cursor: None, hits: None }
+        term::Frame {
+            cols,
+            rows,
+            runs,
+            cursor: None,
+            hits: None,
+        }
     }
 
     pub fn grid(&self, driver: &Driver) -> Grid {
@@ -908,7 +1144,11 @@ impl App {
             );
         }
         let home;
-        let chooser = self.chooser.as_ref().filter(|_| driver.question(self.seat).is_some_and(|question| question.is_chooser()));
+        let chooser = self.chooser.as_ref().filter(|_| {
+            driver
+                .question(self.seat)
+                .is_some_and(|question| question.is_chooser())
+        });
         let (name, frame, hint) = match (&self.signin, &self.front) {
             // The client's chooser of files, in the view's region.
             _ if chooser.is_some() => {
@@ -923,15 +1163,20 @@ impl App {
                 ("sign in", Some(&home), signin.hint())
             }
             (None, front) => match front {
-            Some(service) => (
-                service.as_str(),
-                driver.term(self.seat).frames.get(service),
-                driver.term(self.seat).hints.get(service).map(String::as_str).unwrap_or(""),
-            ),
-            None => {
-                home = self.home(driver);
-                ("home", Some(&home), "↑↓ and Enter, or a number: open an app   u switch account   o sign out   q quit")
-            }
+                Some(service) => (
+                    service.as_str(),
+                    driver.term(self.seat).frames.get(service),
+                    driver
+                        .term(self.seat)
+                        .hints
+                        .get(service)
+                        .map(String::as_str)
+                        .unwrap_or(""),
+                ),
+                None => {
+                    home = self.home(driver);
+                    ("home", Some(&home), "↑↓ and Enter, or a number: open an app   u switch account   o sign out   q quit")
+                }
             },
         };
         // The way out is always said, and is always the client's.
@@ -964,7 +1209,10 @@ impl App {
             block: driver.head.map(|h| h.block),
             hint,
             notice: &self.notice,
-            presenting: self.presenting.as_ref().map(|(p, _)| (p.asker.as_str(), p.app.as_str())),
+            presenting: self
+                .presenting
+                .as_ref()
+                .map(|(p, _)| (p.asker.as_str(), p.app.as_str())),
             leave: &leave,
             question: driver.question(self.seat),
             selected: self.selected,
@@ -982,7 +1230,13 @@ fn next_account(accounts: &[String], current: &str) -> Option<String> {
     let others: Vec<&String> = accounts.iter().filter(|a| a.as_str() != current).collect();
     let at = accounts.iter().position(|a| a == current);
     match at {
-        Some(at) => accounts.iter().cycle().skip(at + 1).take(accounts.len()).find(|a| a.as_str() != current).cloned(),
+        Some(at) => accounts
+            .iter()
+            .cycle()
+            .skip(at + 1)
+            .take(accounts.len())
+            .find(|a| a.as_str() != current)
+            .cloned(),
         None => others.first().map(|a| a.to_string()),
     }
 }
@@ -1018,7 +1272,11 @@ fn colour(color: term::Color) -> crossterm::style::Color {
     use crossterm::style::Color as C;
     match color >> 24 {
         1 => C::AnsiValue(color as u8),
-        2 => C::Rgb { r: (color >> 16) as u8, g: (color >> 8) as u8, b: color as u8 },
+        2 => C::Rgb {
+            r: (color >> 16) as u8,
+            g: (color >> 8) as u8,
+            b: color as u8,
+        },
         _ => match color {
             1 => C::Black,
             2 => C::DarkRed,
@@ -1043,11 +1301,15 @@ fn colour(color: term::Color) -> crossterm::style::Color {
 
 /// Puts a grid on the terminal: the rows that changed.
 fn paint(out: &mut impl Write, grid: &Grid, previous: Option<&Grid>) -> Result<()> {
-    use crossterm::style::{Attribute, Print, SetAttribute, SetBackgroundColor, SetForegroundColor};
+    use crossterm::style::{
+        Attribute, Print, SetAttribute, SetBackgroundColor, SetForegroundColor,
+    };
     use crossterm::{cursor, queue};
     let same_size = previous.map_or(false, |p| p.cols == grid.cols && p.rows == grid.rows);
     for y in 0..grid.rows {
-        let row = |g: &Grid| g.cells[y as usize * g.cols as usize..(y as usize + 1) * g.cols as usize].to_vec();
+        let row = |g: &Grid| {
+            g.cells[y as usize * g.cols as usize..(y as usize + 1) * g.cols as usize].to_vec()
+        };
         if same_size && previous.map(row) == Some(row(grid)) {
             continue;
         }
@@ -1059,7 +1321,12 @@ fn paint(out: &mut impl Write, grid: &Grid, previous: Option<&Grid>) -> Result<(
                 continue;
             }
             if current != Some((cell.fg, cell.bg, cell.style)) {
-                queue!(out, SetAttribute(Attribute::Reset), SetForegroundColor(colour(cell.fg)), SetBackgroundColor(colour(cell.bg)))?;
+                queue!(
+                    out,
+                    SetAttribute(Attribute::Reset),
+                    SetForegroundColor(colour(cell.fg)),
+                    SetBackgroundColor(colour(cell.bg))
+                )?;
                 for (bit, attribute) in [
                     (term::style::BOLD, Attribute::Bold),
                     (term::style::DIM, Attribute::Dim),
@@ -1115,13 +1382,19 @@ pub async fn interactive(mut app: Seat) -> Result<Outcome> {
     crossterm::terminal::enable_raw_mode()?;
     let _restore = Restore;
     let mut out = std::io::stdout();
-    crossterm::execute!(out, crossterm::terminal::EnterAlternateScreen, ct::EnableMouseCapture)?;
+    crossterm::execute!(
+        out,
+        crossterm::terminal::EnterAlternateScreen,
+        ct::EnableMouseCapture
+    )?;
 
     // The terminal is read on a thread of its own: ONE for the life of the
     // program. A session ends and another begins when the user signs in or
     // out; a reader per session would leave the old one waiting in `read`,
     // where it takes the next key and drops it.
-    static EVENTS: std::sync::OnceLock<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<ct::Event>>> = std::sync::OnceLock::new();
+    static EVENTS: std::sync::OnceLock<
+        tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<ct::Event>>,
+    > = std::sync::OnceLock::new();
     let mut rx = EVENTS
         .get_or_init(|| {
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1170,7 +1443,9 @@ fn terminal_event(app: &mut Seat, event: ct::Event) -> bool {
     match event {
         ct::Event::Key(key) if key.kind != KeyEventKind::Release => {
             // clpsi's own keys: no view sees them.
-            if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('q')) {
+            if key.modifiers.contains(KeyModifiers::CONTROL)
+                && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('q'))
+            {
                 return true;
             }
             if let Some(key) = key_of(key) {
@@ -1228,14 +1503,20 @@ pub async fn headless(mut app: Seat, script: &str) -> Result<Outcome> {
             while Instant::now() < end {
                 app.step(end - Instant::now()).await;
             }
-        } else if let Some(text) = token.strip_prefix("until:").or_else(|| token.strip_prefix("gone:")) {
+        } else if let Some(text) = token
+            .strip_prefix("until:")
+            .or_else(|| token.strip_prefix("gone:"))
+        {
             let want = token.starts_with("until:");
             let text = text.replace('_', " ");
             let end = Instant::now() + Duration::from_secs(30);
             while app.grid().to_text().contains(&text) != want {
                 if Instant::now() >= end || app.lost() {
                     write!(out, "{}", app.grid().to_text())?;
-                    bail!("the screen never {} `{text}`", if want { "showed" } else { "lost" });
+                    bail!(
+                        "the screen never {} `{text}`",
+                        if want { "showed" } else { "lost" }
+                    );
                 }
                 app.step(Duration::from_millis(100)).await;
             }
@@ -1246,7 +1527,11 @@ pub async fn headless(mut app: Seat, script: &str) -> Result<Outcome> {
         } else if let Some(text) = token.strip_prefix("text:") {
             for ch in text.chars() {
                 let ch = if ch == '_' { ' ' } else { ch };
-                app.key(Key { code: ch.to_string(), ctrl: false, alt: false });
+                app.key(Key {
+                    code: ch.to_string(),
+                    ctrl: false,
+                    alt: false,
+                });
             }
         } else if let Some(at) = token.strip_prefix("click:") {
             // A press of the pointer at a cell of the terminal: `click:x,y`.
@@ -1256,8 +1541,12 @@ pub async fn headless(mut app: Seat, script: &str) -> Result<Outcome> {
             // A press on the first place the screen shows a text.
             let text = text.replace('_', " ");
             let screen = app.grid().to_text();
-            let found = screen.lines().enumerate().find_map(|(y, line)| line.find(&text).map(|at| (line[..at].chars().count() as u16, y as u16)));
-            let (x, y) = found.ok_or_else(|| anyhow!("the screen does not show `{text}` to press on"))?;
+            let found = screen.lines().enumerate().find_map(|(y, line)| {
+                line.find(&text)
+                    .map(|at| (line[..at].chars().count() as u16, y as u16))
+            });
+            let (x, y) =
+                found.ok_or_else(|| anyhow!("the screen does not show `{text}` to press on"))?;
             app.mouse("down", x, y);
         } else {
             let (code, ctrl) = match token {
@@ -1265,7 +1554,11 @@ pub async fn headless(mut app: Seat, script: &str) -> Result<Outcome> {
                 "Ctrl-G" => ("g".to_string(), true),
                 other => (other.to_string(), false),
             };
-            app.key(Key { code, ctrl, alt: false });
+            app.key(Key {
+                code,
+                ctrl,
+                alt: false,
+            });
         }
         idle(&mut app, Duration::from_millis(60), Duration::from_secs(2)).await;
         if let Some(outcome) = app.over() {
@@ -1289,7 +1582,14 @@ mod tests {
 
     fn press(app: &mut App, driver: &mut Driver, codes: &[&str]) {
         for code in codes {
-            app.key(driver, Key { code: code.to_string(), ctrl: false, alt: false });
+            app.key(
+                driver,
+                Key {
+                    code: code.to_string(),
+                    ctrl: false,
+                    alt: false,
+                },
+            );
         }
     }
 
@@ -1313,17 +1613,39 @@ mod tests {
         app.front = Some("shop".to_string());
         app.settle(&mut driver);
         let serving = the_view_asks(&mut driver, &plugin, &view, 1);
-        let options = host::PickOptions { title: "add to @alice".to_string(), multiple: true, files: true, folders: true };
-        asks_host(&mut driver, &plugin, "shop", Some(serving), 20, "pick_files", &(options.clone(),));
+        let options = host::PickOptions {
+            title: "add to @alice".to_string(),
+            multiple: true,
+            files: true,
+            folders: true,
+        };
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            Some(serving),
+            20,
+            "pick_files",
+            &(options.clone(),),
+        );
         app.settle(&mut driver);
 
         let grid = app.grid(&driver);
         let text = grid.to_text();
-        assert!(text.contains("Choose files of this computer   ·   add to @alice"), "{text}");
-        assert!(text.contains("[ ] site/") && text.contains("[ ] a.txt") && text.contains("3 B"), "{text}");
+        assert!(
+            text.contains("Choose files of this computer   ·   add to @alice"),
+            "{text}"
+        );
+        assert!(
+            text.contains("[ ] site/") && text.contains("[ ] a.txt") && text.contains("3 B"),
+            "{text}"
+        );
         // The bar is clpsi's, in the colour no view can use, and names the app that asked.
         let last = text.lines().last().unwrap();
-        assert!(last.contains("⚠ clpsi, for the app shop:") && last.contains("Space mark"), "{last}");
+        assert!(
+            last.contains("⚠ clpsi, for the app shop:") && last.contains("Space mark"),
+            "{last}"
+        );
         assert!(crate::screen::is_reserved(grid.at(3, 19).bg));
         // No box of a question is drawn over it.
         assert!(!text.contains("clpsi asks, for the app"));
@@ -1337,20 +1659,49 @@ mod tests {
         // Enter takes the file the arrow is on: the plugin has a handle, and the view is back.
         press(&mut app, &mut driver, &["Enter"]);
         let picked: Vec<host::Picked> = answer_of(&plugin, 20);
-        assert_eq!(picked.iter().map(|p| (p.path.as_str(), p.size)).collect::<Vec<_>>(), [("b.txt", 4)]);
-        assert!(driver.question(1).is_none() && !app.grid(&driver).to_text().contains("Choose files"));
+        assert_eq!(
+            picked
+                .iter()
+                .map(|p| (p.path.as_str(), p.size))
+                .collect::<Vec<_>>(),
+            [("b.txt", 4)]
+        );
+        assert!(
+            driver.question(1).is_none() && !app.grid(&driver).to_text().contains("Choose files")
+        );
 
         // The next chooser opens where the last one was left; Esc there: nothing is chosen.
-        asks_host(&mut driver, &plugin, "shop", Some(serving), 21, "pick_files", &(options,));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            Some(serving),
+            21,
+            "pick_files",
+            &(options,),
+        );
         app.settle(&mut driver);
         press(&mut app, &mut driver, &["Down", "Right"]);
         assert!(app.grid(&driver).to_text().contains("/device/site"));
         press(&mut app, &mut driver, &["Esc"]);
         assert!(answer_of::<Vec<host::Picked>>(&plugin, 21).is_empty());
-        asks_host(&mut driver, &plugin, "shop", Some(serving), 22, "save_file", &("report.pdf".to_string(),));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            Some(serving),
+            22,
+            "save_file",
+            &("report.pdf".to_string(),),
+        );
         app.settle(&mut driver);
         let text = app.grid(&driver).to_text();
-        assert!(text.contains("Keep a file on this computer") && text.contains("/device/site") && text.contains("Name  report.pdf"), "{text}");
+        assert!(
+            text.contains("Keep a file on this computer")
+                && text.contains("/device/site")
+                && text.contains("Name  report.pdf"),
+            "{text}"
+        );
         press(&mut app, &mut driver, &["Enter"]);
         let kept: Option<host::Picked> = answer_of(&plugin, 22);
         assert_eq!(kept.unwrap().name, "report.pdf");

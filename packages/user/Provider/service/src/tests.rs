@@ -12,8 +12,17 @@ mod tests {
             assert!(valid_domain(d), "{d}");
         }
         for d in [
-            "", "localhost", "Psiber.net", "psiber.net.", "psiber.net:8080", "-a.net", "a-.net",
-            "a..net", "a_b.net", "https://a.net", "a.net/x",
+            "",
+            "localhost",
+            "Psiber.net",
+            "psiber.net.",
+            "psiber.net:8080",
+            "-a.net",
+            "a-.net",
+            "a..net",
+            "a_b.net",
+            "https://a.net",
+            "a.net/x",
         ] {
             assert!(!valid_domain(d), "{d}");
         }
@@ -25,7 +34,13 @@ mod tests {
         for a in ["203.0.113.7", "2001:db8::1"] {
             assert!(valid_address(a), "{a}");
         }
-        for a in ["", "203.0.113.7:8080", "[2001:db8::1]", "psiber.net", "1.2.3"] {
+        for a in [
+            "",
+            "203.0.113.7:8080",
+            "[2001:db8::1]",
+            "psiber.net",
+            "1.2.3",
+        ] {
             assert!(!valid_address(a), "{a}");
         }
     }
@@ -48,15 +63,27 @@ mod tests {
             .unwrap_err();
         assert!(e.to_string().contains("not a registered provider"), "{e}");
 
-        Wrapper::push_from(&chain, ALICE).register(10, 20, 30, 1000).get()?;
-        Wrapper::push_from(&chain, ALICE).addDomain("psiber.net".into()).get()?;
-        Wrapper::push_from(&chain, ALICE).addDomain("psiber.net".into()).get()?;
+        Wrapper::push_from(&chain, ALICE)
+            .register(10, 20, 30, 1000)
+            .get()?;
+        Wrapper::push_from(&chain, ALICE)
+            .addDomain("psiber.net".into())
+            .get()?;
+        Wrapper::push_from(&chain, ALICE)
+            .addDomain("psiber.net".into())
+            .get()?;
         Wrapper::push_from(&chain, ALICE)
             .setAddresses(vec!["203.0.113.7".into(), "2001:db8::1".into()])
             .get()?;
 
         for bad in ["Psiber.net", "psiber.net:8080", "localhost"] {
-            assert!(Wrapper::push_from(&chain, ALICE).addDomain(bad.into()).get().is_err(), "{bad}");
+            assert!(
+                Wrapper::push_from(&chain, ALICE)
+                    .addDomain(bad.into())
+                    .get()
+                    .is_err(),
+                "{bad}"
+            );
         }
         assert!(Wrapper::push_from(&chain, ALICE)
             .setAddresses(vec!["psiber.net".into()])
@@ -69,8 +96,12 @@ mod tests {
 
         // A claim does not keep another account from the same domain.
         Wrapper::push_from(&chain, BOB).register(1, 2, 3, 4).get()?;
-        Wrapper::push_from(&chain, BOB).addDomain("psiber.net".into()).get()?;
-        Wrapper::push_from(&chain, BOB).addDomain("other.example".into()).get()?;
+        Wrapper::push_from(&chain, BOB)
+            .addDomain("psiber.net".into())
+            .get()?;
+        Wrapper::push_from(&chain, BOB)
+            .addDomain("other.example".into())
+            .get()?;
         chain.finish_block();
 
         let d = graphql(
@@ -88,7 +119,10 @@ mod tests {
         assert_eq!(d["provider"]["netPrice"], 20);
         assert_eq!(d["provider"]["storagePrice"], 30);
         assert_eq!(d["provider"]["creditLimit"], 1000);
-        assert_eq!(d["provider"]["addresses"], serde_json::json!(["203.0.113.7", "2001:db8::1"]));
+        assert_eq!(
+            d["provider"]["addresses"],
+            serde_json::json!(["203.0.113.7", "2001:db8::1"])
+        );
         assert_eq!(d["domains"], serde_json::json!(["psiber.net"]));
         assert_eq!(d["claims"], true);
         assert_eq!(d["no"], false);
@@ -96,22 +130,39 @@ mod tests {
         assert_eq!(d["providers"]["edges"].as_array().unwrap().len(), 2);
 
         // New prices replace the old at once and keep the addresses.
-        Wrapper::push_from(&chain, ALICE).register(11, 20, 30, 1000).get()?;
+        Wrapper::push_from(&chain, ALICE)
+            .register(11, 20, 30, 1000)
+            .get()?;
         // The ninth domain is refused.
         for i in 0..7 {
-            Wrapper::push_from(&chain, ALICE).addDomain(format!("d{i}.example")).get()?;
+            Wrapper::push_from(&chain, ALICE)
+                .addDomain(format!("d{i}.example"))
+                .get()?;
         }
-        assert!(Wrapper::push_from(&chain, ALICE).addDomain("d8.example".into()).get().is_err());
-        Wrapper::push_from(&chain, ALICE).removeDomain("d0.example".into()).get()?;
-        Wrapper::push_from(&chain, ALICE).addDomain("d8.example".into()).get()?;
+        assert!(Wrapper::push_from(&chain, ALICE)
+            .addDomain("d8.example".into())
+            .get()
+            .is_err());
+        Wrapper::push_from(&chain, ALICE)
+            .removeDomain("d0.example".into())
+            .get()?;
+        Wrapper::push_from(&chain, ALICE)
+            .addDomain("d8.example".into())
+            .get()?;
         chain.finish_block();
-        let d = graphql(&chain, r#"query { provider(account: "alice") { cpuPrice addresses } }"#);
+        let d = graphql(
+            &chain,
+            r#"query { provider(account: "alice") { cpuPrice addresses } }"#,
+        );
         assert_eq!(d["provider"]["cpuPrice"], 11);
         assert_eq!(d["provider"]["addresses"].as_array().unwrap().len(), 2);
 
         // Leaving removes the provider and every claim it made; others stay.
         Wrapper::push_from(&chain, ALICE).unregister().get()?;
-        assert!(Wrapper::push_from(&chain, ALICE).unregister().get().is_err());
+        assert!(Wrapper::push_from(&chain, ALICE)
+            .unregister()
+            .get()
+            .is_err());
         chain.finish_block();
         let d = graphql(
             &chain,

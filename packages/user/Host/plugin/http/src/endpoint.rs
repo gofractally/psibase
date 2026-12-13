@@ -50,7 +50,15 @@ mod tests {
 
     #[test]
     fn what_plugins_post_today_is_relayed() {
-        for endpoint in ["graphql", "push_transaction", "login", "ws-ticket", "api/v1/thing?x=%2e%2e", "a/b/", ""] {
+        for endpoint in [
+            "graphql",
+            "push_transaction",
+            "login",
+            "ws-ticket",
+            "api/v1/thing?x=%2e%2e",
+            "a/b/",
+            "",
+        ] {
             assert!(!refused_post(endpoint), "{endpoint}");
         }
     }

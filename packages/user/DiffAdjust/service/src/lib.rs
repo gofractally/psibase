@@ -2,16 +2,24 @@
 pub mod tables {
     use psibase::services::nft::Wrapper as Nft;
     use psibase::services::transact::Wrapper as TransactSvc;
-    use psibase::{
-        get_sender, AccountNumber, ServiceWrapper, Table, TimePointSec, };
+    use psibase::{get_sender, AccountNumber, ServiceWrapper, Table, TimePointSec};
 
     use async_graphql::{ComplexObject, SimpleObject};
-
 
     const ONE_MILLION: u32 = 1_000_000;
 
     #[table(name = "RateLimitTable", index = 0)]
-    #[derive(Default, SimpleObject, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Default,
+        SimpleObject,
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct RateLimit {
         #[primary_key]
         pub nft_id: u32,
@@ -90,8 +98,11 @@ pub mod tables {
             let sender = get_sender();
             Nft::call().credit(nft_id, sender, "RateLimit administration NFT".into());
 
-            let last_updated =
-                TransactSvc::call().currentBlock().time.floor::<psibase::psio::time::Seconds>() + psibase::Seconds::from_ticks(1); // See comment in check_difficulty_increase
+            let last_updated = TransactSvc::call()
+                .currentBlock()
+                .time
+                .floor::<psibase::psio::time::Seconds>()
+                + psibase::Seconds::from_ticks(1); // See comment in check_difficulty_increase
 
             let new_instance = Self::new(
                 nft_id,
@@ -169,7 +180,10 @@ pub mod tables {
         }
 
         pub fn check_difficulty_decrease(&mut self) -> u64 {
-            let now = TransactSvc::call().currentBlock().time.floor::<psibase::psio::time::Seconds>();
+            let now = TransactSvc::call()
+                .currentBlock()
+                .time
+                .floor::<psibase::psio::time::Seconds>();
             let seconds_elapsed = (now.ticks() - self.last_update.ticks()).max(0) as u32;
             let windows_elapsed = seconds_elapsed / self.window_seconds;
             if windows_elapsed > 0 {
@@ -217,8 +231,11 @@ pub mod tables {
                 // updates happens at the "end" of the block. Without this, a one-second block window would
                 // cause a decrease every block, because an increase zeroes out the activity_count, so each block
                 // would consider a window to have elapsed.
-                self.last_update =
-                    TransactSvc::call().currentBlock().time.floor::<psibase::psio::time::Seconds>() + psibase::Seconds::from_ticks(1);
+                self.last_update = TransactSvc::call()
+                    .currentBlock()
+                    .time
+                    .floor::<psibase::psio::time::Seconds>()
+                    + psibase::Seconds::from_ticks(1);
                 self.save();
             }
             self.active_difficulty

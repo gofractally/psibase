@@ -90,7 +90,8 @@ impl RandomTimer {
         if !self.waiting {
             return false;
         }
-        let wait = Duration::from_nanos(crate::clock::random_range(0, upper_bound.as_nanos() as u64));
+        let wait =
+            Duration::from_nanos(crate::clock::random_range(0, upper_bound.as_nanos() as u64));
         let at = crate::clock::now() + wait;
         if at < self.expiration {
             self.expiration = at;
@@ -247,7 +248,9 @@ impl Node {
         }
         if self.state == ProducerState::Leader {
             // match_index
-            let old0 = self.active_producers[0].clone().expect("a leader has producers");
+            let old0 = self.active_producers[0]
+                .clone()
+                .expect("a leader has producers");
             if start_cft {
                 self.cft.match_index[0] = vec![0; prods.0.size()];
             } else if !producer_set_eq(&old0, &prods.0) {
@@ -379,12 +382,16 @@ impl Node {
                         .chain
                         .get_state(&committed.info.header.previous)
                         .cloned()
-                        .ok_or_else(|| other("a state between commitNum and the block is missing"))?;
+                        .ok_or_else(|| {
+                            other("a state between commitNum and the block is missing")
+                        })?;
                 }
                 // Ensure that the committed block is considered viable
                 if !self.chain.in_best_chain(&committed.xid()) {
-                    self.chain
-                        .set_subtree(committed.block_id(), "made irreversible by a subsequent block")?;
+                    self.chain.set_subtree(
+                        committed.block_id(),
+                        "made irreversible by a subsequent block",
+                    )?;
                 }
             }
         }
@@ -424,12 +431,19 @@ impl Node {
     /// the producer that is (as `bft.rs` counts a prepare or a commit):
     /// a producer whose claim differs between the two sets confirms
     /// under each.
-    pub(crate) fn update_match_index(&mut self, producer: AccountNumber, claim: &psibase::Claim, matched: BlockNum) -> ForkResult<()> {
+    pub(crate) fn update_match_index(
+        &mut self,
+        producer: AccountNumber,
+        claim: &psibase::Claim,
+        matched: BlockNum,
+    ) -> ForkResult<()> {
         let mut joint_commit_index = self
             .update_match_index_group(producer, claim, matched, 0)
             .min(self.update_match_index_group(producer, claim, matched, 1));
         if joint_commit_index == BlockNum::MAX {
-            debug_assert!(self.active_producers[0].as_ref().is_some_and(|p| p.size() == 0));
+            debug_assert!(self.active_producers[0]
+                .as_ref()
+                .is_some_and(|p| p.size() == 0));
             debug_assert!(self.active_producers[1].is_none());
             debug_assert!(producer == self.self_);
             joint_commit_index = matched;
@@ -443,7 +457,13 @@ impl Node {
         Ok(())
     }
 
-    fn update_match_index_group(&mut self, producer: AccountNumber, claim: &psibase::Claim, confirmed: BlockNum, group: usize) -> BlockNum {
+    fn update_match_index_group(
+        &mut self,
+        producer: AccountNumber,
+        claim: &psibase::Claim,
+        confirmed: BlockNum,
+        group: usize,
+    ) -> BlockNum {
         if let Some(producers) = self.active_producers[group].clone() {
             if let Some(idx) = producers.get_index_with_claim(producer, claim) {
                 if let Some(slot) = self.cft.match_index[group].get_mut(idx) {
@@ -533,7 +553,10 @@ impl Node {
     pub(crate) fn randomize_timer(&mut self) -> ForkResult<()> {
         // Don't bother waiting if we're the only producer
         // (one that may sign: otherwise the timer, which looks again)
-        if self.is_sole_producer() && self.state == ProducerState::Follower && self.save_consensus_record() {
+        if self.is_sole_producer()
+            && self.state == ProducerState::Follower
+            && self.save_consensus_record()
+        {
             self.request_vote()?;
         } else if self.active_producers[1]
             .as_ref()
@@ -678,7 +701,11 @@ impl Node {
 
     // ----------- handling of incoming messages -------------
 
-    pub(crate) fn recv_confirm(&mut self, _peer: PeerId, response: &ConfirmMessage) -> ForkResult<()> {
+    pub(crate) fn recv_confirm(
+        &mut self,
+        _peer: PeerId,
+        response: &ConfirmMessage,
+    ) -> ForkResult<()> {
         if !self.is_cft() {
             return Ok(());
         }
@@ -706,7 +733,11 @@ impl Node {
         Ok(())
     }
 
-    pub(crate) fn recv_request_vote_request(&mut self, _peer: PeerId, request: &RequestVoteRequest) -> ForkResult<()> {
+    pub(crate) fn recv_request_vote_request(
+        &mut self,
+        _peer: PeerId,
+        request: &RequestVoteRequest,
+    ) -> ForkResult<()> {
         if !self.is_cft() {
             return Ok(());
         }
@@ -724,7 +755,8 @@ impl Node {
                 // Is the candidate up-to-date?
                 let head = self.chain.get_head();
                 if request.last_log_term > head.term
-                    || (request.last_log_term == head.term && request.last_log_index >= head.blockNum)
+                    || (request.last_log_term == head.term
+                        && request.last_log_index >= head.blockNum)
                 {
                     self.cft.election_timer.restart();
                     self.cft.timeout.reset();
@@ -763,7 +795,11 @@ impl Node {
         Ok(())
     }
 
-    pub(crate) fn recv_request_vote_response(&mut self, _peer: PeerId, response: &RequestVoteResponse) -> ForkResult<()> {
+    pub(crate) fn recv_request_vote_response(
+        &mut self,
+        _peer: PeerId,
+        response: &RequestVoteResponse,
+    ) -> ForkResult<()> {
         if !self.is_cft() {
             return Ok(());
         }
@@ -795,10 +831,10 @@ impl Node {
             for i in 0..2 {
                 // (a vote counts for a set when it is signed under the
                 // claim that set has for the voter)
-                if self.active_producers[i]
-                    .as_ref()
-                    .is_some_and(|p| p.get_index_with_claim(response.voter_id, &response.signer).is_some())
-                    && !self.cft.votes_for_me[i].contains(&response.voter_id)
+                if self.active_producers[i].as_ref().is_some_and(|p| {
+                    p.get_index_with_claim(response.voter_id, &response.signer)
+                        .is_some()
+                }) && !self.cft.votes_for_me[i].contains(&response.voter_id)
                 {
                     self.cft.votes_for_me[i].push(response.voter_id);
                 }

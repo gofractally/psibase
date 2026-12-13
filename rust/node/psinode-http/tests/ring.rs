@@ -21,13 +21,21 @@ impl Item {
     fn new(seq: u64, drops: &Arc<AtomicU64>) -> Item {
         Item {
             seq,
-            payload: Box::new([seq, !seq, seq.wrapping_mul(0x9e37_79b9_7f4a_7c15), seq ^ 0x5555]),
+            payload: Box::new([
+                seq,
+                !seq,
+                seq.wrapping_mul(0x9e37_79b9_7f4a_7c15),
+                seq ^ 0x5555,
+            ]),
             drops: drops.clone(),
         }
     }
     fn check(&self) {
         let s = self.seq;
-        assert_eq!(*self.payload, [s, !s, s.wrapping_mul(0x9e37_79b9_7f4a_7c15), s ^ 0x5555]);
+        assert_eq!(
+            *self.payload,
+            [s, !s, s.wrapping_mul(0x9e37_79b9_7f4a_7c15), s ^ 0x5555]
+        );
     }
 }
 
@@ -86,12 +94,20 @@ fn run(capacity: usize, count: u64, slow_consumer: bool) {
     });
     producer.join().unwrap();
     consumer.join().unwrap();
-    assert_eq!(drops.load(Ordering::Relaxed), count, "every value dropped exactly once");
+    assert_eq!(
+        drops.load(Ordering::Relaxed),
+        count,
+        "every value dropped exactly once"
+    );
 }
 
 #[test]
 fn one_producer_one_consumer_at_full_speed() {
-    let count = if cfg!(debug_assertions) { 2_000_000 } else { 20_000_000 };
+    let count = if cfg!(debug_assertions) {
+        2_000_000
+    } else {
+        20_000_000
+    };
     run(1, count / 20, false);
     run(2, count / 4, false);
     run(64, count, false);

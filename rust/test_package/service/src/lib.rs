@@ -312,10 +312,7 @@ fn a_table_opened_by_two_actions_of_a_transaction(
 /// Asks the query service for an owner's rows; returns `(owner, item)` of
 /// every edge with its cursor, or the error.
 #[cfg(test)]
-fn owned(
-    chain: &psibase::Chain,
-    args: &str,
-) -> Result<Vec<((u64, u64), String)>, String> {
+fn owned(chain: &psibase::Chain, args: &str) -> Result<Vec<((u64, u64), String)>, String> {
     use psibase::ServiceWrapper;
     let query = format!("{{ owned({args}) {{ edges {{ cursor node {{ owner item }} }} }} }}");
     let reply: serde_json::Value = chain
@@ -359,11 +356,16 @@ fn a_cursor_from_outside_a_sub_index_returns_no_rows_outside_it(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
     owned_rows(&chain)?;
-    let rows = |args: &str| owned(&chain, args).map(|edges| edges.into_iter().map(|e| e.0).collect::<Vec<_>>());
+    let rows = |args: &str| {
+        owned(&chain, args).map(|edges| edges.into_iter().map(|e| e.0).collect::<Vec<_>>())
+    };
 
     // Each owner's own pages, with the cursors they hand out
     let two = owned(&chain, "owner: 2").unwrap();
-    assert_eq!(two.iter().map(|e| e.0).collect::<Vec<_>>(), [(2, 20), (2, 21)]);
+    assert_eq!(
+        two.iter().map(|e| e.0).collect::<Vec<_>>(),
+        [(2, 20), (2, 21)]
+    );
     let three = owned(&chain, "owner: 3").unwrap();
     assert_eq!(three.iter().map(|e| e.0).collect::<Vec<_>>(), [(3, 30)]);
     let last_of_2 = &two[1].1;
@@ -407,7 +409,10 @@ fn the_last_rows_of_a_whole_key_sub_index_are_answered(
     owned_rows(&chain)?;
 
     let forwards = owned(&chain, "owner: 1").unwrap();
-    assert_eq!(forwards.iter().map(|e| e.0).collect::<Vec<_>>(), [(1, 10), (1, 11), (1, 12)]);
+    assert_eq!(
+        forwards.iter().map(|e| e.0).collect::<Vec<_>>(),
+        [(1, 10), (1, 11), (1, 12)]
+    );
     // Read from the back: the same rows under the same cursors
     let backwards = owned(&chain, "owner: 1, last: 2").unwrap();
     assert_eq!(backwards, forwards[1..]);
@@ -415,8 +420,14 @@ fn the_last_rows_of_a_whole_key_sub_index_are_answered(
     // The one row of a whole key
     let one = owned(&chain, "owner: 1, item: 11").unwrap();
     assert_eq!(one.iter().map(|e| e.0).collect::<Vec<_>>(), [(1, 11)]);
-    assert_eq!(owned(&chain, "owner: 1, item: 11, first: 1"), Ok(one.clone()));
-    assert_eq!(owned(&chain, "owner: 1, item: 11, last: 1"), Ok(one.clone()));
+    assert_eq!(
+        owned(&chain, "owner: 1, item: 11, first: 1"),
+        Ok(one.clone())
+    );
+    assert_eq!(
+        owned(&chain, "owner: 1, item: 11, last: 1"),
+        Ok(one.clone())
+    );
     assert_eq!(owned(&chain, "owner: 1, item: 11, last: 5"), Ok(one));
     assert_eq!(owned(&chain, "owner: 1, item: 99, last: 1"), Ok(vec![]));
     Ok(())

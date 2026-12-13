@@ -146,13 +146,19 @@ impl Typeface {
             let bytes = std::fs::read(path).ok()?;
             fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()).ok()
         });
-        Typeface { font, drawn: Default::default() }
+        Typeface {
+            font,
+            drawn: Default::default(),
+        }
     }
 
     /// The 3 by 5 letters only.
     #[cfg(test)]
     pub fn plain() -> Typeface {
-        Typeface { font: None, drawn: Default::default() }
+        Typeface {
+            font: None,
+            drawn: Default::default(),
+        }
     }
 
     /// The size the font is asked for so that its capitals are `height` tall.
@@ -163,7 +169,9 @@ impl Typeface {
     /// The room a digit is given at this size: the widest digit's.
     fn digit(&self, em: f32) -> f32 {
         match &self.font {
-            Some(font) => ('0'..='9').map(|c| font.metrics(c, em).advance_width).fold(0.0, f32::max),
+            Some(font) => ('0'..='9')
+                .map(|c| font.metrics(c, em).advance_width)
+                .fold(0.0, f32::max),
             None => 0.0,
         }
     }
@@ -174,7 +182,13 @@ impl Typeface {
         match &self.font {
             Some(font) => text
                 .chars()
-                .map(|c| if c.is_ascii_digit() { self.digit(em) } else { font.metrics(c, em).advance_width })
+                .map(|c| {
+                    if c.is_ascii_digit() {
+                        self.digit(em)
+                    } else {
+                        font.metrics(c, em).advance_width
+                    }
+                })
                 .sum::<f32>()
                 .ceil() as usize,
             None => text.chars().count() * 4 * (height / 5).max(1),
@@ -231,8 +245,13 @@ impl Canvas<'_> {
             let (metrics, coverage) = &self.face.drawn[&key];
             // Every digit takes the room of the widest, and sits in the
             // middle of it: a number that changes does not move what follows.
-            let room = if c.is_ascii_digit() { self.face.digit(em) } else { metrics.advance_width };
-            let left = (pen + (room - metrics.advance_width) / 2.0).round() as i64 + i64::from(metrics.xmin);
+            let room = if c.is_ascii_digit() {
+                self.face.digit(em)
+            } else {
+                metrics.advance_width
+            };
+            let left = (pen + (room - metrics.advance_width) / 2.0).round() as i64
+                + i64::from(metrics.xmin);
             let top = baseline - i64::from(metrics.ymin) - metrics.height as i64;
             for row in 0..metrics.height {
                 let py = top + row as i64;
@@ -319,7 +338,11 @@ impl View {
                 // first frame (when everything would be).
                 None => !self.segments.is_empty(),
             };
-            self.light[index] = if changed { 255 } else { self.light[index].saturating_sub(FADE) };
+            self.light[index] = if changed {
+                255
+            } else {
+                self.light[index].saturating_sub(FADE)
+            };
         }
         self.segments.clear();
         self.segments.extend_from_slice(now);
@@ -341,7 +364,10 @@ impl View {
         // An average that forgets in about a second (at 60 frames a second).
         self.smooth.0 += (operations - self.smooth.0) / SMOOTH_FRAMES;
         self.smooth.1 += (written - self.smooth.1) / SMOOTH_FRAMES;
-        for (history, value) in [(&mut self.operations, operations), (&mut self.written, written)] {
+        for (history, value) in [
+            (&mut self.operations, operations),
+            (&mut self.written, written),
+        ] {
             history.push_back(value);
             while history.len() > HISTORY {
                 history.pop_front();
@@ -363,13 +389,27 @@ impl View {
         (cell, (width / cell).max(1))
     }
 
-    fn graph(canvas: &mut Canvas, x: usize, y: usize, w: usize, h: usize, history: &VecDeque<f32>, colour: u32) {
+    fn graph(
+        canvas: &mut Canvas,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        history: &VecDeque<f32>,
+        colour: u32,
+    ) {
         let top = history.iter().copied().fold(1.0f32, f32::max);
         let step = (w / HISTORY).max(1);
         let first = x + w.saturating_sub(history.len() * step);
         for (index, value) in history.iter().enumerate() {
             let bar = ((value / top) * h as f32) as usize;
-            canvas.fill(first + index * step, y + h - bar.min(h), step, bar.min(h), colour);
+            canvas.fill(
+                first + index * step,
+                y + h - bar.min(h),
+                step,
+                bar.min(h),
+                colour,
+            );
         }
     }
 
@@ -388,7 +428,11 @@ impl View {
         // The tallest capitals, from `most` points down to 7, at which
         // `text` fits `room`.
         fn fit(face: &Typeface, text: &str, room: usize, most: usize, k: usize) -> usize {
-            (7..=most).rev().map(|points| points * k).find(|height| face.width(text, *height) <= room).unwrap_or(7 * k)
+            (7..=most)
+                .rev()
+                .map(|points| points * k)
+                .find(|height| face.width(text, *height) <= room)
+                .unwrap_or(7 * k)
         }
 
         // What the store is made of, by bytes: data that is live, bytes
@@ -399,9 +443,18 @@ impl View {
         let parts = [
             (held.saturating_sub(health.reclaimable_bytes), LIVE_COLOUR),
             (health.reclaimable_bytes.min(held), FREED_COLOUR),
-            (u64::from(health.segments_active) * SEGMENT_BYTES, ACTIVE_COLOUR),
-            (u64::from(health.segments_pending) * SEGMENT_BYTES, PENDING_COLOUR),
-            (u64::from(health.segments_queued) * SEGMENT_BYTES, QUEUED_COLOUR),
+            (
+                u64::from(health.segments_active) * SEGMENT_BYTES,
+                ACTIVE_COLOUR,
+            ),
+            (
+                u64::from(health.segments_pending) * SEGMENT_BYTES,
+                PENDING_COLOUR,
+            ),
+            (
+                u64::from(health.segments_queued) * SEGMENT_BYTES,
+                QUEUED_COLOUR,
+            ),
         ];
         let bar = 16 * k;
         canvas.fill(margin, y, inner, bar, FREE_COLOUR);
@@ -417,16 +470,43 @@ impl View {
         // for the widest value it can have.
         let (said, operations_said, written_said) = self.said.unwrap_or((*health, 0.0, 0.0));
         let fields = [
-            ("Store", format!("{} of {}", bytes_text(said.store_bytes), bytes_text(said.limit_bytes)), "0000.0 MiB of 0000.0 MiB"),
-            ("Reclaimable", bytes_text(said.reclaimable_bytes), "0000.0 MiB"),
+            (
+                "Store",
+                format!(
+                    "{} of {}",
+                    bytes_text(said.store_bytes),
+                    bytes_text(said.limit_bytes)
+                ),
+                "0000.0 MiB of 0000.0 MiB",
+            ),
+            (
+                "Reclaimable",
+                bytes_text(said.reclaimable_bytes),
+                "0000.0 MiB",
+            ),
             ("Segments", said.segment_count.to_string(), "000000"),
             (
                 "Compactor",
-                format!("{}{}", if said.compactor_running { "running" } else { "idle" }, if said.cannot_grow { ", cannot grow" } else { "" }),
+                format!(
+                    "{}{}",
+                    if said.compactor_running {
+                        "running"
+                    } else {
+                        "idle"
+                    },
+                    if said.cannot_grow {
+                        ", cannot grow"
+                    } else {
+                        ""
+                    }
+                ),
                 "running, cannot grow",
             ),
         ];
-        let whole: String = fields.iter().map(|(label, _, widest)| format!("{label} {widest}MM")).collect();
+        let whole: String = fields
+            .iter()
+            .map(|(label, _, widest)| format!("{label} {widest}MM"))
+            .collect();
         let tall = fit(canvas.face, &whole, inner, 13, k);
         let mut x = margin;
         for (label, value, widest) in &fields {
@@ -442,18 +522,39 @@ impl View {
         let graph = (height / 7).clamp(44 * k, 160 * k);
         let mut below = y;
         let graphs = [
-            (&self.operations, RATE_COLOUR, "Operations / s", thousands(operations_said as u64), "00,000,000"),
-            (&self.written, WRITE_COLOUR, "Written / s", bytes_text(written_said as u64), "0000.0 MiB"),
+            (
+                &self.operations,
+                RATE_COLOUR,
+                "Operations / s",
+                thousands(operations_said as u64),
+                "00,000,000",
+            ),
+            (
+                &self.written,
+                WRITE_COLOUR,
+                "Written / s",
+                bytes_text(written_said as u64),
+                "0000.0 MiB",
+            ),
             (
                 &self.lag,
                 PENDING_COLOUR,
                 "Oldest reader behind",
-                format!("{} of {} emptied", said.oldest_reader_lag, said.recycled_queue_depth),
+                format!(
+                    "{} of {} emptied",
+                    said.oldest_reader_lag, said.recycled_queue_depth
+                ),
                 "0000 of 0000 emptied",
             ),
         ];
         // One size for the three: the largest at which the longest fits.
-        let tall = graphs.iter().map(|(_, _, name, _, widest)| fit(canvas.face, &format!("{name} {widest}"), third, 12, k)).min().unwrap_or(7 * k);
+        let tall = graphs
+            .iter()
+            .map(|(_, _, name, _, widest)| {
+                fit(canvas.face, &format!("{name} {widest}"), third, 12, k)
+            })
+            .min()
+            .unwrap_or(7 * k);
         for (index, (history, colour, name, value, _)) in graphs.into_iter().enumerate() {
             let x = margin + index * (third + margin);
             let after = canvas.text(x, y, tall, DIM, name) + tall / 2;
@@ -474,7 +575,10 @@ impl View {
             (QUEUED_COLOUR, "Queued", said.segments_queued),
             (FREE_COLOUR, "Free", said.segments_free),
         ];
-        let all: String = legend.iter().map(|(_, name, _)| format!("MM{name} 00000MM")).collect();
+        let all: String = legend
+            .iter()
+            .map(|(_, name, _)| format!("MM{name} 00000MM"))
+            .collect();
         let tall = fit(canvas.face, &all, inner, 11, k);
         let mut x = margin;
         for (colour, name, count) in legend {
@@ -490,30 +594,46 @@ impl View {
         // freed (from the top) and which segment it is.
         let room = height.saturating_sub(y + margin);
         let (cell, columns) = Self::grid(self.segments.len(), inner, room, 160 * k);
-        let side = if cell >= 4 { cell - cell.div_ceil(12) } else { cell };
+        let side = if cell >= 4 {
+            cell - cell.div_ceil(12)
+        } else {
+            cell
+        };
         for (index, segment) in self.segments.iter().enumerate() {
             // Lit, not whited out: a segment that changes every frame (one
             // being written) keeps the colour of its state.
             let light = u32::from(self.light.get(index).copied().unwrap_or(0)) * 150 / 255;
-            let (x, top) = (margin + (index % columns) * cell, y + (index / columns) * cell);
+            let (x, top) = (
+                margin + (index % columns) * cell,
+                y + (index / columns) * cell,
+            );
             if cell < 14 * k {
                 canvas.fill(x, top, side, side, mix(colour_of(segment), 0xffffff, light));
                 continue;
             }
             let holds_data = segment.flags & FREE == 0;
-            let base = if segment.flags & (ACTIVE | PENDING | QUEUED | FREE) == 0 && segment.flags & READ_ONLY != 0 {
+            let base = if segment.flags & (ACTIVE | PENDING | QUEUED | FREE) == 0
+                && segment.flags & READ_ONLY != 0
+            {
                 LIVE_COLOUR
             } else {
                 colour_of(segment)
             };
             canvas.fill(x, top, side, side, mix(base, 0xffffff, light));
             if holds_data {
-                let freed = (u64::from(segment.freed).min(SEGMENT_BYTES) * side as u64 / SEGMENT_BYTES) as usize;
+                let freed = (u64::from(segment.freed).min(SEGMENT_BYTES) * side as u64
+                    / SEGMENT_BYTES) as usize;
                 canvas.fill(x, top, side, freed, mix(FREED_COLOUR, 0xffffff, light));
             }
             if cell >= 36 * k {
                 let tall = (cell / 7).clamp(7 * k, 14 * k);
-                canvas.text(x + tall / 2, top + tall / 2, tall, BACKGROUND, &index.to_string());
+                canvas.text(
+                    x + tall / 2,
+                    top + tall / 2,
+                    tall,
+                    BACKGROUND,
+                    &index.to_string(),
+                );
             }
         }
     }
@@ -529,13 +649,19 @@ pub struct Monitor {
 
 impl Monitor {
     pub fn new(reader: HealthReader) -> Monitor {
-        Monitor { reader, view: View::default(), buffer: Vec::new(), last: None }
+        Monitor {
+            reader,
+            view: View::default(),
+            buffer: Vec::new(),
+            last: None,
+        }
     }
 
     /// Reads the store for one frame. `None`: the store is gone.
     pub fn step(&mut self, now: Instant) -> Option<StoreHealth> {
         let health = self.reader.sample()?;
-        self.buffer.resize(health.segment_count as usize, SegmentHealth::default());
+        self.buffer
+            .resize(health.segment_count as usize, SegmentHealth::default());
         let read = self.reader.segments(&mut self.buffer)?;
         self.buffer.truncate(read);
         self.view.update(&self.buffer);
@@ -563,7 +689,11 @@ mod tests {
     use super::*;
 
     fn segment(flags: u32, freed: u32) -> SegmentHealth {
-        SegmentHealth { vage: 0, freed, flags }
+        SegmentHealth {
+            vage: 0,
+            freed,
+            flags,
+        }
     }
 
     #[test]
@@ -574,7 +704,10 @@ mod tests {
         assert_eq!(colour_of(&segment(READ_ONLY | PENDING, 0)), PENDING_COLOUR);
         assert_eq!(colour_of(&segment(QUEUED, 0)), QUEUED_COLOUR);
         assert_eq!(colour_of(&segment(READ_ONLY, 0)), LIVE_COLOUR);
-        assert_eq!(colour_of(&segment(READ_ONLY, SEGMENT_BYTES as u32)), FREED_COLOUR);
+        assert_eq!(
+            colour_of(&segment(READ_ONLY, SEGMENT_BYTES as u32)),
+            FREED_COLOUR
+        );
         let half = colour_of(&segment(READ_ONLY, (SEGMENT_BYTES / 2) as u32));
         assert!(half != LIVE_COLOUR && half != FREED_COLOUR);
     }
@@ -585,34 +718,77 @@ mod tests {
         view.update(&[segment(ACTIVE, 0), segment(FREE, 0)]);
         assert_eq!(view.light, [0, 0], "the first frame lights nothing");
         view.update(&[segment(READ_ONLY, 0), segment(FREE, 0), segment(ACTIVE, 0)]);
-        assert_eq!(view.light, [255, 0, 255], "a change of state, and a new segment");
-        view.update(&[segment(READ_ONLY, 100), segment(FREE, 0), segment(ACTIVE, 0)]);
-        assert_eq!(view.light, [255, 0, 255 - FADE], "bytes freed are a change too");
+        assert_eq!(
+            view.light,
+            [255, 0, 255],
+            "a change of state, and a new segment"
+        );
+        view.update(&[
+            segment(READ_ONLY, 100),
+            segment(FREE, 0),
+            segment(ACTIVE, 0),
+        ]);
+        assert_eq!(
+            view.light,
+            [255, 0, 255 - FADE],
+            "bytes freed are a change too"
+        );
         for _ in 0..30 {
-            view.update(&[segment(READ_ONLY, 100), segment(FREE, 0), segment(ACTIVE, 0)]);
+            view.update(&[
+                segment(READ_ONLY, 100),
+                segment(FREE, 0),
+                segment(ACTIVE, 0),
+            ]);
         }
         assert_eq!(view.light, [0, 0, 0]);
     }
 
     #[test]
     fn every_segment_has_a_place() {
-        for (count, width, height) in [(1, 800, 400), (38, 800, 400), (2000, 800, 400), (32768, 1200, 700), (0, 800, 400)] {
+        for (count, width, height) in [
+            (1, 800, 400),
+            (38, 800, 400),
+            (2000, 800, 400),
+            (32768, 1200, 700),
+            (0, 800, 400),
+        ] {
             let (cell, columns) = View::grid(count, width, height, 160);
             assert!(cell >= 3 && columns >= 1);
             if cell > 3 {
-                assert!(count.div_ceil(columns) * cell <= height, "{count} segments in {width}x{height}");
+                assert!(
+                    count.div_ceil(columns) * cell <= height,
+                    "{count} segments in {width}x{height}"
+                );
             }
         }
-        assert_eq!(View::grid(38, 800, 400, 22).0, 22, "few segments: large squares");
-        assert_eq!(View::grid(9, 1000, 400, 160).0, 160, "nine: as large as a square may be");
-        assert_eq!(View::grid(9, 500, 400, 160).0, 133, "nine in a narrower window: three rows of three");
+        assert_eq!(
+            View::grid(38, 800, 400, 22).0,
+            22,
+            "few segments: large squares"
+        );
+        assert_eq!(
+            View::grid(9, 1000, 400, 160).0,
+            160,
+            "nine: as large as a square may be"
+        );
+        assert_eq!(
+            View::grid(9, 500, 400, 160).0,
+            133,
+            "nine in a narrower window: three rows of three"
+        );
     }
 
     #[test]
     fn a_frame_is_drawn_within_its_picture() {
         let mut view = View::default();
-        let segments: Vec<SegmentHealth> =
-            (0..500).map(|i| segment([FREE, ACTIVE, READ_ONLY, READ_ONLY | PENDING][i % 4], (i * 60000) as u32)).collect();
+        let segments: Vec<SegmentHealth> = (0..500)
+            .map(|i| {
+                segment(
+                    [FREE, ACTIVE, READ_ONLY, READ_ONLY | PENDING][i % 4],
+                    (i * 60000) as u32,
+                )
+            })
+            .collect();
         view.update(&segments);
         view.update(&segments[..499]);
         for i in 0..400 {
@@ -628,14 +804,44 @@ mod tests {
         };
         for (width, height) in [(900usize, 600usize), (320, 240), (40, 40), (1, 1)] {
             let mut pixels = vec![0xdeadbeef_u32; width * height];
-            view.draw(&health, &mut Canvas { pixels: &mut pixels, width, height, face: &mut Typeface::plain() }, 1);
-            view.draw(&health, &mut Canvas { pixels: &mut pixels, width, height, face: &mut Typeface::system() }, 1);
-            assert!(pixels.iter().all(|p| *p != 0xdeadbeef), "every pixel of {width}x{height} is drawn");
+            view.draw(
+                &health,
+                &mut Canvas {
+                    pixels: &mut pixels,
+                    width,
+                    height,
+                    face: &mut Typeface::plain(),
+                },
+                1,
+            );
+            view.draw(
+                &health,
+                &mut Canvas {
+                    pixels: &mut pixels,
+                    width,
+                    height,
+                    face: &mut Typeface::system(),
+                },
+                1,
+            );
+            assert!(
+                pixels.iter().all(|p| *p != 0xdeadbeef),
+                "every pixel of {width}x{height} is drawn"
+            );
         }
         // The segments' colours are in the picture.
         let (width, height) = (900usize, 600usize);
         let mut pixels = vec![0u32; width * height];
-        view.draw(&health, &mut Canvas { pixels: &mut pixels, width, height, face: &mut Typeface::plain() }, 2);
+        view.draw(
+            &health,
+            &mut Canvas {
+                pixels: &mut pixels,
+                width,
+                height,
+                face: &mut Typeface::plain(),
+            },
+            2,
+        );
         for colour in [FREE_COLOUR, ACTIVE_COLOUR, PENDING_COLOUR, LIVE_COLOUR] {
             assert!(pixels.contains(&colour), "{colour:06x}");
         }
@@ -644,7 +850,10 @@ mod tests {
     #[test]
     fn the_numbers_are_averaged_and_put_up_twice_a_second() {
         let mut view = View::default();
-        let health = |segments: u32| StoreHealth { segment_count: segments, ..Default::default() };
+        let health = |segments: u32| StoreHealth {
+            segment_count: segments,
+            ..Default::default()
+        };
         view.rate(6000.0, 0.0);
         view.say(&health(1));
         let (first, operations, _) = view.said.unwrap();
@@ -653,13 +862,20 @@ mod tests {
         for frame in 1..SAY_EVERY {
             view.rate(6000.0, 0.0);
             view.say(&health(frame + 1));
-            assert_eq!(view.said.unwrap().0.segment_count, 1, "not put up anew before its time");
+            assert_eq!(
+                view.said.unwrap().0.segment_count,
+                1,
+                "not put up anew before its time"
+            );
         }
         view.rate(6000.0, 0.0);
         view.say(&health(99));
         let (now, operations, _) = view.said.unwrap();
         assert_eq!(now.segment_count, 99);
-        assert!(operations > 2000.0 && operations < 6000.0, "{operations}: nearing 6000, smoothly");
+        assert!(
+            operations > 2000.0 && operations < 6000.0,
+            "{operations}: nearing 6000, smoothly"
+        );
         assert_eq!(thousands(0), "0");
         assert_eq!(thousands(999), "999");
         assert_eq!(thousands(1234567), "1,234,567");

@@ -144,7 +144,15 @@ pub fn traded(market: u64, sell_base: bool, input: u64, output: u64) {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn liquidated(market: u64, long: bool, price: u64, collateral: u64, debt: u64, surplus: u64, units: u64) {
+pub fn liquidated(
+    market: u64,
+    long: bool,
+    price: u64,
+    collateral: u64,
+    debt: u64,
+    surplus: u64,
+    units: u64,
+) {
     execution(Execution::Liquidated {
         market,
         long,
@@ -157,7 +165,15 @@ pub fn liquidated(market: u64, long: bool, price: u64, collateral: u64, debt: u6
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn stop_traded(market: u64, sell_base: bool, input: u64, output: u64, batch: u64, margin_first: bool, work_steps: u64) {
+pub fn stop_traded(
+    market: u64,
+    sell_base: bool,
+    input: u64,
+    output: u64,
+    batch: u64,
+    margin_first: bool,
+    work_steps: u64,
+) {
     execution(Execution::StopTraded {
         market,
         sell_base,
@@ -171,7 +187,14 @@ pub fn stop_traded(market: u64, sell_base: bool, input: u64, output: u64, batch:
 
 /// A stop generation triggered into a batch: every position of it now
 /// claims its part of the batch's totals.
-pub fn stop_batch(market: u64, generation: u64, batch: u64, input_total: u64, output_total: u64, refund_total: u64) {
+pub fn stop_batch(
+    market: u64,
+    generation: u64,
+    batch: u64,
+    input_total: u64,
+    output_total: u64,
+    refund_total: u64,
+) {
     execution(Execution::StopBatch {
         market,
         generation,
@@ -183,7 +206,17 @@ pub fn stop_batch(market: u64, generation: u64, batch: u64, input_total: u64, ou
 }
 
 #[allow(clippy::too_many_arguments)]
-fn position(owner: AccountNumber, kind: u8, market: u64, side: bool, key: u64, a: u64, b: u128, generation: u64, gone: bool) {
+fn position(
+    owner: AccountNumber,
+    kind: u8,
+    market: u64,
+    side: bool,
+    key: u64,
+    a: u64,
+    b: u128,
+    generation: u64,
+    gone: bool,
+) {
     // (The one permanently locked relay share belongs to no account.)
     if owner.value != 0 {
         OUTBOX.with(|o| {
@@ -201,26 +234,85 @@ fn position(owner: AccountNumber, kind: u8, market: u64, side: bool, key: u64, a
 }
 
 pub fn order(p: &Maker, gone: bool) {
-    position(p.owner, position::ORDER, p.market, p.bid, p.price, p.shares, p.debt.get(), p.generation, gone);
+    position(
+        p.owner,
+        position::ORDER,
+        p.market,
+        p.bid,
+        p.price,
+        p.shares,
+        p.debt.get(),
+        p.generation,
+        gone,
+    );
 }
 pub fn loan(p: &Borrower, gone: bool) {
-    position(p.owner, position::LOAN, p.market, p.long, p.price, p.units, 0, p.generation, gone);
+    position(
+        p.owner,
+        position::LOAN,
+        p.market,
+        p.long,
+        p.price,
+        p.units,
+        0,
+        p.generation,
+        gone,
+    );
 }
 pub fn lender(p: &Lender) {
-    position(p.owner, position::LENDER, p.market, p.base, 0, p.shares, 0, 0, p.shares == 0);
+    position(
+        p.owner,
+        position::LENDER,
+        p.market,
+        p.base,
+        0,
+        p.shares,
+        0,
+        0,
+        p.shares == 0,
+    );
 }
 pub fn liquidity(p: &Liquidity) {
-    position(p.owner, position::LIQUIDITY, p.market, false, 0, p.shares, 0, 0, p.shares == 0);
+    position(
+        p.owner,
+        position::LIQUIDITY,
+        p.market,
+        false,
+        0,
+        p.shares,
+        0,
+        0,
+        p.shares == 0,
+    );
 }
 pub fn stop(p: &StopPosition, pool: &StopPool, gone: bool) {
-    position(p.owner, position::STOP, pool.market, pool.sell_base, p.generation, p.shares, 0, p.generation, gone);
+    position(
+        p.owner,
+        position::STOP,
+        pool.market,
+        pool.sell_base,
+        p.generation,
+        p.shares,
+        0,
+        p.generation,
+        gone,
+    );
 }
 
 /// One thing `owner` did, for its record. Nothing is recorded of a step
 /// that moved nothing (a market order that executed nothing, proceeds
 /// collected where there were none).
 #[allow(clippy::too_many_arguments)]
-pub fn did(owner: AccountNumber, kind: u8, market: u64, side: bool, price: u64, amount: u64, other: u64, key: u64) {
+pub fn did(
+    owner: AccountNumber,
+    kind: u8,
+    market: u64,
+    side: bool,
+    price: u64,
+    amount: u64,
+    other: u64,
+    key: u64,
+) {
     use exchange_core::events::activity::*;
     if amount == 0 && other == 0 && matches!(kind, TRADE | ORDER_PROCEEDS) {
         return;
@@ -298,7 +390,11 @@ pub fn flush(moved: crate::ledger::Moved) {
     for (user, moves) in funds {
         emit.fundsMoved(Audience::of(&[AccountNumber::new(user)]), moves);
     }
-    if out.done.is_empty() && out.executions.is_empty() && out.levels.is_empty() && out.market.is_none() {
+    if out.done.is_empty()
+        && out.executions.is_empty()
+        && out.levels.is_empty()
+        && out.market.is_none()
+    {
         return;
     }
     let time = out.now.unwrap_or_else(block_time);
@@ -321,7 +417,17 @@ pub fn flush(moved: crate::ledger::Moved) {
                 surplus,
                 units,
             } => {
-                emit.liquidated(everybody(), market, long, price, collateral, debt, surplus, units, time);
+                emit.liquidated(
+                    everybody(),
+                    market,
+                    long,
+                    price,
+                    collateral,
+                    debt,
+                    surplus,
+                    units,
+                    time,
+                );
             }
             Execution::StopTraded {
                 market,
@@ -332,7 +438,17 @@ pub fn flush(moved: crate::ledger::Moved) {
                 margin_first,
                 work_steps,
             } => {
-                emit.stoptraded(everybody(), market, sell_base, input, output, batch, margin_first, work_steps, time);
+                emit.stoptraded(
+                    everybody(),
+                    market,
+                    sell_base,
+                    input,
+                    output,
+                    batch,
+                    margin_first,
+                    work_steps,
+                    time,
+                );
             }
             Execution::StopBatch {
                 market,
@@ -342,7 +458,15 @@ pub fn flush(moved: crate::ledger::Moved) {
                 output_total,
                 refund_total,
             } => {
-                emit.stopBatch(everybody(), market, generation, batch, input_total, output_total, refund_total);
+                emit.stopBatch(
+                    everybody(),
+                    market,
+                    generation,
+                    batch,
+                    input_total,
+                    output_total,
+                    refund_total,
+                );
             }
         }
     }
@@ -378,6 +502,17 @@ pub fn flush(moved: crate::ledger::Moved) {
     }
     // The record last: what the account did, after what it changed.
     for d in &out.done {
-        emit.activity(Audience::of(&[d.owner]), d.owner, d.market, d.kind, d.side, d.price, d.amount, d.other, d.key, time);
+        emit.activity(
+            Audience::of(&[d.owner]),
+            d.owner,
+            d.market,
+            d.kind,
+            d.side,
+            d.price,
+            d.amount,
+            d.other,
+            d.key,
+            time,
+        );
     }
 }

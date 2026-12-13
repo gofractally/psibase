@@ -40,15 +40,28 @@ pub struct AppFolder {
 fn folder_of(user: AccountNumber, app: AccountNumber) -> AppFolder {
     let name = app.to_string();
     let entry = store::find(IPFS, user, &[APPS, &name]).filter(|entry| entry.kind == ipfs::FOLDER);
-    let own = AppGrantTable::with_service(IPFS).get_index_pk().get(&(user, app));
-    let ended = AppEndedTable::with_service(IPFS).get_index_pk().get(&(user, app)).is_some();
+    let own = AppGrantTable::with_service(IPFS)
+        .get_index_pk()
+        .get(&(user, app));
+    let ended = AppEndedTable::with_service(IPFS)
+        .get_index_pk()
+        .get(&(user, app))
+        .is_some();
     let default = AppDefaultTable::with_service(IPFS).get_index_pk().get(&app);
     let (granted, quota, by_default) = match (&own, &default) {
         (Some(grant), _) => (true, grant.quota, false),
         (None, Some(default)) if !ended => (true, default.quota, true),
         _ => (false, 0, false),
     };
-    AppFolder { app: name, granted, quota, used: entry.as_ref().map_or(0, |entry| entry.tsize), by_default, ended, id: entry.map_or(String::new(), |entry| entry.cid.to_string()) }
+    AppFolder {
+        app: name,
+        granted,
+        quota,
+        used: entry.as_ref().map_or(0, |entry| entry.tsize),
+        by_default,
+        ended,
+        id: entry.map_or(String::new(), |entry| entry.cid.to_string()),
+    }
 }
 
 pub struct Apps;
@@ -66,28 +79,50 @@ impl Apps {
     /// their names.
     fn app_folders(&self, user: AccountNumber) -> Vec<AppFolder> {
         let mut apps: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        if let Some(entry) = store::find(IPFS, user, &[APPS]).filter(|entry| entry.kind == ipfs::FOLDER) {
+        if let Some(entry) =
+            store::find(IPFS, user, &[APPS]).filter(|entry| entry.kind == ipfs::FOLDER)
+        {
             if let Some(bytes) = store::folder_bytes(IPFS, &entry.cid.digest) {
-                for entry in ipfs::core::folder_unpack(&bytes).into_iter().filter(|entry| entry.kind == ipfs::FOLDER).take(MAX_APPS) {
+                for entry in ipfs::core::folder_unpack(&bytes)
+                    .into_iter()
+                    .filter(|entry| entry.kind == ipfs::FOLDER)
+                    .take(MAX_APPS)
+                {
                     apps.insert(entry.name);
                 }
             }
         }
         let low = AccountNumber::new(0);
         let high = AccountNumber::new(u64::MAX);
-        for grant in AppGrantTable::with_service(IPFS).get_index_pk().range((user, low)..=(user, high)).take(MAX_APPS) {
+        for grant in AppGrantTable::with_service(IPFS)
+            .get_index_pk()
+            .range((user, low)..=(user, high))
+            .take(MAX_APPS)
+        {
             apps.insert(grant.app.to_string());
         }
-        for ended in AppEndedTable::with_service(IPFS).get_index_pk().range((user, low)..=(user, high)).take(MAX_APPS) {
+        for ended in AppEndedTable::with_service(IPFS)
+            .get_index_pk()
+            .range((user, low)..=(user, high))
+            .take(MAX_APPS)
+        {
             apps.insert(ended.app.to_string());
         }
-        for default in AppDefaultTable::with_service(IPFS).get_index_pk().iter().take(MAX_APPS) {
+        for default in AppDefaultTable::with_service(IPFS)
+            .get_index_pk()
+            .iter()
+            .take(MAX_APPS)
+        {
             apps.insert(default.app.to_string());
         }
         apps.into_iter()
             .take(MAX_APPS)
             // (A folder under `apps` whose name is no account's is the user's own doing: it is no app's.)
-            .filter_map(|name| name.parse::<AccountNumber>().ok().filter(|app| app.value != 0 && app.to_string() == name))
+            .filter_map(|name| {
+                name.parse::<AccountNumber>()
+                    .ok()
+                    .filter(|app| app.value != 0 && app.to_string() == name)
+            })
             .map(|app| folder_of(user, app))
             .collect()
     }

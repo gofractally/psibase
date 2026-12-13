@@ -6,9 +6,7 @@
 //! memory and in its own (subjective) storage only. The row types
 //! (`UsageRow`, `UsageCounters`, `UsageConfigRow`) are `psibase`'s.
 
-use psibase::{
-    AccountNumber, IPAddress, IPV4Address, IPV6Address, SocketEndpoint, UsageCounters,
-};
+use psibase::{AccountNumber, IPAddress, IPV4Address, IPV6Address, SocketEndpoint, UsageCounters};
 
 /// What kind of party an identity is. The value is part of the stored key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -95,7 +93,9 @@ fn mapped_v4(addr: &IPV6Address) -> Option<IPV4Address> {
     if b[..10].iter().any(|x| *x != 0) || b[10] != 0xff || b[11] != 0xff {
         return None;
     }
-    Some(IPV4Address { bytes: [b[12], b[13], b[14], b[15]] })
+    Some(IPV4Address {
+        bytes: [b[12], b[13], b[14], b[15]],
+    })
 }
 
 fn address_id(addr: &IPAddress) -> String {
@@ -105,7 +105,10 @@ fn address_id(addr: &IPAddress) -> String {
             if let Some(v4) = mapped_v4(v6) {
                 return IPAddress::IPV4Address(v4).to_string();
             }
-            let mut prefix = IPV6Address { bytes: v6.bytes, zone: 0 };
+            let mut prefix = IPV6Address {
+                bytes: v6.bytes,
+                zone: 0,
+            };
             prefix.bytes[8..].fill(0);
             format!("{}/64", IPAddress::IPV6Address(prefix))
         }
@@ -121,7 +124,9 @@ fn is_address_id(id: &str) -> bool {
         return false;
     };
     match text.parse::<IPAddress>() {
-        Ok(ref addr @ IPAddress::IPV6Address(ref v6)) => mapped_v4(v6).is_none() && address_id(addr) == id,
+        Ok(ref addr @ IPAddress::IPV6Address(ref v6)) => {
+            mapped_v4(v6).is_none() && address_id(addr) == id
+        }
         _ => false,
     }
 }
@@ -174,7 +179,10 @@ impl IpPrefix {
             None => {
                 let address: IPAddress = text.parse().ok()?;
                 let prefix_len = bits(&address);
-                Some(IpPrefix { address, prefix_len })
+                Some(IpPrefix {
+                    address,
+                    prefix_len,
+                })
             }
             Some((address, len)) => {
                 let address: IPAddress = address.parse().ok()?;
@@ -182,7 +190,10 @@ impl IpPrefix {
                     return None;
                 }
                 let prefix_len: u8 = len.parse().ok()?;
-                (prefix_len <= bits(&address)).then_some(IpPrefix { address, prefix_len })
+                (prefix_len <= bits(&address)).then_some(IpPrefix {
+                    address,
+                    prefix_len,
+                })
             }
         }
     }
@@ -243,20 +254,32 @@ impl UsageIdentity {
         }
     }
     pub fn account(account: AccountNumber) -> UsageIdentity {
-        UsageIdentity { kind: UsageKind::Account, id: account.to_string() }
+        UsageIdentity {
+            kind: UsageKind::Account,
+            id: account.to_string(),
+        }
     }
     /// The app host that callers with no session are counted against.
     pub fn host(account: AccountNumber) -> UsageIdentity {
-        UsageIdentity { kind: UsageKind::Host, id: account.to_string() }
+        UsageIdentity {
+            kind: UsageKind::Host,
+            id: account.to_string(),
+        }
     }
     /// A browser that is not signed in; `id` is 32 lowercase hex digits.
     pub fn visitor(id: &str) -> UsageIdentity {
-        UsageIdentity { kind: UsageKind::Visitor, id: id.to_string() }
+        UsageIdentity {
+            kind: UsageKind::Visitor,
+            id: id.to_string(),
+        }
     }
     /// IPv4 exact (an IPv4-mapped IPv6 address counts as IPv4); IPv6 by
     /// /64, zone dropped.
     pub fn address(address: &IPAddress) -> UsageIdentity {
-        UsageIdentity { kind: UsageKind::Ip, id: address_id(address) }
+        UsageIdentity {
+            kind: UsageKind::Ip,
+            id: address_id(address),
+        }
     }
     /// The owner of a peer connection: the same address forms, kind
     /// `peer`. `peer:unix` and `peer:loopback` for local transports.
@@ -269,10 +292,16 @@ impl UsageIdentity {
                 Some(addr) => address_id(&addr),
             },
         };
-        UsageIdentity { kind: UsageKind::Peer, id }
+        UsageIdentity {
+            kind: UsageKind::Peer,
+            id,
+        }
     }
     pub fn aggregate(aggregate_kind: UsageKind, of: UsageKind) -> UsageIdentity {
-        UsageIdentity { kind: aggregate_kind, id: of.name().to_string() }
+        UsageIdentity {
+            kind: aggregate_kind,
+            id: of.name().to_string(),
+        }
     }
 
     /// The identity of an unauthenticated connection.
@@ -331,7 +360,10 @@ impl UsageIdentity {
             }
             UsageKind::Peer => matches!(id, "unix" | "loopback" | "unknown") || is_address_id(id),
             UsageKind::Visitor => {
-                id.len() == 32 && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+                id.len() == 32
+                    && id
+                        .bytes()
+                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
             }
             // Reserved: no id is valid until the tier exists.
             UsageKind::Guest => false,
@@ -349,7 +381,10 @@ impl UsageIdentity {
             return None;
         }
         let (kind, id) = text.split_once(':')?;
-        let result = UsageIdentity { kind: UsageKind::parse(kind)?, id: id.to_string() };
+        let result = UsageIdentity {
+            kind: UsageKind::parse(kind)?,
+            id: id.to_string(),
+        };
         result.is_valid().then_some(result)
     }
 }
@@ -363,7 +398,10 @@ pub fn is_trusted_usage_proxy(address: &IPAddress, trusted_proxies: &[IpPrefix])
 }
 
 /// The same for a transport peer; a unix socket is trusted.
-pub fn is_trusted_usage_proxy_endpoint(endpoint: &SocketEndpoint, trusted_proxies: &[IpPrefix]) -> bool {
+pub fn is_trusted_usage_proxy_endpoint(
+    endpoint: &SocketEndpoint,
+    trusted_proxies: &[IpPrefix],
+) -> bool {
     match address_of(endpoint) {
         Some(addr) => is_trusted_usage_proxy(&addr, trusted_proxies),
         None => true,
@@ -393,15 +431,39 @@ pub enum UsageField {
 pub const NUM_USAGE_FIELDS: usize = 14;
 
 pub const USAGE_FIELD_NAMES: [&str; NUM_USAGE_FIELDS] = [
-    "requests", "bytesIn", "bytesOut", "messagesIn", "messagesOut", "requestNs", "trxPushed", "trialOk",
-    "trialFailed", "trialNs", "compileNs", "verifyRuns", "verifyNs", "callbackNs",
+    "requests",
+    "bytesIn",
+    "bytesOut",
+    "messagesIn",
+    "messagesOut",
+    "requestNs",
+    "trxPushed",
+    "trialOk",
+    "trialFailed",
+    "trialNs",
+    "compileNs",
+    "verifyRuns",
+    "verifyNs",
+    "callbackNs",
 ];
 
 /// The counters as an array in field order, and back.
 pub fn to_array(c: &UsageCounters) -> [u64; NUM_USAGE_FIELDS] {
     [
-        c.requests, c.bytesIn, c.bytesOut, c.messagesIn, c.messagesOut, c.requestNs, c.trxPushed, c.trialOk,
-        c.trialFailed, c.trialNs, c.compileNs, c.verifyRuns, c.verifyNs, c.callbackNs,
+        c.requests,
+        c.bytesIn,
+        c.bytesOut,
+        c.messagesIn,
+        c.messagesOut,
+        c.requestNs,
+        c.trxPushed,
+        c.trialOk,
+        c.trialFailed,
+        c.trialNs,
+        c.compileNs,
+        c.verifyRuns,
+        c.verifyNs,
+        c.callbackNs,
     ]
 }
 pub fn from_array(a: &[u64; NUM_USAGE_FIELDS]) -> UsageCounters {
@@ -452,12 +514,26 @@ pub fn is_zero(counters: &UsageCounters) -> bool {
 /// transaction, one millisecond of node time (request + trial + compile +
 /// verify + callback), or 64 KiB transferred (in + out).
 pub fn usage_units(total: &UsageCounters) -> u64 {
-    let time = [total.requestNs, total.trialNs, total.compileNs, total.verifyNs, total.callbackNs]
-        .into_iter()
-        .fold(0u64, u64::saturating_add);
-    [total.requests, total.messagesIn, total.trxPushed, time / 1_000_000]
-        .into_iter()
-        .fold(total.bytesIn.saturating_add(total.bytesOut) / 65536, u64::saturating_add)
+    let time = [
+        total.requestNs,
+        total.trialNs,
+        total.compileNs,
+        total.verifyNs,
+        total.callbackNs,
+    ]
+    .into_iter()
+    .fold(0u64, u64::saturating_add);
+    [
+        total.requests,
+        total.messagesIn,
+        total.trxPushed,
+        time / 1_000_000,
+    ]
+    .into_iter()
+    .fold(
+        total.bytesIn.saturating_add(total.bytesOut) / 65536,
+        u64::saturating_add,
+    )
 }
 
 /// How long a record is kept after it was last seen (seconds):
@@ -474,13 +550,20 @@ pub struct UsageRetention {
 
 impl Default for UsageRetention {
     fn default() -> UsageRetention {
-        UsageRetention { base: 3600, per_unit: 60, max: 30 * 24 * 3600 }
+        UsageRetention {
+            base: 3600,
+            per_unit: 60,
+            max: 30 * 24 * 3600,
+        }
     }
 }
 
 impl UsageRetention {
     pub fn seconds(&self, total: &UsageCounters) -> u64 {
-        self.max.min(self.base.saturating_add(self.per_unit.saturating_mul(usage_units(total))))
+        self.max.min(
+            self.base
+                .saturating_add(self.per_unit.saturating_mul(usage_units(total))),
+        )
     }
 }
 
@@ -564,18 +647,26 @@ fn unquote(input: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn is_token(s: &[u8]) -> bool {
-    !s.is_empty() && s.iter().all(|c| c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(c))
+    !s.is_empty()
+        && s.iter()
+            .all(|c| c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(c))
 }
 
 /// port or obfport
 fn validate_port(port: &[u8]) -> bool {
     if port.first() == Some(&b'_') {
-        port.len() >= 2 && port[1..].iter().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(c))
+        port.len() >= 2
+            && port[1..]
+                .iter()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(c))
     } else {
         // std::from_chars into a uint16_t, all of the text
         !port.is_empty()
             && port.iter().all(|c| c.is_ascii_digit())
-            && std::str::from_utf8(port).ok().and_then(|p| p.parse::<u64>().ok()).is_some_and(|v| v <= 65535)
+            && std::str::from_utf8(port)
+                .ok()
+                .and_then(|p| p.parse::<u64>().ok())
+                .is_some_and(|v| v <= 65535)
     }
 }
 
@@ -638,12 +729,16 @@ fn parse_forwarded_param(forwarded: &[u8], param: &str) -> Option<Vec<u8>> {
 /// `headers` are (name, value) in the request's order. Every element of
 /// every `Forwarded` header first, then every element of every
 /// `X-Forwarded-For`; an element that names no address is `None`.
-pub fn forwarded_for<'a>(headers: impl Iterator<Item = (&'a str, &'a [u8])> + Clone) -> Vec<Option<IPAddress>> {
+pub fn forwarded_for<'a>(
+    headers: impl Iterator<Item = (&'a str, &'a [u8])> + Clone,
+) -> Vec<Option<IPAddress>> {
     let mut result = Vec::new();
     for (name, value) in headers.clone() {
         if name.eq_ignore_ascii_case("forwarded") {
             for element in qsplit(value, b',') {
-                result.push(parse_forwarded_param(trim_ws(element), "for").and_then(|v| parse_node_id(&v)));
+                result.push(
+                    parse_forwarded_param(trim_ws(element), "for").and_then(|v| parse_node_id(&v)),
+                );
             }
         }
     }
@@ -651,7 +746,9 @@ pub fn forwarded_for<'a>(headers: impl Iterator<Item = (&'a str, &'a [u8])> + Cl
         if name.eq_ignore_ascii_case("x-forwarded-for") {
             for element in qsplit(value, b',') {
                 result.push(
-                    std::str::from_utf8(trim_ws(element)).ok().and_then(|text| text.parse::<IPAddress>().ok()),
+                    std::str::from_utf8(trim_ws(element))
+                        .ok()
+                        .and_then(|text| text.parse::<IPAddress>().ok()),
                 );
             }
         }

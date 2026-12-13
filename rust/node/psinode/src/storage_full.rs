@@ -31,7 +31,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 /// The node's last line after such a stop (`main.cpp:3161-3163`).
-pub const STOPPED: &str = "Stopped because the database is full; see database-max-size and database-min-free-space";
+pub const STOPPED: &str =
+    "Stopped because the database is full; see database-max-size and database-min-free-space";
 
 /// The line for a refused write (`main.cpp:2009-2018`).
 pub fn message(info: &FullInfo) -> String {
@@ -115,7 +116,11 @@ impl Watch {
     /// down is no longer reported, and a run that saw a refusal ends with
     /// [`STOPPED`] and status 1, whatever else it ended with (an error it
     /// ended with is the refused write's, and is logged before).
-    pub fn finish(&self, shared: &SharedDatabase, result: Result<i32, String>) -> Result<i32, String> {
+    pub fn finish(
+        &self,
+        shared: &SharedDatabase,
+        result: Result<i32, String>,
+    ) -> Result<i32, String> {
         shared.on_storage_full(|_| {});
         if !self.seen() {
             return result;
@@ -179,7 +184,10 @@ mod tests {
             block_refused_message("0000002a", "store full"),
             "Block 0000002a was not executed because the database is full (store full). Stopping."
         );
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         runtime.block_on(async {
             tokio::time::timeout(std::time::Duration::from_secs(5), watch.refused())
                 .await
@@ -193,12 +201,17 @@ mod tests {
             seen: Arc::new(AtomicBool::new(false)),
             wake: Arc::new(tokio::sync::Notify::new()),
         };
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         runtime.block_on(async {
             // not refused: the wait does not end
-            assert!(tokio::time::timeout(std::time::Duration::from_millis(20), watch.refused())
-                .await
-                .is_err());
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(20), watch.refused())
+                    .await
+                    .is_err()
+            );
             let other = watch.clone();
             std::thread::spawn(move || {
                 other.seen.store(true, Ordering::SeqCst);

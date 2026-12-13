@@ -10,8 +10,8 @@
 //! holds the code to it.
 
 use psibase::{
-    AccountNumber, Block, BlockHeader, BlockInfo, BlockTime, Checksum256, DeltaAttestRow, DeltaCommit, DeltaCommitRow, DeltaSetRef,
-    ProducerChangeBlocks, StateDeltaRef,
+    AccountNumber, Block, BlockHeader, BlockInfo, BlockTime, Checksum256, DeltaAttestRow,
+    DeltaCommit, DeltaCommitRow, DeltaSetRef, ProducerChangeBlocks, StateDeltaRef,
 };
 use psinode_net::{DeltaCommitMessage, DeltaRevealMessage, Message};
 use serde_json::{json, Value};
@@ -26,7 +26,8 @@ const NOT_STORED_WHY: [&str; 4] = [
 ];
 
 fn path() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../doc/consensus/vectors/delta-attest.json")
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../doc/consensus/vectors/delta-attest.json")
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -63,8 +64,14 @@ fn header(delta: bool, set: bool) -> BlockHeader {
         eventMerkleRoot: [4; 32],
         newConsensus: None,
         authCode: None,
-        previousDelta: delta.then(|| StateDeltaRef { id: [5; 32], size: 99 }),
-        deltaSet: set.then(|| DeltaSetRef { through: 255, id: set_id() }),
+        previousDelta: delta.then(|| StateDeltaRef {
+            id: [5; 32],
+            size: 99,
+        }),
+        deltaSet: set.then(|| DeltaSetRef {
+            through: 255,
+            id: set_id(),
+        }),
     }
 }
 
@@ -102,8 +109,14 @@ fn commit_with_place(commit: &DeltaCommit, place: &[u8]) -> Vec<u8> {
 fn not_exact_commits() -> Vec<(&'static str, Vec<u8>)> {
     let one = commit("alice", 255, &[9, 8, 7]);
     vec![
-        ("the commit of `commit` with a second place after proof that holds nothing", commit_with_place(&one, &[])),
-        ("the same with a second place that holds the byte 2a", commit_with_place(&one, &[0x2a])),
+        (
+            "the commit of `commit` with a second place after proof that holds nothing",
+            commit_with_place(&one, &[]),
+        ),
+        (
+            "the same with a second place that holds the byte 2a",
+            commit_with_place(&one, &[0x2a]),
+        ),
     ]
 }
 
@@ -133,26 +146,39 @@ fn made() -> Value {
             })
         })
         .collect();
-    let blocks: Vec<Value> = [(false, vec![one.clone()]), (true, vec![one.clone(), two.clone()]), (true, vec![])]
-        .iter()
-        .map(|(failed, commits)| {
-            let b = block(*failed, commits);
-            json!({
-                "failedEvents": b.failedEvents.as_ref().map(|r| hex(r)),
-                "deltaCommits": b.deltaCommits.as_ref().map(|c| hex(&psio::to_pssz(c))),
-                "executionHash": hex(&psibase::execution_hash(&b).unwrap()),
-                "trxHash": hex(&b.header.trxHash),
-                "block": hex(&psio::to_pssz(&b)),
-                "stored": hex(&psibase::to_stored_with(&b, None)),
-            })
+    let blocks: Vec<Value> = [
+        (false, vec![one.clone()]),
+        (true, vec![one.clone(), two.clone()]),
+        (true, vec![]),
+    ]
+    .iter()
+    .map(|(failed, commits)| {
+        let b = block(*failed, commits);
+        json!({
+            "failedEvents": b.failedEvents.as_ref().map(|r| hex(r)),
+            "deltaCommits": b.deltaCommits.as_ref().map(|c| hex(&psio::to_pssz(c))),
+            "executionHash": hex(&psibase::execution_hash(&b).unwrap()),
+            "trxHash": hex(&b.header.trxHash),
+            "block": hex(&psio::to_pssz(&b)),
+            "stored": hex(&psibase::to_stored_with(&b, None)),
         })
-        .collect();
+    })
+    .collect();
     let attest = DeltaAttestRow {
-        revealed: Some(DeltaSetRef { through: 511, id: psibase::sha256(b"the next delta set") }),
+        revealed: Some(DeltaSetRef {
+            through: 511,
+            id: psibase::sha256(b"the next delta set"),
+        }),
         revealedAt: 520,
-        attested: Some(DeltaSetRef { through, id: set_id() }),
+        attested: Some(DeltaSetRef {
+            through,
+            id: set_id(),
+        }),
         attestedAt: 300,
-        changes: vec![ProducerChangeBlocks { first: 300, last: 302 }],
+        changes: vec![ProducerChangeBlocks {
+            first: 300,
+            last: 302,
+        }],
     };
     let row = DeltaCommitRow {
         producer: one.producer,
@@ -221,7 +247,10 @@ fn made() -> Value {
 }
 
 fn unhex(text: &str) -> Vec<u8> {
-    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
 }
 
 #[test]
@@ -249,14 +278,23 @@ fn attesting_a_delta_set_is_packed_as_the_vectors_say() {
     assert_eq!(signed.len(), 60);
     assert_eq!(&signed[..16], b"psibase.dcommit\0");
     let packed: DeltaCommit = psio::from_pssz(&bytes(&c["packed"])).unwrap();
-    assert_eq!((packed.producer, packed.through, packed.commit.to_vec()), (producer, through, bytes(&c["hash"])));
+    assert_eq!(
+        (packed.producer, packed.through, packed.commit.to_vec()),
+        (producer, through, bytes(&c["hash"]))
+    );
 
     // a header: read back, and its id is the hash of `hashed`
     for case in file["headers"].as_array().unwrap() {
         let packed = bytes(&case["header"]);
         let header: BlockHeader = psio::from_pssz(&packed).unwrap();
-        assert_eq!(header.deltaSet.is_some(), case["deltaSet"].as_bool().unwrap());
-        assert_eq!(header.previousDelta.is_some(), case["previousDelta"].as_bool().unwrap());
+        assert_eq!(
+            header.deltaSet.is_some(),
+            case["deltaSet"].as_bool().unwrap()
+        );
+        assert_eq!(
+            header.previousDelta.is_some(),
+            case["previousDelta"].as_bool().unwrap()
+        );
         assert_eq!(psio::to_pssz(&header), packed);
         // (no authCode: the id is the hash of the header as it is)
         assert_eq!(bytes(&case["hashed"]), packed);
@@ -272,8 +310,14 @@ fn attesting_a_delta_set_is_packed_as_the_vectors_say() {
     for case in file["blocks"].as_array().unwrap() {
         let block: Block = psio::from_pssz(&bytes(&case["block"])).unwrap();
         assert!(psibase::body_matches_header(&block));
-        assert_eq!(psibase::from_stored(&bytes(&case["stored"])).unwrap(), block);
-        assert_eq!(psibase::to_stored_with(&block, None), bytes(&case["stored"]));
+        assert_eq!(
+            psibase::from_stored(&bytes(&case["stored"])).unwrap(),
+            block
+        );
+        assert_eq!(
+            psibase::to_stored_with(&block, None),
+            bytes(&case["stored"])
+        );
         let mut without = block.clone();
         if without.deltaCommits.take().is_some() {
             assert!(!psibase::body_matches_header(&without));
@@ -284,7 +328,11 @@ fn attesting_a_delta_set_is_packed_as_the_vectors_say() {
     let not_stored = file["notStored"].as_array().unwrap();
     assert_eq!(not_stored.len(), NOT_STORED_WHY.len());
     for (row, why) in not_stored.iter().zip(NOT_STORED_WHY) {
-        assert_eq!(psibase::from_stored(&bytes(row)).err().map(|e| e.0), Some(why), "{row}");
+        assert_eq!(
+            psibase::from_stored(&bytes(row)).err().map(|e| e.0),
+            Some(why),
+            "{row}"
+        );
     }
 
     // the messages
@@ -305,28 +353,60 @@ fn attesting_a_delta_set_is_packed_as_the_vectors_say() {
         let what = form["what"].as_str().unwrap();
         let raw = bytes(&form["commit"]);
         // a reader that skips reads the same commit from other bytes
-        assert_eq!(psio::from_pssz::<DeltaCommit>(&raw).unwrap(), commit, "{what}");
+        assert_eq!(
+            psio::from_pssz::<DeltaCommit>(&raw).unwrap(),
+            commit,
+            "{what}"
+        );
         assert_ne!(raw, exact, "{what}");
         assert!(psibase::exact_pssz::<DeltaCommit>(&raw).is_err(), "{what}");
-        assert!(psibase::exact_pssz::<Vec<DeltaCommit>>(&bytes(&form["deltaCommits"])).is_err(), "{what}");
-        assert!(psio::from_pssz::<Vec<DeltaCommit>>(&bytes(&form["deltaCommits"])).is_ok(), "{what}");
+        assert!(
+            psibase::exact_pssz::<Vec<DeltaCommit>>(&bytes(&form["deltaCommits"])).is_err(),
+            "{what}"
+        );
+        assert!(
+            psio::from_pssz::<Vec<DeltaCommit>>(&bytes(&form["deltaCommits"])).is_ok(),
+            "{what}"
+        );
         // the message is refused
         let frame = bytes(&form["message"]);
         assert_eq!(frame[0], 48);
-        assert!(matches!(psinode_net::decode_frame(&frame), Err(psinode_net::DecodeError::Malformed { type_: 48, .. })), "{what}");
+        assert!(
+            matches!(
+                psinode_net::decode_frame(&frame),
+                Err(psinode_net::DecodeError::Malformed { type_: 48, .. })
+            ),
+            "{what}"
+        );
         // the same frame with the commit as it is packed is the message
         let mut good = frame[..9].to_vec();
         good.extend_from_slice(&exact);
         assert_eq!(good, bytes(&file["messages"]["deltaCommit"]), "{what}");
         // the stored row is refused
-        assert_eq!(psibase::from_stored(&bytes(&form["stored"])).err().map(|e| e.0), Some(NOT_STORED_WHY[1]), "{what}");
+        assert_eq!(
+            psibase::from_stored(&bytes(&form["stored"]))
+                .err()
+                .map(|e| e.0),
+            Some(NOT_STORED_WHY[1]),
+            "{what}"
+        );
     }
     // a commits part too short for a table of offsets, or with a table
     // that is not one (section 9, the forms of a list of no entries)
-    for tail in [&[0u8, 1, 1, 0, 0, 0, 0][..], &[0, 1, 2, 0, 0, 0, 4, 0], &[0, 1, 3, 0, 0, 0, 4, 0, 0], &[0, 1, 4, 0, 0, 0, 2, 0, 0, 0], &[0, 1, 4, 0, 0, 0, 8, 0, 0, 0]] {
+    for tail in [
+        &[0u8, 1, 1, 0, 0, 0, 0][..],
+        &[0, 1, 2, 0, 0, 0, 4, 0],
+        &[0, 1, 3, 0, 0, 0, 4, 0, 0],
+        &[0, 1, 4, 0, 0, 0, 2, 0, 0, 0],
+        &[0, 1, 4, 0, 0, 0, 8, 0, 0, 0],
+    ] {
         let mut row = psibase::to_stored_with(&block(false, &[]), None);
         row.extend_from_slice(tail);
-        assert_eq!(psibase::from_stored(&row).err().map(|e| e.0), Some(NOT_STORED_WHY[1]), "{tail:?}");
+        assert_eq!(
+            psibase::from_stored(&row).err().map(|e| e.0),
+            Some(NOT_STORED_WHY[1]),
+            "{tail:?}"
+        );
     }
     assert_eq!(file["notExactWhy"]["stored"], NOT_STORED_WHY[1]);
     assert_eq!(bytes(&file["native"]["commitKey"]).len(), 15);

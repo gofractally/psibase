@@ -31,6 +31,8 @@ impl NetworkVariables {
             "Total storage allocation must not exceed available server storage",
         );
 
-        crate::db::write::<NetworkVariablesTable, _>().put(new_vars).unwrap();
+        crate::db::write::<NetworkVariablesTable, _>()
+            .put(new_vars)
+            .unwrap();
     }
 }

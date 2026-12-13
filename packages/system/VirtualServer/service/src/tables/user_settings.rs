@@ -1,7 +1,7 @@
+use crate::fuel;
 use crate::resource_type::ResourceType;
 use crate::tables::tables::*;
 use async_graphql::ComplexObject;
-use crate::fuel;
 use psibase::*;
 
 pub const DEFAULT_AUTO_FILL_THRESHOLD_PERCENT: u8 = 20;
@@ -70,7 +70,9 @@ impl UserSettings {
 
             self.buffer_capacity = config.capacity;
             self.auto_fill_threshold_percent = config.threshold_percent;
-            crate::db::write::<UserSettingsTable, _>().put(self).unwrap();
+            crate::db::write::<UserSettingsTable, _>()
+                .put(self)
+                .unwrap();
         } else {
             crate::db::write::<UserSettingsTable, _>().remove(self);
         }

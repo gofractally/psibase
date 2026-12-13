@@ -53,7 +53,10 @@ fn block(previous: &Checksum256, num: u32, n: u8) -> SignedBlock {
                     method: psibase::MethodNumber::from("credit"),
                     rawData: vec![i ^ num as u8; 150],
                 }],
-                claims: vec![Claim { service: account("verify-sig"), rawData: vec![3; 60] }],
+                claims: vec![Claim {
+                    service: account("verify-sig"),
+                    rawData: vec![3; 60],
+                }],
             })
             .unwrap(),
             proofs: vec![vec![0xee; 64]],
@@ -64,14 +67,22 @@ fn block(previous: &Checksum256, num: u32, n: u8) -> SignedBlock {
     }
     block.proofHash = hashes.proof_hash();
     block.header.trxHash = hashes.trx_hash();
-    SignedBlock { block, signature: vec![7; 64], auxConsensusData: None }
+    SignedBlock {
+        block,
+        signature: vec![7; 64],
+        auxConsensusData: None,
+    }
 }
 
 fn genesis() -> SignedBlock {
     let mut genesis = block(&Checksum256::default(), 2, 0);
     genesis.block.header.newConsensus = Some(Consensus {
         data: ConsensusData::CftConsensus(CftConsensus {
-            producers: vec![Producer { name: account("a"), auth: Claim::default(), finality: None }],
+            producers: vec![Producer {
+                name: account("a"),
+                auth: Claim::default(),
+                finality: None,
+            }],
         }),
         services: Vec::new(),
         wasmConfig: Default::default(),
@@ -99,7 +110,12 @@ impl Script {
         let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
         let mut chain = ForkDb::new_for_test(
             system_context,
-            Box::new(|prev, _block| Ok(prev.revision.clone().expect("the block before was executed"))),
+            Box::new(|prev, _block| {
+                Ok(prev
+                    .revision
+                    .clone()
+                    .expect("the block before was executed"))
+            }),
         )
         .unwrap();
         // (These blocks are of 1970: a node that follows would wait for
@@ -116,7 +132,11 @@ impl Script {
             let previous = block_id(&blocks.last().unwrap().block.header);
             blocks.push(block(&previous, num, n));
         }
-        let mut script = Script { _dir: dir, node, blocks };
+        let mut script = Script {
+            _dir: dir,
+            node,
+            blocks,
+        };
         for block in script.blocks.clone() {
             script.receive(SOURCE, &source_form(&block));
         }
@@ -129,7 +149,9 @@ impl Script {
         self.node
             .recv(
                 peer,
-                Message::Block(BlockMessage { block: psio::pssz::Nested::new(block).unwrap() }),
+                Message::Block(BlockMessage {
+                    block: psio::pssz::Nested::new(block).unwrap(),
+                }),
             )
             .unwrap();
     }
@@ -144,14 +166,22 @@ impl Script {
             .recv(
                 peer,
                 Message::Hello(HelloRequest {
-                    xid: ExtendedBlockId { _id: block_id(genesis), _num: 2 },
+                    xid: ExtendedBlockId {
+                        _id: block_id(genesis),
+                        _num: 2,
+                    },
                     committed: true,
                 }),
             )
             .unwrap();
         let mut sent = Vec::new();
         while let Some(action) = self.node.actions.pop_front() {
-            if let Action::Send { peer: to, frame, notify } = action {
+            if let Action::Send {
+                peer: to,
+                frame,
+                notify,
+            } = action
+            {
                 if to == peer {
                     if let Ok(Some(Message::Block(message))) = psinode_net::decode_native(&frame) {
                         sent.push(message.block.into_bytes());
@@ -171,7 +201,10 @@ fn as_it_is(block: &SignedBlock) -> SignedBlock {
 }
 
 fn stripped(block: &SignedBlock) -> SignedBlock {
-    SignedBlock { block: block.block.clone().without_proofs(), ..block.clone() }
+    SignedBlock {
+        block: block.block.clone().without_proofs(),
+        ..block.clone()
+    }
 }
 
 /// One node, one stored chain, two peers: each is sent the same blocks in
@@ -192,13 +225,19 @@ fn a_node_sends_each_peer_blocks_in_the_form_the_peer_asked_for() {
         let got: SignedBlock = psio::from_pssz(light).unwrap();
         assert_eq!(got.block.proofs, None);
         assert_eq!(got, stripped(original));
-        assert_eq!(block_id(&got.block.header), block_id(&original.block.header));
+        assert_eq!(
+            block_id(&got.block.header),
+            block_id(&original.block.header)
+        );
         assert!(body_matches_header(&got.block));
         // What is saved is the proofs and their lengths.
         let n = original.block.transactions.len();
         // (64 bytes a transaction here, and a few for each length.)
         let saved = full.len() - light.len();
-        assert!(saved > n * 64 && saved <= 16 + n * (64 + 8), "{saved} bytes for {n} transactions");
+        assert!(
+            saved > n * 64 && saved <= 16 + n * (64 + 8),
+            "{saved} bytes for {n} transactions"
+        );
     }
     let bytes = |blocks: &[Vec<u8>]| blocks.iter().map(Vec::len).sum::<usize>() as u64;
     assert_eq!(script.node.block_bytes_sent, bytes(&full) + bytes(&light));
@@ -216,7 +255,11 @@ fn a_node_without_proofs_is_no_source_of_blocks_for_a_node_that_has_them() {
         // To a node with the proofs: nothing, and the connection stays.
         assert!(script.serve(1, true).is_empty());
         assert!(script.node.peers.iter().any(|p| p.id == 1));
-        assert_eq!(script.node.peers_owed_the_head(), 0, "it owes that peer no block");
+        assert_eq!(
+            script.node.peers_owed_the_head(),
+            0,
+            "it owes that peer no block"
+        );
         // To another node without: the blocks, without the section.
         let light = script.serve(2, false);
         assert_eq!(light.len(), 3);
@@ -229,8 +272,16 @@ fn a_node_without_proofs_is_no_source_of_blocks_for_a_node_that_has_them() {
         assert_eq!(script.node.chain.get_head().blockNum, 6);
         let mut to: Vec<PeerId> = Vec::new();
         while let Some(action) = script.node.actions.pop_front() {
-            if let Action::Send { peer, frame, notify } = action {
-                if matches!(psinode_net::decode_native(&frame), Ok(Some(Message::Block(_)))) {
+            if let Action::Send {
+                peer,
+                frame,
+                notify,
+            } = action
+            {
+                if matches!(
+                    psinode_net::decode_native(&frame),
+                    Ok(Some(Message::Block(_)))
+                ) {
                     to.push(peer);
                 }
                 if notify {
@@ -277,16 +328,27 @@ fn a_node_that_verifies_proofs_refuses_a_block_without_them() {
     let id = block_id(&first.block.header);
     node.recv(
         SOURCE,
-        Message::Block(BlockMessage { block: psio::pssz::Nested::new(&first).unwrap() }),
+        Message::Block(BlockMessage {
+            block: psio::pssz::Nested::new(&first).unwrap(),
+        }),
     )
     .unwrap();
-    assert!(node.chain.get(&id).unwrap().is_none(), "nothing of the block is kept");
     assert!(
-        node.stats.last_peer_error.as_deref().is_some_and(|e| e.contains("block has no proofs section")),
+        node.chain.get(&id).unwrap().is_none(),
+        "nothing of the block is kept"
+    );
+    assert!(
+        node.stats
+            .last_peer_error
+            .as_deref()
+            .is_some_and(|e| e.contains("block has no proofs section")),
         "{:?}",
         node.stats.last_peer_error
     );
-    assert!(node.actions.iter().any(|a| matches!(a, Action::Disconnect { peer } if *peer == SOURCE)));
+    assert!(node
+        .actions
+        .iter()
+        .any(|a| matches!(a, Action::Disconnect { peer } if *peer == SOURCE)));
 }
 
 /// R7: a node holds the body of a block to the header's `trxHash` when
@@ -306,9 +368,15 @@ fn a_block_whose_body_is_not_the_headers_is_refused_when_it_arrives() {
             *raw.last_mut().unwrap() ^= 1;
             b.transactions.push(psio::pssz::Nested::unchecked(raw));
         }),
-        ("a byte of the subjective data", |b| b.subjectiveData[0][0][0] ^= 1),
-        ("one more item of subjective data", |b| b.subjectiveData[1].push(Vec::new())),
-        ("a byte of a proof", |b| b.proofs.as_mut().unwrap()[0][0][0] ^= 1),
+        ("a byte of the subjective data", |b| {
+            b.subjectiveData[0][0][0] ^= 1
+        }),
+        ("one more item of subjective data", |b| {
+            b.subjectiveData[1].push(Vec::new())
+        }),
+        ("a byte of a proof", |b| {
+            b.proofs.as_mut().unwrap()[0][0][0] ^= 1
+        }),
         ("proofHash", |b| b.proofHash[0] ^= 1),
         ("a section one entry short", |b| {
             b.subjectiveData.pop();
@@ -316,7 +384,11 @@ fn a_block_whose_body_is_not_the_headers_is_refused_when_it_arrives() {
     ];
     let without_proofs: [(&str, Change); 3] = [with_proofs[0], with_proofs[1], with_proofs[4]];
     for trusting in [false, true] {
-        let changes: &[(&str, Change)] = if trusting { &without_proofs } else { &with_proofs };
+        let changes: &[(&str, Change)] = if trusting {
+            &without_proofs
+        } else {
+            &with_proofs
+        };
         for (what, change) in changes {
             let dir = tempfile::tempdir().unwrap();
             let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
@@ -333,31 +405,46 @@ fn a_block_whose_body_is_not_the_headers_is_refused_when_it_arrives() {
             let good = if trusting { stripped(&good) } else { good };
             let mut bad = good.clone();
             change(&mut bad.block);
-            assert!(body_matches_header(&good.block) && !body_matches_header(&bad.block), "{what}");
+            assert!(
+                body_matches_header(&good.block) && !body_matches_header(&bad.block),
+                "{what}"
+            );
             // The header is the same: so are the id and the signature.
             let id = block_id(&bad.block.header);
             assert_eq!(id, block_id(&good.block.header));
             node.recv(
                 SOURCE,
-                Message::Block(BlockMessage { block: psio::pssz::Nested::unchecked(psio::to_pssz(&bad)) }),
+                Message::Block(BlockMessage {
+                    block: psio::pssz::Nested::unchecked(psio::to_pssz(&bad)),
+                }),
             )
             .unwrap();
-            assert!(node.chain.get(&id).unwrap().is_none(), "{what}: nothing of the block is kept");
+            assert!(
+                node.chain.get(&id).unwrap().is_none(),
+                "{what}: nothing of the block is kept"
+            );
             assert_eq!(node.chain.bodies_checked, 0, "{what}");
             assert!(
-                node.stats.last_peer_error.as_deref().is_some_and(|e| e.ends_with(BODY_IS_NOT_THE_HEADERS)),
+                node.stats
+                    .last_peer_error
+                    .as_deref()
+                    .is_some_and(|e| e.ends_with(BODY_IS_NOT_THE_HEADERS)),
                 "{what}: {:?}",
                 node.stats.last_peer_error
             );
             assert!(
-                node.actions.iter().any(|a| matches!(a, Action::Disconnect { peer } if *peer == SOURCE)),
+                node.actions
+                    .iter()
+                    .any(|a| matches!(a, Action::Disconnect { peer } if *peer == SOURCE)),
                 "{what}"
             );
             // The block as it was made gets past this check.
             node.connect_peer(1, true).unwrap();
             let _ = node.recv(
                 1,
-                Message::Block(BlockMessage { block: psio::pssz::Nested::new(&good).unwrap() }),
+                Message::Block(BlockMessage {
+                    block: psio::pssz::Nested::new(&good).unwrap(),
+                }),
             );
             assert_eq!(node.chain.bodies_checked, 1, "{what}");
         }
@@ -376,32 +463,62 @@ fn a_block_in_parts_is_checked_before_it_is_taken() {
     common::record_log();
     type Spoil = fn(&SignedBlock) -> Vec<u8>;
     let cases: [(&str, bool, Spoil, String); 6] = [
-        ("a part that says it is 4 GiB", true, |b| {
-            let mut row = psibase::to_stored(&b.block);
-            let at = 1 + 4 + psibase::stored_header_bytes(&row).unwrap().len() + 32;
-            assert_eq!(row[at], psibase::PART_DEFLATE);
-            row[at + 1..at + 5].copy_from_slice(&u32::MAX.to_le_bytes());
-            row
-        }, format!("{BLOCK_PARTS_REFUSED}: its parts say they are longer than a block may be")),
-        ("a part that says one byte more than it holds", true, |b| {
-            let mut row = psibase::to_stored(&b.block);
-            let at = 1 + 4 + psibase::stored_header_bytes(&row).unwrap().len() + 32;
-            let n = u32::from_le_bytes(row[at + 1..at + 5].try_into().unwrap());
-            row[at + 1..at + 5].copy_from_slice(&(n + 1).to_le_bytes());
-            row
-        }, format!("{BLOCK_PARTS_REFUSED}: a part does not decompress to the length it says")),
-        ("cut short", true, |b| {
-            let mut row = psibase::to_stored(&b.block);
-            row.pop();
-            row
-        }, format!("{BLOCK_PARTS_REFUSED}: it ends in a part")),
-        ("the block as it is, not in parts", true, |b| psio::to_pssz(&b.block), format!("{BLOCK_PARTS_REFUSED}: its first byte is not 01")),
-        ("another body in well made parts", true, |b| {
-            let mut bad = b.block.clone();
-            bad.subjectiveData[0][0][0] ^= 1;
-            psibase::to_stored(&bad)
-        }, BODY_IS_NOT_THE_HEADERS.to_string()),
-        ("parts that were not asked for", false, |b| psibase::to_stored(&b.block), BLOCK_PARTS_NOT_ASKED_FOR.to_string()),
+        (
+            "a part that says it is 4 GiB",
+            true,
+            |b| {
+                let mut row = psibase::to_stored(&b.block);
+                let at = 1 + 4 + psibase::stored_header_bytes(&row).unwrap().len() + 32;
+                assert_eq!(row[at], psibase::PART_DEFLATE);
+                row[at + 1..at + 5].copy_from_slice(&u32::MAX.to_le_bytes());
+                row
+            },
+            format!("{BLOCK_PARTS_REFUSED}: its parts say they are longer than a block may be"),
+        ),
+        (
+            "a part that says one byte more than it holds",
+            true,
+            |b| {
+                let mut row = psibase::to_stored(&b.block);
+                let at = 1 + 4 + psibase::stored_header_bytes(&row).unwrap().len() + 32;
+                let n = u32::from_le_bytes(row[at + 1..at + 5].try_into().unwrap());
+                row[at + 1..at + 5].copy_from_slice(&(n + 1).to_le_bytes());
+                row
+            },
+            format!("{BLOCK_PARTS_REFUSED}: a part does not decompress to the length it says"),
+        ),
+        (
+            "cut short",
+            true,
+            |b| {
+                let mut row = psibase::to_stored(&b.block);
+                row.pop();
+                row
+            },
+            format!("{BLOCK_PARTS_REFUSED}: it ends in a part"),
+        ),
+        (
+            "the block as it is, not in parts",
+            true,
+            |b| psio::to_pssz(&b.block),
+            format!("{BLOCK_PARTS_REFUSED}: its first byte is not 01"),
+        ),
+        (
+            "another body in well made parts",
+            true,
+            |b| {
+                let mut bad = b.block.clone();
+                bad.subjectiveData[0][0][0] ^= 1;
+                psibase::to_stored(&bad)
+            },
+            BODY_IS_NOT_THE_HEADERS.to_string(),
+        ),
+        (
+            "parts that were not asked for",
+            false,
+            |b| psibase::to_stored(&b.block),
+            BLOCK_PARTS_NOT_ASKED_FOR.to_string(),
+        ),
     ];
     for (what, asks, spoil, error) in cases {
         let dir = tempfile::tempdir().unwrap();
@@ -423,14 +540,25 @@ fn a_block_in_parts_is_checked_before_it_is_taken() {
             })
         };
         node.recv(SOURCE, parts(spoil(&good))).unwrap();
-        assert!(node.chain.get(&id).unwrap().is_none(), "{what}: nothing of the block is kept");
+        assert!(
+            node.chain.get(&id).unwrap().is_none(),
+            "{what}: nothing of the block is kept"
+        );
         assert_eq!(node.chain.bodies_checked, 0, "{what}");
         assert!(
-            node.stats.last_peer_error.as_deref().is_some_and(|e| e.ends_with(&error)),
+            node.stats
+                .last_peer_error
+                .as_deref()
+                .is_some_and(|e| e.ends_with(&error)),
             "{what}: {:?}",
             node.stats.last_peer_error
         );
-        assert!(node.actions.iter().any(|a| matches!(a, Action::Disconnect { peer } if *peer == SOURCE)), "{what}");
+        assert!(
+            node.actions
+                .iter()
+                .any(|a| matches!(a, Action::Disconnect { peer } if *peer == SOURCE)),
+            "{what}"
+        );
         if asks {
             // The block in the parts it was made in gets past these
             // checks, deflated or as it is.
@@ -453,15 +581,31 @@ fn a_peer_is_sent_blocks_in_the_form_it_asked_for() {
         let genesis = block_id(&script.blocks[0].block.header);
         script
             .node
-            .recv(peer, Message::Hello(HelloRequest { xid: ExtendedBlockId { _id: genesis, _num: 2 }, committed: true }))
+            .recv(
+                peer,
+                Message::Hello(HelloRequest {
+                    xid: ExtendedBlockId {
+                        _id: genesis,
+                        _num: 2,
+                    },
+                    committed: true,
+                }),
+            )
             .unwrap();
         let mut got = Vec::new();
         while let Some(action) = script.node.actions.pop_front() {
-            if let Action::Send { peer: to, frame, notify } = action {
+            if let Action::Send {
+                peer: to,
+                frame,
+                notify,
+            } = action
+            {
                 if to == peer {
                     match psinode_net::decode_native(&frame) {
                         Ok(Some(Message::BlockParts(message))) => got.push(message),
-                        Ok(Some(Message::Block(_))) => panic!("a block as it is, to a peer that asked for parts"),
+                        Ok(Some(Message::Block(_))) => {
+                            panic!("a block as it is, to a peer that asked for parts")
+                        }
                         _ => {}
                     }
                 }
@@ -474,7 +618,14 @@ fn a_peer_is_sent_blocks_in_the_form_it_asked_for() {
         for (message, packed) in got.iter().zip(&as_they_are) {
             let whole: SignedBlock = psio::from_pssz(packed).unwrap();
             let block = psibase::from_stored_within(&message.block, 16 << 20).unwrap();
-            assert_eq!(block, if proofs { whole.block.clone() } else { whole.block.clone().without_proofs() });
+            assert_eq!(
+                block,
+                if proofs {
+                    whole.block.clone()
+                } else {
+                    whole.block.clone().without_proofs()
+                }
+            );
             assert_eq!(message.signature, whole.signature);
             assert_eq!(message.auxConsensusData, whole.auxConsensusData);
         }

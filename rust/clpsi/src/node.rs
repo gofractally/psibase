@@ -216,7 +216,10 @@ pub const KEY_REFUSED: &str = "sign-in refused";
 /// the query (<status>): ": the plain words of the failed answer
 /// ([`crate::refusal::failed_words`]), at most 200 characters of them.
 pub fn query_refused_words(status: u16, body: &[u8]) -> String {
-    crate::refusal::failed_words(status, &String::from_utf8_lossy(body)).chars().take(200).collect()
+    crate::refusal::failed_words(status, &String::from_utf8_lossy(body))
+        .chars()
+        .take(200)
+        .collect()
 }
 
 /// What a refusal of `/login` says (gofractally/psibase#2441).
@@ -246,12 +249,26 @@ pub fn refusal(reply: &str) -> Refusal {
 /// reference block, which a login that is never broadcast has no other use
 /// for: two logins of one account in one second are not the same bytes
 /// (as the browser's plugin does, packages/system/Transact/plugin/transact).
-pub fn login_transaction(user: AccountNumber, host: &str, now: chrono::DateTime<chrono::Utc>) -> Result<Transaction> {
-    let expiration = TimePointSec::from_chrono_floor(now + chrono::Duration::seconds(10)).ok_or_else(|| anyhow!("the clock is out of range"))?;
+pub fn login_transaction(
+    user: AccountNumber,
+    host: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Transaction> {
+    let expiration = TimePointSec::from_chrono_floor(now + chrono::Duration::seconds(10))
+        .ok_or_else(|| anyhow!("the clock is out of range"))?;
     let made_at = (now.timestamp_millis() as u64 & 0xffff_ffff) as u32;
     Ok(Transaction {
-        tapos: Tapos { expiration, refBlockSuffix: made_at, flags: Tapos::DO_NOT_BROADCAST_FLAG, refBlockIndex: 0 },
-        actions: vec![psibase::login_action(user, psibase::services::transact::SERVICE, host)],
+        tapos: Tapos {
+            expiration,
+            refBlockSuffix: made_at,
+            flags: Tapos::DO_NOT_BROADCAST_FLAG,
+            refBlockIndex: 0,
+        },
+        actions: vec![psibase::login_action(
+            user,
+            psibase::services::transact::SERVICE,
+            host,
+        )],
         claims: vec![],
     })
 }
@@ -270,7 +287,11 @@ const SITE_FILE_MOST: usize = 256 << 20;
 /// runs, keeps by its hash and compares with the web terminal's is the
 /// file itself, as a browser's `fetch` hands it over.)
 async fn site_file(service: &str, path: &str, reply: reqwest::Response) -> Result<Vec<u8>> {
-    let brotli = reply.headers().get("content-encoding").and_then(|value| value.to_str().ok()).is_some_and(|value| value.trim().eq_ignore_ascii_case("br"));
+    let brotli = reply
+        .headers()
+        .get("content-encoding")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("br"));
     let body = reply.bytes().await?.to_vec();
     if !brotli {
         return Ok(body);
@@ -289,8 +310,13 @@ impl Node {
         if api.domain().is_none() {
             bail!("the node's address must be a domain name (apps are its subdomains): {api}");
         }
-        let proxy = proxy.map(Url::parse).transpose().context("not a proxy address")?;
-        let cacert = cacert.map(|path| std::fs::read(path).with_context(|| format!("reading {path}"))).transpose()?;
+        let proxy = proxy
+            .map(Url::parse)
+            .transpose()
+            .context("not a proxy address")?;
+        let cacert = cacert
+            .map(|path| std::fs::read(path).with_context(|| format!("reading {path}")))
+            .transpose()?;
         let mut builder = psibase::apply_proxy(reqwest::Client::builder(), &proxy)?
             .gzip(true)
             // A connection the node has closed while it lay idle fails the
@@ -305,10 +331,20 @@ impl Node {
             // An operator's allowance: a node that answers only the signed-in
             // lets a local connection through when it says so.
             let mut headers = reqwest::header::HeaderMap::new();
-            headers.insert("x-psibase-local", reqwest::header::HeaderValue::from_static("1"));
+            headers.insert(
+                "x-psibase-local",
+                reqwest::header::HeaderValue::from_static("1"),
+            );
             builder = builder.default_headers(headers);
         }
-        Ok(Node { api, proxy, cacert, client: builder.build()?, token: None, doors: Default::default() })
+        Ok(Node {
+            api,
+            proxy,
+            cacert,
+            client: builder.build()?,
+            token: None,
+            doors: Default::default(),
+        })
     }
 
     pub fn root_host(&self) -> &str {
@@ -343,13 +379,25 @@ impl Node {
 
     /// The network's chain id, in hex.
     pub async fn chain_id(&self) -> Result<String> {
-        let reply = self.client.get(self.url("transact", "/common/chainid")?).send().await?.error_for_status()?;
+        let reply = self
+            .client
+            .get(self.url("transact", "/common/chainid")?)
+            .send()
+            .await?
+            .error_for_status()?;
         Ok(reply.json::<String>().await?.to_ascii_lowercase())
     }
 
     pub async fn tapos_head(&self) -> Result<TaposHead> {
-        let reply = self.client.get(self.url("transact", "/common/tapos/head")?).send().await?.error_for_status()?;
-        reply.json().await.map_err(|e| anyhow::anyhow!("the node's /common/tapos/head does not give the head's time ({e})"))
+        let reply = self
+            .client
+            .get(self.url("transact", "/common/tapos/head")?)
+            .send()
+            .await?
+            .error_for_status()?;
+        reply.json().await.map_err(|e| {
+            anyhow::anyhow!("the node's /common/tapos/head does not give the head's time ({e})")
+        })
     }
 
     /// A GraphQL query of a service, as the signed-in user. The answer's text.
@@ -365,7 +413,12 @@ impl Node {
     /// schema, sent to its `/pql`, and the answer written as the JSON a
     /// GraphQL answer is ([`crate::pql`]); a service that publishes none is
     /// posted the text at `/graphql`. The plugin sees no difference.
-    pub async fn read(&self, service: &str, content_type: &str, body: Vec<u8>) -> Result<psibase_client_plugin::stamp::Stamped> {
+    pub async fn read(
+        &self,
+        service: &str,
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> Result<psibase_client_plugin::stamp::Stamped> {
         if content_type == psibase_client_plugin::host::GRAPHQL {
             if let Ok(text) = std::str::from_utf8(&body) {
                 return self.read_text(service, text).await;
@@ -386,7 +439,10 @@ impl Node {
     }
 
     async fn ask_door(&self, service: &str) -> Result<crate::pql::Door> {
-        let reply = self.authorized(self.client.get(self.url(service, "/pql-schema")?)).send().await?;
+        let reply = self
+            .authorized(self.client.get(self.url(service, "/pql-schema")?))
+            .send()
+            .await?;
         // A node that refuses this caller the path (a guest, who may ask
         // some services' `/graphql` and nothing else of them) has not
         // said: text this time, and asked again the next.
@@ -403,13 +459,23 @@ impl Node {
         Ok(door)
     }
 
-    async fn read_text(&self, service: &str, text: &str) -> Result<psibase_client_plugin::stamp::Stamped> {
+    async fn read_text(
+        &self,
+        service: &str,
+        text: &str,
+    ) -> Result<psibase_client_plugin::stamp::Stamped> {
         use crate::pql::{self, Answer, Door, Text};
         use psibase_client_plugin::stamp::Stamped;
         let (mut door, mut fresh) = self.door(service).await?;
         loop {
             let Door::Pql(schema) = &door else {
-                return self.send_query(service, psibase_client_plugin::host::GRAPHQL, text.as_bytes().to_vec()).await;
+                return self
+                    .send_query(
+                        service,
+                        psibase_client_plugin::host::GRAPHQL,
+                        text.as_bytes().to_vec(),
+                    )
+                    .await;
             };
             // The schema the service publishes now, once per query: when a
             // text does not compile against one held from before, or the
@@ -418,7 +484,9 @@ impl Node {
             let compiled = match pql::compile(schema, text) {
                 Ok(Text::Answered(body)) => return Ok(Stamped { body, block: None }),
                 Ok(Text::Compiled(compiled)) => compiled,
-                Err(why) if fresh || self.doors.lacks(service, held) => return self.text_door(service, text, held, &why).await,
+                Err(why) if fresh || self.doors.lacks(service, held) => {
+                    return self.text_door(service, text, held, &why).await
+                }
                 Err(why) => {
                     door = self.ask_door(service).await?;
                     fresh = true;
@@ -428,15 +496,37 @@ impl Node {
                     continue;
                 }
             };
-            let reply = self.send_query(service, psibase_client_plugin::host::PQL, compiled.body.clone()).await?;
-            match compiled.answer(&reply.body).map_err(|why| anyhow!("{service}: {why}"))? {
-                Answer::Json(body) => return Ok(Stamped { body, block: reply.block }),
-                Answer::OtherSchema if fresh => return Ok(Stamped { body: pql::refused(pql::OTHER_DEFINITIONS), block: reply.block }),
+            let reply = self
+                .send_query(
+                    service,
+                    psibase_client_plugin::host::PQL,
+                    compiled.body.clone(),
+                )
+                .await?;
+            match compiled
+                .answer(&reply.body)
+                .map_err(|why| anyhow!("{service}: {why}"))?
+            {
+                Answer::Json(body) => {
+                    return Ok(Stamped {
+                        body,
+                        block: reply.block,
+                    })
+                }
+                Answer::OtherSchema if fresh => {
+                    return Ok(Stamped {
+                        body: pql::refused(pql::OTHER_DEFINITIONS),
+                        block: reply.block,
+                    })
+                }
                 Answer::OtherSchema => {
                     door = self.ask_door(service).await?;
                     fresh = true;
                     if matches!(&door, Door::Pql(now) if now.hash == held) {
-                        return Ok(Stamped { body: pql::refused(pql::OTHER_DEFINITIONS), block: reply.block });
+                        return Ok(Stamped {
+                            body: pql::refused(pql::OTHER_DEFINITIONS),
+                            block: reply.block,
+                        });
                     }
                 }
             }
@@ -451,11 +541,27 @@ impl Node {
     /// service's own door where it has one, otherwise the node's, which
     /// compiles it and says why it does not. Only where there is no text
     /// door at all is the refusal this host's, in the compiler's words.
-    async fn text_door(&self, service: &str, text: &str, held: u32, why: &str) -> Result<psibase_client_plugin::stamp::Stamped> {
+    async fn text_door(
+        &self,
+        service: &str,
+        text: &str,
+        held: u32,
+        why: &str,
+    ) -> Result<psibase_client_plugin::stamp::Stamped> {
         self.doors.set_lacking(service, held);
-        match self.send_query(service, psibase_client_plugin::host::GRAPHQL, text.as_bytes().to_vec()).await {
+        match self
+            .send_query(
+                service,
+                psibase_client_plugin::host::GRAPHQL,
+                text.as_bytes().to_vec(),
+            )
+            .await
+        {
             Err(unanswered) if unanswered.to_string().contains("query refused (404 ") => {
-                Ok(psibase_client_plugin::stamp::Stamped { body: crate::pql::not_compiled(why), block: None })
+                Ok(psibase_client_plugin::stamp::Stamped {
+                    body: crate::pql::not_compiled(why),
+                    block: None,
+                })
             }
             answered => answered,
         }
@@ -465,16 +571,32 @@ impl Node {
     /// GraphQL text and whatever else, and for a pql request or the pql
     /// schema the door the plugin library names (`host::door`: `/pql`,
     /// `/pql-schema`). The request and the answer are carried as they are.
-    async fn send_query(&self, service: &str, content_type: &str, body: Vec<u8>) -> Result<psibase_client_plugin::stamp::Stamped> {
+    async fn send_query(
+        &self,
+        service: &str,
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> Result<psibase_client_plugin::stamp::Stamped> {
         let request = match psibase_client_plugin::host::door(content_type) {
-            None => self.client.post(self.url(service, "/graphql")?).header("Content-Type", content_type).body(body),
+            None => self
+                .client
+                .post(self.url(service, "/graphql")?)
+                .header("Content-Type", content_type)
+                .body(body),
             Some(door) if door.method == "GET" => {
                 if !body.is_empty() {
                     bail!("{service}: a query for {content_type} has no body");
                 }
                 self.client.get(self.url(service, door.path)?)
             }
-            Some(door) => self.client.post(self.url(service, door.path)?).header("Content-Type", door.content_type.unwrap_or("application/octet-stream")).body(body),
+            Some(door) => self
+                .client
+                .post(self.url(service, door.path)?)
+                .header(
+                    "Content-Type",
+                    door.content_type.unwrap_or("application/octet-stream"),
+                )
+                .body(body),
         };
         let reply = self.authorized(request).send().await?;
         let status = reply.status();
@@ -482,14 +604,24 @@ impl Node {
         let body = reply.bytes().await?.to_vec();
         if !status.is_success() {
             // (The plain words: of a run that failed the refusal's, refusal.rs.)
-            bail!("{service}: query refused ({status}): {}", query_refused_words(status.as_u16(), &body));
+            bail!(
+                "{service}: query refused ({status}): {}",
+                query_refused_words(status.as_u16(), &body)
+            );
         }
         Ok(psibase_client_plugin::stamp::Stamped { body, block })
     }
 
     /// A file of an app's site: the file itself, whatever it was sent as.
     pub async fn fetch(&self, service: &str, path: &str) -> Result<Vec<u8>> {
-        let reply = self.authorized(self.client.get(self.url(service, path)?).header("Accept-Encoding", SITE_ENCODINGS)).send().await?;
+        let reply = self
+            .authorized(
+                self.client
+                    .get(self.url(service, path)?)
+                    .header("Accept-Encoding", SITE_ENCODINGS),
+            )
+            .send()
+            .await?;
         if !reply.status().is_success() {
             bail!("{service}{path}: {}", reply.status());
         }
@@ -499,8 +631,16 @@ impl Node {
     /// An app's file with the tag its site gives it, unless it is still
     /// what `etag` names (the node's 304): then `None`, and nothing was
     /// sent but headers.
-    pub async fn fetch_if_changed(&self, service: &str, path: &str, etag: Option<&str>) -> Result<Option<(Vec<u8>, Option<String>)>> {
-        let mut request = self.client.get(self.url(service, path)?).header("Accept-Encoding", SITE_ENCODINGS);
+    pub async fn fetch_if_changed(
+        &self,
+        service: &str,
+        path: &str,
+        etag: Option<&str>,
+    ) -> Result<Option<(Vec<u8>, Option<String>)>> {
+        let mut request = self
+            .client
+            .get(self.url(service, path)?)
+            .header("Accept-Encoding", SITE_ENCODINGS);
         if let Some(etag) = etag {
             request = request.header("If-None-Match", etag);
         }
@@ -511,14 +651,20 @@ impl Node {
         if !reply.status().is_success() {
             bail!("{service}{path}: {}", reply.status());
         }
-        let etag = reply.headers().get("etag").and_then(|value| value.to_str().ok()).map(str::to_string);
+        let etag = reply
+            .headers()
+            .get("etag")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
         Ok(Some((site_file(service, path, reply).await?, etag)))
     }
 
     /// A service's schema (its actions with their argument types), as the
     /// `packages` service gives it.
     pub async fn schema(&self, service: &str) -> Result<psibase::ServiceSchema> {
-        let request = self.client.get(self.url("packages", &format!("/schema?service={service}"))?);
+        let request = self
+            .client
+            .get(self.url("packages", &format!("/schema?service={service}"))?);
         let reply = self.authorized(request).send().await?;
         if !reply.status().is_success() {
             bail!("{service}: no schema ({})", reply.status());
@@ -535,8 +681,11 @@ impl Node {
     pub async fn guest_login(&self) -> Result<String> {
         use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
         let random = ring::rand::SystemRandom::new();
-        let document = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &random).map_err(|_| anyhow!("making a key"))?;
-        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, document.as_ref(), &random).map_err(|_| anyhow!("making a key"))?;
+        let document = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &random)
+            .map_err(|_| anyhow!("making a key"))?;
+        let pair =
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, document.as_ref(), &random)
+                .map_err(|_| anyhow!("making a key"))?;
         // SubjectPublicKeyInfo of a P-256 key: the header, then the point.
         let mut key = hex_bytes("3059301306072a8648ce3d020106082a8648ce3d030107034200");
         key.extend_from_slice(pair.public_key().as_ref());
@@ -545,13 +694,19 @@ impl Node {
         // The node takes an s in the lower half of the order only.
         let half = hex_bytes("7fffffff800000007fffffffffffffffde737d56d38bcf4279dce5617e3192a8");
         let signature = loop {
-            let signature = pair.sign(&random, message.as_bytes()).map_err(|_| anyhow!("signing"))?;
+            let signature = pair
+                .sign(&random, message.as_bytes())
+                .map_err(|_| anyhow!("signing"))?;
             if signature.as_ref()[32..] <= half[..] {
                 break signature;
             }
         };
         let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-        let body = format!(r#"{{"key":"{}","exp":{exp},"sig":"{}"}}"#, hex(&key), hex(signature.as_ref()));
+        let body = format!(
+            r#"{{"key":"{}","exp":{exp},"sig":"{}"}}"#,
+            hex(&key),
+            hex(signature.as_ref())
+        );
         let reply = self
             .client
             .post(self.url("transact", "/guest-login")?)
@@ -562,7 +717,13 @@ impl Node {
             .await?;
         if !reply.status().is_success() {
             let status = reply.status();
-            bail!("no guest token ({status}): {}", crate::refusal::failed_words(status.as_u16(), &reply.text().await.unwrap_or_default()));
+            bail!(
+                "no guest token ({status}): {}",
+                crate::refusal::failed_words(
+                    status.as_u16(),
+                    &reply.text().await.unwrap_or_default()
+                )
+            );
         }
         Ok(reply.json::<LoginReply>().await?.access_token)
     }
@@ -575,7 +736,11 @@ impl Node {
     /// the key: a new login is made and sent, once. Only `Login failed`
     /// says the key is not the account's ([`KEY_REFUSED`] begins that
     /// error and no other); any other refusal is the reply's own text.
-    pub async fn login(&self, user: AccountNumber, mut sign: impl FnMut(Transaction) -> Result<Vec<u8>>) -> Result<String> {
+    pub async fn login(
+        &self,
+        user: AccountNumber,
+        mut sign: impl FnMut(Transaction) -> Result<Vec<u8>>,
+    ) -> Result<String> {
         let mut again = true;
         loop {
             let transaction = login_transaction(user, self.root_host(), chrono::Utc::now())?;
@@ -593,7 +758,10 @@ impl Node {
             }
             // (The plain words: a login the service refuses by aborting is
             // answered by the node with the refusal as JSON, refusal.rs.)
-            let text = crate::refusal::failed_words(status.as_u16(), &reply.text().await.unwrap_or_default());
+            let text = crate::refusal::failed_words(
+                status.as_u16(),
+                &reply.text().await.unwrap_or_default(),
+            );
             match refusal(&text) {
                 Refusal::AlreadyUsed if again => {
                     again = false;
@@ -601,7 +769,9 @@ impl Node {
                     tokio::time::sleep(std::time::Duration::from_millis(2)).await;
                 }
                 Refusal::NotTheKey => bail!("{KEY_REFUSED} ({status}): {text}"),
-                Refusal::AlreadyUsed | Refusal::Other => bail!("the network did not sign in ({status}): {text}"),
+                Refusal::AlreadyUsed | Refusal::Other => {
+                    bail!("the network did not sign in ({status}): {text}")
+                }
             }
         }
     }
@@ -653,17 +823,24 @@ impl Node {
             }
             bail!("the node refused the transaction ({status}): {text}");
         }
-        let json = reply.headers().get("Content-Type").map_or(false, |ty| ty == "application/json");
+        let json = reply
+            .headers()
+            .get("Content-Type")
+            .map_or(false, |ty| ty == "application/json");
         let body = reply.bytes().await?;
         let mut reply: PushReply = match json {
-            true => serde_json::from_slice(&body).map_err(|e| anyhow!("the node's reply to the push: {e}"))?,
-            false => psio::from_pssz::<PushReply>(&body).map_err(|e| anyhow!("the node's reply to the push: {e}"))?,
+            true => serde_json::from_slice(&body)
+                .map_err(|e| anyhow!("the node's reply to the push: {e}"))?,
+            false => psio::from_pssz::<PushReply>(&body)
+                .map_err(|e| anyhow!("the node's reply to the push: {e}"))?,
         };
         // A FAILED TRIAL carries the same object as a 500's body.
         if let Some(refusal) = reply.refusal.take() {
             return match crate::refusal::PushRefusal::of(refusal) {
                 Ok(refusal) => Ok(PushAnswer::Refused(refusal)),
-                Err(why) => bail!("the node refused the transaction, and its answer could not be read: {why}"),
+                Err(why) => bail!(
+                    "the node refused the transaction, and its answer could not be read: {why}"
+                ),
             };
         }
         Ok(PushAnswer::Answered(reply))
@@ -681,25 +858,40 @@ impl Node {
         let host = format!("x-events.{}", self.root_host());
         let unix = self.proxy.as_ref().filter(|p| p.scheme() == "unix");
         let tls = self.api.scheme() == "https" && unix.is_none();
-        let port = self.api.port_or_known_default().unwrap_or(if tls { 443 } else { 80 });
+        let port = self
+            .api
+            .port_or_known_default()
+            .unwrap_or(if tls { 443 } else { 80 });
         let authority = match self.api.port() {
             Some(port) => format!("{host}:{port}"),
             None => host.clone(),
         };
-        let request =
-            format!("{}://{authority}/subscribe", if tls { "wss" } else { "ws" }).into_client_request()?;
+        let request = format!("{}://{authority}/subscribe", if tls { "wss" } else { "ws" })
+            .into_client_request()?;
         let stream: Box<dyn Io> = if let Some(proxy) = unix {
-            Box::new(tokio::net::UnixStream::connect(proxy.path()).await.context("the node's socket")?)
+            Box::new(
+                tokio::net::UnixStream::connect(proxy.path())
+                    .await
+                    .context("the node's socket")?,
+            )
         } else {
-            let address = if is_localhost(&host) { "127.0.0.1".to_string() } else { host.clone() };
-            let tcp = tokio::net::TcpStream::connect((address.as_str(), port)).await.context("connecting to the node")?;
+            let address = if is_localhost(&host) {
+                "127.0.0.1".to_string()
+            } else {
+                host.clone()
+            };
+            let tcp = tokio::net::TcpStream::connect((address.as_str(), port))
+                .await
+                .context("connecting to the node")?;
             if tls {
                 Box::new(self.tls(&host, tcp).await?)
             } else {
                 Box::new(tcp)
             }
         };
-        let (socket, _) = tokio_tungstenite::client_async(request, stream).await.context("the event socket")?;
+        let (socket, _) = tokio_tungstenite::client_async(request, stream)
+            .await
+            .context("the event socket")?;
         Ok(socket)
     }
 
@@ -725,18 +917,33 @@ impl Node {
             .with_root_certificates(roots)
             .with_no_client_auth();
         let name = pki_types::ServerName::try_from(host.to_string())?;
-        Ok(tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, tcp).await?)
+        Ok(tokio_rustls::TlsConnector::from(Arc::new(config))
+            .connect(name, tcp)
+            .await?)
     }
 }
 
 fn hex_bytes(text: &str) -> Vec<u8> {
-    (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap_or(0)).collect()
+    (0..text.len() / 2)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap_or(0))
+        .collect()
 }
 
 /// The block a reply says it is of (`Psibase-Block`, `Psibase-Block-Id`).
 fn stamp_of(headers: &reqwest::header::HeaderMap) -> Option<psibase_client_plugin::stamp::Stamp> {
-    let number = headers.get("Psibase-Block")?.to_str().ok()?.trim().parse().ok()?;
-    let id = headers.get("Psibase-Block-Id").and_then(|id| id.to_str().ok()).unwrap_or_default().trim().to_string();
+    let number = headers
+        .get("Psibase-Block")?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    let id = headers
+        .get("Psibase-Block-Id")
+        .and_then(|id| id.to_str().ok())
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     Some(psibase_client_plugin::stamp::Stamp { number, id })
 }
 
@@ -746,62 +953,123 @@ mod tests {
     use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
     fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
-        pairs.iter().map(|(name, value)| (HeaderName::from_static(name), HeaderValue::from_static(value))).collect()
+        pairs
+            .iter()
+            .map(|(name, value)| {
+                (
+                    HeaderName::from_static(name),
+                    HeaderValue::from_static(value),
+                )
+            })
+            .collect()
     }
 
     #[test]
     fn a_reply_is_stamped_with_the_block_it_was_read_at() {
         let both = headers(&[("psibase-block", "60"), ("psibase-block-id", "ab")]);
-        assert_eq!(stamp_of(&both).map(|s| (s.number, s.id)), Some((60, "ab".to_string())));
-        assert_eq!(stamp_of(&headers(&[("psibase-block", "60")])).map(|s| s.number), Some(60));
+        assert_eq!(
+            stamp_of(&both).map(|s| (s.number, s.id)),
+            Some((60, "ab".to_string()))
+        );
+        assert_eq!(
+            stamp_of(&headers(&[("psibase-block", "60")])).map(|s| s.number),
+            Some(60)
+        );
         assert!(stamp_of(&headers(&[])).is_none());
     }
 
     #[test]
-    fn a_push_waits_for_its_block_and_names_the_block_it_is_to_be_tried_after_only_when_there_is_one() {
+    fn a_push_waits_for_its_block_and_names_the_block_it_is_to_be_tried_after_only_when_there_is_one(
+    ) {
         assert_eq!(push_path(None), "/push_transaction?wait_for=block");
-        assert_eq!(push_path(Some(58)), "/push_transaction?wait_for=block&after=58");
+        assert_eq!(
+            push_path(Some(58)),
+            "/push_transaction?wait_for=block&after=58"
+        );
     }
 
     /// The level asked for is one the service knows, by its own words
     /// (`levelName` in RTransact.cpp), and `applied` is not one.
     #[test]
     fn the_level_pushed_at_is_one_of_the_services() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packages/system/Transact/src/RTransact.cpp");
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../packages/system/Transact/src/RTransact.cpp"
+        );
         let source = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
-        let names = &source[source.find("levelName(PushLevel level)").expect("levelName")..];
+        let names = &source[source
+            .find("levelName(PushLevel level)")
+            .expect("levelName")..];
         let names = &names[..names.find("\n   }").expect("its end")];
-        assert!(names.contains(&format!("return \"{PUSH_LEVEL}\";")), "{names}");
+        assert!(
+            names.contains(&format!("return \"{PUSH_LEVEL}\";")),
+            "{names}"
+        );
         assert!(!names.contains("applied"));
     }
 
     #[test]
     fn a_reply_is_read_packed_and_as_json_and_members_that_do_not_apply_may_be_absent_or_null() {
-        let block = PushBlock { number: 58, id: "ab".repeat(32) };
+        let block = PushBlock {
+            number: 58,
+            id: "ab".repeat(32),
+        };
         let reply = PushReply {
             level: "block".into(),
             outcome: "ok".into(),
             id: "cd".repeat(32),
             head: None,
             block: Some(block.clone()),
-            trace: Some(serde_json::from_value(serde_json::json!({ "actionTraces": [], "error": null })).unwrap()),
+            trace: Some(
+                serde_json::from_value(serde_json::json!({ "actionTraces": [], "error": null }))
+                    .unwrap(),
+            ),
             error: None,
             refusal: None,
         };
         let packed: PushReply = psio::from_pssz(&psio::to_pssz(&reply)).unwrap();
-        assert_eq!((packed.level.as_str(), packed.outcome.as_str(), packed.block.clone()), ("block", "ok", Some(block.clone())));
+        assert_eq!(
+            (
+                packed.level.as_str(),
+                packed.outcome.as_str(),
+                packed.block.clone()
+            ),
+            ("block", "ok", Some(block.clone()))
+        );
         assert!(packed.trace.is_some() && packed.head.is_none() && packed.error.is_none());
-        let json = format!(r#"{{"level":"block","outcome":"ok","id":"{}","head":null,"block":{{"number":58,"id":"{}"}},"trace":{{"actionTraces":[],"error":null}},"error":null}}"#, "cd".repeat(32), "ab".repeat(32));
+        let json = format!(
+            r#"{{"level":"block","outcome":"ok","id":"{}","head":null,"block":{{"number":58,"id":"{}"}},"trace":{{"actionTraces":[],"error":null}},"error":null}}"#,
+            "cd".repeat(32),
+            "ab".repeat(32)
+        );
         let read: PushReply = serde_json::from_str(&json).unwrap();
         assert_eq!(read.block, Some(block));
         let absent: PushReply = serde_json::from_str(r#"{"level":"block","outcome":"expired","id":"00","error":"The transaction expired before it was in a block."}"#).unwrap();
-        assert_eq!((absent.outcome.as_str(), absent.block, absent.error.as_deref()), ("expired", None, Some("The transaction expired before it was in a block.")));
+        assert_eq!(
+            (
+                absent.outcome.as_str(),
+                absent.block,
+                absent.error.as_deref()
+            ),
+            (
+                "expired",
+                None,
+                Some("The transaction expired before it was in a block.")
+            )
+        );
     }
 
     #[test]
     fn what_the_node_says_when_it_ends_the_wait_itself_is_read_and_nothing_else_is() {
-        assert_eq!(ended_by_the_node(br#"{"outcome":"lost","error":"block 70 was not published"}"#).as_deref(), Some("the block the transaction was in was not published: block 70 was not published"));
-        assert_eq!(ended_by_the_node(br#"{"outcome":"wait_ended"}"#).as_deref(), Some("the node ended the wait"));
+        assert_eq!(
+            ended_by_the_node(br#"{"outcome":"lost","error":"block 70 was not published"}"#)
+                .as_deref(),
+            Some("the block the transaction was in was not published: block 70 was not published")
+        );
+        assert_eq!(
+            ended_by_the_node(br#"{"outcome":"wait_ended"}"#).as_deref(),
+            Some("the node ended the wait")
+        );
         assert_eq!(ended_by_the_node(br#"{"outcome":"ok"}"#), None);
         assert_eq!(ended_by_the_node(b"service unavailable"), None);
     }
@@ -819,14 +1087,23 @@ mod tests {
         // Any other refusal is not: it is reported as it always was.
         assert_eq!(not_tried(401, "the token has expired"), None);
         assert_eq!(not_tried(500, "transaction has expired"), None);
-        assert_eq!(not_tried(400, "The after parameter of push_transaction is a block number."), None);
+        assert_eq!(
+            not_tried(
+                400,
+                "The after parameter of push_transaction is a block number."
+            ),
+            None
+        );
     }
 
     /// The sentences of the service itself, read from its source: the
     /// first string of each `std::string notTried…(…)` in RTransact.cpp
     /// (the whole literal, adjacent pieces joined, `{}` left as written).
     fn the_services_not_tried_sentences() -> Vec<(String, String)> {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packages/system/Transact/src/RTransact.cpp");
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../packages/system/Transact/src/RTransact.cpp"
+        );
         let source = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
         let mut found = Vec::new();
         let mut rest = source.as_str();
@@ -858,34 +1135,69 @@ mod tests {
         // All of them, by name: one more, or one fewer, is looked at by a person.
         assert_eq!(
             names,
-            ["notTriedFull", "notTriedGivenUp", "notTriedLate", "notTriedNoSession", "notTriedTooFar", "notTriedTooLarge", "notTriedTooMany"]
+            [
+                "notTriedFull",
+                "notTriedGivenUp",
+                "notTriedLate",
+                "notTriedNoSession",
+                "notTriedTooFar",
+                "notTriedTooLarge",
+                "notTriedTooMany"
+            ]
         );
         for (name, sentence) in &sentences {
-            assert!(sentence.ends_with('.') && sentence.len() > 40, "{name}: not read whole: {sentence:?}");
+            assert!(
+                sentence.ends_with('.') && sentence.len() > 40,
+                "{name}: not read whole: {sentence:?}"
+            );
             // Under a status that by itself says nothing here (400): the words alone decide.
-            assert_eq!(not_tried(400, sentence).as_deref(), Some(sentence.as_str()), "{name}");
+            assert_eq!(
+                not_tried(400, sentence).as_deref(),
+                Some(sentence.as_str()),
+                "{name}"
+            );
         }
         // And a 409 of that service is never anything else: each line that
         // answers `conflict` answers with one of these sentences.
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packages/system/Transact/src/RTransact.cpp");
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../packages/system/Transact/src/RTransact.cpp"
+        );
         let source = std::fs::read_to_string(path).unwrap();
-        let conflicts: Vec<&str> = source.lines().filter(|line| line.contains("HttpStatus::conflict")).collect();
+        let conflicts: Vec<&str> = source
+            .lines()
+            .filter(|line| line.contains("HttpStatus::conflict"))
+            .collect();
         assert!(!conflicts.is_empty());
         for line in conflicts {
-            assert!(line.contains("notTried"), "a 409 that is not \"not tried\": {line}");
+            assert!(
+                line.contains("notTried"),
+                "a 409 that is not \"not tried\": {line}"
+            );
         }
     }
 
     /// A node that answers every push with `status` and `body`, and keeps
     /// the request line of each: how often it was pushed to, and where.
-    async fn node_answering(status: &'static str, body: &'static str) -> (Node, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    async fn node_answering(
+        status: &'static str,
+        body: &'static str,
+    ) -> (Node, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         let (node, seen, _) = node_serving(status, "", body).await;
         (node, seen)
     }
 
     /// The same, with `head` (header lines, each ended) in every reply; it
     /// keeps each whole request too.
-    async fn node_serving(status: &'static str, head: &'static str, body: &'static str) -> (Node, std::sync::Arc<std::sync::Mutex<Vec<String>>>, std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>) {
+    async fn node_serving(
+        status: &'static str,
+        head: &'static str,
+        body: &'static str,
+    ) -> (
+        Node,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+    ) {
         node_playing(move |_, _| (status, head.to_string(), body.as_bytes().to_vec())).await
     }
 
@@ -894,7 +1206,11 @@ mod tests {
     /// lines (each ended) and a body.
     pub(crate) async fn node_playing(
         play: impl Fn(&str, &[u8]) -> (&'static str, String, Vec<u8>) + Send + 'static,
-    ) -> (Node, std::sync::Arc<std::sync::Mutex<Vec<String>>>, std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>) {
+    ) -> (
+        Node,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+    ) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -904,7 +1220,9 @@ mod tests {
         let requests = whole.clone();
         tokio::spawn(async move {
             loop {
-                let Ok((mut socket, _)) = listener.accept().await else { return };
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
                 let mut request = Vec::new();
                 let mut buffer = [0u8; 4096];
                 // The head, then as many bytes as it says the body has.
@@ -918,7 +1236,11 @@ mod tests {
                     if let Some(end) = text.find("\r\n\r\n") {
                         let length: usize = text[..end]
                             .lines()
-                            .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap_or(0)))
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse().unwrap_or(0))
+                            })
                             .unwrap_or(0);
                         if request.len() >= end + 4 + length {
                             break;
@@ -936,7 +1258,17 @@ mod tests {
                 let _ = socket.shutdown().await;
             }
         });
-        (Node::new(&format!("http://psibase.localhost:{port}/"), None, None, false).unwrap(), seen, whole)
+        (
+            Node::new(
+                &format!("http://psibase.localhost:{port}/"),
+                None,
+                None,
+                false,
+            )
+            .unwrap(),
+            seen,
+            whole,
+        )
     }
 
     /// A plugin's query goes to the door of its content type on the
@@ -946,23 +1278,50 @@ mod tests {
     #[tokio::test]
     async fn a_query_goes_to_the_door_of_its_content_type_with_the_session() {
         use psibase_client_plugin::host;
-        let (mut node, seen, whole) = node_serving("200 OK", "Psibase-Block: 60\r\nPsibase-Block-Id: ab\r\n", "the answer").await;
+        let (mut node, seen, whole) = node_serving(
+            "200 OK",
+            "Psibase-Block: 60\r\nPsibase-Block-Id: ab\r\n",
+            "the answer",
+        )
+        .await;
         node.token = Some("the-session".into());
         // (A service known to take text: how that is found out is the next tests'.)
         node.doors.set("forum", crate::pql::Door::Text);
         let pql = vec![0xffu8, 0x00, 0xc3, 0x28, 0x80];
-        let text = node.read("forum", host::GRAPHQL, b"{ mine }".to_vec()).await.unwrap();
+        let text = node
+            .read("forum", host::GRAPHQL, b"{ mine }".to_vec())
+            .await
+            .unwrap();
         let compiled = node.read("forum", host::PQL, pql.clone()).await.unwrap();
         let schema = node.read("forum", host::PQL_SCHEMA, vec![]).await.unwrap();
-        assert_eq!(*seen.lock().unwrap(), ["POST /graphql HTTP/1.1", "POST /pql HTTP/1.1", "GET /pql-schema HTTP/1.1"]);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                "POST /graphql HTTP/1.1",
+                "POST /pql HTTP/1.1",
+                "GET /pql-schema HTTP/1.1"
+            ]
+        );
         for answer in [text, compiled, schema] {
-            assert_eq!((answer.body.as_slice(), answer.block.map(|block| (block.number, block.id))), (&b"the answer"[..], Some((60, "ab".to_string()))));
+            assert_eq!(
+                (
+                    answer.body.as_slice(),
+                    answer.block.map(|block| (block.number, block.id))
+                ),
+                (&b"the answer"[..], Some((60, "ab".to_string())))
+            );
         }
         // (A copy: the node keeps what it is asked next under the same lock.)
         let whole = whole.lock().unwrap().clone();
-        let heads: Vec<String> = whole.iter().map(|request| String::from_utf8_lossy(request).to_ascii_lowercase()).collect();
+        let heads: Vec<String> = whole
+            .iter()
+            .map(|request| String::from_utf8_lossy(request).to_ascii_lowercase())
+            .collect();
         for head in &heads {
-            assert!(head.contains("authorization: bearer the-session\r\n"), "{head}");
+            assert!(
+                head.contains("authorization: bearer the-session\r\n"),
+                "{head}"
+            );
             assert!(head.contains("\r\nhost: forum.psibase.localhost"), "{head}");
         }
         assert!(heads[0].contains("content-type: application/graphql\r\n"));
@@ -972,17 +1331,26 @@ mod tests {
         assert!(whole[1].ends_with(&pql));
         // The schema is fetched with no body, and `query` is `read` without the stamp.
         assert!(node.read("forum", host::PQL_SCHEMA, vec![1]).await.is_err());
-        assert_eq!(node.query("forum", host::PQL, pql).await.unwrap(), b"the answer");
+        assert_eq!(
+            node.query("forum", host::PQL, pql).await.unwrap(),
+            b"the answer"
+        );
         assert_eq!(seen.lock().unwrap().len(), 4);
     }
 
     /// The body of a request the test node kept.
     fn body_of(request: &[u8]) -> Vec<u8> {
-        let end = request.windows(4).position(|w| w == b"\r\n\r\n").map_or(request.len(), |at| at + 4);
+        let end = request
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map_or(request.len(), |at| at + 4);
         request[end..].to_vec()
     }
     fn signed_in(request: &[u8]) -> Option<&'static str> {
-        String::from_utf8_lossy(request).to_ascii_lowercase().contains("authorization: bearer alices-session\r\n").then_some("alice")
+        String::from_utf8_lossy(request)
+            .to_ascii_lowercase()
+            .contains("authorization: bearer alices-session\r\n")
+            .then_some("alice")
     }
     const NOT_FOUND: (&str, &str) = ("404 Not Found", "The resource '/pql-schema' was not found");
 
@@ -996,18 +1364,42 @@ mod tests {
         use psibase_client_plugin::host;
         let (mut node, seen, _) = node_playing(|line, request| match line {
             "GET /pql-schema HTTP/1.1" => ("200 OK", String::new(), schema_of_root()),
-            "POST /pql HTTP/1.1" => ("200 OK", "Psibase-Block: 61\r\nPsibase-Block-Id: cd\r\n".to_string(), answer_of_root(signed_in(request), &body_of(request))),
+            "POST /pql HTTP/1.1" => (
+                "200 OK",
+                "Psibase-Block: 61\r\nPsibase-Block-Id: cd\r\n".to_string(),
+                answer_of_root(signed_in(request), &body_of(request)),
+            ),
             _ => ("404 Not Found", String::new(), b"no text door".to_vec()),
         })
         .await;
         let ask = |node: Node, text: &'static str| async move {
-            let answer = node.read("forum", host::GRAPHQL, text.as_bytes().to_vec()).await.unwrap();
-            (serde_json::from_slice::<serde_json::Value>(&answer.body).unwrap(), answer.block.map(|block| block.number))
+            let answer = node
+                .read("forum", host::GRAPHQL, text.as_bytes().to_vec())
+                .await
+                .unwrap();
+            (
+                serde_json::from_slice::<serde_json::Value>(&answer.body).unwrap(),
+                answer.block.map(|block| block.number),
+            )
         };
         // Nobody signed in: the data, and the refusal as a field error beside it.
         let (answer, block) = ask(node.clone(), "{ thing(id: 7) { id big } mine }").await;
-        assert_eq!(answer["data"]["thing"], serde_json::json!({ "id": 7, "big": u64::MAX }));
-        assert_eq!((answer["data"]["mine"].clone(), answer["errors"][0]["message"].as_str(), block), (serde_json::Value::Null, Some("sign in to read this"), Some(61)));
+        assert_eq!(
+            answer["data"]["thing"],
+            serde_json::json!({ "id": 7, "big": u64::MAX })
+        );
+        assert_eq!(
+            (
+                answer["data"]["mine"].clone(),
+                answer["errors"][0]["message"].as_str(),
+                block
+            ),
+            (
+                serde_json::Value::Null,
+                Some("sign in to read this"),
+                Some(61)
+            )
+        );
         // Signed in: the same text, as the session's account. (The schema is not asked for again.)
         node.token = Some("alices-session".into());
         let (answer, _) = ask(node.clone(), "{ mine }").await;
@@ -1015,13 +1407,28 @@ mod tests {
         // A text the schema does not have is sent to the text door; this node has none for the
         // service, so it is said here as a text door says it.
         let (answer, block) = ask(node.clone(), "{ nothing }").await;
-        assert!(answer["errors"][0]["message"].as_str().unwrap().contains("does not meet the service's schema"), "{answer}");
+        assert!(
+            answer["errors"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("does not meet the service's schema"),
+            "{answer}"
+        );
         assert_eq!((answer.get("data"), block), (None, None));
         // A question about the schema: answered here.
         let (answer, _) = ask(node.clone(), "{ __schema { queryType { name } } }").await;
         assert!(answer.get("data").is_some(), "{answer}");
         // (The text that did not compile asked once whether the schema is still the one held.)
-        assert_eq!(*seen.lock().unwrap(), ["GET /pql-schema HTTP/1.1", "POST /pql HTTP/1.1", "POST /pql HTTP/1.1", "GET /pql-schema HTTP/1.1", "POST /graphql HTTP/1.1"]);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                "GET /pql-schema HTTP/1.1",
+                "POST /pql HTTP/1.1",
+                "POST /pql HTTP/1.1",
+                "GET /pql-schema HTTP/1.1",
+                "POST /graphql HTTP/1.1"
+            ]
+        );
     }
 
     /// A published schema is no promise that it holds every field: a
@@ -1036,18 +1443,51 @@ mod tests {
         use psibase_client_plugin::host;
         let (node, seen, whole) = node_playing(|line, request| match line {
             "GET /pql-schema HTTP/1.1" => ("200 OK", String::new(), schema_of_root()),
-            "POST /pql HTTP/1.1" => ("200 OK", String::new(), answer_of_root(signed_in(request), &body_of(request))),
-            "POST /graphql HTTP/1.1" => ("200 OK", "Psibase-Block: 9\r\n".to_string(), br#"{"data":{"nothing":[]}}"#.to_vec()),
+            "POST /pql HTTP/1.1" => (
+                "200 OK",
+                String::new(),
+                answer_of_root(signed_in(request), &body_of(request)),
+            ),
+            "POST /graphql HTTP/1.1" => (
+                "200 OK",
+                "Psibase-Block: 9\r\n".to_string(),
+                br#"{"data":{"nothing":[]}}"#.to_vec(),
+            ),
             _ => ("500 Internal Server Error", String::new(), vec![]),
         })
         .await;
         for _ in 0..2 {
-            let answer = node.read("tokens", host::GRAPHQL, b"{ nothing }".to_vec()).await.unwrap();
-            assert_eq!((answer.body.as_slice(), answer.block.map(|block| block.number)), (&br#"{"data":{"nothing":[]}}"#[..], Some(9)));
-            let answer = node.read("tokens", host::GRAPHQL, br#"{ owner(account: "alice") }"#.to_vec()).await.unwrap();
+            let answer = node
+                .read("tokens", host::GRAPHQL, b"{ nothing }".to_vec())
+                .await
+                .unwrap();
+            assert_eq!(
+                (
+                    answer.body.as_slice(),
+                    answer.block.map(|block| block.number)
+                ),
+                (&br#"{"data":{"nothing":[]}}"#[..], Some(9))
+            );
+            let answer = node
+                .read(
+                    "tokens",
+                    host::GRAPHQL,
+                    br#"{ owner(account: "alice") }"#.to_vec(),
+                )
+                .await
+                .unwrap();
             assert_eq!(answer.body, br#"{"data":{"owner":"alice"}}"#);
         }
-        assert_eq!(*seen.lock().unwrap(), ["GET /pql-schema HTTP/1.1", "POST /graphql HTTP/1.1", "POST /pql HTTP/1.1", "POST /graphql HTTP/1.1", "POST /pql HTTP/1.1"]);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                "GET /pql-schema HTTP/1.1",
+                "POST /graphql HTTP/1.1",
+                "POST /pql HTTP/1.1",
+                "POST /graphql HTTP/1.1",
+                "POST /pql HTTP/1.1"
+            ]
+        );
         assert_eq!(body_of(&whole.lock().unwrap()[1]), b"{ nothing }");
     }
 
@@ -1059,30 +1499,65 @@ mod tests {
         use psibase_client_plugin::host;
         for no_schema in [NOT_FOUND, ("200 OK", "<!doctype html><html></html>")] {
             let (node, seen, whole) = node_playing(move |line, _| match line {
-                "GET /pql-schema HTTP/1.1" => (no_schema.0, String::new(), no_schema.1.as_bytes().to_vec()),
-                "POST /graphql HTTP/1.1" => ("200 OK", "Psibase-Block: 9\r\n".to_string(), br#"{"data":{"old":1}}"#.to_vec()),
+                "GET /pql-schema HTTP/1.1" => {
+                    (no_schema.0, String::new(), no_schema.1.as_bytes().to_vec())
+                }
+                "POST /graphql HTTP/1.1" => (
+                    "200 OK",
+                    "Psibase-Block: 9\r\n".to_string(),
+                    br#"{"data":{"old":1}}"#.to_vec(),
+                ),
                 _ => ("500 Internal Server Error", String::new(), vec![]),
             })
             .await;
             for _ in 0..3 {
-                let answer = node.read("tokens", host::GRAPHQL, b"{ old }".to_vec()).await.unwrap();
-                assert_eq!((answer.body.as_slice(), answer.block.map(|block| block.number)), (&br#"{"data":{"old":1}}"#[..], Some(9)));
+                let answer = node
+                    .read("tokens", host::GRAPHQL, b"{ old }".to_vec())
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    (
+                        answer.body.as_slice(),
+                        answer.block.map(|block| block.number)
+                    ),
+                    (&br#"{"data":{"old":1}}"#[..], Some(9))
+                );
             }
-            assert_eq!(*seen.lock().unwrap(), ["GET /pql-schema HTTP/1.1", "POST /graphql HTTP/1.1", "POST /graphql HTTP/1.1", "POST /graphql HTTP/1.1"]);
+            assert_eq!(
+                *seen.lock().unwrap(),
+                [
+                    "GET /pql-schema HTTP/1.1",
+                    "POST /graphql HTTP/1.1",
+                    "POST /graphql HTTP/1.1",
+                    "POST /graphql HTTP/1.1"
+                ]
+            );
             let whole = whole.lock().unwrap().clone();
             assert_eq!(body_of(&whole[1]), b"{ old }");
-            assert!(String::from_utf8_lossy(&whole[1]).to_ascii_lowercase().contains("content-type: application/graphql\r\n"));
+            assert!(String::from_utf8_lossy(&whole[1])
+                .to_ascii_lowercase()
+                .contains("content-type: application/graphql\r\n"));
             // Another service is another question.
             assert!(node.doors.known("forum").is_none());
         }
         // A node that refuses the question has not answered it: text now, asked again later.
         let (node, seen, _) = node_playing(|line, _| match line {
-            "GET /pql-schema HTTP/1.1" => ("401 Unauthorized", String::new(), br#"{"error":"sign-in required"}"#.to_vec()),
+            "GET /pql-schema HTTP/1.1" => (
+                "401 Unauthorized",
+                String::new(),
+                br#"{"error":"sign-in required"}"#.to_vec(),
+            ),
             _ => ("200 OK", String::new(), br#"{"data":{"old":1}}"#.to_vec()),
         })
         .await;
         for _ in 0..2 {
-            assert_eq!(node.read("accounts", host::GRAPHQL, b"{ old }".to_vec()).await.unwrap().body, br#"{"data":{"old":1}}"#);
+            assert_eq!(
+                node.read("accounts", host::GRAPHQL, b"{ old }".to_vec())
+                    .await
+                    .unwrap()
+                    .body,
+                br#"{"data":{"old":1}}"#
+            );
         }
         assert!(node.doors.known("accounts").is_none());
         assert_eq!(seen.lock().unwrap().len(), 4);
@@ -1098,28 +1573,70 @@ mod tests {
         use psibase_client_plugin::host;
         let (node, seen, _) = node_playing(|line, request| match line {
             "GET /pql-schema HTTP/1.1" => ("200 OK", String::new(), schema_of_upgraded()),
-            _ => ("200 OK", String::new(), answer_of_upgraded(&body_of(request))),
+            _ => (
+                "200 OK",
+                String::new(),
+                answer_of_upgraded(&body_of(request)),
+            ),
         })
         .await;
         // Held from before the upgrade.
-        node.doors.set("forum", crate::pql::Door::Pql(crate::pql::published(&schema_of_root()).unwrap()));
-        let answer = node.read("forum", host::GRAPHQL, b"{ thing(id: 7) { id } }".to_vec()).await.unwrap();
+        node.doors.set(
+            "forum",
+            crate::pql::Door::Pql(crate::pql::published(&schema_of_root()).unwrap()),
+        );
+        let answer = node
+            .read("forum", host::GRAPHQL, b"{ thing(id: 7) { id } }".to_vec())
+            .await
+            .unwrap();
         assert_eq!(answer.body, br#"{"data":{"thing":{"id":7}}}"#);
         // And a text that only the new schema has: the same one more fetch.
-        node.doors.set("forum", crate::pql::Door::Pql(crate::pql::published(&schema_of_root()).unwrap()));
-        let answer = node.read("forum", host::GRAPHQL, b"{ thing(id: 7, more: 1) { id } }".to_vec()).await.unwrap();
+        node.doors.set(
+            "forum",
+            crate::pql::Door::Pql(crate::pql::published(&schema_of_root()).unwrap()),
+        );
+        let answer = node
+            .read(
+                "forum",
+                host::GRAPHQL,
+                b"{ thing(id: 7, more: 1) { id } }".to_vec(),
+            )
+            .await
+            .unwrap();
         assert_eq!(answer.body, br#"{"data":{"thing":{"id":8}}}"#);
-        assert_eq!(*seen.lock().unwrap(), ["POST /pql HTTP/1.1", "GET /pql-schema HTTP/1.1", "POST /pql HTTP/1.1", "GET /pql-schema HTTP/1.1", "POST /pql HTTP/1.1"]);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                "POST /pql HTTP/1.1",
+                "GET /pql-schema HTTP/1.1",
+                "POST /pql HTTP/1.1",
+                "GET /pql-schema HTTP/1.1",
+                "POST /pql HTTP/1.1"
+            ]
+        );
 
         // A service that publishes one schema and answers by another.
         let (node, seen, _) = node_playing(|line, request| match line {
             "GET /pql-schema HTTP/1.1" => ("200 OK", String::new(), schema_of_root()),
-            _ => ("200 OK", String::new(), answer_of_upgraded(&body_of(request))),
+            _ => (
+                "200 OK",
+                String::new(),
+                answer_of_upgraded(&body_of(request)),
+            ),
         })
         .await;
-        let answer = node.read("forum", host::GRAPHQL, b"{ thing(id: 7) { id } }".to_vec()).await.unwrap();
+        let answer = node
+            .read("forum", host::GRAPHQL, b"{ thing(id: 7) { id } }".to_vec())
+            .await
+            .unwrap();
         let answer: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
-        assert!(answer["errors"][0]["message"].as_str().unwrap().contains("other field definitions"), "{answer}");
+        assert!(
+            answer["errors"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("other field definitions"),
+            "{answer}"
+        );
         assert_eq!(seen.lock().unwrap().len(), 2);
     }
 
@@ -1129,16 +1646,27 @@ mod tests {
         let (node, seen) = node_answering("409 Conflict", said).await;
         match node.push(vec![1, 2, 3], Some(70)).await.unwrap() {
             PushAnswer::NotTried(words) => assert_eq!(words, said),
-            PushAnswer::Answered(_) | PushAnswer::Refused(_) => panic!("a 409 is not an answer about the transaction"),
+            PushAnswer::Answered(_) | PushAnswer::Refused(_) => {
+                panic!("a 409 is not an answer about the transaction")
+            }
         }
-        assert_eq!(*seen.lock().unwrap(), ["POST /push_transaction?wait_for=block&after=70 HTTP/1.1"]);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            ["POST /push_transaction?wait_for=block&after=70 HTTP/1.1"]
+        );
     }
 
     #[tokio::test]
     async fn a_push_with_no_block_to_wait_for_names_none_and_a_refusal_stays_a_refusal() {
         // The node's answer for a refusal: status 500, who refused, which
         // action (none here: the expiry is outside any), the words.
-        let said: &'static str = crate::refusal::answer("service", "", "7472616e73616374696f6e206861732065787069726564", "transaction has expired").leak();
+        let said: &'static str = crate::refusal::answer(
+            "service",
+            "",
+            "7472616e73616374696f6e206861732065787069726564",
+            "transaction has expired",
+        )
+        .leak();
         let (node, seen) = node_answering("500 Internal Server Error", said).await;
         match node.push(vec![1, 2, 3], None).await.unwrap() {
             PushAnswer::Refused(refusal) => {
@@ -1147,7 +1675,10 @@ mod tests {
             }
             _ => panic!("a 500 with the node's answer is a refusal"),
         }
-        assert_eq!(*seen.lock().unwrap(), ["POST /push_transaction?wait_for=block HTTP/1.1"]);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            ["POST /push_transaction?wait_for=block HTTP/1.1"]
+        );
     }
 
     // A QUERY WHOSE RUN FAILED is answered by the node with status 500 and
@@ -1162,20 +1693,45 @@ mod tests {
     async fn a_query_whose_run_failed_is_an_error_in_the_refusals_plain_words() {
         for (status, body, said) in [
             // (a) a service's abort, (b) the node's cause with its words
-            ("500 Internal Server Error", SERVE_ABORT, "forum: query refused (500 Internal Server Error): no such thread: 7"),
-            ("500 Internal Server Error", SERVE_TIMED_OUT, "forum: query refused (500 Internal Server Error): transaction timed out"),
+            (
+                "500 Internal Server Error",
+                SERVE_ABORT,
+                "forum: query refused (500 Internal Server Error): no such thread: 7",
+            ),
+            (
+                "500 Internal Server Error",
+                SERVE_TIMED_OUT,
+                "forum: query refused (500 Internal Server Error): transaction timed out",
+            ),
             // (c) an older node: the words as text
-            ("500 Internal Server Error", "no such thread: 7\n", "forum: query refused (500 Internal Server Error): no such thread: 7"),
+            (
+                "500 Internal Server Error",
+                "no such thread: 7\n",
+                "forum: query refused (500 Internal Server Error): no such thread: 7",
+            ),
             // (d) a service's own error: its body as it is
-            ("400 Bad Request", r#"{"errors":[{"message":"no field x"}]}"#, r#"forum: query refused (400 Bad Request): {"errors":[{"message":"no field x"}]}"#),
+            (
+                "400 Bad Request",
+                r#"{"errors":[{"message":"no field x"}]}"#,
+                r#"forum: query refused (400 Bad Request): {"errors":[{"message":"no field x"}]}"#,
+            ),
         ] {
             let (node, _) = node_answering(status, body).await;
-            let error = node.send_query("forum", "application/octet-stream", vec![1]).await.unwrap_err();
+            let error = node
+                .send_query("forum", "application/octet-stream", vec![1])
+                .await
+                .unwrap_err();
             assert_eq!(error.to_string(), said);
         }
         // A subscription's answer is worded by the same function (driver.rs).
-        assert_eq!(query_refused_words(500, SERVE_ABORT.as_bytes()), "no such thread: 7");
-        assert_eq!(query_refused_words(500, "x".repeat(700).as_bytes()).len(), 200);
+        assert_eq!(
+            query_refused_words(500, SERVE_ABORT.as_bytes()),
+            "no such thread: 7"
+        );
+        assert_eq!(
+            query_refused_words(500, "x".repeat(700).as_bytes()).len(),
+            200
+        );
     }
 
     #[tokio::test]
@@ -1185,25 +1741,50 @@ mod tests {
         for body in [LOGIN_FAILED, "Login failed"] {
             let (node, _) = node_answering("500 Internal Server Error", body).await;
             let error = node.login(user, |_| Ok(vec![1])).await.unwrap_err();
-            assert_eq!(error.to_string(), format!("{KEY_REFUSED} (500 Internal Server Error): Login failed"));
+            assert_eq!(
+                error.to_string(),
+                format!("{KEY_REFUSED} (500 Internal Server Error): Login failed")
+            );
         }
         // A login already used is sent again, once; then the words are the error's.
-        let used: &'static str = Box::leak(LOGIN_FAILED.replace("Login failed", "Login already used").replace("4c6f67696e206661696c6564", "00").into_boxed_str());
+        let used: &'static str = Box::leak(
+            LOGIN_FAILED
+                .replace("Login failed", "Login already used")
+                .replace("4c6f67696e206661696c6564", "00")
+                .into_boxed_str(),
+        );
         let (node, seen) = node_answering("500 Internal Server Error", used).await;
         let error = node.login(user, |_| Ok(vec![1])).await.unwrap_err();
-        assert_eq!(error.to_string(), "the network did not sign in (500 Internal Server Error): Login already used");
+        assert_eq!(
+            error.to_string(),
+            "the network did not sign in (500 Internal Server Error): Login already used"
+        );
         assert_eq!(seen.lock().unwrap().len(), 2);
         // The service's own answer under its own status is passed as it is.
         let (node, _) = node_answering("401 Unauthorized", "sign-in required").await;
-        assert_eq!(node.login(user, |_| Ok(vec![1])).await.unwrap_err().to_string(), "the network did not sign in (401 Unauthorized): sign-in required");
+        assert_eq!(
+            node.login(user, |_| Ok(vec![1]))
+                .await
+                .unwrap_err()
+                .to_string(),
+            "the network did not sign in (401 Unauthorized): sign-in required"
+        );
     }
 
     #[tokio::test]
     async fn a_500_that_is_not_json_is_a_refusal_in_the_nodes_words() {
-        let (node, _) = node_answering("500 Internal Server Error", "transaction has expired").await;
+        let (node, _) =
+            node_answering("500 Internal Server Error", "transaction has expired").await;
         match node.push(vec![1, 2, 3], None).await.unwrap() {
             PushAnswer::Refused(refusal) => {
-                assert_eq!((refusal.words().as_str(), refusal.step(), refusal.trx_id.len()), ("transaction has expired", None, 0));
+                assert_eq!(
+                    (
+                        refusal.words().as_str(),
+                        refusal.step(),
+                        refusal.trx_id.len()
+                    ),
+                    ("transaction has expired", None, 0)
+                );
             }
             _ => panic!("a 500 with the node's words is a refusal"),
         }
@@ -1223,12 +1804,19 @@ mod tests {
 
     #[tokio::test]
     async fn a_wait_the_node_ended_itself_is_an_error_in_its_words_and_is_not_pushed_again() {
-        let (node, seen) = node_answering("503 Service Unavailable", r#"{"outcome":"lost","error":"block 70 was not published"}"#).await;
+        let (node, seen) = node_answering(
+            "503 Service Unavailable",
+            r#"{"outcome":"lost","error":"block 70 was not published"}"#,
+        )
+        .await;
         let error = match node.push(vec![1, 2, 3], None).await {
             Err(error) => format!("{error:#}"),
             Ok(_) => panic!("a 503 is an error"),
         };
-        assert!(error.contains("was not published") && !error.contains("refused"), "{error}");
+        assert!(
+            error.contains("was not published") && !error.contains("refused"),
+            "{error}"
+        );
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
 }
@@ -1242,7 +1830,12 @@ mod login_tests {
         assert_eq!(refusal("Login failed"), Refusal::NotTheKey);
         assert_eq!(refusal(r#"{"message":"Login failed"}"#), Refusal::NotTheKey);
         assert_eq!(refusal("Login already used"), Refusal::AlreadyUsed);
-        for other in ["", "Login expired", "service unavailable", "<html>502</html>"] {
+        for other in [
+            "",
+            "Login expired",
+            "service unavailable",
+            "<html>502</html>",
+        ] {
             assert_eq!(refusal(other), Refusal::Other, "{other:?}");
         }
     }
@@ -1252,9 +1845,20 @@ mod login_tests {
         use chrono::TimeZone;
         let user = AccountNumber::from_exact("alice").unwrap();
         let second = chrono::Utc.timestamp_opt(1_800_000_000, 0).unwrap();
-        let at = |ms: i64| login_transaction(user, "net.example", second + chrono::Duration::milliseconds(ms)).unwrap();
+        let at = |ms: i64| {
+            login_transaction(
+                user,
+                "net.example",
+                second + chrono::Duration::milliseconds(ms),
+            )
+            .unwrap()
+        };
         let (first, later) = (at(3), at(4));
-        assert_eq!(psio::to_pssz(&first.tapos.expiration), psio::to_pssz(&later.tapos.expiration), "the same second");
+        assert_eq!(
+            psio::to_pssz(&first.tapos.expiration),
+            psio::to_pssz(&later.tapos.expiration),
+            "the same second"
+        );
         assert_ne!(first.tapos.refBlockSuffix, later.tapos.refBlockSuffix);
         assert_ne!(psio::to_pssz(&first), psio::to_pssz(&later));
         // Made at the same instant it is the same login: what was signed is what is sent.

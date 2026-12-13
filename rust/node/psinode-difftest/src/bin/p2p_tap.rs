@@ -75,7 +75,10 @@ fn main() -> Result<()> {
     let mut deadline = Instant::now() + Duration::from_secs(args.seconds);
     let mut socket = ws::connect_p2p(&args.socket, &args.host, "/p2p")?;
     let mut writer = Writer::new(std::io::BufWriter::new(std::fs::File::create(&args.out)?))?;
-    writer.note(0, &format!("p2p-tap open {} host {}", args.socket.display(), args.host))?;
+    writer.note(
+        0,
+        &format!("p2p-tap open {} host {}", args.socket.display(), args.host),
+    )?;
 
     let init = Message::Init(InitMessage {
         version: PROTOCOL_VERSION,
@@ -106,7 +109,10 @@ fn main() -> Result<()> {
         if now >= deadline {
             break;
         }
-        let message = match ws::read_timeout(&mut socket, (deadline - now).min(Duration::from_millis(200))) {
+        let message = match ws::read_timeout(
+            &mut socket,
+            (deadline - now).min(Duration::from_millis(200)),
+        ) {
             Ok(Some(message)) => message,
             Ok(None) => continue,
             Err(e) => {

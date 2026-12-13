@@ -119,7 +119,10 @@ pub fn validate_rotation_time(s: &str) -> Result<(), LogError> {
         if digits == 0 {
             return None;
         }
-        let value = std::str::from_utf8(&text[..digits]).ok()?.parse::<u32>().ok()?;
+        let value = std::str::from_utf8(&text[..digits])
+            .ok()?
+            .parse::<u32>()
+            .ok()?;
         Some((value, digits))
     }
     fn parse_time(time: &[u8]) -> Result<(), LogError> {
@@ -641,7 +644,12 @@ impl Config {
                 Backend::Console => {}
                 Backend::File(obj) => {
                     if !obj.filename.as_os_str().is_empty() {
-                        file.set(&section, "filename", &path_text(&obj.filename), "The log file pattern")?;
+                        file.set(
+                            &section,
+                            "filename",
+                            &path_text(&obj.filename),
+                            "The log file pattern",
+                        )?;
                     }
                     if !obj.target.as_os_str().is_empty() {
                         file.set(
@@ -660,7 +668,12 @@ impl Config {
                         )?;
                     }
                     if !obj.rotation_time.is_empty() {
-                        file.set(&section, "rotationTime", &obj.rotation_time, "Time when logs are rotated")?;
+                        file.set(
+                            &section,
+                            "rotationTime",
+                            &obj.rotation_time,
+                            "Time when logs are rotated",
+                        )?;
                     }
                     if obj.max_files != UNSET {
                         file.set(
@@ -783,20 +796,44 @@ mod tests {
     fn refused() {
         let root = root();
         let e = |options: &[(&str, &str)]| {
-            Config::from_options(options.iter().copied(), &root).unwrap_err().0
+            Config::from_options(options.iter().copied(), &root)
+                .unwrap_err()
+                .0
         };
-        assert_eq!(e(&[("logger.type", "console")]), "Unknown option: logger.type");
+        assert_eq!(
+            e(&[("logger.type", "console")]),
+            "Unknown option: logger.type"
+        );
         assert_eq!(e(&[("logger.a.filter", "Severity >=")]), "Invalid filter");
         assert_eq!(e(&[("logger.a.format", "{")]), "Invalid formatter");
-        assert_eq!(e(&[("logger.a.type", "local")]), "Missing path for local socket");
+        assert_eq!(
+            e(&[("logger.a.type", "local")]),
+            "Missing path for local socket"
+        );
         assert_eq!(e(&[("logger.a.type", "pipe")]), "Missing command");
-        assert_eq!(e(&[("logger.a.flush", "maybe")]), "Expected a boolean value: maybe");
-        assert_eq!(e(&[("logger.a.maxSize", "1 furlong")]), "Unknown units: furlong");
+        assert_eq!(
+            e(&[("logger.a.flush", "maybe")]),
+            "Expected a boolean value: maybe"
+        );
+        assert_eq!(
+            e(&[("logger.a.maxSize", "1 furlong")]),
+            "Unknown units: furlong"
+        );
         assert_eq!(e(&[("logger.a.maxSize", "big")]), "Expected number");
-        assert_eq!(e(&[("logger.a.maxFiles", "x"), ("logger.a.type", "file")]), "Expected an integer");
-        assert_eq!(e(&[("logger.a.rotationTime", "noon"), ("logger.a.type", "file")]), "invalid time");
+        assert_eq!(
+            e(&[("logger.a.maxFiles", "x"), ("logger.a.type", "file")]),
+            "Expected an integer"
+        );
+        assert_eq!(
+            e(&[("logger.a.rotationTime", "noon"), ("logger.a.type", "file")]),
+            "invalid time"
+        );
         // Options of a console logger are not looked at; nor is its type.
-        assert!(Config::from_options([("logger.a.maxFiles", "x"), ("logger.a.type", "console")], &root).is_ok());
+        assert!(Config::from_options(
+            [("logger.a.maxFiles", "x"), ("logger.a.type", "console")],
+            &root
+        )
+        .is_ok());
         assert!(Config::from_options([("logger.a.type", "carrier-pigeon")], &root).is_ok());
 
         let j = |t: &str| Config::from_json(&json(t), &root).unwrap_err().0;
@@ -806,10 +843,20 @@ mod tests {
         assert_eq!(j(r#"{"a.":{}}"#), "Logger name not allowed: a.");
         assert_eq!(j(r#"{"a":{"type":1}}"#), "Expected string");
         assert_eq!(j(r#"{"a":{"type":"file","flush":"on"}}"#), "Expected Bool");
-        assert_eq!(j(r#"{"a":{"type":"file","maxFiles":1.5}}"#), "Expected an integer");
-        assert_eq!(j(r#"{"a":{"type":"file","maxFiles":-1}}"#), "Expected an integer");
+        assert_eq!(
+            j(r#"{"a":{"type":"file","maxFiles":1.5}}"#),
+            "Expected an integer"
+        );
+        assert_eq!(
+            j(r#"{"a":{"type":"file","maxFiles":-1}}"#),
+            "Expected an integer"
+        );
         assert_eq!(j(r#"{"a":{"type":"pipe"}}"#), "Missing command");
-        assert!(Config::from_json(&json(r#"{"a":{"type":"file","maxFiles":"18446744073709551615"}}"#), &root).is_ok());
+        assert!(Config::from_json(
+            &json(r#"{"a":{"type":"file","maxFiles":"18446744073709551615"}}"#),
+            &root
+        )
+        .is_ok());
     }
 
     #[test]
@@ -830,8 +877,18 @@ mod tests {
     #[test]
     fn rotation_times() {
         for ok in [
-            "00:00:00Z", "T23:59:59Z", "15T12:00:00Z", "06-15T12:00:00Z", "P1D", "P1Y2M3DT4H5M6S", "PT1H",
-            "P2W", "PT30M", "P1M", "R/2025-01-01T00:00:00Z/P1D", "R/2025-01-01T00:00:00Z/PT6H",
+            "00:00:00Z",
+            "T23:59:59Z",
+            "15T12:00:00Z",
+            "06-15T12:00:00Z",
+            "P1D",
+            "P1Y2M3DT4H5M6S",
+            "PT1H",
+            "P2W",
+            "PT30M",
+            "P1M",
+            "R/2025-01-01T00:00:00Z/P1D",
+            "R/2025-01-01T00:00:00Z/PT6H",
             "06x15T12:00:00Z",
         ] {
             assert_eq!(validate_rotation_time(ok), Ok(()), "{ok}");
@@ -866,7 +923,11 @@ mod tests {
         assert_eq!(translate_size("2 KiB").unwrap(), "2048");
         assert_eq!(translate_size("3\tMB").unwrap(), "3000000");
         assert_eq!(translate_size("1EiB").unwrap(), "1152921504606846976");
-        assert_eq!(translate_size("16EiB").unwrap(), "0", "wraps, as in the C++");
+        assert_eq!(
+            translate_size("16EiB").unwrap(),
+            "0",
+            "wraps, as in the C++"
+        );
         assert!(translate_size("1 kb").is_err());
         assert!(translate_size(" 1").is_err());
         assert!(translate_bool("").unwrap());
@@ -900,7 +961,8 @@ mod tests {
 
     #[test]
     fn log_reader() {
-        let config = LogReaderConfig::parse(r#"{"filter":"Severity >= warning","other":1}"#).unwrap();
+        let config =
+            LogReaderConfig::parse(r#"{"filter":"Severity >= warning","other":1}"#).unwrap();
         assert!(config.filter.is_some());
         assert!(LogReaderConfig::parse(r#"{"format":"{"}"#).is_err());
         assert!(LogReaderConfig::parse("{}").unwrap().filter.is_none());

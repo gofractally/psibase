@@ -59,12 +59,7 @@ pub struct NetworkApp {
 /// in a terminal. Which of them a network HAS is asked of the network
 /// (`apps`); one that is not installed is not shown.
 pub const CANDIDATES: &[&str] = &[
-    "ipfs",
-    "favor",
-    "exchange",
-    "contacts",
-    "profiles",
-    "vserver",
+    "ipfs", "favor", "exchange", "contacts", "profiles", "vserver",
     // The network's own terminal page (gofractally/psibase#2439).
     "cli",
 ];
@@ -72,7 +67,11 @@ pub const CANDIDATES: &[&str] = &[
 /// A candidate as the landing page shows it.
 pub fn candidate(app: &str) -> NetworkApp {
     let known = psibase_client_plugin::apps::of(app);
-    NetworkApp { app: app.to_string(), name: known.map_or(app, |a| a.name).to_string(), about: known.map_or("", |a| a.about).to_string() }
+    NetworkApp {
+        app: app.to_string(),
+        name: known.map_or(app, |a| a.name).to_string(),
+        about: known.map_or("", |a| a.about).to_string(),
+    }
 }
 
 interface! {

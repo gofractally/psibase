@@ -10,7 +10,9 @@
 /// `SEQUENCE { SEQUENCE { OBJECT IDENTIFIER … }, BIT STRING }`; the
 /// algorithm and the key material are not examined (C++
 /// `SystemService::AuthSig::SubjectPublicKeyInfo`, the authority).
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::Serde)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::Serde,
+)]
 #[psio(transparent, custom = "SubjectPublicKeyInfo")]
 pub struct SubjectPublicKeyInfo(pub Vec<u8>);
 
@@ -80,10 +82,19 @@ mod pem {
 
     pub fn decode(text: &str) -> Option<Vec<u8>> {
         let text = text.trim_matches(is_space);
-        let text = text.strip_prefix("-----BEGIN ")?.strip_prefix(LABEL)?.strip_prefix("-----")?;
+        let text = text
+            .strip_prefix("-----BEGIN ")?
+            .strip_prefix(LABEL)?
+            .strip_prefix("-----")?;
         let end = text.find('-')?;
-        let body: Vec<u8> = text[..end].bytes().filter(|b| !is_space(*b as char)).collect();
-        let rest = text[end..].strip_prefix("-----END ")?.strip_prefix(LABEL)?.strip_prefix("-----")?;
+        let body: Vec<u8> = text[..end]
+            .bytes()
+            .filter(|b| !is_space(*b as char))
+            .collect();
+        let rest = text[end..]
+            .strip_prefix("-----END ")?
+            .strip_prefix(LABEL)?
+            .strip_prefix("-----")?;
         if !rest.is_empty() || body.len() % 4 != 0 {
             return None;
         }
@@ -178,7 +189,17 @@ impl From<Vec<u8>> for SubjectPublicKeyInfo {
 }
 
 /// A key as a caller supplies it (C++ `SystemService::AuthSig::KeySpec`).
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct KeySpec {
     /// The public key
     pub key: SubjectPublicKeyInfo,
@@ -196,12 +217,26 @@ impl KeySpec {
     /// the owner and the active key, it gives an account that the one key
     /// controls completely.
     pub fn of(key: SubjectPublicKeyInfo) -> Self {
-        KeySpec { key, seq: 0, verifier: None }
+        KeySpec {
+            key,
+            seq: 0,
+            verifier: None,
+        }
     }
 }
 
 /// A key of an account
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct AuthKey {
     /// The service that verifies signatures made with the key. A claim
     /// counts for this key only if it names this service.
@@ -214,7 +249,17 @@ pub struct AuthKey {
 /// An owner key that was replaced without the recovery partner's
 /// confirmation. Until `expires` it may pause the account once and may
 /// freeze it.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct PriorOwnerKey {
     pub verifier: crate::AccountNumber,
     pub key: SubjectPublicKeyInfo,
@@ -226,7 +271,19 @@ pub struct PriorOwnerKey {
 }
 
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::Key, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::Key,
+    psio::JsonText,
+    psio::Serde,
+)]
 #[serde(rename_all = "camelCase")]
 #[psio(custom = "AccountState")]
 pub enum AccountState {
@@ -239,7 +296,19 @@ pub enum AccountState {
 }
 
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::Key, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::Key,
+    psio::JsonText,
+    psio::Serde,
+)]
 #[serde(rename_all = "camelCase")]
 #[psio(custom = "ChangeKind")]
 pub enum ChangeKind {
@@ -250,7 +319,17 @@ pub enum ChangeKind {
 
 /// A change that was requested and has not taken effect. The account is
 /// paused while it is pending.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct PendingChange {
     pub kind: ChangeKind,
     /// ownerKeys: the new keys
@@ -269,7 +348,9 @@ pub struct PendingChange {
 /// `SystemService::AuthSig::AuthRecord`: transitions that are due are not
 /// applied in what is stored; the service's queries report the record as of
 /// the current block.
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde,
+)]
 pub struct AuthRecord {
     pub account: crate::AccountNumber,
     /// Authorizes everything, and is the only key accepted for the actions
@@ -298,7 +379,9 @@ pub struct AuthRecord {
 }
 
 /// Keys proposed for a frozen account by a holder of one of its owner keys
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde,
+)]
 pub struct RecoveryRequest {
     pub account: crate::AccountNumber,
     pub id: u32,

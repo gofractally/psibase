@@ -39,6 +39,15 @@ add_test(
     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_panic/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
 )
 
+# One style for the tree's Rust (rustfmt.toml at the root). Fails when a file
+# is not formatted and names it; needs no build. The script says what it
+# covers and what it leaves alone; `--write` formats.
+add_test(
+    NAME rs-test-fmt
+    COMMAND ${CMAKE_SOURCE_DIR}/tools/check-rustfmt.sh
+)
+set_tests_properties(rs-test-fmt PROPERTIES TIMEOUT 300)
+
 # The chosen tester (PSIBASE_TESTER, the top CMakeLists.txt) and what it needs
 # to find the build's packages.
 set_tests_properties(rs-test-psibase-macros rs-subjective-test rs-test-contract rs-test-contract-2

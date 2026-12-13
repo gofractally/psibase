@@ -33,11 +33,17 @@ pub use bridge_client_api as api;
 pub mod logic;
 mod query;
 
-use api::{events, state, About, ApiHandler, Asked, ChainSeen, Deposit, Sendable, UsedProvider, Holdings, Locked, Progress, Receipt, Received, SendReceipt, Waiting, WrappedToken};
-use relay_client_api as carrier;
+use api::{
+    events, state, About, ApiHandler, Asked, ChainSeen, Deposit, Holdings, Locked, Progress,
+    Receipt, Received, SendReceipt, Sendable, UsedProvider, Waiting, WrappedToken,
+};
 use psibase::AccountNumber;
-use psibase_client_plugin::{self as pcp, envelope, host, interface, kind, table, Connection, Edge, Error, Notify, Page, Remote, Result, Table};
+use psibase_client_plugin::{
+    self as pcp, envelope, host, interface, kind, table, Connection, Edge, Error, Notify, Page,
+    Remote, Result, Table,
+};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+use relay_client_api as carrier;
 use tokens_client_api::TokenInfo;
 
 /// A transfer the user sent from this chain, on this device.
@@ -62,7 +68,10 @@ pub struct Sent {
     /// network that page said delivered it there.
     pub by: Option<String>,
 }
-table!(Sent, persistent, (String, u64), |row| (row.to_chain.clone(), row.seq));
+table!(Sent, persistent, (String, u64), |row| (
+    row.to_chain.clone(),
+    row.seq
+));
 
 /// A transfer the user was given a link to, until it was received or
 /// forgotten.
@@ -74,7 +83,10 @@ pub struct Given {
     /// The transfer's body, as the link carried it; empty: it did not.
     pub body: Vec<u8>,
 }
-table!(Given, persistent, (String, u64), |row| (row.from_chain.clone(), row.seq));
+table!(Given, persistent, (String, u64), |row| (
+    row.from_chain.clone(),
+    row.seq
+));
 
 /// A provider this device has sent to: the host the person saw and went
 /// on with, and the chain it was for.
@@ -97,10 +109,18 @@ table!(Site, persistent, String, |row| row.site.clone());
 /// A provider's host as it is kept: lower case, no scheme, no path.
 fn provider_of(text: &str) -> Result<String> {
     let host = text.trim().to_lowercase();
-    let fine = !host.is_empty() && host.len() <= 253 && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':')) && !host.starts_with('.') && !host.ends_with('.');
+    let fine = !host.is_empty()
+        && host.len() <= 253
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+        && !host.starts_with('.')
+        && !host.ends_with('.');
     match fine {
         true => Ok(host),
-        false => Err(Error::new("a network's address is a host's name, as in closed.localhost or example.org:8443")),
+        false => Err(Error::new(
+            "a network's address is a host's name, as in closed.localhost or example.org:8443",
+        )),
     }
 }
 
@@ -157,10 +177,17 @@ interface! {
 /// the relay app's own default is the one the bridge has declared, and
 /// the bridge declares none until it first sends or receives.
 async fn chain_seen(chain: &str) -> Result<ChainSeen> {
-    let mut seen = ChainSeen { chain: chain.to_string(), ..ChainSeen::default() };
+    let mut seen = ChainSeen {
+        chain: chain.to_string(),
+        ..ChainSeen::default()
+    };
     let channel = query::channel(chain).await?;
     let said = match &channel {
-        Some(channel) => the_carrier().described(id_bytes(chain), Some(channel.to_vec())).await,
+        Some(channel) => {
+            the_carrier()
+                .described(id_bytes(chain), Some(channel.to_vec()))
+                .await
+        }
         None => Err(Error::new(NO_CHANNEL)),
     };
     match said {
@@ -174,7 +201,10 @@ async fn chain_seen(chain: &str) -> Result<ChainSeen> {
         // that one): its sentence, and the provider read alone.
         Err(error) => {
             seen.problem = error.text().to_string();
-            seen.provider = the_carrier().provider(id_bytes(chain)).await.unwrap_or_default();
+            seen.provider = the_carrier()
+                .provider(id_bytes(chain))
+                .await
+                .unwrap_or_default();
         }
     }
     Ok(seen)
@@ -189,7 +219,9 @@ fn the_wallet() -> wallet::Proxy<Remote> {
 /// holds a chain's id as hex text; what is not an id goes as no bytes,
 /// which the relay app refuses.)
 fn id_bytes(hex: &str) -> Vec<u8> {
-    logic::chain_id(hex).map(|id| id.to_vec()).unwrap_or_default()
+    logic::chain_id(hex)
+        .map(|id| id.to_vec())
+        .unwrap_or_default()
 }
 
 fn the_carrier() -> carrier::api::Proxy<Remote> {
@@ -227,7 +259,10 @@ async fn known_networks() -> Result<Vec<query::NetworkRow>> {
         }
     }
     rows.truncate(MAX_ASKED);
-    let asked: Vec<(String, Option<String>)> = rows.iter().map(|row| (logic::hex(&row.chain), Some(logic::hex(&row.channel)))).collect();
+    let asked: Vec<(String, Option<String>)> = rows
+        .iter()
+        .map(|row| (logic::hex(&row.chain), Some(logic::hex(&row.channel))))
+        .collect();
     let counted = query::networks(&asked).await?;
     Ok(rows
         .into_iter()
@@ -260,7 +295,8 @@ fn signed_in() -> Result<AccountNumber> {
     if user.is_empty() {
         return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
     }
-    AccountNumber::from_exact(&user).map_err(|_| Error::new(format!("{user} is not an account's name")))
+    AccountNumber::from_exact(&user)
+        .map_err(|_| Error::new(format!("{user} is not an account's name")))
 }
 
 /// The app's own view asks: anybody may look, signed in or not.
@@ -293,7 +329,6 @@ fn chain_of(text: &str) -> Result<[u8; 32]> {
     logic::chain_id(text).ok_or_else(|| Error::new("a chain is named by its id: 64 hex digits"))
 }
 
-
 fn decimal(units: u64, precision: u8) -> String {
     tokens_core::decimal::format(units, precision)
 }
@@ -315,7 +350,10 @@ async fn shown(token: u32, units: u64) -> Result<(String, String)> {
 }
 
 fn receipt_of(applied: &host::Applied) -> (String, u32) {
-    (applied.id.clone(), applied.block.as_ref().map_or(0, |block| block.number))
+    (
+        applied.id.clone(),
+        applied.block.as_ref().map_or(0, |block| block.number),
+    )
 }
 
 /// One transfer the user sent: whether this chain was told it was voided
@@ -344,11 +382,19 @@ async fn progress(row: &Sent) -> Result<Progress> {
     }
     if let Some(channel) = query::channel(&row.to_chain).await? {
         if let Some(void) = query::void_of(&channel, row.seq).await? {
-            progress.state = if void.refunded { state::TAKEN_BACK } else { state::CAN_TAKE_BACK }.to_string();
+            progress.state = if void.refunded {
+                state::TAKEN_BACK
+            } else {
+                state::CAN_TAKE_BACK
+            }
+            .to_string();
             return Ok(progress);
         }
     }
-    match the_carrier().carried(id_bytes(&chain), id_bytes(&row.to_chain), row.seq).await {
+    match the_carrier()
+        .carried(id_bytes(&chain), id_bytes(&row.to_chain), row.seq)
+        .await
+    {
         // Asked on the sending chain: sent, or not. No more is known here.
         Ok(carried) => progress.state = carried.state,
         Err(error) => {
@@ -364,7 +410,9 @@ async fn progress(row: &Sent) -> Result<Progress> {
 /// has. (Where it does not, the amount in the token's smallest unit.)
 fn first_arrival(body: &[u8], units: u64) -> String {
     match bridge_core::payload::unpack(body) {
-        Some(bridge_core::BridgePayload::Lock(lock)) if lock.precision <= 18 => decimal(units, lock.precision),
+        Some(bridge_core::BridgePayload::Lock(lock)) if lock.precision <= 18 => {
+            decimal(units, lock.precision)
+        }
         _ => units.to_string(),
     }
 }
@@ -375,7 +423,9 @@ fn first_arrival(body: &[u8], units: u64) -> String {
 fn first_name(body: &[u8]) -> String {
     const UNNAMED: &str = "unnamed token";
     match bridge_core::payload::unpack(body) {
-        Some(bridge_core::BridgePayload::Lock(lock)) => bridge_core::payload::name_text(&lock.name).unwrap_or_else(|| UNNAMED.to_string()),
+        Some(bridge_core::BridgePayload::Lock(lock)) => {
+            bridge_core::payload::name_text(&lock.name).unwrap_or_else(|| UNNAMED.to_string())
+        }
         _ => UNNAMED.to_string(),
     }
 }
@@ -387,7 +437,10 @@ fn first_name(body: &[u8]) -> String {
 /// network that came back (it may have been on several).
 async fn take_memo(token: u32) -> String {
     let name = match query::home(token).await {
-        Ok(Some(home)) => chain_seen(&logic::hex(&home.chain)).await.map(|seen| seen.name).unwrap_or_default(),
+        Ok(Some(home)) => chain_seen(&logic::hex(&home.chain))
+            .await
+            .map(|seen| seen.name)
+            .unwrap_or_default(),
         _ => String::new(),
     };
     logic::take_memo(&name)
@@ -397,18 +450,29 @@ async fn take_memo(token: u32) -> String {
 /// RECEIVE, however the proof is had. `proof` None: the relay app's
 /// plugin fetches it from the sending chain's provider. Some: the bytes
 /// the sending chain's page handed over, attached as given.
-async fn receive_with(from_chain: String, seq: u64, body: String, proof: Option<Vec<u8>>) -> Result<Received> {
+async fn receive_with(
+    from_chain: String,
+    seq: u64,
+    body: String,
+    proof: Option<Vec<u8>>,
+) -> Result<Received> {
     let user = mine()?;
 
     let from = chain_of(&from_chain)?;
     if from == here()? {
-        return Err(Error::new("that is this chain: a transfer arrives from another chain"));
+        return Err(Error::new(
+            "that is this chain: a transfer arrives from another chain",
+        ));
     }
     let from_chain = logic::hex(&from);
     let given = (from_chain.clone(), seq);
     let mut body = body_given(&body)?;
     if body.is_empty() {
-        body = Table::<Given>::new().get(&given).await?.map(|row| row.body).unwrap_or_default();
+        body = Table::<Given>::new()
+            .get(&given)
+            .await?
+            .map(|row| row.body)
+            .unwrap_or_default();
     }
 
     // WHAT THE RELAY APP SAYS OF IT, before anything is opened. On
@@ -416,7 +480,10 @@ async fn receive_with(from_chain: String, seq: u64, body: String, proof: Option<
     // provider of the sending chain, how far it is and who sent it.
     // (With the proof in hand nobody outside need be reachable: where the
     // relay app cannot say how far it is, the proof decides.)
-    let carried = match the_carrier().carried(id_bytes(&from_chain), here()?.to_vec(), seq).await {
+    let carried = match the_carrier()
+        .carried(id_bytes(&from_chain), here()?.to_vec(), seq)
+        .await
+    {
         Ok(carried) => carried,
         Err(_) if proof.is_some() => carrier::Carried::default(),
         Err(error) => return Err(error),
@@ -452,7 +519,11 @@ async fn receive_with(from_chain: String, seq: u64, body: String, proof: Option<
     let tx = host::open_transaction().await?;
     let asked = match proof {
         Some(proof) => the_carrier().prove_from(tx.handle(), proof, None).await,
-        None => the_carrier().prove_into(tx.handle(), id_bytes(&from_chain), seq, None).await,
+        None => {
+            the_carrier()
+                .prove_into(tx.handle(), id_bytes(&from_chain), seq, None)
+                .await
+        }
     };
     let answer = match asked {
         Ok(answer) => answer,
@@ -461,10 +532,15 @@ async fn receive_with(from_chain: String, seq: u64, body: String, proof: Option<
             // (The relay app's own kinds of failure are not ones the
             // plugin library reads out of a failure: the kind is the
             // text's first word.)
-            return Err(match error.text().starts_with(&format!("{}: ", carrier::failure::NO_CHANNEL)) {
-                true => Error::new(NO_CHANNEL),
-                false => error,
-            });
+            return Err(
+                match error
+                    .text()
+                    .starts_with(&format!("{}: ", carrier::failure::NO_CHANNEL))
+                {
+                    true => Error::new(NO_CHANNEL),
+                    false => error,
+                },
+            );
         }
     };
     match answer.state.as_str() {
@@ -479,10 +555,17 @@ async fn receive_with(from_chain: String, seq: u64, body: String, proof: Option<
         state::READY => {}
         other => {
             tx.drop().await?;
-            return Err(Error::new(format!("The relay app cannot prove that transfer now: it says it is “{other}”.")));
+            return Err(Error::new(format!(
+                "The relay app cannot prove that transfer now: it says it is “{other}”."
+            )));
         }
     }
-    let Some(proven) = logic::proven(&answer.channel, answer.checkpoint.as_deref(), &answer.events, &answer.record) else {
+    let Some(proven) = logic::proven(
+        &answer.channel,
+        answer.checkpoint.as_deref(),
+        &answer.events,
+        &answer.record,
+    ) else {
         tx.drop().await?;
         return Err(Error::new("the relay app's answer is not a proof's claims"));
     };
@@ -504,7 +587,9 @@ async fn receive_with(from_chain: String, seq: u64, body: String, proof: Option<
             false => NO_LINK_TO_RECEIVE.to_string(),
         })
     } else if psibase::sha256(&body) != record.bodyHash {
-        Some("This link is not that transfer's: it may be the link of another transfer.".to_string())
+        Some(
+            "This link is not that transfer's: it may be the link of another transfer.".to_string(),
+        )
     } else {
         None
     };
@@ -564,7 +649,13 @@ async fn receive_with(from_chain: String, seq: u64, body: String, proof: Option<
         None => (first_name(&body), first_arrival(&body, units)),
     };
     if said.receiver != user.to_string() {
-        return Ok(Received { text: format!("Received: {amount} {name} is waiting for {}, who takes it into their balance.", said.receiver), taken: false });
+        return Ok(Received {
+            text: format!(
+                "Received: {amount} {name} is waiting for {}, who takes it into their balance.",
+                said.receiver
+            ),
+            taken: false,
+        });
     }
     // RECEIVED INTO WHAT THE BRIDGE HOLDS FOR THEM. Into the balance is
     // `take`: the wallet asks about that, which is its own press.
@@ -575,7 +666,8 @@ fn body_given(text: &str) -> Result<Vec<u8>> {
     if text.trim().is_empty() {
         return Ok(Vec::new());
     }
-    logic::body_of(text).ok_or_else(|| Error::new("that is not a transfer's body: copy the whole link"))
+    logic::body_of(text)
+        .ok_or_else(|| Error::new("that is not a transfer's body: copy the whole link"))
 }
 
 const NO_CHANNEL: &str = "This chain does not accept transfers from that chain: its producers have endorsed no channel for it.";
@@ -587,16 +679,29 @@ const NO_LINK_TO_RECEIVE: &str = "This page does not have that transfer's link, 
 async fn waiting_of(from_chain: &str, seq: u64, body: Vec<u8>) -> Result<Waiting> {
     let from = chain_of(from_chain)?;
     if from == here()? {
-        return Err(Error::new("that is this chain: a transfer arrives from another chain"));
+        return Err(Error::new(
+            "that is this chain: a transfer arrives from another chain",
+        ));
     }
     let from_chain = logic::hex(&from);
-    let kept = Table::<Given>::new().get(&(from_chain.clone(), seq)).await?;
+    let kept = Table::<Given>::new()
+        .get(&(from_chain.clone(), seq))
+        .await?;
     let body = match (&kept, body.is_empty()) {
         (Some(row), true) => row.body.clone(),
         _ => body,
     };
-    let mut waiting = Waiting { from_chain: from_chain.clone(), seq, kept: kept.is_some(), has_body: !body.is_empty(), ..Waiting::default() };
-    match the_carrier().carried(id_bytes(&from_chain), here()?.to_vec(), seq).await {
+    let mut waiting = Waiting {
+        from_chain: from_chain.clone(),
+        seq,
+        kept: kept.is_some(),
+        has_body: !body.is_empty(),
+        ..Waiting::default()
+    };
+    match the_carrier()
+        .carried(id_bytes(&from_chain), here()?.to_vec(), seq)
+        .await
+    {
         Ok(carried) => waiting.state = carried.state,
         Err(error) => {
             waiting.state = state::UNKNOWN.to_string();
@@ -624,7 +729,8 @@ async fn waiting_of(from_chain: &str, seq: u64, body: Vec<u8>) -> Result<Waiting
 }
 
 const EXPIRED: &str = "It was not received in time and has expired here. It can be voided now; its sender then takes it back on the chain it was sent from.";
-const LOST: &str = "It was not received in time, and the time in which it could be voided has passed too.";
+const LOST: &str =
+    "It was not received in time, and the time in which it could be voided has passed too.";
 
 // The bridge service's words for what `receive` would do (`judged`).
 const WOULD_RECEIVE: &str = "received";
@@ -643,10 +749,17 @@ const WOULD_NOT_HEAR: &str = "no-channel";
 /// 2. The movement home: the wallet asks each time.
 ///
 /// False: declined in the wallet.
-async fn into_balance(token: u32, units: u64, user: AccountNumber) -> Result<Option<host::Applied>> {
+async fn into_balance(
+    token: u32,
+    units: u64,
+    user: AccountNumber,
+) -> Result<Option<host::Applied>> {
     let back = api::back_to_take(token);
     let accepting = host::open_transaction().await?;
-    match the_wallet().accept_into(accepting.handle(), token, back.clone()).await {
+    match the_wallet()
+        .accept_into(accepting.handle(), token, back.clone())
+        .await
+    {
         Ok(said) if said == tokens_client_api::accepting::ADDED => {
             accepting.submit().await?;
         }
@@ -661,8 +774,17 @@ async fn into_balance(token: u32, units: u64, user: AccountNumber) -> Result<Opt
         }
     }
     let tx = host::open_transaction().await?;
-    let from = tokens_client_api::Address { trustee: logic::BRIDGE.to_string(), beneficiary: user.to_string(), kind: api::KIND_DEPOSIT, ..Default::default() };
-    let to = tokens_client_api::Address { trustee: user.to_string(), beneficiary: user.to_string(), ..Default::default() };
+    let from = tokens_client_api::Address {
+        trustee: logic::BRIDGE.to_string(),
+        beneficiary: user.to_string(),
+        kind: api::KIND_DEPOSIT,
+        ..Default::default()
+    };
+    let to = tokens_client_api::Address {
+        trustee: user.to_string(),
+        beneficiary: user.to_string(),
+        ..Default::default()
+    };
     let amount = match the_wallet().to_decimal(token, units).await {
         Ok(amount) => amount,
         Err(error) => {
@@ -670,7 +792,19 @@ async fn into_balance(token: u32, units: u64, user: AccountNumber) -> Result<Opt
             return Err(error);
         }
     };
-    match the_wallet().request_payment(tx.handle(), token, amount, from, to, take_memo(token).await, None, back).await {
+    match the_wallet()
+        .request_payment(
+            tx.handle(),
+            token,
+            amount,
+            from,
+            to,
+            take_memo(token).await,
+            None,
+            back,
+        )
+        .await
+    {
         Ok(true) => Ok(Some(tx.submit().await?)),
         Ok(false) => {
             tx.drop().await?;
@@ -688,7 +822,12 @@ async fn into_balance(token: u32, units: u64, user: AccountNumber) -> Result<Opt
 /// of its number and its body's hash. The one whose rebuilt notice has
 /// that hash; none: it is not of a transfer this device sent.
 async fn notice_of(chain: &str, body_hash: &[u8; 32]) -> Result<Option<(Sent, Vec<u8>)>> {
-    for row in Table::<Sent>::new().range(Page::first(pcp::page::MAX_PAGE)).await?.nodes().filter(|row| row.to_chain == chain && !row.body.is_empty()) {
+    for row in Table::<Sent>::new()
+        .range(Page::first(pcp::page::MAX_PAGE))
+        .await?
+        .nodes()
+        .filter(|row| row.to_chain == chain && !row.body.is_empty())
+    {
         let notice = logic::notice_body(row.seq, &row.body);
         if psibase::sha256(&notice) == *body_hash {
             return Ok(Some((row.clone(), notice)));
@@ -700,31 +839,35 @@ async fn notice_of(chain: &str, body_hash: &[u8; 32]) -> Result<Option<(Sent, Ve
 /// TAKE BACK: the bridge's refund alone, into what the bridge holds for
 /// the person; `take` then brings it into the balance.
 async fn take_back_now(to_chain: String, seq: u64) -> Result<Receipt> {
-        mine()?;
-        let to_chain = logic::hex(&chain_of(&to_chain)?);
-        let Some(row) = Table::<Sent>::new().get(&(to_chain.clone(), seq)).await? else {
-            return Err(Error::new(format!("no transfer number {seq} to that chain was sent from this device")));
-        };
-        if row.body.is_empty() {
-            return Err(Error::new("This device does not have that transfer's link, and it is taken back only with it."));
-        }
-        let Some(channel) = query::channel(&to_chain).await? else {
-            return Err(Error::new(NO_CHANNEL));
-        };
-        match query::void_of(&channel, seq).await? {
+    mine()?;
+    let to_chain = logic::hex(&chain_of(&to_chain)?);
+    let Some(row) = Table::<Sent>::new().get(&(to_chain.clone(), seq)).await? else {
+        return Err(Error::new(format!(
+            "no transfer number {seq} to that chain was sent from this device"
+        )));
+    };
+    if row.body.is_empty() {
+        return Err(Error::new(
+            "This device does not have that transfer's link, and it is taken back only with it.",
+        ));
+    }
+    let Some(channel) = query::channel(&to_chain).await? else {
+        return Err(Error::new(NO_CHANNEL));
+    };
+    match query::void_of(&channel, seq).await? {
             None => return Err(Error::new("That transfer cannot be taken back yet: it has not been voided on the other chain, or this chain has not been told. Until it expires it can still be received there.")),
             Some(void) if void.refunded => return Err(Error::new("that transfer was taken back already")),
             Some(_) => {}
         }
-        // ONE transaction: the bridge's refund.
-        let tx = host::open_transaction().await?;
-        let action = logic::refund(&channel, seq, &row.body);
-        tx.add(action.method, action.data).await?;
-        let applied = tx.submit().await?;
-        let (id, block) = receipt_of(&applied);
-        let (name, amount) = shown(row.token, row.units).await?;
-        emit().transfers_changed();
-        Ok(Receipt {
+    // ONE transaction: the bridge's refund.
+    let tx = host::open_transaction().await?;
+    let action = logic::refund(&channel, seq, &row.body);
+    tx.add(action.method, action.data).await?;
+    let applied = tx.submit().await?;
+    let (id, block) = receipt_of(&applied);
+    let (name, amount) = shown(row.token, row.units).await?;
+    emit().transfers_changed();
+    Ok(Receipt {
             id,
             block,
             text: format!("Given back: {amount} {name} is held for you by the bridge. Take it into your balance under “Received, not yet in your balance”."),
@@ -747,20 +890,37 @@ impl ApiHandler for Bridge {
         if !pcp::card::for_this_caller() {
             return Err(Error::new("a card is for the landing page"));
         }
-        let mut card = pcp::card::Card { title: "Bridge".to_string(), ..Default::default() };
+        let mut card = pcp::card::Card {
+            title: "Bridge".to_string(),
+            ..Default::default()
+        };
         if host::user().is_empty() {
-            card.lines.push("Sign in to send a token to another chain".to_string());
+            card.lines
+                .push("Sign in to send a token to another chain".to_string());
             return Ok(card);
         }
-        card.lines.push("Send a token to another chain, and receive what was sent to you".to_string());
-        let given = Table::<Given>::new().range(Page::first(pcp::page::MAX_PAGE)).await?.edges.len();
+        card.lines
+            .push("Send a token to another chain, and receive what was sent to you".to_string());
+        let given = Table::<Given>::new()
+            .range(Page::first(pcp::page::MAX_PAGE))
+            .await?
+            .edges
+            .len();
         if given > 0 {
             card.notice = format!("{given} waiting for you");
         }
         Ok(card)
     }
 
-    async fn send(&self, token: String, amount: String, to_chain: String, receiver: String, days: u16, from: api::PaidFrom) -> Result<SendReceipt> {
+    async fn send(
+        &self,
+        token: String,
+        amount: String,
+        to_chain: String,
+        receiver: String,
+        days: u16,
+        from: api::PaidFrom,
+    ) -> Result<SendReceipt> {
         let user = mine()?;
         let here_id = here()?;
         // What can be told without asking anybody.
@@ -773,8 +933,20 @@ impl ApiHandler for Bridge {
         let to = chain_of(&to_chain)?;
         let to_chain = logic::hex(&to);
         let receiver_name = receiver.trim().to_lowercase();
-        let receiver = AccountNumber::from_exact(&receiver_name).map(|account| account.value).unwrap_or(0);
-        let mut sending = logic::Sending { units: 1, here: here_id, to_chain: to, receiver, days, home: None, unrecallable: true, uncancellable: true, endorsed: true };
+        let receiver = AccountNumber::from_exact(&receiver_name)
+            .map(|account| account.value)
+            .unwrap_or(0);
+        let mut sending = logic::Sending {
+            units: 1,
+            here: here_id,
+            to_chain: to,
+            receiver,
+            days,
+            home: None,
+            unrecallable: true,
+            uncancellable: true,
+            endorsed: true,
+        };
         if let Some(why) = logic::refuse_send(&sending) {
             return Err(Error::new(why));
         }
@@ -782,7 +954,9 @@ impl ApiHandler for Bridge {
         let Some(info) = the_wallet().find_token(token.trim().to_string()).await? else {
             return Err(Error::new(format!("there is no token {}", token.trim())));
         };
-        sending.units = the_wallet().to_units(info.id, amount.trim().to_string()).await?;
+        sending.units = the_wallet()
+            .to_units(info.id, amount.trim().to_string())
+            .await?;
         // What the bridge's service knows of the token and of that chain.
         let facts = query::send_facts(info.id, &to_chain).await?;
         sending.home = facts.home.as_ref().map(|home| home.chain);
@@ -802,7 +976,15 @@ impl ApiHandler for Bridge {
         // their deposit, WHICH THE WALLET IS ASKED FOR and adds itself if
         // its rules allow; the bridge's `send`.
         let tx = host::open_transaction().await?;
-        let ours = logic::send_actions(user, info.id, units, &to, AccountNumber::new(receiver), days, wrapped || facts.opened);
+        let ours = logic::send_actions(
+            user,
+            info.id,
+            units,
+            &to,
+            AccountNumber::new(receiver),
+            days,
+            wrapped || facts.opened,
+        );
         for action in ours {
             if action.service == logic::BRIDGE {
                 tx.add(action.method, action.data).await?;
@@ -812,25 +994,54 @@ impl ApiHandler for Bridge {
             // for them. With it, a proposal for a standing permission of
             // the same size, which the user is free to refuse or change.
             let asked = decimal(units, info.precision);
-            let into = tokens_client_api::Address { trustee: logic::BRIDGE.to_string(), beneficiary: user.to_string(), kind: api::KIND_DEPOSIT, ..Default::default() };
+            let into = tokens_client_api::Address {
+                trustee: logic::BRIDGE.to_string(),
+                beneficiary: user.to_string(),
+                kind: api::KIND_DEPOSIT,
+                ..Default::default()
+            };
             // WHERE IT IS PAID FROM: the user's own balance (all empty), or
             // the place of theirs the view named. What the bridge already
             // holds for them to send is there already: nothing is moved,
             // and the wallet is not asked.
             let paid_from = match from.trustee.trim() {
                 "" => tokens_client_api::Address::default(),
-                trustee => tokens_client_api::Address { trustee: trustee.to_lowercase(), beneficiary: user.to_string(), kind: from.kind, tag: from.tag.trim().to_lowercase(), name: String::new() },
+                trustee => tokens_client_api::Address {
+                    trustee: trustee.to_lowercase(),
+                    beneficiary: user.to_string(),
+                    kind: from.kind,
+                    tag: from.tag.trim().to_lowercase(),
+                    name: String::new(),
+                },
             };
             if paid_from == into {
                 continue;
             }
-            let proposal = tokens_client_api::Limits { each: asked.clone(), total: asked.clone(), days: PROPOSED_DAYS };
-            let answer = the_wallet().request_payment(tx.handle(), info.id, asked, paid_from, into, logic::memo::TO_SEND.to_string(), Some(proposal), BACK_TO_SEND.to_string()).await;
+            let proposal = tokens_client_api::Limits {
+                each: asked.clone(),
+                total: asked.clone(),
+                days: PROPOSED_DAYS,
+            };
+            let answer = the_wallet()
+                .request_payment(
+                    tx.handle(),
+                    info.id,
+                    asked,
+                    paid_from,
+                    into,
+                    logic::memo::TO_SEND.to_string(),
+                    Some(proposal),
+                    BACK_TO_SEND.to_string(),
+                )
+                .await;
             match answer {
                 Ok(true) => {}
                 Ok(false) => {
                     tx.drop().await?;
-                    return Err(Error::of(kind::DECLINED, "You declined it in your wallet. Nothing was sent."));
+                    return Err(Error::of(
+                        kind::DECLINED,
+                        "You declined it in your wallet. Nothing was sent.",
+                    ));
                 }
                 // `needs-user` with the request's id, or any other failure
                 // of the wallet's: as the wallet said it, kind and all.
@@ -854,21 +1065,54 @@ impl ApiHandler for Bridge {
         let mut found = None;
         match query::sent_by(&user.to_string(), NEWEST_SENT).await {
             Ok(rows) => {
-                for row in rows.into_iter().filter(|row| row.to_chain == to_chain && row.token == info.id && row.units == units && row.receiver == receiver_name) {
-                    if Table::<Sent>::new().get(&(to_chain.clone(), row.seq)).await?.is_none() {
+                for row in rows.into_iter().filter(|row| {
+                    row.to_chain == to_chain
+                        && row.token == info.id
+                        && row.units == units
+                        && row.receiver == receiver_name
+                }) {
+                    if Table::<Sent>::new()
+                        .get(&(to_chain.clone(), row.seq))
+                        .await?
+                        .is_none()
+                    {
                         found = Some((row.seq, row.body));
                         break;
                     }
                 }
             }
-            Err(error) => pcp::log(&format!("bridge: the number of the transfer just sent was not read: {error}")),
+            Err(error) => pcp::log(&format!(
+                "bridge: the number of the transfer just sent was not read: {error}"
+            )),
         }
-        let mut receipt = SendReceipt { id, block, seq: found.as_ref().map(|(seq, _)| *seq), ..SendReceipt::default() };
+        let mut receipt = SendReceipt {
+            id,
+            block,
+            seq: found.as_ref().map(|(seq, _)| *seq),
+            ..SendReceipt::default()
+        };
         match found {
             Some((seq, body)) => {
                 receipt.link = logic::link(&here_hex()?, seq, &body);
-                Table::<Sent>::new().put(&Sent { to_chain, seq, token: info.id, units, receiver: receiver_name, locked: !wrapped, sent_at: pcp::now_ms() / 1000, body, days, arrived: None, by: None }).await?;
-                text.push_str(&format!(" It is on its way, as number {seq}, and can be received there for {days} {}.", if days == 1 { "day" } else { "days" }));
+                Table::<Sent>::new()
+                    .put(&Sent {
+                        to_chain,
+                        seq,
+                        token: info.id,
+                        units,
+                        receiver: receiver_name,
+                        locked: !wrapped,
+                        sent_at: pcp::now_ms() / 1000,
+                        body,
+                        days,
+                        arrived: None,
+                        by: None,
+                    })
+                    .await?;
+                text.push_str(&format!(
+                    " It is on its way, as number {seq}, and can be received there for {days} {}.",
+                    if days == 1 { "day" } else { "days" }
+                ));
                 if !receipt.link.ends_with('=') {
                     text.push_str(" Keep the link: it is what the transfer is received with.");
                 }
@@ -885,9 +1129,16 @@ impl ApiHandler for Bridge {
         let rows = Table::<Sent>::new().range(page).await?;
         let mut edges = Vec::with_capacity(rows.edges.len());
         for edge in rows.edges {
-            edges.push(Edge { node: progress(&edge.node).await?, cursor: edge.cursor });
+            edges.push(Edge {
+                node: progress(&edge.node).await?,
+                cursor: edge.cursor,
+            });
         }
-        Ok(Connection { edges, page_info: rows.page_info, block: 0 })
+        Ok(Connection {
+            edges,
+            page_info: rows.page_info,
+            block: 0,
+        })
     }
 
     async fn status(&self, to_chain: String, seq: u64) -> Result<Progress> {
@@ -895,7 +1146,9 @@ impl ApiHandler for Bridge {
         let to_chain = logic::hex(&chain_of(&to_chain)?);
         match Table::<Sent>::new().get(&(to_chain.clone(), seq)).await? {
             Some(row) => progress(&row).await,
-            None => Err(Error::new(format!("no transfer number {seq} to that chain was sent from this device"))),
+            None => Err(Error::new(format!(
+                "no transfer number {seq} to that chain was sent from this device"
+            ))),
         }
     }
 
@@ -923,10 +1176,23 @@ impl ApiHandler for Bridge {
             Some(row) if !row.body.is_empty() || body.is_empty() => {}
             Some(row) => table.put(&Given { body, ..row }).await?,
             None => {
-                if table.range(Page::first(pcp::page::MAX_PAGE)).await?.edges.len() >= api::MAX_LINKS {
+                if table
+                    .range(Page::first(pcp::page::MAX_PAGE))
+                    .await?
+                    .edges
+                    .len()
+                    >= api::MAX_LINKS
+                {
                     return Err(Error::new(format!("{} transfers are kept here, and that is the most: receive or forget one first", api::MAX_LINKS)));
                 }
-                table.put(&Given { from_chain: key.0, seq, added_at: pcp::now_ms() / 1000, body }).await?;
+                table
+                    .put(&Given {
+                        from_chain: key.0,
+                        seq,
+                        added_at: pcp::now_ms() / 1000,
+                        body,
+                    })
+                    .await?;
                 waiting.kept = true;
                 emit().transfers_changed();
             }
@@ -947,16 +1213,29 @@ impl ApiHandler for Bridge {
         let rows = Table::<Given>::new().range(page).await?;
         let mut edges = Vec::with_capacity(rows.edges.len());
         for edge in rows.edges {
-            edges.push(Edge { node: waiting_of(&edge.node.from_chain, edge.node.seq, Vec::new()).await?, cursor: edge.cursor });
+            edges.push(Edge {
+                node: waiting_of(&edge.node.from_chain, edge.node.seq, Vec::new()).await?,
+                cursor: edge.cursor,
+            });
         }
-        Ok(Connection { edges, page_info: rows.page_info, block: 0 })
+        Ok(Connection {
+            edges,
+            page_info: rows.page_info,
+            block: 0,
+        })
     }
 
     async fn receive(&self, from_chain: String, seq: u64, body: String) -> Result<Received> {
         receive_with(from_chain, seq, body, None).await
     }
 
-    async fn receive_given(&self, from_chain: String, seq: u64, body: String, proof: Vec<u8>) -> Result<Received> {
+    async fn receive_given(
+        &self,
+        from_chain: String,
+        seq: u64,
+        body: String,
+        proof: Vec<u8>,
+    ) -> Result<Received> {
         // (BYTES, as the sending network's plugin gave them: nothing here turns a proof into text.)
         if proof.is_empty() || proof.len() > logic::MOST_PROOF {
             return Err(Error::new("what was handed over is not a transfer's proof"));
@@ -967,7 +1246,9 @@ impl ApiHandler for Bridge {
     async fn follows(&self, from_chain: String) -> Result<u32> {
         own()?;
         let from = logic::hex(&chain_of(&from_chain)?);
-        query::follows(&from).await?.ok_or_else(|| Error::new(NO_CHANNEL))
+        query::follows(&from)
+            .await?
+            .ok_or_else(|| Error::new(NO_CHANNEL))
     }
 
     async fn export(&self, to_chain: String, seq: u64, changes: u32) -> Result<Vec<u8>> {
@@ -975,14 +1256,18 @@ impl ApiHandler for Bridge {
         let to = logic::hex(&chain_of(&to_chain)?);
         // The relay app's plugin on this chain: the message with its
         // whole proof. Its failures are the answer, unchanged.
-        the_carrier().export_proof(id_bytes(&to), seq, changes).await
+        the_carrier()
+            .export_proof(id_bytes(&to), seq, changes)
+            .await
     }
 
     async fn void(&self, from_chain: String, seq: u64) -> Result<()> {
         mine()?;
         let from = chain_of(&from_chain)?;
         if from == here()? {
-            return Err(Error::new("that is this chain: a transfer arrives from another chain"));
+            return Err(Error::new(
+                "that is this chain: a transfer arrives from another chain",
+            ));
         }
         // Relay's own action, in relay's own transaction: its plugin's.
         the_carrier().void(from.to_vec(), seq).await?;
@@ -999,7 +1284,9 @@ impl ApiHandler for Bridge {
         mine()?;
         // Kept by the relay app's plugin, for this app's pages: it is
         // the relay app that asks the other chain.
-        the_carrier().set_provider(chain_of(&chain)?.to_vec(), root.trim().to_string()).await?;
+        the_carrier()
+            .set_provider(chain_of(&chain)?.to_vec(), root.trim().to_string())
+            .await?;
         emit().transfers_changed();
         Ok(())
     }
@@ -1007,7 +1294,9 @@ impl ApiHandler for Bridge {
     async fn sendable(&self) -> Result<Vec<Sendable>> {
         mine()?;
         // The wallet's own answer: no second source of balances.
-        let held = the_wallet().balances_of_user(Page::first(pcp::page::MAX_PAGE)).await?;
+        let held = the_wallet()
+            .balances_of_user(Page::first(pcp::page::MAX_PAGE))
+            .await?;
         let mut tokens = Vec::new();
         for line in held.nodes().take(MAX_ASKED) {
             // Where the wallet says it can be paid from: the balance, the
@@ -1017,10 +1306,20 @@ impl ApiHandler for Bridge {
                 .await?
                 .into_iter()
                 .map(|source| {
-                    let ours = source.from.trustee == logic::BRIDGE && source.from.kind == api::KIND_DEPOSIT && source.from.tag.is_empty();
+                    let ours = source.from.trustee == logic::BRIDGE
+                        && source.from.kind == api::KIND_DEPOSIT
+                        && source.from.tag.is_empty();
                     api::Source {
-                        what: if ours { "bridge".to_string() } else { source.what },
-                        from: api::PaidFrom { trustee: source.from.trustee, kind: source.from.kind, tag: source.from.tag },
+                        what: if ours {
+                            "bridge".to_string()
+                        } else {
+                            source.what
+                        },
+                        from: api::PaidFrom {
+                            trustee: source.from.trustee,
+                            kind: source.from.kind,
+                            tag: source.from.tag,
+                        },
                         name: source.name,
                         amount: source.amount,
                         whole_only: source.whole_only,
@@ -1032,7 +1331,9 @@ impl ApiHandler for Bridge {
             if nothing(&line.balance) && sources.iter().all(|source| nothing(&source.amount)) {
                 continue;
             }
-            let Some(info) = the_wallet().token(line.token_id).await? else { continue };
+            let Some(info) = the_wallet().token(line.token_id).await? else {
+                continue;
+            };
             let home = query::home(line.token_id).await?;
             let why = match (&home, info.unrecallable, info.uncancellable) {
                 (Some(_), _, _) | (None, true, true) => String::new(),
@@ -1075,14 +1376,24 @@ impl ApiHandler for Bridge {
         let Some(info) = the_wallet().find_token(token.trim().to_string()).await? else {
             return Err(Error::new(format!("there is no token {}", token.trim())));
         };
-        let units = the_wallet().to_units(info.id, amount.trim().to_string()).await?;
+        let units = the_wallet()
+            .to_units(info.id, amount.trim().to_string())
+            .await?;
         if units == 0 {
             return Err(Error::new(bridge_core::Error::ZeroAmount.message()));
         }
         // As the service builds it (`bridge_core::send`): a wrapped token
         // goes home as a Return; a token of this chain leaves as a Lock.
         let payload = match query::home(info.id).await? {
-            Some(home) => bridge_core::BridgePayload::Return(bridge_core::Return { token: bridge_core::TokenRef { home: home.chain, token: home.home_token }, amount: units, receiver: to.value, sender: Some(user.value) }),
+            Some(home) => bridge_core::BridgePayload::Return(bridge_core::Return {
+                token: bridge_core::TokenRef {
+                    home: home.chain,
+                    token: home.home_token,
+                },
+                amount: units,
+                receiver: to.value,
+                sender: Some(user.value),
+            }),
             None => {
                 if !info.unrecallable {
                     return Err(Error::new(bridge_core::Error::Recallable.message()));
@@ -1090,15 +1401,29 @@ impl ApiHandler for Bridge {
                 if !info.uncancellable {
                     return Err(Error::new(bridge_core::Error::Cancellable.message()));
                 }
-                let most = tokens_core::decimal::parse(&info.max_issued, info.precision).ok_or_else(|| Error::new("the token's maximum could not be read"))?;
+                let most = tokens_core::decimal::parse(&info.max_issued, info.precision)
+                    .ok_or_else(|| Error::new("the token's maximum could not be read"))?;
                 {
                     // (As the service fills them: the token's name here and its issuer, read by the bridge itself.)
                     let (name, issuer) = query::named(info.id).await?;
-                    bridge_core::BridgePayload::Lock(bridge_core::Lock { token: bridge_core::TokenRef { home: here()?, token: info.id }, precision: info.precision, maxIssued: most, amount: units, receiver: to.value, name: bridge_core::payload::name_bytes(&name), issuer, sender: Some(user.value) })
+                    bridge_core::BridgePayload::Lock(bridge_core::Lock {
+                        token: bridge_core::TokenRef {
+                            home: here()?,
+                            token: info.id,
+                        },
+                        precision: info.precision,
+                        maxIssued: most,
+                        amount: units,
+                        receiver: to.value,
+                        name: bridge_core::payload::name_bytes(&name),
+                        issuer,
+                        sender: Some(user.value),
+                    })
                 }
             }
         };
-        let body = bridge_core::payload::pack(&payload).ok_or_else(|| Error::new(bridge_core::Error::PayloadTooLong.message()))?;
+        let body = bridge_core::payload::pack(&payload)
+            .ok_or_else(|| Error::new(bridge_core::Error::PayloadTooLong.message()))?;
         Ok(logic::body_text(&body))
     }
 
@@ -1106,7 +1431,9 @@ impl ApiHandler for Bridge {
         own()?;
         let from = chain_of(&from_chain)?;
         if from == here()? {
-            return Err(Error::new("that is this chain: a transfer arrives from another chain"));
+            return Err(Error::new(
+                "that is this chain: a transfer arrives from another chain",
+            ));
         }
         let from_chain = logic::hex(&from);
         let body = body_given(&body)?;
@@ -1136,7 +1463,9 @@ impl ApiHandler for Bridge {
             token_name,
             amount,
             receiver: judged.said.receiver.clone(),
-            sender: sender.map(|s| AccountNumber::new(s).to_string()).unwrap_or_default(),
+            sender: sender
+                .map(|s| AccountNumber::new(s).to_string())
+                .unwrap_or_default(),
             from: chain_seen(&from_chain).await?,
             here: here_hex()?,
         })
@@ -1147,7 +1476,15 @@ impl ApiHandler for Bridge {
         if host::user().is_empty() {
             return Ok(Vec::new());
         }
-        Ok(Table::<Used>::new().range(Page::first(pcp::page::MAX_PAGE)).await?.nodes().map(|row| UsedProvider { provider: row.provider.clone(), chain: row.chain.clone() }).collect())
+        Ok(Table::<Used>::new()
+            .range(Page::first(pcp::page::MAX_PAGE))
+            .await?
+            .nodes()
+            .map(|row| UsedProvider {
+                provider: row.provider.clone(),
+                chain: row.chain.clone(),
+            })
+            .collect())
     }
 
     async fn use_provider(&self, provider: String, chain: String) -> Result<()> {
@@ -1158,12 +1495,22 @@ impl ApiHandler for Bridge {
             // A provider is one chain's, for good on this device.
             return match kept.chain == chain {
                 true => Ok(()),
-                false => Err(Error::new(format!("{provider} was used for another chain before: it is not used for this one"))),
+                false => Err(Error::new(format!(
+                    "{provider} was used for another chain before: it is not used for this one"
+                ))),
             };
         }
         // Where that chain is reached, for the relay app too.
-        the_carrier().set_provider(id_bytes(&chain), provider.clone()).await?;
-        Table::<Used>::new().put(&Used { provider, chain, since: pcp::now_ms() / 1000 }).await?;
+        the_carrier()
+            .set_provider(id_bytes(&chain), provider.clone())
+            .await?;
+        Table::<Used>::new()
+            .put(&Used {
+                provider,
+                chain,
+                since: pcp::now_ms() / 1000,
+            })
+            .await?;
         emit().transfers_changed();
         Ok(())
     }
@@ -1173,12 +1520,20 @@ impl ApiHandler for Bridge {
         let to_chain = logic::hex(&chain_of(&to_chain)?);
         let table = Table::<Sent>::new();
         let Some(row) = table.get(&(to_chain, seq)).await? else {
-            return Err(Error::new(format!("no transfer number {seq} to that network was sent from this device")));
+            return Err(Error::new(format!(
+                "no transfer number {seq} to that network was sent from this device"
+            )));
         };
         // (Another page's word: kept only where it reads as an account's name.)
         let by = Some(by).filter(|by| logic::is_account_name(by));
         if row.arrived != Some(true) || (by.is_some() && row.by != by) {
-            table.put(&Sent { arrived: Some(true), by: by.or(row.by.clone()), ..row }).await?;
+            table
+                .put(&Sent {
+                    arrived: Some(true),
+                    by: by.or(row.by.clone()),
+                    ..row
+                })
+                .await?;
             emit().transfers_changed();
         }
         Ok(())
@@ -1192,16 +1547,30 @@ impl ApiHandler for Bridge {
             None => {
                 // The network says which chain it is. Its word is used
                 // for nothing but to find what THIS chain has of it.
-                let request = host::OutsideRequest { method: "POST".to_string(), path: "/graphql".to_string(), content_type: "application/graphql".to_string(), body: b"query { chainId }".to_vec() };
+                let request = host::OutsideRequest {
+                    method: "POST".to_string(),
+                    path: "/graphql".to_string(),
+                    content_type: "application/graphql".to_string(),
+                    body: b"query { chainId }".to_vec(),
+                };
                 let at = format!("relay.{provider}");
                 let answer = host::outside(at.clone(), request).await?;
-                let said = (answer.status == 200).then(|| serde_json::from_slice::<serde_json::Value>(&answer.body).ok()).flatten();
-                let id = said.as_ref().and_then(|json| json["data"]["chainId"].as_str()).and_then(logic::chain_id);
+                let said = (answer.status == 200)
+                    .then(|| serde_json::from_slice::<serde_json::Value>(&answer.body).ok())
+                    .flatten();
+                let id = said
+                    .as_ref()
+                    .and_then(|json| json["data"]["chainId"].as_str())
+                    .and_then(logic::chain_id);
                 let Some(id) = id else {
-                    return Err(Error::new(format!("{provider} did not say which network it is: check the address")));
+                    return Err(Error::new(format!(
+                        "{provider} did not say which network it is: check the address"
+                    )));
                 };
                 if id == here()? {
-                    return Err(Error::new(format!("{provider} is this network: a transfer goes to another")));
+                    return Err(Error::new(format!(
+                        "{provider} is this network: a transfer goes to another"
+                    )));
                 }
                 let chain = logic::hex(&id);
                 if query::channel(&chain).await?.is_none() {
@@ -1215,16 +1584,30 @@ impl ApiHandler for Bridge {
         Ok(seen)
     }
 
-    async fn send_to(&self, token: String, amount: String, to: String, days: u16, from: api::PaidFrom) -> Result<SendReceipt> {
+    async fn send_to(
+        &self,
+        token: String,
+        amount: String,
+        to: String,
+        days: u16,
+        from: api::PaidFrom,
+    ) -> Result<SendReceipt> {
         mine()?;
         let (receiver, network) = match to.trim().split_once('@') {
-            Some((receiver, network)) if !receiver.trim().is_empty() && !network.contains('@') => (receiver.trim().to_lowercase(), provider_of(network)?),
-            _ => return Err(Error::new("write who receives it as name@network, as in bob@closed.localhost")),
+            Some((receiver, network)) if !receiver.trim().is_empty() && !network.contains('@') => {
+                (receiver.trim().to_lowercase(), provider_of(network)?)
+            }
+            _ => {
+                return Err(Error::new(
+                    "write who receives it as name@network, as in bob@closed.localhost",
+                ))
+            }
         };
         let Some(kept) = Table::<Used>::new().get(&network).await? else {
             return Err(Error::of(api::NOT_MET, format!("You have not sent to {network} before. Look at it first (meet {network}), then send.")));
         };
-        self.send(token, amount, kept.chain, receiver, days, from).await
+        self.send(token, amount, kept.chain, receiver, days, from)
+            .await
     }
 
     async fn known_site(&self, site: String) -> Result<bool> {
@@ -1237,7 +1620,12 @@ impl ApiHandler for Bridge {
 
     async fn know_site(&self, site: String) -> Result<()> {
         mine()?;
-        Table::<Site>::new().put(&Site { site: site_of(&site)?, since: pcp::now_ms() / 1000 }).await?;
+        Table::<Site>::new()
+            .put(&Site {
+                site: site_of(&site)?,
+                since: pcp::now_ms() / 1000,
+            })
+            .await?;
         Ok(())
     }
 
@@ -1248,7 +1636,9 @@ impl ApiHandler for Bridge {
             return Err(Error::new(NO_CHANNEL));
         };
         // Relay's own action, in relay's own transaction: its plugin's.
-        the_carrier().set_name(id_bytes(&chain), Some(channel.to_vec())).await?;
+        the_carrier()
+            .set_name(id_bytes(&chain), Some(channel.to_vec()))
+            .await?;
         emit().transfers_changed();
         Ok(())
     }
@@ -1268,7 +1658,14 @@ impl ApiHandler for Bridge {
         let Some(info) = the_wallet().find_token(named).await? else {
             return Ok(About::default());
         };
-        let mut about = About { exists: true, token: info.id, token_name: name_of(&info), unrecallable: info.unrecallable, unfreezable: info.unfreezable, ..About::default() };
+        let mut about = About {
+            exists: true,
+            token: info.id,
+            token_name: name_of(&info),
+            unrecallable: info.unrecallable,
+            unfreezable: info.unfreezable,
+            ..About::default()
+        };
         if let Some(home) = query::home(info.id).await? {
             about.bridged = true;
             about.home = chain_seen(&logic::hex(&home.chain)).await?;
@@ -1288,7 +1685,10 @@ impl ApiHandler for Bridge {
         let mut networks = Vec::new();
         for row in known_networks().await? {
             // Where this device reaches it: the relay app's record (set when the person entered it).
-            let provider = the_carrier().provider(id_bytes(&row.chain)).await.unwrap_or_default();
+            let provider = the_carrier()
+                .provider(id_bytes(&row.chain))
+                .await
+                .unwrap_or_default();
             let same_name = row.same_name;
             let mut tokens = Vec::with_capacity(row.tokens.len());
             let (mut sent, mut received) = (0u64, 0u64);
@@ -1300,7 +1700,10 @@ impl ApiHandler for Bridge {
                 };
                 let amount = |units: u128| logic::decimal_wide(units, places);
                 let of_today = |pair: (u64, u128)| if token.day == today { pair } else { (0, 0) };
-                let (sent_today, received_today) = (of_today(token.sent_that_day), of_today(token.received_that_day));
+                let (sent_today, received_today) = (
+                    of_today(token.sent_that_day),
+                    of_today(token.received_that_day),
+                );
                 sent += token.sent.0;
                 received += token.received.0;
                 tokens.push(api::NetworkToken {
@@ -1347,11 +1750,18 @@ impl ApiHandler for Bridge {
         // THE RELAY APP'S TO FETCH AND TO CHECK (its plugin's `logo`): from this network's own store, else from that network through
         // the host's `outside` call, so only where the person has that host on their list; the image must hash to what
         // the network's name proof says. Nothing is kept here.
-        let Some(row) = known_networks().await?.into_iter().find(|row| row.chain == chain) else {
+        let Some(row) = known_networks()
+            .await?
+            .into_iter()
+            .find(|row| row.chain == chain)
+        else {
             return Ok(api::Logo::default());
         };
         let logo = the_carrier().logo(id_bytes(&row.channel)).await?;
-        Ok(api::Logo { image: logo.image, content_type: logo.content_type })
+        Ok(api::Logo {
+            image: logo.image,
+            content_type: logo.content_type,
+        })
     }
 
     async fn relay_to(&self, address: String, chain: String, back: String) -> Result<api::RelayTo> {
@@ -1360,12 +1770,19 @@ impl ApiHandler for Bridge {
         // (Which network the address is, as its own window said: the relay app then reads it here and asks nobody
         // outside. Nothing binds an address to a network on this one; what is kept is this device's, for the bridge.)
         if !chain.is_empty() {
-            the_carrier().set_provider(id_bytes(&logic::hex(&chain_of(&chain)?)), address.clone()).await?;
+            the_carrier()
+                .set_provider(id_bytes(&logic::hex(&chain_of(&chain)?)), address.clone())
+                .await?;
         }
         // THE RELAY APP'S TO ANSWER, AND TO MAKE: where it has no connection its plugin asks for its own page and
         // this ends with its `needs-user`, passed on as it is. The bridge adds nothing and opens no transaction.
         let network = the_carrier().need(address, back).await?;
-        Ok(api::RelayTo { chain: logic::hex(&network.chain), name: network.name, usable: logic::link_status(network.endorsed, network.any_one_producer) != api::link::PROPOSED })
+        Ok(api::RelayTo {
+            chain: logic::hex(&network.chain),
+            name: network.name,
+            usable: logic::link_status(network.endorsed, network.any_one_producer)
+                != api::link::PROPOSED,
+        })
     }
 
     async fn chains(&self) -> Result<Vec<ChainSeen>> {
@@ -1374,12 +1791,20 @@ impl ApiHandler for Bridge {
             return Ok(Vec::new());
         }
         let mut ids: Vec<String> = Vec::new();
-        for row in Table::<Sent>::new().range(Page::first(pcp::page::MAX_PAGE)).await?.nodes() {
+        for row in Table::<Sent>::new()
+            .range(Page::first(pcp::page::MAX_PAGE))
+            .await?
+            .nodes()
+        {
             if !ids.contains(&row.to_chain) {
                 ids.push(row.to_chain.clone());
             }
         }
-        for row in Table::<Given>::new().range(Page::first(pcp::page::MAX_PAGE)).await?.nodes() {
+        for row in Table::<Given>::new()
+            .range(Page::first(pcp::page::MAX_PAGE))
+            .await?
+            .nodes()
+        {
             if !ids.contains(&row.from_chain) {
                 ids.push(row.from_chain.clone());
             }
@@ -1399,26 +1824,44 @@ impl ApiHandler for Bridge {
         let mut deposits = Vec::new();
         for (token, _wrapped, units) in query::all_deposits(&user.to_string()).await? {
             let (token_name, amount) = shown(token, units).await?;
-            deposits.push(Deposit { token, token_name, amount, units });
+            deposits.push(Deposit {
+                token,
+                token_name,
+                amount,
+                units,
+            });
         }
         Ok(deposits)
     }
 
     async fn take(&self, token: u32) -> Result<Receipt> {
         let user = mine()?;
-        let units = query::deposits(&user.to_string(), &[token]).await?.first().copied().unwrap_or(0);
+        let units = query::deposits(&user.to_string(), &[token])
+            .await?
+            .first()
+            .copied()
+            .unwrap_or(0);
         let wrapped = query::home(token).await?.is_some();
         if units == 0 {
             let (name, _) = shown(token, 0).await?;
-            return Err(Error::new(format!("nothing of {name} waits in your deposit")));
+            return Err(Error::new(format!(
+                "nothing of {name} waits in your deposit"
+            )));
         }
         let Some(applied) = into_balance(token, units, user).await? else {
-            return Err(Error::of(kind::DECLINED, "You declined it in your wallet. It stays held for you by the bridge."));
+            return Err(Error::of(
+                kind::DECLINED,
+                "You declined it in your wallet. It stays held for you by the bridge.",
+            ));
         };
         let (id, block) = receipt_of(&applied);
         let (name, amount) = shown(token, units).await?;
         emit().transfers_changed();
-        Ok(Receipt { id, block, text: format!("{amount} {name} is in your balance.") })
+        Ok(Receipt {
+            id,
+            block,
+            text: format!("{amount} {name} is in your balance."),
+        })
     }
 
     async fn holdings(&self) -> Result<Holdings> {
@@ -1426,7 +1869,12 @@ impl ApiHandler for Bridge {
         let mut holdings = Holdings::default();
         for wrapped in query::wrapped_tokens().await? {
             let (token_name, _) = shown(wrapped.token, 0).await?;
-            holdings.wrapped.push(WrappedToken { token: wrapped.token, token_name, home_chain: logic::hex(&wrapped.chain), home_token: wrapped.home_token });
+            holdings.wrapped.push(WrappedToken {
+                token: wrapped.token,
+                token_name,
+                home_chain: logic::hex(&wrapped.chain),
+                home_token: wrapped.home_token,
+            });
         }
         if host::user().is_empty() {
             return Ok(holdings);
@@ -1434,7 +1882,12 @@ impl ApiHandler for Bridge {
         // What is locked: asked for the tokens and chains this account
         // sent to from this device. The bridge lists no vaults.
         let mut asked: Vec<(u32, String)> = Vec::new();
-        for row in Table::<Sent>::new().range(Page::first(pcp::page::MAX_PAGE)).await?.nodes().filter(|row| row.locked) {
+        for row in Table::<Sent>::new()
+            .range(Page::first(pcp::page::MAX_PAGE))
+            .await?
+            .nodes()
+            .filter(|row| row.locked)
+        {
             if !asked.contains(&(row.token, row.to_chain.clone())) {
                 asked.push((row.token, row.to_chain.clone()));
             }
@@ -1443,7 +1896,13 @@ impl ApiHandler for Bridge {
         let held = query::vaults(&asked).await?;
         for ((token, chain), units) in asked.into_iter().zip(held) {
             let (token_name, amount) = shown(token, units).await?;
-            holdings.locked.push(Locked { token, token_name, chain, amount, units });
+            holdings.locked.push(Locked {
+                token,
+                token_name,
+                chain,
+                amount,
+                units,
+            });
         }
         Ok(holdings)
     }
@@ -1451,9 +1910,19 @@ impl ApiHandler for Bridge {
     async fn locked(&self, token: u32, chain: String) -> Result<Locked> {
         own()?;
         let chain = logic::hex(&chain_of(&chain)?);
-        let units = query::vaults(&[(token, chain.clone())]).await?.first().copied().unwrap_or(0);
+        let units = query::vaults(&[(token, chain.clone())])
+            .await?
+            .first()
+            .copied()
+            .unwrap_or(0);
         let (token_name, amount) = shown(token, units).await?;
-        Ok(Locked { token, token_name, chain, amount, units })
+        Ok(Locked {
+            token,
+            token_name,
+            chain,
+            amount,
+            units,
+        })
     }
 }
 

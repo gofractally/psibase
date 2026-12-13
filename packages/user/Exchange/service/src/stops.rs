@@ -636,7 +636,15 @@ pub fn execute(
             native::put_loan(g);
             let c = mul(g.units, g.collateral_unit);
             let d = mul(g.units, g.face_unit);
-            crate::outbox::liquidated(m.id, g.long, g.price, c, d, g.original_surplus, g.original_units);
+            crate::outbox::liquidated(
+                m.id,
+                g.long,
+                g.price,
+                c,
+                d,
+                g.original_surplus,
+                g.original_units,
+            );
             crate::candles::record(m.id, g.long, c, d + g.original_surplus, native::now());
         }
     }
@@ -673,11 +681,26 @@ pub fn execute(
                     native::priority(pool.sell_base, pool.trigger),
                 ));
                 StopPoolTable::read_write().put(&pool).unwrap();
-                crate::outbox::stop_batch(m.id, pool.id, id, p.totals[side], p.output[side], refund);
+                crate::outbox::stop_batch(
+                    m.id,
+                    pool.id,
+                    id,
+                    p.totals[side],
+                    p.output[side],
+                    refund,
+                );
             }
         }
         if p.used[side] > 0 {
-            crate::outbox::stop_traded(m.id, side == 0, p.used[side], p.output[side], id, p.margin_first, p.work);
+            crate::outbox::stop_traded(
+                m.id,
+                side == 0,
+                p.used[side],
+                p.output[side],
+                id,
+                p.margin_first,
+                p.work,
+            );
             crate::candles::record(m.id, side == 0, p.used[side], p.output[side], native::now());
         }
     }

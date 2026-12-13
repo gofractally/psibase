@@ -65,7 +65,8 @@ pub fn is_block_data_of(log_ids: &BTreeSet<Checksum256>, key: &[u8], value: &[u8
 /// Only neighbours can be held to this: a header carries the id of the
 /// block before it and nothing of the blocks further back, and the
 /// headers given are not every block (gofractally/psibase#2502).
-pub const HEADER_DOES_NOT_LINK: &str = "a header of the snapshot does not link to the block after it: block ";
+pub const HEADER_DOES_NOT_LINK: &str =
+    "a header of the snapshot does not link to the block after it: block ";
 
 /// The block of a header given with a snapshot is its header and nothing
 /// else: `transactions` and `subjectiveData` the empty list, `proofHash`
@@ -314,7 +315,11 @@ impl SnapshotLoader {
     /// A part of the node's own database: no part of it is a part of a
     /// snapshot (nothing signed covers it). Said with the words of the
     /// loader of a snapshot file, of the first row of the part.
-    fn refuse_own_rows<'a>(db: u32, low: &[u8], mut rows: impl Iterator<Item = (&'a [u8], &'a [u8])>) -> Result<()> {
+    fn refuse_own_rows<'a>(
+        db: u32,
+        low: &[u8],
+        mut rows: impl Iterator<Item = (&'a [u8], &'a [u8])>,
+    ) -> Result<()> {
         if db == DbId::NativeSubjective as u32 {
             let key = rows.next().map_or(low, |(key, _)| key);
             let hex: String = key.iter().map(|b| format!("{b:02X}")).collect();
@@ -342,7 +347,10 @@ impl SnapshotLoader {
         if !ranges.add(low, high) {
             return Err(Error::msg("Snapshot parts overlap"));
         }
-        let database = Database::new(system_context.shared_database.clone(), self.revision.clone());
+        let database = Database::new(
+            system_context.shared_database.clone(),
+            self.revision.clone(),
+        );
         let _session = database.start_write(writer.clone())?;
         for (key, value) in rows {
             database.kv_put_raw(db, key, value)?;
@@ -358,7 +366,10 @@ impl SnapshotLoader {
         // or all of it. What is missing shows in the checksum.)
         self.service_keys.complete()
             && self.native_keys.complete()
-            && self.events_keys.iter().all(|keys| keys.ranges.is_empty() || keys.complete())
+            && self
+                .events_keys
+                .iter()
+                .all(|keys| keys.ranges.is_empty() || keys.complete())
     }
 }
 
@@ -433,7 +444,10 @@ impl SnapshotSender {
                         found = Some((key.to_vec(), value.to_vec()));
                         Ok(false)
                     })?;
-                } else if let Some(row) = self.database.kv_greater_equal_raw(db, &self.current_key, 0)? {
+                } else if let Some(row) =
+                    self.database
+                        .kv_greater_equal_raw(db, &self.current_key, 0)?
+                {
                     found = Some((row.key, row.value));
                 }
                 if let Some((key, value)) = found {
@@ -460,12 +474,18 @@ impl SnapshotSender {
 impl BlockHeaderState {
     /// C++ `BlockHeaderState(SystemContext*, SnapshotLoader&&)`: the state
     /// of the block a snapshot holds.
-    fn from_snapshot(system_context: &SystemContext, loader: &SnapshotLoader) -> Result<BlockHeaderState> {
+    fn from_snapshot(
+        system_context: &SystemContext,
+        loader: &SnapshotLoader,
+    ) -> Result<BlockHeaderState> {
         let validator = loader
             .validator
             .as_ref()
             .ok_or_else(|| Error::msg("the snapshot has no validator"))?;
-        let db = Database::new(system_context.shared_database.clone(), loader.revision.clone());
+        let db = Database::new(
+            system_context.shared_database.clone(),
+            loader.revision.clone(),
+        );
         let _session = db.start_read()?;
         let head = read_status(&db)?.and_then(|status| status.head);
         let Some(info) = head else {
@@ -476,7 +496,11 @@ impl BlockHeaderState {
             revision: Some(loader.revision.clone()),
             producers: validator.producers.clone(),
             next_producers: validator.next_producers.clone(),
-            next_producers_block_num: validator.state.next.as_ref().map_or(0, |next| next.blockNum),
+            next_producers_block_num: validator
+                .state
+                .next
+                .as_ref()
+                .map_or(0, |next| next.blockNum),
             invalid: false,
         })
     }
@@ -506,15 +530,18 @@ impl ForkDb {
         // it, exactly: L3). The id, the light record's header and the
         // block log's row are of those bytes, not of the block packed
         // again.
-        let received_header = psibase::packed_signed_block_header_bytes(packed).map_err(|e| Error::msg(format!("block header: {e}")))?;
+        let received_header = psibase::packed_signed_block_header_bytes(packed)
+            .map_err(|e| Error::msg(format!("block header: {e}")))?;
         let info = BlockInfo {
-            blockId: psibase::packed_header_block_id(received_header).map_err(|e| Error::msg(format!("block header: {e}")))?,
+            blockId: psibase::packed_header_block_id(received_header)
+                .map_err(|e| Error::msg(format!("block header: {e}")))?,
             header: block.block.header.clone(),
         };
         // The initial state used to contruct the light validator
         // might be ahead of the point that the peer starts sending.
         let body = &block.block;
-        let block_bytes = psibase::packed_signed_block_block_bytes(packed).map_err(|e| Error::msg(format!("block header: {e}")))?;
+        let block_bytes = psibase::packed_signed_block_block_bytes(packed)
+            .map_err(|e| Error::msg(format!("block header: {e}")))?;
         check(
             body.transactions.is_empty()
                 && body.subjectiveData.is_empty()
@@ -531,7 +558,10 @@ impl ForkDb {
         state.check_link(info.header.blockNum, &info.header.previous)?;
         state.maybe_advance();
         if let Some(new_consensus) = &info.header.newConsensus {
-            check(state.next_producers.is_none(), crate::header_validation::CHANGE_PENDING)?;
+            check(
+                state.next_producers.is_none(),
+                crate::header_validation::CHANGE_PENDING,
+            )?;
             crate::header_validation::check_consensus_change(&state.state.current, new_consensus)?;
             let next_producers = Rc::new(ProducerSet::of_consensus(new_consensus));
             // (C++ dereferences `producers->authState`.)
@@ -568,7 +598,10 @@ impl ForkDb {
                 id: info.blockId,
                 num: info.header.blockNum,
             });
-            state.records.headers.insert(info.header.blockNum, header_bytes);
+            state
+                .records
+                .headers
+                .insert(info.header.blockNum, header_bytes);
         }
         // Whether the header's consensus data has passed the check the
         // data of the end of a change gets: under BFT, a `BlockConfirm`
@@ -584,7 +617,9 @@ impl ForkDb {
                 // the change): its data is held to the same check, and
                 // dropped if it does not pass. It never refuses the
                 // header.
-                data_holds = bft && block.auxConsensusData.is_some() && light_verify(self, state, &info, block).is_ok();
+                data_holds = bft
+                    && block.auxConsensusData.is_some()
+                    && light_verify(self, state, &info, block).is_ok();
             }
             if info.header.commitNum >= start {
                 let commit = light_verify(self, state, &info, block)?;
@@ -598,7 +633,10 @@ impl ForkDb {
                 };
                 // (kept with the validator; written when what the
                 // headers lead to is verified)
-                state.records.own_rows.push((psio::to_key(&change_row.key()), psio::to_pssz(&change_row)));
+                state
+                    .records
+                    .own_rows
+                    .push((psio::to_key(&change_row.key()), psio::to_pssz(&change_row)));
             }
         }
         // What is held for this header, in memory and on the validator's
@@ -607,22 +645,37 @@ impl ForkDb {
         if state.consensus_change_ready {
             state.bytes_since_verified = 0;
         } else {
-            let kept = block.auxConsensusData.as_ref().filter(|_| data_holds).map_or(0, Vec::len);
-            state.bytes_since_verified =
-                state.bytes_since_verified.saturating_add((received_header.len() + block.signature.len() + kept) as u64);
-            check(state.bytes_since_verified <= MAX_UNVERIFIED_HEADER_BYTES, HEADERS_OVER_BUDGET)?;
+            let kept = block
+                .auxConsensusData
+                .as_ref()
+                .filter(|_| data_holds)
+                .map_or(0, Vec::len);
+            state.bytes_since_verified = state
+                .bytes_since_verified
+                .saturating_add((received_header.len() + block.signature.len() + kept) as u64);
+            check(
+                state.bytes_since_verified <= MAX_UNVERIFIED_HEADER_BYTES,
+                HEADERS_OVER_BUDGET,
+            )?;
         }
         state.prev_block_num = info.header.blockNum;
         state.last_header = Some((info.header.blockNum, info.blockId));
         let block_num_key = psio::to_key(&info.header.blockNum);
-        let database = Database::new(self.system_context.shared_database.clone(), state.revision.clone());
+        let database = Database::new(
+            self.system_context.shared_database.clone(),
+            state.revision.clone(),
+        );
         let _session = database.start_write(self.writer.clone())?;
         let row = psibase::packed_signed_block_block_bytes(packed)
             .and_then(psibase::stored_from_packed)
             .map_err(|e| Error::msg(format!("block header: {e}")))?;
         database.put_block_row(info.header.blockNum, &row)?;
         if !block.signature.is_empty() {
-            database.kv_put_raw(DbId::BlockProof, &block_num_key, &psio::to_pssz(&block.signature))?;
+            database.kv_put_raw(
+                DbId::BlockProof,
+                &block_num_key,
+                &psio::to_pssz(&block.signature),
+            )?;
         }
         // The consensus data of a header is kept only if it passed that
         // check: the end of a change (verified above, as always), and a
@@ -645,7 +698,10 @@ impl ForkDb {
             // snapshot file ([`is_block_data_of`]) holds by how the row
             // is made. Kept with the validator until what the headers
             // lead to is verified.
-            state.records.own_rows.push((psio::to_key(&row.key()), psio::to_pssz(&row)));
+            state
+                .records
+                .own_rows
+                .push((psio::to_key(&row.key()), psio::to_pssz(&row)));
         }
         state.revision = database.get_modified_revision()?;
         Ok(())
@@ -682,7 +738,10 @@ impl ForkDb {
                     .clone()
                     .ok_or_else(|| Error::msg("Consensus data missing for producer change"))?,
             ),
-            ConsensusAlgorithm::Cft => (psibase::ProducerChangeRecord::END_SIGNATURE, block.signature.clone()),
+            ConsensusAlgorithm::Cft => (
+                psibase::ProducerChangeRecord::END_SIGNATURE,
+                block.signature.clone(),
+            ),
         };
         let record = psibase::ProducerChangeRecord {
             start,
@@ -725,7 +784,11 @@ impl ForkDb {
     /// C++ `get_next_light_header_num`: the next block after `prev` whose
     /// header a light validator needs: the start, the committed block or
     /// the end of a consensus change.
-    pub fn get_next_light_header_num(&self, prev: BlockNum, snapshot_id: &Checksum256) -> Result<Option<BlockNum>> {
+    pub fn get_next_light_header_num(
+        &self,
+        prev: BlockNum,
+        snapshot_id: &Checksum256,
+    ) -> Result<Option<BlockNum>> {
         // If the snapshot is in joint consensus, send all the headers after
         // the new producers were set.
         {
@@ -761,7 +824,11 @@ impl ForkDb {
     }
 
     /// C++ `start_snapshot`.
-    pub fn start_snapshot(&self, mut state: Box<LightHeaderState>, block_id: &Checksum256) -> SnapshotLoader {
+    pub fn start_snapshot(
+        &self,
+        mut state: Box<LightHeaderState>,
+        block_id: &Checksum256,
+    ) -> SnapshotLoader {
         if get_block_num(block_id) > state.prev_block_num {
             state.maybe_advance();
         }
@@ -840,7 +907,10 @@ impl ForkDb {
         let preimage = psibase::snapshot::StateSignatureInfo::new(hash);
         let mut signers: Vec<AccountNumber> = Vec::with_capacity(signatures.len());
         for sig in signatures {
-            if producers.get_index_with_claim(sig.account, &sig.claim).is_none() {
+            if producers
+                .get_index_with_claim(sig.account, &sig.claim)
+                .is_none()
+            {
                 return Err(Error::msg(format!("Not a producer {}", sig.account)));
             }
             let auth_revision = producers
@@ -883,14 +953,20 @@ impl ForkDb {
         check(hash.is_canonical(), "State checksum is not in its one form")?;
         // (A state does not hold what names the delta of its head: the
         // checksum's word for it is under the signatures verified above.)
-        let actual_hash = build_state_checksum(&self.system_context, &revision)?.with_head_delta(hash.headDelta);
+        let actual_hash =
+            build_state_checksum(&self.system_context, &revision)?.with_head_delta(hash.headDelta);
         check(actual_hash == *hash, "State checksum does not match")?;
         // A node that has state deltas holds the header of the next block
         // to this, and names it in the next block it produces: without
         // it the snapshot is refused.
-        let head_delta = match (self.system_context.state_deltas.borrow().is_some(), hash.headDelta) {
+        let head_delta = match (
+            self.system_context.state_deltas.borrow().is_some(),
+            hash.headDelta,
+        ) {
             (true, None) if get_block_num(&loader.block_id) >= 2 => {
-                return Err(Error::msg("The snapshot does not name the state delta of its head").into());
+                return Err(
+                    Error::msg("The snapshot does not name the state delta of its head").into(),
+                );
             }
             (true, named) => named,
             (false, _) => None,
@@ -906,7 +982,9 @@ impl ForkDb {
                 let linked = if *last == head.header.blockNum {
                     *last_id == head.blockId
                 } else {
-                    validator.check_link(head.header.blockNum, &head.header.previous).is_ok()
+                    validator
+                        .check_link(head.header.blockNum, &head.header.previous)
+                        .is_ok()
                 };
                 check(linked, &format!("{HEADER_DOES_NOT_LINK}{last}"))?;
             }
@@ -965,10 +1043,11 @@ impl ForkDb {
         };
         // The reference is a part of the head's entry, written with it.
         match &head_delta {
-            Some(reference) => self
-                .system_context
-                .shared_database
-                .set_head_with_delta(&self.writer, revision.clone(), reference)?,
+            Some(reference) => self.system_context.shared_database.set_head_with_delta(
+                &self.writer,
+                revision.clone(),
+                reference,
+            )?,
             None => self
                 .system_context
                 .shared_database
@@ -992,7 +1071,9 @@ impl ForkDb {
             other: Vec::new(),
         })?;
         self.log_start = num;
-        let log_truncate_row = nt::LogTruncateRow { start: self.log_start };
+        let log_truncate_row = nt::LogTruncateRow {
+            start: self.log_start,
+        };
         self.system_context.shared_database.kv_put_subjective(
             &self.writer,
             nt::LogTruncateRow::DB,
@@ -1046,7 +1127,9 @@ impl ForkDb {
             .system_context
             .shared_database
             .get_revision(&self.writer, id)?
-            .ok_or_else(|| Error::msg(format!("the state of snapshot {} is missing", id_text(id))))?;
+            .ok_or_else(|| {
+                Error::msg(format!("the state of snapshot {} is missing", id_text(id)))
+            })?;
         Ok(SnapshotSender::new(&self.system_context, revision))
     }
 }

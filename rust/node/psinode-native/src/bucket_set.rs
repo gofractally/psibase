@@ -44,7 +44,6 @@ pub mod call_flags {
     pub const RUN_MODE_CALLBACK: u64 = 2;
 }
 
-
 /// C++ `Bucket`: one open handle.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bucket {
@@ -99,7 +98,13 @@ pub struct BucketSet {
 
 impl BucketSet {
     /// Reuses the lowest-numbered free slot, otherwise appends.
-    pub fn open(&mut self, db: DbId, prefix: Vec<u8>, mode: KvMode, limit: u32) -> Result<KvHandle> {
+    pub fn open(
+        &mut self,
+        db: DbId,
+        prefix: Vec<u8>,
+        mode: KvMode,
+        limit: u32,
+    ) -> Result<KvHandle> {
         check_as(mode != KvMode::None, Cause::Argument, "Invalid mode")?;
         for (index, bucket) in self.buckets.iter_mut().enumerate() {
             if !bucket.is_open() {
@@ -107,7 +112,11 @@ impl BucketSet {
                 return Ok(index as KvHandle);
             }
         }
-        check_as((self.buckets.len() as u64) < u64::from(limit), Cause::Limit, "Too many database handles")?;
+        check_as(
+            (self.buckets.len() as u64) < u64::from(limit),
+            Cause::Limit,
+            "Too many database handles",
+        )?;
         self.buckets.push(Bucket { db, prefix, mode });
         Ok((self.buckets.len() - 1) as KvHandle)
     }
@@ -150,7 +159,8 @@ impl BucketSet {
         let index = handle as usize;
         check_as(
             index < self.buckets.len() && self.buckets[index].mode != KvMode::None,
-            Cause::Refused, "Invalid bucket",
+            Cause::Refused,
+            "Invalid bucket",
         )?;
         self.buckets[index].mode = KvMode::None;
         Ok(())
@@ -161,7 +171,8 @@ impl BucketSet {
         let index = handle as usize;
         check_as(
             index < self.buckets.len() && self.buckets[index].mode != KvMode::None,
-            Cause::Refused, "Invalid bucket",
+            Cause::Refused,
+            "Invalid bucket",
         )?;
         Ok(&self.buckets[index])
     }

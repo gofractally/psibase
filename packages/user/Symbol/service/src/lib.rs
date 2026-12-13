@@ -11,13 +11,20 @@ pub mod tables {
     use psibase::services::diff_adjust::Wrapper as DiffAdjust;
     use psibase::services::nft::{notify, Nft as NftRecord, Wrapper as Nft, NID};
     use psibase::services::token_types::{Decimal, Quantity};
-    use psibase::{
-        get_sender, get_service, AccountNumber, ServiceWrapper, Table, };
+    use psibase::{get_sender, get_service, AccountNumber, ServiceWrapper, Table};
 
     use crate::service::CREATED;
 
     #[table(name = "InitTable", index = 0)]
-    #[derive(Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct InitRow {}
     impl InitRow {
         #[primary_key]
@@ -25,7 +32,16 @@ pub mod tables {
     }
 
     #[table(name = "SymbolLengthTable", index = 1)]
-    #[derive(Debug, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        psio::GraphqlObject,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     #[graphql(complex)]
     pub struct SymbolLength {
         #[primary_key]
@@ -61,7 +77,10 @@ pub mod tables {
         /// not spent stays theirs to withdraw. Gives the price.
         pub fn charge(&self, buyer: AccountNumber, max_price: u64) -> u64 {
             let token = SaleRow::token();
-            assert!(token != 0, "the symbol service has not named the token symbols are sold in");
+            assert!(
+                token != 0,
+                "the symbol service has not named the token symbols are sold in"
+            );
             let price = DiffAdjust::call().increment(self.nftId, 1);
             assert!(
                 price <= max_price,
@@ -92,7 +111,9 @@ pub mod tables {
         pub fn delete(&self) {
             DiffAdjust::call().delete(self.nftId);
             SymbolLengthTable::read_write().erase(&self.symbolLength);
-            crate::events::emit(&crate::events::Event::LengthDelisted { length: self.symbolLength });
+            crate::events::emit(&crate::events::Event::LengthDelisted {
+                length: self.symbolLength,
+            });
         }
 
         pub fn add(symbol_length: u8, initial_price: u64, target: u32, floor_price: u64) -> Self {
@@ -119,7 +140,10 @@ pub mod tables {
             );
             let new_instance = Self::new(symbol_length, nft_id);
             new_instance.save();
-            crate::events::emit(&crate::events::Event::LengthListed { length: symbol_length, nft: nft_id });
+            crate::events::emit(&crate::events::Event::LengthListed {
+                length: symbol_length,
+                nft: nft_id,
+            });
             new_instance
         }
 
@@ -145,7 +169,8 @@ pub mod tables {
                 .map_or(0, |token| token.precision);
             Decimal::new(
                 self.price(),
-                psibase::services::token_types::Precision::new(places).expect("a token's decimal places"),
+                psibase::services::token_types::Precision::new(places)
+                    .expect("a token's decimal places"),
             )
             .to_string()
         }
@@ -158,7 +183,17 @@ pub mod tables {
     }
 
     #[table(name = "SymbolTable", index = 2)]
-    #[derive(Default, Debug, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Default,
+        Debug,
+        psio::GraphqlObject,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     #[graphql(complex)]
     pub struct Symbol {
         #[primary_key]
@@ -247,7 +282,17 @@ pub mod tables {
 
     /// The token of the `tokens` service that symbols are sold for.
     #[table(name = "SaleTable", index = 4)]
-    #[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct SaleRow {
         pub token: u32,
     }
@@ -257,7 +302,10 @@ pub mod tables {
 
         /// 0 if none has been named.
         pub fn token() -> u32 {
-            SaleTable::read().get_index_pk().get(&()).map_or(0, |row| row.token)
+            SaleTable::read()
+                .get_index_pk()
+                .get(&())
+                .map_or(0, |row| row.token)
         }
     }
 
@@ -275,7 +323,17 @@ pub mod tables {
     /// is told (owned) and what the account alone is told (offered too)
     /// are each one range.
     #[table(name = "HeldTable", index = 5)]
-    #[derive(Debug, Clone, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::GraphqlObject,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Held {
         #[graphql(skip)]
         pub account: AccountNumber,
@@ -335,7 +393,12 @@ pub mod tables {
             }
             if let Some(offered) = held {
                 table
-                    .put(&Self { account, offered, symbolId: symbol.symbolId, nft: symbol.ownerNft })
+                    .put(&Self {
+                        account,
+                        offered,
+                        symbolId: symbol.symbolId,
+                        nft: symbol.ownerNft,
+                    })
                     .unwrap();
             }
         }
@@ -344,7 +407,15 @@ pub mod tables {
     /// Present when `HeldTable` has been kept since this service was first
     /// started: written by `init` where it asks `nft` to be told.
     #[table(name = "HeldSinceTable", index = 6)]
-    #[derive(Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct HeldSince {}
     impl HeldSince {
         #[primary_key]
@@ -356,7 +427,16 @@ pub mod tables {
     /// token offers the NFT back. One symbol per token, one token per
     /// symbol.
     #[table(name = "AssignedTable", index = 3)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Assigned {
         #[primary_key]
         pub tokenId: u32,
@@ -382,7 +462,9 @@ pub mod tables {
         /// service or be the account this service has it on offer to.
         pub fn assign(token_id: u32, symbol: AccountNumber, owner: AccountNumber) {
             let sym = Symbol::get_assert(symbol);
-            let token = tokens::Wrapper::call().getToken(token_id).expect("token not found");
+            let token = tokens::Wrapper::call()
+                .getToken(token_id)
+                .expect("token not found");
             // (A token's issuer is the account that created it: the token
             // row says who.)
             assert_eq!(
@@ -390,8 +472,14 @@ pub mod tables {
                 Some(owner),
                 "only the token's owner may give it a symbol",
             );
-            assert!(Self::of_token(token_id).is_none(), "token already has a symbol");
-            assert!(Self::of_symbol(symbol).is_none(), "symbol is already in use");
+            assert!(
+                Self::of_token(token_id).is_none(),
+                "token already has a symbol"
+            );
+            assert!(
+                Self::of_symbol(symbol).is_none(),
+                "symbol is already in use"
+            );
             // The NFT has to have been offered by this owner: an offer
             // somebody else left open is not theirs to use.
             let offer = Nft::call()
@@ -412,12 +500,22 @@ pub mod tables {
                 Nft::call().debit(sym.ownerNft, "symbol in use".into());
                 Held::moved(&sym, notify::TAKEN, owner, get_service());
             }
-            AssignedTable::read_write().put(&Self { tokenId: token_id, symbolId: symbol }).unwrap();
+            AssignedTable::read_write()
+                .put(&Self {
+                    tokenId: token_id,
+                    symbolId: symbol,
+                })
+                .unwrap();
             // The token service keeps a token's symbol with the token, so
             // that it is read and reported with it: it is told.
             tokens::Wrapper::call().setSymbol(token_id, Some(symbol));
-            crate::events::emit(&crate::events::Event::Assigned { symbol: symbol.value, token: token_id });
-            crate::Wrapper::emit().history().symEvent(symbol, owner, crate::service::ASSIGNED);
+            crate::events::emit(&crate::events::Event::Assigned {
+                symbol: symbol.value,
+                token: token_id,
+            });
+            crate::Wrapper::emit()
+                .history()
+                .symEvent(symbol, owner, crate::service::ASSIGNED);
         }
 
         /// Buys `symbol` for `buyer` and puts it on `token_id`, which
@@ -429,7 +527,9 @@ pub mod tables {
         /// that is on a token. Taking the symbol off offers it to the
         /// token's owner, as for any other.
         pub fn buy(token_id: u32, symbol: AccountNumber, max_price: u64, buyer: AccountNumber) {
-            let token = tokens::Wrapper::call().getToken(token_id).expect("token not found");
+            let token = tokens::Wrapper::call()
+                .getToken(token_id)
+                .expect("token not found");
             // (A token's issuer is the account that created it: the token
             // row says who.)
             assert_eq!(
@@ -437,7 +537,10 @@ pub mod tables {
                 Some(buyer),
                 "only the token's owner may give it a symbol",
             );
-            assert!(Self::of_token(token_id).is_none(), "token already has a symbol");
+            assert!(
+                Self::of_token(token_id).is_none(),
+                "token already has a symbol"
+            );
             assert!(Symbol::get(symbol).is_none(), "Symbol already exists");
             let text = symbol.to_string();
             assert!(
@@ -450,23 +553,37 @@ pub mod tables {
 
             let sym = Symbol::new(symbol, Nft::call().mint(None));
             sym.save();
-            crate::Wrapper::emit().history().symEvent(symbol, buyer, CREATED);
+            crate::Wrapper::emit()
+                .history()
+                .symEvent(symbol, buyer, CREATED);
             crate::events::emit(&crate::events::Event::Created {
                 symbol: symbol.value,
                 nft: sym.ownerNft,
                 recipient: get_service().value,
             });
-            AssignedTable::read_write().put(&Self { tokenId: token_id, symbolId: symbol }).unwrap();
+            AssignedTable::read_write()
+                .put(&Self {
+                    tokenId: token_id,
+                    symbolId: symbol,
+                })
+                .unwrap();
             tokens::Wrapper::call().setSymbol(token_id, Some(symbol));
-            crate::events::emit(&crate::events::Event::Assigned { symbol: symbol.value, token: token_id });
-            crate::Wrapper::emit().history().symEvent(symbol, buyer, crate::service::ASSIGNED);
+            crate::events::emit(&crate::events::Event::Assigned {
+                symbol: symbol.value,
+                token: token_id,
+            });
+            crate::Wrapper::emit()
+                .history()
+                .symEvent(symbol, buyer, crate::service::ASSIGNED);
         }
 
         /// Takes the symbol off `token_id` and offers its NFT to `owner`,
         /// who must own the token.
         pub fn unassign(token_id: u32, owner: AccountNumber) {
             let row = Self::of_token(token_id).expect("token has no symbol");
-            let token = tokens::Wrapper::call().getToken(token_id).expect("token not found");
+            let token = tokens::Wrapper::call()
+                .getToken(token_id)
+                .expect("token not found");
             // (A token's issuer is the account that created it: the token
             // row says who.)
             assert_eq!(
@@ -483,7 +600,11 @@ pub mod tables {
                 symbol: row.symbolId.value,
                 token: token_id,
             });
-            crate::Wrapper::emit().history().symEvent(row.symbolId, owner, crate::service::UNASSIGNED);
+            crate::Wrapper::emit().history().symEvent(
+                row.symbolId,
+                owner,
+                crate::service::UNASSIGNED,
+            );
         }
     }
 }
@@ -498,8 +619,8 @@ pub mod tables {
 #[psibase::service(name = "symbol", tables = "tables", recursive = true)]
 pub mod service {
     use crate::tables::{
-        Assigned, Held, HeldSince, HeldSinceTable, InitRow, InitTable, SaleRow, SaleTable, Symbol, SymbolLength,
-        SymbolLengthTable,
+        Assigned, Held, HeldSince, HeldSinceTable, InitRow, InitTable, SaleRow, SaleTable, Symbol,
+        SymbolLength, SymbolLengthTable,
     };
     use psibase::services::symbol::SID;
     use psibase::services::token_types::{Precision, Quantity};
@@ -541,7 +662,10 @@ pub mod service {
         // A price is in a token: the token of the `tokens` service that
         // this service has named (`setSaleToken`). It has to exist for a
         // price to mean anything.
-        assert!(SaleRow::token() != 0, "name the token symbols are sold in first");
+        assert!(
+            SaleRow::token() != 0,
+            "name the token symbols are sold in first"
+        );
         assert!(
             get_sender() == get_service(),
             "only symbols account can sell lengths",
@@ -600,13 +724,19 @@ pub mod service {
         }
         if now != 0 {
             assert!(
-                SymbolLengthTable::read().get_index_pk().into_iter().next().is_none(),
+                SymbolLengthTable::read()
+                    .get_index_pk()
+                    .into_iter()
+                    .next()
+                    .is_none(),
                 "{}",
                 format!("the lengths on sale are priced in token #{now}: take them off sale first"),
             );
             offer_payment(now, false);
         }
-        SaleTable::read_write().put(&SaleRow { token: token_id }).unwrap();
+        SaleTable::read_write()
+            .put(&SaleRow { token: token_id })
+            .unwrap();
         offer_payment(token_id, true);
     }
 

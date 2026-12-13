@@ -47,9 +47,21 @@ fn the_loader_the_writer_and_the_node_ask_for_what_the_vector_says() {
             data: data.clone(),
             ..Default::default()
         };
-        assert_eq!(psinode::load_snapshot::weak_threshold(&consensus), expected, "the loader: {case}");
-        assert_eq!(psinode::create_snapshot::create_threshold(&data), expected, "the writer: {case}");
-        assert_eq!(ProducerSet::new(&data).weak_threshold(), expected, "the node: {case}");
+        assert_eq!(
+            psinode::load_snapshot::weak_threshold(&consensus),
+            expected,
+            "the loader: {case}"
+        );
+        assert_eq!(
+            psinode::create_snapshot::create_threshold(&data),
+            expected,
+            "the writer: {case}"
+        );
+        assert_eq!(
+            ProducerSet::new(&data).weak_threshold(),
+            expected,
+            "the node: {case}"
+        );
     }
     assert_eq!((bft, cft), (10, 10));
 }

@@ -38,7 +38,10 @@ fn logged_ids(log: &Path, phrase: &str) -> Vec<String> {
     std::fs::read_to_string(log)
         .expect("log")
         .lines()
-        .filter_map(|line| line.split_once(phrase).map(|(_, rest)| rest.trim().to_string()))
+        .filter_map(|line| {
+            line.split_once(phrase)
+                .map(|(_, rest)| rest.trim().to_string())
+        })
         .collect()
 }
 
@@ -76,7 +79,10 @@ fn follower_of_a_single_producer() {
     harness.connect(0).unwrap();
     let mut heads = Vec::new();
     let mut blocks = 0;
-    for record in records.iter().filter(|r| r.is_frame() && r.dir == Dir::ToClient) {
+    for record in records
+        .iter()
+        .filter(|r| r.is_frame() && r.dir == Dir::ToClient)
+    {
         let before = *harness.node.chain.get_head_state().block_id();
         harness.recv_frame(0, &record.payload).unwrap();
         let after = *harness.node.chain.get_head_state().block_id();
@@ -85,14 +91,22 @@ fn follower_of_a_single_producer() {
             blocks += 1;
         }
     }
-    assert!(harness.disconnected.is_empty(), "the node disconnected its peer: {:?}", harness.node.stats.last_peer_error);
+    assert!(
+        harness.disconnected.is_empty(),
+        "the node disconnected its peer: {:?}",
+        harness.node.stats.last_peer_error
+    );
 
     // The head after each block, and the commits, as the C++ follower logged them.
     let cpp_heads = logged_ids(&cpp_log, "New head block ");
     assert_eq!(heads.len(), cpp_heads.len());
     assert_eq!(heads, cpp_heads, "heads differ");
     let cpp_commits = logged_commits(&cpp_log);
-    assert_eq!(committed_logged(), cpp_commits, "the sequence of commits differs");
+    assert_eq!(
+        committed_logged(),
+        cpp_commits,
+        "the sequence of commits differs"
+    );
 
     // What the node sent back, by type, against what `b` sent `a`.
     let cpp_sent = by_type(
@@ -158,16 +172,29 @@ fn restart_resumes_from_the_stored_head() {
         .filter(|r| r.is_frame() && r.dir == Dir::ToClient)
         .map(|r| r.payload.as_slice())
         .collect();
-    let stops = [frames.len() / 5, frames.len() / 2, frames.len() * 4 / 5, frames.len()];
+    let stops = [
+        frames.len() / 5,
+        frames.len() / 2,
+        frames.len() * 4 / 5,
+        frames.len(),
+    ];
     let mut at = 0;
     let mut expected_head: Option<Checksum256> = None;
     let mut restarts = 0;
     for (round, stop) in stops.iter().enumerate() {
-        let mode = if round == 0 { OpenMode::CreateNew } else { OpenMode::ReadWrite };
+        let mode = if round == 0 {
+            OpenMode::CreateNew
+        } else {
+            OpenMode::ReadWrite
+        };
         let (system_context, _shared) = open(dir.path(), mode);
         let chain = ForkDb::new(system_context).unwrap();
         if let Some(expected) = expected_head {
-            assert_eq!(*chain.get_head_state().block_id(), expected, "the head after a restart");
+            assert_eq!(
+                *chain.get_head_state().block_id(),
+                expected,
+                "the head after a restart"
+            );
             restarts += 1;
         }
         let mut harness = Harness::new(chain);
@@ -186,7 +213,11 @@ fn restart_resumes_from_the_stored_head() {
             harness.recv_frame(round as i32, frames[at]).unwrap();
             at += 1;
         }
-        assert!(harness.disconnected.is_empty(), "{:?}", harness.node.stats.last_peer_error);
+        assert!(
+            harness.disconnected.is_empty(),
+            "{:?}",
+            harness.node.stats.last_peer_error
+        );
         expected_head = Some(*harness.node.chain.get_head_state().block_id());
         eprintln!(
             "round {round}: {} frames, head {}, irreversible {}",
@@ -197,7 +228,14 @@ fn restart_resumes_from_the_stored_head() {
     }
     assert_eq!(restarts, 3);
     let ids = std::fs::read_to_string(corpus.join("single/block-ids.txt")).unwrap();
-    let last = ids.lines().last().unwrap().split(' ').nth(1).unwrap().to_string();
+    let last = ids
+        .lines()
+        .last()
+        .unwrap()
+        .split(' ')
+        .nth(1)
+        .unwrap()
+        .to_string();
     assert_eq!(hex(&expected_head.unwrap()), last, "the final head");
 }
 
@@ -283,7 +321,11 @@ fn follow_cluster(links: &[&str], nodes: [&str; 2]) {
     // Every head is a block of the C++ chain, and the last one is the head
     // the C++ nodes ended on (as far as this link carried it).
     for (num, id) in &heads {
-        assert_eq!(ids.get(num), Some(id), "head {num} is not a block the C++ nodes logged");
+        assert_eq!(
+            ids.get(num),
+            Some(id),
+            "head {num} is not a block the C++ nodes logged"
+        );
     }
     let (last_num, last_id) = heads.last().expect("a head");
     let last_on_link = records
@@ -295,28 +337,44 @@ fn follow_cluster(links: &[&str], nodes: [&str; 2]) {
             }
             // (the same block, sent in parts)
             Ok(psinode_net::Frame::Native(psinode_net::Message::BlockParts(m))) => {
-                psibase::stored_header(&m.block).ok().map(|header| header.blockNum)
+                psibase::stored_header(&m.block)
+                    .ok()
+                    .map(|header| header.blockNum)
             }
             _ => None,
         })
         .max()
         .unwrap();
-    assert_eq!(*last_num, last_on_link, "the head is the last block the link carried");
+    assert_eq!(
+        *last_num, last_on_link,
+        "the head is the last block the link carried"
+    );
     assert_eq!(ids.get(last_num), Some(last_id));
     // Irreversibility advanced through every phase: it never went back, and
     // it ends where the C++ ends of the link ended.
     assert!(commits_seen.windows(2).all(|w| w[0] < w[1]));
     let cpp_commit = nodes
         .iter()
-        .map(|n| logged_commits(&corpus.join(format!("cluster/logs/node-{n}.log"))).last().copied().unwrap_or(0))
+        .map(|n| {
+            logged_commits(&corpus.join(format!("cluster/logs/node-{n}.log")))
+                .last()
+                .copied()
+                .unwrap_or(0)
+        })
         .max()
         .unwrap();
     let ours = harness.node.chain.commit_index();
     eprintln!("{link}: head {last_num}, irreversible {ours}; C++ ends of the link: irreversible {cpp_commit}");
     // The C++ ends are producers and count confirmations themselves; a
     // node that does not vote learns of a commit from the next block.
-    assert!(ours <= cpp_commit.max(*last_num), "irreversible {ours}, C++ {cpp_commit}");
-    assert!(ours + 2 >= *last_num, "irreversible {ours} at head {last_num}");
+    assert!(
+        ours <= cpp_commit.max(*last_num),
+        "irreversible {ours}, C++ {cpp_commit}"
+    );
+    assert!(
+        ours + 2 >= *last_num,
+        "irreversible {ours} at head {last_num}"
+    );
     // All three consensus phases were followed.
     assert!(algorithms.iter().any(|a| a.starts_with("BFT:")));
     assert!(algorithms.iter().filter(|a| a.starts_with("CFT:")).count() >= 2);
@@ -386,7 +444,8 @@ fn a_proof_of_one_producer_repeated_does_not_advance_irreversibility() {
         if peer == next {
             harness.connect(peer).unwrap();
         }
-        let Ok(psinode_net::Frame::Native(message)) = psinode_net::decode_frame(&record.payload) else {
+        let Ok(psinode_net::Frame::Native(message)) = psinode_net::decode_frame(&record.payload)
+        else {
             continue;
         };
         let message = match plain_block(message) {
@@ -448,7 +507,10 @@ fn a_proof_of_one_producer_repeated_does_not_advance_irreversibility() {
     // that rule each such block was refused: "Confirmations must be
     // ordered by producer".)
     for refusal in &refusals {
-        assert_eq!(refusal.as_deref(), Some("this peer sent consensus data that does not verify too many times"));
+        assert_eq!(
+            refusal.as_deref(),
+            Some("this peer sent consensus data that does not verify too many times")
+        );
     }
 }
 
@@ -486,7 +548,8 @@ fn a_block_with_a_changed_transaction_is_refused_when_it_arrives() {
                 next_peer
             }
         };
-        let Ok(psinode_net::Frame::Native(message)) = psinode_net::decode_frame(&record.payload) else {
+        let Ok(psinode_net::Frame::Native(message)) = psinode_net::decode_frame(&record.payload)
+        else {
             continue;
         };
         let message = plain_block(message);
@@ -514,19 +577,41 @@ fn a_block_with_a_changed_transaction_is_refused_when_it_arrives() {
                 // Refused where it arrived: the peer is dropped, nothing
                 // is held under the block's id, nothing was executed
                 assert_eq!(harness.node.stats.peers_disconnected_for_error, errors + 1);
-                let refusal = harness.node.stats.last_peer_error.clone().unwrap_or_default();
-                assert!(refusal.contains("block body does not match trxHash"), "{refusal}");
+                let refusal = harness
+                    .node
+                    .stats
+                    .last_peer_error
+                    .clone()
+                    .unwrap_or_default();
+                assert!(
+                    refusal.contains("block body does not match trxHash"),
+                    "{refusal}"
+                );
                 assert_eq!(harness.disconnected, [peer]);
-                assert!(harness.node.chain.get_state(&id).is_none(), "the changed block is not held");
-                assert!(harness.node.chain.last_rejected.is_none(), "it was not executed");
-                assert_eq!(harness.node.chain.get_head().blockNum, num - 1, "the head stays on the block before");
+                assert!(
+                    harness.node.chain.get_state(&id).is_none(),
+                    "the changed block is not held"
+                );
+                assert!(
+                    harness.node.chain.last_rejected.is_none(),
+                    "it was not executed"
+                );
+                assert_eq!(
+                    harness.node.chain.get_head().blockNum,
+                    num - 1,
+                    "the head stays on the block before"
+                );
                 // The link again, as a peer that connects again: the
                 // genuine block first
                 next_peer += 1;
                 peers.insert(key, next_peer);
                 harness.connect(next_peer).unwrap();
                 harness.recv(next_peer, message).unwrap();
-                let state = harness.node.chain.get_state(&id).expect("the genuine block is held");
+                let state = harness
+                    .node
+                    .chain
+                    .get_state(&id)
+                    .expect("the genuine block is held");
                 assert!(!state.invalid, "the genuine block is not a bad block");
                 continue;
             }
@@ -540,8 +625,17 @@ fn a_block_with_a_changed_transaction_is_refused_when_it_arrives() {
         harness.disconnected, harness.node.stats.last_peer_error
     );
     assert!(head > num, "the genuine block {} was executed", hex(&id));
-    assert!(harness.node.chain.last_rejected.is_none(), "{:?}", harness.node.chain.last_rejected);
-    assert_eq!(harness.disconnected.len(), 1, "nobody else was disconnected: {:?}", harness.node.stats.last_peer_error);
+    assert!(
+        harness.node.chain.last_rejected.is_none(),
+        "{:?}",
+        harness.node.chain.last_rejected
+    );
+    assert_eq!(
+        harness.disconnected.len(),
+        1,
+        "nobody else was disconnected: {:?}",
+        harness.node.stats.last_peer_error
+    );
     assert_eq!(head, last_on_link, "the node followed the chain to its end");
 }
 
@@ -564,12 +658,22 @@ fn blocks_served_from_the_block_log_are_the_blocks_received() {
     let mut waiting = false;
     node.connect_peer(0, true).unwrap();
     node.connect_peer(1, true).unwrap();
-    let pump = |node: &mut psinode::node::Node, served: &mut BTreeMap<u32, Vec<u8>>, waiting: &mut bool, complete: bool| {
+    let pump = |node: &mut psinode::node::Node,
+                served: &mut BTreeMap<u32, Vec<u8>>,
+                waiting: &mut bool,
+                complete: bool| {
         loop {
             while let Some(action) = node.actions.pop_front() {
-                if let psinode::node::Action::Send { peer, frame, notify } = action {
+                if let psinode::node::Action::Send {
+                    peer,
+                    frame,
+                    notify,
+                } = action
+                {
                     if peer == 1 {
-                        if let Ok(Some(psinode_net::Message::Block(m))) = psinode_net::decode_native(&frame) {
+                        if let Ok(Some(psinode_net::Message::Block(m))) =
+                            psinode_net::decode_native(&frame)
+                        {
                             let num = m.block.decode().unwrap().block.header.blockNum;
                             served.insert(num, m.block.bytes().to_vec());
                             assert!(notify);
@@ -591,18 +695,28 @@ fn blocks_served_from_the_block_log_are_the_blocks_received() {
         }
     };
     let hello = psinode_net::Message::Hello(psinode_net::HelloRequest {
-        xid: psinode_net::ExtendedBlockId { _id: [0; 32], _num: 1 },
+        xid: psinode_net::ExtendedBlockId {
+            _id: [0; 32],
+            _num: 1,
+        },
         committed: true,
     });
     node.recv(1, hello).unwrap();
     pump(&mut node, &mut served, &mut waiting, false);
     let mut count = 0;
-    for record in records.iter().filter(|r| r.is_frame() && r.dir == Dir::ToClient) {
-        let Ok(psinode_net::Frame::Native(message)) = psinode_net::decode_frame(&record.payload) else {
+    for record in records
+        .iter()
+        .filter(|r| r.is_frame() && r.dir == Dir::ToClient)
+    {
+        let Ok(psinode_net::Frame::Native(message)) = psinode_net::decode_frame(&record.payload)
+        else {
             continue;
         };
         if let psinode_net::Message::Block(m) = &message {
-            originals.insert(m.block.decode().unwrap().block.header.blockNum, m.block.bytes().to_vec());
+            originals.insert(
+                m.block.decode().unwrap().block.header.blockNum,
+                m.block.bytes().to_vec(),
+            );
             count += 1;
         }
         node.recv(0, message).unwrap();
@@ -629,9 +743,16 @@ fn blocks_served_from_the_block_log_are_the_blocks_received() {
         if sent != original {
             let a: psibase::SignedBlock = psio::from_pssz(original).unwrap();
             let b: psibase::SignedBlock = psio::from_pssz(sent).unwrap();
-            assert_eq!(psibase::block_id(&a.block.header), psibase::block_id(&b.block.header), "block {num}: id");
+            assert_eq!(
+                psibase::block_id(&a.block.header),
+                psibase::block_id(&b.block.header),
+                "block {num}: id"
+            );
             assert_eq!(a.signature, b.signature, "block {num}: signature");
-            assert_eq!(a.block.transactions, b.block.transactions, "block {num}: transactions");
+            assert_eq!(
+                a.block.transactions, b.block.transactions,
+                "block {num}: transactions"
+            );
             assert_eq!(a.block.header, b.block.header, "block {num}: header");
             differing.push(*num);
         }
@@ -641,5 +762,9 @@ fn blocks_served_from_the_block_log_are_the_blocks_received() {
     }
     eprintln!("{} blocks served, about {from_log} of them from the block log; bytes differ from what was received for {differing:?}", served.len());
     assert!(from_log > 100);
-    assert!(node.stats.peers_disconnected_for_error == 0, "{:?}", node.stats.last_peer_error);
+    assert!(
+        node.stats.peers_disconnected_for_error == 0,
+        "{:?}",
+        node.stats.last_peer_error
+    );
 }

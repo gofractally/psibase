@@ -14,9 +14,9 @@
 //! method's own limit (an icon: 32 KiB) and a transaction's size.
 
 use anyhow::{anyhow, Result};
-use psio::IJson as Json;
 use psio::pssz::schema_ir::{AnyType, AnyValue, Func, Schema};
 use psio::pssz_dynamic::json::{json_to_pssz, pssz_to_json};
+use psio::IJson as Json;
 
 /// A type as a person reads it.
 pub fn type_text(schema: &Schema, ty: &AnyType) -> String {
@@ -30,34 +30,64 @@ pub fn type_text(schema: &Schema, ty: &AnyType) -> String {
         AnyValue::Int(int) => format!("{}{}", if int.isSigned { "i" } else { "u" }, int.bits),
         AnyValue::Float(float) => format!("f{}", float.exp + float.mantissa + 1),
         AnyValue::List(list) => format!("[{}]", type_text(schema, &list.r#type)),
-        AnyValue::BoundedList(list) => format!("[{}; ≤{}]", type_text(schema, &list.r#type), list.maxCount),
+        AnyValue::BoundedList(list) => {
+            format!("[{}; ≤{}]", type_text(schema, &list.r#type), list.maxCount)
+        }
         AnyValue::Array(array) => format!("[{}; {}]", type_text(schema, &array.r#type), array.len),
         AnyValue::Option(option) => format!("{}?", type_text(schema, &option.r#type)),
         AnyValue::Tuple(tuple) => {
-            format!("({})", tuple.members.iter().map(|m| type_text(schema, m)).collect::<Vec<_>>().join(", "))
+            format!(
+                "({})",
+                tuple
+                    .members
+                    .iter()
+                    .map(|m| type_text(schema, m))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
         }
         AnyValue::Custom(custom) if custom.id == "utf8" => "string".to_string(),
         AnyValue::Custom(custom) => custom.id.clone(),
         AnyValue::Nested(nested) => format!("nested {}", type_text(schema, &nested.r#type)),
         AnyValue::Struct(s) => members(schema, &s.members),
         AnyValue::Object(o) => members(schema, &o.members),
-        AnyValue::Variant(v) => {
-            v.members.iter().map(|m| m.name.clone()).collect::<Vec<_>>().join(" | ")
-        }
-        AnyValue::Enum(e) => e.members.iter().map(|m| m.name.clone()).collect::<Vec<_>>().join(" | "),
+        AnyValue::Variant(v) => v
+            .members
+            .iter()
+            .map(|m| m.name.clone())
+            .collect::<Vec<_>>()
+            .join(" | "),
+        AnyValue::Enum(e) => e
+            .members
+            .iter()
+            .map(|m| m.name.clone())
+            .collect::<Vec<_>>()
+            .join(" | "),
         AnyValue::Resource(r) => r.name.clone(),
     }
 }
 
 fn members(schema: &Schema, members: &[psio::pssz::schema_ir::Member]) -> String {
-    let list: Vec<String> = members.iter().map(|m| format!("{}: {}", m.name, type_text(schema, &m.r#type))).collect();
+    let list: Vec<String> = members
+        .iter()
+        .map(|m| format!("{}: {}", m.name, type_text(schema, &m.r#type)))
+        .collect();
     format!("{{ {} }}", list.join(", "))
 }
 
 fn signature(schema: &Schema, func: &Func) -> String {
-    let params: Vec<String> = func.params.iter().map(|p| format!("{}: {}", p.name, type_text(schema, &p.r#type))).collect();
+    let params: Vec<String> = func
+        .params
+        .iter()
+        .map(|p| format!("{}: {}", p.name, type_text(schema, &p.r#type)))
+        .collect();
     match &func.result {
-        Some(result) => format!("{}({}) -> {}", func.name, params.join(", "), type_text(schema, result)),
+        Some(result) => format!(
+            "{}({}) -> {}",
+            func.name,
+            params.join(", "),
+            type_text(schema, result)
+        ),
         None => format!("{}({})", func.name, params.join(", ")),
     }
 }
@@ -66,19 +96,33 @@ fn signature(schema: &Schema, func: &Func) -> String {
 pub fn describe(service: &str, schema: &Schema) -> String {
     let mut out = String::new();
     for interface in &schema.interfaces {
-        let what = if interface.name.ends_with(".events") { "events of" } else { "methods of" };
+        let what = if interface.name.ends_with(".events") {
+            "events of"
+        } else {
+            "methods of"
+        };
         out.push_str(&format!("{what} {}\n", interface.name));
         for func in &interface.funcs {
             out.push_str(&format!("  {}\n", signature(schema, func)));
         }
         out.push('\n');
     }
-    let tables: Vec<&psio::pssz::schema_ir::Member> = schema.types.iter().filter(|t| t.name.starts_with("table.")).collect();
+    let tables: Vec<&psio::pssz::schema_ir::Member> = schema
+        .types
+        .iter()
+        .filter(|t| t.name.starts_with("table."))
+        .collect();
     if !tables.is_empty() {
         out.push_str(&format!("tables of {service}\n"));
         for table in tables {
-            let row = schema.resolve(&table.r#type).map(|t| type_text(schema, t)).unwrap_or_default();
-            out.push_str(&format!("  {} {row}\n", table.name.trim_start_matches("table.")));
+            let row = schema
+                .resolve(&table.r#type)
+                .map(|t| type_text(schema, t))
+                .unwrap_or_default();
+            out.push_str(&format!(
+                "  {} {row}\n",
+                table.name.trim_start_matches("table.")
+            ));
         }
         out.push('\n');
     }
@@ -95,7 +139,6 @@ pub fn describe(service: &str, schema: &Schema) -> String {
     out
 }
 
-
 /// A JSON string.
 pub fn quoted(text: &str) -> String {
     psio::to_json(&text.to_string())
@@ -110,13 +153,19 @@ pub struct Reflect {
 impl Reflect {
     /// From the packed schema a module's `schema` export gives.
     pub fn new(service: &str, packed: &[u8]) -> Result<Reflect> {
-        let schema: Schema = psio::from_pssz(packed).map_err(|e| anyhow!("{service}: not a schema: {e}"))?;
+        let schema: Schema =
+            psio::from_pssz(packed).map_err(|e| anyhow!("{service}: not a schema: {e}"))?;
         Reflect::of(service, schema)
     }
 
     pub fn of(service: &str, schema: Schema) -> Result<Reflect> {
-        schema.check_ir_version().map_err(|e| anyhow!("{service}: its schema: {e}"))?;
-        Ok(Reflect { service: service.to_string(), schema })
+        schema
+            .check_ir_version()
+            .map_err(|e| anyhow!("{service}: its schema: {e}"))?;
+        Ok(Reflect {
+            service: service.to_string(),
+            schema,
+        })
     }
 
     /// The method or event `name`, and the interface it is of.
@@ -125,30 +174,43 @@ impl Reflect {
             .interfaces
             .iter()
             .filter(|i| i.name.ends_with(".events") == events)
-            .find_map(|i| i.funcs.iter().find(|f| f.name == name).map(|f| (i.name.as_str(), f)))
+            .find_map(|i| {
+                i.funcs
+                    .iter()
+                    .find(|f| f.name == name)
+                    .map(|f| (i.name.as_str(), f))
+            })
     }
 
     fn arguments(&self, interface: &str, method: &str) -> Result<&AnyType> {
-        self.schema.get(&format!("{interface}.{method}")).ok_or_else(|| anyhow!("the schema has no arguments for {method}"))
+        self.schema
+            .get(&format!("{interface}.{method}"))
+            .ok_or_else(|| anyhow!("the schema has no arguments for {method}"))
     }
 
     pub fn method(&self, method: &str) -> Result<(&str, &Func)> {
-        self.func(method, false).ok_or_else(|| anyhow!("{} has no method `{method}`", self.service))
+        self.func(method, false)
+            .ok_or_else(|| anyhow!("{} has no method `{method}`", self.service))
     }
 
     /// A method's arguments, JSON to packed.
     pub fn request_body(&self, method: &str, json: &str) -> Result<Vec<u8>> {
         let (interface, func) = self.method(method)?;
         let json = if json.trim().is_empty() { "{}" } else { json };
-        json_to_pssz::<Json>(&self.schema, self.arguments(interface, method)?, json.as_bytes())
-            .map_err(|e| anyhow!("the arguments of {}: {e}", signature(&self.schema, func)))
+        json_to_pssz::<Json>(
+            &self.schema,
+            self.arguments(interface, method)?,
+            json.as_bytes(),
+        )
+        .map_err(|e| anyhow!("the arguments of {}: {e}", signature(&self.schema, func)))
     }
 
     /// A method's arguments, packed to JSON (an object by parameter name).
     pub fn request_json(&self, method: &str, body: &[u8]) -> Result<String> {
         let (interface, _) = self.method(method)?;
-        let (text, _) = pssz_to_json::<Json>(&self.schema, self.arguments(interface, method)?, body)
-            .map_err(|e| anyhow!("the arguments of {method}: {e}"))?;
+        let (text, _) =
+            pssz_to_json::<Json>(&self.schema, self.arguments(interface, method)?, body)
+                .map_err(|e| anyhow!("the arguments of {method}: {e}"))?;
         Ok(text)
     }
 
@@ -188,14 +250,24 @@ impl Reflect {
     /// what a host that was handed an event as JSON (a page's host, by the
     /// supervisor's frame) gives a view that is a module.
     pub fn event_body(&self, name: &str, json: &str) -> Result<Vec<u8>> {
-        let (interface, _) = self.func(name, true).ok_or_else(|| anyhow!("{} has no event `{name}`", self.service))?;
-        json_to_pssz::<Json>(&self.schema, self.arguments(interface, name)?, json.as_bytes())
-            .map_err(|e| anyhow!("the arguments of the event {name}: {e}"))
+        let (interface, _) = self
+            .func(name, true)
+            .ok_or_else(|| anyhow!("{} has no event `{name}`", self.service))?;
+        json_to_pssz::<Json>(
+            &self.schema,
+            self.arguments(interface, name)?,
+            json.as_bytes(),
+        )
+        .map_err(|e| anyhow!("the arguments of the event {name}: {e}"))
     }
 
     /// `{"event": name, "args": {...}}`
     pub fn event_json(&self, name: &str, body: &[u8]) -> String {
-        format!("{{\"event\":{},\"args\":{}}}", quoted(name), self.event_args_json(name, body))
+        format!(
+            "{{\"event\":{},\"args\":{}}}",
+            quoted(name),
+            self.event_args_json(name, body)
+        )
     }
 }
 
@@ -203,14 +275,25 @@ impl Reflect {
 // TypeScript: the interface a web view is typed with.
 
 fn ts_name(name: &str) -> String {
-    name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect()
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 fn ts_members(schema: &Schema, members: &[psio::pssz::schema_ir::Member]) -> String {
     if members.is_empty() {
         return "{}".to_string();
     }
-    let list: Vec<String> = members.iter().map(|m| format!("{}: {}", m.name, ts_type(schema, &m.r#type))).collect();
+    let list: Vec<String> = members
+        .iter()
+        .map(|m| format!("{}: {}", m.name, ts_type(schema, &m.r#type)))
+        .collect();
     format!("{{ {} }}", list.join("; "))
 }
 
@@ -228,7 +311,15 @@ pub fn ts_type(schema: &Schema, ty: &AnyType) -> String {
         AnyValue::Array(array) => ts_list(schema, &array.r#type),
         AnyValue::Option(option) => format!("{} | null", ts_type(schema, &option.r#type)),
         AnyValue::Tuple(tuple) => {
-            format!("[{}]", tuple.members.iter().map(|m| ts_type(schema, m)).collect::<Vec<_>>().join(", "))
+            format!(
+                "[{}]",
+                tuple
+                    .members
+                    .iter()
+                    .map(|m| ts_type(schema, m))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
         }
         AnyValue::Custom(custom) if custom.id == "bool" => "boolean".to_string(),
         // Text, and whatever has a text form of its own (an account, a time).
@@ -242,7 +333,12 @@ pub fn ts_type(schema: &Schema, ty: &AnyType) -> String {
             .map(|m| format!("{{ {}: {} }}", m.name, ts_type(schema, &m.r#type)))
             .collect::<Vec<_>>()
             .join(" | "),
-        AnyValue::Enum(e) => e.members.iter().map(|m| quoted(&m.name)).collect::<Vec<_>>().join(" | "),
+        AnyValue::Enum(e) => e
+            .members
+            .iter()
+            .map(|m| quoted(&m.name))
+            .collect::<Vec<_>>()
+            .join(" | "),
         AnyValue::Resource(_) => "unknown".to_string(),
     }
 }
@@ -275,25 +371,53 @@ pub fn typescript(service: &str, schema: &Schema) -> String {
     let mut out = format!(
         "// GENERATED from the schema of the client plugin `{service}` (`clpsi describe {service} --typescript`).\n// Do not edit: generate it again when the plugin's interface changes.\n\n"
     );
-    for named in schema.types.iter().filter(|t| !t.name.starts_with('@') && !t.name.contains('.')) {
-        out.push_str(&format!("export type {} = {};\n", ts_name(&named.name), ts_type(schema, &named.r#type)));
+    for named in schema
+        .types
+        .iter()
+        .filter(|t| !t.name.starts_with('@') && !t.name.contains('.'))
+    {
+        out.push_str(&format!(
+            "export type {} = {};\n",
+            ts_name(&named.name),
+            ts_type(schema, &named.r#type)
+        ));
     }
     let mut title = ts_name(service);
     if let Some(first) = title.get_mut(0..1) {
         first.make_ascii_uppercase();
     }
     for events in [false, true] {
-        out.push_str(&format!("\nexport type {title}{} = {{\n", if events { "Events" } else { "Methods" }));
-        for interface in schema.interfaces.iter().filter(|i| i.name.ends_with(".events") == events) {
+        out.push_str(&format!(
+            "\nexport type {title}{} = {{\n",
+            if events { "Events" } else { "Methods" }
+        ));
+        for interface in schema
+            .interfaces
+            .iter()
+            .filter(|i| i.name.ends_with(".events") == events)
+        {
             for func in &interface.funcs {
-                let params: Vec<String> =
-                    func.params.iter().map(|p| format!("{}: {}", p.name, ts_type(schema, &p.r#type))).collect();
-                let args = if params.is_empty() { "{}".to_string() } else { format!("{{ {} }}", params.join("; ")) };
+                let params: Vec<String> = func
+                    .params
+                    .iter()
+                    .map(|p| format!("{}: {}", p.name, ts_type(schema, &p.r#type)))
+                    .collect();
+                let args = if params.is_empty() {
+                    "{}".to_string()
+                } else {
+                    format!("{{ {} }}", params.join("; "))
+                };
                 if events {
                     out.push_str(&format!("    {}: {args};\n", func.name));
                 } else {
-                    let result = func.result.as_ref().map_or("null".to_string(), |r| ts_type(schema, r));
-                    out.push_str(&format!("    {}: {{ args: {args}; result: {result} }};\n", func.name));
+                    let result = func
+                        .result
+                        .as_ref()
+                        .map_or("null".to_string(), |r| ts_type(schema, r));
+                    out.push_str(&format!(
+                        "    {}: {{ args: {args}; result: {result} }};\n",
+                        func.name
+                    ));
                 }
             }
         }

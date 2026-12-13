@@ -1,14 +1,19 @@
 #[psibase::service_tables]
 pub mod tables {
 
-    use psibase::services::{
-        nft::Wrapper as Nft,
-        transact::Wrapper as Transact,
-    };
+    use psibase::services::{nft::Wrapper as Nft, transact::Wrapper as Transact};
     use psibase::{Checksum256, *};
 
     #[table(name = "InitTable", index = 0)]
-    #[derive(Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct InitRow {}
     impl InitRow {
         #[primary_key]
@@ -30,7 +35,16 @@ pub mod tables {
     }
 
     #[table(name = "CredentialIdTable", index = 1)]
-    #[derive(Default, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Default,
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct CredentialId {
         pub id: u32,
     }
@@ -52,7 +66,15 @@ pub mod tables {
     }
 
     #[table(name = "CredentialTable", index = 2)]
-    #[derive(Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Credential {
         pub id: u32,
         pub pubkey_fingerprint: Checksum256,
@@ -88,7 +110,10 @@ pub mod tables {
             allowed_actions: Vec<MethodNumber>,
         ) -> u32 {
             let id = CredentialId::next_id();
-            let now = Transact::call().currentBlock().time.floor::<psibase::psio::time::Seconds>();
+            let now = Transact::call()
+                .currentBlock()
+                .time
+                .floor::<psibase::psio::time::Seconds>();
 
             let table = CredentialTable::read_write();
             assert!(

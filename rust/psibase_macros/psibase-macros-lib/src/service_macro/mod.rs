@@ -5,8 +5,8 @@ mod graphql;
 
 use actions::{
     add_pre_action_call_if_not_excluded, check_for_pre_action, check_method_number,
-    process_action_args, process_action_callers, process_action_schema, psio_interface_fn,
-    Options, PreAction,
+    process_action_args, process_action_callers, process_action_schema, psio_interface_fn, Options,
+    PreAction,
 };
 use darling::ast::NestedMeta;
 use darling::{Error, FromMeta};
@@ -205,7 +205,9 @@ fn process_mod(
                             let mut chars = part.chars();
                             chars
                                 .next()
-                                .map(|first| first.to_uppercase().collect::<String>() + chars.as_str())
+                                .map(|first| {
+                                    first.to_uppercase().collect::<String>() + chars.as_str()
+                                })
                                 .unwrap_or_default()
                         })
                         .collect::<String>()

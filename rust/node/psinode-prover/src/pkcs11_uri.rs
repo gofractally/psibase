@@ -86,7 +86,18 @@ fn pchar(ch: u8) -> bool {
     unreserved(ch)
         || matches!(
             ch,
-            b':' | b'[' | b']' | b'@' | b'!' | b'$' | b'\'' | b'(' | b')' | b'*' | b'+' | b',' | b'='
+            b':' | b'['
+                | b']'
+                | b'@'
+                | b'!'
+                | b'$'
+                | b'\''
+                | b'('
+                | b')'
+                | b'*'
+                | b'+'
+                | b','
+                | b'='
         )
 }
 
@@ -309,9 +320,9 @@ impl Uri {
         let same = |a: &Option<Vec<u8>>, b: &str| a.as_deref().map_or(true, |a| a == b.as_bytes());
         same(&self.library_description, &info.library_description)
             && same(&self.library_manufacturer, &info.manufacturer_id)
-            && self.library_version.map_or(true, |v| {
-                (v.major, v.minor) == info.library_version
-            })
+            && self
+                .library_version
+                .map_or(true, |v| (v.major, v.minor) == info.library_version)
     }
 
     pub fn matches_slot(&self, slot: u64, info: &SlotInfo) -> bool {
@@ -401,7 +412,13 @@ mod tests {
             "pkcs11:library-version=2.40;slot-id=5;id=%01%ff;object=my%20key;type=private?module-path=/usr/lib/x.so&pin-value=12%2634",
         )
         .unwrap();
-        assert_eq!(u.library_version, Some(Version { major: 2, minor: 40 }));
+        assert_eq!(
+            u.library_version,
+            Some(Version {
+                major: 2,
+                minor: 40
+            })
+        );
         assert_eq!(u.slot_id, Some(5));
         assert_eq!(u.id.as_deref(), Some(&[1u8, 0xff][..]));
         assert_eq!(u.object.as_deref(), Some(&b"my key"[..]));
@@ -413,7 +430,9 @@ mod tests {
         assert_eq!(Uri::parse("pkcs11:").unwrap(), Uri::default());
         assert_eq!(Uri::parse("pkcs11:?").unwrap(), Uri::default());
         assert_eq!(
-            Uri::parse("pkcs11:library-version=3").unwrap().library_version,
+            Uri::parse("pkcs11:library-version=3")
+                .unwrap()
+                .library_version,
             Some(Version { major: 3, minor: 0 })
         );
     }
@@ -421,7 +440,10 @@ mod tests {
     #[test]
     fn errors_have_the_cpp_text() {
         let e = |s: &str| Uri::parse(s).unwrap_err().to_string();
-        assert_eq!(e("foo"), "Invalid PKCS #11 URI, expected 'pkcs11:...', got: 'foo'");
+        assert_eq!(
+            e("foo"),
+            "Invalid PKCS #11 URI, expected 'pkcs11:...', got: 'foo'"
+        );
         assert_eq!(e("pkcs11:token=a;token=b"), "Duplicate token attribute");
         assert_eq!(e("pkcs11:bogus=1"), "Unknown attribute: bogus");
         assert_eq!(e("pkcs11:bogus"), "Expected attribute");
@@ -430,7 +452,10 @@ mod tests {
         assert_eq!(e("pkcs11:type=key"), "invalid type");
         assert_eq!(e("pkcs11:slot-id=x"), "Expected integer");
         assert_eq!(e("pkcs11:library-version=256"), "Expected integer");
-        assert_eq!(e("pkcs11:?pin-source=file"), "Unknown attribute: pin-source");
+        assert_eq!(
+            e("pkcs11:?pin-source=file"),
+            "Unknown attribute: pin-source"
+        );
         // As the C++ has it: see parse_p_attr.
         assert!(Uri::parse("pkcs11:library-manufacturer=a;library-manufacturer=b").is_ok());
         assert_eq!(

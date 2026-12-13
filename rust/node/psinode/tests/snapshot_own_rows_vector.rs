@@ -18,7 +18,10 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn unhex(text: &str) -> Vec<u8> {
-    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
 }
 
 fn id(num: u32, fill: u8) -> Checksum256 {
@@ -30,7 +33,12 @@ fn id(num: u32, fill: u8) -> Checksum256 {
 fn cases() -> Vec<serde_json::Value> {
     let log = [id(5, 0xa1), id(6, 0xb2), id(9, 0xc3)];
     let absent = id(7, 0xd4);
-    let data = |of: &Checksum256, aux: Option<Vec<u8>>| psio::to_pssz(&nt::BlockDataRow { blockId: *of, auxConsensusData: aux });
+    let data = |of: &Checksum256, aux: Option<Vec<u8>>| {
+        psio::to_pssz(&nt::BlockDataRow {
+            blockId: *of,
+            auxConsensusData: aux,
+        })
+    };
     let key = |of: &Checksum256| psio::to_key(&nt::block_data_key(of));
     let code = b"\0asm\x01\0\0\0".to_vec();
     let code_hash = psibase::sha256(&code);
@@ -38,7 +46,10 @@ fn cases() -> Vec<serde_json::Value> {
     // (a row with a proof ends with the proof, so a byte after it is a
     // byte of the proof; a row without one ends where its fixed part
     // says, so a byte after it makes it no row)
-    assert_eq!([data(&log[1], Some(vec![1, 2, 3, 4, 5])), vec![0]].concat(), data(&log[1], Some(vec![1, 2, 3, 4, 5, 0])));
+    assert_eq!(
+        [data(&log[1], Some(vec![1, 2, 3, 4, 5])), vec![0]].concat(),
+        data(&log[1], Some(vec![1, 2, 3, 4, 5, 0]))
+    );
     let rows: Vec<(&str, Vec<u8>, Vec<u8>, bool)> = vec![
         ("the data of a block of the log, with a proof", key(&log[1]), data(&log[1], Some(vec![1, 2, 3, 4, 5])), true),
         (
@@ -92,10 +103,15 @@ fn cases() -> Vec<serde_json::Value> {
 
 #[test]
 fn the_loader_takes_the_rows_the_vector_says() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../doc/consensus/vectors/snapshot-own-rows.json");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../doc/consensus/vectors/snapshot-own-rows.json");
     let document = serde_json::json!({ "refusal": NOT_BLOCK_DATA, "cases": cases() });
     if std::env::var_os("PSIBASE_WRITE_SNAPSHOT_OWN_ROWS_VECTORS").is_some_and(|v| !v.is_empty()) {
-        std::fs::write(&path, serde_json::to_string_pretty(&document).unwrap() + "\n").unwrap();
+        std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&document).unwrap() + "\n",
+        )
+        .unwrap();
     }
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let file: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -106,13 +122,25 @@ fn the_loader_takes_the_rows_the_vector_says() {
     );
     let (mut taken, mut refused) = (0, 0);
     for case in file["cases"].as_array().unwrap() {
-        let ids: BTreeSet<Checksum256> =
-            case["logIds"].as_array().unwrap().iter().map(|id| unhex(id.as_str().unwrap()).try_into().unwrap()).collect();
+        let ids: BTreeSet<Checksum256> = case["logIds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| unhex(id.as_str().unwrap()).try_into().unwrap())
+            .collect();
         let expected = case["taken"].as_bool().unwrap();
-        let got = is_block_data_of(&ids, &unhex(case["key"].as_str().unwrap()), &unhex(case["value"].as_str().unwrap()));
+        let got = is_block_data_of(
+            &ids,
+            &unhex(case["key"].as_str().unwrap()),
+            &unhex(case["value"].as_str().unwrap()),
+        );
         assert_eq!(got, expected, "{}", case["name"]);
         // with no block in the log nothing is taken
-        assert!(!is_block_data_of(&BTreeSet::new(), &unhex(case["key"].as_str().unwrap()), &unhex(case["value"].as_str().unwrap())));
+        assert!(!is_block_data_of(
+            &BTreeSet::new(),
+            &unhex(case["key"].as_str().unwrap()),
+            &unhex(case["value"].as_str().unwrap())
+        ));
         if expected {
             taken += 1
         } else {

@@ -68,7 +68,11 @@ pub fn mock_random(lo: u64, hi: u64) -> Option<u64> {
     z ^= z >> 31;
     MOCK.set(Some(mock));
     let span = hi.wrapping_sub(lo).wrapping_add(1);
-    Some(if hi < lo || span == 0 { z } else { lo + z % span })
+    Some(if hi < lo || span == 0 {
+        z
+    } else {
+        lo + z % span
+    })
 }
 
 /// A deliberate fault in the consensus, for one thread (feature
@@ -169,7 +173,9 @@ mod tests {
     fn the_generator_of_a_seed_is_reproducible() {
         let draw = |seed| {
             let _guard = mock::install(Duration::ZERO, seed);
-            (0..8).map(|_| mock_random(0, u64::MAX).unwrap()).collect::<Vec<_>>()
+            (0..8)
+                .map(|_| mock_random(0, u64::MAX).unwrap())
+                .collect::<Vec<_>>()
         };
         assert_eq!(draw(1), draw(1));
         assert_ne!(draw(1), draw(2));

@@ -13,11 +13,13 @@
 
 use crate::node::hex;
 use psibase::{
-    Block, BlockInfo, BlockNum, BlockSignatureInfo, Checksum256, DbId, DeltaRevealRecord, DeltaSetProof,
-    DeltaSetRef, ProducerChangeRecord, SignedBlock,
+    Block, BlockInfo, BlockNum, BlockSignatureInfo, Checksum256, DbId, DeltaRevealRecord,
+    DeltaSetProof, DeltaSetRef, ProducerChangeRecord, SignedBlock,
 };
 use psinode_native::db::{Database, SharedDatabase};
-use psinode_native::fork_db::{read_light_header, ConsensusAlgorithm, ForkDb, MAX_FINALITY_DISTANCE};
+use psinode_native::fork_db::{
+    read_light_header, ConsensusAlgorithm, ForkDb, MAX_FINALITY_DISTANCE,
+};
 use psinode_net::BlockConfirm;
 
 /// The newest revealing block this node holds a proof of and has the
@@ -35,18 +37,24 @@ pub fn build(shared: &SharedDatabase) -> Result<Option<DeltaSetProof>, String> {
 /// [`build`], of the newest such revealing block whose set has its
 /// checkpoint before the block `before`: for a joiner that cannot join
 /// from a newer set (its checkpoint is within a change of consensus).
-pub fn build_before(shared: &SharedDatabase, before: Option<BlockNum>) -> Result<Option<DeltaSetProof>, String> {
+pub fn build_before(
+    shared: &SharedDatabase,
+    before: Option<BlockNum>,
+) -> Result<Option<DeltaSetProof>, String> {
     let database = Database::new(shared.clone(), shared.get_head());
     let _reading = database.start_read().map_err(|e| e.to_string())?;
     // The newest record that has its proof.
-    let mut found = database.kv_max_raw(DbId::DeltaReveal, &[]).map_err(|e| e.to_string())?;
+    let mut found = database
+        .kv_max_raw(DbId::DeltaReveal, &[])
+        .map_err(|e| e.to_string())?;
     let mut reveal = None;
     let mut looked = 0;
     while let Some(row) = found {
         if row.key == inherited_key() {
             break;
         }
-        let record: DeltaRevealRecord = psio::from_pssz(&row.value).map_err(|e| format!("DeltaRevealRecord: {e}"))?;
+        let record: DeltaRevealRecord =
+            psio::from_pssz(&row.value).map_err(|e| format!("DeltaRevealRecord: {e}"))?;
         // One this node can also give the tail of: the joiner asks it for
         // the block deltas from the set's checkpoint on, each with the
         // header of the block after. A node that joined has those from
@@ -56,7 +64,10 @@ pub fn build_before(shared: &SharedDatabase, before: Option<BlockNum>) -> Result
             .kv_get_raw(DbId::BlockLog, &psio::to_key(&(record.through + 1)))
             .map_err(|e| e.to_string())?
             .is_some();
-        if record.proofKind != DeltaRevealRecord::NONE && has_tail && before.is_none_or(|before| record.through < before) {
+        if record.proofKind != DeltaRevealRecord::NONE
+            && has_tail
+            && before.is_none_or(|before| record.through < before)
+        {
             reveal = Some(record);
             break;
         }
@@ -64,15 +75,21 @@ pub fn build_before(shared: &SharedDatabase, before: Option<BlockNum>) -> Result
         if looked > 4 * MAX_FINALITY_DISTANCE {
             break;
         }
-        found = database.kv_less_than_raw(DbId::DeltaReveal, &row.key, 0).map_err(|e| e.to_string())?;
+        found = database
+            .kv_less_than_raw(DbId::DeltaReveal, &row.key, 0)
+            .map_err(|e| e.to_string())?;
     }
     let Some(reveal) = reveal else {
         return Ok(None);
     };
     // The changes of the producers that ended before it: those this
     // node was given when it joined ([`keep`]), then its own.
-    let mut changes: Vec<Vec<u8>> = match database.kv_get_raw(DbId::DeltaReveal, &inherited_key()).map_err(|e| e.to_string())? {
-        Some(bytes) => psio::from_pssz(&bytes).map_err(|e| format!("the headers this node was given when it joined: {e}"))?,
+    let mut changes: Vec<Vec<u8>> = match database
+        .kv_get_raw(DbId::DeltaReveal, &inherited_key())
+        .map_err(|e| e.to_string())?
+    {
+        Some(bytes) => psio::from_pssz(&bytes)
+            .map_err(|e| format!("the headers this node was given when it joined: {e}"))?,
         None => Vec::new(),
     };
     let mut last: BlockNum = match changes.last() {
@@ -86,7 +103,10 @@ pub fn build_before(shared: &SharedDatabase, before: Option<BlockNum>) -> Result
         None => 0,
     };
     let mut from = Vec::new();
-    while let Some(row) = database.kv_greater_equal_raw(DbId::ProducerChange, &from, 0).map_err(|e| e.to_string())? {
+    while let Some(row) = database
+        .kv_greater_equal_raw(DbId::ProducerChange, &from, 0)
+        .map_err(|e| e.to_string())?
+    {
         from = row.key.clone();
         from.push(0);
         let record: ProducerChangeRecord =
@@ -99,17 +119,27 @@ pub fn build_before(shared: &SharedDatabase, before: Option<BlockNum>) -> Result
                 continue;
             }
             last = num;
-            let Some(stored) = database.kv_get_raw(DbId::BlockLog, &psio::to_key(&num)).map_err(|e| e.to_string())? else {
+            let Some(stored) = database
+                .kv_get_raw(DbId::BlockLog, &psio::to_key(&num))
+                .map_err(|e| e.to_string())?
+            else {
                 return Err(format!(
                     "block {num}, of the change of the producers that began at block {}, is not in this node's block log",
                     record.start
                 ));
             };
-            let header = psibase::stored_header(&stored).map_err(|e| format!("block {num}: {e}"))?;
-            let mut block = SignedBlock { block: Block::header_only(header), signature: Vec::new(), auxConsensusData: None };
+            let header =
+                psibase::stored_header(&stored).map_err(|e| format!("block {num}: {e}"))?;
+            let mut block = SignedBlock {
+                block: Block::header_only(header),
+                signature: Vec::new(),
+                auxConsensusData: None,
+            };
             if num == record.end {
                 match record.proofKind {
-                    ProducerChangeRecord::BLOCK_CONFIRM => block.auxConsensusData = Some(record.proof.clone()),
+                    ProducerChangeRecord::BLOCK_CONFIRM => {
+                        block.auxConsensusData = Some(record.proof.clone())
+                    }
                     _ => block.signature = record.proof.clone(),
                 }
             }
@@ -117,7 +147,10 @@ pub fn build_before(shared: &SharedDatabase, before: Option<BlockNum>) -> Result
         }
     }
     if last == 0 {
-        return Err("this node has no record of the chain's first producers (it joined after them)".to_string());
+        return Err(
+            "this node has no record of the chain's first producers (it joined after them)"
+                .to_string(),
+        );
     }
     Ok(Some(DeltaSetProof { changes, reveal }))
 }
@@ -137,9 +170,19 @@ pub fn inherited_key() -> Vec<u8> {
 pub fn keep(shared: &SharedDatabase, proof: &DeltaSetProof) -> Result<(), String> {
     let writer = shared.create_writer();
     shared
-        .kv_put_subjective(&writer, DbId::DeltaReveal, &inherited_key(), &psio::to_pssz(&proof.changes))
+        .kv_put_subjective(
+            &writer,
+            DbId::DeltaReveal,
+            &inherited_key(),
+            &psio::to_pssz(&proof.changes),
+        )
         .and_then(|()| {
-            shared.kv_put_subjective(&writer, DbId::DeltaReveal, &psio::to_key(&proof.reveal.reveal), &psio::to_pssz(&proof.reveal))
+            shared.kv_put_subjective(
+                &writer,
+                DbId::DeltaReveal,
+                &psio::to_key(&proof.reveal.reveal),
+                &psio::to_pssz(&proof.reveal),
+            )
         })
         .map_err(|e| e.to_string())
 }
@@ -163,10 +206,14 @@ pub fn forget_kept(shared: &SharedDatabase) -> Result<(), String> {
         let found = {
             let database = Database::new(shared.clone(), shared.get_head());
             let _reading = database.start_read().map_err(|e| e.to_string())?;
-            database.kv_greater_equal_raw(DbId::DeltaReveal, &from, 0).map_err(|e| e.to_string())?
+            database
+                .kv_greater_equal_raw(DbId::DeltaReveal, &from, 0)
+                .map_err(|e| e.to_string())?
         };
         let Some(row) = found else { break };
-        shared.kv_remove_subjective(&writer, DbId::DeltaReveal, &row.key).map_err(|e| e.to_string())?;
+        shared
+            .kv_remove_subjective(&writer, DbId::DeltaReveal, &row.key)
+            .map_err(|e| e.to_string())?;
         from = row.key;
         from.push(0);
     }
@@ -180,13 +227,21 @@ pub fn forget_kept(shared: &SharedDatabase) -> Result<(), String> {
 pub fn kept(shared: &SharedDatabase) -> Result<Option<DeltaSetProof>, String> {
     let database = Database::new(shared.clone(), shared.get_head());
     let _reading = database.start_read().map_err(|e| e.to_string())?;
-    let Some(changes) = database.kv_get_raw(DbId::DeltaReveal, &inherited_key()).map_err(|e| e.to_string())? else {
+    let Some(changes) = database
+        .kv_get_raw(DbId::DeltaReveal, &inherited_key())
+        .map_err(|e| e.to_string())?
+    else {
         return Ok(None);
     };
-    let changes: Vec<Vec<u8>> = psio::from_pssz(&changes).map_err(|e| format!("the headers this node was given when it joined: {e}"))?;
-    match database.kv_max_raw(DbId::DeltaReveal, &[]).map_err(|e| e.to_string())? {
+    let changes: Vec<Vec<u8>> = psio::from_pssz(&changes)
+        .map_err(|e| format!("the headers this node was given when it joined: {e}"))?;
+    match database
+        .kv_max_raw(DbId::DeltaReveal, &[])
+        .map_err(|e| e.to_string())?
+    {
         Some(row) if row.key != inherited_key() => {
-            let reveal: DeltaRevealRecord = psio::from_pssz(&row.value).map_err(|e| format!("DeltaRevealRecord: {e}"))?;
+            let reveal: DeltaRevealRecord =
+                psio::from_pssz(&row.value).map_err(|e| format!("DeltaRevealRecord: {e}"))?;
             Ok(Some(DeltaSetProof { changes, reveal }))
         }
         _ => Ok(None),
@@ -202,7 +257,11 @@ pub fn forged(mut proof: DeltaSetProof, how: &str) -> DeltaSetProof {
         "bad-signature" => {
             if proof.reveal.proofKind == DeltaRevealRecord::BLOCK_CONFIRM {
                 if let Ok(mut confirm) = psio::from_pssz::<BlockConfirm>(&proof.reveal.proof) {
-                    if let Some(byte) = confirm.commits.first_mut().and_then(|c| c.signature.last_mut()) {
+                    if let Some(byte) = confirm
+                        .commits
+                        .first_mut()
+                        .and_then(|c| c.signature.last_mut())
+                    {
                         *byte ^= 1;
                     }
                     proof.reveal.proof = psio::to_pssz(&confirm);
@@ -213,8 +272,16 @@ pub fn forged(mut proof: DeltaSetProof, how: &str) -> DeltaSetProof {
         }
         "other-set" => {
             let other = psibase::sha256(&proof.reveal.id);
-            if let Some(mut header) = proof.reveal.headers.first().and_then(|bytes| psio::from_pssz::<psibase::BlockHeader>(bytes).ok()) {
-                header.deltaSet = Some(DeltaSetRef { through: proof.reveal.through, id: other });
+            if let Some(mut header) = proof
+                .reveal
+                .headers
+                .first()
+                .and_then(|bytes| psio::from_pssz::<psibase::BlockHeader>(bytes).ok())
+            {
+                header.deltaSet = Some(DeltaSetRef {
+                    through: proof.reveal.through,
+                    id: other,
+                });
                 proof.reveal.headers[0] = psio::to_pssz(&header);
                 proof.reveal.id = other;
                 // (and the headers after it are made to follow it, so that
@@ -251,16 +318,24 @@ pub struct Attested {
 /// `chain`: a fork database on a database with no state (the headers are
 /// given to its light validator, which writes them nowhere a node reads
 /// its state from).
-pub fn verify(chain: &ForkDb, genesis: &Checksum256, proof: &DeltaSetProof) -> Result<Attested, String> {
+pub fn verify(
+    chain: &ForkDb,
+    genesis: &Checksum256,
+    proof: &DeltaSetProof,
+) -> Result<Attested, String> {
     let text = |e: psinode_native::Error| e.to_string();
     let mut state = chain.light_validate().map_err(text)?;
     if state.prev_block_num != 1 {
-        return Err("the database has a state: the headers are checked from the chain's first block".to_string());
+        return Err(
+            "the database has a state: the headers are checked from the chain's first block"
+                .to_string(),
+        );
     }
     // Step 1.
     let mut previous: BlockNum = 1;
     for (i, bytes) in proof.changes.iter().enumerate() {
-        let block: SignedBlock = psibase::exact_pssz(bytes).map_err(|e| format!("header {i} of the proof: {e}"))?;
+        let block: SignedBlock =
+            psibase::exact_pssz(bytes).map_err(|e| format!("header {i} of the proof: {e}"))?;
         let num = block.block.header.blockNum;
         if i == 0 {
             // P: of the header's bytes as the proof has them
@@ -276,11 +351,15 @@ pub fn verify(chain: &ForkDb, genesis: &Checksum256, proof: &DeltaSetProof) -> R
             }
         }
         if num <= previous {
-            return Err(format!("the headers of the proof are out of order at block {num}"));
+            return Err(format!(
+                "the headers of the proof are out of order at block {num}"
+            ));
         }
         previous = num;
         chain
-            .push_light_header(&mut state, &block, bytes, &mut |c, s, i, b| crate::snapshot::light_verify(c, s, i, b))
+            .push_light_header(&mut state, &block, bytes, &mut |c, s, i, b| {
+                crate::snapshot::light_verify(c, s, i, b)
+            })
             .map_err(|e| format!("the header of block {num}: {e}"))?;
     }
     if proof.changes.is_empty() {
@@ -308,15 +387,28 @@ pub fn verify(chain: &ForkDb, genesis: &Checksum256, proof: &DeltaSetProof) -> R
                 }
                 // (the revealing block, if it is the next block after
                 // the last header of a change, builds on that header)
-                state.check_link(info.header.blockNum, &info.header.previous).map_err(text)?;
-                let named = DeltaSetRef { through: record.through, id: record.id };
+                state
+                    .check_link(info.header.blockNum, &info.header.previous)
+                    .map_err(text)?;
+                let named = DeltaSetRef {
+                    through: record.through,
+                    id: record.id,
+                };
                 if info.header.deltaSet.as_ref() != Some(&named) {
-                    return Err(format!("the header of block {} does not name the delta set the proof is for", record.reveal));
+                    return Err(format!(
+                        "the header of block {} does not name the delta set the proof is for",
+                        record.reveal
+                    ));
                 }
             }
             Some(before) => {
-                if info.header.blockNum != before.header.blockNum + 1 || info.header.previous != before.blockId {
-                    return Err(format!("the header of block {} does not build on the one before it", info.header.blockNum));
+                if info.header.blockNum != before.header.blockNum + 1
+                    || info.header.previous != before.blockId
+                {
+                    return Err(format!(
+                        "the header of block {} does not build on the one before it",
+                        info.header.blockNum
+                    ));
                 }
             }
         }
@@ -339,12 +431,20 @@ pub fn verify(chain: &ForkDb, genesis: &Checksum256, proof: &DeltaSetProof) -> R
         .ok_or_else(|| "Auth services not loaded".to_string())?;
     match (state.producers.algorithm, record.proofKind) {
         (ConsensusAlgorithm::Bft, DeltaRevealRecord::BLOCK_CONFIRM) => {
-            let confirm: BlockConfirm = psibase::exact_pssz(&record.proof).map_err(|e| format!("BlockConfirm: {e}"))?;
+            let confirm: BlockConfirm =
+                psibase::exact_pssz(&record.proof).map_err(|e| format!("BlockConfirm: {e}"))?;
             if confirm.blockNum != last.header.blockNum {
                 return Err("the BlockConfirm of the proof is of another block".to_string());
             }
-            crate::bft::verify_msig(chain, false, revision, &last.blockId, &confirm.commits, &state.producers)
-                .map_err(|e| format!("the BlockConfirm of block {}: {e}", last.header.blockNum))?;
+            crate::bft::verify_msig(
+                chain,
+                false,
+                revision,
+                &last.blockId,
+                &confirm.commits,
+                &state.producers,
+            )
+            .map_err(|e| format!("the BlockConfirm of block {}: {e}", last.header.blockNum))?;
         }
         (ConsensusAlgorithm::Cft, DeltaRevealRecord::END_SIGNATURE) => {
             if last.header.commitNum < record.reveal {
@@ -354,10 +454,18 @@ pub fn verify(chain: &ForkDb, genesis: &Checksum256, proof: &DeltaSetProof) -> R
                 ));
             }
             let Some(claim) = state.producers.get_claim(last.header.producer) else {
-                return Err(format!("{} is not a producer at block {}", last.header.producer, last.header.blockNum));
+                return Err(format!(
+                    "{} is not a producer at block {}",
+                    last.header.producer, last.header.blockNum
+                ));
             };
             chain
-                .verify_revision(revision, &BlockSignatureInfo::new(&last.blockId).data, &claim, &record.proof)
+                .verify_revision(
+                    revision,
+                    &BlockSignatureInfo::new(&last.blockId).data,
+                    &claim,
+                    &record.proof,
+                )
                 .map_err(|e| format!("the signature of block {}: {e}", last.header.blockNum))?;
         }
         _ => return Err("the proof is not of the kind the producers' consensus gives".to_string()),
@@ -369,7 +477,10 @@ pub fn verify(chain: &ForkDb, genesis: &Checksum256, proof: &DeltaSetProof) -> R
     Ok(Attested {
         reveal: record.reveal,
         reveal_id: first.blockId,
-        set: DeltaSetRef { through: record.through, id: record.id },
+        set: DeltaSetRef {
+            through: record.through,
+            id: record.id,
+        },
         proven: last.header.blockNum,
         changes: state.records.changes.len(),
     })

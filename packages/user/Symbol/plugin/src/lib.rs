@@ -65,7 +65,10 @@ impl Api for SymbolPlugin {
         let packed_args = psio::to_pssz(&symbol::action_structs::create {
             symbol: symbol.parse().unwrap(),
         });
-        add_action_to_transaction(<symbol::action_structs::create as psio::interface::Method>::NAME, &packed_args)
+        add_action_to_transaction(
+            <symbol::action_structs::create as psio::interface::Method>::NAME,
+            &packed_args,
+        )
     }
 
     // The symbols an account OWNS are public (who owns an NFT is), so this
@@ -78,8 +81,9 @@ impl Api for SymbolPlugin {
     // trusts with it, and hands nobody the list.)
     fn free_symbols(user: String) -> Result<Vec<String>, Error> {
         use bindings::host::client::api::{get_active_app, get_sender};
-        let user: psibase::AccountNumber =
-            user.parse().map_err(|_| ErrorType::InvalidAccount(user.clone()))?;
+        let user: psibase::AccountNumber = user
+            .parse()
+            .map_err(|_| ErrorType::InvalidAccount(user.clone()))?;
         let the_wallets_page = get_sender() == WALLET_APP && get_active_app() == WALLET_APP;
         Ok(fetch_free_symbols(user)?
             .into_iter()
@@ -94,8 +98,12 @@ impl Api for SymbolPlugin {
         let name: psibase::AccountNumber =
             symbol.parse().map_err(|_| ErrorType::SymbolDoesNotExist)?;
         let me = bindings::host::accounts::api::get_current_user().ok_or(ErrorType::NotSignedIn)?;
-        let held = fetch_free_symbol(me.parse().map_err(|_| ErrorType::InvalidAccount(me.clone()))?, name)?
-            .ok_or(ErrorType::SymbolNotHeld(symbol.clone()))?;
+        let held = fetch_free_symbol(
+            me.parse()
+                .map_err(|_| ErrorType::InvalidAccount(me.clone()))?,
+            name,
+        )?
+        .ok_or(ErrorType::SymbolNotHeld(symbol.clone()))?;
         // Offered and not yet accepted: accepting it is the user's own
         // act, and this is them doing it.
         if held.offered {
@@ -106,8 +114,14 @@ impl Api for SymbolPlugin {
             &symbol::SERVICE.to_string(),
             "symbol for a token".into(),
         )?;
-        let args = psio::to_pssz(&symbol::action_structs::assign { token_id, symbol: name });
-        add_action_to_transaction(<symbol::action_structs::assign as psio::interface::Method>::NAME, &args)
+        let args = psio::to_pssz(&symbol::action_structs::assign {
+            token_id,
+            symbol: name,
+        });
+        add_action_to_transaction(
+            <symbol::action_structs::assign as psio::interface::Method>::NAME,
+            &args,
+        )
     }
 
     // A price is public.
@@ -125,11 +139,22 @@ impl Api for SymbolPlugin {
     fn buy_for_token(token_id: u32, symbol: String, max_price: String) -> Result<(), Error> {
         trust::assert_authorized(trust::FunctionName::buy_for_token)?;
 
-        let name: psibase::AccountNumber =
-            symbol.to_ascii_lowercase().parse().map_err(|_| ErrorType::SymbolDoesNotExist)?;
-        let max_price: u64 = max_price.parse().map_err(|_| ErrorType::InvalidPrice(max_price.clone()))?;
-        let args = psio::to_pssz(&symbol::action_structs::buyFor { token_id, symbol: name, max_price: max_price.into() });
-        add_action_to_transaction(<symbol::action_structs::buyFor as psio::interface::Method>::NAME, &args)
+        let name: psibase::AccountNumber = symbol
+            .to_ascii_lowercase()
+            .parse()
+            .map_err(|_| ErrorType::SymbolDoesNotExist)?;
+        let max_price: u64 = max_price
+            .parse()
+            .map_err(|_| ErrorType::InvalidPrice(max_price.clone()))?;
+        let args = psio::to_pssz(&symbol::action_structs::buyFor {
+            token_id,
+            symbol: name,
+            max_price: max_price.into(),
+        });
+        add_action_to_transaction(
+            <symbol::action_structs::buyFor as psio::interface::Method>::NAME,
+            &args,
+        )
     }
 
     fn unassign(token_id: u32) -> Result<(), Error> {
@@ -137,7 +162,10 @@ impl Api for SymbolPlugin {
 
         let held = fetch_assigned(token_id)?.ok_or(ErrorType::NoSymbolOnToken(token_id))?;
         let args = psio::to_pssz(&symbol::action_structs::unassign { token_id });
-        add_action_to_transaction(<symbol::action_structs::unassign as psio::interface::Method>::NAME, &args)?;
+        add_action_to_transaction(
+            <symbol::action_structs::unassign as psio::interface::Method>::NAME,
+            &args,
+        )?;
         // The symbol service offers the NFT back; the user takes it.
         bindings::nft::plugin::user::debit(held.nft, "".into())
     }
@@ -192,7 +220,10 @@ impl Admin for SymbolPlugin {
 
         let packed_args = psio::to_pssz(&symbol::action_structs::delLength { length });
 
-        add_action_to_transaction(<symbol::action_structs::delLength as psio::interface::Method>::NAME, &packed_args)
+        add_action_to_transaction(
+            <symbol::action_structs::delLength as psio::interface::Method>::NAME,
+            &packed_args,
+        )
     }
 }
 

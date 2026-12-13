@@ -41,7 +41,11 @@ impl Home {
     /// Where a client plugin's persistent tables are kept.
     pub fn tables(&self, chain: &str, user: &str, service: &str) -> PathBuf {
         let user = if user.is_empty() { "-" } else { user };
-        self.0.join(chain.to_ascii_lowercase()).join(user).join(service).join("tables")
+        self.0
+            .join(chain.to_ascii_lowercase())
+            .join(user)
+            .join(service)
+            .join("tables")
     }
 }
 
@@ -52,7 +56,12 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
     let temp = path.with_extension("tmp");
     {
-        let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&temp)?;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&temp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
     }
@@ -88,6 +97,9 @@ impl Session {
     }
 
     pub fn save(&self, home: &Home) -> Result<()> {
-        write_private(&home.path("session.json"), &serde_json::to_vec_pretty(self)?)
+        write_private(
+            &home.path("session.json"),
+            &serde_json::to_vec_pretty(self)?,
+        )
     }
 }

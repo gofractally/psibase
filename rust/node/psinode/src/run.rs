@@ -168,12 +168,17 @@ const STORE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 /// the next block and in the state checksum producers sign. The node is
 /// made with this, and so are the nodes of the tests (`tests/common`):
 /// a context without the store computes other checksums.
-pub fn node_system_context(shared: &SharedDatabase, wasm_cache: WasmCache) -> Result<Rc<SystemContext>, String> {
+pub fn node_system_context(
+    shared: &SharedDatabase,
+    wasm_cache: WasmCache,
+) -> Result<Rc<SystemContext>, String> {
     let system_context = Rc::new(SystemContext::new(shared.clone(), wasm_cache));
     *system_context.state_deltas.borrow_mut() = Some(Rc::new(
         psinode_native::state_deltas::StateDeltas::new(
             shared.share(),
-            Some(psinode_native::state_deltas::directory_of(&shared.directory())),
+            Some(psinode_native::state_deltas::directory_of(
+                &shared.directory(),
+            )),
         )
         .map_err(|e| e.to_string())?,
     ));
@@ -266,7 +271,9 @@ pub fn open_database(settings: &Settings) -> Result<(Rc<SystemContext>, SharedDa
         let watchdog = system_context
             .watchdog_manager
             .borrow_mut()
-            .get_or_insert_with(|| std::sync::Arc::new(psinode_native::watchdog::WatchdogManager::new()))
+            .get_or_insert_with(|| {
+                std::sync::Arc::new(psinode_native::watchdog::WatchdogManager::new())
+            })
             .clone();
         let spawn = match how.as_str() {
             "off" => None,
@@ -281,7 +288,11 @@ pub fn open_database(settings: &Settings) -> Result<(Rc<SystemContext>, SharedDa
                         .map(psizam::engine::ArtifactCache::in_directory);
                     // (no watchdog either way: an index event is ended
                     // by what it does, never by this node's clock)
-                    let cache = if metered { WasmCache::metered(128, artifacts)? } else { WasmCache::new(128, artifacts)? };
+                    let cache = if metered {
+                        WasmCache::metered(128, artifacts)?
+                    } else {
+                        WasmCache::new(128, artifacts)?
+                    };
                     let mut context = SystemContext::new(database.clone(), cache);
                     context.trace = false;
                     Ok(context)
@@ -299,7 +310,11 @@ pub fn open_database(settings: &Settings) -> Result<(Rc<SystemContext>, SharedDa
                     // engine: a cache of metered modules, and no
                     // watchdog. The history index of thread 0 is as
                     // before.
-                    let cache = if metered { WasmCache::metered(128, artifacts)? } else { WasmCache::new(128, artifacts)? };
+                    let cache = if metered {
+                        WasmCache::metered(128, artifacts)?
+                    } else {
+                        WasmCache::new(128, artifacts)?
+                    };
                     let mut context = SystemContext::new(database, cache);
                     context.trace = false;
                     if !metered {
@@ -338,7 +353,12 @@ pub fn check_keys(options: &Options) -> Result<usize, String> {
         let proof = options.keys.prove(data, claim).map_err(|e| e.to_string())?;
         psinode_prover::NativeEcdsaVerifier
             .exec_verify_proof(&psibase::sha256(data), claim, &proof)
-            .map_err(|e| format!("key {}: {e}", psio::hex::to_hex(psinode_prover::fingerprint(&claim.rawData))))?;
+            .map_err(|e| {
+                format!(
+                    "key {}: {e}",
+                    psio::hex::to_hex(psinode_prover::fingerprint(&claim.rawData))
+                )
+            })?;
     }
     Ok(claims.len())
 }
@@ -375,7 +395,11 @@ fn drain_actions(
     while let Some(action) = node.actions.pop_front() {
         if let Some(service_peers) = service_peers {
             match action {
-                Action::Send { peer, frame, notify } => service_peers.async_send(peer, frame, notify),
+                Action::Send {
+                    peer,
+                    frame,
+                    notify,
+                } => service_peers.async_send(peer, frame, notify),
                 Action::Disconnect { peer } => {
                     service_peers.close(peer, psinode_native::socket::CloseCode::Error);
                 }
@@ -383,7 +407,11 @@ fn drain_actions(
             continue;
         }
         match action {
-            Action::Send { peer, frame, notify } => match peers.async_send(peer, frame) {
+            Action::Send {
+                peer,
+                frame,
+                notify,
+            } => match peers.async_send(peer, frame) {
                 Ok(ticket) => {
                     if notify {
                         let sent = sent.clone();
@@ -518,7 +546,12 @@ async fn event_loop(
     let mut running: Vec<(&'static str, Box<dyn Running>)> = Vec::new();
     for subsystem in subsystems {
         let name = subsystem.name();
-        running.push((name, subsystem.start(handle.clone()).map_err(|e| format!("{name}: {e}"))?));
+        running.push((
+            name,
+            subsystem
+                .start(handle.clone())
+                .map_err(|e| format!("{name}: {e}"))?,
+        ));
     }
     drop(handle);
     // The HTTP server: `x-http::startSession`, then the listeners. Its
@@ -542,9 +575,9 @@ async fn event_loop(
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(|e| e.to_string())?;
     let (sent_tx, mut sent_rx) = mpsc::unbounded_channel::<(PeerId, bool)>();
-    let mut service_peers = http
-        .as_ref()
-        .map(|http| crate::peer_manager::PeerManager::new(http.p2p_events.clone(), sent_tx.clone()));
+    let mut service_peers = http.as_ref().map(|http| {
+        crate::peer_manager::PeerManager::new(http.p2p_events.clone(), sent_tx.clone())
+    });
     let mut ticker = tokio::time::interval(Duration::from_secs(settings.status_interval.max(1)));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_line = String::new();
@@ -561,7 +594,9 @@ async fn event_loop(
     // after whatever else is ready. One flush at a time.
     let usage = node.chain.system_context().usage_meter();
     let mut usage_ticker = tokio::time::interval(Duration::from_secs(
-        usage.as_ref().map_or(1, |meter| meter.settings().flush_seconds.max(1)),
+        usage
+            .as_ref()
+            .map_or(1, |meter| meter.settings().flush_seconds.max(1)),
     ));
     usage_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut usage_prepare: Option<tokio::task::JoinHandle<usize>> = None;
@@ -693,8 +728,12 @@ async fn event_loop(
             // changed through x-admin (`admin_config.rs`).
             if let Some(producer) = crate::admin_config::take_producer_change() {
                 match node.set_producer_id(producer) {
-                    Ok(()) => log::info!(target: "psinode", "Producer name changed through x-admin: {producer}"),
-                    Err(e) => log::error!(target: "psinode", "The producer name was not changed to {producer}: {e:?}"),
+                    Ok(()) => {
+                        log::info!(target: "psinode", "Producer name changed through x-admin: {producer}")
+                    }
+                    Err(e) => {
+                        log::error!(target: "psinode", "The producer name was not changed to {producer}: {e:?}")
+                    }
                 }
             }
         }
@@ -836,7 +875,9 @@ async fn event_loop(
                 }
             }
             Ok(false) => {}
-            Err(e) => log::warn!(target: "consensus", "Stopping: the open block was not finished: {e:?}"),
+            Err(e) => {
+                log::warn!(target: "consensus", "Stopping: the open block was not finished: {e:?}")
+            }
         }
     }
     // T23: C++ `node.consensus().async_shutdown()`: a pending block is
@@ -894,12 +935,18 @@ async fn event_loop(
         }
         let chain = &node.chain;
         let (db, writer) = (&chain.system_context().shared_database, chain.writer());
-        if let Err(e) = meter.write_flush(db, writer, usize::MAX).and_then(|_| meter.flush(db, writer)) {
+        if let Err(e) = meter
+            .write_flush(db, writer, usize::MAX)
+            .and_then(|_| meter.flush(db, writer))
+        {
             log::warn!(target: "psinode", "Usage counters not written: {e}");
         }
     }
     {
-        let stops = running.into_iter().map(|(_, r)| r.stop()).collect::<Vec<_>>();
+        let stops = running
+            .into_iter()
+            .map(|(_, r)| r.stop())
+            .collect::<Vec<_>>();
         let stopping = async move {
             for stop in stops {
                 stop.await;
@@ -1049,7 +1096,14 @@ pub fn run(
     config_template: &Path,
     subsystems: Vec<Box<dyn Subsystem>>,
 ) -> Result<i32, String> {
-    run_with(options, startup, settings, config_template, subsystems, Embedded::default())
+    run_with(
+        options,
+        startup,
+        settings,
+        config_template,
+        subsystems,
+        Embedded::default(),
+    )
 }
 
 /// [`run`] for a program that links the node, with what only such a
@@ -1064,8 +1118,18 @@ pub fn run_embedded(
     embedding: Embedding,
 ) -> Result<i32, String> {
     embedding.check(options, settings)?;
-    let embedded = Embedded { follower: !embedding.is_default(), asked: embedding };
-    run_with(options, startup, settings, config_template, subsystems, embedded)
+    let embedded = Embedded {
+        follower: !embedding.is_default(),
+        asked: embedding,
+    };
+    run_with(
+        options,
+        startup,
+        settings,
+        config_template,
+        subsystems,
+        embedded,
+    )
 }
 
 /// What a node that may sign is told when it is asked to run without the
@@ -1109,7 +1173,8 @@ fn run_with(
     // A database a join by deltas did not finish on is not one a node
     // starts on (`state_deltas::join_mark`). (A join that was asked for
     // and is within the threshold of its block leaves no mark.)
-    psinode_native::state_deltas::refuse_unfinished_join(&settings.database).map_err(|e| e.to_string())?;
+    psinode_native::state_deltas::refuse_unfinished_join(&settings.database)
+        .map_err(|e| e.to_string())?;
     let (system_context, shared) = open_database(settings)?;
     // The merge thread (doc/consensus/state-deltas.md, section 12): it
     // merges block deltas as their blocks become irreversible and writes
@@ -1121,11 +1186,20 @@ fn run_with(
     let merge_thread = {
         let mut params = psinode_native::state_delta_set::Params::default();
         if let Ok(text) = std::env::var("PSINODE_RS_STATE_DELTA_MERGE") {
-            let numbers: Vec<u64> = text.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+            let numbers: Vec<u64> = text
+                .split(',')
+                .filter_map(|n| n.trim().parse().ok())
+                .collect();
             let [fan_out, lowest_level, rate] = numbers[..] else {
-                return Err(format!("PSINODE_RS_STATE_DELTA_MERGE={text}: not FAN-OUT,LOWEST-LEVEL,RATE"));
+                return Err(format!(
+                    "PSINODE_RS_STATE_DELTA_MERGE={text}: not FAN-OUT,LOWEST-LEVEL,RATE"
+                ));
             };
-            params = psinode_native::state_delta_set::Params { fan_out: fan_out as u32, lowest_level: lowest_level as u32, rate };
+            params = psinode_native::state_delta_set::Params {
+                fan_out: fan_out as u32,
+                lowest_level: lowest_level as u32,
+                rate,
+            };
         }
         // PROVISIONAL: the slowest supported rate, bits a second, is the
         // node's until the chain has the parameter (PB-N-O22). A file an
@@ -1133,7 +1207,9 @@ fn run_with(
         // this rate, so that a joiner that began to fetch it can finish.
         // 0: no wait.
         let slowest_rate = match std::env::var("PSINODE_RS_STATE_DELTA_SLOWEST_RATE") {
-            Ok(text) => text.trim().parse::<u64>().map_err(|_| format!("PSINODE_RS_STATE_DELTA_SLOWEST_RATE={text}: not bits a second"))?,
+            Ok(text) => text.trim().parse::<u64>().map_err(|_| {
+                format!("PSINODE_RS_STATE_DELTA_SLOWEST_RATE={text}: not bits a second")
+            })?,
             Err(_) => psinode_native::state_delta_prune::DEFAULT_RATE,
         };
         psinode_native::state_delta_merger::MergeThread::start(
@@ -1233,7 +1309,9 @@ fn run_node(
     *system_context.ui_events.borrow_mut() = ui_events.clone();
     // Usage metering (`usage-*`, on by default): the one meter of the node,
     // in the system context of every thread that executes.
-    let usage = std::sync::Arc::new(psinode_native::usage_meter::UsageMeter::new(usage_settings(options)?));
+    let usage = std::sync::Arc::new(psinode_native::usage_meter::UsageMeter::new(
+        usage_settings(options)?,
+    ));
     *system_context.usage.borrow_mut() = Some(usage.clone());
     let chain = ForkDb::new(system_context).map_err(|e| e.to_string())?;
     {
@@ -1306,12 +1384,15 @@ fn run_node(
     // compressed, once for both uses; with `block-log-compression = off`
     // it does only that.
     {
-        let mut compressor = psinode_native::block_compressor::BlockCompressor::start().map_err(|e| e.to_string())?;
+        let mut compressor = psinode_native::block_compressor::BlockCompressor::start()
+            .map_err(|e| e.to_string())?;
         compressor.rows = !settings.block_log_plain;
         let database = psinode_native::db::Database::new(shared.clone(), chain.get_head_revision());
         let session = database.start_read().map_err(|e| e.to_string())?;
         if compressor.rows {
-            compressor.requeue(&database, chain.get_head().blockNum).map_err(|e| e.to_string())?;
+            compressor
+                .requeue(&database, chain.get_head().blockNum)
+                .map_err(|e| e.to_string())?;
         }
         drop(session);
         *chain.system_context().block_compressor.borrow_mut() = Some(compressor);
@@ -1355,7 +1436,13 @@ fn run_node(
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    let exit = runtime.block_on(event_loop(&mut node, settings, subsystems, http, storage_full))?;
+    let exit = runtime.block_on(event_loop(
+        &mut node,
+        settings,
+        subsystems,
+        http,
+        storage_full,
+    ))?;
     // The runtime goes first (the link's tasks, the subsystems'), then the
     // node, which closes the store.
     drop(runtime);
@@ -1399,7 +1486,9 @@ fn start_activity_log(
         interval,
         Box::new(move || {
             let node = psinode_native::health::counters::node().activity();
-            let (requests, requests_failed) = http_threads.as_ref().map_or((0, 0), |threads| threads.activity());
+            let (requests, requests_failed) = http_threads
+                .as_ref()
+                .map_or((0, 0), |threads| threads.activity());
             Totals {
                 blocks: node.blocks,
                 transactions: node.transactions,

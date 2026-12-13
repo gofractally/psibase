@@ -10,17 +10,17 @@ mod events;
 #[psibase::service(name = "nft+1")]
 #[allow(non_snake_case)]
 mod service {
-    use psibase::pql::EventConnection;
-    use psio::graphql::Connection;
     use nft::{
         service::NID,
         tables::{
-            CreditRecord, CreditTable, Nft, NftHolder, NftStatus, NftTable,
-            UserPending, UserPendingTable,
+            CreditRecord, CreditTable, Nft, NftHolder, NftStatus, NftTable, UserPending,
+            UserPendingTable,
         },
     };
+    use psibase::pql::EventConnection;
     use psibase::services::{accounts::Account, http_server};
     use psibase::*;
+    use psio::graphql::Connection;
 
     use crate::events::OwnerChangeEvent;
 
@@ -188,13 +188,21 @@ mod service {
                 .range((user, 0)..=(user, NID::MAX))
                 .take(MOST)
                 .chain(by_debitor.range((user, 0)..=(user, NID::MAX)).take(MOST))
-                .map(|c| OfferView { nftId: c.nftId, creditor: c.creditor, debitor: c.debitor })
+                .map(|c| OfferView {
+                    nftId: c.nftId,
+                    creditor: c.creditor,
+                    debitor: c.debitor,
+                })
                 .collect();
             let autoAccept = nft::tables::NftHolderTable::with_service(service)
                 .get_index_pk()
                 .get(&user)
                 .map(|holder| holder.autodebit);
-            Ok(AccountView { owned, offers, autoAccept })
+            Ok(AccountView {
+                owned,
+                offers,
+                autoAccept,
+            })
         }
 
         /// A list of NFTs: those `user` owns, those `issuer` minted, or
@@ -222,36 +230,30 @@ mod service {
             }
             let table = NftTable::with_service(psibase::services::nft::SERVICE);
             match (issuer, user) {
-                (None, None) => {
-                    TableQuery::subindex::<NID>(table.get_index_pk(), &())
-                        .first(first)
-                        .last(last)
-                        .before(before)
-                        .after(after)
-                        .pql()
-                }
-                (Some(issuer), None) => {
-                    TableQuery::subindex::<(AccountNumber, NID)>(
-                        table.get_index_by_issuer(),
-                        &(issuer),
-                    )
+                (None, None) => TableQuery::subindex::<NID>(table.get_index_pk(), &())
                     .first(first)
                     .last(last)
                     .before(before)
                     .after(after)
-                    .pql()
-                }
-                (None, Some(user)) => {
-                    TableQuery::subindex::<(AccountNumber, NID)>(
-                        table.get_index_by_owner(),
-                        &(user),
-                    )
-                    .first(first)
-                    .last(last)
-                    .before(before)
-                    .after(after)
-                    .pql()
-                }
+                    .pql(),
+                (Some(issuer), None) => TableQuery::subindex::<(AccountNumber, NID)>(
+                    table.get_index_by_issuer(),
+                    &(issuer),
+                )
+                .first(first)
+                .last(last)
+                .before(before)
+                .after(after)
+                .pql(),
+                (None, Some(user)) => TableQuery::subindex::<(AccountNumber, NID)>(
+                    table.get_index_by_owner(),
+                    &(user),
+                )
+                .first(first)
+                .last(last)
+                .before(before)
+                .after(after)
+                .pql(),
                 (Some(issuer), Some(user)) => {
                     TableQuery::subindex::<NID>(table.get_index_by_issuer(), &(issuer, user))
                         .first(first)
@@ -302,12 +304,15 @@ mod service {
                         return Err("The \"first\" parameter must be a non-negative number".into());
                     }
                     // `first: 0` asks for no rows
-                    let row = (first != Some(0)).then(|| index.get(&(user, nft_id))).flatten().map(|row| {
-                        let mut key = index.prefix.clone();
-                        key.extend_from_slice(&psio::to_key(&(user, nft_id)));
-                        // A cursor is the key of the row, in hex.
-                        (psio::to_hex(&key), row)
-                    });
+                    let row = (first != Some(0))
+                        .then(|| index.get(&(user, nft_id)))
+                        .flatten()
+                        .map(|row| {
+                            let mut key = index.prefix.clone();
+                            key.extend_from_slice(&psio::to_key(&(user, nft_id)));
+                            // A cursor is the key of the row, in hex.
+                            (psio::to_hex(&key), row)
+                        });
                     return Ok(Connection::new(row, false, false));
                 }
                 TableQuery::subindex::<NID>(
@@ -455,7 +460,10 @@ pub const VIA_HEADER: &str = "X-Psibase-Via";
 
 /// Whether the request was made by another app's page, through the node.
 pub fn came_through_another_app(request: &psibase::HttpRequest) -> bool {
-    request.headers.iter().any(|header| header.matches(VIA_HEADER))
+    request
+        .headers
+        .iter()
+        .any(|header| header.matches(VIA_HEADER))
 }
 
 /// Whether `asker` may be given a list of NFTs narrowed to those `issuer`
@@ -526,7 +534,13 @@ mod tests {
             body: Vec::new().into(),
         };
         assert!(!came_through_another_app(&request(vec![])));
-        assert!(came_through_another_app(&request(vec![HttpHeader::new("X-Psibase-Via", "storeapp")])));
-        assert!(came_through_another_app(&request(vec![HttpHeader::new("x-psibase-via", "storeapp")])));
+        assert!(came_through_another_app(&request(vec![HttpHeader::new(
+            "X-Psibase-Via",
+            "storeapp"
+        )])));
+        assert!(came_through_another_app(&request(vec![HttpHeader::new(
+            "x-psibase-via",
+            "storeapp"
+        )])));
     }
 }

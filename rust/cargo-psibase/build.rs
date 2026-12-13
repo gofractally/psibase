@@ -15,7 +15,10 @@ const BINARYEN_PROBE: &str = "CARGO_PSIBASE_BINARYEN_PROBE";
 extern "C" {
     /// binaryen's own `wasm-opt` program, in the library the `wasm-opt`
     /// crate links (wasm-opt-sys, `src/wasm-opt-main-shim.cpp`).
-    fn wasm_opt_main(argc: std::ffi::c_int, argv: *const *const std::ffi::c_char) -> std::ffi::c_int;
+    fn wasm_opt_main(
+        argc: std::ffi::c_int,
+        argv: *const *const std::ffi::c_char,
+    ) -> std::ffi::c_int;
 }
 
 /// The binaryen release cargo-psibase gets linked with, for the check in

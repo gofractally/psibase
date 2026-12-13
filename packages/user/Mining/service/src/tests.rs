@@ -8,7 +8,10 @@ use crate::chain::Rate;
 use crate::tables::*;
 use crate::Wrapper;
 use mining_core::testing::{coinbase, mine, mine_salted, pool_proof, tag};
-use mining_core::{block_num, climb, commitment, hash_rate, meets, mul_div, next_target, sha256d, DirectProof, Hash, Known, PoolProof, Proof, Rules, Target};
+use mining_core::{
+    block_num, climb, commitment, hash_rate, meets, mul_div, next_target, sha256d, DirectProof,
+    Hash, Known, PoolProof, Proof, Rules, Target,
+};
 use psibase::services::token_types::Precision;
 use psibase::*;
 use tokens::Address;
@@ -31,7 +34,12 @@ fn easiest() -> Target {
 }
 
 fn rules() -> Rules {
-    Rules { window_blocks: WINDOW, freshness: FRESH, proof_blocks: PROOF_BLOCKS, easiest: easiest() }
+    Rules {
+        window_blocks: WINDOW,
+        freshness: FRESH,
+        proof_blocks: PROOF_BLOCKS,
+        easiest: easiest(),
+    }
 }
 
 fn memo() -> Memo {
@@ -40,11 +48,16 @@ fn memo() -> Memo {
 
 /// A refusal in the service's own words: nothing stands before them.
 fn plain(error: String) -> String {
-    assert!(!error.contains("aborted with message"), "a refusal is the service's words alone: {error}");
+    assert!(
+        !error.contains("aborted with message"),
+        "a refusal is the service's words alone: {error}"
+    );
     error
 }
 
-fn err<T: psio::pssz::PsszUnpack<psio::Pssz> + psio::pssz::PsszPack<psio::Pssz>>(r: ChainResult<T>) -> String {
+fn err<T: psio::pssz::PsszUnpack<psio::Pssz> + psio::pssz::PsszPack<psio::Pssz>>(
+    r: ChainResult<T>,
+) -> String {
     plain(r.trace.error_text().unwrap_or_default())
 }
 
@@ -62,7 +75,10 @@ struct Mine<'a> {
 
 impl Mine<'_> {
     fn status(&self) -> StatusRow {
-        self.chain.kv_get::<StatusRow, _>(StatusRow::DB, &status_key()).unwrap().unwrap()
+        self.chain
+            .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
+            .unwrap()
+            .unwrap()
     }
     /// The newest block: its number and its id.
     fn head(&self) -> (u32, Hash) {
@@ -94,29 +110,53 @@ impl Mine<'_> {
         commitment(&self.chain_id, block, account.value)
     }
     fn window(&self, window: u32) -> Option<Window> {
-        self.chain.open::<_, WindowTable>().get_index_pk().get(&window)
+        self.chain
+            .open::<_, WindowTable>()
+            .get_index_pk()
+            .get(&window)
     }
     fn target(&self, window: u32) -> Target {
         self.window(window).unwrap().target
     }
     fn windows(&self) -> Vec<u32> {
-        self.chain.open::<_, WindowTable>().get_index_pk().iter().map(|w| w.window).collect()
+        self.chain
+            .open::<_, WindowTable>()
+            .get_index_pk()
+            .iter()
+            .map(|w| w.window)
+            .collect()
     }
     fn proofs(&self) -> Vec<ProofRow> {
-        self.chain.open::<_, ProofTable>().get_index_pk().iter().collect()
+        self.chain
+            .open::<_, ProofTable>()
+            .get_index_pk()
+            .iter()
+            .collect()
     }
     /// Has the service note the newest block (it does unless the newest it noted is one block older),
     /// and answers the newest it has noted: a block proofs can be sent for over the next blocks.
     fn note(&self) -> Hash {
-        assert_eq!(err0(Wrapper::push_from(self.chain, account!("dave")).note()), "");
+        assert_eq!(
+            err0(Wrapper::push_from(self.chain, account!("dave")).note()),
+            ""
+        );
         *self.noted().last().unwrap()
     }
     /// The block ids the service has noted.
     fn noted(&self) -> Vec<Hash> {
-        self.chain.open::<_, NotedTable>().get_index_pk().get(&()).map(|n| n.ids).unwrap_or_default()
+        self.chain
+            .open::<_, NotedTable>()
+            .get_index_pk()
+            .get(&())
+            .map(|n| n.ids)
+            .unwrap_or_default()
     }
     fn state(&self) -> State {
-        self.chain.open::<_, StateTable>().get_index_pk().get(&()).unwrap()
+        self.chain
+            .open::<_, StateTable>()
+            .get_index_pk()
+            .get(&())
+            .unwrap()
     }
     fn next_salt(&self) -> u32 {
         self.salt.set(self.salt.get() + 1);
@@ -125,17 +165,30 @@ impl Mine<'_> {
     /// A direct proof for `account` of the newest block, at `target`.
     fn direct(&self, account: AccountNumber, target: &Target) -> (Proof, Hash) {
         let (_, block) = self.head();
-        (Proof::Direct(DirectProof { header: mine_salted(&self.commit(&block, account), target, self.next_salt()) }), block)
+        (
+            Proof::Direct(DirectProof {
+                header: mine_salted(&self.commit(&block, account), target, self.next_salt()),
+            }),
+            block,
+        )
     }
     /// The same, of a given block.
     fn direct_of(&self, block: &Hash, account: AccountNumber, target: &Target) -> Proof {
-        Proof::Direct(DirectProof { header: mine_salted(&self.commit(block, account), target, self.next_salt()) })
+        Proof::Direct(DirectProof {
+            header: mine_salted(&self.commit(block, account), target, self.next_salt()),
+        })
     }
     fn pool_of(&self, block: &Hash, account: AccountNumber, target: &Target) -> PoolProof {
         pool_proof(&self.commit(block, account), CHAIN_NUMBER, target)
     }
     /// `sender` submits; the header's hash, or the refusal.
-    fn submit(&self, sender: AccountNumber, proof: Proof, block: Hash, account: AccountNumber) -> Result<Hash, String> {
+    fn submit(
+        &self,
+        sender: AccountNumber,
+        proof: Proof,
+        block: Hash,
+        account: AccountNumber,
+    ) -> Result<Hash, String> {
         let r = Wrapper::push_from(self.chain, sender).submit(proof, block, account);
         match r.trace.error_text() {
             Some(error) => Err(plain(error)),
@@ -156,29 +209,47 @@ impl Mine<'_> {
         if let Some(row) = self.window(window) {
             return row.target;
         }
-        let rate: Option<Rate> = Wrapper::push_from(self.chain, account!("alice")).hashRate(window).get().unwrap();
+        let rate: Option<Rate> = Wrapper::push_from(self.chain, account!("alice"))
+            .hashRate(window)
+            .get()
+            .unwrap();
         rate.unwrap().target
     }
     fn pay(&self, header: Hash) -> String {
         err0(Wrapper::push_from(self.chain, account!("dave")).pay(header))
     }
     fn balance(&self, account: AccountNumber) -> u64 {
-        tokens::Wrapper::push_from(self.chain, account).getBalance(self.token, account).get().unwrap().value
+        tokens::Wrapper::push_from(self.chain, account)
+            .getBalance(self.token, account)
+            .get()
+            .unwrap()
+            .value
     }
     fn rate(&self, window: u32) -> Option<Rate> {
-        Wrapper::push_from(self.chain, account!("bob")).hashRate(window).get().unwrap()
+        Wrapper::push_from(self.chain, account!("bob"))
+            .hashRate(window)
+            .get()
+            .unwrap()
     }
 }
 
 /// Accounts, a token of which the service holds 100,000 and whose pot is
 /// 1000 a window, and mining started at the easiest target.
 fn setup(chain: &Chain) -> Result<Mine<'_>, psibase::Error> {
-    let (alice, bob, carol, dave, issuer) = (account!("alice"), account!("bob"), account!("carol"), account!("dave"), account!("mint"));
+    let (alice, bob, carol, dave, issuer) = (
+        account!("alice"),
+        account!("bob"),
+        account!("carol"),
+        account!("dave"),
+        account!("mint"),
+    );
     for account in [alice, bob, carol, dave, issuer] {
         chain.new_account(account)?;
     }
     let t = tokens::Wrapper::push_from(chain, issuer);
-    let token = t.create(Precision::new(2).unwrap(), 10_000_000.into()).get()?;
+    let token = t
+        .create(Precision::new(2).unwrap(), 10_000_000.into())
+        .get()?;
     t.mint(token, 1_000_000.into(), memo()).get()?;
     // The service's account takes the token and lets deposits land; so do alice, bob and dave. Carol does nothing.
     for account in [MINING, alice, bob, dave] {
@@ -186,43 +257,101 @@ fn setup(chain: &Chain) -> Result<Mine<'_>, psibase::Error> {
         a.accept(token).get()?;
         a.setState(token, 1).get()?;
     }
-    t.transfer(token, Address::own(issuer), Address::own(MINING), 100_000.into(), memo(), vec![], 0, 0).get()?;
+    t.transfer(
+        token,
+        Address::own(issuer),
+        Address::own(MINING),
+        100_000.into(),
+        memo(),
+        vec![],
+        0,
+        0,
+    )
+    .get()?;
     let m = Wrapper::push_from(chain, MINING);
-    m.start(WINDOW, FRESH, PROOF_BLOCKS, easiest(), easiest(), CHAIN_NUMBER, KEEP).get()?;
+    m.start(
+        WINDOW,
+        FRESH,
+        PROOF_BLOCKS,
+        easiest(),
+        easiest(),
+        CHAIN_NUMBER,
+        KEEP,
+    )
+    .get()?;
     m.setPot(token, POT).get()?;
-    let chain_id = chain.kv_get::<StatusRow, _>(StatusRow::DB, &status_key()).unwrap().unwrap().chainId;
-    let mine = Mine { chain, token, chain_id, salt: Default::default() };
+    let chain_id = chain
+        .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
+        .unwrap()
+        .unwrap()
+        .chainId;
+    let mine = Mine {
+        chain,
+        token,
+        chain_id,
+        salt: Default::default(),
+    };
     // The window mining started in has no pot (it opened before `setPot`): tests begin in a later one.
     mine.window_start();
     Ok(mine)
 }
 
 #[psibase::test_case(packages("Tokens", "Mining"))]
-fn a_pools_proof_sent_by_a_stranger_pays_the_account_in_the_commitment(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn a_pools_proof_sent_by_a_stranger_pays_the_account_in_the_commitment(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
     let m = setup(&chain)?;
     let (alice, bob, dave) = (account!("alice"), account!("bob"), account!("dave"));
     let block = m.note();
     let window = block_num(&block) / WINDOW;
     let proof = m.pool_of(&block, alice, &easiest());
-    let (before_alice, before_dave, before_service) = (m.balance(alice), m.balance(dave), m.balance(MINING));
+    let (before_alice, before_dave, before_service) =
+        (m.balance(alice), m.balance(dave), m.balance(MINING));
 
     // The proof names alice. Bob cannot claim it; dave sends it and alice is the one recorded.
-    assert_eq!(m.submit(bob, Proof::Pool(proof.clone()), block, bob).unwrap_err(), "the commitment is not under the root in the coinbase");
-    let header = m.submit(dave, Proof::Pool(proof.clone()), block, alice).unwrap();
+    assert_eq!(
+        m.submit(bob, Proof::Pool(proof.clone()), block, bob)
+            .unwrap_err(),
+        "the commitment is not under the root in the coinbase"
+    );
+    let header = m
+        .submit(dave, Proof::Pool(proof.clone()), block, alice)
+        .unwrap();
     assert_eq!(header, sha256d(&proof.header));
-    assert_eq!(m.proofs(), vec![ProofRow { header, window, account: alice }]);
+    assert_eq!(
+        m.proofs(),
+        vec![ProofRow {
+            header,
+            window,
+            account: alice
+        }]
+    );
     let row = m.window(window).unwrap();
-    assert_eq!((row.count, row.paid, row.pot, row.token, row.target), (1, 0, POT, m.token, easiest()));
+    assert_eq!(
+        (row.count, row.paid, row.pot, row.token, row.target),
+        (1, 0, POT, m.token, easiest())
+    );
 
     // PS-R3: the header again, by anyone, for anyone.
-    assert_eq!(m.submit(alice, Proof::Pool(proof.clone()), block, alice).unwrap_err(), "that header has been paid for");
+    assert_eq!(
+        m.submit(alice, Proof::Pool(proof.clone()), block, alice)
+            .unwrap_err(),
+        "that header has been paid for"
+    );
     assert_eq!(m.window(window).unwrap().count, 1);
 
     // Too early; then the whole pot to alice; then nothing more.
     assert_eq!(m.pay(header), "the window can still receive proofs");
     m.close(window);
     assert_eq!(m.pay(header), "");
-    assert_eq!((m.balance(alice) - before_alice, m.balance(dave), before_service - m.balance(MINING)), (POT, before_dave, POT));
+    assert_eq!(
+        (
+            m.balance(alice) - before_alice,
+            m.balance(dave),
+            before_service - m.balance(MINING)
+        ),
+        (POT, before_dave, POT)
+    );
     assert_eq!(m.pay(header), "no such proof waits to be paid");
     assert_eq!(m.balance(alice) - before_alice, POT);
     // The proof's row is gone; the window's stays while it is among those kept.
@@ -230,7 +359,11 @@ fn a_pools_proof_sent_by_a_stranger_pays_the_account_in_the_commitment(chain: ps
     let row = m.window(window).unwrap();
     assert_eq!((row.count, row.paid), (1, 1));
     // The header cannot come back: its block is past the freshness limit.
-    assert_eq!(m.submit(alice, Proof::Pool(proof), block, alice).unwrap_err(), "the block id is not a block of this chain within the freshness limit");
+    assert_eq!(
+        m.submit(alice, Proof::Pool(proof), block, alice)
+            .unwrap_err(),
+        "the block id is not a block of this chain within the freshness limit"
+    );
     Ok(())
 }
 
@@ -244,17 +377,44 @@ fn a_direct_proof_shares_the_pot_with_a_pools(chain: psibase::Chain) -> Result<(
 
     // The root is bob's commitment: not alice's to claim, not for another block.
     let direct = m.direct_of(&block, bob, &easiest());
-    assert_eq!(m.submit(alice, direct.clone(), block, alice).unwrap_err(), "the header's merkle root is not the commitment");
+    assert_eq!(
+        m.submit(alice, direct.clone(), block, alice).unwrap_err(),
+        "the header's merkle root is not the commitment"
+    );
     let h_bob = m.submit(alice, direct.clone(), block, bob).unwrap();
-    assert_eq!(m.submit(bob, direct.clone(), block, bob).unwrap_err(), "that header has been paid for");
+    assert_eq!(
+        m.submit(bob, direct.clone(), block, bob).unwrap_err(),
+        "that header has been paid for"
+    );
     // The same header as a pool's proof (a coinbase that names the same commitment): its root is not a coinbase's.
-    let Proof::Direct(d) = &direct else { unreachable!() };
+    let Proof::Direct(d) = &direct else {
+        unreachable!()
+    };
     let cb = coinbase(&tag(&m.commit(&block, bob), 1, 0));
-    let as_pool = Proof::Pool(PoolProof { header: d.header.clone(), coinbase: cb, txPath: vec![], auxPath: vec![] });
-    assert_eq!(m.submit(bob, as_pool, block, bob).unwrap_err(), "the coinbase is not under the header's merkle root");
+    let as_pool = Proof::Pool(PoolProof {
+        header: d.header.clone(),
+        coinbase: cb,
+        txPath: vec![],
+        auxPath: vec![],
+    });
+    assert_eq!(
+        m.submit(bob, as_pool, block, bob).unwrap_err(),
+        "the coinbase is not under the header's merkle root"
+    );
     // A pool's header as a direct proof.
     let pool = m.pool_of(&block, alice, &easiest());
-    assert_eq!(m.submit(alice, Proof::Direct(DirectProof { header: pool.header.clone() }), block, alice).unwrap_err(), "the header's merkle root is not the commitment");
+    assert_eq!(
+        m.submit(
+            alice,
+            Proof::Direct(DirectProof {
+                header: pool.header.clone()
+            }),
+            block,
+            alice
+        )
+        .unwrap_err(),
+        "the header's merkle root is not the commitment"
+    );
 
     // A pool's proof for alice and a direct one for carol in the same window: one count, one pot.
     let h_alice = m.submit(bob, Proof::Pool(pool), block, alice).unwrap();
@@ -269,7 +429,10 @@ fn a_direct_proof_shares_the_pot_with_a_pools(chain: psibase::Chain) -> Result<(
         assert_eq!(m.pay(h), "");
     }
     // 1000 among three: 333 each. THE ONE LEFT OVER STAYS IN THE SERVICE'S BALANCE.
-    assert_eq!((m.balance(alice) - before_alice, m.balance(bob) - before_bob), (333, 333));
+    assert_eq!(
+        (m.balance(alice) - before_alice, m.balance(bob) - before_bob),
+        (333, 333)
+    );
     assert_eq!(before_service - m.balance(MINING), 999);
     // Carol never accepted the token: her share waits for her in the token service, held under the service.
     assert_eq!(m.balance(carol), 0);
@@ -292,30 +455,54 @@ fn a_block_id_must_be_this_chains_and_fresh(chain: psibase::Chain) -> Result<(),
     let refusal = "the block id is not a block of this chain within the freshness limit";
     // A proof of the newest block is taken (and the service notes that block).
     let (_, block) = m.head();
-    m.submit(alice, m.direct_of(&block, alice, &easiest()), block, alice).unwrap();
+    m.submit(alice, m.direct_of(&block, alice, &easiest()), block, alice)
+        .unwrap();
     // A proof for this chain's block under another chain's id: the block is known, the commitment is not this chain's.
-    let elsewhere = Proof::Direct(DirectProof { header: mine(&commitment(&[9; 32], &block, alice.value), &easiest()) });
-    assert_eq!(m.submit(alice, elsewhere, block, alice).unwrap_err(), "the header's merkle root is not the commitment");
+    let elsewhere = Proof::Direct(DirectProof {
+        header: mine(&commitment(&[9; 32], &block, alice.value), &easiest()),
+    });
+    assert_eq!(
+        m.submit(alice, elsewhere, block, alice).unwrap_err(),
+        "the header's merkle root is not the commitment"
+    );
 
     // An id that is no block's: of a number not made yet, of the newest block's number with another hash.
     let (num, block) = m.head();
     let mut later = block;
     later[..4].copy_from_slice(&(num + 3).to_be_bytes());
-    assert_eq!(m.submit(alice, m.direct_of(&later, alice, &easiest()), later, alice).unwrap_err(), refusal);
+    assert_eq!(
+        m.submit(alice, m.direct_of(&later, alice, &easiest()), later, alice)
+            .unwrap_err(),
+        refusal
+    );
     let (_, block) = m.head();
     let mut other = block;
     other[20] ^= 1;
-    assert_eq!(m.submit(alice, m.direct_of(&other, alice, &easiest()), other, alice).unwrap_err(), refusal);
+    assert_eq!(
+        m.submit(alice, m.direct_of(&other, alice, &easiest()), other, alice)
+            .unwrap_err(),
+        refusal
+    );
     // Another chain's block of the same number.
     let (_, block) = m.head();
     let mut foreign = sha256d(&block);
     foreign[..4].copy_from_slice(&block[..4]);
-    assert_eq!(m.submit(alice, m.direct_of(&foreign, alice, &easiest()), foreign, alice).unwrap_err(), refusal);
+    assert_eq!(
+        m.submit(
+            alice,
+            m.direct_of(&foreign, alice, &easiest()),
+            foreign,
+            alice
+        )
+        .unwrap_err(),
+        refusal
+    );
 
     // Proofs of the same block as it ages: taken while it is at most FRESH blocks behind the block being made.
     let block = m.note();
     let num = block_num(&block);
-    m.submit(alice, m.direct_of(&block, alice, &easiest()), block, alice).unwrap();
+    m.submit(alice, m.direct_of(&block, alice, &easiest()), block, alice)
+        .unwrap();
     let mut taken = 1;
     for _ in 0..FRESH + 3 {
         let being_made = m.status().current.blockNum;
@@ -336,7 +523,11 @@ fn a_block_id_must_be_this_chains_and_fresh(chain: psibase::Chain) -> Result<(),
         chain.start_block();
     }
     assert!(taken >= FRESH / 2 && taken <= FRESH, "{taken}");
-    assert_eq!(m.submit(alice, m.direct_of(&block, alice, &easiest()), block, alice).unwrap_err(), refusal);
+    assert_eq!(
+        m.submit(alice, m.direct_of(&block, alice, &easiest()), block, alice)
+            .unwrap_err(),
+        refusal
+    );
 
     // ONLY A BLOCK THE SERVICE NOTED (or the newest two) CAN BE COMMITTED TO (`chain::recent_block`).
     // A true block of this chain that nobody noted, three blocks back: refused.
@@ -346,35 +537,66 @@ fn a_block_id_must_be_this_chains_and_fresh(chain: psibase::Chain) -> Result<(),
     chain.start_block();
     assert!(m.status().current.blockNum - block_num(&unnoted) >= 3);
     assert!(!m.noted().contains(&unnoted));
-    assert_eq!(m.submit(alice, m.direct_of(&unnoted, alice, &easiest()), unnoted, alice).unwrap_err(), refusal);
+    assert_eq!(
+        m.submit(
+            alice,
+            m.direct_of(&unnoted, alice, &easiest()),
+            unnoted,
+            alice
+        )
+        .unwrap_err(),
+        refusal
+    );
     // Anyone has the newest block noted; blocks later it is taken, and an id that differs from it
     // in one byte anywhere is not: every id is compared whole.
     let noted = m.head().1;
-    assert_eq!(err0(Wrapper::push_from(&chain, account!("dave")).note()), "");
+    assert_eq!(
+        err0(Wrapper::push_from(&chain, account!("dave")).note()),
+        ""
+    );
     assert_eq!(m.noted().last(), Some(&noted));
     for at in [4, 31] {
         let mut wrong = noted;
         wrong[at] ^= 1;
-        assert_eq!(m.submit(alice, m.direct_of(&wrong, alice, &easiest()), wrong, alice).unwrap_err(), refusal, "byte {at}");
+        assert_eq!(
+            m.submit(alice, m.direct_of(&wrong, alice, &easiest()), wrong, alice)
+                .unwrap_err(),
+            refusal,
+            "byte {at}"
+        );
     }
     // (By now the proofs above have made the target harder: the window's own is used.)
     let target = m.current_target(block_num(&noted) / WINDOW);
-    assert_eq!(m.submit(alice, m.direct_of(&noted, alice, &target), noted, alice).err(), None);
+    assert_eq!(
+        m.submit(alice, m.direct_of(&noted, alice, &target), noted, alice)
+            .err(),
+        None
+    );
     // The list holds no id past the freshness limit, and never many.
     let now = m.status().current.blockNum;
-    assert!(m.noted().iter().all(|id| now - block_num(id) <= FRESH + 1) && m.noted().len() <= mining_core::NOTED_MOST);
+    assert!(
+        m.noted().iter().all(|id| now - block_num(id) <= FRESH + 1)
+            && m.noted().len() <= mining_core::NOTED_MOST
+    );
     Ok(())
 }
 
 #[psibase::test_case(packages("Tokens", "Mining"))]
-fn what_a_hostile_coinbase_or_an_oversized_proof_gets(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn what_a_hostile_coinbase_or_an_oversized_proof_gets(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
     let m = setup(&chain)?;
     let (alice, bob) = (account!("alice"), account!("bob"));
     let block = m.note();
     let (ca, cb) = (m.commit(&block, alice), m.commit(&block, bob));
     let build = |script: Vec<u8>| {
         let coinbase = coinbase(&script);
-        PoolProof { header: mine(&sha256d(&coinbase), &easiest()), coinbase, txPath: vec![], auxPath: vec![] }
+        PoolProof {
+            header: mine(&sha256d(&coinbase), &easiest()),
+            coinbase,
+            txPath: vec![],
+            auxPath: vec![],
+        }
     };
 
     // Two commitments in one coinbase, each under a mark: neither is paid.
@@ -382,11 +604,27 @@ fn what_a_hostile_coinbase_or_an_oversized_proof_gets(chain: psibase::Chain) -> 
     both.extend(tag(&cb, 1, 0));
     let two = build(both);
     let mark = "the coinbase must carry the merged mining mark exactly once, with a root, a size and a nonce after it";
-    assert_eq!(m.submit(alice, Proof::Pool(two.clone()), block, alice).unwrap_err(), mark);
-    assert_eq!(m.submit(bob, Proof::Pool(two), block, bob).unwrap_err(), mark);
+    assert_eq!(
+        m.submit(alice, Proof::Pool(two.clone()), block, alice)
+            .unwrap_err(),
+        mark
+    );
+    assert_eq!(
+        m.submit(bob, Proof::Pool(two), block, bob).unwrap_err(),
+        mark
+    );
     // No mark at all (Namecoin's older form, a bare root early in the script).
-    let bare: Vec<u8> = ca.iter().rev().copied().chain([1, 0, 0, 0, 0, 0, 0, 0]).collect();
-    assert_eq!(m.submit(alice, Proof::Pool(build(bare)), block, alice).unwrap_err(), mark);
+    let bare: Vec<u8> = ca
+        .iter()
+        .rev()
+        .copied()
+        .chain([1, 0, 0, 0, 0, 0, 0, 0])
+        .collect();
+    assert_eq!(
+        m.submit(alice, Proof::Pool(build(bare)), block, alice)
+            .unwrap_err(),
+        mark
+    );
 
     // A node of the header's tree shown as the coinbase: 64 bytes.
     let real = coinbase(&tag(&ca, 1, 0));
@@ -394,15 +632,45 @@ fn what_a_hostile_coinbase_or_an_oversized_proof_gets(chain: psibase::Chain) -> 
     let mut interior = sha256d(&real).to_vec();
     interior.extend_from_slice(&sibling);
     let header = mine(&climb(&sha256d(&real), &[sibling, upper], 0), &easiest());
-    let forged = PoolProof { header: header.clone(), coinbase: interior, txPath: vec![upper], auxPath: vec![] };
-    assert_eq!(m.submit(alice, Proof::Pool(forged), block, alice).unwrap_err(), "the coinbase is too long, empty, or 64 bytes");
+    let forged = PoolProof {
+        header: header.clone(),
+        coinbase: interior,
+        txPath: vec![upper],
+        auxPath: vec![],
+    };
+    assert_eq!(
+        m.submit(alice, Proof::Pool(forged), block, alice)
+            .unwrap_err(),
+        "the coinbase is too long, empty, or 64 bytes"
+    );
 
     // The chain's place: the same tree read for another chain's number is another leaf.
     let elsewhere = pool_proof(&ca, CHAIN_NUMBER + 1, &easiest());
-    assert_eq!(m.submit(alice, Proof::Pool(elsewhere), block, alice).unwrap_err(), "the commitment is not under the root in the coinbase");
+    assert_eq!(
+        m.submit(alice, Proof::Pool(elsewhere), block, alice)
+            .unwrap_err(),
+        "the commitment is not under the root in the coinbase"
+    );
     // The honest forms of both are taken.
-    m.submit(alice, Proof::Pool(m.pool_of(&block, alice, &easiest())), block, alice).unwrap();
-    m.submit(alice, Proof::Pool(PoolProof { header, coinbase: real, txPath: vec![sibling, upper], auxPath: vec![] }), block, alice).unwrap();
+    m.submit(
+        alice,
+        Proof::Pool(m.pool_of(&block, alice, &easiest())),
+        block,
+        alice,
+    )
+    .unwrap();
+    m.submit(
+        alice,
+        Proof::Pool(PoolProof {
+            header,
+            coinbase: real,
+            txPath: vec![sibling, upper],
+            auxPath: vec![],
+        }),
+        block,
+        alice,
+    )
+    .unwrap();
     assert_eq!(m.proofs().len(), 2);
 
     chain.start_block();
@@ -423,11 +691,26 @@ fn what_a_hostile_coinbase_or_an_oversized_proof_gets(chain: psibase::Chain) -> 
     let mut p = good.clone();
     p.header.push(0);
     long(m.submit(alice, Proof::Pool(p), block, alice));
-    assert_eq!(m.submit(alice, Proof::Direct(DirectProof { header: vec![0; 79] }), block, alice).unwrap_err(), "a header is 80 bytes");
+    assert_eq!(
+        m.submit(
+            alice,
+            Proof::Direct(DirectProof {
+                header: vec![0; 79]
+            }),
+            block,
+            alice
+        )
+        .unwrap_err(),
+        "a header is 80 bytes"
+    );
 
     // An account that does not exist is not recorded.
     let ghost = account!("ghost");
-    assert_eq!(m.submit(alice, m.direct_of(&block, ghost, &easiest()), block, ghost).unwrap_err(), "the account does not exist");
+    assert_eq!(
+        m.submit(alice, m.direct_of(&block, ghost, &easiest()), block, ghost)
+            .unwrap_err(),
+        "the account does not exist"
+    );
 
     // After all that, nothing more is recorded; and the proof those were made from is taken.
     assert_eq!(m.proofs().len(), 2);
@@ -437,7 +720,9 @@ fn what_a_hostile_coinbase_or_an_oversized_proof_gets(chain: psibase::Chain) -> 
 }
 
 #[psibase::test_case(packages("Tokens", "Mining"))]
-fn the_target_follows_the_proofs_and_a_proof_must_meet_its_own_windows(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn the_target_follows_the_proofs_and_a_proof_must_meet_its_own_windows(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
     let m = setup(&chain)?;
     let alice = account!("alice");
     let r = rules();
@@ -457,7 +742,17 @@ fn the_target_follows_the_proofs_and_a_proof_must_meet_its_own_windows(chain: ps
     assert_eq!(m.target(a + 1), e);
     m.head_at((a + 2) * WINDOW);
     let quarter = mul_div(&e, 1, 4);
-    assert_eq!(next_target(&r, &e, Some(&Known { target: e, count: 8 })), quarter);
+    assert_eq!(
+        next_target(
+            &r,
+            &e,
+            Some(&Known {
+                target: e,
+                count: 8
+            })
+        ),
+        quarter
+    );
 
     // PS-R1 IN WINDOW A+2: a header that meets the easier target of A+1 and not A+2's is refused for a
     // block of A+2, and taken for the last block of A+1, which is still fresh.
@@ -471,38 +766,97 @@ fn the_target_follows_the_proofs_and_a_proof_must_meet_its_own_windows(chain: ps
             return Proof::Direct(DirectProof { header });
         }
     };
-    assert_eq!(m.submit(alice, weak(&in_new), in_new, alice).unwrap_err(), "the header's hash is above the target");
-    assert!(m.window(a + 2).is_none(), "a refused proof leaves nothing, not even the window's row");
-    assert_eq!(m.submit(alice, m.direct_of(&in_new, alice, &quarter), in_new, alice).err(), None);
-    assert_eq!(m.target(a + 2), quarter, "stored by the first action taken in the window");
+    assert_eq!(
+        m.submit(alice, weak(&in_new), in_new, alice).unwrap_err(),
+        "the header's hash is above the target"
+    );
+    assert!(
+        m.window(a + 2).is_none(),
+        "a refused proof leaves nothing, not even the window's row"
+    );
+    assert_eq!(
+        m.submit(alice, m.direct_of(&in_new, alice, &quarter), in_new, alice)
+            .err(),
+        None
+    );
+    assert_eq!(
+        m.target(a + 2),
+        quarter,
+        "stored by the first action taken in the window"
+    );
     // The window before's block, at the window before's target.
     let status = m.status();
     let before_head = status.head.unwrap().header.previous;
     if block_num(&before_head) / WINDOW == a + 1 {
-        assert!(m.submit(alice, weak(&before_head), before_head, alice).is_ok(), "a block of A+1 at A+1's target");
+        assert!(
+            m.submit(alice, weak(&before_head), before_head, alice)
+                .is_ok(),
+            "a block of A+1 at A+1's target"
+        );
     }
 
     // A+1 had 2 or 3 proofs at the easiest target, A+2 has 1 at a quarter. A+3 follows A+1's count.
     let count_b = m.window(a + 1).unwrap().count;
     m.head_at((a + 3) * WINDOW);
     m.prove(alice);
-    let expect_c = next_target(&r, &quarter, Some(&Known { target: e, count: count_b }));
+    let expect_c = next_target(
+        &r,
+        &quarter,
+        Some(&Known {
+            target: e,
+            count: count_b,
+        }),
+    );
     assert_eq!(m.target(a + 3), expect_c);
-    assert!(expect_c > quarter && expect_c <= e, "easier again: {count_b} proofs at the easiest target");
+    assert!(
+        expect_c > quarter && expect_c <= e,
+        "easier again: {count_b} proofs at the easiest target"
+    );
 
     // UP, BY FOUR TIMES AT MOST, over windows nobody mined: from A+3, no action for four windows.
     // A+4 follows A+2 (1 proof at a quarter where 2 are wanted: the eighth... times two: a half), then
     // empty windows four times each, never past the easiest.
     let count_c = m.window(a + 2).unwrap().count;
-    let t4 = next_target(&r, &expect_c, Some(&Known { target: quarter, count: count_c }));
-    let t5 = next_target(&r, &t4, Some(&Known { target: expect_c, count: 1 }));
-    let t6 = next_target(&r, &t5, Some(&Known { target: t4, count: 0 }));
-    let t7 = next_target(&r, &t6, Some(&Known { target: t5, count: 0 }));
+    let t4 = next_target(
+        &r,
+        &expect_c,
+        Some(&Known {
+            target: quarter,
+            count: count_c,
+        }),
+    );
+    let t5 = next_target(
+        &r,
+        &t4,
+        Some(&Known {
+            target: expect_c,
+            count: 1,
+        }),
+    );
+    let t6 = next_target(
+        &r,
+        &t5,
+        Some(&Known {
+            target: t4,
+            count: 0,
+        }),
+    );
+    let t7 = next_target(
+        &r,
+        &t6,
+        Some(&Known {
+            target: t5,
+            count: 0,
+        }),
+    );
     m.head_at((a + 7) * WINDOW);
     m.prove(alice);
     assert_eq!((m.target(a + 6), m.target(a + 7)), (t6, t7));
     assert_eq!(t7, e, "back at the easiest, not past it");
-    assert!(m.window(a + 4).is_none() && m.window(a + 5).is_none(), "windows nobody sent an action in have no row");
+    assert!(
+        m.window(a + 4).is_none() && m.window(a + 5).is_none(),
+        "windows nobody sent an action in have no row"
+    );
 
     // Paying A: 8 proofs share 1000: 125 each.
     for h in &headers {
@@ -524,12 +878,17 @@ fn the_step_down_is_at_most_four_times(chain: psibase::Chain) -> Result<(), psib
     assert_eq!((m.window(a).unwrap().count, m.head().0 / WINDOW), (12, a));
     m.head_at((a + 2) * WINDOW);
     assert_eq!(m.current_target(a + 2), mul_div(&easiest(), 1, 4));
-    assert_eq!(mul_div(&easiest(), u64::from(WINDOW), 12 * u64::from(PROOF_BLOCKS)), mul_div(&easiest(), 1, 6));
+    assert_eq!(
+        mul_div(&easiest(), u64::from(WINDOW), 12 * u64::from(PROOF_BLOCKS)),
+        mul_div(&easiest(), 1, 6)
+    );
     Ok(())
 }
 
 #[psibase::test_case(packages("Tokens", "Mining"))]
-fn a_window_with_no_proof_pays_nothing_and_rows_are_deleted(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn a_window_with_no_proof_pays_nothing_and_rows_are_deleted(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
     let m = setup(&chain)?;
     let (alice, bob) = (account!("alice"), account!("bob"));
     let service = m.balance(MINING);
@@ -562,11 +921,15 @@ fn a_window_with_no_proof_pays_nothing_and_rows_are_deleted(chain: psibase::Chai
 }
 
 #[psibase::test_case(packages("Tokens", "Mining"))]
-fn a_payment_that_cannot_be_made_holds_up_only_itself(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn a_payment_that_cannot_be_made_holds_up_only_itself(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
     let m = setup(&chain)?;
     let (alice, bob, issuer) = (account!("alice"), account!("bob"), account!("mint"));
     // Bob turns the token away.
-    tokens::Wrapper::push_from(&chain, bob).setState(m.token, 2).get()?;
+    tokens::Wrapper::push_from(&chain, bob)
+        .setState(m.token, 2)
+        .get()?;
     let a = m.window_start();
     let (h_alice, h_bob) = (m.prove(alice), m.prove(bob));
     m.close(a);
@@ -574,11 +937,16 @@ fn a_payment_that_cannot_be_made_holds_up_only_itself(chain: psibase::Chain) -> 
     assert_ne!(m.pay(h_bob), "");
     assert_eq!(m.pay(h_alice), "");
     assert_eq!(m.balance(alice) - before, 500);
-    assert_eq!(m.proofs().iter().map(|p| p.account).collect::<Vec<_>>(), vec![bob]);
+    assert_eq!(
+        m.proofs().iter().map(|p| p.account).collect::<Vec<_>>(),
+        vec![bob]
+    );
     let row = m.window(a).unwrap();
     assert_eq!((row.count, row.paid), (2, 1));
     // He takes it after all: his share was kept.
-    tokens::Wrapper::push_from(&chain, bob).setState(m.token, 1).get()?;
+    tokens::Wrapper::push_from(&chain, bob)
+        .setState(m.token, 1)
+        .get()?;
     let before = m.balance(bob);
     assert_eq!(m.pay(h_bob), "");
     assert_eq!(m.balance(bob) - before, 500);
@@ -589,25 +957,61 @@ fn a_payment_that_cannot_be_made_holds_up_only_itself(chain: psibase::Chain) -> 
     let h = m.prove(alice);
     m.close(b);
     let all = m.balance(MINING);
-    tokens::Wrapper::push_from(&chain, MINING).transfer(m.token, Address::own(MINING), Address::own(issuer), (all - 10).into(), memo(), vec![], 0, 0).get()?;
+    tokens::Wrapper::push_from(&chain, MINING)
+        .transfer(
+            m.token,
+            Address::own(MINING),
+            Address::own(issuer),
+            (all - 10).into(),
+            memo(),
+            vec![],
+            0,
+            0,
+        )
+        .get()?;
     let before = m.balance(alice);
     assert_ne!(m.pay(h), "");
-    assert_eq!((m.balance(alice), m.balance(MINING), m.proofs().len()), (before, 10, 1));
-    tokens::Wrapper::push_from(&chain, issuer).transfer(m.token, Address::own(issuer), Address::own(MINING), 5000.into(), memo(), vec![], 0, 0).get()?;
+    assert_eq!(
+        (m.balance(alice), m.balance(MINING), m.proofs().len()),
+        (before, 10, 1)
+    );
+    tokens::Wrapper::push_from(&chain, issuer)
+        .transfer(
+            m.token,
+            Address::own(issuer),
+            Address::own(MINING),
+            5000.into(),
+            memo(),
+            vec![],
+            0,
+            0,
+        )
+        .get()?;
     assert_eq!(m.pay(h), "");
     assert_eq!((m.balance(alice) - before, m.proofs().len()), (POT, 0));
     Ok(())
 }
 
 #[psibase::test_case(packages("Tokens", "Mining"))]
-fn only_the_service_sets_the_rules_and_the_pot(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn only_the_service_sets_the_rules_and_the_pot(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
     let m = setup(&chain)?;
     let alice = account!("alice");
     let a = Wrapper::push_from(&chain, alice);
-    assert_eq!(err0(a.setPot(m.token, 1_000_000)), "only the service's own account sets the pot");
-    assert_eq!(err0(a.start(WINDOW, FRESH, PROOF_BLOCKS, easiest(), easiest(), 1, KEEP)), "only the service's own account starts mining");
+    assert_eq!(
+        err0(a.setPot(m.token, 1_000_000)),
+        "only the service's own account sets the pot"
+    );
+    assert_eq!(
+        err0(a.start(WINDOW, FRESH, PROOF_BLOCKS, easiest(), easiest(), 1, KEEP)),
+        "only the service's own account starts mining"
+    );
     let s = Wrapper::push_from(&chain, MINING);
-    assert_eq!(err0(s.start(WINDOW, FRESH, PROOF_BLOCKS, easiest(), easiest(), 1, KEEP)), "mining has been started");
+    assert_eq!(
+        err0(s.start(WINDOW, FRESH, PROOF_BLOCKS, easiest(), easiest(), 1, KEEP)),
+        "mining has been started"
+    );
 
     // A pot set now is the pot of windows that open from now on.
     let w = m.window_start();
@@ -615,7 +1019,10 @@ fn only_the_service_sets_the_rules_and_the_pot(chain: psibase::Chain) -> Result<
     s.setPot(m.token, 40).get()?;
     let w2 = m.window_start();
     let h2 = m.prove(alice);
-    assert_eq!((m.window(w).unwrap().pot, m.window(w2).unwrap().pot), (POT, 40));
+    assert_eq!(
+        (m.window(w).unwrap().pot, m.window(w2).unwrap().pot),
+        (POT, 40)
+    );
     // A pot of nothing pays nothing and still clears the proof.
     s.setPot(m.token, 0).get()?;
     let w3 = m.window_start();
@@ -646,7 +1053,16 @@ fn rules_that_cannot_be_kept_are_refused(chain: psibase::Chain) -> Result<(), ps
     // Before it is started: no proof, no pot, no figure.
     chain.new_account(account!("alice"))?;
     let a = Wrapper::push_from(&chain, account!("alice"));
-    assert_eq!(err(a.submit(Proof::Direct(DirectProof { header: vec![0; 80] }), [0; 32], account!("alice"))), "mining has not been started");
+    assert_eq!(
+        err(a.submit(
+            Proof::Direct(DirectProof {
+                header: vec![0; 80]
+            }),
+            [0; 32],
+            account!("alice")
+        )),
+        "mining has not been started"
+    );
     assert_eq!(err0(s.setPot(1, 1)), "mining has not been started");
     s.start(600, 300, 60, e, e, 1, 4096).get()?;
     Ok(())
@@ -665,10 +1081,21 @@ fn the_hash_rate_of_a_window(chain: psibase::Chain) -> Result<(), psibase::Error
 
     // No proof: 0, known. One proof, then several, in windows of the same target.
     let a = m.window_start();
-    assert_eq!(m.rate(a).unwrap(), Rate { hashesPerBlock: [0; 32], target: e, proofs: 0, closed: false });
+    assert_eq!(
+        m.rate(a).unwrap(),
+        Rate {
+            hashesPerBlock: [0; 32],
+            target: e,
+            proofs: 0,
+            closed: false
+        }
+    );
     m.prove(alice);
     let one = m.rate(a).unwrap();
-    assert_eq!((one.hashesPerBlock, one.proofs, one.closed), (hash_rate(&e, 1, WINDOW), 1, false));
+    assert_eq!(
+        (one.hashesPerBlock, one.proofs, one.closed),
+        (hash_rate(&e, 1, WINDOW), 1, false)
+    );
     // 16 hashes a proof, one proof, 16 blocks: one hash a block.
     assert_eq!(one.hashesPerBlock[31], 1);
     let b = m.window_start();
@@ -677,7 +1104,10 @@ fn the_hash_rate_of_a_window(chain: psibase::Chain) -> Result<(), psibase::Error
     }
     m.close(b);
     let several = m.rate(b).unwrap();
-    assert_eq!((several.hashesPerBlock, several.proofs, several.closed), (hash_rate(&e, 7, WINDOW), 7, true));
+    assert_eq!(
+        (several.hashesPerBlock, several.proofs, several.closed),
+        (hash_rate(&e, 7, WINDOW), 7, true)
+    );
     assert_eq!(several.hashesPerBlock[31], 7);
     assert!(m.rate(a).unwrap().closed);
 
@@ -688,7 +1118,10 @@ fn the_hash_rate_of_a_window(chain: psibase::Chain) -> Result<(), psibase::Error
     m.prove(alice);
     let harder = m.rate(b + 2).unwrap();
     assert_eq!(harder.target, mul_div(&e, 2, 7));
-    assert_eq!((harder.hashesPerBlock, harder.hashesPerBlock[31]), (hash_rate(&harder.target, 1, WINDOW), 3));
+    assert_eq!(
+        (harder.hashesPerBlock, harder.hashesPerBlock[31]),
+        (hash_rate(&harder.target, 1, WINDOW), 3)
+    );
     // A window nobody sent an action in, between kept ones: no proof, a rate of 0, known.
     m.head_at((b + 4) * WINDOW + 1);
     let skipped = m.rate(b + 3).unwrap();
@@ -699,9 +1132,16 @@ fn the_hash_rate_of_a_window(chain: psibase::Chain) -> Result<(), psibase::Error
     assert!(m.rate(now - KEEP).is_some());
     assert_eq!(m.rate(now - KEEP - 1), None);
     m.head_at((b + 2 + KEEP + 1) * WINDOW + 1);
-    assert_eq!(m.rate(b + 2), None, "the figure is refused as soon as the window is out of the bound, row or no row");
+    assert_eq!(
+        m.rate(b + 2),
+        None,
+        "the figure is refused as soon as the window is out of the bound, row or no row"
+    );
     m.prove(alice);
-    assert!(m.window(b + 2).is_some(), "its row waits for its proof to be paid");
+    assert!(
+        m.window(b + 2).is_some(),
+        "its row waits for its proof to be paid"
+    );
     Ok(())
 }
 
@@ -718,25 +1158,48 @@ fn the_queries_give_the_work_and_what_waits(chain: psibase::Chain) -> Result<(),
     let query = r#"query { rules { windowBlocks freshness proofBlocks chainNumber pot keep } work(account: "alice") { chainId chainNumber blockId blockNum headNum window target bits commitment freshThrough } noteDue waiting { edges { node { header window account payable } } } windows { edges { node { window proofs paid closed } } } hashRate(window: 0) { proofs } }"#;
     let reply: serde_json::Value = chain.graphql(MINING, query)?;
     let data = &reply["data"];
-    assert_eq!(data["rules"], serde_json::json!({ "windowBlocks": WINDOW, "freshness": FRESH, "proofBlocks": PROOF_BLOCKS, "chainNumber": CHAIN_NUMBER, "pot": "1000", "keep": KEEP }));
+    assert_eq!(
+        data["rules"],
+        serde_json::json!({ "windowBlocks": WINDOW, "freshness": FRESH, "proofBlocks": PROOF_BLOCKS, "chainNumber": CHAIN_NUMBER, "pot": "1000", "keep": KEEP })
+    );
     let work = &data["work"];
     let hex = mining_core::hex;
     assert_eq!(work["blockId"], hex(&block));
-    assert_eq!((work["blockNum"].as_u64(), work["window"].as_u64()), (Some(u64::from(num)), Some(u64::from(num / WINDOW))));
+    assert_eq!(
+        (work["blockNum"].as_u64(), work["window"].as_u64()),
+        (Some(u64::from(num)), Some(u64::from(num / WINDOW)))
+    );
     assert!(work["headNum"].as_u64().unwrap() >= u64::from(num));
     assert_eq!(work["commitment"], hex(&m.commit(&block, alice)));
-    assert_eq!((work["target"].as_str().unwrap(), work["bits"].as_u64()), (hex(&easiest()).as_str(), Some(0x200fffff)));
+    assert_eq!(
+        (work["target"].as_str().unwrap(), work["bits"].as_u64()),
+        (hex(&easiest()).as_str(), Some(0x200fffff))
+    );
     assert_eq!(work["freshThrough"].as_u64(), Some(u64::from(num + FRESH)));
     // A proof made from the query's answer alone is taken.
     let block_id = mining_core::unhex32(work["blockId"].as_str().unwrap()).unwrap();
     let root = mining_core::unhex32(work["commitment"].as_str().unwrap()).unwrap();
     let target = mining_core::unhex32(work["target"].as_str().unwrap()).unwrap();
-    m.submit(alice, Proof::Direct(DirectProof { header: mine_salted(&root, &target, 999) }), block_id, alice).unwrap();
+    m.submit(
+        alice,
+        Proof::Direct(DirectProof {
+            header: mine_salted(&root, &target, 999),
+        }),
+        block_id,
+        alice,
+    )
+    .unwrap();
 
     let waiting = &data["waiting"]["edges"];
     assert_eq!(waiting.as_array().unwrap().len(), 1);
-    assert_eq!(waiting[0]["node"], serde_json::json!({ "header": hex(&h), "window": a, "account": "alice", "payable": false }));
-    assert_eq!(data["windows"]["edges"][0]["node"], serde_json::json!({ "window": a, "proofs": 1, "paid": 0, "closed": false }));
+    assert_eq!(
+        waiting[0]["node"],
+        serde_json::json!({ "header": hex(&h), "window": a, "account": "alice", "payable": false })
+    );
+    assert_eq!(
+        data["windows"]["edges"][0]["node"],
+        serde_json::json!({ "window": a, "proofs": 1, "paid": 0, "closed": false })
+    );
     assert_eq!(data["hashRate"], serde_json::Value::Null);
 
     // Nothing noted is fresh any more: no work, and a note is due. Anyone sends it, and there is work again.
@@ -744,13 +1207,25 @@ fn the_queries_give_the_work_and_what_waits(chain: psibase::Chain) -> Result<(),
         chain.start_block();
     }
     chain.finish_block();
-    let later: serde_json::Value = chain.graphql(MINING, r#"query { work(account: "alice") { blockId } noteDue }"#)?;
-    assert_eq!(later["data"], serde_json::json!({ "work": null, "noteDue": true }));
+    let later: serde_json::Value = chain.graphql(
+        MINING,
+        r#"query { work(account: "alice") { blockId } noteDue }"#,
+    )?;
+    assert_eq!(
+        later["data"],
+        serde_json::json!({ "work": null, "noteDue": true })
+    );
     let head = m.head().1;
     assert_eq!(err0(Wrapper::push_from(&chain, account!("bob")).note()), "");
     chain.finish_block();
-    let again: serde_json::Value = chain.graphql(MINING, r#"query { work(account: "alice") { blockId } noteDue }"#)?;
-    assert_eq!(again["data"], serde_json::json!({ "work": { "blockId": hex(&head) }, "noteDue": false }));
+    let again: serde_json::Value = chain.graphql(
+        MINING,
+        r#"query { work(account: "alice") { blockId } noteDue }"#,
+    )?;
+    assert_eq!(
+        again["data"],
+        serde_json::json!({ "work": { "blockId": hex(&head) }, "noteDue": false })
+    );
     Ok(())
 }
 
@@ -763,7 +1238,12 @@ fn what_a_proof_and_a_payment_write(chain: psibase::Chain) -> Result<(), psibase
     // (table number, key bytes, value bytes) of each of the service's rows.
     let rows = || -> Vec<(u8, usize, usize)> {
         chain.finish_block();
-        chain.database_rows(DbId::Service).into_iter().filter(|(key, _)| key.starts_with(&prefix)).map(|(key, value)| (key[prefix.len() + 1], key.len(), value)).collect()
+        chain
+            .database_rows(DbId::Service)
+            .into_iter()
+            .filter(|(key, _)| key.starts_with(&prefix))
+            .map(|(key, value)| (key[prefix.len() + 1], key.len(), value))
+            .collect()
     };
     let a = m.window_start();
     let before = rows();
@@ -796,7 +1276,9 @@ fn bitcoin_header(bits: u32) -> String {
 }
 
 #[psibase::test_case(packages("Tokens", "Mining"))]
-fn with_no_bitcoin_relay_the_share_is_not_answered(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn with_no_bitcoin_relay_the_share_is_not_answered(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
     let m = setup(&chain)?;
     let alice = account!("alice");
     let a = m.window_start();
@@ -809,7 +1291,10 @@ fn with_no_bitcoin_relay_the_share_is_not_answered(chain: psibase::Chain) -> Res
     assert_eq!(Wrapper::push_from(&chain, alice).hashShare(a).get()?, None);
     chain.finish_block();
     let reply: serde_json::Value = chain.graphql(MINING, &format!("query {{ hashShare(window: {a}) {{ partsPerBillion }} hashRate(window: {a}) {{ proofs }} }}"))?;
-    assert_eq!(reply["data"], serde_json::json!({ "hashShare": null, "hashRate": { "proofs": 1 } }));
+    assert_eq!(
+        reply["data"],
+        serde_json::json!({ "hashShare": null, "hashRate": { "proofs": 1 } })
+    );
     Ok(())
 }
 
@@ -819,7 +1304,12 @@ fn the_share_of_bitcoins_hash_rate(chain: psibase::Chain) -> Result<(), psibase:
     let m = setup(&chain)?;
     let alice = account!("alice");
     let relay = mining_test_btcrelay::Wrapper::push_from(&chain, alice);
-    let share = |window: u32| -> Option<Share> { Wrapper::push_from(&chain, account!("bob")).hashShare(window).get().unwrap() };
+    let share = |window: u32| -> Option<Share> {
+        Wrapper::push_from(&chain, account!("bob"))
+            .hashShare(window)
+            .get()
+            .unwrap()
+    };
     let a = m.window_start();
     m.prove(alice);
     m.prove(alice);
@@ -835,9 +1325,18 @@ fn the_share_of_bitcoins_hash_rate(chain: psibase::Chain) -> Result<(), psibase:
     relay.set(824_496, bitcoin_header(0x170674fa)).get()?;
     let bitcoin = mining_core::expand(0x170674fa);
     let got = share(a).unwrap();
-    assert_eq!((got.bitcoinHeight, got.bitcoinTarget, got.proofs, got.closed), (824_496, bitcoin, 2, false));
-    assert_eq!(got.partsPerBillion, mining_core::hash_share(&e, 2, WINDOW, &bitcoin));
-    assert_eq!(got.partsPerBillion, 0, "a faucet's two hashes a second beside bitcoin: below one part in a billion");
+    assert_eq!(
+        (got.bitcoinHeight, got.bitcoinTarget, got.proofs, got.closed),
+        (824_496, bitcoin, 2, false)
+    );
+    assert_eq!(
+        got.partsPerBillion,
+        mining_core::hash_share(&e, 2, WINDOW, &bitcoin)
+    );
+    assert_eq!(
+        got.partsPerBillion, 0,
+        "a faucet's two hashes a second beside bitcoin: below one part in a billion"
+    );
 
     // A relay of a chain as easy as ours (a test network's): the figure is exact. Bitcoin's side is one
     // block of 16 hashes in 600 seconds; ours 2 proofs of 16 hashes in 16 seconds: 75 times.
@@ -850,8 +1349,15 @@ fn the_share_of_bitcoins_hash_rate(chain: psibase::Chain) -> Result<(), psibase:
     relay.set(7, bitcoin_header(easy_bits)).get()?;
     let got = share(a).unwrap();
     assert_eq!(got.bitcoinHeight, 7);
-    assert_eq!(got.partsPerBillion, mining_core::hash_share(&e, 2, WINDOW, &mining_core::expand(easy_bits)));
-    assert!((74_999_000_000..=75_000_000_000).contains(&got.partsPerBillion), "{}", got.partsPerBillion);
+    assert_eq!(
+        got.partsPerBillion,
+        mining_core::hash_share(&e, 2, WINDOW, &mining_core::expand(easy_bits))
+    );
+    assert!(
+        (74_999_000_000..=75_000_000_000).contains(&got.partsPerBillion),
+        "{}",
+        got.partsPerBillion
+    );
 
     // A window with no proof: a share of 0, answered. A window not kept: not answered.
     let b = m.window_start();
@@ -860,7 +1366,13 @@ fn the_share_of_bitcoins_hash_rate(chain: psibase::Chain) -> Result<(), psibase:
     assert_eq!(share(m.state().first - 1), None);
 
     chain.finish_block();
-    let reply: serde_json::Value = chain.graphql(MINING, &format!("query {{ hashShare(window: {a}) {{ partsPerBillion bitcoinHeight proofs }} }}"))?;
-    assert_eq!(reply["data"]["hashShare"], serde_json::json!({ "partsPerBillion": got.partsPerBillion.to_string(), "bitcoinHeight": 7, "proofs": 2 }));
+    let reply: serde_json::Value = chain.graphql(
+        MINING,
+        &format!("query {{ hashShare(window: {a}) {{ partsPerBillion bitcoinHeight proofs }} }}"),
+    )?;
+    assert_eq!(
+        reply["data"]["hashShare"],
+        serde_json::json!({ "partsPerBillion": got.partsPerBillion.to_string(), "bitcoinHeight": 7, "proofs": 2 })
+    );
     Ok(())
 }

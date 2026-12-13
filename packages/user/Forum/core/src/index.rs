@@ -26,25 +26,94 @@ impl Who {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
-    Created { account: Account, hue: u16, glyph: String, name: String, description: String },
-    Joined { member: u32, account: Account },
-    Left { member: u32 },
-    RoleSet { member: u32, role: u8, kind: u8 },
+    Created {
+        account: Account,
+        hue: u16,
+        glyph: String,
+        name: String,
+        description: String,
+    },
+    Joined {
+        member: u32,
+        account: Account,
+    },
+    Left {
+        member: u32,
+    },
+    RoleSet {
+        member: u32,
+        role: u8,
+        kind: u8,
+    },
     /// A silence, a ban or their end: the staff log only.
-    Moderated { kind: u8, target: u32 },
-    MetaSet { hue: u16, glyph: String, name: String, description: String },
-    CategorySet { category: u8, hue: u16, flags: u8, name: String, description: String },
-    CategoryRemoved { category: u8 },
-    NewTopic { category: u8, title: String, body: Body },
-    Reply { topic: u32, reply_to: u16, mentions: Vec<u32>, body: Body },
-    EditPost { topic: u32, post: u16, body: Body },
-    EditTopic { topic: u32, title: String, category: u8 },
-    DeletePost { topic: u32, post: u16 },
-    Like { topic: u32, post: u16, on: bool },
-    Flag { topic: u32, post: u16, reason: u8 },
-    SetTopicFlags { topic: u32, flags: u8 },
-    HidePost { topic: u32, post: u16, hidden: bool },
-    ResolveFlags { topic: u32, post: u16 },
+    Moderated {
+        kind: u8,
+        target: u32,
+    },
+    MetaSet {
+        hue: u16,
+        glyph: String,
+        name: String,
+        description: String,
+    },
+    CategorySet {
+        category: u8,
+        hue: u16,
+        flags: u8,
+        name: String,
+        description: String,
+    },
+    CategoryRemoved {
+        category: u8,
+    },
+    NewTopic {
+        category: u8,
+        title: String,
+        body: Body,
+    },
+    Reply {
+        topic: u32,
+        reply_to: u16,
+        mentions: Vec<u32>,
+        body: Body,
+    },
+    EditPost {
+        topic: u32,
+        post: u16,
+        body: Body,
+    },
+    EditTopic {
+        topic: u32,
+        title: String,
+        category: u8,
+    },
+    DeletePost {
+        topic: u32,
+        post: u16,
+    },
+    Like {
+        topic: u32,
+        post: u16,
+        on: bool,
+    },
+    Flag {
+        topic: u32,
+        post: u16,
+        reason: u8,
+    },
+    SetTopicFlags {
+        topic: u32,
+        flags: u8,
+    },
+    HidePost {
+        topic: u32,
+        post: u16,
+        hidden: bool,
+    },
+    ResolveFlags {
+        topic: u32,
+        post: u16,
+    },
 }
 
 /// What a request did that the chain thread reports to open pages.
@@ -97,7 +166,9 @@ fn notify(store: &mut impl Store, community: u32, to: u32, row: Notif, out: &mut
     if to == 0 || to == row.actor {
         return;
     }
-    let Some(dir) = get::<MemberDir>(store, &keys::member_dir(community, to)) else { return };
+    let Some(dir) = get::<MemberDir>(store, &keys::member_dir(community, to)) else {
+        return;
+    };
     if dir.role == role::LEFT {
         return;
     }
@@ -134,7 +205,17 @@ fn unlist(store: &mut impl Store, community: u32, category: u8, bumped: u32, top
     store.remove(&keys::latest_all(community, bumped, topic));
 }
 
-fn write_post(store: &mut impl Store, community: u32, topic: u32, number: u16, who: &Who, now: u32, reply_to: u16, mentions: Vec<u32>, body: Body) {
+fn write_post(
+    store: &mut impl Store,
+    community: u32,
+    topic: u32,
+    number: u16,
+    who: &Who,
+    now: u32,
+    reply_to: u16,
+    mentions: Vec<u32>,
+    body: Body,
+) {
     let row = Post {
         flags: if body.brotli { post_flag::BROTLI } else { 0 },
         author: who.member,
@@ -146,8 +227,18 @@ fn write_post(store: &mut impl Store, community: u32, topic: u32, number: u16, w
         body: body.bytes,
     };
     put(store, &keys::post(community, topic, number), &row);
-    put(store, &keys::post_stats(community, topic, number), &PostStats { author: who.member, likes: 0 });
-    set(store, &keys::by_author(community, who.member, now, topic, number));
+    put(
+        store,
+        &keys::post_stats(community, topic, number),
+        &PostStats {
+            author: who.member,
+            likes: 0,
+        },
+    );
+    set(
+        store,
+        &keys::by_author(community, who.member, now, topic, number),
+    );
 }
 
 /// Whether post `number` of the topic exists: posts are numbered from 1
@@ -167,17 +258,70 @@ fn clear_flags(store: &mut impl Store, community: u32, topic: u32, post: u16) {
 }
 
 /// Applies one request. Refused: nothing was written.
-pub fn apply(store: &mut impl Store, community: u32, who: Who, now: u32, request: Request) -> Result<Outcome, Refused> {
+pub fn apply(
+    store: &mut impl Store,
+    community: u32,
+    who: Who,
+    now: u32,
+    request: Request,
+) -> Result<Outcome, Refused> {
     let mut out = Outcome::default();
-    if let Request::Created { account, hue, glyph, name, description } = request {
+    if let Request::Created {
+        account,
+        hue,
+        glyph,
+        name,
+        description,
+    } = request
+    {
         check_meta(&glyph, &name, &description)?;
-        put(store, &keys::meta(community), &Meta { hue, created: now, glyph, name, description });
-        put(store, &keys::stats(community), &Stats { members: 1, topics: 0, posts: 0, last_activity: now, seq: 1 });
+        put(
+            store,
+            &keys::meta(community),
+            &Meta {
+                hue,
+                created: now,
+                glyph,
+                name,
+                description,
+            },
+        );
+        put(
+            store,
+            &keys::stats(community),
+            &Stats {
+                members: 1,
+                topics: 0,
+                posts: 0,
+                last_activity: now,
+                seq: 1,
+            },
+        );
         put(store, &keys::by_size(1, community), &community);
-        put(store, &keys::member_dir(community, 1), &MemberDir { account, role: role::ADMIN });
+        put(
+            store,
+            &keys::member_dir(community, 1),
+            &MemberDir {
+                account,
+                role: role::ADMIN,
+            },
+        );
         set(store, &keys::staff(community, 1));
-        put(store, &keys::category(community, 1), &Category { hue, flags: 0, name: "General".to_string(), description: String::new() });
-        put(store, &keys::category_stats(community, 1), &CategoryStats::default());
+        put(
+            store,
+            &keys::category(community, 1),
+            &Category {
+                hue,
+                flags: 0,
+                name: "General".to_string(),
+                description: String::new(),
+            },
+        );
+        put(
+            store,
+            &keys::category_stats(community, 1),
+            &CategoryStats::default(),
+        );
         return Ok(out);
     }
     let mut stats = stats_of(store, community)?;
@@ -185,7 +329,14 @@ pub fn apply(store: &mut impl Store, community: u32, who: Who, now: u32, request
     match request {
         Request::Created { .. } => unreachable!(),
         Request::Joined { member, account } => {
-            put(store, &keys::member_dir(community, member), &MemberDir { account, role: role::MEMBER });
+            put(
+                store,
+                &keys::member_dir(community, member),
+                &MemberDir {
+                    account,
+                    role: role::MEMBER,
+                },
+            );
             let members = stats.members + 1;
             resize(store, community, &mut stats, members);
         }
@@ -200,7 +351,11 @@ pub fn apply(store: &mut impl Store, community: u32, who: Who, now: u32, request
                 resize(store, community, &mut stats, members);
             }
         }
-        Request::RoleSet { member, role: new, kind } => {
+        Request::RoleSet {
+            member,
+            role: new,
+            kind,
+        } => {
             let key = keys::member_dir(community, member);
             let mut dir: MemberDir = get(store, &key).ok_or("no such member")?;
             dir.role = new;
@@ -210,42 +365,110 @@ pub fn apply(store: &mut impl Store, community: u32, who: Who, now: u32, request
             } else {
                 set(store, &keys::staff(community, member));
             }
-            log(store, community, stats.seq, ModLog { kind, actor: who.member, target: member, topic: 0, post: new as u16, time: now });
+            log(
+                store,
+                community,
+                stats.seq,
+                ModLog {
+                    kind,
+                    actor: who.member,
+                    target: member,
+                    topic: 0,
+                    post: new as u16,
+                    time: now,
+                },
+            );
         }
         Request::Moderated { kind, target } => {
-            log(store, community, stats.seq, ModLog { kind, actor: who.member, target, topic: 0, post: 0, time: now });
+            log(
+                store,
+                community,
+                stats.seq,
+                ModLog {
+                    kind,
+                    actor: who.member,
+                    target,
+                    topic: 0,
+                    post: 0,
+                    time: now,
+                },
+            );
         }
-        Request::MetaSet { hue, glyph, name, description } => {
+        Request::MetaSet {
+            hue,
+            glyph,
+            name,
+            description,
+        } => {
             check_meta(&glyph, &name, &description)?;
-            let created = get::<Meta>(store, &keys::meta(community)).map_or(now, |meta| meta.created);
-            put(store, &keys::meta(community), &Meta { hue, created, glyph, name, description });
+            let created =
+                get::<Meta>(store, &keys::meta(community)).map_or(now, |meta| meta.created);
+            put(
+                store,
+                &keys::meta(community),
+                &Meta {
+                    hue,
+                    created,
+                    glyph,
+                    name,
+                    description,
+                },
+            );
         }
-        Request::CategorySet { category, hue, flags, name, description } => {
+        Request::CategorySet {
+            category,
+            hue,
+            flags,
+            name,
+            description,
+        } => {
             if category == 0 || category > bound::CATEGORIES {
                 return Err("a category is 1 to 32");
             }
-            if name.is_empty() || name.len() > bound::CATEGORY_NAME || description.len() > bound::CATEGORY_DESCRIPTION {
+            if name.is_empty()
+                || name.len() > bound::CATEGORY_NAME
+                || description.len() > bound::CATEGORY_DESCRIPTION
+            {
                 return Err("a category's name is 1 to 32 bytes, its description at most 160");
             }
-            put(store, &keys::category(community, category), &Category { hue, flags: flags & category_flag::STAFF_ONLY, name, description });
+            put(
+                store,
+                &keys::category(community, category),
+                &Category {
+                    hue,
+                    flags: flags & category_flag::STAFF_ONLY,
+                    name,
+                    description,
+                },
+            );
             if !has(store, &keys::category_stats(community, category)) {
-                put(store, &keys::category_stats(community, category), &CategoryStats::default());
+                put(
+                    store,
+                    &keys::category_stats(community, category),
+                    &CategoryStats::default(),
+                );
             }
         }
         Request::CategoryRemoved { category } => {
-            let count: CategoryStats = get(store, &keys::category_stats(community, category)).ok_or("no such category")?;
+            let count: CategoryStats =
+                get(store, &keys::category_stats(community, category)).ok_or("no such category")?;
             if count.topics != 0 {
                 return Err("the category has topics");
             }
             store.remove(&keys::category(community, category));
             store.remove(&keys::category_stats(community, category));
         }
-        Request::NewTopic { category, title, body } => {
+        Request::NewTopic {
+            category,
+            title,
+            body,
+        } => {
             check_body(&body)?;
             if title.is_empty() || title.len() > bound::TITLE {
                 return Err("a title is 1 to 200 bytes");
             }
-            let kind: Category = get(store, &keys::category(community, category)).ok_or("no such category")?;
+            let kind: Category =
+                get(store, &keys::category(community, category)).ok_or("no such category")?;
             if kind.flags & category_flag::STAFF_ONLY != 0 && !who.staff() {
                 return Err("only staff start topics in this category");
             }
@@ -253,12 +476,29 @@ pub fn apply(store: &mut impl Store, community: u32, who: Who, now: u32, request
             stats.posts += 1;
             stats.last_activity = now;
             let id = stats.topics;
-            put(store, &keys::topic(community, id), &Topic { category, flags: 0, author: who.member, created: now, title });
-            let counters = TopicStats { category, bumped: now, last_poster: who.member, p1: who.member, ..Default::default() };
+            put(
+                store,
+                &keys::topic(community, id),
+                &Topic {
+                    category,
+                    flags: 0,
+                    author: who.member,
+                    created: now,
+                    title,
+                },
+            );
+            let counters = TopicStats {
+                category,
+                bumped: now,
+                last_poster: who.member,
+                p1: who.member,
+                ..Default::default()
+            };
             put(store, &keys::topic_stats(community, id), &counters);
             list(store, community, category, now, id);
             write_post(store, community, id, 1, &who, now, 0, Vec::new(), body);
-            let mut count: CategoryStats = get(store, &keys::category_stats(community, category)).unwrap_or_default();
+            let mut count: CategoryStats =
+                get(store, &keys::category_stats(community, category)).unwrap_or_default();
             count.topics += 1;
             put(store, &keys::category_stats(community, category), &count);
             let mut mine = member_stats(store, community, who.member);
@@ -269,16 +509,23 @@ pub fn apply(store: &mut impl Store, community: u32, who: Who, now: u32, request
             out.topic = id;
             out.post = 1;
         }
-        Request::Reply { topic, reply_to, mentions, body } => {
+        Request::Reply {
+            topic,
+            reply_to,
+            mentions,
+            body,
+        } => {
             check_body(&body)?;
             if mentions.len() > bound::MENTIONS {
                 return Err("at most 8 mentions");
             }
-            let mut about: Topic = get(store, &keys::topic(community, topic)).ok_or("no such topic")?;
+            let mut about: Topic =
+                get(store, &keys::topic(community, topic)).ok_or("no such topic")?;
             if about.flags & topic_flag::CLOSED != 0 {
                 return Err("the topic is closed");
             }
-            let mut counters: TopicStats = get(store, &keys::topic_stats(community, topic)).ok_or("no such topic")?;
+            let mut counters: TopicStats =
+                get(store, &keys::topic_stats(community, topic)).ok_or("no such topic")?;
             if reply_to != 0 && !post_exists(&counters, reply_to) {
                 return Err("no such post to reply to");
             }
@@ -287,9 +534,20 @@ pub fn apply(store: &mut impl Store, community: u32, who: Who, now: u32, request
             let answered = match reply_to {
                 0 => 0,
                 1 => about.author,
-                _ => get::<PostStats>(store, &keys::post_stats(community, topic, reply_to)).map_or(0, |post| post.author),
+                _ => get::<PostStats>(store, &keys::post_stats(community, topic, reply_to))
+                    .map_or(0, |post| post.author),
             };
-            write_post(store, community, topic, number, &who, now, reply_to, mentions.clone(), body);
+            write_post(
+                store,
+                community,
+                topic,
+                number,
+                &who,
+                now,
+                reply_to,
+                mentions.clone(),
+                body,
+            );
             let listed = about.flags & topic_flag::UNLISTED == 0;
             if listed {
                 unlist(store, community, counters.category, counters.bumped, topic);
@@ -318,7 +576,13 @@ pub fn apply(store: &mut impl Store, community: u32, who: Who, now: u32, request
             mine.posts += 1;
             mine.last_post = now;
             put(store, &keys::member_stats(community, who.member), &mine);
-            let told = |kind| Notif { kind, actor: who.member, topic, post: number, time: now };
+            let told = |kind| Notif {
+                kind,
+                actor: who.member,
+                topic,
+                post: number,
+                time: now,
+            };
             notify(store, community, answered, told(notif::REPLY), &mut out);
             for mentioned in mentions {
                 if mentioned != answered {
@@ -338,7 +602,8 @@ pub fn apply(store: &mut impl Store, community: u32, who: Who, now: u32, request
             if row.flags & post_flag::DELETED != 0 {
                 return Err("the post was deleted");
             }
-            row.flags = (row.flags & !post_flag::BROTLI) | if body.brotli { post_flag::BROTLI } else { 0 };
+            row.flags =
+                (row.flags & !post_flag::BROTLI) | if body.brotli { post_flag::BROTLI } else { 0 };
             row.edited = now;
             row.text_len = body.text_len;
             row.body = body.bytes;
@@ -346,7 +611,11 @@ pub fn apply(store: &mut impl Store, community: u32, who: Who, now: u32, request
             out.topic = topic;
             out.post = post;
         }
-        Request::EditTopic { topic, title, category } => {
+        Request::EditTopic {
+            topic,
+            title,
+            category,
+        } => {
             if title.is_empty() || title.len() > bound::TITLE {
                 return Err("a title is 1 to 200 bytes");
             }
@@ -356,19 +625,30 @@ pub fn apply(store: &mut impl Store, community: u32, who: Who, now: u32, request
                 return Err("only its author or staff edit a topic");
             }
             if category != about.category {
-                let to: Category = get(store, &keys::category(community, category)).ok_or("no such category")?;
+                let to: Category =
+                    get(store, &keys::category(community, category)).ok_or("no such category")?;
                 if to.flags & category_flag::STAFF_ONLY != 0 && !who.staff() {
                     return Err("only staff start topics in this category");
                 }
-                let mut counters: TopicStats = get(store, &keys::topic_stats(community, topic)).ok_or("no such topic")?;
+                let mut counters: TopicStats =
+                    get(store, &keys::topic_stats(community, topic)).ok_or("no such topic")?;
                 if about.flags & topic_flag::UNLISTED == 0 {
-                    store.remove(&keys::latest(community, about.category, counters.bumped, topic));
-                    set(store, &keys::latest(community, category, counters.bumped, topic));
+                    store.remove(&keys::latest(
+                        community,
+                        about.category,
+                        counters.bumped,
+                        topic,
+                    ));
+                    set(
+                        store,
+                        &keys::latest(community, category, counters.bumped, topic),
+                    );
                 }
                 counters.category = category;
                 put(store, &keys::topic_stats(community, topic), &counters);
                 for (which, by) in [(about.category, -1i64), (category, 1)] {
-                    let mut count: CategoryStats = get(store, &keys::category_stats(community, which)).unwrap_or_default();
+                    let mut count: CategoryStats =
+                        get(store, &keys::category_stats(community, which)).unwrap_or_default();
                     count.topics = (count.topics as i64 + by).max(0) as u32;
                     put(store, &keys::category_stats(community, which), &count);
                 }
@@ -415,24 +695,46 @@ pub fn apply(store: &mut impl Store, community: u32, who: Who, now: u32, request
             }
             liked.likes = add(liked.likes);
             put(store, &stats_key, &liked);
-            let mut counters: TopicStats = get(store, &keys::topic_stats(community, topic)).ok_or("no such topic")?;
+            let mut counters: TopicStats =
+                get(store, &keys::topic_stats(community, topic)).ok_or("no such topic")?;
             counters.likes = add(counters.likes);
             put(store, &keys::topic_stats(community, topic), &counters);
             let mut theirs = member_stats(store, community, liked.author);
             theirs.likes_received = add(theirs.likes_received);
             put(store, &keys::member_stats(community, liked.author), &theirs);
             if on && LIKES_TOLD.contains(&liked.likes) {
-                notify(store, community, liked.author, Notif { kind: notif::LIKE, actor: who.member, topic, post, time: now }, &mut out);
+                notify(
+                    store,
+                    community,
+                    liked.author,
+                    Notif {
+                        kind: notif::LIKE,
+                        actor: who.member,
+                        topic,
+                        post,
+                        time: now,
+                    },
+                    &mut out,
+                );
             }
             out.topic = topic;
             out.post = post;
         }
-        Request::Flag { topic, post, reason } => {
-            let counters: TopicStats = get(store, &keys::topic_stats(community, topic)).ok_or("no such topic")?;
+        Request::Flag {
+            topic,
+            post,
+            reason,
+        } => {
+            let counters: TopicStats =
+                get(store, &keys::topic_stats(community, topic)).ok_or("no such topic")?;
             if !post_exists(&counters, post) {
                 return Err("no such post");
             }
-            put(store, &keys::flag(community, topic, post, who.member), &Flag { reason, time: now });
+            put(
+                store,
+                &keys::flag(community, topic, post, who.member),
+                &Flag { reason, time: now },
+            );
         }
         Request::SetTopicFlags { topic, flags } => {
             let key = keys::topic(community, topic);
@@ -442,7 +744,10 @@ pub fn apply(store: &mut impl Store, community: u32, who: Who, now: u32, request
             match turned(topic_flag::PINNED) {
                 (false, true) => {
                     let prefix = keys::of_community(keys::table::TOPIC, 1, community);
-                    let slice = crate::store::Slice { limit: bound::PINNED, ..Default::default() };
+                    let slice = crate::store::Slice {
+                        limit: bound::PINNED,
+                        ..Default::default()
+                    };
                     if crate::store::page(store, &prefix, &slice).rows.len() >= bound::PINNED {
                         return Err("at most 8 topics are pinned");
                     }
@@ -451,34 +756,97 @@ pub fn apply(store: &mut impl Store, community: u32, who: Who, now: u32, request
                 (true, false) => store.remove(&keys::pinned(community, topic)),
                 _ => {}
             }
-            let counters: TopicStats = get(store, &keys::topic_stats(community, topic)).ok_or("no such topic")?;
+            let counters: TopicStats =
+                get(store, &keys::topic_stats(community, topic)).ok_or("no such topic")?;
             match turned(topic_flag::UNLISTED) {
-                (false, true) => unlist(store, community, counters.category, counters.bumped, topic),
+                (false, true) => {
+                    unlist(store, community, counters.category, counters.bumped, topic)
+                }
                 (true, false) => list(store, community, counters.category, counters.bumped, topic),
                 _ => {}
             }
             about.flags = flags;
             put(store, &key, &about);
-            log(store, community, stats.seq, ModLog { kind: modlog::TOPIC_FLAGS, actor: who.member, target: about.author, topic, post: flags as u16, time: now });
+            log(
+                store,
+                community,
+                stats.seq,
+                ModLog {
+                    kind: modlog::TOPIC_FLAGS,
+                    actor: who.member,
+                    target: about.author,
+                    topic,
+                    post: flags as u16,
+                    time: now,
+                },
+            );
             out.topic = topic;
         }
-        Request::HidePost { topic, post, hidden } => {
+        Request::HidePost {
+            topic,
+            post,
+            hidden,
+        } => {
             let key = keys::post(community, topic, post);
             let mut row: Post = get(store, &key).ok_or("no such post")?;
-            row.flags = if hidden { row.flags | post_flag::HIDDEN } else { row.flags & !post_flag::HIDDEN };
+            row.flags = if hidden {
+                row.flags | post_flag::HIDDEN
+            } else {
+                row.flags & !post_flag::HIDDEN
+            };
             put(store, &key, &row);
             clear_flags(store, community, topic, post);
-            let kind = if hidden { modlog::HID_POST } else { modlog::UNHID_POST };
-            log(store, community, stats.seq, ModLog { kind, actor: who.member, target: row.author, topic, post, time: now });
+            let kind = if hidden {
+                modlog::HID_POST
+            } else {
+                modlog::UNHID_POST
+            };
+            log(
+                store,
+                community,
+                stats.seq,
+                ModLog {
+                    kind,
+                    actor: who.member,
+                    target: row.author,
+                    topic,
+                    post,
+                    time: now,
+                },
+            );
             if hidden {
-                notify(store, community, row.author, Notif { kind: notif::MODERATED, actor: who.member, topic, post, time: now }, &mut out);
+                notify(
+                    store,
+                    community,
+                    row.author,
+                    Notif {
+                        kind: notif::MODERATED,
+                        actor: who.member,
+                        topic,
+                        post,
+                        time: now,
+                    },
+                    &mut out,
+                );
             }
             out.topic = topic;
             out.post = post;
         }
         Request::ResolveFlags { topic, post } => {
             clear_flags(store, community, topic, post);
-            log(store, community, stats.seq, ModLog { kind: modlog::RESOLVED_FLAGS, actor: who.member, target: 0, topic, post, time: now });
+            log(
+                store,
+                community,
+                stats.seq,
+                ModLog {
+                    kind: modlog::RESOLVED_FLAGS,
+                    actor: who.member,
+                    target: 0,
+                    topic,
+                    post,
+                    time: now,
+                },
+            );
         }
     }
     put(store, &keys::stats(community), &stats);

@@ -1,4 +1,4 @@
-use crate::tables::tables::{MIN_SERVER_SPECS, NetworkVariables, ServerSpecs, ServerSpecsTable};
+use crate::tables::tables::{NetworkVariables, ServerSpecs, ServerSpecsTable, MIN_SERVER_SPECS};
 use psibase::*;
 
 const MAX_SERVER_SPECS: ServerSpecs = ServerSpecs {
@@ -9,11 +9,15 @@ const MAX_SERVER_SPECS: ServerSpecs = ServerSpecs {
 impl ServerSpecs {
     pub fn set(new_specs: &Self) {
         new_specs.validate();
-        crate::db::write::<ServerSpecsTable, _>().put(new_specs).unwrap();
+        crate::db::write::<ServerSpecsTable, _>()
+            .put(new_specs)
+            .unwrap();
     }
 
     pub fn get() -> Option<Self> {
-        crate::db::read::<ServerSpecsTable, _>().get_index_pk().get(&())
+        crate::db::read::<ServerSpecsTable, _>()
+            .get_index_pk()
+            .get(&())
     }
 
     fn validate(&self) {

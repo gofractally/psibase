@@ -22,7 +22,6 @@ pub mod service {
         }
     }
 
-
     fn is_write(mode: u8) -> bool {
         mode == 2 || mode == 3
     }
@@ -143,7 +142,8 @@ pub mod service {
             }
             _ => db_error(sender, db, "open"),
         }
-        let handle = unsafe { kvOpen(db as u32, prefix.as_ptr(), prefix.len() as u32, mode as u32) };
+        let handle =
+            unsafe { kvOpen(db as u32, prefix.as_ptr(), prefix.len() as u32, mode as u32) };
         // The answer is the handle's place among the exported ones
         let exported = psio::to_pssz(&vec![handle]);
         unsafe { native_raw::exportHandles(exported.as_ptr(), exported.len() as u32) };
@@ -187,7 +187,12 @@ pub mod service {
         fn header(&self, block_num: u32, size: usize) -> Vec<u8> {
             let mut header = vec![0u8; size];
             if size != 0 {
-                kv_get_into(&self.0, &block_num.to_be_bytes(), &mut header, HEADER_PREFIX as u32);
+                kv_get_into(
+                    &self.0,
+                    &block_num.to_be_bytes(),
+                    &mut header,
+                    HEADER_PREFIX as u32,
+                );
             }
             header
         }
@@ -207,11 +212,16 @@ pub mod service {
         fn id_of(&self, block_num: u32, block: &BlockHeaderRead) -> Checksum256 {
             if let Some(next) = block_num.checked_add(1) {
                 if let Some((_, header)) = self.seek(next) {
-                    check(header as usize >= PREVIOUS_END, "block log row is not a block");
+                    check(
+                        header as usize >= PREVIOUS_END,
+                        "block log row is not a block",
+                    );
                     return previous(&self.header(next, PREVIOUS_END));
                 }
             }
-            let status = kv_get::<StatusRow, _>(&native(), &status_key()).ok().flatten();
+            let status = kv_get::<StatusRow, _>(&native(), &status_key())
+                .ok()
+                .flatten();
             if let Some(head) = status.and_then(|status| status.head) {
                 if head.header.blockNum == block_num {
                     return head.blockId;
@@ -255,7 +265,9 @@ pub mod service {
         let mut bytes = 0u64;
         let mut block_num = first;
         while result.len() < count {
-            let Some((size, header)) = log.seek(block_num) else { break };
+            let Some((size, header)) = log.seek(block_num) else {
+                break;
+            };
             if !result.is_empty() && bytes + header as u64 > MAX_BLOCK_HEADER_BYTES {
                 break;
             }

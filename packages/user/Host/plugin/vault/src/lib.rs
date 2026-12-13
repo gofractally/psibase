@@ -88,7 +88,10 @@ impl Keys for HostVault {
     }
 
     fn public_key(key: KeyRef) -> Result<String, Error> {
-        text(&ask(json!({ "op": "public-key", "key": key_json(&key) }))?, "publicKey")
+        text(
+            &ask(json!({ "op": "public-key", "key": key_json(&key) }))?,
+            "publicKey",
+        )
     }
 
     fn extended_public(key: KeyRef) -> Result<String, Error> {
@@ -102,7 +105,11 @@ impl Keys for HostVault {
         let items: Vec<Value> = requests
             .iter()
             .map(|r| {
-                let payload = if r.kind == "schnorr" { "message" } else { "digest" };
+                let payload = if r.kind == "schnorr" {
+                    "message"
+                } else {
+                    "digest"
+                };
                 json!({ "kind": r.kind, "key": key_json(&r.key), payload: r.payload })
             })
             .collect();
@@ -110,24 +117,35 @@ impl Keys for HostVault {
         let signatures: Vec<String> = serde_json::from_value(value["signatures"].clone())
             .map_err(|e| VaultUnavailable(e.to_string()))?;
         if signatures.len() != requests.len() {
-            return Err(VaultUnavailable("the answer has the wrong number of signatures".into()).into());
+            return Err(
+                VaultUnavailable("the answer has the wrong number of signatures".into()).into(),
+            );
         }
         Ok(signatures)
     }
 
     fn request_export(seed: String) -> Result<String, Error> {
         let value = ask(json!({ "op": "export-ticket", "seed": seed }))?;
-        Ok(format!("{}&export={}", text(&value, "page")?, text(&value, "ticket")?))
+        Ok(format!(
+            "{}&export={}",
+            text(&value, "page")?,
+            text(&value, "ticket")?
+        ))
     }
 
     fn request_import(name: String) -> Result<String, Error> {
         let value = ask(json!({ "op": "import-ticket", "seed": name }))?;
-        Ok(format!("{}&import={}", text(&value, "page")?, text(&value, "ticket")?))
+        Ok(format!(
+            "{}&import={}",
+            text(&value, "page")?,
+            text(&value, "ticket")?
+        ))
     }
 
     fn list_imported() -> Result<Vec<String>, Error> {
         let value = ask(json!({ "op": "list-imported" }))?;
-        serde_json::from_value(value["names"].clone()).map_err(|e| VaultUnavailable(e.to_string()).into())
+        serde_json::from_value(value["names"].clone())
+            .map_err(|e| VaultUnavailable(e.to_string()).into())
     }
 
     fn create_erasable_seed(name: String) -> Result<(), Error> {
@@ -137,12 +155,17 @@ impl Keys for HostVault {
 
     fn list_erasable_seeds() -> Result<Vec<String>, Error> {
         let value = ask(json!({ "op": "list-erasable" }))?;
-        serde_json::from_value(value["names"].clone()).map_err(|e| VaultUnavailable(e.to_string()).into())
+        serde_json::from_value(value["names"].clone())
+            .map_err(|e| VaultUnavailable(e.to_string()).into())
     }
 
     fn request_destroy(name: String) -> Result<String, Error> {
         let value = ask(json!({ "op": "destroy-ticket", "seed": name }))?;
-        Ok(format!("{}&destroy={}", text(&value, "page")?, text(&value, "ticket")?))
+        Ok(format!(
+            "{}&destroy={}",
+            text(&value, "page")?,
+            text(&value, "ticket")?
+        ))
     }
 
     fn derive_secret(seed: String, label: String, length: u32) -> Result<String, Error> {

@@ -76,7 +76,12 @@ fn number(value: u64) -> JsonValue {
 }
 
 fn strings(values: &[String]) -> JsonValue {
-    JsonValue::from(values.iter().map(|v| JsonValue::from(v.as_str())).collect::<Vec<_>>())
+    JsonValue::from(
+        values
+            .iter()
+            .map(|v| JsonValue::from(v.as_str()))
+            .collect::<Vec<_>>(),
+    )
 }
 
 /// The effective configuration as one JSON object:
@@ -100,7 +105,8 @@ pub fn effective_configuration(options: &Options, startup: &Startup) -> JsonValu
                 .iter()
                 .map(|claim| {
                     let text = psio::json::encode::<psio::json::IJson, _>(claim);
-                    psio::json::decode::<psio::json::IJson, JsonValue>(&text).expect("a claim is JSON")
+                    psio::json::decode::<psio::json::IJson, JsonValue>(&text)
+                        .expect("a claim is JSON")
                 })
                 .collect::<Vec<_>>(),
         ),
@@ -109,7 +115,13 @@ pub fn effective_configuration(options: &Options, startup: &Startup) -> JsonValu
     opts.set("passphrase-set", !options.passphrase.is_empty());
     opts.set(
         "listen",
-        strings(&options.listen.iter().map(|l| l.to_string()).collect::<Vec<_>>()),
+        strings(
+            &options
+                .listen
+                .iter()
+                .map(|l| l.to_string())
+                .collect::<Vec<_>>(),
+        ),
     );
     opts.set(
         "mount",
@@ -127,10 +139,16 @@ pub fn effective_configuration(options: &Options, startup: &Startup) -> JsonValu
         ),
     );
     opts.set("database-template", options.database_template.as_str());
-    opts.set("database-cache-policy", options.database_cache_policy.as_str());
+    opts.set(
+        "database-cache-policy",
+        options.database_cache_policy.as_str(),
+    );
     opts.set("database-sync", options.database_sync.as_str());
     opts.set("database-max-size", options.database_max_size.to_string());
-    opts.set("database-min-free-space", options.database_min_free_space.to_string());
+    opts.set(
+        "database-min-free-space",
+        options.database_min_free_space.to_string(),
+    );
     opts.set("tls-trustfile", strings(&options.tls_trustfile));
     opts.set("tls-cert", options.tls_cert.as_str());
     opts.set("tls-key", options.tls_key.as_str());
@@ -138,17 +156,32 @@ pub fn effective_configuration(options: &Options, startup: &Startup) -> JsonValu
     opts.set("http-timeout", options.http_timeout.to_string());
     opts.set("service-threads", options.service_threads.to_string());
     opts.set("max-websockets", number(options.max_websockets as u64));
-    opts.set("socket-lag-budget", number(options.socket_lag_budget as u64));
+    opts.set(
+        "socket-lag-budget",
+        number(options.socket_lag_budget as u64),
+    );
     opts.set("ui-events", options.ui_events);
     opts.set("transaction-traces", options.transaction_traces);
     opts.set("usage-metering", options.usage_metering);
     opts.set("usage-trusted-proxy", strings(&options.usage_trusted_proxy));
     opts.set("usage-max-records", options.usage_max_records.to_string());
-    opts.set("usage-retention-base", options.usage_retention_base.to_string());
-    opts.set("usage-retention-per-unit", options.usage_retention_per_unit.to_string());
-    opts.set("usage-retention-max", options.usage_retention_max.to_string());
+    opts.set(
+        "usage-retention-base",
+        options.usage_retention_base.to_string(),
+    );
+    opts.set(
+        "usage-retention-per-unit",
+        options.usage_retention_per_unit.to_string(),
+    );
+    opts.set(
+        "usage-retention-max",
+        options.usage_retention_max.to_string(),
+    );
     opts.set("usage-window", options.usage_window.to_string());
-    opts.set("usage-flush-interval", options.usage_flush_interval.to_string());
+    opts.set(
+        "usage-flush-interval",
+        options.usage_flush_interval.to_string(),
+    );
     opts.set("vm-engine", startup.vm_engine.as_str());
     opts.set("debug-services", startup.debug_services);
 

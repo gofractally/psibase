@@ -25,7 +25,9 @@ pub use todo_client_api as api;
 use api::{events, ApiHandler, Item};
 use psibase::ServiceWrapper;
 use psibase_client_plugin::command::Progress;
-use psibase_client_plugin::{envelope, host, kind, Connection, Edge, Error, Notify, Page, PageInfo, Result};
+use psibase_client_plugin::{
+    envelope, host, kind, Connection, Edge, Error, Notify, Page, PageInfo, Result,
+};
 use serde::Deserialize;
 use todo_service::Wrapper as Service;
 
@@ -89,7 +91,9 @@ fn adding(text: &str) -> Result<Change> {
         return Err(Error::new("Write what is to be done."));
     }
     if text.len() > MAX_TEXT {
-        return Err(Error::new(format!("That is too long: an item is at most {MAX_TEXT} characters.")));
+        return Err(Error::new(format!(
+            "That is too long: an item is at most {MAX_TEXT} characters."
+        )));
     }
     Ok(Change {
         // `Service::pack()` builds an action of the app's service with its
@@ -125,7 +129,10 @@ fn removing(id: u32) -> Change {
 async fn send(change: Change) -> Result<String> {
     signed_in()?;
     let mut transaction = host::transaction();
-    transaction.add(change.action.method.to_string(), change.action.rawData.to_vec());
+    transaction.add(
+        change.action.method.to_string(),
+        change.action.rawData.to_vec(),
+    );
     transaction.submit().await?;
 
     // Every view of this app that is open hears that the list changed and
@@ -195,7 +202,12 @@ async fn read(page: &Page) -> Result<Connection<Item>> {
     let cursor = |c: &Option<String>| -> Result<String> {
         match c {
             None => Ok(String::new()),
-            Some(c) if c.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)) => Ok(c.clone()),
+            Some(c)
+                if c.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)) =>
+            {
+                Ok(c.clone())
+            }
             Some(_) => Err(Error::new("not a cursor of this list")),
         }
     };
@@ -218,23 +230,40 @@ async fn read(page: &Page) -> Result<Connection<Item>> {
         "query {{ items({arguments}) {{ edges {{ node {{ id text done }} cursor }} pageInfo {{ hasNextPage hasPreviousPage }} }} }}"
     ))
     .await?;
-    let answer: Answer = serde_json::from_str(&text).map_err(|_| Error::new("the to-do service's answer could not be read"))?;
+    let answer: Answer = serde_json::from_str(&text)
+        .map_err(|_| Error::new("the to-do service's answer could not be read"))?;
     let Some(data) = answer.data else {
-        return Err(Error::new(format!("the to-do service refused: {}", answer.errors.unwrap_or_default())));
+        return Err(Error::new(format!(
+            "the to-do service refused: {}",
+            answer.errors.unwrap_or_default()
+        )));
     };
 
     let edges: Vec<Edge<Item>> = data
         .items
         .edges
         .into_iter()
-        .map(|edge| Edge { cursor: edge.cursor, node: Item { id: edge.node.id, text: edge.node.text, done: edge.node.done } })
+        .map(|edge| Edge {
+            cursor: edge.cursor,
+            node: Item {
+                id: edge.node.id,
+                text: edge.node.text,
+                done: edge.node.done,
+            },
+        })
         .collect();
     Ok(Connection {
         page_info: PageInfo {
             has_next_page: data.items.page_info.has_next_page,
             has_previous_page: data.items.page_info.has_previous_page,
-            start_cursor: edges.first().map(|edge| edge.cursor.clone()).unwrap_or_default(),
-            end_cursor: edges.last().map(|edge| edge.cursor.clone()).unwrap_or_default(),
+            start_cursor: edges
+                .first()
+                .map(|edge| edge.cursor.clone())
+                .unwrap_or_default(),
+            end_cursor: edges
+                .last()
+                .map(|edge| edge.cursor.clone())
+                .unwrap_or_default(),
         },
         edges,
         block: 0,
@@ -243,7 +272,12 @@ async fn read(page: &Page) -> Result<Connection<Item>> {
 
 /// A line of the list as a terminal prints it: `  3  [x] Call mum`.
 pub fn line(item: &Item) -> String {
-    format!("{:>3}  [{}] {}", item.id, if item.done { 'x' } else { ' ' }, item.text)
+    format!(
+        "{:>3}  [{}] {}",
+        item.id,
+        if item.done { 'x' } else { ' ' },
+        item.text
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -281,7 +315,9 @@ impl ApiHandler for Todo {
         // round: the caller must be a plugin, not a view and not the host.
         let sender = host::sender();
         if envelope::is_view(&sender) || sender == envelope::HOST {
-            return Err(Error::new("this adds to a transaction another app opened: it is called by that app's plugin"));
+            return Err(Error::new(
+                "this adds to a transaction another app opened: it is called by that app's plugin",
+            ));
         }
         signed_in()?;
         let change = adding(&text)?;
@@ -292,7 +328,12 @@ impl ApiHandler for Todo {
         //
         // Only `add` is offered to other apps. `done` and `remove` need an
         // item's number, and the numbers are part of the private list.
-        host::join_transaction(tx).add(change.action.method.to_string(), change.action.rawData.to_vec()).await?;
+        host::join_transaction(tx)
+            .add(
+                change.action.method.to_string(),
+                change.action.rawData.to_vec(),
+            )
+            .await?;
         Ok(change.says)
     }
 
@@ -354,9 +395,27 @@ mod tests {
     #[test]
     fn each_change_is_described_in_plain_words() {
         let add = adding("  Buy milk ").unwrap();
-        assert_eq!((add.says.as_str(), add.did.as_str()), ("Add \"Buy milk\" to your to-do list", "Added \"Buy milk\" to your to-do list"));
-        assert_eq!((finishing(3).says.as_str(), finishing(3).did.as_str()), ("Mark item 3 of your to-do list as done", "Marked item 3 as done"));
-        assert_eq!((removing(3).says.as_str(), removing(3).did.as_str()), ("Remove item 3 from your to-do list", "Removed item 3 from your to-do list"));
+        assert_eq!(
+            (add.says.as_str(), add.did.as_str()),
+            (
+                "Add \"Buy milk\" to your to-do list",
+                "Added \"Buy milk\" to your to-do list"
+            )
+        );
+        assert_eq!(
+            (finishing(3).says.as_str(), finishing(3).did.as_str()),
+            (
+                "Mark item 3 of your to-do list as done",
+                "Marked item 3 as done"
+            )
+        );
+        assert_eq!(
+            (removing(3).says.as_str(), removing(3).did.as_str()),
+            (
+                "Remove item 3 from your to-do list",
+                "Removed item 3 from your to-do list"
+            )
+        );
     }
 
     #[test]
@@ -375,7 +434,21 @@ mod tests {
 
     #[test]
     fn a_line_of_the_list() {
-        assert_eq!(line(&Item { id: 3, text: "Call mum".into(), done: true }), "  3  [x] Call mum");
-        assert_eq!(line(&Item { id: 12, text: "Buy milk".into(), done: false }), " 12  [ ] Buy milk");
+        assert_eq!(
+            line(&Item {
+                id: 3,
+                text: "Call mum".into(),
+                done: true
+            }),
+            "  3  [x] Call mum"
+        );
+        assert_eq!(
+            line(&Item {
+                id: 12,
+                text: "Buy milk".into(),
+                done: false
+            }),
+            " 12  [ ] Buy milk"
+        );
     }
 }

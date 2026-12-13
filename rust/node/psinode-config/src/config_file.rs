@@ -451,7 +451,10 @@ impl ConfigFile {
             for value in values {
                 text.extend_from_slice(&edit_line(&self.opts, section, key, value.as_bytes()));
             }
-            self.insertions.entry(point).or_default().extend_from_slice(&text);
+            self.insertions
+                .entry(point)
+                .or_default()
+                .extend_from_slice(&text);
             return Ok(());
         };
         let enabled = info.enabled.clone();
@@ -471,14 +474,20 @@ impl ConfigFile {
             match locations.get(&normalize(value)) {
                 None => {
                     let line = edit_line(&self.opts, section, key, value);
-                    self.insertions.entry(insert_point).or_default().extend_from_slice(&line);
+                    self.insertions
+                        .entry(insert_point)
+                        .or_default()
+                        .extend_from_slice(&line);
                 }
                 Some(&location) if self.lines[location].is_empty() => {
                     // Multiple values for the same key. Make sure that they
                     // appear in order
                     insert_point = location + 1;
                     let line = edit_line(&self.opts, section, key, value);
-                    self.insertions.entry(insert_point).or_default().extend_from_slice(&line);
+                    self.insertions
+                        .entry(insert_point)
+                        .or_default()
+                        .extend_from_slice(&line);
                 }
                 Some(&location) => {
                     self.edit(location, key, value)?;
@@ -550,8 +559,9 @@ impl ConfigFile {
         }
         // delete empty sections
         let end = self.lines.len();
-        let find_section_from =
-            |lines: &[Vec<u8>], from: usize| (from..end).find(|&i| is_section(&lines[i])).unwrap_or(end);
+        let find_section_from = |lines: &[Vec<u8>], from: usize| {
+            (from..end).find(|&i| is_section(&lines[i])).unwrap_or(end)
+        };
         let mut iter = find_section_from(&self.lines, 0);
         while iter != end {
             let next_section = find_section_from(&self.lines, iter + 1);
@@ -720,7 +730,13 @@ mod tests {
             command = \"keep\" $this # all\n\
             [other.]\n\
             f=g=h\n";
-        let opts = parse_config_file(file, &["a", "b", "c", "d", "logger.*"], &psinode_options(), "f").unwrap();
+        let opts = parse_config_file(
+            file,
+            &["a", "b", "c", "d", "logger.*"],
+            &psinode_options(),
+            "f",
+        )
+        .unwrap();
         let got: Vec<(&str, &str, bool)> = opts
             .iter()
             .map(|o| (o.key.as_str(), o.value.as_str(), o.unregistered))
@@ -740,9 +756,14 @@ mod tests {
         assert_eq!(opts[1].original_value, "\"x # y\"   # trailing");
         let strict = ConfigFileOptions::default();
         assert_eq!(
-            parse_config_file(file, &["a", "b", "c", "d", "logger.*"], &strict, "dir/config")
-                .unwrap_err()
-                .to_string(),
+            parse_config_file(
+                file,
+                &["a", "b", "c", "d", "logger.*"],
+                &strict,
+                "dir/config"
+            )
+            .unwrap_err()
+            .to_string(),
             "dir/config:12: Unknown option other.f"
         );
     }
@@ -762,15 +783,29 @@ mod tests {
             filter = Severity >= info\n";
         let mut file = ConfigFile::new(psinode_options());
         file.parse(original);
-        file.set("", "producer", "prod", "The name to use for block production").unwrap();
-        file.set_multi("", "listen", &["8080".into(), "/tmp/socket".into()], |s| s.to_string(), "c")
-            .unwrap();
+        file.set(
+            "",
+            "producer",
+            "prod",
+            "The name to use for block production",
+        )
+        .unwrap();
+        file.set_multi(
+            "",
+            "listen",
+            &["8080".into(), "/tmp/socket".into()],
+            |s| s.to_string(),
+            "c",
+        )
+        .unwrap();
         file.set("", "service-threads", "8", "").unwrap();
         file.set("", "http-timeout", "4 s", "The timeout").unwrap();
         file.keep("", "mount");
         file.set("logger.stderr", "type", "console", "").unwrap();
-        file.set("logger.stderr", "filter", "Severity >= debug", "").unwrap();
-        file.set("logger.stderr", "format", "{Message} #1", "").unwrap();
+        file.set("logger.stderr", "filter", "Severity >= debug", "")
+            .unwrap();
+        file.set("logger.stderr", "format", "{Message} #1", "")
+            .unwrap();
         file.set("logger.file", "type", "file", "").unwrap();
         assert_eq!(
             text(file.write(false)),
@@ -809,7 +844,10 @@ mod tests {
         file.parse(original);
         file.set("", "a", "1", "").unwrap();
         file.set("logger.two", "type", "file", "").unwrap();
-        assert_eq!(text(file.write(false)), "a = 1\n\n[logger.two]\ntype = file\n");
+        assert_eq!(
+            text(file.write(false)),
+            "a = 1\n\n[logger.two]\ntype = file\n"
+        );
 
         let mut file = ConfigFile::new(psinode_options());
         file.parse(original);
@@ -826,8 +864,14 @@ mod tests {
         let original = b"a = 1\nkey = old\nb = 2\n";
         let mut file = ConfigFile::new(psinode_options());
         file.parse(original);
-        file.set_multi("", "key", &["old".into(), "{\"x\":\"y\"}".into()], |s| s.to_string(), "")
-            .unwrap();
+        file.set_multi(
+            "",
+            "key",
+            &["old".into(), "{\"x\":\"y\"}".into()],
+            |s| s.to_string(),
+            "",
+        )
+        .unwrap();
         assert_eq!(
             text(file.write(true)),
             "a = 1\nkey = old\nkey = {\\\"x\\\":\\\"y\\\"}\nb = 2\n"
@@ -858,8 +902,10 @@ mod tests {
         let mut file = ConfigFile::new(psinode_options());
         file.parse(b"x = 1\n[logger.p]\ncommand = old\n");
         file.keep("", "x");
-        file.set("logger.p", "command", "cat > \"$F\" # x", "").unwrap();
-        file.set("logger.q", "command", "cat > \"$F\" # x", "").unwrap();
+        file.set("logger.p", "command", "cat > \"$F\" # x", "")
+            .unwrap();
+        file.set("logger.q", "command", "cat > \"$F\" # x", "")
+            .unwrap();
         assert_eq!(
             text(file.write(false)),
             "x = 1\n[logger.p]\ncommand = cat > \\\"\\$F\\\" \\# x\n\n[logger.q]\ncommand = cat > \"$F\" # x\n"
@@ -889,7 +935,10 @@ mod tests {
         x = 1\n";
 
     fn is_document_key(key: &[u8]) -> bool {
-        matches!(key, b"producer" | b"listen" | b"service-threads" | b"http-timeout") || key.starts_with(b"logger.")
+        matches!(
+            key,
+            b"producer" | b"listen" | b"service-threads" | b"http-timeout"
+        ) || key.starts_with(b"logger.")
     }
 
     fn rewrite(keep_others: bool, producer: bool) -> String {
@@ -898,10 +947,12 @@ mod tests {
         if producer {
             file.set("", "producer", "prod", "").unwrap();
         }
-        file.set_multi("", "listen", &["8080".into()], |s| s.to_string(), "").unwrap();
+        file.set_multi("", "listen", &["8080".into()], |s| s.to_string(), "")
+            .unwrap();
         file.set("", "service-threads", "6", "").unwrap();
         file.set("logger.stderr", "type", "console", "").unwrap();
-        file.set("logger.stderr", "filter", "Severity >= debug", "").unwrap();
+        file.set("logger.stderr", "filter", "Severity >= debug", "")
+            .unwrap();
         file.keep("", "mount");
         if keep_others {
             file.keep_if(|key| !is_document_key(key));
@@ -972,7 +1023,10 @@ mod tests {
         file.keep("", "b");
         file.keep_if(|_| true);
         file.keep_if(|_| true);
-        assert_eq!(text(file.write(false)), "a = 5\nb = 2\nc = 3\nd = x\nd = y\n");
+        assert_eq!(
+            text(file.write(false)),
+            "a = 5\nb = 2\nc = 3\nd = x\nd = y\n"
+        );
     }
 
     /// `has` is about enabled lines; a list with no value and no line
@@ -981,10 +1035,20 @@ mod tests {
     fn has_and_an_empty_new_list() {
         let mut file = ConfigFile::new(psinode_options());
         file.parse(b"a = 1\n# b = 2\n[service]\nc = 3\n");
-        assert!(file.has("", "a") && !file.has("", "b") && file.has("service", "c") && !file.has("", "c"));
-        file.set_multi("", "peer", &[], |s| s.to_string(), "Service defined option").unwrap();
-        file.set_multi("logger.x", "y", &[], |s| s.to_string(), "c").unwrap();
+        assert!(
+            file.has("", "a")
+                && !file.has("", "b")
+                && file.has("service", "c")
+                && !file.has("", "c")
+        );
+        file.set_multi("", "peer", &[], |s| s.to_string(), "Service defined option")
+            .unwrap();
+        file.set_multi("logger.x", "y", &[], |s| s.to_string(), "c")
+            .unwrap();
         file.keep_if(|_| true);
-        assert_eq!(text(file.write(false)), "a = 1\n# b = 2\n[service]\nc = 3\n");
+        assert_eq!(
+            text(file.write(false)),
+            "a = 1\n# b = 2\n[service]\nc = 3\n"
+        );
     }
 }

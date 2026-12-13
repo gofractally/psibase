@@ -69,7 +69,11 @@ fn valid_vectors() {
             other => panic!("{name}: network {other}"),
         };
 
-        assert_eq!(wif_encode(&secret, compressed, network).unwrap(), wif, "{name}");
+        assert_eq!(
+            wif_encode(&secret, compressed, network).unwrap(),
+            wif,
+            "{name}"
+        );
         assert!(looks_like_wif(wif), "{name}");
         let key = wif_decode(wif).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(key.secret, secret, "{name}");
@@ -78,8 +82,16 @@ fn valid_vectors() {
 
         let compressed_key = public_key(&key.secret, true);
         let uncompressed_key = public_key(&key.secret, false);
-        assert_eq!(hex(&compressed_key), text(v, "publicKeyCompressed"), "{name}");
-        assert_eq!(hex(&uncompressed_key), text(v, "publicKeyUncompressed"), "{name}");
+        assert_eq!(
+            hex(&compressed_key),
+            text(v, "publicKeyCompressed"),
+            "{name}"
+        );
+        assert_eq!(
+            hex(&uncompressed_key),
+            text(v, "publicKeyUncompressed"),
+            "{name}"
+        );
 
         // The command line: the claim of a signer, and the public key that
         // -k stores, name the point in the form the string asks for.
@@ -158,7 +170,10 @@ fn encode_refuses_keys_outside_the_group() {
 fn debug_does_not_print_the_key() {
     let key = wif_decode("KwdMAjGmerYanjeui5SHS7JkmpZvVipYvB2LJGU1ZxJwYvP98617").unwrap();
     let shown = format!("{:?}", key);
-    assert!(!shown.contains("0c28") && !shown.contains("12, 40"), "{shown}");
+    assert!(
+        !shown.contains("0c28") && !shown.contains("12, 40"),
+        "{shown}"
+    );
 }
 
 /// A file that holds the string is the same key as the string.
@@ -239,9 +254,10 @@ fn the_two_forms_claim_different_keys() {
         unhex("0c28fca386c7a227600b2fe50b7cae11ec86d3bf1fbe471be89827e19d72aa1d")
             .try_into()
             .unwrap();
-    let compressed = AnyPrivateKey::from_str("KwdMAjGmerYanjeui5SHS7JkmpZvVipYvB2LJGU1ZxJwYvP98617")
-        .unwrap()
-        .claim();
+    let compressed =
+        AnyPrivateKey::from_str("KwdMAjGmerYanjeui5SHS7JkmpZvVipYvB2LJGU1ZxJwYvP98617")
+            .unwrap()
+            .claim();
     let uncompressed =
         AnyPrivateKey::from_str("5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ")
             .unwrap()

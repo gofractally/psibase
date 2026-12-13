@@ -16,8 +16,8 @@
 
 use crate::api::local::{events, ApiHandler as LocalHandler, Chosen, Estimate};
 use crate::api::{state, tier, ApiHandler, Cost, Download, TreeFile};
-use ipfs_core::Cid;
 use crate::{account_of, clean, node, own_view, signed_in, Files, UploadChunks, UploadRow};
+use ipfs_core::Cid;
 use ipfs_core::{self as core, CHUNK};
 use psibase_client_plugin::command::Progress;
 use psibase_client_plugin::host::{self, PickOptions};
@@ -55,7 +55,11 @@ struct Keeping {
 /// The command that is running.
 enum Job {
     /// `phase` 0: its files are being hashed; 1: sent.
-    Upload { uploads: Vec<String>, phase: u8, what: String },
+    Upload {
+        uploads: Vec<String>,
+        phase: u8,
+        what: String,
+    },
     Download,
 }
 
@@ -135,7 +139,9 @@ async fn names_in(account: &str, path: &str) -> Result<Option<Vec<crate::api::En
     let mut entries = Vec::new();
     let mut after = String::new();
     for _ in 0..36 {
-        let Some(page) = node::folder(account, path, &after, None).await? else { return Ok(None) };
+        let Some(page) = node::folder(account, path, &after, None).await? else {
+            return Ok(None);
+        };
         entries.extend(page.entries);
         if !page.more {
             break;
@@ -152,13 +158,25 @@ async fn choose(to: &str, as_folder: bool, tier: u8) -> Result<Vec<Chosen>> {
         true => format!("the folder that becomes {}", shown(&user, &to)),
         false => format!("add to {}", shown(&user, &to)),
     };
-    let picked = host::pick_files(PickOptions { title, multiple: !as_folder, files: !as_folder, folders: true }).await.map_err(no_files)?;
+    let picked = host::pick_files(PickOptions {
+        title,
+        multiple: !as_folder,
+        files: !as_folder,
+        folders: true,
+    })
+    .await
+    .map_err(no_files)?;
     if picked.is_empty() {
         return Ok(Vec::new());
     }
     let there: Vec<String> = match as_folder {
         true => Vec::new(),
-        false => names_in(&user, &to).await?.unwrap_or_default().into_iter().map(|entry| entry.name).collect(),
+        false => names_in(&user, &to)
+            .await?
+            .unwrap_or_default()
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect(),
     };
     // Where each goes, before anything is begun: a name the store would
     // refuse is refused now.
@@ -167,8 +185,13 @@ async fn choose(to: &str, as_folder: bool, tier: u8) -> Result<Vec<Chosen>> {
         let (path, tree, top) = match file.path.split_once('/') {
             None => (join(&to, &file.name), None, file.name.as_str()),
             Some((folder, rest)) => {
-                core::split_path(rest).map_err(|fault| Error::new(format!("{}: {fault}", file.path)))?;
-                let dest = if as_folder { to.clone() } else { clean(&join(&to, folder))? };
+                core::split_path(rest)
+                    .map_err(|fault| Error::new(format!("{}: {fault}", file.path)))?;
+                let dest = if as_folder {
+                    to.clone()
+                } else {
+                    clean(&join(&to, folder))?
+                };
                 (String::new(), Some((dest, rest.to_string())), folder)
             }
         };
@@ -180,13 +203,32 @@ async fn choose(to: &str, as_folder: bool, tier: u8) -> Result<Vec<Chosen>> {
     }
     let mut chosen = Vec::new();
     for (file, (path, tree, replaces)) in picked.into_iter().zip(plan) {
-        let upload = Files.upload_begin(path.clone(), file.size, tier, file.name.clone()).await?;
-        let shown_path = tree.as_ref().map(|(dest, rest)| join(dest, rest)).unwrap_or(path);
+        let upload = Files
+            .upload_begin(path.clone(), file.size, tier, file.name.clone())
+            .await?;
+        let shown_path = tree
+            .as_ref()
+            .map(|(dest, rest)| join(dest, rest))
+            .unwrap_or(path);
         with(|s| {
-            s.files.insert(upload.clone(), File { handle: file.handle, name: file.path.clone(), size: file.size, tree });
+            s.files.insert(
+                upload.clone(),
+                File {
+                    handle: file.handle,
+                    name: file.path.clone(),
+                    size: file.size,
+                    tree,
+                },
+            );
             s.hashing.push_back((upload.clone(), 0));
         });
-        chosen.push(Chosen { upload, name: file.path, size: file.size, path: shown_path, replaces });
+        chosen.push(Chosen {
+            upload,
+            name: file.path,
+            size: file.size,
+            path: shown_path,
+            replaces,
+        });
     }
     Ok(chosen)
 }
@@ -207,7 +249,11 @@ async fn record(upload: &str, error: &Error) {
 async fn hash_piece(upload: &str, offset: u64) -> Result<bool> {
     let file = file_of(upload)?;
     let length = (file.size - offset.min(file.size)).min(PIECE);
-    let bytes = if length == 0 { Vec::new() } else { host::read_file(file.handle, offset, length as u32).await? };
+    let bytes = if length == 0 {
+        Vec::new()
+    } else {
+        host::read_file(file.handle, offset, length as u32).await?
+    };
     if bytes.len() as u64 != length {
         return Err(Error::new("the file changed while it was read"));
     }
@@ -231,19 +277,39 @@ async fn send_piece(upload: &str) -> Result<bool> {
         return Ok(true);
     }
     // (A file stored compressed: the plugin holds what it asked for.)
-    let bytes = if wanted.held { Vec::new() } else { host::read_file(file.handle, wanted.offset, wanted.length).await? };
-    Files.upload_send(upload.to_string(), wanted.offset, bytes).await?;
+    let bytes = if wanted.held {
+        Vec::new()
+    } else {
+        host::read_file(file.handle, wanted.offset, wanted.length).await?
+    };
+    Files
+        .upload_send(upload.to_string(), wanted.offset, bytes)
+        .await?;
     Ok(false)
 }
 
 /// The chosen folder a file was of is put in its place once every file
 /// of it is stored (a file whose upload was cancelled is no longer of it).
 async fn place_tree(dest: &str) -> Result<Option<usize>> {
-    let of_it: Vec<(String, String)> = with(|s| s.files.iter().filter_map(|(id, file)| file.tree.as_ref().filter(|(d, _)| d == dest).map(|(_, rest)| (id.clone(), rest.clone()))).collect());
+    let of_it: Vec<(String, String)> = with(|s| {
+        s.files
+            .iter()
+            .filter_map(|(id, file)| {
+                file.tree
+                    .as_ref()
+                    .filter(|(d, _)| d == dest)
+                    .map(|(_, rest)| (id.clone(), rest.clone()))
+            })
+            .collect()
+    });
     let mut files = Vec::new();
     for (id, rest) in &of_it {
         match Table::<UploadRow>::new().get(id).await? {
-            Some(row) if row.upload.state == state::DONE => files.push(TreeFile { path: rest.clone(), handle: row.upload.handle, encoding: row.upload.encoding }),
+            Some(row) if row.upload.state == state::DONE => files.push(TreeFile {
+                path: rest.clone(),
+                handle: row.upload.handle,
+                encoding: row.upload.encoding,
+            }),
             Some(_) => return Ok(None),
             None => {}
         }
@@ -275,13 +341,28 @@ async fn work_piece() -> (Vec<Line>, bool) {
             Err(error) => {
                 with(|s| s.hashing.retain(|(id, _)| *id != upload));
                 record(&upload, &error).await;
-                let name = with(|s| s.files.get(&upload).map(|file| file.name.clone())).unwrap_or_default();
-                lines.push(Line { text: format!("{name}: {}", error.text()), failed: true, said: false });
+                let name = with(|s| s.files.get(&upload).map(|file| file.name.clone()))
+                    .unwrap_or_default();
+                lines.push(Line {
+                    text: format!("{name}: {}", error.text()),
+                    failed: true,
+                    said: false,
+                });
             }
         }
-    } else if let Some((id, handle, name, next, chunks, size, mut offset)) =
-        with(|s| s.keeping.front().map(|k| (k.download.id.clone(), k.handle, k.name.clone(), k.next, k.download.chunks, k.download.size, k.written)))
-    {
+    } else if let Some((id, handle, name, next, chunks, size, mut offset)) = with(|s| {
+        s.keeping.front().map(|k| {
+            (
+                k.download.id.clone(),
+                k.handle,
+                k.name.clone(),
+                k.next,
+                k.download.chunks,
+                k.download.size,
+                k.written,
+            )
+        })
+    }) {
         let mut at = next;
         let mut result = Ok(());
         while at < chunks && at < next + CHUNKS_PER_STEP && result.is_ok() {
@@ -318,7 +399,11 @@ async fn work_piece() -> (Vec<Line>, bool) {
                 with(|s| s.keeping.pop_front());
                 let _ = Files.download_close(id).await;
                 emit().download_changed(name.clone(), size, size, String::new());
-                lines.push(Line { text: format!("kept {name}  {}", human(offset)), failed: false, said: false });
+                lines.push(Line {
+                    text: format!("kept {name}  {}", human(offset)),
+                    failed: false,
+                    said: false,
+                });
             }
             Ok(()) => {
                 with(|s| {
@@ -333,28 +418,57 @@ async fn work_piece() -> (Vec<Line>, bool) {
                 with(|s| s.keeping.pop_front());
                 let _ = Files.download_close(id).await;
                 emit().download_changed(name.clone(), written, size, error.text().to_string());
-                lines.push(Line { text: format!("{name}: {}", error.text()), failed: true, said: false });
+                lines.push(Line {
+                    text: format!("{name}: {}", error.text()),
+                    failed: true,
+                    said: false,
+                });
             }
         }
     } else if let Some(upload) = with(|s| s.sending.front().cloned()) {
         let file = with(|s| s.files.get(&upload).cloned());
-        let name = file.as_ref().map(|file| file.name.clone()).unwrap_or_default();
+        let name = file
+            .as_ref()
+            .map(|file| file.name.clone())
+            .unwrap_or_default();
         match send_piece(&upload).await {
             Ok(false) => {}
             Ok(true) => {
                 with(|s| s.sending.retain(|id| *id != upload));
                 let size = file.as_ref().map_or(0, |file| file.size);
                 let as_stored = match crate::upload_row(&upload).await {
-                    Ok(row) if row.upload.encoding == "br" => format!(", compressed to {}", human(row.upload.stored_size)),
+                    Ok(row) if row.upload.encoding == "br" => {
+                        format!(", compressed to {}", human(row.upload.stored_size))
+                    }
                     _ => String::new(),
                 };
-                lines.push(Line { text: format!("stored {name}  {}{as_stored}", human(size)), failed: false, said: false });
+                lines.push(Line {
+                    text: format!("stored {name}  {}{as_stored}", human(size)),
+                    failed: false,
+                    said: false,
+                });
                 match file.and_then(|file| file.tree) {
                     // A file of a chosen folder: the folder, if this was its last.
                     Some((dest, _)) => match place_tree(&dest).await {
-                        Ok(Some(count)) => lines.push(Line { text: format!("{} is in place: {count} {}", shown(&user, &dest), if count == 1 { "file" } else { "files" }), failed: false, said: true }),
+                        Ok(Some(count)) => lines.push(Line {
+                            text: format!(
+                                "{} is in place: {count} {}",
+                                shown(&user, &dest),
+                                if count == 1 { "file" } else { "files" }
+                            ),
+                            failed: false,
+                            said: true,
+                        }),
                         Ok(None) => {}
-                        Err(error) => lines.push(Line { text: format!("{} could not be put in place: {}", shown(&user, &dest), error.text()), failed: true, said: true }),
+                        Err(error) => lines.push(Line {
+                            text: format!(
+                                "{} could not be put in place: {}",
+                                shown(&user, &dest),
+                                error.text()
+                            ),
+                            failed: true,
+                            said: true,
+                        }),
                     },
                     // A file chosen itself is in its folder, and is not the plugin's to remember.
                     None => {
@@ -365,7 +479,11 @@ async fn work_piece() -> (Vec<Line>, bool) {
             Err(error) => {
                 with(|s| s.sending.retain(|id| *id != upload));
                 record(&upload, &error).await;
-                lines.push(Line { text: format!("{name}: {}", error.text()), failed: true, said: false });
+                lines.push(Line {
+                    text: format!("{name}: {}", error.text()),
+                    failed: true,
+                    said: false,
+                });
             }
         }
     }
@@ -391,7 +509,11 @@ async fn estimate(uploads: &[String]) -> Result<Estimate> {
     let (mut bytes, mut held, mut total, mut present) = (0, 0, 0, 0);
     for id in uploads {
         let row = crate::upload_row(id).await?;
-        let Some(chunks) = Table::<UploadChunks>::new().get(id).await? else { return Err(Error::new("that file is not hashed yet (or is already stored)")) };
+        let Some(chunks) = Table::<UploadChunks>::new().get(id).await? else {
+            return Err(Error::new(
+                "that file is not hashed yet (or is already stored)",
+            ));
+        };
         let new = crate::new_bytes(&row, &chunks, &rows).await?;
         bytes += new.kept;
         held += new.held;
@@ -399,12 +521,33 @@ async fn estimate(uploads: &[String]) -> Result<Estimate> {
         // What of the file the store has where this upload would keep it.
         let list = chunks.list();
         for group in list.chunks(node::MAX_HAVE) {
-            let have = node::have(&group.iter().map(|(hash, _)| Cid::raw(*hash)).collect::<Vec<_>>(), row.upload.tier).await?;
-            present += group.iter().zip(have).filter(|(_, have)| *have).map(|((_, size), _)| *size as u64).sum::<u64>();
+            let have = node::have(
+                &group
+                    .iter()
+                    .map(|(hash, _)| Cid::raw(*hash))
+                    .collect::<Vec<_>>(),
+                row.upload.tier,
+            )
+            .await?;
+            present += group
+                .iter()
+                .zip(have)
+                .filter(|(_, have)| *have)
+                .map(|((_, size), _)| *size as u64)
+                .sum::<u64>();
         }
     }
     let price = node::upload_price(bytes, held).await?;
-    Ok(Estimate { total, present, cost: Cost { bytes, billed: price.billed, amount: price.cost, complete: true } })
+    Ok(Estimate {
+        total,
+        present,
+        cost: Cost {
+            bytes,
+            billed: price.billed,
+            amount: price.cost,
+            complete: true,
+        },
+    })
 }
 
 fn queue_sends(uploads: &[String]) {
@@ -422,7 +565,9 @@ fn queue_sends(uploads: &[String]) {
 async fn keep(account: &str, path: &str) -> Result<Option<(String, u64, bool)>> {
     let account = account_of(account)?;
     let path = clean(path)?;
-    let Some(download) = Files.download_open(account, path.clone()).await? else { return Ok(None) };
+    let Some(download) = Files.download_open(account, path.clone()).await? else {
+        return Ok(None);
+    };
     let suggested = path.rsplit('/').next().unwrap_or("file").to_string();
     let kept = match host::save_file(suggested).await {
         Ok(Some(kept)) => kept,
@@ -434,7 +579,15 @@ async fn keep(account: &str, path: &str) -> Result<Option<(String, u64, bool)>> 
     let size = download.size;
     let compressed = download.encoding == "br";
     emit().download_changed(kept.name.clone(), 0, size, String::new());
-    with(|s| s.keeping.push_back(Keeping { download, handle: kept.handle, name: kept.name.clone(), next: 0, written: 0 }));
+    with(|s| {
+        s.keeping.push_back(Keeping {
+            download,
+            handle: kept.handle,
+            name: kept.name.clone(),
+            next: 0,
+            written: 0,
+        })
+    });
     Ok(Some((kept.name, size, compressed)))
 }
 
@@ -444,16 +597,25 @@ fn cost_line(estimate: &Estimate) -> String {
     let price = match (cost.billed, cost.amount.is_empty()) {
         (false, _) => "this network does not charge for storage".to_string(),
         (true, true) => "price not available yet".to_string(),
-        (true, false) => format!("estimated cost about {} (the billing token's smallest unit)", cost.amount),
+        (true, false) => format!(
+            "estimated cost about {} (the billing token's smallest unit)",
+            cost.amount
+        ),
     };
-    format!("already on the network {}, new storage {}, {price}", human(estimate.present), human(cost.bytes))
+    format!(
+        "already on the network {}, new storage {}, {price}",
+        human(estimate.present),
+        human(cost.bytes)
+    )
 }
 
 async fn begin_upload(to: Option<String>, as_folder: bool) -> Result<Progress> {
     let user = signed_in()?;
     let (account, path) = place(to.as_deref().unwrap_or("/"))?;
     if account != user {
-        return Err(Error::new(format!("you are signed in as {user}: only your own files can be changed (@me)")));
+        return Err(Error::new(format!(
+            "you are signed in as {user}: only your own files can be changed (@me)"
+        )));
     }
     if with(|s| s.job.is_some()) {
         return Err(Error::new("another command is running"));
@@ -463,15 +625,29 @@ async fn begin_upload(to: Option<String>, as_folder: bool) -> Result<Progress> {
         return Err(Error::new("no file was named"));
     }
     let total: u64 = chosen.iter().map(|file| file.size).sum();
-    let what = format!("{} {}, {}", chosen.len(), if chosen.len() == 1 { "file" } else { "files" }, human(total));
+    let what = format!(
+        "{} {}, {}",
+        chosen.len(),
+        if chosen.len() == 1 { "file" } else { "files" },
+        human(total)
+    );
     let line = format!("{what}, to {}: reading", shown(&user, &path));
-    with(|s| s.job = Some(Job::Upload { uploads: chosen.into_iter().map(|file| file.upload).collect(), phase: 0, what }));
+    with(|s| {
+        s.job = Some(Job::Upload {
+            uploads: chosen.into_iter().map(|file| file.upload).collect(),
+            phase: 0,
+            what,
+        })
+    });
     Ok(Progress::more(vec![line]))
 }
 
 /// The first failure among lines, as the command's failure.
 fn failure(lines: &[Line]) -> Option<Error> {
-    lines.iter().find(|line| line.failed).map(|line| Error::new(line.text.clone()))
+    lines
+        .iter()
+        .find(|line| line.failed)
+        .map(|line| Error::new(line.text.clone()))
 }
 
 pub struct Local;
@@ -527,18 +703,60 @@ impl LocalHandler for Local {
         own_view()?;
         let (account, path) = place(&path)?;
         let Some(mut entries) = names_in(&account, &path).await? else {
-            return Err(Error::new(if path == "/" { format!("{account} has no files") } else { format!("{account} has nothing named {path}") }));
+            return Err(Error::new(if path == "/" {
+                format!("{account} has no files")
+            } else {
+                format!("{account} has nothing named {path}")
+            }));
         };
-        entries.sort_by(|a, b| (b.kind == "folder").cmp(&(a.kind == "folder")).then_with(|| a.name.cmp(&b.name)));
-        let width = entries.iter().map(|entry| entry.name.chars().count() + 1).max().unwrap_or(0).max(4);
-        let mut lines = vec![format!("{}   {} {}", shown(&account, &path), entries.len(), if entries.len() == 1 { "entry" } else { "entries" })];
+        entries.sort_by(|a, b| {
+            (b.kind == "folder")
+                .cmp(&(a.kind == "folder"))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        let width = entries
+            .iter()
+            .map(|entry| entry.name.chars().count() + 1)
+            .max()
+            .unwrap_or(0)
+            .max(4);
+        let mut lines = vec![format!(
+            "{}   {} {}",
+            shown(&account, &path),
+            entries.len(),
+            if entries.len() == 1 {
+                "entry"
+            } else {
+                "entries"
+            }
+        )];
         for entry in entries {
             let folder = entry.kind == "folder";
-            let name = if folder { format!("{}/", entry.name) } else { entry.name.clone() };
-            let site = if folder && path == "/" && entry.name == "site" { format!("   the website of {account}") } else { String::new() };
+            let name = if folder {
+                format!("{}/", entry.name)
+            } else {
+                entry.name.clone()
+            };
+            let site = if folder && path == "/" && entry.name == "site" {
+                format!("   the website of {account}")
+            } else {
+                String::new()
+            };
             // (Of a file stored compressed the store knows the stored size, and says which it is.)
-            let stored = if entry.encoding == "br" { "  stored compressed" } else { "" };
-            lines.push(format!("{name:<width$}  {:>10}  {}{stored}{site}", human(entry.size), if folder { "folder" } else { entry.content_type.as_str() }));
+            let stored = if entry.encoding == "br" {
+                "  stored compressed"
+            } else {
+                ""
+            };
+            lines.push(format!(
+                "{name:<width$}  {:>10}  {}{stored}{site}",
+                human(entry.size),
+                if folder {
+                    "folder"
+                } else {
+                    entry.content_type.as_str()
+                }
+            ));
         }
         Ok(Progress::done(lines))
     }
@@ -563,11 +781,17 @@ impl LocalHandler for Local {
             return Err(Error::new("another command is running"));
         }
         let Some((name, size, compressed)) = keep(&account, &path).await? else {
-            return Err(Error::new(format!("{account} has no file {path} (or nowhere to keep it was said)")));
+            return Err(Error::new(format!(
+                "{account} has no file {path} (or nowhere to keep it was said)"
+            )));
         };
         with(|s| s.job = Some(Job::Download));
         let stored = if compressed { " stored compressed" } else { "" };
-        Ok(Progress::more(vec![format!("{}  {}{stored}: keeping it as {name}", shown(&account, &path), human(size))]))
+        Ok(Progress::more(vec![format!(
+            "{}  {}{stored}: keeping it as {name}",
+            shown(&account, &path),
+            human(size)
+        )]))
     }
 
     async fn cmd_help(&self) -> Result<Progress> {
@@ -583,19 +807,27 @@ impl LocalHandler for Local {
             "Files and folders of this computer are named as words: your shell completes them (Tab) and expands",
             "them (*.png, ~/photos), and each one named is taken as chosen by you. The app reads those and no others.",
         ];
-        Ok(Progress::done(lines.iter().map(|line| line.to_string()).collect()))
+        Ok(Progress::done(
+            lines.iter().map(|line| line.to_string()).collect(),
+        ))
     }
 
     async fn cmd_next(&self) -> Result<Progress> {
         own_view()?;
-        let Some(job) = with(|s| s.job.take()) else { return Err(Error::new("no command is running")) };
+        let Some(job) = with(|s| s.job.take()) else {
+            return Err(Error::new("no command is running"));
+        };
         let (lines, more) = work().await;
         if let Some(error) = failure(&lines) {
             return Err(error);
         }
         let mut out: Vec<String> = lines.into_iter().map(|line| line.text).collect();
         match job {
-            Job::Upload { uploads, phase: 0, what } => {
+            Job::Upload {
+                uploads,
+                phase: 0,
+                what,
+            } => {
                 if with(|s| s.hashing.is_empty()) {
                     // Read once: what it costs is said before a byte is sent.
                     for id in &uploads {
@@ -606,15 +838,37 @@ impl LocalHandler for Local {
                     }
                     out.push(format!("{what}: {}", cost_line(&estimate(&uploads).await?)));
                     queue_sends(&uploads);
-                    with(|s| s.job = Some(Job::Upload { uploads, phase: 1, what }));
+                    with(|s| {
+                        s.job = Some(Job::Upload {
+                            uploads,
+                            phase: 1,
+                            what,
+                        })
+                    });
                 } else {
-                    with(|s| s.job = Some(Job::Upload { uploads, phase: 0, what }));
+                    with(|s| {
+                        s.job = Some(Job::Upload {
+                            uploads,
+                            phase: 0,
+                            what,
+                        })
+                    });
                 }
                 Ok(Progress::more(out))
             }
-            Job::Upload { uploads, phase, what } => {
+            Job::Upload {
+                uploads,
+                phase,
+                what,
+            } => {
                 if more {
-                    with(|s| s.job = Some(Job::Upload { uploads, phase, what }));
+                    with(|s| {
+                        s.job = Some(Job::Upload {
+                            uploads,
+                            phase,
+                            what,
+                        })
+                    });
                     return Ok(Progress::more(out));
                 }
                 out.push(format!("done: {what}"));

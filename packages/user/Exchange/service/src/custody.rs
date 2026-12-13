@@ -16,8 +16,8 @@
 //!   first transfer, which states its terms; nothing is offered for kind 17.
 //!   Only the exchange moves it.
 use psibase::services::tokens::{
-    Address, TokenRow, BENEFICIARY_WITHDRAWS, KEEP_ZERO, PROXY_TRANSFER, TOKEN_UNCANCELLABLE, TOKEN_UNFREEZABLE,
-    TOKEN_UNRECALLABLE, TRUSTEE_WITHDRAWS,
+    Address, TokenRow, BENEFICIARY_WITHDRAWS, KEEP_ZERO, PROXY_TRANSFER, TOKEN_UNCANCELLABLE,
+    TOKEN_UNFREEZABLE, TOKEN_UNRECALLABLE, TRUSTEE_WITHDRAWS,
 };
 use psibase::AccountNumber;
 
@@ -94,7 +94,14 @@ pub fn state_of(token: Option<&TokenRow>) -> u8 {
     match token {
         None => STATE_CANCELLED,
         Some(t) if t.cancelled != 0 => STATE_CANCELLED,
-        Some(t) => (if is_firm(t) { STATE_FIRM } else { 0 }) | (if t.may_proxy & PROXY_TRANSFER != 0 { STATE_PROXIED } else { 0 }),
+        Some(t) => {
+            (if is_firm(t) { STATE_FIRM } else { 0 })
+                | (if t.may_proxy & PROXY_TRANSFER != 0 {
+                    STATE_PROXIED
+                } else {
+                    0
+                })
+        }
     }
 }
 
@@ -131,7 +138,9 @@ mod tests {
 
     #[test]
     fn which_tokens_are_held_and_what_is_kept_of_each() {
-        use psibase::services::tokens::{PROXY_ACCEPT, PROXY_READ, PROXY_SET_UP, TOKEN_ISSUER_SEES_ALL};
+        use psibase::services::tokens::{
+            PROXY_ACCEPT, PROXY_READ, PROXY_SET_UP, TOKEN_ISSUER_SEES_ALL,
+        };
         // A plain token: held, not firm until all three rights are given up.
         assert_eq!(not_held(&token(0, 0, 0)), None);
         assert_eq!(state_of(Some(&token(0, 0, 0))), 0);
@@ -148,10 +157,19 @@ mod tests {
             assert_eq!(state_of(Some(&token(0, group, 0))), 0);
         }
         assert_eq!(not_held(&token(0, PROXY_TRANSFER, 0)), None);
-        assert_eq!(state_of(Some(&token(0, PROXY_TRANSFER | PROXY_READ, 0))), STATE_PROXIED);
+        assert_eq!(
+            state_of(Some(&token(0, PROXY_TRANSFER | PROXY_READ, 0))),
+            STATE_PROXIED
+        );
         // Cancelled, or swept: not taken up, and nothing else is said of it.
-        assert_eq!(not_held(&token(FIRM_SETTINGS, 0, 1)), Some(NOT_HELD_CANCELLED));
-        assert_eq!(state_of(Some(&token(FIRM_SETTINGS, PROXY_TRANSFER, 1))), STATE_CANCELLED);
+        assert_eq!(
+            not_held(&token(FIRM_SETTINGS, 0, 1)),
+            Some(NOT_HELD_CANCELLED)
+        );
+        assert_eq!(
+            state_of(Some(&token(FIRM_SETTINGS, PROXY_TRANSFER, 1))),
+            STATE_CANCELLED
+        );
         assert_eq!(state_of(None), STATE_CANCELLED);
     }
 

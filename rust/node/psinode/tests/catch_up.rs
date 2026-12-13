@@ -14,8 +14,8 @@
 mod common;
 
 use common::{open, Harness};
-use psibase::StateChecksum;
 use psibase::Checksum256;
+use psibase::StateChecksum;
 use psinode_difftest::capture::{self, Dir};
 use psinode_native::fork_db::{build_state_checksum, ForkDb};
 use psinode_native::system_context::SystemContext;
@@ -41,13 +41,18 @@ struct Frames {
 
 fn frames(corpus: &Path, files: &[&str], both_directions: bool) -> Frames {
     let mut seen = BTreeSet::new();
-    let mut out = Frames { blocks: Vec::new(), rest: Vec::new() };
+    let mut out = Frames {
+        blocks: Vec::new(),
+        rest: Vec::new(),
+    };
     for file in files {
         for record in capture::read(&corpus.join(file)).unwrap() {
             if !record.is_frame() || !(both_directions || record.dir == Dir::ToClient) {
                 continue;
             }
-            let Ok(psinode_net::Frame::Native(message)) = psinode_net::decode_frame(&record.payload) else {
+            let Ok(psinode_net::Frame::Native(message)) =
+                psinode_net::decode_frame(&record.payload)
+            else {
                 continue;
             };
             // A block sent in parts (block-sections.md, section 12) is
@@ -56,7 +61,8 @@ fn frames(corpus: &Path, files: &[&str], both_directions: bool) -> Frames {
             let (message, payload) = match message {
                 psinode_net::Message::BlockParts(m) => {
                     let signed = psibase::SignedBlock {
-                        block: psibase::from_stored(&m.block).expect("the block of a BlockPartsMessage"),
+                        block: psibase::from_stored(&m.block)
+                            .expect("the block of a BlockPartsMessage"),
                         signature: m.signature,
                         auxConsensusData: m.auxConsensusData,
                     };
@@ -109,7 +115,10 @@ fn node(dir: &Path, mode: OpenMode, catch_up: bool) -> Node {
     }
     let mut harness = Harness::with(chain);
     harness.connect(0).unwrap();
-    Node { harness, system_context }
+    Node {
+        harness,
+        system_context,
+    }
 }
 
 impl Node {
@@ -182,14 +191,21 @@ fn same_with_and_without(frames: &Frames, what: &str, rest: bool, exact: bool) {
     let mut not_stored_most = 0;
     // (The signatures are of blocks up to the last: a node that has fewer
     // blocks refuses them, with or without catch-up.)
-    let heights = if rest { vec![all] } else { vec![all / 10, all / 3, all / 2, all - 1, all] };
+    let heights = if rest {
+        vec![all]
+    } else {
+        vec![all / 10, all / 3, all / 2, all - 1, all]
+    };
     for blocks in heights {
         let (plain, none) = sync(frames, blocks, rest, false);
         let (mut caught_up, not_stored) = sync(frames, blocks, rest, true);
         assert_eq!(none, 0, "a node without catch-up stores every block");
         if !exact && caught_up.committed + 1 == plain.committed {
             assert!(plain.checksums_computed - caught_up.checksums_computed <= 1);
-            eprintln!("{what}: {blocks} blocks: the commit point is one behind ({})", caught_up.committed);
+            eprintln!(
+                "{what}: {blocks} blocks: the commit point is one behind ({})",
+                caught_up.committed
+            );
             caught_up.committed = plain.committed;
             caught_up.checksums_computed = plain.checksums_computed;
         }
@@ -218,7 +234,11 @@ fn a_single_producers_chain_ends_the_same() {
 #[test]
 fn a_clusters_chain_ends_the_same() {
     let Some(corpus) = corpus() else { return };
-    let frames = frames(&corpus, &["cluster/relay-c-b.p2pcap", "cluster/relay-c-a.p2pcap"], true);
+    let frames = frames(
+        &corpus,
+        &["cluster/relay-c-b.p2pcap", "cluster/relay-c-a.p2pcap"],
+        true,
+    );
     same_with_and_without(&frames, "cluster, blocks only", false, false);
 }
 
@@ -231,7 +251,11 @@ fn a_node_killed_in_catch_up_resumes_from_a_published_head() {
     let Some(corpus) = corpus() else { return };
     for (what, files, both) in [
         ("single", &["single/tap-a.p2pcap"][..], false),
-        ("cluster", &["cluster/relay-c-b.p2pcap", "cluster/relay-c-a.p2pcap"][..], true),
+        (
+            "cluster",
+            &["cluster/relay-c-b.p2pcap", "cluster/relay-c-a.p2pcap"][..],
+            true,
+        ),
     ] {
         let frames = frames(&corpus, files, both);
         let all = frames.blocks.len();
@@ -244,12 +268,23 @@ fn a_node_killed_in_catch_up_resumes_from_a_published_head() {
             let mut at = 0;
             let mut restarts = 0;
             for stop in [all / 4, all / 2, all * 3 / 4, all] {
-                let mode = if restarts == 0 { OpenMode::CreateNew } else { OpenMode::ReadWrite };
+                let mode = if restarts == 0 {
+                    OpenMode::CreateNew
+                } else {
+                    OpenMode::ReadWrite
+                };
                 let mut node = node(dir.path(), mode, true);
                 // A peer sends what follows the head the node names.
                 let head = node.harness.node.chain.get_head().blockNum;
-                assert!(restarts == 0 || head >= 2, "{what}: a node that had a chain has a head");
-                at = frames.blocks.iter().position(|(num, _)| *num > head).unwrap_or(all);
+                assert!(
+                    restarts == 0 || head >= 2,
+                    "{what}: a node that had a chain has a head"
+                );
+                at = frames
+                    .blocks
+                    .iter()
+                    .position(|(num, _)| *num > head)
+                    .unwrap_or(all);
                 while at < stop {
                     node.feed(&frames.blocks[at].1);
                     at += 1;
@@ -294,11 +329,16 @@ fn a_state_signature_of_a_block_whose_state_was_not_kept_is_not_taken() {
     assert!(node.harness.node.chain.blocks_not_stored > 0);
     // Block 5: executed in the run, no scheduled snapshot, not stored.
     let (_, block5) = frames.blocks.iter().find(|(num, _)| *num == 5).unwrap();
-    let Ok(psinode_net::Frame::Native(psinode_net::Message::Block(m))) = psinode_net::decode_frame(block5) else {
+    let Ok(psinode_net::Frame::Native(psinode_net::Message::Block(m))) =
+        psinode_net::decode_frame(block5)
+    else {
         panic!("a block");
     };
     let id = psibase::block_id(&m.block.decode().unwrap().block.header);
-    assert!(node.harness.node.chain.get_revision(&id).unwrap().is_none(), "the state of block 5 was not kept");
+    assert!(
+        node.harness.node.chain.get_revision(&id).unwrap().is_none(),
+        "the state of block 5 was not kept"
+    );
     // A recorded signature of another block's state, said to be of block 5.
     let mut message = frames
         .rest
@@ -309,8 +349,14 @@ fn a_state_signature_of_a_block_whose_state_was_not_kept_is_not_taken() {
         })
         .expect("a recorded state signature");
     message.blockId = id;
-    node.harness.recv(0, psinode_net::Message::StateChecksum(message)).unwrap();
-    assert!(node.harness.disconnected.is_empty(), "{:?}", node.harness.node.stats.last_peer_error);
+    node.harness
+        .recv(0, psinode_net::Message::StateChecksum(message))
+        .unwrap();
+    assert!(
+        node.harness.disconnected.is_empty(),
+        "{:?}",
+        node.harness.node.stats.last_peer_error
+    );
     assert_eq!(node.harness.node.chain.state_signatures_not_taken, 1);
 }
 
@@ -334,14 +380,28 @@ fn a_node_killed_between_the_publish_and_the_commit_of_a_snapshot_block() {
         node.settle();
         let chain = &node.harness.node.chain;
         let head = chain.get_head_state().clone();
-        assert!(chain.should_make_snapshot(&head).unwrap(), "the head has a scheduled snapshot");
-        assert!(chain.commit_index() < head.block_num(), "and is not committed");
-        assert!(chain.get_snapshot_info(head.block_id()).unwrap().state.is_none());
+        assert!(
+            chain.should_make_snapshot(&head).unwrap(),
+            "the head has a scheduled snapshot"
+        );
+        assert!(
+            chain.commit_index() < head.block_num(),
+            "and is not committed"
+        );
+        assert!(chain
+            .get_snapshot_info(head.block_id())
+            .unwrap()
+            .state
+            .is_none());
         *head.block_id()
         // Dropped here: the process is gone.
     };
     let mut node = node(dir.path(), OpenMode::ReadWrite, true);
-    assert_eq!(*node.harness.node.chain.get_head_state().block_id(), snapshot_block, "the node starts from the block");
+    assert_eq!(
+        *node.harness.node.chain.get_head_state().block_id(),
+        snapshot_block,
+        "the node starts from the block"
+    );
     for (_, frame) in &frames.blocks[stop..] {
         node.feed(frame);
     }
@@ -351,7 +411,12 @@ fn a_node_killed_between_the_publish_and_the_commit_of_a_snapshot_block() {
     got.checksums_computed = expected.checksums_computed;
     got.checksums_verified = expected.checksums_verified;
     assert_eq!(got, expected);
-    let row = node.harness.node.chain.get_snapshot_info(&snapshot_block).unwrap();
+    let row = node
+        .harness
+        .node
+        .chain
+        .get_snapshot_info(&snapshot_block)
+        .unwrap();
     eprintln!(
         "killed at block {}: after the restart {computed_here} checksums computed; the block's own: {}",
         psinode_native::fork_db::get_block_num(&snapshot_block),
@@ -368,7 +433,11 @@ fn a_run_executed_a_slice_at_a_time_ends_the_same() {
     let Some(corpus) = corpus() else { return };
     for (what, files, both) in [
         ("single", &["single/tap-a.p2pcap"][..], false),
-        ("cluster", &["cluster/relay-c-b.p2pcap", "cluster/relay-c-a.p2pcap"][..], true),
+        (
+            "cluster",
+            &["cluster/relay-c-b.p2pcap", "cluster/relay-c-a.p2pcap"][..],
+            true,
+        ),
     ] {
         let frames = frames(&corpus, files, both);
         let all = frames.blocks.len();
@@ -379,22 +448,40 @@ fn a_run_executed_a_slice_at_a_time_ends_the_same() {
         assert_eq!(sliced.state, whole.state, "{what}");
         // (Under BFT the commit point of a run can be a block behind:
         // `ForkDb::commit`.)
-        assert!(sliced.committed == whole.committed || (both && sliced.committed + 1 >= whole.committed), "{what}: commit point {} / {}", sliced.committed, whole.committed);
+        assert!(
+            sliced.committed == whole.committed
+                || (both && sliced.committed + 1 >= whole.committed),
+            "{what}: commit point {} / {}",
+            sliced.committed,
+            whole.committed
+        );
         // Killed between slices, at three places.
         let dir = tempfile::tempdir().unwrap();
         let mut restarts = 0;
         for stop in [all / 4, all / 2, all] {
-            let mode = if restarts == 0 { OpenMode::CreateNew } else { OpenMode::ReadWrite };
+            let mode = if restarts == 0 {
+                OpenMode::CreateNew
+            } else {
+                OpenMode::ReadWrite
+            };
             let mut node = node(dir.path(), mode, true);
             let head = node.harness.node.chain.get_head().blockNum;
-            let from = frames.blocks.iter().position(|(num, _)| *num > head).unwrap_or(all);
+            let from = frames
+                .blocks
+                .iter()
+                .position(|(num, _)| *num > head)
+                .unwrap_or(all);
             for (_, frame) in &frames.blocks[from..stop] {
                 node.feed(frame);
             }
             if stop == all {
                 node.settle();
                 let got = node.what();
-                assert_eq!((got.head, &got.state), (whole.head, &whole.state), "{what}: after {restarts} kills between slices");
+                assert_eq!(
+                    (got.head, &got.state),
+                    (whole.head, &whole.state),
+                    "{what}: after {restarts} kills between slices"
+                );
                 // A node that was stopped with commits owed does not make
                 // them (NOTES.md, "Catch-up"): it computes no checkpoint
                 // it should not, and none is left owed.
@@ -410,7 +497,10 @@ fn a_run_executed_a_slice_at_a_time_ends_the_same() {
             restarts += 1;
         }
         SLICE_PER_BLOCK.with(|slice| slice.set(false));
-        eprintln!("{what}: sliced per block and whole: head {}, committed {} / {}", whole.head_num, sliced.committed, whole.committed);
+        eprintln!(
+            "{what}: sliced per block and whole: head {}, committed {} / {}",
+            whole.head_num, sliced.committed, whole.committed
+        );
     }
 }
 
@@ -430,7 +520,9 @@ fn a_fork_switch_that_is_not_resumed_executes_the_whole_path() {
     assert!(chain.slice_time.is_zero() && !chain.may_slice);
     let blocks = 40;
     for (_, frame) in &frames.blocks[..blocks] {
-        let Ok(psinode_net::Frame::Native(psinode_net::Message::Block(m))) = psinode_net::decode_frame(frame) else {
+        let Ok(psinode_net::Frame::Native(psinode_net::Message::Block(m))) =
+            psinode_net::decode_frame(frame)
+        else {
             panic!("a block");
         };
         chain.insert(m.block.bytes()).unwrap();
@@ -440,14 +532,25 @@ fn a_fork_switch_that_is_not_resumed_executes_the_whole_path() {
     // (The accept callback asks for the commit each header names, as the
     // node's does under CFT.)
     chain
-        .async_switch_fork(&mut |chain, state| chain.commit(state.info.header.commitNum).map(|_| ()))
+        .async_switch_fork(&mut |chain, state| {
+            chain.commit(state.info.header.commitNum).map(|_| ())
+        })
         .unwrap();
-    assert_eq!(chain.get_head().blockNum, frames.blocks[blocks - 1].0, "the tip, with no further block and no deadline");
+    assert_eq!(
+        chain.get_head().blockNum,
+        frames.blocks[blocks - 1].0,
+        "the tip, with no further block and no deadline"
+    );
     assert!(!chain.more_waits);
     // And its commits are made in the call: none deferred, none owed.
     assert_eq!(chain.commits_deferred, 0);
     assert_eq!(chain.checkpoints_owed(), 0);
-    assert!(chain.commit_index() + 2 >= chain.get_head().blockNum, "commit point {} of head {}", chain.commit_index(), chain.get_head().blockNum);
+    assert!(
+        chain.commit_index() + 2 >= chain.get_head().blockNum,
+        "commit point {} of head {}",
+        chain.commit_index(),
+        chain.get_head().blockNum
+    );
 }
 
 /// The commits of a run are paid over several calls when they cost more
@@ -468,7 +571,9 @@ fn the_commits_of_a_run_are_paid_over_several_calls() {
     chain.commit_time = std::time::Duration::ZERO;
     let blocks = 60;
     for (_, frame) in &frames.blocks[..blocks] {
-        let Ok(psinode_net::Frame::Native(psinode_net::Message::Block(m))) = psinode_net::decode_frame(frame) else {
+        let Ok(psinode_net::Frame::Native(psinode_net::Message::Block(m))) =
+            psinode_net::decode_frame(frame)
+        else {
             panic!("a block");
         };
         chain.insert(m.block.bytes()).unwrap();
@@ -477,30 +582,53 @@ fn the_commits_of_a_run_are_paid_over_several_calls() {
     let mut switch = |chain: &mut ForkDb| {
         chain.more_waits = false;
         chain
-            .async_switch_fork(&mut |chain, state| chain.commit(state.info.header.commitNum).map(|_| ()))
+            .async_switch_fork(&mut |chain, state| {
+                chain.commit(state.info.header.commitNum).map(|_| ())
+            })
             .unwrap();
     };
     switch(chain);
     let head = *chain.get_head_state().block_id();
-    assert_eq!(chain.get_head().blockNum, frames.blocks[blocks - 1].0, "the whole path was executed in the first call");
-    assert!(chain.more_waits && chain.commits_deferred == 1, "and its commits were cut");
+    assert_eq!(
+        chain.get_head().blockNum,
+        frames.blocks[blocks - 1].0,
+        "the whole path was executed in the first call"
+    );
+    assert!(
+        chain.more_waits && chain.commits_deferred == 1,
+        "and its commits were cut"
+    );
     let after_first = chain.commit_index();
-    assert!(after_first + 10 < chain.get_head().blockNum, "most commits are owed (commit point {after_first})");
+    assert!(
+        after_first + 10 < chain.get_head().blockNum,
+        "most commits are owed (commit point {after_first})"
+    );
     let owed_checkpoints = chain.checkpoints_owed();
-    assert!(owed_checkpoints > 0, "among them blocks with a scheduled snapshot");
+    assert!(
+        owed_checkpoints > 0,
+        "among them blocks with a scheduled snapshot"
+    );
     let computed = chain.checksums_computed;
     let mut calls = 0;
     while chain.more_waits {
         let before = chain.commit_index();
         switch(chain);
         calls += 1;
-        assert_eq!(*chain.get_head_state().block_id(), head, "the head is where it was");
+        assert_eq!(
+            *chain.get_head_state().block_id(),
+            head,
+            "the head is where it was"
+        );
         assert_eq!(chain.commit_index(), before + 1, "one commit a call");
         assert!(calls < 1000);
     }
     assert!(calls > 10);
     assert_eq!(chain.checkpoints_owed(), 0);
-    assert_eq!(chain.checksums_computed, computed + owed_checkpoints, "every checkpoint that was owed was computed");
+    assert_eq!(
+        chain.checksums_computed,
+        computed + owed_checkpoints,
+        "every checkpoint that was owed was computed"
+    );
     assert!(chain.commit_index() + 2 >= chain.get_head().blockNum);
     eprintln!("{calls} calls paid the commits of {blocks} blocks, {owed_checkpoints} checkpoints among them");
 }
@@ -508,7 +636,9 @@ fn the_commits_of_a_run_are_paid_over_several_calls() {
 /// The block of a frame with one bit of its producer's signature changed
 /// (the block's id is the same). `None`: the chain's blocks are not signed.
 fn with_changed_signature(frame: &[u8]) -> Option<psinode_net::Message> {
-    let Ok(psinode_net::Frame::Native(psinode_net::Message::Block(m))) = psinode_net::decode_frame(frame) else {
+    let Ok(psinode_net::Frame::Native(psinode_net::Message::Block(m))) =
+        psinode_net::decode_frame(frame)
+    else {
         panic!("a block");
     };
     let mut signed = m.block.decode().unwrap();
@@ -536,7 +666,9 @@ fn signatures_are_verified_where_the_producers_change_and_at_the_end() {
         let mut node = node(dir.path(), OpenMode::CreateNew, catch_up);
         for (i, (_, frame)) in frames.blocks.iter().enumerate() {
             if i == bad {
-                let Some(message) = with_changed_signature(frame) else { return None };
+                let Some(message) = with_changed_signature(frame) else {
+                    return None;
+                };
                 node.harness.recv(0, message).unwrap();
             } else {
                 node.feed(frame);
@@ -567,18 +699,32 @@ fn signatures_are_verified_where_the_producers_change_and_at_the_end() {
         }
         let middle = run(at, true).unwrap();
         let num = frames.blocks[at].0;
-        eprintln!("a changed signature on block {num}: head {}, {} signatures verified, {} by link", middle.0, middle.2, middle.3);
+        eprintln!(
+            "a changed signature on block {num}: head {}, {} signatures verified, {} by link",
+            middle.0, middle.2, middle.3
+        );
         if middle.1 == expected.head {
             unnoticed += 1;
             assert!(middle.3 > 0, "blocks are taken on their links");
         } else {
-            assert_eq!(middle.0, num - 1, "a block that ended a run is refused, what it builds on is not");
+            assert_eq!(
+                middle.0,
+                num - 1,
+                "a block that ended a run is refused, what it builds on is not"
+            );
         }
     }
     assert!(unnoticed > 0, "a changed signature between is not noticed");
     let last = run(all - 1, true).unwrap();
-    eprintln!("a changed signature on the last block: head {}, {} verified, {} by link", last.0, last.2, last.3);
-    assert_eq!(last.0, frames.blocks[all - 1].0 - 1, "the last block is refused, what it builds on is not");
+    eprintln!(
+        "a changed signature on the last block: head {}, {} verified, {} by link",
+        last.0, last.2, last.3
+    );
+    assert_eq!(
+        last.0,
+        frames.blocks[all - 1].0 - 1,
+        "the last block is refused, what it builds on is not"
+    );
     // The node that verifies every block refuses both when they come.
     let plain = run(all / 2, false).unwrap();
     assert_eq!(plain.0, frames.blocks[all / 2].0 - 1);
@@ -586,7 +732,9 @@ fn signatures_are_verified_where_the_producers_change_and_at_the_end() {
 }
 
 fn id_of(frame: &[u8]) -> Checksum256 {
-    let Ok(psinode_net::Frame::Native(psinode_net::Message::Block(m))) = psinode_net::decode_frame(frame) else {
+    let Ok(psinode_net::Frame::Native(psinode_net::Message::Block(m))) =
+        psinode_net::decode_frame(frame)
+    else {
         panic!("a block");
     };
     psibase::block_id(&m.block.decode().unwrap().block.header)
@@ -614,14 +762,23 @@ fn what_builds_on_a_refused_block_goes_with_it() {
     for (_, frame) in &frames.blocks[..p] {
         node.feed(frame);
     }
-    node.harness.recv(0, with_changed_signature(&frames.blocks[p].1).unwrap()).unwrap();
+    node.harness
+        .recv(0, with_changed_signature(&frames.blocks[p].1).unwrap())
+        .unwrap();
     node.feed(&frames.blocks[p + 1].1);
     node.settle();
     let (p_id, c_id) = (id_of(&frames.blocks[p].1), id_of(&frames.blocks[p + 1].1));
     {
         let chain = &node.harness.node.chain;
-        assert_eq!(chain.get_head().blockNum, frames.blocks[p].0 - 1, "the head is the block before P");
-        assert!(chain.get_state(&p_id).is_none() && chain.get_state(&c_id).is_none(), "P and C are gone");
+        assert_eq!(
+            chain.get_head().blockNum,
+            frames.blocks[p].0 - 1,
+            "the head is the block before P"
+        );
+        assert!(
+            chain.get_state(&p_id).is_none() && chain.get_state(&c_id).is_none(),
+            "P and C are gone"
+        );
     }
     // The genuine blocks, and the rest.
     for (_, frame) in &frames.blocks[p..] {
@@ -629,14 +786,26 @@ fn what_builds_on_a_refused_block_goes_with_it() {
     }
     node.settle();
     let (expected, _) = sync(&frames, frames.blocks.len(), false, false);
-    assert_eq!(*node.harness.node.chain.get_head_state().block_id(), expected.head);
-    eprintln!("P is block {}, C is block {}: both refused, then accepted", frames.blocks[p].0, frames.blocks[p + 1].0);
+    assert_eq!(
+        *node.harness.node.chain.get_head_state().block_id(),
+        expected.head
+    );
+    eprintln!(
+        "P is block {}, C is block {}: both refused, then accepted",
+        frames.blocks[p].0,
+        frames.blocks[p + 1].0
+    );
 }
 
 /// The block of a frame, changed by `change` (anything in the header makes
 /// it another block, with another id, that the signature is not of).
-fn changed(frame: &[u8], change: impl FnOnce(&mut psibase::SignedBlock)) -> (Checksum256, psinode_net::Message) {
-    let Ok(psinode_net::Frame::Native(psinode_net::Message::Block(m))) = psinode_net::decode_frame(frame) else {
+fn changed(
+    frame: &[u8],
+    change: impl FnOnce(&mut psibase::SignedBlock),
+) -> (Checksum256, psinode_net::Message) {
+    let Ok(psinode_net::Frame::Native(psinode_net::Message::Block(m))) =
+        psinode_net::decode_frame(frame)
+    else {
         panic!("a block");
     };
     let mut signed = m.block.decode().unwrap();
@@ -658,14 +827,20 @@ fn changes_the_consensus(frames: &Frames) -> Vec<bool> {
         .blocks
         .iter()
         .map(|(_, frame)| {
-            let Ok(psinode_net::Frame::Native(psinode_net::Message::Block(m))) = psinode_net::decode_frame(frame) else {
+            let Ok(psinode_net::Frame::Native(psinode_net::Message::Block(m))) =
+                psinode_net::decode_frame(frame)
+            else {
                 panic!("a block");
             };
             m.block.decode().unwrap().block.header
         })
         .collect();
     (0..headers.len())
-        .map(|i| i == 0 || headers[i].newConsensus.is_some() || headers[i].consensusState != headers[i - 1].consensusState)
+        .map(|i| {
+            i == 0
+                || headers[i].newConsensus.is_some()
+                || headers[i].consensusState != headers[i - 1].consensusState
+        })
         .collect()
 }
 
@@ -687,7 +862,9 @@ fn a_forged_stretch_with_no_valid_block_on_top_is_not_executed() {
     let start = (1..frames.blocks.len() - 20)
         .find(|&i| {
             when[i..i + 20].iter().all(|v| !v)
-                && frames.blocks[i..i + 20].iter().all(|(_, frame)| with_changed_signature(frame).is_some())
+                && frames.blocks[i..i + 20]
+                    .iter()
+                    .all(|(_, frame)| with_changed_signature(frame).is_some())
         })
         .expect("twenty signed blocks in a row that change nothing of the consensus");
     let dir = tempfile::tempdir().unwrap();
@@ -700,13 +877,25 @@ fn a_forged_stretch_with_no_valid_block_on_top_is_not_executed() {
     assert_eq!(before.head_num, frames.blocks[start].0 - 1);
     let executed = node.harness.node.chain.blocks_executed;
     for (_, frame) in &frames.blocks[start..start + 20] {
-        node.harness.recv(0, with_changed_signature(frame).unwrap()).unwrap();
+        node.harness
+            .recv(0, with_changed_signature(frame).unwrap())
+            .unwrap();
     }
     node.settle();
-    assert_eq!(node.what(), before, "the head, the state and the commit point are where they were");
-    assert_eq!(node.harness.node.chain.blocks_executed, executed, "nothing was executed");
+    assert_eq!(
+        node.what(),
+        before,
+        "the head, the state and the commit point are where they were"
+    );
+    assert_eq!(
+        node.harness.node.chain.blocks_executed, executed,
+        "nothing was executed"
+    );
     for (_, frame) in &frames.blocks[start..start + 20] {
-        assert!(node.harness.node.chain.get_state(&id_of(frame)).is_none(), "none of the stretch is kept");
+        assert!(
+            node.harness.node.chain.get_state(&id_of(frame)).is_none(),
+            "none of the stretch is kept"
+        );
     }
     // The genuine blocks are taken afterwards.
     for (_, frame) in &frames.blocks[start..] {
@@ -714,7 +903,10 @@ fn a_forged_stretch_with_no_valid_block_on_top_is_not_executed() {
     }
     node.settle();
     let (expected, _) = sync(&frames, frames.blocks.len(), false, false);
-    assert_eq!(*node.harness.node.chain.get_head_state().block_id(), expected.head);
+    assert_eq!(
+        *node.harness.node.chain.get_head_state().block_id(),
+        expected.head
+    );
 }
 
 /// Two blocks on the same block inside a stretch, one of them forged (a
@@ -739,7 +931,10 @@ fn a_forged_branch_inside_a_stretch_is_refused_and_the_other_is_taken() {
         let mut forged_id = None;
         for (i, (_, frame)) in frames.blocks.iter().enumerate() {
             let forge = |node: &mut Node| {
-                let (id, message) = changed(frame, |b| b.block.header.time = psibase::TimePointUSec::from_ticks(b.block.header.time.ticks() + 1));
+                let (id, message) = changed(frame, |b| {
+                    b.block.header.time =
+                        psibase::TimePointUSec::from_ticks(b.block.header.time.ticks() + 1)
+                });
                 node.harness.recv(0, message).unwrap();
                 id
             };
@@ -755,8 +950,15 @@ fn a_forged_branch_inside_a_stretch_is_refused_and_the_other_is_taken() {
         let forged_id = forged_id.unwrap();
         assert_ne!(forged_id, id_of(&frames.blocks[at].1));
         let chain = &node.harness.node.chain;
-        assert_eq!(*chain.get_head_state().block_id(), expected.head, "the genuine chain is the head");
-        assert!(chain.get_state(&forged_id).is_none_or(|s| s.invalid), "the forged block is refused");
+        assert_eq!(
+            *chain.get_head_state().block_id(),
+            expected.head,
+            "the genuine chain is the head"
+        );
+        assert!(
+            chain.get_state(&forged_id).is_none_or(|s| s.invalid),
+            "the forged block is refused"
+        );
         assert!(node.harness.disconnected.is_empty());
     }
 }
@@ -768,7 +970,11 @@ fn a_forged_branch_inside_a_stretch_is_refused_and_the_other_is_taken() {
 #[test]
 fn a_wrong_signature_next_to_a_change_of_the_consensus_is_refused() {
     let Some(corpus) = corpus() else { return };
-    let frames = frames(&corpus, &["cluster/relay-c-b.p2pcap", "cluster/relay-c-a.p2pcap"], true);
+    let frames = frames(
+        &corpus,
+        &["cluster/relay-c-b.p2pcap", "cluster/relay-c-a.p2pcap"],
+        true,
+    );
     if !signed(&frames) {
         return;
     }
@@ -782,7 +988,9 @@ fn a_wrong_signature_next_to_a_change_of_the_consensus_is_refused() {
             links += 1;
             continue;
         }
-        let Some(bad) = with_changed_signature(&frames.blocks[i].1) else { continue };
+        let Some(bad) = with_changed_signature(&frames.blocks[i].1) else {
+            continue;
+        };
         let dir = tempfile::tempdir().unwrap();
         let mut node = node(dir.path(), OpenMode::CreateNew, true);
         for (_, frame) in &frames.blocks[..i] {
@@ -795,7 +1003,11 @@ fn a_wrong_signature_next_to_a_change_of_the_consensus_is_refused() {
         }
         node.settle();
         let head = node.harness.node.chain.get_head().blockNum;
-        assert!(head < frames.blocks[i].0, "block {} has a wrong signature and the head is {head}", frames.blocks[i].0);
+        assert!(
+            head < frames.blocks[i].0,
+            "block {} has a wrong signature and the head is {head}",
+            frames.blocks[i].0
+        );
         tried += 1;
     }
     eprintln!("{tried} blocks at or just before a change of the consensus each refused with a wrong signature; {links} other blocks");
@@ -834,11 +1046,16 @@ fn a_block_erased_from_the_queue_takes_what_was_inserted_behind_it() {
     let head = node.harness.node.chain.get_head().blockNum;
     assert_eq!(head, frames.blocks[at - 1].0);
     // Three blocks inserted and not executed; the first is erased.
-    let ids: Vec<Checksum256> = frames.blocks[at..at + 3].iter().map(|(_, frame)| id_of(frame)).collect();
+    let ids: Vec<Checksum256> = frames.blocks[at..at + 3]
+        .iter()
+        .map(|(_, frame)| id_of(frame))
+        .collect();
     {
         let chain = &mut node.harness.node.chain;
         for (_, frame) in &frames.blocks[at..at + 3] {
-            let Ok(psinode_net::Frame::Native(psinode_net::Message::Block(m))) = psinode_net::decode_frame(frame) else {
+            let Ok(psinode_net::Frame::Native(psinode_net::Message::Block(m))) =
+                psinode_net::decode_frame(frame)
+            else {
                 panic!("a block");
             };
             assert!(chain.insert(m.block.bytes()).unwrap().1);
@@ -856,7 +1073,10 @@ fn a_block_erased_from_the_queue_takes_what_was_inserted_behind_it() {
     }
     node.settle();
     let (expected, _) = sync(&frames, frames.blocks.len(), false, false);
-    assert_eq!(*node.harness.node.chain.get_head_state().block_id(), expected.head);
+    assert_eq!(
+        *node.harness.node.chain.get_head_state().block_id(),
+        expected.head
+    );
 }
 
 /// A run whose every block has a wrong signature, cut after every block
@@ -878,7 +1098,9 @@ fn a_forged_run_is_refused_before_its_first_slice() {
     let start = (30..frames.blocks.len() - 10)
         .find(|&i| {
             when[i..i + 10].iter().all(|v| !v)
-                && frames.blocks[i..i + 10].iter().all(|(_, frame)| with_changed_signature(frame).is_some())
+                && frames.blocks[i..i + 10]
+                    .iter()
+                    .all(|(_, frame)| with_changed_signature(frame).is_some())
         })
         .expect("ten signed blocks in a row that change nothing of the consensus");
     let dir = tempfile::tempdir().unwrap();
@@ -895,18 +1117,29 @@ fn a_forged_run_is_refused_before_its_first_slice() {
     chain.slice_time = std::time::Duration::ZERO;
     let mut ids = Vec::new();
     for (_, frame) in &frames.blocks[start..start + 10] {
-        let Some(psinode_net::Message::Block(m)) = with_changed_signature(frame) else { panic!("a signed block") };
+        let Some(psinode_net::Message::Block(m)) = with_changed_signature(frame) else {
+            panic!("a signed block")
+        };
         let (id, inserted) = chain.insert(m.block.bytes()).unwrap();
         assert!(inserted);
-        assert!(!chain.signature_settled(&id.unwrap()), "taken on its hash link");
+        assert!(
+            !chain.signature_settled(&id.unwrap()),
+            "taken on its hash link"
+        );
         ids.push(id.unwrap());
     }
     chain.async_switch_fork(&mut |_, _| Ok(())).unwrap();
     assert_eq!(chain.blocks_executed, executed, "nothing was executed");
     assert!(!chain.more_waits);
     for id in &ids {
-        assert!(chain.get_state(id).is_none_or(|state| state.invalid && state.revision.is_none()));
+        assert!(chain
+            .get_state(id)
+            .is_none_or(|state| state.invalid && state.revision.is_none()));
     }
     chain.may_slice = false;
-    assert_eq!(node.what(), before, "the head, the state and the commit point are where they were");
+    assert_eq!(
+        node.what(),
+        before,
+        "the head, the state and the commit point are where they were"
+    );
 }

@@ -5,7 +5,19 @@
 
 /// A token, named by where it was created. Closed for good: a chain id
 /// and a token number, with no header.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 #[psio(definition_will_not_change)]
 pub struct TokenRef {
     pub home: [u8; 32],
@@ -15,7 +27,19 @@ pub struct TokenRef {
 /// A home token is on its way to a foreign chain. `precision` and
 /// `max_issued` travel every time: the first `Lock` of a token creates its
 /// wrapped form, and no message depends on an earlier one having arrived.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 #[pssz(max_dynamic_data = 255)]
 pub struct Lock {
     pub token: TokenRef,
@@ -46,7 +70,11 @@ pub const NO_NAME: [u8; 6] = [0; 6];
 /// first a letter (the token ledger's rule for an issuer's name).
 pub fn is_name(text: &str) -> bool {
     let bytes = text.as_bytes();
-    (1..=6).contains(&bytes.len()) && bytes[0].is_ascii_uppercase() && bytes.iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    (1..=6).contains(&bytes.len())
+        && bytes[0].is_ascii_uppercase()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
 }
 
 /// A name as a `Lock` carries it; [`NO_NAME`] for what is no name.
@@ -70,7 +98,19 @@ pub fn name_text(bytes: &[u8; 6]) -> Option<String> {
 }
 
 /// A wrapped token is on its way home.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 #[pssz(max_dynamic_data = 255)]
 pub struct Return {
     pub token: TokenRef,
@@ -83,7 +123,18 @@ pub struct Return {
 /// A new message is a new alternative appended at the end. A bridge that
 /// does not know it fails the delivery, which can be made again after an
 /// upgrade.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub enum BridgePayload {
     Lock(Lock),
     Return(Return),
@@ -108,7 +159,19 @@ pub fn unpack(bytes: &[u8]) -> Option<BridgePayload> {
 /// that voided it, and that message's body hash. CLOSED, as relay's is:
 /// exactly 40 bytes, the number least significant byte first, then the
 /// 32 bytes of the hash, with no size before them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 #[psio(definition_will_not_change)]
 pub struct Voided {
     pub seq: u64,

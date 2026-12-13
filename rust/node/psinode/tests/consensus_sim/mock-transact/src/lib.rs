@@ -13,8 +13,8 @@
 use psibase::native::{abort_message, kv_get, kv_put, KvHandle};
 use psibase::native_raw::KvMode;
 use psibase::{
-    AccountNumber, CodeByHashRow, CodeRow, Consensus, ConsensusData, DbId, MethodNumber, PendingConsensus,
-    ProcessTransactionArgs, StatusRow, Transaction, TRANSACTION_SERVICE,
+    AccountNumber, CodeByHashRow, CodeRow, Consensus, ConsensusData, DbId, MethodNumber,
+    PendingConsensus, ProcessTransactionArgs, StatusRow, Transaction, TRANSACTION_SERVICE,
 };
 
 fn check(condition: bool, message: &str) {
@@ -30,9 +30,15 @@ fn native() -> KvHandle {
 fn set_consensus(data: ConsensusData) {
     let native = native();
     let status: Option<StatusRow> = kv_get(&native, &psibase::status_key()).unwrap_or(None);
-    let Some(mut status) = status else { abort_message("Missing status row") };
+    let Some(mut status) = status else {
+        abort_message("Missing status row")
+    };
     check(
-        status.consensus.next.as_ref().is_none_or(|next| next.blockNum == status.current.blockNum),
+        status
+            .consensus
+            .next
+            .as_ref()
+            .is_none_or(|next| next.blockNum == status.current.blockNum),
         "Consensus update pending",
     );
     let current = &status.consensus.current;
@@ -51,9 +57,20 @@ fn set_consensus(data: ConsensusData) {
 fn set_verify(service: AccountNumber, code: Vec<u8>) {
     let native = native();
     let codeHash = psibase::sha256(&code);
-    let by_hash = CodeByHashRow { codeHash: codeHash.clone(), vmType: 0, vmVersion: 0, code };
+    let by_hash = CodeByHashRow {
+        codeHash: codeHash.clone(),
+        vmType: 0,
+        vmVersion: 0,
+        code,
+    };
     kv_put(&native, &by_hash.key(), &by_hash);
-    let row = CodeRow { codeNum: service, flags: CodeRow::IS_VERIFY, codeHash, vmType: 0, vmVersion: 0 };
+    let row = CodeRow {
+        codeNum: service,
+        flags: CodeRow::IS_VERIFY,
+        codeHash,
+        vmType: 0,
+        vmVersion: 0,
+    };
     kv_put(&native, &row.key(), &row);
 }
 
@@ -77,15 +94,20 @@ pub unsafe extern "C" fn processTransaction(args: *mut u8, args_len: u32) {
         {
             continue;
         }
-        if action.service == TRANSACTION_SERVICE && action.method == MethodNumber::from("setVerify") {
-            let Ok((service, code)) = psio::from_pssz::<(AccountNumber, Vec<u8>)>(&action.rawData) else {
+        if action.service == TRANSACTION_SERVICE && action.method == MethodNumber::from("setVerify")
+        {
+            let Ok((service, code)) = psio::from_pssz::<(AccountNumber, Vec<u8>)>(&action.rawData)
+            else {
                 abort_message("invalid arguments of setVerify")
             };
             set_verify(service, code);
             continue;
         }
         check(action.service == producers, "wrong service");
-        check(action.method == MethodNumber::from("setConsensus"), "wrong method");
+        check(
+            action.method == MethodNumber::from("setConsensus"),
+            "wrong method",
+        );
         let Ok((consensus,)) = psio::from_pssz::<(ConsensusData,)>(&action.rawData) else {
             abort_message("invalid arguments of setConsensus")
         };
@@ -98,7 +120,14 @@ pub unsafe extern "C" fn processTransaction(args: *mut u8, args_len: u32) {
 /// # Safety
 /// The node's call.
 #[no_mangle]
-pub unsafe extern "C" fn called(_sender: u64, _service: u64, _method: u64, _args: *mut u8, _args_len: u32) {}
+pub unsafe extern "C" fn called(
+    _sender: u64,
+    _service: u64,
+    _method: u64,
+    _args: *mut u8,
+    _args_len: u32,
+) {
+}
 
 // What the standard library asks of WASI, answered here so that the module
 // imports host functions only (the C library calls these names, and they
@@ -106,13 +135,19 @@ pub unsafe extern "C" fn called(_sender: u64, _service: u64, _method: u64, _args
 // nothing is written, and an exit is a trap.
 mod wasi {
     #[no_mangle]
-    unsafe extern "C" fn __imported_wasi_snapshot_preview1_environ_sizes_get(count: *mut usize, size: *mut usize) -> i32 {
+    unsafe extern "C" fn __imported_wasi_snapshot_preview1_environ_sizes_get(
+        count: *mut usize,
+        size: *mut usize,
+    ) -> i32 {
         *count = 0;
         *size = 0;
         0
     }
     #[no_mangle]
-    extern "C" fn __imported_wasi_snapshot_preview1_environ_get(_environ: *mut *mut u8, _buf: *mut u8) -> i32 {
+    extern "C" fn __imported_wasi_snapshot_preview1_environ_get(
+        _environ: *mut *mut u8,
+        _buf: *mut u8,
+    ) -> i32 {
         0
     }
     #[repr(C)]

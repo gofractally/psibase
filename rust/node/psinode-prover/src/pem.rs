@@ -107,12 +107,18 @@ pub fn pem_decode(text: &str, label: &str) -> Option<Vec<u8>> {
             false
         }
     }
-    if !eat(&mut text, b"-----BEGIN ") || !eat(&mut text, label.as_bytes()) || !eat(&mut text, b"-----")
+    if !eat(&mut text, b"-----BEGIN ")
+        || !eat(&mut text, label.as_bytes())
+        || !eat(&mut text, b"-----")
     {
         return None;
     }
     let end = text.iter().position(|&c| c == b'-')?;
-    let body: Vec<u8> = text[..end].iter().copied().filter(|c| !is_space(*c)).collect();
+    let body: Vec<u8> = text[..end]
+        .iter()
+        .copied()
+        .filter(|c| !is_space(*c))
+        .collect();
     text = &text[end..];
     if !eat(&mut text, b"-----END ")
         || !eat(&mut text, label.as_bytes())

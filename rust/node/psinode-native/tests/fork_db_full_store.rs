@@ -80,7 +80,10 @@ fn open(dir: &Path, max_bytes: u64, mode: OpenMode) -> Chain {
     config.max_bytes = max_bytes;
     config.min_free_bytes = 0;
     let shared = SharedDatabase::open(dir, &config, mode).unwrap();
-    let system_context = Rc::new(SystemContext::new(shared.clone(), WasmCache::new(4, None).unwrap()));
+    let system_context = Rc::new(SystemContext::new(
+        shared.clone(),
+        WasmCache::new(4, None).unwrap(),
+    ));
     let script: Rc<RefCell<Script>> = Rc::default();
     let (script2, shared2) = (script.clone(), shared.clone());
     let mut db = ForkDb::new_for_test(
@@ -95,7 +98,11 @@ fn open(dir: &Path, max_bytes: u64, mode: OpenMode) -> Chain {
                 *times
             };
             // (What the fork database did before the fix: see the module.)
-            assert!(times <= 20, "block {} was executed {times} times in one test", header.blockNum);
+            assert!(
+                times <= 20,
+                "block {} was executed {times} times in one test",
+                header.blockNum
+            );
             if script2.borrow().fills.contains(&id) {
                 // Writes until the store has no room: the error is the
                 // engine's.
@@ -105,10 +112,15 @@ fn open(dir: &Path, max_bytes: u64, mode: OpenMode) -> Chain {
                 panic!("a store bounded at 256 MiB took 4 GiB");
             }
             if script2.borrow().invalid.contains(&id) {
-                return Err(psinode_native::Error::msg("the test says this block is bad"));
+                return Err(psinode_native::Error::msg(
+                    "the test says this block is bad",
+                ));
             }
             write_a_mebibyte(&shared2, header.blockNum)?;
-            Ok(prev.revision.clone().expect("the block before was executed"))
+            Ok(prev
+                .revision
+                .clone()
+                .expect("the block before was executed"))
         }),
     )
     .unwrap();
@@ -168,7 +180,12 @@ impl Chain {
         self.db.get_head_state().block_num()
     }
     fn executed(&self, num: u32) -> u32 {
-        self.script.borrow().executed.get(&num).copied().unwrap_or(0)
+        self.script
+            .borrow()
+            .executed
+            .get(&num)
+            .copied()
+            .unwrap_or(0)
     }
     fn accepted(&self) -> Vec<u32> {
         self.accepted.borrow().clone()
@@ -188,18 +205,27 @@ fn a_bad_block_below_an_irreversible_block_is_executed_once_and_ends_fork_choice
     // Block 5 is bad; block 8 was made irreversible by a later header
     // while the head was still block 1.
     c.script.borrow_mut().invalid.insert(id_of(&chain[3]));
-    c.db.set_subtree(&id_of(&chain[6]), "made irreversible by a subsequent block").unwrap();
+    c.db.set_subtree(&id_of(&chain[6]), "made irreversible by a subsequent block")
+        .unwrap();
     assert_eq!(c.switch(), Err(ForkError::ConsensusFailure));
     assert_eq!(c.accepted(), [2, 3, 4]);
     assert_eq!(c.head_num(), 4);
     assert_eq!(c.executed(5), 1, "the bad block was executed once");
     for num in 6..=10 {
-        assert_eq!(c.executed(num), 0, "block {num} is on a bad block and is not executed");
+        assert_eq!(
+            c.executed(num),
+            0,
+            "block {num} is on a bad block and is not executed"
+        );
     }
     // It and everything on it is invalid, the irreversible block too.
     for block in &chain[3..] {
         let state = c.db.get_state(&id_of(block)).unwrap();
-        assert!(state.invalid && state.revision.is_none(), "block {}", block.block.header.blockNum);
+        assert!(
+            state.invalid && state.revision.is_none(),
+            "block {}",
+            block.block.header.blockNum
+        );
     }
     // Asked again, the answer is the same and nothing is executed again.
     assert_eq!(c.switch(), Err(ForkError::ConsensusFailure));
@@ -222,23 +248,35 @@ fn a_good_block_refused_for_space_is_accepted_after_space_is_made() {
             c.insert_all(&chain);
             c.script.borrow_mut().fills.insert(id_of(&chain[3]));
             if root_ahead {
-                c.db.set_subtree(&id_of(&chain[6]), "made irreversible by a subsequent block").unwrap();
+                c.db.set_subtree(&id_of(&chain[6]), "made irreversible by a subsequent block")
+                    .unwrap();
             }
             let refused = c.switch().unwrap_err();
             let ForkError::Other(error) = &refused else {
                 panic!("a full store is not a consensus failure (root ahead: {root_ahead})");
             };
-            assert!(error.to_string().contains("not executed, the store is full"), "{error}");
+            assert!(
+                error
+                    .to_string()
+                    .contains("not executed, the store is full"),
+                "{error}"
+            );
             // The error is typed, and the fork database says which block
             // it was: what the node stops on.
             assert!(error.is_storage_full(), "{error:?}");
-            assert_eq!(c.db.refused_for_space().map(|r| r.0), Some(id_of(&chain[3])));
+            assert_eq!(
+                c.db.refused_for_space().map(|r| r.0),
+                Some(id_of(&chain[3]))
+            );
             assert!(c.db.last_rejected.is_none(), "not a rejected block");
             assert_eq!(c.accepted(), [2, 3, 4], "root ahead: {root_ahead}");
             assert_eq!(c.head_num(), 4);
             assert_eq!(c.executed(5), 1, "one attempt, root ahead: {root_ahead}");
             let state = c.db.get_state(&id_of(&chain[3])).unwrap();
-            assert!(!state.invalid, "a block the store had no room for is not a bad block");
+            assert!(
+                !state.invalid,
+                "a block the store had no room for is not a bad block"
+            );
             assert!(state.revision.is_none(), "and it is not executed");
             for block in &chain[4..] {
                 let state = c.db.get_state(&id_of(block)).unwrap();
@@ -251,14 +289,20 @@ fn a_good_block_refused_for_space_is_accepted_after_space_is_made() {
             assert!(matches!(c.switch(), Err(ForkError::Other(_))));
             assert_eq!(c.executed(5), 2);
             assert_eq!(c.head_num(), 4);
-            assert!(c.db.get_state(&id_of(&chain[3])).unwrap().revision.is_none());
+            assert!(c
+                .db
+                .get_state(&id_of(&chain[3]))
+                .unwrap()
+                .revision
+                .is_none());
         }
         // Space is made: the same directory, a higher limit, the blocks
         // from the peers again.
         let mut c = open(scratch.path(), LIMIT * 4, OpenMode::Resize);
         c.insert_all(&chain);
         if root_ahead {
-            c.db.set_subtree(&id_of(&chain[6]), "made irreversible by a subsequent block").unwrap();
+            c.db.set_subtree(&id_of(&chain[6]), "made irreversible by a subsequent block")
+                .unwrap();
         }
         assert_eq!(c.switch(), Ok(Some(id_of(&chain[8]))));
         assert_eq!(c.accepted(), (2..=10).collect::<Vec<_>>());
@@ -266,7 +310,12 @@ fn a_good_block_refused_for_space_is_accepted_after_space_is_made() {
         for num in 2..=10 {
             assert_eq!(c.executed(num), 1, "block {num} was executed in full, once");
         }
-        assert!(c.db.get_state(&id_of(&chain[3])).unwrap().revision.is_some());
+        assert!(c
+            .db
+            .get_state(&id_of(&chain[3]))
+            .unwrap()
+            .revision
+            .is_some());
     }
 }
 
@@ -292,9 +341,13 @@ fn a_bad_block_that_met_a_full_store_is_never_accepted() {
             c.script.borrow_mut().invalid.insert(bad);
             c.script.borrow_mut().fills.insert(bad);
             if root_ahead {
-                c.db.set_subtree(&id_of(&chain[6]), "made irreversible by a subsequent block").unwrap();
+                c.db.set_subtree(&id_of(&chain[6]), "made irreversible by a subsequent block")
+                    .unwrap();
             }
-            assert!(matches!(c.switch(), Err(ForkError::Other(_))), "root ahead: {root_ahead}");
+            assert!(
+                matches!(c.switch(), Err(ForkError::Other(_))),
+                "root ahead: {root_ahead}"
+            );
             assert_eq!(c.accepted(), [2, 3, 4]);
             assert_eq!(c.head_num(), 4);
             // Not known to be bad (the store refused before the block
@@ -308,14 +361,20 @@ fn a_bad_block_that_met_a_full_store_is_never_accepted() {
             // everything on it. A full store does not shelter it.
             c.script.borrow_mut().fills.clear();
             // (the store is still full: another write is refused)
-            assert!(write_a_mebibyte(&c.db.system_context().shared_database, 2_000_000)
-                .is_err_and(|e| psinode_native::Error::from(e).is_storage_full()));
+            assert!(
+                write_a_mebibyte(&c.db.system_context().shared_database, 2_000_000)
+                    .is_err_and(|e| psinode_native::Error::from(e).is_storage_full())
+            );
             if root_ahead {
                 assert_eq!(c.switch(), Err(ForkError::ConsensusFailure));
             } else {
                 assert_eq!(c.switch(), Ok(None));
             }
-            assert_eq!(c.executed(5), 2, "executed again in full, not taken for known");
+            assert_eq!(
+                c.executed(5),
+                2,
+                "executed again in full, not taken for known"
+            );
             assert_eq!(c.head_num(), 4);
             assert_eq!(c.accepted(), [2, 3, 4]);
             for block in &chain[3..] {
@@ -335,7 +394,8 @@ fn a_bad_block_that_met_a_full_store_is_never_accepted() {
         c.insert_all(&chain);
         c.script.borrow_mut().invalid.insert(bad);
         if root_ahead {
-            c.db.set_subtree(&id_of(&chain[6]), "made irreversible by a subsequent block").unwrap();
+            c.db.set_subtree(&id_of(&chain[6]), "made irreversible by a subsequent block")
+                .unwrap();
             // (the chain that was made irreversible holds a bad block)
             assert_eq!(c.switch(), Err(ForkError::ConsensusFailure));
         } else {
@@ -346,11 +406,19 @@ fn a_bad_block_that_met_a_full_store_is_never_accepted() {
         assert_eq!(c.executed(5), 1, "executed in full after the restart");
         for block in &chain[3..] {
             let state = c.db.get_state(&id_of(block)).unwrap();
-            assert!(state.invalid && state.revision.is_none(), "block {}", block.block.header.blockNum);
+            assert!(
+                state.invalid && state.revision.is_none(),
+                "block {}",
+                block.block.header.blockNum
+            );
         }
         for num in 6..=10 {
             assert_eq!(c.executed(num), 0, "block {num} is never executed");
         }
-        assert!(c.db.last_rejected.as_ref().is_some_and(|r| r.0 == bad && r.1.contains("this block is bad")));
+        assert!(c
+            .db
+            .last_rejected
+            .as_ref()
+            .is_some_and(|r| r.0 == bad && r.1.contains("this block is bad")));
     }
 }

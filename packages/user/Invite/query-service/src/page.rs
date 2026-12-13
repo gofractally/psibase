@@ -34,15 +34,32 @@ pub struct Shown {
 
 impl Shown {
     pub fn card(&self) -> card::Card {
-        card::Card { network: self.network.clone(), inviter: self.inviter.clone(), fuel: self.fuel.clone(), gift: self.gift.clone(), state: self.state.clone() }
+        card::Card {
+            network: self.network.clone(),
+            inviter: self.inviter.clone(),
+            fuel: self.fuel.clone(),
+            gift: self.gift.clone(),
+            state: self.state.clone(),
+        }
     }
 
     /// What the picture is made from, hashed: the picture's `ETag`, and
     /// the version its address carries. It changes exactly when the
     /// picture does.
     pub fn version(&self) -> String {
-        let said = format!("{}\n{}\n{}\n{}\n{}\n{}", card::VERSION, self.network, self.inviter, self.fuel, self.gift, self.state);
-        psibase::sha256(said.as_bytes()).to_vec()[..8].iter().map(|byte| format!("{byte:02x}")).collect()
+        let said = format!(
+            "{}\n{}\n{}\n{}\n{}\n{}",
+            card::VERSION,
+            self.network,
+            self.inviter,
+            self.fuel,
+            self.gift,
+            self.state
+        );
+        psibase::sha256(said.as_bytes()).to_vec()[..8]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
     }
 
     pub fn title(&self) -> String {
@@ -53,15 +70,24 @@ impl Shown {
     }
 
     pub fn description(&self) -> String {
-        let with = [(&self.fuel, "fuel to get started"), (&self.gift, "as a welcome gift")]
-            .iter()
-            .filter(|(amount, _)| !amount.is_empty())
-            .map(|(amount, what)| format!("{amount} {what}"))
-            .collect::<Vec<_>>()
-            .join(" and ");
+        let with = [
+            (&self.fuel, "fuel to get started"),
+            (&self.gift, "as a welcome gift"),
+        ]
+        .iter()
+        .filter(|(amount, _)| !amount.is_empty())
+        .map(|(amount, what)| format!("{amount} {what}"))
+        .collect::<Vec<_>>()
+        .join(" and ");
         match self.state.as_str() {
-            "open" if with.is_empty() => format!("Choose a name and make a passkey: your account on {} is ready.", self.network),
-            "open" => format!("Your account on {} comes with {with}. Choose a name and make a passkey.", self.network),
+            "open" if with.is_empty() => format!(
+                "Choose a name and make a passkey: your account on {} is ready.",
+                self.network
+            ),
+            "open" => format!(
+                "Your account on {} comes with {with}. Choose a name and make a passkey.",
+                self.network
+            ),
             "used" => "This invitation has already been used.".to_string(),
             "expired" => "This invitation has expired.".to_string(),
             "cancelled" => "This invitation was cancelled.".to_string(),
@@ -94,7 +120,9 @@ pub fn json_string(text: &str) -> String {
         match ch {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
-            '<' | '>' | '&' | '\u{2028}' | '\u{2029}' => out.push_str(&format!("\\u{:04x}", ch as u32)),
+            '<' | '>' | '&' | '\u{2028}' | '\u{2029}' => {
+                out.push_str(&format!("\\u{:04x}", ch as u32))
+            }
             c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
             c => out.push(c),
         }
@@ -105,7 +133,13 @@ pub fn json_string(text: &str) -> String {
 
 /// `http://` for a network on this computer, as a browser reaches it; `https://` everywhere else.
 pub fn scheme(host: &str) -> &'static str {
-    let name = host.rsplit_once(':').map_or(host, |(name, port)| if port.chars().all(|c| c.is_ascii_digit()) { name } else { host });
+    let name = host.rsplit_once(':').map_or(host, |(name, port)| {
+        if port.chars().all(|c| c.is_ascii_digit()) {
+            name
+        } else {
+            host
+        }
+    });
     if name == "localhost" || name.ends_with(".localhost") || name == "127.0.0.1" {
         "http://"
     } else {
@@ -213,24 +247,39 @@ mod tests {
     #[test]
     fn the_head_says_who_invites_and_what_comes_with_it() {
         let html = html(&shown("open"), "invite.psibase.io");
-        assert!(html.contains(r#"<meta property="og:title" content="@dantheman invited you to psibase">"#), "{html}");
+        assert!(
+            html.contains(
+                r#"<meta property="og:title" content="@dantheman invited you to psibase">"#
+            ),
+            "{html}"
+        );
         assert!(html.contains("<title>@dantheman invited you to psibase</title>"));
         assert!(html.contains(r#"<meta property="og:description" content="Your account on psibase comes with 100 PSI fuel to get started and 100 PSI as a welcome gift. Choose a name and make a passkey.">"#));
         let version = shown("open").version();
         assert!(html.contains(&format!(r#"<meta property="og:image" content="https://invite.psibase.io/i/8f3k2a.png?v={version}">"#)), "{html}");
-        assert!(html.contains(r#"<meta property="og:image:width" content="1200">"#) && html.contains(r#"<meta property="og:image:height" content="630">"#));
+        assert!(
+            html.contains(r#"<meta property="og:image:width" content="1200">"#)
+                && html.contains(r#"<meta property="og:image:height" content="630">"#)
+        );
         assert!(html.contains(r#"<meta name="twitter:card" content="summary_large_image">"#));
-        assert!(html.contains(r#"<meta property="og:url" content="https://invite.psibase.io/i/8f3k2a">"#));
+        assert!(html
+            .contains(r#"<meta property="og:url" content="https://invite.psibase.io/i/8f3k2a">"#));
         assert!(html.contains(r#"<script type="module" src="/accept.js">"#));
         // A network on this computer is reached over http.
-        assert!(super::html(&shown("open"), "invite.psibase.localhost:8180").contains("http://invite.psibase.localhost:8180/i/8f3k2a.png"));
+        assert!(super::html(&shown("open"), "invite.psibase.localhost:8180")
+            .contains("http://invite.psibase.localhost:8180/i/8f3k2a.png"));
         assert_eq!(scheme("localhost:8080"), "http://");
         assert_eq!(scheme("invite.notlocalhost"), "https://");
     }
 
     #[test]
     fn each_state_has_its_words_and_its_picture() {
-        let words = [("used", "already been used"), ("expired", "has expired"), ("cancelled", "was cancelled"), ("unknown", "does not exist")];
+        let words = [
+            ("used", "already been used"),
+            ("expired", "has expired"),
+            ("cancelled", "was cancelled"),
+            ("unknown", "does not exist"),
+        ];
         for (state, said) in words {
             let html = html(&shown(state), "invite.psibase.io");
             assert!(html.contains(said), "{state}: {html}");
@@ -261,7 +310,13 @@ mod tests {
         assert_eq!(html.matches("</script>").count(), 3);
         assert!(!html.contains("<img"));
         assert!(html.contains("&lt;/script&gt;&lt;script&gt;alert(1)"));
-        assert_eq!(json_string("a\"b\\c<d>&\n"), r#""a\"b\\c\u003cd\u003e\u0026\u000a""#);
-        assert_eq!(escape(r#"<a href="x">&'"#), "&lt;a href=&quot;x&quot;&gt;&amp;&#39;");
+        assert_eq!(
+            json_string("a\"b\\c<d>&\n"),
+            r#""a\"b\\c\u003cd\u003e\u0026\u000a""#
+        );
+        assert_eq!(
+            escape(r#"<a href="x">&'"#),
+            "&lt;a href=&quot;x&quot;&gt;&amp;&#39;"
+        );
     }
 }

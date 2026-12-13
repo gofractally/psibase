@@ -62,14 +62,23 @@ fn stored(dir: &Path) -> Vec<u32> {
     let _session = database.start_read().unwrap();
     let mut blocks = Vec::new();
     let mut key = Vec::new();
-    while let Some(row) = database.kv_greater_equal_raw(DbId::Service, &key, 0).unwrap() {
+    while let Some(row) = database
+        .kv_greater_equal_raw(DbId::Service, &key, 0)
+        .unwrap()
+    {
         let num = u32::from_be_bytes(row.key[..].try_into().unwrap());
-        assert!(row.value == vec![num as u8; VALUE], "the row of block {num} is whole");
+        assert!(
+            row.value == vec![num as u8; VALUE],
+            "the row of block {num} is whole"
+        );
         blocks.push(num);
         key = row.key;
         key.push(0);
     }
-    let status: StatusRow = database.kv_get(StatusRow::DB, &psibase::status_key()).unwrap().unwrap();
+    let status: StatusRow = database
+        .kv_get(StatusRow::DB, &psibase::status_key())
+        .unwrap()
+        .unwrap();
     assert_eq!(
         status.head.unwrap().header.blockNum,
         *blocks.last().unwrap(),
@@ -156,7 +165,10 @@ fn a_full_store_refuses_the_write_stops_the_node_and_loses_nothing() {
         // The end of a run that saw a refusal: status 1, whatever it
         // returned.
         assert_eq!(watch.finish(&shared, Ok(0)), Ok(1));
-        assert_eq!(watch.finish(&shared, Err("the refused write".to_string())), Ok(1));
+        assert_eq!(
+            watch.finish(&shared, Err("the refused write".to_string())),
+            Ok(1)
+        );
         // and the store no longer reports to this watch
         let refused_again = next;
         drop(shared);
@@ -175,10 +187,16 @@ fn a_full_store_refuses_the_write_stops_the_node_and_loses_nothing() {
         assert!(!watch.seen());
         // A run that saw none ends as it ended.
         assert_eq!(watch.finish(&shared, Ok(0)), Ok(0));
-        assert_eq!(watch.finish(&shared, Err("x".to_string())), Err("x".to_string()));
+        assert_eq!(
+            watch.finish(&shared, Err("x".to_string())),
+            Err("x".to_string())
+        );
     }
     let after = stored(dir);
-    assert_eq!(after, (1..=*before_raise.last().unwrap() + 32).collect::<Vec<_>>());
+    assert_eq!(
+        after,
+        (1..=*before_raise.last().unwrap() + 32).collect::<Vec<_>>()
+    );
     let verified = psinode::verify_store::verify_store(dir).unwrap();
     assert_eq!(verified.head, *after.last().unwrap());
     eprintln!("after the limit was raised: {}", verified.summary());

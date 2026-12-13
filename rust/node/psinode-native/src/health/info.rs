@@ -18,7 +18,11 @@ pub use psinode_storage::StoreSizes;
 /// only when it is not the capacity: the recorder was turned off on a node
 /// with a span, and `span` is the ring that turning it on would make.
 pub fn body(capacity: u32, sizes: &StoreSizes, enabled: bool, span: u32) -> String {
-    let span = if span == capacity { String::new() } else { format!(",\"span\":{span}") };
+    let span = if span == capacity {
+        String::new()
+    } else {
+        format!(",\"span\":{span}")
+    };
     format!(
         "{{\"version\":{VERSION},\"recordSize\":{RECORD_SIZE},\"capacity\":{capacity},\
          \"segmentSize\":{},\"compactThreshold\":{},\"compactThresholdPinned\":{},\"enabled\":{enabled}{span}}}",

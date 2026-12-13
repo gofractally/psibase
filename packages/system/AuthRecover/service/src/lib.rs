@@ -9,14 +9,34 @@ pub mod service {
 
     const RECOVERY_TIME: Seconds = Seconds::from_ticks(15 * 60);
 
-    #[derive(Debug, Clone, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        SimpleObject,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct RecoveryKey {
         key: SubjectPublicKeyInfo,
         expiration: TimePointSec,
     }
 
     #[table(name = "AuthTable", index = 0)]
-    #[derive(Debug, Clone, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        SimpleObject,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     #[graphql(complex)]
     pub struct AuthRow {
         #[primary_key]
@@ -83,7 +103,10 @@ pub mod service {
         });
         if action.service == get_service() && action.method == method!("setKey") {
             if let Some(rkey) = &row.rkey {
-                let now = transact::Wrapper::call().currentBlock().time.floor::<psibase::psio::time::Seconds>();
+                let now = transact::Wrapper::call()
+                    .currentBlock()
+                    .time
+                    .floor::<psibase::psio::time::Seconds>();
                 if now <= rkey.expiration && has_key(&rkey.key) {
                     return true;
                 }
@@ -211,7 +234,11 @@ pub mod service {
             .expect(&format!(
                 "{sender} should be the recovery partner of {account}"
             ));
-        let expiration = transact::Wrapper::call().currentBlock().time.floor::<psibase::psio::time::Seconds>() + RECOVERY_TIME;
+        let expiration = transact::Wrapper::call()
+            .currentBlock()
+            .time
+            .floor::<psibase::psio::time::Seconds>()
+            + RECOVERY_TIME;
         row.rkey = Some(RecoveryKey {
             key: recovery_key,
             expiration,

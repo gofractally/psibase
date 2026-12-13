@@ -129,7 +129,10 @@ mod request_log_tests {
         assert_eq!(loggable_target("/a/b"), "/a/b");
         assert_eq!(loggable_target("/a?"), "/a?");
         assert_eq!(loggable_target("/a?x=1&y&z=secret=2"), "/a?x=*&y&z=*");
-        assert_eq!(loggable_target("/push_transaction?wait_for=final"), "/push_transaction?wait_for=*");
+        assert_eq!(
+            loggable_target("/push_transaction?wait_for=final"),
+            "/push_transaction?wait_for=*"
+        );
     }
 }
 
@@ -165,8 +168,18 @@ pub struct Serving {
 /// A node that has blocks to apply before it serves applies them after
 /// this (the services' callbacks need the local services) and before
 /// [`start`].
-pub fn prepare(system: Rc<SystemContext>, writer: WriterPtr, options: Options) -> Result<Rc<Node>, String> {
-    let node = Node::new(system, writer, options.http, &options.host_config, options.logger)?;
+pub fn prepare(
+    system: Rc<SystemContext>,
+    writer: WriterPtr,
+    options: Options,
+) -> Result<Rc<Node>, String> {
+    let node = Node::new(
+        system,
+        writer,
+        options.http,
+        &options.host_config,
+        options.logger,
+    )?;
     // If this is a new database, initialize subjective services
     if let Some((packages, template)) = &options.local_packages {
         init::initialize_database(&node, packages, template)?;
@@ -199,7 +212,13 @@ pub fn start(
     node.set_reply_ports(server.take_node_ports());
     node.set_client(server.client());
     node.set_threads_status(server.status.clone());
-    start_run_pool(&node, &pool_threads, server.clock(), Arc::new(executor.clone()), server.status.clone())?;
+    start_run_pool(
+        &node,
+        &pool_threads,
+        server.clock(),
+        Arc::new(executor.clone()),
+        server.status.clone(),
+    )?;
     if let Some(health) = &node.config.health {
         health.attach(server.status.clone(), Arc::new(executor.clone()));
     }
@@ -239,7 +258,13 @@ pub fn start_on(
     node.set_reply_ports(server.take_node_ports());
     node.set_client(server.client());
     node.set_threads_status(server.status.clone());
-    start_run_pool(node, &pool_threads, server.clock(), executor.clone(), server.status.clone())?;
+    start_run_pool(
+        node,
+        &pool_threads,
+        server.clock(),
+        executor.clone(),
+        server.status.clone(),
+    )?;
     if let Some(health) = &node.config.health {
         health.attach(server.status.clone(), executor);
     }

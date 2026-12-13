@@ -28,7 +28,10 @@ pub mod service {
     use psibase::*;
 
     fn only_tokens() {
-        check(get_sender() == TOKENS, "only the token service asks an issuer");
+        check(
+            get_sender() == TOKENS,
+            "only the token service asks an issuer",
+        );
     }
 
     #[action]
@@ -69,13 +72,22 @@ pub mod service {
     fn onAccept(token_id: u32, account: AccountNumber) -> bool {
         only_tokens();
         let _ = token_id;
-        check(account.value % 2 == 0, "the issuer has not approved this account");
+        check(
+            account.value % 2 == 0,
+            "the issuer has not approved this account",
+        );
         false
     }
 
     #[action]
     #[allow(unused_variables)]
-    fn onSetOrder(token_id: u32, sender: AccountNumber, address: Address, on: bool, terms: Option<u8>) -> bool {
+    fn onSetOrder(
+        token_id: u32,
+        sender: AccountNumber,
+        address: Address,
+        on: bool,
+        terms: Option<u8>,
+    ) -> bool {
         only_tokens();
         !on
     }
@@ -91,11 +103,18 @@ pub mod service {
     #[allow(unused_variables)]
     fn onRead(token_id: u32, asker: AccountNumber, address: Address) -> Option<tokens::Escrow> {
         only_tokens();
-        let own = address.trustee == address.beneficiary && address.kind == tokens::KIND_NONE && address.tag.is_empty();
+        let own = address.trustee == address.beneficiary
+            && address.kind == tokens::KIND_NONE
+            && address.tag.is_empty();
         if own {
             None
         } else {
-            Some(tokens::Escrow { amount: Quantity::new(42), terms: 0, orders: 0, exists: true })
+            Some(tokens::Escrow {
+                amount: Quantity::new(42),
+                terms: 0,
+                orders: 0,
+                exists: true,
+            })
         }
     }
 }

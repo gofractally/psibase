@@ -2,9 +2,7 @@ use crate::bindings::host::db::store::{Bucket, Database, DbMode, StorageDuration
 use crate::bindings::host::types::types::Error;
 use crate::errors::ErrorType;
 use ecies::{utils::generate_keypair, PublicKey};
-use psibase::{
-    AccountNumber,
-};
+use psibase::AccountNumber;
 use rand::Rng;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -18,7 +16,15 @@ fn keys_table() -> Bucket {
     )
 }
 
-#[derive(Debug, Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText)]
+#[derive(
+    Debug,
+    Default,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+)]
 pub struct AsymKey {
     pub created_at: u32,
     pub private_key: Vec<u8>,
@@ -80,7 +86,15 @@ impl AsymKey {
     }
 }
 
-#[derive(Debug, Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText)]
+#[derive(
+    Debug,
+    Default,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+)]
 pub struct SymmetricKey {
     pub key: Vec<u8>,
     salt: Vec<u8>,
@@ -106,7 +120,8 @@ impl SymmetricKey {
         let key_value = keys_table().get(&key);
         Ok(match key_value {
             Some(value) => Some(
-                psio::from_pssz::<SymmetricKey>(&value).map_err(|_| ErrorType::KeyDeserializationFailed)?,
+                psio::from_pssz::<SymmetricKey>(&value)
+                    .map_err(|_| ErrorType::KeyDeserializationFailed)?,
             ),
             None => None,
         })

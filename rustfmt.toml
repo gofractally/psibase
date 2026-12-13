@@ -1,0 +1,7 @@
+# One style for all the Rust in this tree: rustfmt's default. Nothing is set
+# here on purpose, and nothing may be that the stable toolchain does not
+# have. The edition is each crate's own (its Cargo.toml).
+#
+# tools/check-rustfmt.sh checks the tree (the ctest entry rs-test-fmt) and
+# `tools/check-rustfmt.sh --write` formats it; the script says which files
+# are left as they are.

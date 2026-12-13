@@ -54,8 +54,12 @@ impl AuthState {
         if let Some(at) = self.by_account.get(&account.value) {
             return *at;
         }
-        self.vertices.push(Vertex { account, ..Default::default() });
-        self.by_account.insert(account.value, self.vertices.len() - 1);
+        self.vertices.push(Vertex {
+            account,
+            ..Default::default()
+        });
+        self.by_account
+            .insert(account.value, self.vertices.len() - 1);
         self.vertices.len() - 1
     }
 
@@ -73,7 +77,13 @@ impl AuthState {
 
     // A root of its own, for one action; added once
     fn add_action_root(&mut self, account: AccountNumber, action: ServiceMethod) -> usize {
-        self.vertices.push(Vertex { account, action: Some(action), refs: 1, queued: true, ..Default::default() });
+        self.vertices.push(Vertex {
+            account,
+            action: Some(action),
+            refs: 1,
+            queued: true,
+            ..Default::default()
+        });
         let at = self.vertices.len() - 1;
         self.stack.push(at);
         at
@@ -83,7 +93,10 @@ impl AuthState {
         let at = self.vertex_of(account);
         if !self.vertices[at].authorized {
             // The queue isn't set up for removing arbitrary items
-            check(!self.vertices[at].queued, "addRoot should be called after setAuthorized");
+            check(
+                !self.vertices[at].queued,
+                "addRoot should be called after setAuthorized",
+            );
             self.set_authorized(at);
         }
     }
@@ -101,7 +114,10 @@ impl AuthState {
     }
 
     fn set_authorized(&mut self, at: usize) {
-        check(!self.vertices[at].authorized, "Internal error: cannot set authorized again");
+        check(
+            !self.vertices[at].authorized,
+            "Internal error: cannot set authorized again",
+        );
         self.vertices[at].authorized = true;
         // Add parents to the stack, as their results might have changed
         for i in 0..self.vertices[at].parents.len() {
@@ -153,7 +169,8 @@ impl AuthState {
             self.vertices[at].queued = false;
             if self.vertices[at].refs > 0 {
                 if self.vertices[at].auth_service.value == 0 {
-                    self.vertices[at].auth_service = accounts().getAuthOf(self.vertices[at].account);
+                    self.vertices[at].auth_service =
+                        accounts().getAuthOf(self.vertices[at].account);
                     self.get_delegates(at);
                 }
                 self.check_auth(at);

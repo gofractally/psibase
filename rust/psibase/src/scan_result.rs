@@ -54,27 +54,86 @@ mod tests {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
     fn unhex(text: &str) -> Vec<u8> {
-        (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
     }
     /// `len` bytes that differ from place to place and from row to row.
     fn bytes(seed: u8, len: usize) -> Vec<u8> {
-        (0..len).map(|i| seed.wrapping_add(i as u8).wrapping_mul(31)).collect()
+        (0..len)
+            .map(|i| seed.wrapping_add(i as u8).wrapping_mul(31))
+            .collect()
     }
 
     /// name, more, need, maxValue, rows (key, the value's true size).
     fn cases() -> Vec<(&'static str, bool, u32, u32, Vec<(Vec<u8>, usize)>)> {
-        let full = |n: usize| (0..n).map(|i| (bytes(i as u8, MAX_SCAN_KEY), i)).collect::<Vec<_>>();
+        let full = |n: usize| {
+            (0..n)
+                .map(|i| (bytes(i as u8, MAX_SCAN_KEY), i))
+                .collect::<Vec<_>>()
+        };
         vec![
             ("no rows: the 17 bytes", false, 0, 0, vec![]),
             ("no rows, a row did not fit", true, 30, 100, vec![]),
-            ("one row with the empty key, keys only", false, 0, 0, vec![(vec![], 5)]),
-            ("one row with the empty key and the empty value", false, 0, 100, vec![(vec![], 0)]),
+            (
+                "one row with the empty key, keys only",
+                false,
+                0,
+                0,
+                vec![(vec![], 5)],
+            ),
+            (
+                "one row with the empty key and the empty value",
+                false,
+                0,
+                100,
+                vec![(vec![], 0)],
+            ),
             ("one row", false, 0, 100, vec![(b"key".to_vec(), 7)]),
-            ("a value that is cut", true, 0, 4, vec![(b"a".to_vec(), 70_000), (b"b".to_vec(), 3)]),
-            ("rows, keys only: no element in values", true, 0, 0, vec![(b"a".to_vec(), 1), (b"bb".to_vec(), 0), (b"ccc".to_vec(), 300)]),
-            ("the same rows with values", true, 359, 1000, vec![(b"a".to_vec(), 1), (b"bb".to_vec(), 0), (b"ccc".to_vec(), 300)]),
-            ("64 rows of the longest key, keys only", true, 0, 0, full(64)),
-            ("64 rows of the longest key with values", false, 0, 64, full(64)),
+            (
+                "a value that is cut",
+                true,
+                0,
+                4,
+                vec![(b"a".to_vec(), 70_000), (b"b".to_vec(), 3)],
+            ),
+            (
+                "rows, keys only: no element in values",
+                true,
+                0,
+                0,
+                vec![
+                    (b"a".to_vec(), 1),
+                    (b"bb".to_vec(), 0),
+                    (b"ccc".to_vec(), 300),
+                ],
+            ),
+            (
+                "the same rows with values",
+                true,
+                359,
+                1000,
+                vec![
+                    (b"a".to_vec(), 1),
+                    (b"bb".to_vec(), 0),
+                    (b"ccc".to_vec(), 300),
+                ],
+            ),
+            (
+                "64 rows of the longest key, keys only",
+                true,
+                0,
+                0,
+                full(64),
+            ),
+            (
+                "64 rows of the longest key with values",
+                false,
+                0,
+                64,
+                full(64),
+            ),
         ]
     }
 
@@ -87,14 +146,20 @@ mod tests {
                 } else {
                     rows.iter()
                         .enumerate()
-                        .map(|(i, (_, size))| bytes(0x80 + i as u8, (*size).min(max_value as usize)))
+                        .map(|(i, (_, size))| {
+                            bytes(0x80 + i as u8, (*size).min(max_value as usize))
+                        })
                         .collect()
                 };
                 let result = ScanResult {
                     more,
                     need,
                     value_sizes: BoundedList(rows.iter().map(|(_, size)| *size as u32).collect()),
-                    keys: BoundedList(rows.iter().map(|(key, _)| BoundedList(key.clone())).collect()),
+                    keys: BoundedList(
+                        rows.iter()
+                            .map(|(key, _)| BoundedList(key.clone()))
+                            .collect(),
+                    ),
                     values: BoundedList(values.iter().cloned().map(BoundedList).collect()),
                 };
                 let packed = psio::to_pssz(&result);
@@ -103,11 +168,18 @@ mod tests {
                     + rows
                         .iter()
                         .map(|(key, size)| {
-                            scan_row_size(key.len(), (max_value != 0).then(|| (*size).min(max_value as usize)))
+                            scan_row_size(
+                                key.len(),
+                                (max_value != 0).then(|| (*size).min(max_value as usize)),
+                            )
                         })
                         .sum::<usize>();
                 assert_eq!(packed.len(), stated, "{name}");
-                assert_eq!(psio::from_pssz::<ScanResult>(&packed).expect(name), result, "{name}");
+                assert_eq!(
+                    psio::from_pssz::<ScanResult>(&packed).expect(name),
+                    result,
+                    "{name}"
+                );
                 json!({
                     "name": name,
                     "maxValue": max_value,
@@ -133,15 +205,20 @@ mod tests {
         if std::env::var_os("PSIBASE_WRITE_VECTORS").is_some() {
             std::fs::write(PATH, serde_json::to_string_pretty(&made).unwrap() + "\n").unwrap();
         }
-        let file: Value = serde_json::from_str(&std::fs::read_to_string(PATH).expect(PATH)).unwrap();
+        let file: Value =
+            serde_json::from_str(&std::fs::read_to_string(PATH).expect(PATH)).unwrap();
         assert_eq!(file, made, "the file is not what this test makes");
         // And from the file alone: the bytes unpack to the members
         for case in file["cases"].as_array().unwrap() {
-            let result: ScanResult = psio::from_pssz(&unhex(case["packed"].as_str().unwrap())).unwrap();
+            let result: ScanResult =
+                psio::from_pssz(&unhex(case["packed"].as_str().unwrap())).unwrap();
             assert_eq!(result.more, case["more"].as_bool().unwrap());
             assert_eq!(result.need as u64, case["need"].as_u64().unwrap());
             assert_eq!(result.keys.0.len(), case["keys"].as_array().unwrap().len());
-            assert_eq!(result.values.0.len(), case["values"].as_array().unwrap().len());
+            assert_eq!(
+                result.values.0.len(),
+                case["values"].as_array().unwrap().len()
+            );
         }
     }
 

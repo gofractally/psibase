@@ -28,8 +28,8 @@
 //! there is more.
 
 use crate::events::Event;
-use crate::name::TokenName;
 use crate::ledger::{claimable, held_key, mine_key, Addr, LedgerRead, Row, RowKey, Slice};
+use crate::name::TokenName;
 use crate::wire::{Reader, Writer};
 use crate::{terms, Account, Amount, Hash, State, Tid};
 use std::collections::{BTreeMap, BTreeSet};
@@ -151,22 +151,48 @@ pub fn snapshot<L: LedgerRead>(l: &L, me: Account, block: u32, watched: &BTreeSe
 }
 
 /// [`snapshot`] with a page of `limit` rows.
-pub fn snapshot_first<L: LedgerRead>(l: &L, me: Account, block: u32, watched: &BTreeSet<Tid>, limit: usize) -> View {
-    read(l, me, block, watched, &Slice::first(limit), &Slice::first(limit))
+pub fn snapshot_first<L: LedgerRead>(
+    l: &L,
+    me: Account,
+    block: u32,
+    watched: &BTreeSet<Tid>,
+    limit: usize,
+) -> View {
+    read(
+        l,
+        me,
+        block,
+        watched,
+        &Slice::first(limit),
+        &Slice::first(limit),
+    )
 }
 
 /// The view that reaches as far as `reach` says, read whole as of `block`:
 /// what a view that was started earlier and has taken every event since
 /// must be equal to. For checking a view; a list that `reach` says is
 /// held whole is read whole.
-pub fn snapshot_within<L: LedgerRead>(l: &L, me: Account, block: u32, watched: &BTreeSet<Tid>, reach: &Reach) -> View {
+pub fn snapshot_within<L: LedgerRead>(
+    l: &L,
+    me: Account,
+    block: u32,
+    watched: &BTreeSet<Tid>,
+    reach: &Reach,
+) -> View {
     fn through<K: Copy>(end: &Option<K>) -> Slice<K> {
         match end {
             Some(key) => Slice::through(*key, usize::MAX),
             None => Slice::first(usize::MAX),
         }
     }
-    let mut view = read(l, me, block, watched, &through(&reach.mine), &through(&reach.held));
+    let mut view = read(
+        l,
+        me,
+        block,
+        watched,
+        &through(&reach.mine),
+        &through(&reach.held),
+    );
     view.reach = *reach;
     view
 }
@@ -179,7 +205,13 @@ fn read<L: LedgerRead>(
     mine: &Slice<RowKey>,
     held: &Slice<RowKey>,
 ) -> View {
-    let mut view = View { me, block, since: block, watched: watched.clone(), ..View::default() };
+    let mut view = View {
+        me,
+        block,
+        since: block,
+        watched: watched.clone(),
+        ..View::default()
+    };
     if me != 0 {
         // A list that has more than was read is held through its last
         // row's key; one that was read to its end is held whole.
@@ -193,12 +225,14 @@ fn read<L: LedgerRead>(
         let rows = l.mine(me, mine);
         view.reach.mine = end(&rows);
         for ((token, trustee, kind, tag), row) in rows.rows {
-            view.rows.insert((token, Addr::tagged(trustee, me, kind, tag)), row);
+            view.rows
+                .insert((token, Addr::tagged(trustee, me, kind, tag)), row);
         }
         let rows = l.held_by(me, held);
         view.reach.held = end(&rows);
         for ((token, beneficiary, kind, tag), row) in rows.rows {
-            view.rows.insert((token, Addr::tagged(me, beneficiary, kind, tag)), row);
+            view.rows
+                .insert((token, Addr::tagged(me, beneficiary, kind, tag)), row);
         }
     }
     for id in view.mentioned() {
@@ -225,7 +259,10 @@ impl View {
     /// Tokens the view mentions and does not hold: to be read, as of the
     /// view's block, and given to [`View::supply_token`].
     pub fn missing_tokens(&self) -> Vec<Tid> {
-        self.mentioned().into_iter().filter(|id| !self.tokens.contains_key(id)).collect()
+        self.mentioned()
+            .into_iter()
+            .filter(|id| !self.tokens.contains_key(id))
+            .collect()
     }
 
     pub fn supply_token(&mut self, id: Tid, info: TokenInfo) {
@@ -251,7 +288,10 @@ impl View {
     pub fn holding(&self, token: Tid) -> Holding {
         let me = self.me;
         let mut h = Holding::default();
-        for ((_, addr), row) in self.rows.range((token, Addr::tagged(0, 0, 0, 0))..=(token, Addr::tagged(u64::MAX, u64::MAX, u8::MAX, u128::MAX))) {
+        for ((_, addr), row) in self.rows.range(
+            (token, Addr::tagged(0, 0, 0, 0))
+                ..=(token, Addr::tagged(u64::MAX, u64::MAX, u8::MAX, u128::MAX)),
+        ) {
             if addr.is_own() {
                 h.own = row.amount;
                 h.state = State::of(row.terms);
@@ -270,7 +310,10 @@ impl View {
     /// The reader's figures for every token it has a row of.
     pub fn holdings(&self) -> BTreeMap<Tid, Holding> {
         let tokens: BTreeSet<Tid> = self.rows.keys().map(|key| key.0).collect();
-        tokens.into_iter().map(|token| (token, self.holding(token))).collect()
+        tokens
+            .into_iter()
+            .map(|token| (token, self.holding(token)))
+            .collect()
     }
 
     /// The rows that are not the reader's own balances.
@@ -315,7 +358,15 @@ impl View {
         if !self.holds(token, addr) {
             return;
         }
-        let opens = if addr.is_own() { Row::own() } else { Row { amount: 0, terms, orders: 0 } };
+        let opens = if addr.is_own() {
+            Row::own()
+        } else {
+            Row {
+                amount: 0,
+                terms,
+                orders: 0,
+            }
+        };
         self.rows.entry((token, *addr)).or_insert(opens).amount += amount;
     }
 
@@ -372,13 +423,20 @@ impl View {
             // (A token's totals are not part of this view: they change
             // with every transfer and no event says each change. They
             // are read when they are shown.)
-            Event::TokenCreated { .. } | Event::OfferSet { .. } | Event::HolderSet { .. } | Event::DayClosed { .. } => {}
+            Event::TokenCreated { .. }
+            | Event::OfferSet { .. }
+            | Event::HolderSet { .. }
+            | Event::DayClosed { .. } => {}
             Event::TokenFlagsSet { token, flags } => {
                 if let Some(t) = self.tokens.get_mut(token) {
                     t.flags = *flags;
                 }
             }
-            Event::Supply { token, issued, retired } => {
+            Event::Supply {
+                token,
+                issued,
+                retired,
+            } => {
                 if let Some(t) = self.tokens.get_mut(token) {
                     t.issued = *issued;
                     t.retired = *retired;
@@ -404,7 +462,11 @@ impl View {
                     t.name = Some(*name);
                 }
             }
-            Event::ProxiesSet { token, proxies, may_proxy } => {
+            Event::ProxiesSet {
+                token,
+                proxies,
+                may_proxy,
+            } => {
                 if let Some(t) = self.tokens.get_mut(token) {
                     t.proxies = *proxies;
                     t.may_proxy = *may_proxy;
@@ -423,7 +485,15 @@ impl View {
             Event::TokenRemoved { token } => {
                 self.tokens.remove(token);
             }
-            Event::Transferred { token, from, to, to_terms, amount, flags, .. } => {
+            Event::Transferred {
+                token,
+                from,
+                to,
+                to_terms,
+                amount,
+                flags,
+                ..
+            } => {
                 // (The issuer's own account of a movement in its own
                 // books: an entry of history, and no row of this service.)
                 if flags & crate::flag::BY_ISSUER == 0 {
@@ -434,7 +504,11 @@ impl View {
                     self.moves = self.moves.wrapping_add(1);
                 }
             }
-            Event::StateSet { account, token, state } => {
+            Event::StateSet {
+                account,
+                token,
+                state,
+            } => {
                 if *account == me {
                     self.change(*token, &Addr::own(me), Some(Row::own()), |row| {
                         row.terms = row.terms & !terms::ARRIVAL | state.bits()
@@ -447,9 +521,22 @@ impl View {
                     self.change(*token, &Addr::own(me), Some(Row::own()), |_| {});
                 }
             }
-            Event::OrdersSet { token, addr, terms, orders } => {
+            Event::OrdersSet {
+                token,
+                addr,
+                terms,
+                orders,
+            } => {
                 // (The row may have been opened by this act.)
-                let absent = if addr.is_own() { Row::own() } else { Row { amount: 0, terms: *terms, orders: 0 } };
+                let absent = if addr.is_own() {
+                    Row::own()
+                } else {
+                    Row {
+                        amount: 0,
+                        terms: *terms,
+                        orders: 0,
+                    }
+                };
                 self.change(*token, addr, Some(absent), |row| row.orders = *orders);
             }
         }
@@ -462,16 +549,27 @@ impl View {
 impl View {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::new();
-        w.u8(12).u64(self.me).u32(self.block).u32(self.since).u32(self.moves);
+        w.u8(12)
+            .u64(self.me)
+            .u32(self.block)
+            .u32(self.since)
+            .u32(self.moves);
         for end in [self.reach.mine, self.reach.held] {
             match end {
-                Some((token, account, kind, tag)) => w.u8(1).u32(token).u64(account).u8(kind).u128(tag),
+                Some((token, account, kind, tag)) => {
+                    w.u8(1).u32(token).u64(account).u8(kind).u128(tag)
+                }
                 None => w.u8(0),
             };
         }
         w.u32(self.tokens.len() as u32);
         for (id, t) in &self.tokens {
-            w.u32(*id).u8(t.precision).u8(t.flags).u8(t.proxies).u8(t.may_proxy).u32(t.cancelled);
+            w.u32(*id)
+                .u8(t.precision)
+                .u8(t.flags)
+                .u8(t.proxies)
+                .u8(t.may_proxy)
+                .u32(t.cancelled);
             w.u64(t.issuer).u64(t.issued).u64(t.retired);
             w.u64(t.max_issued);
             match &t.icon {
@@ -488,7 +586,11 @@ impl View {
         }
         w.u32(self.rows.len() as u32);
         for ((token, a), row) in &self.rows {
-            w.u32(*token).u64(a.trustee).u64(a.beneficiary).u8(a.kind).u128(a.tag);
+            w.u32(*token)
+                .u64(a.trustee)
+                .u64(a.beneficiary)
+                .u8(a.kind)
+                .u128(a.tag);
             w.u64(row.amount).u8(row.terms).u8(row.orders);
         }
         w.0
@@ -499,8 +601,13 @@ impl View {
         if r.u8()? != 12 {
             return None;
         }
-        let mut v =
-            View { me: r.u64()?, block: r.u32()?, since: r.u32()?, moves: r.u32()?, ..View::default() };
+        let mut v = View {
+            me: r.u64()?,
+            block: r.u32()?,
+            since: r.u32()?,
+            moves: r.u32()?,
+            ..View::default()
+        };
         // For each list: 0, held whole; 1 and a key, held through it.
         fn end(r: &mut Reader<'_>) -> Option<Option<RowKey>> {
             match r.u8()? {
@@ -541,8 +648,17 @@ impl View {
         }
         for _ in 0..r.u32()? {
             let token = r.u32()?;
-            let addr = Addr { trustee: r.u64()?, beneficiary: r.u64()?, kind: r.u8()?, tag: r.u128()? };
-            let row = Row { amount: r.u64()?, terms: r.u8()?, orders: r.u8()? };
+            let addr = Addr {
+                trustee: r.u64()?,
+                beneficiary: r.u64()?,
+                kind: r.u8()?,
+                tag: r.u128()?,
+            };
+            let row = Row {
+                amount: r.u64()?,
+                terms: r.u8()?,
+                orders: r.u8()?,
+            };
             v.rows.insert((token, addr), row);
         }
         r.end()?;

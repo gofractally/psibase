@@ -230,27 +230,42 @@ fn read_ipv6(cursor: &mut Cursor<'_>) -> Option<IPV6Address> {
 }
 
 pub(crate) fn parse_address(text: &str) -> Option<IPAddress> {
-    let mut cursor = Cursor { text: text.as_bytes(), pos: 0 };
+    let mut cursor = Cursor {
+        text: text.as_bytes(),
+        pos: 0,
+    };
     if let Some(bytes) = read_ipv4(&mut cursor).filter(|_| cursor.at_end()) {
         return Some(IPAddress::IPV4Address(IPV4Address { bytes }));
     }
-    let mut cursor = Cursor { text: text.as_bytes(), pos: 0 };
+    let mut cursor = Cursor {
+        text: text.as_bytes(),
+        pos: 0,
+    };
     let address = read_ipv6(&mut cursor)?;
     cursor.at_end().then_some(IPAddress::IPV6Address(address))
 }
 
 fn parse_ipv4_endpoint(text: &str) -> Option<IPV4Endpoint> {
-    let mut cursor = Cursor { text: text.as_bytes(), pos: 0 };
+    let mut cursor = Cursor {
+        text: text.as_bytes(),
+        pos: 0,
+    };
     let bytes = read_ipv4(&mut cursor)?;
     if !cursor.eat(b':') {
         return None;
     }
     let port = cursor.number(10, 0xffff)? as u16;
-    cursor.at_end().then_some(IPV4Endpoint { address: IPV4Address { bytes }, port })
+    cursor.at_end().then_some(IPV4Endpoint {
+        address: IPV4Address { bytes },
+        port,
+    })
 }
 
 fn parse_ipv6_endpoint(text: &str) -> Option<IPV6Endpoint> {
-    let mut cursor = Cursor { text: text.as_bytes(), pos: 0 };
+    let mut cursor = Cursor {
+        text: text.as_bytes(),
+        pos: 0,
+    };
     if !cursor.eat(b'[') {
         return None;
     }

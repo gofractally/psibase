@@ -39,7 +39,11 @@ pub const ACTION_AT: usize = 1024;
 /// A packed action without data, and where its sender, service and method
 /// are in it.
 fn packed_action() -> (Vec<u8>, [usize; 3]) {
-    let marks = [0x0123_4567_89ab_cdefu64, 0x1122_3344_5566_7788, 0x99aa_bbcc_ddee_ff00];
+    let marks = [
+        0x0123_4567_89ab_cdefu64,
+        0x1122_3344_5566_7788,
+        0x99aa_bbcc_ddee_ff00,
+    ];
     let action = |data: &[u8]| {
         psio::to_pssz(&Action {
             sender: AccountNumber::new(marks[0]),
@@ -52,9 +56,14 @@ fn packed_action() -> (Vec<u8>, [usize; 3]) {
     // (the data is the last thing of a packed action, and nothing before
     // it depends on its size)
     let with = action(b"the data");
-    assert!(with.starts_with(&empty) && with.ends_with(b"the data") && with.len() == empty.len() + 8);
+    assert!(
+        with.starts_with(&empty) && with.ends_with(b"the data") && with.len() == empty.len() + 8
+    );
     let at = marks.map(|mark| {
-        empty.windows(8).position(|window| window == mark.to_le_bytes()).expect("in the packed action")
+        empty
+            .windows(8)
+            .position(|window| window == mark.to_le_bytes())
+            .expect("in the packed action")
     });
     (empty, at)
 }
@@ -103,7 +112,11 @@ pub fn own() -> String {
     let prefix = [0xa1u8, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8];
     let action = psibase::services::db::Wrapper::pack().open(DbId::Service, prefix.to_vec(), 3);
     let args: &[u8] = &action.rawData;
-    let prefix_at = AT + args.windows(8).position(|window| window == prefix).expect("in the arguments");
+    let prefix_at = AT
+        + args
+            .windows(8)
+            .position(|window| window == prefix)
+            .expect("in the arguments");
     let (bytes, len) = escaped(args);
     let key: String = (0..8)
         .map(|i| {
@@ -138,14 +151,21 @@ pub fn own() -> String {
 /// [`entry`] with it if the module defines `$called`.
 pub fn assemble(text: String) -> Vec<u8> {
     let at = text.find("(memory (export \"memory\")").expect("a memory");
-    let entry = if text.contains("(func $called ") { entry() } else { String::new() };
+    let entry = if text.contains("(func $called ") {
+        entry()
+    } else {
+        String::new()
+    };
     wat::parse_str(format!("{}{}{}{}", &text[..at], own(), entry, &text[at..]))
         .unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// Bytes as the text of a data segment, and how many.
 pub fn escaped(bytes: &[u8]) -> (String, usize) {
-    (bytes.iter().map(|byte| format!("\\{byte:02x}")).collect(), bytes.len())
+    (
+        bytes.iter().map(|byte| format!("\\{byte:02x}")).collect(),
+        bytes.len(),
+    )
 }
 
 /// The key of a service's row in an `events` database: the service's
@@ -331,9 +351,14 @@ pub const SHA256_IMPORT: &str = r#"(import "env" "sha256" (func $sha256 (param i
 /// the digest written at `out`, and fails by a trap if it is not
 /// `expected`.
 pub fn sha256_check(ptr: u32, len: u32, out: u32, expected: &[u8; 32]) -> String {
-    let mut text = format!("(call $sha256 (i32.const {ptr}) (i32.const {len}) (i32.const {out}))\n");
+    let mut text =
+        format!("(call $sha256 (i32.const {ptr}) (i32.const {len}) (i32.const {out}))\n");
     for i in 0..4u32 {
-        let word = i64::from_le_bytes(expected[8 * i as usize..8 * i as usize + 8].try_into().unwrap());
+        let word = i64::from_le_bytes(
+            expected[8 * i as usize..8 * i as usize + 8]
+                .try_into()
+                .unwrap(),
+        );
         text += &format!(
             "(if (i64.ne (i64.load align=1 (i32.const {})) (i64.const {word})) (then unreachable))\n",
             out + 8 * i

@@ -77,19 +77,33 @@ fn native_candles_hour_day_events_and_five_current_rows_survive_many_days(
     };
     let time = |edge: &Value| digits(&edge["node"]["time"]).parse::<u64>().unwrap();
     for interval in [3600, 86400] {
-        let page = bars(&format!("market:{}, interval:{interval}, first:20", f.market));
+        let page = bars(&format!(
+            "market:{}, interval:{interval}, first:20",
+            f.market
+        ));
         let rows = page["edges"].as_array().unwrap();
         assert_eq!(
             rows.len(),
             7,
             "must emit only actual execution buckets, not empty time bars"
         );
-        assert_eq!(rows.iter().filter(|c| c["node"]["complete"] == true).count(), 6);
+        assert_eq!(
+            rows.iter()
+                .filter(|c| c["node"]["complete"] == true)
+                .count(),
+            6
+        );
         assert!(rows.windows(2).all(|w| time(&w[0]) > time(&w[1])));
-        let first = bars(&format!("market:{}, interval:{interval}, first:2", f.market));
+        let first = bars(&format!(
+            "market:{}, interval:{interval}, first:2",
+            f.market
+        ));
         assert_eq!(first["pageInfo"]["hasNextPage"], true);
         let cursor = first["pageInfo"]["endCursor"].as_str().unwrap();
-        let second = bars(&format!("market:{}, interval:{interval}, first:2, after:\"{cursor}\"", f.market));
+        let second = bars(&format!(
+            "market:{}, interval:{interval}, first:2, after:\"{cursor}\"",
+            f.market
+        ));
         let older = second["edges"].as_array().unwrap();
         assert!(!older.is_empty());
         assert!(older.iter().all(|c| c["node"]["complete"] == true));

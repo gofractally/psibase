@@ -78,7 +78,11 @@ impl Progress {
             head: status.head_num,
             irreversible: status.irreversible_num,
             peers: status.ready_peers,
-            head_time: if status.head_num == 0 { 0 } else { head.time.ticks() / 1_000_000 },
+            head_time: if status.head_num == 0 {
+                0
+            } else {
+                head.time.ticks() / 1_000_000
+            },
         }
     }
 
@@ -137,7 +141,11 @@ pub fn installation(config: &NodeConfig) -> Result<PathBuf, String> {
         return Ok(prefix.clone());
     }
     if has_embedded_installation() {
-        let beside = config.database.parent().unwrap_or(Path::new(".")).join("installation");
+        let beside = config
+            .database
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join("installation");
         return write_embedded(&beside);
     }
     let env = Environment::of_process().map_err(|e| e.to_string())?;
@@ -146,7 +154,11 @@ pub fn installation(config: &NodeConfig) -> Result<PathBuf, String> {
 
 /// The node's unix socket: `<data>/socket`.
 pub fn admin_socket(config: &NodeConfig) -> PathBuf {
-    config.database.parent().unwrap_or(Path::new(".")).join("socket")
+    config
+        .database
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("socket")
 }
 
 /// A node that listens on a TCP address is administered with a passkey,
@@ -161,14 +173,25 @@ fn admin_enrolment_password(config: &NodeConfig) -> Result<(), String> {
     if std::env::var_os(VARIABLE).is_some_and(|v| !v.is_empty()) {
         return Ok(());
     }
-    let path = config.database.parent().unwrap_or(Path::new(".")).join("admin-enroll-password");
+    let path = config
+        .database
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("admin-enroll-password");
     let password = match std::fs::read_to_string(&path) {
         Ok(kept) if kept.trim().len() >= 16 => kept.trim().to_string(),
         _ => {
             use rand_core::RngCore;
             let mut bytes = [0u8; 15];
             rand_core::OsRng.fill_bytes(&mut bytes);
-            let made: String = bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().chunks(5).map(|c| c.concat()).collect::<Vec<_>>().join("-");
+            let made: String = bytes
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<Vec<_>>()
+                .chunks(5)
+                .map(|c| c.concat())
+                .collect::<Vec<_>>()
+                .join("-");
             use std::io::Write;
             use std::os::unix::fs::OpenOptionsExt;
             let mut file = std::fs::OpenOptions::new()
@@ -252,14 +275,19 @@ fn run(config: &NodeConfig, tell: Box<dyn Fn(NodeEvent) + Send>) -> Result<i32, 
     let identity = match config.tls_port {
         Some(_) => {
             let place = config.database.parent().unwrap_or(&config.database);
-            Some(crate::tls::identity(place, config.name.as_deref().unwrap_or(&config.host))?)
+            Some(crate::tls::identity(
+                place,
+                config.name.as_deref().unwrap_or(&config.host),
+            )?)
         }
         None => None,
     };
     let options = match options::parse(&node_arguments(config, identity.as_ref()), &env) {
         Outcome::Run(options) => options,
         Outcome::Error(message) => return Err(message),
-        Outcome::Help | Outcome::Version => return Err("--help and --version are not options of the node here".to_string()),
+        Outcome::Help | Outcome::Version => {
+            return Err("--help and --version are not options of the node here".to_string())
+        }
     };
     let startup = psinode::startup::prepare(&options, &env.current_dir, None, None)?;
     psinode::logging::configure(&startup.config.host.loggers, &startup.root).map_err(|e| e.0)?;
@@ -275,7 +303,14 @@ fn run(config: &NodeConfig, tell: Box<dyn Fn(NodeEvent) + Send>) -> Result<i32, 
         forward_to_producers: crate::forward::to_peers(&config.peers),
     };
     let subsystems: Vec<Box<dyn Subsystem>> = vec![Box::new(Link(tell))];
-    let result = psinode::run::run_embedded(&options, &startup, &settings, &env.config_template_path(), subsystems, embedding);
+    let result = psinode::run::run_embedded(
+        &options,
+        &startup,
+        &settings,
+        &env.config_template_path(),
+        subsystems,
+        embedding,
+    );
     if let Err(message) = &result {
         log::error!(target: "psinode", "{message}");
     }
@@ -290,10 +325,12 @@ pub fn spawn<F>(config: NodeConfig, tell: F) -> std::io::Result<std::thread::Joi
 where
     F: Fn(NodeEvent) + Send + Clone + 'static,
 {
-    std::thread::Builder::new().name("psibrowser-node".to_string()).spawn(move || {
-        let result = run(&config, Box::new(tell.clone()));
-        tell(NodeEvent::Ended(result));
-    })
+    std::thread::Builder::new()
+        .name("psibrowser-node".to_string())
+        .spawn(move || {
+            let result = run(&config, Box::new(tell.clone()));
+            tell(NodeEvent::Ended(result));
+        })
 }
 
 /// Asks the node to stop, as SIGTERM asks `psinode`. The node's loop has
@@ -308,5 +345,7 @@ pub fn request_stop() {
 
 /// A free loopback port (a moment ago).
 pub fn free_port() -> std::io::Result<u16> {
-    Ok(std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port())
+    Ok(std::net::TcpListener::bind(("127.0.0.1", 0))?
+        .local_addr()?
+        .port())
 }

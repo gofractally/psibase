@@ -76,7 +76,10 @@ impl From<String> for Text {
 
 impl From<&str> for Text {
     fn from(text: &str) -> Text {
-        Text { text: text.to_string(), cause: None }
+        Text {
+            text: text.to_string(),
+            cause: None,
+        }
     }
 }
 
@@ -126,7 +129,12 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// `cause` is the trace's: 0 for a service's abort, otherwise the node's
 /// code; `text` the failure's words.
 pub fn serve_refusal(cause: u32, text: String) -> Vec<u8> {
-    let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
     let refusal = psibase::PushRefusal {
         cause: if cause == 0 { "service" } else { "node" }.to_string(),
         error: psibase::PushRefusalError {
@@ -134,7 +142,11 @@ pub fn serve_refusal(cause: u32, text: String) -> Vec<u8> {
             action_index: None,
             service: None,
             method: None,
-            bytes: if cause == 0 { hex(text.as_bytes()) } else { hex(&cause.to_le_bytes()) },
+            bytes: if cause == 0 {
+                hex(text.as_bytes())
+            } else {
+                hex(&cause.to_le_bytes())
+            },
         },
         text,
     };
@@ -161,7 +173,10 @@ impl Error {
     }
     /// A failure with the node's cause for it.
     pub fn caused(cause: Cause, text: impl Into<String>) -> Error {
-        Error::Other(Text { text: text.into(), cause: Some(cause) })
+        Error::Other(Text {
+            text: text.into(),
+            cause: Some(cause),
+        })
     }
     /// The node's cause code for this failure, if it has one: `None` for a
     /// transaction that was put off, and for a failure whose place gave
@@ -195,9 +210,7 @@ impl fmt::Display for Error {
             Error::Deferred(text)
             | Error::StorageFull(text)
             | Error::Storage(text)
-            | Error::Engine(text) => {
-                f.write_str(text)
-            }
+            | Error::Engine(text) => f.write_str(text),
         }
     }
 }
@@ -225,7 +238,9 @@ pub fn check_as(condition: bool, cause: Cause, message: &str) -> Result<()> {
 impl From<crate::db::Error> for Error {
     fn from(e: crate::db::Error) -> Error {
         match &e {
-            crate::db::Error::Storage(storage) if storage.is_storage_full() => Error::StorageFull(e.to_string()),
+            crate::db::Error::Storage(storage) if storage.is_storage_full() => {
+                Error::StorageFull(e.to_string())
+            }
             // Whatever else the store itself reports is the store's
             crate::db::Error::Storage(_) => Error::Storage(e.to_string()),
             // A refusal of what was asked (a key that may not be
@@ -265,13 +280,16 @@ impl From<CallError> for Error {
             },
             // A trap is what the code did. So is an export that is
             // missing.
-            CallError::Trap { kind: psizam::engine::TrapKind::StackOverflow, .. } => {
-                Error::caused(Cause::Stack, e_text)
-            }
+            CallError::Trap {
+                kind: psizam::engine::TrapKind::StackOverflow,
+                ..
+            } => Error::caused(Cause::Stack, e_text),
             CallError::Trap { .. } => Error::caused(Cause::Trap, e_text),
             CallError::NoExport(_) => Error::caused(Cause::Code, e_text),
             // What is left is the engine's own.
-            other @ (CallError::Instantiation(_) | CallError::Engine(_)) => Error::Engine(other.to_string()),
+            other @ (CallError::Instantiation(_) | CallError::Engine(_)) => {
+                Error::Engine(other.to_string())
+            }
         }
     }
 }

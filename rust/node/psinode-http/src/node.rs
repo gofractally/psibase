@@ -273,17 +273,34 @@ impl psinode_native::socket::Socket for ProducersElsewhere {
     fn base(&self) -> &psinode_native::socket::SocketBase {
         &self.base
     }
-    fn send(self: Rc<Self>, _writer: &psinode_native::db::Writer, data: &[u8], flags: u32) -> psinode_native::Result<()> {
+    fn send(
+        self: Rc<Self>,
+        _writer: &psinode_native::db::Writer,
+        data: &[u8],
+        flags: u32,
+    ) -> psinode_native::Result<()> {
         // The message leaves this thread.
         self.shared
             .commit_run()
             .map_err(|e| psinode_native::Error::msg(e.to_string()))?;
         let data = data.to_vec();
         let posted = self.to_node.post(Box::new(move |node| {
-            match node.sockets.send(&node.writer, psibase::SocketRow::PRODUCER_MULTICAST, &data, flags, None) {
+            match node.sockets.send(
+                &node.writer,
+                psibase::SocketRow::PRODUCER_MULTICAST,
+                &data,
+                flags,
+                None,
+            ) {
                 Ok(0) => {}
-                Ok(errno) => node.log(Level::Warning, &format!("a message for the producers from another thread: errno {errno}")),
-                Err(e) => node.log(Level::Warning, &format!("a message for the producers from another thread: {e}")),
+                Ok(errno) => node.log(
+                    Level::Warning,
+                    &format!("a message for the producers from another thread: errno {errno}"),
+                ),
+                Err(e) => node.log(
+                    Level::Warning,
+                    &format!("a message for the producers from another thread: {e}"),
+                ),
             }
         }));
         if posted {
@@ -438,7 +455,8 @@ impl Node {
                 }),
                 run_queue: Some(Box::new(move || run_queue.set(true))),
                 validate_host_config: node.config.validate_host_config.clone().map(|validate| {
-                    Box::new(move |row: &[u8]| validate(row)) as psinode_native::db::ValidateHostConfig
+                    Box::new(move |row: &[u8]| validate(row))
+                        as psinode_native::db::ValidateHostConfig
                 }),
                 host_config: Some(Box::new(move || host_config.set(true))),
                 shutdown: Some(Box::new(move || shutdown.set(true))),
@@ -446,7 +464,9 @@ impl Node {
                 socket_open: Some(Box::new({
                     let node = node.this.clone();
                     move |args, add| match node.upgrade() {
-                        Some(node) => crate::send_request::send_request(&node, args, add).map(|()| None),
+                        Some(node) => {
+                            crate::send_request::send_request(&node, args, add).map(|()| None)
+                        }
                         None => Err(psinode_native::Error::msg("Shutting down")),
                     }
                 })),
@@ -646,7 +666,9 @@ impl Node {
                         ));
                     }
                     // The connection exists whatever becomes of this run.
-                    shared.commit_run().map_err(|e| psinode_native::Error::msg(e.to_string()))?;
+                    shared
+                        .commit_run()
+                        .map_err(|e| psinode_native::Error::msg(e.to_string()))?;
                     let (answer, opened) = mpsc::channel();
                     let args = args.to_vec();
                     let posted = to_node.post(Box::new(move |node| {
@@ -681,7 +703,10 @@ impl Node {
                     4 => Level::Error,
                     _ => Level::Critical,
                 };
-                let service = record.service.map(|s| format!("[{s}] ")).unwrap_or_default();
+                let service = record
+                    .service
+                    .map(|s| format!("[{s}] "))
+                    .unwrap_or_default();
                 node.log(level, &format!("{service}{}", record.message));
             }
         }));
@@ -808,7 +833,11 @@ impl Node {
     /// How a request that service thread `thread` gave to this thread is
     /// answered: through that thread's ring, to the connection `token`
     /// names. Dropped without a call, the connection is closed.
-    pub(crate) fn thread_reply(&self, thread: usize, token: u64) -> crate::handle_request::ReplySender {
+    pub(crate) fn thread_reply(
+        &self,
+        thread: usize,
+        token: u64,
+    ) -> crate::handle_request::ReplySender {
         struct Guard {
             ports: Option<Rc<Vec<crate::server::NodePort>>>,
             thread: usize,
@@ -826,7 +855,10 @@ impl Node {
                 // requests here (it counts them and takes a reply out
                 // before it counts one less), so it has room.
                 let pushed = port.to.push((self.token, outcome));
-                debug_assert!(pushed.is_ok(), "the reply ring of a service thread was full");
+                debug_assert!(
+                    pushed.is_ok(),
+                    "the reply ring of a service thread was full"
+                );
                 port.thread.waker.wake();
             }
         }
@@ -939,7 +971,8 @@ impl Node {
             };
             match serde_json::from_str::<serde_json::Value>(&row.args) {
                 Ok(args) if args.is_object() => {
-                    let flag = |name: &str| args.get(name).and_then(|v| v.as_bool()).unwrap_or(false);
+                    let flag =
+                        |name: &str| args.get(name).and_then(|v| v.as_bool()).unwrap_or(false);
                     let args = ShutdownArgs {
                         restart: args.get("restart").is_some_and(|v| !v.is_null()),
                         force: flag("force"),
@@ -980,7 +1013,10 @@ impl Node {
     /// many rows they gave back, and each worker's counters. `null`
     /// without workers.
     pub fn run_pool_json(&self) -> String {
-        self.run_pool.borrow().as_ref().map_or("null".to_string(), |pool| pool.json())
+        self.run_pool
+            .borrow()
+            .as_ref()
+            .map_or("null".to_string(), |pool| pool.json())
     }
 
     /// Rust only, for tests: (workers, rows with a worker).
@@ -1017,7 +1053,10 @@ impl Node {
                 // refuses, and never would leave this row, and the rows
                 // that were held while no worker was free, waiting for a
                 // notification that has nothing to do with them.
-                self.log(Level::Warning, &format!("run queue: run {} on a worker: {e}", done.id));
+                self.log(
+                    Level::Warning,
+                    &format!("run queue: run {} on a worker: {e}", done.id),
+                );
                 self.run_retry
                     .set(Some(std::time::Instant::now() + Duration::from_secs(1)));
             }
@@ -1036,18 +1075,25 @@ impl Node {
             }
             return polled;
         };
-        let taken = self
-            .run_queue
-            .take(&self.system, &self.writer, &|row| runs_on_a_worker(row) && !pool.has_idle())?;
+        let taken = self.run_queue.take(&self.system, &self.writer, &|row| {
+            runs_on_a_worker(row) && !pool.has_idle()
+        })?;
         match taken {
             Taken::Run(row) if runs_on_a_worker(&row) => {
                 let usage = psinode_native::run_queue::origin(&self.system, &row);
                 let id = row.id;
-                if !pool.dispatch(row, usage, self.run_queue.proof_timeout(), self.system.shared_database.head_version()) {
+                if !pool.dispatch(
+                    row,
+                    usage,
+                    self.run_queue.proof_timeout(),
+                    self.system.shared_database.head_version(),
+                ) {
                     // The pool has stopped (the node is ending): the row
                     // stays in the queue for the next start.
                     self.run_queue.release(id);
-                    return Ok(Polled::Idle { timer_at_micros: None });
+                    return Ok(Polled::Idle {
+                        timer_at_micros: None,
+                    });
                 }
                 Ok(Polled::Ran)
             }
@@ -1258,15 +1304,36 @@ impl Node {
         }
         self.foreign_done.set(self.foreign_done.get() + 1);
         match op {
-            Foreign::Send { fd, data, flags, head, .. } => {
+            Foreign::Send {
+                fd,
+                data,
+                flags,
+                head,
+                ..
+            } => {
                 let head_of = move || head;
-                match self.sockets.send(&self.writer, fd, &data, flags, Some(&head_of)) {
+                match self
+                    .sockets
+                    .send(&self.writer, fd, &data, flags, Some(&head_of))
+                {
                     Ok(0) => {}
-                    Ok(errno) => self.log(Level::Debug, &format!("socket {fd}: a send from another thread: errno {errno}")),
-                    Err(e) => self.log(Level::Debug, &format!("socket {fd}: a send from another thread: {e}")),
+                    Ok(errno) => self.log(
+                        Level::Debug,
+                        &format!("socket {fd}: a send from another thread: errno {errno}"),
+                    ),
+                    Err(e) => self.log(
+                        Level::Debug,
+                        &format!("socket {fd}: a send from another thread: {e}"),
+                    ),
                 }
             }
-            Foreign::Flags { fd, mask, value, message, .. } => {
+            Foreign::Flags {
+                fd,
+                mask,
+                value,
+                message,
+                ..
+            } => {
                 // As the context that made the change did it: under its
                 // lock, which is then released (with why it ended, if it
                 // failed): a socket that is to close closes now. The lock
@@ -1274,10 +1341,15 @@ impl Node {
                 // context opened the socket here.
                 use psinode_native::socket::socket_flags::LOCK_CLOSE;
                 let owner = self.parked.borrow_mut().remove(&fd).unwrap_or_default();
-                let errno = self.sockets.set_flags(fd, mask | LOCK_CLOSE, value | LOCK_CLOSE, &owner, None);
+                let errno =
+                    self.sockets
+                        .set_flags(fd, mask | LOCK_CLOSE, value | LOCK_CLOSE, &owner, None);
                 owner.close(&self.writer, &self.sockets, message.as_deref());
                 if errno != 0 {
-                    self.log(Level::Debug, &format!("socket {fd}: flags from another thread: errno {errno}"));
+                    self.log(
+                        Level::Debug,
+                        &format!("socket {fd}: flags from another thread: errno {errno}"),
+                    );
                 }
             }
         }
@@ -1302,7 +1374,8 @@ impl Node {
         }
         if self.run_queue_notified.get() || self.next_timer.get().is_some_and(|at| at <= now) {
             let wait = self.poll_run_queue();
-            self.next_timer.set(wait.map(|w| std::time::Instant::now() + w));
+            self.next_timer
+                .set(wait.map(|w| std::time::Instant::now() + w));
             self.drain_local();
             self.handle_changes();
         }
@@ -1430,7 +1503,9 @@ pub fn attach_block_thread(
         host_config: flag(DatabaseCallbacks::HOST_CONFIG_FLAG),
         shutdown: flag(DatabaseCallbacks::SHUTDOWN_FLAG),
         socket_open: Some(Box::new(|_, _| {
-            Err(psinode_native::Error::msg("socketOpen: not available in block execution"))
+            Err(psinode_native::Error::msg(
+                "socketOpen: not available in block execution",
+            ))
         })),
         ..DatabaseCallbacks::default()
     })));
@@ -1443,7 +1518,10 @@ pub fn attach_block_thread(
             4 => Level::Error,
             _ => Level::Critical,
         };
-        let service = record.service.map(|s| format!("[{s}] ")).unwrap_or_default();
+        let service = record
+            .service
+            .map(|s| format!("[{s}] "))
+            .unwrap_or_default();
         log(level, &format!("{service}{}", record.message));
     }));
     sockets

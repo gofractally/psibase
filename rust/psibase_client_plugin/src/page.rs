@@ -22,16 +22,30 @@ pub struct Page {
 
 impl Page {
     pub fn first(n: u32) -> Page {
-        Page { first: Some(n), ..Page::default() }
+        Page {
+            first: Some(n),
+            ..Page::default()
+        }
     }
     pub fn after(n: u32, cursor: impl Into<String>) -> Page {
-        Page { first: Some(n), after: Some(cursor.into()), ..Page::default() }
+        Page {
+            first: Some(n),
+            after: Some(cursor.into()),
+            ..Page::default()
+        }
     }
     pub fn last(n: u32) -> Page {
-        Page { last: Some(n), ..Page::default() }
+        Page {
+            last: Some(n),
+            ..Page::default()
+        }
     }
     pub fn before(n: u32, cursor: impl Into<String>) -> Page {
-        Page { last: Some(n), before: Some(cursor.into()), ..Page::default() }
+        Page {
+            last: Some(n),
+            before: Some(cursor.into()),
+            ..Page::default()
+        }
     }
     /// The size and direction asked for: `(n, true)` from the front,
     /// `(n, false)` from the back. Refuses a page with no size or with both.
@@ -40,7 +54,9 @@ impl Page {
             (Some(n), None) => Ok((n.min(MAX_PAGE) as usize, true)),
             (None, Some(n)) => Ok((n.min(MAX_PAGE) as usize, false)),
             (None, None) => Err(Error::new("a page needs a size: `first` or `last`")),
-            _ => Err(Error::new("a page is `first` (+ `after`) or `last` (+ `before`), not both")),
+            _ => Err(Error::new(
+                "a page is `first` (+ `after`) or `last` (+ `before`), not both",
+            )),
         }
     }
 }
@@ -72,7 +88,11 @@ pub struct Connection<T> {
 
 impl<T> Default for Connection<T> {
     fn default() -> Self {
-        Connection { edges: Vec::new(), page_info: PageInfo::default(), block: 0 }
+        Connection {
+            edges: Vec::new(),
+            page_info: PageInfo::default(),
+            block: 0,
+        }
     }
 }
 
@@ -80,7 +100,14 @@ impl<T> Connection<T> {
     /// The same page of something else.
     pub fn map<U>(self, mut f: impl FnMut(T) -> U) -> Connection<U> {
         Connection {
-            edges: self.edges.into_iter().map(|e| Edge { node: f(e.node), cursor: e.cursor }).collect(),
+            edges: self
+                .edges
+                .into_iter()
+                .map(|e| Edge {
+                    node: f(e.node),
+                    cursor: e.cursor,
+                })
+                .collect(),
             page_info: self.page_info,
             block: self.block,
         }
@@ -88,9 +115,16 @@ impl<T> Connection<T> {
     pub fn try_map<U>(self, mut f: impl FnMut(T) -> Result<U>) -> Result<Connection<U>> {
         let mut edges = Vec::with_capacity(self.edges.len());
         for e in self.edges {
-            edges.push(Edge { node: f(e.node)?, cursor: e.cursor });
+            edges.push(Edge {
+                node: f(e.node)?,
+                cursor: e.cursor,
+            });
         }
-        Ok(Connection { edges, page_info: self.page_info, block: self.block })
+        Ok(Connection {
+            edges,
+            page_info: self.page_info,
+            block: self.block,
+        })
     }
     pub fn nodes(&self) -> impl Iterator<Item = &T> {
         self.edges.iter().map(|e| &e.node)
@@ -133,8 +167,18 @@ pub fn page_of<V, T>(
     mut node: impl FnMut(&[u8], &V) -> T,
 ) -> Result<Connection<T>> {
     let (size, forward) = page.size()?;
-    let after = page.after.as_deref().filter(|c| !c.is_empty()).map(key_of).transpose()?;
-    let before = page.before.as_deref().filter(|c| !c.is_empty()).map(key_of).transpose()?;
+    let after = page
+        .after
+        .as_deref()
+        .filter(|c| !c.is_empty())
+        .map(key_of)
+        .transpose()?;
+    let before = page
+        .before
+        .as_deref()
+        .filter(|c| !c.is_empty())
+        .map(key_of)
+        .transpose()?;
     let low = after.clone().map_or(Bound::Unbounded, Bound::Excluded);
     let high = before.clone().map_or(Bound::Unbounded, Bound::Excluded);
     if let (Bound::Excluded(a), Bound::Excluded(b)) = (&low, &high) {
@@ -158,8 +202,13 @@ pub fn page_of<V, T>(
     // Rows outside the window the cursors cut.
     let below = after.map_or(false, |a| map.range::<Vec<u8>, _>(..=a).next().is_some());
     let above = before.map_or(false, |b| map.range::<Vec<u8>, _>(b..).next().is_some());
-    let edges: Vec<Edge<T>> =
-        rows.iter().map(|(k, v)| Edge { node: node(k, v), cursor: cursor_of(k) }).collect();
+    let edges: Vec<Edge<T>> = rows
+        .iter()
+        .map(|(k, v)| Edge {
+            node: node(k, v),
+            cursor: cursor_of(k),
+        })
+        .collect();
     Ok(Connection {
         page_info: PageInfo {
             has_next_page: if forward { more } else { above },
@@ -212,8 +261,15 @@ mod tests {
     fn a_page_has_a_size_and_a_cap() {
         let m = map(3);
         assert!(page_of(&m, &Page::default(), |_, v| *v).is_err());
-        let big: BTreeMap<Vec<u8>, u8> = (0..150u16).map(|i| (i.to_be_bytes().to_vec(), 0)).collect();
-        assert_eq!(page_of(&big, &Page::first(1000), |_, v| *v).unwrap().edges.len(), MAX_PAGE as usize);
+        let big: BTreeMap<Vec<u8>, u8> =
+            (0..150u16).map(|i| (i.to_be_bytes().to_vec(), 0)).collect();
+        assert_eq!(
+            page_of(&big, &Page::first(1000), |_, v| *v)
+                .unwrap()
+                .edges
+                .len(),
+            MAX_PAGE as usize
+        );
         assert!(page_of(&m, &Page::after(1, "zz"), |_, v| *v).is_err());
     }
 }

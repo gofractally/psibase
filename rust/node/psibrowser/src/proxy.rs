@@ -33,7 +33,10 @@ pub struct Route {
 }
 
 fn is_or_is_under(name: &str, parent: &str) -> bool {
-    name == parent || name.strip_suffix(parent).is_some_and(|rest| rest.ends_with('.') && rest.len() > 1)
+    name == parent
+        || name
+            .strip_suffix(parent)
+            .is_some_and(|rest| rest.ends_with('.') && rest.len() > 1)
 }
 
 impl Route {
@@ -53,7 +56,13 @@ pub fn elsewhere(method: &str, target: &str) -> Option<(String, u16)> {
     let (authority, default_port) = if method == "CONNECT" {
         (target, None)
     } else {
-        (target.strip_prefix("http://")?.split(['/', '?', '#']).next()?, Some(80))
+        (
+            target
+                .strip_prefix("http://")?
+                .split(['/', '?', '#'])
+                .next()?,
+            Some(80),
+        )
     };
     if authority.is_empty() || authority.contains('@') {
         return None;
@@ -96,7 +105,9 @@ fn join(client: TcpStream, other: TcpStream) {
 }
 
 fn refuse(client: &mut TcpStream, status: &str) {
-    let _ = client.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes());
+    let _ = client.write_all(
+        format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes(),
+    );
 }
 
 fn serve(mut client: TcpStream, route: &Route) {
@@ -123,7 +134,10 @@ fn serve(mut client: TcpStream, route: &Route) {
         let Ok(node) = TcpStream::connect((Ipv4Addr::LOCALHOST, route.node_port)) else {
             return refuse(&mut client, "502 Bad Gateway");
         };
-        if client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").is_ok() {
+        if client
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .is_ok()
+        {
             join(client, node);
         }
         return;
@@ -133,16 +147,25 @@ fn serve(mut client: TcpStream, route: &Route) {
         return refuse(&mut client, "502 Bad Gateway");
     };
     if method == "CONNECT" {
-        if client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").is_err() {
+        if client
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .is_err()
+        {
             return;
         }
     } else {
         // A plain HTTP request names its target as a whole URL to a proxy
         // and as a path to the server itself.
-        let path = target.strip_prefix("http://").and_then(|rest| rest.find('/').map(|at| &rest[at..])).unwrap_or("/");
+        let path = target
+            .strip_prefix("http://")
+            .and_then(|rest| rest.find('/').map(|at| &rest[at..]))
+            .unwrap_or("/");
         let rest = text.split_once("\r\n").map_or("\r\n", |(_, rest)| rest);
         let version = first.next().unwrap_or("HTTP/1.1");
-        if there.write_all(format!("{method} {path} {version}\r\n{rest}").as_bytes()).is_err() {
+        if there
+            .write_all(format!("{method} {path} {version}\r\n{rest}").as_bytes())
+            .is_err()
+        {
             return;
         }
     }
@@ -153,12 +176,16 @@ fn serve(mut client: TcpStream, route: &Route) {
 pub fn start(route: Route) -> std::io::Result<SocketAddr> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let address = listener.local_addr()?;
-    std::thread::Builder::new().name("psibrowser-proxy".to_string()).spawn(move || {
-        for client in listener.incoming().flatten() {
-            let route = route.clone();
-            let _ = std::thread::Builder::new().name("psibrowser-proxy-connection".to_string()).spawn(move || serve(client, &route));
-        }
-    })?;
+    std::thread::Builder::new()
+        .name("psibrowser-proxy".to_string())
+        .spawn(move || {
+            for client in listener.incoming().flatten() {
+                let route = route.clone();
+                let _ = std::thread::Builder::new()
+                    .name("psibrowser-proxy-connection".to_string())
+                    .spawn(move || serve(client, &route));
+            }
+        })?;
     Ok(address)
 }
 
@@ -172,13 +199,19 @@ mod macos {
     #[link(name = "Network", kind = "framework")]
     extern "C" {
         fn nw_endpoint_create_host(hostname: *const c_char, port: *const c_char) -> *mut c_void;
-        fn nw_proxy_config_create_http_connect(endpoint: *mut c_void, tls_options: *mut c_void) -> *mut c_void;
+        fn nw_proxy_config_create_http_connect(
+            endpoint: *mut c_void,
+            tls_options: *mut c_void,
+        ) -> *mut c_void;
     }
 
     /// Gives the data store of `webview` (a `WKWebView`) the proxy at
     /// `address` as its only one. Returns whether the store took it.
     pub fn use_proxy(webview: &AnyObject, address: SocketAddr) -> bool {
-        let (Ok(host), Ok(port)) = (CString::new(address.ip().to_string()), CString::new(address.port().to_string())) else {
+        let (Ok(host), Ok(port)) = (
+            CString::new(address.ip().to_string()),
+            CString::new(address.port().to_string()),
+        ) else {
             return false;
         };
         // SAFETY: Network.framework calls with valid C strings (their
@@ -204,7 +237,8 @@ mod macos {
             if !answers {
                 return false;
             }
-            let list: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: config.cast::<AnyObject>()];
+            let list: *mut AnyObject =
+                msg_send![class!(NSArray), arrayWithObject: config.cast::<AnyObject>()];
             let _: () = msg_send![store, setProxyConfigurations: list];
             true
         }
@@ -220,8 +254,15 @@ mod tests {
 
     #[test]
     fn only_the_network_on_its_https_port() {
-        let route = Route { name: "psinet.example".to_string(), node_port: 1 };
-        for yes in ["psinet.example:443", "tokens.psinet.example:443", "A.B.PSINET.example:443"] {
+        let route = Route {
+            name: "psinet.example".to_string(),
+            node_port: 1,
+        };
+        for yes in [
+            "psinet.example:443",
+            "tokens.psinet.example:443",
+            "A.B.PSINET.example:443",
+        ] {
             assert!(route.takes(yes), "{yes}");
         }
         for no in [
@@ -240,10 +281,19 @@ mod tests {
     #[test]
     fn where_other_requests_go() {
         let to = |host: &str, port| Some((host.to_string(), port));
-        assert_eq!(elsewhere("CONNECT", "api.example.com:443"), to("api.example.com", 443));
+        assert_eq!(
+            elsewhere("CONNECT", "api.example.com:443"),
+            to("api.example.com", 443)
+        );
         assert_eq!(elsewhere("CONNECT", "[::1]:8443"), to("::1", 8443));
-        assert_eq!(elsewhere("GET", "http://example.com/a?b"), to("example.com", 80));
-        assert_eq!(elsewhere("POST", "http://example.com:8080"), to("example.com", 8080));
+        assert_eq!(
+            elsewhere("GET", "http://example.com/a?b"),
+            to("example.com", 80)
+        );
+        assert_eq!(
+            elsewhere("POST", "http://example.com:8080"),
+            to("example.com", 8080)
+        );
         assert_eq!(elsewhere("GET", "/a"), None);
         assert_eq!(elsewhere("GET", "http://user@example.com/"), None);
         assert_eq!(elsewhere("CONNECT", "example.com:notaport"), None);
@@ -273,10 +323,18 @@ mod tests {
     fn the_networks_name_is_this_node_and_any_other_goes_where_it_was_going() {
         let node_port = listener("node");
         let other_port = listener("other");
-        let proxy = start(Route { name: "psinet.example".to_string(), node_port }).unwrap();
+        let proxy = start(Route {
+            name: "psinet.example".to_string(),
+            node_port,
+        })
+        .unwrap();
         let ask = |target: &str| {
             let mut stream = TcpStream::connect(proxy).unwrap();
-            write!(stream, "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n").unwrap();
+            write!(
+                stream,
+                "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n"
+            )
+            .unwrap();
             let mut status = [0u8; 12];
             stream.read_exact(&mut status).unwrap();
             (String::from_utf8_lossy(&status).to_string(), stream)
@@ -296,18 +354,28 @@ mod tests {
         assert_eq!(say(stream), "node heard hello");
         // The network's name on another port, or over plain HTTP: nowhere.
         assert_eq!(ask("psinet.example:80").0, "HTTP/1.1 403");
-        assert_eq!(ask(&format!("tokens.psinet.example:{other_port}")).0, "HTTP/1.1 403");
+        assert_eq!(
+            ask(&format!("tokens.psinet.example:{other_port}")).0,
+            "HTTP/1.1 403"
+        );
         // Somebody else's server: reached as it is, not the node.
         let (status, stream) = ask(&format!("127.0.0.1:{other_port}"));
         assert_eq!(status, "HTTP/1.1 200");
         assert_eq!(say(stream), "other heard hello");
         // And over plain HTTP: the request line becomes a path.
         let mut stream = TcpStream::connect(proxy).unwrap();
-        write!(stream, "GET http://127.0.0.1:{other_port}/x HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+        write!(
+            stream,
+            "GET http://127.0.0.1:{other_port}/x HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        )
+        .unwrap();
         stream.shutdown(Shutdown::Write).unwrap();
         let mut answer = String::new();
         stream.read_to_string(&mut answer).unwrap();
-        assert_eq!(answer, "other heard GET /", "the first five bytes the server was sent");
+        assert_eq!(
+            answer, "other heard GET /",
+            "the first five bytes the server was sent"
+        );
         // Nothing listens there: said so.
         assert_eq!(ask("127.0.0.1:1").0, "HTTP/1.1 502");
     }

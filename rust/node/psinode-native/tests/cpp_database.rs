@@ -134,8 +134,14 @@ fn check_node(capture: &Path, node: &str, snapshot: &str, mode: OpenMode) {
                 // The dump of a block log row is the PSSZ of its block
                 // (psinode-difftest/state-dump): rows are not compared
                 // as bytes.
-                let blocks: Map = scan(&database, db).into_iter().map(|(k, v)| (k, block_of(&v))).collect();
-                assert!(&blocks == expected, "node {node} head: the blocks of the block log");
+                let blocks: Map = scan(&database, db)
+                    .into_iter()
+                    .map(|(k, v)| (k, block_of(&v)))
+                    .collect();
+                assert!(
+                    &blocks == expected,
+                    "node {node} head: the blocks of the block log"
+                );
                 reads += blocks.len() as u64;
             } else {
                 reads += check_everything(&database, db, expected, &format!("node {node} head"));
@@ -208,7 +214,11 @@ fn check_node(capture: &Path, node: &str, snapshot: &str, mode: OpenMode) {
             let row = database.kv_get_raw(db, key).unwrap();
             // (The file has the PSSZ of a block; the log has its stored
             // form: block-sections.md, S7.)
-            let found = if db == DbId::BlockLog { row.map(|row| block_of(&row)) } else { row };
+            let found = if db == DbId::BlockLog {
+                row.map(|row| block_of(&row))
+            } else {
+                row
+            };
             assert_eq!(found.as_ref(), Some(value), "node {node} {db:?}");
             reads += 1;
         }

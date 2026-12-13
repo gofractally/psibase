@@ -26,7 +26,9 @@ mod node;
 use api::{events, state, ApiHandler, Cost, Download, Entry, Opened, TreeFile, Upload, Wanted};
 use ipfs_core::{self as core, Cid, Digest, CHUNK, MAX_CHUNKS_PER_ACTION};
 use psibase::AccountNumber;
-use psibase_client_plugin::{self as pcp, envelope, host, kind, table, Connection, Error, Notify, Page, Result, Table};
+use psibase_client_plugin::{
+    self as pcp, envelope, host, kind, table, Connection, Error, Notify, Page, Result, Table,
+};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -99,7 +101,9 @@ impl UploadChunks {
         }
     }
     fn list(&self) -> Vec<(Digest, u32)> {
-        (0..self.count()).map(|i| (self.hash(i), self.size(i))).collect()
+        (0..self.count())
+            .map(|i| (self.hash(i), self.size(i)))
+            .collect()
     }
 }
 
@@ -138,11 +142,19 @@ struct State {
 fn chunks_of(id: &str, bytes: &[u8]) -> UploadChunks {
     let mut hashes = Vec::with_capacity(32 * bytes.len().div_ceil(CHUNK).max(1));
     let mut last = 0;
-    for chunk in if bytes.is_empty() { vec![bytes] } else { bytes.chunks(CHUNK).collect() } {
+    for chunk in if bytes.is_empty() {
+        vec![bytes]
+    } else {
+        bytes.chunks(CHUNK).collect()
+    } {
         hashes.extend_from_slice(&core::sha256(chunk));
         last = chunk.len() as u32;
     }
-    UploadChunks { id: id.to_string(), hashes, last }
+    UploadChunks {
+        id: id.to_string(),
+        hashes,
+        last,
+    }
 }
 
 /// The name an upload's file is put under: its own, or with `.br` after
@@ -180,7 +192,10 @@ fn own_view() -> Result<()> {
 fn signed_in() -> Result<String> {
     let user = host::user();
     if user.is_empty() {
-        return Err(Error::of(kind::NOT_SIGNED_IN, "sign in to change your files"));
+        return Err(Error::of(
+            kind::NOT_SIGNED_IN,
+            "sign in to change your files",
+        ));
     }
     Ok(user)
 }
@@ -189,7 +204,9 @@ fn account_of(account: &str) -> Result<String> {
     if account.is_empty() {
         return signed_in();
     }
-    Ok(AccountNumber::from_exact(account).map_err(|_| Error::new(format!("{account} is not an account")))?.to_string())
+    Ok(AccountNumber::from_exact(account)
+        .map_err(|_| Error::new(format!("{account} is not an account")))?
+        .to_string())
 }
 
 /// A path as the service takes it: `/a/b`; the top folder is `/`.
@@ -283,7 +300,10 @@ async fn act(actions: Vec<(&str, Vec<u8>)>) -> Result<String> {
 // ---- uploads ----
 
 async fn upload_row(id: &str) -> Result<UploadRow> {
-    Table::<UploadRow>::new().get(&id.to_string()).await?.ok_or_else(|| Error::new("there is no such upload"))
+    Table::<UploadRow>::new()
+        .get(&id.to_string())
+        .await?
+        .ok_or_else(|| Error::new("there is no such upload"))
 }
 
 async fn save(row: &UploadRow) -> Result<()> {
@@ -310,22 +330,47 @@ struct NewBytes {
     held: u64,
 }
 
-async fn new_bytes(row: &UploadRow, chunks: &UploadChunks, rows: &core::cost::Rows) -> Result<NewBytes> {
+async fn new_bytes(
+    row: &UploadRow,
+    chunks: &UploadChunks,
+    rows: &core::cost::Rows,
+) -> Result<NewBytes> {
     let list = chunks.list();
-    let mut new = NewBytes { kept: core::cost::entry(row.upload.path.rsplit('/').next().unwrap_or("").len()), held: 0 };
+    let mut new = NewBytes {
+        kept: core::cost::entry(row.upload.path.rsplit('/').next().unwrap_or("").len()),
+        held: 0,
+    };
     let mut seen = std::collections::BTreeSet::new();
     for group in list.chunks(node::MAX_HAVE) {
-        let have = node::have(&group.iter().map(|(hash, _)| Cid::raw(*hash)).collect::<Vec<_>>(), row.upload.tier).await?;
+        let have = node::have(
+            &group
+                .iter()
+                .map(|(hash, _)| Cid::raw(*hash))
+                .collect::<Vec<_>>(),
+            row.upload.tier,
+        )
+        .await?;
         for ((hash, size), have) in group.iter().zip(have) {
             if !have && seen.insert(*hash) {
-                new.kept += if row.upload.tier == core::REPLICATED { rows.chunk_row() } else { rows.chunk_rows(*size as u64) };
+                new.kept += if row.upload.tier == core::REPLICATED {
+                    rows.chunk_row()
+                } else {
+                    rows.chunk_rows(*size as u64)
+                };
                 new.held += rows.hold_row();
             }
         }
     }
     let (_, nodes) = core::build_tree(&list);
     for group in nodes.chunks(node::MAX_HAVE) {
-        let have = node::have(&group.iter().map(|n| Cid::node(n.digest)).collect::<Vec<_>>(), core::OBJECTIVE).await?;
+        let have = node::have(
+            &group
+                .iter()
+                .map(|n| Cid::node(n.digest))
+                .collect::<Vec<_>>(),
+            core::OBJECTIVE,
+        )
+        .await?;
         for (spec, have) in group.iter().zip(have) {
             if !have {
                 new.kept += rows.node_rows(spec.children.len());
@@ -342,15 +387,44 @@ async fn finish(mut row: UploadRow, chunks: &UploadChunks) -> Result<UploadRow> 
     let (root, nodes) = core::build_tree(&chunks.list());
     let mut missing = Vec::new();
     for group in nodes.chunks(node::MAX_HAVE) {
-        let have = node::have(&group.iter().map(|n| Cid::node(n.digest)).collect::<Vec<_>>(), core::OBJECTIVE).await?;
-        missing.extend(group.iter().zip(have).filter(|(_, have)| !have).map(|(spec, _)| spec.clone()));
+        let have = node::have(
+            &group
+                .iter()
+                .map(|n| Cid::node(n.digest))
+                .collect::<Vec<_>>(),
+            core::OBJECTIVE,
+        )
+        .await?;
+        missing.extend(
+            group
+                .iter()
+                .zip(have)
+                .filter(|(_, have)| !have)
+                .map(|(spec, _)| spec.clone()),
+        );
     }
     let mut groups: Vec<Vec<(&str, Vec<u8>)>> = missing
         .chunks(NODES_PER_TRANSACTION)
-        .map(|group| group.iter().map(|spec| ("mkNode", psio::to_pssz(&(spec.digest, spec.depth, spec.children.clone())))).collect())
+        .map(|group| {
+            group
+                .iter()
+                .map(|spec| {
+                    (
+                        "mkNode",
+                        psio::to_pssz(&(spec.digest, spec.depth, spec.children.clone())),
+                    )
+                })
+                .collect()
+        })
         .collect();
     if !row.upload.path.is_empty() {
-        let set = ("setPath", psio::to_pssz(&(stored_name(&row.upload.path, &row.upload.encoding), root.to_string())));
+        let set = (
+            "setPath",
+            psio::to_pssz(&(
+                stored_name(&row.upload.path, &row.upload.encoding),
+                root.to_string(),
+            )),
+        );
         match groups.last_mut() {
             Some(last) if last.len() < NODES_PER_TRANSACTION => last.push(set),
             _ => groups.push(vec![set]),
@@ -376,11 +450,17 @@ async fn finish(mut row: UploadRow, chunks: &UploadChunks) -> Result<UploadRow> 
 
 /// Opens a file by its handle: its chunk list is read and checked
 /// against the handle before anything is handed out.
-async fn open_download(cid: Cid, content_type: String, encoding: String) -> Result<Option<Download>> {
+async fn open_download(
+    cid: Cid,
+    content_type: String,
+    encoding: String,
+) -> Result<Option<Download>> {
     let mut chunks: Vec<(Digest, u32)> = Vec::new();
     let mut page = 0;
     let size = loop {
-        let Some(got) = node::chunks(&cid, page).await? else { return Ok(None) };
+        let Some(got) = node::chunks(&cid, page).await? else {
+            return Ok(None);
+        };
         chunks.extend(got.chunks);
         page += 1;
         if page >= got.pages {
@@ -388,13 +468,36 @@ async fn open_download(cid: Cid, content_type: String, encoding: String) -> Resu
         }
     };
     // The list is the service's word; the handle is what was asked for.
-    let sizes_fit = chunks.iter().enumerate().all(|(i, (_, n))| *n as usize <= CHUNK && (i + 1 == chunks.len() || *n as usize == CHUNK));
-    if chunks.is_empty() || !sizes_fit || core::build_tree(&chunks).0 != cid || chunks.iter().map(|(_, n)| *n as u64).sum::<u64>() != size {
+    let sizes_fit = chunks
+        .iter()
+        .enumerate()
+        .all(|(i, (_, n))| *n as usize <= CHUNK && (i + 1 == chunks.len() || *n as usize == CHUNK));
+    if chunks.is_empty()
+        || !sizes_fit
+        || core::build_tree(&chunks).0 != cid
+        || chunks.iter().map(|(_, n)| *n as u64).sum::<u64>() != size
+    {
         return Err(Error::new("the store's list of this file's chunks does not match the file's handle: nothing was downloaded"));
     }
     let decoder = (encoding == "br").then(core::compress::Decompressor::new);
-    let download = Download { id: new_id("download"), handle: cid.to_string(), size, chunks: chunks.len() as u32, content_type, encoding };
-    STATE.with(|s| s.borrow_mut().downloads.insert(download.id.clone(), Open { chunks, decoder, next: 0 }));
+    let download = Download {
+        id: new_id("download"),
+        handle: cid.to_string(),
+        size,
+        chunks: chunks.len() as u32,
+        content_type,
+        encoding,
+    };
+    STATE.with(|s| {
+        s.borrow_mut().downloads.insert(
+            download.id.clone(),
+            Open {
+                chunks,
+                decoder,
+                next: 0,
+            },
+        )
+    });
     Ok(Some(download))
 }
 
@@ -411,7 +514,15 @@ impl ApiHandler for Files {
         let path = clean(&path)?;
         let mine = account == host::user();
         let site = path == "/site" || path.starts_with("/site/");
-        STATE.with(|s| s.borrow_mut().opened = Opened { account, path, mine, site, ..Opened::default() });
+        STATE.with(|s| {
+            s.borrow_mut().opened = Opened {
+                account,
+                path,
+                mine,
+                site,
+                ..Opened::default()
+            }
+        });
         if mine && !STATE.with(|s| std::mem::replace(&mut s.borrow_mut().following, true)) {
             pcp::spawn(follow());
         }
@@ -425,7 +536,10 @@ impl ApiHandler for Files {
 
     async fn entries(&self, page: Page) -> Result<Connection<Entry>> {
         own_view()?;
-        Ok(Table::<EntryRow>::new().range(page).await?.map(|row| row.entry))
+        Ok(Table::<EntryRow>::new()
+            .range(page)
+            .await?
+            .map(|row| row.entry))
     }
 
     async fn make_folder(&self, path: String) -> Result<String> {
@@ -438,9 +552,22 @@ impl ApiHandler for Files {
         own_view()?;
         signed_in()?;
         let (from, to) = (clean(&from)?, clean(&to)?);
-        let split = |path: &str| path.rsplit_once('/').map(|(folder, name)| (format!("/{}", folder.trim_start_matches('/')), name.to_string())).unwrap_or_default();
+        let split = |path: &str| {
+            path.rsplit_once('/')
+                .map(|(folder, name)| {
+                    (
+                        format!("/{}", folder.trim_start_matches('/')),
+                        name.to_string(),
+                    )
+                })
+                .unwrap_or_default()
+        };
         let ((from_folder, from_name), (to_folder, to_name)) = (split(&from), split(&to));
-        act(vec![("mv", psio::to_pssz(&(from_folder, from_name, to_folder, to_name)))]).await
+        act(vec![(
+            "mv",
+            psio::to_pssz(&(from_folder, from_name, to_folder, to_name)),
+        )])
+        .await
     }
 
     async fn copy_to(&self, from: String, to: String) -> Result<String> {
@@ -466,13 +593,22 @@ impl ApiHandler for Files {
         // for, 1024 at a time. A file that is not stored: nothing is sent.
         let mut cids = Vec::with_capacity(files.len());
         for file in &files {
-            cids.push(Cid::parse(&file.handle).ok_or_else(|| Error::new(format!("{}: not a content id", file.path)))?);
+            cids.push(
+                Cid::parse(&file.handle)
+                    .ok_or_else(|| Error::new(format!("{}: not a content id", file.path)))?,
+            );
         }
         let mut list = Vec::with_capacity(files.len());
-        for (group, named) in cids.chunks(node::MAX_HAVE).zip(files.chunks(node::MAX_HAVE)) {
+        for (group, named) in cids
+            .chunks(node::MAX_HAVE)
+            .zip(files.chunks(node::MAX_HAVE))
+        {
             for ((cid, file), stat) in group.iter().zip(named).zip(node::stat(group).await?) {
                 if !stat.stored || stat.folder {
-                    return Err(Error::new(format!("{} is not a stored file: upload it first", file.path)));
+                    return Err(Error::new(format!(
+                        "{} is not a stored file: upload it first",
+                        file.path
+                    )));
                 }
                 // (Given to the store by the name of the IPFS form: a compressed file's ends in `.br`.)
                 list.push((stored_name(&file.path, &file.encoding), *cid, stat.tsize));
@@ -481,26 +617,55 @@ impl ApiHandler for Files {
         // Every folder of the tree, built here; each one the store lacks
         // is sent once, after the folders it names.
         let folders = core::build_folders(&list, &[]).map_err(Error::new)?;
-        let top = folders.last().map(|folder| folder.cid).ok_or_else(|| Error::new("nothing to publish"))?;
+        let top = folders
+            .last()
+            .map(|folder| folder.cid)
+            .ok_or_else(|| Error::new("nothing to publish"))?;
         let mut missing = Vec::new();
         for group in folders.chunks(node::MAX_HAVE) {
-            let have = node::have(&group.iter().map(|folder| folder.cid).collect::<Vec<_>>(), core::OBJECTIVE).await?;
-            missing.extend(group.iter().zip(have).filter(|(_, have)| !have).map(|(folder, _)| folder));
+            let have = node::have(
+                &group.iter().map(|folder| folder.cid).collect::<Vec<_>>(),
+                core::OBJECTIVE,
+            )
+            .await?;
+            missing.extend(
+                group
+                    .iter()
+                    .zip(have)
+                    .filter(|(_, have)| !have)
+                    .map(|(folder, _)| folder),
+            );
         }
         let mut groups: Vec<Vec<(&str, Vec<u8>)>> = vec![Vec::new()];
         let mut bytes = 0;
         for folder in missing {
-            let entries: Vec<ipfs::EntryIn> = folder.entries.iter().map(|entry| ipfs::EntryIn { name: entry.link_name().into_owned(), id: entry.cid.to_string() }).collect();
+            let entries: Vec<ipfs::EntryIn> = folder
+                .entries
+                .iter()
+                .map(|entry| ipfs::EntryIn {
+                    name: entry.link_name().into_owned(),
+                    id: entry.cid.to_string(),
+                })
+                .collect();
             let size = core::folder_bytes(&folder.entries) + 24 * entries.len();
-            if !groups.last().unwrap().is_empty() && (groups.last().unwrap().len() >= FOLDERS_PER_TRANSACTION || bytes + size > FOLDER_BYTES_PER_TRANSACTION) {
+            if !groups.last().unwrap().is_empty()
+                && (groups.last().unwrap().len() >= FOLDERS_PER_TRANSACTION
+                    || bytes + size > FOLDER_BYTES_PER_TRANSACTION)
+            {
                 groups.push(Vec::new());
                 bytes = 0;
             }
             bytes += size;
-            groups.last_mut().unwrap().push(("putFolder", psio::to_pssz(&(entries,))));
+            groups
+                .last_mut()
+                .unwrap()
+                .push(("putFolder", psio::to_pssz(&(entries,))));
         }
         // The switch: the last action of the last transaction.
-        groups.last_mut().unwrap().push(("setPath", psio::to_pssz(&(path, top.to_string()))));
+        groups
+            .last_mut()
+            .unwrap()
+            .push(("setPath", psio::to_pssz(&(path, top.to_string()))));
         let last = groups.len() - 1;
         let mut id = String::new();
         for (i, actions) in groups.into_iter().enumerate() {
@@ -523,7 +688,11 @@ impl ApiHandler for Files {
         let (mut kept, mut held) = (0, 0);
         for id in uploads.iter().take(64) {
             let row = upload_row(id).await?;
-            let Some(chunks) = Table::<UploadChunks>::new().get(id).await? else { return Err(Error::new("that file is not hashed yet (or is already stored)")) };
+            let Some(chunks) = Table::<UploadChunks>::new().get(id).await? else {
+                return Err(Error::new(
+                    "that file is not hashed yet (or is already stored)",
+                ));
+            };
             let new = new_bytes(&row, &chunks, &rows).await?;
             kept += new.kept;
             held += new.held;
@@ -531,7 +700,12 @@ impl ApiHandler for Files {
         // An estimate: the network settles each transaction at the price
         // of storage when it is applied, which others move meanwhile.
         let price = node::upload_price(kept, held).await?;
-        Ok(Cost { bytes: kept, billed: price.billed, amount: price.cost, complete: true })
+        Ok(Cost {
+            bytes: kept,
+            billed: price.billed,
+            amount: price.cost,
+            complete: true,
+        })
     }
 
     async fn estimate_unpin(&self, path: String) -> Result<Option<Cost>> {
@@ -540,7 +714,13 @@ impl ApiHandler for Files {
         node::unpin_estimate(&user, &clean(&path)?).await
     }
 
-    async fn upload_begin(&self, path: String, size: u64, tier: u8, name: String) -> Result<String> {
+    async fn upload_begin(
+        &self,
+        path: String,
+        size: u64,
+        tier: u8,
+        name: String,
+    ) -> Result<String> {
         own_view()?;
         signed_in()?;
         // No path: the file is stored and held, to be named by a `publish`.
@@ -555,19 +735,51 @@ impl ApiHandler for Files {
         // Compressed while it is hashed, if it is of a kind that is (by
         // its name), is not for a contract to read (nothing on chain
         // decompresses), and is not too large to hold compressed.
-        let named = if path.is_empty() { name.as_str() } else { path.as_str() };
-        let compress = tier == core::REPLICATED && size > 0 && size <= COMPRESS_MOST && core::compress::candidate(named);
+        let named = if path.is_empty() {
+            name.as_str()
+        } else {
+            path.as_str()
+        };
+        let compress = tier == core::REPLICATED
+            && size > 0
+            && size <= COMPRESS_MOST
+            && core::compress::candidate(named);
         let compressor = compress.then(|| core::compress::Compressor::new(QUALITY));
-        STATE.with(|s| s.borrow_mut().hashing.insert(id.clone(), Hashing { compressor, ..Hashing::default() }));
-        save(&UploadRow { upload: Upload { id: id.clone(), path, size, tier, state: state::HASHING.to_string(), stored_size: size, ..Upload::default() }, next_chunk: 0 }).await?;
+        STATE.with(|s| {
+            s.borrow_mut().hashing.insert(
+                id.clone(),
+                Hashing {
+                    compressor,
+                    ..Hashing::default()
+                },
+            )
+        });
+        save(&UploadRow {
+            upload: Upload {
+                id: id.clone(),
+                path,
+                size,
+                tier,
+                state: state::HASHING.to_string(),
+                stored_size: size,
+                ..Upload::default()
+            },
+            next_chunk: 0,
+        })
+        .await?;
         Ok(id)
     }
 
     async fn upload_hash(&self, id: String, bytes: Vec<u8>) -> Result<Upload> {
         own_view()?;
         let mut row = upload_row(&id).await?;
-        if row.upload.state != state::HASHING || bytes.len() > MAX_PIECE || row.upload.hashed + bytes.len() as u64 > row.upload.size {
-            return Err(Error::new("these are not the next bytes of a file being hashed (a piece is at most 4 MiB)"));
+        if row.upload.state != state::HASHING
+            || bytes.len() > MAX_PIECE
+            || row.upload.hashed + bytes.len() as u64 > row.upload.size
+        {
+            return Err(Error::new(
+                "these are not the next bytes of a file being hashed (a piece is at most 4 MiB)",
+            ));
         }
         // The plugin started again since `upload_begin`: begin again.
         let done = STATE.with(|s| {
@@ -577,7 +789,9 @@ impl ApiHandler for Files {
             if let Some(compressor) = &mut hashing.compressor {
                 compressor.write(&bytes);
                 // It can no longer save 5%, or there is no room to hold it: stored as it is.
-                if !core::compress::worth(row.upload.size, compressor.len() as u64) || held + compressor.len() > HELD_MOST {
+                if !core::compress::worth(row.upload.size, compressor.len() as u64)
+                    || held + compressor.len() > HELD_MOST
+                {
                     hashing.compressor = None;
                 }
             }
@@ -587,7 +801,9 @@ impl ApiHandler for Files {
                 hashing.partial.extend_from_slice(&rest[..take]);
                 rest = &rest[take..];
                 if hashing.partial.len() == CHUNK {
-                    hashing.hashes.extend_from_slice(&core::sha256(&hashing.partial));
+                    hashing
+                        .hashes
+                        .extend_from_slice(&core::sha256(&hashing.partial));
                     hashing.partial.clear();
                 }
             }
@@ -600,13 +816,21 @@ impl ApiHandler for Files {
             // The last chunk, if it is not a full one; an empty file is one empty chunk.
             if !hashing.partial.is_empty() || hashing.hashes.is_empty() {
                 last = hashing.partial.len() as u32;
-                hashing.hashes.extend_from_slice(&core::sha256(&hashing.partial));
+                hashing
+                    .hashes
+                    .extend_from_slice(&core::sha256(&hashing.partial));
             }
             // Stored compressed, if that saves 5%: then the chunks are
             // those of the compressed bytes, which are held here until
             // they are stored.
-            if let Some(stored) = hashing.compressor.take().map(|compressor| compressor.finish()) {
-                if core::compress::worth(row.upload.size, stored.len() as u64) && held + stored.len() <= HELD_MOST {
+            if let Some(stored) = hashing
+                .compressor
+                .take()
+                .map(|compressor| compressor.finish())
+            {
+                if core::compress::worth(row.upload.size, stored.len() as u64)
+                    && held + stored.len() <= HELD_MOST
+                {
                     let chunks = chunks_of(&id, &stored);
                     row.upload.encoding = "br".to_string();
                     row.upload.stored_size = stored.len() as u64;
@@ -614,9 +838,17 @@ impl ApiHandler for Files {
                     return Some(Some(chunks));
                 }
             }
-            Some(Some(UploadChunks { id: id.clone(), hashes: hashing.hashes, last }))
+            Some(Some(UploadChunks {
+                id: id.clone(),
+                hashes: hashing.hashes,
+                last,
+            }))
         });
-        let Some(done) = done else { return Err(Error::new("this upload was begun before the app started again: begin it again")) };
+        let Some(done) = done else {
+            return Err(Error::new(
+                "this upload was begun before the app started again: begin it again",
+            ));
+        };
         if let Some(chunks) = done {
             row.upload.handle = core::build_tree(&chunks.list()).0.to_string();
             row.upload.state = state::READY.to_string();
@@ -631,9 +863,14 @@ impl ApiHandler for Files {
         signed_in()?;
         let mut row = upload_row(&id).await?;
         if row.upload.state == state::DONE {
-            return Ok(Wanted { done: true, ..Wanted::default() });
+            return Ok(Wanted {
+                done: true,
+                ..Wanted::default()
+            });
         }
-        let Some(chunks) = Table::<UploadChunks>::new().get(&id).await? else { return Err(Error::new("that file is not hashed yet")) };
+        let Some(chunks) = Table::<UploadChunks>::new().get(&id).await? else {
+            return Err(Error::new("that file is not hashed yet"));
+        };
         row.upload.state = state::SENDING.to_string();
         row.upload.error.clear();
         let count = chunks.count();
@@ -642,14 +879,25 @@ impl ApiHandler for Files {
         while (row.next_chunk as usize) < count && first_missing.is_none() {
             let from = row.next_chunk as usize;
             let to = (from + WINDOW).min(count);
-            let have = match node::have(&(from..to).map(|i| Cid::raw(chunks.hash(i))).collect::<Vec<_>>(), row.upload.tier).await {
+            let have = match node::have(
+                &(from..to)
+                    .map(|i| Cid::raw(chunks.hash(i)))
+                    .collect::<Vec<_>>(),
+                row.upload.tier,
+            )
+            .await
+            {
                 Ok(have) => have,
                 Err(error) => return failed(row, error).await,
             };
             match have.iter().position(|have| !have) {
                 Some(at) => {
                     row.next_chunk = (from + at) as u32;
-                    let run = have[at..].iter().take(MAX_CHUNKS_PER_ACTION).take_while(|have| !**have).count();
+                    let run = have[at..]
+                        .iter()
+                        .take(MAX_CHUNKS_PER_ACTION)
+                        .take_while(|have| !**have)
+                        .count();
                     first_missing = Some(run);
                 }
                 None => row.next_chunk = to as u32,
@@ -669,10 +917,18 @@ impl ApiHandler for Files {
                 if held {
                     STATE.with(|s| s.borrow_mut().wanted.insert(id.clone(), (offset, length)));
                 }
-                Ok(Wanted { done: false, offset, length, held })
+                Ok(Wanted {
+                    done: false,
+                    offset,
+                    length,
+                    held,
+                })
             }
             None => match finish(row.clone(), &chunks).await {
-                Ok(_) => Ok(Wanted { done: true, ..Wanted::default() }),
+                Ok(_) => Ok(Wanted {
+                    done: true,
+                    ..Wanted::default()
+                }),
                 Err(error) => failed(row, error).await,
             },
         }
@@ -687,7 +943,10 @@ impl ApiHandler for Files {
             let held = STATE.with(|s| {
                 let s = s.borrow();
                 let (at, length) = s.wanted.get(&id).copied().filter(|(at, _)| *at == offset)?;
-                s.held.get(&id)?.get(at as usize..at as usize + length as usize).map(<[u8]>::to_vec)
+                s.held
+                    .get(&id)?
+                    .get(at as usize..at as usize + length as usize)
+                    .map(<[u8]>::to_vec)
             });
             match held {
                 Some(held) if bytes.is_empty() => held,
@@ -696,9 +955,14 @@ impl ApiHandler for Files {
         } else {
             bytes
         };
-        let Some(chunks) = Table::<UploadChunks>::new().get(&id).await? else { return Err(Error::new("that file is not hashed yet")) };
+        let Some(chunks) = Table::<UploadChunks>::new().get(&id).await? else {
+            return Err(Error::new("that file is not hashed yet"));
+        };
         let first = (offset / CHUNK as u64) as usize;
-        if offset % CHUNK as u64 != 0 || first >= chunks.count() || bytes.len() > MAX_CHUNKS_PER_ACTION * CHUNK {
+        if offset % CHUNK as u64 != 0
+            || first >= chunks.count()
+            || bytes.len() > MAX_CHUNKS_PER_ACTION * CHUNK
+        {
             return Err(Error::new("these are not bytes the upload asked for"));
         }
         // Each chunk is checked against the hash the file was given when
@@ -706,12 +970,16 @@ impl ApiHandler for Files {
         let mut put = Vec::new();
         let mut rest = &bytes[..];
         let mut at = first;
-        while at < chunks.count() && (!rest.is_empty() || (chunks.size(at) == 0 && put.is_empty())) {
+        while at < chunks.count() && (!rest.is_empty() || (chunks.size(at) == 0 && put.is_empty()))
+        {
             let size = chunks.size(at) as usize;
             if rest.len() < size || core::sha256(&rest[..size]) != chunks.hash(at) {
                 return Err(Error::new("these bytes are not the file that was hashed: the file changed, or the wrong part was given"));
             }
-            put.push(ipfs::ChunkIn { hash: chunks.hash(at), data: rest[..size].to_vec() });
+            put.push(ipfs::ChunkIn {
+                hash: chunks.hash(at),
+                data: rest[..size].to_vec(),
+            });
             rest = &rest[size..];
             at += 1;
         }
@@ -746,7 +1014,9 @@ impl ApiHandler for Files {
         // chunks, 256 a transaction. (A finished upload holds nothing.)
         if let Some(chunks) = Table::<UploadChunks>::new().get(&id).await? {
             if row.upload.state == state::SENDING {
-                let stored: Vec<String> = (0..(row.next_chunk as usize).min(chunks.count())).map(|i| Cid::raw(chunks.hash(i)).to_string()).collect();
+                let stored: Vec<String> = (0..(row.next_chunk as usize).min(chunks.count()))
+                    .map(|i| Cid::raw(chunks.hash(i)).to_string())
+                    .collect();
                 for group in stored.chunks(ipfs::MAX_UNHOLD) {
                     let mut transaction = host::transaction();
                     transaction.add("unhold", psio::to_pssz(&(group.to_vec(),)));
@@ -762,37 +1032,56 @@ impl ApiHandler for Files {
 
     async fn upload(&self, id: String) -> Result<Option<Upload>> {
         own_view()?;
-        Ok(Table::<UploadRow>::new().get(&id).await?.map(|row| row.upload))
+        Ok(Table::<UploadRow>::new()
+            .get(&id)
+            .await?
+            .map(|row| row.upload))
     }
 
     async fn uploads(&self, page: Page) -> Result<Connection<Upload>> {
         own_view()?;
-        Ok(Table::<UploadRow>::new().range(page).await?.map(|row| row.upload))
+        Ok(Table::<UploadRow>::new()
+            .range(page)
+            .await?
+            .map(|row| row.upload))
     }
 
     async fn download_open(&self, account: String, path: String) -> Result<Option<Download>> {
         own_view()?;
         let account = account_of(&account)?;
-        let Some(found) = node::resolve(&account, &clean(&path)?).await? else { return Ok(None) };
-        let Some(cid) = Cid::parse(&found.handle) else { return Ok(None) };
+        let Some(found) = node::resolve(&account, &clean(&path)?).await? else {
+            return Ok(None);
+        };
+        let Some(cid) = Cid::parse(&found.handle) else {
+            return Ok(None);
+        };
         open_download(cid, found.content_type, found.encoding).await
     }
 
     async fn download_open_id(&self, handle: String) -> Result<Option<Download>> {
         own_view()?;
-        let Some(cid) = Cid::parse(&handle) else { return Err(Error::new("that is not a content id")) };
+        let Some(cid) = Cid::parse(&handle) else {
+            return Err(Error::new("that is not a content id"));
+        };
         // By its id a file is its stored bytes, whatever they are.
         open_download(cid, String::new(), String::new()).await
     }
 
     async fn download_chunk(&self, id: String, index: u32) -> Result<Vec<u8>> {
         own_view()?;
-        let Some((hash, size)) = STATE.with(|s| s.borrow().downloads.get(&id).and_then(|open| open.chunks.get(index as usize).copied())) else {
+        let Some((hash, size)) = STATE.with(|s| {
+            s.borrow()
+                .downloads
+                .get(&id)
+                .and_then(|open| open.chunks.get(index as usize).copied())
+        }) else {
             return Err(Error::new("there is no such chunk of an open download"));
         };
         let bytes = node::chunk(&Cid::raw(hash)).await?;
         if bytes.len() != size as usize || core::sha256(&bytes) != hash {
-            return Err(Error::new("a chunk the store sent is not the chunk of this file: nothing of it was handed on"));
+            return Err(Error::new(
+                "a chunk the store sent is not the chunk of this file: nothing of it was handed on",
+            ));
         }
         // A file stored compressed: the file's own bytes, which the
         // chunks yield in order.

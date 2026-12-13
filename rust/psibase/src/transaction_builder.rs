@@ -92,7 +92,6 @@ mod tests {
     use super::*;
     use crate::{SignedTransaction, Tapos, Transaction};
 
-
     fn mkact(size: usize) -> Action {
         let mut result = Action::default();
         result.rawData.resize(size, 0u8);

@@ -167,9 +167,8 @@ pub mod service {
                             .get_index_pk()
                             .range((b.id, rev, 0, 0)..=(b.id, rev, 2, u32::MAX))
                         {
-                            hash_requests.push(
-                                signing::Wrapper::call().findRequest(link.request).unwrap(),
-                            );
+                            hash_requests
+                                .push(signing::Wrapper::call().findRequest(link.request).unwrap());
                             signing_links.push(link);
                         }
                         signatures.extend(
@@ -216,13 +215,19 @@ pub mod service {
                 let policy = config
                     .as_ref()
                     .map(|c| serde_json::from_str::<Value>(&c.policy).unwrap());
-                let token = config.as_ref().and_then(|c| psibase::services::tokens::Wrapper::call().getToken(c.token));
+                let token = config
+                    .as_ref()
+                    .and_then(|c| psibase::services::tokens::Wrapper::call().getToken(c.token));
                 // What the bridge holds for an account is answered to that
                 // account only (the signed-in user of this request). An
                 // account's own balance is the ledger's to say, to that
                 // account: nothing here reads one.
-                let wallet = owner.filter(|owner| Some(*owner) == user).map(|owner| json!({"held": btcbridge::Wrapper::call().heldFor(owner)}));
-                let tip_header = relay.as_ref().and_then(|c| btcrelay::Wrapper::call().findHeader(c.tip.clone()));
+                let wallet = owner
+                    .filter(|owner| Some(*owner) == user)
+                    .map(|owner| json!({"held": btcbridge::Wrapper::call().heldFor(owner)}));
+                let tip_header = relay
+                    .as_ref()
+                    .and_then(|c| btcrelay::Wrapper::call().findHeader(c.tip.clone()));
                 return reply(
                     200,
                     json!({"config":config,"policy":policy,"relay":relay,"tip_header":tip_header,"token":token,"wallet":wallet,

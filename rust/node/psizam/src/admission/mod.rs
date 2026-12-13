@@ -49,7 +49,9 @@ mod writer;
 
 use std::fmt;
 
-pub use self::host::{EntryPoints, HostFunction, DEBUG_HOST_FUNCTION, HOST_FUNCTIONS, LOCAL_HOST_FUNCTIONS};
+pub use self::host::{
+    EntryPoints, HostFunction, DEBUG_HOST_FUNCTION, HOST_FUNCTIONS, LOCAL_HOST_FUNCTIONS,
+};
 pub use self::options::{AboveCeiling, Member, VmOptions};
 
 use self::reader::Fail;

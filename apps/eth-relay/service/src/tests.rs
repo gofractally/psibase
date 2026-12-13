@@ -27,12 +27,18 @@ fn fact(f: &Value, name: &str) -> String {
 /// Pushes `actions` in one transaction that claims each of `proofs` and
 /// carries its witness: the validator checks them before any action runs.
 fn push(chain: &Chain, actions: Vec<Action>, proofs: &[Value]) -> TransactionTrace {
-    let mut trx = Transaction { actions, ..Default::default() };
+    let mut trx = Transaction {
+        actions,
+        ..Default::default()
+    };
     let mut witnesses = vec![];
     for p in proofs {
         trx.claims.push(Claim {
             service: validator(),
-            rawData: eth::bytes::<32>(p["claim"].as_str().unwrap()).unwrap().to_vec().into(),
+            rawData: eth::bytes::<32>(p["claim"].as_str().unwrap())
+                .unwrap()
+                .to_vec()
+                .into(),
         });
         witnesses.push(serde_json::to_vec(&p["witness"]).unwrap().into());
     }
@@ -52,12 +58,19 @@ fn push(chain: &Chain, actions: Vec<Action>, proofs: &[Value]) -> TransactionTra
 }
 /// The chain's clock at a slot of the fixture's test beacon chain.
 fn at(chain: &Chain, slot: u64) {
-    chain.start_block_at(TimePointSec::from_ticks((1_700_000_000 + slot * 12) as i64).to_unit::<psibase::psio::time::Micros>().unwrap());
+    chain.start_block_at(
+        TimePointSec::from_ticks((1_700_000_000 + slot * 12) as i64)
+            .to_unit::<psibase::psio::time::Micros>()
+            .unwrap(),
+    );
 }
 fn init(f: &Value, sender: AccountNumber) -> Action {
     Wrapper::pack_from(sender).init(
         serde_json::to_string(&f["network"]).unwrap(),
-        f["proofs"]["bootstrap"]["fact"]["fact"]["beacon"].as_str().unwrap().into(),
+        f["proofs"]["bootstrap"]["fact"]["fact"]["beacon"]
+            .as_str()
+            .unwrap()
+            .into(),
         fact(f, "bootstrap"),
         32,
         57344,
@@ -69,12 +82,17 @@ fn state(chain: &Chain) -> Option<crate::Relay> {
 }
 
 #[psibase::test_case(packages("EthRelay"))]
-fn the_checkpoint_is_believed_only_with_a_proof_the_validator_checked(chain: Chain) -> Result<(), Error> {
+fn the_checkpoint_is_believed_only_with_a_proof_the_validator_checked(
+    chain: Chain,
+) -> Result<(), Error> {
     let f = fixture();
     at(&chain, 9001);
 
     // No claim: the action states a fact nobody proved.
-    assert!(push(&chain, vec![init(&f, APP)], &[]).error_text().unwrap().contains("Missing verified Ethereum evidence claim"));
+    assert!(push(&chain, vec![init(&f, APP)], &[])
+        .error_text()
+        .unwrap()
+        .contains("Missing verified Ethereum evidence claim"));
     assert!(state(&chain).is_none());
 
     // A witness with one altered node: the validator refuses it, before the action.
@@ -84,32 +102,77 @@ fn the_checkpoint_is_believed_only_with_a_proof_the_validator_checked(chain: Cha
     assert!(state(&chain).is_none());
 
     // A valid proof of ANOTHER fact does not stand in for this one.
-    assert!(push(&chain, vec![init(&f, APP)], &[f["proofs"]["deposit_update"].clone()]).error_text().unwrap().contains("Missing verified Ethereum evidence claim"));
+    assert!(push(
+        &chain,
+        vec![init(&f, APP)],
+        &[f["proofs"]["deposit_update"].clone()]
+    )
+    .error_text()
+    .unwrap()
+    .contains("Missing verified Ethereum evidence claim"));
     assert!(state(&chain).is_none());
 
-    push(&chain, vec![init(&f, APP)], &[f["proofs"]["bootstrap"].clone()]).ok()?;
+    push(
+        &chain,
+        vec![init(&f, APP)],
+        &[f["proofs"]["bootstrap"].clone()],
+    )
+    .ok()?;
     let relay = state(&chain).unwrap();
-    assert_eq!(relay.checkpoint, f["proofs"]["bootstrap"]["fact"]["fact"]["beacon"].as_str().unwrap());
+    assert_eq!(
+        relay.checkpoint,
+        f["proofs"]["bootstrap"]["fact"]["fact"]["beacon"]
+            .as_str()
+            .unwrap()
+    );
     assert!(!relay.paused);
     Ok(())
 }
 
 #[psibase::test_case(packages("EthRelay"))]
-fn only_the_relays_own_account_sets_the_checkpoint_and_only_once(chain: Chain) -> Result<(), Error> {
+fn only_the_relays_own_account_sets_the_checkpoint_and_only_once(
+    chain: Chain,
+) -> Result<(), Error> {
     let f = fixture();
     at(&chain, 9001);
     chain.new_account(account!("alice"))?;
-    assert!(push(&chain, vec![init(&f, account!("alice"))], &[f["proofs"]["bootstrap"].clone()]).error_text().unwrap().contains("Ethereum relay initialization authority"));
-    push(&chain, vec![init(&f, APP)], &[f["proofs"]["bootstrap"].clone()]).ok()?;
-    assert!(push(&chain, vec![init(&f, APP)], &[f["proofs"]["bootstrap"].clone()]).error_text().unwrap().contains("already initialized"));
+    assert!(push(
+        &chain,
+        vec![init(&f, account!("alice"))],
+        &[f["proofs"]["bootstrap"].clone()]
+    )
+    .error_text()
+    .unwrap()
+    .contains("Ethereum relay initialization authority"));
+    push(
+        &chain,
+        vec![init(&f, APP)],
+        &[f["proofs"]["bootstrap"].clone()],
+    )
+    .ok()?;
+    assert!(push(
+        &chain,
+        vec![init(&f, APP)],
+        &[f["proofs"]["bootstrap"].clone()]
+    )
+    .error_text()
+    .unwrap()
+    .contains("already initialized"));
     Ok(())
 }
 
 #[psibase::test_case(packages("EthRelay"))]
-fn anyone_moves_finality_forward_with_a_proof_by_a_committee_the_relay_knows(chain: Chain) -> Result<(), Error> {
+fn anyone_moves_finality_forward_with_a_proof_by_a_committee_the_relay_knows(
+    chain: Chain,
+) -> Result<(), Error> {
     let f = fixture();
     at(&chain, 9001);
-    push(&chain, vec![init(&f, APP)], &[f["proofs"]["bootstrap"].clone()]).ok()?;
+    push(
+        &chain,
+        vec![init(&f, APP)],
+        &[f["proofs"]["bootstrap"].clone()],
+    )
+    .ok()?;
     let before = state(&chain).unwrap();
     chain.new_account(account!("alice"))?;
 
@@ -117,16 +180,34 @@ fn anyone_moves_finality_forward_with_a_proof_by_a_committee_the_relay_knows(cha
     let far = chain.fork();
     at(&far, 16394);
     let rotation = Wrapper::pack_from(account!("alice")).update(fact(&f, "rotation"));
-    assert!(push(&far, vec![rotation], &[f["proofs"]["rotation"].clone()]).error_text().unwrap().contains("Unauthenticated signing committee"));
+    assert!(
+        push(&far, vec![rotation], &[f["proofs"]["rotation"].clone()])
+            .error_text()
+            .unwrap()
+            .contains("Unauthenticated signing committee")
+    );
     assert_eq!(state(&far).unwrap().finalized_slot, before.finalized_slot);
 
     // An update signed by the committee it knows is applied, sent by anyone.
     at(&chain, 9014);
     let update = || Wrapper::pack_from(account!("alice")).update(fact(&f, "deposit_update"));
-    assert!(push(&chain, vec![update()], &[]).error_text().unwrap().contains("Missing verified Ethereum evidence claim"));
-    push(&chain, vec![update()], &[f["proofs"]["deposit_update"].clone()]).ok()?;
+    assert!(push(&chain, vec![update()], &[])
+        .error_text()
+        .unwrap()
+        .contains("Missing verified Ethereum evidence claim"));
+    push(
+        &chain,
+        vec![update()],
+        &[f["proofs"]["deposit_update"].clone()],
+    )
+    .ok()?;
     let after = state(&chain).unwrap();
-    assert!(after.finalized_slot > before.finalized_slot, "{} > {}", after.finalized_slot, before.finalized_slot);
+    assert!(
+        after.finalized_slot > before.finalized_slot,
+        "{} > {}",
+        after.finalized_slot,
+        before.finalized_slot
+    );
     assert_ne!(after.finalized_root, before.finalized_root);
     Ok(())
 }
