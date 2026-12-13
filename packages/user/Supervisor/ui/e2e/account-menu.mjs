@@ -30,7 +30,8 @@ await step(a, "home page: the standard menu opens from the top right", async (pa
     await enter(page, home, home);
     await page.click('button[aria-label="Account menu"]');
     await page.waitForSelector('[role="menu"]');
-    await snap(a, "menu-home");
+    // (The window as it is, not the full page: see signin-lib.mjs `snap`.)
+    await snap(a, "menu-home", { fullPage: false });
     return menuText(page);
 });
 
@@ -51,7 +52,8 @@ await step(a, "a sidebar app shows the same menu from the bottom left", async (p
     await enter(page, "explorer", "explorer");
     await page.click('[aria-label="Account menu"]');
     await page.waitForSelector('[role="menu"]');
-    await snap(a, "menu-explorer");
+    // (The window as it is, not the full page: see signin-lib.mjs `snap`.)
+    await snap(a, "menu-explorer", { fullPage: false });
     return menuText(page);
 });
 

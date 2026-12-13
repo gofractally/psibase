@@ -1281,3 +1281,201 @@ fn the_first_install_sets_the_packages_own_pre_added_list(
     );
     Ok(())
 }
+
+/// The block the chain is building: the one an action pushed now is in.
+fn building(chain: &Chain) -> u64 {
+    chain
+        .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
+        .unwrap()
+        .unwrap()
+        .current
+        .blockNum as u64
+}
+
+/// `myAppsStamp(account)`: the number of the block in which the list the
+/// account sees last changed: by its own act (it added an app, removed one,
+/// hid a pre-added one or took it back) or because the apps everybody has
+/// were set anew (`setPreAdded`). Anybody may ask, signed in or
+/// not, of any account: a block number says nothing of WHICH apps (a hash
+/// of the list would let anybody test a guess of it). A page that kept the
+/// list asks this one number to know whether what it kept is still so
+/// (gofractally/psibase#2315). Answered from the events the changes emit
+/// already: no row is kept for it.
+#[psibase::test_case(packages("AppStore"))]
+fn anybody_reads_the_block_of_an_accounts_last_change_to_its_apps_and_nothing_else_of_them(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let who = apps(&chain, &["todo", "alice", "bob"]);
+    let (todo, alice, bob) = (who[0], who[1], who[2]);
+    let tokens = account!("tokens");
+    deploy(&chain, todo, "/todo-1", "<p>one</p>", true);
+    assert_eq!(list(&chain, todo, "/site", "To do", "productivity"), "");
+    chain.finish_block();
+
+    // With NO session, and with somebody else's.
+    let stamp = |of: &str| {
+        let query = format!("query {{ myAppsStamp(account: \"{of}\") }}");
+        let reply = ask(&chain, None, &query);
+        assert!(reply.get("errors").is_none(), "{reply}");
+        let got = reply["data"]["myAppsStamp"].as_u64().unwrap();
+        assert_eq!(
+            ask(&chain, Some(bob), &query)["data"]["myAppsStamp"].as_u64(),
+            Some(got)
+        );
+        got
+    };
+    // An account that never changed its apps, and one that is not there:
+    // the block the pre-added apps, which are everybody's with no row, were
+    // last set in (here, by the package).
+    let base = stamp("nobody");
+    assert_eq!((stamp("alice"), stamp("bob")), (base, base));
+
+    // Adding: the block the add is in.
+    chain.start_block();
+    let added = building(&chain);
+    assert!(added > base);
+    Wrapper::push_from(&chain, alice).add(todo).get()?;
+    chain.finish_block();
+    assert!(added > 0);
+    assert_eq!(stamp("alice"), added);
+    // Blocks that go by change nothing, nor does another account's change.
+    chain.start_block();
+    chain.start_block();
+    let bobs = building(&chain);
+    Wrapper::push_from(&chain, bob).add(todo).get()?;
+    chain.finish_block();
+    assert!(bobs > added);
+    assert_eq!((stamp("alice"), stamp("bob")), (added, bobs));
+    // A refused change is none.
+    chain.start_block();
+    assert!(error!(Wrapper::push_from(&chain, alice).add(todo)).contains("already"));
+    chain.finish_block();
+    assert_eq!(stamp("alice"), added);
+
+    // Removing what it added.
+    chain.start_block();
+    let removed = building(&chain);
+    Wrapper::push_from(&chain, alice).remove(todo).get()?;
+    chain.finish_block();
+    assert!(removed > bobs);
+    assert_eq!((stamp("alice"), stamp("bob")), (removed, bobs));
+
+    // Hiding a pre-added app, and taking it back.
+    chain.start_block();
+    let hidden = building(&chain);
+    Wrapper::push_from(&chain, alice).remove(tokens).get()?;
+    chain.finish_block();
+    assert!(hidden > removed);
+    assert_eq!(stamp("alice"), hidden);
+    chain.start_block();
+    let shown = building(&chain);
+    Wrapper::push_from(&chain, alice).add(tokens).get()?;
+    chain.finish_block();
+    assert!(shown > hidden);
+    assert_eq!((stamp("alice"), stamp("bob")), (shown, bobs));
+
+    // A name that is no account name is refused in words.
+    assert!(ask(
+        &chain,
+        None,
+        "query { myAppsStamp(account: \"Not A Name\") }"
+    )["errors"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("account"));
+    // The list itself is still the account's own.
+    assert!(
+        ask(&chain, None, "query { myApps }")["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("sign in")
+    );
+    assert_eq!(
+        ask(&chain, Some(alice), "query { myApps }")["data"]["myApps"],
+        serde_json::json!(["tokens", "ipfs", "appstore", "profiles", "vserver", "contacts"])
+    );
+
+    // THE APPS EVERYBODY HAS CHANGE: every account's list did, with no act
+    // of its own, and every account's stamp says so.
+    chain.start_block();
+    let set = building(&chain);
+    Wrapper::push_from(&chain, STORE)
+        .setPreAdded(vec![tokens, todo])
+        .get()?;
+    chain.finish_block();
+    assert!(set > shown);
+    assert_eq!(
+        (stamp("alice"), stamp("bob"), stamp("nobody")),
+        (set, set, set)
+    );
+    // The same apps set again are no change.
+    chain.start_block();
+    Wrapper::push_from(&chain, STORE)
+        .setPreAdded(vec![tokens, todo])
+        .get()?;
+    chain.finish_block();
+    assert_eq!((stamp("alice"), stamp("bob")), (set, set));
+    // And an account's own change after that is still its own alone.
+    chain.start_block();
+    let hid = building(&chain);
+    Wrapper::push_from(&chain, bob).remove(tokens).get()?;
+    chain.finish_block();
+    assert!(hid > set);
+    assert_eq!((stamp("alice"), stamp("bob")), (set, hid));
+    Ok(())
+}
+
+/// The store's pql schema is tagged with the code that wrote it, and a
+/// browser that kept it is told "still that one" with no body (psibase
+/// `serve_pql`, gofractally/psibase#2315; Contacts' tests have the whole
+/// of it, and are not among the tests a landing runs).
+#[psibase::test_case(packages("AppStore"))]
+fn the_stores_schema_is_tagged_with_its_code_and_answered_304_to_who_kept_it(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let ask = |headers: &[(&str, &str)]| {
+        chain
+            .http(&HttpRequest {
+                host: format!("{STORE}.psibase.io"),
+                method: "GET".into(),
+                target: "/pql-schema".into(),
+                contentType: "".into(),
+                body: Vec::new().into(),
+                headers: headers
+                    .iter()
+                    .map(|(name, value)| HttpHeader::new(name, value))
+                    .collect(),
+            })
+            .unwrap()
+    };
+    let header = |reply: &HttpReply, name: &str| {
+        reply
+            .headers
+            .iter()
+            .find(|h| h.matches(name))
+            .map(|h| h.value.to_string_lossy().to_string())
+            .unwrap_or_default()
+    };
+    // The code of the service that answers the store's queries.
+    let server = AccountNumber::from_exact("appstore+1").unwrap();
+    let code = chain
+        .kv_get::<CodeRow, _>(CodeRow::DB, &code_key(server))
+        .unwrap()
+        .unwrap()
+        .codeHash;
+    let tag = format!(
+        "\"{}\"",
+        code.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    );
+    let schema = ask(&[]);
+    assert_eq!(schema.status, 200);
+    assert!(!schema.body.is_empty());
+    assert_eq!(header(&schema, "ETag"), tag);
+    assert_eq!(header(&schema, "Cache-Control"), "no-cache");
+    let same = ask(&[("If-None-Match", &tag)]);
+    assert_eq!((same.status, same.body.len()), (304, 0));
+    assert_eq!(header(&same, "ETag"), tag);
+    let other = ask(&[("If-None-Match", "\"0123\"")]);
+    assert_eq!((other.status, &other.body), (200, &schema.body));
+    Ok(())
+}

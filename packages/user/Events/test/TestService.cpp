@@ -32,6 +32,11 @@ void TestService::sendTime(psibase::TimePointSec t)
    emit().history().time(t);
 }
 
+void TestService::sendSwitch(psibase::AccountNumber account, std::uint32_t on, std::uint32_t order)
+{
+   emit().history().switched(account, on, order);
+}
+
 void TestService::fillActivity(std::uint32_t first, std::uint32_t count)
 {
    for (std::uint32_t i = first; i != first + count; ++i)

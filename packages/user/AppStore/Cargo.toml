@@ -17,6 +17,8 @@ Accounts = "0.29.0"
 AuthDelegate = "0.29.0"
 AuthSig = "0.29.0"
 Events = "0.29.0"
+# (the account `events`, which the postinstall asks for its indexes, is this package's)
+EventsService = "0.29.0"
 HttpServer = "0.29.0"
 Ipfs = "0.29.0"
 Profiles = "0.29.0"

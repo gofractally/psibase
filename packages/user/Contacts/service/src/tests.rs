@@ -9,6 +9,96 @@ mod tests {
         Ok(())
     }
 
+    /// The schema changes only when the service's code does, so the reply
+    /// to `GET /pql-schema` is tagged with the hash of the code that wrote
+    /// it: a browser that kept it asks "still that one?" and is told so in
+    /// a reply with no body, and at an address that names the code
+    /// (`?v=<the hash>`) it is kept without asking at all
+    /// (gofractally/psibase#2315; psibase `serve_pql`).
+    #[psibase::test_case(packages("Contacts"))]
+    fn the_schema_is_tagged_with_the_code_that_wrote_it(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let ask = |target: &str, headers: &[(&str, &str)]| {
+            chain
+                .http(&HttpRequest {
+                    host: format!("{SERVICE}.psibase.io"),
+                    method: "GET".into(),
+                    target: target.into(),
+                    contentType: "".into(),
+                    body: Vec::new().into(),
+                    headers: headers
+                        .iter()
+                        .map(|(name, value)| HttpHeader::new(name, value))
+                        .collect(),
+                })
+                .unwrap()
+        };
+        let header = |reply: &HttpReply, name: &str| {
+            reply
+                .headers
+                .iter()
+                .find(|h| h.matches(name))
+                .map(|h| h.value.to_string_lossy().to_string())
+                .unwrap_or_default()
+        };
+        let code = chain
+            .kv_get::<CodeRow, _>(CodeRow::DB, &code_key(SERVICE))
+            .unwrap()
+            .unwrap()
+            .codeHash;
+        let hex: String = code.iter().map(|b| format!("{b:02x}")).collect();
+        let tag = format!("\"{hex}\"");
+
+        let schema = ask("/pql-schema", &[]);
+        assert_eq!(
+            (schema.status, schema.contentType.as_str()),
+            (200, "application/octet-stream")
+        );
+        assert!(!schema.body.is_empty());
+        assert_eq!(header(&schema, "ETag"), tag);
+        assert_eq!(header(&schema, "Cache-Control"), "no-cache");
+        // A page of another origin (the supervisor) may read it, and its tag.
+        assert_eq!(header(&schema, "Access-Control-Allow-Origin"), "*");
+        assert!(header(&schema, "Access-Control-Expose-Headers").contains("ETag"));
+
+        // "Still that one?": yes, with no body; a weak tag and a list count.
+        for value in [
+            tag.clone(),
+            format!("W/{tag}"),
+            format!("\"other\", {tag}"),
+            "*".to_string(),
+        ] {
+            let same = ask("/pql-schema", &[("If-None-Match", &value)]);
+            assert_eq!((same.status, same.body.len()), (304, 0), "{value}");
+            assert_eq!(header(&same, "ETag"), tag);
+            assert_eq!(header(&same, "Cache-Control"), "no-cache");
+            assert_eq!(header(&same, "Access-Control-Allow-Origin"), "*");
+        }
+        // Another tag (the code changed since): the schema again.
+        let other = ask("/pql-schema", &[("If-None-Match", "\"0123\"")]);
+        assert_eq!((other.status, &other.body), (200, &schema.body));
+
+        // The address names the code: kept for good. Another code's name is not.
+        let named = ask(&format!("/pql-schema?v={hex}"), &[]);
+        assert_eq!((named.status, &named.body), (200, &schema.body));
+        assert_eq!(
+            header(&named, "Cache-Control"),
+            "max-age=31536000, immutable"
+        );
+        let upper = ask(&format!("/pql-schema?v={}", hex.to_uppercase()), &[]);
+        assert_eq!(
+            header(&upper, "Cache-Control"),
+            "max-age=31536000, immutable"
+        );
+        let stale = ask(&format!("/pql-schema?v={}", "0".repeat(64)), &[]);
+        assert_eq!(
+            (stale.status, header(&stale, "Cache-Control").as_str()),
+            (200, "no-cache")
+        );
+        Ok(())
+    }
+
     /// One request of the pql doors: the reply's bytes.
     fn pql_door(chain: &Chain, post: psio::graphql::Post) -> Result<Vec<u8>, String> {
         let reply = match post {

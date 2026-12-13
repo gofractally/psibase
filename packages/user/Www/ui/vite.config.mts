@@ -77,7 +77,10 @@ const declaredUpFront = (appDirectory: string): Plugin => ({
 export default defineConfig((config) => ({
     plugins: [
         createSharedViteConfig({ manualChunks: {} }),
-        createPsibaseConfig(config, { appDirectory }),
+        // (Not built in, as it is for the other pages: this page names
+        // the two files itself, below, and its content policy and first
+        // script are fitted to that. gofractally/psibase#2315)
+        createPsibaseConfig(config, { appDirectory, bundleCommonLib: false }),
         declaredUpFront(appDirectory),
         // What a signed-in visitor's browser may fetch ahead (/warm.json):
         // the home page's files, not the case files' script.

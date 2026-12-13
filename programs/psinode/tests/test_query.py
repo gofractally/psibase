@@ -141,8 +141,16 @@ class TestQuery(unittest.TestCase):
         sockets = [edge['node']['fd'] for edge in sockets['sockets']['edges']]
         # 0 = producer multicast
         # 1 = log
-        # 2 = current request
-        self.assertEqual(sockets, [0, 1, 2])
+        # and the current request's: the lowest free number. The C++ node
+        # has one set of numbers (2). psinode-rs gives each thread that
+        # holds connections a block of 2^20 numbers of its own, so there it
+        # is the lowest free number of the block of the thread this
+        # connection is on: (thread << 20) + 2 on the node's own thread,
+        # whose block begins with the two sockets above, and (thread << 20)
+        # on any other. Nothing else is open on either node.
+        self.assertEqual(sockets[:2], [0, 1])
+        self.assertEqual(len(sockets), 3, sockets)
+        self.assertIn(sockets[2] & 0xfffff, (0, 2), sockets)
 
 if __name__ == '__main__':
     testutil.main()
