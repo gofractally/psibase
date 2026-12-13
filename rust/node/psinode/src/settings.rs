@@ -162,7 +162,7 @@ impl Settings {
         // With services the words are the ones the node logs when
         // x-admin's `startSession` aborts.
         let admin = AdminOptions::of(&options.service).map_err(|e| match http {
-            true => format!("service 'x-admin' failed to start: {e}"),
+            true => format!("startSession failed: {e}"),
             false => e,
         })?;
         // A key of the config file that nobody knows does not stop the

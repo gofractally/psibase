@@ -27,7 +27,7 @@ const VARIABLE: &str = "PSIBASE_ADMIN_ENROLL_PASSWORD";
 /// A one-time password for the test nodes (16 characters or more).
 const PASSWORD: &str = "rust-node-test-enrol-password";
 const ADMIN_HOST: &str = "x-admin.psibase.localhost";
-const ABORTED: &str = "[error]: service 'x-admin' failed to start: ";
+const ABORTED: &str = "[error]: startSession failed: ";
 
 /// An installation in a new directory: the binary in `bin`, the packages
 /// of the C++ build (a link) and a config template with a console logger

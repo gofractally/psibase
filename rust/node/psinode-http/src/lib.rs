@@ -312,8 +312,9 @@ pub fn start_session(node: &Rc<Node>) -> Result<(), String> {
     // The error as it is, with no prefix: the C++ node logs `e.what()`. When
     // a service refuses the start (x-admin on a node that listens on TCP
     // with no passkey and no way to enrol one, gofractally/psibase#2395)
-    // this is "service 'x-admin' failed to start: ..." and the node ends
-    // with status 1 before any listener is opened. (The name is the
-    // node's to add: a service's abort is its bytes alone.)
-    result.map_err(|e| format!("service '{}' failed to start: {e}", proxy_service()))
+    // this is "startSession failed: ..." and the node ends with status 1
+    // before any listener is opened. (A service's abort is its bytes
+    // alone, and which service below x-http it was is not the node's to
+    // say.)
+    result.map_err(|e| format!("startSession failed: {e}"))
 }
