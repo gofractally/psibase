@@ -4,16 +4,21 @@
 // who cannot be taken out) and "+" adds people from the same picker a new
 // message has. One member is a group: it can be created as soon as it has
 // a name, and people are added later from its sheet too. The cap (32) is
-// said only when it is reached.
+// said only when it is reached. ITS PICTURE is chosen at the top (the round
+// one; components/picture-chooser.tsx) and can be changed later from the
+// group's sheet; without one the group has its generated picture.
 import { ArrowLeft, Plus, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import { Account } from "@/components/account";
 import { Face } from "@/components/face";
 import { PeoplePicker } from "@/components/people-picker";
+import { NoPicture, PictureChooser } from "@/components/picture-chooser";
+import { blobUrl } from "@/hooks/use-blob";
 import { useChat } from "@/hooks/use-chat";
-import { type Person, why } from "@/plugin";
+import type { SmallPicture } from "@/lib/group-picture";
+import { type Person, toHex, why } from "@/plugin";
 
 /** The most members a group has, its maker among them (../../../DESIGN.md, "Groups"). */
 export const GROUP_CAP = 32;
@@ -65,6 +70,9 @@ export const NewGroup = () => {
     /** The others, in the order they were added (the maker is a member without being listed). */
     const [members, setMembers] = useState<Person[]>([]);
     const [adding, setAdding] = useState(false);
+    const [picture, setPicture] = useState<SmallPicture | null>(null);
+    const preview = useMemo(() => (picture ? blobUrl(picture.bytes, picture.mime) : null), [picture]);
+    useEffect(() => () => void (preview && URL.revokeObjectURL(preview)), [preview]);
     const [error, setError] = useState("");
     const [busy, setBusy] = useState(false);
     const full = members.length + 1 >= GROUP_CAP;
@@ -74,7 +82,7 @@ export const NewGroup = () => {
         setBusy(true);
         setError("");
         plugin
-            .call("create_group", { name: name.trim(), members: members.map((m) => m.account) })
+            .call("create_group", { name: name.trim(), members: members.map((m) => m.account), picture: picture && { mime: picture.mime, bytes: toHex(picture.bytes) } })
             .then(
                 (conv) => navigate(`/c/${conv}/info`),
                 (e) => setError(why(e)),
@@ -86,6 +94,7 @@ export const NewGroup = () => {
     return (
         <div className="sheet" data-testid="new-group">
             <Head title="New group" />
+            <PictureChooser shown={preview} placeholder={<NoPicture />} busy={busy} onPick={setPicture} onRemove={() => setPicture(null)} />
             <form
                 className="form"
                 onSubmit={(e) => {

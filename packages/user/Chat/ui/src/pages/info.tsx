@@ -1,5 +1,6 @@
-// A CONVERSATION'S SHEET: who is in it. For a group: its name (any member
-// may change it), its members (any member may add, up to 32; ONLY THE
+// A CONVERSATION'S SHEET: who is in it. For a group: its picture and its
+// name (any member may change either; the conversation says who did), its
+// members (any member may add, up to 32; ONLY THE
 // ADMIN may remove another, so only the admin is shown the way to), and
 // the way out. A group may have its maker as its only member: "Add
 // people" is how it grows. Whoever is added sees what is written from
@@ -9,11 +10,12 @@ import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { Account } from "@/components/account";
-import { Face } from "@/components/face";
+import { Face, GroupFace, GroupLetter, useGroupPicture } from "@/components/face";
 import { PeoplePicker } from "@/components/people-picker";
+import { PICTURE_SHOWN, PictureChooser } from "@/components/picture-chooser";
 import { useChat, useInfo } from "@/hooks/use-chat";
 import { GROUP_CAP } from "@/pages/new";
-import { type Hex, isConv, why } from "@/plugin";
+import { type Hex, isConv, toHex, why } from "@/plugin";
 
 const Info = ({ conv }: { conv: Hex }) => {
     const { plugin, user } = useChat();
@@ -24,6 +26,7 @@ const Info = ({ conv }: { conv: Hex }) => {
     const [leaving, setLeaving] = useState(false);
     const [error, setError] = useState("");
     const [busy, setBusy] = useState(false);
+    const picture = useGroupPicture(conv, info?.picture);
     const act = (run: () => Promise<unknown>) => {
         setBusy(true);
         setError("");
@@ -64,6 +67,20 @@ const Info = ({ conv }: { conv: Hex }) => {
                     <span>Somebody here published a new chat key. The conversation says who; acknowledge it there.</span>
                 </div>
             )}
+            {info.group &&
+                (info.request || info.left ? (
+                    <div className="picture-chooser">
+                        <GroupFace id={conv} title={info.title} size={PICTURE_SHOWN} picture={info.picture} />
+                    </div>
+                ) : (
+                    <PictureChooser
+                        shown={picture}
+                        placeholder={<GroupLetter id={conv} title={info.title} size={PICTURE_SHOWN} />}
+                        busy={busy}
+                        onPick={(picked) => act(() => plugin.call("set_group_picture", { conv, bytes: toHex(picked.bytes), mime: picked.mime }))}
+                        onRemove={() => void act(() => plugin.call("remove_group_picture", { conv }))}
+                    />
+                ))}
             {info.group && (
                 <form
                     className="form"

@@ -17,11 +17,20 @@ import { type Vault, vaultSeedStore } from "@/identity";
 import { ATTACHMENT_CAP } from "@/lib/attachments";
 import type { CallLine, Hex } from "@/plugin";
 import type { CallMedia, Rtc } from "@/rtc/types";
-import { DAY, FakePlugin, NOON, hex16 } from "@/test/fake-plugin";
+import { DAY, FakePlugin, NOON, hex16, pictureHash } from "@/test/fake-plugin";
 
 import { App, type Router, routes } from "./app";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+// (No canvas here: what stands in for making a picture small hands the file's own bytes on as WebP, and cannot read a file that is no picture. The ladder of sides and qualities is lib/group-picture.test.ts.)
+vi.mock("@/lib/group-picture", async (original) => ({
+    ...(await original<typeof import("@/lib/group-picture")>()),
+    shrink: async (file: File) => {
+        if (!file.type.startsWith("image/")) throw new Error("That file is not a picture this browser can read.");
+        return { mime: "image/webp", bytes: new Uint8Array(await file.arrayBuffer()) };
+    },
+}));
 
 // ------------------------------------------------------------ what stands in
 
@@ -121,6 +130,12 @@ const key = async (el: Element | null, init: KeyboardEventInit) => {
 const choose = async (...files: File[]) => {
     const input = find<HTMLInputElement>("file-input")!;
     Object.defineProperty(input, "files", { value: files, configurable: true });
+    await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+    await settle();
+};
+const choosePicture = async (file: File) => {
+    const input = find<HTMLInputElement>("picture-input")!;
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
     await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
     await settle();
 };
@@ -829,7 +844,7 @@ describe("a group", () => {
         expect(formMembers()).toEqual(["alice", "carol"]);
         await press(person("bob"));
         await press(find("group-create"));
-        expect(plugin.made("create_group")).toEqual([{ name: "Book club", members: ["carol", "bob"] }]);
+        expect(plugin.made("create_group")).toEqual([{ name: "Book club", members: ["carol", "bob"], picture: null }]);
         expect(find("info")).toBeTruthy();
         expect(members()).toEqual(["alice", "carol", "bob"]);
         expect(text(document.querySelector('[data-member="alice"]'))).toContain("you · admin");
@@ -846,7 +861,7 @@ describe("a group", () => {
         expect(find<HTMLButtonElement>("group-create")!.disabled).toBe(false);
         expect(text(find("group-create"))).toBe("Create");
         await press(find("group-create"));
-        expect(plugin.made("create_group")).toEqual([{ name: "Shopping", members: [] }]);
+        expect(plugin.made("create_group")).toEqual([{ name: "Shopping", members: [], picture: null }]);
         // Its sheet: one member, and the way to add people.
         expect(members()).toEqual(["alice"]);
         expect(text(find("group-alone"))).toBe("Only you are in this group. What you write here is kept on this device and sent to nobody.");
@@ -879,7 +894,7 @@ describe("a group", () => {
         await press(find("group-add"));
         for (let i = 0; i < 30; i++) await press(person(`friend${String(i).padStart(2, "0")}`), );
         expect(find("group-full")).toBeNull();
-        expect(text(find("new-group"))).not.toContain("at most");
+        expect(text(find("new-group"))).not.toContain("members, you included");
         await press(person("friend30"));
         expect(formMembers()).toHaveLength(32);
         expect(text(find("group-full"))).toBe("A group has at most 32 members, you included.");
@@ -889,6 +904,87 @@ describe("a group", () => {
         await press(labelled("Remove @friend00"));
         expect(find("group-full")).toBeNull();
         expect(find("group-add")).toBeTruthy();
+    });
+
+    it("has a picture: chosen when it is made, shown in the list, the conversation and its sheet, and said in the thread", async () => {
+        const plugin = talking();
+        await show(plugin, "/new-group");
+        // The round one is the button; the words say what becomes of what is picked. Nothing to remove yet.
+        expect(labelled("Choose a picture for the group")).toBe(find("picture-pick"));
+        expect(find<HTMLInputElement>("picture-input")!.accept).toBe("image/*");
+        expect(text(find("picture-cap"))).toBe("Made small on this device: a 128 px square, up to 8 KB, sealed to the members like a message.");
+        expect(find("picture-preview")).toBeNull();
+        expect(find("picture-remove")).toBeNull();
+        // A file that is no picture: said, and nothing is taken.
+        await choosePicture(new File(["hello"], "notes.txt", { type: "text/plain" }));
+        expect(text(find("picture-error"))).toBe("That file is not a picture this browser can read.");
+        expect(find("picture-preview")).toBeNull();
+        // A picture: its preview, and it can be removed again.
+        await choosePicture(new File([new Uint8Array([1, 2, 3])], "cat.png", { type: "image/png" }));
+        expect(find("picture-error")).toBeNull();
+        expect(find<HTMLImageElement>("picture-preview")!.getAttribute("src")).toBe("blob:test/0.image/webp.3");
+        expect(labelled("Change the group’s picture")).toBeTruthy();
+        await press(find("picture-remove"));
+        expect(find("picture-preview")).toBeNull();
+        expect(revoked).toEqual(["blob:test/0.image/webp.3"]);
+        await choosePicture(new File([new Uint8Array([9, 8, 7, 6])], "dog.jpg", { type: "image/jpeg" }));
+        await type(find<HTMLInputElement>("group-name"), "Pets");
+        await press(find("group-create"));
+        expect(plugin.made("create_group")).toEqual([{ name: "Pets", members: [], picture: { mime: "image/webp", bytes: "09080706" } }]);
+        // Its sheet shows it (the bytes asked of the plugin once, by the hash its line says), and so does the list.
+        const hash = pictureHash("09080706");
+        const conv = plugin.convs.at(-1)!.conv;
+        expect(plugin.made("group_picture")).toEqual([{ conv }]);
+        const drawn = find<HTMLImageElement>("picture-preview", find("info")!)!.getAttribute("src");
+        expect(drawn).toMatch(/^blob:test\/\d+\.image\/webp\.4$/);
+        const inList = find<HTMLImageElement>("group-picture", document.querySelector(`[data-testid="conv-row"][data-conv="${conv}"]`)!)!;
+        expect([inList.getAttribute("src"), inList.dataset.hash]).toEqual([drawn, hash]);
+        expect(plugin.made("group_picture")).toHaveLength(1);
+        // The conversation: its header, and the line that says who set it.
+        await press(find("info-back"));
+        expect(find<HTMLImageElement>("group-picture", find("conversation")!)!.getAttribute("src")).toBe(drawn);
+        expect(all("system-line").map((l) => text(l).replace(/ \d\d:\d\d$/, ""))).toEqual(["You created the group “Pets”", "You changed the group’s picture"]);
+        // A group without one keeps its generated picture.
+        expect(find("group-picture", row(3)!)).toBeNull();
+        expect(text(find("group-letter", row(3)!))).toBe("G");
+    });
+
+    it("lets any member change its picture later, or take it away, from its sheet", async () => {
+        // (bob is the admin: alice is a member and no more.)
+        const plugin = alice().group(3, "Garden", ["bob", "alice", "carol"], "bob");
+        plugin.conv(hex16(3)).picture = { hash: pictureHash("aa"), mime: "image/webp", bytes: "aa" };
+        plugin.say(3, "bob", pictureHash("aa"), NOON - 2000, { kind: "group", note: "picture" });
+        await show(plugin, `/c/${hex16(3)}/info`);
+        const first = find<HTMLImageElement>("picture-preview")!.getAttribute("src");
+        expect(first).toMatch(/\.image\/webp\.1$/);
+        expect(text(find("picture-choose"))).toBe("Change picture");
+        await choosePicture(new File([new Uint8Array([5, 5])], "new.png", { type: "image/png" }));
+        expect(plugin.made("set_group_picture")).toEqual([{ conv: hex16(3), bytes: "0505", mime: "image/webp" }]);
+        const second = find<HTMLImageElement>("picture-preview")!.getAttribute("src");
+        expect(second).toMatch(/\.image\/webp\.2$/);
+        expect(find<HTMLImageElement>("group-picture", row(3)!)!.dataset.hash).toBe(pictureHash("0505"));
+        // Taken away: the generated one again, here and in the list.
+        await press(find("picture-remove"));
+        expect(plugin.made("remove_group_picture")).toEqual([{ conv: hex16(3) }]);
+        expect(find("picture-preview")).toBeNull();
+        expect(text(find("group-letter", find("picture-chooser")!))).toBe("G");
+        expect(find("group-picture", row(3)!)).toBeNull();
+        expect(text(find("picture-choose"))).toBe("Choose picture");
+        // What the plugin refuses is said.
+        plugin.conv(hex16(3)).members = ["bob", "carol"];
+        await choosePicture(new File([new Uint8Array([6])], "late.png", { type: "image/png" }));
+        expect(text(find("info-error"))).toBe("you are not a member of this group any more");
+        // The thread says who did what.
+        await press(find("info-back"));
+        expect(all("system-line").map((l) => text(l).replace(/ \d\d:\d\d$/, ""))).toEqual(["@bob changed the group’s picture", "You changed the group’s picture", "You removed the group’s picture"]);
+    });
+
+    it("shows a group one has left its picture and no way to change it", async () => {
+        const plugin = alice().group(3, "Garden", ["bob", "carol"], "bob", { left: true, picture: { hash: pictureHash("aa"), mime: "image/webp", bytes: "aa" } });
+        await show(plugin, `/c/${hex16(3)}/info`);
+        expect(find("group-picture", find("info")!)).toBeTruthy();
+        expect(find("picture-pick")).toBeNull();
+        expect(find("picture-input")).toBeNull();
     });
 
     it("lets the admin add, remove and rename", async () => {

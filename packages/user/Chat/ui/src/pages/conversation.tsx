@@ -170,7 +170,7 @@ const Conversation = ({ conv }: { conv: Hex }) => {
                     </Link>
                 )}
                 {info &&
-                    (info.group ? <GroupFace id={conv} title={info.title} size={38} /> : peer && <Face account={peer.account} avatar={peer.avatar} size={38} online={peer.online} />)}
+                    (info.group ? <GroupFace id={conv} title={info.title} size={38} picture={info.picture} /> : peer && <Face account={peer.account} avatar={peer.avatar} size={38} online={peer.online} />)}
                 <div className="conv-who">
                     {info && (
                         <span className="conv-title" data-testid="conv-title">

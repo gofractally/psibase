@@ -25,7 +25,7 @@ const Row = ({ line, open }: { line: ConvLine; open: boolean }) => {
     return (
         <li>
             <Link to={`/c/${line.conv}`} className="row" data-testid="conv-row" data-conv={line.conv} aria-current={open ? "page" : undefined}>
-                {line.group || !line.peer ? <GroupFace id={line.conv} title={line.title} size={46} /> : <Face account={line.peer} avatar={person(line.peer)?.avatar} size={46} online={line.online} />}
+                {line.group || !line.peer ? <GroupFace id={line.conv} title={line.title} size={46} picture={line.picture} /> : <Face account={line.peer} avatar={person(line.peer)?.avatar} size={46} online={line.online} />}
                 <span className="row-text">
                     <span className="row-top">
                         <span className="row-title">

@@ -246,6 +246,63 @@ body {
     color: #fff;
     font-weight: 650;
 }
+/* A GROUP'S PICTURE, and where it is chosen: round, the camera at its edge, the words beside it. */
+.group-face {
+    border-radius: 50%;
+}
+.picture-chooser {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 14px 14px 4px;
+}
+.picture-btn {
+    position: relative;
+    flex: none;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    cursor: pointer;
+    line-height: 0;
+}
+.picture-btn:disabled {
+    opacity: 0.6;
+    cursor: default;
+}
+.picture-empty {
+    border: 1px dashed var(--border);
+    background: var(--muted);
+}
+.picture-badge {
+    position: absolute;
+    right: -2px;
+    bottom: -2px;
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: var(--primary);
+    color: var(--primary-foreground);
+    border: 2px solid var(--background);
+}
+.picture-badge svg {
+    width: 14px;
+    height: 14px;
+}
+.picture-words {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    min-width: 0;
+}
+.picture-words .acts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
 .online-dot {
     position: absolute;
     right: -2px;
