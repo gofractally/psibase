@@ -6,19 +6,31 @@
 //
 //   real        psibase::admitNativeWasm / admitNativeModule (PsizamPolicy.cpp,
 //               compiled unmodified): the costs handed to the metered compile.
-//   real        psizam/wasmtime_backend.hpp: wt::runtime, wt::instance, the
+//   real        psizam/wasmtime_backend.hpp: wt::runtime, wt::instance (its
+//               entry points, enter and alloc, and its memory()), the
 //               host-function thunks, wt::interrupter.
-//   real        psibase/WasmtimeHost.hpp: wasmFeatures, serviceNativeStackBytes,
-//               the argument_proxy binding.
+//   real        psibase/WasmtimeHost.hpp: wasmFeatures, serviceNativeStackBytes.
 //   real        the shim, libpsizam_wasmtime_shim.a: by default the library
 //               the psibase build tree linked into psinode and psitest.
-//   replicated  engineOptions() of ExecutionContextWasmtime.cpp:71-96 (it is
-//               in an anonymous namespace of a file that needs the whole node)
-//               and the stack handling of ExecutionContextImpl::init / run
-//               (:636-732) and NativeFunctions::call (NativeFunctions.cpp:
-//               763-769). Each replica is marked below.
+//   replicated  engineOptions() of ExecutionContextWasmtime.cpp:83-110 (it is
+//               in an anonymous namespace of a file that needs the whole node);
+//               the stack handling of ExecutionContextImpl::init (:750-771)
+//               and run (:837-870) and of a call between services
+//               (callService, NativeFunctions.cpp:1533-1535); and what a
+//               host function of the node does with the instance that called
+//               it, now that it takes a pointer and a length as two integers:
+//               the first rule of NativeFunctions::hostEnter, bytesAt,
+//               pointerAt, and the part of deliver that runs psibase_alloc
+//               (NativeFunctions.cpp:1026-1030, 1066-1087, 1122-1141), over
+//               the three things ExecutionContextImpl gives them
+//               (ExecutionContextWasmtime.cpp:596-601): wt::instance's
+//               memory(), alloc() and set_stack_remaining(). Each replica is
+//               marked below.
 //   test only   the host functions: a test double, defined identically in
 //               rust/node/psizam/src/engine/testing.rs (see the table there).
+//               Where the double and the node's function differ in what they
+//               check or in what they say (the destination rule), this file
+//               has the double's.
 //
 // The wrapper's wt::instance keeps its store context private and offers only
 // statically typed calls. A scenario calls exports whose types are known at
@@ -33,11 +45,14 @@
 //                [--mode module|service|local] [--set member=value]...
 //                FILE.wasm [STEP]...
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <exception>
+#include <initializer_list>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -75,166 +90,426 @@ namespace
    };
 
    // The test double. Member names and C++ signatures are those of
-   // psibase::NativeFunctions (NativeFunctions.hpp:29-79), so the wrapper
-   // derives each wasm signature as it does for the node.
+   // psibase::NativeFunctions (NativeFunctions.hpp:108-252), so the wrapper
+   // derives each wasm signature as it does for the node. Every parameter is
+   // an integer: a (pointer, length) pair and a (dest, destSize) pair are
+   // held to the calling instance's memory by the function itself (bytesAt,
+   // pointerAt, deliver), and the wrapper looks no memory up for it.
    struct Double
    {
       std::vector<char>                              console;
       std::vector<char>                              retval;
       std::vector<char>                              result;
-      std::vector<char>                              key;
       std::vector<char>                              action;
       std::map<std::vector<char>, std::vector<char>> kv;
       std::uint64_t                                  maxCpuTime = 0;
       std::uint32_t                                  calls      = 0;
+      // The instance's psibase_alloc is running for a host call's answer:
+      // any host call it makes but abortMessage fails.
+      bool inAlloc = false;
+      // NativeFunctions::psizam_memory16 (NativeFunctions.hpp:42-45): the
+      // memory of the running call is a 16-bit one. psizam's own engines set
+      // a member of this name for the length of a host call
+      // (host_function.hpp, host_memory16_scope). The wasmtime wrapper says
+      // so only to an argument it loads from memory itself (a span, a
+      // pointer proxy), and no function of the node has one now: the node
+      // sets it when it creates its instance, and so does `init` below.
+      bool psizam_memory16 = false;
 
       wt::instance<Double>* self = nullptr;
       struct Peer;
-      std::unique_ptr<Peer>                    peer;
-      std::function<std::unique_ptr<Peer>()>   peerFactory;
+      std::unique_ptr<Peer>                  peer;
+      std::function<std::unique_ptr<Peer>()> peerFactory;
 
-      [[noreturn]] static void unimplemented(const char* name)
+      // Every host function begins here (`Host::enter` of the Rust double).
+      // REPLICA of the first rule of NativeFunctions::hostEnter
+      // (NativeFunctions.cpp:1026-1030).
+      void hostEnter(std::string_view name) const
       {
+         if (inAlloc && name != "abortMessage")
+            throw DoubleError(std::string(name) + " was called while psibase_alloc runs");
+      }
+
+      // A (pointer, length) pair of the caller's memory. Every function takes
+      // its pairs in the order of its arguments, after hostEnter and before
+      // anything else: the Rust engine checks them as it loads the arguments.
+      // REPLICA of NativeFunctions::bytesAt (NativeFunctions.cpp:1066-1077),
+      // the memory being wt::instance::memory() as it is now
+      // (ExecutionContextWasmtime.cpp:596-597).
+      std::span<char> bytesAt(std::uint32_t ptr, std::uint32_t len)
+      {
+         // Of no bytes nothing is handed over: the memory is not looked at
+         if (len == 0 && !psizam_memory16)
+            return {};
+         const auto memory = self->memory();
+         if (ptr > memory.size() || len > memory.size() - ptr)
+            throw wt::host_memory_error("host span is outside linear memory");
+         return memory.subspan(ptr, len);
+      }
+
+      // `size` bytes at a pointer the function was given alone.
+      // REPLICA of NativeFunctions::pointerAt (NativeFunctions.cpp:1079-1087).
+      std::span<char> pointerAt(std::uint32_t ptr, std::uint32_t size)
+      {
+         const auto memory = self->memory();
+         if (ptr > memory.size() || size > memory.size() - ptr)
+            throw wt::host_memory_error("host pointer is outside linear memory");
+         return memory.subspan(ptr, size);
+      }
+
+      // The destination rule as the Rust double applies it (`deliver` in
+      // testing.rs): `bytes`, of an answer `full` bytes long, into the
+      // caller's destSize bytes at dest, and `full` returned; or, with
+      // destSize <= 0, at most -destSize of them (no cap for 0) where the
+      // calling instance's psibase_alloc says, and (full << 32) | pointer
+      // returned. `bytes` is not the caller's memory.
+      std::int64_t deliver(std::span<const char> bytes,
+                           std::size_t           full,
+                           std::uint32_t         dest,
+                           std::int32_t          destSize)
+      {
+         if (destSize > 0)
+         {
+            const auto count = std::min(bytes.size(), static_cast<std::size_t>(destSize));
+            // The whole destination must be the instance's, written or not
+            const auto room = bytesAt(dest, static_cast<std::uint32_t>(destSize));
+            if (count)
+               std::memcpy(room.data(), bytes.data(), count);
+            return static_cast<std::int64_t>(full);
+         }
+         if (dest != 0)
+            throw DoubleError("the alloc form takes no destination");
+         // destSize is at least -2^31, whose negation is not an int32_t
+         const std::size_t cap   = destSize == 0 ? std::numeric_limits<std::size_t>::max()
+                                                 : static_cast<std::size_t>(-std::int64_t{destSize});
+         const auto        count = std::min(bytes.size(), cap);
+         if (count == 0)
+            return static_cast<std::int64_t>(full) << 32;
+         // REPLICA of how NativeFunctions::deliver runs the export
+         // (NativeFunctions.cpp:1122-1134, through callerAlloc and
+         // setRemainingStack, ExecutionContextWasmtime.cpp:598-601): on what
+         // the caller has left of its stack less the charge of a call, which
+         // is restored when it returns, with every host call but
+         // abortMessage refused meanwhile. The double's own, as in
+         // testing.rs: it does not ask first whether the module exports
+         // psibase_alloc (wt::instance::alloc fails without it), and
+         // whatever the export fails with, a trap too, is a failure of the
+         // host call, with "psibase_alloc: " before its text.
+         const std::uint32_t remaining = self->stack_remaining();
+         if (remaining < psibase::VMOptions::stack_usage_for_call)
+            throw DoubleError("stack overflow");
+         std::uint32_t ptr;
+         {
+            inAlloc = true;
+            struct Restore
+            {
+               Double&       host;
+               std::uint32_t remaining;
+               ~Restore()
+               {
+                  host.inAlloc = false;
+                  host.self->set_stack_remaining(remaining);
+               }
+            } restore{*this, remaining};
+            self->set_stack_remaining(remaining - psibase::VMOptions::stack_usage_for_call);
+            try
+            {
+               ptr = self->alloc(static_cast<std::uint32_t>(count));
+            }
+            catch (const std::exception& e)
+            {
+               throw DoubleError(std::string("psibase_alloc: ") + e.what());
+            }
+         }
+         // The memory is looked up again: the export may have grown it. The
+         // pointer is the instance's word (NativeFunctions.cpp:1135-1141);
+         // the double holds the range to the span rule.
+         const auto room = bytesAt(ptr, static_cast<std::uint32_t>(count));
+         std::memcpy(room.data(), bytes.data(), count);
+         return (static_cast<std::int64_t>(full) << 32) | std::int64_t{ptr};
+      }
+
+      // The bytes of an answer from `offset` on: none past its end
+      static std::span<const char> fromOffset(const std::vector<char>& bytes, std::uint32_t offset)
+      {
+         return std::span<const char>(bytes).subspan(std::min<std::size_t>(offset, bytes.size()));
+      }
+
+      struct Pair
+      {
+         std::uint32_t ptr;
+         std::uint32_t len;
+      };
+      // A function the double does not have. It fails after what every host
+      // function does first: hostEnter, then its pairs.
+      [[noreturn]] void unimplemented(const char* name, std::initializer_list<Pair> pairs = {})
+      {
+         hostEnter(name);
+         for (const auto& pair : pairs)
+            bytesAt(pair.ptr, pair.len);
          throw DoubleError(std::string(name) + ": not implemented by the test double");
       }
 
-      static std::uint32_t copyOut(const std::vector<char>& source,
-                                   std::span<char>          dest,
-                                   std::uint32_t            offset)
+      std::int64_t getResult(std::uint32_t dest, std::int32_t destSize, std::uint32_t offset)
       {
-         if (offset < source.size())
-         {
-            auto n = std::min(dest.size(), source.size() - offset);
-            std::memcpy(dest.data(), source.data() + offset, n);
-         }
-         return static_cast<std::uint32_t>(source.size());
+         hostEnter("getResult");
+         // (a copy: psibase_alloc runs wasm before the bytes are written)
+         const std::vector<char> answer = result;
+         return deliver(fromOffset(answer, offset), answer.size(), dest, destSize);
       }
-
-      uint32_t getResult(std::span<char> dest, uint32_t offset)
+      void writeConsole(std::uint32_t str, std::uint32_t len)
       {
-         return copyOut(result, dest, offset);
+         hostEnter("writeConsole");
+         const auto text = bytesAt(str, len);
+         console.insert(console.end(), text.begin(), text.end());
       }
-      uint32_t getKey(std::span<char> dest) { return copyOut(key, dest, 0); }
-      void     writeConsole(std::span<const char> str)
+      void abortMessage(std::uint32_t str, std::uint32_t len)
       {
-         console.insert(console.end(), str.begin(), str.end());
+         hostEnter("abortMessage");
+         const auto text = bytesAt(str, len);
+         throw DoubleError(std::string(text.data(), text.size()));
       }
-      void abortMessage(std::span<const char> str)
+      int32_t clockTimeGet(std::uint32_t id, std::uint32_t timePtr)
       {
-         throw DoubleError(std::string(str.data(), str.size()));
-      }
-      int32_t clockTimeGet(uint32_t id, psizam::detail::argument_proxy<uint64_t*> time)
-      {
-         *time = 0x0123456789abcdefull + id;
+         hostEnter("clockTimeGet");
+         const auto          time  = pointerAt(timePtr, sizeof(std::uint64_t));
+         const std::uint64_t value = 0x0123456789abcdefull + id;
+         std::memcpy(time.data(), &value, sizeof(value));
          return 0;
       }
-      void getRandom(std::span<char> dest)
+      void getRandom(std::uint32_t dest, std::uint32_t len)
       {
-         for (std::size_t i = 0; i < dest.size(); ++i)
-            dest[i] = static_cast<char>(7 * i + 1);
+         hostEnter("getRandom");
+         const auto room = bytesAt(dest, len);
+         for (std::size_t i = 0; i < room.size(); ++i)
+            room[i] = static_cast<char>(7 * i + 1);
       }
-      void     setMaxCpuTime(uint64_t nanoseconds) { maxCpuTime = nanoseconds; }
-      uint32_t getCurrentAction()
+      void setMaxCpuTime(std::uint64_t nanoseconds)
       {
-         result = action;
-         return static_cast<uint32_t>(result.size());
+         hostEnter("setMaxCpuTime");
+         maxCpuTime = nanoseconds;
       }
-      uint32_t call(std::span<const char> data, std::uint64_t flags);
-      void     setRetval(std::span<const char> data) { retval.assign(data.begin(), data.end()); }
-      uint32_t kvOpen(uint32_t, std::span<const char>, uint32_t) { unimplemented("kvOpen"); }
-      uint32_t kvOpenAt(uint32_t, std::span<const char>, uint32_t) { unimplemented("kvOpenAt"); }
-      void     kvClose(uint32_t) { unimplemented("kvClose"); }
-      void     exportHandles(std::span<const char>) { unimplemented("exportHandles"); }
-      uint32_t importHandles() { unimplemented("importHandles"); }
-      void     kvPut(uint32_t, std::span<const char> k, std::span<const char> v)
+      std::int64_t call(std::uint64_t sender,
+                        std::uint64_t service,
+                        std::uint64_t method,
+                        std::uint32_t args,
+                        std::uint32_t argsLen,
+                        std::uint64_t flags,
+                        std::uint32_t dest,
+                        std::int32_t  destSize);
+      void         setRetval(std::uint32_t data, std::uint32_t len)
       {
-         kv[std::vector<char>(k.begin(), k.end())] = std::vector<char>(v.begin(), v.end());
+         hostEnter("setRetval");
+         const auto bytes = bytesAt(data, len);
+         retval.assign(bytes.begin(), bytes.end());
       }
-      void kvRemove(uint32_t, std::span<const char> k)
+      uint32_t kvOpen(std::uint32_t, std::uint32_t prefix, std::uint32_t prefixLen, std::uint32_t)
       {
+         unimplemented("kvOpen", {{prefix, prefixLen}});
+      }
+      uint32_t kvOpenAt(std::uint32_t, std::uint32_t prefix, std::uint32_t prefixLen, std::uint32_t)
+      {
+         unimplemented("kvOpenAt", {{prefix, prefixLen}});
+      }
+      void kvClose(std::uint32_t) { unimplemented("kvClose"); }
+      void exportHandles(std::uint32_t data, std::uint32_t len)
+      {
+         unimplemented("exportHandles", {{data, len}});
+      }
+      std::int64_t importHandles(std::uint32_t, std::int32_t) { unimplemented("importHandles"); }
+      // One ordered map, whatever the handle. flags 0: put; 1: only if no
+      // row is there; 2: only if one is. Returns the size of the value that
+      // was there, -1 for none.
+      std::int64_t kvPut(std::uint32_t,
+                         std::uint32_t key,
+                         std::uint32_t keyLen,
+                         std::uint32_t value,
+                         std::uint32_t valueLen,
+                         std::uint32_t flags)
+      {
+         hostEnter("kvPut");
+         const auto         k = bytesAt(key, keyLen);
+         const auto         v = bytesAt(value, valueLen);
+         std::vector<char>  name(k.begin(), k.end());
+         const auto         it = kv.find(name);
+         const std::int64_t was =
+             it == kv.end() ? -1 : static_cast<std::int64_t>(it->second.size());
+         bool write;
+         switch (flags)
+         {
+            case 0:
+               write = true;
+               break;
+            case 1:
+               write = was < 0;
+               break;
+            case 2:
+               write = was >= 0;
+               break;
+            default:
+               throw DoubleError("kvPut: unknown flags");
+         }
+         if (write)
+            kv[std::move(name)] = std::vector<char>(v.begin(), v.end());
+         return was;
+      }
+      void kvRemove(std::uint32_t, std::uint32_t key, std::uint32_t keyLen)
+      {
+         hostEnter("kvRemove");
+         const auto k = bytesAt(key, keyLen);
          kv.erase(std::vector<char>(k.begin(), k.end()));
       }
-      uint32_t kvGet(uint32_t, std::span<const char> k)
+      std::int64_t kvRemoveRange(std::uint32_t,
+                                 std::uint32_t lower,
+                                 std::uint32_t lowerLen,
+                                 std::uint32_t upper,
+                                 std::uint32_t upperLen,
+                                 std::uint32_t,
+                                 std::uint32_t)
       {
-         auto it = kv.find(std::vector<char>(k.begin(), k.end()));
+         unimplemented("kvRemoveRange", {{lower, lowerLen}, {upper, upperLen}});
+      }
+      // The value from `offset`, by the destination rule, and its size; -1
+      // for no row.
+      std::int64_t kvGet(std::uint32_t,
+                         std::uint32_t key,
+                         std::uint32_t keyLen,
+                         std::uint32_t dest,
+                         std::int32_t  destSize,
+                         std::uint32_t offset)
+      {
+         hostEnter("kvGet");
+         const auto k  = bytesAt(key, keyLen);
+         const auto it = kv.find(std::vector<char>(k.begin(), k.end()));
          if (it == kv.end())
-            return 0xffffffffu;
-         result = it->second;
-         return static_cast<uint32_t>(result.size());
+            return -1;
+         // (a copy: psibase_alloc runs wasm before the bytes are written)
+         const std::vector<char> value = it->second;
+         return deliver(fromOffset(value, offset), value.size(), dest, destSize);
       }
-      uint32_t kvGreaterEqual(uint32_t, std::span<const char>, uint32_t)
+      std::int64_t kvScan(std::uint32_t,
+                          std::uint32_t lower,
+                          std::uint32_t lowerLen,
+                          std::uint32_t upper,
+                          std::uint32_t upperLen,
+                          std::uint32_t,
+                          std::uint32_t,
+                          std::int32_t,
+                          std::uint32_t,
+                          std::uint32_t)
       {
-         unimplemented("kvGreaterEqual");
+         unimplemented("kvScan", {{lower, lowerLen}, {upper, upperLen}});
       }
-      uint32_t kvLessThan(uint32_t, std::span<const char>, uint32_t)
+      std::int64_t kvGetStorageUsage(std::uint32_t, std::int32_t)
       {
-         unimplemented("kvLessThan");
+         unimplemented("kvGetStorageUsage");
       }
-      uint32_t kvMax(uint32_t, std::span<const char>) { unimplemented("kvMax"); }
-      uint32_t kvGetStorageUsage() { unimplemented("kvGetStorageUsage"); }
-      void     checkoutSubjective() { unimplemented("checkoutSubjective"); }
-      bool     commitSubjective() { unimplemented("commitSubjective"); }
-      void     abortSubjective() { unimplemented("abortSubjective"); }
-      int32_t  socketOpen(std::span<const char>) { unimplemented("socketOpen"); }
-      int32_t  socketSend(int32_t, std::span<const char>, std::uint32_t)
+      void    checkoutSubjective() { unimplemented("checkoutSubjective"); }
+      bool    commitSubjective() { unimplemented("commitSubjective"); }
+      void    abortSubjective() { unimplemented("abortSubjective"); }
+      int32_t socketOpen(std::uint32_t args, std::uint32_t len)
       {
-         unimplemented("socketSend");
+         unimplemented("socketOpen", {{args, len}});
+      }
+      int32_t socketSend(int32_t, std::uint32_t msg, std::uint32_t len, std::uint32_t)
+      {
+         unimplemented("socketSend", {{msg, len}});
       }
       int32_t socketSetFlags(int32_t, std::uint32_t, std::uint32_t)
       {
          unimplemented("socketSetFlags");
       }
-      void    emitEvent(std::uint32_t, std::span<const char>) { unimplemented("emitEvent"); }
-      int32_t socketSubscribe(int32_t, std::span<const char>) { unimplemented("socketSubscribe"); }
-      uint32_t      eventsRegion(std::span<char>) { unimplemented("eventsRegion"); }
-      uint32_t      eventsWait(std::span<char>, uint32_t) { unimplemented("eventsWait"); }
-      std::uint32_t readFile(std::span<const char>) { unimplemented("readFile"); }
-      void sha256(std::span<const char>, psizam::detail::argument_proxy<psibase::Checksum256*>)
+      void emitEvent(std::uint32_t, std::uint32_t event, std::uint32_t len)
       {
+         unimplemented("emitEvent", {{event, len}});
+      }
+      int32_t socketSubscribe(int32_t, std::uint32_t subscription, std::uint32_t len)
+      {
+         unimplemented("socketSubscribe", {{subscription, len}});
+      }
+      uint32_t eventsRegion(std::uint32_t region, std::uint32_t len)
+      {
+         unimplemented("eventsRegion", {{region, len}});
+      }
+      uint32_t eventsWait(std::uint32_t region, std::uint32_t len, std::uint32_t)
+      {
+         unimplemented("eventsWait", {{region, len}});
+      }
+      std::int64_t readFile(std::uint32_t path, std::uint32_t pathLen, std::uint32_t, std::int32_t)
+      {
+         unimplemented("readFile", {{path, pathLen}});
+      }
+      void sha256(std::uint32_t data, std::uint32_t len, std::uint32_t out)
+      {
+         hostEnter("sha256");
+         bytesAt(data, len);
+         pointerAt(out, 32);
          unimplemented("sha256");
       }
       std::uint32_t indexEvent(std::uint64_t,
                                std::uint32_t,
                                std::uint64_t,
-                               std::uint32_t,
-                               std::uint32_t,
-                               std::uint32_t,
-                               std::uint32_t,
+                               std::uint32_t keyPtr,
+                               std::uint32_t keyLen,
+                               std::uint32_t valuePtr,
+                               std::uint32_t valueLen,
                                std::uint32_t)
       {
-         unimplemented("indexEvent");
+         unimplemented("indexEvent", {{keyPtr, keyLen}, {valuePtr, valueLen}});
       }
-      void          indexSetRoot(std::uint32_t, std::uint32_t) { unimplemented("indexSetRoot"); }
+      void indexSetRoot(std::uint32_t rootPtr, std::uint32_t rootLen)
+      {
+         unimplemented("indexSetRoot", {{rootPtr, rootLen}});
+      }
       std::uint64_t indexGasStated() { unimplemented("indexGasStated"); }
-      std::int32_t  fileAppend(std::span<const char>, std::span<const char>)
+      std::int32_t  fileAppend(std::uint32_t name,
+                               std::uint32_t nameLen,
+                               std::uint32_t data,
+                               std::uint32_t dataLen)
       {
-         unimplemented("fileAppend");
+         unimplemented("fileAppend", {{name, nameLen}, {data, dataLen}});
       }
-      std::int32_t fileCommit(std::span<const char>, std::span<const char>)
+      std::int32_t fileCommit(std::uint32_t pending,
+                              std::uint32_t pendingLen,
+                              std::uint32_t name,
+                              std::uint32_t nameLen)
       {
-         unimplemented("fileCommit");
+         unimplemented("fileCommit", {{pending, pendingLen}, {name, nameLen}});
       }
-      std::int32_t  fileRemove(std::span<const char>, std::uint32_t) { unimplemented("fileRemove"); }
-      std::uint32_t fileSize(std::span<const char>, std::uint32_t) { unimplemented("fileSize"); }
-      std::uint32_t fileRead(std::span<const char>, std::uint64_t, std::uint32_t)
+      std::int32_t fileRemove(std::uint32_t name, std::uint32_t nameLen, std::uint32_t)
       {
-         unimplemented("fileRead");
+         unimplemented("fileRemove", {{name, nameLen}});
+      }
+      std::int64_t fileSize(std::uint32_t name, std::uint32_t nameLen, std::uint32_t)
+      {
+         unimplemented("fileSize", {{name, nameLen}});
+      }
+      std::int64_t fileRead(std::uint32_t name,
+                            std::uint32_t nameLen,
+                            std::uint64_t,
+                            std::uint32_t,
+                            std::int32_t)
+      {
+         unimplemented("fileRead", {{name, nameLen}});
       }
    };
 
    // REPLICA of ExecutionContextImpl::init (ExecutionContextWasmtime.cpp:
-   // 667-670), for an instance that exists: budget, the module's start
-   // function, the service's `start` export. A module that is not a service
-   // has no `start` export; then only the first two.
-   void init(wt::instance<Double>& inst, std::uint32_t stack, std::uint64_t service)
+   // 750-771), for an instance that exists: budget, whether its memory is a
+   // 16-bit one (the one whose storage is larger than the memory the module
+   // sees), the module's start function, the service's `start` export. A
+   // module that is not a service has no `start` export; then only the
+   // first three.
+   void init(Double& host, wt::instance<Double>& inst, std::uint32_t stack, std::uint64_t service)
    {
       inst.set_stack_remaining(stack);
+      host.psizam_memory16 = inst.memory_storage().size() != inst.memory().size();
       inst.run_start();
       if (inst.has_entry(wt::entry_point::start))
-         inst.enter(wt::entry_point::start, service);
+         inst.enter(wt::entry_point::start, {service});
    }
 
-   // REPLICA of ExecutionContextImpl::run (:691-716) for an initialized
+   // REPLICA of ExecutionContextImpl::run (:837-870) for an initialized
    // instance: the budget it had is restored however the call ends.
    template <typename F>
    void run(wt::instance<Double>& inst, std::uint32_t stack, F&& f)
@@ -261,27 +536,35 @@ namespace
       }
    };
 
-   uint32_t Double::call(std::span<const char> data, std::uint64_t flags)
+   // The double's `call`: `sender` chooses the target (0 this instance, 1 the
+   // peer), which is entered with `service` and `method` as the first two
+   // words of `called` and zeros for the others. The arguments are only held
+   // to the caller's memory: nothing is placed in the callee.
+   std::int64_t Double::call(std::uint64_t sender,
+                             std::uint64_t service,
+                             std::uint64_t method,
+                             std::uint32_t args,
+                             std::uint32_t argsLen,
+                             std::uint64_t flags,
+                             std::uint32_t dest,
+                             std::int32_t  destSize)
    {
-      // REPLICA of NativeFunctions::call's stack rule (NativeFunctions.cpp:
-      // 763-769), with VMOptions::stack_usage_for_call.
+      hostEnter("call");
+      bytesAt(args, argsLen);
+      // REPLICA of the stack rule of a call between services (callService,
+      // NativeFunctions.cpp:1533-1535), with VMOptions::stack_usage_for_call.
       std::uint32_t remaining = self->stack_remaining();
       if (remaining < psibase::VMOptions::stack_usage_for_call)
          throw DoubleError("stack overflow");
       const std::uint32_t stack = remaining - psibase::VMOptions::stack_usage_for_call;
-      std::vector<char>   d(data.begin(), data.end());
-      if (d.size() < 24)
-         throw DoubleError("call: invalid data format");
       if (flags != 0)
          throw DoubleError("Invalid call flags: " + std::to_string(flags));
-      std::uint64_t a, b;
-      std::memcpy(&a, d.data() + 8, 8);
-      std::memcpy(&b, d.data() + 16, 8);
+      const std::uint64_t a = service, b = method;
       ++calls;
-      switch (static_cast<unsigned char>(d[0]))
+      switch (sender)
       {
          case 0:
-            run(*self, stack, [&] { self->enter(wt::entry_point::called, a, b); });
+            run(*self, stack, [&] { self->enter(wt::entry_point::called, {a, b, 0, 0, 0}); });
             result = retval;
             break;
          case 1:
@@ -292,7 +575,7 @@ namespace
                try
                {
                   run(peer->instance, stack,
-                      [&] { peer->instance.enter(wt::entry_point::called, a, b); });
+                      [&] { peer->instance.enter(wt::entry_point::called, {a, b, 0, 0, 0}); });
                }
                catch (...)
                {
@@ -307,9 +590,9 @@ namespace
                   throw DoubleError("call: no peer");
                auto made = peerFactory();
                // A peer that does not initialize is not kept.
-               init(made->instance, stack, 2);
+               init(made->host, made->instance, stack, 2);
                peer = std::move(made);
-               peer->instance.enter(wt::entry_point::called, a, b);
+               peer->instance.enter(wt::entry_point::called, {a, b, 0, 0, 0});
             }
             result = peer->host.retval;
             break;
@@ -317,10 +600,14 @@ namespace
          default:
             throw DoubleError("call: unknown target");
       }
-      return static_cast<uint32_t>(result.size());
+      // The callee's return value is the caller's result, delivered to the
+      // caller. (A copy: psibase_alloc runs wasm before the bytes are written.)
+      const std::vector<char> answer = result;
+      return deliver(answer, answer.size(), dest, destSize);
    }
 
-   // REPLICA of engineOptions (ExecutionContextWasmtime.cpp:71-96).
+   // REPLICA of engineOptions (ExecutionContextWasmtime.cpp:83-110) for an
+   // engine that counts no gas, with the number of pool slots given.
    wt::engine_options engineOptions(bool strict, bool debug, std::uint32_t pool)
    {
       wt::engine_options o;
@@ -594,13 +881,17 @@ namespace
             return "heap_misaligned";
          case wt::trap_kind::atomic_wait_non_shared:
             return "atomic_wait_non_shared";
+         // Only an engine that counts gas traps with it, and this one counts
+         // none. The Rust engine has no class of its own for it either.
+         case wt::trap_kind::out_of_fuel:
+            return "other";
       }
       return "other";
    }
 
    // The class of the exception in flight, and its text. `timedOut` is
-   // ExecutionContextImpl::run's rule (:728): a call that failed after the
-   // context was told to stop is a timeout, whatever it failed with.
+   // ExecutionContextImpl::run's rule (:875-876): a call that failed after
+   // the context was told to stop is a timeout, whatever it failed with.
    std::string failure(bool timedOut)
    {
       // What it failed with is printed as well: the test compares that too.
@@ -714,7 +1005,12 @@ try
       if (mode == "module")
          costs = psibase::admitNativeModule(wasm, options, vmVersion);
       else
-         costs = psibase::admitNativeWasm(wasm, options, vmVersion, mode == "local").costs;
+         // "service" is a service of a debug chain: the corpus's host
+         // module writes to the console
+         costs = psibase::admitNativeWasm(wasm, options, vmVersion,
+                                          mode == "local" ? psibase::AdmissionScope::local
+                                                          : psibase::AdmissionScope::debugChain)
+                     .costs;
    }
    catch (const std::exception& e)
    {
@@ -731,7 +1027,7 @@ try
 
    wt::runtime<Double> rt{engineOptions(strict, debug, pool)};
    {
-      // As Runtimes::Runtimes does (ExecutionContextWasmtime.cpp:805-827):
+      // As Runtimes::Runtimes does (ExecutionContextWasmtime.cpp:955-977):
       // the signature the wrapper derives for each function must be the
       // admission table's.
       std::size_t count = 0;
@@ -770,7 +1066,7 @@ try
    }
    std::cout << "compile ok\n";
 
-   // REPLICA of ExecutionContextWasmtime.cpp:638-641.
+   // REPLICA of ExecutionContextWasmtime.cpp:707-710.
    wt::instance_limits limits{
        .max_memory_bytes   = std::uint64_t(options.max_pages) * 65536,
        .max_table_elements = options.max_table_elements,
@@ -861,7 +1157,7 @@ try
                Double               freshHost;
                wt::instance<Double> fresh(rt, *module, freshHost, limits);
                freshHost.self = &fresh;
-               init(fresh, budget, 1);
+               init(freshHost, fresh, budget, 1);
                return "";
             }
             catch (...)
@@ -903,7 +1199,7 @@ try
       {
          try
          {
-            init(inst, stack, 1);
+            init(host, inst, stack, 1);
             initialized = true;
          }
          catch (...)
@@ -920,7 +1216,7 @@ try
              [&, ms = *interruptAfter]
              {
                 std::this_thread::sleep_for(std::chrono::milliseconds(ms));
-                // ExecutionContextImpl::asyncTimeout (:908-914).
+                // ExecutionContextImpl::asyncTimeout (:1079-1085).
                 timedOut = true;
                 interrupter.fire();
              });
@@ -953,7 +1249,16 @@ try
                                 : parts[0] == "called" ? wt::entry_point::called
                                 : parts[0] == "serve"  ? wt::entry_point::serve
                                                        : wt::entry_point::process_transaction;
-                   inst.enter(entry, number(1), number(2));
+                   // The script's two numbers first; an entry's other
+                   // parameters are zero
+                   std::vector<std::uint64_t> words;
+                   if (entry == wt::entry_point::start)
+                      words = {number(1)};
+                   else if (entry == wt::entry_point::called)
+                      words = {number(1), number(2), 0, 0, 0};
+                   else
+                      words = {0, 0};
+                   inst.enter(entry, std::span<const std::uint64_t>(words));
                 }
                 else if (kind == "exec")
                    inst.call<void>(parts[0]);
