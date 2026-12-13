@@ -796,6 +796,43 @@ class TestAdminLogin(unittest.TestCase):
         self.assertIn(VARIABLE + ' is not set', text)
 
     @testutil.psinode_test
+    def test_claim_on_a_test_node_needs_no_touch(self, cluster):
+        # POST /vault/claim-account (gofractally/psibase#2529) on a test
+        # node (--insecure-test-mode): there is no admin passkey to touch,
+        # and the vault asks no touch, so the body carries none and the
+        # answer is the signed transaction all the same. (On any other node
+        # the passkey's session and its touch are required: t-XAdmin-test.)
+        (a,) = cluster.complete('a')
+        a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
+        admin = Admin(a)
+        vault = admin.get('/vault').json()
+        self.assertEqual((vault['development'], vault['claimable']), (True, 'a'))
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives.serialization import PublicFormat, Encoding
+        def spki():
+            return ec.generate_private_key(ec.SECP256K1()).public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo).hex()
+        owner, active = spki(), spki()
+        body = {'account': 'a', 'owner': {'key': owner, 'seq': '0'}, 'active': {'key': active, 'seq': '0'}}
+        # Not from the admin's own page: refused (the fault: the origin rule dropped with the touch)
+        self.assertEqual(admin.post('/vault/claim-account', body, origin='https://evil.a').status_code, 403)
+        self.assertEqual(admin.post('/vault/claim-account', body, origin=False).status_code, 403)
+        # A body with a touch is not this node's kind of claim
+        self.assertEqual(admin.post('/vault/claim-account', dict(body, touch={'nonce': 'x', 'box': 'y'})).status_code, 400)
+        # Another account than the one the boot left
+        reply = admin.post('/vault/claim-account', dict(body, account='b'))
+        self.assertEqual(reply.status_code, 403)
+        self.assertIn("is not the account this node's boot left to be claimed: that is a", reply.json()['error'])
+        # The claim: bytes, and the same bytes when asked again with the same keys
+        reply = admin.post('/vault/claim-account', body)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual(reply.headers['Content-Type'], 'application/octet-stream')
+        self.assertGreater(len(reply.content), 100)
+        # (the two public keys are in the transaction it signed; the fault: a transaction made of other keys)
+        self.assertIn(bytes.fromhex(owner), reply.content)
+        self.assertIn(bytes.fromhex(active), reply.content)
+        self.assertEqual(admin.post('/vault/claim-account', body).content, reply.content)
+
+    @testutil.psinode_test
     def test_start_rule(self, cluster):
         # A node that listens on a TCP address starts only with a passkey
         # or with a one-time password that can enrol one. Otherwise it

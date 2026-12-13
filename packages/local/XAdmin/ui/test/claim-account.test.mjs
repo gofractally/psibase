@@ -197,6 +197,27 @@ test("the claim: one touch, the route asked with exactly what the Vault's window
     assert.deepEqual(c.views.map((v) => v.doing ?? v.phase), ["touch", "signing", "pushing", "done"]);
 });
 
+test("on a test node the claim asks for no passkey and sends no touch; on any other node the touch is always sent", async () => {
+    // (The faults: a passkey prompt on a node that has none; the touch left out on a node that is not a test node.)
+    const bytes = new Uint8Array([5, 5]);
+    const n = node([bytes]);
+    const pushed = [];
+    const run = claimRun(
+        HANDED,
+        { touch: async () => undefined, sign: (handed, touched) => signClaim(n.ask, handed, touched), push: async (b) => (pushed.push(b), { actionTraces: [] }), standing: async () => "unclaimed", claimedWith: async () => false, now: () => 0 },
+        () => undefined,
+    );
+    assert.deepEqual(await run.confirm(), { phase: "done" });
+    assert.equal(n.touches(), 0);
+    assert.deepEqual(n.sent.map((s) => s.path), ["/vault/claim-account"]);
+    assert.deepEqual(n.sent[0].body, { account: "danpro", owner: OWNER, active: ACTIVE });
+    assert.deepEqual(pushed, [bytes]);
+    // With a touch in hand the body always has it
+    const m = node([bytes]);
+    await signClaim(m.ask, HANDED, { nonce: "nn", box: "bb" });
+    assert.deepEqual(m.sent[0].body.touch, { nonce: "nn", box: "bb" });
+});
+
 test("a refused push is a failure in the node's words with Try again, which sends the same bytes again and asks for no second touch", async () => {
     // (The fault: a failure with nothing to press; Try again asking the vault anew, or pushing other bytes.)
     const bytes = new Uint8Array([9, 8, 7]);

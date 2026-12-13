@@ -25,6 +25,10 @@
 // touch), and if it still answers the old bytes the person is told how
 // long to wait. Nothing loops.
 //
+// A TEST NODE (`psinode --insecure-test-mode`) has no admin passkey: its
+// vault says `development`, asks no touch, and the claim is sent without
+// one. The page says that it is a test node.
+//
 // WHETHER THERE IS ANYTHING TO CLAIM. The vault says which account this
 // node's boot left to be claimed (`claimable` in `GET /vault`), and goes on
 // saying it after the claim: it cannot see the chain. The chain says
@@ -177,13 +181,19 @@ export const touch = async (ask: Fetch, passkeys: Passkeys): Promise<Touch> => {
     return { nonce: c.nonce, box: toBase64Url(box) };
 };
 
-/** The vault signs the claim: the packed SignedTransaction. The body is exactly the name, the two public keys and the touch. */
-export const signClaim = async (ask: Fetch, handed: Handed, touched: Touch): Promise<Uint8Array> => {
+/**
+ * The vault signs the claim: the packed SignedTransaction. The body is
+ * exactly the name, the two public keys and the touch. NO TOUCH ON A TEST
+ * NODE (`psinode --insecure-test-mode`: `development` in `GET /vault`):
+ * it has no admin passkey, its vault asks no touch, and x-admin takes a
+ * body without one from such a node only.
+ */
+export const signClaim = async (ask: Fetch, handed: Handed, touched: Touch | undefined): Promise<Uint8Array> => {
     const reply = await post(ask, "/vault/claim-account", {
         account: handed.name,
         owner: { key: handed.owner.key, seq: handed.owner.seq },
         active: { key: handed.active.key, seq: handed.active.seq },
-        touch: { nonce: touched.nonce, box: touched.box },
+        ...(touched ? { touch: { nonce: touched.nonce, box: touched.box } } : {}),
     });
     const bytes = new Uint8Array(await reply.arrayBuffer());
     if (!bytes.length) throw new Error("The node's vault gave no transaction for the claim.");
@@ -209,10 +219,10 @@ export type ClaimView =
     | { phase: "done" };
 
 export interface ClaimWorld {
-    /** One touch of the admin's passkey (`touch`). */
-    touch(): Promise<Touch>;
+    /** One touch of the admin's passkey (`touch`); nothing on a test node, which has none. */
+    touch(): Promise<Touch | undefined>;
     /** `signClaim`. */
-    sign(handed: Handed, touched: Touch): Promise<Uint8Array>;
+    sign(handed: Handed, touched: Touch | undefined): Promise<Uint8Array>;
     /** Pushes the bytes and waits for the block (src/lib/push-to-block.ts). */
     push(bytes: Uint8Array): Promise<TransactionTrace>;
     /** How the account stands on the chain now. */

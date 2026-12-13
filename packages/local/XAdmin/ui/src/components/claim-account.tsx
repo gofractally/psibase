@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { siblingUrl } from "@psibase/common-lib";
 
+import { useAdminLogin } from "@/admin-login/gate";
 import { chainStanding, serviceGraphql } from "@/hooks/use-claimable";
 import { adminFetch } from "@/lib/admin-fetch";
 import { chain } from "@/lib/chain-endpoints";
@@ -69,6 +70,12 @@ export const ClaimAccount = ({ account, installed, onDashboard }: Props) => {
     const [handed, setHanded] = useState<Handed>();
     const [view, setView] = useState<ClaimView>({ phase: "ready" });
     const [vaultSaid, setVaultSaid] = useState("");
+    // A test node (`psinode --insecure-test-mode`): no admin passkey, and
+    // its vault asks no touch (src/lib/claim-account.ts).
+    const { vault } = useAdminLogin();
+    const testNode = !!vault && vault !== "absent" && vault.development;
+    const isTestNode = useRef(testNode);
+    isTestNode.current = testNode;
 
     // The page is not reloaded for a new build of itself while a claim is under way.
     useEffect(() => holdReload(), []);
@@ -92,8 +99,10 @@ export const ClaimAccount = ({ account, installed, onDashboard }: Props) => {
                         run.current = claimRun(
                             keys,
                             {
-                                touch: () =>
-                                    touch(ownFetch, navigator.credentials),
+                                touch: async () =>
+                                    isTestNode.current
+                                        ? undefined
+                                        : touch(ownFetch, navigator.credentials),
                                 sign: (h, touched) =>
                                     signClaim(ownFetch, h, touched),
                                 push: (bytes) =>
@@ -238,6 +247,13 @@ export const ClaimAccount = ({ account, installed, onDashboard }: Props) => {
                     {!done && !already && view.phase !== "working" && (
                         <>
                             <p data-testid="claim-two-passkeys">
+                                {testNode && (
+                                    <strong data-testid="claim-test-node">
+                                        Development mode: this is a test node,
+                                        with no admin passkey; its keys
+                                        protect nothing.{" "}
+                                    </strong>
+                                )}
                                 This takes two passkeys, for two different
                                 things. The one you made for this node is its
                                 admin passkey: it unlocks this machine's keys.
@@ -258,9 +274,11 @@ export const ClaimAccount = ({ account, installed, onDashboard }: Props) => {
                             {handed && (
                                 <p data-testid="claim-handed">
                                     The Vault made the keys for @{account}{" "}
-                                    and handed over the two public ones.
-                                    Confirm with this node's admin passkey:
-                                    the node signs the transaction that gives
+                                    and handed over the two public ones.{" "}
+                                    {testNode
+                                        ? "This is a test node (development mode): it has no admin passkey, so nothing is touched here."
+                                        : "Confirm with this node's admin passkey:"}{" "}
+                                    The node signs the transaction that gives
                                     @{account} those keys, and this page
                                     sends it.
                                 </p>
@@ -290,7 +308,9 @@ export const ClaimAccount = ({ account, installed, onDashboard }: Props) => {
                                     onClick={() => void confirm()}
                                     data-testid="claim-confirm"
                                 >
-                                    Confirm with the admin passkey
+                                    {testNode
+                                        ? `Claim @${account} (test node: no passkey)`
+                                        : "Confirm with the admin passkey"}
                                 </Button>
                             )}
                             <Button

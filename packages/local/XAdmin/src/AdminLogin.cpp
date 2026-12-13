@@ -1508,7 +1508,13 @@ namespace LocalService::AdminLogin
       // account's `auth-sig::setKeys` and `accounts::setAuthServ`, signed
       // by the node's block key. x-admin does not push it: the page does,
       // and shows what the chain says.
-      HttpReply vaultClaimAccount(const HttpRequest& req, const std::vector<char>& acting)
+      //
+      // `acting`: the session's passkey. NONE ON A TEST NODE
+      // (--insecure-test-mode: the vault's state says `development`): there
+      // is no passkey to touch and the vault asks no touch, so the body has
+      // no "touch" either. On any other node a body without one is refused.
+      HttpReply vaultClaimAccount(const HttpRequest&                      req,
+                                  const std::optional<std::vector<char>>& acting)
       {
          constexpr std::string_view shape =
              "Expected {\"account\", \"owner\": {\"key\", \"seq\"}, \"active\": {\"key\", "
@@ -1521,8 +1527,9 @@ namespace LocalService::AdminLogin
          const auto* members = body.as_object();
          const auto* name    = body.find("account");
          const auto* touch   = body.find("touch");
-         if (!members || members->size() != 4 || !name || !name->as_string() || !touch ||
-             !touch->as_object() || touch->as_object()->size() != 2)
+         if (!members || members->size() != (acting ? 4 : 3) || !name || !name->as_string() ||
+             !!touch != !!acting ||
+             (touch && (!touch->as_object() || touch->as_object()->size() != 2)))
             return bad();
          auto owner  = claimedKey(body.find("owner"));
          auto active = claimedKey(body.find("active"));
@@ -1533,14 +1540,18 @@ namespace LocalService::AdminLogin
          if (account.empty() || AccountNumber{account}.value == 0 ||
              AccountNumber{account}.str() != account)
             return fail(HttpStatus::badRequest, "account is not a name an account can have");
-         const auto* nonceText = touch->find("nonce");
-         const auto* boxText   = touch->find("box");
-         if (!nonceText || !nonceText->as_string() || !boxText || !boxText->as_string())
-            return bad();
-         auto nonce = decode(*nonceText->as_string(), vaultNonce);
-         auto box   = decode(*boxText->as_string(), maxBox);
-         if (!nonce || nonce->size() != vaultNonce || !box)
-            return fail(HttpStatus::badRequest, "The touch is not base64url or is too long");
+         std::optional<std::string> nonce, box;
+         if (touch)
+         {
+            const auto* nonceText = touch->find("nonce");
+            const auto* boxText   = touch->find("box");
+            if (!nonceText || !nonceText->as_string() || !boxText || !boxText->as_string())
+               return bad();
+            nonce = decode(*nonceText->as_string(), vaultNonce);
+            box   = decode(*boxText->as_string(), maxBox);
+            if (!nonce || nonce->size() != vaultNonce || !box)
+               return fail(HttpStatus::badRequest, "The touch is not base64url or is too long");
+         }
 
          // x-admin's own wall, before the vault's: only a passkey that
          // unlocks the vault has it sign anything.
@@ -1548,7 +1559,7 @@ namespace LocalService::AdminLogin
          auto        state = vaultState(error);
          if (!state)
             return fail(HttpStatus::serviceUnavailable, error);
-         if (standing(*state, hexOf(std::span<const char>{acting})) != "sealed")
+         if (acting && standing(*state, hexOf(std::span<const char>{*acting})) != "sealed")
             return fail(HttpStatus::forbidden,
                         "This session's passkey does not unlock the node's vault, so it cannot "
                         "have it sign for an account");
@@ -1558,8 +1569,10 @@ namespace LocalService::AdminLogin
             return fail(HttpStatus::conflict,
                         "this node has no chain yet: there is no account to be claimed");
          auto reply = vaultCall(claimAccountRequest(
-             acting, account, ClaimKeys{keySpecOf(*owner), keySpecOf(*active), *tapos},
-             bytesFrom(*nonce), bytesFrom(*box)));
+             acting.value_or(std::vector<char>{}), account,
+             ClaimKeys{keySpecOf(*owner), keySpecOf(*active), *tapos},
+             nonce ? bytesFrom(*nonce) : std::vector<char>{},
+             box ? bytesFrom(*box) : std::vector<char>{}));
          // The vault's own words
          if (reply.error)
             return fail(HttpStatus::forbidden, *reply.error);
@@ -1889,6 +1902,19 @@ namespace LocalService::AdminLogin
       // the vault (VAULT.md section 3): everything but reading its state is
       // for a session that a passkey made, from the admin host's own pages.
       auto credential = passkeyOf(req);
+      // ON A TEST NODE (--insecure-test-mode) a claim needs no passkey:
+      // there is none to touch, and the vault asks no touch (its state
+      // says `development`; the node refuses the option on any listener
+      // beyond this machine and any public host name). Whoever the node
+      // takes for an admin (checked above), asking from the admin's own
+      // page, has the claim signed. Nothing else of the vault is opened by
+      // this, and on any other node the passkey's session is required.
+      if (!credential && path == "/vault/claim-account" && fromOwnOrigin(req))
+      {
+         std::string error;
+         if (auto state = vaultState(error); state && inDevelopment(*state))
+            return vaultClaimAccount(req, std::nullopt);
+      }
       if (!credential)
          return fail(HttpStatus::forbidden,
                      "Only a session of an admin passkey, from the admin page, administers the "
@@ -1917,7 +1943,7 @@ namespace LocalService::AdminLogin
                                         credential->data(), credential->size()})});
       }
       if (path == "/vault/claim-account")
-         return vaultClaimAccount(req, *credential);
+         return vaultClaimAccount(req, credential);
       return vaultAdmins(req, path == "/vault/approve" ? "approve" : "remove-admin", *credential);
    }
 }  // namespace LocalService::AdminLogin

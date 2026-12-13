@@ -2363,6 +2363,7 @@ TEST_CASE("x-admin vault: a claim of an account is the vault's to sign, for a pa
                         hex(alice.id)),
             std::format(R"({{"account":"prod",{},"touch":{{"nonce":"x","box":"y","credential":"{}"}}}})",
                         good, hex(alice.id)),
+            // (no touch: only a test node's vault asks none; the fault: the touch waived on any node)
             std::format(R"({{"account":"prod",{}}})", good),
             std::format(R"({{{},"touch":{}}})", good, touch),
             std::format(R"({{"account":"Not A Name",{},"touch":{}}})", good, touch),
