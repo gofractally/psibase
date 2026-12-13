@@ -2122,8 +2122,11 @@ pub mod service {
         })
     }
 
-    /// `GET /v1/account`: the account in every app, for a session of any
-    /// of its apps (`wire::AccountUse`).
+    /// `GET /v1/account`: the account at this host (`wire::AccountUse`):
+    /// all its apps together, and app by app ONLY WHAT THE SESSION'S OWN
+    /// APP MAY KNOW: its own, or every app where the session is the Files
+    /// app's (an app does not learn which other apps the person keeps
+    /// things under, nor how much under each).
     fn serve_account(who: &Who, now: u64) -> Option<HttpReply> {
         let config = config()?;
         let mine = my_row(config.account).unwrap_or_default();
@@ -2134,9 +2137,11 @@ pub mod service {
             .take(wire::MAX_APPS)
             .map(|r| r.app)
             .collect();
+        let mut total = wire::UseTotal::default();
+        let every = who.app.to_string() == wire::FILES_APP;
         let apps = apps
             .into_iter()
-            .map(|app| {
+            .filter_map(|app| {
                 let row = usage(
                     &Who {
                         account: who.account,
@@ -2144,7 +2149,18 @@ pub mod service {
                     },
                     now,
                 );
-                wire::AppUse {
+                let charge =
+                    wire::charge(row.byte_ms, moved(&row), mine.storage_price, mine.net_price);
+                total.bytes = total.bytes.saturating_add(row.bytes);
+                total.blocks = total.blocks.saturating_add(row.blocks);
+                total.bytes_in = total.bytes_in.saturating_add(row.bytes_in);
+                total.bytes_out = total.bytes_out.saturating_add(row.bytes_out);
+                total.public_out = total.public_out.saturating_add(row.public_out);
+                total.relay_bytes = total.relay_bytes.saturating_add(row.relay_bytes);
+                total.requests = total.requests.saturating_add(row.requests);
+                total.byte_ms = total.byte_ms.saturating_add(row.byte_ms);
+                total.charge = total.charge.saturating_add(charge);
+                (every || app == who.app).then(|| wire::AppUse {
                     app: app.to_string(),
                     bytes: row.bytes,
                     blocks: row.blocks,
@@ -2155,19 +2171,15 @@ pub mod service {
                     relay_bytes: row.relay_bytes,
                     requests: row.requests,
                     byte_ms: row.byte_ms,
-                    charge: wire::charge(
-                        row.byte_ms,
-                        moved(&row),
-                        mine.storage_price,
-                        mine.net_price,
-                    ),
-                }
+                    charge,
+                })
             })
             .collect();
         let owed = owed_read(who, now);
         packed(&wire::AccountUse {
             account: who.account.to_string(),
             apps,
+            total,
             storage_price: mine.storage_price,
             net_price: mine.net_price,
             quota: config.quota,

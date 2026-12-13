@@ -183,7 +183,7 @@ Everything below is about the session's own (account, app) and nothing else.
 | `GET /root` | → the stored `RootAck`, or 404. |
 | `POST /root` | `RootOrder { root, adopt, release, share, signature }` → `RootAck`: the root update with the block ids it begins and ceases to name, at most 2,048 together, and who may read those it adopts (`share: [Share { read, readers, cids }]`, at most 16; "The live set"). 409 if it is not the next; 400 where the lists or the levels are not ones (an id twice or in both lists, a level for a block not adopted); 413 `too-many`; 422 `not-stored` (with `Missing { cids }`, at most 64 named), `not-live`, `mismatch`; 507 where a block adopted by id (a copy) is over the quota, 429 `over-allowance` where the account that adopts by id has used more than it paid and may run up. A refusal applies nothing. THERE IS NO DELETING DOOR: a block goes when no account holds it live and its last store window has passed. |
 | `POST /as` | ONE REQUEST IN AN ENVELOPE (feature `envelope`), for a client that can say no header: a client plugin's request to an outside host carries none (`OUTSIDE-HOSTS.md`), so the session's token cannot ride in `Authorization` and a part cannot be asked with `Range`. Body: `Enveloped { token (32 bytes or none), method, path (a door under /v1, never /as), range, json, body }`; the token is never in an address. → always 200 with `EnvelopedAnswer { status, state, size, body }`: the door's own status, its `X-Files-State` word, for a part the whole's size, and the door's own answer. Answered exactly as the request itself would be. The platform caps such an exchange at 1 MiB each way, so through an envelope a block is at most 1 MiB less the envelope (keep blocks to 1,040,000 bytes). |
-| `GET /account` | → `AccountUse { account, apps: [AppUse { app, bytes, blocks, period, bytes_in, bytes_out, public_out, relay_bytes, requests, byte_ms, charge }], storage_price, net_price, quota, owed, grace, balance, unlimited, block }`: THE ACCOUNT AT THIS HOST IN EVERY APP (at most 64), answered to a session of ANY of the account's apps (feature `account`), so that one page shows all an account uses here. It names the apps the account uses at this host and their totals, and no file of any: an app the person opened a session with learns that much about the others. Not signed. |
+| `GET /account` | → `AccountUse { account, apps: [AppUse { app, bytes, blocks, period, bytes_in, bytes_out, public_out, relay_bytes, requests, byte_ms, charge }], total: UseTotal { bytes, blocks, bytes_in, bytes_out, public_out, relay_bytes, requests, byte_ms, charge }, storage_price, net_price, quota, owed, grace, balance, unlimited, block }`: THE ACCOUNT AT THIS HOST (feature `account`). `total` is all the account's apps together (at most 64), and `owed`, `grace` and `balance` are the account's one figure: told to a session of any of its apps. `apps` is APP BY APP ONLY TO A SESSION OF THE FILES APP (`ipfs`), where a person looks at all they keep here; a session of any other app is told its own app's entry and no other, so an app the person runs does not learn which other apps of theirs keep things at this host, nor how much under each. It names no file. Not signed. |
 | `GET /stats` | → `Stats { account, app, bytes, blocks, files, root, storage_price, net_price, cpu_price, credit_limit, period, bytes_in, bytes_out, requests, byte_ms, block, quota, charge, public_out, relay_bytes, balance, owed }`. What is left before reads stop is `balance + grace - owed` (`owed`: all the account has used at the host, in every app and month, that the host has not drawn for). Prices are the host's row on chain; `storage_price` is per GB for thirty days. Not signed: for showing. The signed word is the statement. |
 
 ### Large files: in pieces, resumed, and read in part
@@ -661,11 +661,9 @@ reason** (the coordinator rules on these):
   (the shared protocol, `common-lib/src/client-plugin.ts`), four
   megabytes a part at most. Handing a buffer over is a change in the
   supervisor's call path, not in this app.
-- M11, `/v1/account` tells a session of one app the account's use under
-  every app at this host: it is the account's own figure (what it may
-  run up is one figure for all its apps), told to the account's own
-  sessions only. An app the person runs thus learns which other apps of
-  theirs keep things at this host, and how much.
+- (M11 is mended: `/v1/account` tells a session its own app's use and
+  one total for the account; app by app it tells only the Files app's
+  session.)
 - M15, a review needs no use of the host: the registry cannot see use
   (it is at the host's node). A review tied to a deposit drawn on is the
   mend, and it is a design of its own.

@@ -1815,6 +1815,11 @@ fn blocks_and_roots(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
     );
     assert!(whole.apps.iter().map(|a| a.charge).sum::<u64>() <= whole.owed + 1);
     assert_eq!(
+        (whole.total.bytes, whole.total.blocks, whole.total.charge),
+        (stats.bytes, 2, whole.apps[0].charge),
+        "one app: the total is that app"
+    );
+    assert_eq!(
         ask(&chain, AT, "GET", "/account", vec![], &[0u8; 32]).status,
         401
     );
@@ -4640,8 +4645,9 @@ fn what_an_account_may_run_up_is_one_figure_for_all_its_apps(
     };
     carried(&[APP.to_string()]);
     let apps = || {
+        // (App by app is told to the Files app's session only.)
         let all: wire::AccountUse =
-            psio::from_pssz(&ask(&chain, AT, "GET", "/account", vec![], &chat).body).unwrap();
+            psio::from_pssz(&ask(&chain, AT, "GET", "/account", vec![], &ipfs).body).unwrap();
         all.apps
             .iter()
             .map(|app| app.app.clone())
@@ -4718,7 +4724,7 @@ fn what_an_account_may_run_up_is_one_figure_for_all_its_apps(
     assert_eq!(stats(&chat).bytes, 1_000_000, "what is kept is kept");
     assert!(stats(&chat).owed >= owed_before, "and nothing owed went");
     let all: wire::AccountUse =
-        psio::from_pssz(&ask(&chain, AT, "GET", "/account", vec![], &chat).body).unwrap();
+        psio::from_pssz(&ask(&chain, AT, "GET", "/account", vec![], &ipfs).body).unwrap();
     assert_eq!(
         all.apps
             .iter()
@@ -4726,6 +4732,48 @@ fn what_an_account_may_run_up_is_one_figure_for_all_its_apps(
             .map(|a| a.relay_bytes),
         Some(5000),
         "what the month that is open has to pay is still counted"
+    );
+    // ---- WHAT ANOTHER APP'S SESSION IS TOLD (M11 of the review): ITS OWN APP, AND ONE TOTAL. "chat" does not
+    // learn that the person keeps things under 63 other names, nor what under each; the Files app's session
+    // is told them all, and the total is the same to both: the sum of what the apps are told.
+    let own: wire::AccountUse =
+        psio::from_pssz(&ask(&chain, AT, "GET", "/account", vec![], &chat).body).unwrap();
+    assert_eq!(
+        own.apps.iter().map(|a| a.app.as_str()).collect::<Vec<_>>(),
+        vec!["chat"],
+        "another app's session is told its own app only"
+    );
+    assert_eq!(own.apps[0].bytes, 1_000_000);
+    assert_eq!(all.apps.len(), wire::MAX_APPS);
+    assert_eq!(
+        (own.total.bytes, own.total.relay_bytes, own.total.blocks),
+        (1_000_000, 5000, 1),
+        "the total is the account's: chat's megabyte and what the relay carried under ipfs"
+    );
+    assert_eq!(
+        (
+            all.total.bytes,
+            all.total.relay_bytes,
+            all.total.blocks,
+            all.total.public_out
+        ),
+        (
+            all.apps.iter().map(|a| a.bytes).sum::<u64>(),
+            all.apps.iter().map(|a| a.relay_bytes).sum::<u64>(),
+            all.apps.iter().map(|a| a.blocks).sum::<u32>(),
+            all.apps.iter().map(|a| a.public_out).sum::<u64>()
+        )
+    );
+    assert!(
+        all.total.requests > all.apps.iter().find(|a| a.app == APP).unwrap().requests
+            && all.total.requests == all.apps.iter().map(|a| a.requests).sum::<u64>(),
+        "{:?}",
+        all.total
+    );
+    assert_eq!(
+        (own.owed, own.grace, own.balance),
+        (all.owed, all.grace, all.balance),
+        "what the account owes is one figure, told to both"
     );
     // The sessions of the name that went are sessions no more (no request of a session makes a row).
     assert_eq!(

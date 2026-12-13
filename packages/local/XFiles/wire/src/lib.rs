@@ -53,8 +53,9 @@ pub mod feature {
     /// Storing a block is refused, as reads are, while the account owes
     /// more than it has paid in advance plus what the host lets it run up.
     pub const WRITE_BOUND: &str = "write-bound";
-    /// `GET /v1/account`: what the account uses at the host in every app,
-    /// answered to a session of any of its apps.
+    /// `GET /v1/account`: what the account uses at the host: under the
+    /// session's own app and in all, and app by app for the Files app's
+    /// session only.
     pub const ACCOUNT: &str = "account";
     /// A permission is taken only as the account's signed order
     /// (`PermitOrder`), never on a session alone; what is kept and what
@@ -520,14 +521,38 @@ pub struct AppUse {
     pub charge: u64,
 }
 
-/// `GET /v1/account`: THE ACCOUNT AT THIS HOST, IN EVERY APP (at most 64),
-/// answered to a session of any one of them. Not signed: for showing (the
-/// signed word is each app's statement). It names the apps the account
-/// uses at this host and no file of any.
+/// The app whose session is told an account's use APP BY APP: the Files
+/// app, where a person looks at what they keep at a host. A session of
+/// any other app is told its own app and the account's total.
+pub const FILES_APP: &str = "ipfs";
+
+/// All of an account's apps at a host put together (each figure the sum
+/// of the apps' own: a block kept under two apps is counted in each, as
+/// it is paid for in each).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct UseTotal {
+    pub bytes: u64,
+    pub blocks: u32,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+    pub public_out: u64,
+    pub relay_bytes: u64,
+    pub requests: u64,
+    pub byte_ms: u128,
+    pub charge: u64,
+}
+
+/// `GET /v1/account`: THE ACCOUNT AT THIS HOST. `total`: all its apps
+/// together. `apps`: the use UNDER THE SESSION'S OWN APP and no other,
+/// so that an app the person runs does not learn which other apps of
+/// theirs keep things here, nor how much each; to a session of the
+/// Files app (`FILES_APP`), every app (at most 64). Not signed: for
+/// showing (the signed word is each app's statement). It names no file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct AccountUse {
     pub account: String,
     pub apps: Vec<AppUse>,
+    pub total: UseTotal,
     pub storage_price: u64,
     pub net_price: u64,
     /// The most the host keeps for the account in one app.
