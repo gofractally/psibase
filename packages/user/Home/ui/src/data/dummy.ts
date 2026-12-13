@@ -50,6 +50,8 @@ let grants: Grants = is("none")
           hosts: [{ app: "psitube", name: "PsiTube", domain: "nordhost.example" }, { app: "ipfs", name: "Files", domain: "kumo.example" }],
       };
 let keyRows: KeyRow[] = is("none") ? [] : [{ app: "chat", state: "published" }, { app: "mail", state: "removed" }, { app: "forum", state: "other" }];
+let look: "dark" | "auto" | "light" = "auto";
+let outside = is("none") ? [] : [{ app: "psitube", via: "psitube", host: "nordhost.example", at: Date.now() - 86400000 }, { app: "ipfs", via: "ipfs", host: "kumo.example", at: Date.now() - 3 * 86400000 }];
 const NAMES: Record<string, string> = { chat: "Chat", mail: "Mail", forum: "Forum", psitube: "PsiTube" };
 const spendOf = (name: string): Spend => {
     const limit = approved.has(name) ? (limits[name] ?? proposed) : null;
@@ -162,6 +164,19 @@ export const data: Data = {
         if (how !== "refuse") send("chat", 0.0021);
     },
     ...activityData,
+    appearance: () => answer(() => look, { sure: true }),
+    setAppearance: async (next) => {
+        await wait(80);
+        look = next;
+    },
+    kept: () => answer(() => !is("not-kept"), { sure: true }),
+    forgetPlaces: () => wait(80),
+    limitsEnforced: () => answer(() => true, { sure: true }),
+    outsideList: () => answer(() => outside, { sure: true }),
+    outsideRemove: async (line) => {
+        await wait(120);
+        outside = outside.filter((one) => one.app !== line.app || one.via !== line.via || one.host !== line.host);
+    },
     onTransaction: (heard) => {
         listeners.add(heard);
         const stop = clock();

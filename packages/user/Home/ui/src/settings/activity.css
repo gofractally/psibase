@@ -1,5 +1,5 @@
-/* ACTIVITY and what goes with it (src/review/activity.ts), in Settings' manner: its colours, cards and type (settings.css). */
-#review-stage .settings.solo {
+/* ACTIVITY and what goes with it (src/settings/activity.ts), in Settings' manner: its colours, cards and type (settings.css). */
+#own-stage .settings.solo {
     display: block;
     .settings-main { margin: 0 auto; }
     .settings-back.always { display: inline-flex; align-items: center; gap: 2px; min-height: 36px; margin: 0 0 8px -8px; padding: 0 8px 0 0; border: 0; border-radius: 8px; background: none; color: var(--s-tint); }
@@ -74,7 +74,7 @@
     @media (prefers-color-scheme: light) { .hold.strong { background: #0064d2; } }
     @media (prefers-reduced-motion: reduce) { .hold.held i { transition: none; } .filter { transition: none; } }
 }
-body[data-width="narrow"] #review-stage .settings.solo {
+body[data-width="narrow"] #own-stage .settings.solo {
     .settings-main { padding-top: 8px; }
     .settings-back.always { min-height: 44px; }
     .page-head { align-items: flex-start; }

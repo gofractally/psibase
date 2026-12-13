@@ -1,8 +1,8 @@
-/* SETTINGS, IN THE MANNER OF THE SYSTEM'S OWN (src/review/settings.ts). The grouped background and its cards, the
+/* SETTINGS, IN THE MANNER OF THE SYSTEM'S OWN (src/settings/settings.ts). The grouped background and its cards, the
    system's type sizes (17 body, 13 footnote, 22 and 28 titles), 44-point rows, hairlines that start at the text,
    switches of 51 by 31, and a section's icon white on a tile of a system colour. Sizes on a grid of 4.
    Dark is the dock's default; Light follows the person's setting as the dock's own sheet does. */
-#review-stage .settings {
+#own-stage .settings {
     --s-bg: #000000; --s-card: #1c1c1e; --s-sep: rgba(84, 84, 88, .6); --s-label: #ffffff; --s-2nd: #98989f; --s-3rd: #5a5a5f;
     --s-fill: rgba(118, 118, 128, .24); --s-press: rgba(255, 255, 255, .08); --s-tint: #0a84ff; --s-pill: rgba(10, 132, 255, .26);
     --s-on: #30d158; --s-meter: #30d158; --s-warn: #ff9f0a; --s-red: #ff453a; --s-knob: #636366;
@@ -137,7 +137,7 @@
 }
 
 /* ON A PHONE: the list, then a section; one column. */
-body[data-width="narrow"] #review-stage .settings {
+body[data-width="narrow"] #own-stage .settings {
     display: block;
     &:not(.narrow-list) .settings-list { display: none; }
     .settings-list { padding: 8px 16px 40px; border-right: 0; }
@@ -154,7 +154,7 @@ body[data-width="narrow"] #review-stage .settings {
     .gauge-side > b, .gauge-side > small { text-align: center; }
 }
 
-#review-stage .settings {
+#own-stage .settings {
     .item[disabled] { opacity: .4; }
     .danger-words, .link.danger { color: var(--s-red); }
     .link.strong.danger { background: color-mix(in srgb, var(--s-red) 14%, transparent); }
@@ -166,7 +166,7 @@ body[data-width="narrow"] #review-stage .settings {
 
 /* THE TILE, wherever the review draws one (Settings, Activity, the dock's sheet): a glyph or an app's icon on a rounded
    square with continuous corners, filled with a system colour from lighter at the top to the colour itself. */
-#review-stage {
+#own-stage {
     --blue: #0a84ff; --green: #30d158; --orange: #ff9f0a; --red: #ff453a; --indigo: #5e5ce6; --gray: #8e8e93; --teal: #40c8e0; --pink: #ff375f;
     --squircle: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cpath d='M40 0H60C94 0 100 6 100 40V60C100 94 94 100 60 100H40C6 100 0 94 0 60V40C0 6 6 0 40 0Z'/%3E%3C/svg%3E");
     @media (prefers-color-scheme: light) {

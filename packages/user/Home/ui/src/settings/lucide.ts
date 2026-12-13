@@ -1,7 +1,7 @@
 // ICONS FROM LUCIDE (https://lucide.dev), not drawn here. The node data of 30 icons, copied unchanged from
 // lucide-react 0.475.0 (dist/esm/icons/<name>.js), the version the Files, Chat and App Store pages already depend on;
 // taken from the tree's offline yarn cache, because that package is React's and this page is plain TypeScript.
-// Each is on Lucide's 24 px grid, to be stroked 2 px with round caps and joins (src/review/icons.ts).
+// Each is on Lucide's 24 px grid, to be stroked 2 px with round caps and joins (src/settings/icons.ts).
 //
 // ISC License
 //

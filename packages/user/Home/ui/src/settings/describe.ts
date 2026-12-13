@@ -16,6 +16,12 @@ import { h } from "./dom";
 import { appTile, icon } from "./icons";
 import "./describe.css";
 
+/** The scheme in use: the one the person chose for every app (common-lib preferences.ts sets it on the page's root), else the device's. */
+const schemeNow = (): "light" | "dark" => {
+    const chosen = document.documentElement.dataset.scheme;
+    return chosen === "light" || (chosen !== "dark" && matchMedia("(prefers-color-scheme: light)").matches) ? "light" : "dark";
+};
+
 const TAGS = new Set(["div", "span", "p", "b", "i", "em", "strong", "small", "code", "br", "ul", "ol", "li", "table", "tbody", "thead", "tr", "td", "th"]);
 const CLASSES = new Set(["amount", "account", "memo", "warn", "table"]);
 const escape = (text: string) => text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
@@ -69,7 +75,7 @@ code{font:13px/18px ui-monospace,SFMono-Regular,Menlo,monospace}
 const CUT = 240;
 
 const frameOf = (clean: string): string =>
-    `<!doctype html><html class="${matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"}"><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><meta charset="utf-8"><style>${SHEET}</style></head><body>${clean}</body></html>`;
+    `<!doctype html><html class="${schemeNow()}"><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><meta charset="utf-8"><style>${SHEET}</style></head><body>${clean}</body></html>`;
 
 /** Home's own table of an action's arguments, where the service says nothing: as the schema reads them, else their size and fingerprint. */
 export const argsTable = (action: { args_json?: string | null; args_len?: number; args_sha256?: string; args?: string | null }) => {
@@ -132,7 +138,7 @@ export const describedBox = (action: Shown, said: Described | null | "failed" | 
         );
     }
     const { html, dropped } = allowList(said.html);
-    const scheme = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+    const scheme = schemeNow();
     // ONE FRAME. It is given the page's origin and nothing else (no scripts, no forms, no way out), only so that Home
     // can read how tall its words are.
     const frame = h("iframe", { class: "said-frame", sandbox: "allow-same-origin", style: `color-scheme:${scheme};height:0`, srcdoc: frameOf(html), tabindex: "-1", scrolling: "no", title: `@${by} describes this action` });

@@ -1,4 +1,4 @@
-/* THE SERVICE'S WORDS, FRAMED (src/review/describe.ts). The border, the title, the ground and the "Show all" are Home's:
+/* THE SERVICE'S WORDS, FRAMED (src/settings/describe.ts). The border, the title, the ground and the "Show all" are Home's:
    nothing in the frame can change them. Colours: Settings' where the box stands in Settings' manner, else the dock's. */
 .action { display: grid; gap: 8px; }
 .action + .action { margin-top: 16px; }
@@ -8,7 +8,7 @@
 .action-head code, .facts code, .args td { font: 13px/18px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--s-2nd, var(--dim)); background: none; padding: 0; overflow-wrap: anywhere; }
 .action-n { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--s-fill, var(--hi)); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .chip { flex: none; display: inline-flex; align-items: center; gap: 4px; min-height: 20px; padding: 0 8px; border-radius: 10px; background: var(--s-fill, var(--hi)); font-size: 12px; line-height: 16px; font-weight: 600; color: var(--s-2nd, var(--dim)); white-space: nowrap; }
-#review-stage .chip .icon { width: 12px; height: 12px; }
+#own-stage .chip .icon { width: 12px; height: 12px; }
 .chip.home { background: var(--s-pill, color-mix(in srgb, var(--acc) 18%, transparent)); color: var(--s-tint, var(--acc)); }
 .chip.quick { background: none; box-shadow: inset 0 0 0 1px var(--s-sep, var(--line)); }
 .said-by { border: 1px solid var(--s-sep, var(--line)); border-radius: 10px; overflow: hidden; background: var(--s-bg, var(--bg)); }
@@ -29,7 +29,7 @@
 .said-by.current { border-color: var(--s-warn, var(--warn)); }
 .version { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0; font-size: 13px; line-height: 18px; color: var(--s-2nd, var(--dim)); }
 .version button { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 0 4px; border: 0; border-radius: 6px; background: none; color: inherit; font: 13px/18px ui-monospace, SFMono-Regular, Menlo, monospace; }
-#review-stage .version button .icon { width: 12px; height: 12px; }
+#own-stage .version button .icon { width: 12px; height: 12px; }
 .version button { text-decoration: underline dotted; text-underline-offset: 3px; }
 .plugin-ids { margin: 4px 0 0; display: grid; gap: 8px; padding: 8px 12px; border-radius: 8px; background: var(--s-fill, var(--hi)); font-size: 13px; line-height: 18px; }
 .plugin-ids[hidden] { display: none; }
@@ -37,7 +37,7 @@
 .plugin-ids dd { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .plugin-ids code { font: 12px/18px ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; min-width: 0; background: none; padding: 0; color: var(--s-label, var(--text)); }
 .plugin-ids button { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 0 8px; border: 0; border-radius: 6px; background: none; color: var(--s-tint, var(--acc)); font: inherit; }
-#review-stage .plugin-ids button .icon { width: 12px; height: 12px; }
+#own-stage .plugin-ids button .icon { width: 12px; height: 12px; }
 .plugin-ids button:focus-visible, .version button:focus-visible { outline: 2px solid var(--s-tint, var(--acc)); }
 .args-lead, .args-none { margin: 0 0 4px; font-size: 13px; line-height: 18px; color: var(--s-2nd, var(--dim)); }
 .args-none { margin: 0; }

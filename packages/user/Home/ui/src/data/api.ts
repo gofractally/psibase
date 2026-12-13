@@ -71,8 +71,8 @@ export type Spend = {
     approved: boolean;
     /** Its entry, or the default where it has none. null: not approved yet. */
     limit: SpendLimit | null;
-    /** Fuel really used by the app's transactions in the period under way, on this device. */
-    spent: Psi;
+    /** Fuel really used by the app's transactions in the period under way, on this device. null: nothing counts it yet. */
+    spent: Psi | null;
     /** When that period ends (ms since 1970); null: no limit, or nothing sent in it yet. */
     periodEnds: number | null;
     /** Transactions sent in the last minute. */
@@ -94,7 +94,7 @@ export type Estimate = { fuel: Psi | null };
 export type Pending = { id: string; app: string; name: string; tx: Tx; reason: "first" | "budget" | "rate" | "over-left" | "ask-above" | "all" };
 
 /** The two limits that are not one app's: all apps together, and the size of one transaction that always asks. */
-export type SpendAll = { limit: { budget: Psi; per: number }; spent: Psi; periodEnds: number | null; askAbove: Psi };
+export type SpendAll = { limit: { budget: Psi; per: number }; /** null: nothing counts it yet. */ spent: Psi | null; periodEnds: number | null; askAbove: Psi };
 
 /** The account's fuel, for the bar's line. */
 export type Fuel = { held: Psi; capacity: Psi; low: boolean };
@@ -213,6 +213,19 @@ export interface Data {
     /** The person's answer: StagedTx `accept` or `reject`, one transaction of theirs. */
     answerStaged(id: number, how: "accept" | "reject"): Promise<void>;
 
+    /** HOW THINGS LOOK, for every app: the person's choice. Changing it is one of the settings, kept as they are. */
+    appearance(): Promise<"dark" | "auto" | "light">;
+    setAppearance(appearance: "dark" | "auto" | "light"): Promise<void>;
+    /** Where the settings are kept now. true: in the account's files, sealed. false: on this device only (the vault is shut, or the file could not be written). */
+    kept(): Promise<boolean>;
+    /** Forgets where each app was, for this account on this device. */
+    forgetPlaces(): Promise<void>;
+    /** Whether anything counts what apps use and holds them to the limits. false: the limits are kept and not yet enforced, and the page says so. */
+    limitsEnforced(): Promise<boolean>;
+    /** THE USER'S LIST OF HOSTS OUTSIDE THE NETWORK, as the supervisor keeps it (its dock actions `outside-list` and `outside-remove`): which app, through which app's plugin, may contact which host. */
+    outsideList(): Promise<OutsideLine[]>;
+    outsideRemove(line: Pick<OutsideLine, "app" | "via" | "host">): Promise<void>;
+
     /** The person's own servers and choices, what the host offers, and whether the list is written to the account's files. */
     relays(): Promise<{ relays: Relays; host: HostRelay; synced: boolean }>;
     /** Keeps the whole setting (switches, removals, which is first, relay only): written to the account's sealed file at once. */
@@ -279,7 +292,7 @@ type EntryHead = {
 };
 export type ActivityRow = EntryHead & { actions: { sender: string; service: string; method: string }[]; appended: { sender: string; service: string; method: string }[] };
 export type ActivityEntry = EntryHead & { actions: ActionRecord[]; /** What Home added of its own: a fuel refill, a key's publication. */ appended: ActionRecord[]; /** Proposed with the entry: the block's id. */ block_id: string | null; /** The proof that it is in that block; null: none is kept, and nothing is claimed. */ proof: string | null };
-export type ActivityKeeping = { days: number; entries: number; held: number; /** false: this device's alone. true: the later log, shared between the person's devices. */ shared: boolean };
+export type ActivityKeeping = { days: number; entries: number; /** How many entries are kept; null: no log is kept yet. */ held: number | null; /** false: this device's alone. true: the later log, shared between the person's devices. */ shared: boolean };
 
 /**
  * A STAGED TRANSACTION, as packages/system/StagedTx holds it: the row of StagedTxTable (id, txid, propose_block,
@@ -305,3 +318,6 @@ export type Staged = {
     /** ("expired" is in the query's names; nothing expires yet, and no screen draws it.) */
     state: "open" | "executed" | "rejected" | "expired";
 };
+
+/** One line of the supervisor's list of outside hosts (Supervisor host/outside-dock.ts, `outside-list`): `app`, through `via`'s plugin, may contact `host`; `at`: when the person allowed it (ms). */
+export type OutsideLine = { app: string; via: string; host: string; at: number };

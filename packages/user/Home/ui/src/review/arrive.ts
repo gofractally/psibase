@@ -10,7 +10,7 @@
 // Everything shown comes through src/data.
 import { type Session, type StoreApp, data } from "@/data";
 
-import { h, mark, put, why } from "./dom";
+import { h, mark, put, why } from "../settings/dom";
 
 type Go = (to: string) => void;
 

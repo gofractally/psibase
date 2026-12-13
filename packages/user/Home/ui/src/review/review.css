@@ -15,28 +15,12 @@ body[data-width="narrow"] .back { min-height: 44px; }
 /* "CONNECTIONS" in the account's panel. A COPY of the rules claude/chat's src/dock.css has for it (`connectionsPanel`), for the review
    only: when that sheet is on this branch these are deleted here. */
 .said { padding: 4px 9px 8px; margin: 0; color: var(--dim); }
-.relay-row { border-radius: 8px; }
-.relay-row .relay-url { display: block; overflow-wrap: anywhere; font-variant-ligatures: none; }
-.relay-row small.relay-ok { color: var(--text); }
-.relay-row small.relay-bad { color: var(--text); font-weight: 600; }
-.relay-acts { display: flex; justify-content: flex-end; gap: 4px; padding: 0 4px 4px; }
-.relay-acts .link[disabled] { opacity: .5; }
-.relay-form { display: flex; flex-direction: column; gap: 6px; padding: 6px 9px 8px; }
-.relay-form input { width: 100%; min-height: 32px; padding: 4px 9px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--text); font: inherit; }
-.relay-form input.secret { -webkit-text-security: disc; }
-.relay-form input::placeholder { color: var(--dim); }
-.relay-error { margin: 0; min-height: 0; color: var(--text); font-weight: 600; }
-.relay-error:empty { display: none; }
-.relay-add { min-height: 32px; border: 0; border-radius: 9px; background: var(--acc); color: var(--on-acc); font-weight: 600; }
-.switch-row { text-align: left; }
 .switch-row > div { flex: 1; min-width: 0; }
 .switch { flex: none; position: relative; width: 36px; height: 22px; border-radius: 11px; background: var(--line); transition: background .15s; }
 .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: var(--bar); box-shadow: 0 0 0 1px var(--line); transition: transform .15s; }
 .switch.on { background: var(--acc); }
 .switch.on::after { transform: translateX(14px); }
 body[data-width="narrow"] .said { padding: 4px 10px 10px; font-size: 15px; }
-body[data-width="narrow"] .relay-form input, body[data-width="narrow"] .relay-add { min-height: 44px; font-size: 17px; }
-body[data-width="narrow"] .relay-acts .link { min-height: 44px; min-width: 44px; font-size: 15px; }
 body[data-width="narrow"] .switch { width: 51px; height: 31px; border-radius: 16px; }
 body[data-width="narrow"] .switch::after { width: 27px; height: 27px; }
 body[data-width="narrow"] .switch.on::after { transform: translateX(20px); }
@@ -82,25 +66,11 @@ body[data-width="narrow"] .carried .press { min-height: 44px; margin-left: auto;
 .tx-does { margin: 0 0 6px; padding-left: 20px; }
 .tx-estimate b { font-variant-numeric: tabular-nums; }
 .dock-sheet .acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
-.limit-fields { display: grid; gap: 8px; padding: 2px 0 4px; }
 .panel .limit-fields { padding: 4px 9px 6px; }
-.limit-fields label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
-.limit-fields label > span:first-child { flex: none; min-width: 58px; color: var(--dim); }
-.limit-fields .with-unit { display: inline-flex; align-items: center; gap: 6px; }
-.limit-fields .with-unit i { font-style: normal; color: var(--dim); }
-.limit-fields input { width: 76px; min-height: 32px; padding: 4px 9px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-variant-numeric: tabular-nums; text-align: right; }
-.limit-fields select { min-height: 32px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--text); font: inherit; }
-.limit-said p { margin: 6px 0; }
-.limit-row.open { background: var(--hi); border-radius: 10px; margin: 2px 0; }
-.limit-row .item .grow { min-width: 0; flex: 1; text-align: left; }
-.limit-row .item .name { display: block; white-space: normal; overflow-wrap: anywhere; }
-.limit-row .item .fuel { margin-top: 5px; }
-.link.strong { color: var(--acc); font-weight: 600; }
 .spend-acts { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 body[data-width="narrow"] .dock-sheet { padding: 14px 16px 18px; }
 body[data-width="narrow"] .dock-sheet h3 { font-size: 16px; }
 body[data-width="narrow"] .dock-sheet .acts .press { flex: 1; }
-body[data-width="narrow"] .limit-fields input, body[data-width="narrow"] .limit-fields select { min-height: 44px; font-size: 17px; }
 body[data-width="narrow"] .spend-acts { width: 100%; }
 body[data-width="narrow"] .spend-acts .press { flex: 1; min-height: 44px; }
 /* THE FUEL LINE AS TRANSACTIONS GO THROUGH. One pulse: a soft glow of the line. A burst: it breathes. Held: outlined, still. */
@@ -133,11 +103,6 @@ body[data-width="narrow"] .fuel-words small { font-size: 15px; }
 .said .fuel { margin-top: 6px; }
 
 /* THE QUOTA BAR under the app in front. */
-#here { position: relative; }
-.quota { position: absolute; left: 0; right: 0; bottom: -5px; height: 3px; border-radius: 2px; background: var(--track); overflow: hidden; }
-.quota i { display: block; height: 100%; background: var(--ok); border-radius: inherit; transition: width .4s ease-out; }
-.quota.reached i { background: var(--warn); }
-@media (prefers-reduced-motion: reduce) { .quota i { transition: none; } }
 .quota-page { padding-top: 8px; }
 .quota-row { display: flex; flex-wrap: wrap; gap: 14px 22px; margin: 8px 0 22px; }
 .quota-still { position: relative; display: inline-flex; flex-direction: column; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); min-width: 104px; }

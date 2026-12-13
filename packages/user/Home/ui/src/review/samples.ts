@@ -3,11 +3,11 @@
 // service that says nothing, and one whose plugin did not answer. The strings are the dummy layer's.
 import { data } from "@/data";
 
-import "./activity.css";
-import { actionShown } from "./describe";
-import { h } from "./dom";
-import { tile } from "./icons";
-import "./settings.css";
+import "../settings/activity.css";
+import { actionShown } from "../settings/describe";
+import { h } from "../settings/dom";
+import { tile } from "../settings/icons";
+import "../settings/settings.css";
 
 const SHOWN: [string, string, string, string | null][] = [
     ["Set well: an amount, an account, a memo, a table", "tokens", "credit", '{"tokenId":1,"debitor":"bob","amount":"12.5000","memo":"Lunch on Tuesday"}'],

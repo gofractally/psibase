@@ -29,3 +29,6 @@ export const mark = (name: string, label: string, cls = "mark"): HTMLElement => 
     node.style.setProperty("--h", String(HUES[name] ?? 210));
     return node;
 };
+
+/** A hook that nothing answers yet (src/settings/stubs.ts): the screen then says so, and draws nothing in its place. */
+export const notYet = (error: unknown): boolean => error instanceof Error && error.name === "NotYet";

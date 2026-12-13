@@ -7,7 +7,9 @@
 // panel has one line for it until the host's door is read). Everything shown comes through src/data.
 import { type HostRelay, type Relays, type TestVerdict, data } from "@/data";
 
-import { h, put, why } from "./dom";
+import { h, notYet, put, why } from "./dom";
+import { later } from "./icons";
+import { outsideHosts } from "./outside-hosts";
 
 type Go = (to: string) => void;
 
@@ -28,9 +30,13 @@ export const connectionsPanel = async (panel: HTMLElement, go: Go) => {
     put(panel, head, h("p", { class: "said" }, "…"));
     let now: { relays: Relays; host: HostRelay; synced: boolean };
     let tests: Record<string, TestVerdict | "testing">;
+    // "MAY CONTACT THESE HOSTS" (outside-hosts.ts): its rows stand at the end of this section, drawn again when its list changes.
+    const outside = outsideHosts(() => draw());
+    let draw = () => put(panel, head, later("connections", "Your own STUN and TURN servers, your host's relay and \"Relay only\" will be set here. Calls and direct connections are not part of this Home yet."), ...outside.rows());
     try {
         [now, tests] = await Promise.all([data.relays(), data.tests()]);
     } catch (error) {
+        if (notYet(error)) return draw();
         return put(panel, head, h("p", { class: "said", role: "alert" }, why(error)), h("button", { class: "item", type: "button", onclick: () => void connectionsPanel(panel, go) }, "Try again"));
     }
     let fault = "";
@@ -40,7 +46,7 @@ export const connectionsPanel = async (panel: HTMLElement, go: Go) => {
         void data.setRelays(relays).catch((error) => ((fault = why(error)), draw()));
     };
     const field = (id: string, label: string, cls = "") => h("input", { id, type: "text", class: cls, "aria-label": label, placeholder: label, autocomplete: "off", autocapitalize: "none", spellcheck: "false" });
-    const draw = () => {
+    draw = () => {
         const { relays, host, synced } = now;
         const flip = (label: string, small: string, on: boolean, press: () => void) =>
             h("button", { class: "item switch-row", type: "button", role: "switch", "aria-checked": String(on), onclick: press }, h("div", {}, label, h("small", {}, small)), h("span", { class: `switch${on ? " on" : ""}`, "aria-hidden": "true" }));
@@ -119,6 +125,7 @@ export const connectionsPanel = async (panel: HTMLElement, go: Go) => {
                 () => set({ ...relays, relayOnly: !relays.relayOnly }),
             ),
             h("p", { class: "said" }, synced ? "Kept in your files, sealed with your passkey: the same wherever you sign in." : "Not in your files yet: they could not be written now. Your servers are never kept on a device, so until then they last only while this page is open."),
+            ...outside.rows(),
         );
     };
     draw();

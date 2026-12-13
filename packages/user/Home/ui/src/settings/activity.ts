@@ -4,13 +4,14 @@
 //   `entryPage`:    one entry whole: Home's facts, then each action with its service's words, framed.
 //   `stagedPage`:   a staged transaction (the system's StagedTx) that waits for the person's answer.
 // Home says only what it knows (who sent, who paid, the fuel, the time, the block, the account that got each
-// message). What an action MEANS is its service's to say, in a frame (src/review/describe.ts).
+// message). What an action MEANS is its service's to say, in a frame (src/settings/describe.ts).
 import { type ActionRecord, type ActivityEntry, type ActivityKeeping, type ActivityRow, type Outcome, type Spend, type SpendAll, type Staged, data } from "@/data";
 
 import { actionShown, facts } from "./describe";
 import { h, put, why } from "./dom";
-import { type IconName, appTile, icon, tile } from "./icons";
+import { type IconName, appTile, failed, icon, tile } from "./icons";
 import "./activity.css";
+import "./parts.css";
 import "./settings.css";
 
 type Go = (to: string) => void;
@@ -70,11 +71,12 @@ export const activityPage = async (stage: HTMLElement, asked: URLSearchParams, p
     let waits: Staged[];
     let every: SpendAll;
     let spends: Spend[];
+    let me: string;
     try {
-        [everything, keeping, waits, every, spends] = await Promise.all([data.activity(null, 100), data.activityKeeping(), data.staged(), data.spendAll(), data.spends()]);
+        [everything, keeping, waits, every, spends, me] = await Promise.all([data.activity(null, 100), data.activityKeeping(), data.staged(), data.spendAll(), data.spends(), data.session().then((session) => session.account ?? "")]);
         rows = app ? await data.activity(null, 100, app) : everything;
     } catch (error) {
-        return put(list, h("p", { class: "said", role: "alert" }, why(error)));
+        return put(list, failed(error, "activity", "Every transaction this device signs for you will be listed here, with the app that asked and the fuel it used. This device does not keep that list yet."));
     }
     const search = h("input", { class: "search-field", type: "search", placeholder: "Search an app, a service or an action", "aria-label": "Search activity", value: typed, autocomplete: "off" });
     search.addEventListener("input", () => ((typed = search.value), draw()));
@@ -110,7 +112,7 @@ export const activityPage = async (stage: HTMLElement, asked: URLSearchParams, p
                 (!typed.trim() || [row.app, row.via, row.tx_id ?? "", ...row.actions.map((a) => `${a.service}.${a.method}`)].some((text) => text.includes(typed.trim().toLowerCase()))),
         );
         const days = [...new Set(shown.map((row) => dayOf(row.at_ms)))];
-        const mine = waits.filter((one) => one.state === "open" && !one.accepted.includes("alice") && !one.rejected.includes("alice"));
+        const mine = waits.filter((one) => one.state === "open" && !one.accepted.includes(me) && !one.rejected.includes(me));
         const chip = (label: string, on: boolean, press: () => void, mark?: Node) => h("button", { class: `filter${on ? " on" : ""}`, type: "button", "aria-pressed": String(on), onclick: press }, mark ?? false, label);
         const pick = async (name: string) => {
             app = name;
@@ -225,7 +227,7 @@ export const entryPage = async (stage: HTMLElement, id: string, go: Go) => {
         const found = id === "first" ? (await data.activity(null, 1))[0]?.id : id;
         [entry, explorer, keeping] = await Promise.all([found ? data.activityEntry(found) : null, data.storeApp("explorer").then((one) => !!one), data.activityKeeping()]);
     } catch (error) {
-        return put(list, h("p", { class: "said", role: "alert" }, why(error)));
+        return put(list, failed(error, "activity", "This device does not keep the list of what it signed yet."));
     }
     if (!entry) return put(list, h("div", { class: "empty" }, h("span", { class: "empty-icon" }, icon("empty")), h("p", {}, "This entry is not kept any more.")));
     const one = entry;
@@ -308,15 +310,16 @@ export const stagedPage = async (stage: HTMLElement, id: number, go: Go) => {
     stage.replaceChildren(frame(back("Activity", () => go("activity")), list));
     const draw = async () => {
         let one: Staged | null;
+        let me: string;
         try {
-            one = await data.stagedOne(id);
+            [one, me] = await Promise.all([data.stagedOne(id), data.session().then((session) => session.account ?? "")]);
         } catch (error) {
-            return put(list, h("p", { class: "said", role: "alert" }, why(error)));
+            return put(list, failed(error, "activity", "Proposals that wait for your answer will be shown here. Home cannot read them yet."));
         }
         if (!one) return put(list, h("div", { class: "empty" }, h("span", { class: "empty-icon" }, icon("empty")), h("p", {}, "This proposal is no longer staged: it was executed, rejected, or removed by its proposer.")));
         const staged = one;
         const said = await Promise.all(staged.actions.map((a) => data.describe(a.service, a.method, a.args).catch(() => "failed" as const)));
-        const mine = staged.accepted.includes("alice") ? { accepted: true } : staged.rejected.includes("alice") ? { accepted: false } : undefined;
+        const mine = staged.accepted.includes(me) ? { accepted: true } : staged.rejected.includes(me) ? { accepted: false } : undefined;
         const fault = h("p", { class: "said relay-error", role: "alert" });
         const answer = (how: "accept" | "reject") => void data.answerStaged(staged.id, how).then(draw, (error) => (fault.textContent = why(error)));
         const [glyph, words, tone]: [IconName, string, string] =
@@ -342,7 +345,7 @@ export const stagedPage = async (stage: HTMLElement, id: number, go: Go) => {
                         "div",
                         { class: "item" },
                         appTile(account, account),
-                        h("div", {}, `@${account}`, account === "alice" ? " (you)" : "", account === staged.proposer && h("small", {}, "Proposed it: a proposal is also an acceptance")),
+                        h("div", {}, `@${account}`, account === me ? " (you)" : "", account === staged.proposer && h("small", {}, "Proposed it: a proposal is also an acceptance")),
                         response ? h("span", { class: `state ${response.accepted ? "ok" : "bad"}` }, icon(response.accepted ? "applied" : "failed"), response.accepted ? "Accepted" : "Rejected") : h("span", { class: "state quiet" }, icon("waiting"), "No answer yet"),
                     );
                 }),

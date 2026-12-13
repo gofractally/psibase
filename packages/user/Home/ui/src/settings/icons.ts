@@ -1,9 +1,10 @@
-// ICONS FOR SETTINGS. The glyphs are Lucide's (src/review/lucide.ts: ISC, the set the Files, Chat and App Store pages
+// ICONS FOR SETTINGS. The glyphs are Lucide's (src/settings/lucide.ts: ISC, the set the Files, Chat and App Store pages
 // already use), stroked as Lucide draws them: a 24 px grid, 2 px, round caps and joins. None is drawn here.
 // A section's or a row's icon stands white on a TILE: a rounded square with continuous corners, filled with one of
-// the system colours from lighter at the top to the colour itself (src/review/settings.css).
+// the system colours from lighter at the top to the colour itself (src/settings/settings.css).
 import { data } from "@/data";
 
+import { h } from "./dom";
 import { LUCIDE } from "./lucide";
 
 const NAMES = {
@@ -94,3 +95,10 @@ export const appTile = (app: string, label: string, size = ""): HTMLElement => {
     });
     return box;
 };
+
+/** Where a pane has nothing: an icon and a sentence. */
+export const empty = (name: IconName, words: string) => h("div", { class: "empty" }, h("span", { class: "empty-icon" }, icon(name)), h("p", {}, words));
+/** Where what a pane shows is not built yet (the hook is a stub): said so, with what will stand here. Never a made-up figure. */
+export const later = (name: IconName, words: string) => h("div", { class: "empty later" }, h("span", { class: "empty-icon" }, icon(name)), h("p", {}, h("b", {}, "Not available yet. "), words));
+/** A hook failed: why; or, where nothing answers it yet, that. */
+export const failed = (error: unknown, name: IconName, words: string): HTMLElement => (error instanceof Error && error.name === "NotYet" ? later(name, words) : h("p", { class: "said", role: "alert" }, error instanceof Error ? error.message : String(error)));

@@ -8,16 +8,19 @@
 import { type Session, data } from "@/data";
 
 import "../dock.css";
-import { activityPage, entryPage, stagedPage } from "./activity";
+import { activityPage, entryPage, stagedPage } from "../settings/activity";
 import { arrivePage, landingPage, storePage } from "./arrive";
 import { describePage } from "./samples";
-import { h, mark } from "./dom";
+import { h, mark } from "../settings/dom";
 import { againBar, firstSheet, fuelPage, pulseFuel, stopFuel } from "./fuel";
-import { menuPanel, settingsFrame } from "./settings";
+import { icon, tile } from "../settings/icons";
+import { quotaBar } from "../settings/quota";
+import { settingsFrame } from "../settings/settings";
+import { menuPanel } from "./menu";
 import "./review.css";
 
 const $ = (id: string) => document.getElementById(id)!;
-const stage = h("div", { id: "review-stage" });
+const stage = h("div", { id: "own-stage" });
 
 const go = (to: string) => {
     if (to.startsWith("/")) history.pushState(null, "", `${to}${location.search}`);
@@ -55,21 +58,6 @@ const menu = (open: boolean, session: Session) => {
     if (open) menuPanel(panel, session, go, () => go(""));
 };
 
-/**
- * THE QUOTA BAR: while an app that has a fuel limit is in front, a thin bar under its name in the dock's bar, filled
- * by the share of its budget used this period. No bar for an app with no limit (not approved yet, or "Always ask").
- * Green up to the limit; at the limit it is full and takes the warning colour.
- */
-const quotaBar = async (app: string) => {
-    const spend = await data.spend(app);
-    const limit = spend.limit;
-    $("here").querySelector(".quota")?.remove();
-    if (!limit || limit.ask || !(Number(limit.budget) > 0)) return;
-    const share = Math.min(1, Number(spend.spent) / Number(limit.budget));
-    const line = h("span", { class: `quota${share >= 1 ? " reached" : ""}`, role: "meter", "aria-label": `${spend.name} has used ${spend.spent} of ${limit.budget} PSI of its fuel limit`, "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round(share * 100)) }, h("i", { style: `width:${Math.round(share * 100)}%` }));
-    $("here").append(line);
-};
-
 /** For review: the states of the quota bar side by side, and the other placement that was considered. */
 const quotaStills = () => {
     const slot = (name: string, share: number | null, whole = false) =>
@@ -102,7 +90,9 @@ const draw = async () => {
     menu(place === "menu", session);
     if (place.startsWith("settings") && session.account) {
         bar(session, { app: "home", name: "Settings" });
-        return settingsFrame(stage, session, place.split("/")[1] ?? "", new URLSearchParams(question), go);
+        // (The dock's own rows, as a picture: the review installs nothing and stars nothing.)
+        const install = () => [h("button", { class: "item", type: "button" }, tile("install", "blue", "small"), h("div", {}, `Install ${session.network}`, h("small", {}, "As an app on this device: its own window, and what it keeps stays")), icon("chevron", "icon go"))];
+        return settingsFrame(stage, session, place.split("/")[1] ?? "", new URLSearchParams(question), go, { install, favourites: () => undefined, ways: "#settings/general" });
     }
     if (place.startsWith("activity") && session.account) {
         bar(session, { app: "home", name: "Activity" });
@@ -129,7 +119,7 @@ const draw = async () => {
         const from = new URLSearchParams(location.search).get("from") ?? undefined;
         await arrivePage(stage, session, app[1], `${app[2] ?? "/"}`, from, go, signedIn, (at, name) => bar(session, { app: at, name }));
         // (`#tx`: the review's way to say that the app in front has a transaction that waits for the person.)
-        if (session.account && (await data.storeApp(app[1]))?.installed) await quotaBar(app[1]);
+        if (session.account && (await data.storeApp(app[1]))?.installed) await quotaBar($("here"), app[1]);
         if (place === "quota") stage.append(quotaStills());
         const waits = place === "tx" && session.account ? await data.pending() : null;
         if (waits) await (waits.reason === "first" ? firstSheet(stage, waits, pulseFuel) : againBar(stage, waits, go, pulseFuel));

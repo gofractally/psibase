@@ -1,0 +1,39 @@
+/* THE PIECES OF A SETTINGS PANE that the dock's own sheet (src/dock.css) does not have: a server's row and the form that
+   adds one (Connections), the fields of a limit (Fuel limits), and the quota bar under the app in front (quota.ts). */
+.relay-row { border-radius: 8px; }
+.relay-row .relay-url { display: block; overflow-wrap: anywhere; font-variant-ligatures: none; }
+.relay-row small.relay-ok { color: var(--text); }
+.relay-row small.relay-bad { color: var(--text); font-weight: 600; }
+.relay-acts { display: flex; justify-content: flex-end; gap: 4px; padding: 0 4px 4px; }
+.relay-acts .link[disabled] { opacity: .5; }
+.relay-form { display: flex; flex-direction: column; gap: 6px; padding: 6px 9px 8px; }
+.relay-form input { width: 100%; min-height: 32px; padding: 4px 9px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--text); font: inherit; }
+.relay-form input.secret { -webkit-text-security: disc; }
+.relay-form input::placeholder { color: var(--dim); }
+.relay-error { margin: 0; min-height: 0; color: var(--text); font-weight: 600; }
+.relay-error:empty { display: none; }
+.relay-add { min-height: 32px; border: 0; border-radius: 9px; background: var(--acc); color: var(--on-acc); font-weight: 600; }
+.switch-row { text-align: left; }
+body[data-width="narrow"] .relay-form input, body[data-width="narrow"] .relay-add { min-height: 44px; font-size: 17px; }
+body[data-width="narrow"] .relay-acts .link { min-height: 44px; min-width: 44px; font-size: 15px; }
+.limit-fields { display: grid; gap: 8px; padding: 2px 0 4px; }
+.limit-fields label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.limit-fields label > span:first-child { flex: none; min-width: 58px; color: var(--dim); }
+.limit-fields .with-unit { display: inline-flex; align-items: center; gap: 6px; }
+.limit-fields .with-unit i { font-style: normal; color: var(--dim); }
+.limit-fields input { width: 76px; min-height: 32px; padding: 4px 9px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-variant-numeric: tabular-nums; text-align: right; }
+.limit-fields select { min-height: 32px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--text); font: inherit; }
+.limit-said p { margin: 6px 0; }
+.limit-row.open { background: var(--hi); border-radius: 10px; margin: 2px 0; }
+.limit-row .item .grow { min-width: 0; flex: 1; text-align: left; }
+.limit-row .item .name { display: block; white-space: normal; overflow-wrap: anywhere; }
+.limit-row .item .fuel { margin-top: 5px; }
+.link.strong { color: var(--acc); font-weight: 600; }
+body[data-width="narrow"] .limit-fields input, body[data-width="narrow"] .limit-fields select { min-height: 44px; font-size: 17px; }
+
+/* THE QUOTA BAR under the app in front (quota.ts). */
+#here { position: relative; }
+.quota { position: absolute; left: 0; right: 0; bottom: -5px; height: 3px; border-radius: 2px; background: var(--track); overflow: hidden; }
+.quota i { display: block; height: 100%; background: var(--ok); border-radius: inherit; transition: width .4s ease-out; }
+.quota.reached i { background: var(--warn); }
+@media (prefers-reduced-motion: reduce) { .quota i { transition: none; } }

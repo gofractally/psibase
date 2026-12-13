@@ -12,17 +12,28 @@
 //                  this network (`hostRows`);
 //   Fuel limits    fuel.ts `limitsPanel`;
 //   Published keys (claude/app-keys main.ts `keyRowsList`): Remove, and Publish again;
-//   Connections    connections.ts (claude/chat `connectionsPanel`).
+//   Connections    connections.ts (claude/chat `connectionsPanel`), and outside-hosts.ts.
 // The words of the rows are those files'. Everything shown comes through src/data.
 import { type ActivityKeeping, type Grants, type KeyRow, type Session, data } from "@/data";
 
 import { connectionsPanel } from "./connections";
-import { h, mark, put, why } from "./dom";
-import { type Colour, type IconName, appTile, icon, tile } from "./icons";
+import { h, put, why } from "./dom";
+import { type Colour, type IconName, appTile, empty, failed, icon, tile } from "./icons";
+import "./parts.css";
 import "./settings.css";
-import { appName, limitsPanel } from "./fuel";
+import { appName, limitsPanel } from "./limits";
 
 type Go = (to: string) => void;
+
+/** WHAT OF THE DOCK ITSELF the General section leads to: the dock's own rows and pages, not data. */
+export type Shell = {
+    /** The rows that install the network on this device, where it is not (src/pwa.ts `rows`). */
+    install(): Node[];
+    /** Opens the list in which favourite apps are starred. */
+    favourites(): void;
+    /** "Ways to use <network>": a document of its own. */
+    ways: string;
+};
 
 const SECTIONS: [string, string, string, IconName, Colour][] = [
     ["general", "General", "Appearance, installing, where apps open", "general", "gray"],
@@ -54,59 +65,61 @@ const gather = (pane: HTMLElement) => {
     pane.replaceChildren(...out);
 };
 
-/** Where a section has nothing: an icon and a sentence. */
-export const empty = (name: IconName, words: string) => h("div", { class: "empty" }, h("span", { class: "empty-icon" }, icon(name)), h("p", {}, words));
-
-/** THE ACCOUNT'S DROP-DOWN, short: who, fuel, the wallet, other accounts, and the four rows it ends with (main.ts `mePanel`). */
-export const menuPanel = (panel: HTMLElement, session: Session, go: Go, signOut: () => void) => {
-    const who = session.account ?? "";
-    const waits = h("span", { class: "dim" });
-    void data.staged().then((all) => {
-        const mine = all.filter((one) => one.state === "open" && !one.accepted.includes(who) && !one.rejected.includes(who)).length;
-        if (mine) waits.replaceChildren(h("span", { class: "waits-count" }, String(mine)));
-    });
-    put(
-        panel,
-        h("div", { class: "item" }, mark(who, who, "avatar big"), h("div", {}, h("b", {}, `@${who}`), h("small", {}, "Signed in, for every app here"))),
-        h("div", { class: "rule" }),
-        h("button", { class: "item fuel-row", type: "button", title: "Opens Resources" }, h("div", { class: "line" }, h("span", {}, "Fuel ", h("span", { class: "dim" }, "72%")), h("span", { class: "dim" }, "Get resources ›")), h("span", { class: "fuel" }, h("i", { style: "width:72%" }))),
-        h("button", { class: "item", type: "button" }, h("span", { class: "name" }, "184.20 PSI"), h("span", { class: "grow" }), h("span", { class: "dim" }, "Wallet ›")),
-        h("div", { class: "rule" }),
-        h("div", { class: "head" }, h("span", {}, "Switch account")),
-        h("button", { class: "item", type: "button" }, mark("bob", "bob", "avatar"), "@alice-work"),
-        h("button", { class: "item dim", type: "button" }, "＋ Another account"),
-        h("button", { class: "item dim", type: "button" }, "＋ Create a new account"),
-        h("div", { class: "rule" }),
-        h("button", { class: "item", type: "button", onclick: () => go("activity") }, h("span", { class: "grow" }, "Activity"), waits),
-        h("button", { class: "item", type: "button" }, "Profile"),
-        h("button", { class: "item", type: "button" }, "Account & keys"),
-        h("button", { class: "item", type: "button", onclick: () => go("settings") }, "Settings"),
-        h("button", { class: "item", type: "button", onclick: signOut }, "Sign out"),
-    );
-};
-
 const row = (name: IconName, colour: Colour, title: string, small: string, press?: () => void, end?: Node | string) =>
     h("button", { class: "item", type: "button", ...(press ? { onclick: press } : {}) }, tile(name, colour, "small"), h("div", {}, title, h("small", {}, small)), end ?? icon("chevron", "icon go"));
 
 const flip = (app: { app: string; name: string }, small: string, on: boolean, press: () => void) =>
     h("button", { class: "item switch-row", type: "button", role: "switch", "aria-checked": String(on), onclick: press }, appTile(app.app, app.name), h("div", {}, appName(app), h("small", {}, small)), h("span", { class: `switch${on ? " on" : ""}`, "aria-hidden": "true" }));
 
-const general = (pane: HTMLElement, session: Session) => {
-    let look = "Auto";
+const LOOKS = [
+    ["dark", "Dark"],
+    ["auto", "Auto"],
+    ["light", "Light"],
+] as const;
+
+const general = async (pane: HTMLElement, session: Session, shell: Shell) => {
+    let look: "dark" | "auto" | "light";
+    let kept: boolean;
+    try {
+        [look, kept] = await Promise.all([data.appearance(), data.kept()]);
+    } catch (error) {
+        return put(pane, h("p", { class: "said", role: "alert" }, why(error)));
+    }
     let forgot = false;
-    const draw = () =>
+    const where = h("p", { class: "said", id: "settings-kept" });
+    const say = () => (where.textContent = kept ? "Kept in your files, sealed with your passkey: the same wherever you sign in." : `Kept on this device, for @${session.account} only.`);
+    // (Where the settings are kept changes a moment after a change: when the file is written, or could not be.)
+    const timer = window.setInterval(() => {
+        if (!pane.isConnected) return window.clearInterval(timer);
+        void data.kept().then((now) => now !== kept && ((kept = now), say()));
+    }, 1000);
+    const choose = (next: "dark" | "auto" | "light") => {
+        look = next;
+        draw();
+        pane.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.focus();
+        void data.setAppearance(next);
+    };
+    // (The dock's own rows for installing, each with the section's tile in front.)
+    const install = () =>
+        shell.install().map((node) => {
+            if (node instanceof HTMLElement && node.classList.contains("item") && !node.querySelector(".tile")) node.prepend(tile("install", "blue", "small"));
+            return node;
+        });
+    const draw = () => (
+        say(),
         put(
             pane,
             h("div", { class: "head" }, h("span", {}, "Appearance")),
-            h("div", { class: "choice" }, h("div", { class: "seg", role: "radiogroup", "aria-label": "Appearance" }, ...["Dark", "Auto", "Light"].map((name) => h("button", { type: "button", role: "radio", "aria-checked": String(name === look), onclick: () => ((look = name), draw()) }, name)))),
-            h("p", { class: "said" }, "Every app follows this."),
-            row("install", "blue", `Install ${session.network}`, "As an app on this device: its own window, and what it keeps stays"),
-            row("star", "orange", "Favourite apps", "Which apps the network's button lists first"),
-            row("ways", "indigo", `Ways to use ${session.network}`, "Web, installed, or the desktop app: what each gives"),
+            h("div", { class: "choice" }, h("div", { class: "seg", role: "radiogroup", "aria-label": "Appearance" }, ...LOOKS.map(([value, name]) => h("button", { type: "button", role: "radio", "aria-checked": String(value === look), "data-look": value, onclick: () => choose(value) }, name)))),
+            h("p", { class: "said" }, look === "auto" ? "As this device is set, in every app." : `${look === "dark" ? "Dark" : "Light"}, in every app.`),
+            ...install(),
+            row("star", "orange", "Favourite apps", "Which apps the network's button lists first", shell.favourites),
+            h("a", { class: "item", href: shell.ways }, tile("ways", "indigo", "small"), h("div", {}, `Ways to use ${session.network}`, h("small", {}, "Web, installed, or the desktop app: what each gives")), icon("chevron", "icon go")),
             h("div", { class: "rule" }),
-            row("forget", "red", forgot ? "Forgotten" : "Forget where each app was", "Each app then opens at its first page", () => ((forgot = true), draw()), ""),
-            h("p", { class: "said" }, "Kept in your files, sealed with your passkey: the same wherever you sign in."),
-        );
+            row("forget", "red", forgot ? "Forgotten" : "Forget where each app was", "Each app then opens at its first page", () => void data.forgetPlaces().then(() => ((forgot = true), draw())), ""),
+            where,
+        )
+    );
     draw();
 };
 
@@ -155,7 +168,7 @@ const keys = async (pane: HTMLElement) => {
     try {
         rows = await data.publishedKeys();
     } catch (error) {
-        return put(pane, h("p", { class: "said", role: "alert" }, why(error)));
+        return put(pane, failed(error, "keys", "The keys your account has published in each app will stand here, each with the way to remove it."));
     }
     const act = (row: KeyRow) =>
         void (row.state === "removed" ? data.publishAgain(row.app) : data.removeKey(row.app)).then(
@@ -216,7 +229,7 @@ const activity = async (pane: HTMLElement, go: Go) => {
     const draw = () =>
         put(
             pane,
-            row("activity", "pink", "See activity", keeping.held ? `${keeping.held.toLocaleString()} entries` : "Nothing signed on this device yet", () => go("activity")),
+            row("activity", "pink", "See activity", keeping.held === null ? "Not kept yet" : keeping.held ? `${keeping.held.toLocaleString()} entries` : "Nothing signed on this device yet", () => go("activity")),
             h("div", { class: "head" }, h("span", {}, "Before you approve")),
             h(
                 "button",
@@ -229,7 +242,7 @@ const activity = async (pane: HTMLElement, go: Go) => {
             h("div", { class: "limit-fields" }, h("label", {}, h("span", {}, "Keep entries for"), days), h("label", {}, h("span", {}, "Keep at most"), entries)),
             h("p", { class: "said" }, "Whichever comes first. ", keeping.shared ? "Shared between your devices — limits then count across all of them." : "Kept on this device."),
             h("div", { class: "rule" }),
-            asking
+            asking && keeping.held
                 ? h(
                       "div",
                       { class: "item words confirm", role: "alertdialog", "aria-label": "Clear history" },
@@ -242,14 +255,15 @@ const activity = async (pane: HTMLElement, go: Go) => {
                           h("button", { class: "link strong danger", type: "button", onclick: () => void data.clearActivity().then(async () => ((keeping = await data.activityKeeping()), (asking = false), (said = "Cleared."), draw())) }, "Clear history"),
                       ),
                   )
-                : h("button", { class: "item", type: "button", disabled: keeping.held === 0, onclick: () => ((asking = true), draw()) }, tile("clear", "red", "small"), h("div", { class: "danger-words" }, "Clear history")),
+                : h("button", { class: "item", type: "button", disabled: !keeping.held, onclick: () => ((asking = true), draw()) }, tile("clear", "red", "small"), h("div", { class: "danger-words" }, "Clear history")),
+            keeping.held === null && h("p", { class: "said" }, "Not available yet: this device does not keep the list of what it signed yet. What you choose here is kept for when it does."),
             !!said && h("p", { class: "said", role: "status" }, said),
         );
     draw();
 };
 
 /** `/#settings` and `/#settings/<section>`. */
-export const settingsFrame = (stage: HTMLElement, session: Session, section: string, asked: URLSearchParams, go: Go) => {
+export const settingsFrame = (stage: HTMLElement, session: Session, section: string, asked: URLSearchParams, go: Go, shell: Shell) => {
     const narrow = window.innerWidth <= 700;
     const at = SECTIONS.find(([id]) => id === section) ?? (narrow ? undefined : SECTIONS[0]);
     const list = h(
@@ -276,7 +290,7 @@ export const settingsFrame = (stage: HTMLElement, session: Session, section: str
             h("div", { class: "settings-main" }, h("button", { class: "settings-back", type: "button", onclick: () => go("settings") }, icon("back"), "Settings"), h("header", { class: "settings-head" }, tile(at[3], at[4], "big"), h("h2", {}, at[1]), h("p", {}, `${at[2]}.`)), pane),
         ),
     );
-    if (at[0] === "general") return general(pane, session);
+    if (at[0] === "general") return void general(pane, session, shell);
     if (at[0] === "apps") return void apps(pane);
     if (at[0] === "keys") return void keys(pane);
     if (at[0] === "activity") return void activity(pane, go);
