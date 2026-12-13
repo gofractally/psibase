@@ -71,3 +71,4 @@ k256 = { version = "=0.13.4", default-features = false, features = ["ecdsa", "sh
 # The signatures the verify services are given (tests/system_services.rs).
 # The version the prover pins; in the lock file already.
 p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa", "sha256", "std"] }
+blst = { version = "=0.3.17", default-features = false }

@@ -39,6 +39,7 @@ const AUTH_DELEGATE_WASM: &[u8] = include_bytes!("data/auth-delg-service.wasm");
 const VERIFY_K1_WASM: &[u8] = include_bytes!("data/verify-k1-service.wasm");
 const VERIFY_R1_WASM: &[u8] = include_bytes!("data/verify-r1-service.wasm");
 const AUTH_SIG_WASM: &[u8] = include_bytes!("data/auth-sig-service.wasm");
+const VERIFY_BLS_WASM: &[u8] = include_bytes!("data/verify-bls-service.wasm");
 const TRANSACT_WASM: &[u8] = include_bytes!("data/transact-service.wasm");
 const CONFORMANCE_WASM: &[u8] = include_bytes!("../../conformance/native-conformance.wasm");
 const MAGIC: &[u8] = b"PSICONF\x02";
@@ -118,6 +119,7 @@ impl Chain {
             data.services.push(service(account("auth-sig"), 0, AUTH_SIG_WASM.to_vec()));
             data.services.push(service(account("verify-k1"), CodeRow::IS_VERIFY, VERIFY_K1_WASM.to_vec()));
             data.services.push(service(account("verify-r1"), CodeRow::IS_VERIFY, VERIFY_R1_WASM.to_vec()));
+            data.services.push(service(account("verify-bls"), CodeRow::IS_VERIFY, VERIFY_BLS_WASM.to_vec()));
         }
         let transaction = Transaction {
             tapos: Default::default(),
@@ -1717,4 +1719,80 @@ fn auth_sig_keys_and_the_states_of_an_account() {
         run(&mut chain, &mut now, by("alice", "refresh", psio::to_pssz(&(account("bob"),))), &[]),
         refused("account has no keys")
     );
+}
+
+// ---------------------------------------------------------------------
+// verify-bls: one key, several keys' sum, and the proof of possession.
+
+#[test]
+fn verify_bls_accepts_and_refuses() {
+    use blst::min_pk::{AggregateSignature, SecretKey};
+    const SIGNATURE_TAG: &[u8] = b"BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
+    const POSSESSION_TAG: &[u8] = b"BLS_POP_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
+    let mut chain = Chain::with_transact("verify-bls", wat::parse_str(TRANSACT_WAT).unwrap(), true, |_| {});
+    let mut call = |method: &str, args: Vec<u8>| {
+        chain.act(
+            DbMode::verify(),
+            Action {
+                sender: AccountNumber::default(),
+                service: account("verify-bls"),
+                method: MethodNumber::from(method),
+                rawData: args.into(),
+            },
+        )
+    };
+    let secrets: Vec<SecretKey> = (1u8..=3).map(|seed| SecretKey::key_gen(&[seed; 32], &[]).unwrap()).collect();
+    let keys: Vec<Vec<u8>> = secrets.iter().map(|secret| secret.sk_to_pk().compress().to_vec()).collect();
+    let signatures: Vec<_> = secrets.iter().map(|secret| secret.sign(&HASH, SIGNATURE_TAG, &[])).collect();
+    let claim = |key: &[u8]| Claim { service: account("verify-bls"), rawData: key.to_vec().into() };
+    let ok: Result<Vec<u8>, String> = Ok(Vec::new());
+    let invalid = "signature invalid";
+    let bad_key = "invalid public key";
+    let mut infinity_key = vec![0u8; 48];
+    infinity_key[0] = 0xc0;
+    let mut infinity_signature = vec![0u8; 96];
+    infinity_signature[0] = 0xc0;
+
+    // verifySys
+    let proof = signatures[0].compress().to_vec();
+    assert_eq!(call("verifySys", psio::to_pssz(&(HASH, claim(&keys[0]), proof.clone()))), ok);
+    refused_by("verify-bls", call("verifySys", psio::to_pssz(&([0x5bu8; 32], claim(&keys[0]), proof.clone()))), invalid);
+    refused_by("verify-bls", call("verifySys", psio::to_pssz(&(HASH, claim(&keys[1]), proof.clone()))), invalid);
+    refused_by("verify-bls", call("verifySys", psio::to_pssz(&(HASH, claim(&keys[0][..47]), proof.clone()))), bad_key);
+    refused_by("verify-bls", call("verifySys", psio::to_pssz(&(HASH, claim(&infinity_key), proof.clone()))), bad_key);
+    // The uncompressed form, and a coordinate that is no field element
+    let uncompressed = secrets[0].sk_to_pk().serialize().to_vec();
+    refused_by("verify-bls", call("verifySys", psio::to_pssz(&(HASH, claim(&uncompressed), proof.clone()))), bad_key);
+    refused_by("verify-bls", call("verifySys", psio::to_pssz(&(HASH, claim(&uncompressed[..48]), proof.clone()))), bad_key);
+    refused_by("verify-bls", call("verifySys", psio::to_pssz(&(HASH, claim(&[0xffu8; 48]), proof.clone()))), bad_key);
+    refused_by("verify-bls", call("verifySys", psio::to_pssz(&(HASH, claim(&keys[0]), proof[..95].to_vec()))), invalid);
+    refused_by("verify-bls", call("verifySys", psio::to_pssz(&(HASH, claim(&keys[0]), infinity_signature.clone()))), invalid);
+    refused_by("verify-bls", call("verifySys", psio::to_pssz(&(HASH, claim(&keys[0]), vec![0xffu8; 96]))), invalid);
+    // The key is looked at first
+    refused_by("verify-bls", call("verifySys", psio::to_pssz(&(HASH, claim(&infinity_key), infinity_signature.clone()))), bad_key);
+
+    // verifyAgg: one signature of the hash by the sum of the keys
+    let all = AggregateSignature::aggregate(&signatures.iter().collect::<Vec<_>>(), false).unwrap().to_signature().compress().to_vec();
+    assert_eq!(call("verifyAgg", psio::to_pssz(&(HASH, keys.clone(), all.clone()))), ok);
+    assert_eq!(call("verifyAgg", psio::to_pssz(&(HASH, vec![keys[0].clone()], proof.clone()))), ok);
+    refused_by("verify-bls", call("verifyAgg", psio::to_pssz(&(HASH, keys[..2].to_vec(), all.clone()))), invalid);
+    refused_by("verify-bls", call("verifyAgg", psio::to_pssz(&(HASH, Vec::<Vec<u8>>::new(), all.clone()))), "no public keys");
+    refused_by("verify-bls", call("verifyAgg", psio::to_pssz(&(HASH, vec![keys[0].clone(), infinity_key.clone()], all.clone()))), bad_key);
+    // A key and its negative add up to nothing
+    let mut negative = keys[0].clone();
+    negative[0] ^= 0x20;
+    refused_by("verify-bls", call("verifyAgg", psio::to_pssz(&(HASH, vec![keys[0].clone(), negative], all.clone()))), bad_key);
+
+    // verifyPop: the account's number, low byte first, and the key, under
+    // the possession tag
+    let who = account("alice");
+    let mut message = who.value.to_le_bytes().to_vec();
+    message.extend_from_slice(&keys[0]);
+    let possession = secrets[0].sign(&message, POSSESSION_TAG, &[]).compress().to_vec();
+    assert_eq!(call("verifyPop", psio::to_pssz(&(who, keys[0].clone(), possession.clone()))), ok);
+    refused_by("verify-bls", call("verifyPop", psio::to_pssz(&(account("bob"), keys[0].clone(), possession.clone()))), invalid);
+    refused_by("verify-bls", call("verifyPop", psio::to_pssz(&(who, keys[1].clone(), possession.clone()))), invalid);
+    // A signature under the other tag is not a proof of possession
+    let other_tag = secrets[0].sign(&message, SIGNATURE_TAG, &[]).compress().to_vec();
+    refused_by("verify-bls", call("verifyPop", psio::to_pssz(&(who, keys[0].clone(), other_tag))), invalid);
 }
