@@ -4,6 +4,9 @@
 // inbox too).
 //   CLPSI=<clpsi> CLPSI_VAULT_WASM=<vault.wasm> CHAT_HOST=psikeys.localhost CHAT_PORT=8480 node key-roots-terminal.mjs <alice> <bob>
 // What is shown:
+//   0. THE TERMINAL'S VAULT IS LOCKED (KeyRoots/APP-KEYS-DESIGN.md, section 3A): its password is given on standard
+//      input; locked, it takes bob's sign-in in and no more (the terminal does not act as bob, the locked vault does
+//      not name him, a program that is not clpsi is answered nothing), and the unlock names him;
 //   1. bob signs a terminal in through the browser: clpsi's OWN sign-in screen (headless), the Vault's cli-login page
 //      in a browser where bob is signed in, bob's passkey asked anew. The page says what is handed over. The record
 //      (HPKE-sealed to the terminal's one-time key) carries bob's signing key, bob's older key roots and bob's
@@ -23,6 +26,7 @@
 // Prints PASS/FAIL lines; exit 1 if any FAIL.
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { HOST, PORT, known, launch, newDevice, signIn, openApp, dockAccount, until } from "./chat-lib.mjs";
@@ -87,10 +91,22 @@ try {
         if (r.code === 0) throw new Error(`clpsi call ${app} ${method} answered ${r.out.trim().slice(0, 200)}`);
         return (r.err || r.out).trim().split("\n").slice(-1)[0];
     };
+    /** One clpsi command with one line on its standard input (the vault's password: never an argument, never a variable). */
+    const clpsiWith = (line, args) =>
+        new Promise((done) => {
+            const child = execFile(CLPSI, [...node, ...args], { env, timeout: 90000 }, (error, out, err) => done({ code: error ? (error.code ?? 1) : 0, out, err }));
+            child.stdin.end(`${line}\n`);
+        });
+    const VAULT_PASSWORD = "the walk's vault password";
     let sealedX = "";
     try {
-        await step(`${bob} signs a TERMINAL in through the browser: clpsi's own sign-in screen, the Vault's page in the browser, the passkey asked anew`, async () => {
+        /**
+         * bob's sign-in through the browser, whole: clpsi's own sign-in screen (nobody at it), the Vault's page, the
+         * passkey. What the page said, what the terminal's tab said.
+         */
+        const throughTheBrowser = async () => {
             const linkFile = path.join(home, "link.txt");
+            if (fs.existsSync(linkFile)) fs.unlinkSync(linkFile);
             const child = spawn(CLPSI, [...node, "open", "--headless", "--size", "120x30", "--keys", `until:Create_an_account Enter until:Sign_in_with_your_browser Enter until:Which_account text:${bob} Enter until:Type_it_there dump wait:15000 dump wait:15000 dump wait:15000 dump wait:90000`], {
                 env: { ...env, CLPSI_SIGNIN_LINK_FILE: linkFile },
                 stdio: ["ignore", "pipe", "pipe"],
@@ -138,16 +154,64 @@ try {
                 if (!tab) throw new Error(`the page says: ${refusal}`);
                 await tab.waitForLoadState("domcontentloaded");
                 const said = (await tab.locator("body").innerText()).replace(/\s+/g, " ");
-                if (!said.includes(`signed in as ${bob}`)) throw new Error(`the terminal's tab says: ${said.slice(0, 200)}`);
                 await tab.close();
-                const who = await until("the terminal to be signed in", async () => ((await clpsi(["whoami"])).out.includes(bob) ? "yes" : undefined), 40000).catch((e) => {
+                // The terminal's own verdict: it acts as bob now, or its screen says why it does not.
+                await until("the terminal's verdict", async () => (screens.includes("does NOT act as") || (await clpsi(["whoami"])).out.includes(bob) ? true : undefined), 40000).catch((e) => {
                     console.log(screens.split("----").slice(-2).join("----").split("\n").filter((l) => l.trim()).map((l) => `      | ${l.trimEnd()}`).join("\n"));
                     throw e;
                 });
-                return `the page said what is handed over ("…${what.slice(-74)}"); the terminal's tab: "${said.slice(0, 60)}"; whoami: ${who}`;
+                return { what, said, screen: screens.replace(/\s+/g, " ") };
             } finally {
                 child.kill();
             }
+        };
+        const foreign = () =>
+            // A program that is not clpsi opens the vault's socket itself (this walk's node). A vault that looks at
+            // its peer answers at once, unasked; one that does not waits for a request, and is then sent one.
+            new Promise((done) => {
+                const socket = net.connect(path.join(home, "vault.sock"));
+                let got = Buffer.alloc(0);
+                const end = () => done(got.toString("latin1"));
+                const ask = setTimeout(() => socket.write(Buffer.from([4, 0, 0, 0, 0, 0, 0, 0]), () => {}), 1000);
+                socket.on("data", (d) => (got = Buffer.concat([got, d])));
+                socket.on("close", () => (clearTimeout(ask), end()));
+                socket.on("error", () => {});
+                setTimeout(() => socket.destroy(), 4000);
+            });
+        await step("the terminal's vault is given its password on standard input (clpsi keeps it nowhere) and locked again; LOCKED it names no account and answers a program that is not clpsi nothing", async () => {
+            const set = await clpsiWith(VAULT_PASSWORD, ["vault", "unlock", "--password-stdin"]);
+            if (set.code !== 0 || !set.err.includes("While unlocked, other programs you run can ask this vault to open sealed data.")) throw new Error(`unlock: ${(set.err || set.out).slice(0, 300)}`);
+            const locked = await clpsi(["vault", "lock"]);
+            const status = (await clpsi(["vault", "status"])).out;
+            if (locked.code !== 0 || !/\nlocked \(0 taken in while locked\)/.test(status)) throw new Error(`status: ${status}`);
+            const lockFile = fs.readFileSync(path.join(home, "vault.lock"), "utf8");
+            if (lockFile.includes(VAULT_PASSWORD) || !/"kdf": "scrypt"/.test(lockFile) || !/"logN": 17/.test(lockFile)) throw new Error(`vault.lock: ${lockFile}`);
+            const answer = await foreign();
+            if (!answer.includes("the vault process answers clpsi only")) throw new Error(`a program that is not clpsi was answered: ${JSON.stringify(answer.slice(0, 200))}`);
+            return `status: "${status.trim().split("\n").slice(-1)[0]}"; vault.lock holds no password (scrypt, N = 2^17); a foreign program: "${answer.replace(/[^ -~]/g, "").slice(0, 60)}"`;
+        });
+        await step(`LOCKED: ${bob}'s sign-in through the browser is TAKEN IN and no more: the terminal does not act as ${bob}, nothing of his is answered, the locked vault does not name him; the UNLOCK names him`, async () => {
+            const { said, screen } = await throughTheBrowser();
+            if (!said.includes("did not sign the terminal in")) throw new Error(`the terminal's tab says: ${said.slice(0, 200)}`);
+            if (!screen.includes(`does NOT act as ${bob} yet: its vault is locked`)) throw new Error(`the terminal says: ${screen.slice(-400)}`);
+            const who = (await clpsi(["whoami"])).out + (await clpsi(["whoami"])).err;
+            if (who.includes(bob)) throw new Error(`whoami: ${who.slice(0, 160)}`);
+            if (!fs.existsSync(path.join(home, "keys", `${bob}.key`))) throw new Error("the signing key was not taken in");
+            const status = (await clpsi(["vault", "status"])).out;
+            if (!/\nlocked \(1 taken in while locked\)/.test(status) || status.includes(bob)) throw new Error(`status: ${status}`);
+            const login = await clpsi(["login", bob]);
+            if (login.code === 0 || !(login.err + login.out).includes("the vault is locked")) throw new Error(`login while locked: ${(login.err || login.out).slice(0, 300)}`);
+            const wrong = await clpsiWith("not the password", ["vault", "unlock", "--password-stdin"]);
+            if (wrong.code === 0 || !wrong.err.includes("that is not the vault's password")) throw new Error(`a wrong password: ${(wrong.err || wrong.out).slice(0, 200)}`);
+            const unlocked = await clpsiWith(VAULT_PASSWORD, ["vault", "unlock", "--password-stdin"]);
+            if (unlocked.code !== 0 || !unlocked.err.includes(`keys were taken in for the account ${bob}`)) throw new Error(`the unlock says: ${(unlocked.err || unlocked.out).slice(0, 300)}`);
+            return `tab: "${said.slice(0, 44)}…"; terminal: "…${screen.slice(screen.indexOf("does NOT act"), screen.indexOf("does NOT act") + 60)}…"; whoami names nobody; locked status: 1 taken in, no name; unlock: "${unlocked.err.trim().split("\n")[0].slice(7, 110)}…"`;
+        });
+        await step(`${bob} signs a TERMINAL in through the browser, its vault UNLOCKED: clpsi's own sign-in screen, the Vault's page in the browser, the passkey asked anew`, async () => {
+            const { what, said } = await throughTheBrowser();
+            if (!said.includes(`signed in as ${bob}`)) throw new Error(`the terminal's tab says: ${said.slice(0, 200)}`);
+            const who = await until("the terminal to be signed in", async () => ((await clpsi(["whoami"])).out.includes(bob) ? "yes" : undefined), 40000);
+            return `the page said what is handed over ("…${what.slice(-74)}"); the terminal's tab: "${said.slice(0, 60)}"; whoami: ${who}`;
         });
         await step("the terminal's home holds ONE file of the account, its signing key: the key roots are in the vault process's memory and in no file", async () => {
             const files = fs.readdirSync(path.join(home, "keys")).sort();
@@ -251,8 +315,12 @@ try {
             if (r.code !== 0 || !key("notes-y", screen) || key("notes-y", screen) === key("notes-x", x) || !screen.includes("This app keeps no notes")) throw new Error(screen.slice(0, 300));
             return `notes-y ${key("notes-y", screen)}; notes-x ${key("notes-x", x)}`;
         });
-        await step("the vault process stopped: the roots are gone with it. With the passphrase the signing key unlocks again and the roots do NOT come back: the plugin is told `vault-locked`, to sign in through the browser again; no file of them appeared", async () => {
+        await step("the vault process stopped: the roots are gone with it. The next one starts LOCKED and answers nothing; unlocked with the vault's password, the passphrase opens the signing key again and the roots do NOT come back: the plugin is told `vault-locked`, to sign in through the browser again; no file of them appeared", async () => {
             await clpsi(["vault", "stop"]);
+            const locked = await clpsi(["call", "notes-x", "inbox", "{}"]);
+            if (locked.code === 0 || !(locked.err + locked.out).includes("the vault is locked")) throw new Error(`a new vault process answered: ${(locked.err || locked.out).slice(-300)}`);
+            const unlocked = await clpsiWith(VAULT_PASSWORD, ["vault", "unlock", "--password-stdin"]);
+            if (unlocked.code !== 0) throw new Error(`unlock: ${unlocked.err.slice(0, 200)}`);
             // (With the passphrase in the environment: it unlocks the key's file, and that is all it can do.)
             const r = await new Promise((done) => execFile(CLPSI, [...node, "call", "notes-x", "inbox", "{}"], { env, timeout: 60000 }, (error, out, err) => done({ code: error ? 1 : 0, text: (err || out).trim() })));
             if (r.code === 0 || !r.text.includes("vault-locked") || !r.text.includes("does not hold the key roots") || !r.text.includes("through the browser")) throw new Error(r.text.slice(-300));

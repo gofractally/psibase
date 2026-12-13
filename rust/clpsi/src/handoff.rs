@@ -268,6 +268,9 @@ pub fn wipe(text: &mut String) {
 pub struct Wiped(String);
 
 impl Wiped {
+    pub fn of(text: String) -> Wiped {
+        Wiped(text)
+    }
     pub fn as_str(&self) -> &str {
         &self.0
     }

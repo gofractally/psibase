@@ -190,6 +190,9 @@ enum Stage {
     /// The browser sign-in: WHICH ACCOUNT, typed here before any link is
     /// shown. The code this terminal then shows is of that account too.
     Account { typed: String },
+    /// The vault is locked (or has no password yet, `first`: the new one
+    /// typed once) and a person is here: its password, before any link.
+    Vault { account: String, typed: String, new: bool, first: Option<String> },
     /// The link and the code are shown; the listener waits for the page.
     Waiting(Box<Handoff>),
     /// The page could not reach this terminal: its text is pasted here.
@@ -467,10 +470,6 @@ impl SignIn {
             }
         };
         let checked = handoff::check(&record, &self.chain, now_seconds(), &asked).and_then(|_| {
-            // A key of that name from before is put aside: this one is the account's now.
-            if vault.names().unwrap_or_default().iter().any(|name| *name == record.account) {
-                vault.put_aside(&record.account)?;
-            }
             // A passphrase clpsi made is kept BEFORE the key is put under
             // it: there is no moment in which the key is under a
             // passphrase nobody has. (In a broker process the terminal
@@ -484,23 +483,41 @@ impl SignIn {
                     None
                 }
             };
-            if let Err(error) = vault.import(&record.account, &record.private_key, &passphrase) {
-                if matches!(wrote, Some(Wrote::Here(_))) {
-                    self.kept.forget(&record.account);
-                }
-                return Err(error);
-            }
-            // The account's key roots, which every record has: into the
-            // vault process's memory, and nowhere else (no file, no
-            // passphrase: they are gone when that process ends).
+            // ONE operation of the vault takes both: the signing key to
+            // its file (a key of that name from before is put aside: this
+            // one is the account's now), and the account's key roots,
+            // which every record has, into the vault process's memory and
+            // nowhere else. It is the one thing a LOCKED vault takes, and
+            // then only where it replaces nothing.
             let roots = record.roots_for_the_vault()?;
-            vault.hold_roots(&record.account, roots.as_str()).map_err(|error| anyhow::anyhow!("The account's key was taken in, and its key roots were not ({error:#}). Start the sign-in again."))?;
-            Ok(wrote)
+            match vault.take_in(&record.account, &record.private_key, &passphrase, roots.as_str()) {
+                Ok(usable) => Ok((wrote, usable)),
+                Err(error) => {
+                    if matches!(wrote, Some(Wrote::Here(_))) {
+                        self.kept.forget(&record.account);
+                    }
+                    Err(error)
+                }
+            }
         });
         // The one-time key is of no more use, whatever comes: it goes with the stage.
         self.stage = Stage::Menu;
         match checked {
-            Ok(wrote) => {
+            // THE VAULT IS LOCKED: the keys are taken in and nothing more.
+            // This terminal goes on acting as whoever it acted as; the
+            // node is not asked (nothing can sign); the person who unlocks
+            // the vault is shown that this account was taken in.
+            Ok((_, false)) => {
+                if !self.accounts.contains(&record.account) {
+                    self.accounts.push(record.account.clone());
+                }
+                self.message = format!(
+                    "The keys of {} were taken in, and this terminal does NOT act as {} yet: its vault is locked. Run `clpsi vault unlock` in a terminal, then choose {} here.",
+                    record.account, record.account, record.account
+                );
+                refuse(&verdict, &self.message);
+            }
+            Ok((wrote, true)) => {
                 self.wrote = wrote;
                 self.verdict = verdict;
                 if !self.accounts.contains(&record.account) {
@@ -619,7 +636,54 @@ impl SignIn {
                     } else {
                         self.message.clear();
                         self.stage = Stage::Menu;
-                        self.browser(vault, account);
+                        // A PERSON HERE UNLOCKS THE VAULT BEFORE ANY LINK IS SHOWN: only the password tells
+                        // their lock from one put in its place. Where nobody is at the screen the keys are
+                        // taken in locked, and used only after somebody unlocked it.
+                        match vault.status() {
+                            Ok(status) if status.locked && self.opens_browser() => self.stage = Stage::Vault { account, typed: String::new(), new: !status.password_set, first: None },
+                            // (A vault that cannot be asked says so when the keys arrive.)
+                            _ => self.browser(vault, account),
+                        }
+                    }
+                }
+                _ => typed(text),
+            },
+            Stage::Vault { account, typed: text, new, first } => match code {
+                "Esc" => self.stage = Stage::Menu,
+                "Enter" => {
+                    let (account, password, new, first) = (account.clone(), std::mem::take(text), *new, first.take());
+                    let again = |message: String, this: &mut SignIn| {
+                        this.message = message;
+                        this.stage = Stage::Vault { account: account.clone(), typed: String::new(), new, first: None };
+                    };
+                    match (new, first) {
+                        (true, None) if password.chars().count() < crate::lock::MIN_PASSWORD => again(format!("A vault password is at least {} characters.", crate::lock::MIN_PASSWORD), self),
+                        (true, None) => {
+                            self.message.clear();
+                            self.stage = Stage::Vault { account, typed: String::new(), new, first: Some(password) };
+                        }
+                        (true, Some(first)) if first != password => again("The two were not the same. Type the new password again.".to_string(), self),
+                        (true, Some(_)) => match vault.set_password("", &password) {
+                            Ok(()) => {
+                                self.message.clear();
+                                self.stage = Stage::Menu;
+                                self.browser(vault, account);
+                            }
+                            Err(error) => again(format!("{error:#}"), self),
+                        },
+                        (false, _) => match vault.unlock_vault(&password) {
+                            Ok(status) => {
+                                self.message.clear();
+                                self.stage = Stage::Menu;
+                                self.browser(vault, account);
+                                // What was taken in while it was locked is SHOWN to whoever unlocked it.
+                                if !status.taken.is_empty() && self.message.is_empty() {
+                                    let names: Vec<&str> = status.taken.iter().map(|taken| taken.account.as_str()).collect();
+                                    self.message = format!("While the vault was locked, keys were taken in for: {}. If that was not you, sign that account out and replace its key.", names.join(", "));
+                                }
+                            }
+                            Err(error) => again(format!("{error:#}. Try again, or Esc."), self),
+                        },
                     }
                 }
                 _ => typed(text),
@@ -738,6 +802,7 @@ impl SignIn {
             Stage::Passphrase { .. } => "Enter: unlock and sign in   Esc back",
             Stage::KeyFile { .. } => "Tab next field   Enter next, and on the last: sign in   Esc back",
             Stage::Account { .. } => "Enter: show the link and the code   Esc back",
+            Stage::Vault { .. } => "Enter: unlock the vault   Esc back",
             Stage::Waiting(_) => "waiting for your browser…   Esc cancels",
             Stage::Paste { .. } => "Enter: sign in with the pasted response   Esc cancels",
             Stage::Working(_) => "asking the network…",
@@ -831,6 +896,21 @@ impl SignIn {
                 line(y + 6, "The link and a code are shown next. The code is this terminal's, for this account: the page in".to_string(), 9, 0);
                 line(y + 7, "your browser hands nothing over until you type it there.".to_string(), 9, 0);
                 y += 8;
+            }
+            Stage::Vault { typed, new, first, .. } => {
+                line(y, "This terminal's vault is locked".to_string(), 0, term::style::BOLD);
+                let ask = match (new, first) {
+                    (true, None) => format!("It has no password yet. Choose one (at least {} characters): it unlocks the vault after you were away.", crate::lock::MIN_PASSWORD),
+                    (true, Some(_)) => "Once more, the same password:".to_string(),
+                    (false, _) => "The vault's password, before the link is shown:".to_string(),
+                };
+                line(y + 2, ask, 0, 0);
+                let stars = "•".repeat(typed.chars().count());
+                cursor = Some((4 + stars.chars().count() as u16, y + 3));
+                line(y + 3, format!("  {stars}"), 0, 0);
+                line(y + 5, "clpsi keeps this password nowhere. The vault locks again when nothing was asked of it for a while.".to_string(), 9, 0);
+                line(y + 6, crate::lock::WHILE_UNLOCKED.to_string(), 11, 0);
+                y += 7;
             }
             Stage::Passphrase { account, typed } => {
                 line(y, format!("The passphrase of the key `{account}` in this terminal's vault:"), 0, 0);

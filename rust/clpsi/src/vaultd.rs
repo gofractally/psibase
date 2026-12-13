@@ -8,12 +8,15 @@
 //! ```
 //!
 //! The vault process is started when a key is first needed and stays, like
-//! an agent, until it has been idle for a while (`$CLPSI_VAULT_IDLE`
-//! seconds, 900) or is told to stop: a key is unlocked once, with its
-//! passphrase, and signs for every clpsi of the user after that. The
-//! passphrase goes from the user to this channel and nowhere else: it is
-//! typed into clpsi's own question (never a view's) or given in
-//! `$CLPSI_PASSPHRASE`; no plugin and no view is on the way.
+//! an agent, until it is told to stop. IT STARTS LOCKED, and locks again
+//! when nothing was asked of it for the idle time (`lock.rs`;
+//! `APP-KEYS-DESIGN.md`, section 3A): locked, it answers nothing of a key
+//! and holds nothing usable, and the person's vault password, typed at a
+//! terminal, unlocks it. While it is unlocked a key is unlocked once,
+//! with its passphrase, and signs for every clpsi of the user. Passphrase
+//! and password go from the user to this channel and nowhere else: typed
+//! into clpsi's own question (never a view's); no plugin and no view is on
+//! the way, and the vault's password is in no file and no variable.
 //!
 //! The process owns the key files (`~/.clpsi/keys/<name>.key`) and the
 //! randomness; the module in it owns the private keys once they
@@ -24,18 +27,20 @@
 //! THE ACCOUNT'S KEY ROOTS (`psibase_vault::roots`), which a sign-in
 //! through the browser hands over, are in the MEMORY of this process and
 //! nowhere else: no file, no passphrase, no keychain entry holds them or
-//! anything made from them. When the process ends they are gone, and
-//! the account's key in an app is answered again only after the next
-//! sign-in through the browser.
+//! anything made from them. LOCKED, the process holds them only as a box
+//! sealed to the lock's public key; unlocked, the module holds them too.
+//! When the process ends they are gone, and the account's key in an app
+//! is answered again only after the next sign-in through the browser.
 
 use crate::config::{write_private, Home};
+use crate::lock::{self, LockFile};
 use anyhow::{anyhow, bail, Context, Result};
 use psibase_vault::{method, Reply, Request};
 use psio::{PsszPack, PsszUnpack};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What clpsi asks the vault process. The process adds what the module
 /// needs of the world (the key's file, randomness) and stores what comes
@@ -48,18 +53,56 @@ pub(crate) struct Ask {
     /// (whether `passphrase` opens the key: a flag, nothing is unlocked);
     /// `put_aside` (answers the file's new name) and `discard` (`text`:
     /// that name; the file is deleted). The account's key roots:
-    /// `hold_roots` (`text`: `psibase_vault::roots::Handed`, JSON; kept
-    /// in the process's memory only), `has_roots` (a flag), `app_decap`
+    /// `has_roots` (a flag), `app_decap`
     /// and `app_sign` (`bytes`: a packed `psibase_vault::roots::Use`;
     /// answers a packed `Vec<Vec<u8>>`), `app_pub` (the same `Use` with
     /// no items; answers a public key). `put_aside` forgets them (they
     /// are made again from the passkey at the next sign-in through the
     /// browser).
+    ///
+    /// THE LOCK. Answered while locked: `status` (a packed [`Status`]),
+    /// `unlock_vault` (`passphrase`: the vault's password), `set_password`
+    /// (`passphrase`: the one now, `text`: the new one; while none is set,
+    /// by anybody; else only unlocked), `stop`, and `take_in`: THE
+    /// SIGN-IN'S HAND-OFF (`name`: the account, `text`: its signing key,
+    /// `passphrase`: what to keep that key's file under, `roots`:
+    /// `psibase_vault::roots::Handed`, JSON; answers the signing key's
+    /// public key, and `flag`: whether the vault is unlocked, so the keys
+    /// usable). Only unlocked: `lock_now`, `set_idle` (`text`: seconds),
+    /// and every operation above.
+    ///
+    /// (A member can be added after these without changing what they
+    /// mean: a caller's token would be one. None is there.)
     op: String,
     name: String,
     passphrase: String,
     text: String,
     bytes: Vec<u8>,
+    roots: String,
+}
+
+/// What the vault process says of its lock. LOCKED, IT NAMES NO ACCOUNT:
+/// flags and numbers only (`taken` is empty; `taken_locked` counts).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
+pub struct Status {
+    pub password_set: bool,
+    pub locked: bool,
+    /// Seconds with nothing asked after which it locks; and how many are left (0 while locked).
+    pub idle: u64,
+    pub left: u64,
+    /// Wrong tries at the password since the last unlock; and the seconds before the next try is taken.
+    pub wrong: u32,
+    pub wait: u64,
+    /// How many accounts were taken in while it was locked, since the last unlock.
+    pub taken_locked: u32,
+    /// Which, and when (seconds since 1970): told ONLY while unlocked, and at the unlock.
+    pub taken: Vec<Taken>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
+pub struct Taken {
+    pub account: String,
+    pub when: u64,
 }
 
 #[derive(Debug, Clone, Default, PsszPack, PsszUnpack)]
@@ -78,9 +121,14 @@ struct Answer {
 /// operation cannot be added without being added here, and cannot be
 /// added here without being searched.
 pub(crate) const OPS: &[&str] = &[
-    "names", "generate", "import", "put_aside", "discard", "hold_roots", "has_roots", "app_decap", "app_sign", "app_pub", "opens", "rewrap", "unlock", "export", "public",
-    "unlocked", "spki", "sign", "stop",
+    "names", "generate", "import", "put_aside", "discard", "take_in", "has_roots", "app_decap", "app_sign", "app_pub", "opens", "rewrap", "unlock", "export", "public",
+    "unlocked", "spki", "sign", "stop", "status", "unlock_vault", "set_password", "lock_now", "set_idle",
 ];
+
+/// THE OPERATIONS A LOCKED VAULT ANSWERS: these and no other. (`take_in`
+/// by its own rule; `set_password` only while none is set; `lock_now` is
+/// nothing to a locked vault.)
+pub(crate) const WHILE_LOCKED: &[&str] = &["status", "unlock_vault", "set_password", "take_in", "lock_now", "stop"];
 
 fn socket_path(home: &Home) -> PathBuf {
     home.path("vault.sock")
@@ -178,12 +226,227 @@ impl Wasm {
     }
 }
 
+/// What a locked process holds of an account: its key roots, sealed to the lock's public key.
+struct Boxed {
+    sealed: Vec<u8>,
+    /// Taken in while the vault was locked, and when: said at the next unlock.
+    taken_locked: Option<u64>,
+}
+
+/// The lock, as the process holds it.
+struct Lock {
+    /// `<home>/vault.lock`, read when the process started; none: no password yet.
+    file: Option<LockFile>,
+    /// A file there that is no lock of clpsi's: nothing is answered but that.
+    unusable: Option<String>,
+    open: bool,
+    boxes: std::collections::BTreeMap<String, Boxed>,
+    /// Wrong tries since the last unlock, by whoever, over whichever connection.
+    wrong: u32,
+    next_try: Option<Instant>,
+    /// The last successful operation while unlocked (or the unlock): the idle time runs from it.
+    used: Instant,
+    cost: lock::Cost,
+}
+
 struct Server {
     home: Home,
     module: Module,
+    lock: Lock,
+}
+
+fn now_seconds() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 impl Server {
+    /// The process as it starts: LOCKED, whatever the home holds.
+    fn new(home: Home, module: Module, cost: lock::Cost, now: Instant) -> Server {
+        let (file, unusable) = match LockFile::read(&home) {
+            Ok(file) => (file, None),
+            Err(error) => (None, Some(format!("{error:#}"))),
+        };
+        Server { home, module, lock: Lock { file, unusable, open: false, boxes: Default::default(), wrong: 0, next_try: None, used: now, cost } }
+    }
+
+    /// The one refusal of a vault that is not unlocked.
+    fn must_be_open(&self) -> Result<()> {
+        if let Some(unusable) = &self.lock.unusable {
+            bail!("{unusable}");
+        }
+        match (&self.lock.file, self.lock.open) {
+            (None, _) => bail!("{}", lock::NO_PASSWORD),
+            (Some(_), false) => bail!("{}", lock::LOCKED),
+            (Some(_), true) => Ok(()),
+        }
+    }
+
+    fn idle(&self) -> u64 {
+        self.lock.file.as_ref().map_or(lock::IDLE, |file| file.idle)
+    }
+
+    /// Locks: the module forgets every unlocked key, every root and the
+    /// master; the sealed boxes stay. What was taken in while locked has
+    /// been said (at the unlock) and is not said again.
+    fn lock_now(&mut self) {
+        let _ = self.module.ask(&Request { method: method::LOCK.to_string(), ..Request::default() });
+        self.lock.open = false;
+        for boxed in self.lock.boxes.values_mut() {
+            boxed.taken_locked = None;
+        }
+    }
+
+    fn status(&self, now: Instant) -> Status {
+        let taken: Vec<Taken> = self.lock.boxes.iter().filter_map(|(account, boxed)| Some(Taken { account: account.clone(), when: boxed.taken_locked? })).collect();
+        Status {
+            password_set: self.lock.file.is_some(),
+            locked: !self.lock.open,
+            idle: self.idle(),
+            left: if self.lock.open { self.idle().saturating_sub(now.saturating_duration_since(self.lock.used).as_secs()) } else { 0 },
+            wrong: self.lock.wrong,
+            wait: self.lock.next_try.map_or(0, |at| at.saturating_duration_since(now).as_secs_f64().ceil() as u64),
+            taken_locked: taken.len() as u32,
+            // LOCKED, NO ACCOUNT IS NAMED: who is signed in here is not told to whoever can reach the socket.
+            taken: if self.lock.open { taken } else { Vec::new() },
+        }
+    }
+
+    /// The lock's private key for the password; a wrong one is counted,
+    /// and after three the next try waits (1 s, doubling to 64 s),
+    /// whichever connection it comes over. A try that comes too early is
+    /// not looked at.
+    fn password(&mut self, password: &str, now: Instant) -> Result<p256::SecretKey> {
+        if let Some(unusable) = &self.lock.unusable {
+            bail!("{unusable}");
+        }
+        let Some(file) = &self.lock.file else { bail!("{}", lock::NO_PASSWORD) };
+        if let Some(at) = self.lock.next_try {
+            if now < at {
+                bail!("{} wrong tries at the vault's password: the next is taken in {} s", self.lock.wrong, at.saturating_duration_since(now).as_secs_f64().ceil() as u64);
+            }
+        }
+        match file.opens(password) {
+            Some(secret) => Ok(secret),
+            None => {
+                self.lock.wrong += 1;
+                let wait = lock::wait_after(self.lock.wrong);
+                self.lock.next_try = (wait > 0).then(|| now + Duration::from_secs(wait));
+                bail!("that is not the vault's password")
+            }
+        }
+    }
+
+    /// Unlocks: the boxes are opened into the module. Answers the status,
+    /// which now names what was taken in while it was locked.
+    fn unlock_vault(&mut self, password: &str, now: Instant) -> Result<Answer> {
+        let secret = self.password(password, now)?;
+        let mut held = Ok(());
+        for (account, boxed) in &self.lock.boxes {
+            held = lock::open(&secret, account, &boxed.sealed).and_then(|roots| {
+                let reply = self.module.ask(&Request { method: method::ROOTS_HOLD.to_string(), name: account.clone(), text: roots.as_str().to_string(), ..Request::default() })?;
+                match reply.error {
+                    Some(_) => bail!("the key roots of {account} were not taken by the vault's module"),
+                    None => Ok(()),
+                }
+            });
+            if held.is_err() {
+                break;
+            }
+        }
+        if let Err(error) = held {
+            let _ = self.module.ask(&Request { method: method::LOCK.to_string(), ..Request::default() });
+            return Err(error);
+        }
+        self.lock.open = true;
+        self.lock.wrong = 0;
+        self.lock.next_try = None;
+        self.lock.used = now;
+        Ok(Answer { bytes: psio::to_pssz(&self.status(now)), ..Answer::default() })
+    }
+
+    /// The first password of a home (by whoever asks first: the design's
+    /// limit C), or another one in place of the one that opens the lock.
+    fn set_password(&mut self, old: &str, new: &str, now: Instant) -> Result<Answer> {
+        if let Some(unusable) = &self.lock.unusable {
+            bail!("{unusable}");
+        }
+        let Some(file) = self.lock.file.clone() else {
+            let made = LockFile::make(new, lock::IDLE, self.lock.cost)?;
+            made.write(&self.home)?;
+            self.lock.file = Some(made);
+            self.lock.open = true;
+            self.lock.used = now;
+            return Ok(Answer::default());
+        };
+        if !self.lock.open {
+            bail!("{}", lock::LOCKED);
+        }
+        let secret = self.password(old, now)?;
+        let made = LockFile::make(new, file.idle, self.lock.cost)?;
+        // Every box sealed again, to the new lock, before anything is changed.
+        let mut sealed = Vec::new();
+        for (account, boxed) in &self.lock.boxes {
+            sealed.push((account.clone(), made.seal(account, lock::open(&secret, account, &boxed.sealed)?.as_str())?));
+        }
+        made.write(&self.home)?;
+        for (account, bytes) in sealed {
+            if let Some(boxed) = self.lock.boxes.get_mut(&account) {
+                boxed.sealed = bytes;
+            }
+        }
+        self.lock.file = Some(made);
+        self.lock.wrong = 0;
+        self.lock.used = now;
+        Ok(Answer::default())
+    }
+
+    /// THE SIGN-IN'S HAND-OFF, the one thing a locked vault takes. The
+    /// account's signing key goes to its file under its passphrase; its
+    /// key roots are sealed to the lock's public key. LOCKED, it is taken
+    /// only where it replaces nothing: the vault has no key file and no
+    /// box for the account, or the signing key handed in IS the key on
+    /// file. And locked, nothing of it stays in the module.
+    fn take_in(&mut self, ask: &Ask) -> Result<Answer> {
+        if let Some(unusable) = &self.lock.unusable {
+            bail!("{unusable}");
+        }
+        let Some(file) = self.lock.file.clone() else { bail!("{}", lock::NO_PASSWORD) };
+        let path = self.key_path(&ask.name)?;
+        if ask.text.trim().is_empty() {
+            bail!("no key to take in");
+        }
+        // The roots are read as the module reads them BEFORE anything is kept: what is not key roots is not boxed.
+        psibase_vault::roots::Roots::handed(&ask.roots).map_err(|error| anyhow!("{error}"))?;
+        let mut entropy = vec![0u8; 60];
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut entropy).map_err(|_| anyhow!("no randomness"))?;
+        let request = |m: &str| Request { method: m.to_string(), name: ask.name.clone(), ..Request::default() };
+        let sealed = self.module(Request { passphrase: ask.passphrase.clone(), text: ask.text.clone(), entropy, ..request(method::SEAL) });
+        if !self.lock.open {
+            // (The module keeps a key it sealed as unlocked: not while the vault is locked.)
+            let _ = self.module.ask(&request(method::LOCK));
+        }
+        let sealed = sealed?;
+        let on_file = match std::fs::read(&path) {
+            Ok(bytes) => Some(self.module(Request { file: bytes, ..request(method::PUBLIC) })?.text),
+            Err(_) => None,
+        };
+        let same = on_file.as_deref() == Some(sealed.text.as_str());
+        if !self.lock.open && !same && (on_file.is_some() || self.lock.boxes.contains_key(&ask.name)) {
+            bail!("the vault is locked and holds another key for {}: replacing it needs the vault unlocked (`clpsi vault unlock`, in a terminal). Nothing was taken in", ask.name);
+        }
+        let boxed = file.seal(&ask.name, &ask.roots)?;
+        if on_file.is_some() && !same {
+            // A key of that name from before is put aside: this one is the account's now.
+            set_aside(&self.home, &ask.name)?;
+        }
+        write_private(&path, &sealed.file)?;
+        self.lock.boxes.insert(ask.name.clone(), Boxed { sealed: boxed, taken_locked: (!self.lock.open).then(now_seconds) });
+        if self.lock.open {
+            self.module(Request { text: ask.roots.clone(), ..request(method::ROOTS_HOLD) })?;
+        }
+        Ok(Answer { text: sealed.text, flag: self.lock.open, ..Answer::default() })
+    }
+
     fn key_path(&self, name: &str) -> Result<PathBuf> {
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
             bail!("a key's name is letters, digits, - and _: {name}");
@@ -216,15 +479,69 @@ impl Server {
         }
     }
 
-    fn handle(&mut self, ask: Ask) -> Result<Answer> {
-        let request = |m: &str| Request { method: m.to_string(), name: ask.name.clone(), ..Request::default() };
+    /// One request, at a time `now`. THE IDLE TIME RUNS FROM THE LAST
+    /// SUCCESSFUL OPERATION WHILE UNLOCKED: a refused request, a request
+    /// of a locked vault and a question about the lock itself (`status`)
+    /// do not move it.
+    fn handle_at(&mut self, mut ask: Ask, now: Instant) -> Result<Answer> {
+        let answer = self.step(&ask, now);
+        // What the request carried of a secret (a passphrase, the password, a key, the roots) is overwritten here.
+        for text in [&mut ask.passphrase, &mut ask.text, &mut ask.roots] {
+            crate::handoff::wipe(text);
+        }
+        answer
+    }
+
+    fn step(&mut self, ask: &Ask, now: Instant) -> Result<Answer> {
         // The table first: what is not in it is not an operation, whatever is written below.
         if !OPS.contains(&ask.op.as_str()) {
             bail!("the vault process has no such operation");
         }
-        Ok(match ask.op.as_str() {
+        if self.lock.open && now.saturating_duration_since(self.lock.used).as_secs() >= self.idle() {
+            self.lock_now();
+        }
+        // LOCKED, THE GATE: what is not in the table of a locked vault's operations is refused here, with the one sentence.
+        if !WHILE_LOCKED.contains(&ask.op.as_str()) {
+            self.must_be_open()?;
+        }
+        let answer = match ask.op.as_str() {
             // (The process ends after answering: `serve`.)
-            "stop" => Answer::default(),
+            "stop" => return Ok(Answer::default()),
+            "status" => return Ok(Answer { bytes: psio::to_pssz(&self.status(now)), ..Answer::default() }),
+            "unlock_vault" => return self.unlock_vault(&ask.passphrase, now),
+            "set_password" => return self.set_password(&ask.passphrase, &ask.text, now),
+            "lock_now" => {
+                self.lock_now();
+                return Ok(Answer::default());
+            }
+            "take_in" => self.take_in(ask)?,
+            "set_idle" => {
+                let seconds: u64 = ask.text.trim().parse().map_err(|_| anyhow!("the idle time is a number of seconds"))?;
+                if !(lock::IDLE_BOUNDS.0..=lock::IDLE_BOUNDS.1).contains(&seconds) {
+                    bail!("the idle time is from {} seconds to {}", lock::IDLE_BOUNDS.0, lock::IDLE_BOUNDS.1);
+                }
+                let Some(file) = &mut self.lock.file else { bail!("{}", lock::NO_PASSWORD) };
+                file.idle = seconds;
+                file.write(&self.home)?;
+                Answer::default()
+            }
+            _ => self.unlocked(ask)?,
+        };
+        if self.lock.open {
+            self.lock.used = now;
+        }
+        Ok(answer)
+    }
+
+    #[cfg(test)]
+    fn handle(&mut self, ask: Ask) -> Result<Answer> {
+        self.handle_at(ask, Instant::now())
+    }
+
+    /// The operations of an UNLOCKED vault ([`Server::handle_at`] refused the rest).
+    fn unlocked(&mut self, ask: &Ask) -> Result<Answer> {
+        let request = |m: &str| Request { method: m.to_string(), name: ask.name.clone(), ..Request::default() };
+        Ok(match ask.op.as_str() {
             "names" => Answer { names: self.names(), ..Answer::default() },
             "generate" | "import" => {
                 let path = self.key_path(&ask.name)?;
@@ -246,16 +563,10 @@ impl Server {
             // that it is no longer a key of the vault under that name.
             "put_aside" => {
                 let aside = set_aside(&self.home, &ask.name)?;
-                // The account's key roots go with its key: forgotten.
+                // The account's key roots go with its key: forgotten, and their box with them.
                 let _ = self.module.ask(&request(method::ROOTS_FORGET));
+                self.lock.boxes.remove(&ask.name);
                 Answer { text: aside, ..Answer::default() }
-            }
-            // THE ACCOUNT'S KEY ROOTS: handed to the module, which holds
-            // them in its memory. Nothing of them is written anywhere:
-            // the module answers no file for them, and none is made here.
-            "hold_roots" => {
-                key_name(&ask.name)?;
-                Answer { bytes: self.module(Request { text: ask.text.clone(), ..request(method::ROOTS_HOLD) })?.bytes, ..Answer::default() }
             }
             "has_roots" => Answer { flag: self.module(request(method::ROOTS_HELD))?.flag, ..Answer::default() },
             "app_decap" | "app_sign" | "app_pub" => {
@@ -379,32 +690,45 @@ pub async fn serve(home: Home) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     write_private(&home.path("vault.pid"), std::process::id().to_string().as_bytes())?;
-    let idle = Duration::from_secs(std::env::var("CLPSI_VAULT_IDLE").ok().and_then(|s| s.parse().ok()).unwrap_or(900));
     let me = unsafe { libc_getuid() };
-    let mut server = Server { home, module };
+    let mut server = Server::new(home, module, lock::COST, Instant::now());
     loop {
-        let accepted = tokio::time::timeout(idle, listener.accept()).await;
+        // (Nobody asking: the lock is looked at once a second, so that the idle time locks a vault nobody talks to.)
+        let accepted = tokio::time::timeout(Duration::from_secs(1), listener.accept()).await;
         let stream = match accepted {
-            // Idle: the keys are locked by ending.
-            Err(_) => break,
+            Err(_) => {
+                if server.lock.open && Instant::now().saturating_duration_since(server.lock.used).as_secs() >= server.idle() {
+                    server.lock_now();
+                }
+                continue;
+            }
             Ok(Err(_)) => continue,
             Ok(Ok((stream, _))) => stream,
         };
-        // The socket's file is the user's alone; the peer is checked too.
+        // The socket's file is the user's alone; the peer's user is checked too.
         match stream.peer_cred() {
             Ok(peer) if peer.uid() == me => {}
             _ => continue,
         }
         let mut stream = stream.into_std()?;
+        // And the peer's PROGRAM is this clpsi. The weaker bar: it turns away a script that opens the socket
+        // itself, and not a program that runs clpsi, or one that took its place. The lock is the bar.
+        if !peer_is_this_program(&stream) {
+            let refused = Answer { error: Some("the vault process answers clpsi only".to_string()), ..Answer::default() };
+            let _ = write_frame(&mut stream, &psio::to_pssz(&refused));
+            continue;
+        }
         stream.set_nonblocking(false)?;
         stream.set_read_timeout(Some(Duration::from_secs(10)))?;
         // One connection, one or more requests, one at a time.
         let mut stop = false;
-        while let Ok(frame) = read_frame(&mut stream) {
-            let answer = match psio::from_pssz::<Ask>(&frame) {
+        while let Ok(mut frame) = read_frame(&mut stream) {
+            let asked = psio::from_pssz::<Ask>(&frame);
+            frame.fill(0);
+            let answer = match asked {
                 Ok(ask) => {
                     stop = ask.op == "stop";
-                    server.handle(ask).unwrap_or_else(|error| Answer { error: Some(format!("{error:#}")), ..Answer::default() })
+                    server.handle_at(ask, Instant::now()).unwrap_or_else(|error| Answer { error: Some(format!("{error:#}")), ..Answer::default() })
                 }
                 Err(error) => Answer { error: Some(format!("not a request: {error}")), ..Answer::default() },
             };
@@ -424,6 +748,52 @@ pub async fn serve(home: Home) -> Result<()> {
 extern "C" {
     #[link_name = "getuid"]
     fn libc_getuid() -> u32;
+}
+
+/// The program at the other end of a connection: its executable's path.
+#[cfg(target_os = "macos")]
+fn peer_program(stream: &UnixStream) -> Option<PathBuf> {
+    use std::os::fd::AsRawFd;
+    let mut pid: libc::pid_t = 0;
+    let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+    // SOL_LOCAL (0), LOCAL_PEERPID (2): the process that connected.
+    if unsafe { libc::getsockopt(stream.as_raw_fd(), 0, 2, &mut pid as *mut _ as *mut libc::c_void, &mut len) } != 0 {
+        return None;
+    }
+    let mut path = vec![0u8; 4096];
+    let got = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr() as *mut libc::c_void, path.len() as u32) };
+    (got > 0).then(|| PathBuf::from(String::from_utf8_lossy(&path[..got as usize]).to_string()))
+}
+
+#[cfg(target_os = "linux")]
+fn peer_program(stream: &UnixStream) -> Option<PathBuf> {
+    use std::os::fd::AsRawFd;
+    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    if unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, &mut cred as *mut _ as *mut libc::c_void, &mut len) } != 0 {
+        return None;
+    }
+    std::fs::read_link(format!("/proc/{}/exe", cred.pid)).ok()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn peer_program(_stream: &UnixStream) -> Option<PathBuf> {
+    None
+}
+
+/// Whether two paths are one file.
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn peer_is_this_program(stream: &UnixStream) -> bool {
+    match (peer_program(stream), std::env::current_exe()) {
+        (Some(peer), Ok(me)) => same_file(&peer, &me),
+        _ => false,
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -454,6 +824,10 @@ impl VaultClient {
         // only the first to need a key: closing that terminal, or its
         // Ctrl-C, does not end the vault and lock the keys under every
         // other clpsi of the home.
+        // (A test's own program is no clpsi: it starts no vault process.)
+        if cfg!(test) {
+            bail!("no vault process runs");
+        }
         let exe = std::env::current_exe()?;
         let mut command = std::process::Command::new(exe);
         command
@@ -477,6 +851,7 @@ impl VaultClient {
     fn ask(&self, ask: Ask) -> Result<Answer> {
         let mut stream = self.connect()?;
         stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+        // (The first unlock after a start derives the lock's key: scrypt, a second or so.)
         let gone = |_| anyhow!("host: the vault process ended: its keys are locked again");
         write_frame(&mut stream, &psio::to_pssz(&ask)).map_err(gone)?;
         let frame = read_frame(&mut stream).map_err(gone)?;
@@ -527,12 +902,49 @@ impl VaultClient {
         let file = aside.file_name().map(|file| file.to_string_lossy().to_string()).unwrap_or_default();
         self.ask(Ask { text: file, ..Self::named("discard", name) }).map(|_| ())
     }
-    /// Hands the vault process the key roots of the account `name`
-    /// (`handed`: `psibase_vault::roots::Handed`, JSON), to hold in its
-    /// memory until it ends: nothing of them is written anywhere. The
-    /// two PUBLIC roots (65 + 65 bytes).
-    pub fn hold_roots(&self, name: &str, handed: &str) -> Result<Vec<u8>> {
-        Ok(self.ask(Ask { text: handed.to_string(), ..Self::named("hold_roots", name) })?.bytes)
+    /// THE SIGN-IN'S HAND-OFF: the account's signing key (`key`, kept in
+    /// its file under `passphrase`) and its key roots (`handed`:
+    /// `psibase_vault::roots::Handed`, JSON; held in the vault process's
+    /// memory until it ends, written nowhere). The one thing a LOCKED
+    /// vault takes, and then only where it replaces nothing. Whether the
+    /// vault is unlocked, so that the keys can be used now.
+    pub fn take_in(&self, name: &str, key: &str, passphrase: &str, handed: &str) -> Result<bool> {
+        Ok(self.ask(Ask { passphrase: passphrase.to_string(), text: key.to_string(), roots: handed.to_string(), ..Self::named("take_in", name) })?.flag)
+    }
+
+    // THE LOCK, for whoever shows it (a settings view) or asks for the password.
+
+    /// What the vault process says of its lock (it is started if none runs: locked).
+    pub fn status(&self) -> Result<Status> {
+        psio::from_pssz(&self.ask(Self::named("status", ""))?.bytes).map_err(|e| anyhow!("the vault's answer: {e}"))
+    }
+    /// Unlocks the vault with its password. The status after it: `taken`
+    /// names what was taken in while it was locked, to be SHOWN.
+    pub fn unlock_vault(&self, password: &str) -> Result<Status> {
+        psio::from_pssz(&self.ask(Ask { passphrase: password.to_string(), ..Self::named("unlock_vault", "") })?.bytes).map_err(|e| anyhow!("the vault's answer: {e}"))
+    }
+    /// Locks it now.
+    pub fn lock_now(&self) -> Result<()> {
+        self.ask(Self::named("lock_now", "")).map(|_| ())
+    }
+    /// The first password of this home (`old` empty), or another in place
+    /// of `old` (the vault unlocked).
+    pub fn set_password(&self, old: &str, new: &str) -> Result<()> {
+        self.ask(Ask { passphrase: old.to_string(), text: new.to_string(), ..Self::named("set_password", "") }).map(|_| ())
+    }
+    /// The idle time after which it locks (the vault unlocked).
+    pub fn set_idle(&self, seconds: u64) -> Result<()> {
+        self.ask(Ask { text: seconds.to_string(), ..Self::named("set_idle", "") }).map(|_| ())
+    }
+    /// Drops the lock of this home and every sealed box (the vault process
+    /// is ended): for a password nobody has. The keys' files stay.
+    pub fn reset(&self) -> Result<()> {
+        self.stop();
+        match std::fs::remove_file(self.home.path("vault.lock")) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error).context("removing vault.lock"),
+        }
     }
     /// Whether the vault process holds key roots of the account `name`.
     pub fn has_roots(&self, name: &str) -> bool {
@@ -758,6 +1170,36 @@ mod tests {
         (handed, secrets, enc)
     }
 
+    /// A signing key as a sign-in hands one over (a PKCS #8 PEM document).
+    fn signing_key(seed: u8) -> String {
+        use p256::pkcs8::EncodePrivateKey;
+        p256::SecretKey::from_slice(&[seed; 32]).unwrap().to_pkcs8_pem(p256::pkcs8::LineEnding::LF).unwrap().to_string()
+    }
+
+    const PASSWORD: &str = "the vault's password";
+
+    /// A vault process on `dir` as it starts (locked), and the same with its first password set: unlocked.
+    fn started(dir: &std::path::Path) -> super::Server {
+        super::Server::new(crate::config::Home(dir.to_path_buf()), super::Module::Native(Box::default()), crate::lock::TEST_COST, std::time::Instant::now())
+    }
+    fn opened(dir: &std::path::Path) -> super::Server {
+        let mut server = started(dir);
+        server.handle(super::Ask { op: "set_password".into(), text: PASSWORD.into(), ..super::Ask::default() }).unwrap();
+        server
+    }
+
+    /// (A test's own directory, file by file: nothing is removed by a tree.)
+    fn tidy(dir: &std::path::Path) {
+        let mut left = std::collections::BTreeMap::new();
+        files_under(dir, dir, &mut left);
+        for name in left.keys() {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
+        for made in [dir.join("keys"), dir.to_path_buf()] {
+            let _ = std::fs::remove_dir(made);
+        }
+    }
+
     /// Whether `said` holds `secret`: as its bytes, or as hex of either case.
     fn holds(said: &[u8], secret: &[u8]) -> bool {
         let has = |what: &[u8]| said.windows(what.len()).any(|w| w == what);
@@ -772,7 +1214,7 @@ mod tests {
     /// private thing the roots and the master make.
     ///
     /// FAULTS THIS CATCHES (each was planted with the operations unchanged, seen to fail here, and taken out):
-    /// `hold_roots` answering the record it was given; a refusal of `hold_roots` or of `import` that repeats
+    /// `take_in` answering the record it was given; a refusal of `take_in` or of `import` that repeats
     /// its input; an operation that answers only a flag (`has_roots`) carrying the held master; `app_pub`
     /// answering a private key; an operation added to `handle` and not to the table (it is refused), and
     /// one added to the table and not asked here.
@@ -795,16 +1237,23 @@ mod tests {
         let sealed = keys::seal_to(&keys::app_public(&enc.public().unwrap(), app).unwrap(), &scope, b"note/1", b"hello", &[5; 32]).unwrap();
         let (eph, _) = keys::split_sealed(&sealed).unwrap();
 
-        let mut server = Server { home: Home(dir.clone()), module: Module::Native(Box::default()) };
+        let mut server = started(&dir);
+        let taken = |roots: String| Ask { passphrase: "correct horse".into(), text: signing_key(7), roots, ..named("take_in") };
         // (op's request, whether it is to be answered: a refusal is searched as an answer is.)
         let asks = vec![
-            (Ask { passphrase: "correct horse".into(), ..named("generate") }, true),
-            (Ask { text: handed.clone(), ..named("hold_roots") }, true),
+            (Ask { text: PASSWORD.into(), ..named("set_password") }, true),
+            (taken(handed.clone()), true),
+            (Ask { name: "made".into(), passphrase: "correct horse".into(), ..named("generate") }, true),
             // Refused, each with the real roots and master whole in what was given.
-            (Ask { text: handed.replace("{", r#"{"extra":1,"#), ..named("hold_roots") }, false),
-            (Ask { text: handed.replace(r#""master":""#, r#""master":"00"#), ..named("hold_roots") }, false),
-            (Ask { text: handed.replace(r#""enc":""#, r#""enc":"00"#), ..named("hold_roots") }, false),
-            (Ask { text: handed.replace(r#""account":""#, r#""account":"x"#), ..named("hold_roots") }, false),
+            (taken(handed.replace("{", r#"{"extra":1,"#)), false),
+            (taken(handed.replace(r#""master":""#, r#""master":"00"#)), false),
+            (taken(handed.replace(r#""enc":""#, r#""enc":"00"#)), false),
+            (taken(handed.replace(r#""account":""#, r#""account":"x"#)), false),
+            // The roots' text where the signing key belongs, and the roots given under a name that is none.
+            (Ask { passphrase: "correct horse".into(), text: handed.clone(), roots: handed.clone(), ..named("take_in") }, false),
+            (Ask { name: "../alice".into(), ..taken(handed.clone()) }, false),
+            (named("status"), true),
+            (Ask { text: "60".into(), ..named("set_idle") }, true),
             (Ask { text: handed.clone(), bytes: handed.clone().into_bytes(), ..named("../alice") }, false),
             // The roots' text given where a signing key is taken in.
             (Ask { name: "other".into(), passphrase: "correct horse".into(), text: handed.clone(), ..named("import") }, false),
@@ -835,6 +1284,16 @@ mod tests {
             (Ask { bytes: vec![9; 32], ..named("sign") }, true),
             (Ask { text: "alice.aside-0".into(), ..named("discard") }, false),
             (named("stop"), true),
+            // LOCKED, with the roots in their box: what is refused, what is said of the lock, a wrong password, the
+            // roots handed in again over the same key, and the unlock.
+            (named("lock_now"), true),
+            (Ask { bytes: with_key(key::PLAIN, "enc", 0, &eph), ..named("app_decap") }, false),
+            (named("status"), true),
+            (Ask { passphrase: handed.clone(), ..named("unlock_vault") }, false),
+            (taken(handed.clone()), true),
+            (Ask { passphrase: PASSWORD.into(), ..named("unlock_vault") }, true),
+            (Ask { passphrase: PASSWORD.into(), text: "another password".into(), ..named("set_password") }, true),
+            (Ask { bytes: with_key(key::PLAIN, "enc", 0, &eph), ..named("app_decap") }, true),
             // (Last: it forgets the roots.)
             (named("put_aside"), true),
         ];
@@ -861,16 +1320,13 @@ mod tests {
         // in the table (`../alice` above) was refused.
         asked.remove("../alice");
         assert_eq!(asked.into_iter().collect::<Vec<_>>(), { let mut all = OPS.iter().map(|op| op.to_string()).collect::<Vec<_>>(); all.sort(); all });
-
-        // (The test's own directory, file by file: nothing is removed by a tree.)
-        let mut left = std::collections::BTreeMap::new();
-        files_under(&dir, &dir, &mut left);
-        for name in left.keys() {
-            let _ = std::fs::remove_file(dir.join(name));
+        // And what the process itself holds of the roots, whatever its state: boxes, in which nothing of them is readable.
+        for (account, boxed) in &server.lock.boxes {
+            for (what, secret) in &secrets {
+                assert!(!holds(&boxed.sealed, secret), "the box of {account} holds {what}");
+            }
         }
-        for made in [dir.join("keys"), dir] {
-            let _ = std::fs::remove_dir(made);
-        }
+        tidy(&dir);
     }
 
     /// Every file under `dir`, by its path from there.
@@ -885,8 +1341,8 @@ mod tests {
         }
     }
 
-    /// FAULT THIS CATCHES (planted, seen to fail here, taken out): `hold_roots` also writing what it was
-    /// handed to a file of the home.
+    /// FAULT THIS CATCHES (planted, seen to fail here, taken out): `take_in` also writing what it was
+    /// handed of the roots to a file of the home.
     #[test]
     fn the_accounts_key_roots_are_in_the_vault_processs_memory_and_in_no_file_of_the_home() {
         use super::{Ask, Module, Server};
@@ -904,12 +1360,10 @@ mod tests {
         let (eph, _) = keys::split_sealed(&sealed).unwrap();
         let asked = psio::to_pssz(&Use { app, expected: vec![], items: vec![Item { value: eph.to_vec(), context: b"note/1".to_vec() }], ..Use::default() });
 
-        // The sign-in through the browser, as `signin.rs` does it: the key under its passphrase, then the roots.
-        let mut server = Server { home: Home(dir.clone()), module: Module::Native(Box::default()) };
-        server.handle(Ask { passphrase: "correct horse".into(), ..named("generate") }).unwrap();
+        // The sign-in through the browser, as `signin.rs` does it: the key under its passphrase and the roots, in one.
+        let mut server = opened(&dir);
         assert!(!server.handle(named("has_roots")).unwrap().flag);
-        let public = server.handle(Ask { text: handed.clone(), ..named("hold_roots") }).unwrap().bytes;
-        assert_eq!(public.len(), 130);
+        assert!(server.handle(Ask { passphrase: "correct horse".into(), text: signing_key(7), roots: handed.clone(), ..named("take_in") }).unwrap().flag);
         assert!(server.handle(named("has_roots")).unwrap().flag);
         // They are used.
         let said: Vec<Vec<u8>> = psio::from_pssz(&server.handle(Ask { bytes: asked.clone(), ..named("app_decap") }).unwrap().bytes).unwrap();
@@ -934,11 +1388,17 @@ mod tests {
         server.handle(Ask { passphrase: "another".into(), ..named("unlock") }).unwrap();
         server.handle(Ask { passphrase: "another".into(), ..named("export") }).unwrap();
 
-        // THE HOME: one file, the account's signing key; and no file holds a private key of the roots or of
-        // the master, as bytes or as hex of either case, nor the text that was handed over.
+        // The vault locked and unlocked again, its password changed: the boxes are sealed anew, in memory.
+        server.handle(named("lock_now")).unwrap();
+        server.handle(Ask { passphrase: PASSWORD.into(), ..named("unlock_vault") }).unwrap();
+        server.handle(Ask { passphrase: PASSWORD.into(), text: "another password".into(), ..named("set_password") }).unwrap();
+
+        // THE HOME: the account's signing key and the lock (which holds nothing secret); and no file holds a
+        // private key of the roots or of the master, as bytes or as hex of either case, nor the text that was
+        // handed over.
         let mut found = std::collections::BTreeMap::new();
         files_under(&dir, &dir, &mut found);
-        assert_eq!(found.keys().map(String::as_str).collect::<Vec<_>>(), ["keys/alice.key"]);
+        assert_eq!(found.keys().map(String::as_str).collect::<Vec<_>>(), ["keys/alice.key", "vault.lock"]);
         let has = |bytes: &[u8], what: &[u8]| bytes.windows(what.len()).any(|w| w == what);
         for (name, bytes) in &found {
             assert!(!has(bytes, handed.as_bytes()) && !has(bytes, b"roots"), "{name} names key roots");
@@ -949,7 +1409,8 @@ mod tests {
 
         // ANOTHER START of the vault process on the same home: it has the key's file and no roots. The
         // passphrase unlocks the key and brings no roots back; a use of them is refused as not held.
-        let mut again = Server { home: Home(dir.clone()), module: Module::Native(Box::default()) };
+        let mut again = started(&dir);
+        again.handle(Ask { passphrase: "another password".into(), ..named("unlock_vault") }).unwrap();
         again.handle(Ask { passphrase: "another".into(), ..named("unlock") }).unwrap();
         assert!(!again.handle(named("has_roots")).unwrap().flag);
         let refused = again.handle(Ask { bytes: asked.clone(), ..named("app_decap") }).err().map(|error| format!("{error:#}")).unwrap();
@@ -958,15 +1419,253 @@ mod tests {
         server.handle(named("put_aside")).unwrap();
         assert!(!server.handle(named("has_roots")).unwrap().flag);
         assert!(server.handle(Ask { bytes: asked, ..named("app_decap") }).is_err());
+        // And their box with them: locking and unlocking brings nothing back. (Fault caught: `put_aside` leaving the box.)
+        server.handle(named("lock_now")).unwrap();
+        server.handle(Ask { passphrase: "another password".into(), ..named("unlock_vault") }).unwrap();
+        assert!(!server.handle(named("has_roots")).unwrap().flag, "signed out, the roots came back with the unlock");
+        tidy(&dir);
+    }
 
-        // (The test's own directory, file by file: nothing is removed by a tree.)
-        let mut left = std::collections::BTreeMap::new();
-        files_under(&dir, &dir, &mut left);
-        for name in left.keys() {
-            let _ = std::fs::remove_file(dir.join(name));
+    // ------------------------------------------------------------------
+    // THE LOCK (APP-KEYS-DESIGN.md, section 3A). Each test names the faults of the implementation it was
+    // seen to fail with (planted with the operations unchanged, then taken out).
+
+    /// alice signed in (unlocked): her key roots held, and a box sealed to her plain key in notes-x. The
+    /// server, the request that opens the box, the handed roots, the secrets.
+    fn with_alice(dir: &std::path::Path) -> (super::Server, super::Ask, String, Vec<(&'static str, Vec<u8>)>) {
+        use psibase_app_keys as keys;
+        use psibase_vault::roots::{key, Item, Use};
+        std::fs::create_dir_all(dir.join("keys")).unwrap();
+        let (handed, secrets, enc) = root_secrets();
+        let app = psibase::AccountNumber::from_exact("notes-x").unwrap().value;
+        let scope = keys::Scope { chain_id: [0xc4; 32], account: psibase::AccountNumber::from_exact("alice").unwrap().value, app };
+        let sealed = keys::seal_to(&keys::app_public(&enc.public().unwrap(), app).unwrap(), &scope, b"note/1", b"hello", &[5; 32]).unwrap();
+        let (eph, _) = keys::split_sealed(&sealed).unwrap();
+        let decap = super::Ask { op: "app_decap".into(), name: "alice".into(), bytes: psio::to_pssz(&Use { app, items: vec![Item { value: eph.to_vec(), context: b"note/1".to_vec() }], kind: key::PLAIN, label: "enc".into(), ..Use::default() }), ..super::Ask::default() };
+        let mut server = opened(dir);
+        server.handle(super::Ask { op: "take_in".into(), name: "alice".into(), passphrase: "correct horse".into(), text: signing_key(7), roots: handed.clone(), ..super::Ask::default() }).unwrap();
+        (server, decap, handed, secrets)
+    }
+
+    fn refusal(answer: anyhow::Result<super::Answer>) -> String {
+        answer.err().map(|error| format!("{error:#}")).unwrap_or_else(|| "ANSWERED".to_string())
+    }
+
+    fn status_of(server: &mut super::Server) -> super::Status {
+        psio::from_pssz(&server.handle(super::Ask { op: "status".into(), ..super::Ask::default() }).unwrap().bytes).unwrap()
+    }
+
+    /// Whether the module holds anything usable: an unlocked signing key or the roots of `name`.
+    fn module_holds(server: &mut super::Server, name: &str) -> bool {
+        let mut ask = |m: &str| server.module.ask(&Request { method: m.into(), name: name.into(), ..Request::default() }).unwrap().flag;
+        ask(method::UNLOCKED) || ask(method::ROOTS_HELD)
+    }
+
+    /// FAULTS CAUGHT: the lock's check taken out of the dispatcher (a locked decapsulation is answered); an
+    /// operation left out of the check (every name of the table is asked here, locked); `lock_now` not
+    /// telling the module (roots and an unlocked signing key still in it while locked); a process that
+    /// starts unlocked; an unlock that does not open the boxes again; a box that holds a root in the clear.
+    #[test]
+    fn a_locked_vault_answers_nothing_of_a_key_and_holds_nothing_usable() {
+        use super::{Ask, OPS, WHILE_LOCKED};
+        let dir = std::env::temp_dir().join(format!("clpsi-vault-locked-{}", std::process::id()));
+        let (mut server, decap, handed, secrets) = with_alice(&dir);
+        let named = |op: &str| Ask { op: op.to_string(), name: "alice".to_string(), ..Ask::default() };
+        server.handle(Ask { passphrase: "correct horse".into(), ..named("unlock") }).unwrap();
+        let opened_box = server.handle(decap.clone()).unwrap().bytes;
+        assert!(module_holds(&mut server, "alice"));
+
+        server.handle(named("lock_now")).unwrap();
+        assert!(!module_holds(&mut server, "alice"), "locked, the module still holds a key or the roots");
+        for op in OPS.iter().filter(|op| !WHILE_LOCKED.contains(op)) {
+            // (Each as it would be answered unlocked, where one request can be: the box, a digest, the passphrase.)
+            let ask = Ask { passphrase: "correct horse".into(), text: "60".into(), bytes: if *op == "sign" { vec![9; 32] } else { decap.bytes.clone() }, ..named(op) };
+            assert_eq!(refusal(server.handle(ask)), crate::lock::LOCKED, "{op}, locked");
         }
-        for made in [dir.join("keys"), dir] {
-            let _ = std::fs::remove_dir(made);
+        assert!(!module_holds(&mut server, "alice"));
+        for boxed in server.lock.boxes.values() {
+            assert!(!boxed.sealed.windows(6).any(|w| w == b"master") && !secrets.iter().any(|(_, secret)| holds(&boxed.sealed, secret)), "a box holds the roots in the clear");
         }
+        assert!(!handed.is_empty());
+
+        // The password, and it is as it was: the same box opens to the same secret.
+        server.handle(Ask { passphrase: PASSWORD.into(), ..named("unlock_vault") }).unwrap();
+        assert_eq!(server.handle(decap.clone()).unwrap().bytes, opened_box);
+
+        // ANOTHER START on the same home: locked, though the home has a lock and a key.
+        let mut again = started(&dir);
+        assert_eq!(refusal(again.handle(named("names"))), crate::lock::LOCKED);
+        assert_eq!(refusal(again.handle(Ask { passphrase: "correct horse".into(), ..named("unlock") })), crate::lock::LOCKED);
+        // And a home with no password: every one of them refused, saying so.
+        let bare = std::env::temp_dir().join(format!("clpsi-vault-bare-{}", std::process::id()));
+        std::fs::create_dir_all(bare.join("keys")).unwrap();
+        let mut none = started(&bare);
+        for op in OPS.iter().filter(|op| !WHILE_LOCKED.contains(op)) {
+            assert_eq!(refusal(none.handle(Ask { passphrase: "x".into(), ..named(op) })), crate::lock::NO_PASSWORD, "{op}, no password");
+        }
+        assert_eq!(refusal(none.handle(Ask { passphrase: "correct horse".into(), text: signing_key(7), roots: handed, ..named("take_in") })), crate::lock::NO_PASSWORD);
+        tidy(&bare);
+        tidy(&dir);
+    }
+
+    /// FAULTS CAUGHT: the idle clock moved by a REFUSED request; moved by `status`; moved by a request of a
+    /// locked vault; not moved by a successful one; the idle time not locking at all.
+    #[test]
+    fn the_idle_time_runs_from_the_last_successful_operation_and_a_refused_one_does_not_move_it() {
+        use super::Ask;
+        use std::time::Duration;
+        let dir = std::env::temp_dir().join(format!("clpsi-vault-idle-{}", std::process::id()));
+        let (mut server, decap, _, _) = with_alice(&dir);
+        let named = |op: &str| Ask { op: op.to_string(), name: "alice".to_string(), ..Ask::default() };
+        let t0 = std::time::Instant::now();
+        let at = |seconds: u64| t0 + Duration::from_secs(seconds);
+        server.handle_at(Ask { text: "60".into(), ..named("set_idle") }, t0).unwrap();
+        // 50 s: answered, and the time runs from here.
+        server.handle_at(decap.clone(), at(50)).unwrap();
+        // 100 s: refused requests (a box that is none; an operation that is none), and a question about the lock.
+        assert!(server.handle_at(Ask { bytes: vec![1, 2, 3], ..named("app_decap") }, at(100)).is_err());
+        assert!(server.handle_at(named("no-such-operation"), at(100)).is_err());
+        let status: super::Status = psio::from_pssz(&server.handle_at(named("status"), at(105)).unwrap().bytes).unwrap();
+        assert_eq!((status.locked, status.idle, status.left), (false, 60, 5));
+        // 109 s: still answered (59 s after the last answered one), and the time runs from here.
+        server.handle_at(decap.clone(), at(109)).unwrap();
+        assert!(server.handle_at(Ask { bytes: vec![1, 2, 3], ..named("app_decap") }, at(160)).is_err());
+        // 170 s: 61 s after the last ANSWERED request. Locked, whatever was refused in between.
+        assert_eq!(refusal(server.handle_at(decap.clone(), at(170))), crate::lock::LOCKED);
+        // Locked, asking does not unlock it later either.
+        assert_eq!(refusal(server.handle_at(decap.clone(), at(171))), crate::lock::LOCKED);
+        assert!(!module_holds(&mut server, "alice"));
+        tidy(&dir);
+    }
+
+    /// FAULTS CAUGHT: `take_in` of a locked vault accepting a signing key that is NOT the one on file for the
+    /// account (a program swapping an account's roots for its own while the person is away); a locked
+    /// `take_in` leaving the signing key or the roots usable in the module; an account taken in while locked
+    /// answered from without the unlock; the locked `status` naming the account; the unlock not saying
+    /// which accounts were taken in while locked.
+    #[test]
+    fn a_locked_vault_takes_a_sign_in_only_where_it_replaces_nothing_and_says_at_the_unlock_what_it_took() {
+        use super::Ask;
+        let dir = std::env::temp_dir().join(format!("clpsi-vault-takein-{}", std::process::id()));
+        let (mut server, decap, handed, _) = with_alice(&dir);
+        let named = |op: &str, name: &str| Ask { op: op.to_string(), name: name.to_string(), ..Ask::default() };
+        let take = |name: &str, key: u8, roots: &str| Ask { passphrase: "correct horse".into(), text: signing_key(key), roots: roots.to_string(), ..named("take_in", name) };
+        let before = server.handle(decap.clone()).unwrap().bytes;
+        // Other roots (another passkey's: P = 2 where alice's is 1), as a program that is not alice would hand in.
+        let others = {
+            use psibase_app_keys as keys;
+            let (chain, account) = ([0xc4u8; 32], psibase::AccountNumber::from_exact("alice").unwrap().value);
+            let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+            let whole = |kind| keys::root_private(&[2; 32], &chain, account, kind).map(|root| hex(&[root.key, root.chain_code].concat())).unwrap();
+            format!(r#"{{"chain":"{}","account":"{account}","enc":"{}","sig":"{}","master":"{}"}}"#, hex(&chain), whole(keys::KIND_ENC), whole(keys::KIND_SIG), hex(keys::Master::derive(&[2; 32], &chain, account, 0).unwrap().bytes()))
+        };
+        assert_ne!(others, handed);
+        let key_file = std::fs::read(dir.join("keys/alice.key")).unwrap();
+        server.handle(named("lock_now", "")).unwrap();
+
+        // (b) alice's key is on file: another signing key with other roots is REFUSED, and nothing changed.
+        let refused = refusal(server.handle(take("alice", 8, &others)));
+        assert!(refused.contains("replacing it needs the vault unlocked"), "{refused}");
+        assert_eq!(std::fs::read(dir.join("keys/alice.key")).unwrap(), key_file);
+        // (a) an account the vault never had: taken, usable by nobody, named to nobody.
+        let bob = handed.replace(&psibase::AccountNumber::from_exact("alice").unwrap().value.to_string(), &psibase::AccountNumber::from_exact("bob").unwrap().value.to_string());
+        let answer = server.handle(take("bob", 9, &bob)).unwrap();
+        assert!(!answer.flag, "a locked vault said the keys are usable");
+        assert!(!module_holds(&mut server, "bob"), "a locked take_in left a key or roots in the module");
+        assert_eq!(refusal(server.handle(Ask { name: "bob".into(), ..decap.clone() })), crate::lock::LOCKED);
+        assert_eq!(refusal(server.handle(named("has_roots", "bob"))), crate::lock::LOCKED);
+        let locked = server.handle(named("status", "")).unwrap();
+        assert!(!locked.bytes.windows(3).any(|w| w == b"bob") && !locked.text.contains("bob") && locked.names.is_empty(), "the locked status names an account");
+        let status: super::Status = psio::from_pssz(&locked.bytes).unwrap();
+        assert_eq!((status.locked, status.taken_locked, status.taken.len()), (true, 1, 0));
+
+        // THE UNLOCK says which accounts were taken in while it was locked; alice's box opens as before.
+        let unlocked: super::Status = psio::from_pssz(&server.handle(Ask { passphrase: PASSWORD.into(), ..named("unlock_vault", "") }).unwrap().bytes).unwrap();
+        assert_eq!(unlocked.taken.iter().map(|taken| taken.account.as_str()).collect::<Vec<_>>(), ["bob"]);
+        assert!(unlocked.taken[0].when > 1_700_000_000);
+        assert_eq!(server.handle(decap.clone()).unwrap().bytes, before);
+        assert!(server.handle(named("has_roots", "bob")).unwrap().flag);
+        // Locked once more: what was said is not said again; and the SAME signing key may bring roots again.
+        server.handle(named("lock_now", "")).unwrap();
+        assert_eq!(status_of(&mut server).taken_locked, 0);
+        assert!(!server.handle(take("alice", 7, &handed)).unwrap().flag);
+        // Unlocked, a new sign-in replaces: the key of before is put aside, and the box opens under the new roots or not at all.
+        server.handle(Ask { passphrase: PASSWORD.into(), ..named("unlock_vault", "") }).unwrap();
+        assert!(server.handle(take("alice", 8, &others)).unwrap().flag);
+        assert!(std::fs::read_dir(dir.join("keys")).unwrap().flatten().any(|entry| entry.file_name().to_string_lossy().starts_with("alice.aside-")));
+        assert_ne!(server.handle(decap).map(|answer| answer.bytes).unwrap_or_default(), before);
+        tidy(&dir);
+    }
+
+    /// FAULTS CAUGHT: a wrong password that unlocks; wrong tries not counted, or counted for a connection
+    /// (the count is the process's: every request here is as a new connection's); a try taken while the wait
+    /// runs (the RIGHT password is refused then, or guessing is not slowed); the count not said in `status`;
+    /// a new password that leaves the boxes under the old one; the password changed while locked, or without
+    /// the one that opens it; a short password taken.
+    #[test]
+    fn the_password_unlocks_wrong_tries_wait_longer_each_time_and_a_new_password_seals_the_boxes_anew() {
+        use super::Ask;
+        use std::time::Duration;
+        let dir = std::env::temp_dir().join(format!("clpsi-vault-password-{}", std::process::id()));
+        let (mut server, decap, _, _) = with_alice(&dir);
+        let before = server.handle(decap.clone()).unwrap().bytes;
+        let named = |op: &str| Ask { op: op.to_string(), ..Ask::default() };
+        let unlock = |password: &str| Ask { passphrase: password.into(), ..named("unlock_vault") };
+        let t0 = std::time::Instant::now();
+        let at = |seconds: u64| t0 + Duration::from_secs(seconds);
+        server.handle_at(named("lock_now"), t0).unwrap();
+        for wrong in 1..=3u32 {
+            assert_eq!(refusal(server.handle_at(unlock("not the password"), t0)), "that is not the vault's password");
+            let status: super::Status = psio::from_pssz(&server.handle_at(named("status"), t0).unwrap().bytes).unwrap();
+            assert_eq!((status.locked, status.wrong, status.wait), (true, wrong, if wrong == 3 { 1 } else { 0 }));
+        }
+        // The wait runs: not even the right password is looked at.
+        assert!(refusal(server.handle_at(unlock(PASSWORD), t0)).contains("the next is taken in 1 s"));
+        assert_eq!(refusal(server.handle_at(decap.clone(), t0)), crate::lock::LOCKED);
+        // After it, a wrong one doubles the wait: 2 s, then 4 s.
+        assert_eq!(refusal(server.handle_at(unlock("nor this"), at(1))), "that is not the vault's password");
+        assert!(refusal(server.handle_at(unlock(PASSWORD), at(2))).contains("the next is taken in 1 s"));
+        assert_eq!(refusal(server.handle_at(unlock("nor this"), at(3))), "that is not the vault's password");
+        assert!(refusal(server.handle_at(unlock(PASSWORD), at(6))).contains("the next is taken in 1 s"));
+        // The right one, when the wait is over: unlocked, and the count starts again.
+        server.handle_at(unlock(PASSWORD), at(7)).unwrap();
+        assert_eq!(server.handle_at(decap.clone(), at(7)).unwrap().bytes, before);
+        let status: super::Status = psio::from_pssz(&server.handle_at(named("status"), at(7)).unwrap().bytes).unwrap();
+        assert_eq!((status.locked, status.wrong, status.wait), (false, 0, 0));
+
+        // A NEW PASSWORD: with the one that opens the lock, unlocked, long enough.
+        let change = |old: &str, new: &str| Ask { passphrase: old.into(), text: new.into(), ..named("set_password") };
+        assert_eq!(refusal(server.handle_at(change("not the password", "another password"), at(8))), "that is not the vault's password");
+        assert!(refusal(server.handle_at(change(PASSWORD, "short"), at(8))).contains("at least 8 characters"));
+        server.handle_at(named("lock_now"), at(8)).unwrap();
+        assert_eq!(refusal(server.handle_at(change(PASSWORD, "another password"), at(8))), crate::lock::LOCKED);
+        server.handle_at(unlock(PASSWORD), at(8)).unwrap();
+        server.handle_at(change(PASSWORD, "another password"), at(8)).unwrap();
+        server.handle_at(named("lock_now"), at(9)).unwrap();
+        assert_eq!(refusal(server.handle_at(unlock(PASSWORD), at(9))), "that is not the vault's password");
+        server.handle_at(unlock("another password"), at(9)).unwrap();
+        assert_eq!(server.handle_at(decap, at(9)).unwrap().bytes, before);
+        tidy(&dir);
+    }
+
+    /// FAULT CAUGHT: the peer's program not compared (any program's connection taken as clpsi's). What this
+    /// does NOT show: that a program which RUNS clpsi is stopped. It is not; the lock is the bar.
+    #[test]
+    fn the_peer_of_a_connection_is_known_by_its_program() {
+        let dir = std::env::temp_dir().join(format!("clpsi-vault-peer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        // This process connects to itself: the peer is this program.
+        let _client = std::os::unix::net::UnixStream::connect(&path).unwrap();
+        let (served, _) = listener.accept().unwrap();
+        assert!(super::same_file(&super::peer_program(&served).unwrap(), &std::env::current_exe().unwrap()));
+        assert!(super::peer_is_this_program(&served));
+        // Another program (the shell's `sleep` holds no socket; `nc`-free: a child that connects with python is
+        // not assumed) is told apart by its path alone.
+        assert!(!super::same_file(std::path::Path::new("/bin/sh"), &std::env::current_exe().unwrap()));
+        drop(listener);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
     }
 }

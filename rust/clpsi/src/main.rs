@@ -26,6 +26,7 @@ mod files;
 mod floor_record;
 mod handoff;
 mod keep;
+mod lock;
 mod networks;
 mod node;
 mod outside;
@@ -273,8 +274,22 @@ enum VaultCommand {
     Serve,
     /// End it: every key is locked until its passphrase is given again
     Stop,
-    /// Whether it runs
+    /// Whether it runs, and its lock
     Status,
+    /// Unlock it with its password, asked for here (the first time: choose one)
+    Unlock {
+        /// The password is one line of standard input (for tests; a person is asked at the terminal)
+        #[arg(long)]
+        password_stdin: bool,
+    },
+    /// Lock it now
+    Lock,
+    /// Another password in place of the vault's (asked for here; the vault unlocked)
+    Password,
+    /// The seconds with nothing asked after which it locks (the vault unlocked)
+    Idle { seconds: u64 },
+    /// Drop the vault's password and what it holds in memory, for a password nobody has (the keys' files stay)
+    Reset,
 }
 
 #[derive(Subcommand)]
@@ -354,6 +369,7 @@ fn passphrase(prompt: &str) -> Result<String> {
 /// beforehand; else with the one clpsi keeps for it, silently; and only
 /// where there is none, or it does not open the key, with one asked for.
 fn unlock(vault: &VaultClient, home: &Home, key: &str, prompt: &str) -> Result<()> {
+    unlock_vault_here(vault)?;
     if let Ok(passphrase) = std::env::var("CLPSI_PASSPHRASE") {
         return vault.unlock(key, &passphrase);
     }
@@ -361,6 +377,65 @@ fn unlock(vault: &VaultClient, home: &Home, key: &str, prompt: &str) -> Result<(
         return Ok(());
     }
     vault.unlock(key, &rpassword::prompt_password(prompt)?)
+}
+
+/// What was taken in while the vault was locked, SHOWN to whoever just
+/// unlocked it: a sign-in they did not make is seen here.
+fn say_taken(status: &vaultd::Status) {
+    for taken in &status.taken {
+        let when = chrono::DateTime::from_timestamp(taken.when as i64, 0).map(|at| at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
+        eprintln!("clpsi: while the vault was locked, keys were taken in for the account {} ({when}). If that was not you, `clpsi logout` it and replace that account's key.", taken.account);
+    }
+}
+
+/// A new vault password, typed twice.
+fn new_vault_password() -> Result<String> {
+    let first = rpassword::prompt_password(format!("A password for this terminal's vault (at least {} characters): ", lock::MIN_PASSWORD))?;
+    if first.chars().count() < lock::MIN_PASSWORD {
+        bail!("a vault password is at least {} characters: nothing was changed", lock::MIN_PASSWORD);
+    }
+    if rpassword::prompt_password("Once more: ")? != first {
+        bail!("the two were not the same: nothing was changed");
+    }
+    Ok(first)
+}
+
+/// The vault unlocked BY THE PERSON AT THIS TERMINAL: its password is
+/// asked for here (the first time, chosen here), never read from a file
+/// or a variable. Where nobody is at a terminal, a locked vault stays
+/// locked and the one refusal says what to do.
+pub(crate) fn unlock_vault_here(vault: &VaultClient) -> Result<()> {
+    use std::io::IsTerminal;
+    let status = vault.status()?;
+    if !status.locked {
+        return Ok(());
+    }
+    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        bail!("{}", if status.password_set { lock::LOCKED } else { lock::NO_PASSWORD });
+    }
+    if !status.password_set {
+        eprintln!("This terminal's vault has no password yet. It locks itself when you are away, and this password unlocks it. clpsi does not keep it anywhere.");
+        vault.set_password("", &new_vault_password()?)?;
+        eprintln!("{}", lock::WHILE_UNLOCKED);
+        return Ok(());
+    }
+    loop {
+        match vault.unlock_vault(&rpassword::prompt_password("The vault's password: ")?) {
+            Ok(status) => {
+                say_taken(&status);
+                eprintln!("{}", lock::WHILE_UNLOCKED);
+                return Ok(());
+            }
+            Err(error) => {
+                eprintln!("clpsi: {error:#}");
+                let wait = vault.status()?.wait;
+                if wait > 8 {
+                    bail!("the vault stays locked (the next try is taken in {wait} s)");
+                }
+                std::thread::sleep(std::time::Duration::from_secs(wait));
+            }
+        }
+    }
 }
 
 /// A new passphrase of the user's own: asked for twice on the terminal;
@@ -515,6 +590,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Key { command } => {
             let home = Home::locate()?;
             let vault = VaultClient::new(&home);
+            unlock_vault_here(&vault)?;
             match command {
                 KeyCommand::Generate { name } => {
                     println!("{}", vault.generate(&name, &passphrase("A passphrase for the new key: ")?)?.trim_end());
@@ -730,10 +806,74 @@ async fn run(cli: Cli) -> Result<()> {
                 }
                 VaultCommand::Status => {
                     let pid = std::fs::read_to_string(home.path("vault.pid")).unwrap_or_default();
-                    match VaultClient::new(&home).is_running() {
-                        true => println!("the vault process runs (pid {})", pid.trim()),
-                        false => println!("no vault process runs"),
+                    let vault = VaultClient::new(&home);
+                    match vault.is_running() {
+                        true => {
+                            println!("the vault process runs (pid {})", pid.trim());
+                            let status = vault.status()?;
+                            match (status.password_set, status.locked) {
+                                (false, _) => println!("{}", lock::NO_PASSWORD),
+                                (true, true) => println!("locked ({} taken in while locked)", status.taken_locked),
+                                (true, false) => println!("unlocked: locks in {} s with nothing asked (idle time {} s). {}", status.left, status.idle, lock::WHILE_UNLOCKED),
+                            }
+                            if status.wrong > 0 {
+                                println!("{} wrong tries at its password since the last unlock", status.wrong);
+                            }
+                            for taken in &status.taken {
+                                println!("taken in while locked: {}", taken.account);
+                            }
+                        }
+                        false => println!("no vault process runs (one starts locked when a key is needed)"),
                     }
+                    Ok(())
+                }
+                VaultCommand::Unlock { password_stdin } => {
+                    let vault = VaultClient::new(&home);
+                    if !password_stdin {
+                        if !vault.status()?.locked {
+                            println!("the vault is unlocked");
+                            return Ok(());
+                        }
+                        return unlock_vault_here(&vault);
+                    }
+                    let mut line = String::new();
+                    std::io::stdin().read_line(&mut line)?;
+                    let password = line.trim_end_matches(['\n', '\r']);
+                    let status = match vault.status()?.password_set {
+                        // (The first password of a home is the one first given: here too.)
+                        false => vault.set_password("", password).and_then(|_| vault.status())?,
+                        true => vault.unlock_vault(password)?,
+                    };
+                    say_taken(&status);
+                    eprintln!("{}", lock::WHILE_UNLOCKED);
+                    Ok(())
+                }
+                VaultCommand::Lock => {
+                    let vault = VaultClient::new(&home);
+                    if vault.is_running() {
+                        vault.lock_now()?;
+                    }
+                    println!("the vault is locked");
+                    Ok(())
+                }
+                VaultCommand::Password => {
+                    let vault = VaultClient::new(&home);
+                    unlock_vault_here(&vault)?;
+                    let old = rpassword::prompt_password("The vault's password now: ")?;
+                    vault.set_password(&old, &new_vault_password()?)?;
+                    println!("the vault's password is the new one");
+                    Ok(())
+                }
+                VaultCommand::Idle { seconds } => {
+                    let vault = VaultClient::new(&home);
+                    unlock_vault_here(&vault)?;
+                    vault.set_idle(seconds)?;
+                    println!("the vault locks after {seconds} s with nothing asked");
+                    Ok(())
+                }
+                VaultCommand::Reset => {
+                    VaultClient::new(&home).reset()?;
+                    println!("the vault's password is dropped, and what it held in memory with it: the keys' files stay, and each account signs in through the browser again for its sealed data");
                     Ok(())
                 }
             }
@@ -941,6 +1081,13 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
     // The app to open first in a session that follows a sign-in.
     let mut then: Option<String> = None;
     loop {
+        // A person at this terminal with an account signed in: the vault's password is asked for HERE, before
+        // the screen is taken over (a broker process and a view never ask for it).
+        if !args.headless && context.session.key.is_some() {
+            if let Err(error) = unlock_vault_here(&VaultClient::new(&context.home)) {
+                eprintln!("clpsi: {error:#}");
+            }
+        }
         let first = then.take().or_else(|| args.app.clone());
         let network = context.args.node()?.root_host().to_string();
         let size = if args.headless {

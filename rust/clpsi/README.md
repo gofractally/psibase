@@ -226,13 +226,33 @@ key, unlock, sign a digest. It has NO imports; what it needs of the world
 runs it in a separate process (`clpsi vault serve`, started when a key is
 first needed, found beside the binary or by `$CLPSI_VAULT_WASM`) that owns
 the key files and listens on `~/.clpsi/vault.sock` (0600; the peer's user
-is checked). The process stays, like an agent, until it has been idle for
-`$CLPSI_VAULT_IDLE` seconds (900) or `clpsi vault stop`: a key is unlocked
-once and signs for every clpsi of the user after that. The passphrase is
-typed into clpsi's own question (or given in `$CLPSI_PASSPHRASE`) and goes
-over that socket; no plugin and no view is on its way. If the process ends
-the keys are locked: the next one starts locked and the passphrase is
-asked for again. A key's file is as before (PBKDF2-HMAC-SHA256,
+is checked, and that its program is this clpsi, which stops only a casual
+script). The process stays, like an agent, until `clpsi vault stop`.
+
+**The vault is locked** (`src/lock.rs`; `packages/user/KeyRoots/APP-KEYS-DESIGN.md`,
+section 3A). The process starts LOCKED and locks again when nothing was
+asked of it for the idle time (900 s; `clpsi vault idle <seconds>`). Locked,
+it answers nothing of a key, names no account, and holds an account's key
+roots only as a box sealed to a key made of the VAULT'S PASSWORD. That
+password is yours, at least 8 characters, typed at a terminal: `clpsi vault
+unlock` (the first time: choose it), or any clpsi command that needs a key,
+or `clpsi` itself before it takes the screen. clpsi keeps it nowhere: no
+file, no Keychain, no variable (`~/.clpsi/vault.lock` holds a salt, scrypt's
+cost and a public key). A program with no terminal cannot unlock: it is
+told to run `clpsi vault unlock` in a terminal. The one thing a locked vault
+takes is a sign-in through the browser, and then only where it replaces
+nothing; the terminal does not act as that account until the vault is
+unlocked, and the unlock says which accounts were taken in meanwhile.
+While unlocked, other programs you run can ask this vault to open sealed
+data. `clpsi vault lock`, `status`, `password` (another one), `reset` (for a
+password nobody has: the lock and what the process held are dropped, the
+keys' files stay). For tests: `clpsi vault unlock --password-stdin`.
+
+While it is unlocked a key is unlocked once and signs for every clpsi of
+the user after that. A key's passphrase is typed into clpsi's own question
+(or given in `$CLPSI_PASSPHRASE`) and goes over that socket; no plugin and
+no view is on its way. If the process ends the keys are locked: the next
+one starts locked and the passphrase is asked for again. A key's file is as before (PBKDF2-HMAC-SHA256,
 AES-256-GCM, JSON), so keys stay exportable and old files open. Keys are
 P-256 PEM; a secp256k1 WIF key is not taken by `vault.wasm` yet.
 

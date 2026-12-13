@@ -458,8 +458,10 @@ through the browser").
   hands them to `vault.wasm`, which holds them IN ITS MEMORY and has no
   method that makes a file of them or reads one. No file, no passphrase
   and no keychain entry holds the roots or anything made from them. When
-  the vault process ends (told to stop, idle for `$CLPSI_VAULT_IDLE`
-  seconds, the machine restarted) they are gone: the account's signing
+  the vault process ends (told to stop, the machine restarted) they are
+  gone (idle, the process does not end: it LOCKS, and holds them only as a
+  box sealed under the vault's password; `rust/clpsi/README.md`, "The
+  vault is locked"): the account's signing
   key unlocks again with its passphrase, and the account's key in an app
   is answered again only after the next sign-in through the browser,
   which hands the roots over anew.
