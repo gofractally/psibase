@@ -1182,6 +1182,15 @@ namespace LocalService::AdminLogin
       return read || fromOwnOrigin(req);
    }
 
+   bool cookieMayAct(const HttpRequest& req)
+   {
+      bool read = (req.method == "GET" || req.method == "HEAD") && !req.getHeader("upgrade");
+      if (read)
+         return true;
+      auto origin = req.getHeader("origin");
+      return origin && (isOwnOrigin(req, *origin) || isAdminOriginFor(req, *origin));
+   }
+
    bool tokenAuthorizes(const HttpRequest& req)
    {
       // The Origin first: on the admin host, or from any page but the
