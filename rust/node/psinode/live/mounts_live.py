@@ -137,7 +137,7 @@ class Run:
             f.write(config)
         sock = socket_paths.socket_path(socket_paths.aliased(self.args.work, self.work, os.path.join(directory, 'socket')))
         log = os.path.join(self.out, name + '.log')
-        argv = [self.args.node, directory, '-l', sock, '--host', 'psibase.localhost'] + list(extra)
+        argv = [self.args.node, directory, '--insecure-test-mode', '-l', sock, '--host', 'psibase.localhost'] + list(extra)
         environment = dict(os.environ)
         environment.pop('PSIBASE_PASSWD_FILE', None)
         if not self.cpp:

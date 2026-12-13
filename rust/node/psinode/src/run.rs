@@ -410,19 +410,37 @@ fn plain_http_only_redirects(options: &Options) -> Result<(), String> {
     Ok(())
 }
 
-/// `PSINODE_DEV_VAULT_SECRET` (64 hex digits), for a development node and
-/// for tests: the vault is made or unlocked from this value at start, with
-/// no passkey. Said in the log every time; a value that does not unlock
-/// the vault that is there stops the node.
+/// The variable that unlocked a development node's vault before
+/// `--insecure-test-mode`: refused by name, so that a script that still
+/// sets it is told, and its node does not sit closed without a word.
+const OLD_DEV_SECRET: &str = "PSINODE_DEV_VAULT_SECRET";
+
+/// `--insecure-test-mode` (the owner, 2026-12-13: "a command line arg
+/// --insecure-test-mode that allows tests to continue to function over
+/// unix sockets"): the vault is made or unlocked at start from
+/// [`psinode_vault::INSECURE_TEST_SECRET`], with no passkey, and no
+/// admin's touch is asked for. Said in the log every time; a vault that a
+/// passkey made is not unlocked by it, and the node stops.
 fn attach_vault(options: &Options, system_context: &SystemContext) -> Result<(), String> {
     let Some(vault) = system_context.vault.borrow().clone() else {
         return Ok(());
     };
-    if let Ok(text) = std::env::var("PSINODE_DEV_VAULT_SECRET") {
-        // Never on a node that others can reach: a secret in the
-        // environment is not the passkey (it is in the process's
-        // environment for the same user to read, in unit files, in shell
-        // history). Only a node that listens on this machine alone.
+    if std::env::var_os(OLD_DEV_SECRET).is_some() {
+        return Err(format!(
+            "{OLD_DEV_SECRET} is not read any more: a test node is started with --insecure-test-mode"
+        ));
+    }
+    if options.insecure_test_mode {
+        // Never on a node that others can reach: its keys are behind a
+        // value every build has. Only a node that listens on this machine
+        // alone.
+        //
+        // x-admin relies on the two refusals below: on a node whose
+        // vault says `development`, it starts on a TCP listener with no
+        // admin passkey and no enrolment password (AdminLogin.cpp,
+        // startRefusal). That is safe only while this option cannot be
+        // given to a node that others reach. test_vault.py holds both
+        // refusals.
         use psinode_options::listen::{Address, ListenSpec};
         let local_only = |address: &Address| match address {
             Address::V4(a) => a[0] == 127,
@@ -434,10 +452,17 @@ fn attach_vault(options: &Options, system_context: &SystemContext) -> Result<(),
         let hosts = psinode_options::options::AdminOptions::of(&options.service)?.hosts;
         if let Some(public) = hosts.iter().find(|host| {
             let host = host.trim_end_matches('.').to_ascii_lowercase();
-            host.contains('.') && host != "localhost" && !host.ends_with(".localhost")
+            // `lvh.me` and the names under it are everybody's name for
+            // 127.0.0.1: what a test chain is called for a browser that
+            // keeps each name under `.localhost` apart (WebKit).
+            host.contains('.')
+                && host != "localhost"
+                && !host.ends_with(".localhost")
+                && host != "lvh.me"
+                && !host.ends_with(".lvh.me")
         }) {
             return Err(format!(
-                "PSINODE_DEV_VAULT_SECRET is for development and tests: it is refused on a node whose host is {public} (only localhost, a name under .localhost, or a name without a dot). Unlock the vault with the admin passkey"
+                "--insecure-test-mode is refused on a node whose host is {public} (only localhost, a name under .localhost or under lvh.me, or a name without a dot). Unlock the vault with the admin passkey"
             ));
         }
         if let Some(open) = options.listen.iter().find(|spec| match spec {
@@ -445,20 +470,16 @@ fn attach_vault(options: &Options, system_context: &SystemContext) -> Result<(),
             ListenSpec::Local(_) => false,
         }) {
             return Err(format!(
-                "PSINODE_DEV_VAULT_SECRET is for development and tests: it is refused on a node that listens beyond this machine ({open:?}). Unlock the vault with the admin passkey"
+                "--insecure-test-mode is refused on a node that listens beyond this machine ({open:?}). Unlock the vault with the admin passkey"
             ));
         }
-        let secret: [u8; 32] = psio::hex::from_hex(text.trim())
-            .ok()
-            .and_then(|bytes: Vec<u8>| bytes.try_into().ok())
-            .ok_or("PSINODE_DEV_VAULT_SECRET is not 64 hex digits")?;
         let mut vault = vault.lock().unwrap_or_else(|e| e.into_inner());
-        match vault.unlock_for_development(&secret)? {
+        match vault.unlock_for_development(&psinode_vault::INSECURE_TEST_SECRET)? {
             psinode_vault::Unlock::Waiting => {
-                return Err("PSINODE_DEV_VAULT_SECRET does not unlock this node's vault".into())
+                return Err("--insecure-test-mode: this node's vault was made with a passkey, it is not a test node's. Start the node without the option and unlock the vault with the admin passkey".into())
             }
             _ => log::warn!(target: "psinode",
-                "DEVELOPMENT: the vault is unlocked from PSINODE_DEV_VAULT_SECRET, without a passkey"),
+                "INSECURE TEST MODE: the node's vault is unlocked without a passkey, from a value that is not secret, and no admin's touch is asked for. Its keys protect nothing"),
         }
     }
     // From here the node does nothing but answer x-admin's host until its

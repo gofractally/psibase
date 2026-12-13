@@ -468,7 +468,7 @@ class RustNode:
                 f.write(RS_CONFIG % ('database-sync = %s\n' % sync if sync else '', cc.LOG_FILTER, LOG_FORMAT))
 
     def start(self):
-        argv = [self.live.psinode_rs, self.dir, '-l', self.socketpath]
+        argv = [self.live.psinode_rs, self.dir, '--insecure-test-mode', '-l', self.socketpath]
         for host in self.hosts:
             argv += ['--host', host]
         argv += ['--host', 'psibase.localhost'] + (['--p2p'] if self.p2p else [])

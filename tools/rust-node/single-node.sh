@@ -61,6 +61,12 @@ fi
 [ ${#PSIBASE_ADMIN_ENROLL_PASSWORD} -ge 16 ] || { echo "PSIBASE_ADMIN_ENROLL_PASSWORD must have 16 characters or more" >&2; exit 1; }
 export PSIBASE_ADMIN_ENROLL_PASSWORD
 
+# boot-chain.sh gives --insecure-test-mode (the vault unlocked with no
+# passkey; rust/node/psinode/VAULT.md) to a node named psinode-rs. Here the
+# Rust node is behind the name psinode, so it is given here, under the same
+# PSINODE_TEST_MODE=0 that starts the node without it.
+[ "${PSINODE_TEST_MODE:-1}" = 0 ] || export PSINODE_ARGS="--insecure-test-mode ${PSINODE_ARGS:-}"
+
 # (Not exec: the password is printed after it. A boot script that sets up
 # sign-up with admin requests over the TCP port fails on packages that have
 # the rule; one that uses the node's socket for them works with both.)

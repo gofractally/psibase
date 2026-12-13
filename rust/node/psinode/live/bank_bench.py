@@ -272,7 +272,7 @@ class Chain:
         raise Exception('the node did not answer')
 
     def node_argv(self, directory, port, extra):
-        return [os.path.join(self.bin, 'psinode-rs'), directory, '-l', node_socket(directory),
+        return [os.path.join(self.bin, 'psinode-rs'), directory, '--insecure-test-mode', '-l', node_socket(directory),
                 '-l', '127.0.0.1:%d' % port, '--host', 'psibase.localhost', '--p2p',
                 '--usage-metering', 'off', '--ui-events', 'off',
                 '--artifacts', os.path.join(self.args.cache, 'rs-artifacts')] + extra

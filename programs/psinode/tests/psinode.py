@@ -952,8 +952,11 @@ def _has_skip_record_wait(executable):
 # every call of the harness goes over.
 ADMIN_ENROLL_VARIABLE = 'PSIBASE_ADMIN_ENROLL_PASSWORD'
 ADMIN_ENROLL_PASSWORD = 'psinode-tests-one-time-password'
-# The secret every test node's vault is made and unlocked with.
-DEV_VAULT_SECRET = '7e' * 32
+# A node does nothing but answer x-admin's host until its vault is unlocked
+# (rust/node/psinode/VAULT.md, section 8). A test node is started with this
+# option, which makes and unlocks its vault with no passkey; a test of the
+# locked node sets insecure_test_mode = False on the node before it starts it.
+INSECURE_TEST_MODE = '--insecure-test-mode'
 
 def _is_tcp_listener(spec):
     spec = str(spec)
@@ -1023,6 +1026,7 @@ class Node(API):
         self.listen = listen
         self.p2p = p2p
         self.extra_args = list(extra_args)
+        self.insecure_test_mode = True
         self.new_producer = new_producer
         # (a node outside a cluster knows of its own starts only)
         self.started_producers = started_producers if started_producers is not None else set()
@@ -1061,6 +1065,8 @@ class Node(API):
         if database_cache_policy is not None:
             args.extend(['--database-cache-policy', str(database_cache_policy)])
         args.extend(self.extra_args)
+        if self.insecure_test_mode and INSECURE_TEST_MODE not in args:
+            args.append(INSECURE_TEST_MODE)
         if skip_record_wait is None:
             skip_record_wait = self.first_start_of_new_producer()
         if skip_record_wait and '--skip-consensus-record-wait' not in args and _has_skip_record_wait(self.executable):
@@ -1077,11 +1083,6 @@ class Node(API):
         env.setdefault('PSIBASE_NATIVE_AOT_CACHE', os.path.join(cache_home, 'psibase', 'native-aot'))
         if any(_is_tcp_listener(interface) for interface in self.listen):
             env[ADMIN_ENROLL_VARIABLE] = ADMIN_ENROLL_PASSWORD
-        # A node does nothing but answer x-admin's host until its vault is
-        # unlocked (rust/node/psinode/VAULT.md, section 8). A test node is
-        # unlocked the way a development node is, with no passkey; a test of
-        # the locked node gives env={'PSINODE_DEV_VAULT_SECRET': None}.
-        env['PSINODE_DEV_VAULT_SECRET'] = DEV_VAULT_SECRET
         for (k, v) in self.env.items():
             if v is None:
                 env.pop(k, None)
