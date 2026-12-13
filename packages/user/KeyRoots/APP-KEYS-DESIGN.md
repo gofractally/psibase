@@ -166,6 +166,16 @@ terminal vault's `Handed` that reads it), so another ruling is a small change. c
 MEMORY ONLY, derives per app, per call, for the app the broker stamps, and has no method that gives M, an extension
 or a private key out. EXPORT IS ALWAYS MASTER-LEVEL MATERIAL: nothing exports one app's extension.
 
+THE EXPORT RULE (the review, 2026-12-13): WHEN M IS HANDED TO THE TERMINAL, NO OPERATION RETURNS A CHILD
+PRIVATE KEY OR THE FIRST-CONTACT SECRET. A child's private key with the public `Account` row gives the whole
+first-contact root (section 5), so the terminal's vault answers decapsulations and public keys and nothing
+else of them. TODAY THIS HOLDS ONLY BY ABSENCE: the terminal is handed the two old roots and no M, and refuses
+the first-contact kind. The test that exists today
+(`rust/clpsi/src/vaultd.rs` `no_operation_of_the_vault_process_answers_a_root_or_a_childs_private_key`) asks
+EVERY operation of the vault process with the roots held and finds no root's or app's private key in any
+answer; when M is handed, the first-contact secret and the children's private keys are added to what it looks
+for.
+
 ## 4. Who may ask what, and the bounds
 
 Unchanged: only a PLUGIN asks (`broker.rs` `app_key_call`: `call.kind != Kind::Plugin` is refused); the app is the
@@ -689,15 +699,15 @@ withdrawn.)
   `box_seal`, `box_open`; nothing new):
   1. The asker's HOST reads the `Account` row from the node and notes the block; computes the ask key; makes a
      one-time secret `e`; `(eph, s) = encapsulate(ask key, scope(chain, account, key-roots), context, e)`.
-  2. It sends `{ app, eph }`.
+  2. It sends `{ app, nonce[16], eph[33] }`.
   3. The answering vault derives the ask private key, `s = decapsulate(...)`, and answers
      `box_seal(s, context, u8(kind) || key)`, where kind and key are ITS OWN derived values (1 plain, 2
      extended: the app's key under `enc`; the kind is the one the app declared on that device, plain where it
      declared none).
   4. The asker's host opens it with `s`. It opens only if whoever sealed it holds the ask private key.
-  `context = "psibase/key-ask/v1" || chainId[32] || account u64le || app u64le || eph[33]`: the app asked
-  about, the chain and the account are bound, and the asker's one-time key is the nonce (a fresh `s` an ask, so
-  an old answer opens nothing).
+  `context = "psibase/key-ask/v1" || app u64le || nonce[16]`, in the scope (chain, the ACCOUNT ASKED, key-roots):
+  the app asked about, the chain, the account and THIS ASK's own random value are bound, and the KEM binds the
+  asker's one-time key and the ask key themselves. A fresh `s` an ask: an old answer opens nothing (6.2).
 - STATIC-EPHEMERAL, CHOSEN, and why not ephemeral-ephemeral plus static: forward secrecy protects what was
   SAID, and what is said here is a public key. What is needed is that only the account can answer, which the
   static key gives in one message each way. The second form costs another exchange and buys nothing.
@@ -861,14 +871,31 @@ PRIVATE KEY AT ITS NEXT ANSWER. Proposed, with nothing new in the cryptography:
   from then on; (iii) the first box that opens under the app's own key tells the receiver's side the move is
   done: no further answers are attached. Nothing is acknowledged, and a lost reply only means the next one
   carries the answer again.
-- THE ASKER'S ONE-TIME SECRET IS NOT STORED: its vault derives `e` from the master and (chain, the other
-  account, app, the block of the `Account` row it read), so any of the asker's devices opens the answer when it
-  arrives, days later. (Two operations on the asker's side: make the ask, open the answer. Both answer public
-  values.)
+- THE ASKER'S ONE-TIME SECRET IS NOT STORED, AND IS OF ONE ASK ALONE (the review's condition): every ask has
+  16 RANDOM BYTES OF ITS OWN (`nonce`), carried in the clear beside `eph`, and the asker's vault derives
+
+      e = Extension(asker's M, key-roots).secret("psibase/key-ask/v1" || receiver u64le || app u64le || nonce)
+
+  (`Extension::secret`, the library's; the chain and the asker's account are in the extension). So two asks
+  never share a secret, any of the asker's devices opens an answer that arrives days later, and nothing is kept
+  to be stolen. THE ANSWER NAMES THE ASK IT ANSWERS: it is `nonce[16] || box`, and the box's context holds the
+  same nonce, so AN OLD ANSWER CANNOT BE REPLAYED FOR A NEW ASK: it does not open under the new ask's secret.
+  (Two operations on the asker's side: make the ask, open the answer. Both answer public values. The contexts
+  that begin `psibase/` are the platform's: an `app_secret` call, if one is ever built, refuses them.)
+  VECTOR (`rust/psibase_app_keys/tests/ask_key.rs` `an_ask_and_its_answer`; alice asks for bob's key in chat,
+  nonce 16 bytes of `5a`): `e = eeabd394…79fb`; bob's ask key
+  `03e2dd8eeb65d7f1d7db13019b28ec9f73e1a9ad813286b0d4ef0373bf3e17b8ee`; `eph =
+  032be02e9abc3f596a5c0e46d32d52ebd224175235f8d92450b1ff24591e9603e6`; the box of (kind 1, bob's plain key)
+  `d295fcc9…eb28` (50 bytes). The test also shows that the answer opens for no other nonce and no other app,
+  and that a box made without the ask key's private half does not open.
+- AN ANSWER IS ATTACHED ONLY TO A REPLY THE PERSON IS SENDING to that same account in that same app (the
+  review's condition). NEVER a transaction or a message made to carry it: nothing is sent that the person did
+  not send. A RECEIVER WHO NEVER REPLIES STAYS ON THE PUBLIC CHILD, and THAT IS THE ACCEPTED END STATE FOR
+  ONE-WAY MAIL: what is sent to somebody who never writes back is first-contact data, the class the owner
+  accepted for that root.
 - BOTH APIS STAY THE HOST'S: `keyOf(account)` says which key to seal to now and gives the ask to attach;
   a second call hands the host what arrived beside a reply. An app carries two opaque byte strings and decides
   nothing.
-- A RECEIVER WHO NEVER ANSWERS is never moved: stated in 6.1 (Mail).
 
 #### 6.3 What is deleted after the owner's word (a list; nothing is deleted now)
 

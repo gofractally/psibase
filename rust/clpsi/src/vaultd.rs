@@ -700,6 +700,76 @@ mod tests {
         (handed, secrets, enc)
     }
 
+    /// THE EXPORT RULE (packages/user/KeyRoots/APP-KEYS-DESIGN.md, section 3): no operation of the terminal's
+    /// vault process answers a root's private key or an app's (a child's) private key. Today
+    /// the process holds the two roots; when it is handed the master, the first-contact secret and every
+    /// child private key join `root_secrets` and this test must still pass.
+    #[test]
+    fn no_operation_of_the_vault_process_answers_a_root_or_a_childs_private_key() {
+        use super::{Ask, Module, Server};
+        use crate::config::Home;
+        use psibase_app_keys as keys;
+        use psibase_vault::roots::{Item, Use};
+        let dir = std::env::temp_dir().join(format!("clpsi-vault-export-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("keys")).unwrap();
+        let (handed, secrets, enc) = root_secrets();
+        let app = psibase::AccountNumber::from_exact("notes-x").unwrap().value;
+        let named = |op: &str| Ask { op: op.to_string(), name: "alice".to_string(), ..Ask::default() };
+        let scope = keys::Scope { chain_id: [0xc4; 32], account: psibase::AccountNumber::from_exact("alice").unwrap().value, app };
+        let sealed = keys::seal_to(&keys::app_public(&enc.public().unwrap(), app).unwrap(), &scope, b"note/1", b"hello", &[5; 32]).unwrap();
+        let (eph, _) = keys::split_sealed(&sealed).unwrap();
+        let decap = psio::to_pssz(&Use { app, expected: vec![], items: vec![Item { value: eph.to_vec(), context: b"note/1".to_vec() }] });
+        let sign = psio::to_pssz(&Use { app, expected: vec![], items: vec![Item { value: vec![7; 32], context: b"signed-text/1".to_vec() }] });
+
+        let mut server = Server { home: Home(dir.clone()), module: Module::Native(Box::default()) };
+        // EVERY operation the process has (`handle`), with the roots held; `export` gives the account's
+        // signing key, which is its purpose, and nothing of the roots.
+        let asks = vec![
+            Ask { passphrase: "correct horse".into(), ..named("generate") },
+            Ask { text: handed.clone(), ..named("hold_roots") },
+            named("has_roots"),
+            named("names"),
+            Ask { bytes: decap, ..named("app_decap") },
+            Ask { bytes: sign, ..named("app_sign") },
+            Ask { passphrase: "correct horse".into(), ..named("opens") },
+            Ask { passphrase: "correct horse".into(), text: "another".into(), ..named("rewrap") },
+            Ask { passphrase: "another".into(), ..named("unlock") },
+            Ask { passphrase: "another".into(), ..named("export") },
+            named("public"),
+            named("unlocked"),
+            named("spki"),
+            Ask { bytes: vec![9; 32], ..named("sign") },
+        ];
+        let has = |bytes: &[u8], what: &[u8]| bytes.windows(what.len()).any(|w| w == what);
+        for ask in asks {
+            let op = ask.op.clone();
+            let answer = server.handle(ask).unwrap_or_else(|error| panic!("{op}: {error:#}"));
+            let mut said = answer.bytes.clone();
+            said.extend_from_slice(answer.text.as_bytes());
+            said.extend(answer.names.iter().flat_map(|name| name.bytes()));
+            // (A chain code is half of a PUBLIC root, which `hold_roots` answers: the private keys are what is never said.)
+            for secret in [&secrets[0], &secrets[2], &secrets[4], &secrets[5]] {
+                let hex = secret.iter().map(|b| format!("{b:02x}")).collect::<String>();
+                assert!(!has(&said, secret) && !has(&said, hex.as_bytes()) && !has(&said, hex.to_uppercase().as_bytes()), "{op} answers a private key of the roots");
+            }
+        }
+        // And there is no operation named for giving one out.
+        for none in ["export_roots", "roots", "master", "export_master", "extension", "app_private", "child_private", "first_contact", "first_contact_private", "app_secret"] {
+            assert!(server.handle(Ask { passphrase: "another".into(), bytes: vec![1; 32], text: handed.clone(), ..named(none) }).is_err(), "{none}");
+        }
+        server.handle(named("put_aside")).unwrap();
+
+        // (The test's own directory, file by file: nothing is removed by a tree.)
+        let mut left = std::collections::BTreeMap::new();
+        files_under(&dir, &dir, &mut left);
+        for name in left.keys() {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
+        for made in [dir.join("keys"), dir] {
+            let _ = std::fs::remove_dir(made);
+        }
+    }
+
     /// Every file under `dir`, by its path from there.
     fn files_under(dir: &std::path::Path, from: &std::path::Path, found: &mut std::collections::BTreeMap<String, Vec<u8>>) {
         for entry in std::fs::read_dir(dir).unwrap().flatten() {
