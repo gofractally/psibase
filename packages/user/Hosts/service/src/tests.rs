@@ -742,6 +742,14 @@ fn asking_to_produce(chain: psibase::Chain) -> Result<(), psibase::Error> {
     Ok(())
 }
 
+fn host_row(chain: &psibase::Chain, host: AccountNumber) -> Host {
+    let _ = chain;
+    HostTable::with_service(HOSTS)
+        .get_index_pk()
+        .get(&host)
+        .unwrap()
+}
+
 #[psibase::test_case(packages("Hosts"))]
 fn paid_in_advance(chain: psibase::Chain) -> Result<(), psibase::Error> {
     use crate::deposits;
@@ -1024,6 +1032,37 @@ fn paid_in_advance(chain: psibase::Chain) -> Result<(), psibase::Error> {
     Wrapper::push_from(&chain, ALICE)
         .setNotice(deposits::MAX_NOTICE)
         .get()?;
+    // A LONGER WAIT DOES NOT HOLD AT ONCE FOR ANYBODY (M7 of the review: a host could lengthen its notice to
+    // ninety days after an account had paid in). It waits: the notice in force stays the hour, and the account
+    // is told what is coming and from when, seven days at the least after it was said.
+    let said = host_row(&chain, ALICE);
+    assert_eq!(
+        (said.notice_secs, said.notice_next, said.notice_from > 0),
+        (3_600, deposits::MAX_NOTICE, true)
+    );
+    let told = ask(
+        &chain,
+        Some(BOB),
+        r#"query { deposit(account: "bob", host: "alice") { noticeSecs noticeNext noticeFrom } }"#,
+    )["deposit"]
+        .clone();
+    assert_eq!(
+        told,
+        serde_json::json!({ "noticeSecs": 3_600, "noticeNext": deposits::MAX_NOTICE, "noticeFrom": said.notice_from })
+    );
+    assert_eq!(
+        (
+            deposits::lengthening_from(1_000, 3_600),
+            deposits::lengthening_from(1_000, 0),
+            deposits::lengthening_from(1_000, 30 * 86_400)
+        ),
+        (
+            1_000 + deposits::DEFAULT_NOTICE,
+            1_000 + deposits::DEFAULT_NOTICE,
+            1_000 + 30 * 86_400
+        ),
+        "after the notice in force, never sooner than seven days"
+    );
     assert!(error!(Wrapper::push_from(&chain, BOB).takeBack(ALICE)).contains("not run out"));
     Wrapper::push_from(&chain, ALICE)
         .claim(BOB, app, 202701, 1_000, digest.clone())
@@ -1117,6 +1156,42 @@ fn paid_in_advance(chain: psibase::Chain) -> Result<(), psibase::Error> {
     Wrapper::push_from(&chain, BOB).cancelNotice(ALICE).get()?;
     assert!(error!(Wrapper::push_from(&chain, BOB).takeBack(ALICE)).contains("give notice first"));
     assert_eq!(held(token, &at), 2_000);
+
+    // ---- THE LONGER NOTICE, WHEN ITS TIME HAS COME. Before it: an account that gives notice waits the hour
+    // (as bob did twice above, after the host had said ninety days). After it: ninety days, and nothing waits.
+    let before = host_row(&chain, ALICE);
+    assert_eq!(
+        (
+            before.notice_at(before.notice_from - 1),
+            before.notice_at(before.notice_from)
+        ),
+        (3_600, deposits::MAX_NOTICE)
+    );
+    chain.start_block_after(MicroSeconds::from_ticks(
+        (deposits::DEFAULT_NOTICE as i64 + 10) * 1_000_000,
+    ));
+    Wrapper::push_from(&chain, BOB).giveNotice(ALICE).get()?;
+    let long = NoticeTable::with_service(HOSTS)
+        .get_index_pk()
+        .get(&(BOB, ALICE))
+        .unwrap();
+    assert_eq!(long.until - long.given, deposits::MAX_NOTICE);
+    assert_eq!(
+        ask(
+            &chain,
+            Some(BOB),
+            r#"query { deposit(account: "bob", host: "alice") { noticeSecs noticeNext noticeFrom } }"#,
+        )["deposit"],
+        serde_json::json!({ "noticeSecs": deposits::MAX_NOTICE, "noticeNext": 0, "noticeFrom": 0 })
+    );
+    Wrapper::push_from(&chain, BOB).cancelNotice(ALICE).get()?;
+    // SHORTER IS AT ONCE, and a longer one said while another waits starts its own wait.
+    Wrapper::push_from(&chain, ALICE).setNotice(600).get()?;
+    let short = host_row(&chain, ALICE);
+    assert_eq!(
+        (short.notice_secs, short.notice_next, short.notice_from),
+        (600, 0, 0)
+    );
 
     // ---- THE RECORD OF A CLAIM IS ITS EVENT, with the app, the month and the statement's digest, and `drawn`
     // is read from the events: by app and month, the latest month first, of THIS host on THIS account. (No

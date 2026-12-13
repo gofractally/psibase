@@ -157,8 +157,11 @@ mod service {
         token: u32,
         /// All the host has ever drawn from this account.
         claimed: String,
-        /// The host's wait between notice and taking back, in seconds.
+        /// The host's wait between notice and taking back, in seconds: the one in force now.
         noticeSecs: u32,
+        /// A longer wait the host has said, and from when it holds (seconds); 0 and 0: none is waiting.
+        noticeNext: u32,
+        noticeFrom: u32,
         /// When the account gave notice (seconds), 0: it has not.
         noticeGiven: u32,
         /// From when it may take back what the notice is for, 0: no notice.
@@ -619,12 +622,14 @@ mod service {
             let notice = NoticeTable::with_service(HOSTS)
                 .get_index_pk()
                 .get(&(who, at));
-            let month = hosts::deposits::period_of(now());
+            let time = now();
+            let month = hosts::deposits::period_of(time);
             let cap = CapTable::with_service(HOSTS)
                 .get_index_pk()
                 .get(&(who, at))
                 .map(|row| row.at(month))
                 .unwrap_or_default();
+            let row = HostTable::with_service(HOSTS).get_index_pk().get(&at);
             Ok(Deposit {
                 cap: cap.cap.to_string(),
                 capLower: cap.lower.to_string(),
@@ -639,10 +644,15 @@ mod service {
                     .get(&(at, who))
                     .map_or(0, |c| c.total)
                     .to_string(),
-                noticeSecs: HostTable::with_service(HOSTS)
-                    .get_index_pk()
-                    .get(&at)
-                    .map_or(0, |row| row.notice_secs),
+                noticeSecs: row.as_ref().map_or(0, |row| row.notice_at(time)),
+                noticeNext: row
+                    .as_ref()
+                    .filter(|row| row.notice_from > time)
+                    .map_or(0, |row| row.notice_next),
+                noticeFrom: row
+                    .as_ref()
+                    .filter(|row| row.notice_from > time)
+                    .map_or(0, |row| row.notice_from),
                 noticeGiven: notice.as_ref().map_or(0, |n| n.given),
                 noticeUntil: notice.as_ref().map_or(0, |n| n.until),
                 noticeFrees: notice

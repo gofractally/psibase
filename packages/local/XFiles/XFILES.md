@@ -651,15 +651,11 @@ reason** (the coordinator rules on these):
   a way in). Mending it is Home asking `claims(host, domain)` for each of
   the account's own hosts, which needs a call the Hosts plugin does not
   have.
-- M7, two of a host's levers: (a) a host may lengthen its notice, up to
-  ninety days, after an account has paid in and before it gives notice;
-  the notice in force is told to the account (`deposit.noticeSecs`), and
-  what is at risk is the wait, never the money (the cap bounds what is
-  drawn each month). A lengthening that holds only after the old notice
-  has run is the mend; it needs a pending figure as the cap's lowering
-  has. (b) `setKey` takes any 33 bytes and has no event: a key that is
+- M7 (b), `setKey` takes any 33 bytes and has no event: a key that is
   no key makes the host unverifiable to every client, which is the
-  host's own loss.
+  host's own loss. (M7 (a) is mended: a host's longer notice holds only
+  from the notice in force, and never less than seven days, after it
+  was said, so nobody who paid in is caught by a wait it could not see.)
 - M9 (S6), a file's bytes cross from the page to the plugin as hex text:
   that is the form bytes have in every call a page makes of a plugin
   (the shared protocol, `common-lib/src/client-plugin.ts`), four

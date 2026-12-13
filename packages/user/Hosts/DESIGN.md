@@ -161,7 +161,13 @@ per claim.** Built in the `hosts` service and read by `x-files`:
   total and NOT the app or the month.
 - **Taking it back**: `giveNotice(host)`, then `takeBack(host)` once the
   host's published wait is over (`setNotice`, at most ninety days; seven if
-  the host set none; the wait is fixed when notice is given). Meanwhile the
+  the host set none; the wait is fixed when notice is given). **A host
+  that LENGTHENS its notice does not catch whoever paid in under the
+  shorter one**: the longer wait holds only from the notice in force, and
+  never less than seven days, after the host said it; until then an
+  account gives notice and waits the shorter one, and is told what is
+  coming (`deposit.noticeNext`, `noticeFrom`). A shorter notice holds at
+  once. Meanwhile the
   host still draws what the account owes. `cancelNotice` keeps the deposit.
   **A notice is for what is deposited when it is given**: none is given
   with nothing deposited, and `takeBack` returns that amount less what the

@@ -184,6 +184,21 @@ pub mod tables {
         /// `crate::deposits::DEFAULT_NOTICE` and may set another
         /// (`setNotice`), nothing included.
         pub notice_secs: u32,
+        /// A LONGER notice the host has said, and from when it holds
+        /// (seconds; 0: none is waiting). Until then `notice_secs` holds:
+        /// see `setNotice`.
+        pub notice_next: u32,
+        pub notice_from: u32,
+    }
+    impl Host {
+        /// The notice an account that gives notice at `now` waits.
+        pub fn notice_at(&self, now: u32) -> u32 {
+            if self.notice_from != 0 && now >= self.notice_from {
+                self.notice_next
+            } else {
+                self.notice_secs
+            }
+        }
     }
 
     #[table(name = "DomainTable", index = 1)]
@@ -564,6 +579,14 @@ pub mod deposits {
     pub const DEPOSIT_TERMS: u8 = TRUSTEE_WITHDRAWS;
     /// The notice a host has where it set none: seven days.
     pub const DEFAULT_NOTICE: u32 = 7 * 86_400;
+
+    /// From when a LONGER notice, said at `now` by a host whose notice in
+    /// force is `current`, holds: after the notice in force, and never
+    /// sooner than seven days (a host with a notice of an hour, or none,
+    /// does not lengthen it within the hour).
+    pub fn lengthening_from(now: u32, current: u32) -> u32 {
+        now.saturating_add(current.max(DEFAULT_NOTICE))
+    }
     /// The longest notice a host may ask: ninety days.
     pub const MAX_NOTICE: u32 = 90 * 86_400;
 
@@ -1286,8 +1309,17 @@ pub mod service {
     }
 
     /// The sender, a host, says how long an account waits after giving
-    /// notice before it takes its deposit back (at most ninety days). It
-    /// holds for notices given from now on.
+    /// notice before it takes its deposit back (at most ninety days).
+    /// SHORTER, OR THE SAME: at once, for notices given from now on.
+    /// LONGER: NOT YET. It holds from `deposits::lengthening_from`: the
+    /// notice in force now, and never less than seven days, after this is
+    /// said. Until then an account that paid in under the shorter notice
+    /// gives notice and waits the shorter one: no account is caught by a
+    /// longer wait than the one it could see when it paid. (As a cap that
+    /// is lowered holds from the next month.) What is waiting is told
+    /// with the notice in force (`deposit.noticeNext`, `noticeFrom`).
+    /// Said again while one waits: the one that waits is dropped and this
+    /// one judged anew, against the notice in force.
     #[action]
     fn setNotice(seconds: u32) {
         let mut row = registered(get_sender());
@@ -1295,7 +1327,17 @@ pub mod service {
             seconds <= crate::deposits::MAX_NOTICE,
             "a notice is at most ninety days",
         );
-        row.notice_secs = seconds;
+        let time = now();
+        let current = row.notice_at(time);
+        row.notice_secs = current;
+        row.notice_next = 0;
+        row.notice_from = 0;
+        if seconds <= current {
+            row.notice_secs = seconds;
+        } else {
+            row.notice_next = seconds;
+            row.notice_from = crate::deposits::lengthening_from(time, current);
+        }
         HostTable::new().put(&row).unwrap();
     }
 
@@ -1450,7 +1492,7 @@ pub mod service {
         let wait = HostTable::read()
             .get_index_pk()
             .get(&host)
-            .map_or(0, |row| row.notice_secs);
+            .map_or(0, |row| row.notice_at(time));
         let until = time.saturating_add(wait);
         NoticeTable::new()
             .put(&Notice {
