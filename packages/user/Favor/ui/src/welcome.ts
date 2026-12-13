@@ -69,7 +69,7 @@ const begin = async (user: string | null | undefined) => {
         return;
     }
     // THE INVITER IS WHO THE INVITE'S RECORD SAYS: used, for this account, paid for by them. Else nobody is named.
-    const inviter = (await invitedBy(asked.get("inviter"), asked.get("invite"), user))?.inviter;
+    const inviter = (await invitedBy(asked.get("inviter"), asked.get("invite"), user, (id) => plugin.call("made_by_invite", { id })))?.inviter;
     if (!inviter) return pass("Nobody was named to offer it to.");
     // The two accounts' tie in PSI, as the chain has it now; null where there is none.
     const tie = await plugin.call("tie", { peer: inviter, symbol: SYMBOL });
