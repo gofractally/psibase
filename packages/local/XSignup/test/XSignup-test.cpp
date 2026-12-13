@@ -1830,8 +1830,6 @@ TEST_CASE("x-signup: where the visitor was going is carried from the first reque
        std::string{"chat/a\0b", 8},
        "chat/a\x7f",
        "chat/a\xc2\x85",
-       "chat/a#b",
-       "chat/a?b#c",
        "Chat/a",
        "CHAT/a",
        "9chat/a",
@@ -1934,6 +1932,72 @@ TEST_CASE("x-signup: where the visitor was going is carried from the first reque
    row->next = "chat/other room";
    f.t.kvPut(DbId::subjective, key, *row);
    CHECK(told(mine.invite.address, cookie) == std::optional<std::string>{"chat/other%20room"});
+}
+
+// A FRAGMENT IS CUT OFF, and what is before it is the destination. A
+// fragment never leaves a browser in a request, so a destination loses
+// nothing by it; the rest is held to every rule as before.
+TEST_CASE("x-signup: a destination's fragment is cut off and the rest is carried")
+{
+   Fixture f{true};
+   f.configure(R"("open":true,"dev_provider":true,"max_per_day":1000,"gift":"1","fuel":"1")");
+
+   // Fault caught: a `#` anywhere refuses the whole value, so a link to a
+   // page with a query and a fragment arrives nowhere.
+   {
+      auto next = nextOf(f, carry(f, "home/@exchange/x?y=1#z"));
+      REQUIRE(next.has_value());
+      CHECK(*next == "home/%40exchange/x%3Fy%3D1");
+      CHECK(decoded(*next) == "home/@exchange/x?y=1");
+   }
+   // THE DOCK'S ADDRESS OF AN APP'S PAGE is `home/@<app>/<page>`: an `@`
+   // that begins a segment of the path is part of a page. Fault caught: any
+   // `@` refuses the value, so no page in the dock is a destination. One
+   // anywhere else (`user@host`, in the query) is refused as before.
+   CHECK(nextOf(f, carry(f, "home/@exchange/x")) ==
+         std::optional<std::string>{"home/%40exchange/x"});
+   for (const std::string& text : std::vector<std::string>{
+            "chat/user@evil.example", "chat/a@", "chat/@a@b", "user@chat/x", "@chat/x",
+            "chat/x?u=/@a", "chat/x?@a"})
+   {
+      INFO(text);
+      CHECK(!nextOf(f, carry(f, text)).has_value());
+   }
+
+   // Fault caught: the cut is made at the last `#`, or the fragment is kept.
+   CHECK(nextOf(f, carry(f, "chat/a#b#c")) == std::optional<std::string>{"chat/a"});
+   CHECK(nextOf(f, carry(f, "chat/a?b#c")) == std::optional<std::string>{"chat/a%3Fb"});
+   CHECK(nextOf(f, carry(f, "chat/#")) == std::optional<std::string>{"chat/"});
+
+   // Fault caught: what is left of an app alone is taken for a destination.
+   // An app's name with no `/` is none today (`chat`), so `home#z` is none.
+   CHECK(!nextOf(f, carry(f, "home#z")).has_value());
+   CHECK(!nextOf(f, carry(f, "#home/x")).has_value());
+
+   // Fault caught: the text is percent decoded a second time before the
+   // cut. A `#` written `%23` in the text (`%2523` in an address) is three
+   // characters of the page, carried as they are.
+   {
+      auto next = nextOf(f, carry(f, "home/x%23z"));
+      REQUIRE(next.has_value());
+      CHECK(*next == "home/x%2523z");
+      CHECK(decoded(*next) == "home/x%23z");
+   }
+
+   // Fault caught: the cut comes before the other rules are asked of the
+   // rest, and so lets by what they refuse; or a fragment hides the length.
+   for (const std::string& text : std::vector<std::string>{
+            "https://evil.example/x#y", "//evil.example/x#y", "chat/../other#y", "chat/a\\b#y",
+            "chat/user@evil.example#y", "chat/a//b#y", "chat/" + std::string(508, 'p') + "#y"})
+   {
+      INFO(text);
+      CHECK(!nextOf(f, carry(f, text)).has_value());
+   }
+   // (The fragment is not counted: 512 bytes of destination, and a fragment after.)
+   {
+      auto text = "chat/" + std::string(507, 'p');
+      CHECK(nextOf(f, carry(f, text + "#" + std::string(100, 'f'))) == std::optional<std::string>{text});
+   }
 }
 
 namespace
