@@ -23,9 +23,9 @@ use xfiles_client::files;
 use xfiles_wire as wire;
 
 mod hosts {
-    xfiles_client_api::hosts_interface!("ipfs.hosts", files);
+    xfiles_client_api::hosts_interface!("ipfs.hosts");
 }
-xfiles_client::hosts_handler!(Hosts, hosts::ApiHandler, files);
+xfiles_client::hosts_handler!(Hosts, hosts::ApiHandler);
 psibase_client_plugin::export! {
     interfaces: [hosts::api::Tag],
     tables: [xfiles_client::RootSeen],

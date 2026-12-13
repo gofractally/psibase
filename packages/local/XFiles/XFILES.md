@@ -601,12 +601,15 @@ to whoever deletes, as everywhere on the network.
 Two different callers reach the shared crate (`xfiles-client`), and THE
 DIFFERENCE IS STRUCTURAL, not a setting either could change:
 
-- **A page** reaches only the eleven methods `hosts_handler!` exports
-  (`xfiles_client::page`). The gate is built in and is not the exporting
-  app's choice: the app's OWN page, on a chain of calls that page started;
+- **A page** reaches only the file calls `hosts_handler!` exports
+  (`xfiles_client::page_files`; listed under "The Files page through
+  its plugin"). The gate is built in and is not the exporting app's
+  choice: the app's OWN page, on a chain of calls that page started;
   another app's page or plugin, the host, a call with no page: refused,
   each method, before anything is read or made. This is the surface of
-  **Files** acting on the person's own files.
+  **Files** acting on the person's own files. A PAGE IS HANDED NO SIGNED
+  BODY, NO KEY AND NO LIST TO SEAL: it hands parts and names, and gets
+  plain parts and the list of files back.
 - **An app's own plugin code** (Chat's history, Mail's attachments) links
   the crate and calls its Rust functions (`store`, `logs`, `files`,
   `sign_permit`, `host_root`, `named`). No page reaches them: a page
@@ -615,43 +618,34 @@ DIFFERENCE IS STRUCTURAL, not a setting either could change:
   that app (deleted a message, left a chat), and a log that rewrites and
   releases its own segments is the app's logic.
 
-| Page method | Takes from the page | Checks | Signs / returns | Asks the person |
-|---|---|---|---|---|
-| `host_hello(domain)` | a domain | shape | a challenge with the plugin's nonce (2 minutes) | no |
-| `host_listed(domain)` | a domain | shape | the accounts that claim it in the Hosts registry | no |
-| `host_open(domain, answer)` | the node's answer | the nonce, once; the registry row of the account the node names lists the domain; the answer is signed by the key in that row | signs `Session` (30 minutes, this host, this app) | no |
-| `host_seen(domain, sent, ack)` | the host's answer for a root | both signatures; not older than the device has seen (`went-back`); `ack` empty ("no root here") only where the device never saw one | a verdict; remembers the sequence | no |
-| `seal_keys(count)` | a count (1..256) | | fresh content keys with their boxes | no |
-| `open_keys([sealed])` | ONE box | one a call | that file's content key | after 120 keys in ten minutes, once (below) |
-| `tree_open(block)` | a block | it is this account's list | the list of files | no |
-| `tree_root(domain, last, tree, files)` | the new list; the host's last answer and the block of the list it names | `last` (both signatures, not stale); `tree` is the very block it names; the plugin OPENS THE OLD LIST ITSELF | seals the new list, signs `Root` for the block IT made, with the adopt and release lists IT computed from the two lists (what each names: `xfiles_client::named`) | where a file that was kept is no longer kept (deleted, or replaced by other content): names the files and the host |
-| (`permit_body` is REMOVED: it signed a level for a file's own id alone, which shares no part and no sealed file. Who may read is `share(domain, path, read, readers)` of the file calls below: every block of the file or folder, the list updated, the orders posted by the plugin; for "anyone, the owner pays" the person is asked, with the file, the host, and that they pay for every read.) | | | | |
-| `host_statement(domain, body)` | a host's statement | the host's signature; its own numbers | the numbers | no |
+REMOVED (2026-12-13): the page methods from when a page posted to a host
+itself (`host_hello`, `host_listed`, `host_open`, `host_seen`,
+`seal_keys`, `open_keys`, `tree_open`, `tree_root`, `permit_body`,
+`host_statement`). No page called them once the page stopped contacting
+hosts. The functions they wrapped are the library's own and stay (the
+store calls them); their tests are `client/tests/in_plugin.rs`, reached
+by an interface that exists in that test only. With them went the
+"120 keys in ten minutes" question: a page is handed no content key any
+more.
 
 The questions are `host::ask`: drawn by the client (the supervisor, the
-dock, the terminal), never by the page, with the plugin's words.
+dock, the terminal), never by the page, with the plugin's words: before
+a file is replaced or removed, and before one is made public.
 
 **What a Files page that runs hostile code can and cannot do** (a preview
 that runs script; it IS the own page, so the gate passes). It can read
-the list, open the files the person could open (a key a file: see the
-number below), store new files, add to the list, and move a file to
-another name. It cannot, without the person pressing a question it did
-not draw: stop keeping a file (the plugin sees that the new list lost
-it), delete a kept file's blocks at the host (the host takes only a
-signed order, and the plugin signs none for a listed block), make a file
-public at the person's cost, or pass an old root to do any of those
-(`stale`). It cannot get a root signed for a block of its choosing: it
-hands a list and the plugin seals it. What still leaves the page, if it
-may talk to anybody, are the bytes it could read: that is the page's
-allowed destinations (`Who may call a host`).
-
-**Why 120 keys in ten minutes** (`page::OPEN_FREELY`). A folder shown
-with thumbnails opens one key for each file shown, and two full screens
-of them are well under 120: looking around asks nothing. A bulk action
-over more files asks ONCE, and "Go on" holds for ten minutes however many
-files the action opens. It does not stop hostile code in the page from
-reading files; it keeps it from taking every key at once without a
-question the person did not cause.
+the list and the plain bytes of any file the person could open (part by
+part, through the plugin), store new files, and copy by pin what the
+account may read. It cannot, without the person pressing a question it
+did not draw: replace or remove a kept file, or make one public at the
+person's cost. It cannot get anything signed for a block, a root or a
+level of its choosing, and it holds no session token and no key. It CAN
+share a file with accounts or with anybody signed in, and take that
+back, without a question (nobody else pays, nothing is lost; the readers
+pay for their reads): STATED, and a question there is one line if it is
+wanted. What still leaves the page, if it may talk to anybody, are the
+bytes it could read: that is the page's allowed destinations (`Who may
+call a host`).
 
 **What a page of another app can cause** (an app whose plugin uses the
 Rust store for its own space, with no page methods of this crate
@@ -1119,10 +1113,8 @@ replaced, in `put_begin`, and before a removal; `copy` is a copy by pin
 of an UNSEALED file whose entry the page hands over, with no bytes sent.
 NOT BUILT: resume, parts in any order or several at once, `stat`,
 `copy`/`move` between places with `job`, a sealed copy, and any button
-in the Files page that calls these. THE PAGE-FACING SIGNING METHODS
-(`tree_root`, `host_hello` …; `permit_body` is gone) are from when a page posted
-to a host itself; no page calls them now, and they go when the page's
-host locations are built on the calls above.
+in the Files page that calls these. The page-facing signing methods of before (`tree_root`, `host_open`
+…) are removed.
 
 Files' page reaches no host for a file's bytes today. The direction
 proposed: the page asks its plugin for FILES, and
@@ -3573,9 +3565,9 @@ outside the root, so a page reaches it only through Home).
 4. The walk without a browser, the Rust store and the logs against the node:
    `packages/local/XFiles/client/tests/live.rs`, run with `XFILES_LIVE=1`
    and the `LIVE_*` variables its head names (the account's key roots
-   published from `LIVE_SEED` first: the built example `walk_keys` of the
-   wire crate prints them, a test vault from a seed, never part of a node
-   or a page). The supervisor is the test broker and
+   published from `LIVE_SEED` first: the built example `key_roots` of the
+   wire crate prints them from the seed; a test tool, never part of a
+   node or a page). The supervisor is the test broker and
    the way out is `curl` to `POST /v1/as`; everything else is real.
 
 SINCE THE LIVE SET (the same test on the head C++ node over its socket, no

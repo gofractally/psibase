@@ -1,8 +1,10 @@
-//! ANOTHER APP OPENS A HOST SESSION AS ITSELF with the shared crates: a
-//! whole plugin for an app called `chat`, made here from the two macros
-//! (these are the lines an app adds), run in the test broker. Its session
-//! names `chat` and holds under the account's key in `chat`; under the
-//! key of any other app (Files') the host's own check refuses it.
+//! ANOTHER APP OPENS A HOST SESSION AS ITSELF with the shared crate: a
+//! plugin for an app called `chat`, run in the test broker, whose own code
+//! calls the library (`host_hello`, `host_open`: what `store::Store::open`
+//! does). Its session names `chat` and holds under the account's key in
+//! `chat`; under the key of any other app (Files') the host's own check
+//! refuses it. (The interface here exists in this test only, to reach the
+//! plugin's code: no page is handed these.)
 
 use hosts_client_api::Host as Row;
 use key_roots_client_api::keys::{self, KIND_ENC, KIND_SIG};
@@ -13,18 +15,30 @@ use psibase_client_plugin::rt::{self, testing as broker};
 use xfiles_client_api::{state, Hello, Opening};
 use xfiles_wire as wire;
 
-// ---- THE WHOLE OF AN APP'S PART (api crate: the first line; plugin: the rest)
 mod chat_hosts {
-    xfiles_client_api::hosts_interface!("chat.hosts");
+    use xfiles_client_api::{Hello, Opening};
+    psibase_client_plugin::interface! {
+        pub trait Api = "chat.hosts" {
+            fn host_hello(domain: String) -> Hello;
+            fn host_open(domain: String, answer: Vec<u8>) -> Opening;
+        }
+    }
 }
-xfiles_client::hosts_handler!(Hosts, chat_hosts::ApiHandler);
+struct Hosts;
+impl chat_hosts::ApiHandler for Hosts {
+    async fn host_hello(&self, domain: String) -> xfiles_client::Result<Hello> {
+        xfiles_client::host_hello(domain).await
+    }
+    async fn host_open(&self, domain: String, answer: Vec<u8>) -> xfiles_client::Result<Opening> {
+        xfiles_client::host_open(domain, answer).await
+    }
+}
 psibase_client_plugin::export! {
     interfaces: [chat_hosts::api::Tag],
     tables: [xfiles_client::RootSeen],
     dispatch: |m: psibase_client_plugin::Incoming| async move { chat_hosts::api_dispatch(&Hosts, &m.method, &m.body).await },
 }
 use __dispatcher as plugin;
-// ----
 
 const CHAIN_HEX: &str = "0707070707070707070707070707070707070707070707070707070707070707";
 const CHAIN: [u8; 32] = [7; 32];
@@ -152,22 +166,7 @@ fn another_app_opens_a_session_as_itself_and_as_nobody_else() {
     broker::login(plugin, "alice", "chat", CHAIN_HEX);
     serve(None);
 
-    // Files' page (or any other app's) asking chat's plugin: refused by the gate, before anything is made.
-    for (from, origin) in [("ipfs/view", "ipfs"), ("ipfs", "ipfs"), ("ipfs", "chat")] {
-        let refused = call(
-            from,
-            origin,
-            11,
-            "host_hello",
-            psio::to_pssz(&(DOMAIN.to_string(),)),
-        );
-        assert!(
-            refused.unwrap_err().contains("own page only"),
-            "{from} from {origin}"
-        );
-    }
-
-    // Chat's own page: the same three steps as Files.
+    // Chat's plugin code, for chat's page.
     let hello: Hello = psio::from_pssz(
         &call(
             "chat/view",
