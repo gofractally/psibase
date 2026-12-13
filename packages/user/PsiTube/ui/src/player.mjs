@@ -97,6 +97,14 @@ export const player = (plugin, { win = window, seen = () => {} } = {}) => (recor
                 return bytes;
             });
             const core = engineConfig({ sharing: true, swarm, manifest });
+            // (How often a peer's bytes failed the check is kept on the frame: `data-refused`.)
+            const checked = core.validateP2PSegment;
+            let refused = 0;
+            core.validateP2PSegment = async (...given) => {
+                const ok = await checked(...given);
+                if (!ok) frame.dataset.refused = String(++refused);
+                return ok;
+            };
             hls = new (HlsJsP2PEngine.injectMixin(Hls))({
                 // What the library leaves to hls.js itself (the init block) is asked of `block` too.
                 loader: blockLoader(block, () => {}, Hls.DefaultConfig.loader),

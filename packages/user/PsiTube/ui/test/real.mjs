@@ -37,7 +37,7 @@ import { OPT_IN, fromHost } from "../src/words.mjs";
 
 const [root, blocks, giver, spkiFile, shots] = process.argv.slice(2);
 const viewers = (process.env.LIVE_VIEWERS ?? "").split(" ").filter(Boolean);
-if (!root || !blocks || !giver || !spkiFile || !process.env.PLAYWRIGHT_CORE || viewers.length < 3) {
+if (!root || !blocks || !giver || !spkiFile || !process.env.PLAYWRIGHT_CORE || viewers.length < 5) {
     console.error("usage: PLAYWRIGHT_CORE=<directory of playwright-core> node test/real.mjs <root host:port> <blocks> <pass giver> <spki file> [pictures]");
     process.exit(2);
 }
@@ -75,7 +75,7 @@ const record = { id: 7, owner: "bob", title: "Harbour at first light", manifest:
 const total = manifest.segments.length;
 
 // ---- a pass: the host's own, for one of the chain's accounts and this video's manifest ----
-const accounts = { alice: viewers[0], bob: viewers[1], erin: viewers[2] };
+const accounts = { alice: viewers[0], bob: viewers[1], erin: viewers[2], mallory: viewers[3], dave: viewers[4] };
 const pass = (name) => {
     const said = execFileSync(giver, ["a_pass_for_a_walk", "--exact", "--nocapture"], { encoding: "utf8", env: { ...process.env, LIVE_VIEWER: accounts[name], PSITUBE_PASS: record.manifest } });
     const given = /^PASS (\S+)$/m.exec(said)?.[1];
@@ -103,15 +103,22 @@ const refused = [];
  * A person's browser. `lies`: ids (hex) for which the "plugin" answers wrong bytes. `firstPass`: the pass the first
  * ask is answered with (a used one, say).
  */
-const person = async (name, { lies = new Set(), firstPass = null } = {}) => {
+const person = async (name, { lies = new Set(), firstPass = null, unchecked = false } = {}) => {
     const context = await browser.newContext({ viewport: { width: 900, height: 900 } });
-    const asked = { calls: [], passes: 0, file: null, sealed: 0, requests: [], sockets: [] };
+    const asked = { calls: [], blocks: [], passes: 0, file: null, sealed: 0, requests: [], sockets: [] };
     await context.route("**/*", (route) => {
         const url = new URL(route.request().url());
         if (url.protocol === "blob:" || url.protocol === "data:") return route.continue();
         if (url.host !== `psitube.${root}`) return refused.push(`${name}: ${url.href}`), route.abort();
         asked.requests.push(url.pathname);
         if (url.pathname === "/common/common-lib.js") return route.fulfill({ status: 200, contentType: "text/javascript", body: commonLib });
+        // A LYING PEER'S OWN PAGE (`unchecked`): the page as the node has it but for one line, so that it holds, plays
+        // and gives to others whatever its "host" sent. No such page exists outside this test.
+        if (unchecked && url.pathname === "/src/blocks.mjs") {
+            const honest = fs.readFileSync(path.join(here, "../src/blocks.mjs"), "utf8");
+            if (honest.split("    return differ === 0;").length !== 2) throw new Error("blocks.mjs is not as this test knows it");
+            return route.fulfill({ status: 200, contentType: "text/javascript", body: honest.replace("    return differ === 0;", "    return true;") });
+        }
         return route.continue();
     });
     // What the page would have of a browser, counted before any script of the page runs.
@@ -156,6 +163,7 @@ const person = async (name, { lies = new Set(), firstPass = null } = {}) => {
         if (method === "block") {
             const cid = named.get(args.cid);
             if (args.video !== 7 || !cid) throw new Error("not a block of this video");
+            asked.blocks.push(args.cid);
             const bytes = Buffer.from(fs.readFileSync(path.join(blocks, cid)));
             if (lies.has(args.cid)) bytes[bytes.length - 1] ^= 1;
             return hex(bytes);
@@ -344,6 +352,31 @@ await new Promise((done) => setTimeout(done, 8000));
 check(erin.asked.passes === 3, `no pass was asked for beyond those (${erin.asked.passes}): a refused pass is not asked for again and again`);
 await erin.open("#/");
 check(await erin.page.evaluate(() => window.WebSocket === window.__Ws), "and when the player stops the page's own WebSocket is back");
+
+// ---- 6. A LYING PEER: a viewer whose page holds wrong bytes for the later segments and gives them to others ----
+for (const gone of [alice, bob, erin]) await gone.close();
+const lied = manifest.segments.slice(12).map((segment) => hex(cidFromText(segment.cid ?? segment)));
+const mallory = await person("mallory", { lies: new Set(lied), unchecked: true });
+await mallory.open("#/sharing");
+await mallory.page.getByRole("button", { name: OPT_IN.turn_on }).click();
+await until(async () => mallory.asked.file !== null, 10000);
+await mallory.open("#/v/7");
+await mallory.watch();
+check(await mallory.loaded(total), `the lying peer holds the whole video, ${lied.length} of its segments with one byte changed (its own page checks nothing)`);
+const dave = await person("dave");
+await dave.open("#/sharing");
+await dave.page.getByRole("button", { name: OPT_IN.turn_on }).click();
+await until(async () => dave.asked.file !== null, 10000);
+await dave.open("#/v/7");
+await dave.watch();
+check(await dave.loaded(total), `dave, beside the lying peer: the whole video, ${await dave.source()}`);
+const refusedBytes = Number(await dave.page.evaluate(() => document.querySelector(".player")?.dataset.refused ?? "0"));
+check(refusedBytes > 0, `the lying peer's bytes reached dave's page and were thrown away by the check (${refusedBytes} times)`);
+const fromHostToo = lied.filter((cid) => dave.asked.blocks.includes(cid)).length;
+check(fromHostToo === lied.length, `every segment the peer lied about was asked of the host instead (${fromHostToo} of ${lied.length})`);
+const davePeers = Number(/^(\d+) of/.exec(await dave.source())?.[1] ?? 0);
+check(davePeers <= total - lied.length, `and none of them is counted as a viewer's (${davePeers} of ${total} from viewers; ${total - lied.length} were true)`);
+check(await until(async () => (await dave.page.evaluate(() => document.querySelector(".player video")?.currentTime ?? 0)) > 50, 60000), "dave's video played on through them");
 
 check(refused.length === 0, `nothing but the scratch node was asked for anything (${refused.slice(0, 3).join("; ")})`);
 await browser.close();

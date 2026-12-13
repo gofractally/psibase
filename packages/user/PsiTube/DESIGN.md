@@ -1192,12 +1192,19 @@ WHAT IT SHOWED (2026-12-13; 30 segments of 2 s):
   the socket that opened carried the new one. An admitted socket closed:
   one more pass, and no more after it. When the player stops, the page's
   own `fetch` and `WebSocket` are back.
+- A LYING PEER: a viewer whose page (the real one but for the one line
+  of the check, a page that exists only in the test) held the whole
+  video with one byte changed in each of its last 18 segments, and gave
+  them. The next viewer's real page threw the peer's bytes away (counted
+  on the player's frame, `data-refused`), asked the host for every one of
+  the 18, counted none of them as a viewer's, and played on through
+  them. With the check taken out of the page, or made a check of length
+  only, 19 and 21 of 30 were taken from the peer and none of the 18 was
+  asked of the host.
 - Nothing but the scratch node was asked for anything; the policy refused
   nothing the page does.
 
 WHAT IT DOES NOT SHOW: the supervisor, vault and plugin in a browser
-(above); A LYING PEER AGAINST THE REAL PAGE (the check the library is
-given is tested by itself, `ui/test/p2p-config.test.mjs`, and that the
-library drops a peer on it is the proof's, 9); a guest; a paid or listed read level on the page; two machines
+(above); a guest; a paid or listed read level on the page; two machines
 or networks; more than two viewers; Safari, Firefox, a phone; seeking;
 the setting turned off during play; upload.
