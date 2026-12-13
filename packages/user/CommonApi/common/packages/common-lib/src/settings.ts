@@ -22,6 +22,18 @@
 //   - writes ONCE for a burst of changes (`set` waits `debounceMs` after the last one): a write is a transaction
 //     that the user's fuel pays for.
 //
+//   - REFUSES AN OLDER FILE PUT BACK (`older`). Every file carries the time it was written (`at`), and the device's
+//     copy remembers the `at` of the last file it saw or wrote (`fileAt`). A file whose `at` is BELOW that is an
+//     older copy of the settings that something put back at the path (the file's bytes are public and its path is
+//     the user's to write: any transaction the person approves can move it): it is NOT USED, the device's copy
+//     stands, `load` resolves `false`, and `older` is true so that the page can tell the person. Nothing is written
+//     by that alone; the person's next change is written over it, as their word. Settings can hold what an app or
+//     a page is allowed (the dock's grants; spending limits): an old file must not bring back what was taken away.
+//     THE LIMITS, said plainly: A DEVICE WITH NO MEMORY (new, or its copy was cleared) TAKES WHAT IS THERE: it has
+//     nothing to compare with. And two devices of the account whose clocks differ, writing within the same moments
+//     without reading each other's file between, can leave a file with a lower `at` than one of them last saw:
+//     that device then says "older" too, keeps its own, and its next change replaces the file.
+//
 // THE TWO THINGS IT IS GIVEN, each an interface so that this file holds no knowledge of the vault or of Files:
 //   - `seal`: the vault's two calls for this app's data (`seal` and `open` of bytes), through the supervisor;
 //   - `store`: the one file (`read` / `write` of its bytes): Files on the network now; a provider's store or the
@@ -102,6 +114,8 @@ export interface Settings<T extends object> {
     readonly remote: boolean;
     /** Whether the device has a change the file does not. */
     readonly unwritten: boolean;
+    /** Whether the last file read was OLDER than one this device had seen, and so was not used (the top of this file). */
+    readonly older: boolean;
 }
 
 interface Document {
@@ -114,6 +128,8 @@ interface Cached extends Document {
     unwritten?: boolean;
     /** The sealed file this copy was last made equal to (or last written as): a digest of its bytes. */
     seen?: string;
+    /** The `at` of the last file this device saw or wrote: a file below it is an older one put back. */
+    fileAt?: number;
 }
 
 /** A digest of the file's bytes as stored (they are public): only to tell "the same file as last time". Undefined where the browser has no digest to give. */
@@ -130,7 +146,7 @@ const documentOf = (text: string | null): Cached | undefined => {
     try {
         const said = JSON.parse(text ?? "null") as Partial<Cached> | null;
         if (!said || said.v !== 1 || typeof said.at !== "number" || !said.values || typeof said.values !== "object" || Array.isArray(said.values)) return undefined;
-        return { v: 1, at: said.at, values: said.values, ...(said.unwritten === true ? { unwritten: true } : {}), ...(typeof said.seen === "string" ? { seen: said.seen } : {}) };
+        return { v: 1, at: said.at, values: said.values, ...(said.unwritten === true ? { unwritten: true } : {}), ...(typeof said.seen === "string" ? { seen: said.seen } : {}), ...(typeof said.fileAt === "number" ? { fileAt: said.fileAt } : {}) };
     } catch {
         return undefined;
     }
@@ -172,6 +188,9 @@ export const openSettings = <T extends object>(options: SettingsOptions<T>): Set
     let timer: unknown;
     /** Whether this page has read the file (or found there is none) yet. UNTIL THEN NOTHING IS WRITTEN: a device that has not seen what the account keeps would write over it. */
     let reconciled = false;
+    let older = false;
+    /** The `at` of the last file this device saw or wrote. (A copy from before this was kept: its own `at`, where it has no change of its own.) */
+    const lastSeen = () => held.fileAt ?? (held.unwritten ? 0 : held.at);
     let writing: Promise<void> = Promise.resolve();
     const write = (): Promise<void> => {
         if (timer !== undefined) cancel(timer);
@@ -187,8 +206,10 @@ export const openSettings = <T extends object>(options: SettingsOptions<T>): Set
                 await store!.write(sealed);
                 const seen = await markOf(sealed);
                 // Still what is held: it is written. (Changed meanwhile: that change's own write follows.)
-                if (held.at === sent.at) held = { ...sent, ...(seen ? { seen } : {}) };
-                else held = { ...held, ...(seen ? { seen } : {}) };
+                if (held.at === sent.at) held = { ...sent, ...(seen ? { seen } : {}), fileAt: sent.at };
+                else held = { ...held, ...(seen ? { seen } : {}), fileAt: sent.at };
+                // (The file is this device's own now.)
+                older = false;
                 keep();
             });
         return writing;
@@ -206,6 +227,7 @@ export const openSettings = <T extends object>(options: SettingsOptions<T>): Set
                 // THE SAME FILE AS THIS COPY WAS LAST MADE EQUAL TO: nothing to open. (A change made here since is written.)
                 if (seen !== undefined && seen === held.seen) {
                     reconciled = true;
+                    older = false;
                     await write();
                     return true;
                 }
@@ -219,11 +241,20 @@ export const openSettings = <T extends object>(options: SettingsOptions<T>): Set
             return false;
         }
         reconciled = true;
+        if (file && file.at < lastSeen()) {
+            // AN OLDER FILE THAN ONE THIS DEVICE SAW: put back. Not used, nothing of it is merged, and the device's
+            // copy stands. (A change the person made here that waits is written over it: that is their word.)
+            console.debug(`settings: ${app}/${name}: the file is older than the one this device last saw (${file.at} < ${lastSeen()}) and was not used`);
+            older = true;
+            await write();
+            return false;
+        }
+        older = false;
         if (file) {
             // THE FILE IS THE TRUTH, unless this device changed something after it and never wrote it.
             if (!(held.unwritten && held.at > file.at)) {
                 const changed = JSON.stringify(file.values) !== JSON.stringify(held.values);
-                held = { v: 1, at: file.at, values: file.values, ...(seen ? { seen } : {}) };
+                held = { v: 1, at: file.at, values: file.values, ...(seen ? { seen } : {}), fileAt: file.at };
                 keep();
                 if (changed) tell();
                 return true;
@@ -232,7 +263,7 @@ export const openSettings = <T extends object>(options: SettingsOptions<T>): Set
             // never had is the file's.)
             const merged = { ...file.values, ...held.values };
             const changed = JSON.stringify(merged) !== JSON.stringify(held.values);
-            held = { ...held, values: merged };
+            held = { ...held, values: merged, fileAt: file.at };
             keep();
             if (changed) tell();
         } else if (none && !held.unwritten && Object.keys(held.values).length) {
@@ -251,7 +282,7 @@ export const openSettings = <T extends object>(options: SettingsOptions<T>): Set
         set(patch) {
             const next = { ...held.values, ...(patch as Record<string, unknown>) };
             if (JSON.stringify(next) === JSON.stringify(held.values)) return;
-            held = { v: 1, at: Math.max(now(), held.at + 1), values: next, unwritten: true, ...(held.seen ? { seen: held.seen } : {}) };
+            held = { v: 1, at: Math.max(now(), held.at + 1, lastSeen() + 1), values: next, unwritten: true, ...(held.seen ? { seen: held.seen } : {}), fileAt: lastSeen() };
             keep();
             tell();
             if (!remote) return;
@@ -271,6 +302,9 @@ export const openSettings = <T extends object>(options: SettingsOptions<T>): Set
         remote,
         get unwritten() {
             return held.unwritten === true;
+        },
+        get older() {
+            return older;
         },
     };
 };

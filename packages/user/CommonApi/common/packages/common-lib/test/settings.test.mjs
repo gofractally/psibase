@@ -269,3 +269,129 @@ test("A DEVICE THAT HAS NOT READ THE FILE WRITES NOTHING OVER IT: its first chan
     assert.equal(w.writes, before);
     assert.equal(c.unwritten, true);
 });
+
+// ---- AN OLDER FILE PUT BACK (the replay guard)
+
+/** The sealed bytes of a document, as the vault of this world would have made them. */
+const sealedAt = async (w, at, values) => w.seal.seal(new TextEncoder().encode(JSON.stringify({ v: 1, at, values })));
+
+test("AN OLDER FILE PUT BACK IS NOT USED: the device's copy stands, the page can say so, and nothing is written by that alone", async () => {
+    const w = world();
+    const a = w.device();
+    const first = a.open();
+    first.set({ appearance: "dark", ring: { chat: true } });
+    await first.flush();
+    const old = w.file;
+    w.time += 60_000;
+    first.set({ ring: { chat: false } });
+    await first.flush();
+    assert.equal(w.writes, 2);
+    // Something moves the OLD file back to the path (its bytes are public; the path is the user's to write).
+    w.file = old;
+    const page = a.open();
+    assert.equal(page.older, false);
+    assert.equal(await page.load(), false);
+    assert.equal(page.older, true);
+    assert.deepEqual(page.get().ring, { chat: false }, "the grant that was taken away came back with the old file");
+    assert.equal(w.writes, 2, "the device wrote by itself");
+    // The next page on the device says the same (it is found again), and still uses nothing of it.
+    const next = a.open();
+    assert.equal(await next.load(), false);
+    assert.equal(next.older, true);
+    assert.deepEqual(next.get().ring, { chat: false });
+    // THE PERSON'S NEXT CHANGE is written over it, and then nothing is older any more.
+    w.time += 1000;
+    next.set({ appearance: "light" });
+    await next.flush();
+    assert.equal(next.older, false);
+    assert.deepEqual((await w.read()).values, { appearance: "light", ring: { chat: false } });
+    const after = a.open();
+    assert.equal(await after.load(), true);
+    assert.equal(after.older, false);
+});
+
+test("a file as new as, or newer than, the last one this device saw is taken", async () => {
+    const w = world();
+    const a = w.device();
+    const page = a.open();
+    page.set({ appearance: "dark" });
+    await page.flush();
+    const at = (await w.read()).at;
+    // The same time, other bytes (another device wrote in the same millisecond): taken.
+    w.file = await sealedAt(w, at, { appearance: "light" });
+    const same = a.open();
+    assert.equal(await same.load(), true);
+    assert.equal(same.older, false);
+    assert.equal(same.get().appearance, "light");
+    // Newer: taken.
+    w.file = await sealedAt(w, at + 5, { appearance: "dark" });
+    const newer = a.open();
+    assert.equal(await newer.load(), true);
+    assert.equal(newer.get().appearance, "dark");
+    // One below what it has now seen: not taken.
+    w.file = await sealedAt(w, at + 4, { appearance: "light" });
+    const below = a.open();
+    assert.equal(await below.load(), false);
+    assert.equal(below.older, true);
+    assert.equal(below.get().appearance, "dark");
+});
+
+test("THE LIMIT: a device with no memory takes what is there, older or not; from then on it has a memory", async () => {
+    const w = world();
+    const a = w.device();
+    const page = a.open();
+    page.set({ ring: { chat: true } });
+    await page.flush();
+    const old = w.file;
+    w.time += 60_000;
+    page.set({ ring: { chat: false } });
+    await page.flush();
+    const latest = w.file;
+    w.file = old;
+    // A NEW DEVICE has nothing to compare with: it takes the old file.
+    const b = w.device();
+    const fresh = b.open();
+    assert.equal(await fresh.load(), true);
+    assert.equal(fresh.older, false);
+    assert.deepEqual(fresh.get().ring, { chat: true });
+    // It then sees the later file (taken), and after that the old one is refused there too.
+    w.file = latest;
+    assert.equal(await b.open().load(), true);
+    w.file = old;
+    const again = b.open();
+    assert.equal(await again.load(), false);
+    assert.equal(again.older, true);
+    assert.deepEqual(again.get().ring, { chat: false });
+});
+
+test("a change the person made here that waits is written over an older file, with nothing of the old file in it", async () => {
+    const w = world();
+    const a = w.device();
+    const page = a.open();
+    page.set({ appearance: "dark", ring: { chat: true } });
+    await page.flush();
+    const old = w.file;
+    w.time += 60_000;
+    page.set({ ring: {} });
+    await page.flush();
+    w.file = old;
+    // (A page of this device changes something before it has read the file.)
+    w.time += 1000;
+    const next = a.open();
+    next.set({ appearance: "light" });
+    await next.flush();
+    assert.deepEqual((await w.read()).values, { appearance: "light", ring: {} });
+    assert.equal(next.older, false);
+});
+
+test("a copy kept by the build before this (no memory of the file's time) goes by its own time", async () => {
+    const w = world();
+    const a = w.device();
+    w.file = await sealedAt(w, 500, { appearance: "light" });
+    // (As the build before kept it: made equal to a file of time 900, no change of its own, no `fileAt`.)
+    a.text = JSON.stringify({ v: 1, at: 900, values: { appearance: "dark" } });
+    const page = a.open();
+    assert.equal(await page.load(), false);
+    assert.equal(page.older, true);
+    assert.equal(page.get().appearance, "dark");
+});
