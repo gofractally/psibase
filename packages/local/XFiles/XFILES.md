@@ -200,9 +200,9 @@ asks for the blocks its range falls in and opens those).
 Every block an account keeps here has a read permission, one of three
 (`xfiles_wire::read`; the numbers are stored and sent and do not change):
 
-| level | who reads | who pays for a read by somebody else |
+| level | who reads | who pays for a read by somebody other than the owner |
 |---|---|---|
-| 1 `PUBLIC` | anyone, with no sign-in | **the owner** (`public_out`), whether the reader is signed in or not. Marking a file public is accepting that charge. |
+| 1 `PUBLIC` | anyone, with no sign-in | a reader who is signed in: **the reader** (`bytes_out`), as at every level. A read with no session: **the owner** (`public_out`). Marking a file public is accepting the charge for the readers who are not signed in. |
 | 2 `SIGNED_IN` | anyone signed in at this host, in any app | the reader (`bytes_out`) |
 | 3 `LIST` | the owner, and the accounts on the file's list, signed in **in the file's app** | the reader (`bytes_out`) |
 
@@ -280,12 +280,24 @@ one's order is refused (409) and is signed again. Clocks kept by the
 network differ by well under a second, so it is rare; a counter the host
 hands out would end it and is not built.
 
-*That the reader pays at levels 2 and 3 is our reading of the rule ("there
-is a user, so the user is billed"). It is decided in one line,
-`xfiles_wire::read::reader_pays`.*
+**Who pays is decided by the level AND whether the request carries a
+session, in one place, `xfiles_wire::read::pays(level, session)`** (the
+owner's rule: "there is one logged in user who pays for everything while
+logged in"; an account that answers a request with no user pays for it
+itself). A reader who has used up its own allowance is refused a public
+file like any other read (429 `over-allowance`); the charge does NOT fall
+to the owner instead, or a reader would move its bill by overdrawing. What
+this does not and cannot stop: the same person asking again with no
+session, which is the read the owner accepted when making the file public.
+A page that is signed in sends its session and so pays for itself.
+*Before 2026-12-13 the level alone decided and the owner paid for every
+read of a public file, signed in or not; no reason for that was found in
+the code or the design other than the first reading of "public: the owner
+pays".*
 
 **A page that lets a person mark a file public says, at that moment:
-"Anyone can read this, and you pay for their reads."**
+"Anyone can read this, and you pay for the reads by people who are not
+signed in."**
 
 They are read at
 
@@ -316,8 +328,10 @@ nothing.
   signed in and not allowed → 404 `not-listed`. A file that is not there is
   answered exactly as one the reader may not read, so this door tells
   nobody what an account keeps. The owner of a public file has nothing
-  left → 429 `over-allowance`, for every reader: that is the owner's
-  exposure and the owner's to mend.
+  left → 429 `over-allowance`, for every reader with no session: that is
+  the owner's exposure and the owner's to mend. (A signed-in reader's
+  read is its own and goes on; a signed-in reader with nothing left of
+  its own is refused the same, at any level.)
 
 **The read level and sealing are two separate things, and a page states
 them separately.** The level says who the host answers; sealed or not says
@@ -369,7 +383,7 @@ publishes ids where it wants them found.
 
 For each (account, app) and calendar month (UTC): `bytes_in` (what it
 stored), `bytes_out` (what it read: its own files, and others' at levels 2
-and 3), `public_out` (what anybody else read of its public files),
+and 3), `public_out` (what was read of its public files with no session),
 `relay_bytes`, `requests`, and storage as byte-milliseconds. The month's
 `charge` is those at the host's prices on chain (`charge_of`, below).
 
@@ -1020,14 +1034,19 @@ a wrong host would fail:
 - the listed reader, signed in: the signed-in and the listed block; the
   owner's own 404. An account not listed: the signed-in block; the
   listed one and the owner's own 404;
-- charged: the owner `public_out` 300,100 (the block and the 100 bytes)
-  and no `bytes_out`; the listed reader 600,000; the other 300,000;
+- the account not listed, signed in, reads the PUBLIC block: sent, and
+  charged to IT;
+- charged: the owner `public_out` 300,100 (the block and the 100 bytes,
+  both read with no session) and no `bytes_out`; the listed reader
+  600,000; the other 600,000 (the signed-in block and the public one);
 - an account with no figure of its own has the host's listed
   `credit_limit`; the node's owner sets another (`/grace`, the socket);
 - grace one unit under what is owed: 429 `over-allowance` with
   `X-Files-Owed`, `-Grace`, `-Balance` as computed, no block sent, and
-  `owed` unchanged by the refusal; the owner's PUBLIC block is still
-  sent to that reader (it is the owner's allowance); grace at what is
+  `owed` unchanged by the refusal; the owner's PUBLIC block is refused
+  to that reader the same (it is the reader's own read) with neither
+  account charged, and is sent with no session, charged to the owner;
+  grace at what is
   owed: allowed, and owed grows by the block;
 - a deposit is not counted before the account sets the host a cap
   (`balance` 0, still refused); with the cap, a deposit one unit short

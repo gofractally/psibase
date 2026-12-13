@@ -30,7 +30,7 @@
 <script>
 const m = window.mock, state = window.show, at = m.host.domain;
 const $ = (id) => document.getElementById(id);
-const who = (f) => f.read === 0 ? `<span class="dim">Only you</span>` : f.read === 1 ? `<span class="chip warn">Public</span> <span class="dim">you pay for reads</span>` : f.read === 2 ? `<span class="chip">Anyone signed in</span>` : f.readers.map((r) => `<span class="acct">@${r}</span>`).join(", ");
+const who = (f) => f.read === 0 ? `<span class="dim">Only you</span>` : f.read === 1 ? `<span class="chip warn">Public</span> <span class="dim">you pay for reads by people who are not signed in</span>` : f.read === 2 ? `<span class="chip">Anyone signed in</span>` : f.readers.map((r) => `<span class="acct">@${r}</span>`).join(", ");
 const acct = m.account(state), over = state === "over", keys = m.keys(state);
 
 $("side").innerHTML = `
@@ -53,7 +53,7 @@ if (keys === "none") notes.push(`<div class="note warn"><div><b>One step before 
   <small>A host takes your files only with your signature, and checks it against keys this account publishes on the network. They are published with your first transaction here: choosing your hosts does it. Until then nothing can be stored at ${at}.</small></div>
   <button class="btn pri" data-go="hosts">Choose my hosts</button></div>`);
 if (over) notes.push(`<div class="note bad"><div><b>${at} has stopped taking and sending your files.</b>
-  <small>You have used ${acct.unpaid} ${m.host.token} that is not paid yet; this host lets an account run up ${acct.allowance}. Nothing is deleted. Files you made public are refused to their readers too, since you pay for those reads.</small></div>
+  <small>You have used ${acct.unpaid} ${m.host.token} that is not paid yet; this host lets an account run up ${acct.allowance}. Nothing is deleted. Files you made public are refused to readers who are not signed in too, since you pay for those reads.</small></div>
   <button class="btn pri" data-go="deposit">Pay ahead</button></div>`);
 if (state === "nocap") notes.push(`<div class="note warn"><div><b>Your deposit of 5.00 ${m.host.token} has arrived, and ${at} does not count it yet.</b>
   <small>A host can draw from a deposit only up to a monthly limit you set, and you have set none. Until you do, the deposit is yours and untouched, and the host goes by what it lets you run up.</small></div>
@@ -84,7 +84,7 @@ const shareSheet = (folder) => {
     ${level(!folder, 3, "People you name", "Each signs in at the host and pays for what they read.")}
     ${folder ? "" : `<div class="field"><span class="chip">@bob ✕</span><span class="chip">@carol ✕</span><input type="text" placeholder="Add an account"></div>`}
     ${level(folder, 2, "Anyone signed in at this host", "Anyone with an account who has the link. They pay for what they read.")}
-    ${level(false, 1, "Anyone, with no sign-in (public)", `<b class="warn">You pay @${m.host.account} for every read</b>, by anybody, for as long as it stays public. You are asked once more before this is done.`)}
+    ${level(false, 1, "Anyone, with no sign-in (public)", `<b class="warn">You pay @${m.host.account} for the reads by people who are not signed in</b>, for as long as it stays public. You are asked once more before this is done.`)}
     ${sealed ? `<p class="warn">The files in it are sealed. The people you share with are handed them, and cannot open them yet: giving them the key is not built.</p>` : ""}
     <div class="acts"><button class="btn">Cancel</button><button class="btn pri">Save</button></div></div>`;
 };
@@ -118,7 +118,7 @@ const confirmSheet = (kind) => {
   const words = {
     replace: [`Replace ${f.path}?`, `The file kept at ${at} (${size(f.size)}) is replaced by the one you chose (19.1 KB). The file there now is gone for good. This cannot be undone. Whoever you shared it with reads the new one.`, "Replace", "danger"],
     remove: [`Delete ${f.path}?`, `It is no longer kept at ${at} (${size(f.size)}). If it is kept nowhere else, it is gone for good. This cannot be undone.`, "Delete", "danger"],
-    public: [`Make ${f.path} public?`, `Anyone can then read it at ${at}, signed in or not (${size(f.size)}). <b class="warn">You pay @${m.host.account} for every read</b>, by anybody, for as long as it stays public. You can take this back at any time.`, "Make public", "pri"],
+    public: [`Make ${f.path} public?`, `Anyone can then read it at ${at}, signed in or not (${size(f.size)}). <b class="warn">You pay @${m.host.account} for the reads by people who are not signed in</b>, for as long as it stays public. Someone who is signed in pays for their own. You can take this back at any time.`, "Make public", "pri"],
   }[kind];
   return `<div class="sheet" role="alertdialog"><h2 style="overflow-wrap:anywhere">${words[0]}</h2><p>${words[1]}</p>
     <div class="acts"><button class="btn" autofocus>Cancel</button><button class="btn ${words[3]}">${words[2]}</button></div></div>`;

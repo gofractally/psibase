@@ -1223,3 +1223,16 @@ fn a_new_file_is_in_the_nearest_shared_folder_above_it() {
         assert!(tree_fault(&tree(bad.clone())).is_some(), "{bad:?}");
     }
 }
+
+/// WHO PAYS for a read by somebody other than the owner, every case. Planted and caught here: the level alone
+/// deciding (a signed-in reader of a public file charged to the owner); a public read with no session charged
+/// to a reader who is not there.
+#[test]
+fn a_signed_in_reader_pays_at_every_level_and_the_owner_only_for_a_public_read_with_no_session() {
+    use read::{pays, Pays, LIST, PUBLIC, SIGNED_IN};
+    for level in [PUBLIC, SIGNED_IN, LIST] {
+        assert_eq!(pays(level, true), Some(Pays::Reader), "level {level}");
+    }
+    assert_eq!(pays(PUBLIC, false), Some(Pays::Owner));
+    assert_eq!((pays(SIGNED_IN, false), pays(LIST, false)), (None, None));
+}

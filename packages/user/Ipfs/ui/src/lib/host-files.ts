@@ -8,7 +8,7 @@
 // each after `confirm` answered yes to a question that names the file:
 //   - a file put, or copied, where one is kept already (it is replaced);
 //   - a file removed;
-//   - a file or a folder made public (the person pays for every read).
+//   - a file or a folder made public (the person pays for the reads by people who are not signed in).
 // Nothing else in the page has these methods: `HostsPlugin` is not the
 // page's `FilesPlugin`, and what this module gives out (`HostFiles`) has
 // no call that skips the question.

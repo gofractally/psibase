@@ -3395,7 +3395,8 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
         (400, wire::state::UNKNOWN_FEATURE.to_string())
     );
 
-    // ---- LEVEL 1, PUBLIC: anyone, no sign-in. THE OWNER PAYS: marking it public is accepting that.
+    // ---- LEVEL 1, PUBLIC: anyone, no sign-in. THE OWNER PAYS FOR THE READS WITH NO SESSION: marking it public
+    // is accepting that. A reader who is signed in pays for its own, here as at every level.
     assert_eq!(permit(all.clone(), PUBLIC, &[], &alice), 4);
     let list: wire::BlockList =
         psio::from_pssz(&ask(&chain, AT, "GET", "/blocks", vec![], &alice).body).unwrap();
@@ -3503,16 +3504,16 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
         (Some("public, max-age=3600"), Some("no-referrer"))
     );
 
-    // ---- WHO IS COUNTED for a public file: its owner, whoever reads (signed in or not)
+    // ---- WHO IS COUNTED for a public file: its owner for the reads with no session (all of them so far);
+    // THE READER for a read with a session, and the owner nothing for that one.
     let read_so_far = 1000 + 100 + 10 + 500 + 1 + 1000 + 10 + 1000 + 1000;
     let hers = stats(&alice);
     assert_eq!((hers.public_out, hers.bytes_out), (read_so_far, 1000));
     assert_eq!(read(&at, "bytes=1000-", &bob).status, 206);
-    assert_eq!(stats(&alice).public_out, read_so_far + 2000);
     assert_eq!(
-        stats(&bob).bytes_out,
-        2000,
-        "a public file costs its reader nothing"
+        (stats(&bob).bytes_out, stats(&alice).public_out),
+        (2000 + 2000, read_so_far),
+        "a signed-in reader pays for what it reads of a public file; its owner does not"
     );
     // The owner's own reads, in part too.
     let mine = read(
@@ -3600,14 +3601,16 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
         429
     );
     assert_eq!(
-        read(&at, "bytes=0-", &bob).status,
-        429,
-        "signed in or not: a public file is its owner's to pay"
-    );
-    assert_eq!(
         stats(&alice).public_out,
-        read_so_far + 2000 + 1,
+        read_so_far + 1,
         "a refused read is not counted"
+    );
+    // Bob is signed in: his read of her public file is HIS, so her allowance does not stop it (nor is it hers
+    // to pay).
+    assert_eq!(read(&at, "bytes=0-", &bob).status, 206);
+    assert_eq!(
+        (stats(&bob).bytes_out, stats(&alice).public_out),
+        (4000 + 1000, read_so_far + 1)
     );
     // ---- THE NODE'S ADMINISTRATOR SETS WHAT ONE ACCOUNT MAY RUN UP: more, less, nothing, or no limit at all
     let grace = |body: &str| -> serde_json::Value {
@@ -3654,6 +3657,21 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
         ),
         (used + 10, used, false)
     );
+    // A SIGNED-IN READER OVER ITS OWN ALLOWANCE is refused a public file like any other read, while the owner
+    // has room: the charge does not fall to the owner instead (or a reader moves its bill by overdrawing).
+    grace(r#"{"account":"bob","grace":0}"#);
+    let (hers, his) = (stats(&alice).public_out, stats(&bob).bytes_out);
+    let refused = read(&at, "bytes=0-0", &bob);
+    assert_eq!(
+        (refused.status, header(&refused, "X-Files-State").as_deref()),
+        (429, Some(wire::state::OVER_ALLOWANCE))
+    );
+    assert_eq!(
+        (stats(&alice).public_out, stats(&bob).bytes_out),
+        (hers, his),
+        "refused: charged to nobody"
+    );
+    grace(r#"{"account":"bob"}"#);
     assert_eq!(read(&at, "bytes=0-0", &[]).status, 206);
     // Lowered to nothing: refused, with that figure.
     grace(r#"{"account":"alice","grace":0}"#);

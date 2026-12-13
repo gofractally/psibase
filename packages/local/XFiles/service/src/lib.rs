@@ -2443,11 +2443,13 @@ pub mod service {
     /// asked for, as far as the block they begin in goes (a reader asks
     /// again from where that ended, as players do).
     ///
-    /// WHO PAYS. The owner's own read: the owner. A PUBLIC file read by
-    /// anybody else, signed in or not: THE OWNER (`public_out`, the
-    /// owner's allowance; when that is used, 429): the owner accepted it
-    /// by marking the file public. Any other file: the reader, who is
-    /// known (`bytes_out`, the reader's allowance).
+    /// WHO PAYS (`wire::read::pays`). The owner's own read: the owner.
+    /// Anybody else who is signed in: THE READER, at every level, a public
+    /// file included (`bytes_out`, the reader's allowance; when that is
+    /// used, 429, and the owner is not charged instead). A PUBLIC file
+    /// read with no session: THE OWNER (`public_out`, the owner's
+    /// allowance; when that is used, 429): the owner accepted it by
+    /// marking the file public.
     fn serve_read(request: &HttpRequest, rest: &str, now: u64) -> Option<HttpReply> {
         if request.method != "GET" {
             return text(405, "GET /v1/read/<account>/<app>/<content id>");
@@ -2562,11 +2564,18 @@ pub mod service {
             return unsatisfiable(whole);
         };
         // WHO PAYS (see above).
-        let by_reader = !own && wire::read::reader_pays(level);
-        let counted = if by_reader {
-            reader.unwrap_or(owner)
-        } else {
-            owner
+        let (counted, by_reader) = match (wire::read::pays(level, reader.is_some()), reader) {
+            _ if own => (owner, false),
+            (Some(wire::read::Pays::Reader), Some(reader)) => (reader, true),
+            (Some(wire::read::Pays::Owner), _) => (owner, false),
+            // (Nobody to charge: not served. `may` above lets no such request this far.)
+            _ => {
+                return refused(
+                    401,
+                    wire::state::SIGN_IN,
+                    "sign in at this host to read this",
+                )
+            }
         };
         let (mut over, mut owes) = (false, Owed::default());
         subjective_tx! {

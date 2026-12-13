@@ -31,7 +31,7 @@ export const confirmWords = (q: Question, host?: string): { title: string; lines
                 title: many ? `Make ${q.files === 1 ? "the file" : `the ${q.files} files`} in ${q.path} public?` : `Make ${q.path} public?`,
                 lines: [
                     `Anyone can then read ${many ? "them" : "it"} at ${q.domain}, signed in or not (${sizeOf(q.size)}).`,
-                    `You pay ${host ? `@${host}` : "the host"} for every read, by anybody, for as long as ${many ? "they stay" : "it stays"} public.`,
+                    `You pay ${host ? `@${host}` : "the host"} for the reads by people who are not signed in, for as long as ${many ? "they stay" : "it stays"} public.`,
                     many ? `Files you put into ${q.path} later are public too.` : "You can take this back at any time.",
                 ],
                 yes: "Make public",

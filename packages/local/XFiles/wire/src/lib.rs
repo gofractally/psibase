@@ -560,8 +560,9 @@ pub struct Stats {
     /// What this period costs so far, in this app, at the prices above
     /// (`charge`).
     pub charge: u64,
-    /// Bytes of this account's PUBLIC files read this period by anybody
-    /// else, signed in or not: the account pays for them.
+    /// Bytes of this account's PUBLIC files read this period with no
+    /// session: the account pays for them. (A signed-in reader pays for
+    /// its own: `read::pays`.)
     pub public_out: u64,
     /// Bytes the host's relay carried for this account this period.
     pub relay_bytes: u64,
@@ -790,9 +791,10 @@ pub fn check_statement(
 /// it (`POST /v1/permission`) and changed by it at any time. The numbers
 /// are stored and sent: they do not change.
 pub mod read {
-    /// ANYONE, with no sign-in. THE OWNER PAYS for every read by somebody
-    /// else: marking a file public is accepting that charge
-    /// (`public_out`, the owner's allowance).
+    /// ANYONE, with no sign-in. A READER WHO IS SIGNED IN PAYS FOR WHAT IT
+    /// READS, here as at every level; THE OWNER PAYS for the reads by
+    /// nobody known (no session): marking a file public is accepting that
+    /// charge (`public_out`, the owner's allowance).
     pub const PUBLIC: u8 = 1;
     /// Anyone signed in at this host, in any app. The reader pays.
     pub const SIGNED_IN: u8 = 2;
@@ -806,12 +808,31 @@ pub mod read {
     pub fn known(level: u8) -> bool {
         (PUBLIC..=LIST).contains(&level)
     }
-    /// WHO PAYS for a read by somebody other than the owner: the reader
-    /// (who is known), except of a public file. THE ONE PLACE THIS IS
-    /// DECIDED: were readers of listed or signed-in files to be the
-    /// owner's charge too, it is this line.
-    pub fn reader_pays(level: u8) -> bool {
-        level != PUBLIC
+    /// Whose allowance a read by somebody other than the owner is counted
+    /// in and refused by.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Pays {
+        /// The signed-in account that asks (`bytes_out`).
+        Reader,
+        /// The account that keeps the file (`public_out`).
+        Owner,
+    }
+    /// WHO PAYS for a read by somebody other than the owner. THE ONE PLACE
+    /// THIS IS DECIDED, by the level AND whether the request carries a
+    /// session: the one signed-in user pays for everything it does while
+    /// signed in, a public file included; the owner pays only for a public
+    /// file read with no session. `None`: nobody can be charged (no
+    /// session, and the file is not public), so there is no such read.
+    ///
+    /// The answer for a reader does not change when the reader has used up
+    /// its allowance: it is refused, the owner is not charged instead (or
+    /// a reader would move its bill to the owner by overdrawing).
+    pub fn pays(level: u8, session: bool) -> Option<Pays> {
+        match (session, level) {
+            (true, _) => Some(Pays::Reader),
+            (false, PUBLIC) => Some(Pays::Owner),
+            (false, _) => None,
+        }
     }
 }
 

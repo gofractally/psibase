@@ -86,8 +86,8 @@ const CASES: { name: string; run: () => Promise<unknown>; says: RegExp[]; yes: s
     { name: "a file put where one is kept", run: () => store.put("docs/plan.md", BYTES, true), says: [/^Replace docs\/plan\.md\?/, /files\.example \(18\.0 KB\)/, /gone for good/], yes: "Replace", then: ["put_begin", "put_part", "put_part", "put_end"] },
     { name: "a copy named where a file is kept", run: () => store.copy(file("docs/plan.md", 500)), says: [/^Replace docs\/plan\.md\?/, /gone for good/], yes: "Replace", then: ["copy"] },
     { name: "a file removed", run: () => store.remove("films/launch.mp4"), says: [/^Delete films\/launch\.mp4\?/, /no longer kept at files\.example/, /cannot be undone/], yes: "Delete", then: ["remove"] },
-    { name: "a file made public", run: () => store.share("films/launch.mp4", READ.PUBLIC, []), says: [/^Make films\/launch\.mp4 public\?/, /You pay @hosta for every read/], yes: "Make public", then: ["share"] },
-    { name: "a folder made public", run: () => store.share("docs", READ.PUBLIC, []), says: [/^Make the 2 files in docs public\?/, /You pay @hosta for every read/, /put into docs later are public too/], yes: "Make public", then: ["share"] },
+    { name: "a file made public", run: () => store.share("films/launch.mp4", READ.PUBLIC, []), says: [/^Make films\/launch\.mp4 public\?/, /You pay @hosta for the reads by people who are not signed in/], yes: "Make public", then: ["share"] },
+    { name: "a folder made public", run: () => store.share("docs", READ.PUBLIC, []), says: [/^Make the 2 files in docs public\?/, /You pay @hosta for the reads by people who are not signed in/, /put into docs later are public too/], yes: "Make public", then: ["share"] },
 ];
 
 describe("the page's own confirm", () => {
