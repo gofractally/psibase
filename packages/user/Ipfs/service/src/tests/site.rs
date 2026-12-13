@@ -791,13 +791,15 @@ fn the_ids_of_named_plugin_files_of_sites_are_answered_in_one_request_and_nothin
 }
 
 /// A file whose address names its content is kept by a browser without
-/// asking again: a bundler's hashed name under `assets`, or `?v=<its id>`.
+/// asking again: `?v=<its id>`, or a bundler's hashed name under `assets`
+/// THAT THE SITE'S BUILD LISTED in `_immutable` (the shape of a name alone
+/// is not enough: a file somebody named by hand can have it).
 /// Everything else of a site is asked about each time, the page first.
 #[psibase::test_case(packages("Ipfs"))]
 fn a_file_whose_address_names_its_content_is_kept_without_asking_again(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
-    let (alice, _bob) = people(&chain);
+    let (alice, bob) = people(&chain);
     const KEEP: &str = "max-age=31536000, immutable";
     let script: &[u8] = b"export const x = 1";
     let files: Vec<(&str, &[u8])> = vec![
@@ -812,6 +814,16 @@ fn a_file_whose_address_names_its_content_is_kept_without_asking_again(
         ("assets/lowercase-abcdefgh.js", b"1"),
         ("js/index-B7hKq2Lx.js", b"2"),
         ("module.wasm", b"\0asm"),
+        // Named by hand, and shaped like a bundler's name: not on the list.
+        ("assets/photo-20240101.jpg", PNG),
+        ("assets/icon-1024x768.png", PNG),
+        // What the build named by content, one path a line. A name on it
+        // that is not shaped like a hashed name under `assets` counts for
+        // nothing, nor does one that names no file.
+        (
+            "_immutable",
+            b"assets/index-B7hKq2Lx.js\nassets/style.DZ46Nki3.css\r\n\nassets/logo.png\nmodule.wasm\nindex.html\nassets/gone-B7hKq2Lx\n",
+        ),
     ];
     publish(&chain, alice, "/site", &files);
     let cache = |target: &str| {
@@ -819,10 +831,11 @@ fn a_file_whose_address_names_its_content_is_kept_without_asking_again(
         assert_eq!(reply.status, 200, "{target}");
         header(&reply, "Cache-Control")
     };
-    // A hashed name under `assets`: kept.
+    // A hashed name under `assets`, on the build's list: kept.
     assert_eq!(cache("/assets/index-B7hKq2Lx.js"), KEEP);
     assert_eq!(cache("/assets/style.DZ46Nki3.css"), KEEP);
-    // Not a hashed name, or not under `assets`: asked about each time.
+    // Not a hashed name, or not under `assets` (listed or not), or shaped
+    // like one and not on the list: asked about each time.
     for target in [
         "/",
         "/index.html",
@@ -830,9 +843,18 @@ fn a_file_whose_address_names_its_content_is_kept_without_asking_again(
         "/assets/lowercase-abcdefgh.js",
         "/js/index-B7hKq2Lx.js",
         "/module.wasm",
+        "/assets/photo-20240101.jpg",
+        "/assets/icon-1024x768.png",
     ] {
         assert_eq!(cache(target), "no-cache", "{target}");
     }
+    // The list is a setting, not a page of the site.
+    let setting = get(&chain, "alice", "/_immutable");
+    assert_eq!(
+        (setting.status, setting.contentType.as_str()),
+        (200, "text/html"),
+        "the single page answers in its place"
+    );
     // The page sent in place of a path that names nothing is never kept, whatever the path looks like.
     assert_eq!(cache("/assets/gone-B7hKq2Lx"), "no-cache");
     // `?v=<id>`: kept when it is the id of what is sent, in either case of letters; not for another id.
@@ -859,6 +881,29 @@ fn a_file_whose_address_names_its_content_is_kept_without_asking_again(
             header(&again, "ETag")
         ),
         (304, KEEP, tag)
+    );
+    // A site whose build listed nothing: no name is taken at its word.
+    publish(
+        &chain,
+        bob,
+        "/site",
+        &[
+            ("index.html", b"<!doctype html>"),
+            ("assets/index-B7hKq2Lx.js", script),
+        ],
+    );
+    let reply = get(&chain, "bob", "/assets/index-B7hKq2Lx.js");
+    assert_eq!(
+        (reply.status, header(&reply, "Cache-Control").as_str()),
+        (200, "no-cache")
+    );
+    let id = core::handle_of(script).to_string();
+    assert_eq!(
+        header(
+            &get(&chain, "bob", &format!("/assets/index-B7hKq2Lx.js?v={id}")),
+            "Cache-Control"
+        ),
+        KEEP
     );
     Ok(())
 }
