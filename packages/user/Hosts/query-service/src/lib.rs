@@ -204,6 +204,14 @@ mod service {
         time: u32,
     }
 
+    /// One change of a host's key.
+    #[derive(psio::GraphqlObject, Clone, Default)]
+    struct KeyNode {
+        /// The 33 bytes (hex); empty: the host withdrew its key.
+        key: String,
+        time: u32,
+    }
+
     struct Query {
         user: Option<AccountNumber>,
     }
@@ -739,6 +747,38 @@ mod service {
             rows.sort_by(|a, b| b.period.cmp(&a.period).then(a.app.cmp(&b.app)));
             rows.truncate(MAX_PAGE);
             Ok(rows)
+        }
+
+        /// Every change of a host's key, the latest first, at most 48
+        /// (read from the `keySet` events). Told to anybody, as the key
+        /// in force is: whoever holds something signed under an earlier
+        /// key sees when the host left it.
+        fn keys(&self, host: String) -> Answer<Vec<KeyNode>> {
+            let at = account_of(&host)?;
+            let json = psibase::services::r_events::Wrapper::call().sqlQuery(
+                format!(
+                    "SELECT hex(key) AS key, time FROM \"history.hosts.keySet\" \
+                     WHERE host = ? ORDER BY ROWID DESC LIMIT {MAX_PAGE}"
+                ),
+                vec![at.to_string().into()],
+            );
+            let changes: Vec<serde_json::Value> = serde_json::from_slice(&json).unwrap_or_default();
+            changes
+                .iter()
+                .map(|change| {
+                    let time = change["time"]
+                        .as_u64()
+                        .or_else(|| change["time"].as_str().and_then(|text| text.parse().ok()))
+                        .and_then(|n| u32::try_from(n).ok());
+                    match (change["key"].as_str(), time) {
+                        (Some(key), Some(time)) => Ok(KeyNode {
+                            key: key.to_ascii_lowercase(),
+                            time,
+                        }),
+                        _ => Err("a key's record cannot be read".to_string()),
+                    }
+                })
+                .collect()
         }
 
         /// Whether the asker is a producer now (it may vote on a host).

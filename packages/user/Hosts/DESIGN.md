@@ -155,10 +155,16 @@ per claim.** Built in the `hosts` service and read by `x-files`:
 - **`claim(account, app, period, amount, statement)`**, by a registered
   host: moves `amount` from that address to the host. THE LEDGER BOUNDS IT:
   a claim over what is there fails, and nothing lets a host take from
-  anywhere else. Kept: per (host, account, app, month) what was drawn and
-  the last statement digest named; per (host, account) the total; an event
-  for every claim, which says the host, the account, the amount and the
-  total and NOT the app or the month.
+  anywhere else. Kept: per (host, account) the total, and a `claimed`
+  event for every claim (the app, the month and the statement digest are
+  in it, and it is told to the two of them only: "A claim is its event,
+  and no row", below).
+- **The host's key** (`setKey`): empty, or a compressed P-256 public key.
+  33 bytes that are not a point of the curve are refused (a host with
+  such a key is one nobody can verify). Every change is a `keySet(host,
+  key, time)` event, and `keys(host)` answers anybody a host's changes,
+  the latest first: the key in force is public, and so is when a host
+  left an earlier one.
 - **Taking it back**: `giveNotice(host)`, then `takeBack(host)` once the
   host's published wait is over (`setNotice`, at most ninety days; seven if
   the host set none; the wait is fixed when notice is given). **A host

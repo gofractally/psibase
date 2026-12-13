@@ -651,11 +651,11 @@ reason** (the coordinator rules on these):
   a way in). Mending it is Home asking `claims(host, domain)` for each of
   the account's own hosts, which needs a call the Hosts plugin does not
   have.
-- M7 (b), `setKey` takes any 33 bytes and has no event: a key that is
-  no key makes the host unverifiable to every client, which is the
-  host's own loss. (M7 (a) is mended: a host's longer notice holds only
-  from the notice in force, and never less than seven days, after it
-  was said, so nobody who paid in is caught by a wait it could not see.)
+- (M7 is mended, both halves: a host's longer notice holds only from
+  the notice in force, and never less than seven days, after it was
+  said, so nobody who paid in is caught by a wait it could not see; and
+  `setKey` refuses 33 bytes that are not a point of the curve, and every
+  change of a host's key is a `keySet` event, read by `keys(host)`.)
 - M9 (S6), a file's bytes cross from the page to the plugin as hex text:
   that is the form bytes have in every call a page makes of a plugin
   (the shared protocol, `common-lib/src/client-plugin.ts`), four

@@ -19,9 +19,13 @@ postinstall = [
     # A claim is kept as its `claimed` event and nothing else; `drawn` reads
     # the claims of one host (column 0) on one account (column 1).
     { sender = "hosts", service = "events", method = "addCompositeIndex", data = { db = 0, service = "hosts", event = "claimed", column = 0, second = 1 } },
+    # `keys` reads the key changes of one host (column 0).
+    { sender = "hosts", service = "events", method = "addIndex", data = { db = 0, service = "hosts", event = "keySet", column = 0 } },
 ]
 
 [dependencies]
+# (Only to tell whether 33 bytes are a point of the curve: `host_key_ok`.)
+p256 = { version = "0.13", default-features = false, features = ["arithmetic"] }
 psio.workspace = true
 psibase.workspace = true
 psibase_service.workspace = true

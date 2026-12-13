@@ -129,11 +129,15 @@ pub fn about_ok(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A host key as a row may hold it: empty (none), or 33 bytes that begin
-/// 2 or 3. (Whether they are a point of the curve is found by whoever
-/// checks a signature: a key nobody can sign with verifies nothing.)
+/// A host key as a row may hold it: empty (none), or A COMPRESSED P-256
+/// PUBLIC KEY: 33 bytes that begin 2 or 3 and ARE A POINT OF THE CURVE
+/// (the x below the field's prime, with a y). Bytes that are no key
+/// would make the host one nobody can verify, and say so to nobody.
 pub fn host_key_ok(key: &[u8]) -> bool {
-    key.is_empty() || (key.len() == HOST_KEY_LEN && (key[0] == 2 || key[0] == 3))
+    key.is_empty()
+        || (key.len() == HOST_KEY_LEN
+            && (key[0] == 2 || key[0] == 3)
+            && p256::PublicKey::from_sec1_bytes(key).is_ok())
 }
 
 #[psibase::service_tables]
@@ -781,6 +785,14 @@ pub mod service {
     ) {
     }
 
+    /// `host` published the key its nodes sign with from now on (`key`:
+    /// the 33 bytes; empty: it withdrew its key, and no client believes
+    /// it). Every change of a host's key, in order: what a client that
+    /// holds something signed under an earlier key, or an account that
+    /// asks when its host changed keys, is answered from.
+    #[event(history)]
+    pub fn keySet(host: AccountNumber, key: Vec<u8>, time: u32) {}
+
     /// `account` gave `host` notice (it may take its deposit back from
     /// `until`), or took the notice back (`until` 0).
     #[event(history)]
@@ -931,8 +943,9 @@ pub mod service {
             "a host key is 33 bytes: a compressed P-256 public key",
         );
         if row.host_key != key {
-            row.host_key = key;
+            row.host_key = key.clone();
             HostTable::new().put(&row).unwrap();
+            Wrapper::emit().history().keySet(row.account, key, now());
         }
     }
 

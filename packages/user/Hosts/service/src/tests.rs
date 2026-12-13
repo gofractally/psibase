@@ -1,7 +1,7 @@
 #![allow(non_snake_case)]
 
 use crate::tables::*;
-use crate::{offers, valid_address, valid_country, valid_domain, Wrapper};
+use crate::{host_key_ok, offers, valid_address, valid_country, valid_domain, Wrapper};
 use psibase::*;
 
 const HOSTS: AccountNumber = Wrapper::SERVICE;
@@ -180,9 +180,11 @@ fn registry(chain: psibase::Chain) -> Result<(), psibase::Error> {
     );
 
     // The listing: whole, bounded, the host's own statement.
+    // (A point of the curve: x = 5 has a y.)
     let key = {
-        let mut k = vec![2u8];
-        k.extend([7u8; 32]);
+        let mut k = vec![2u8; 1];
+        k.extend([0u8; 31]);
+        k.push(5);
         k
     };
     Wrapper::push_from(&chain, ALICE)
@@ -272,6 +274,75 @@ fn registry(chain: psibase::Chain) -> Result<(), psibase::Error> {
         .setKey(vec![4u8; 33])
         .get()
         .is_err());
+    // BYTES THAT ARE NO KEY ARE REFUSED (M7 of the review: any 33 bytes beginning 2 or 3 were taken, and a
+    // host with such a key is one nobody can verify): an x with no point of the curve (1; 0x0707..07), and an
+    // x that is not below the field's prime (the prime itself plus five, which would read as the point of 5).
+    let with_x = |x: &[u8; 32]| {
+        let mut k = vec![3u8];
+        k.extend(x);
+        k
+    };
+    let mut one = [0u8; 32];
+    one[31] = 1;
+    // (The prime is ffffffff 00000001 00000000 00000000 00000000 ffffffff ffffffff ffffffff.)
+    let mut p_plus_5 = [0u8; 32];
+    p_plus_5[0..4].copy_from_slice(&[0xff; 4]);
+    p_plus_5[7] = 1;
+    p_plus_5[19] = 1;
+    p_plus_5[31] = 4;
+    for (what, x) in [
+        ("x = 1", one),
+        ("x = 07..07", [7u8; 32]),
+        ("x = p + 5", p_plus_5),
+    ] {
+        assert!(
+            error!(Wrapper::push_from(&chain, ALICE).setKey(with_x(&x)))
+                .contains("compressed P-256 public key"),
+            "{what} was taken for a key"
+        );
+        assert!(!host_key_ok(&with_x(&x)), "{what}");
+    }
+    assert!(host_key_ok(&key) && host_key_ok(&[]));
+    // EVERY CHANGE OF THE KEY IS AN EVENT, and a refusal or the same key again is none: the host withdraws its
+    // key, publishes the other point of the same x, and whoever asks reads the three changes, the latest first.
+    let other = with_x(&{
+        let mut five = [0u8; 32];
+        five[31] = 5;
+        five
+    });
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    Wrapper::push_from(&chain, ALICE)
+        .setKey(key.clone())
+        .get()?;
+    Wrapper::push_from(&chain, ALICE).setKey(vec![]).get()?;
+    Wrapper::push_from(&chain, ALICE)
+        .setKey(other.clone())
+        .get()?;
+    Wrapper::push_from(&chain, ALICE)
+        .setKey(key.clone())
+        .get()?;
+    chain.finish_block();
+    let changes = ask(
+        &chain,
+        None,
+        r#"query { keys(host: "alice") { key time } }"#,
+    );
+    let told: Vec<&str> = changes["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|change| change["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        told,
+        vec![hex(&key), hex(&other), String::new(), hex(&key)],
+        "{changes}"
+    );
+    assert!(changes["keys"][0]["time"].as_u64().unwrap() > 0);
+    assert_eq!(
+        ask(&chain, None, r#"query { keys(host: "carol") { key } }"#)["keys"],
+        serde_json::json!([])
+    );
     assert!(Wrapper::push_from(&chain, ALICE)
         .setKey(vec![2u8; 32])
         .get()
@@ -304,7 +375,7 @@ fn registry(chain: psibase::Chain) -> Result<(), psibase::Error> {
     );
     assert_eq!(
         host["hostKey"].as_str().unwrap(),
-        format!("02{}", "07".repeat(32))
+        format!("02{}05", "00".repeat(31))
     );
     assert_eq!(host["producer"], false);
     assert!(host["asking"].is_null() && data["none"].is_null());
