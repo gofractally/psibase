@@ -670,17 +670,19 @@ Each with the alternative that was not taken.
       the manifest is linked, comes, is JSON, and has a name, a start
       address, a display that opens a window, and icons of 192 and 512 px
       that load; a worker is registered, controls the page and answered
-      the manifest's request (the browser's own timing of it); and whether
-      it is installed already (`navigator.getInstalledRelatedApps()`, for
-      which the manifest names itself as a related "webapp"). THREE
-      VERDICTS: installed ("It is already installed on this device: open
-      it from …", said BEFORE the steps); ours ("This is our fault, not
-      yours", with what failed and that it is for the provider, named with
-      its host, to put right; also before the steps); clear (all in
-      order, under the steps: the causes a page cannot see are NAMED AS
-      POSSIBLE, never claimed: an offer closed before, a private window,
-      a browser that has not decided yet; then what to do). Each check
-      has a mark that is not only a colour, and a name for a reader.
+      the manifest's request (the browser's own timing of it). TWO
+      VERDICTS: ours ("This is our fault, not yours", with what failed
+      and that it is for the provider, named with its host, to put right;
+      before the steps); clear (all in order, under the steps: the causes
+      a page cannot see are NAMED AS POSSIBLE, never claimed: IT IS
+      INSTALLED ALREADY, first, with what the menu then says; an offer
+      closed before; a private window; a browser that has not decided
+      yet; then what to do). Each check has a mark that is not only a
+      colour, and a name for a reader. That it is installed already is
+      no verdict of this list and no check of it (revised 2026-12-12,
+      decision 44): where the browser says so there are no steps at all.
+    - A TAB OF A BROWSER THAT HAS IT INSTALLED ALREADY (`open`): no
+      steps; "Already installed", and how to open it. Decision 44.
     - a browser this page does not know (`unoffered`): said so, and to
       look in its menu. Nothing is claimed.
     - the installed app (`installed`): "Installed".
@@ -699,10 +701,10 @@ Each with the alternative that was not taken.
     screen"); Firefox on Android ("Add app to Home screen" / "Install");
     Brave, Opera and other Chromium browsers (no exact place is promised:
     "look for … under Save and share"); Safari's "Add to Dock" and "Add to
-    Home Screen" as before. Nor was it seen that `getInstalledRelatedApps`
-    answers for an installed dock (a headless browser installs nothing:
-    the walk makes the answer), nor that Chrome holds an offer back after
-    one was closed for the time it is said to.
+    Home Screen" as before. Nor was it seen that Chrome holds an offer
+    back after one was closed for the time it is said to. (What was and
+    was not seen of an installed dock, and of the labels a browser has
+    for one, is in decision 44.)
     THE STEPS ARE WRITTEN ONCE, in `pwa-core.ts` `exampleOf`; the test
     beside it reads every other source file of the page and fails if one
     of them says a step. FOR A PERSON WHO PREFERS REDUCED MOTION nothing
@@ -1153,6 +1155,146 @@ Each with the alternative that was not taken.
     WebKit's published policy; that Chromium grants persistence to an
     installed app is its documented behaviour; a headless browser
     installs nothing.
+44. **A tab of a browser that has the dock installed already is told so,
+    and how to open it; it is shown no install steps** (2026-12-12). WHAT
+    HAPPENED: the owner, in Chrome 159 on a Mac, followed the sheet's
+    steps to "Cast, save, and share" and found no "Install Psinet…"
+    there. The submenu had "Open in network". The dock WAS installed in
+    that Chrome (its app in `~/Applications/Chrome Apps`, named
+    "network", for `http://home.psibase.localhost:8180/`), from before
+    the network was given its name: for an installed app Chrome has
+    "Open in <name>" where "Install <name>…" would be, and the name is
+    the one it was installed under. The sheet did not know, and showed
+    steps to an entry that was not there, with a name that was nowhere.
+    WHY THE PAGE DID NOT KNOW. It asked
+    (`navigator.getInstalledRelatedApps()`) and got an empty answer,
+    which it took for "not installed". Chromium's own source says why
+    the answer was empty (`content/browser/installedapp/
+    fetch_related_web_apps_task.cc`, and
+    `ChromeContentBrowserClient::QueryInstalledWebAppsByManifestId`): on
+    a computer (Chrome and Edge 140 and later; before that, Android
+    only) an entry of `related_applications` with platform `webapp` is
+    PASSED OVER UNLESS IT HAS AN `id`, the id must be a whole address
+    (the installed app's manifest id, `https://<host>/`; a relative one
+    is no address), the `url` is not looked at, the page asking must be
+    in the app's scope, and a private window is always answered empty.
+    The manifest named itself with a `url` alone (372b7cc5a). REPRODUCED
+    in Chrome for Testing 159 with a throwaway profile, the dock
+    installed in it by the DevTools protocol (`PWA.install`): installed,
+    and the answer was `[]`; with the id in the entry, the answer is the
+    app (`e2e/installed-probe.mjs`, which uninstalls it again). The
+    other reading, that the address did not meet the browser's
+    conditions for installing, was ruled out: at both of the demo's
+    addresses (`http://…:8180`, a secure context because the host is
+    under `localhost`, and `https://…:8543`) the manifest and the worker
+    are served and that browser fired `beforeinstallprompt`.
+    WHAT IS BUILT.
+    - THE ID IS WRITTEN IN BY THE WORKER (`sw-core.ts personalise`,
+      with the worker's own origin), as the name is (decision 28): a
+      file cannot say which host serves it. The file keeps the entry
+      with its `url` (what Chrome on Android matches by). Before the
+      worker controls the page the answer is therefore empty, and the
+      browser is asked again when it does, when the manifest's link is
+      changed, when the tab is looked at again and when the browser says
+      it was installed (`how.ts askInstalled`).
+    - A WAY OF ITS OWN, `open` (`pwa-core.ts wayOf`): the browser's word
+      that it is installed, in a tab. It comes before every way of
+      installing, a browser's own offer included. The component then
+      draws NO STEPS, no menu, no button and no list of checks: a mark,
+      "Already installed", how to open it, and under that where else it
+      is, how it gets its new name, and what is not the app. In Chrome on
+      a computer: "<network> is already installed on this device, so
+      Chrome has no “Install …” for it here. To open it, press the
+      open-in-app icon at the right end of the address bar; or open the
+      ⋮ menu at the top right, choose “Cast, save, and share” (without
+      Cast it says “Save and Share”), then “Open in …”. Chrome names the
+      app there as it was installed." Then: "Is it there under an earlier
+      name? Chrome keeps the name an app was installed under until it
+      reads the app’s details again. To have the name it has now (<name>)
+      at once: open the installed app, open its ⋮ menu and choose
+      “Uninstall …”, then install it again from this page. What it has
+      stored on this device stays, unless you tick “Also delete data from
+      Chrome (…)” when Chrome asks." And: "“Create shortcut…” in the same
+      menu is not the app: it makes a shortcut to this page, like a
+      bookmark. Do not press it instead." Edge is told its "Apps" menu
+      and "Manage apps"; another Chromium browser where to look; a phone
+      its home screen. The sheet's card is then called "Installed as an
+      app" (the device's name for it) and marked "Already on this
+      device" instead of "Next step"; the row in Settings says
+      "<network> is already installed here: how to open it"; the page of
+      ways names and marks its card the same. The tab is
+      still the level Web (decision 39): the offer stays, and what it
+      now offers is to open the app. A tab the dock was installed from a
+      moment ago is this same way (it used to have words of its own).
+    - WHERE THE BROWSER DOES NOT SAY (it has no such question: Safari,
+      Firefox; a private window; Chrome on a computer before 140; a page
+      the worker does not control yet), THE STEPS CARRY THE BRANCH, as a
+      line under them (`Example.notes`): "If the menu says “Open in …”
+      instead of “Install …”, it is already installed: choose that."
+      (Edge: "If “Apps” says “Open in …” …"; Chrome on Android: "If the
+      menu says “Open …” with the app’s name instead of “Add to Home
+      screen” …"; Samsung Internet, Firefox on Android and the others
+      there: "If it is already on your home screen, it is installed: open
+      it from there."; Safari on a Mac: "If Safari shows “Open in …” at
+      the top of the page, or it is in your Dock already …"; an iPhone:
+      "If it is already on your Home Screen, it is installed: open it
+      from there. Adding it again makes a second icon, signed in
+      apart."). In Chrome on a computer a second line: "“Create
+      shortcut…” in the same menu is not the install: it makes a shortcut
+      to this page, like a bookmark, with no window of its own (unless
+      its box has “Open as window” and you tick it). Do not press it
+      instead." And "It is installed already, and <browser> did not tell
+      this page: …" is the FIRST of the possible causes under "Why
+      <browser> has not offered it". AN EMPTY ANSWER IS NEVER TAKEN FOR
+      "NOT INSTALLED": the check "Already installed: not as far as the
+      browser says", which claimed exactly that, is gone, and with it the
+      verdict "installed" of that list (there is one place that says it
+      is installed, and it is the way `open`).
+    - THE NAME IN EVERY STEP IS THE MANIFEST'S AS SERVED (the name a NEW
+      install gets): the component reads the manifest for every example,
+      not only a diagnosed one, and the dock's own button, the browser's
+      entries and "Open <name> from …" all say it. THE NAME AN APP WAS
+      INSTALLED UNDER IS NOT KNOWN TO A PAGE (the browser's answer has an
+      id and an address, no name) and is never guessed: the entries for
+      an installed app are written "Open in …", "Uninstall …".
+    WHAT WAS READ, AND WHAT WAS NOT. READ in the English strings of
+    Chrome for Testing 159 for macOS (`locale.pak`): "Open in $1",
+    "Uninstall $1…", "Create &shortcut…" ("Create Shortcut?", "Create a
+    shortcut to this page"), "Also delete data from Chromium ($1)"; and
+    in Chrome's help ("Use web apps"): More, "Uninstall <app name>",
+    "Remove", and "Also delete data from Chrome" to delete the app's data
+    as well, which is where "what it has stored stays unless you tick it"
+    is from (older versions said "Also clear data from Chrome"). SEEN IN
+    A REAL CHROME, by the owner: the submenu "Cast, save, and share" with
+    "Open in <name>" and "Create shortcut" for an installed dock. NOT
+    VERIFIED against the real browser, written from memory or from
+    documents: the open-in-app icon in Chrome's address bar for an
+    installed app, and that the installed app's own ⋮ menu is where
+    "Uninstall …" is on a Mac; that an "Open as window" box is still in
+    Chrome's "Create shortcut" question (hence "unless its box has");
+    when Chrome reads an installed app's name again by itself; EDGE,
+    all of it ("Apps", "Open in …", "Manage apps", the app's
+    "Uninstall", what Edge asks about its data); CHROME ON ANDROID
+    ("Open …" with the app's name in the menu, that it brings a name up
+    to date by itself, uninstalling by pressing and holding the icon);
+    SAFARI ON A MAC (the "Open in …" banner over a page whose app is in
+    the Dock); AN iPHONE (that adding it again makes a second icon with
+    storage of its own). NOT VERIFIED AT ALL, since no real install of
+    them can be had here: that Chrome's answer is the app for an install
+    made by a person from the menu in the owner's Chrome (the probe's
+    install is the protocol's, in Chrome for Testing); Edge's answer;
+    and ANDROID, where the entry is matched by the manifest's address,
+    and the page changes that address's query when it has the browser
+    read the manifest again (decision 28: `?m=<time>`), so an installed
+    app may have been recorded under another address than the entry's
+    and the answer may be empty there. Nothing breaks then: the phone is
+    shown the steps with the branch under them. Alternatives not taken:
+    to keep the steps and put "already installed" over them (the steps
+    lead to an entry that is not there); to say "Open in <the manifest's
+    name>" (the owner's menu said "network" while the manifest said
+    "Psinet"); to trust an empty answer where the id is served and the
+    browser is 140 or later (a private window answers the same, and a
+    page cannot tell that it is in one).
 
 ## Ways to use the network (`/ways.html`)
 
@@ -1643,14 +1785,17 @@ cd packages/user/Supervisor/ui && yarn vitest run
 cd packages/user/CommonApi/common/packages/common-lib && yarn test
 # decision 40 (shown or not): Home `src/desk.test.ts`, common-lib `test/dock.test.mjs`; in a browser, against a
 # chain with sign-up open: `node e2e/front.mjs <port>` (PSIBASE_HOST, PSIBASE_SCHEME as for dock-apps.mjs)
-# decisions 32, 38, 39, 41, 42, 43 ("Improve your experience", its sheet, the shown how-to, why the browser has
-# not offered, the download, the network's name and logo): `src/pwa-core.test.ts`, `src/ways-core.test.ts`,
+# decisions 32, 38, 39, 41, 42, 43, 44 ("Improve your experience", its sheet, the shown how-to, why the browser has
+# not offered, already installed in a tab, the download, the network's name and logo): `src/pwa-core.test.ts`, `src/ways-core.test.ts`,
 # `src/install-core.test.ts`, `src/downloads-core.test.ts`, `src/brand-core.test.ts`; in a headless Chromium told
 # which browser and device it is (1280, 701, 390 px, both schemes, an iPhone's and a Mac's Safari, Chrome on
 # Android, Windows and a Mac, Edge, Samsung Internet, Firefox, a made `beforeinstallprompt`, a broken manifest, no
 # worker, an installed app's answer, reduced motion, the installed app): `node e2e/improve.mjs <port>` (the same
 # environment; SHOTS for its pictures). ITS CHAIN must be branded (a Branding profile named Psinet with a 128 px
 # logo) and have a download published at @home/downloads (ui/downloads/publish.sh).
+# decision 44, what a real Chromium answers for an installed dock (a throwaway profile of Chrome for Testing; the dock
+# is installed by the DevTools protocol's PWA.install and uninstalled again; on a Mac the browser makes and removes
+# its app under ~/Applications/Chromium Apps): `node e2e/installed-probe.mjs <origin>` (PLAYWRIGHT_CORE, CHROME, SHOTS)
 # a browser against a chain booted by tools/tokens-demo/demo-chain.sh with the Home package installed;
 # from a directory that holds lib.mjs, home.mjs and node_modules/playwright-core:
 PSIBASE_HOST=<name>.lvh.me NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca-lvh/ca.pem PSIBASE=<build>/rust/release/psibase \
