@@ -2792,6 +2792,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "key-notes-pkg"
+version = "0.29.0"
+dependencies = [
+ "notes-x",
+ "notes-y",
+ "psibase-user-workspace-hack",
+ "r-notes-x",
+ "r-notes-y",
+]
+
+[[package]]
+name = "key-notes-plugin-core"
+version = "0.29.0"
+dependencies = [
+ "key-roots-client-api",
+ "psibase_app_keys",
+ "psibase_client_plugin",
+ "psio",
+ "serde_json",
+]
+
+[[package]]
 name = "key-roots"
 version = "0.29.0"
 dependencies = [
@@ -3221,6 +3243,56 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+]
+
+[[package]]
+name = "notes-x"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "notes-x-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "key-notes-plugin-core",
+ "key-roots-client-api",
+ "psibase_app_keys",
+ "psibase_client_plugin",
+ "psio",
+ "serde_json",
+]
+
+[[package]]
+name = "notes-y"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "notes-y-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "key-notes-plugin-core",
+ "key-roots-client-api",
+ "psibase_app_keys",
+ "psibase_client_plugin",
+ "psio",
+ "serde_json",
 ]
 
 [[package]]
@@ -4123,6 +4195,32 @@ dependencies = [
  "psio",
  "serde",
  "serde-aux",
+ "serde_json",
+]
+
+[[package]]
+name = "r-notes-x"
+version = "0.29.0"
+dependencies = [
+ "notes-x",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "r-notes-y"
+version = "0.29.0"
+dependencies = [
+ "notes-y",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
  "serde_json",
 ]
 
