@@ -47,7 +47,7 @@
 // the other, and then that landing page.
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
-import { type Carried, askedOnce, atListing, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, mayPutOnTop, refusedForNotInstalled, refusedWords, signInFirst, waitsForStore } from "./arrive";
+import { type Carried, askedOnce, askingWords, atListing, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, mayPutOnTop, outsideWords, refusedForNotInstalled, refusedWords, signInFirst, waitsForStore } from "./arrive";
 import { type Asked, type Carrier, type PageId, CARRIES, startCarrier } from "./carry";
 // (The one list of what each app is called: read as text, as it is written.)
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
@@ -1687,13 +1687,15 @@ window.addEventListener("resize", () => {
 type Asking = Asked & { frame: HTMLIFrameElement; greeted: boolean; timer: number };
 let asking: Asking | undefined;
 
+/** The dock's words over an approval page: both apps by their accounts first (arrive.ts `askingWords`). */
+const wordsOfAsking = (of: { app: string; askerApp: string }) => askingWords({ app: of.app, name: appOf(of.app)?.name ?? "", asker: { app: of.askerApp, name: appOf(of.askerApp)?.name ?? "" } });
+
 const drawAsking = () => {
     if (!asking) return;
-    const name = appOf(asking.app)?.name ?? asking.app;
-    const asker = appOf(asking.askerApp)?.name ?? asking.askerApp;
-    $("ask-mark").replaceChildren(mark(asking.app, name));
-    $("ask-app").textContent = name;
-    $("ask-why").textContent = `${asker} asked for this. ${name} needs your answer.`;
+    const words = wordsOfAsking(asking);
+    $("ask-mark").replaceChildren(mark(asking.app, appOf(asking.app)?.name ?? asking.app));
+    $("ask-app").textContent = words.app;
+    $("ask-why").textContent = words.why;
     const waiting = $("ask-body").querySelector(".waiting");
     if (asking.greeted) waiting?.remove();
 };
@@ -1725,7 +1727,7 @@ const ask = (asked: Asked) => {
     }
     const frame = document.createElement("iframe");
     frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
-    frame.title = `${appOf(asked.app)?.name ?? asked.app}: your answer`;
+    frame.title = wordsOfAsking(asked).title;
     const mine: Asking = { ...asked, frame, greeted: false, timer: 0 };
     asking = mine;
     frame.src = `${originOf(asked.app, here)}/approve.html?${new URLSearchParams({ request: asked.request, user: who })}`;
@@ -1739,16 +1741,15 @@ const ask = (asked: Asked) => {
     // panel every time. 2026-12-10.) The asking app goes on without the answer when the panel is closed.
     mine.timer = window.setTimeout(() => {
         if (asking !== mine || mine.greeted) return;
-        const name = appOf(mine.app)?.name ?? mine.app;
-        const asker = appOf(mine.askerApp)?.name ?? mine.askerApp;
+        const words = wordsOfAsking(mine);
         frame.hidden = true;
         $("ask-body").prepend(
             el(
                 "div",
                 { class: "waiting" },
-                el("p", {}, `${name} could not show its question here.`),
-                el("p", { class: "hint" }, `Nothing was decided. ${asker} goes on without it; you can answer in ${name} itself.`),
-                el("button", { class: "press", "data-do": "ask-close" }, `Back to ${asker}`),
+                el("p", {}, words.noPage),
+                el("p", { class: "hint" }, words.undecided),
+                el("button", { class: "press", "data-do": "ask-close" }, words.back),
             ),
         );
     }, HELLO_WAIT_MS + 1500);
@@ -1827,9 +1828,10 @@ let outside: (Outside & { opened: OpenedWindow; host: string; named: boolean; wa
 const drawBar = () => {
     const bar = $("bar");
     if (wanted) {
-        const name = appOf(wanted.app)?.name ?? wanted.app;
+        const host = new URL(wanted.href).host;
+        const words = outsideWords({ app: wanted.app, name: appOf(wanted.app)?.name ?? "", host });
         bar.replaceChildren(
-            el("span", { class: "grow" }, el("b", {}, name), ` wants to open `, el("b", {}, new URL(wanted.href).host), ` in a new window.`),
+            el("span", { class: "grow" }, el("b", {}, words.who), words.opens, el("b", {}, host), ` in a new window.`),
             el("button", { class: "info", type: "button", "aria-label": "What this means", "data-tip": "That page belongs to another network. You may be asked to sign in there. It can only exchange messages with the app that asked." }),
             el("button", { class: "press", "data-do": "outside-open" }, "Open"),
             el("button", { class: "press quiet", "data-do": "outside-no" }, "Not now"),
@@ -1850,7 +1852,7 @@ const drawBar = () => {
     document.body.toggleAttribute("data-win", !!outside);
     if (outside)
         open.replaceChildren(
-            el("span", { class: "win-text", title: `${outside.host} is open in another window, for ${appOf(outside.app)?.name ?? outside.app}` }, el("b", {}, outside.host), ` is open in another window`),
+            el("span", { class: "win-text", title: outsideWords({ app: outside.app, name: appOf(outside.app)?.name ?? "", host: outside.host }).openFor }, el("b", {}, outside.host), ` is open in another window`),
             el("button", { class: "win-close", type: "button", "data-do": "outside-close", "aria-label": `Close the window of ${outside.host}`, title: "Close that window" }, "×"),
         );
     else open.replaceChildren();

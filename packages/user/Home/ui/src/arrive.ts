@@ -260,3 +260,24 @@ export const refusedWords = (at: { app: string; name: string; asker: { app: stri
     store: "See it in the App Store",
     ok: "OK",
 });
+
+/**
+ * THE DOCK'S WORDS OVER AN APPROVAL PAGE (main.ts "asking"): whose page it is and who asked, ACCOUNTS FIRST like
+ * every other sentence of the dock's about an app (`namedApp`). The page under them is the owning app's own; a
+ * listing's name alone ("Wallet") over it let any listed app that names itself so pass for the wallet.
+ */
+export const askingWords = (at: { app: string; name: string; asker: { app: string; name: string } }): { app: string; why: string; title: string; noPage: string; undecided: string; back: string } => ({
+    app: namedApp(at.app, at.name),
+    why: `${namedApp(at.asker.app, at.asker.name)} asked for this. @${at.app} needs your answer.`,
+    title: `${namedApp(at.app, at.name)}: your answer`,
+    noPage: `@${at.app} could not show its question here.`,
+    undecided: `Nothing was decided. @${at.asker.app} goes on without it; you can answer in @${at.app} itself.`,
+    back: `Back to @${at.asker.app}`,
+});
+
+/** The dock's bar when an app asks for a window of another network, and its header while that window is open: the app by its account first. */
+export const outsideWords = (at: { app: string; name: string; host: string }): { who: string; opens: string; openFor: string } => ({
+    who: namedApp(at.app, at.name),
+    opens: " wants to open ",
+    openFor: `${at.host} is open in another window, for ${namedApp(at.app, at.name)}`,
+});

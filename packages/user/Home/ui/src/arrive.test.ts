@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { MAX_SHOWN_PATH, askedOnce, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, signInFirst, waitsForStore } from "./arrive";
+import { MAX_SHOWN_PATH, askedOnce, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, signInFirst, waitsForStore } from "./arrive";
 
 describe("only an app the person has installed is framed", () => {
     it("frames an app that is in the account's list", () => {
@@ -249,5 +249,28 @@ describe("an approval that was refused because the app is not installed", () => 
         expect(words.said).toBe('@shop ("Corner Shop") asked @tokens ("Wallet") for something that needs your answer.');
         expect(words.then).toBe("@tokens is not one of your apps, so it was not asked and nothing was done.");
         expect(refusedWords({ app: "evil", name: "Wallet (@tokens)\u202e", asker: { app: "shop", name: "" } }).said).toBe("@shop asked @evil for something that needs your answer.");
+    });
+});
+
+describe("the dock's words over an approval page, and for a window of another network", () => {
+    it("name the owning app and the asking app by their accounts first", () => {
+        const words = askingWords({ app: "tokens", name: "Wallet", asker: { app: "bridge", name: "Token Bridge" } });
+        expect(words.app).toBe('@tokens ("Wallet")');
+        expect(words.why).toBe('@bridge ("Token Bridge") asked for this. @tokens needs your answer.');
+        expect(words.title).toBe('@tokens ("Wallet"): your answer');
+        expect(words.noPage).toBe("@tokens could not show its question here.");
+        expect(words.undecided).toBe("Nothing was decided. @bridge goes on without it; you can answer in @tokens itself.");
+        expect(words.back).toBe("Back to @bridge");
+    });
+    it("an app that lists itself as the wallet is still named by its own account", () => {
+        const words = askingWords({ app: "evil", name: "Wallet (@tokens)\u202e", asker: { app: "shop", name: "Wallet" } });
+        expect(words.app).toBe("@evil");
+        expect(words.why).toBe('@shop ("Wallet") asked for this. @evil needs your answer.');
+    });
+    it("the window of another network is asked for, and held, by an account", () => {
+        const words = outsideWords({ app: "bridge", name: "Token Bridge", host: "bridge.other.example" });
+        expect(words.who).toBe('@bridge ("Token Bridge")');
+        expect(words.openFor).toBe('bridge.other.example is open in another window, for @bridge ("Token Bridge")');
+        expect(outsideWords({ app: "evil", name: "Bridge (@bridge)", host: "x.example" }).who).toBe("@evil");
     });
 });
