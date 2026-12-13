@@ -1263,7 +1263,7 @@ NOT COVERED: blocks of a root the account no longer has a manifest for
 unless the app is opened; the Files page could offer "remove everything
 of <app> at <host>" as the person's own act. Not designed here.
 
-## The live set: the host frees by itself (PROPOSED; design only, nothing built; it would REPLACE the sweep)
+## The live set: the host frees by itself (RULED 2026-12-13; BEING BUILT; it replaces the sweep)
 
 THE OWNER'S QUESTION: "why doesn't the host do proper reference counting
 on each block and auto free when ref goes to 0?" As built it cannot: what
@@ -1280,9 +1280,13 @@ states:
 
 - STORED: the bytes arrived (`POST /block`), no root move has named the
   block yet. It has a time after which the host frees it (`free_at_ms`:
-  its storing plus the host's window, 24 hours unless the operator set
-  another; the window is in `/whoami`, and the answer to a store says
-  the block's `free_at_ms`).
+  its storing plus the host's WINDOW; the answer to a store says the
+  block's `free_at_ms`). The window is the host's published setting
+  (`/whoami`), 24 hours unless the operator set another, and NEVER UNDER
+  ONE HOUR: the host refuses to be set lower, and the library refuses to
+  store at a host that publishes less (`window-too-short`). Only a host
+  built for tests (the feature `test-window`, which the test node runs
+  and says in `/whoami`) takes a shorter one.
 - LIVE: a root move adopted it. It stays until a root move releases it.
 
 and for each (account, app), beside the root: the number of LIVE blocks
@@ -1299,9 +1303,18 @@ and each released id's hash). The host, in ONE transaction of its
 node-local database, all or nothing:
 
 1. `sequence` is not the next: 409, as today. Nothing is applied.
-2. every id in `adopt` is a STORED block of this (account, app); else 422
+2. every id in `adopt` is a STORED block OF THIS (ACCOUNT, APP): one this
+   account itself sent to this host, inside its own window. Else 422
    `not-stored`, with the ids that are not (at most 64), so the client
-   stores those again and signs again. Nothing is applied.
+   stores those again and signs again. Nothing is applied. ANOTHER
+   ACCOUNT HAVING STORED THE SAME BYTES DOES NOT MAKE AN ADOPT SUCCEED:
+   it would tell the asker that the block exists and how large it is,
+   put it on the asker's bill at somebody else's upload, and let it read
+   what was never sent to it. The disk keeps one file for the same bytes
+   of several accounts; that an account HAS the bytes is shown only by
+   its own upload. The answer for an id only another account stored is
+   the answer for an id nobody stored, made by the same lines of code
+   (one lookup of the asker's own pin row; no other row is read).
 3. every id in `release` is a LIVE block of this (account, app), and no
    id is in both lists or twice; else 422 `not-live`. Nothing is applied.
 4. after the change the host's count equals `root.blocks`, its set value
@@ -1310,19 +1323,35 @@ node-local database, all or nothing:
 5. the adopted become LIVE, the released pins go (with their read level
    and readers' list), the root moves. The answer is the `RootAck`, which
    now carries, under the host's signature, `blocks` and `set` as the
-   host has them: THE HOST'S SIGNED WORD ON EXACTLY WHICH SET IT HOLDS
-   for that root.
+   host has them, both signed, so that a host cannot say another count
+   beside the same set: THE HOST'S WORD TO THE ACCOUNT ON WHICH SET IT
+   HOLDS for that root. IT IS NOT EVIDENCE FOR A THIRD PARTY: an XOR of
+   hashes is easy to collide for whoever chooses the ids, and the account
+   chooses them. If a receipt is ever to lean on `set`, it must be a set
+   hash that is hard to collide for the one who picks the members (each
+   id hashed to a point of an elliptic curve and the points added, "ECMH",
+   or a lattice hash, "LtHash"), or the root of a Merkle tree over the
+   sorted ids. Not needed for freeing, and not built.
 
 AT MOST 2,048 ids in an order, `adopt` and `release` together (74 KB;
-2,048 row changes in the one transaction). A file is at most 1,025
-blocks, so any one file and the tree's block fit one order. NO
-CONTINUATION ORDERS: a change larger than that is SEVERAL ROOT MOVES,
-EACH WHOLE IN ITSELF. Uploading a folder moves the root once for each
-batch of files that fits, and each tree on the way names exactly the
-files adopted so far; deleting a large folder moves it once for each
-batch released. A device that stops in the middle leaves a folder partly
+2,048 row changes in the one transaction); one id more is refused whole
+(413 `too-many`). NO CONTINUATION ORDERS: a change larger than that is
+SEVERAL ROOT ORDERS, EACH A VALID ROOT ON ITS WAY.
+- A folder: the root moves once for each batch of files that fits, and
+  each tree on the way names exactly the files adopted so far; deleting
+  a large folder moves it once for each batch released.
+- ONE FILE LARGER THAN THE BOUND. An unsealed file read through its top
+  block is at most 1,025 blocks and always fits. A SEALED file's parts
+  are listed in the tree, whose one block bounds them: about 28,000
+  parts (28 GB) for a tree holding that file alone. Such a file goes in
+  several orders: the tree names the file with THE PARTS ADOPTED SO FAR
+  (fewer than its size needs: the library shows it as "being uploaded",
+  reads nothing of it, and goes on from there or removes it), and the
+  last order completes it. Removing one goes the same way backwards.
+A device that stops in the middle leaves a folder or a file partly
 uploaded or partly deleted, which the person sees and which is true, and
-no block that nothing names. (Continuation orders "at the same sequence"
+no block that nothing names: what was stored and not yet adopted is safe
+for the window, and goes after it. (Continuation orders "at the same sequence"
 would need blocks adopted and not yet named, or released and still
 named, for a while: the state this design exists to end.)
 
@@ -1347,7 +1376,13 @@ named, for a while: the state this design exists to end.)
 - (c) A PIN THAT GOES TAKES THE BLOCK'S COUNT DOWN, AND AT ZERO THE FILE
   IS REMOVED AT ONCE, by the rule that stands ("A block's file and its
   pins": mark, remove the file, remove the row). The count is of pins,
-  STORED or LIVE, of every account and app, plus outbox holds.
+  STORED or LIVE, of every account and app, plus outbox holds. So A
+  BLOCK'S FILE IS FREED WHEN no account holds it live, no outbox hold
+  names it, and the last store window on it has passed. ONE ACCOUNT'S
+  RELEASE NEVER SHORTENS ANOTHER ACCOUNT'S WINDOW OR HOLD: a release
+  takes the releaser's own pin and reads no other. Every time here is
+  the host's clock, and an account's charge for a block ends at its own
+  release or its own `free_at_ms`.
 
 **What the host learns that it does not learn today.** Nothing of a new
 kind. Today it sees every store, every drop with its ids, and every root
@@ -1490,42 +1525,21 @@ any window, the test node sets two seconds, and `/whoami` says so.
   the repair after a `mismatch`; a folder larger than one order goes in
   whole moves.
 
-**Questions and holes, for a ruling before any code:**
-
-1. THE WINDOW AS A SETTING. A host could set it so short that a slow
-   upload loses blocks. It is published and a block's own time is in the
-   store's answer, so a client knows; should the library refuse to
-   begin a large upload at a host whose window is under some floor (an
-   hour?), or is the published figure enough?
-2. STORING AGAIN RESETS THE TIME (today's rule is the opposite, for the
-   sweep's sake). It lets an account keep unnamed blocks as long as it
-   keeps sending them, at its own cost. Accepted here; say if not.
-3. A READ LEVEL ONLY FOR LIVE BLOCKS. Does any app today share a block
-   that no root names (an attachment published by its id alone)? If so
-   it must name it in its manifest, or that block needs a hold of its
-   own like the outbox's.
-4. THE SET VALUE IS AN XOR OF HASHES: it is not safe against somebody
-   CHOOSING ids to collide, and need not be: the only party that could
-   is the account, against itself. If the host's signed `set` is later
-   to be evidence for a third party, it wants a stronger set hash; not
-   needed for freeing.
-5. NO TIMER: a host that gets no request clears nothing meanwhile. The
-   charge is right regardless (it ends at `free_at_ms`); the disk is
-   freed at the next request from anybody. Whether a node-local service
-   can be run on a timer is the node side's to say.
-6. `Root` AND `RootAck` CHANGE, so the wire version moves and "What v1
-   records so that receipts need no migration" is rewritten: the scratch
-   hosts are re-made, and nothing signed before is carried over.
-7. THE TEST-ONLY TYPESCRIPT CLIENT signs root moves and would have to
-   learn the order, for tests only. The cheaper end is to cover its
-   seven live cases in the Rust walks first and remove it with this
-   change.
-8. MORE ROOT MOVES FOR LARGE CHANGES: a folder of ten thousand small
-   files is five or more moves where today it is one move and some
-   drops; each is a signature by the app's key (no prompt) and a request.
-9. CHAT AND MAIL use `Logs`: its calls stay as they are but for `sweep`,
-   which they have not begun to call; their builders need only be told
-   not to.
+**Ruled (the coordinator, 2026-12-13; the supervisor's builder read the
+text and added the points on adoption per account, the count that frees,
+the bound, and the signed count):** the window is the host's published
+setting with a floor of one hour, as above; storing again resets the
+time; a read level only for LIVE blocks, so AN APP THAT SHARES A BLOCK
+NAMES IT IN ITS MANIFEST OR HOLDS IT (written into "What an app calls",
+3A); the XOR set value stays, with what it is not; no timer (asked of
+the node side: may a node-local service be run on a timer; not a
+blocker); the wire version moves and nothing signed before is carried
+over; the test-only TypeScript client's seven live cases are covered by
+the Rust walks first and the client is then removed with this change (no
+TypeScript signer of root orders); more root moves for large changes are
+accepted; and an app the account stopped using keeps its live set and
+its charge until the person empties it, which the Files page will say
+where it later offers "empty this app's storage".
 
 ## Inbox and outbox (DESIGN ONLY; nothing of it is built; for review before any code)
 
@@ -2513,6 +2527,13 @@ where one transaction served several); blocks pinned in the chain's
 Files to the app that `put` them; and Home's own part (clears, acks,
 the coordinator's store) to the account's "mail on the network" budget,
 a figure of the person's with a default Home proposes.
+
+**A duty of every app that keeps blocks at a host ("The live set"):** a
+block stays only while a root of the app names it (it was adopted) or an
+outbox hold names it. A block an app means others to read (a read level
+other than "the owner alone") must be named in the app's manifest, or
+carry a hold: the host takes a permission only for a LIVE block, and a
+block stored and never adopted is freed after the host's window.
 
 ### 4. Who pays what
 
