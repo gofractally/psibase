@@ -662,6 +662,21 @@ set_tests_properties(rust-node-vault PROPERTIES
     TIMEOUT 400
 )
 
+# The host function `vault` as a node-local service calls it, on a node
+# whose vault has not been made: the test service x-vaultask hands the
+# node byte strings and both nodes answer them alike
+# (programs/psinode/tests/test_vault_ask.py, the C++ node's test too).
+add_test(
+    NAME rust-node-vault-ask
+    COMMAND ${rust_node_python_test} --test test_vault_ask --time-limit 300
+)
+set_tests_properties(rust-node-vault-ask PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 400
+)
+
 # psinode-rs with file loggers: made to log, its files rotated by size, by
 # time and at its end (psinode/live/logging_live.py; psinode/LOGGING.md).
 # The node's files are kept in ${CMAKE_BINARY_DIR}/rust-node-live/logging
