@@ -1438,7 +1438,21 @@ TEST_CASE("A speculative run's compile is stopped in the compiler when its bound
       }
       if (undisturbedTime >= milliseconds(20))
          break;
-      REQUIRE(copies < 4096);
+      // The doubling stops here, loudly. Eight functions take the pinned
+      // compiler hundreds of milliseconds and between 0.7 and 2.6 GiB
+      // (PsizamPolicy.hpp), so on a machine that exists the loop ends in its
+      // first round. Were a compile ever to come back in under 20 ms for
+      // another reason (one that was not measured, or did not happen), each
+      // further round would ask the compiler for twice the memory of the
+      // one before, on every core, with nothing else to stop it short of
+      // 4,096 functions: more than any machine has. One doubling is
+      // allowed; a second is a failure of this test, not a larger module.
+      if (copies >= 16)
+         FAIL("a module of " << copies << " functions compiled in "
+                             << duration_cast<microseconds>(undisturbedTime).count()
+                             << " us, under the 20 ms this test needs: either the compile "
+                                "is not what was timed, or this machine is too fast for the "
+                                "test. The module is not doubled again.");
    }
    const auto bound = std::max<nanoseconds>(undisturbedTime / 20, milliseconds(1));
 
