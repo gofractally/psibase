@@ -1852,6 +1852,28 @@ it, each with what it needs.
   page (the suites' Safari switch).
 - Bridge and Symbols appear in the list only where their packages are
   installed and their pages allow the dock to frame them.
+- **Pages that act on their address alone** (decision 45; the rule is
+  `../Supervisor/DOCK-APPS.md`, section 13). Found by reading every app's
+  page, 2026-12-12; none was run, and none is changed here (each is its
+  app's own):
+  - Evaluations, `ui/src/pages/group.tsx:62-86`: at
+    `/<owner>/<id>/<group>`, inside the submission window, the page sends
+    `attest` by itself, with the owner, the evaluation and the group
+    taken from the route.
+  - Bridge, `ui/src/app.tsx:538-548` (`lib/ask.ts backToTake`): at
+    `/?back=take-<N>` the page calls `take` for token N by itself (the
+    account's own deposit into its own balance; the wallet's question,
+    where it asks one, still stands in the way).
+  - Bridge, `ui/src/app.tsx:386-397`: at `/receive?from=&n=&body=` the
+    page records a link on the device by itself (no transaction).
+  - Contacts, `ui/src/app.tsx:127-133`: asks Profiles' permission on load
+    (no address involved; a question, not an action).
+  Pages that only FILL a form from the address and wait for the press
+  (Tokens `/send`, `/invoice`, `/permission-request`, `/deposit`,
+  `/withdraw`; Bridge `/?to=`; Favor `#record?…`; Forum `/c/<slug>/join`;
+  Relay `/add`; Symbol `?token=`) keep the rule; what they show is the
+  address's word, and each says the amounts and names itself.
+  NO STANDING GUARD IS BUILT: nothing stops the next page from doing it.
 
 ## Run the tests
 
