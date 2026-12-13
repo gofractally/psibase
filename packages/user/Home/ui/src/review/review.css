@@ -143,7 +143,7 @@ body[data-width="narrow"] .fuel-words small { font-size: 15px; }
 .settings-main { padding: 18px 24px 60px; max-width: 680px; min-width: 0; }
 .settings-main h2 { margin: 0 0 10px; font-size: 20px; }
 .settings-back { display: none; }
-.settings-pane > .head:first-child { display: none; }
+.settings-pane.own-head > .head:first-child { display: none; }
 .settings-pane .item { text-align: left; }
 .settings-pane .item > div { flex: 1; min-width: 0; }
 .settings-pane .item small { white-space: normal; }

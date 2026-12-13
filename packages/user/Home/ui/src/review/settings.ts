@@ -176,6 +176,8 @@ export const settingsFrame = (stage: HTMLElement, session: Session, section: str
     if (at[0] === "general") return general(pane, session);
     if (at[0] === "apps") return void apps(pane);
     if (at[0] === "keys") return void keys(pane);
+    // (These two draw a head of their own with "Back", for a panel: the frame has the title and the way back.)
+    pane.classList.add("own-head");
     if (at[0] === "limits") return void limitsPanel(pane, asked.get("app"), go);
     return void connectionsPanel(pane, go);
 };

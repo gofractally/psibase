@@ -75,7 +75,7 @@ const quotaStills = () => {
         { class: "page quota-page" },
         h("h2", { class: "list-head" }, "The quota bar, drawn: under the app's name"),
         h("div", { class: "quota-row" }, ...states.map(([name, share]) => slot(name, share))),
-        h("h2", { class: "list-head" }, "The other placement considered: along the bottom edge of the whole bar"),
+        h("h2", { class: "list-head" }, "The other placement considered: the full width of the app's slot, at the bar's bottom edge"),
         h("div", { class: "quota-row" }, ...states.map(([name, share]) => slot(name, share, true))),
         h("p", { class: "hint" }, "Green until the limit; at the limit the bar is full and takes the warning colour, and the quiet bar under it asks. It does not pulse: it steps when one of the app's transactions lands. The pulse stays on the fuel line under your name, which is your fuel as a whole. Both show while an app with a limit is in front."),
     );
