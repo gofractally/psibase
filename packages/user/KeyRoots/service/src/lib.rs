@@ -394,8 +394,17 @@ pub mod service {
             return;
         }
         // (An account that removed its row: its statement key is the one it had.)
-        let statement = RemovedTable::new().get_index_pk().get(&account).and_then(|removed| removed.statement);
-        stored(table.put(&Account { account, version: 1, suite, first_contact: firstContact, statement }));
+        let statement = RemovedTable::new()
+            .get_index_pk()
+            .get(&account)
+            .and_then(|removed| removed.statement);
+        stored(table.put(&Account {
+            account,
+            version: 1,
+            suite,
+            first_contact: firstContact,
+            statement,
+        }));
     }
 
     /// FILLS the statement key of the SENDER's `Account` row, where the
@@ -413,7 +422,9 @@ pub mod service {
         }
         let account = get_sender();
         let table = AccountTable::new();
-        let Some(mut row) = table.get_index_pk().get(&account) else { abort_message(NO_ACCOUNT_ROW) };
+        let Some(mut row) = table.get_index_pk().get(&account) else {
+            abort_message(NO_ACCOUNT_ROW)
+        };
         if row.statement.is_some() {
             return;
         }
@@ -436,7 +447,11 @@ pub mod service {
             abort_message(ONLY_AUTH_SIG);
         }
         first_contact(init.suite, &init.first_contact);
-        if init.statement.as_ref().is_some_and(|key| !psibase_app_keys::is_public_key(key)) {
+        if init
+            .statement
+            .as_ref()
+            .is_some_and(|key| !psibase_app_keys::is_public_key(key))
+        {
             abort_message(NOT_A_STATEMENT_KEY);
         }
         let table = AccountTable::new();
@@ -476,7 +491,12 @@ pub mod service {
         if table.get_index_pk().get(&(account, app)).is_some() {
             return;
         }
-        stored(table.put(&AppKey { account, app, kind, key }));
+        stored(table.put(&AppKey {
+            account,
+            app,
+            kind,
+            key,
+        }));
     }
 
     /// Removes the SENDER's key for `app`. No row: nothing is done.
@@ -507,7 +527,10 @@ pub mod service {
         let account = get_sender();
         let table = AccountTable::new();
         if let Some(row) = table.get_index_pk().get(&account) {
-            stored(RemovedTable::new().put(&Removed { account, statement: row.statement }));
+            stored(RemovedTable::new().put(&Removed {
+                account,
+                statement: row.statement,
+            }));
             table.erase(&account);
         }
     }

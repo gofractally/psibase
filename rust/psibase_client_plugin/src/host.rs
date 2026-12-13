@@ -462,16 +462,31 @@ impl AppKey {
         AppKey::default()
     }
     pub fn plain(label: &str) -> AppKey {
-        AppKey { kind: app_key::PLAIN, label: label.to_string(), child: 0 }
+        AppKey {
+            kind: app_key::PLAIN,
+            label: label.to_string(),
+            child: 0,
+        }
     }
     pub fn child(label: &str, child: u64) -> AppKey {
-        AppKey { kind: app_key::CHILD, label: label.to_string(), child }
+        AppKey {
+            kind: app_key::CHILD,
+            label: label.to_string(),
+            child,
+        }
     }
     pub fn first_contact() -> AppKey {
-        AppKey { kind: app_key::FIRST_CONTACT, ..AppKey::default() }
+        AppKey {
+            kind: app_key::FIRST_CONTACT,
+            ..AppKey::default()
+        }
     }
     pub fn extended(label: &str) -> AppKey {
-        AppKey { kind: app_key::EXTENDED, label: label.to_string(), child: 0 }
+        AppKey {
+            kind: app_key::EXTENDED,
+            label: label.to_string(),
+            child: 0,
+        }
     }
 }
 
@@ -485,24 +500,36 @@ pub const MAX_APP_LABELS: usize = 32;
 pub fn is_app_label(label: &str) -> bool {
     let bytes = label.as_bytes();
     let plain = |b: &u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-    !bytes.is_empty() && bytes.len() <= MAX_APP_LABEL && plain(&bytes[0]) && bytes.iter().all(|b| plain(b) || matches!(b, b'.' | b'_' | b'-'))
+    !bytes.is_empty()
+        && bytes.len() <= MAX_APP_LABEL
+        && plain(&bytes[0])
+        && bytes
+            .iter()
+            .all(|b| plain(b) || matches!(b, b'.' | b'_' | b'-'))
 }
 
 /// Why `key` is not a key a box can have been sealed to, in words;
 /// `None`: it is one. Every host holds a request to this (the broker
 /// does, for all of them).
 pub fn app_key_fault(key: &AppKey) -> Option<String> {
-    let label = || format!("a label is 1 to {MAX_APP_LABEL} of a-z, 0-9, '.', '_' and '-', and starts with a letter or a digit");
+    let label = || {
+        format!("a label is 1 to {MAX_APP_LABEL} of a-z, 0-9, '.', '_' and '-', and starts with a letter or a digit")
+    };
     match key.kind {
         app_key::ROOT | app_key::FIRST_CONTACT if key.label.is_empty() && key.child == 0 => None,
-        app_key::ROOT | app_key::FIRST_CONTACT => Some("this kind of key has no label and no child".to_string()),
+        app_key::ROOT | app_key::FIRST_CONTACT => {
+            Some("this kind of key has no label and no child".to_string())
+        }
         app_key::PLAIN if !is_app_label(&key.label) => Some(label()),
         app_key::PLAIN if key.child != 0 => Some("a plain key has no child".to_string()),
         app_key::PLAIN => None,
         app_key::CHILD if !is_app_label(&key.label) => Some(label()),
         app_key::CHILD if key.child == 0 => Some("a child is a number that is not 0".to_string()),
         app_key::CHILD => None,
-        _ => Some("a key is the app's plain key, a child of its extended key, or its first-contact key".to_string()),
+        _ => Some(
+            "a key is the app's plain key, a child of its extended key, or its first-contact key"
+                .to_string(),
+        ),
     }
 }
 

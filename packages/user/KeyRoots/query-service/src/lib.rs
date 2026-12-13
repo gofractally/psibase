@@ -195,7 +195,9 @@ mod service {
         /// An account's first-contact key.
         fn account(&self, account: AccountNumber) -> Answer<AccountKeys> {
             self.signed_in()?;
-            let row = AccountTable::with_service(KEY_ROOTS).get_index_pk().get(&account);
+            let row = AccountTable::with_service(KEY_ROOTS)
+                .get_index_pk()
+                .get(&account);
             Ok(match row {
                 Some(row) => AccountKeys {
                     account,
@@ -203,7 +205,10 @@ mod service {
                     version: row.version,
                     suite: row.suite as u32,
                     first_contact: psio::hex::to_hex_lower(&row.first_contact),
-                    statement: row.statement.as_deref().map_or(String::new(), psio::hex::to_hex_lower),
+                    statement: row
+                        .statement
+                        .as_deref()
+                        .map_or(String::new(), psio::hex::to_hex_lower),
                 },
                 None => AccountKeys {
                     account,
@@ -218,7 +223,11 @@ mod service {
 
         /// What to seal to, in `app`, for each of up to 64 accounts, in
         /// the order asked.
-        fn keysOf(&self, accounts: Vec<AccountNumber>, app: AccountNumber) -> Answer<Vec<KeyEntry>> {
+        fn keysOf(
+            &self,
+            accounts: Vec<AccountNumber>,
+            app: AccountNumber,
+        ) -> Answer<Vec<KeyEntry>> {
             self.signed_in()?;
             if accounts.len() > MAX_ACCOUNTS {
                 return Err("at most 64 accounts".to_string());
@@ -240,8 +249,9 @@ mod service {
                         state: state.to_string(),
                         kind: key.as_ref().map_or(0, |row| row.kind as u32),
                         key: key.map_or(String::new(), |row| psio::hex::to_hex_lower(&row.key)),
-                        first_contact: first
-                            .map_or(String::new(), |row| psio::hex::to_hex_lower(&row.first_contact)),
+                        first_contact: first.map_or(String::new(), |row| {
+                            psio::hex::to_hex_lower(&row.first_contact)
+                        }),
                     }
                 })
                 .collect())
@@ -252,7 +262,9 @@ mod service {
         /// offers to remove. Nobody is told another account's list (one
         /// account's key for one app is asked with `keysOf`). At most 256.
         fn myAppKeys(&self) -> Answer<Vec<OwnKey>> {
-            let Some(user) = self.user else { return Err(SIGN_IN.to_string()) };
+            let Some(user) = self.user else {
+                return Err(SIGN_IN.to_string());
+            };
             let table = AppKeyTable::with_service(KEY_ROOTS);
             Ok(table
                 .get_index_pk()
