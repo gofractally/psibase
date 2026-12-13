@@ -1,27 +1,35 @@
 // The view's own sheets: where to copy or move to, one file's state, and asking a host for more space.
 // (The sheet that asks whether Files may contact an outside host is NOT here: it is Home's, drawn by the dock.)
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Globe, Laptop, Lock, LockOpen, Server } from "lucide-react";
+import { Check, Globe, Laptop, Lock, LockOpen, Server, Users } from "lucide-react";
 import { useState } from "react";
 
-import { type FileRow, type Location, data } from "@/data";
+import { type FileRow, type Location, type NetworkTrust, type ReadLevel, data } from "@/data";
 
 import { cn } from "@shared/lib/utils";
 import { Button } from "@shared/shadcn/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@shared/shadcn/ui/dialog";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
 
-import { destination, room, size, usable, why } from "./words";
+import { canSeal, destination, room, secrecy, served, servedWords, size, usable, why } from "./words";
 
 const tall = "narrow:h-11 narrow:px-4";
+
+/** Who runs the network's nodes; until it is known, the careful reading (a closed set, number unknown). */
+export const useTrust = (): NetworkTrust => useQuery({ queryKey: ["network-trust"], queryFn: () => data.networkTrust() }).data ?? { openToMirror: false };
 
 export const PlaceIcon = ({ kind, className }: { kind: Location["kind"]; className?: string }) => {
     const Icon = kind === "device" ? Laptop : kind === "network" ? Globe : Server;
     return kind === "ipfs" ? <span className={cn("grid place-items-center font-mono font-bold", className)}>#</span> : <Icon className={className} />;
 };
 
-/** Copy to… / Move to…: the other places, each with what sending there means. */
-export const SendSheet = ({ how, from, names, bytes, places, send, shut }: { how: "copy" | "move"; from: Location; names: string[]; bytes: number; places: Location[]; send: (to: Location) => void; shut: () => void }) => (
+/** Copy to… / Move to…: the other places, each with what sending there means, and whether the copy is sealed. */
+export const SendSheet = ({ sealFirst, how, from, names, bytes, places, send, shut }: { sealFirst: boolean; how: "copy" | "move"; from: Location; names: string[]; bytes: number; places: Location[]; send: (to: Location, sealed: boolean) => void; shut: () => void }) => {
+    const trust = useTrust();
+    const [sealed, setSealed] = useState(sealFirst);
+    const copy = { read: "listed" as const, readers: 0, sealed };
+    const network = places.find((l) => l.kind === "network");
+    return (
     <Dialog open onOpenChange={(now) => !now && shut()}>
         <DialogContent>
             <DialogHeader>
@@ -43,20 +51,39 @@ export const SendSheet = ({ how, from, names, bytes, places, send, shut }: { how
                             <button
                                 key={l.id}
                                 disabled={!usable(l) && l.state !== "needs-approval"}
-                                onClick={() => send(l)}
+                                onClick={() => send(l, sealed)}
                                 className="hover:bg-muted flex min-h-11 items-center gap-3 rounded-xl border p-3 text-left disabled:opacity-50 disabled:hover:bg-transparent"
                             >
                                 <PlaceIcon kind={l.kind} className="size-5 flex-none" />
                                 <span className="min-w-0 flex-1">
                                     <b className="block">{l.title}</b>
                                     <span className={cn("block text-sm", full ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground")}>
-                                        {full ? `Only ${size(room(l))} of room left: you will be asked about more space` : destination(l)}
+                                        {full ? `Only ${size(room(l))} of room left: you will be asked about more space` : destination(l, sealed)}
                                     </span>
                                 </span>
                                 {l.ms !== null && <span className="text-muted-foreground text-sm whitespace-nowrap">{l.ms} ms</span>}
                             </button>
                         );
                     })}
+            </div>
+            <div className="grid gap-1 text-sm">
+                <label className="flex min-h-9 items-center gap-2 font-medium narrow:min-h-11">
+                    <input type="checkbox" className="size-4.5 rounded" checked={sealed} onChange={(e) => setSealed(e.target.checked)} /> Seal the copy
+                </label>
+                {sealed ? (
+                    <p className="text-muted-foreground">Encrypted on this device before it leaves. Only you can open it: not the host, and not the people who run the network's nodes. The copy is served only to you.</p>
+                ) : (
+                    <>
+                        {network && (
+                            <p className="text-muted-foreground">
+                                <b className="font-medium">On {network.title}.</b> {secrecy(copy, network, trust)}
+                            </p>
+                        )}
+                        <p className="text-muted-foreground">
+                            <b className="font-medium">At a host.</b> Not encrypted. The host could read it; its software serves it only to you. Seal it to keep it private.
+                        </p>
+                    </>
+                )}
             </div>
             <DialogFooter>
                 <Button variant="ghost" size="lg" className={tall} onClick={shut}>
@@ -65,10 +92,22 @@ export const SendSheet = ({ how, from, names, bytes, places, send, shut }: { how
             </DialogFooter>
         </DialogContent>
     </Dialog>
-);
+    );
+};
 
-/** One file: whether it is sealed, whether anybody can read it, and every place that keeps it. */
+/** One file: who it is served to, who could read it anyway, and every place that keeps it. */
 export const FileSheet = ({ file, at, places, shut, act }: { file: FileRow; at: Location; places: Location[]; shut: () => void; act: (what: "copy" | "move" | "delete") => void }) => {
+    const client = useQueryClient();
+    const trust = useTrust();
+    const done = { onSuccess: () => client.invalidateQueries({ queryKey: ["files"] }) };
+    const seal = useMutation({ mutationFn: () => data.seal(at.id, [file.name]), ...done });
+    const read = useMutation({ mutationFn: (level: ReadLevel) => data.setRead(at.id, [file.name], level), ...done });
+    const failed = seal.error ?? read.error;
+    const levels: [ReadLevel, string][] = [
+        ["listed", file.read === "listed" ? served(file) : "Only you"],
+        ["signed-in", "Anyone signed in"],
+        ["public", "Public"],
+    ];
     const everywhere = [at, ...places.filter((l) => file.alsoAt.includes(l.id))];
     return (
         <Dialog open onOpenChange={(now) => !now && shut()}>
@@ -80,28 +119,56 @@ export const FileSheet = ({ file, at, places, shut, act }: { file: FileRow; at: 
                     </DialogDescription>
                 </DialogHeader>
                 <dl className="grid gap-3">
-                    <div className="flex items-start gap-3">
-                        {file.sealed ? <Lock className="mt-0.5 size-5 flex-none text-emerald-600" /> : <LockOpen className="text-muted-foreground mt-0.5 size-5 flex-none" />}
-                        <div>
-                            <dt className="font-medium">{file.sealed ? "Sealed" : "Not sealed"}</dt>
-                            <dd className="text-muted-foreground text-sm">
-                                {file.sealed
-                                    ? `Sealed on your device before it left. ${at.title} keeps bytes it cannot read; only your keys open it.`
-                                    : at.kind === "device"
-                                      ? "It is on your own device, as it is."
-                                      : `${at.title} can read this file.`}
-                            </dd>
+                    {at.kind === "device" ? (
+                        <div className="flex items-start gap-3">
+                            <Laptop className="text-muted-foreground mt-0.5 size-5 flex-none" />
+                            <div>
+                                <dt className="font-medium">On this device</dt>
+                                <dd className="text-muted-foreground text-sm">{secrecy(file, at, trust)}</dd>
+                            </div>
                         </div>
-                    </div>
-                    <div className="flex items-start gap-3">
-                        <Globe className={cn("mt-0.5 size-5 flex-none", file.isPublic ? "text-amber-600" : "text-muted-foreground")} />
-                        <div>
-                            <dt className="font-medium">{file.isPublic ? "Public" : "Not public"}</dt>
-                            <dd className="text-muted-foreground text-sm">
-                                {file.isPublic ? "Anybody who has its address can read it here." : at.kind === "device" ? "Nobody else can reach this device's files." : "Only you can ask for it here."}
-                            </dd>
-                        </div>
-                    </div>
+                    ) : (
+                        <>
+                            <div className="flex items-start gap-3">
+                                <Users className="text-muted-foreground mt-0.5 size-5 flex-none" />
+                                <div className="min-w-0 flex-1">
+                                    <dt className="font-medium">Served to: {served(file)}</dt>
+                                    <dd className="text-muted-foreground text-sm">
+                                        {servedWords(file)}
+                                        <span role="group" aria-label="Who it is served to" className="mt-2 flex flex-wrap gap-2">
+                                            {levels.map(([level, label]) => (
+                                                <Button key={level} variant={file.read === level ? "secondary" : "outline"} size="lg" className={tall} aria-pressed={file.read === level} disabled={read.isPending || (file.sealed && level !== "listed")} onClick={() => file.read !== level && read.mutate(level)}>
+                                                    {label}
+                                                </Button>
+                                            ))}
+                                        </span>
+                                        {file.sealed && <span className="mt-2 block">A sealed file is served only to readers holding its key.</span>}
+                                    </dd>
+                                </div>
+                            </div>
+                            <div className="flex items-start gap-3">
+                                {file.sealed ? <Lock className="mt-0.5 size-5 flex-none text-emerald-600" /> : <LockOpen className="text-muted-foreground mt-0.5 size-5 flex-none" />}
+                                <div className="min-w-0 flex-1">
+                                    <dt className="font-medium">{file.sealed ? "Sealed" : "Not sealed"}</dt>
+                                    <dd className="text-muted-foreground text-sm">
+                                        {secrecy(file, at, trust)}
+                                        {canSeal(file, at) && (
+                                            <span className="mt-2 block">
+                                                <Button variant="outline" size="lg" className={tall} disabled={seal.isPending} onClick={() => seal.mutate()}>
+                                                    <Lock /> Seal
+                                                </Button>
+                                            </span>
+                                        )}
+                                    </dd>
+                                </div>
+                            </div>
+                            {failed && (
+                                <p role="alert" className="text-sm text-amber-700 dark:text-amber-400">
+                                    {why(failed)}
+                                </p>
+                            )}
+                        </>
+                    )}
                     <div>
                         <dt className="mb-1 font-medium">Where it is kept</dt>
                         <dd className="grid gap-1">

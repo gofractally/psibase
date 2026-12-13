@@ -2,6 +2,7 @@
 // Scenarios: typical · empty (nothing kept at any place) · no-hosts (the person has chosen no host) · quota-full
 // (the first host has no room left) · transfers (an upload, a paused move and a failed copy are under way) ·
 // host-down (Nordhost does not answer) · no-keys (the account has no vault keys) · slow · error.
+// open-mirror (anyone may run a mirror of the network; otherwise its nodes have 13 operators).
 // Where the page is open, for what "This device" says of keeping (typical: a tab of a browser that offers to
 // install) · safari-tab (a tab of Safari) · tab-no-prompt (a tab of a browser that offers nothing: Home’s how-to) ·
 // tab-has-app (a tab of a browser that has the app already) · persisted (a tab; the browser said it keeps what is
@@ -42,17 +43,26 @@ const places: Location[] = [
 ];
 
 type Kept = Omit<FileRow, "alsoAt">;
-const file = (name: string, size: number, cid: string, more: Partial<Kept> = {}): Kept => ({ name, size, cid, folder: false, sealed: false, isPublic: false, time: now - 86400000 * 3, ...more });
+const file = (name: string, size: number, cid: string, more: Partial<Kept> = {}): Kept => ({ name, size, cid, folder: false, sealed: false, read: "listed", readers: 0, time: now - 86400000 * 3, ...more });
 const kept: Record<string, Kept[]> = is("empty")
     ? {}
     : {
           device: [file("notes.md", 4200, "bafk…q2a"), file("holiday.mov", 380 * MB, "bafy…m7e"), file("scan-passport.pdf", 2.1 * MB, "bafk…x9c"), file("drafts", 0, "bafy…dr", { folder: true })],
-          network: [file("site", 0, "bafy…site", { folder: true, isPublic: true }), file("avatar.png", 96 * KB, "bafk…av1", { isPublic: true }), file("notes.md", 4200, "bafk…q2a", { isPublic: true })],
+          network: [
+              file("site", 0, "bafy…site", { folder: true, read: "public" }),
+              file("avatar.png", 96 * KB, "bafk…av1", { read: "public" }),
+              file("handbook.pdf", 1.2 * MB, "bafk…hb4", { read: "signed-in" }),
+              file("club-minutes.pdf", 310 * KB, "bafk…cm2", { readers: 3 }),
+              file("notes.md", 4200, "bafk…q2a"),
+              file("journal.md", 61 * KB, "bafk…jn8", { sealed: true }),
+          ],
           [PSIBER]: [
               file("holiday.mov", 380 * MB, "bafy…m7e", { sealed: true }),
               file("scan-passport.pdf", 2.1 * MB, "bafk…x9c", { sealed: true }),
               file("taxes-2026", 0, "bafy…tx", { folder: true, sealed: true }),
-              file("press-kit.zip", 18 * MB, "bafy…pk", { isPublic: true }),
+              file("press-kit.zip", 18 * MB, "bafy…pk", { read: "public" }),
+              file("handbook.pdf", 1.2 * MB, "bafk…hb4", { read: "signed-in" }),
+              file("club-minutes.pdf", 310 * KB, "bafk…cm2", { readers: 3 }),
               file("talk-slides.pdf", 6.4 * MB, "bafk…ts"),
           ],
           [NORD]: [file("holiday.mov", 380 * MB, "bafy…m7e", { sealed: true }), file("backups", 0, "bafy…bk", { folder: true, sealed: true })],
@@ -112,17 +122,16 @@ export const data: Data = {
         const total = files.reduce((sum, f) => sum + f.size, 0);
         room(location, total);
         return begin({ how: "upload", name: files.length === 1 ? files[0].name : `${files.length} files`, from: "", to: location, totalBytes: Math.max(total, MB) }, () => {
-            kept[location] = [...(kept[location] ?? []).filter((f) => !files.some((g) => g.name === f.name)), ...files.map((f) => file(f.name, f.size, `bafk…${f.name.slice(0, 3)}`, { sealed: of(location)?.kind === "host" && sealed, isPublic: location === "network", time: Date.now() }))];
+            kept[location] = [...(kept[location] ?? []).filter((f) => !files.some((g) => g.name === f.name)), ...files.map((f) => file(f.name, f.size, `bafk…${f.name.slice(0, 3)}`, { sealed: location !== "device" && sealed, time: Date.now() }))];
         });
     },
-    send: async (how, from, names, to) => {
+    send: async (how, from, names, to, { sealed }) => {
         await wait(150);
         const moving = (kept[from] ?? []).filter((f) => names.includes(f.name));
         const total = moving.reduce((sum, f) => sum + f.size, 0);
         room(to, total);
         return begin({ how, name: moving.length === 1 ? moving[0].name : `${moving.length} files`, from, to, totalBytes: Math.max(total, MB) }, () => {
-            const host = of(to)?.kind === "host";
-            kept[to] = [...(kept[to] ?? []).filter((f) => !names.includes(f.name)), ...moving.map((f) => ({ ...f, sealed: host, isPublic: to === "network", time: Date.now() }))];
+            kept[to] = [...(kept[to] ?? []).filter((f) => !names.includes(f.name)), ...moving.map((f) => ({ ...f, sealed: to !== "device" && sealed, read: "listed" as const, readers: 0, time: Date.now() }))];
             if (how === "move") kept[from] = (kept[from] ?? []).filter((f) => !names.includes(f.name));
         });
     },
@@ -174,6 +183,15 @@ export const data: Data = {
         if (yes) Object.assign(at, { state: "ok", seen: Date.now(), ms: 212 });
         return yes;
     },
+    seal: async (location, names) => {
+        await act("Nothing was sealed: the place did not answer.");
+        for (const f of kept[location] ?? []) if (names.includes(f.name)) f.sealed = true;
+    },
+    setRead: async (location, names, read) => {
+        await act("Nothing was changed: the place did not answer.");
+        for (const f of kept[location] ?? []) if (names.includes(f.name)) Object.assign(f, { read, readers: read === "listed" ? f.readers : 0 });
+    },
+    networkTrust: () => answer(() => (is("open-mirror") ? { openToMirror: true } : { openToMirror: false, nodes: 13 }), { sure: true }),
     keeping: () => answer(() => ({ where: installedNow || is("installed") ? ("installed" as const) : ("tab" as const), safari: !installedNow && is("safari-tab"), persisted: is("persisted") }), { sure: true }),
     install: async () => {
         const state = is("safari-tab", "tab-no-prompt") ? "howto" : is("tab-has-app", "installed") ? "installed" : "prompt";

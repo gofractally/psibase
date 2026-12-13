@@ -43,16 +43,38 @@ export type Location = {
     seen: number;
 };
 
+/**
+ * WHO A PLACE'S SOFTWARE SERVES A FILE TO: the file's read level, one of three. "public": anyone, signed in or not,
+ * and the owner pays for their reads. "signed-in": anyone signed in to the network. "listed": the readers the owner
+ * listed, and by default nobody but the owner. This is a rule the software keeps. It is not who COULD read the
+ * bytes: that is `sealed`.
+ */
+export type ReadLevel = "public" | "signed-in" | "listed";
+
+/**
+ * Who runs the nodes that hold the network's data, for the words about a file that is not sealed. `openToMirror`:
+ * anyone may run a mirror of this network, so what is not sealed may leak. Otherwise the nodes are run by a closed
+ * set of operators, `nodes` of them where the number is known.
+ */
+export type NetworkTrust = { openToMirror: boolean; nodes?: number };
+
 export type FileRow = {
     name: string;
     folder: boolean;
     size: number;
     /** The content id of the file's plain bytes: the same wherever the file is kept. */
     cid: string;
-    /** Kept so that the place itself cannot read it. */
+    /**
+     * Encrypted on the owner's device before it left: nobody but the readers holding the key can read it, not the
+     * host and not the people who run the network's nodes. Not sealed: whoever holds the bytes could read them,
+     * whatever `read` says. (In the first version a file at a host that is shared, "signed-in" or "listed" with
+     * readers, is kept not sealed: the host guards it.)
+     */
     sealed: boolean;
-    /** Anybody who knows the address can read it there. */
-    isPublic: boolean;
+    /** Who the place's software serves it to. At "This device" it is served to nobody: "listed", 0. */
+    read: ReadLevel;
+    /** For "listed": how many readers are listed besides the owner. 0: only the owner. */
+    readers: number;
     /** The ids of the OTHER locations that keep the same content. */
     alsoAt: string[];
     /** When it was put there (milliseconds). */
@@ -123,10 +145,19 @@ export interface Install {
 export interface Data {
     locations(): Promise<Location[]>;
     files(location: string): Promise<FileRow[]>;
-    /** Uploads files of this computer. `sealed` matters at a host only (the default there). Answers the transfer's id. */
+    /** Uploads files of this computer, served to the owner alone. `sealed`: sealed on this device first (the default; no meaning for "This device"). Answers the transfer's id. */
     upload(location: string, files: { name: string; size: number; file?: File }[], options: { sealed: boolean }): Promise<string>;
-    /** Copies or moves files of one location to another. Answers the transfer's id. */
-    send(how: "copy" | "move", from: string, names: string[], to: string): Promise<string>;
+    /**
+     * Copies or moves files of one location to another. The copy is the owner's alone ("listed", no readers);
+     * `sealed`: it is sealed on this device before it leaves (no meaning for "This device"). Answers the transfer's id.
+     */
+    send(how: "copy" | "move", from: string, names: string[], to: string, options: { sealed: boolean }): Promise<string>;
+    /** Seals files where they are kept: the copy there is replaced by one encrypted on this device. Only for a file served to the owner alone. */
+    seal(location: string, names: string[]): Promise<void>;
+    /** Changes who the place's software serves the files to. A sealed file stays "listed". */
+    setRead(location: string, names: string[], read: ReadLevel): Promise<void>;
+    /** Who runs the nodes that hold the network's data. */
+    networkTrust(): Promise<NetworkTrust>;
     /** Deletes here. Copies elsewhere stay. */
     remove(location: string, names: string[]): Promise<void>;
     transfers(): Promise<Transfer[]>;

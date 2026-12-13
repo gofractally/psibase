@@ -3,7 +3,7 @@
 // the dock the bar above is the dock's. On a desk the places are a list at the side; on a phone they are the
 // first screen and a place is the second. Everything shown comes through src/data.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, CircleAlert, File as FileIcon, Folder, Globe, Lock, Pause, Play, Plus, Upload, X } from "lucide-react";
+import { ArrowLeft, CircleAlert, File as FileIcon, Folder, Lock, LockOpen, Pause, Play, Plus, Upload, X } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { type FileRow, type Location, NoRoom, type Transfer, data } from "@/data";
@@ -13,8 +13,8 @@ import { Button } from "@shared/shadcn/ui/button";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
 
 import { go, useRoute } from "./route";
-import { FileSheet, PlaceIcon, SendSheet, SpaceSheet } from "./sheets";
-import { about, ago, room, size, usable, why } from "./words";
+import { FileSheet, PlaceIcon, SendSheet, SpaceSheet, useTrust } from "./sheets";
+import { about, ago, chip, networkWords, room, secrecy, size, usable, why } from "./words";
 
 const tall = "narrow:h-11 narrow:px-4";
 const warn = "text-amber-700 dark:text-amber-400";
@@ -238,19 +238,9 @@ const Row = ({ file, at, places, picked, pick, open, dim }: { file: FileRow; at:
         <button onClick={open} className="flex min-h-9 min-w-0 items-center gap-2 text-left">
             {file.folder ? <Folder className="text-muted-foreground size-5 flex-none" /> : <FileIcon className="text-muted-foreground size-5 flex-none" />}
             <span className="truncate">{file.name}</span>
-            {at.kind === "host" &&
-                (file.sealed ? (
-                    <span title="Sealed: the host keeps bytes it cannot read">
-                        <Lock className="size-4 flex-none text-emerald-600" aria-label="Sealed" />
-                    </span>
-                ) : (
-                    <span className={cn("flex-none rounded-full border border-amber-600/60 px-1.5 text-xs whitespace-nowrap", warn)} title="The host can read this file">
-                        not sealed
-                    </span>
-                ))}
-            {file.isPublic && (
-                <span className="text-muted-foreground flex flex-none items-center gap-1 rounded-full border px-1.5 text-xs" title="Anybody who has its address can read it here">
-                    <Globe className="size-3" /> public
+            {chip(file, at) && (
+                <span className="text-muted-foreground flex flex-none items-center gap-1 rounded-full border px-1.5 text-xs whitespace-nowrap">
+                    {file.sealed ? <Lock className="size-3 text-emerald-600" /> : <LockOpen className="size-3" />} {chip(file, at)}
                 </span>
             )}
         </button>
@@ -273,11 +263,12 @@ const Row = ({ file, at, places, picked, pick, open, dim }: { file: FileRow; at:
 );
 
 /** One place: how it stands, what is in it, and what can be done there. */
-const Pane = ({ at, places, sheet, pick: picked0, transfers }: { at: Location; places: Location[]; sheet: string | null; pick: string | null; transfers: Transfer[] }) => {
+const Pane = ({ at, places, sheet, pick: picked0, sealFirst, transfers }: { at: Location; places: Location[]; sheet: string | null; pick: string | null; /** Whether "Seal" starts ticked (it does, unless the address says `seal=0`). */ sealFirst: boolean; transfers: Transfer[] }) => {
     const client = useQueryClient();
     const files = useQuery({ queryKey: ["files", at.id], queryFn: () => data.files(at.id), enabled: at.kind !== "ipfs" && at.state !== "not-verified" && at.state !== "needs-approval" });
     const [picked, setPicked] = useState<Set<string>>(new Set(picked0 ? [picked0] : []));
-    const [seal, setSeal] = useState(true);
+    const [seal, setSeal] = useState(sealFirst);
+    const trust = useTrust();
     const [said, setSaid] = useState("");
     const input = useRef<HTMLInputElement>(null);
     const again = () => client.invalidateQueries({ queryKey: ["locations"] });
@@ -305,9 +296,9 @@ const Pane = ({ at, places, sheet, pick: picked0, transfers }: { at: Location; p
         const chosen = [...list].map((file) => ({ name: file.name, size: file.size, file }));
         void attempt(at, () => data.upload(at.id, chosen, { sealed: seal }));
     };
-    const send = (how: "copy" | "move", to: Location) => {
+    const send = (how: "copy" | "move", to: Location, sealed: boolean) => {
         shut();
-        void attempt(to, () => data.send(how, at.id, names, to.id));
+        void attempt(to, () => data.send(how, at.id, names, to.id, { sealed }));
     };
     const remove = useMutation({
         mutationFn: () => data.remove(at.id, names),
@@ -317,7 +308,7 @@ const Pane = ({ at, places, sheet, pick: picked0, transfers }: { at: Location; p
     const usage =
         at.kind === "network"
             ? `${size(at.usedBytes)} kept · ${at.price}`
-            : `${size(at.usedBytes)}${at.quotaBytes ? ` of ${size(at.quotaBytes)}` : ""} kept${at.price ? ` · ${at.price}` : ""}${at.kind === "host" ? " · sealed on this device before it leaves" : ""}`;
+            : `${size(at.usedBytes)}${at.quotaBytes ? ` of ${size(at.quotaBytes)}` : ""} kept${at.price ? ` · ${at.price}` : ""}`;
     const tight = at.kind === "host" && at.state === "ok" && room(at) < 100 * 2 ** 20;
     const open = files.data?.find((f) => f.name === picked0);
     return (
@@ -347,7 +338,7 @@ const Pane = ({ at, places, sheet, pick: picked0, transfers }: { at: Location; p
             ) : (
                 <>
                     {at.kind === "device" && <DeviceNote network={places.find((l) => l.kind === "network")?.title ?? "the network"} />}
-                    {at.kind === "network" && <Note>Everything kept on Psinet is readable by anybody, and every node keeps it. Copying a sealed file here opens it first, and you are asked before that happens.</Note>}
+                    {at.kind === "network" && <Note>{networkWords(at, trust)}</Note>}
                     {at.state === "unreachable" && (
                         <Note tone="warn">
                             <span className="min-w-0 flex-1 basis-64">
@@ -409,13 +400,13 @@ const Pane = ({ at, places, sheet, pick: picked0, transfers }: { at: Location; p
                         <Button variant="outline" size="lg" className={tall} disabled={!can || !names.length || remove.isPending} onClick={() => remove.mutate()}>
                             Delete
                         </Button>
-                        {at.kind === "host" && (
+                        {(at.kind === "host" || at.kind === "network") && (
                             <label className="text-muted-foreground ml-auto flex min-h-9 items-center gap-2 text-sm narrow:ml-0 narrow:min-h-11 narrow:w-full">
                                 <input type="checkbox" className="size-4.5 rounded" checked={seal} onChange={(e) => setSeal(e.target.checked)} /> Seal what I upload
-                                {!seal && <span className={warn}>· {at.title} will be able to read it</span>}
                             </label>
                         )}
                     </div>
+                    {(at.kind === "host" || at.kind === "network") && !seal && <p className="text-muted-foreground px-5 pb-2 text-sm narrow:px-4">What you upload now: {secrecy({ read: "listed", readers: 0, sealed: false }, at, trust)}</p>}
                     {said && (
                         <p role="status" className={cn("px-5 pb-2 text-sm narrow:px-4", warn)}>
                             {said}
@@ -452,7 +443,7 @@ const Pane = ({ at, places, sheet, pick: picked0, transfers }: { at: Location; p
                 </>
             )}
             <Transfers transfers={transfers} places={places} />
-            {(sheet === "copy" || sheet === "move") && names.length > 0 && <SendSheet how={sheet} from={at} names={names} bytes={bytes} places={places} send={(to) => send(sheet, to)} shut={shut} />}
+            {(sheet === "copy" || sheet === "move") && names.length > 0 && <SendSheet sealFirst={sealFirst} how={sheet} from={at} names={names} bytes={bytes} places={places} send={(to, sealed) => send(sheet, to, sealed)} shut={shut} />}
             {sheet === "file" && open && (
                 <FileSheet file={open} at={at} places={places} shut={shut} act={(what) => (what === "delete" ? (shut(), remove.mutate()) : go(`${here}?sheet=${what}`))} />
             )}
@@ -488,7 +479,7 @@ export const Locations = () => {
                 <Places places={places} at={at.id} opened={!!asked} />
             </nav>
             <div className={cn("flex min-w-0 flex-1", !asked && "narrow:hidden")}>
-                <Pane key={at.id} at={at} places={places} sheet={route.asked.get("sheet")} pick={route.asked.get("pick")} transfers={transfers} />
+                <Pane key={at.id} at={at} places={places} sheet={route.asked.get("sheet")} pick={route.asked.get("pick")} sealFirst={route.asked.get("seal") !== "0"} transfers={transfers} />
             </div>
         </div>
     );
