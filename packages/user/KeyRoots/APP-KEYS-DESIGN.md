@@ -799,6 +799,12 @@ ACCEPTED BY THE REVIEW AND BUILT (`host/publications.ts`), with its guards:
   the one after carries it again. IF THAT ONE IS REFUSED BY THE CHAIN TOO, the row is kept off for a day (the
   `failed` mark): two in a row means the suffix may be the cause, and a person's transactions must not fail
   every other time. A refusal before anything was pushed counts for nothing.
+- THE EDGE OF FUEL. There is NO estimate of a transaction's cost to ask for anywhere in the platform (the
+  resource service quotes storage, not a transaction), so "estimate with the suffix" cannot be built as said.
+  BUILT INSTEAD, from the network's own two figures: where NO REFILL rides the transaction (the broker's fuel
+  prefix) and the account's fuel is under A FIFTH of what a new account starts with, nothing is added and the
+  rows wait; what cannot be read is not short. One query of the resource service, only when something would
+  be added. Beyond that, the guard above bounds the cost at one refused transaction.
 - NOTHING IS READ AFTER THE RECEIPT. The read BEFORE each append compares the row's key with the vault's and
   marks `other` there, so a create-only action is never sent over a different key in silence. THE CASE THIS
   LOSES: another device's key lands between that read and the block; the action then did nothing, no mark was

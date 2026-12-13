@@ -52,7 +52,7 @@ import type { VouchStore } from "./vouches";
 import { ALLOWING_MEANS, NOT_ALLOWED, type OutsideRequest, type OutsideResponse, allowanceText, requestFault } from "./outside";
 import type { OutsideStore } from "./outside-store";
 import { type AppKeyRequest, type AppKeySaid, appKeyAnswer, appKeyRequest, ownKeysOf } from "./app-keys";
-import { type PublishKind, Publications } from "./publications";
+import { type PublishKind, Publications, fuelOf, fuelQuery } from "./publications";
 import type { SubscribedStore } from "./subscribed";
 import { compilePlugin, startPlugin } from "./wasm-module";
 
@@ -400,6 +400,7 @@ export class ClientHost {
             query: async (service, text, atLeast) => new TextDecoder().decode(await deps.query(service, GRAPHQL, new TextEncoder().encode(text), Math.max(this.anyFloor(), atLeast ?? 0))),
             tables: deps.tables,
             now: () => deps.now(),
+            fuel: async () => fuelOf(new TextDecoder().decode(await deps.query(FUEL_APP, GRAPHQL, new TextEncoder().encode(fuelQuery(deps.user)), this.anyFloor()))),
             other: (app) => deps.log(`key-roots holds a key for ${app || "the account"} that this device's passkey does not make`),
             log: (line) => deps.log(line),
         }));
@@ -902,7 +903,7 @@ export class ClientHost {
                 return void settle(
                     // The floor holds for a WRITE as for a read: not sent while the node's head is below it.
                     this.reachedFloor()
-                        .then(() => publications.suffix(channel.app, actions.length, !isTerminal(channel) && !call.confirm, channel))
+                        .then(() => publications.suffix(channel.app, actions.length, !isTerminal(channel) && !call.confirm, channel, (call.fuel ?? 0) > 0))
                         .then((suffix) => {
                             added = suffix;
                             actions.push(...suffix.actions.map((a) => ({ ...a, data: Uint8Array.from(a.data) })));

@@ -52,6 +52,24 @@ export const MAX_ACTIONS = 64;
 export const MARK_FOR_MS = 24 * 60 * 60 * 1000;
 /** How long the directory is left alone after it could not be read (an older service, a node that did not answer). */
 export const UNREAD_FOR_MS = 60 * 1000;
+/** Fuel is short for a publication under one part in this many of a new account's fuel. */
+export const FUEL_SHORT_UNDER = 5n;
+/** The resource service's query for the two figures, and what its answer says (amounts as the service writes them: digits, perhaps with a point). */
+export const fuelQuery = (user: string) => `query { userResources(account: ${JSON.stringify(user)}) { balance } newAccountFuel }`;
+export const fuelOf = (answer: string): { balance: bigint; least: bigint } | undefined => {
+    try {
+        const data = (JSON.parse(answer) as { data?: { userResources?: { balance?: unknown } | null; newAccountFuel?: unknown } }).data;
+        const units = (value: unknown) => (typeof value === "string" || typeof value === "number" ? String(value) : "");
+        const [balance, least] = [units(data?.userResources?.balance), units(data?.newAccountFuel)];
+        // (Both in the token's own precision, or neither is used: a point in one and not the other is not compared.)
+        const shape = /^\d{1,30}(?:\.(\d{1,18}))?$/;
+        const [b, l] = [shape.exec(balance), shape.exec(least)];
+        if (!b || !l || (b[1]?.length ?? 0) !== (l[1]?.length ?? 0)) return undefined;
+        return { balance: BigInt(balance.replace(".", "")), least: BigInt(least.replace(".", "")) };
+    } catch {
+        return undefined;
+    }
+};
 /** The host's table for the marks (under the app `key-roots`), and the key of the account's own row in it. */
 export const MARKS_TABLE = "published";
 export const ACCOUNT_MARK = "";
@@ -125,6 +143,12 @@ export type PublicationDeps<Page> = {
     /** The host's tables (./tables.ts): only `key-roots`' `MARKS_TABLE` is touched. */
     tables: { get(app: string, table: string, key: string): Promise<string | null>; apply(app: string, writes: { table: string; key: string; value: string | null; check: boolean; expect: string | null }[]): Promise<unknown> };
     now(): number;
+    /**
+     * THE USER'S FUEL NOW and the fuel a new account of the network starts with (the resource service's own two
+     * figures, in the same unit), or undefined where they cannot be read (a network that does not bill, a node
+     * that did not answer). None: this host does not look.
+     */
+    fuel?(): Promise<{ balance: bigint; least: bigint } | undefined>;
     /** The directory holds a key for the user (in `app`; "": the account's own) that this device's passkey does not make. */
     other?(app: string): void;
     log?(line: string): void;
@@ -272,8 +296,13 @@ export class Publications<Page = unknown> {
      * What to add to a transaction of `app`'s page that has `count` actions: nothing, or `publishAccount` and/or
      * `publishAppKey`. NEVER REJECTS, and whatever cannot be learned adds nothing: the user's transaction goes as
      * it was. `allowed`: false where a publication is refused (the terminal page; a transaction to be confirmed).
+     * `refilled`: the transaction carries a refill of the user's fuel (the broker's fuel prefix).
+     *
+     * AT THE EDGE OF FUEL NOTHING IS ADDED (`short`): a publication must not be what makes the person's transaction
+     * run out. There is no estimate of a transaction's cost to ask for, so the rule is the network's own figures:
+     * where no refill rides and the user's fuel is under a fifth of what a new account starts with, the rows wait.
      */
-    async suffix(app: string, count: number, allowed: boolean, page?: Page): Promise<Suffix> {
+    async suffix(app: string, count: number, allowed: boolean, page?: Page, refilled = false): Promise<Suffix> {
         try {
             if (!allowed || !this.deps.user || !this.deps.appKeys || app === KEY_ROOTS_APP || accountNumber(app) === undefined) return NOTHING;
             const kind = this.pending.get(app);
@@ -303,6 +332,7 @@ export class Publications<Page = unknown> {
             while (count + actions.length > MAX_ACTIONS) actions.shift();
             const kept = (method: string) => actions.some((a) => a.method === method);
             if (actions.length === 0) return NOTHING;
+            if (!refilled && (await this.short())) return this.deps.log?.("publication: waits, the account's fuel is low"), NOTHING;
             // (The reads above yield, and another transaction may have taken a row meanwhile: tested again, and
             // taken, with no await between.)
             const [account2, key2] = [kept(PUBLISH_ACCOUNT) && !this.flying.has(ACCOUNT_MARK), kept(PUBLISH_APP_KEY) && !this.flying.has(app)];
@@ -331,6 +361,16 @@ export class Publications<Page = unknown> {
         if (added.app !== undefined) {
             this.refused.delete(markKey(added.app));
             this.pending.delete(added.app);
+        }
+    }
+
+    /** Whether the user's fuel is known to be under a fifth of a new account's. What cannot be read is not short. */
+    private async short(): Promise<boolean> {
+        try {
+            const fuel = await this.deps.fuel?.();
+            return fuel !== undefined && fuel.least > 0n && fuel.balance * FUEL_SHORT_UNDER < fuel.least;
+        } catch {
+            return false;
         }
     }
 

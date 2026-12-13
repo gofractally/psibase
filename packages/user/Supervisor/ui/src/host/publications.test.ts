@@ -24,10 +24,11 @@ const made = (options: { vault?: "none" | string; passkey?: string } = {}) => {
     const passkey = options.passkey ?? "this";
     /** The directory's rows for alice: the chain. */
     const chain = { firstContact: "", keys: new Map<string, Row>(), answers: true, block: 100 };
-    const world = { now: 1_000_000, vault: options.vault as string | undefined, submitFails: undefined as string | undefined, applies: true };
+    const world = { now: 1_000_000, vault: options.vault as string | undefined, submitFails: undefined as string | undefined, applies: true, fuel: undefined as { balance: string; least: string } | undefined };
     const submitted: SubmitRequest[] = [];
     const answers: { id: number; method: string; json: string }[] = [];
     const queries: { query: string; atLeast: number }[] = [];
+    const fuelAsked: string[] = [];
     const vaultAsked: { op: string; page?: Channel }[] = [];
     const logged: string[] = [];
     const rows = new Map<string, string>();
@@ -73,6 +74,12 @@ const made = (options: { vault?: "none" | string; passkey?: string } = {}) => {
         },
         query: async (service: string, _type: string, body: Uint8Array, atLeast?: number) => {
             const query = new TextDecoder().decode(body);
+            // (The resource service's two figures, where this world has them: asked only when something would be added.)
+            if (service === "vserver") {
+                fuelAsked.push(query);
+                if (!world.fuel) throw new Error("refused: the node refused the query (400)");
+                return new TextEncoder().encode(JSON.stringify({ data: { userResources: { balance: world.fuel.balance }, newAccountFuel: world.fuel.least } }));
+            }
             queries.push({ query, atLeast: atLeast ?? 0 });
             if (service !== "key-roots" || !chain.answers) throw new Error("refused: the node refused the query (400)");
             const app = /app: "([^"]+)"/.exec(query)![1];
@@ -121,7 +128,7 @@ const made = (options: { vault?: "none" | string; passkey?: string } = {}) => {
         inner.hostCall({ id, from: app, app, origin, root: 0, notification: false, confirm: false, method: "app_publish", json: JSON.stringify({ kind }) } as HostCall);
         return (await answerOf(id))?.value;
     };
-    return { chain, world, submitted, queries, vaultAsked, logged, rows, submit, publish, passkey };
+    return { chain, world, submitted, queries, fuelAsked, vaultAsked, logged, rows, submit, publish, passkey };
 };
 const accountAction = (passkey = "this") => ({ service: "key-roots", method: "publishAccount", data: packPublishAccount(bytesOf(firstOf(passkey))) });
 const keyAction = (app: string, kind: 1 | 2 = KEY_PLAIN, passkey = "this") => ({ service: "key-roots", method: "publishAppKey", data: packPublishAppKey(accountNumber(app)!, kind, bytesOf(kind === KEY_PLAIN ? plainOf(passkey, app) : extendedOf(passkey, app))) });
@@ -412,6 +419,42 @@ describe("the transaction that carried a publication DOES NOT APPLY", () => {
         h.world.submitFails = "chain: refused";
         await h.submit("shop");
         expect(h.submitted.length).toBe(1);
+    });
+});
+
+describe("AT THE EDGE OF FUEL the publication waits: it is never what makes the person's transaction run out", () => {
+    it("fuel under a fifth of a new account's and no refill riding: nothing is added and the transaction goes as it was; with fuel again, it rides", async () => {
+        const h = made();
+        await h.publish("shop", KEY_PLAIN);
+        h.world.fuel = { balance: "19.9999", least: "100.0000" };
+        const low = await h.submit("shop");
+        expect([low.answer?.method, low.methods]).toEqual(["ok", ["shop.act"]]);
+        expect(h.logged.some((l) => l.includes("the account's fuel is low"))).toBe(true);
+        expect(await h.publish("shop", KEY_PLAIN)).toBe(PENDING);
+        h.world.fuel = { balance: "20.0000", least: "100.0000" };
+        expect((await h.submit("shop")).suffix).toEqual([accountAction(), keyAction("shop")]);
+    });
+    it("a refill rides the transaction (the broker's fuel prefix): the rows ride too, and the fuel is not asked about", async () => {
+        const h = made();
+        h.world.fuel = { balance: "0.0001", least: "100.0000" };
+        const asked = h.fuelAsked.length;
+        // (The prefix itself is the fuel app's and is checked elsewhere: here only the host's count of it matters, and the check refuses this made-up one.)
+        const sent = await h.submit("shop", 1, { fuel: 2 } as Partial<HostCall>);
+        expect(h.fuelAsked.length).toBe(asked);
+        expect(h.logged.some((l) => l.includes("publishAccount added to this transaction of shop"))).toBe(true);
+        expect(sent.answer?.method).toBe("error");
+    });
+    it("what cannot be read is not short (a network that does not bill, a node that does not answer, figures of two shapes): the rows ride; and nothing is asked where nothing would be added", async () => {
+        for (const fuel of [undefined, { balance: "5", least: "100.0000" }, { balance: "x", least: "100" }, { balance: "1", least: "0" }]) {
+            const h = made();
+            h.world.fuel = fuel;
+            expect((await h.submit("shop")).suffix).toEqual([accountAction()]);
+            const asked = h.fuelAsked.length;
+            expect(asked).toBe(1);
+            await h.submit("shop");
+            await h.submit("shop");
+            expect(h.fuelAsked.length).toBe(asked);
+        }
     });
 });
 
