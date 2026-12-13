@@ -394,14 +394,24 @@ pub fn seal_to(app_key: &[u8; 33], scope: &Scope, context: &[u8], plaintext: &[u
 }
 
 /// The two parts of what [`seal_to`] made: the one-time key (what a vault
-/// is asked to decapsulate) and the box.
+/// is asked to decapsulate) and the box. `Err(InvalidKey)` where the
+/// one-time key is not a point of the curve: a vault refuses a whole call
+/// for one such item, so whoever gathers items for it (boxes strangers
+/// sent) leaves that one out here.
 pub fn split_sealed(sealed: &[u8]) -> Result<([u8; 33], &[u8])> {
     if sealed.len() < SEAL_OVERHEAD {
         return Err(Error::InvalidInput);
     }
     let mut eph = [0u8; 33];
     eph.copy_from_slice(&sealed[..33]);
+    point(&eph)?;
     Ok((eph, &sealed[33..]))
+}
+
+/// SHA-256, for the digest [`sign_for`] and [`verify_for`] take.
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    Sha256::digest(bytes).into()
 }
 
 /// What is signed for `digest` under an app's key: bound to the network,

@@ -301,3 +301,22 @@ fn a_wrong_label_app_account_or_network_neither_opens_nor_verifies() {
     other[32..].copy_from_slice(&high);
     assert!(!verify_for(&sign_key, &scope, b"note/1", &digest, &other));
 }
+
+/// What is gathered for one call of a vault is checked first: a one-time
+/// key that is not a point of the curve is refused where the box is split,
+/// so one stranger's bad box does not refuse everybody's.
+#[test]
+fn a_box_whose_one_time_key_is_not_a_point_is_not_split() {
+    use psibase_app_keys::{split_sealed, Error, SEAL_OVERHEAD};
+    let mut sealed = vec![0u8; SEAL_OVERHEAD + 3];
+    // 02 || x = 5: no point of secp256k1 has that x (5^3 + 7 = 132 is not a square mod p).
+    sealed[0] = 2;
+    sealed[32] = 5;
+    assert_eq!(split_sealed(&sealed).err(), Some(Error::InvalidKey));
+    // The generator's x: a point.
+    let g = [0x79, 0xBE, 0x66, 0x7E, 0xF9, 0xDC, 0xBB, 0xAC, 0x55, 0xA0, 0x62, 0x95, 0xCE, 0x87, 0x0B, 0x07, 0x02, 0x9B, 0xFC, 0xDB, 0x2D, 0xCE, 0x28, 0xD9, 0x59, 0xF2, 0x81, 0x5B, 0x16, 0xF8, 0x17, 0x98];
+    sealed[1..33].copy_from_slice(&g);
+    assert!(split_sealed(&sealed).is_ok());
+    assert_eq!(split_sealed(&sealed[..SEAL_OVERHEAD - 1]).err(), Some(Error::InvalidInput));
+    assert_eq!(psibase_app_keys::sha256(b"abc")[..4], [0xba, 0x78, 0x16, 0xbf]);
+}

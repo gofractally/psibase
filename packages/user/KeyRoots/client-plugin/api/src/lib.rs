@@ -8,8 +8,11 @@
 //! let sealed = keys.seal(context, &plaintext, &ephemeral)?;   // to the peer's key IN THIS APP; by anybody
 //! keys.verify(context, &digest, &signature)           // the peer's signature in this app
 //! // and for the signed-in account's own side, the host (the vault does it; no key is ever handed out):
-//! host::vault_decap(context, [eph…]) -> [secret…]     then psibase_app_keys::box_open(secret, context, box)
-//! host::vault_sign(context, [digest…]) -> [signature…]
+//! let (eph, boxed) = keys::split_sealed(&sealed)?;    // Err: not a box (leave it out of the batch)
+//! host::app_decap(expected, [DecapItem { eph, context }…]) -> [secret…]   then open_box(&secret, context, boxed)
+//! host::app_sign(expected, [SignItem { digest, context }…]) -> [signature…]
+//! // `expected`: the account's own key in this app from its own entry (`keys.enc` / `keys.sig`), so that a
+//! // device whose passkey is not the roots' answers `other-passkey` instead of secrets that open nothing.
 //! ```
 //!
 //! `context` is the app's label for what is sealed or signed: its message
@@ -154,6 +157,14 @@ impl AppKeys {
     pub fn verify(&self, context: &[u8], digest: &[u8; 32], signature: &[u8]) -> bool {
         keys::verify_for(&self.sig, &self.scope, context, digest, signature)
     }
+}
+
+/// What a box holds, opened with the secret the host's `app_decap` gave
+/// for its one-time key. `None`: it is not a box for this key, app,
+/// account and context (or the secret is not one).
+pub fn open_box(secret: &[u8], context: &[u8], boxed: &[u8]) -> Option<Vec<u8>> {
+    let secret: [u8; 32] = secret.try_into().ok()?;
+    keys::box_open(&secret, context, boxed).ok()
 }
 
 /// A network's id from its hex (`host::chain()`).
