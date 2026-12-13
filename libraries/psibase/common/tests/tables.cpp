@@ -234,11 +234,6 @@ namespace psibase::raw
       std::size_t   rows = 0;
       for (auto pos : range)
       {
-         if (rows == maxRows)
-         {
-            more = true;
-            break;
-         }
          auto copied = std::min<std::uint32_t>(pos->second.size(), maxValue);
          auto with   = size + 4 + 2 + static_cast<std::uint32_t>(pos->first.size() - prefix.size()) +
                        (maxValue != 0 ? 4 + copied : 0);
@@ -250,6 +245,13 @@ namespace psibase::raw
          }
          size = with;
          ++rows;
+         // Stopped by maxRows: true without looking further
+         // (doc/consensus/host-api.md, section 2)
+         if (rows == maxRows)
+         {
+            more = true;
+            break;
+         }
       }
       range.resize(rows);
       // The packed ScanResult (doc/consensus/host-api-vectors/scan-result.json)
@@ -415,6 +417,45 @@ TEST_CASE("tables: a value is read by a key that is still in the answer buffer",
    CHECK(!psibase::internal::inAnswerRoom(key.data()));
    CHECK(psibase::kvGetRaw(db, key) == value);
    CHECK(!psibase::kvGetRaw(db, std::span<const char>{"kez", 3}).has_value());
+   store.clear();
+}
+
+// The row limit's `more` (doc/consensus/host-api.md, section 2): true
+// whenever maxRows stopped the scan, without looking further. A range of
+// exactly maxRows rows says there is more, and the next call returns no row.
+TEST_CASE("tables: a scan of exactly the rows asked for says there is more", "[tables]")
+{
+   store.clear();
+   const psibase::KvHandle db{0};
+   for (char key : {'a', 'b', 'c'})
+      psibase::raw::kvPut(db, &key, 1, &key, 1, 0);
+   char room[256];
+   auto scan = [&](std::string_view lower, std::uint32_t flags, std::uint32_t maxRows)
+   {
+      auto size = psibase::raw::kvScan(db, lower.data(), lower.size(), nullptr, 0, flags, room,
+                                       sizeof(room), maxRows, 16);
+      return psibase::ScanResultView{std::span<const char>{room, static_cast<std::size_t>(size)}};
+   };
+   // Fewer rows than asked for: the range is done
+   auto all = scan("", 0, 4);
+   CHECK(all.size() == 3);
+   CHECK(!all.more());
+   // Exactly the rows asked for: stopped by maxRows
+   auto three = scan("", 0, 3);
+   CHECK(three.size() == 3);
+   CHECK(three.more());
+   CHECK(three.need() == 0);
+   // ... and the next call, from after the last key, returns no row
+   auto after = scan("c", 2, 3);
+   CHECK(after.empty());
+   CHECK(!after.more());
+   // One row asked for of three, and of the last one
+   auto one = scan("", 0, 1);
+   CHECK(one.size() == 1);
+   CHECK(one.more());
+   auto last = scan("c", 0, 1);
+   CHECK(last.size() == 1);
+   CHECK(last.more());
    store.clear();
 }
 #endif

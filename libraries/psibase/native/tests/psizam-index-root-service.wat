@@ -6,7 +6,9 @@
   (memory (export "memory") 1)
   (global $count (mut i32) (i32.const 0))
   (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
+  ;; What the node places for an entry (it is not read)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 4096))
+  (func (export "called") (param i64 i64 i64 i32 i32)
     (global.set $count (i32.add (global.get $count) (i32.const 1)))
     (if (i32.ge_u (global.get $count) (i32.const 2))
       (then

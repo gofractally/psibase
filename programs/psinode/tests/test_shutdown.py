@@ -188,11 +188,12 @@ class TestBlockCannotStart(TestShutdown):
         pushed = time.time()
         # Break the chain: replace transact with code that cannot process a
         # transaction. Code is checked when it is stored and must export
-        # start: (i64) -> () and called: (i64, i64) -> (), so this is the
+        # start: (i64) -> () and called: (i64, i64, i64, i32, i32) -> ()
+        # (doc/consensus/host-api.json), so this is the
         # smallest thing that is admitted and still fails whenever the node
         # calls it: both functions are a single `unreachable`.
         broken = (bytes.fromhex('0061736d01000000')
-                  + bytes.fromhex('010a0260017e0060027e7e00')  # the two function types
+                  + bytes.fromhex('010d0260017e0060057e7e7e7f7f00')  # the two function types
                   + bytes.fromhex('0303020001')                # two functions
                   + bytes.fromhex('07120205') + b'start' + bytes.fromhex('000006') + b'called' + bytes.fromhex('0001')
                   + bytes.fromhex('0a09020300000b0300000b'))   # each body: unreachable

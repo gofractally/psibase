@@ -182,7 +182,8 @@ void AutoCloseSocket::onLock(CloseLock&&)
 
 void SocketAutoCloseSet::close(Writer&                           writer,
                                Sockets&                          parent,
-                               const std::optional<std::string>& message)
+                               const std::optional<std::string>& message,
+                               const std::string*                refusal)
 {
    std::vector<std::shared_ptr<AutoCloseSocket>> toClose;
    {
@@ -204,7 +205,10 @@ void SocketAutoCloseSet::close(Writer&                           writer,
    }
    for (const auto& socket : toClose)
    {
-      socket->onClose(message);
+      if (refusal)
+         socket->onServeFailed(message, *refusal);
+      else
+         socket->onClose(message);
    }
    sockets.clear();
 }
