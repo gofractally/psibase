@@ -20,6 +20,8 @@ export type Mail = {
     run: (work: Promise<unknown>, done?: string) => Promise<boolean>;
     /** This page is the top of its tab (not in the app's frame). */
     ownTab: boolean;
+    /** Goes to Files, where the person changes what ChainMail may keep there ("Apps"). */
+    openFiles: () => void;
 };
 
 export const MailContext = createContext<Mail | null>(null);

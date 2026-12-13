@@ -26,9 +26,14 @@ const step = async (what, fn) => {
     try {
         return say(true, what, (await fn()) ?? "");
     } catch (e) {
+        // (What each device showed when it went wrong.)
+        fails += 1;
+        for (const d of devices) await d.page.screenshot({ path: path.join(SHOTS, `failed-${fails}-${d.label}.png`) }).catch(() => {});
         return say(false, what, e.message.split("\n")[0].slice(0, 600));
     }
 };
+let fails = 0;
+const devices = [];
 const hold = (ok, text) => {
     if (!ok) throw new Error(text);
 };
@@ -36,6 +41,7 @@ const flat = (text) => text.replace(/\s+/g, " ").trim();
 const shot = async (device, name) => device.page.screenshot({ path: path.join(SHOTS, `${name}.png`) });
 
 const watch = (d) => {
+    devices.push(d);
     d.pushed = [];
     d.seenTokens = new Set();
     d.context.on("request", (r) => {
@@ -83,6 +89,12 @@ const answerSheets = (d) => {
                 const text = flat(await sheet.locator("body").innerText({ timeout: 2000 }).catch(() => ""));
                 if (!seen.has(sheet.url())) asked.push(`${d.label}: ${new URL(sheet.url()).host.split(".")[0]} asked "${text.slice(0, 160)}"`);
                 seen.add(sheet.url());
+                // (A person may give Files' question another amount than the app asked for: `d.give`.)
+                if (d.give && sheet.url().includes("//ipfs.")) {
+                    d.fileAsked = flat(await sheet.locator("#amount").inputValue().catch(() => "")) + " " + (await sheet.locator("#unit").inputValue().catch(() => ""));
+                    await sheet.locator("#amount").fill(d.give.amount);
+                    await sheet.locator("#unit").selectOption(d.give.unit);
+                }
                 await allow.click({ timeout: 5000 });
             } catch {
                 // (The page went on meanwhile: looked at again.)
@@ -299,6 +311,160 @@ try {
         return `"${words}"; ${cost.knock}`;
     });
 
+    await step(`a 3 MB file where she gave ChainMail 1 MB of her Files: said in plain words BEFORE anything is written; she gives more in Files; the same message goes with the file and ${bob} sees it`, async () => {
+        const file = { name: "holiday.png", mimeType: "image/png", buffer: Buffer.alloc(3 * 1024 * 1024, 7) };
+        A.give = { amount: "1", unit: "MB" };
+        await write(fa, { to: [bob], subject: "The picture", body: "Here it is." });
+        const before = A.pushed.length;
+        const input = fa.locator('.compose input[type="file"]');
+        await input.setInputFiles(file);
+        const note = fa.locator(".note.room");
+        // Files asks once (its own sheet, answered with 1 MB); where the page was told to ask again, it is pressed.
+        const words = await until(
+            "the line that says how much is missing",
+            async () => {
+                const said = flat(await note.innerText().catch(() => ""));
+                if (/Files is asking/.test(said)) await note.getByRole("button", { name: "Try again" }).click().catch(() => {});
+                return /more of your Files/.test(said) ? said : undefined;
+            },
+            90000,
+            1500,
+        );
+        hold(/ChainMail needs 2\.1 MB more of your Files to keep “holiday\.png”/.test(words), `it said: ${words}`);
+        hold(!/abort|quota you gave|Transaction error|service '/.test(words), `the chain's own words are shown: ${words}`);
+        const grants = A.pushed.length - before;
+        hold(grants <= 1, `${grants} transactions before any room: only her grant may be one`);
+        await shot(A, "wide-light-room-short");
+        // "Give more space": the dock opens Files; she changes what ChainMail may keep to 8 MB.
+        await note.getByRole("button", { name: "Give more space" }).click();
+        const filesFrame = () => A.page.frames().find((x) => x.url().includes("//ipfs.") && !x.url().includes("approve") && !x.isDetached());
+        await until("Files in the dock, with ChainMail's quota changed to 8 MB", async () => {
+            const f = filesFrame();
+            if (!f || (await f.locator('[data-testid="apps-section"]').count()) === 0) return false;
+            if (/8(\.0)? MB/.test(flat(await f.locator('[data-testid="app-usage-mail"]').innerText().catch(() => "")))) return true;
+            const amount = f.locator('[data-testid="app-quota-amount-mail"]');
+            if (!(await amount.isVisible().catch(() => false))) {
+                await f.locator('[data-testid="app-quota-mail"]').click({ timeout: 3000 }).catch(() => {});
+                return false;
+            }
+            await amount.fill("8", { timeout: 3000 });
+            await f.locator('[data-testid="app-quota-unit-mail"]').selectOption("MB", { timeout: 3000 });
+            await f.locator('[data-testid="app-quota-save-mail"]').click({ timeout: 3000 });
+            return false;
+        }, 90000, 2000).catch(async (e) => { await shot(A, "wide-light-room-files-FAILED"); throw e; });
+        await shot(A, "wide-light-room-files");
+        // Back in ChainMail: the message was kept as a draft; the same file is added again and now goes.
+        fa = await openMail(A, "/");
+        await shell(fa);
+        await fa.locator('.side [data-folder="drafts"]').click();
+        await line(fa, "The picture").locator(".open").click();
+        await fa.locator(".compose").waitFor();
+        const done = await meter(A);
+        await fa.locator('.compose input[type="file"]').setInputFiles(file);
+        await until("the file in the message", async () => (await fa.locator(".files li", { hasText: "holiday.png" }).count()) === 1, 120000);
+        cost.attach = await done();
+        const sending = await meter(A);
+        await pressSend(fa);
+        await toast(fa, /^Sent$/);
+        cost.sendWithFile = await sending();
+        // He sees the file's name and size, and fetches it.
+        await fb.locator('.side [data-folder="inbox"]').click();
+        await until("his line", () => line(fb, "The picture").isVisible(), 60000, 1500);
+        await line(fb, "The picture").locator(".open").click();
+        const listed = flat(await fb.locator(".message .files, .message .attachments").first().innerText());
+        hold(/holiday\.png/.test(listed), `he sees: ${listed}`);
+        return `"${words.slice(0, 110)}"; Files had been asked for ${A.fileAsked ?? "?"} and she gave 1 MB; before any room: ${grants} transaction(s) (her grant); attaching 3 MB: ${cost.attach}; the send: ${cost.sendWithFile}; he sees: ${listed}`;
+    });
+
+    await step(`formatting: she presses Bold and writes a list and a link by hand; he reads it drawn, the list line shows plain words, and nothing of the link is fetched`, async () => {
+        await write(fa, { to: [bob], subject: "Formatted", body: "important" });
+        const box = fa.locator('textarea[data-field="body"]');
+        await box.focus();
+        await box.press("ControlOrMeta+a");
+        await fa.locator('.editor [data-tool="bold"]').click();
+        hold((await box.inputValue()) === "**important**", `Bold made: ${await box.inputValue()}`);
+        await box.press("End");
+        await box.pressSequentially("\n\n- one\n- two\n\n[the menu](https://tracker.invalid/pixel.gif) <script>alert(1)</script>");
+        await fa.locator(".editor .look").click();
+        hold((await fa.locator(".editor .preview strong").innerText()) === "important", "the preview does not draw it");
+        await shot(A, "wide-light-compose-preview");
+        await fa.locator(".editor .look").click();
+        const asked = [];
+        B.context.on("request", (r) => /tracker\.invalid/.test(r.url()) && asked.push(r.url()));
+        await pressSend(fa);
+        await toast(fa, /^Sent$/);
+        await fb.locator('.side [data-folder="inbox"]').click();
+        await until("his line", () => line(fb, "Formatted").isVisible(), 60000, 1500);
+        const listed = flat(await line(fb, "Formatted").innerText());
+        hold(/important one two the menu/.test(listed) && !/\*\*|\]\(|tracker/.test(listed), `the list line: ${listed}`);
+        await line(fb, "Formatted").locator(".open").click();
+        const body = fb.locator(".message .markdown").last();
+        await body.waitFor();
+        hold((await body.locator("strong").innerText()) === "important" && (await body.locator("li").count()) === 2, "bold or the list is not drawn");
+        const link = body.locator("a");
+        hold((await link.getAttribute("target")) === "_blank" && /noopener/.test(await link.getAttribute("rel")) && /tracker\.invalid\/pixel\.gif/.test(await link.innerText()), "the link does not open apart or does not show its address");
+        hold((await body.locator("script, img").count()) === 0 && /<script>alert\(1\)<\/script>/.test(await body.innerText()), "HTML in a message is not plain text");
+        await sleep(1500);
+        hold(asked.length === 0, `opening the message asked for ${asked.join(", ")}`);
+        await shot(B, "wide-light-thread-markdown");
+        return `list line: "${listed.slice(0, 90)}"`;
+    });
+
+    await step(`DIRECT: both are here, so her message to ${bob} goes device to device with NO transaction by anybody; his star and his reply show on his phone with none either`, async () => {
+        fa = await openMail(A, "/");
+        await shell(fa);
+        const before = { a: A.pushed.length, b: B.pushed.length, b2: B2.pushed.length };
+        const began = Date.now();
+        await write(fa, { to: [bob], subject: "Straight across", body: "No transaction for this one." });
+        await until("the line that says it goes directly", () => fa.locator(".compose .hint.direct").isVisible(), 60000, 500);
+        const connected = ((Date.now() - began) / 1000).toFixed(1);
+        await shot(A, "wide-light-compose-direct");
+        await pressSend(fa);
+        await toast(fa, /^(Sending directly|Sent)$/);
+        // He has it without the chain: on both his devices.
+        await fb.locator('.side [data-folder="inbox"]').click();
+        await until("his line", () => line(fb, "Straight across").isVisible(), 30000, 500);
+        const arrived = ((Date.now() - began) / 1000).toFixed(1);
+        hold(B.pushed.length === before.b && A.pushed.length === before.a, `transactions: hers ${A.pushed.length - before.a}, his ${B.pushed.length - before.b}`);
+        await line(fb, "Straight across").locator(".open").click();
+        const how = flat(await fb.locator('.message [data-direct="yes"]').first().innerText({ timeout: 15000 }));
+        hold(/Came directly/.test(how), `he reads: ${how}`);
+        await shot(B, "wide-light-thread-direct");
+        // Hers says it was delivered (his device acknowledged it).
+        await fa.locator('.side [data-folder="sent"]').click();
+        await line(fa, "Straight across").locator(".open").click();
+        const hers = await until("hers says delivered directly", async () => {
+            const said = flat(await fa.locator('.message [data-direct="yes"]').first().innerText().catch(() => ""));
+            return /Delivered directly/.test(said) ? said : undefined;
+        }, 20000, 500);
+        // His phone: the same message (his own devices keep each other alike), then a star and a reply made on the desktop.
+        await fb2.locator('.thread [aria-label="Back to the list"]').click().catch(() => {});
+        await until("the message on his phone", () => line(fb2, "Straight across").isVisible(), 60000, 500);
+        await fb.locator('.thread [aria-label="Back to the list"]').click();
+        await line(fb, "Straight across").locator(".star").click();
+        await until("the star on his phone", async () => (await line(fb2, "Straight across").locator(".star").getAttribute("aria-pressed")) === "true", 60000, 500);
+        await line(fb, "Straight across").locator(".open").click();
+        await fb.locator(".message footer button", { hasText: /^\s*Reply$/ }).last().click();
+        await fb.locator(".compose").waitFor();
+        await until("his line that says it goes directly", () => fb.locator(".compose .hint.direct").isVisible(), 60000, 500);
+        const box = fb.locator('textarea[data-field="body"]');
+        await box.focus();
+        await box.press("ControlOrMeta+Home");
+        await box.pressSequentially("Got it, straight back.");
+        await pressSend(fb);
+        await toast(fb, /^(Sending directly|Sent)$/);
+        await fa.locator('.side [data-folder="inbox"]').click();
+        await until("his reply in her inbox", () => line(fa, "Straight across").isVisible(), 30000, 500);
+        await fb2.locator('.list [aria-label="Folders"]').click();
+        await fb2.locator('.side [data-folder="sent"]').click();
+        await until("his reply under Sent on his phone", () => line(fb2, "Straight across").isVisible(), 60000, 500);
+        await shot(B2, "narrow-light-sent-synced");
+        const spent = { a: A.pushed.length - before.a, b: B.pushed.length - before.b, b2: B2.pushed.length - before.b2 };
+        hold(spent.a === 0 && spent.b === 0 && spent.b2 === 0, `transactions: hers ${spent.a}, his ${spent.b}, his phone ${spent.b2}`);
+        cost.direct = `0 transactions by her, 0 by him, 0 by his phone, for a message, a star and a reply; connected ${connected} s after she began to write, in his list ${arrived} s after`;
+        return `${cost.direct}; hers: "${hers}"`;
+    });
+
     await step(`dark, by the person's preference (their device's scheme, which Auto follows): wide and narrow`, async () => {
         for (const d of [A, B2]) await d.page.emulateMedia({ colorScheme: "dark" });
         await sleep(600);
@@ -323,6 +489,8 @@ try {
 for (const line of asked) console.log(`ASKED ${line}`);
 console.log(`COST send by mailbox (one reader, a short message): ${cost.send ?? "not measured"}`);
 console.log(`COST first opening and receiving: ${cost.receive ?? "not measured"}`);
+console.log(`COST attaching a 3 MB file (3 sealed chunks in her Files): ${cost.attach ?? "not measured"}`);
+console.log(`COST direct delivery (both here): ${cost.direct ?? "not measured"}`);
 console.log(`COST a message that waits (the knock): ${cost.knock ?? "not measured"}`);
 console.log(`${passed} passed, ${failed} failed; screenshots and logs: ${SHOTS}`);
 process.exit(failed ? 1 : 0);

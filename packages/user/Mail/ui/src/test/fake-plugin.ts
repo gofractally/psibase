@@ -20,6 +20,7 @@ const message = (n: number, thread: number, from: string, name: string, subject:
     bcc: [],
     subject,
     body,
+    body_text: body,
     sent_ms: NOW - ago * H,
     expires_s: Math.round((NOW + 30 * 24 * H) / 1000),
     delete_s: 0,
@@ -40,7 +41,7 @@ export const sample = (): Kept[] => [
     message(1, 1, "alice", "Alice Liddell", "Lunch on Friday", "Are you free at noon?\nThe usual place.", 30),
     message(2, 1, "dana", "", "Re: Lunch on Friday", "Yes, noon works.\n\nOn 11 Dec 2026, 09:30 UTC, alice wrote:\n> Are you free at noon?\n> The usual place.", 26),
     message(3, 1, "alice", "Alice Liddell", "Re: Lunch on Friday", "Wonderful. I will book the table by the window, the one with the view over the river.\n\n> Yes, noon works.", 2, { read: false }),
-    message(4, 4, "bob", "Bob Marsh", "Quarterly numbers", "Revenue is up eleven percent on the quarter. The full sheet is attached; the short version is on the first tab.", 5, { read: false, starred: true, labels: ["Work"], attachments: [{ index: 0, name: "q4-numbers.pdf", mime: "application/pdf", size: 482_133 }] }),
+    message(4, 4, "bob", "Bob Marsh", "Quarterly numbers", "Revenue is up **eleven percent** on the quarter. The full sheet is attached; the short version:\n\n| Quarter | Revenue |\n| --- | --- |\n| Q3 | 4.1 |\n| Q4 | **4.6** |\n\n- costs are *flat*\n- two hires, ~~three~~ as planned\n\nMore in [the board notes](https://example.org/board/q4).\n\n> Can you send the numbers before Friday?", 5, { read: false, starred: true, labels: ["Work"], attachments: [{ index: 0, name: "q4-numbers.pdf", mime: "application/pdf", size: 482_133 }] }),
     message(5, 5, "carol", "", "Trip photos", "The mountain was wonderful. I put the best ones together for you.", 50, { labels: ["Travel"] }),
     message(6, 6, "dana", "", "Are you there", "I wanted to ask about the flat.", 3, { to: ["erin"], state: "waiting", note: "Waiting for erin: they have not set up their keys yet. They were told you want to write." }),
     message(7, 7, "shop", "The Corner Shop", "Your order has shipped and is on its way to you with the afternoon courier", "It should reach you tomorrow before noon. You can follow it with the number below.", 200),
@@ -50,7 +51,8 @@ export const sample = (): Kept[] => [
 export const fakePlugin = (user = "dana", keys: "ready" | "no-roots" | "other-passkey" = "ready"): MailPlugin => {
     const all = sample();
     const drafts: Compose[] = [{ draft: hex(99), to: ["alice"], cc: [], bcc: [], subject: "Half a thought", body: "I was going to say", in_reply_to: "", ttl_s: 0, attachments: [] }];
-    let settings: Settings = { signature: "Dana", ttl_s: 30 * 86400, read_timer_s: 0, keep_network: true, copy_provider: false, keep_device: true, sync_devices: true, notify: "inbox" };
+    let roomGiven = false;
+    let settings: Settings = { signature: "Dana", ttl_s: 30 * 86400, read_timer_s: 0, keep_network: true, copy_host: false, keep_device: true, sync_devices: true, notify: "inbox" };
     const heard = new Map<string, Set<(args: never) => void>>();
     const changed = () => heard.get("changed")?.forEach((handler) => (handler as (args: { thread: string }) => void)({ thread: "" }));
     const inFolder = (folder: string, m: Kept) =>
@@ -104,6 +106,8 @@ export const fakePlugin = (user = "dana", keys: "ready" | "no-roots" | "other-pa
         status,
         open: status,
         sync: () => 0,
+        channels: () => [],
+        expect: () => null,
         folders,
         threads: ({ folder, query }) => ({ edges: lines(folder, query).map((node, n) => ({ node, cursor: String(n) })), pageInfo: { hasNextPage: false, hasPreviousPage: false, startCursor: "", endCursor: "" } }),
         thread: ({ thread }) => {
@@ -144,7 +148,16 @@ export const fakePlugin = (user = "dana", keys: "ready" | "no-roots" | "other-pa
         people_in_contacts: () => [],
         knocks: () => [],
         rules: () => [{ n: 1, field: "subject", contains: "invoice", action: "label", label: "Work" }],
+        // The first file is refused for want of room in Files (as the plugin says it), the next goes through.
+        attach: ({ name, mime, bytes }) => {
+            if (!roomGiven) {
+                roomGiven = true;
+                throw new Error(`plugin: files-full: ChainMail needs 2.1 MB more of your Files to keep “${name}”. Give it more space in Files, then try again.`);
+            }
+            return { name, mime, size: bytes.length / 2, token: "00" };
+        },
         settings: () => settings,
+        space: () => ({ granted: true, quota: 16 * 1024 * 1024, used: 5 * 1024 * 1024 }),
         set_settings: ({ settings: next }) => ((settings = next), null),
         retry: () => null,
         empty: () => 0,

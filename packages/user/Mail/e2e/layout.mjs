@@ -74,6 +74,28 @@ for (const [engine, launch] of Object.entries(browsers)) {
                 await page.screenshot({ path: path.join(SHOTS, `layout-${engine}-narrow-light-folders.png`) });
                 say(await page.locator('.side.open [data-folder="sent"]').isVisible(), `${engine} narrow: the menu button opens the folders`);
             }
+            if (scheme === "light") {
+                // A file that does not fit the room the person gave ChainMail in Files: said in plain words with the
+                // way to Files, the message stays, and the same file goes through with one press after.
+                await page.goto(`${HARNESS}?x=room#/compose`);
+                await page.waitForSelector(".compose");
+                await page.locator('.compose input[type="file"]').setInputFiles({ name: "holiday.png", mimeType: "image/png", buffer: Buffer.alloc(3000, 7) });
+                const note = page.locator(".note.room");
+                await note.waitFor({ timeout: 5000 }).catch(() => undefined);
+                const words = (await note.innerText().catch(() => "")).replace(/\s+/g, " ");
+                await page.screenshot({ path: path.join(SHOTS, `layout-${engine}-${size}-light-room.png`) });
+                say(/ChainMail needs 2\.1 MB more of your Files to keep “holiday\.png”/.test(words) && /kept as a draft/.test(words) && !/abort|quota|Transaction error|service/.test(words), `${engine} ${size}: a file with no room for it is said in plain words, never as the chain said it`, words.slice(0, 120));
+                const high = await note.locator("button").evaluateAll((all) => all.map((b) => b.getBoundingClientRect().height));
+                say(high.length === 3 && high.every((h) => h >= 43.5), `${engine} ${size}: Give more space, Try again, Leave the file out: each 44px high`, high.join(","));
+                await note.getByRole("button", { name: "Give more space" }).click();
+                say((await page.evaluate(() => document.body.dataset.files)) === "opened", `${engine} ${size}: Give more space goes to Files`);
+                await note.getByRole("button", { name: "Try again" }).click();
+                await page.locator(".files li").waitFor({ timeout: 5000 }).catch(() => undefined);
+                say((await page.locator(".files li").count()) === 1 && (await note.count()) === 0, `${engine} ${size}: after more room, Try again attaches the same file and the line goes`);
+                await page.goto(`${HARNESS}?x=space#/settings`);
+                await page.waitForSelector(".settings .space progress");
+                say(/5\.0 MB used of the 16\.0 MB/.test(await page.locator(".settings .space").innerText()), `${engine} ${size}: settings say what is used of the room given`);
+            }
             say(errors.length === 0, `${engine} ${size} ${scheme}: no uncaught error`, errors.slice(0, 3).join(" | "));
             await context.close();
         }

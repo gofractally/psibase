@@ -1,4 +1,5 @@
 // A THREAD: its messages oldest first, the latest open, with what can be done to it and the ways to answer.
+import { Markdown } from "@/components/markdown";
 import { Archive, ArrowLeft, ChevronDown, Forward, Inbox, Mail as MailIcon, OctagonAlert, Paperclip, Reply, ReplyAll, Star, Timer, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
@@ -9,27 +10,6 @@ import { type MessageView, type ThreadView, ms, why } from "@/plugin";
 import { useMail } from "@/use-mail";
 
 /** The text of a message: what was quoted from an earlier one is drawn apart from what was written. */
-const Body = ({ text }: { text: string }) => {
-    const blocks: { quoted: boolean; lines: string[] }[] = [];
-    for (const line of text.split("\n")) {
-        const quoted = line.startsWith(">");
-        const last = blocks[blocks.length - 1];
-        if (last && last.quoted === quoted) last.lines.push(quoted ? line.replace(/^> ?/, "") : line);
-        else blocks.push({ quoted, lines: [quoted ? line.replace(/^> ?/, "") : line] });
-    }
-    return (
-        <div className="body">
-            {blocks.map((block, n) =>
-                block.quoted ? (
-                    <blockquote key={n}>{block.lines.join("\n")}</blockquote>
-                ) : (
-                    <p key={n}>{block.lines.join("\n")}</p>
-                ),
-            )}
-        </div>
-    );
-};
-
 const Message = ({ message, open, onToggle, me }: { message: MessageView; open: boolean; onToggle: () => void; me: string }) => {
     const { plugin, go, run, say, route } = useMail();
     const folder = route.at === "thread" ? route.folder : "inbox";
@@ -84,7 +64,12 @@ const Message = ({ message, open, onToggle, me }: { message: MessageView; open: 
                             )}
                         </p>
                     )}
-                    <Body text={message.body} />
+                    {(message.direct || message.state === "sending") && (
+                        <p className="fate how" data-direct={message.direct ? "yes" : "going"}>
+                            {message.state === "sending" ? "On its way directly, device to device. If it is not taken in a few seconds it goes by the mailbox." : message.mine ? "Delivered directly, device to device: no transaction." : "Came directly, device to device: no transaction."}
+                        </p>
+                    )}
+                    <Markdown text={message.body} />
                     {message.attachments.length > 0 && (
                         <ul className="files">
                             {message.attachments.map((file) => (

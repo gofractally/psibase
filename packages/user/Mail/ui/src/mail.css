@@ -1006,3 +1006,165 @@ kbd {
         flex-wrap: wrap;
     }
 }
+
+/* The room in the person's Files: what is missing, and the ways on. */
+.note.room {
+    display: grid;
+    gap: 8px;
+}
+.note.room p {
+    margin: 0;
+}
+.note.room .kept {
+    color: var(--muted-foreground);
+}
+.note.room .choices {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.note.room .choices button {
+    min-height: 44px;
+}
+.settings .space {
+    display: grid;
+    gap: 8px;
+    justify-items: start;
+}
+.settings .space p {
+    margin: 0;
+}
+.settings .space progress {
+    width: min(100%, 360px);
+    height: 8px;
+    accent-color: var(--primary);
+}
+.settings .space button {
+    min-height: 44px;
+}
+
+/* The box a message is written in: the formatting row, the text, the preview. */
+.editor {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+}
+.editor .format {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 4px;
+}
+.editor .format .icon {
+    min-width: 36px;
+    min-height: 36px;
+}
+.editor .format .look {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 36px;
+}
+.editor .preview {
+    min-height: 220px;
+    padding: 4px 2px;
+}
+@media (max-width: 700px) {
+    .editor .format {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        scrollbar-width: none;
+    }
+    .editor .format .icon,
+    .editor .format .look {
+        min-width: 44px;
+        min-height: 44px;
+        flex: none;
+    }
+}
+
+/* A message's text, drawn. */
+.markdown {
+    overflow-wrap: anywhere;
+}
+.markdown > :first-child {
+    margin-top: 0;
+}
+.markdown p,
+.markdown ul,
+.markdown ol,
+.markdown pre,
+.markdown blockquote,
+.markdown .table {
+    margin: 0 0 0.8em;
+}
+.markdown h3,
+.markdown h4,
+.markdown h5 {
+    margin: 1em 0 0.4em;
+    line-height: 1.25;
+}
+.markdown h3 {
+    font-size: 1.3em;
+}
+.markdown h4 {
+    font-size: 1.15em;
+}
+.markdown h5 {
+    font-size: 1em;
+}
+.markdown ul,
+.markdown ol {
+    padding-left: 1.6em;
+}
+.markdown ul {
+    list-style: disc;
+}
+.markdown ol {
+    list-style: decimal;
+}
+.markdown code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.9em;
+    background: var(--muted);
+    border-radius: 4px;
+    padding: 0.1em 0.3em;
+}
+.markdown pre {
+    background: var(--muted);
+    border-radius: 8px;
+    padding: 10px 12px;
+    overflow-x: auto;
+    white-space: pre;
+}
+.markdown pre code {
+    background: none;
+    padding: 0;
+}
+.markdown hr {
+    border: 0;
+    border-top: 1px solid var(--border);
+    margin: 1em 0;
+}
+.markdown a {
+    color: var(--primary);
+    text-decoration: underline;
+}
+.markdown a .address {
+    color: var(--muted-foreground);
+    font-size: 0.85em;
+}
+.markdown .table {
+    overflow-x: auto;
+}
+.markdown table {
+    border-collapse: collapse;
+}
+.markdown th,
+.markdown td {
+    border: 1px solid var(--border);
+    padding: 4px 10px;
+    text-align: left;
+}

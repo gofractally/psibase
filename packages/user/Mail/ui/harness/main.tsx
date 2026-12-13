@@ -12,5 +12,5 @@ const keys = params.get("keys");
 if (window.location.hash.length > 1) window.history.replaceState(null, "", window.location.hash.slice(1));
 
 createRoot(document.getElementById("root")!).render(
-    <App plugin={fakePlugin("dana", keys === "no-roots" || keys === "other-passkey" ? keys : "ready")} ownTab={params.has("own")} onSignIn={() => undefined} every={() => () => undefined} />,
+    <App plugin={fakePlugin("dana", keys === "no-roots" || keys === "other-passkey" ? keys : "ready")} ownTab={params.has("own")} openFiles={() => void (document.body.dataset.files = "opened")} onSignIn={() => undefined} every={() => () => undefined} />,
 );

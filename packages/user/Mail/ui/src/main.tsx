@@ -2,10 +2,11 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
-import { account, clientPlugin, dock, ownsTab } from "@psibase/common-lib";
+import { account, clientPlugin, dock, ownsTab, siblingUrl } from "@psibase/common-lib";
 
 import { App } from "@/app";
-import type { Events, Methods } from "@/plugin";
+import { startCarriers } from "@/carriers";
+import type { Events, MailPlugin, Methods } from "@/plugin";
 
 import "./mail.css";
 
@@ -19,8 +20,11 @@ if (!ownsTab()) void account.ready;
 // This page's own app's client plugin: nothing here names a service.
 const plugin = clientPlugin<Methods, Events>();
 
+// DIRECT DELIVERY (./carriers.ts): only in the dock is there an introducer; in a tab of its own all mail goes by the mailbox.
+const carriers = ownsTab() ? undefined : (of: MailPlugin) => startCarriers(of, { peer: dock.peer, every: (ms, work) => dock.every(ms, work) });
+
 createRoot(document.getElementById("root")!).render(
     <StrictMode>
-        <App plugin={plugin} ownTab={ownsTab()} onSignIn={() => void account.switchTo(undefined, {})} every={(ms, work) => dock.every(ms, work)} onRoute={(handler) => dock.onRoute(handler)} />
+        <App plugin={plugin} ownTab={ownsTab()} openFiles={() => (ownsTab() ? void window.open(siblingUrl(null, "ipfs", "/"), "_blank", "noopener") : dock.open("ipfs", "/"))} onSignIn={() => void account.switchTo(undefined, {})} every={(ms, work) => dock.every(ms, work)} onRoute={(handler) => dock.onRoute(handler)} carriers={carriers} />
     </StrictMode>,
 );

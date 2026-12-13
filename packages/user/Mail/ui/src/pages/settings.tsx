@@ -3,8 +3,8 @@ import { ArrowLeft, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { BodyField, LineField, Tick } from "@/components/fields";
-import { span } from "@/lib/format";
-import type { RuleView, Settings as Kept } from "@/plugin";
+import { sizeOf, span } from "@/lib/format";
+import { ms, type RuleView, type Settings as Kept, type Space } from "@/plugin";
 import { useMail } from "@/use-mail";
 
 const SPANS = [3600, 86400, 7 * 86400, 30 * 86400, 90 * 86400, 365 * 86400];
@@ -25,7 +25,9 @@ const ACTIONS: [string, string][] = [
 ];
 
 export const Settings = ({ onSaved }: { onSaved: (settings: Kept) => void }) => {
-    const { plugin, go, run, settings, folders, ownTab } = useMail();
+    const { plugin, go, run, settings, folders, ownTab, openFiles } = useMail();
+    const [space, setSpace] = useState<Space | null>(null);
+    useEffect(() => void plugin.call("space", {}).then(setSpace, () => undefined), [plugin]);
     const [draft, setDraft] = useState<Kept>(settings);
     const [rules, setRules] = useState<RuleView[]>([]);
     const [rule, setRule] = useState<RuleView>({ n: 0, field: "from", contains: "", action: "label", label: "" });
@@ -70,6 +72,25 @@ export const Settings = ({ onSaved }: { onSaved: (settings: Kept) => void }) => 
                     </span>
                 </label>
 
+                <h2>Room for files you attach</h2>
+                <div className="space">
+                    {space === null ? (
+                        <p className="hint">Looking…</p>
+                    ) : space.granted ? (
+                        <>
+                            <p>
+                                <b>{sizeOf(ms(space.used))}</b> used of the <b>{sizeOf(ms(space.quota))}</b> of your Files that you let ChainMail use.
+                            </p>
+                            <progress max={Math.max(1, ms(space.quota))} value={Math.min(ms(space.used), ms(space.quota))} aria-label="How much of that room is used" />
+                        </>
+                    ) : (
+                        <p>ChainMail keeps nothing in your Files yet. The first time you attach a file, Files asks you how much room it may use.</p>
+                    )}
+                    <p className="hint">Files you attach are sealed and kept in your own Files until the message disappears. You decide how much room they may take.</p>
+                    <button type="button" className="quiet" onClick={openFiles}>
+                        Change it in Files
+                    </button>
+                </div>
                 <h2>What you send</h2>
                 <label className="pick">
                     <span>Messages you send disappear after</span>

@@ -2,10 +2,11 @@
 import { ArrowLeft, Paperclip, Send, Timer, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { BodyField, LineField } from "@/components/fields";
+import { Editor } from "@/components/editor";
+import { LineField } from "@/components/fields";
 import { PeopleField } from "@/components/people-field";
 import { sizeOf, span } from "@/lib/format";
-import { type Compose as Draft, ms, why } from "@/plugin";
+import { type Compose as Draft, type FailureKind, kindOf, ms, toHex, why } from "@/plugin";
 import { useMail } from "@/use-mail";
 
 const BLANK: Draft = { draft: "", to: [], cc: [], bcc: [], subject: "", body: "", in_reply_to: "", ttl_s: 0, attachments: [] };
@@ -13,16 +14,16 @@ const SPANS = [3600, 86400, 7 * 86400, 30 * 86400, 365 * 86400];
 /** The most one file may be, for now: what one call of the plugin takes. */
 const MAX_FILE = 4 * 1024 * 1024;
 
-const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 
 export const Compose = () => {
-    const { plugin, route, go, say, settings } = useMail();
+    const { plugin, route, go, say, settings, openFiles } = useMail();
     const from = route.at === "compose" ? route : { draft: "", reply: "", how: "reply" as const, folder: "inbox", to: "" };
     const [message, setMessage] = useState<Draft | null>(null);
     const [copies, setCopies] = useState(false);
     const [bad, setBad] = useState<Record<string, string>>({});
     const [sending, setSending] = useState(false);
     const [attaching, setAttaching] = useState("");
+    const [short, setShort] = useState<{ kind: FailureKind; words: string; waiting: File[] } | null>(null);
     const [error, setError] = useState("");
     const dirty = useRef(false);
     const latest = useRef<Draft | null>(null);
@@ -82,6 +83,31 @@ export const Compose = () => {
         const timer = setTimeout(() => void save().catch(() => undefined), 1200);
         return () => clearTimeout(timer);
     }, [message, save]);
+    // WHO IT IS FOR is told to the plugin while it is written: where they are here too, a direct connection is
+    // made meanwhile and the message goes with no transaction. Nothing is spent on it.
+    const readers = message ? [...message.to, ...message.cc, ...message.bcc].join(" ") : "";
+    const [direct, setDirect] = useState(false);
+    useEffect(() => {
+        setDirect(false);
+        if (!readers) return;
+        const names = readers.split(" ");
+        let shown = true;
+        const look = () =>
+            void plugin.call("channels", {}).then(
+                (channels) => shown && setDirect(names.every((name) => channels.some((channel) => channel.verified && channel.account === name.split("@")[0]))),
+                () => undefined,
+            );
+        const tell = () => void plugin.call("expect", { accounts: names }).then(look, () => undefined);
+        const first = setTimeout(tell, 300);
+        const again = setInterval(tell, 20_000);
+        const watch = setInterval(look, 1500);
+        return () => {
+            shown = false;
+            clearTimeout(first);
+            clearInterval(again);
+            clearInterval(watch);
+        };
+    }, [plugin, readers]);
     // Leaving keeps what was written.
     useEffect(() => () => void (dirty.current && !done.current && save().catch(() => undefined)), [save]);
 
@@ -100,7 +126,7 @@ export const Compose = () => {
                 setCopies(true);
                 return;
             }
-            say(sent.state === "waiting" ? sent.note : sent.state === "failed" ? `Not sent: ${sent.note}` : "Sent");
+            say(sent.state === "waiting" ? sent.note : sent.state === "failed" ? `Not sent: ${sent.note}` : sent.state === "sending" ? "Sending directly" : "Sent");
             back();
         } catch (failure) {
             done.current = false;
@@ -116,8 +142,12 @@ export const Compose = () => {
         say("Draft discarded");
         back();
     };
-    const attach = async (list: FileList | null) => {
-        for (const file of Array.from(list ?? [])) {
+    // A file that could not be kept because of the room in the person's Files stays here, so that the same
+    // file goes again with one press once there is room (or once Files' question is answered).
+    const attach = async (list: File[]) => {
+        setError("");
+        setShort(null);
+        for (const [n, file] of list.entries()) {
             if (file.size > MAX_FILE) {
                 setError(`${file.name} is ${sizeOf(file.size)}: a file can be at most ${sizeOf(MAX_FILE)} for now.`);
                 continue;
@@ -127,6 +157,11 @@ export const Compose = () => {
                 const attached = await plugin.call("attach", { name: file.name, mime: file.type, bytes: toHex(new Uint8Array(await file.arrayBuffer())) });
                 change({ attachments: [...(latest.current?.attachments ?? []), attached] });
             } catch (failure) {
+                const kind = kindOf(failure);
+                if (kind) {
+                    setShort({ kind, words: why(failure), waiting: list.slice(n) });
+                    break;
+                }
                 setError(why(failure));
             }
         }
@@ -168,7 +203,7 @@ export const Compose = () => {
                 {copies && <PeopleField plugin={plugin} label="Cc" value={message.cc} onChange={(cc) => change({ cc })} bad={bad} />}
                 {copies && <PeopleField plugin={plugin} label="Bcc" value={message.bcc} onChange={(bcc) => change({ bcc })} bad={bad} />}
                 <LineField words="Subject" value={message.subject} maxLength={250} onChange={(event) => change({ subject: event.target.value })} />
-                <BodyField words="Write your message" value={message.body} autoFocus={!!from.reply && from.how !== "forward"} onChange={(event) => change({ body: event.target.value })} onFocus={(event) => from.reply && event.currentTarget.setSelectionRange(0, 0)} />
+                <Editor words="Write your message" value={message.body} autoFocus={!!from.reply && from.how !== "forward"} caretAtStart={!!from.reply} onChange={(body) => change({ body })} />
                 {message.attachments.length > 0 && (
                     <ul className="files">
                         {message.attachments.map((file, n) => (
@@ -183,14 +218,38 @@ export const Compose = () => {
                         ))}
                     </ul>
                 )}
+                {direct && (
+                    <p className="hint direct" role="status">
+                        {message.to.length + message.cc.length + message.bcc.length > 1 ? "They are" : `${message.to[0] ?? "They"} is`} here now: this goes directly, device to device, with no transaction.
+                    </p>
+                )}
                 {attaching && <p className="hint">Sealing and storing {attaching}…</p>}
                 {error && (
                     <p className="note failed" role="alert">
                         {error}
                     </p>
                 )}
+                {short && (
+                    <div className="note failed room" role="alert">
+                        <p>{short.words}</p>
+                        <p className="kept">Your message is kept as a draft. Nothing was sent and nothing was charged.</p>
+                        <div className="choices">
+                            {short.kind !== "files-asked" && (
+                                <button type="button" className="primary" onClick={openFiles}>
+                                    {short.kind === "files-full" ? "Give more space" : "Open Files"}
+                                </button>
+                            )}
+                            <button type="button" className="quiet" onClick={() => void attach(short.waiting)} disabled={!!attaching}>
+                                Try again
+                            </button>
+                            <button type="button" className="quiet" onClick={() => setShort(null)}>
+                                Leave the file out
+                            </button>
+                        </div>
+                    </div>
+                )}
                 <footer>
-                    <input ref={files} type="file" multiple hidden onChange={(event) => void attach(event.target.files)} />
+                    <input ref={files} type="file" multiple hidden onChange={(event) => void attach(Array.from(event.target.files ?? []))} />
                     <button type="button" className="quiet" onClick={() => files.current?.click()} disabled={!!attaching}>
                         <Paperclip size={16} /> Attach a file
                     </button>

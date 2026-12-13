@@ -21,15 +21,19 @@ export type AppProps = {
     plugin: MailPlugin;
     /** This page is the top of its tab; false: it is in the app's frame. */
     ownTab: boolean;
+    /** Goes to Files (in the dock: the dock opens it; in a tab of its own: a new tab). */
+    openFiles: () => void;
     onSignIn: () => void;
     /** Periodic work that stops while the page is not shown. Returns the stop. */
     every: (ms: number, work: () => void) => () => void;
     /** Hears the dock naming a place in this app. */
     onRoute?: (handler: (path: string) => void) => void;
+    /** Direct delivery's page side (./carriers.ts), for as long as the mail is shown as one account. Returns the stop. */
+    carriers?: (plugin: MailPlugin) => () => void;
 };
 
 const ICONS: Record<string, typeof Inbox> = { inbox: Inbox, starred: Star, sent: Send, drafts: FileText, all: MailIcon, spam: OctagonAlert, trash: Trash2 };
-const DEFAULTS: Kept = { signature: "", ttl_s: 30 * 86400, read_timer_s: 0, keep_network: true, copy_provider: false, keep_device: true, sync_devices: true, notify: "inbox" };
+const DEFAULTS: Kept = { signature: "", ttl_s: 30 * 86400, read_timer_s: 0, keep_network: true, copy_host: false, keep_device: true, sync_devices: true, notify: "inbox" };
 
 const Screen = ({ title, children }: { title: string; children?: React.ReactNode }) => (
     <main className="screen">
@@ -119,7 +123,7 @@ const Knocks = ({ plugin, version }: { plugin: MailPlugin; version: number }) =>
     );
 };
 
-const Shell = ({ plugin, user, status, ownTab, every, onRoute }: { plugin: MailPlugin; user: string; status: Status; ownTab: boolean; every: AppProps["every"]; onRoute?: AppProps["onRoute"] }) => {
+const Shell = ({ plugin, user, status, ownTab, openFiles, every, onRoute, carriers }: { plugin: MailPlugin; user: string; status: Status; ownTab: boolean; openFiles: () => void; every: AppProps["every"]; onRoute?: AppProps["onRoute"]; carriers?: AppProps["carriers"] }) => {
     const [route, go] = useRoute();
     const [folders, setFolders] = useState<Folder[]>([]);
     const [settings, setSettings] = useState<Kept>(DEFAULTS);
@@ -146,6 +150,8 @@ const Shell = ({ plugin, user, status, ownTab, every, onRoute }: { plugin: MailP
     useEffect(() => void plugin.call("settings", {}).then(setSettings, () => undefined), [plugin]);
     // New mail is looked for while the page is shown.
     useEffect(() => every(15_000, () => void plugin.call("sync", {}).catch(() => undefined)), [plugin, every]);
+    // Mail between two who are both here goes directly, with no transaction: the browser's part of that.
+    useEffect(() => carriers?.(plugin), [plugin, carriers]);
     useEffect(() => onRoute?.((path) => {
         const url = new URL(path, window.location.origin);
         window.history.pushState(null, "", url.pathname + url.search);
@@ -170,7 +176,7 @@ const Shell = ({ plugin, user, status, ownTab, every, onRoute }: { plugin: MailP
         return () => window.removeEventListener("keydown", heard);
     }, [go]);
 
-    const mail: Mail = { plugin, user, status, folders, settings, version, route, go, say, run, ownTab };
+    const mail: Mail = { plugin, user, status, folders, settings, version, route, go, say, run, ownTab, openFiles };
     return (
         <MailContext.Provider value={mail}>
             <div className={`mail at-${route.at}`} data-user={user}>
@@ -204,7 +210,7 @@ const Shell = ({ plugin, user, status, ownTab, every, onRoute }: { plugin: MailP
     );
 };
 
-export const App = ({ plugin, ownTab, onSignIn, every, onRoute }: AppProps) => {
+export const App = ({ plugin, ownTab, openFiles, onSignIn, every, onRoute, carriers }: AppProps) => {
     const [state, setState] = useState<ClientPluginState>(() => plugin.state());
     useEffect(() => plugin.onState(setState), [plugin]);
     const user = state.status === "starting" ? undefined : state.user;
@@ -281,5 +287,5 @@ export const App = ({ plugin, ownTab, onSignIn, every, onRoute }: AppProps) => {
                 <p data-keys="no-roots">Your account is being given the keys that seal its mail. This takes a moment the first time.</p>
             </Screen>
         );
-    return <Shell key={`${user}.${state.session}`} plugin={plugin} user={user} status={status} ownTab={ownTab} every={every} onRoute={onRoute} />;
+    return <Shell key={`${user}.${state.session}`} plugin={plugin} user={user} status={status} ownTab={ownTab} openFiles={openFiles} every={every} onRoute={onRoute} carriers={carriers} />;
 };
