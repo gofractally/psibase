@@ -1,9 +1,11 @@
 # App keys: each app's keys from its own private extension of the master
 
-Status 2026-12-13: DESIGN, NOT BUILT. Branch `claude/app-keys`, from `claude/land` at 36d5e00103. This note
-replaces the scheme of `packages/user/Chat/KEYS-DESIGN.md` sections 0 and 2 ("key roots": two published roots an
-account, every app's key a public child). Nothing is decided here that is the owner's to decide: those points are
-marked **NEEDS HIS WORD** and gathered in section 12.
+Status 2026-12-13: PARTLY BUILT on `claude/app-keys` (from `claude/land` at 36d5e00103): the derivation in both
+languages and the vault's operations (section 13 says what). This note replaces the scheme of
+`packages/user/Chat/KEYS-DESIGN.md` sections 0 and 2 ("key roots": two published roots an account, every app's
+key a public child). Reviewed at d49d89a2f0 (`~/agents/app/notes/app-keys-design-review.md`); this text has that
+review's changes. What is the owner's to decide is marked **WAITS** with the number of his question in section 12,
+and NOTHING THAT WAITS IS BUILT.
 
 ## 1. The model
 
@@ -22,39 +24,54 @@ The reading built on them (a READING; the quotes are his):
 1. Every app has its own PRIVATE EXTENSION of the master: a hash of the master, the account and the app's name.
    Nothing published says anything about it; nothing an app's keys leak reaches the master or another app.
 2. From its extension an app may ask the vault for
-   - a PUBLIC KEY under a label, by private derivation: nobody can compute it from anything published. The app
-     publishes it. The app's decryption key is this (label `enc`).
-   - an EXTENDED PUBLIC KEY under a label: the app publishes it and anyone derives child public keys from it
-     (per correspondent, per sequence: a wallet's receiving addresses).
-   Each label is a hardened step of its own. Private halves stay in the vault: an app gets operations.
+   - a PUBLIC KEY, by private derivation: nobody can compute it from anything published. The app's decryption key.
+   - an EXTENDED PUBLIC KEY: the app publishes it and anyone derives child public keys from it.
+   Private halves stay in the vault: an app gets operations.
 3. ONE account-wide FIRST-CONTACT extended key, for apps the account has never opened (such an app cannot have
    asked for anything): `hash(master, "first contact")`, its extended public key published once an account, a
    public child an app. This is his 12 December form, restricted to first contact.
 4. The known weakness of public derivation (an extended public key plus one child private key gives that extended
-   key's private key) now costs, at most, the children of that ONE extended key: first-contact data for the
-   first-contact key; one label's children for an app's own. Never the master, an extension, or another label.
+   key's private key) now costs, at most, the children of that ONE extended key. Never the master, an extension,
+   or another key.
 
-So three things an account has: hash-derived per-app keys (public half published per app at first use;
-decryption only); the first-contact extended public key (published once); and whatever signs (section 8, open).
+### What is his and what is the authors'
+
+His: the four quotes, and so: a private extension an app; a published per-app key for decryption only; an extended
+public key an app may ask for; the account-wide first-contact extended key; rows read by the signed-in.
+
+THE AUTHORS' FILLING, not his words:
+- LABELS. His formula is `hash(master + appname + ?)`; a label (so that an app can have more than one key) is our
+  filling of "?", and "each label a step of its own" follows from it. The numbers 32 (labels a session, bytes a
+  label) and 8 (published labels an account an app) are ours.
+- AN APP'S OWN EXTENDED KEY put to a use ("a wallet's receiving addresses"): his sentence covers asking for one;
+  no use of one is his.
+- `app_secret` (a lasting symmetric secret handed to a plugin): nothing of his covers it. **WAITS** (4).
+- The terminal's "encryption root" read as M, and its "active root" as the account's active key. **WAITS** (5).
+- Tables, versions, the queries' names, the service's name.
 
 ### The vault's interface (a client plugin's host calls; the app is the broker's stamp, never an argument)
 
-| Call | Answers |
-|---|---|
-| `app_pub(label)` | the 33-byte public key of this app's plain key under `label` |
-| `app_xpub(label)` | the 65-byte extended public key of this app's extended key under `label` |
-| `app_publish(kind, label)` | makes sure that key's row is on the chain (section 6); answers the key and its version |
-| `app_decap(key, expected, items[{eph, context}])` | each box's 32-byte secret. `key`: this app's plain key under a label, a child of this app's extended key under a label, or this app's first-contact child |
-| `app_secret(context)` | 32 bytes of the app's own (a store key), from its extension |
-| `app_sign(...)` | OPEN: section 8 |
+| Call | Answers | State |
+|---|---|---|
+| `app_pub(label)` | the 33-byte public key of this app's plain key under `label` | built in the vault |
+| `app_xpub(label)` | the 65-byte extended public key of this app's extended key under `label` | built in the vault |
+| `app_decap(key, expected, items[{eph, context}])` | each box's 32-byte secret. `key`: this app's plain key under a label, a child of this app's extended key under a label, or this app's first-contact child | built in the vault |
+| `app_publish(kind, label)` | has that key's row put on the chain | **WAITS** (1): the service's action is built; nothing sends it unasked |
+| `app_secret(context)` | 32 bytes of the app's own | **WAITS** (4): no operation answers it |
+| `app_sign(...)` | as on claude/land, untouched | **WAITS** (2): section 8 |
 
 ### The rows (service `key-roots`; written by the account alone; read by any signed-in account)
 
-| Table | Key | Holds | Written |
-|---|---|---|---|
-| `Account` | account | version, suite, the first-contact extended public key (65 bytes) [, the statement key: section 8], set_at | once, by the platform, at the first page of a signed-in account |
-| `AppKey` | (account, app, label) | kind (plain 33 / extended 65), version, the key, set_at | at the app's first use by that account, when its plugin asks |
-| `AccountHistory`, `AppKeyHistory` | (…, version) | what was replaced, and when | at a change |
+| Table | Key | Holds |
+|---|---|---|
+| `Account` | account | version, suite, the first-contact extended public key (65 bytes) |
+| `AppKey` | (account, app, kind, label) | version, the key (kind 1: 33 bytes; kind 2: 65) |
+
+No history table, no time of setting, no query by version for these rows: nothing reads them (a replaced
+ENCRYPTION key is used by nobody again: senders seal to the present one, the receiver's vault derives the old
+private key itself, a box carries no version). `set_at` would tell every signed-in account WHEN a person first
+used an app, for no reader. The two key roots' own row and history (`Roots`, `History`) stay as they are until
+signing is ruled.
 
 ## 2. Derivation, exactly
 
@@ -67,65 +84,84 @@ root  = H(1, passkey PRF output)       owner = scalar(H(3, root, account, ownerS
 P     = H(8, root, account)            the vault secret from the passkey; V of every vault made since 2026-12-10
 ```
 
-New, all under `K` (so the suite number, the network and the ACCOUNT are in every step: two accounts on one passkey
-never share a key). Kinds 1 to 7 are derive.ts's; 8 and 9 were the two roots and are retired, never reused.
+New, all under `K` (so K's suite number `u32le(1)`, the network and the ACCOUNT are in every step: two accounts on
+one passkey never share a key). Kinds 1 to 7 are derive.ts's; 8 and 9 are the two roots'.
 
 ```
-M        = K(P, 10, u32le(generation))                         THE APP-KEYS MASTER, 32 bytes. "master" in this note.
+M        = K(P, 10, u32le(0))                                  THE APP-KEYS MASTER, 32 bytes. "master" in this note.
 E_app    = K(M, 11, app u64le)                                 the app's PRIVATE EXTENSION
 plain    = scalar( K(E_app, 12, app u64le, u8(len) || label, u8(counter)) )           P_label = d*G, 33 bytes
 extended : seed = K(E_app, 13, app u64le, u8(len) || label, u8(counter))
            I = HMAC-SHA-512( key = "psibase/app-xkey/v1", seed );  d = I[0..32], c = I[32..64]   XPUB = serP(d*G) || c, 65 bytes
 first contact : seed = K(M, 14, u8(counter));  I = HMAC-SHA-512( key = "psibase/first-contact/v1", seed )   same form
-secret   = HKDF-SHA-256( salt = chainId, ikm = E_app,
-                         info = "psibase/vault/app-secret/v1" || account u64le || app u64le || u16le(len) || context )
-[statement key = scalar( K(M, 15, u8(counter)) )               only under section 8's option (a2)]
 ```
 
 - `scalar()` and the counter are account-keys.ts's: the 32 bytes as a big-endian number, the counter from 0 until
-  `1 <= d < n`. Curve: secp256k1. Public keys: compressed SEC1, 33 bytes. Extended public key: 65 bytes as today.
+  `1 <= d < n` (rejection, not reduction). Curve: secp256k1. Public keys: compressed SEC1, 33 bytes.
 - `app` is the app's account NUMBER (`psibase::AccountNumber`), not its text. `label`: 1 to 32 bytes of
   `[a-z0-9][a-z0-9._-]*`, chosen by the app, meaningful only under ITS extension.
-- A CHILD of an extended key: BIP32 CKDpub / CKDpriv, non-hardened, exactly the code that exists
-  (`ckd_pub`, `ckd_priv`, and the three-step path of a 64-bit selector, 22 + 21 + 21 bits: today's `app_path`).
-  The selector is any u64 but 0. For the first-contact key the selector is the app's account number.
-- `generation`: 0. It is in the MASTER's step, not in each key's, so that a later change of the account's keys
-  gives a master that the old one does not lead to. NO BOX CARRIES A GENERATION: a reader tries the keys it keeps,
-  newest first. Raising it (and the old master sealed under a new passkey) is not built here. **NEEDS HIS WORD**
-  (section 12, 3).
-- Sealing is unchanged: the KEM (`psibase/vault/app-kem/v1`: ECDH, HKDF with the network, account, app, both keys
-  and the context), the box (`eph[33] || AES-256-GCM`), the suite name. The chain's `suite` becomes 2.
+- A LABEL AND ITS KIND. The plain key and the extended key under one label are two unrelated keys (kinds 12 and
+  13). CHOSEN: the kind is part of a row's key, `(account, app, kind, label)`, so both may exist and neither is
+  refused; there is no "first asked wins" state to keep.
+- A CHILD of an extended key: BIP32 CKDpub / CKDpriv, non-hardened, exactly the code that exists, and the
+  three-step path of a 64-bit selector (22 + 21 + 21 bits). The selector is any u64 but 0. For the first-contact
+  key the selector is the app's account number. An app's own extended keys and the first-contact key are DIFFERENT
+  PARENTS: a selector that equals an app's number means nothing under an app's own extended key.
+- THE 4 BYTES AFTER THE KIND IN M's STEP ARE ZERO, and that is all there is of a "generation" in what is built:
+  no row, no hand-off, no box and no call carries one. They are there so that a later master can be one this one
+  does not lead to. What that needs is NOT SPECIFIED HERE and nothing may guess it: where a device learns the
+  number, who tries older masters and how many, what a terminal holds after a change. **WAITS** (7). Said so the
+  ruling has the facts: with the SAME passkey every such master is recomputed from P, so a new number protects
+  against a master that leaked (a terminal's memory), not against whoever has P.
+- A PASSKEY CHANGE gives another P and so another M with no number involved; the old M is reachable only from the
+  old P. P also makes every wallet seed (`K(P, 4, service)`) and every settings key, which M does not. What the
+  kept blob holds (the old M: sealed messages open, wallets and settings need their own backup; or the old P:
+  everything opens and the blob is worth the wallets) is **WAITS** (3). Nothing of it is built.
+- THE SUITE a row names is `psibase_app_keys::APP_KEYS_SUITE` = 2 (the two roots' rows keep `SUITE` = 1). K's
+  prefix (`VAULT_SUITE`, `u32le(1)`) and `ACCOUNT_SUITE` do not move.
+- Sealing is unchanged: the KEM (`psibase/vault/app-kem/v1`: ECDH on a checked point, HKDF with the network,
+  account, app, both public keys and the context), the box (`eph[33] || AES-256-GCM`).
 - From P and never from a V that is not P, as the roots today: where P is not in the vault yet, `locked` with
   `passkey: true`.
+- `app_secret` **WAITS** (4). The library has one function for it (`Extension::secret` / `appSecret`: HKDF-SHA-256
+  with salt = chainId, ikm = E_app, info = `"psibase/vault/app-secret/v1" || account || app || u16le(len) ||
+  context`, context 1 to 256 bytes) that NO OPERATION REACHES. If he allows it, it should first take a step of
+  its own, `S_app = K(E_app, 16, app u64le)` as HKDF's input, so that the extension is used by one construction
+  only (the review's H4); that changes its vectors and nothing else.
 
-**Vectors.** One file read by both languages, as today: `rust/psibase_app_keys/vectors/app-keys.json` (replaces
-`cross.json`; written by the vault's test with a switch, read by `tests/vectors.rs`): for fixed P, network,
-account, generation: M; for two apps: E_app, a plain key (private and public), an extended key, three children,
-the secret; the first-contact key and its child for both apps; a KEM secret and a box for each kind of key;
-a signature. `bip32.json` stays (CKD is still BIP32's).
+**Vectors.** `rust/psibase_app_keys/vectors/app-keys.json`, written by the vault's test with a switch and made
+again byte for byte by `tests/app_keys.rs`: for fixed P, network, account: M; the first-contact key; for each of
+five apps: the extension, the first-contact child, and under two labels a plain key, an extended key and two
+children, each with a KEM secret and a sealed box. `cross.json` and `bip32.json` stay.
 
 ## 3. What "master" is, and what the terminal holds
 
 - The passkey's PRF output and `root` exist only while the passkey's prompt is up. `owner` and `active` come from
   `root`. They are NOT the master of this note and nothing here leads to them.
 - `P` is the vault's secret. It also makes every app's `V_S` (wallet seeds in a vault whose V is P), the settings
-  keys and the vault's state key. It is NOT handed to a terminal.
+  keys and the vault's state key.
 - **`M` is the master**: one hardened step from P, of its own kind. From M: every app's extension, so every app's
-  plain keys, extended keys, children and secrets; the first-contact key; (a2) the statement key. NOT from M: P,
-  `root`, the passkey's secret, the owner key, the active key, any `V_S`, any settings key.
+  plain keys, extended keys and children; the first-contact key. NOT from M: P, `root`, the passkey's secret, the
+  owner key, the active key, any `V_S`, any settings key. M IS FOR DECRYPTION AND NOTHING ELSE: no key that signs
+  comes from it (section 8).
 
 **The terminal** (his words: it "may get the two active and encryption roots... it can act the same as home
-without a login to browser per level"; in memory only; nothing on disk). Reading: the "encryption root" is M; the
-"active root" is the account's active key, which a terminal is already handed. So at the web-login hand-off the
-record carries `master` (M, 32 bytes, and its generation) where it carries `roots: {enc, sig}` today, sealed with
-HPKE to the terminal's one-time key as now. clpsi's vault process holds M IN ITS MEMORY ONLY (as it holds the
-roots today: `rust/psibase_vault/src/roots.rs`), derives per app, per call, for the app the broker stamps, and
-has no method that gives M, an extension or a private key out. A terminal therefore acts for every app like Home.
-What reads that process's memory has the account's keys in every app, as today. EXPORT IS ALWAYS MASTER-LEVEL
-MATERIAL: nothing exports one app's extension. **NEEDS HIS WORD** (section 12, 1): that M, not P and not two
-public-derivation roots, is what "the two roots" become.
+without a login to browser per level"; in memory only; nothing on disk). PROVISIONAL, **WAITS** (5): the
+"encryption root" is M and the "active root" is the account's active key, which a terminal is already handed.
+Plainly:
 
-(Outside this change: the terminal keeps the active key in a file under a passphrase, as on head.)
+- M plus the active key is EQUAL to his "active and encryption roots" for decryption: every app's sealed messages
+  and files, and first contact.
+- It is LESS THAN HOME in a browser: no wallet seeds and no settings keys (both come from P). "Act the same as
+  home" holds for sealed messages and files; a terminal cannot read an app's node-stored settings or use a vault
+  wallet. The other answer is to hand it P: truly the same as Home, and a terminal's memory then holds the wallets.
+- A key that signs statements would be a THIRD, NAMED item of the hand-off, never something M quietly gives.
+  (Today's hand-off carries the `sig` root; it stays until signing is ruled.)
+
+The hand-off's payload is made in ONE place on each side (the vault's `cli-login` module that writes it, the
+terminal vault's `Handed` that reads it), so another ruling is a small change. clpsi's vault process holds M IN ITS
+MEMORY ONLY, derives per app, per call, for the app the broker stamps, and has no method that gives M, an extension
+or a private key out. EXPORT IS ALWAYS MASTER-LEVEL MATERIAL: nothing exports one app's extension.
 
 ## 4. Who may ask what, and the bounds
 
@@ -133,259 +169,266 @@ Unchanged: only a PLUGIN asks (`broker.rs` `app_key_call`: `call.kind != Kind::P
 broker's record of whose module sent the request; the account is the host's user; the vault's frame answers `ks/*`
 to Supervisor's `host` only; no answer is a private key, an extension or M.
 
-- `app_decap`: 1 to 256 items; a context of 1 to 256 bytes; `expected` empty or 33 bytes (the key the caller read
-  from the chain: another passkey answers `other-passkey`). New: `key`, one of `plain(label)`,
-  `child(label, selector)`, `first-contact` (no argument: the child is the stamped app's).
-- Labels: the form above; at most 32 distinct labels an app a session (the broker counts); at most 8 PUBLISHED
-  labels an account an app (the service refuses a ninth).
+- WHERE DECRYPTION IS DONE. The vault answers one KDF secret a box and the plugin opens the box with it: the form
+  of the 12 December design. (The owner's ruling of 2026-12-10, quoted in `session.ts`, "all encryption and
+  decryption is done here and the result passed back", was about an app's SETTINGS: bytes in, bytes out. It is not
+  claimed for this.) What holds for every kind of key here: the private half is made in the vault, used and wiped.
+- `app_decap`: 1 to 256 items; a context of 1 to 256 bytes; `key` one of `plain(label)`, `child(label, selector)`,
+  `first-contact` (no argument: the child is the stamped app's).
+  - `expected`, empty or 33 bytes: THE PUBLIC KEY THE BOX WAS SEALED TO, as the caller has it: for `plain` the
+    app's published key; for `child` and `first-contact` the CHILD's public key. The vault compares it with the
+    public key of the private key it derived; another is `other-passkey` and no secret is answered.
+  - It answers a secret for EVERY well-formed item, whether or not that secret opens anything: a plugin learns
+    nothing from the vault about a wrong box, only from its own AES-GCM check. Calls are not counted (what they
+    cost is the device's own time).
+- Labels: the form above; at most 32 distinct labels an app a session (the broker counts). Ours, not his.
 - THE RULE THAT STAYS: a child private key under a published extended key never leaves the vault or the terminal's
   vault process. It no longer guards everything: it guards that extended key's children.
-- A plain key's private half does not leave either (the owner, 2026-12-10: all decryption is done in the vault).
-  If one leaked it would cost that key only; that is the point of the change.
+- A plain key's private half does not leave either. If one leaked it would cost that key only.
 
 ## 5. First contact
 
 A writes to B in app X.
 
-1. A's plugin asks the directory `keysOf([B], X, "enc")` (one query). It answers, an account: B's `AppKey` row
-   if there is one, and B's first-contact extended public key if B has an `Account` row.
+1. A's plugin asks the directory `keysOf([B], X, plain, "enc")` (one query). It answers, an account: B's `AppKey`
+   row if there is one, and B's first-contact extended public key if B has an `Account` row.
 2. Row: seal to it. No row, but a first-contact key: A derives `child = CKDpub(first-contact, X's number)` and
    seals to that, with the same KEM and box, scope `(network, B, X)`. Neither: B has not signed in since this
    shipped; the app holds the message as today ("no-roots").
-3. THE BOX HAS NO TAG of which key it was sealed to and no generation. The receiver tries: its own keys newest
-   first, then first contact (two `app_decap` calls only where both kinds wait). An app may say the kind in its
-   own envelope; the platform does not need it.
+3. THE BOX HAS NO TAG of which key it was sealed to. The receiver's plugin tries its own key, then first contact
+   (two `app_decap` calls only where both kinds wait). An app may say the kind in its own envelope.
 4. WHICH APP MAY OPEN IT: the vault derives the first-contact child for the app the broker stamped and no other,
    and the app's number is also in the KEM's info. App Y's plugin asking gets Y's child and a secret that opens
-   nothing of X's. The separation is in the key itself and in the header binding, both; the second costs nothing.
-5. B opens X for the first time: X's plugin calls `app_publish(plain, "enc")` (B's row appears), then opens what
-   waits, first-contact boxes with `key = first-contact`. What it read it keeps in its own device store, as Chat
-   and Mail keep every message. NOTHING IS RE-SEALED on the chain or in a mailbox: an old first-contact box stays
-   readable by B's vault (and B's other devices) through the same child.
+   nothing of X's.
+5. B opens X for the first time: X's row for B is published (HOW IS **WAITS** (1)), and X's plugin opens what
+   waits, first-contact boxes with `key = first-contact`. What it read it keeps in its own device store. NOTHING IS
+   RE-SEALED on the chain or in a mailbox: an old first-contact box stays readable by B's vault (and B's other
+   devices) through the same child.
 6. A learns of B's row the next time it asks the directory, which it does before a send to a key it holds only as
-   first-contact, and when anything arrives from B. A pin moves first-contact -> app key and NEVER BACK: once A
-   has seen B's row for X, A does not seal to B's first-contact child again (a directory that stops showing the
-   row is refused, as a lower version is today). There is nothing to re-key: each message is sealed for itself.
-7. B's app accepts first-contact boxes for as long as it likes: only B's vault opens them.
+   first-contact, and when anything arrives from B. A pin moves first-contact -> app key and NEVER BACK. There is
+   nothing to re-key: each message is sealed for itself.
+7. B's app SHOULD REFUSE a first-contact box from a sender it has already answered under its row: first contact is
+   a door for strangers, and every box left behind it adds to the one class of data a first-contact leak costs.
+8. FLOODING: anyone signed in can seal to anyone's first-contact child for any app. Where such boxes wait and who
+   pays for them is each app's matter (Chat's knock, Mail's mailbox), not this note's.
 
-What it costs, said plainly: one first-contact child private key together with the published extended key gives
-the first-contact private key, and with it every first-contact box of every app of that account. Nothing else:
-not an app's own key, not M.
+What it costs: one first-contact child private key together with the published extended key gives the
+first-contact private key, and with it every first-contact box of every app of that account. Nothing else.
 
 ## 6. The rows, the writer, the reader
 
-Service `key-roots` (the name stays: it still holds roots; **cheap to rename**, section 12, 6). Rust, written to
-`doc/consensus/host-api.md` (the typed `call`, `kvGet` with a destination, `kvPut` insert-only for a first row)
-and formatted with plain `cargo fmt` (the tree has no rustfmt.toml).
+Service `key-roots` (the name stays: it still holds roots). Rust, written to `doc/consensus/host-api.md` and
+formatted with plain `cargo fmt` (the tree has no rustfmt.toml).
 
 ```
-Account         { account, version, suite, first_contact: [65] [, statement: [33]], set_at }       pk account
-AppKey          { account, app, label, kind: 1 plain | 2 extended, version, key, set_at }        pk (account, app, label)
-AccountHistory  pk (account, version)      AppKeyHistory  pk (account, app, label, version)     + replaced_at
-setAccount(expectVersion, suite, firstContact [, statement])
-setAppKey(app, label, kind, expectVersion, key)
+Account  { account, version, suite, first_contact: [65] }            pk account
+AppKey   { account, app, kind: 1 plain | 2 extended, label, version, key }   pk (account, app, kind, label)
+setAccount(expectVersion, suite, firstContact)
+setAppKey(app, kind, label, expectVersion, key)
 ```
 
 - WHO MAY WRITE: the account, `get_sender()`, in a transaction it signs. No sponsor path. Every key is checked to
-  be a point of the curve; lengths, label form, the bound of 8 labels; `expectVersion` as today.
-- WHO SENDS IT: the platform, asking nobody, from the vault's own answer; `key-roots` stays on the denylist of
-  `Supervisor/ui/src/host/consent.ts`, so no page or plugin can have either action signed.
-  - `Account`: as the roots are published today (`host/publish-roots.ts`, the `/host.html` frame of any page of a
-    signed-in account whose vault can answer): the first page after sign-up, or the first sign-in since.
-    Creation only (`expectVersion` 0).
-  - `AppKey`: when the app's plugin calls `app_publish`: Supervisor asks the vault for that key of the STAMPED
-    app, reads the row, and where there is none sends ONE transaction with ONE action, built from the stamp and
-    the vault's answer; no byte of it is the plugin's. Creation only. In a terminal clpsi does the same with the
-    active key it holds.
-  - COST: one transaction an account an app (an app that publishes two labels at once: one transaction, two
-    actions), PAID FROM THE ACCOUNT'S FUEL, with no question. Today it is one an account. **NEEDS HIS WORD**
-    (section 12, 5).
+  be a point of the curve; lengths, the label's form, the bound of 8 labels an account an app; `expectVersion`
+  (0: there is none) so that two devices cannot each write over the other unknowingly. A row replaced is the
+  account's own act, by a transaction it signs.
+- `key-roots` stays on the denylist of `Supervisor/ui/src/host/consent.ts`: no page or plugin can have either
+  action signed through the transaction path.
+- THE ACCOUNT ROW is to be sent by the platform as the roots are today (`host/publish-roots.ts`: the `/host.html`
+  frame of any page of a signed-in account whose vault can answer; creation only; one an account). Not built yet.
+- THE APP ROW: **WAITS** (1). Open, each for his word: who may cause a publication (the review: only a chain that
+  a view of the SAME app started, `origin == app`, as `vouch`; the note at d49d89a2f0 said any plugin, which lets
+  one page visit with a hundred dependency plugins cost eight hundred rows); the cap an ACCOUNT in all and a day;
+  whether the person is asked, and what they are shown; whether a row can be removed (`removeAppKey`); what is
+  answered with no fuel, over another passkey's row, or from a chain another app started. BUILT: the vault's
+  answer (`app_pub`, `app_xpub`) and the service's action. NOT BUILT: anything that sends the action unasked.
 - Sealing to ONESELF needs no row: `app_pub` answers the key and the plugin seals to it (Files' file keys).
-- QUERIES (pql only): `account(account)`, `keysOf(accounts <= 64, app, label)`, `keyAt(account, app, label,
-  version)`. Each entry has a `state`: `key`, `first-contact` (no row for this app), `no-keys`, `no-account`.
-  There is no query that lists an account's apps.
+- QUERIES (pql only): `account(account)`, `keysOf(accounts <= 64, app, kind, label)`. Each entry has a `state`:
+  `key`, `first-contact` (no row for this app), `no-keys`, `no-account`.
 - "READABLE BY ANYONE SIGNED IN" IS ENFORCEABLE ON HEAD AS IT IS, and the present query service does it
   (`query-service/src/lib.rs:141-152`): `serveSys(request, socket, user: Option<AccountNumber>)` is given the
   session's account by http-server; a request with no session, on another host, or made through another app
-  (`X-Psibase-Via`) is nobody's and every query answers `permission denied`. Nothing is missing. What the gate is
-  NOT: the rows are chain state, so whoever runs a node reads them without asking; node-local services do
+  (`X-Psibase-Via`) is nobody's and every query answers `permission denied`. Nothing is missing.
+- WHAT THAT MEANS, PLAINLY: any signed-in account can learn, for ANY account and app it names, whether that
+  account has a key in that app (64 accounts a query, any app: it can sweep). The owner accepted that apps are
+  revealed. And the rows are chain state: whoever runs a node reads them without asking; node-local services do
   (x-files reads the table directly).
 
-## 7. What is kept, renamed, added, removed (against claude/land)
+## 7. Two passkeys on one account
+
+Worse than under the roots, and said so. Then, one row an account was made by one passkey. Now the first-contact
+key is made by whichever passkey first signed in, and EACH APP'S row by whichever passkey first opened that app,
+and publication never writes over a row. A phone's passkey opens Chat, a laptop's opens Mail: each device reads one
+app, and only one of them reads first-contact mail. Each device says `other-passkey` for the apps (and the first
+contact) that are the other's. The cure is the bridge the Vault's README already names (the first passkey's secret
+given to the second when it is added); whether it must come before this ships is **WAITS** (9).
+
+## 8. What is kept, renamed, added, removed (against claude/land)
 
 KEPT as it is: `ckd_pub`, `ckd_priv`, `Xpub`/`Xprv`, the 64-bit path, both "no key" cases; `encapsulate`,
 `decapsulate`, `box_seal`, `box_open`, `seal_to`, `split_sealed`; `signed_digest`, `sign_for`, `verify_for`; the
-broker's stamping and bounds (`app_key_call`, `app_request_fault`); Supervisor `host/app-keys.ts` and the
-worker-to-frame door; the vault's `answer.ts` rule; the service's `set`/version/history skeleton and its query
-gate; the publication machinery (`publish-roots.ts`: read, compare, create only, remember); the hand-off's
-sealing; the terminal's in-memory-only holder; the failure kinds; KeyNotes; `bip32.json`; the "WHAT IT COSTS"
-test (now about the first-contact key).
+broker's stamping and bounds; Supervisor `host/app-keys.ts` and the worker-to-frame door; the vault's `answer.ts`
+rule; the service's skeleton and its query gate; the publication machinery; the hand-off's sealing; the terminal's
+in-memory-only holder; the failure kinds; KeyNotes; `bip32.json`; the "WHAT IT COSTS" test (now also of the
+first-contact key).
 
-RENAMED / RE-PURPOSED: the `enc` root -> the first-contact key (same construction, from M, kind 14);
-`app_public(root, app)` -> `child_public(xpub, selector)`; `Roots` row -> `Account`; `roots`/`rootsOf` ->
-`account`/`keysOf`; `ks/roots` -> `ks/account-keys`; `ks/app-public` -> `ks/child-public`; `key-roots.ts` ->
-`app-keys.ts`; `publish-roots*.ts` -> `publish-keys*.ts`; `roots.rs` -> `master.rs`; `HandedRoots` ->
-the handed master; `cross.json` -> `app-keys.json`.
+RE-PURPOSED: the `enc` root's construction -> the first-contact key (from M, kind 14); `app_public(root, app)` ->
+`child_public(xpub, selector)`.
 
-ADDED: M, the extension, plain and labelled extended keys; `AppKey` and its history, `setAppKey`; `app_pub`,
-`app_xpub`, `app_publish`, the `key` of `app_decap`; `app_secret` (it is NOT on claude/land: it is on claude/chat,
-from the `enc` root; here it comes from the extension, with claude/chat's call shape less `expected`); per-app
-publication in Supervisor and clpsi; the label bounds.
+ADDED: M, the extension, plain and labelled extended keys; `Account`, `AppKey`, `setAccount`, `setAppKey`;
+`app_pub`, `app_xpub`, the `key` of `app_decap`; the label bound.
 
-REMOVED: the `sig` root and every per-app signing key by public derivation; the per-app ENCRYPTION key as a public
-child of an account root; `root_private` kinds 8 and 9; `sig_root`; the hand-off's `roots: {enc, sig}`. No
-compatibility path, no second derivation, no migration: chains are re-created.
+TO BE REMOVED, in two separate last steps: (i) the `enc` root and the per-app encryption key as its public child,
+once KeyNotes is on the new keys; (ii) the `sig` root and whatever signing is ruled out, after the ruling. Until
+then both stand beside the new keys INSIDE THIS BRANCH ONLY. No compatibility path is to reach head.
 
-## 8. SIGNING: laid out for the owner, not decided
+## 9. SIGNING: laid out for the owner, not decided; nothing of it is built
 
 What `app_sign` is today: ECDSA under the account's per-app child of the `sig` root, over
 `SHA-256("psibase/vault/app-sign/v1" || chainId || account || app || u16le(len) || context || digest)`. The vault
-builds that wrapper; the app is the broker's stamp; the caller supplies a context label and a 32-byte digest. It
-never signs bare caller bytes. A verifier computes the signer's key from the signer's published `sig` root.
+builds that WRAPPER; the app is the broker's stamp. EVERY CALLER PASSES A CONTEXT LABEL AND A 32-BYTE DIGEST THE
+PLUGIN COMPUTED: the vault never sees what is stated. So "built by the signer" is true of the wrapper only.
 
-### Every caller
+### Every caller (branch tips: chat c0b84b68ec, chat-rooms a454981741, mail 7531e77245, hosts 77e14f407c)
 
 Plumbing on claude/land (not callers of their own): `rust/psibase_client_plugin/src/host.rs:306, 396`;
 `rust/psibase_broker/src/broker.rs:2037-2068`; `packages/user/Supervisor/ui/src/host/host.ts:941-946`,
-`host/app-keys.ts`; `packages/user/Vault/ui/src/keystore.ts:512-531`, `session.ts:292`;
+`host/app-keys.ts`; `packages/user/Vault/ui/src/keystore.ts` (`ks/app-sign`), `session.ts` (`appSign`);
 `rust/clpsi/src/appkeys.rs`, `vaultd.rs:243`; `rust/psibase_vault/src/roots.rs:130`.
 
-| Branch, file:line | What is signed (context; digest of) | Who verifies, with what key |
-|---|---|---|
-| land `KeyNotes/plugin-core/src/lib.rs:253` | a text (`SIGNED`; SHA-256 of it) | the same plugin's `verify` (`:257`), any account's: the signer's child of its `sig` root from the directory. A demonstration |
-| chat `Chat/client-plugin/src/keyring.rs:84` | THE ONE DOOR of Chat (`sign_all`); its callers follow | |
-| chat `engine.rs:1967` | every MESSAGE sent: the sealed envelope (`chat/…/mail`; `psibase chat/2/sealed`), one signature a variant | each recipient's plugin, before its vault is asked to open (`core/src/keys.rs:142`), under the key it PINNED from `key-roots.rootsOf` (`engine.rs:294`) |
-| chat `engine.rs:2534` | read/delivery receipts, a batch a call | the same |
-| chat `engine.rs:1754` | a group operation (`psibase chat/2/op`) | every member's plugin, pinned key |
-| chat `engine.rs:2004`, `:2057` | a knock and a welcome, in the clear (`…/knock`, `…/welcome`) | the other side's plugin, the signer's key at the version named, read from the chain (`engine.rs:2022, 2045, 2068`) |
-| chat `calls.rs:272` | each call signal (offer, answer, candidates…): a sealed envelope | the peer's plugin, pinned key |
-| chat `direct.rs:326`, `:769`, `:835` | a direct channel's introduction, hello (binds both DTLS fingerprints) and proof | the peer's plugin, pinned key |
-| chat `core/src/clear.rs:117-133` | a room line: made and verified in core; no caller on claude/chat signs one yet | |
-| mail `Mail/client-plugin/src/keys.rs:110` | THE ONE DOOR of Mail; callers: `engine.rs:581` (every mail, batched), `direct.rs:270` (introduction), `:549` (hello), `:604` (proof) | the recipient's plugin (`keys.rs:54-56`), the signer's child from the directory |
-| hosts `packages/local/XFiles/client/src/lib.rs:194` | a SESSION STATEMENT `{host, domain, account, app, expires_ms, host_nonce}` (`x-files.Session.v1`) | THE NODE: `XFiles/service/src/lib.rs:952` -> `wire/src/lib.rs:1032`. Its key: `app_sig_key` (`service/src/lib.rs:521-531`) reads `key-roots`' row STRAIGHT FROM CHAIN STATE and derives the child for the session's app |
-| hosts `XFiles/client/src/lib.rs:221` | a ROOT UPDATE `{account, app, host, domain, root, sequence, bytes, files, time_ms, previous}` (`x-files.Root.v1`) | the node (`service/src/lib.rs:1506` -> `wire:1063`) and the account's own devices reading it back (`wire:1093`) |
-| hosts worktree, uncommitted | permit and drop orders (`x-files.Permit.v1`, `x-files.Drop.v1`) | the node, the same key |
+| # | Branch, file:line | What is signed today (context; digest of) | Who verifies, with what key | THE TYPED STATEMENT the vault would build |
+|---|---|---|---|---|
+| | land `KeyNotes/plugin-core/src/lib.rs:253` | a text (`SIGNED`; SHA-256 of it) | the same plugin's `verify` (`:257`): the signer's child of its `sig` root | `text { sha256 }`. A demonstration |
+| | chat `Chat/client-plugin/src/keyring.rs:84` | THE ONE DOOR of Chat (`sign_all`); its nine callers: | | |
+| C1 | chat `engine.rs:1967` (chat-rooms: `engine.rs:1855`, one at a time) | every MESSAGE sent: the sealed envelope, `sig` zeroed (`chat/…/mail`; `psibase chat/2/sealed`) | each recipient's plugin, before its vault is asked to open (`core/src/keys.rs:142`), under the key PINNED from `key-roots.rootsOf` (`engine.rs:294`) | `envelope { kind: mail, sha256(packed envelope) }`. The envelope is ciphertext and slots: a digest is all the vault can state of it |
+| C2 | chat `engine.rs:2534` | receipts, a batch a call: sealed envelopes | the same | `envelope { kind: mail, sha256 }` |
+| C3 | chat `engine.rs:1754` | a group operation `{group, seq, prev, at_ms, what}` (`psibase chat/2/op`) | every member's plugin, pinned key | `group-op { group, seq, prev, at_ms, sha256(what) }` |
+| C4 | chat `engine.rs:2004` | a knock, in the clear `{from, from_version, to, at_ms, nonce}` | the knocked account's plugin: the signer's key at the version named, from the chain (`engine.rs:2022, 2045`) | `knock { to, at_ms, nonce }` (from is the vault's account) |
+| C5 | chat `engine.rs:2057` | a welcome `{from, from_version, to, nonce, at_ms}` | the knocker's plugin (`engine.rs:2068`) | `welcome { to, nonce, at_ms }` |
+| C6 | chat `calls.rs:272` | each call signal (offer, answer, candidates…): a sealed envelope | the peer's plugin, pinned key | `envelope { kind: call-…, sha256 }` |
+| C7 | chat `direct.rs:326` | a direct channel's introduction: a sealed envelope | the peer's plugin | `envelope { kind: intro, sha256 }` |
+| C8 | chat `direct.rs:769` | a hello `{account, version, device, nonce, fp_local, fp_remote}` (binds both DTLS fingerprints) | the peer's plugin | `hello { device, nonce, fp_local, fp_remote }` |
+| C9 | chat `direct.rs:835` | a proof: both hellos | the peer's plugin | `proof { sha256(my hello), sha256(their hello) }` |
+| | chat `core/src/clear.rs:117-133` | a room line: made and verified in core; signed on chat-rooms through the same door | | `room-line { room, id, at_ms, sha256(text), reply_to }` |
+| | mail `Mail/client-plugin/src/keys.rs:110` | THE ONE DOOR of Mail; its four callers: | the recipient's plugin (`keys.rs:54-56`), the signer's child from the directory | |
+| M1 | mail `engine.rs:581` | every mail, batched (`CONTEXT_MAIL`; header hash and sealed body) | | `mail { sha256(sealed mail) }` |
+| M2 | mail `direct.rs:270` | an introduction (sealed) | | `intro { sha256 }` |
+| M3 | mail `direct.rs:549` | a hello `{account, version, device, nonce, fp_local, fp_remote}` | | `hello { device, nonce, fp_local, fp_remote }` |
+| M4 | mail `direct.rs:604` | a proof `{my nonce, my device, their nonce, their device}` | | `proof { … the four }` |
+| X1 | hosts `XFiles/client/src/lib.rs:196` | a SESSION `{host, domain, account, app, expires_ms, host_nonce}` (`x-files.Session.v1`) | THE NODE: `XFiles/service/src/lib.rs:952` -> `wire/src/lib.rs:1114`. Its key: `app_sig_key` (`service/src/lib.rs:521-531`) reads `key-roots`' row STRAIGHT FROM CHAIN STATE and derives the child for the session's app | `session { host, domain, expires_ms, host_nonce }`: the one a person's eyes could be wanted for (a credential a node accepts) |
+| X2 | hosts `XFiles/client/src/lib.rs:250` | a ROOT UPDATE `{account, app, host, domain, root, sequence, bytes, files, time_ms, previous}` (`x-files.Root.v1`) | the node (`service/src/lib.rs:1554` -> `wire:1145`) and the account's own devices reading it back (`wire:1175`) | `root { host, domain, root, sequence, bytes, files, time_ms, previous }` |
+| | hosts `XFiles/client/src/lib.rs:372-374` (`sign_order`, from `:403`, `:420`): COMMITTED | a permit order `{…, time_ms, permit{cids, read, readers}}` and a drop `{…, sequence, cids, time_ms}` (`x-files.Permit.v1`, `x-files.Drop.v1`) | the node (`service/src/lib.rs:1191` -> `wire:742`) | `permit { host, domain, time_ms, sha256(cids), read, readers }`; `drop { host, domain, sequence, sha256(cids), time_ms }` |
 
-No service on any chain verifies one of these in a transaction: every verifier is a client plugin or the
-node-local x-files. Chat's and Mail's services check no signature.
+In every typed statement the account and the app are the vault's and the broker's, never a field the plugin
+sends. No service on any chain verifies one of these in a transaction: every verifier is a client plugin or the
+node-local x-files.
 
 ### The options
 
-**(a) No per-app signing key.** The vault signs the statement it builds (the wrapper above, the app's name inside
-by the stamp) with ONE key of the account. Two variants:
+**(a) No per-app signing key.** The vault signs with ONE key of the account.
 - (a1) the account's ACTIVE key. Nothing to publish; a verifier reads auth-sig. But one key then signs transactions
   and statements; it changes for reasons of control ("sign out other devices"), after which x-files' stored roots
-  and every pinned Chat key stop verifying; and auth-sig keeps no history. KEYS-DESIGN 2.7 (A0) set this aside for
-  those reasons.
-- (a2) a STATEMENT KEY of its own: `scalar(K(M, 15))`, its public half in the `Account` row beside the
-  first-contact key (the same one transaction), versioned with history.
+  and every pinned Chat key stop verifying; and auth-sig keeps no history.
+- (a2) a STATEMENT KEY of its own, FROM P BESIDE THE MASTER, NOT UNDER IT:
+  `statement = scalar( K(P, 15, u32le(statementSeq), u8(counter)) )`. The master stays for decryption only; the
+  statement key can be replaced alone (its own sequence) without touching one encryption key; a terminal is handed
+  it as a third, named item or not at all. `Account` would hold `statement` and `statement_seq`;
+  `setStatement(expectVersion, key)` changes it alone; an `AccountHistory` keeps replaced statement keys (a stored
+  x-files root signed under an old one must still verify): the one history with a reader.
 
 **(b) A per-app signing key**: a plain key under the app's extension (label `sig`), its row beside `enc`.
 
-| Caller | under (a2) | under (b) |
+| | (a2) | (b) |
 |---|---|---|
-| Chat, Mail (every call above) | NO CHANGE to a call or to what is signed. The pinned `sign` key is the account's statement key (one an account, any app) | no change to a call. The pinned `sign` key is the signer's `(account, app, "sig")` row; the app publishes two labels at first use |
-| x-files session and root | `app_sig_key` reads `Account.statement` from chain state; no derivation. Works for an app's first session with no per-app row | `app_sig_key` reads the `AppKey` row `(account, app, "sig")`: THE ROW MUST BE ON CHAIN BEFORE THE APP'S FIRST SESSION (a transaction and its block before Files answers; the client has a "no keys yet" state for it) |
-| KeyNotes | verify reads the account row | verify reads the app row |
-| a leak costs | the account's statements in every app. No decryption, no transaction | that app's statements only |
-| rows | none more | one more an account an app; reveals nothing `enc` does not |
+| Chat, Mail | the pinned `sign` key is the account's statement key (one an account, any app) | the pinned `sign` key is the signer's `(account, app, plain, "sig")` row; the app publishes two keys |
+| x-files | `app_sig_key` reads `Account.statement` from chain state; works for an app's first session with no app row | reads the `AppKey` row: THE ROW MUST BE ON CHAIN BEFORE THE APP'S FIRST SESSION |
+| a leak costs | forged statements as the person in every app (messages, x-files sessions and roots on any host). No decryption, no transaction: the key is in no auth-sig row | that app's statements only |
+| the wall between apps | THE `app` FIELD OF THE STATEMENT ALONE. A verifier MUST rebuild the statement with the app it acts for (`verify_for` takes the scope; x-files verifies with `session.app`) | the key, and the field |
 
-**Message rate.** Chat signs every message, and already makes a vault round trip for each (one `app_sign`, batched
-where there are several): plugin -> broker -> Supervisor's worker -> its frame -> the vault's frame, where today
-the root is made from P, three CKDpriv steps and (for `expected`) three CKDpub steps are done, then one signature,
-one verification of it in the vault and one more in the plugin (`keyring.rs:91`). No timing of it is recorded in
-the tree, and none was taken for this note. Under either option the round trip stays (a private key does not
-leave the vault) and gets cheaper: three HMACs and one point multiplication in place of the six CKD steps. Bursts (a call's candidates,
-receipts) are batched or few. If a measurement shows it is too slow, the cure is a third form, not taken here:
-the vault signs once a short-lived key the plugin holds, and messages carry that certificate (97 bytes each).
+TYPED OR OPAQUE under (a2). Today every caller sends a digest. With one account key, the stronger form is that the
+vault builds the statement from fields (the last column above), so that what is signed for app X cannot be bytes X
+chose to look like another kind of statement. For sealed envelopes (C1, C2, C6, C7, M1, M2) the typed statement is
+a kind and a digest of ciphertext, which is what is signed today; for the rest it is a handful of fixed fields.
+Whether to build the typed forms at once or keep `(context, digest)` under the new key is part of question 2.
 
-**Recommendation: (a2).** His words make the per-app key "for decryption only". A signer is present by
-definition, so per-app signing keys buy isolation only for a key that never leaves the vault, at the price of a
-second row an app and of x-files waiting for a block before an app's first session. (a2) changes no caller, keeps
-one row an account, keeps signing apart from the transaction key and versioned. What (a2) gives up: one app's
-statements cannot be revoked apart from another's. If he reads "the two active and encryption roots" as "the
-active key signs", that is (a1), with the costs listed. Under his newest model the same question is: MAY AN APP
-ASK FOR SIGNATURES UNDER KEYS OF ITS OWN EXTENSION? (b) is "yes, on plain keys". A wallet that spends from its
-receiving addresses would need "yes, on children too, over digests the vault does not wrap": a larger door, not
-proposed here. **NEEDS HIS WORD** (section 12, 2).
+**Message rate.** Chat signs every message, and already makes a vault round trip for each (one `app_sign`,
+batched where there are several). No timing of it is recorded in the tree, and none was taken for this note.
+Under every option the round trip stays (a private key does not leave the vault). If a measurement shows it is
+too slow, the cure is a third form, not proposed: the vault signs once a short-lived key the plugin holds.
 
-## 9. What changes for each consumer
+**Recommendation (the authors', the reviewer's and the coordinator's): (a2), from P with its own sequence.** His
+words make the per-app key "for decryption only"; (b) contradicts them and makes x-files wait a block before an
+app's first session; (a1) puts a second kind of signature under the transaction key and breaks every pin and
+stored root when the person signs out other devices. (a2) costs no more than today (the `sig` root already signs
+for every app from one secret) and less: no public derivation, so no "one child plus the row gives all".
+**WAITS** (2, 6).
 
-- **Vault** (`ui/src`): `key-roots.ts` -> `app-keys.ts` (section 2); `session.ts` `withRoot`/`withAppKey` ->
-  `withMaster`/`withExtension`; `keystore.ts`: `ks/account-keys`, `ks/app-pub`, `ks/app-xpub`, `ks/app-decap`
-  (+ `key`), `ks/app-secret`, `ks/child-public`, `ks/app-sign` as ruled; `cli-login/terminal-roots.ts` hands M.
-  The grant is untouched.
-- **Supervisor**: `host/app-keys.ts` (the new methods), `host/host.ts:941`, `publish-roots*.ts` -> the account row
-  and the per-app row; `consent.ts` unchanged.
-- **Broker / plugin runtime**: the new method names, `AppKeyCall` gains the operation, the key and the label; the
-  label bounds; items and contexts as they are.
-- **clpsi / psibase_vault**: `roots.rs` -> `master.rs` (M in memory; `Use` gains the key); `vaultd.rs`
-  `import_roots` -> `import_master`; `appkeys.rs`; `signin.rs`/`handoff.rs` (the record's member); per-app
-  publication signed with the active key.
-- **KeyRoots**: section 6; `client-plugin/api`: `Entry::keys(app)` answers the app's key OR the first-contact
-  child, saying which.
-- **KeyNotes**: `plugin-core` publishes at first use, opens both kinds; `notes-x` gets the first-contact walk.
-- **Chat** (claude/chat, rebased by its owner): `PinnedKey` = `(account, kind, version, enc, sign)` from `keysOf`;
-  `keyring.rs` passes `key`; `app_publish` when Chat opens; a first-contact pin is asked again before a send;
-  the "held, and knock" path stays for an account with no `Account` row. Its own `app_secret` plumbing goes
-  (this branch has it).
-- **Mail** (claude/mail): the same, all behind `client-plugin/src/keys.rs` (`directory`, `decap`, `sign`,
-  `store_key`).
-- **Files / x-files** (claude/hosts): `own_keys` -> `app_pub("enc")`, no row needed to seal to oneself;
-  `service/src/lib.rs:521-531` per section 8; `tests.rs:103`.
-- **STAYS**: the shape of `app_decap` (`expected`, items of `eph` and `context`, a 32-byte secret each), the box,
-  the KEM; `app_secret(context)` -> 32 bytes; who names the app; "nobody is asked"; the terminal's memory-only
-  rule; the failure kinds.
+## 10. What changes for each consumer
 
-## 10. Order of commits (each verified, each builds)
+- **Vault** (`ui/src`): `app-keys.ts`; `session.ts` (`withMaster`, `withExtension`, `withKey`); `keystore.ts`:
+  `ks/account-keys`, `ks/app-pub`, `ks/app-xpub`, `ks/app-decap` with a `key`, `ks/child-public`. The grant is
+  untouched.
+- **Broker / plugin runtime**: `app_pub`, `app_xpub`, the `key` of `app_decap`; the label bound.
+- **Supervisor**: `host/app-keys.ts` (the new calls); publication of the account row; the app row WAITS (1).
+- **clpsi / psibase_vault**: M in the terminal vault's memory beside the roots; the hand-off's one payload.
+- **KeyRoots**: section 6; `client-plugin/api`: an entry answers the app's key OR the first-contact child, saying
+  which.
+- **KeyNotes**: opens both kinds; the first-contact walk.
+- **Chat, Mail, Files / x-files** (other branches; not touched from here): a pinned key from `keysOf`; the `key`
+  argument; where the app row comes from WAITS (1); their store keys WAIT (4); signing WAITS (2).
+- **STAYS**: the items and the answer of `app_decap`, the box, the KEM; who names the app; "nobody is asked" for
+  an operation; the terminal's memory-only rule; the failure kinds; `app_sign` and the `sig` root until ruled.
 
-1. This note.
-2. `rust/psibase_app_keys`: the new derivations beside the old; `app-keys.json`; unit tests.
-3. Vault: `app-keys.ts`, the same vectors; `session.ts`, `keystore.ts`; tests.
-4. `key-roots` service, queries, client api; chain tests.
-5. Plugin runtime and broker: calls and bounds; tests.
-6. Supervisor: the calls, both publications; tests.
-7. Terminal: `psibase_vault`, clpsi, the hand-off; tests.
-8. KeyNotes and the walks.
-9. THE OLD DERIVATION REMOVED from both libraries (until here it exists beside the new one inside the branch
-   only, so that each commit builds; the branch's tip has one way), READMEs, `client-plugins.md`, a pointer in
-   KEYS-DESIGN.md, the write-up.
+## 11. Order of commits (each verified, each builds)
 
-## 11. Tests, and the write-up
+1. This note. 2. `rust/psibase_app_keys` and the vault's `app-keys.ts`, one file of vectors. 3. The vault's
+operations. 4. The plugin runtime, the broker, the terminal's vault. 5. `key-roots`: rows, actions, queries.
+6. Supervisor. 7. KeyNotes and the walks. 8. The `enc` root removed. 9. LAST AND APART: signing as ruled, and the
+`sig` root removed. Whatever WAITS is built after its answer, in its own commit.
+
+## 12. Tests, the write-up, and the owner's questions
 
 - Unit, both languages on one file: every line of section 2; two accounts on one P differ; two apps differ; two
-  labels differ; a plain key is not computable from any published value (no function takes public input to it);
-  WHAT IT COSTS: a first-contact child plus the published key gives the first-contact key AND NOTHING of an app's
-  own key or M; the same for a labelled extended key.
-- Vault operations: another app's stamp opens nothing; first-contact child of X does not open Y's box; another
-  passkey; locked; not the host; never a private key in an answer.
-- Chain (psitest): only the account writes either row; versions; history; bad points; the ninth label; the
-  queries refuse a request with no session, another host, `X-Psibase-Via`.
-- Broker/runtime: only a plugin; label form; the 33rd label; items and contexts.
-- Supervisor: `app_publish` sends exactly one action for the stamped app, creates only, never over another row.
-- Walks (headless Chromium, scratch chain): the Key notes walk (two apps, two accounts, a second device); FIRST
-  CONTACT: A writes to B who never opened `notes-x`, B opens it, reads, B's row appears, A's next note is sealed
-  to the row; the terminal walk.
+  labels and the two kinds differ; WHAT IT COSTS: a first-contact child plus the published key gives the
+  first-contact key AND NOTHING of an app's own key or M.
+- Vault operations: another app's stamp opens nothing; first-contact child of X does not open Y's box; `expected`
+  for each kind of key; another passkey; locked; not the host; never a private key in an answer; the partitioned
+  frame.
+- Chain (psitest): only the account writes either row; versions; bad points; the ninth label; both kinds under one
+  label; the queries refuse a request with no session, another host, `X-Psibase-Via`.
+- Broker/runtime: only a plugin; the label's form; the 33rd label; items and contexts.
+- Walks (headless Chromium, scratch chain; when a build is given): the Key notes walk; FIRST CONTACT: A writes to B
+  who never opened `notes-x`, B opens it and reads; the terminal walk.
 
 The write-up for the owner must say: BEFORE: two published roots, any account's key in any app computable by
-anybody, one leaked app key plus the root = every app. AFTER: a hashed key an app, published at first use; one
-first-contact key an account; (signing as ruled). WHAT AN OBSERVER LEARNS: a signed-in account that asks about
-(account, app) learns whether that account has used that app and since when; node operators read all rows.
-WHAT A LEAKED KEY COSTS: an app's key, that app (that label); a first-contact child, all first-contact data of
-the account and nothing else; M (a terminal's memory, the vault), every app. What it does not give: forward
-secrecy; a second passkey still makes other keys; an account that never signed in cannot be written to.
+anybody, one leaked app key plus the root = every app. AFTER: a hashed key an app; one first-contact key an
+account; signing as ruled. WHAT AN OBSERVER LEARNS: any signed-in account, for any (account, app) it names,
+whether that account has a key there; node operators read all rows. WHAT A LEAKED KEY COSTS: an app's key, that
+key; a first-contact child, all first-contact data of the account and nothing else; M (a terminal's memory, the
+vault), every app's sealed data, and no signature. What it does not give: forward secrecy; two passkeys (section
+7); an account that never signed in cannot be written to.
 
-## 12. For the owner's word
+THE OWNER'S QUESTIONS (the review's nine, being put to him by the coordinator):
 
-1. **The master and the terminal**: M (a step of P for app keys alone) is "the master"; the terminal holds M in
-   memory and the active key, not P and not the passkey's secret.
-2. **Signing**: (a1), (a2) or (b). Recommended (a2).
-3. **Generation**: in the master's step; 0; raising it is not built.
-4. **First contact account-wide, and apps' own keys of either kind beside it**: the reading of section 1.
-5. **Per-app publication with no question, paid from the account's fuel**, bounded at 8 labels an app.
-6. The service keeps the name `key-roots`.
-7. The sign-in gate is on the query; the rows are chain state.
-8. A follow-up this makes possible, NOT in this change: in a browser that keeps the vault's storage apart, an
-   app's grant could now carry that app's extension (one app's keys and nothing else), which would end
-   `vault-apart` for an app's own keys. It is material of one app leaving the vault's own page's storage for its
-   frame's: his to allow.
+1. May an app's plugin have rows published from the person's fuel without asking? Who may cause it, the cap an
+   account, what the person is shown.
+2. What signs statements: (a1), (a2), (b); and typed or opaque.
+3. A passkey change: what goes in the blob the person keeps (the old M, or the old P).
+4. May a plugin be handed a lasting secret of its own app (`app_secret`)? Or does the vault seal and open the
+   app's store.
+5. The terminal: is "the encryption root" M (less than Home), or P (the same as Home)?
+6. Is the master for decryption only (the statement key from P beside it)?
+7. Generation: raised when, and then everything of section 2's "not specified".
+8. May a person remove an app's published key?
+9. Two passkeys on one account: accept for now, or bridge first?
+
+Also for his eyes, outside this change: a terminal keeps the account's ACTIVE key in a file under a passphrase,
+as on head. After this change it is the only thing of the account on a terminal's disk, and it is a key at rest
+guarded by a password. And one follow-up this makes possible, not proposed here: in a browser that keeps the
+vault's storage apart, an app's grant could carry that one app's extension, ending `vault-apart` for its own keys.
+
+## 13. What is built (kept current)
+
+- dd42c50688: the derivation, both languages, `app-keys.json`. (`Extension::secret` / `appSecret` is in the
+  library, reached by nothing: question 4.)
+- The vault's operations: `ks/account-keys`, `ks/app-pub`, `ks/app-xpub`, `ks/app-decap` with a `key`,
+  `ks/child-public` (`Vault/ui/src/session.ts`, `keystore.ts`, `app-keys-ops.test.ts`).
