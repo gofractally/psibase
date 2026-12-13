@@ -359,3 +359,30 @@ Not decided:
    SDKs pass on by default.
 7. The node's fixed cause codes (`causes` in the table): proposed, to be
    checked against the failures the C++ node raises.
+
+## 16. The answer to a refused push (proposed; NOT yet seen by the owner)
+
+Written by RTransact (service code, not the node), from the trace of section 4. One object,
+the REFUSAL:
+
+```
+{ "cause": "service" | "node",
+  "error": { "trxId": hex, "actionIndex": u32, "service": name, "method": name, "bytes": hex },
+  "text":  string }
+```
+- `cause` is the WORD: "service" when the trace's `cause` is 0, "node" otherwise. For a node
+  cause `error.bytes` is ONE byte, the node's cause code (`causes` in the table); for a service
+  cause it is the top-level service's bytes as they are. The number is nowhere else in this
+  object. (The trace itself, where one is sent, keeps `cause` as the number.)
+- `actionIndex`, `service`, `method` are the top-level action's that failed: Transact's
+  statement of what it called. All three are absent when the failure is outside an action
+  (authorization, expiry, a duplicate).
+- `text`: for a service cause the bytes read as text (alternative 0 of the error type, until
+  typed errors exist: the bytes as UTF-8); for a node cause the node's text where a trace is
+  kept, otherwise the cause's name.
+- A push refused before anything is kept for it (RTransact's own refusal: there is no trace):
+  status 500, `Content-Type: application/json`, the refusal with `cause` "service" and
+  `error` holding `trxId` and `bytes` only.
+- A failed trial stays status 200 with a `PushReply`; `PushReply` gains a trailing optional
+  member `refusal` holding the same object. Its `error` text stays as it is.
+
