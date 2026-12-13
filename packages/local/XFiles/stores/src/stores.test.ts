@@ -223,13 +223,16 @@ describe("a host", () => {
         await expect(fresh().list()).rejects.toMatchObject({ state: "not-verified" });
     });
 
-    it("notices that the files changed on another device, and the second try works", async () => {
+    it("notices that the files changed on another device, reads them again and writes its own beside them", async () => {
         const other = new HostStore(A, w.seam, w.keys);
         await w.hostA.put("a", 10, pieces(bytesOf(10)));
         await other.list();
         await w.hostA.put("b", 10, pieces(bytesOf(10, 2)));
-        await expect(other.put("c", 10, pieces(bytesOf(10, 3)))).rejects.toMatchObject({ state: "changed" });
+        const roots = () => w.a.requests.filter((r) => r.startsWith("POST /root")).length;
+        const before = roots();
         await other.put("c", 10, pieces(bytesOf(10, 3)));
+        // (One move refused, the list read again, one taken.)
+        expect(roots() - before).toBe(2);
         expect((await new HostStore(A, w.seam, w.keys).list()).map((f) => f.path)).toEqual(["a", "b", "c"]);
     });
 });
@@ -425,5 +428,42 @@ describe("copying and moving", () => {
         expect(w.a.blocks.size).toBe(before + 2);
         await w.transfers.cancel(w.transfers.pending()[0].id);
         expect([w.a.blocks.size, w.transfers.pending().length]).toEqual([before, 0]);
+    });
+
+    it("two devices write at one host at once: per path the last writer holds, nothing else is lost", async () => {
+        const w = world();
+        // A second device of the same account: its own store over the same host, with its own picture of the list.
+        const other = new HostStore(A, w.seam, w.keys);
+        await w.hostA.put("shared.txt", 3, pieces(bytesOf(3)));
+        expect((await other.list()).map((f) => f.path)).toEqual(["shared.txt"]);
+        // Both write while each holds the list it read: different paths, and the same path.
+        await w.hostA.put("from-a.bin", 500, pieces(bytesOf(500, 2)));
+        await other.put("from-b.bin", 700, pieces(bytesOf(700, 3)));
+        await w.hostA.put("shared.txt", 40, pieces(bytesOf(40, 4)));
+        await other.put("shared.txt", 50, pieces(bytesOf(50, 5)));
+        await w.hostA.delete("from-a.bin");
+        const third = new HostStore(A, w.seam, w.keys);
+        expect((await third.list()).map((f) => [f.path, f.size])).toEqual([["from-b.bin", 700], ["shared.txt", 50]]);
+        expect(await collect(third.get("shared.txt"))).toEqual(bytesOf(50, 5));
+        // Nothing is left at the host that the list does not name: 2 files' parts and the list.
+        expect(w.a.blocks.size).toBe(3);
+        // At the same moment (neither has finished when the other begins): both land.
+        await Promise.all([w.hostA.put("x.bin", 10, pieces(bytesOf(10, 6))), other.put("y.bin", 10, pieces(bytesOf(10, 7))), third.put("z.bin", 10, pieces(bytesOf(10, 8)))]);
+        expect((await new HostStore(A, w.seam, w.keys).list()).map((f) => f.path)).toEqual(["from-b.bin", "shared.txt", "x.bin", "y.bin", "z.bin"]);
+        // Two writes begun together in ONE store (and a third in another): the second does not write over the first.
+        await Promise.all([other.put("p.bin", 10, pieces(bytesOf(10, 9))), other.put("q.bin", 10, pieces(bytesOf(10, 10))), w.hostA.put("r.bin", 10, pieces(bytesOf(10, 11)))]);
+        expect((await new HostStore(A, w.seam, w.keys).list()).map((f) => f.path)).toEqual(["from-b.bin", "p.bin", "q.bin", "r.bin", "shared.txt", "x.bin", "y.bin", "z.bin"]);
+    });
+
+    it("reads a part of the account's own sealed file: only the parts that hold it", async () => {
+        const w = world();
+        const file = bytesOf(2 * SEALED_PART + 999, 9);
+        await w.hostA.put("big.bin", file.length, pieces(file));
+        const gets = () => w.a.requests.filter((r) => r.startsWith("GET /block")).length;
+        const before = gets();
+        const [from, to] = [SEALED_PART - 5, SEALED_PART + 20];
+        expect(await w.hostA.read("big.bin", from, to)).toEqual(file.subarray(from, to + 1));
+        expect(gets() - before).toBe(2);
+        expect(await w.hostA.read("big.bin", file.length - 3, file.length + 100)).toEqual(file.subarray(file.length - 3));
     });
 });

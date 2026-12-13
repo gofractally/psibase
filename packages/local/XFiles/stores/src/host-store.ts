@@ -400,8 +400,7 @@ export class HostStore implements Store {
             if (done !== size) throw new Error(`${path}: ${done} bytes came, not ${size}`);
             if (options.expect && options.expect !== cid) throw new Error(`${path}: what came is not the file (its content id differs)`);
             const file: HostFile = { path, size, cid, sealedKey, parts, time: this.now() };
-            const old = files.find((f) => f.path === path);
-            await this.commit([...files.filter((f) => f.path !== path), file], old ? old.parts : []);
+            await this.change(path, file);
             return this.info(file);
         } catch (error) {
             // CUT OFF while storing, and the caller keeps the record (`onPart`): the parts stay, to go on from.
@@ -415,13 +414,65 @@ export class HostStore implements Store {
     }
 
     async delete(path: string): Promise<void> {
-        const files = await this.tree();
-        const file = files.find((f) => f.path === path);
-        if (!file) return;
-        await this.commit(
-            files.filter((f) => f.path !== path),
-            file.parts,
-        );
+        await this.change(path, null);
+    }
+
+    /**
+     * ONE PATH BECOMES `file` (null: it is gone), WHATEVER ANOTHER DEVICE WROTE MEANWHILE. The change is applied
+     * to the list as the host holds it; a root move that is refused because another device moved it first is
+     * read again, the change applied to THAT list, and asked again (at most 6 times, after a short random wait).
+     * So: per path, the last writer holds; every other path stays as its writer left it.
+     */
+    private change(path: string, file: HostFile | null): Promise<void> {
+        // One change at a time in this store: two begun together would each start from the same list, and the
+        // second would move the root past the first with the first's file missing from it.
+        const mine = this.changing.then(() => this.changeNow(path, file));
+        this.changing = mine.catch(() => undefined);
+        return mine;
+    }
+    private changing: Promise<void> = Promise.resolve();
+
+    private async changeNow(path: string, file: HostFile | null): Promise<void> {
+        for (let attempt = 0; ; attempt++) {
+            const files = await this.tree();
+            const old = files.find((f) => f.path === path);
+            if (!file && !old) return;
+            try {
+                await this.commit([...files.filter((f) => f.path !== path), ...(file ? [file] : [])], old ? old.parts : []);
+                return;
+            } catch (error) {
+                if (!(error instanceof StoreState && error.state === "changed") || attempt >= 5) throw error;
+                await new Promise((resolve) => setTimeout(resolve, 10 + Math.random() * 40 * (attempt + 1)));
+            }
+        }
+    }
+
+    /**
+     * BYTES `from`..`to` (inclusive) OF ONE OF THE ACCOUNT'S OWN FILES, sealed or not: only the parts that hold
+     * them are fetched and opened. For a file this library stored (its parts are of one size, the last shorter).
+     */
+    async read(path: string, from: number, to: number): Promise<Uint8Array> {
+        const file = (await this.tree()).find((f) => f.path === path);
+        if (!file) throw new Error(`${path} is not at ${this.domain}`);
+        const unit = file.sealedKey.length ? SEALED_PART : CHUNK;
+        if (file.parts.length !== Math.ceil(file.size / unit)) throw new Error(`${path} was not stored in even parts: read it whole`);
+        const last = Math.min(to, file.size - 1);
+        if (!(from >= 0 && from <= last)) return new Uint8Array();
+        let key: CryptoKey | null = null;
+        if (file.sealedKey.length) {
+            const [opened] = await this.keys.openKeys([file.sealedKey]);
+            if (!opened || opened.length !== 32) throw new StoreState("no-vault", `${path} was sealed for another key than this device's`);
+            key = await aesKey(opened);
+        }
+        const out = new Uint8Array(last - from + 1);
+        for (let index = Math.floor(from / unit); index <= Math.floor(last / unit); index++) {
+            const block = await this.block(file.parts[index]);
+            const plain = key ? new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: partNonce(index) as BufferSource, additionalData: PART_LABEL as BufferSource }, key, block as BufferSource)) : block;
+            const start = index * unit;
+            const piece = plain.subarray(Math.max(0, from - start), Math.min(plain.length, last - start + 1));
+            out.set(piece, Math.max(start, from) - from);
+        }
+        return out;
     }
 
     async root(): Promise<string> {

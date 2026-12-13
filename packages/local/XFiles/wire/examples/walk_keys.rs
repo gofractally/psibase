@@ -179,6 +179,12 @@ fn main() {
             },
             // The tag of an account's deposit address for a host (the host's number, as the ledger writes a tag).
             "depositTag" => json!({ "tag": format!("{:032x}", wire::number_of(c["host"].as_str().unwrap_or_default()).unwrap_or(0) as u128) }),
+            // One request in an envelope (`POST /v1/as`), and what its answer says.
+            "envelope" => json!({ "body": wire::hex(&psio::to_pssz(&wire::Enveloped { method: c["method"].as_str().unwrap_or("GET").into(), path: c["path"].as_str().unwrap_or_default().into(), range: c["range"].as_str().unwrap_or_default().into(), ..Default::default() })) }),
+            "envelopeAnswer" => match wire::from_hex(c["body"].as_str().unwrap_or_default()).and_then(|b| psio::from_pssz::<wire::EnvelopedAnswer>(&b).ok()) {
+                Some(a) => json!({ "status": a.status, "state": a.state, "size": a.size, "body": wire::hex(&a.body) }),
+                None => json!({ "status": 0 }),
+            },
             "permitBody" => json!({ "body": wire::hex(&psio::to_pssz(&wire::Permit { cids: c["cids"].as_array().map(|a| a.iter().map(&h).collect()).unwrap_or_default(), read: c["read"].as_u64().unwrap_or(3) as u8, readers: c["readers"].as_array().map(|a| a.iter().filter_map(|r| r.as_str().map(str::to_string)).collect()).unwrap_or_default() })) }),
             // What a relay computes for a user name from the secret it shares with the node.
             "relayPassword" => json!({ "credential": wire::ice_credential(c["secret"].as_str().unwrap_or_default().as_bytes(), c["username"].as_str().unwrap_or_default()), "user": wire::ice_user(c["username"].as_str().unwrap_or_default()) }),

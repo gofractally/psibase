@@ -187,6 +187,31 @@ describe.skipIf(!live)("a walk against two running hosts", () => {
                 const up = await transfers.copy(device, "video/holiday.mov", hostA);
                 say.push(`device -> ${ROOT} sealed: ${big.length} bytes in ${Math.round(performance.now() - t)} ms (${rate(big.length, performance.now() - t)}), id ${up.cid}`);
                 await transfers.copy(device, "notes.md", hostA);
+                // ---- TWO DEVICES AT ONCE at the real node (two stores, each with its own session and picture of the
+                // ---- list): three writes begun together all land; a part of a sealed file is read by its parts.
+                {
+                    const second = new HostStore(ROOT, seam, keysOf(helper));
+                    await second.list();
+                    await Promise.all([hostA.put("two/a.bin", 1000, pieces(bytesOf(1000, 5))), second.put("two/b.bin", 2000, pieces(bytesOf(2000, 6))), second.put("two/c.bin", 30, pieces(bytesOf(30, 7)))]);
+                    const listed = (await new HostStore(ROOT, seam, keysOf(helper)).list()).map((f) => `${f.path}:${f.size}`);
+                    expect(listed).toEqual(expect.arrayContaining(["two/a.bin:1000", "two/b.bin:2000", "two/c.bin:30", `notes.md:${small.length}`, `video/holiday.mov:${big.length}`]));
+                    const [from, to] = [SEALED_PART - 100, SEALED_PART + 4000];
+                    expect(await second.read("video/holiday.mov", from, to)).toEqual(big.subarray(from, to + 1));
+                    await second.delete("two/b.bin");
+                    await second.delete("two/c.bin");
+                    await hostA.delete("two/a.bin"); // refused once (the other device moved the root), read again, taken
+                    say.push(`two devices writing at once at ${ROOT}: every write landed (the refused root moves read again and asked again); bytes ${from}..${to} of the sealed 20 MB file read by 2 of its parts`);
+                    // ---- ONE REQUEST IN AN ENVELOPE (what a client plugin sends): the same answer as the door itself.
+                    const packed = await helper.ask<{ body: string }>({ do: "envelope", method: "GET", path: "/whoami" });
+                    const through = await fetch(`http://x-files.${ROOT}:${PORT}/v1/as`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: Buffer.from(packed.body, "hex") });
+                    const opened = await helper.ask<{ status: number; body: string }>({ do: "envelopeAnswer", body: Buffer.from(await through.arrayBuffer()).toString("hex") });
+                    const direct = Buffer.from(await (await fetch(`http://x-files.${ROOT}:${PORT}/v1/whoami`)).arrayBuffer()).toString("hex");
+                    expect([through.status, opened.status]).toEqual([200, 200]);
+                    expect(opened.body.slice(0, 80)).toBe(direct.slice(0, 80));
+                    const closed = await helper.ask<{ status: number }>({ do: "envelopeAnswer", body: Buffer.from(await (await fetch(`http://x-files.${ROOT}:${PORT}/v1/as`, { method: "POST", body: Buffer.from((await helper.ask<{ body: string }>({ do: "envelope", method: "GET", path: "/stats" })).body, "hex") })).arrayBuffer()).toString("hex") });
+                    expect(closed.status).toBe(401);
+                    say.push("a request in an envelope (POST /v1/as) is answered as the door itself: whoami 200, stats without a session 401");
+                }
                 // ---- A CUT-OFF UPLOAD GONE ON FROM, at the real node: a second sealed file whose put is cut after
                 // ---- two parts; going on (the key opened by the vault, the parts asked for by one byte each)
                 // ---- stores only what is missing.
