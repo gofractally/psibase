@@ -2365,26 +2365,14 @@ TEST_CASE("x-admin vault: a claim of an account is the vault's to sign, for a pa
       stillGood(touch);
    }
 
-   // Who is acting is the session's passkey: Alice's session with a touch
-   // of Bob's passkey is Alice's passkey failing to prove itself, in the
-   // vault's own words (the fault: no touch handed over, or another's)
-   CHECK(refusal(f.post("/vault/claim-account", body(f.touch(aliceSession, uBob)),
-                        {remote, cookie(aliceSession)}),
-                 HttpStatus::forbidden) == theOneSentence);
-
-   // The real thing reaches the vault.
-   //
-   // WAITING ON THE NODE BRANCH: the vault's method `claim-account` is not
-   // in this tree, so the vault answers that it knows no such method, and
-   // that answer is what is held here: the request got to the vault with
-   // the method's name, and x-admin passed the vault's words on. When the
-   // method is in, this becomes: 200, application/octet-stream, the signed
-   // transaction (and then pushed on a chain, in the walk).
+   // A node with no chain has no account to claim: said before the vault
+   // is asked (the header of the claim is read from the chain's head)
    {
-      auto reply = f.post("/vault/claim-account", body(f.touch(aliceSession, uAlice)),
-                          {remote, cookie(aliceSession)});
-      auto said  = refusal(reply, HttpStatus::forbidden);
-      CHECK(said.find("claim-account") != std::string::npos);
+      auto touch = f.touch(aliceSession, uAlice);
+      CHECK(refusal(f.post("/vault/claim-account", body(touch), {remote, cookie(aliceSession)}),
+                    HttpStatus::conflict)
+                .starts_with("this node has no chain yet"));
+      stillGood(touch);
    }
 }
 
@@ -2397,6 +2385,39 @@ TEST_CASE("x-admin vault: a chain account appointed as admin reads the vault's s
    const auto secret = secretOf(0x41);
    auto [made, session] = f.vaultSignIn(secret);
    REQUIRE(made == "made");
+
+   // ON A NODE WITH A CHAIN A CLAIM REACHES THE VAULT, with the session's
+   // passkey as who acts (POST /vault/claim-account; here because the
+   // tester has one vault for its chains, which this case makes).
+   {
+      const auto key  = hex(std::span<const unsigned char>{f.passkey.pub.data});
+      auto       body = [&](const std::string& touch) {
+         return std::format(
+             R"({{"account":"firstprod","owner":{{"key":"{0}","seq":"3"}},"active":{{"key":"{0}","seq":"4"}},"touch":{1}}})",
+             key, touch);
+      };
+      auto refusal = [](const HttpReply& reply) {
+         INFO(text(reply));
+         CHECK(reply.status == HttpStatus::forbidden);
+         return as<Refusal>(HttpReply{.status = HttpStatus::ok, .body = reply.body}).error;
+      };
+      // A touch of another passkey's secret is the session's passkey
+      // failing to prove itself, in the vault's own words (the fault: no
+      // touch handed to the vault, or the acting passkey not the session's)
+      CHECK(refusal(f.post("/vault/claim-account", body(f.touch(session, secretOf(0x42))),
+                           {remote, cookie(session)})) == theOneSentence);
+      // With the passkey's own touch the vault has read the request: the
+      // name, and the two keys and the header packed as it unpacks them
+      // (bytes that are not that are "not the keys of a claim"). The
+      // tester's vault was never told of a boot (a node tells its vault
+      // when it makes the genesis block), so what it answers is that; the
+      // signed transaction itself is held in the node walk, on a chain a
+      // node booted. (The fault: the keys or the header packed in another
+      // shape or order.)
+      CHECK(refusal(f.post("/vault/claim-account", body(f.touch(session, secret)),
+                           {remote, cookie(session)})) ==
+            "this node has not booted a chain: it has no account to be claimed");
+   }
 
    auto alice = chain.addAccount("alice");
    REQUIRE(f.send("POST", "/admin_accounts", R"({"account":"alice","admin":true})").status ==
