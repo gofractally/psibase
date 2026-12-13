@@ -140,7 +140,7 @@ macro_rules! api {
                 fn open_given(sealed: Vec<u8>) -> String;
                 /// The same, for a note that came from `from`: what rode in it for the key directory is handed over (an answer now; an ask when the user next writes to `from`).
                 fn open_from(from: String, sealed: Vec<u8>) -> String;
-                /// Declares which kind of key this app publishes on this device (`host::publish_kind`), and says what the host answered.
+                /// Declares which kind of key this app publishes on this device (`host::publish_kind`), and says what the host answered. NOT ON THE PAGE: the walk calls it, to make an answer that differs.
                 fn declare(kind: u8) -> u8;
                 fn sign(text: String) -> Vec<u8>;
                 fn verify(account: String, text: String, signature: Vec<u8>) -> bool;

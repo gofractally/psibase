@@ -78,15 +78,6 @@ $("open").addEventListener("submit", async (event) => {
     }
 });
 
-$("declare").addEventListener("click", async () => {
-    try {
-        const said = await plugin.call("declare", { kind: 2 });
-        say("declared", `This app now declares an extended key on this device (${PUBLISHED[said] ?? "not known"}).`);
-    } catch (e) {
-        say("declared", `Not declared: ${why(e)}`);
-    }
-});
-
 $("sign").addEventListener("submit", async (event) => {
     event.preventDefault();
     say("signed", "Signing…");

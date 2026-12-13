@@ -668,8 +668,9 @@ online. The second half of this section lists what of 6A that lets us delete.
   nothing is protected by knowing who asks, and binding the asker would need the asker to have an `Account` row
   and a second exchange. THE RATE LIMIT IS PER CHANNEL: by the sender the node names (a non-contact's ask is one
   of its 3 requests an hour, 20 an hour from all non-contacts) and, whatever the node says, the vault is asked
-  at most once a (sender, app) a minute and 60 times an hour in all; the rest are dropped in silence. A lying
-  node can spend that budget and no more.
+  no more often than the HOST's bounds allow (as built, part 7: once a (sender, app) a minute, 6 an hour a
+  (sender, app), 60 an hour an app; they are the host's `AskBounds`, not the vault's); the rest are dropped in
+  silence. A lying node can spend that budget and no more.
 - WHAT IT REVEALS, plainly: (i) PRESENCE: an answer says the account is online on some device now, to anybody
   the gate lets through; for a non-contact that is more than "are you there" says today (contacts only).
   (ii) WHICH APPS A PERSON HAS A KEY FOR: any signed-in account can learn it by asking, app by app; with no
@@ -702,8 +703,8 @@ withdrawn.)
   2. It sends `{ app, nonce[16], eph[33] }`.
   3. The answering vault derives the ask private key, `s = decapsulate(...)`, and answers
      `box_seal(s, context, u8(kind) || key)`, where kind and key are ITS OWN derived values (1 plain, 2
-     extended: the app's key under `enc`; the kind is the one the app declared on that device, plain where it
-     declared none).
+     extended: the app's key under `enc`; the kind is the one the app declared on that device; AS BUILT
+     (part 7) it is never guessed: where the device does not know the kind, no answer is made).
   4. The asker's host opens it with `s`. It opens only if whoever sealed it holds the ask private key.
   `context = "psibase/key-ask/v1" || app u64le || nonce[16] || u8(kind)` (THE KIND ADDED WHEN IT WAS BUILT, part
   7: one secret must never seal two texts), in the scope (chain, the ACCOUNT ASKED, key-roots):
@@ -899,8 +900,13 @@ PRIVATE KEY AT ITS NEXT ANSWER. Proposed, with nothing new in the cryptography:
       e = Extension(asker's M, key-roots).secret("psibase/key-ask/v1" || receiver u64le || app u64le || nonce)
 
   (`Extension::secret`, the library's; the chain and the asker's account are in the extension). So two asks
-  never share a secret, any of the asker's devices opens an answer that arrives days later, and nothing is kept
-  to be stolen. THE ANSWER NAMES THE ASK IT ANSWERS: it is `nonce[16] || box`, and the box's context holds the
+  never share a secret, and no SECRET is kept to be stolen. AS BUILT (part 7) AN ANSWER IS OPENED PER DEVICE:
+  only on the device that made the ask it names, however much later it arrives. The vault of another device
+  of the asker's could open it (the secret comes from the master and the answer's own nonce), but the key
+  directory's plugin takes an answer to the vault only where ITS OWN device row `Ask` names it, and the host
+  and the broker want that ask as an argument; so another device of the asker's drops it and rides its own
+  ask. (A LATER OPTION, not built: let any device's vault open an answer by its nonce alone. It would need the
+  "was this asked for" check to move from the plugin's row into the vault's derivation.) THE ANSWER NAMES THE ASK IT ANSWERS: it is `nonce[16] || box`, and the box's context holds the
   same nonce, so AN OLD ANSWER CANNOT BE REPLAYED FOR A NEW ASK: it does not open under the new ask's secret.
   (Two operations on the asker's side: make the ask, open the answer. Both answer public values. The contexts
   that begin `psibase/` are the platform's: an `app_secret` call, if one is ever built, refuses them.)
@@ -980,22 +986,33 @@ WHAT THE HOST DECIDES, and no caller can:
   the opening. It is no argument. The plugin is told which key it was, and drops the result where it read
   another itself.
 - THE 16 RANDOM BYTES ARE THE HOST'S, fresh for every ask. An answer is taken to the vault only if its first 16
-  bytes are those of the ask the plugin says this device made (checked by the broker and the host; the plugin
-  keeps the ask it made and hands it over).
-- THE KIND OF KEY ANSWERED is the one the app declared on this device (`app_publish`), plain where it declared
-  none. The plugin does not choose it.
+  bytes are those of the ask the plugin says this device made. "THIS DEVICE'S ASK" IS REMEMBERED BY THE KEY
+  DIRECTORY'S PLUGIN (its device row `Ask`), not by the host: the broker and the host only compare the two
+  arguments the plugin hands over. That is sound because the plugin is the platform's and the three calls are
+  its alone.
+- THE KIND OF KEY ANSWERED IS NEVER GUESSED, and the plugin does not choose it. It is the kind the app declared
+  (`app_publish`) SINCE THIS HOST STARTED; where it has not declared one yet (a browser restart, and the person
+  replies before the app's plugin has said its kind), the kind this device's mark says it published
+  (`same:<kind>`); where there is neither, NO ANSWER IS MADE (`untold`): nothing rides, the asker stays on the
+  child, and the next reply brings the ask again. (Answered as plain, an app of the extended kind would have
+  handed the asker a key it does not use, shown there as "key changed".)
 - REMOVE HOLDS. For an app whose published key the person removed and holds, NO ANSWER IS MADE: the call fails
   with the kind `key-held`, the plugin puts nothing in the reply, and THE ASKER STAYS ON THE PUBLIC CHILD (which
   always opens), exactly as before the ask existed. Where the device cannot tell whether the key is held, none
-  is made either. The hold is checked before anything remembered is said again.
+  is made either. The hold is checked before anything remembered is said again. THE HOLD HOLDS ONLY ON THE
+  DEVICE THAT SAW THE REMOVE (it is that device's mark): ANOTHER DEVICE OF THE ACCOUNT, on which the person
+  did not press Remove and whose marks do not say it, STILL ANSWERS an ask for that app.
 - AN ANSWER IS MADE ONLY INSIDE A CALL THAT A PAGE OF THAT APP BEGAN: the person is doing something there.
   Never in a chain no page began (a subscription's update, a timer: a message arriving), nor one another app's
   page began. The host cannot see that the person is sending to that very account: that is the app's part
   (below), as it is the app's part not to send what the person did not send.
-- HOW OFTEN (`AskBounds`): an answer already made for the same ask and kind, and an answer already opened, are
-  said again from memory. Otherwise the vault is asked AT MOST ONCE A (SENDER, APP) A MINUTE AND 60 TIMES AN
-  HOUR IN ALL, for answering and for opening each; the rest is refused, the plugin drops it in silence, and the
-  next message brings it again. In memory, for the host's life. THE DOCK'S GATE (who may reach a person on the
+- HOW OFTEN: THE HOST'S BOUNDS (`AskBounds`, Supervisor's `host/key-ask.ts`), NOT THE VAULT'S: the vault
+  operations themselves bound nothing, and are reachable only through this host. An answer already made for
+  the same ask and kind, and an answer already opened, are said again from memory. Otherwise the vault is asked
+  AT MOST ONCE A (SENDER, APP) A MINUTE, 6 TIMES AN HOUR A (SENDER, APP), AND 60 TIMES AN HOUR AN APP, for
+  answering and for opening each (so one sender does not spend an app's hour, and one app does not spend
+  another's); the rest is refused, the plugin drops it in silence, and the next message brings it again. In
+  memory, for the host's life. THE DOCK'S GATE (who may reach a person on the
   live channel, part 1) is NOT applied here: this carriage is inside messages an app already delivered, and
   which messages reach the person is that app's. It applies when the live carrier is built.
 - Nothing but the three public values leaves: the vault's other members are not passed on (tested).
@@ -1013,12 +1030,15 @@ WHAT THE HOST DECIDES, and no caller can:
   remembered (as a first row is, and counted against what one app makes the device remember); the same key,
   nothing; ANOTHER KEY THAN THE ONE IN USE IS KEPT APART (`DifferingAnswer`), `key_of` answers `changed` (3)
   WITH NO KEY, and the account's panel lists it under "Keys that changed" with both fingerprints. "Use the new
-  key" there adopts it; not pressing adopts nothing, and nothing is sealed meanwhile. "The key in use" is, in
+  key" there adopts it; "Dismiss" (`dismiss_key`, the panel's alone, for an answer and never for a key the
+  chain holds) does not adopt it and takes it off the list: the key in use is used again, and THE SAME KEY SAID
+  AGAIN by that account for that app is not listed again (`DismissedAnswer`: the last one dismissed for an
+  account and app). Pressing neither adopts nothing, and nothing is sealed meanwhile. "The key in use" is, in
   order: the app's published row; the answer in use; a row this device remembered that is gone from the chain.
 - AN APP'S ROW PUBLISHED AFTER AN ANSWER WAS TAKEN is compared with the answer: the same key, used; another,
   `changed` (2), shown. An answer taken under another published key of the account counts for nothing.
 - The device's rows: `Ask` (the ask made), `Answer` (the answer in use, with the published key it was opened
-  under and its own bytes), `DifferingAnswer`.
+  under and its own bytes), `DifferingAnswer`, `DismissedAnswer`.
 
 **THE CALL SHAPE, AS BUILT, for Chat and Mail. THE APP'S PART IS TO CARRY TWO BYTE STRINGS IT DOES NOT READ.**
 (It differs from the shape first proposed here in ONE thing: the app keeps the ASK, not the answer, and hands
@@ -1061,12 +1081,12 @@ A PLUGIN THAT CALLS `key_of` IS BUILT WITH THE DIRECTORY'S INTERFACE CRATE OF TH
 
 **KeyNotes does exactly this** (`KeyNotes/plugin-core`: what is sealed is `Body { text, ask, answer }`; the
 kept ask is its device row `Asked`). `open_from(from, sealed)` is the opening that knows the sender; the page
-has a "From" field for it, and a button that declares the extended kind on that device (the walk's way to a
-differing answer).
+has a "From" field for it. (The plugin's `declare(kind)` is on no page: the walk calls it itself, to make an
+answer that differs.)
 
 **WALKED** (`forum-build/app-keys/notes/e2e/app-keys-ask.mjs`; two new accounts, two devices, the scratch
 chain; in `notes-y`, whose notes are NOT transactions and are carried by hand, as a chat or a mail carries its
-own: so neither account ever has a row of the app's). 12 steps and no page error, all pass:
+own: so neither account ever has a row of the app's). 14 steps and no page error, all pass:
 1. each account's key is published by a note to itself in `notes-x`;
 2. FIRST CONTACT: alice seals to bob in `notes-y`: to the public child, and an ask rides in the note;
 3. bob opens it; nothing is answered on arrival;
@@ -1074,14 +1094,19 @@ own: so neither account ever has a row of the app's). 12 steps and no page error
    `notes-y`;
 5. alice opens the reply; her next note is sealed to bob's OWN KEY in `notes-y`, with no ask;
 6. bob opens it (and the first, to the child, still opens); `notes-x` does not open it;
-7. `notes-y` on bob's device declares the other kind of key; a minute later (the host's bound) his next reply
+7. `notes-y` on bob's device declares the other kind of key (the walk's own call of the plugin, no press of
+   the page's); a minute later (the host's bound) his next reply
    carries that answer;
 8. alice opens it: the answer differs from the key she uses; she is told his key changed and NOTHING IS SEALED;
 9. her account's panel lists "bob's key in notes-y has changed"; she does not press; it is not adopted, and
-   still nothing is sealed.
+   still nothing is sealed;
+10. she presses "Dismiss": it is gone from the list, not adopted, and she seals to the key she used before;
+11. the same answer comes again in his reply: it is not listed again, and she still seals.
 
-NOT WALKED, tested in units: Remove's hold refusing an answer; the bounds; an answer outside a page's call;
-adopting a differing answer by the press; an app's row published after an answer.
+NOT WALKED, tested in units: Remove's hold refusing an answer; the bounds; the kind that is never guessed; an
+answer outside a page's call (`host/key-ask.test.ts`); adopting a differing answer by the press, the count of
+1024 on asks and answers, an answer nobody asked for, `key_reply` from another app (`client-plugin/tests/
+host.rs`: the plugin itself against a played host); an app's row published after an answer (`tests/ask.rs`).
 
 NOT BUILT:
 - THE TERMINAL: its vault process holds no master, so it makes and answers no ask. `key_of` there answers as
@@ -1096,11 +1121,18 @@ KNOWN LIMITS of what is built:
 - An ask names no asker: whoever's ask is answered learns the account's key in the app it names, of the kind
   the app declared. It is a public value, the one a row would hold; Remove's hold is the person's way to
   withhold it.
-- A differing answer leaves the list only by being adopted, or when the account's published key is another.
-  There is no "keep the one I use" press, as there is none for a changed row.
+- A differing answer leaves the list by being adopted, by "Dismiss", or when the account's published key is
+  another. A changed ROW has no "keep the one I use" press. One dismissed key is remembered an account and
+  app: an account that says two other keys in turn is listed again for each turn (only the account itself can
+  make such answers).
+- AN ANSWER IS OPENED ONLY ON THE DEVICE THAT MADE ITS ASK (6.2 said any device; corrected there). Each device
+  of the asker carries its own ask, and the receiving app keeps the newest one that came, so a device is
+  answered only when its ask was the last kept before a reply. Fail safe: the child always opens.
+- REMOVE'S HOLD IS ONE DEVICE'S: another device of the account still answers (above).
 - Two devices of one account on which an app declared different kinds answer with different keys; the asker
   sees the second as a changed key. (They never seal two texts under one key: part 7's amendment.)
-- The bounds are the host's memory: a new host (a browser restart) starts them again.
+- The bounds are the host's memory, not the vault's: a new host (a browser restart) starts them again.
+- THE DOCK'S CONTACT GATE MUST APPLY TO THE LIVE CARRIER WHEN IT IS BUILT (recorded; nothing here applies it).
 
 ### Open, for the owner or the coordinator
 
@@ -1791,8 +1823,9 @@ KeyNotes is moved to it as the walk's app.
   one too few (soft). The number, and what an app does with the flag, are the owner's. The sentence is tested
   in units and NOT WALKED (it needs 1024 keys remembered).
 - THE LIST OF CHANGED KEYS SHOWS 128 AND SAYS WHEN THERE ARE MORE ("And more: the rest are listed once some of
-  these are settled."; the second review's S4). STILL SO: a changed key leaves the list only by being adopted
-  or by the chain holding the remembered key again; there is no "forget this key" press, and nothing bounds how
+  these are settled."; the second review's S4). STILL SO: a changed key OF THE CHAIN'S leaves the list only by being adopted
+  or by the chain holding the remembered key again; there is no "forget this key" press for it (an account's
+  own differing ANSWER can be dismissed: 6C part 7), and nothing bounds how
   many changed rows one app's asks can cause. An account that republishes many app rows can fill the list.
 
 **The account's row and `removeAccount`** (corrected after the landing review). An account that removes its row
