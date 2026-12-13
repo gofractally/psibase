@@ -1110,44 +1110,87 @@ receiver's ack comes back (8).
 
 **Who signs, and as what: ONE owner of these statements, and the verifier
 checks it is that one.** An offer, a clear and an inbox rule are THE
-COORDINATOR'S, never an app's. PROPOSED: the coordinator acts at a host
-under ONE FIXED APP NAME, `home` (Home's own account; a terminal uses the
-same name):
+COORDINATOR'S, never an app's. The coordinator is A ROLE (Home today,
+clpsi in a terminal, another dock tomorrow), not an app, and it acts
+under A RESERVED LABEL THAT CANNOT BE AN ACCOUNT'S NAME:
+`psibase/coordinator`. (Labels beginning `psibase/` are the platform's;
+an account name has no `/`.) Written `the coordinator's label` below.
 
-- its SESSION at a host is a session of the account in the app `home`;
-  the inbox and outbox doors take a session of that app and no other;
-- its ORDERS are signed where every order of x-files is signed today (the
-  one place: the client's `sign_order`, with the account's key in the app
-  `home`, a label of its own for each of `offer`, `clear`, `inbox-rule`);
-  the host, the receiver's coordinator and the chain's service each
-  verify against the key for `home` AND NO OTHER APP'S, taking the app
-  from nothing in the message. When orders move to the account's
-  statement key these three move with the rest: a statement whose app is
-  `home` and whose type is the label, and the verifier rebuilds the
-  digest with that app and that type. One path now, one path then;
-- its outbox blocks are in the account's space for the app `home` at its
-  inbox host (2), so what an account offers is counted and charged in
-  one place.
+WHY NOT AN APP'S NAME SUCH AS `home` (the reviewer's correction of the
+first proposal, taken):
 
-READ IN THE CODE, AND FLAGGED FOR THE REVIEWER: a host opens a session
-under ANY app name that is an account name. `app_sig_key` derives the
-public key for whatever app number the request names from the account's
-published root; nothing checks that the app exists or that the session's
-asker is that app. So THE HOST CANNOT TELL HOME FROM ANYTHING ELSE THAT
-HOLDS THE ACCOUNT'S KEY FOR `home`. What keeps an app's plugin from
-acting as the coordinator is NOT the host: it is the vault, which signs
-only for the app the broker stamped (a plugin of Chat cannot get a
-signature under `home`). So the wall is exactly as strong as that stamp.
-Two consequences to weigh: (1) the vault must never sign for `home` on
-behalf of anything but Home's own plugin, and that deserves a test of
-its own; (2) under clpsi the terminal has to sign as `home`, which is a
-thing its vault must allow it and no app run in it: AN ASK TO THE clpsi
-OWNER, not built by this work.
+1. Under `home`, the authority would be whatever the broker will stamp
+   as the app `home`: any plugin in Home's package now or later, or
+   whatever code replaces it on Home's account. Home HAS a client plugin
+   today (`packages/user/Home/client-plugin`), and by the broker's rule
+   as the key design states it its calls are stamped `home`: so "no plugin call is ever
+   stamped `home`" is NOT TRUE TODAY and could not be made true. Under a
+   reserved label the BROKER CAN NEVER PRODUCE THE STAMP: it stamps the
+   account name of the module that asked, and this is not one. No plugin
+   call of any app, Home's included, reaches it.
+2. The coordinator is a role, and several things play it.
+3. The only thing that can obtain a signature or a key under the label
+   is then the vault's own coordinator operation, below.
+
+WHAT USES THE LABEL:
+
+- the coordinator's SESSION at a host (the inbox and outbox doors take a
+  session under the label and no other);
+- its ORDERS (`offer`, `clear`, `inbox-rule`, and the permissions of
+  outbox items), signed by the account's key under the label; the host,
+  the receiver's coordinator and the chain's service each verify against
+  THAT key and no app's, taking the label from nothing in the message.
+  One signing path: when x-files' orders move to the account's statement
+  key these move with the rest, as statements whose app field is the
+  label and whose type is the order's name;
+- the account's SPACE at its inbox host for what the coordinator keeps
+  (its manifest, the outbox, what it fetched): counted and charged to
+  the account in one place;
+- THE TOP BLOCK'S SEAL: to the receiver's key under the label (2).
+
+**The paths that can produce a signature or a key under the label,
+listed, and where each is closed.** As far as a host can tell, whoever
+holds the account's key under the label IS the coordinator. So:
+
+| Path | Today | What is asked |
+|---|---|---|
+| A plugin's call through the broker (`app_pub`, `app_decap`, the signing call): the app is the broker's stamp, never an argument | the stamp is the asking module's account name, so it cannot be the label. NOT VERIFIED BY ME: whether the vault itself would refuse an app string that is not an account name if one reached it | THE VAULT REFUSES, in every operation that takes an app (`app_sig_key`, `app_secret`, the statement signing, the decapsulations), ANY APP THAT IS NOT A VALID ACCOUNT NAME. So even a broker gone wrong cannot ask for the label |
+| THE VAULT'S COORDINATOR OPERATIONS (new): open a session, sign an offer / a clear / an inbox rule / an outbox permission, seal and open a top block | do not exist | ONE SET, WITH THE LABEL FIXED INSIDE THE VAULT AND NEVER AN ARGUMENT, reachable ONLY on the dock's top page's own channel to the vault, never through the broker. Each signs a record of a type the vault knows (it builds the record's frame; it is not handed a digest) |
+| The terminal: clpsi's vault process | is handed roots at login and derives for the app its broker stamps | the same operation set in clpsi's vault process, for the terminal itself and for no app run in it; and the hand-off must carry what derives the label's keys (it is "a third, named item" in the key design's words, not something the decryption master quietly gives) |
+| x-files, at a host | READ IN THE CODE: a session's app must parse as an account name (`account_of`; else 400 "not an account and an app"), and then ANY such name is taken: `app_sig_key` derives the key for whatever number is named; nothing checks that the app exists or who asks | x-files takes a session whose app is not an account name ONLY for this one label, verifies it against the label's published key, and lets the inbox and outbox doors be used by that session alone |
+| The published key a verifier checks against | an account publishes roots from which a host derives an APP's key by the app's number; nothing is published for a label | the account's row gains the coordinator's two public keys (one that signs, one that is sealed to), or a rule to derive them that no account number can collide with: the key design's to choose |
+
+WHOSE EACH ASK IS: the vault's two (refusing non-account apps; the
+coordinator operations) and the published keys: the key roots' builder
+and the reviewer. The terminal's: clpsi's owner. x-files' session rule:
+this work.
+
+WHAT A COMPROMISED DOCK PAGE COULD DO WITH IT: everything the coordinator
+can (post, clear and refuse in the person's name; read which apps wrote;
+drop what waits). That is already true of the dock, which holds the
+person's session with every app; the label adds no new holder of power,
+it names the one there is. What it could NOT do: open an app's
+sub-folder or file (below).
+
+**The coordinator cannot read an app's mail: checked against every step
+of this text.** An app's sub-folder block and files are sealed by the
+app's own plugin, under keys the vault gives only to that app's stamp.
+The steps where the coordinator handles them, and what it is given in
+each: `put` and `offer` (3A): sealed bytes and content ids, no key;
+storing one message for several receivers: the same sealed file once,
+its key boxed for each receiver INSIDE the app's sub-folder block or
+inside the file, never beside it; the fetch: sealed blocks by content
+id; holding a sub-folder for an app the person does not have, and the
+notice "<sender> sent you something in <app>": the app's NAME and the
+sizes from the top block, nothing from inside; `read` and `done`: sealed
+bytes back to the app. No step hands the coordinator a content key or a
+plaintext. WHAT IT DOES LEARN, and it is not nothing: which apps a
+sender wrote in, how many files, their sizes, and when.
 
 | Door at the RECEIVER's inbox host | Who | What |
 |---|---|---|
-| `POST /v1/inbox/<to>` | a session of the SENDER in `home` | `SignedOffer` → 200. Taken where: this host is `to`'s inbox host; the signature is the sender's key in `home` and `from` is the session's account; `at` is the domain of `from`'s own inbox host (the host reads the registry's rows on chain, hidden or not); `time_ms` is within five minutes of the host's clock and `expires_ms` at most ninety days after it; and `sequence` is GREATER than that of the entry it holds from this sender, which it then REPLACES. Not greater: 409, AND THE ANSWER CARRIES THE `SignedOffer` THE HOST HOLDS, so a sender that lost its count reads its own last offer back and goes on from there. |
-| `GET /v1/inbox[?after=<from>]` | a session of the RECEIVER in `home` | → `Offers { offers: [SignedOffer], more }`, 200 at a time, in the order of the senders' names. Its own inbox and nobody else's. Counted as the receiver's own read (bytes out, a request), like any read of its own. |
+| `POST /v1/inbox/<to>` | a session of the SENDER under the coordinator's label | `SignedOffer` → 200. Taken where: this host is `to`'s inbox host; the signature is the sender's key in `home` and `from` is the session's account; `at` is the domain of `from`'s own inbox host (the host reads the registry's rows on chain, hidden or not); `time_ms` is within five minutes of the host's clock and `expires_ms` at most ninety days after it; and `sequence` is GREATER than that of the entry it holds from this sender, which it then REPLACES. Not greater: 409, AND THE ANSWER CARRIES THE `SignedOffer` THE HOST HOLDS, so a sender that lost its count reads its own last offer back and goes on from there. |
+| `GET /v1/inbox[?after=<from>]` | a session of the RECEIVER under the coordinator's label | → `Offers { offers: [SignedOffer], more }`, 200 at a time, in the order of the senders' names. Its own inbox and nobody else's. Counted as the receiver's own read (bytes out, a request), like any read of its own. |
 | `POST /v1/inbox/clear` | the RECEIVER's signed order (`Clear { to, host, domain, entries: [(from, sequence)], time_ms }`, at most 200 entries, one signature) | → `Cleared { entries }`. AN ENTRY GOES ONLY IF ITS SEQUENCE IS THE ONE NAMED: an offer that arrived meanwhile has a greater one and stays. Taken once and never after a later one, as a drop is (the host keeps the `time_ms` of the last clear taken for the account). |
 | `POST /v1/inbox/rule` | the RECEIVER's signed order (`InboxRule { to, host, domain, refuse: [account], only: [account], only_these: bool, time_ms }`, each list at most 256) | Replaces the account's rule here (5). Taken only if later than the last; where the host holds NO rule for the account (it lost it), one of any time. `GET /v1/inbox/rule`: its own, to a session of the receiver. |
 
@@ -1172,8 +1215,8 @@ RECEIVER'S COORDINATOR GUARDS ITSELF: it refuses any offer past its
 `expires_ms`, and it keeps, for each sender, the highest sequence it has
 handled and the latest `expires_ms` among the offers it handled, and
 clears unfetched any offer not above that sequence. WHERE: in the
-coordinator's own store at the receiver's host (the account's space for
-`home`), so every device of the account has it and a new device does not
+coordinator's own store at the receiver's host (the account's space
+under the coordinator's label), so every device of the account has it and a new device does not
 fetch everything again. WHEN A ROW GOES: when that latest expiry has
 passed; any offer it guarded against is refused as expired from then on.
 
@@ -1191,7 +1234,7 @@ inbox's expired entries first, before it answers.
 ### 2. The outbox: one folder for a receiver, a sub-folder for each app
 
 AN OUTBOX ITEM is a file the sender keeps at its own inbox host, in the
-account's space for `home`, with GUESTS named on it. For each receiver
+account's space under the coordinator's label, with GUESTS named on it. For each receiver
 the sender's coordinator keeps ONE FOLDER:
 
 - THE TOP BLOCK, sealed to the receiver's ACCOUNT-LEVEL key (below): a
@@ -1221,7 +1264,7 @@ BUILT FROM ONE DEVICE'S MEMORY:
 
 - THE FOLDER'S STATE (for each receiver: the pair's sequence, and for
   each app its line) IS KEPT IN THE COORDINATOR'S OWN MANIFEST at the
-  sender's host (the account's space for `home`), sealed to the account
+  sender's host (the account's space under the label), sealed to the account
   itself. (The top block cannot serve: it is sealed to the receiver and
   the sender cannot open it.) That manifest's root moves as every root of
   x-files moves: by merge and retry. A device that finds the root moved
@@ -1284,8 +1327,9 @@ channel works (3).
   for the app; the per-app key rows stay. THE KEY ASK RIDES IN THE
   MESSAGE, as 6C.2 binds it. Another app's plugin, and the coordinator,
   open nothing of it.
-- THE TOP BLOCK: to the receiver's key for `home` (`keyOf(receiver,
-  home)`: the same rule, the fixed name). So THE HOSTS LEARN THE PAIR OF
+- THE TOP BLOCK: to the receiver's key UNDER THE COORDINATOR'S LABEL (the
+  one the account publishes for it, 1), which only the vault's
+  coordinator operation opens. So THE HOSTS LEARN THE PAIR OF
   ACCOUNTS AND THE SIZES, NOT WHICH APPS; THE RECEIVER'S HOME LEARNS
   WHICH APPS A SENDER WROTE IN, and nothing inside them.
 - A receiver with no `Account` row cannot be sealed to: nothing is
@@ -1319,7 +1363,7 @@ PERMISSION OF AN OUTBOX ITEM IS KEPT WITH THE ITEM, under the `mail`
 root, not on the block's row ("Where it is stored").
 
 *Read level and sealed stay two separate things.* Read level: `LIST`: the
-host hands the bytes to the guests, signed in at it in `home`, and to
+host hands the bytes to the guests, signed in at it under the coordinator's label, and to
 nobody else. Sealed: the receiver alone can read what they say; the
 sender's host and its operators hold the bytes and cannot read them. NOT
 CHOSEN: "anyone who knows the content id may read" (the public level): the
@@ -1375,7 +1419,7 @@ receiver's host sees the content id in the entry.
   has rows keeps them for the guests still named and removes those of
   guests no longer named.
 - WHERE IT IS COUNTED: in the pinner's own bytes out and requests for the
-  month (the account, app `home`), as its own reads are, and again in a
+  month (the account, the coordinator's space), as its own reads are, and again in a
   figure of its own on the signed statement (`guest_out`), so a pinner
   sees what its guests cost it.
 
@@ -1435,7 +1479,7 @@ receiver through the dock's peer channel says "look now", and Home looks
 at once. An app is told by `changed` (3A) and never looks itself. At a look Home lists the inbox at the account's
 inbox host (and, where the account hid that host or has none, the
 chain's rows, 7), and for each offer checks: the signature against the
-sender's key for `home` from the chain; `to`; that it is not past
+sender's key under the coordinator's label from the chain; `to`; that it is not past
 `expires_ms`; that its sequence is above what it has handled (1); and
 the refuse list (5). Then, for each sender:
 
@@ -1596,7 +1640,7 @@ transaction: Home's own, asked of the person each time.
 | The outbox at the sender's host | the sender (the account that pinned it), from its deposit there, as for anything it stores | its allowance; for an app, its budget in Home (3A) |
 | The entry at the receiver's host (256 bytes) and the post | NOBODY IS CHARGED. It is not counted to the receiver's allowance, and a sender needs no deposit at a host it only posts to | the caps in 5: that is the whole bound, and why they are hard |
 | The receiver's look at its inbox, and its own copy of what it fetched | the receiver, as any read and any stored bytes of its own | 200 entries a request; the caps in 3 |
-| A guest's FETCH at the sender's host | THE PINNER (2). The guest is known by its session at that host (`/v1/as`, app `home`) and needs no deposit there | K × size × guests, K × parts × guests requests (and 2 on a host's power loss) |
+| A guest's FETCH at the sender's host | THE PINNER (2). The guest is known by its session at that host (`/v1/as`, the coordinator's label) and needs no deposit there | K × size × guests, K × parts × guests requests (and 2 on a host's power loss) |
 | A guest's reads past that, or when the pinner is over its own allowance | the guest, out of what that host lets any account run up without a deposit (the host's `credit_limit`, its "free grace"); refused over it | the host's figure, WHICH IS FOR LIFE: what an account owes a host never starts again by itself, so an account with no deposit has that much of repeats at a host, once |
 
 THE HOST'S CHOICE (a setting of the node, `guest_reads`): `pinner` (THE
@@ -1617,7 +1661,7 @@ ONE ENTRY A SENDING ACCOUNT is the owner's bound. With it, each a setting
 of the node with the default given. EVERY COUNT IS FOR THE SENDER'S
 ACCOUNT, AND A POST THAT IS REFUSED COUNTS:
 
-- a sender must be an account with key roots and a session in `home` at
+- a sender must be an account with key roots and a session under the coordinator's label at
   the host (sessions are 16 an account);
 - a sender's posts to ONE receiver: A BUCKET, not an hourly count, since
   every app of the pair shares it and a live app's every message,
@@ -1678,8 +1722,8 @@ other services').
 - THE SENDER'S HOST: that the sender keeps these blocks and named this
   receiver a guest (so: who writes to whom), their sizes and number and
   when they change; when the receiver fetches, how much, and from which
-  network address. NOT in which apps (every block is in the space of
-  `home`), and NOT the content.
+  network address. NOT in which apps (every block is in the one space
+  of the coordinator), and NOT the content.
 - THE RECEIVER'S HOME: which apps a sender wrote in, and the sizes. NOT
   the content (it has no app's key).
 - AN APP: its own sub-folders, and nothing of any other app's.
@@ -1713,7 +1757,7 @@ sender), replaced by a greater sequence, in a small service of its own:
     sweep(n)                          anybody's action: deletes up to n rows past their expiry
 
 - THE SIGNATURE IS CHECKED AS A HOST CHECKS IT: against `from`'s key for
-  `home` from its published root, and no other app's. So no app's plugin
+  the coordinator's label, as published, and no app's. So no app's plugin
   can write or replace the row for a pair. (A transaction is signed with
   the account's own key and says nothing of who built it; hence the
   offer's own signature is kept.)
@@ -1991,12 +2035,10 @@ before the send do the same work); dropping the receiver's `clear` on
 chain (kept: it is how the receiver gets the row gone, and its storage
 credited, before its expiry).
 
-FLAGGED FOR THE REVIEWER: the coordinator's fixed app name `home`, and
-that a host opens a session under any app name, so the wall between an
-app and the coordinator is the vault's stamp alone (1); that a terminal
-must be able to sign as `home` (an ask to the clpsi owner); the rule for
-which posts are not counted against "50 receivers a day" (5), which is
-proved by the receiver's own signed offer.
+ASKED OF OTHERS (1): the vault refusing any app that is not an account
+name, and its coordinator operations under the reserved label; the
+label's two published keys; the same operations in clpsi's vault
+process. Of this work: x-files taking that one label for a session.
 
 NOT DETERMINED: what an invitation costs (5); whether a chain snapshot
 holds node-local state and whether one section may write a named root
