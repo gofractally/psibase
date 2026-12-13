@@ -405,7 +405,14 @@ impl NodeVault {
                 .open(&tmp)?;
             f.write_all(&text)?;
             f.sync_all()?;
-            std::fs::rename(&tmp, &self.path)
+            std::fs::rename(&tmp, &self.path)?;
+            // The rename itself must outlast a power cut: the reply that
+            // says the vault was made is followed by a chain booted with
+            // its key.
+            match self.path.parent() {
+                Some(directory) => std::fs::File::open(directory)?.sync_all(),
+                None => Ok(()),
+            }
         };
         write().map_err(|e| format!("{}: {e}", self.path.display()))
     }
