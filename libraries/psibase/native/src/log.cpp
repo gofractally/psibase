@@ -3000,6 +3000,65 @@ namespace psibase::loggers
       return out;
    }
 
+   std::optional<std::string> Config::refusedOverHttp(const Config& running, const Config& next)
+   {
+      static constexpr std::string_view where =
+          "it can be set in the node's config file or on its command line only, not through "
+          "x-admin";
+      if (!next.impl)
+         return {};
+      for (const auto& [name, sink] : next.impl->sinks)
+      {
+         const sink_config* old = nullptr;
+         if (running.impl)
+            if (auto iter = running.impl->sinks.find(name); iter != running.impl->sinks.end())
+               old = &iter->second;
+         // The running logger of this name, if it is of the kind `T`
+         auto was = [&]<typename T>(const T&) -> const T*
+         { return old ? std::get_if<T>(&old->backend) : nullptr; };
+         auto refused = [&](std::string_view what)
+         { return "logger \"" + name + "\": " + std::string(what) + ": " + std::string(where); };
+         if (auto* pipe = std::get_if<PipeSinkConfig>(&sink.backend))
+         {
+            auto* prev = was(*pipe);
+            if (!prev || prev->command != pipe->command)
+               return refused("the command of a pipe logger runs as the node's user");
+         }
+         else if (auto* file = std::get_if<FileSinkConfig>(&sink.backend))
+         {
+            auto* prev = was(*file);
+            if (!prev || prev->filename != file->filename || prev->target != file->target ||
+                prev->targetDirectory != file->targetDirectory)
+               return refused("where a file logger writes (filename, target)");
+         }
+         else if (auto* local = std::get_if<LocalSocketSinkConfig>(&sink.backend))
+         {
+            auto* prev = was(*local);
+            if (!prev || prev->path != local->path)
+               return refused("the socket path of a local logger is a socket the node writes to");
+         }
+      }
+      return {};
+   }
+
+   void Config::putPipeCommands(psio::json_value& loggers) const
+   {
+      if (!impl)
+         return;
+      for (const auto& [name, sink] : impl->sinks)
+      {
+         auto* pipe = std::get_if<PipeSinkConfig>(&sink.backend);
+         if (!pipe)
+            continue;
+         auto* logger = loggers.find(name);
+         if (!logger || !logger->as_object())
+            continue;
+         auto* type = logger->find("type");
+         if (type && type->as_string() && *type->as_string() == "pipe" && !logger->find("command"))
+            logger->set("command", pipe->command);
+      }
+   }
+
    void to_config_impl(const std::string& section, const ConsoleSinkConfig, ConfigFile& file) {}
 
    void to_config_impl(const std::string& section, const FileSinkConfig& obj, ConfigFile& file)
