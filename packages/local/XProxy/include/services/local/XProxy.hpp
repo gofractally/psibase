@@ -11,6 +11,24 @@
 
 namespace LocalService
 {
+   /// A subdomain of the node that is answered by another server (the
+   /// "origin server"), set by the node's administrator.
+   ///
+   /// WHAT THE ORIGIN SERVER IS AND IS NOT SENT. It is somebody else's
+   /// computer answering on a host of this network, so it is sent nothing
+   /// this network gave the browser or the caller to say who they are:
+   /// every cookie named `__Host-...` or `__Secure-...` (in any case of
+   /// the prefix) and the `Authorization` header are removed from the
+   /// request. Every other cookie and header goes with it. In the other
+   /// direction, a `Set-Cookie` of the origin server's that names a
+   /// `__Host-...` or `__Secure-...` cookie is not passed to the browser,
+   /// and the `Domain` attribute is taken off the others: what the site
+   /// sets is for the proxied host alone.
+   ///
+   /// So a site behind this must not name its own cookies with those
+   /// prefixes (it will neither get them back nor see them set), cannot
+   /// set a cookie for more than the one host, and is never told who the
+   /// visitor is on this network.
    struct OriginServerRow
    {
       psibase::AccountNumber                  subdomain;
