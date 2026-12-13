@@ -37,11 +37,9 @@ impl Boot for XAdminPlugin {
         producer: String,
         js_packages: Vec<PackageContents>,
         block_signing_key: Option<Pem>,
-        tx_signing_key: Option<Pem>,
         compression_level: u32,
     ) -> Result<(Tx, Vec<(Tx, u32, u32)>, Vec<String>), String> {
         let initial_key = parse_public_key_pem(block_signing_key)?;
-        let tx_key = parse_public_key_pem(tx_signing_key)?;
 
         let mut ops = Vec::new();
         for s in js_packages {
@@ -83,9 +81,13 @@ impl Boot for XAdminPlugin {
         let expiration = TimePointSec::from_chrono_floor(far_ahead).unwrap();
         let prod = AccountNumber::from_exact(&producer).map_err(|e| e.to_string())?;
 
-        let (boot_transactions, groups) = create_boot_transactions(
+        // The producer's account gets no key here: it is left on
+        // auth-delegate, owned by root, and its person claims it after the
+        // boot with the keys their passkey makes in the chain's Vault
+        // (gofractally/psibase#2529). Always: the wizard has no key to give.
+        let (boot_transactions, groups) = create_boot_transactions_for(
             &initial_key,
-            &tx_key,
+            &ProducerAccount::Unclaimed,
             prod.into(),
             true,
             expiration,

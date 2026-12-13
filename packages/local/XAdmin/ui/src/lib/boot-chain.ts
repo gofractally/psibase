@@ -14,7 +14,6 @@ type BootChainParams = {
     packages: PackageInfo[];
     producerName: string;
     blockSigningPubKey: CryptoKey | undefined;
-    txSigningPubKeyPem: string | undefined;
     compression: number;
 };
 
@@ -31,7 +30,6 @@ export const prepareBoot = async ({
     packages,
     producerName,
     blockSigningPubKey,
-    txSigningPubKeyPem,
     compression,
 }: BootChainParams): Promise<BootPlan> => {
     // Before anything is set, fetched or built (src/lib/chain-packages.ts).
@@ -68,11 +66,13 @@ export const prepareBoot = async ({
     }
 
     try {
+        // The producer's account is booted with no key of its own (the
+        // wasm: `ProducerAccount::Unclaimed`); its person claims it after
+        // the boot (src/lib/claim-account.ts). No key is made here.
         const [boot_transaction, transactions, labels] = boot.bootTransactions(
             producerName,
             packageBuffers,
             blockSigningPubKeyPem,
-            txSigningPubKeyPem,
             compression,
         );
         return {

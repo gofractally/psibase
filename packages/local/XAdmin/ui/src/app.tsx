@@ -2,6 +2,7 @@ import { Outlet } from "react-router-dom";
 
 import { ProducerKeyLockedBanner } from "./components/producer-key-locked-banner";
 import { StatusBanner } from "./components/status-banner";
+import { UnclaimedAccountBanner } from "./components/unclaimed-account-banner";
 
 function App() {
     return (
@@ -10,6 +11,7 @@ function App() {
                 <div className="mb-4 space-y-2">
                     <StatusBanner />
                     <ProducerKeyLockedBanner />
+                    <UnclaimedAccountBanner />
                 </div>
                 <Outlet />
             </div>

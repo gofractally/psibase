@@ -480,6 +480,8 @@ export interface VaultView {
     state: string;
     /** The vault was unlocked from the node's development secret (an environment variable), not by a passkey. */
     development: boolean;
+    /** The producer's account of the chain this node booted, which `claim-account` signs for: set by the boot and never cleared, so it does not say the account is still unclaimed (src/lib/claim-account.ts). */
+    claimable?: string;
 }
 
 /**
@@ -518,7 +520,13 @@ export const gateScreen = (
 export const parseVaultView = (body: unknown): VaultView | undefined => {
     const b = record(body);
     if (!b || typeof b.state !== "string") return undefined;
-    return { state: b.state, development: b.development === true };
+    return {
+        state: b.state,
+        development: b.development === true,
+        ...(typeof b.claimable === "string" && b.claimable
+            ? { claimable: b.claimable }
+            : {}),
+    };
 };
 
 export const DEVELOPMENT_VAULT = "Development vault secret in use.";

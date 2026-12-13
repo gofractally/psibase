@@ -12,9 +12,11 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import App from "./app";
 import { ConfigurationPage } from "./configuration/configuration-page";
 import { HealthPage } from "./health/health-page";
+import { useClaimable } from "./hooks/use-claimable";
 import { useStatuses } from "./hooks/use-statuses";
 import { Layout } from "./layout";
 import { LogsPage } from "./log/logs-page";
+import { ClaimPage } from "./pages/claim-page";
 import { CreatePage } from "./pages/create-page";
 import { DashboardPage } from "./pages/dashboard-page";
 import { JoinPage } from "./pages/join-page";
@@ -68,6 +70,22 @@ export const routes = [
     },
 ];
 
+/**
+ * Where an admin who opens these pages lands: the setup of a node with no
+ * chain; the claim step on a booted node whose producer's account nobody
+ * has claimed (src/pages/claim-page.tsx); the dashboard otherwise. (Asked
+ * here and not in `Routing`: a page that is open, the Create flow in the
+ * middle of a boot above all, is never taken away while this is read.)
+ */
+const Landing = ({ isBootable }: { isBootable: boolean }) => {
+    const claim = useClaimable();
+    if (isBootable) return <Navigate to="/setup" replace />;
+    if (claim.isLoading) return null;
+    return (
+        <Navigate to={claim.account ? "/setup/claim" : "/dashboard"} replace />
+    );
+};
+
 export const Routing = () => {
     const { data: status, isLoading } = useStatuses();
 
@@ -83,6 +101,7 @@ export const Routing = () => {
                 <Route path="" element={<SetupPage />} />
                 <Route path="join" element={<JoinPage />} />
                 <Route path="create" element={<CreatePage />} />
+                <Route path="claim" element={<ClaimPage />} />
             </Route>
 
             <Route path="" element={<Layout />}>
@@ -96,12 +115,7 @@ export const Routing = () => {
                     ))}
                     <Route
                         path=""
-                        element={
-                            <Navigate
-                                to={isBootable ? "/setup" : "/dashboard"}
-                                replace
-                            />
-                        }
+                        element={<Landing isBootable={!!isBootable} />}
                     />
                 </Route>
             </Route>

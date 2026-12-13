@@ -56,11 +56,9 @@ const templateLabel: Record<BootTemplate, string> = {
     priv: "Private",
 };
 
-const accountTypeHint: Record<BootTemplate, string> = {
-    dev: "Creating a network with the Development template creates your account in an insecure keyless mode. The account is automatically imported into the accounts app in the current device's web browser.",
-    prod: "Creating a network with the Production template automatically generates a keypair for your account. The account is automatically imported into the accounts app in the current device's web browser.",
-    priv: "Creating a network with the Private template automatically generates a keypair for your account. The account is automatically imported into the accounts app in the current device's web browser.",
-};
+/** The same on every template: the account is booted with no key, and claimed after the boot (gofractally/psibase#2529). */
+const accountHint =
+    "The chain is booted with your account on it and no key of its own. Right after the boot you claim it: you make your account passkey in the network's Vault, and the account takes that passkey's keys. No key is shown, saved or typed here.";
 
 export const InstallationSummary = ({
     template,
@@ -69,7 +67,6 @@ export const InstallationSummary = ({
     setRows,
     packages,
 }: Props) => {
-    const isDev = template === "dev";
     return (
         <div>
             <div className="grid grid-cols-1 gap-6 py-2 sm:grid-cols-2">
@@ -84,9 +81,9 @@ export const InstallationSummary = ({
                         />
                         <Chip label="Block Producer Name" value={bpName} />
                         <Chip
-                            label="Account Type"
-                            value={isDev ? "Insecure" : "Secure"}
-                            hint={accountTypeHint[template]}
+                            label="Your account"
+                            value="Claimed after the boot"
+                            hint={accountHint}
                         />
                         <Chip
                             label="Block signing key"
