@@ -716,3 +716,26 @@ fn a_call_needs_the_dock_and_ends_with_its_page() {
     net.run();
     assert_eq!((net.state(a).0, net.state(b).0), ("ended", "ended"));
 }
+
+#[test]
+fn a_page_that_starts_while_a_call_only_rings_leaves_it_ringing() {
+    // (A page the dock loaded behind for a call is handed the offer as it starts, and the offer can be taken
+    // before the page says that it started. Ending "the call of the page before" then declined it by nobody's press.)
+    let world = World::new();
+    let (alice, bob) = (world.member("alice"), world.member("bob"));
+    let conv = pair(&world, &alice, &bob);
+    let mut net = Net::default();
+    let (a, b) = (net.open(&alice), net.open(&bob));
+    net.run();
+    let call = start(&alice, &conv, false);
+    net.run();
+    assert_eq!((net.state(a).0, net.state(b).0), ("ringing-out", "ringing-in"));
+    // BOB'S PAGE SAYS IT STARTED: the call rings on at both.
+    bob.done("intro_state", (true,));
+    net.run();
+    assert_eq!((net.state(a), net.state(b)), (("ringing-out", ""), ("ringing-in", "")));
+    // And it can still be answered.
+    accept(&bob, &call);
+    net.run();
+    assert_eq!((net.state(a).0, net.state(b).0), ("active", "active"));
+}

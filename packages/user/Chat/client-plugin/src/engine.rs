@@ -3030,3 +3030,35 @@ pub async fn follow() -> Result<()> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::pin::pin;
+
+    /// What a future gives when it never has to wait.
+    fn at_once<F: Future>(future: F) -> F::Output {
+        match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(value) => value,
+            Poll::Pending => panic!("it waited"),
+        }
+    }
+
+    /// A page the dock loaded behind is handed what the dock held the moment
+    /// it says it is here, before Chat is open. Dropping it in silence lost a
+    /// call's offer: it is refused, in words the page reads ("not open"), and
+    /// the page hands it again when Chat is open (ui/src/peer.ts).
+    #[test]
+    fn what_comes_through_the_introducer_before_chat_is_open_is_refused_and_not_dropped() {
+        assert!(keyring().is_err(), "Chat is open in a test that never opened it");
+        let part = schema::pack(&ChatWire::Part(wire::Part { id: [7; 16], index: 0, count: 2, bytes: vec![1, 2, 3] })).unwrap();
+        let refused = at_once(peer_in(1, 2, "0123456789abcdef", &part)).expect_err("a piece of a call's offer was taken (dropped) while Chat is not open");
+        assert!(format!("{refused:?}").to_lowercase().contains("not open"), "{refused:?}");
+    }
+
+    /// What is not a message of Chat at all is dropped as before: there is nothing to keep.
+    #[test]
+    fn what_is_no_message_of_chat_is_dropped_whether_or_not_chat_is_open() {
+        assert!(at_once(peer_in(1, 2, "0123456789abcdef", &[0xff; 8])).is_ok());
+    }
+}

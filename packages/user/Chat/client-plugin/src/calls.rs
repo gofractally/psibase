@@ -437,8 +437,14 @@ async fn leg_gone(keyring: &Keyring, id: Id, leg: LegId, tell_why: Option<u8>, w
 /// the page says that it started, and leaving the call then DECLINED it,
 /// by nobody's press.)
 pub async fn page_started(keyring: &Keyring) -> Result<()> {
-    let Some(id) = c(|calls| calls.current.as_ref().filter(|call| call.state != State::RingingIn).map(|call| call.id)) else { return Ok(()) };
+    let Some(id) = c(|calls| went_with_the_page(calls)) else { return Ok(()) };
     leave(keyring, id).await
+}
+
+/// The call whose connections went with the page before: the one that is
+/// on, unless it only rings here.
+fn went_with_the_page(calls: &Calls) -> Option<Id> {
+    calls.current.as_ref().filter(|call| call.state != State::RingingIn).map(|call| call.id)
 }
 
 // ------------------------------------------------- what the page asks for
@@ -1007,4 +1013,30 @@ pub async fn signal_in(from: Account, via: Via, sealed: Sealed, kind: Kind) -> R
         CallWhat::Taken(_) => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn calls_with(state: State, outgoing: bool) -> Calls {
+        Calls { current: Some(Call { id: [7; 16], conv: [1; 16], group: false, from: 2, peer: 2, outgoing, video: false, state, at_ms: 0, active_ms: 0, legs: Vec::new(), audio: true, camera: false }), ..Calls::default() }
+    }
+
+    /// A page the dock loaded behind for a call is handed the offer as it
+    /// starts: the offer can be taken before the page says that it started.
+    /// Leaving the call then declined it, by nobody's press.
+    #[test]
+    fn a_page_that_starts_does_not_end_a_call_that_only_rings_here() {
+        assert_eq!(went_with_the_page(&calls_with(State::RingingIn, false)), None);
+    }
+
+    /// Every other call had (or was making) connections in the page before: it is over here.
+    #[test]
+    fn a_page_that_starts_ends_the_call_that_was_on() {
+        for (state, outgoing) in [(State::RingingOut, true), (State::Connecting, false), (State::Connecting, true), (State::Active, false), (State::Active, true)] {
+            assert_eq!(went_with_the_page(&calls_with(state, outgoing)), Some([7; 16]), "{state:?}");
+        }
+        assert_eq!(went_with_the_page(&Calls::default()), None);
+    }
 }
