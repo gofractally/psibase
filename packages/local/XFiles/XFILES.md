@@ -800,6 +800,22 @@ its own caller in words.
   the two boot changes of that head asked for no change, since x-files was
   never in the boot set): both Rust live walks, the browser walk of the
   plugin's calls, and the walk of the page's own buttons (below).
+- SHOWN ON A REAL psinode-rs, on a chain made anew from this tree (Hosts
+  with a claim as its event, x-files with sessions bound to the key
+  roots): (1) THE OPERATOR'S DOORS ARE REFUSED OVER TCP. `/config`,
+  `/grace` and `/relay-usage` (and the same under `/v1`), GET and POST,
+  plain and with `Forwarded`, `X-Forwarded-For` and `X-Real-IP` headers
+  that claim the machine itself, over https to the node's listener: 403
+  (404 under `/v1`), sixty requests, none answered; the same POST that
+  TCP was refused is then taken on the node's own socket and taken back
+  (scratch `notes/doors-tcp.sh`, which exits 1 if one answers). (2) HOME'S
+  QUESTION GOES WITH ITS ACCOUNT: the Files page's own "Allow" press, the
+  question up with its buttons held, a sign-out in a second tab 0.2 s
+  later: the question and its "Allow" are gone at once, nothing was sent
+  to the host (scratch `e2e/home-question-account.mjs`; with the old
+  behaviour planted in `takeSettings` the walk fails, the "Allow" being
+  still there). (3) The page's buttons (14 lines), the live set (15
+  lines) and both Rust walks again, all passing.
 - NOT WALKED ANYWHERE: a rotation on a real vault (prepare and activate
   need a passkey touch; only the played vault rotates), and a relay
   credential on a real node (a typed secret needs a touch too).
