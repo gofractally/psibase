@@ -11,7 +11,9 @@
 pub mod addr;
 pub mod blocks;
 pub mod keys;
+pub mod markdown;
 pub mod marks;
+pub mod pack;
 pub mod rules;
 pub mod schema;
 pub mod seal;

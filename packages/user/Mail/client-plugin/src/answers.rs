@@ -17,7 +17,7 @@ pub const INBOX_PAGE: u32 = 50;
 pub struct Pointer {
     pub id: u64,
     pub from: String,
-    pub provider: String,
+    pub host: String,
     pub cid: Vec<u8>,
     pub size: u32,
     pub sent: u32,
@@ -44,7 +44,7 @@ pub fn accounts_of(accounts: &[String]) -> String {
 /// One page of `user`'s mailbox, oldest first.
 pub fn inbox(user: &str, after: Option<&str>) -> String {
     let after = after.map(|cursor| format!(", after: {}", quoted(cursor))).unwrap_or_default();
-    format!("query {{ inbox(user: {}, first: {INBOX_PAGE}{after}) {{ edges {{ node {{ id from provider cid size sent expires }} }} pageInfo {{ hasNextPage endCursor }} }} }}", quoted(user))
+    format!("query {{ inbox(user: {}, first: {INBOX_PAGE}{after}) {{ edges {{ node {{ id from host cid size sent expires }} }} pageInfo {{ hasNextPage endCursor }} }} }}", quoted(user))
 }
 
 /// The sealed bytes a pointer of `user`'s names.
@@ -100,7 +100,7 @@ pub fn read_inbox(answer: &[u8]) -> Result<InboxPage> {
             Ok(Pointer {
                 id: number(node, "id")?,
                 from: text(node, "from")?,
-                provider: text(node, "provider")?,
+                host: text(node, "host")?,
                 cid: psio::hex::from_hex(&text(node, "cid")?).map_err(|_| wrong("cid is not hex"))?,
                 size: number(node, "size")? as u32,
                 sent: number(node, "sent")? as u32,

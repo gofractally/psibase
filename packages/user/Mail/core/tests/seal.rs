@@ -184,3 +184,42 @@ fn a_channel_is_verified_only_between_the_two_ends_of_one_dtls_session() {
     assert!(!seal::verify_proof(&proof, &bob, &alice, &keys("alice")), "the other way round");
     assert!(!seal::verify_proof(&proof, &alice, &bob, &keys("bob")));
 }
+
+#[test]
+fn what_is_sealed_is_compressed_first_and_a_bomb_is_refused_at_the_bound() {
+    // A long message of words: what the chain keeps is well under half of it, and every reader gets it whole.
+    let mut long = mail();
+    long.body = "The council passed the budget that nobody expected, and we need the figures before then. ".repeat(600);
+    let packed = wire::pack(&long, wire::MAX_MAIL).unwrap();
+    let sealed = sealed_to(&["bob", "alice"], &long, 3);
+    assert!(sealed.text.len() * 10 < packed.len(), "{} of {}", sealed.text.len(), packed.len());
+    assert_eq!(open_as(&sealed, "bob").unwrap(), long);
+    // A short one does not grow by more than a few bytes.
+    let short = wire::pack(&mail(), wire::MAX_MAIL).unwrap();
+    assert!(sealed_to(&["bob"], &mail(), 4).text.len() <= short.len() + 16 + 8);
+    // THE MEASUREMENT (cargo test -p mail-core --test seal -- --nocapture): the bytes of an envelope's sealed text
+    // (what the chain keeps, beside a header that is the same either way) for the three bodies e2e/sizes.mjs sends.
+    let words = "the meeting on Friday is moved to noon because council passed a budget that nobody expected and we need figures before then please confirm".split(' ').collect::<Vec<_>>();
+    let text = |bytes: usize| {
+        let (mut out, mut n) = (String::new(), 7u64);
+        while out.len() < bytes {
+            n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            out.push_str(words[(n >> 33) as usize % words.len()]);
+            out.push(if (n >> 20) % 11 == 0 { '\n' } else { ' ' });
+        }
+        out.truncate(bytes);
+        out
+    };
+    for body in ["Are you free at noon?".to_string(), text(4000), text(60000)] {
+        let one = Mail { subject: "Size".into(), body, ..mail() };
+        let before = wire::pack(&one, wire::MAX_MAIL).unwrap().len() + 16;
+        let after = sealed_to(&["bob", "alice"], &one, 6).text.len();
+        println!("a body of {} bytes: sealed text {before} bytes uncompressed (schema 1), {after} bytes compressed (schema 2)", one.body.len());
+        assert!(after <= before + 8);
+    }
+    // Nobody seals what a reader would refuse (megabytes of nothing in a few dozen bytes): the bound on opening
+    // is tested where the bytes can be made by hand (pack.rs).
+    let all = [keys("bob")];
+    let readers: Vec<(&str, &dyn mail_core::keys::PeerKeys)> = vec![("bob", &all[0] as _)];
+    assert_eq!(seal::seal(CONTEXT_MAIL, "alice", 1, &readers, &vec![0u8; 8 << 20], &random(5)).err(), Some(SealError::TooLarge));
+}

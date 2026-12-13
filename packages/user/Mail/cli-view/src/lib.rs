@@ -149,7 +149,8 @@ pub fn draw(shown: &Screenful, cols: u16, rows: u16) -> Vec<Line<'static>> {
                 if !message.note.is_empty() {
                     text.push(Line::from(Span::styled(message.note.clone(), Style::new().fg(Color::Yellow))));
                 }
-                for line in message.body.lines() {
+                // (Markdown, as the plugin says it for a place that draws no formatting.)
+                for line in message.body_text.lines() {
                     text.push(Line::from(Span::styled(line.to_string(), if line.starts_with('>') { dim } else { Style::new() })));
                 }
                 for file in &message.attachments {
@@ -592,7 +593,7 @@ mod tests {
 
     #[test]
     fn a_thread_a_message_being_written_the_folders_and_the_states_with_no_mail() {
-        let message = api::MessageView { id: "01".repeat(16), from: "alice".into(), from_name: "Alice Liddell".into(), to: vec!["dana".into()], body: "Are you free?\n> earlier words".into(), sent_ms: 1_797_084_300_000, ..Default::default() };
+        let message = api::MessageView { id: "01".repeat(16), from: "alice".into(), from_name: "Alice Liddell".into(), to: vec!["dana".into()], body: "Are you **free**?\n> earlier words".into(), body_text: "Are you free?\n> earlier words".into(), sent_ms: 1_797_084_300_000, ..Default::default() };
         let mut read = shown();
         read.mode = Mode::Read { view: api::ThreadView { thread: "00".repeat(16), subject: "Lunch on Friday".into(), messages: vec![message], ..Default::default() }, top: 0 };
         let said = text(&draw(&read, 80, 20));

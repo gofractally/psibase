@@ -13,7 +13,7 @@ The account name is ONE constant per crate (`SERVICE`); it is also the app name 
 | part | crate / dir | holds |
 |---|---|---|
 | core | `core/` `mail-core` | every pssz format, sealing over the keys traits, threads, the marks (last-writer-wins), rules, search, attachment blocks, the message schema. No host, chain, clock or randomness. Native tests |
-| service `mail` | `service/` | pointers `{recipient, provider, content id, expiry}`, the expiry index, the mailbox bodies; `send`, `take`, `sweep`, `knock` |
+| service `mail` | `service/` | pointers `{recipient, host, content id, expiry}`, the expiry index, the mailbox bodies; `send`, `take`, `sweep`, `knock` |
 | queries `mail+1` | `query-service/` `r-mail` | pql: an account's pointers and a body, ONLY to the signed-in recipient (or sender); the site |
 | client plugin | `client-plugin/` + `api/` | the app: store on the device, pinned keys, send and receive, carriers, own-device sync, search, rules. Its API is the UI for page and terminal |
 | page | `ui/` | draws; owns only what a browser alone has (data channels, file pickers, dock.peer) |
@@ -78,19 +78,64 @@ Knock       { from, from_version, to, at_ms, nonce[16], sig }      Welcome { fro
 - Addresses: `name` (this network) or `name@network`. Threads: `references` begins with the thread's first id;
   a reply appends its parent (16 at most, the first kept). A thread's key is `references[0]` or the id.
 
+## The text is Markdown; what is sealed is compressed first (schema version 2)
+
+A message's `body` is MARKDOWN: what the editor writes, what is sent, what is kept. The page's editor is a text
+box with a toolbar that writes the Markdown (bold, italic, strikethrough, heading, lists, quote, link, code, code
+block, rule, table; ⌘/Ctrl B, I, K, E; ⌘⇧X, 7, 8, 9) and a Preview drawn by the reader's own component. A toolbar and
+a preview rather than text formatted as it is typed: what is in the box is exactly what is sent, a paste brings no
+HTML, the device's keyboard, spelling and dictation work as in any text box, and it is the same on a phone.
+READING (`ui/src/lib/markdown.ts`, `components/markdown.tsx`) parses to a small tree that has NO node for HTML
+(a `<` is text) and no node that loads anything: a link is an `http(s)` address, whole, with no user part, or it is
+not a link; it opens in a new tab with `noopener noreferrer`, and its real address is shown beside its words; an
+image in the text is a LINK that says "Picture", never fetched (no tracking pixel); a picture to be seen is an
+attachment. Nothing sets HTML from text. The tree has no Markdown library (looked: yarn cache and Cargo.lock);
+Forum's parser is inside Forum's page and cannot be depended on, so this is the same design written here, with
+more nodes: PROPOSED as one parser in shared-ui for both. For a place with no formatting, `mail-core::markdown`:
+`readable` (the terminal: shape kept, marks gone), `plain` (a list's snippet), `searchable` (the search index).
+
+COMPRESSION (`mail-core::pack`): `seal` compresses the packed `Mail` (headers and body together) with Brotli
+(level 11 up to 32 KiB, level 9 above; window 256 KiB), then seals; `open` unseals, then decompresses into a buffer bounded by the largest
+message (128 KiB) AND by 1024 times the bytes that came (floor 4 KiB): a bomb costs its reader the bound, no
+more; a sender never seals what would be refused (kilobytes of one repeated byte are "too large").
+One format, no flag: the schema's version (2) says it; version 1 envelopes (scratch chains only) no longer open.
+An attachment's chunks are compressed (level 5) before they are sealed UNLESS the file's type is compressed
+already (`pack::already_compressed`: images but svg/bmp/tiff, audio but wav/aiff, video, zip/gzip/7z/rar/xz/bz2/
+zstd, pdf, epub, office documents, woff; with no type, by the name's ending); the attachment record says which
+(`packed`), and a chunk must open to exactly the slice of the file it stands for.
+LENGTH: compressing before sealing makes the sealed length depend on the content, not only on its size (and where
+an attacker can get their words quoted beside a secret and watch lengths, it leaks a little of the secret each
+time). Padding (open decision 4) is the remedy for both this and plain size-watching, and matters MORE now.
+Recommended: pad the compressed bytes before sealing to the next of a fixed ladder (256 B steps to 4 KiB, then
+steps of 1/16 of the size): about 6% more bytes on chain on average, and every message of a rung looks the same.
+
+## Room in the account's Files (attachments)
+
+Attachments are files of `apps/mail/` in the SENDER's Files, under the quota the person gave ChainMail there.
+`attach` seals every chunk in memory first, then looks at the room (`ipfs.apps::app_usage`) BEFORE the first
+write: with no grant it asks for one (`app_request`: Files' own question; what is needed rounded up to 8 MiB,
+at least 16 MiB); with a grant too small it fails `files-full` saying how much more is needed, and nothing was
+written or paid for. Every refusal of Files is said in ChainMail's words (`client-plugin/src/files.rs`), never
+as the chain's abort text. The page keeps the message as a draft and offers "Give more space" (the dock opens
+Files, where "Apps" has "Change quota"), "Try again" and "Leave the file out"; Settings shows used of given.
+MISSING IN FILES: an app cannot ask for MORE. `app_request` with a grant of any size shows nothing, and
+`app_set_quota` is for Files' own page. Wanted: `app_request(tier, bytes)` asking again when `used + bytes >
+quota` (its sheet saying the use, the quota, and what is asked), or a new `app_request_more(tier, bytes, why)`;
+and an address of Files' page that opens at "Apps" with one app's quota form open.
+
 ## Where a message is kept, and delivery
 
 1. DIRECT: a data channel through `dock.peer` when both are online: the envelope goes over it, the receiver
    acknowledges, NO transaction and nothing stored anywhere but the two devices.
-2. MAILBOX: `mail::send(to[], provider, cid, ttl, body)`. The chain keeps one POINTER per recipient
-   `{to, id, from, provider, cid, size, sent, expires}` and the body once, by `cid`, with the count of pointers
-   that still name it. `r-mail` answers a body only to the signed-in recipient or sender. `provider` is the
-   sender's preferred provider (Profiles), recorded so a reader knows where the body is.
-   PLATFORM GAP (said exactly): there is no provider-side store that serves bytes only to an authenticated
+2. MAILBOX: `mail::send(to[], host, cid, ttl, body)`. The chain keeps one POINTER per recipient
+   `{to, id, from, host, cid, size, sent, expires}` and the body once, by `cid`, with the count of pointers
+   that still name it. `r-mail` answers a body only to the signed-in recipient or sender. `host` is the
+   sender's preferred host (Profiles), recorded so a reader knows where the body is.
+   PLATFORM GAP (said exactly): there is no host-side store that serves bytes only to an authenticated
    account and bills the sender (Files and x-ipfs serve everything to anyone and charge nothing). Until there
-   is, the body is a row of `mail` on chain (the network is the one provider), the sender pays its storage in
-   the `send`, and a body is at most 64 KiB. When the provider store exists the body row moves there and
-   nothing else changes: the pointer already names provider and content id.
+   is, the body is a row of `mail` on chain (the network is the one host), the sender pays its storage in
+   the `send`, and a body is at most 64 KiB. When the host store exists the body row moves there and
+   nothing else changes: the pointer already names host and content id.
 3. EXPIRY (the sender's self-destruct date, `ttl` from the block's time, 1 hour to 365 days, default from the
    sender's settings): pointers are indexed by `(expires, id)`. Every `send` first removes up to 2 expired
    pointers, the globally oldest first, with their bodies when the last pointer goes. `take(ids)` (a reader has
@@ -101,8 +146,8 @@ Knock       { from, from_version, to, at_ms, nonce[16], sig }      Welcome { fro
    time read is `seen/<id>` in the marks, where the earliest time holds on every device.
 
 Attachments: content-addressed sealed chunks in the SENDER's Files folder for the app
-(`@sender/apps/mail/a/<sha-256 of the sealed chunk, hex>`, `ipfs.apps::app_write`, 1 MiB each, one transaction
-each), `AES-256-GCM(attachment key, nonce = chunk number, plain)`. The message carries the paths, hashes and the
+(`@sender/apps/mail/a/<sha-256 of the sealed chunk, hex>`, `ipfs.apps::app_write`, at most 1 MiB each, one
+transaction each), `AES-256-GCM(attachment key, nonce = chunk number, slice compressed unless the type is)`. The message carries the paths, hashes and the
 key. Files is public: only the sealed bytes are. A reader fetches with `app_read_of` and checks the hash.
 The sender's device removes the chunks at the self-destruct date (`app_remove`: the sender is the deleter).
 
@@ -147,7 +192,7 @@ typed reason `other-network` ("mail between networks is not built yet"). Nothing
    branch to a block root Relay holds) as a host call; today only Relay's own messages are proven.
 3. THE POINTER TRAVELS, THE BODY DOES NOT. `mail::send` with a reader on another chain keeps the body here as
    now (the sender pays, here, until the sender's date) and calls `relay::send(toChain, "mail", hash(pointer),
-   days)` with a pssz pointer `{to, from@chain, provider, cid, size, sent, expires}`. On the other chain anyone
+   days)` with a pssz pointer `{to, from@chain, host, cid, size, sent, expires}`. On the other chain anyone
    carrying the proof calls `mail::accept(pointer, proof)`: `mail` there `listen`s on the endorsed channel, checks
    Relay accepted that body hash, and writes a FOREIGN pointer row for `to` (expiry capped by that chain's own
    maximum). One relayed message per reader chain, however many readers it has there. The carrier's transaction
@@ -181,5 +226,10 @@ signed fetch; the carrier paying for `accept`.
 2. Minimum and maximum self-destruct period (built: 1 hour to 365 days, default 30 days).
 3. May `take` (a reader's own copy made) remove the pointer before the sender's date? Built: yes, it is the
    reader's row to drop; the body goes with the last pointer.
-4. Padding of envelopes to size buckets (not built: sizes are visible to the chain).
+4. Padding of envelopes to size buckets (not built: sizes are visible to the chain; since messages are compressed
+   before sealing, the size also depends on the content: recommended, see "compressed first").
 5. Knocks as spam: built as Chat's rule (one per account, held 30 days).
+6. One Markdown parser for the tree (shared-ui), in place of Forum's and this one.
+7. Files: a way for an app to ask for MORE room (see "Room in the account's Files").
+8. Pictures inside the text: today an image in Markdown is a link, and a picture is an attachment the reader
+   presses to fetch. Showing attached pictures inline (from the sealed chunks, nothing else fetched) is not built.

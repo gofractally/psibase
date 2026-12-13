@@ -42,13 +42,13 @@ mod service {
     type Answer<T> = Result<T, String>;
 
     /// A reader's pointer to a message: who sent it, where its body is
-    /// kept (`provider`: an origin; empty: the network), the body's
+    /// kept (`host`: an origin; empty: the network), the body's
     /// content id (SHA-256, hex) and size, and the sender's self-destruct date.
     #[derive(psio::GraphqlObject)]
     pub struct Pointer {
         pub id: u64,
         pub from: AccountNumber,
-        pub provider: String,
+        pub host: String,
         pub cid: String,
         pub size: u32,
         pub sent: u32,
@@ -86,7 +86,7 @@ mod service {
     }
 
     fn pointer(head: MailHead) -> Pointer {
-        Pointer { id: head.id, from: head.from, provider: head.provider, cid: psio::hex::to_hex_lower(&head.cid), size: head.size, sent: head.sent, expires: head.expires }
+        Pointer { id: head.id, from: head.from, host: head.host, cid: psio::hex::to_hex_lower(&head.cid), size: head.size, sent: head.sent, expires: head.expires }
     }
 
     struct Query {

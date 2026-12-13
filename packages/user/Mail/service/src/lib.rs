@@ -4,16 +4,16 @@
 //! devices; the chain never sees one. It keeps:
 //!
 //! - A POINTER for each reader: `{ reader, id }` (the inbox row) to the
-//!   message's head `{ from, provider, content id, size, sent, expires }`.
-//!   `provider` is the sender's preferred provider, where the body is
+//!   message's head `{ from, host, content id, size, sent, expires }`.
+//!   `host` is the sender's preferred host, where the body is
 //!   kept; `cid` is the SHA-256 of the sealed body.
 //! - THE BODY, once, until the last reader has taken its copy (`take`) or
 //!   the sender's self-destruct date has passed, whichever is first. Only a
 //!   reader or the sender is answered it (`r-mail`).
-//!   (PLATFORM GAP: there is no provider-side store that serves bytes to an
+//!   (PLATFORM GAP: there is no host-side store that serves bytes to an
 //!   authenticated account only and bills the sender; Files serves
 //!   everything to anyone. Until there is one the body is this row and the
-//!   network is the one provider. The pointer already says where.)
+//!   network is the one host. The pointer already says where.)
 //! - A KNOCK: "`from` wants to write to `to`", with no content at all, for
 //!   an account that has published no key roots and so cannot be sealed
 //!   to. One per pair of accounts; it goes when it is answered, taken back
@@ -51,8 +51,8 @@ pub mod limits {
     pub const CLEAR_PER_SEND: u32 = 2;
     pub const MAX_TAKE: usize = 64;
     pub const MAX_SWEEP: u8 = 32;
-    /// The most bytes of a provider's origin (as Profiles has it).
-    pub const MAX_PROVIDER: usize = 128;
+    /// The most bytes of a host's origin (as Profiles has it).
+    pub const MAX_HOST: usize = 128;
     /// A content id: SHA-256.
     pub const CID_LEN: usize = 32;
     /// For how long a knock is kept.
@@ -94,8 +94,8 @@ pub mod tables {
         pub expires: u32,
         /// The bytes of its body.
         pub size: u32,
-        /// Where the body is kept: the origin of the sender's provider; empty: the network.
-        pub provider: String,
+        /// Where the body is kept: the origin of the sender's host; empty: the network.
+        pub host: String,
         /// The SHA-256 of the body.
         pub cid: Vec<u8>,
         pub to: Vec<AccountNumber>,
@@ -211,20 +211,20 @@ pub mod service {
     /// Stores a sealed message for `to` (1 to 32 accounts that exist, each
     /// once) until `ttl` seconds from now (an hour to a year; 0: 30 days),
     /// the sender's self-destruct date. `body`: 1 to 65,536 bytes, opaque;
-    /// `cid`: its SHA-256; `provider`: where the sender keeps it (the
-    /// origin of its preferred provider, at most 128 bytes; empty: the
+    /// `cid`: its SHA-256; `host`: where the sender keeps it (the
+    /// origin of its preferred host, at most 128 bytes; empty: the
     /// network). Up to 2 expired messages are removed first. Returns the
     /// message's id.
     #[action]
-    fn send(to: Vec<AccountNumber>, provider: String, cid: Vec<u8>, ttl: u32, body: Vec<u8>) -> u64 {
+    fn send(to: Vec<AccountNumber>, host: String, cid: Vec<u8>, ttl: u32, body: Vec<u8>) -> u64 {
         if to.is_empty() || to.len() > MAX_RECIPIENTS {
             abort_message("a message has 1 to 32 readers");
         }
         if body.is_empty() || body.len() > MAX_BODY {
             abort_message("a body is 1 to 65536 bytes");
         }
-        if provider.len() > MAX_PROVIDER || provider.bytes().any(|b| b <= b' ' || b > b'~') {
-            abort_message("a provider is an origin of at most 128 bytes");
+        if host.len() > MAX_HOST || host.bytes().any(|b| b <= b' ' || b > b'~') {
+            abort_message("a host is an origin of at most 128 bytes");
         }
         let ttl = if ttl == 0 { DEFAULT_TTL } else { ttl };
         if !(MIN_TTL..=MAX_TTL).contains(&ttl) {
@@ -253,7 +253,7 @@ pub mod service {
         for account in &to {
             stored(inboxes.put(&Inbox { to: *account, id }));
         }
-        stored(MailTable::new().put(&MailHead { id, from, sent: now, expires: now + ttl, size: body.len() as u32, provider, cid, to }));
+        stored(MailTable::new().put(&MailHead { id, from, sent: now, expires: now + ttl, size: body.len() as u32, host, cid, to }));
         stored(BodyTable::new().put(&MailBody { id, body }));
         id
     }

@@ -37,7 +37,7 @@ fn sample(name: &str) -> Option<MailWire> {
 #[test]
 fn every_declared_type_goes_round() {
     let document = MailWire::schema();
-    assert_eq!((document.app.as_str(), document.version), ("mail", 1));
+    assert_eq!((document.app.as_str(), document.version), ("mail", 2));
     for declared in MailWire::declared().iter().filter(|declared| declared.inside.is_empty()) {
         let message = sample(declared.name).unwrap_or_else(|| panic!("no sample of `{}`", declared.name));
         let packed = schema::pack(&message).unwrap();

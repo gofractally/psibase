@@ -103,7 +103,7 @@ fn number(value: &serde_json::Value) -> u64 {
 
 /// The ids of `user`'s inbox as `asker` is answered them, or the refusal.
 fn inbox_as(chain: &Chain, asker: Option<AccountNumber>, user: AccountNumber) -> Result<Vec<u64>, String> {
-    let reply = ask(chain, asker, &format!("query {{ inbox(user: \"{user}\") {{ edges {{ node {{ id from provider cid size sent expires }} }} pageInfo {{ hasNextPage }} }} }}"));
+    let reply = ask(chain, asker, &format!("query {{ inbox(user: \"{user}\") {{ edges {{ node {{ id from host cid size sent expires }} }} pageInfo {{ hasNextPage }} }} }}"));
     if let Some(errors) = reply.get("errors") {
         return Err(errors[0]["message"].as_str().unwrap_or("").to_string());
     }
@@ -132,10 +132,10 @@ fn the_bounds_are_those_the_client_is_built_to(_chain: Chain) -> Result<(), psib
 fn a_message_is_a_pointer_for_each_reader_and_one_body(chain: Chain) -> Result<(), psibase::Error> {
     let [alice, bob, carol, _dave] = people(&chain)?;
     let sealed = b"sealed bytes, opaque to the chain";
-    let id = Wrapper::push_from(&chain, alice).send(vec![bob, carol], "https://provider.example".into(), cid(sealed), 7 * DAY, sealed.to_vec()).get()?;
+    let id = Wrapper::push_from(&chain, alice).send(vec![bob, carol], "https://host.example".into(), cid(sealed), 7 * DAY, sealed.to_vec()).get()?;
     assert_eq!(id, 1);
     let row = head(&chain, id).unwrap();
-    assert_eq!((row.from, row.to.clone(), row.size as usize, row.provider.as_str(), row.cid.clone()), (alice, vec![bob, carol], sealed.len(), "https://provider.example", cid(sealed)));
+    assert_eq!((row.from, row.to.clone(), row.size as usize, row.host.as_str(), row.cid.clone()), (alice, vec![bob, carol], sealed.len(), "https://host.example", cid(sealed)));
     assert_eq!(row.expires - row.sent, 7 * DAY);
     assert_eq!(inbox_rows(&chain), [(bob, 1), (carol, 1)]);
     assert_eq!(body_ids(&chain), [1]);
@@ -150,7 +150,7 @@ fn a_message_is_a_pointer_for_each_reader_and_one_body(chain: Chain) -> Result<(
 #[psibase::test_case(packages("Mail"))]
 fn send_refuses_what_is_out_of_bounds_and_stores_nothing(chain: Chain) -> Result<(), psibase::Error> {
     let [alice, bob, _carol, _dave] = people(&chain)?;
-    let push = |to: Vec<AccountNumber>, provider: &str, content: Vec<u8>, ttl: u32, body: &[u8]| why(Wrapper::push_from(&chain, alice).send(to, provider.into(), content, ttl, body.to_vec()).get());
+    let push = |to: Vec<AccountNumber>, host: &str, content: Vec<u8>, ttl: u32, body: &[u8]| why(Wrapper::push_from(&chain, alice).send(to, host.into(), content, ttl, body.to_vec()).get());
     assert!(push(vec![], "", cid(b"x"), 0, b"x").contains("1 to 32 readers"));
     let crowd: Vec<AccountNumber> = (0..33).map(|n| format!("r{}{}", (b'a' + n / 26) as char, (b'a' + n % 26) as char).parse().unwrap()).collect();
     assert!(push(crowd, "", cid(b"x"), 0, b"x").contains("1 to 32 readers"));
@@ -163,8 +163,8 @@ fn send_refuses_what_is_out_of_bounds_and_stores_nothing(chain: Chain) -> Result
     assert!(push(vec![bob], "", cid(b"x"), MIN_TTL - 1, b"x").contains("an hour to a year"));
     assert!(push(vec![bob], "", cid(b"x"), MAX_TTL + 1, b"x").contains("an hour to a year"));
     assert!(push(vec![account!("nobody")], "", cid(b"x"), 0, b"x").contains("no account"));
-    assert!(push(vec![bob], "has a space", cid(b"x"), 0, b"x").contains("provider"));
-    assert!(push(vec![bob], &"p".repeat(MAX_PROVIDER + 1), cid(b"x"), 0, b"x").contains("provider"));
+    assert!(push(vec![bob], "has a space", cid(b"x"), 0, b"x").contains("host"));
+    assert!(push(vec![bob], &"p".repeat(MAX_HOST + 1), cid(b"x"), 0, b"x").contains("host"));
     assert!(mail_ids(&chain).is_empty() && body_ids(&chain).is_empty() && inbox_rows(&chain).is_empty());
     // The largest body, the shortest and the longest time are taken.
     let full = vec![7u8; MAX_BODY];

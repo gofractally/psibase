@@ -164,4 +164,5 @@ pub async fn scan<T: Sealed>(store_key: &[u8; 32]) -> Result<Vec<Vec<u8>>> {
 pub struct Token {
     pub key: [u8; 32],
     pub chunks: Vec<Cid>,
+    pub packed: bool,
 }

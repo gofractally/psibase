@@ -89,6 +89,14 @@ pub struct Chain {
     pub queries: Vec<(String, String)>,
     /// Files: (account, path under its folder for this app) -> bytes. Each write is a transaction of the account's.
     pub files: BTreeMap<(String, String), Vec<u8>>,
+    /// The quota each account gave ChainMail in its Files (none: no grant).
+    pub quotas: BTreeMap<String, u64>,
+    /// What the person will answer Files' question: a quota (0: what was asked for), or no. None: nobody answered yet.
+    pub answers: BTreeMap<String, Option<u64>>,
+    /// What Files was asked for: (account, bytes).
+    pub asked: Vec<(String, u64)>,
+    /// How many writes reached Files (each would have been a transaction).
+    pub writes: u32,
 }
 
 pub type Shared = Arc<Mutex<Chain>>;
@@ -109,7 +117,7 @@ impl Chain {
     fn act(&mut self, sender: &str, action: &Action, now: u32) -> Result<(), String> {
         match action.method.as_str() {
             "send" => {
-                let (to, provider, cid, ttl, body): (Vec<u64>, String, Vec<u8>, u32, Vec<u8>) = psio::from_pssz(&action.data).map_err(|e| e.to_string())?;
+                let (to, host, cid, ttl, body): (Vec<u64>, String, Vec<u8>, u32, Vec<u8>) = psio::from_pssz(&action.data).map_err(|e| e.to_string())?;
                 if to.is_empty() || to.len() > 32 {
                     return Err("a message has 1 to 32 readers".into());
                 }
@@ -126,7 +134,7 @@ impl Chain {
                 if to.iter().any(|account| !self.accounts.contains(account)) {
                     return Err("a reader is no account".into());
                 }
-                assert!(provider.is_empty());
+                assert!(host.is_empty());
                 self.last += 1;
                 self.mails.insert(self.last, Kept { id: self.last, from: sender.to_string(), to, cid, body, expires: now + ttl });
             }
@@ -200,7 +208,7 @@ impl Chain {
             let page: Vec<&Kept> = mine.iter().copied().take(50).collect();
             let edges: Vec<String> = page
                 .iter()
-                .map(|kept| format!("{{\"node\":{{\"id\":{},\"from\":\"{}\",\"provider\":\"\",\"cid\":\"{}\",\"size\":{},\"sent\":1,\"expires\":{}}}}}", kept.id, kept.from, Self::hex(&kept.cid), kept.body.len(), kept.expires))
+                .map(|kept| format!("{{\"node\":{{\"id\":{},\"from\":\"{}\",\"host\":\"\",\"cid\":\"{}\",\"size\":{},\"sent\":1,\"expires\":{}}}}}", kept.id, kept.from, Self::hex(&kept.cid), kept.body.len(), kept.expires))
                 .collect();
             let end = page.last().map_or("null".to_string(), |kept| format!("\"{}\"", kept.id));
             return format!("{{\"data\":{{\"inbox\":{{\"edges\":[{}],\"pageInfo\":{{\"hasNextPage\":{},\"endCursor\":{end}}}}}}}}}", edges.join(","), mine.len() > page.len());
@@ -318,9 +326,44 @@ impl Host {
                     "ipfs" => {
                         let mut chain = self.chain.lock().unwrap();
                         match envelope.method.as_str() {
+                            "app_usage" | "app_request" => {
+                                let used: u64 = chain.files.iter().filter(|((owner, _), _)| *owner == self.user).map(|(_, bytes)| bytes.len() as u64).sum();
+                                if envelope.method == "app_request" && !chain.quotas.contains_key(&self.user) {
+                                    let (_, bytes): (u8, u64) = psio::from_pssz(&envelope.body).unwrap();
+                                    chain.asked.push((self.user.clone(), bytes));
+                                    match chain.answers.remove(&self.user) {
+                                        // (The person may give another number than was asked for.)
+                                        Some(Some(given)) => drop(chain.quotas.insert(self.user.clone(), if given == 0 { bytes } else { given })),
+                                        Some(None) => {
+                                            broker::reply(plugin, id, ERROR, psio::to_pssz(&"declined: you did not let mail keep files for you".to_string()));
+                                            continue;
+                                        }
+                                        None => {
+                                            broker::reply(plugin, id, ERROR, psio::to_pssz(&"needs-user: ipfs grant-mail: whether mail may keep files for you is yours to decide, in Files".to_string()));
+                                            continue;
+                                        }
+                                    }
+                                }
+                                let quota = chain.quotas.get(&self.user).copied();
+                                broker::reply(plugin, id, OK, psio::to_pssz(&ipfs_client_api::apps::Usage { granted: quota.is_some(), quota: quota.unwrap_or(0), used }));
+                            }
                             "app_write" => {
                                 let (path, bytes): (String, Vec<u8>) = psio::from_pssz(&envelope.body).unwrap();
                                 assert!(bytes.len() <= 1 << 20, "a file of an app's folder is at most 1 MiB");
+                                let used: u64 = chain.files.iter().filter(|((owner, _), _)| *owner == self.user).map(|(_, bytes)| bytes.len() as u64).sum();
+                                chain.writes += 1;
+                                // (As the service does: refused where the folder would hold more than the quota.)
+                                match chain.quotas.get(&self.user) {
+                                    None => {
+                                        broker::reply(plugin, id, ERROR, psio::to_pssz(&"Transaction error: service 'ipfs' aborted with message: that app has no grant to store in your files".to_string()));
+                                        continue;
+                                    }
+                                    Some(quota) if used + bytes.len() as u64 > *quota => {
+                                        broker::reply(plugin, id, ERROR, psio::to_pssz(&"Transaction error: service 'ipfs' aborted with message: that would take the app's folder over the quota you gave it".to_string()));
+                                        continue;
+                                    }
+                                    _ => {}
+                                }
                                 chain.files.insert((self.user.clone(), path), bytes);
                                 chain.applied.push((self.user.clone(), vec!["files".to_string()]));
                                 broker::reply(plugin, id, OK, Vec::new());

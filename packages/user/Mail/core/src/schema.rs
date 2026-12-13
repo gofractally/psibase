@@ -5,6 +5,11 @@
 //! document ([`published`]) is the file `/message-schema` of the app's
 //! site (`../site-settings/message-schema`; a test keeps the two equal).
 //!
+//! VERSION 2: what is sealed is COMPRESSED FIRST (Brotli, `crate::pack`),
+//! always; an attachment says whether its chunks are. Version 1 (never
+//! outside a scratch chain) sealed the packed message as it was; nothing
+//! reads it any more.
+//!
 //! - SEALED: `mail` (opens to a `message`: a [`Mail`]) and `intro` (opens
 //!   to an `introduction`: an [`Intro`]).
 //! - CLEAR, signed, no content: `knock`, `welcome`; `hello`, `proof` (the
@@ -20,7 +25,7 @@ pub use psibase_client_plugin::message::{MessageError, MessageSchema, Messages};
 
 psibase_client_plugin::messages! {
     /// A message of ChainMail's, as any carrier has it.
-    pub enum MailWire: app = "mail", version = 1 {
+    pub enum MailWire: app = "mail", version = 2 {
         sealed Mail("mail") => SealedMail, max = MAX_SEALED;
         sealed Intro("intro") => SealedMail, max = MAX_SEALED;
         clear Knock("knock") => Knock, max = 256;

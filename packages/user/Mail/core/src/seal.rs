@@ -73,7 +73,7 @@ pub fn digest(sealed: &SealedMail) -> [u8; 32] {
     sha256(&[DOMAIN_SEALED, &header_hash(&sealed.header), &sealed.nonce, &sha256(&[&sealed.text])])
 }
 
-/// Seals `plain` (a packed [`Mail`] or [`wire::Intro`]) from `from` to
+/// Compresses and seals `plain` (a packed [`Mail`] or [`wire::Intro`]) from `from` to
 /// `readers` (each once; the sender's own account is one of them if its
 /// other devices are to open it).
 pub fn seal(context: &[u8], from: &str, from_version: u32, readers: &[(&str, &dyn PeerKeys)], plain: &[u8], random: &Random) -> Result<Unsigned, SealError> {
@@ -94,7 +94,9 @@ pub fn seal(context: &[u8], from: &str, from_version: u32, readers: &[(&str, &dy
     }
     let header = Header { suite: SUITE, from: from.to_string(), from_version, slots };
     let cipher = Aes256Gcm::new_from_slice(&random.content_key).expect("a 32-byte key");
-    let text = cipher.encrypt(Nonce::from_slice(&random.nonce), Payload { msg: plain, aad: &header_hash(&header) }).map_err(|_| SealError::TooLarge)?;
+    // Compressed, then sealed: always (crate::pack).
+    let packed = crate::pack::squeeze(plain).ok_or(SealError::TooLarge)?;
+    let text = cipher.encrypt(Nonce::from_slice(&random.nonce), Payload { msg: &packed, aad: &header_hash(&header) }).map_err(|_| SealError::TooLarge)?;
     let sealed = SealedMail { header, nonce: random.nonce, text, sig: Vec::new() };
     let digest = digest(&sealed);
     Ok(Unsigned { sealed, digest })
@@ -135,7 +137,9 @@ pub fn open(context: &[u8], sealed: &SealedMail, me: &str, secret: &[u8], boxes:
     let (_, body) = boxes.split(&slot.boxed).ok_or(OpenError::Slot)?;
     let key = boxes.open(secret, context, &body).ok_or(OpenError::Slot)?;
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| OpenError::Slot)?;
-    cipher.decrypt(Nonce::from_slice(&sealed.nonce), Payload { msg: &sealed.text, aad: &header_hash(&sealed.header) }).map_err(|_| OpenError::Content)
+    let packed = cipher.decrypt(Nonce::from_slice(&sealed.nonce), Payload { msg: &sealed.text, aad: &header_hash(&sealed.header) }).map_err(|_| OpenError::Content)?;
+    // (Bounded: what a hostile sender compressed costs at most the largest message. crate::pack.)
+    crate::pack::unsqueeze(&packed, wire::MAX_MAIL).map_err(|_| OpenError::Malformed)
 }
 
 /// The mail of an opened envelope, held to the envelope: the same sender,

@@ -3,7 +3,7 @@
 
 mod common;
 use common::*;
-use mail_client_plugin::api::{folder, keys, mark, person, state, RuleView};
+use mail_client_plugin::api::{folder, keys, mark, person, state, RuleView, Space};
 
 fn has(haystack: &[u8], needle: &str) -> bool {
     haystack.windows(needle.len()).any(|window| window == needle.as_bytes())
@@ -362,8 +362,20 @@ fn a_file_is_sealed_in_chunks_in_the_senders_files_and_the_message_carries_its_k
     let marker = b"PLAIN-MARKER-IN-THE-FILE";
     let mut file = bytes.clone();
     file[1000..1000 + marker.len()].copy_from_slice(marker);
+    // No grant yet, and nobody answers Files' question: nothing is written, and the words are ChainMail's.
+    let waits = alice.call::<_, Attached>("attach", ("report.pdf".to_string(), "application/pdf".to_string(), file.clone())).unwrap_err();
+    assert!(waits.starts_with("files-asked: Files is asking whether ChainMail may keep files for you"), "{waits}");
+    let (writes, asked) = {
+        let chain = chain.lock().unwrap();
+        (chain.writes, chain.asked.clone())
+    };
+    assert_eq!((writes, asked), (0, vec![("alice".to_string(), 16 << 20)]), "what is needed, rounded up; asked BEFORE any write");
+    // She says yes to what was asked for: the same thing again goes through.
+    chain.lock().unwrap().answers.insert("alice".into(), Some(0));
     let attached: Attached = alice.call("attach", ("report.pdf".to_string(), "application/pdf".to_string(), file.clone())).unwrap();
     assert_eq!((attached.name.as_str(), attached.size), ("report.pdf", file.len() as u64));
+    let space: Space = alice.call("space", ()).unwrap();
+    assert_eq!((space.granted, space.quota, space.used), (true, 16 << 20, file.len() as u64 + 3 * 16));
     {
         let chain = chain.lock().unwrap();
         assert_eq!(chain.files.len(), 3);
@@ -400,4 +412,41 @@ fn a_file_is_sealed_in_chunks_in_the_senders_files_and_the_message_carries_its_k
     assert!(alice.call::<_, Attached>("attach", ("a/b".to_string(), String::new(), vec![1u8])).is_err());
     assert!(alice.call::<_, Attached>("attach", ("empty".to_string(), String::new(), Vec::<u8>::new())).is_err());
     assert!(alice.call::<_, Attached>("attach", ("big".to_string(), String::new(), vec![0u8; 4 * 1024 * 1024 + 1])).unwrap_err().contains("at most 4 MB"));
+}
+
+#[test]
+fn a_grant_too_small_is_said_before_anything_is_written_and_more_room_lets_the_same_file_through() {
+    let chain = chain(&["alice", "bob"], &[]);
+    let alice = Peer::start(&chain, "alice");
+    open(&alice);
+    let file = vec![7u8; 3 * 1024 * 1024];
+    let attach = |name: &str| alice.call::<_, Attached>("attach", (name.to_string(), "image/png".to_string(), file.clone()));
+    // What the owner met: Files' own question was answered with 1 MiB (what one chunk asks for by itself).
+    chain.lock().unwrap().quotas.insert("alice".into(), 1 << 20);
+    let said = attach("holiday.png").unwrap_err();
+    assert_eq!(said, "files-full: ChainMail needs 2.1 MB more of your Files to keep “holiday.png”. Give it more space in Files, then try again.");
+    assert_eq!(chain.lock().unwrap().writes, 0, "nothing was written, so nothing was paid for");
+    assert!(chain.lock().unwrap().asked.is_empty(), "with a grant Files asks nothing: the person is sent to Files");
+    // She gives it more room in Files; the same file goes through.
+    chain.lock().unwrap().quotas.insert("alice".into(), 4 << 20);
+    let attached = attach("holiday.png").unwrap();
+    assert_eq!(chain.lock().unwrap().writes, 4, "four chunks: a chunk leaves a little room under Files' 1 MiB");
+    // The room that is left is too small for a second one: said with what is used counted.
+    assert!(attach("again.png").unwrap_err().starts_with("files-full: ChainMail needs 2.1 MB more"), "the same chunks are the same files, but the key is new: new chunks");
+    // A person who said no.
+    let carol_chain = common::chain(&["carol"], &[]);
+    let carol = Peer::start(&carol_chain, "carol");
+    open(&carol);
+    carol_chain.lock().unwrap().answers.insert("carol".into(), None);
+    let no = carol.call::<_, Attached>("attach", ("a.png".to_string(), String::new(), vec![1u8; 10])).unwrap_err();
+    assert!(no.starts_with("files-declined: You did not let ChainMail keep files for you"), "{no}");
+    // She gave less than was asked for: said, nothing written.
+    carol_chain.lock().unwrap().answers.insert("carol".into(), Some(1 << 20));
+    let less = carol.call::<_, Attached>("attach", ("b.png".to_string(), String::new(), file.clone())).unwrap_err();
+    assert!(less.starts_with("files-full: ChainMail needs 2.1 MB more"), "{less}");
+    assert_eq!(carol_chain.lock().unwrap().writes, 0);
+    // The message with the attachment that did go is sent as ever.
+    let mut message = mail(&["bob"], "Pictures", "One picture.");
+    message.attachments = vec![attached];
+    assert!(send(&alice, message).refused.is_empty());
 }

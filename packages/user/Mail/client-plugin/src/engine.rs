@@ -239,7 +239,7 @@ impl Core {
             from_name: self.names.get(&mail.from).map(|(name, _)| name.clone()).unwrap_or_default(),
             to,
             subject: mail.subject.clone(),
-            body: mail.body.clone(),
+            body: mail_core::markdown::searchable(&mail.body),
             attachments: mail.attachments.iter().map(|a| a.name.clone()).collect(),
             sent_ms: mail.sent_ms,
             mine: stored.mine,

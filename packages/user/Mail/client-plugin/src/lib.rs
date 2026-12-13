@@ -13,6 +13,7 @@ pub use mail_client_api as api;
 
 pub mod answers;
 pub mod engine;
+pub mod files;
 pub mod keys;
 pub mod rand;
 pub mod store;
@@ -121,9 +122,8 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 fn snippet(body: &str) -> String {
-    // What the person wrote, not what they quoted.
-    let words: Vec<&str> = body.lines().filter(|line| !line.starts_with('>')).flat_map(str::split_whitespace).collect();
-    clip(&words.join(" "), SNIPPET)
+    // What the person wrote, not what they quoted; plain words, none of Markdown's marks.
+    clip(&mail_core::markdown::plain(body), SNIPPET)
 }
 
 // ------------------------------------------------------------------ lists
@@ -135,6 +135,8 @@ struct Item {
     sent_ms: u64,
     facts: Facts,
     doc: Doc,
+    /// The beginning of what was written, in plain words.
+    snippet: String,
     state: u8,
     from: String,
 }
@@ -150,12 +152,12 @@ fn items(core: &Core) -> Vec<Item> {
         if facts.gone {
             continue;
         }
-        out.push(Item { id: *id, root: thread::root(&stored.mail), sent_ms: stored.mail.sent_ms, facts, doc: core.doc(stored), state: stored.state, from: stored.mail.from.clone() });
+        out.push(Item { id: *id, root: thread::root(&stored.mail), sent_ms: stored.mail.sent_ms, facts, doc: core.doc(stored), snippet: snippet(&stored.mail.body), state: stored.state, from: stored.mail.from.clone() });
     }
     for draft in core.drafts.values().filter(|draft| !draft.deleted) {
         let mail = &draft.mail;
-        let doc = Doc { from: core.user.clone(), to: mail.recipients().cloned().collect(), subject: mail.subject.clone(), body: mail.body.clone(), attachments: mail.attachments.iter().map(|a| a.name.clone()).collect(), sent_ms: mail.sent_ms, mine: true, draft: true, ..Doc::default() };
-        out.push(Item { id: draft.id, root: draft_root(core, draft), sent_ms: mail.sent_ms, facts: Facts::default(), doc, state: code::SENT, from: core.user.clone() });
+        let doc = Doc { from: core.user.clone(), to: mail.recipients().cloned().collect(), subject: mail.subject.clone(), body: mail_core::markdown::searchable(&mail.body), attachments: mail.attachments.iter().map(|a| a.name.clone()).collect(), sent_ms: mail.sent_ms, mine: true, draft: true, ..Doc::default() };
+        out.push(Item { id: draft.id, root: draft_root(core, draft), sent_ms: mail.sent_ms, facts: Facts::default(), doc, snippet: snippet(&mail.body), state: code::SENT, from: core.user.clone() });
     }
     out
 }
@@ -213,7 +215,7 @@ fn lines(core: &Core, folder: &str, query: &str) -> Vec<api::ThreadLine> {
             api::ThreadLine {
                 thread: hex(&root),
                 subject: of[0].doc.subject.clone(),
-                snippet: snippet(&latest.doc.body),
+                snippet: latest.snippet.clone(),
                 people,
                 face: face.clone(),
                 face_avatar: core.names.get(&face).map(|(_, avatar)| avatar.clone()).unwrap_or_default(),
@@ -237,14 +239,14 @@ fn attachments(mail: &Mail) -> Vec<api::AttachmentView> {
 }
 
 fn tokens(mail: &Mail) -> Vec<api::Attached> {
-    mail.attachments.iter().map(|a| api::Attached { name: a.name.clone(), mime: a.mime.clone(), size: a.size, token: engine::pack(&store::Token { key: a.key, chunks: a.chunks.clone() }) }).collect()
+    mail.attachments.iter().map(|a| api::Attached { name: a.name.clone(), mime: a.mime.clone(), size: a.size, token: engine::pack(&store::Token { key: a.key, chunks: a.chunks.clone(), packed: a.packed }) }).collect()
 }
 
 fn attached(list: &[api::Attached]) -> Result<Vec<Attachment>> {
     list.iter()
         .map(|a| {
             let token: store::Token = psio::from_pssz(&a.token).map_err(|_| Error::new(format!("{} is not an attachment of this app's", a.name)))?;
-            Ok(Attachment { name: a.name.clone(), mime: a.mime.clone(), size: a.size, key: token.key, chunks: token.chunks })
+            Ok(Attachment { name: a.name.clone(), mime: a.mime.clone(), size: a.size, key: token.key, chunks: token.chunks, packed: token.packed })
         })
         .collect()
 }
@@ -515,6 +517,7 @@ impl ApiHandler for MailApp {
                         bcc: if stored.mine { mail.bcc.clone() } else { Vec::new() },
                         subject: mail.subject.clone(),
                         body: mail.body.clone(),
+                        body_text: mail_core::markdown::readable(&mail.body),
                         sent_ms: mail.sent_ms,
                         expires_s: mail.expires_s,
                         delete_s: if stored.mine { 0 } else { marks::delete_at_ms(facts.seen_ms, timer).map_or(0, |at| (at / 1000) as u32) },
@@ -533,7 +536,7 @@ impl ApiHandler for MailApp {
                 .collect();
             for draft in core.drafts.values().filter(|draft| !draft.deleted && draft_root(core, draft) == root) {
                 let mail = &draft.mail;
-                messages.push(api::MessageView { id: hex(&draft.id), from: core.user.clone(), to: mail.to.clone(), cc: mail.cc.clone(), bcc: mail.bcc.clone(), subject: mail.subject.clone(), body: mail.body.clone(), sent_ms: mail.sent_ms, attachments: attachments(mail), mine: true, read: true, place: "inbox".to_string(), state: api::state::SENT.to_string(), draft: true, ..Default::default() });
+                messages.push(api::MessageView { id: hex(&draft.id), from: core.user.clone(), to: mail.to.clone(), cc: mail.cc.clone(), bcc: mail.bcc.clone(), subject: mail.subject.clone(), body: mail.body.clone(), body_text: mail_core::markdown::readable(&mail.body), sent_ms: mail.sent_ms, attachments: attachments(mail), mine: true, read: true, place: "inbox".to_string(), state: api::state::SENT.to_string(), draft: true, ..Default::default() });
             }
             let mut labels: Vec<String> = messages.iter().flat_map(|message| message.labels.iter().cloned()).collect();
             labels.sort();
@@ -832,16 +835,32 @@ impl ApiHandler for MailApp {
         }
         // A key of its own for each file, used for nothing else; each sealed chunk is one file of the
         // account's folder for this app in Files, named by its own hash: one transaction a chunk.
+        // The room is looked at first: nobody pays for a chunk that is refused, and Files' question (a first
+        // grant) is put before anything is sealed.
+        let what = format!("“{name}”");
+        // Compressed (unless the file's type is compressed already) and sealed first, in memory: what the
+        // chunks really take is then known, and the room is looked at before the first is written.
+        let mime = clip(mime.trim(), 127);
+        let packed = !mail_core::pack::already_compressed(&mime, &name);
         let key = crate::rand::bytes::<32>()?;
-        let files = ipfs_client_api::apps::api::Proxy(Remote::new(FILES).timeout(0));
-        let mut chunks = Vec::new();
+        let mut sealed_chunks = Vec::new();
         for index in 0..blocks::chunk_count(bytes.len() as u64) {
             let (offset, length) = blocks::chunk_range(bytes.len() as u64, index).ok_or_else(|| Error::new("the file could not be cut"))?;
-            let (cid, sealed) = blocks::seal_chunk(&key, index as u32, &bytes[offset as usize..offset as usize + length]).ok_or_else(|| Error::new("the file could not be sealed"))?;
-            files.app_write(blocks::chunk_path(&cid), sealed).await?;
+            sealed_chunks.push(blocks::seal_chunk(&key, index as u32, &bytes[offset as usize..offset as usize + length], packed).ok_or_else(|| Error::new("the file could not be sealed"))?);
+        }
+        let need: u64 = sealed_chunks.iter().map(|(_, sealed)| sealed.len() as u64).sum();
+        let room = files::make_room(need, &what).await?;
+        let mut chunks = Vec::new();
+        for (cid, sealed) in sealed_chunks {
+            files::write(blocks::chunk_path(&cid), sealed, &room, need, &what).await?;
             chunks.push(cid);
         }
-        Ok(api::Attached { name, mime: clip(mime.trim(), 127), size: bytes.len() as u64, token: engine::pack(&store::Token { key, chunks }) })
+        Ok(api::Attached { name, mime, size: bytes.len() as u64, token: engine::pack(&store::Token { key, chunks, packed }) })
+    }
+
+    async fn space(&self) -> Result<api::Space> {
+        me()?;
+        Ok(files::space_of(&files::usage().await?))
     }
 
     async fn attachment(&self, id: String, index: u32) -> Result<Vec<u8>> {
@@ -859,7 +878,8 @@ impl ApiHandler for MailApp {
             let path = blocks::chunk_path(cid);
             let sealed = if from == me { files.app_read(path).await? } else { files.app_read_of(from.clone(), path).await? };
             let sealed = sealed.ok_or_else(|| Error::new(format!("{} is no longer kept by {from}.", attachment.name)))?;
-            out.extend(blocks::open_chunk(&attachment.key, n as u32, cid, &sealed).map_err(|_| Error::new(format!("{} is not the file that was sent: it was changed where it is kept.", attachment.name)))?);
+            let (_, length) = blocks::chunk_range(attachment.size, n as u64).ok_or_else(|| Error::new(format!("{} is not the file that was sent: it has more pieces than its size.", attachment.name)))?;
+            out.extend(blocks::open_chunk(&attachment.key, n as u32, cid, &sealed, attachment.packed, length).map_err(|_| Error::new(format!("{} is not the file that was sent: it was changed where it is kept.", attachment.name)))?);
         }
         if out.len() as u64 != attachment.size {
             return Err(Error::new(format!("{} is not the file that was sent.", attachment.name)));

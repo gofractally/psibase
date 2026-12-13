@@ -22,7 +22,7 @@ pub const SUITE: u8 = 1;
 pub const MAX_RECIPIENTS: usize = 32;
 pub const MAX_SUBJECT: usize = 250;
 /// Bytes (UTF-8) of a message's text.
-pub const MAX_BODY: usize = 48 * 1024;
+pub const MAX_BODY: usize = 100 * 1024;
 pub const MAX_REFERENCES: usize = 16;
 pub const MAX_ATTACHMENTS: usize = 16;
 /// Chunks of one attachment: 64 MiB.
@@ -65,6 +65,9 @@ pub struct Attachment {
     pub key: [u8; 32],
     #[psio(max = 64)]
     pub chunks: Vec<Cid>,
+    /// Each chunk was compressed before it was sealed (`crate::pack`): so
+    /// for every file but one of a type that is compressed already.
+    pub packed: bool,
 }
 
 /// What an envelope opens to.
@@ -86,7 +89,7 @@ pub struct Mail {
     pub bcc: Vec<String>,
     #[psio(max = 250)]
     pub subject: String,
-    #[psio(max = 49152)]
+    #[psio(max = 102400)]
     pub body: String,
     /// The message this one answers.
     pub in_reply_to: Option<Id>,

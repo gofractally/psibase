@@ -90,6 +90,29 @@ pub mod state {
     pub const RECEIVED: &str = "received";
 }
 
+/// ChainMail's own kinds of failure: a failure of one begins `<kind>: `, and the rest is for the person.
+pub mod failure {
+    /// The room the person gave ChainMail in their Files is too small for what was to be kept: the
+    /// sentence says how much more is needed. The page offers the way to Files.
+    pub const FILES_FULL: &str = "files-full";
+    /// The person did not let ChainMail keep files (or ended it).
+    pub const FILES_DECLINED: &str = "files-declined";
+    /// Files is asking the person now; the same thing is done again after.
+    pub const FILES_ASKED: &str = "files-asked";
+    pub const ALL: [&str; 3] = [FILES_FULL, FILES_DECLINED, FILES_ASKED];
+}
+
+/// What ChainMail may keep in the account's Files (attachments), and what it keeps now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Space {
+    /// The person let ChainMail keep files.
+    pub granted: bool,
+    /// Bytes it may keep; 0 where not granted.
+    pub quota: u64,
+    /// Bytes it keeps.
+    pub used: u64,
+}
+
 /// `Person::state` and `Refused::why`.
 pub mod person {
     pub const READY: &str = "ready";
@@ -116,7 +139,7 @@ pub struct Status {
     pub unread: u32,
     /// Messages that wait (for a reader's keys).
     pub waiting: u32,
-    /// How introductions travel: `provider` (the dock's introducer) or `none`.
+    /// How introductions travel: `host` (the dock's introducer) or `none`.
     pub introducer: String,
     /// The other devices of this account that are connected now.
     pub devices: u32,
@@ -183,7 +206,10 @@ pub struct MessageView {
     /// Only of the person's own messages.
     pub bcc: Vec<String>,
     pub subject: String,
+    /// The text: Markdown.
     pub body: String,
+    /// The same for a place that draws no formatting (a terminal): the marks taken away, the shape kept.
+    pub body_text: String,
     pub sent_ms: u64,
     /// The sender's self-destruct date, seconds.
     pub expires_s: u32,
@@ -302,8 +328,8 @@ pub struct Settings {
     /// WHERE MAIL IS KEPT. Leave it on the network until the sender's date
     /// (the device does not `take` it).
     pub keep_network: bool,
-    /// A sealed copy in the person's own Files at their provider (one transaction a message).
-    pub copy_provider: bool,
+    /// A sealed copy in the person's own Files at their host (one transaction a message).
+    pub copy_host: bool,
     /// Download to this device. (Without it only what is being read is kept, until the page closes.)
     pub keep_device: bool,
     /// The devices of the account send each other what the other lacks, directly.
@@ -314,7 +340,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { signature: String::new(), ttl_s: 30 * 24 * 60 * 60, read_timer_s: 0, keep_network: true, copy_provider: false, keep_device: true, sync_devices: true, notify: "inbox".to_string() }
+        Settings { signature: String::new(), ttl_s: 30 * 24 * 60 * 60, read_timer_s: 0, keep_network: true, copy_host: false, keep_device: true, sync_devices: true, notify: "inbox".to_string() }
     }
 }
 
@@ -394,7 +420,12 @@ interface! {
         /// chunks kept in the person's Files folder for the app: one
         /// transaction a chunk. Files asks the person once whether
         /// ChainMail may keep files for the account.
+        /// The room is looked at BEFORE anything is written: with no
+        /// grant Files asks; with one too small this fails `files-full`,
+        /// saying how much more is needed, and nothing was written.
         fn attach(name: String, mime: String, bytes: Vec<u8>) -> Attached;
+        /// What ChainMail keeps in the account's Files and may. Asks nobody.
+        fn space() -> Space;
         /// An attachment's bytes: fetched from its sender's Files, checked and opened.
         fn attachment(id: String, index: u32) -> Vec<u8>;
 

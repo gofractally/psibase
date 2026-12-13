@@ -3055,6 +3055,7 @@ name = "mail-core"
 version = "0.29.0"
 dependencies = [
  "aes-gcm",
+ "brotli",
  "chat-core",
  "mail-core",
  "psibase_client_plugin",
