@@ -2,14 +2,25 @@
 
 import testutil
 import unittest
+import os
 import re
 import socket
+import ssl
 import struct
 import time
 from threading import Thread
 
 VARIABLE = 'PSIBASE_ADMIN_ENROLL_PASSWORD'
 PASSWORD = 'correct horse battery staple'
+
+# A node serves nothing over plain HTTP on a port (rust/node/psinode/VAULT.md,
+# section 8): the listener of the reset storm is https, with the development
+# CA's certificate for psibase.localhost (PSIBASE_CA names the CA's
+# directory; ~/.psibase-dev-ca if it is not set). The test is of the
+# listener's sockets, not of TLS: nothing checks the certificate.
+DEV_CA = os.environ.get('PSIBASE_CA') or os.path.expanduser('~/.psibase-dev-ca')
+TLS = ['--tls-cert', os.path.join(DEV_CA, 'psibase.localhost.pem'),
+       '--tls-key', os.path.join(DEV_CA, 'psibase.localhost.key')]
 
 def free_port():
     with socket.socket() as s:
@@ -24,8 +35,12 @@ class TestDisconnect(unittest.TestCase):
         # reply they never read. The system then no longer says who the
         # peer of such a socket is, and the node, which asked, ended with
         # an uncaught exception (gofractally/psibase#2440).
+        if not all(os.path.exists(path) for path in TLS[1::2]):
+            self.skipTest('no development certificate for psibase.localhost in ' + DEV_CA)
         port = free_port()
-        (a,) = cluster.complete('a', env={VARIABLE: PASSWORD}, listen=['127.0.0.1:%d' % port])
+        (a,) = cluster.complete('a', env={VARIABLE: PASSWORD}, listen=['https://127.0.0.1:%d' % port], extra_args=TLS)
+        # (sent in the clear to the https listener: bytes the node has to
+        # read before the peer is gone, which is all the storm needs)
         request = b'GET /native/admin/status HTTP/1.1\r\nHost: localhost\r\n\r\n'
         def storm(count, send):
             for _ in range(count):
@@ -46,9 +61,13 @@ class TestDisconnect(unittest.TestCase):
         time.sleep(1)
         self.assertIsNone(a.child.poll(), 'the node ended')
         # And it still answers, on the same listener
-        with socket.create_connection(('127.0.0.1', port), 10) as s:
-            s.sendall(b'GET /native/admin/status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
-            self.assertTrue(s.recv(64).startswith(b'HTTP/1.1 '))
+        context = ssl.create_default_context()
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        with socket.create_connection(('127.0.0.1', port), 10) as raw:
+            with context.wrap_socket(raw, server_hostname='psibase.localhost') as s:
+                s.sendall(b'GET /native/admin/status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
+                self.assertTrue(s.recv(64).startswith(b'HTTP/1.1 '))
 
     @testutil.psinode_test
     def test_slow_reader(self, cluster):
