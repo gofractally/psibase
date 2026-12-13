@@ -875,6 +875,97 @@ pub struct Ice {
     pub refresh_ms: u64,
 }
 
+// ---- the swarm pass (PsiTube: viewers of one video finding each other) -----
+
+/// What begins the bytes a host signs when it gives a swarm pass.
+pub const SWARM_PASS_TAG: &[u8] = b"psibase/x-files/swarm-pass/v1";
+/// How long a pass is good for. It is used once, at once.
+pub const SWARM_PASS_MS: u64 = 30_000;
+/// The most characters a pass has as text (hex of its pssz).
+pub const SWARM_PASS_TEXT: usize = 1024;
+
+/// `POST /v1/swarm-pass`, with a session: the manifest block (a raw
+/// block's 36-byte id) of the video whose viewers the asker wants to meet.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct SwarmPassAsk {
+    pub manifest: Vec<u8>,
+}
+
+/// THE HOST'S WORD THAT AN ACCOUNT MAY READ A VIDEO'S MANIFEST NOW, for
+/// the network's tracker (`x-swarm`), which admits one socket for it. It
+/// says nothing else and opens nothing at the host.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct SwarmPass {
+    /// The host that signed: its account, whose key the Hosts registry has.
+    pub host: String,
+    /// 16 random bytes: a pass is taken once.
+    pub id: Vec<u8>,
+    /// The manifest block's id (36 bytes, raw): the swarm.
+    pub manifest: Vec<u8>,
+    /// Who may join.
+    pub account: String,
+    /// Whose usage the tracker's work is counted to (today: `account`).
+    pub charged: String,
+    pub expires_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct SignedSwarmPass {
+    pub pass: SwarmPass,
+    /// The host key's, over [`swarm_pass_digest`].
+    pub signature: Vec<u8>,
+}
+
+/// What the host's signature of a pass is over.
+pub fn swarm_pass_digest(pass: &SwarmPass) -> [u8; 32] {
+    tagged(SWARM_PASS_TAG, &[&psio::to_pssz(pass)])
+}
+
+/// A pass as it rides in a socket's address (a browser's socket carries no header).
+pub fn swarm_pass_text(signed: &SignedSwarmPass) -> String {
+    hex(&psio::to_pssz(signed))
+}
+
+/// THE PASS `text` HOLDS, IF IT ADMITS NOW: well made, not ended, not
+/// good for longer than a pass may be, and signed by the key
+/// `host_key(host)` answers (the Hosts registry's key of that account).
+/// Whether its id was used before is the tracker's to know.
+pub fn swarm_pass_open(
+    text: &str,
+    now_ms: u64,
+    host_key: impl FnOnce(&str) -> Option<Vec<u8>>,
+) -> Result<SwarmPass, &'static str> {
+    if text.is_empty() || text.len() > SWARM_PASS_TEXT {
+        return Err("not a pass");
+    }
+    let bytes = from_hex(text).ok_or("not a pass")?;
+    let signed: SignedSwarmPass = psio::from_pssz(&bytes).map_err(|_| "not a pass")?;
+    // (One spelling of a pass: what unpacks from other bytes is not it.)
+    if psio::to_pssz(&signed) != bytes {
+        return Err("not a pass");
+    }
+    let pass = &signed.pass;
+    if pass.id.len() != 16
+        || !matches!(cid_parts(&pass.manifest), Some((CODEC_RAW, _)))
+        || pass.host.is_empty()
+        || pass.account.is_empty()
+        || pass.charged.is_empty()
+    {
+        return Err("not a pass");
+    }
+    if pass.expires_ms <= now_ms {
+        return Err("the pass has ended");
+    }
+    if pass.expires_ms > now_ms + SWARM_PASS_MS {
+        return Err("not a pass");
+    }
+    let key = host_key(&pass.host).ok_or("not a host's pass")?;
+    if !host_verify(&key, &swarm_pass_digest(pass), &signed.signature) {
+        return Err("not a host's pass");
+    }
+    Ok(signed.pass)
+}
+
 /// How long a relay credential lasts, and how long before its end a
 /// client asks for the next.
 pub const ICE_MS: u64 = 60 * 60 * 1000;

@@ -4187,6 +4187,122 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
 
 /// THE OWNER'S RULE, held to the source: this service uses a secret only inside `service::vault`. Outside it
 /// nothing reads the stand-in's row, signs, or MACs.
+/// THE SWARM PASS (PsiTube): the host signs that an account may read a video's manifest block here now,
+/// by the rule of the read door and no other; the tracker checks it against the key the registry has.
+#[psibase::test_case(packages("Hosts", "KeyRoots"))]
+fn a_swarm_pass_is_given_only_for_a_block_the_asker_may_read(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (vault, key) = host(&mut chain);
+    let alice = open(&chain, &vault, &key, ALICE, 1);
+    let bob = open(&chain, &vault, &key, BOB, 2);
+    let raw = |bytes: &[u8]| wire::cid_bytes(wire::CODEC_RAW, &wire::sha256(bytes));
+    let (open_one, signed_in, listed, private, unpinned) = (
+        vec![1u8; 500],
+        vec![2u8; 600],
+        vec![3u8; 700],
+        vec![4u8; 800],
+        vec![5u8; 900],
+    );
+    for block in [&open_one, &signed_in, &listed, &private, &unpinned] {
+        let stored = ask(&chain, AT, "POST", &format!("/block/{}", cid(block)), block.clone(), &alice);
+        assert_eq!(stored.status, 201);
+    }
+    // Alice's root makes four of them live (the fifth is stored and never adopted).
+    let live = [&open_one, &signed_in, &listed, &private].map(|b| raw(b)).to_vec();
+    let root = wire::Root {
+        account: ALICE.to_string(),
+        app: APP.into(),
+        host: "hosta".into(),
+        domain: DOMAIN.into(),
+        root: live[0].clone(),
+        sequence: 1,
+        bytes: 0,
+        files: 1,
+        time_ms: now_ms(&chain),
+        previous: vec![0; 32],
+        blocks: live.len() as u64,
+        set: wire::live::set_of(&live).unwrap().to_vec(),
+        delta: wire::live::delta_digest(&live, &[], &[]).to_vec(),
+    };
+    let signature = vault.sign(ALICE, APP, wire::context::ROOT, &wire::root_digest(&root));
+    let order = wire::RootOrder { root, adopt: live.clone(), release: Vec::new(), share: Vec::new(), signature };
+    assert_eq!(ask(&chain, AT, "POST", "/root", psio::to_pssz(&order), &alice).status, 200);
+    let time = std::cell::Cell::new(now_ms(&chain));
+    let permit = |block: &[u8], level: u8, readers: &[&str]| {
+        time.set(time.get() + 1);
+        let order = wire::PermitOrder {
+            account: ALICE.to_string(),
+            app: APP.into(),
+            host: "hosta".into(),
+            domain: DOMAIN.into(),
+            sequence: 1,
+            time_ms: time.get(),
+            permit: wire::Permit { cids: vec![raw(block)], read: level, readers: readers.iter().map(|r| r.to_string()).collect() },
+        };
+        let signature = vault.sign(ALICE, APP, wire::context::PERMIT, &wire::permit_digest(&order));
+        ask(&chain, AT, "POST", "/permission", psio::to_pssz(&wire::SignedPermit { order, signature }), &alice).status
+    };
+    assert_eq!(permit(&open_one, wire::read::PUBLIC, &[]), 200);
+    assert_eq!(permit(&signed_in, wire::read::SIGNED_IN, &[]), 200);
+    assert_eq!(permit(&listed, wire::read::LIST, &[]), 200);
+
+    let pass = |block: &[u8], session: &[u8]| {
+        ask(&chain, AT, "POST", "/swarm-pass", psio::to_pssz(&wire::SwarmPassAsk { manifest: raw(block) }), session)
+    };
+    let registry = |host: &str| (host == "hosta").then(|| key.clone());
+    let opened = |reply: &HttpReply| -> wire::SwarmPass {
+        let signed: wire::SignedSwarmPass = psio::from_pssz(&reply.body).unwrap();
+        wire::swarm_pass_open(&wire::swarm_pass_text(&signed), now_ms(&chain), registry).unwrap()
+    };
+
+    // No session: no pass, whatever the block's level (a guest cannot share).
+    assert_eq!(pass(&open_one, &[]).status, 401);
+
+    // A reader of a block anybody signed in may read: a pass that names THE ASKER and that block, signed
+    // by the key this host has on chain, good for 30 seconds and not longer.
+    let given = pass(&signed_in, &bob);
+    assert_eq!(given.status, 200, "{}", says(&given));
+    let p = opened(&given);
+    assert_eq!((p.host.as_str(), p.account.as_str(), p.charged.as_str()), ("hosta", "bob", "bob"));
+    assert_eq!(p.manifest, raw(&signed_in));
+    let left = p.expires_ms - now_ms(&chain);
+    assert!(left > 0 && left <= wire::SWARM_PASS_MS, "{left}");
+    // Each pass is its own (one pass, one socket at the tracker).
+    assert_ne!(opened(&pass(&signed_in, &bob)).id, p.id);
+    assert_eq!(opened(&pass(&open_one, &bob)).manifest, raw(&open_one));
+
+    // THE RULE OF THE READ DOOR: a listed block to those on its list and to its owner; nobody else.
+    assert_eq!(opened(&pass(&listed, &alice)).account, "alice", "the owner");
+    let refused = pass(&listed, &bob);
+    assert_eq!((refused.status, header(&refused, "x-files-state").unwrap_or_default().as_str()), (404, wire::state::NOT_LISTED));
+    assert_eq!(permit(&listed, wire::read::LIST, &["bob"]), 200);
+    assert_eq!(opened(&pass(&listed, &bob)).manifest, raw(&listed));
+    // The owner's alone: the owner; not another account.
+    assert_eq!(pass(&private, &alice).status, 200);
+    assert_eq!(pass(&private, &bob).status, 404);
+    // A block nobody adopted, and one this host never saw: THE SAME ANSWER as one the asker may not read.
+    let unseen = pass(&[9u8; 40], &bob);
+    for other in [pass(&unpinned, &bob), pass(&private, &bob)] {
+        assert_eq!((other.status, says(&other), header(&other, "x-files-state")), (unseen.status, says(&unseen), header(&unseen, "x-files-state")));
+    }
+    // Taken off the list: no new pass.
+    assert_eq!(permit(&listed, wire::read::LIST, &[]), 200);
+    assert_eq!(pass(&listed, &bob).status, 404);
+
+    // Not a raw block's id; not a request.
+    let file = wire::cid_bytes(wire::CODEC_DAG_PB, &wire::sha256(&signed_in));
+    assert_eq!(ask(&chain, AT, "POST", "/swarm-pass", psio::to_pssz(&wire::SwarmPassAsk { manifest: file }), &bob).status, 400);
+    assert_eq!(ask(&chain, AT, "POST", "/swarm-pass", vec![1, 2, 3], &bob).status, 400);
+    assert_eq!(ask(&chain, AT, "GET", "/swarm-pass", vec![], &bob).status, 405);
+
+    // A locked vault signs nothing.
+    assert_eq!(ask(&chain, "x-files.\0", "POST", "/lock", vec![], &[]).status, 200);
+    let locked = pass(&signed_in, &bob);
+    assert_eq!((locked.status, header(&locked, "x-files-state").unwrap_or_default().as_str()), (503, wire::state::LOCKED));
+    Ok(())
+}
+
 #[test]
 fn no_secret_is_used_outside_the_vault() {
     let source = include_str!("lib.rs");

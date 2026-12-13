@@ -6912,6 +6912,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "x-swarm-core"
+version = "0.29.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde_json",
+ "sha1",
+]
+
+[[package]]
 name = "xfiles-client"
 version = "0.29.0"
 dependencies = [

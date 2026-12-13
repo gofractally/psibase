@@ -1056,6 +1056,8 @@ pub mod service {
             },
             /// "This is what you used here in this month, and what it costs."
             Month(&'a wire::Statement),
+            /// "This account may read this video's manifest here, now" (for the network's tracker).
+            SwarmPass(&'a wire::SwarmPass),
         }
         impl Statement<'_> {
             fn digest(&self) -> [u8; 32] {
@@ -1068,6 +1070,7 @@ pub mod service {
                         host_bytes,
                     } => wire::ack_digest(root, signature, *host_time_ms, *host_bytes),
                     Statement::Month(statement) => wire::statement_digest(statement),
+                    Statement::SwarmPass(pass) => wire::swarm_pass_digest(pass),
                 }
             }
         }
@@ -2232,6 +2235,57 @@ pub mod service {
     /// `GET /v1/ice`: the host's relay, and a credential for it that ends
     /// in an hour. ONE SOURCE of such servers for a client, never the only
     /// one: a client adds these to whatever else the person configured.
+    /// A SWARM PASS (PsiTube; `wire::SwarmPass`): this host's signed word, for the network's tracker, that
+    /// the asker may read a video's manifest block here now. Given BY THE RULE OF THE READ DOOR and no other:
+    /// the block is kept here and the asker has a live pin of it, or some account's pin lets the asker read
+    /// it today (`readable`). Every other id, kept here or not, has the read door's one answer, so nobody learns from this door what a host keeps. The pass opens nothing at this host.
+    fn serve_swarm_pass(request: &HttpRequest, who: &Who, now: u64) -> Option<HttpReply> {
+        let Ok(ask) = psio::from_pssz::<wire::SwarmPassAsk>(&request.body) else {
+            return text(400, "not a swarm pass request");
+        };
+        let Some((wire::CODEC_RAW, digest)) = wire::cid_parts(&ask.manifest) else {
+            return text(400, "the manifest is a raw block's id");
+        };
+        let Some(config) = config() else {
+            return unready(NOT_SET_UP);
+        };
+        let pins = PinTable::new();
+        let id = Checksum256::from(digest);
+        let own = pins
+            .get_index_pk()
+            .get(&(who.account, who.app, id.clone()))
+            .is_some_and(|pin| pin.is_live())
+            && BlockTable::new()
+                .get_index_pk()
+                .get(&id)
+                .is_some_and(|row| row.removing_ms == 0);
+        if !own && readable(&pins, who, &digest).is_none() {
+            // (The read door's own answer and words to a signed-in reader.)
+            return refused(
+                404,
+                wire::state::NOT_LISTED,
+                "no file of that id here that you may read",
+            );
+        }
+        // (An account that owes more than its allowance is given no new thing here, as at the relay's door.)
+        let owes = owed(&usage(who, now));
+        if owes.over() {
+            return over_allowance(owes);
+        }
+        let pass = wire::SwarmPass {
+            host: config.account.to_string(),
+            id: random::<16>().to_vec(),
+            manifest: ask.manifest,
+            account: who.account.to_string(),
+            charged: who.account.to_string(),
+            expires_ms: now + wire::SWARM_PASS_MS,
+        };
+        let Some(signature) = vault::sign(vault::HOST, &vault::Statement::SwarmPass(&pass)) else {
+            return unready(LOCKED);
+        };
+        packed(&wire::SignedSwarmPass { pass, signature })
+    }
+
     fn serve_ice(who: &Who, now: u64) -> Option<HttpReply> {
         let urls = config().map(|c| c.relay_urls).unwrap_or_default();
         if urls.is_empty() {
@@ -3454,6 +3508,7 @@ pub mod service {
             "/statement",
             "/statements",
             "/ice",
+            "/swarm-pass",
         ]
         .contains(&path)
             || path.starts_with("/block/");
@@ -3475,6 +3530,7 @@ pub mod service {
             "/statement" if request.method == "GET" => serve_statement(&request, &who, now),
             "/statements" if request.method == "GET" => serve_statements(&who, now),
             "/ice" if request.method == "GET" => serve_ice(&who, now),
+            "/swarm-pass" if request.method == "POST" => serve_swarm_pass(&request, &who, now),
             _ if path.starts_with("/block/") => {
                 serve_block(&request, &who, &path["/block/".len()..], now)
             }

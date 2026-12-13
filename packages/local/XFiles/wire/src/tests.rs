@@ -1167,3 +1167,72 @@ fn a_root_order_says_who_may_read_what_it_adopts() {
     assert!(tree_fault(&tree(file("a", 1, &[2], true, read::PUBLIC, &["bob"]))).is_some());
     assert!(tree_fault(&tree(file("a", 1, &[2], true, 7, &[]))).is_some());
 }
+
+#[test]
+fn a_swarm_pass_admits_only_as_the_host_signed_it_and_only_for_seconds() {
+    let secret = [0x5a; 32];
+    let key = host_public(&secret).unwrap().to_vec();
+    let other = host_public(&[0x5b; 32]).unwrap().to_vec();
+    let now = 1_000_000u64;
+    let pass = SwarmPass {
+        host: "hosta".into(),
+        id: vec![7; 16],
+        manifest: cid_bytes(CODEC_RAW, &sha256(b"manifest")),
+        account: "alice".into(),
+        charged: "alice".into(),
+        expires_ms: now + SWARM_PASS_MS,
+    };
+    let text_of = |pass: &SwarmPass, secret: &[u8; 32]| {
+        swarm_pass_text(&SignedSwarmPass {
+            pass: pass.clone(),
+            signature: host_sign(secret, &swarm_pass_digest(pass)).unwrap(),
+        })
+    };
+    let registry = |host: &str| (host == "hosta").then(|| key.clone());
+    let text = text_of(&pass, &secret);
+    assert!(text.len() <= SWARM_PASS_TEXT);
+    assert_eq!(swarm_pass_open(&text, now, registry), Ok(pass.clone()));
+    assert_eq!(swarm_pass_open(&text, now + SWARM_PASS_MS - 1, registry), Ok(pass.clone()));
+
+    // Ended; and one that would be good for longer than a pass may be (signed by the host all the same).
+    assert_eq!(swarm_pass_open(&text, now + SWARM_PASS_MS, registry), Err("the pass has ended"));
+    let long = SwarmPass { expires_ms: now + SWARM_PASS_MS + 1, ..pass.clone() };
+    assert_eq!(swarm_pass_open(&text_of(&long, &secret), now, registry), Err("not a pass"));
+
+    // Another key's signature; the registry's key is another; the host is no host.
+    assert_eq!(swarm_pass_open(&text_of(&pass, &[0x5b; 32]), now, registry), Err("not a host's pass"));
+    assert_eq!(swarm_pass_open(&text, now, |_| Some(other.clone())), Err("not a host's pass"));
+    assert_eq!(swarm_pass_open(&text, now, |_| None), Err("not a host's pass"));
+    let elsewhere = SwarmPass { host: "hostb".into(), ..pass.clone() };
+    assert_eq!(swarm_pass_open(&text_of(&elsewhere, &secret), now, registry), Err("not a host's pass"));
+
+    // EVERY member is under the signature: the true signature with any one member changed admits nobody.
+    let signature = host_sign(&secret, &swarm_pass_digest(&pass)).unwrap();
+    let changes: Vec<Box<dyn Fn(&mut SwarmPass)>> = vec![
+        Box::new(|p| p.id[0] ^= 1),
+        Box::new(|p| p.manifest = cid_bytes(CODEC_RAW, &sha256(b"another video"))),
+        Box::new(|p| p.account = "bob".into()),
+        Box::new(|p| p.charged = "bob".into()),
+        Box::new(|p| p.expires_ms -= 1),
+    ];
+    for change in changes {
+        let mut changed = pass.clone();
+        change(&mut changed);
+        let forged = swarm_pass_text(&SignedSwarmPass { pass: changed, signature: signature.clone() });
+        assert_eq!(swarm_pass_open(&forged, now, registry), Err("not a host's pass"));
+    }
+    // A statement of another kind signed by the same key is no pass (the tag): the digest without the tag.
+    let untagged = SignedSwarmPass { pass: pass.clone(), signature: host_sign(&secret, &sha256(&psio::to_pssz(&pass))).unwrap() };
+    assert_eq!(swarm_pass_open(&swarm_pass_text(&untagged), now, registry), Err("not a host's pass"));
+
+    // What is not a pass at all, signed or not.
+    let file = SwarmPass { manifest: cid_bytes(CODEC_DAG_PB, &sha256(b"manifest")), ..pass.clone() };
+    let short = SwarmPass { id: vec![7; 8], ..pass.clone() };
+    let nobody = SwarmPass { account: String::new(), ..pass.clone() };
+    for bad in [file, short, nobody] {
+        assert_eq!(swarm_pass_open(&text_of(&bad, &secret), now, registry), Err("not a pass"));
+    }
+    for junk in ["", "zz", "00", &text[..text.len() - 2], &format!("{text}00"), &"0".repeat(SWARM_PASS_TEXT + 2)] {
+        assert!(swarm_pass_open(junk, now, registry).is_err(), "{junk:?}");
+    }
+}
