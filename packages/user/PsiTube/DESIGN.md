@@ -690,17 +690,18 @@ what the list left open:
   on from the host. Longer term: ask the library for an event on its
   tracker socket and a way to change the address without leaving.
 - Shown on a psinode-rs scratch node over wss, WITH THE HOST'S OWN
-  PASSES: every pass in the live walks is asked of the host's door with
-  a real account's session and signed by the key in the node's vault
-  (nobody else has it, so no walk signs one). The tracker's walk
-  (`packages/local/XSwarm/live/tracker.mjs`): who is let in (no pass,
-  what is no pass, a pass signed by a key the chain does not have, the
-  host's pass with another video's id put in, the same pass twice, a
-  pass 62 seconds old), the rooms, the bounds. The plugin from the door
-  to the tracker in one run (`client-plugin/tests/live.rs`). The library
-  in a browser against it (10). NOT WALKED LIVE, since only the vault
-  signs: the host's pass for another network and the edges of the two
-  clocks' tolerance; those are `swarm_pass_open`'s own tests.
+  PASSES: a pass of the host whose door is asked is always asked of that
+  door with a real account's session and signed by the key in the node's
+  vault (nobody else has it, so no walk signs for that host). The
+  tracker's walk (`packages/local/XSwarm/live/tracker.mjs`): who is let
+  in, the rooms, the bounds, a real pass 62 seconds old. What only a
+  host's signature can show (another network, the edges of the two
+  clocks' tolerance, a used pass remembered past its end, each host's
+  pass checked against THAT host's key) is walked with A SECOND HOST OF
+  THE SCRATCH REGISTRY WHOSE KEY IS THE TEST'S OWN (no node runs it).
+  The plugin from the door to the tracker in one run
+  (`client-plugin/tests/live.rs`). The library in a browser against it
+  (10).
 
 THE RIGHT TO JOIN IS STILL THE HOST'S DECISION, carried by a pass:
 

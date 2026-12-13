@@ -2,30 +2,31 @@
 // real sockets, and REAL PASSES: each is asked of the host's door
 // (`POST /v1/swarm-pass`) with the account's own session, and signed by the
 // key in the node's vault, which nobody else has.
-//   node tracker.mjs <port> <root host name> <the scratch CA's certificate (pem)> <pass giver> <swarm_pass tool>
+//   node tracker.mjs <port> <root host name> <the scratch CA's certificate (pem)> <pass giver> <swarm_pass tool> <played host> <file with its secret (hex)>
 // `pass giver`: the program of PsiTube's live walk (client-plugin/tests/live.rs,
 // `a_pass_for_a_walk`), which needs the environment that walk wrote down
 // (LIVE_*: the chain, the accounts whose key roots are published, two blocks
-// of an owner that a signed-in account may read). `swarm_pass tool`: makes a
-// pass signed by A PLAYED KEY THAT IS NOT ON CHAIN, for the forged case.
+// of an owner that a signed-in account may read).
+// A SECOND HOST, PLAYED: `played host` is an account of the scratch chain's
+// registry whose key is a test's own (no node runs it; its secret is the
+// file given), so that what only a host's signature can show is walked too:
+// a pass of ANOTHER host of the registry, a host's pass for another
+// network, and the two clocks' tolerance at its edges. `swarm_pass tool`
+// signs those. The host whose door is asked is never signed for here.
 // OVER TLS ONLY (wss): a node answers no plain HTTP on a TCP port. The
 // node is reached at 127.0.0.1 with the service's name as the TLS server
 // name and in `Host`, so that no name needs resolving; its certificate is
 // checked against the scratch CA given, which is in no keychain.
-//
-// NOT WALKED HERE, because only the vault signs: a pass of the host's for
-// another network, and the two clocks' tolerance at its edges. Those are
-// `swarm_pass_open`'s own tests (XFiles/wire).
 import crypto from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
 import { execFileSync } from "node:child_process";
 
-const [port, root, caFile, giver, tool] = process.argv.slice(2);
+const [port, root, caFile, giver, tool, played, playedFile] = process.argv.slice(2);
 const viewers = (process.env.LIVE_VIEWERS ?? "").split(" ").filter(Boolean);
 const videos = { v1: process.env.LIVE_MANIFEST, v2: process.env.LIVE_OTHER_BLOCK };
-if (!port || !root || !caFile || !giver || !tool || viewers.length < 5 || !videos.v1 || !videos.v2) {
-    console.error("usage: node tracker.mjs <port> <root host name> <the scratch CA's certificate (pem)> <pass giver> <swarm_pass tool>   (with the live walk's LIVE_* environment: five viewers, two blocks)");
+if (!port || !root || !caFile || !giver || !tool || !played || !playedFile || viewers.length < 5 || !videos.v1 || !videos.v2) {
+    console.error("usage: node tracker.mjs <port> <root host name> <the scratch CA's certificate (pem)> <pass giver> <swarm_pass tool> <played host> <file with its secret (hex)>   (with the live walk's LIVE_* environment: five viewers, two blocks)");
     process.exit(2);
 }
 const [alice, bob, carol, dave, erin] = viewers;
@@ -56,9 +57,10 @@ const pass = ({ video, account = alice }) => {
     if (!said.startsWith("PASS ")) throw new Error(`no pass for ${account}: ${said}`);
     return said.slice(5).trim();
 };
-/** A pass shaped as the host's, for this network and now, SIGNED BY A KEY THE CHAIN DOES NOT HAVE. */
-const forged = (video, account) =>
-    execFileSync(tool, ["pass", hex(crypto.randomBytes(32)), "hosta", videos[video], account, String(Date.now() + 20000), hex(crypto.randomBytes(16)), chainId], { encoding: "utf8" }).trim();
+const playedSecret = fs.readFileSync(playedFile, "utf8").trim();
+/** A pass SIGNED HERE, by the played host's key unless another is given: whatever is said of host, time and network. */
+const signed = ({ video, account, host = played, key = playedSecret, life = 20000, id = hex(crypto.randomBytes(16)), chain = chainId }) =>
+    execFileSync(tool, ["pass", key, host, videos[video], account, String(Date.now() + life), id, chain], { encoding: "utf8" }).trim();
 
 /** A socket to the tracker. Resolves `{ status }` when refused, or an open end with `got` (the messages received). */
 const open = (query) =>
@@ -117,7 +119,20 @@ const kept = pass({ video: "v1", account: erin }); // for the end: a real pass, 
 const keptAt = Date.now();
 check((await open("")).status === 403, "no pass: refused (403)");
 check((await open("?pass=00")).status === 403, "what is no pass: refused");
-check((await open(`?pass=${forged("v1", alice)}`)).status === 403, "a pass for this network, this video and now, signed by a key the chain does not have: refused");
+check((await open(`?pass=${signed({ video: "v1", account: alice, host: "hosta", key: hex(crypto.randomBytes(32)) })}`)).status === 403, "a pass for this network, this video and now, signed by a key the chain does not have: refused");
+check((await open(`?pass=${signed({ video: "v1", account: alice, host: "hosta" })}`)).status === 403, "a pass naming the host, signed by ANOTHER host's key: refused");
+check((await open(`?pass=${signed({ video: "v1", account: alice, host: "prod" })}`)).status === 403, "a pass naming an account that is no host with a key: refused");
+check((await open(`?pass=${signed({ video: "v1", account: "pa" })}`)).status === 101, "a pass of another host of the registry, signed by its own key: admitted (each host's passes are checked against that host's key)");
+check((await open(`?pass=${signed({ video: "v1", account: "pb", chain: hex(crypto.randomBytes(32)) })}`)).status === 403, "a pass a host signed for another network: refused");
+// THE HOST'S CLOCK AND THIS NODE'S MAY DIFFER BY 30 s EACH WAY: a pass whose host is that far behind or ahead admits;
+// past that, either way, it does not.
+check((await open(`?pass=${signed({ video: "v1", account: "pb", life: -40000 })}`)).status === 403, "a pass that ended 40 s ago: refused");
+check((await open(`?pass=${signed({ video: "v1", account: "pb", life: 120000 })}`)).status === 403, "a pass good for longer than a pass may be: refused");
+const behind = signed({ video: "v2", account: "skewa", life: -20000 });
+check((await open(`?pass=${behind}`)).status === 101, "a pass whose host's clock is 20 s behind this node's (ended 20 s ago by ours): admitted");
+check((await open(`?pass=${signed({ video: "v2", account: "skewb", life: 50000 })}`)).status === 101, "a pass whose host's clock is 20 s ahead (good for 50 s by ours): admitted");
+// A used pass is remembered past its own end, for as long as the tolerance still admits it.
+check((await open(`?pass=${behind}`)).status === 403, "that pass a second time, after its own end: refused (remembered for the tolerance too)");
 const real = pass({ video: "v1" });
 check(real.includes(videos.v1) && !real.includes(videos.v2), "the host's pass names the video's block (its hex is the pass's pssz)");
 check((await open(`?pass=${real.replace(videos.v1, videos.v2)}`)).status === 403, "the host's pass with another video's id put in its place: refused");
