@@ -10,7 +10,8 @@
 //!
 //! Reading asks nobody anything and may be done by any app's plugin for a
 //! signed-in account. Changing (a listing, a review, an account's own list
-//! of hosts) is for the Hosts app's own page.
+//! of hosts) is for the Hosts app's own page, or the person's own
+//! terminal.
 
 use psibase_client_plugin::interface;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -114,7 +115,8 @@ interface! {
 interface! {
     /// WHAT THE SIGNED-IN ACCOUNT SAYS IN THE REGISTRY: its own list of
     /// hosts and its review of a host. Each is one transaction the person
-    /// is shown and signs. FOR THE HOSTS APP'S OWN PAGE, and nobody else.
+    /// is shown and signs. FOR THE HOSTS APP'S OWN PAGE, OR THE PERSON'S OWN
+    /// TERMINAL (`clpsi call` counts as the app's page), and nobody else.
     /// Each answers the transaction's id.
     pub trait Own = "hosts.own" {
         /// Replaces the account's list of hosts, in this order (at most

@@ -389,8 +389,8 @@ A request another app's page passed on is answered as nobody. Reviews stay
 public: that is what they are for. The counts a host is listed by
 (`primary`, `listed`) stay public: they name no account.
 
-`showHosts(hosts)` (the plugin's `show_hosts`, the Hosts app's own page
-only) is the account's choice of which hosts of its list anybody may see.
+`showHosts(hosts)` (the plugin's `show_hosts`, the Hosts app's own page,
+or the person's own terminal, only) is the account's choice of which hosts of its list anybody may see.
 A host taken off the list is no longer shown; one added is not shown by
 being added.
 
@@ -411,7 +411,8 @@ for an account that NAMED it as its host, which is the owner's ruling
 and is designed, not built, in XFILES.md, "The chain as a host";
 `setInbox` will take that one reserved value when it is.) Nothing else of the list, and
 nothing of deposits, is told by this. The plugin: `inbox_of(account)` for
-any app's plugin; `set_inbox`, `hide_inbox` for the Hosts app's own page.
+any app's plugin; `set_inbox`, `hide_inbox` for the Hosts app's own page, or the person's
+own terminal (`clpsi call` counts as the app's page).
 
 **The events' shape is to be final when this lands.** `claimed` lost
 fields on this branch (app, period, statement, month), and the chain's
