@@ -1868,8 +1868,13 @@ pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: Repl
                 tc.set_failed();
                 // Stopped at its limit before it answered. (One that had
                 // sent its reply has answered: on the node thread the
-                // reply is on its way by then, as in the C++.)
-                if matches!(e, Error::Timeout) && !socket.reply_sent() {
+                // reply is on its way by then, as in the C++.) A request
+                // the service had kept by then (`deferReply`: its socket
+                // is no longer one that closes with the context) is not
+                // answered here either: it is answered by whoever sends
+                // its reply, as one whose run aborted after it was kept.
+                let kept = !socket.base().auto_closing.get();
+                if matches!(e, Error::Timeout) && !socket.reply_sent() && !kept {
                     node.serve_timed_out.set(true);
                 }
                 *socket.refusal.borrow_mut() = Some(serve_refusal(&e, tc.service_abort.get()));
