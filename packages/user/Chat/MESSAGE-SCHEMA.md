@@ -76,11 +76,11 @@ Each type is declared one or the other, and the helper refuses the mismatch both
 a sealed type sent clear, a clear type claiming to be sealed. A reader of the schema can therefore see what
 an observer of the carrier sees.
 
-Chat's types (`core/src/schema.rs`, app `chat`, version 1):
+Chat's types (`core/src/schema.rs`, app `chat`, version 2: the envelopes sealed to and signed under the accounts' key roots; version 1 was the stand-in keys and is not read):
 
 | type | | what protects it |
 |---|---|---|
-| `mail` | sealed | sealed to the recipient's pinned chat key; holds a `message` |
+| `mail` | sealed | sealed to the recipient's pinned key in Chat (from its key roots); holds a `message` |
 | `intro` | sealed | sealed to the recipient's pinned key; holds an `introduction` |
 | `knock`, `welcome` | clear | signed with the sender's chain-registered key; no content (§9) |
 | `room-line` | clear | a public room's line: signed by its author, readable by anyone by design |
@@ -88,8 +88,16 @@ Chat's types (`core/src/schema.rs`, app `chat`, version 1):
 | `part`, `typing`, `ack`, `call`, `call-offer`, `call-answer`, `call-bind`, `summary`, `have`, `want`, `fetched`, `state` | clear in the envelope | only ever on an already encrypted channel between two verified ends (the carrier rule below) |
 
 Which type may ride which carrier is also declared once (`Carrier::takes`): the mailbox takes `mail` only;
-`dock.peer` takes `intro`, `knock`, `welcome`; a channel takes everything but those and `room-line`. A type on
-the wrong carrier is refused.
+`dock.peer` takes `intro`, `knock`, `welcome`, and `part`; a channel takes everything but those three and
+`room-line`. A type on the wrong carrier is refused.
+
+`part` THROUGH `dock.peer` is the one case of a `part` outside a verified channel, and it carries one thing
+only: the pieces of a sealed `intro` that is larger than the introducer passes in one blob (4096 bytes; an
+offer or an answer with many candidates). Each piece is a `part` of at most 3900 bytes of the `intro`
+envelope's own bytes, so what is clear in it is ciphertext; the receiver keeps pieces only from its own
+account and accounts it knows, puts them together, and takes the whole only if it is an `intro` envelope no
+larger than a frame, which is then verified like any other (`client-plugin/src/direct.rs` `peer_part`). The
+same `part` already carries an `intro` over the chain's signal.
 
 **No legacy path.** A mailbox row that is a bare `Sealed` (what was written before this) is not an envelope:
 it is dropped and acknowledged.

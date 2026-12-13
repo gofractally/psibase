@@ -5,9 +5,9 @@
 //! the compiled query to `/pql`; the answer is pssz (`psio::graphql`). No
 //! query text is parsed here and no JSON is written: there is no `/graphql`.
 //!
-//! WHO MAY READ WHAT. The key directory is public, with whether an account
-//! of a name exists (asked of Accounts), and so is the registry of rooms:
-//! a room's row, its admins, members, bans, mutes, links, requests and
+//! WHO MAY READ WHAT. (No keys are here: an account's keys in Chat derive
+//! from its published key roots, `key-roots`.) The registry of rooms is
+//! public: a room's row, its admins, members, bans, mutes, links, requests and
 //! admin log, and what any account is to a room (`standing`). An inbox, a
 //! mail and the list of an account's rooms (`myRooms`) are answered only
 //! when the request's signed-in user is the user asked about, and the
@@ -56,11 +56,11 @@
 #[psibase::service(name = "chat+1")]
 #[allow(non_snake_case)]
 mod service {
-    use chat::tables::{AdminTable, BanTable, BodyTable, FeaturedTable, InboxTable, KeysTable, LinkTable, LogTable, MailHead, MailTable, MemberTable, MuteTable, RequestTable, RoomTable};
-    use chat_wire::limits::{a_room_name, name_byte, LINK_ID_LEN, MAX_RECIPIENTS, ROOM_NAME_MAX};
+    use chat::tables::{AdminTable, BanTable, BodyTable, FeaturedTable, InboxTable, LinkTable, LogTable, MailHead, MailTable, MemberTable, MuteTable, RequestTable, RoomTable};
+    use chat_wire::limits::{a_room_name, name_byte, LINK_ID_LEN, ROOM_NAME_MAX};
     use chat_wire::rights;
     use std::ops::Bound;
-    use psibase::services::{accounts, http_server};
+    use psibase::services::http_server;
     use psibase::*;
     use psio::graphql::{Connection, Edge, PageInfo};
 
@@ -83,26 +83,6 @@ mod service {
     /// What a field that can refuse answers: the refusal is the field's
     /// error, in these words, and the field is null.
     type Answer<T> = Result<T, String>;
-
-    /// An account's public chat keys. A key is 33 bytes, as hex.
-    #[derive(psio::GraphqlObject)]
-    pub struct Keys {
-        pub account: AccountNumber,
-        pub version: u32,
-        pub enc_key: String,
-        pub sign_key: String,
-        pub set_at: u32,
-    }
-
-    /// What is known of an account name: whether the network has an
-    /// account of that name (Accounts says), and its chat keys if it has
-    /// set any. An account that exists and has no keys has not opened Chat.
-    #[derive(psio::GraphqlObject)]
-    pub struct Account {
-        pub account: AccountNumber,
-        pub exists: bool,
-        pub keys: Option<Keys>,
-    }
 
     /// A mail in a reader's inbox. `body`: the sealed bytes, as hex.
     #[derive(psio::GraphqlObject)]
@@ -466,23 +446,6 @@ mod service {
             Ok(())
         }
 
-        fn keys_of(&self, table: &KeysTable, account: AccountNumber) -> Option<Keys> {
-            table.get_index_pk().get(&account).map(|row| Keys {
-                account: row.account,
-                version: row.version,
-                enc_key: psio::hex::to_hex_lower(&row.enc_key),
-                sign_key: psio::hex::to_hex_lower(&row.sign_key),
-                set_at: row.set_at,
-            })
-        }
-
-        fn account_of(&self, table: &KeysTable, account: AccountNumber) -> Account {
-            let keys = self.keys_of(table, account);
-            // (A key row is set by a transaction the account signed: it exists.)
-            let exists = keys.is_some() || (account.value != 0 && accounts::Wrapper::call().exists(account));
-            Account { account, exists, keys }
-        }
-
         /// The mail of a head, if its time has not run out.
         fn mail_of(&self, head: MailHead) -> Option<Mail> {
             if chat::expired(head.expires, self.now) {
@@ -507,36 +470,6 @@ mod service {
         /// with `expires` at or before it is not returned by any field.
         fn time(&self) -> u32 {
             self.now
-        }
-
-        /// An account's public chat keys; none if it has set none.
-        fn keys(&self, account: AccountNumber) -> Option<Keys> {
-            self.keys_of(&KeysTable::with_service(CHAT), account)
-        }
-
-        /// The keys of up to 32 accounts, in the order asked; none for an
-        /// account that has set none.
-        fn keysOf(&self, accounts: Vec<AccountNumber>) -> Answer<Vec<Option<Keys>>> {
-            if accounts.len() > MAX_RECIPIENTS {
-                return Err("at most 32 accounts".to_string());
-            }
-            let table = KeysTable::with_service(CHAT);
-            Ok(accounts.iter().map(|account| self.keys_of(&table, *account)).collect())
-        }
-
-        /// Whether the network has an account of this name, and its chat
-        /// keys. Public, as the key directory and the accounts are.
-        fn account(&self, name: AccountNumber) -> Account {
-            self.account_of(&KeysTable::with_service(CHAT), name)
-        }
-
-        /// The same of up to 32 names, in the order asked.
-        fn accountsOf(&self, accounts: Vec<AccountNumber>) -> Answer<Vec<Account>> {
-            if accounts.len() > MAX_RECIPIENTS {
-                return Err("at most 32 accounts".to_string());
-            }
-            let table = KeysTable::with_service(CHAT);
-            Ok(accounts.iter().map(|account| self.account_of(&table, *account)).collect())
         }
 
         /// `user`'s mail that it has not acknowledged and whose time has

@@ -1,12 +1,16 @@
 //! Chat on chain.
 //!
 //! Messages are sealed by their sender's client and opened by their
-//! readers' clients; the chain never sees a message. It keeps three things:
+//! readers' clients; the chain never sees a message. It keeps two things:
 //!
-//! - THE KEY DIRECTORY: each account's public chat keys (one to seal to, one
-//!   to check signatures with). The transaction that sets them is signed by
-//!   the account, and that is the chain's word that the keys are its own.
-//!   Public.
+//! - NO KEYS. An account's keys in Chat are derived by anybody from the
+//!   key roots the account published (the service `key-roots`), so this
+//!   service keeps no key directory and asks nobody whether an account has
+//!   one: it stores opaque bytes for the accounts named, and the sender
+//!   pays for them. (A client holds what is written for an account with
+//!   no roots on the sender's device; mail that nobody can open is only
+//!   bytes its sender paid for, kept until it expires.) The table that was
+//!   the directory (number 0) is retired: `cleanup` deletes its rows.
 //! - MAIL: a sealed, opaque body for recipients who may be away, kept until
 //!   every recipient has acknowledged it or its time has run out, whichever
 //!   is first. Only a recipient can acknowledge; nobody can read another's.
@@ -67,7 +71,7 @@
 //!
 //! EVERY INPUT IS BOUNDED (`limits`), and each bound is checked before the
 //! action does anything else. No action walks more rows than a stated
-//! bound: `send` reads at most 33 key rows, removes at most 2 expired mails
+//! bound: `send` removes at most 2 expired mails
 //! (each at most 34 rows) and writes at most 35 rows; `ack` touches at most
 //! 64 mails; `sweep` at most 32. A room's name is at most 32 bytes, held to
 //! its form before anything is read by it. Of the room actions, `makeLink`
@@ -89,21 +93,15 @@ pub fn expired(expires: u32, now: u32) -> bool {
 pub mod tables {
     use psibase::AccountNumber;
 
-    /// An account's public chat keys. Public.
-    #[table(name = "KeysTable", index = 0)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct Keys {
-        #[primary_key]
-        pub account: AccountNumber,
-        /// 1 for the first keys, one more with every change.
-        pub version: u32,
-        /// The key others seal to: 33 bytes, a compressed P-256 point.
-        pub enc_key: Vec<u8>,
-        /// The key others check this account's signatures with: the same form.
-        pub sign_key: Vec<u8>,
-        /// The time of the block that set them, in seconds.
-        pub set_at: u32,
-    }
+    // RETIRED table numbers: left out of the schema, their rows deleted by `cleanup`. None is declared again
+    // (a number could come back only empty, or with the type it had).
+    // - 0 was the key directory.
+    // - 5, 6, 7, 8 were the first rooms registry (RoomTable with a creator and a list of admins, MemberTable,
+    //   BanTable, FeaturedTable). The registry of ROOMS-DESIGN.md has other rows and other indexes, so its
+    //   tables have numbers of their own (9 to 17) and nothing of the old rows is read: the network's own room
+    //   is made again by `init` (the package's postinstall), every other room of that registry is gone.
+    // (`pub`: the action `cleanup`, in the service's module, sweeps by this list.)
+    pub const RETIRED_TABLES: &[u16] = &[0, 5, 6, 7, 8];
 
     /// The id of the last mail stored: one row.
     #[table(name = "CounterTable", index = 1)]
@@ -169,7 +167,7 @@ pub mod tables {
 
     /// A room of the registry. Public (a private room's row too: what is
     /// private about it is its lines, its key and who is in it).
-    #[table(name = "RoomTable", index = 5)]
+    #[table(name = "RoomTable", index = 9)]
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Room {
         /// Unique: 3 to 32 of `a` to `z`, the digits and `-`, a letter
@@ -247,7 +245,7 @@ pub mod tables {
 
     /// `account` is an admin of `room` with `rights` (`wire::rights`, never
     /// 0) and a title of at most 32 bytes, named by `by` at `at`. Public.
-    #[table(name = "AdminTable", index = 6)]
+    #[table(name = "AdminTable", index = 10)]
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Admin {
         pub room: String,
@@ -271,7 +269,7 @@ pub mod tables {
     }
 
     /// `account` joined `room` at `at`. PUBLIC rooms only. Public.
-    #[table(name = "MemberTable", index = 7)]
+    #[table(name = "MemberTable", index = 11)]
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Member {
         pub room: String,
@@ -294,7 +292,7 @@ pub mod tables {
     /// `account` is banned from `room` by `by`, until `until` (none: with
     /// no end). From `until` on the ban binds nobody, and the row can be
     /// swept by anybody. Public.
-    #[table(name = "BanTable", index = 8)]
+    #[table(name = "BanTable", index = 12)]
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Ban {
         pub room: String,
@@ -319,7 +317,7 @@ pub mod tables {
     }
 
     /// `account` is muted in `room` by `by` until `until`: as a ban's row.
-    #[table(name = "MuteTable", index = 9)]
+    #[table(name = "MuteTable", index = 13)]
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Mute {
         pub room: String,
@@ -344,7 +342,7 @@ pub mod tables {
     /// a compressed secp256k1 point); its secret is never on chain. It lets
     /// in whoever shows the key's signature naming them (`joinByLink`),
     /// until `expires`, `limit` times, unless `revoked`. Public.
-    #[table(name = "LinkTable", index = 10)]
+    #[table(name = "LinkTable", index = 14)]
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Link {
         pub room: String,
@@ -367,7 +365,7 @@ pub mod tables {
 
     /// `account` asks to join `room` and waits. `link`: the id of the link
     /// it came by (a private room's link join), or empty. Public.
-    #[table(name = "RequestTable", index = 11)]
+    #[table(name = "RequestTable", index = 15)]
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Request {
         pub room: String,
@@ -391,7 +389,7 @@ pub mod tables {
     /// An entry of a room's admin log: who (`actor`) did what (`kind`:
     /// `wire::log::Kind`) to whom (`subject`) when (`at`, the block's
     /// time), with a short `detail` in the form the kind gives. Public.
-    #[table(name = "LogTable", index = 12)]
+    #[table(name = "LogTable", index = 16)]
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct LogEntry {
         pub room: String,
@@ -414,7 +412,7 @@ pub mod tables {
     /// each PUBLIC room that is open, but the network's own (which is in
     /// no order: a client shows it first by itself), replaced when the
     /// room's `members` changes.
-    #[table(name = "FeaturedTable", index = 13)]
+    #[table(name = "FeaturedTable", index = 17)]
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Featured {
         /// `u32::MAX` less the room's `members`.
@@ -469,6 +467,7 @@ pub mod service {
     use chat_wire::events::{self, Event};
     use chat_wire::limits::*;
     use chat_wire::{history, log, permissions, rights};
+    use psibase::services::accounts::Wrapper as Accounts;
     use psibase::services::transact::Wrapper as Transact;
     use psibase::services::verify_k1;
     use psibase::*;
@@ -501,16 +500,8 @@ pub mod service {
         }
     }
 
-    fn a_key(key: &[u8]) -> bool {
-        key.len() == KEY_LEN && (key[0] == 2 || key[0] == 3)
-    }
-
     fn distinct(accounts: &[AccountNumber]) -> bool {
         accounts.iter().enumerate().all(|(at, account)| !accounts[..at].contains(account))
-    }
-
-    fn has_keys(keys: &KeysTable, account: AccountNumber) -> bool {
-        keys.get_index_pk().get(&account).is_some()
     }
 
     /// Removes up to `most` mails whose time has run out at `now`, the one
@@ -538,13 +529,17 @@ pub mod service {
 
     const NO_ROOM: &str = "no such room";
     const EVERYONE: &str = "everyone is in this room";
-    const NO_KEY: &str = "sender has no chat key";
     const OWNER_ONLY: &str = "the owner only";
 
-    /// Whether `account` can take part in Chat: today, whether it has set
-    /// chat keys. THE ONE PLACE the rooms ask this.
-    fn can_chat(account: AccountNumber) -> bool {
-        has_keys(&KeysTable::new(), account)
+    /// Whether the network has an account of this name. The rooms ask it
+    /// of an account that somebody ELSE names to a standing no member row
+    /// vouches for (an admin, a new owner): a room is not handed to a name
+    /// that is nobody's. NO KEYS are asked for, here or anywhere: an
+    /// account's keys in Chat derive from the key roots it published
+    /// (`key-roots`), which is for the clients to read; an account with no
+    /// roots is, to this service, an account like any other.
+    fn an_account(account: AccountNumber) -> bool {
+        account.value != 0 && Accounts::call().exists(account)
     }
 
     type RoomAccount = (String, AccountNumber);
@@ -795,13 +790,13 @@ pub mod service {
     /// Makes the room `name`: a name no room has, 3 to 32 of `a` to `z`,
     /// the digits and `-`, a letter first, no `-` last and no two together
     /// (and not the one name that is the network's own room's). The
-    /// sender must have chat keys; it pays for the rows and is the room's
+    /// sender pays for the rows and is the room's
     /// owner, and of a public room the first member. `title`: 1 to 64
     /// bytes; `description`: at most 160; both one line. `picture`: the
     /// binary content id (36 bytes) of a file kept in Files, or empty.
     /// `accent`: a hue, 0 to 359. `private`: no member list is kept on
-    /// chain, and its key is number 1. `keeper`: an account with chat
-    /// keys, or none.
+    /// chain, and its key is number 1. `keeper`: an account, or none
+    /// (stored as given; nothing on chain acts on it).
     ///
     /// The name of a closed room cannot be used again until every row of
     /// that room has been removed (`sweepRoom`): no old ban, admin or
@@ -816,12 +811,6 @@ pub mod service {
         }
         check_words(&name, &title, &description, &picture, accent);
         let owner = get_sender();
-        if !can_chat(owner) {
-            abort_message(NO_KEY);
-        }
-        if keeper.is_some_and(|keeper| !can_chat(keeper)) {
-            abort_message("keeper has no chat key");
-        }
         let rooms = RoomTable::new();
         match rooms.get_index_pk().get(&name) {
             Some(room) if room.closed => abort_message("room name is being cleared: sweepRoom first"),
@@ -979,9 +968,9 @@ pub mod service {
     ///
     /// So a moderator (delete, ban, invite: no ADMINS) names nobody, and
     /// no admin makes another stronger than itself. The owner has no row:
-    /// it holds every right. An admin has chat keys, is not banned, and of
-    /// a public room is a member (the network's own room has no members:
-    /// any account with chat keys). A room has at most 64 admins.
+    /// it holds every right. An admin is an account of the network, is not banned,
+    /// and of a public room is a member (the network's own room has no
+    /// members: any account). A room has at most 64 admins.
     #[action]
     fn setAdmin(name: String, account: AccountNumber, rights: u32, title: String) {
         if rights & !rights::ALL != 0 {
@@ -1016,8 +1005,8 @@ pub mod service {
             log(&mut room, now, log::Kind::AdminRemoved, Some(account), String::new());
         } else {
             if row.is_none() {
-                if !can_chat(account) {
-                    abort_message("an admin has a chat key");
+                if !an_account(account) {
+                    abort_message("no such account");
                 }
                 if banned(&name, account, now) {
                     abort_message("a banned account is not made an admin: lift the ban first");
@@ -1055,8 +1044,8 @@ pub mod service {
     }
 
     /// Makes `to` the room's owner. The owner, who from then on is a plain
-    /// member (of a private room: nothing on chain). `to` has chat keys,
-    /// is not banned, and of a public room is a member already; if it was
+    /// member (of a private room: nothing on chain). `to` is an account of
+    /// the network, is not banned, and of a public room is a member already; if it was
     /// an admin its row goes (the owner has none).
     ///
     /// The network's own room is not handed over: it is owned by this
@@ -1075,8 +1064,8 @@ pub mod service {
         if to == old {
             abort_message("already the owner");
         }
-        if !can_chat(to) {
-            abort_message("the new owner has no chat key");
+        if !an_account(to) {
+            abort_message("no such account");
         }
         let now = now();
         if banned(&name, to, now) {
@@ -1298,7 +1287,7 @@ pub mod service {
         tell_link(&room, &link);
     }
 
-    /// The sender asks to join. It must have chat keys and not be banned
+    /// The sender asks to join. It must not be banned
     /// (a ban that has ended binds nobody).
     ///
     /// A PUBLIC room with requests off: it is a member. With requests on:
@@ -1313,9 +1302,6 @@ pub mod service {
             abort_message(EVERYONE);
         }
         let account = get_sender();
-        if !can_chat(account) {
-            abort_message(NO_KEY);
-        }
         let rooms = RoomTable::new();
         let mut room = room_of(&rooms, &name);
         let now = now();
@@ -1354,7 +1340,7 @@ pub mod service {
     /// The signature names the joiner, and no secret is in the
     /// transaction: nobody who sees it can use the link for itself.
     ///
-    /// The sender has chat keys and is not banned; the link is not
+    /// The sender is not banned; the link is not
     /// revoked, not expired and not used up. Its `used` goes up by one. A
     /// PUBLIC room: the sender is a member (whether or not requests are
     /// on). A PRIVATE room: a request marked with the link, which a device
@@ -1375,9 +1361,6 @@ pub mod service {
             abort_message(EVERYONE);
         }
         let account = get_sender();
-        if !can_chat(account) {
-            abort_message(NO_KEY);
-        }
         let rooms = RoomTable::new();
         let mut room = room_of(&rooms, &name);
         let now = now();
@@ -1470,7 +1453,7 @@ pub mod service {
     /// Removes `account`'s link-marked request once the room's key has
     /// been sent to it. [INVITE]; or, where the room lets members add
     /// members (`permissions::ADD`) and the request's link is still
-    /// neither revoked nor expired, an account with chat keys that is not
+    /// neither revoked nor expired, an account that is not
     /// banned (and of a public room is a member).
     ///
     /// (A private room keeps no member list, so the chain cannot tell a
@@ -1491,7 +1474,7 @@ pub mod service {
         if rights_of(&room, sender) & rights::INVITE == 0 {
             let live = LinkTable::new().get_index_pk().get(&(name.clone(), row.link.clone())).is_some_and(|link| crate::link_live(&link, now));
             let member = room.private || MemberTable::new().get_index_pk().get(&(name.clone(), sender)).is_some();
-            if room.defaults & permissions::ADD == 0 || !live || !member || banned(&name, sender, now) || !can_chat(sender) {
+            if room.defaults & permissions::ADD == 0 || !live || !member || banned(&name, sender, now) {
                 abort_message("this needs the invite right, or a room that lets members add members and a request whose link is still in use");
             }
         }
@@ -1658,32 +1641,24 @@ pub mod service {
     // (`LogTable`): the last 1,024 governing actions of each room, read by
     // pql like everything else. No history event is declared.
 
-    // ------------------------------------------------------------- keys
+    // -------------------------------------------------- the retired tables
 
-    /// Sets the sender's chat keys. `expectVersion`: the version of the
-    /// keys it has now, 0 for none; the new keys have the next. Each key is
-    /// 33 bytes, a compressed P-256 point (first byte 2 or 3); whether it
-    /// is on the curve is for whoever uses it to check.
+    /// Deletes up to `max` keys of this service's RETIRED tables
+    /// (`RETIRED_TABLES`: the key directory, table 0, and the first rooms
+    /// registry, tables 5 to 8, which the schema no longer declares) and
+    /// says how many it deleted. Anybody. It asks no
+    /// other service: where nothing is left under those numbers it deletes
+    /// nothing and writes nothing. Whoever calls is credited the storage
+    /// the deleted rows free, as for any delete.
     #[action]
-    fn setKeys(expectVersion: u32, encKey: Vec<u8>, signKey: Vec<u8>) {
-        if !a_key(&encKey) || !a_key(&signKey) {
-            abort_message("a key is 33 bytes, the first 2 or 3");
-        }
-        let account = get_sender();
-        let keys = KeysTable::new();
-        let version = keys.get_index_pk().get(&account).map_or(0, |row| row.version);
-        if version != expectVersion {
-            abort_message("the keys are not at the version expected");
-        }
-        let Some(version) = version.checked_add(1) else { abort_message("no more versions") };
-        let row = Keys { account, version, enc_key: encKey, sign_key: signKey, set_at: now() };
-        stored(keys.put(&row));
-        let event = events::KeysChanged { account: account.value, version, enc_key: row.enc_key, sign_key: row.sign_key };
-        emit(&Event::KeysChanged(event), &[]);
+    fn cleanup(max: u32) -> u32 {
+        psibase_retire::sweep_tables(RETIRED_TABLES, max)
     }
 
-    /// Stores a sealed mail for `to` (1 to 32 accounts, each once, each
-    /// with chat keys; the sender may be one of them), to be kept for `ttl`
+    // ------------------------------------------------------------- mail
+
+    /// Stores a sealed mail for `to` (1 to 32 accounts, each once; the
+    /// sender may be one of them), to be kept for `ttl`
     /// seconds (0: 30 days; otherwise a minute to 30 days). Its id. Before
     /// it stores anything it removes up to 2 mails whose time has run out.
     #[action]
@@ -1702,15 +1677,6 @@ pub mod service {
             abort_message("a recipient is named once");
         }
         let from = get_sender();
-        let keys = KeysTable::new();
-        if !has_keys(&keys, from) {
-            abort_message("sender has no chat key");
-        }
-        for account in &to {
-            if !has_keys(&keys, *account) {
-                abort_message("recipient has no chat key");
-            }
-        }
 
         let now = now();
         clear_expired(now, CLEAR_PER_SEND);
@@ -1787,9 +1753,6 @@ pub mod service {
             abort_message("a reader is named once");
         }
         let from = get_sender();
-        if !has_keys(&KeysTable::new(), from) {
-            abort_message("sender has no chat key");
-        }
         emit(&Event::Signal(events::Signal { from: from.value, data }), &to);
     }
 }

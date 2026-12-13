@@ -15,8 +15,15 @@ pub type Id = [u8; 16];
 
 // ------------------------------------------------------------------ bounds
 
-/// The only suite: P-256, HKDF-SHA-256, AES-256-GCM, ECDSA.
-pub const SUITE_P256: u8 = 1;
+/// The only suite: the account's keys in Chat from its published key roots
+/// (secp256k1; `psibase_app_keys`: a KEM box a slot, ECDSA signatures bound
+/// to their context), AES-256-GCM for the content. (1 was the stand-in
+/// before the key roots, Chat's own stand-in keys on another curve: an envelope of that suite
+/// is dropped.)
+pub const SUITE_ROOTS: u8 = 2;
+/// The bytes of a slot's box: the one-time key (33), the content key (32)
+/// and its tag (16).
+pub const SLOT_BOX: usize = 81;
 
 /// The most bytes of a packed `Sealed` (the direct-channel limit).
 pub const MAX_SEALED: usize = 256 * 1024;
@@ -52,12 +59,15 @@ pub const MAX_OPS: usize = 128;
 pub const MAX_GROUP_NAME: usize = 64;
 /// The most bytes of a group's picture. It rides in the message that
 /// brings its operation, which must fit the mailbox with a slot for each
-/// of 32 members (about 2.2 KiB of the 16).
+/// of 32 members (about 3.1 KiB of the 16).
 pub const MAX_PICTURE_BYTES: usize = 8 * 1024;
 /// What a group's picture may be.
 pub const PICTURE_MIMES: [&str; 3] = ["image/webp", "image/jpeg", "image/png"];
 /// Bytes of an SDP.
 pub const MAX_SDP: usize = 12_000;
+/// The most bytes of a call's signal as its `Sealed` (an offer or an answer with its description): one frame of a
+/// channel carries it whole, and through the introducer it goes in parts.
+pub const MAX_CALL: usize = 15 * 1024;
 /// State entries of one `Own` message.
 pub const MAX_ENTRIES: usize = 256;
 /// State entries of one `State` frame.
@@ -69,6 +79,11 @@ pub const MAX_PART_BYTES: usize = 16_000;
 /// The bytes of one part of an introduction sent through `chat::signal`:
 /// a `Frame::Part` of this size is within `MAX_SIGNAL`.
 pub const SIGNAL_PART_BYTES: usize = 1800;
+/// The most bytes the peer introducer passes at once (`dock.peer`; the node's `maxIntroBlob`).
+pub const MAX_PEER: usize = 4096;
+/// The most bytes of one part of an introduction that goes through the peer
+/// introducer: a `part` envelope of this size is within `MAX_PEER`.
+pub const PEER_PART_BYTES: usize = 3900;
 pub const MAX_PARTS: usize = 32;
 /// Ids of one `Have` or `Want` frame.
 pub const MAX_IDS_PER_FRAME: usize = 1000;
@@ -77,15 +92,16 @@ pub const MAX_RECON_IDS: usize = 4096;
 
 // ------------------------------------------------------------- the envelope
 
-/// The content key, wrapped for one account: AES-256-GCM under
-/// HKDF(ECDH(eph, the account's enc key)).
+/// The content key, sealed to one account's key in Chat
+/// (`psibase_app_keys::seal_to`): a one-time public key, then the box. The
+/// account's vault gives the box's secret for the one-time key.
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 #[psio(definition_will_not_change)]
 pub struct Slot {
     pub to: Account,
-    /// The version of the key row of `to` it was wrapped for.
+    /// The version of the roots of `to` whose key it was sealed to.
     pub version: u32,
-    pub wrapped: [u8; 48],
+    pub wrapped: [u8; 81],
 }
 
 /// A signed, sealed message: what every carrier carries.
@@ -93,8 +109,8 @@ pub struct Slot {
 pub struct Sealed {
     pub suite: u8,
     pub from: Account,
+    /// The version of the roots of `from` whose key signed.
     pub from_version: u32,
-    pub eph: [u8; 33],
     #[psio(max = 40)]
     pub slots: Vec<Slot>,
     pub nonce: [u8; 12],
@@ -110,7 +126,6 @@ pub struct SealedHeader {
     pub suite: u8,
     pub from: Account,
     pub from_version: u32,
-    pub eph: [u8; 33],
     #[psio(max = 40)]
     pub slots: Vec<Slot>,
 }
@@ -140,6 +155,8 @@ pub enum Body {
     Own(Own),
     /// A group's picture: the operation that names it, and its bytes.
     Picture(GroupPicture),
+    /// One signal of a call (only ever in a `call-offer`, `call-answer` or `call` envelope).
+    Call(CallSignal),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -252,6 +269,17 @@ pub struct Entry {
     pub lamport: u64,
     pub device: Id,
     pub deleted: bool,
+}
+
+/// THE VALUE OF A `react/` ENTRY of the state map (`crate::state`): whether
+/// the reaction is put or taken back, and when its author did so (the
+/// author's clock, never later than when this account first heard of it).
+/// The latest `at_ms` holds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[psio(definition_will_not_change)]
+pub struct Reacted {
+    pub at_ms: u64,
+    pub on: bool,
 }
 
 // ------------------------------------------------------------------ groups
@@ -406,73 +434,170 @@ pub struct Ack {
     pub ids: Vec<Id>,
 }
 
+// ------------------------------------------------------------------ calls
+
+/// The most accounts in one call, the device itself included: a call of
+/// more than two is a MESH (every pair has a connection of its own), so a
+/// device sends its picture and sound `n - 1` times and decodes `n - 1`.
+pub const MAX_CALL_PARTIES: usize = 4;
+
+/// ONE SIGNAL OF A CALL: what a `Message` whose body is `Call` says. It is
+/// sealed to the other account and signed by the sender's key in Chat, in
+/// the envelope its `what` belongs in: `call-offer` (an `Offer`),
+/// `call-answer` (an `Answer`), `call` (everything else).
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Call {
+pub struct CallSignal {
     pub call: Id,
+    pub from_device: Id,
+    /// None: every device of the account (it rings on each).
+    pub to_device: Option<Id>,
     pub what: CallWhat,
 }
 
-/// What a call says one way. (Its offer and its answer are a pair of
-/// their own: `CallOffer`, `CallAnswer`.)
+/// (pssz index order is the wire format: new alternatives are appended.)
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub enum CallWhat {
-    Ring(Ring),
-    Accept,
+    Offer(CallOffer),
+    Answer(CallAnswer),
+    /// This device rings.
+    Ringing,
+    /// The person declined, on this device.
     Decline,
-    Hangup,
+    /// This device is in another call.
     Busy,
+    /// The sender leaves the call, or takes its offer back (the devices
+    /// that ring stop).
+    Hangup(CallEnd),
+    /// TO THE SENDER'S OWN ACCOUNT: the call was answered (or declined) on
+    /// that device; the others stop ringing.
+    Taken(CallTaken),
+    /// What the sender sends now: its microphone, its camera.
+    Media(CallMedia),
+    /// Who the sender is connected to in this call: the receiver offers to
+    /// each it has no connection with (a group call is a mesh).
+    Roster(CallRoster),
 }
 
+/// THE MEDIA OFFER OF A CALL, from the device that makes the connection.
+/// `fp` is the SHA-256 fingerprint of the DTLS certificate of that device's
+/// connection, the one its `sdp` names: SIGNED with everything else here.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct CallSdp {
+pub struct CallOffer {
+    /// The caller's camera is on from the start.
     pub video: bool,
+    /// To a device that is IN the call already (another member of a group
+    /// call): it is answered without ringing, or not at all.
+    pub join: bool,
+    pub fp: [u8; 32],
     #[psio(max = 12000)]
     pub sdp: String,
 }
 
+/// THE ANSWER, from the ONE device the person accepted on. `fp` is the
+/// fingerprint of the answering device's certificate; `offer_fp` the one
+/// of the offer it answers: both ends of the connection, signed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct CallAnswer {
+    pub video: bool,
+    pub fp: [u8; 32],
+    pub offer_fp: [u8; 32],
+    #[psio(max = 12000)]
+    pub sdp: String,
+}
+
+/// Why a `Hangup` (`call_end`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 #[psio(definition_will_not_change)]
-pub struct Ring {
-    /// The conversation the call belongs to.
-    pub conv: Id,
+pub struct CallEnd {
+    pub reason: u8,
+}
+
+/// The reasons of a [`CallEnd`].
+pub mod call_end {
+    /// The sender hung up.
+    pub const LEFT: u8 = 0;
+    /// The caller stopped before anybody answered.
+    pub const CANCELLED: u8 = 1;
+    /// Nobody answered in time.
+    pub const TIMEOUT: u8 = 2;
+    /// Another device of the account answered: this one is not needed.
+    pub const ELSEWHERE: u8 = 3;
+    /// The connection was not the one that was signed: refused.
+    pub const UNVERIFIED: u8 = 4;
+    /// No connection could be made, or it was lost.
+    pub const FAILED: u8 = 5;
+    /// The call asked to join is over (or is not on this device).
+    pub const OVER: u8 = 6;
+    /// Both called each other at once: this offer is withdrawn for the other's.
+    pub const GLARE: u8 = 7;
+    /// The callee is in another call.
+    pub const BUSY: u8 = 8;
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[psio(definition_will_not_change)]
+pub struct CallTaken {
+    pub device: Id,
+    /// False: it was declined there.
+    pub accepted: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[psio(definition_will_not_change)]
+pub struct CallMedia {
+    pub audio: bool,
     pub video: bool,
 }
 
-/// The media offer of a call: answered by a `CallAnswer` from each device
-/// that takes it (the caller chooses one, and tells the others `Hangup`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct CallOffer {
-    pub call: Id,
-    /// The conversation the call belongs to.
-    pub conv: Id,
-    pub offer: CallSdp,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct CallAnswer {
-    pub call: Id,
-    pub answer: CallSdp,
-}
-
-/// Binds a call to the DTLS session that carries its media.
-#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 #[psio(definition_will_not_change)]
-pub struct CallBind {
-    pub call: Id,
-    pub fp_local: [u8; 32],
-    pub fp_remote: [u8; 32],
-    pub sig: [u8; 64],
-}
-
-/// What a `CallBind` signs.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
-#[psio(definition_will_not_change)]
-pub struct CallBindSigned {
+pub struct CallParty {
     pub account: Account,
-    pub version: u32,
-    pub call: Id,
-    pub fp_local: [u8; 32],
-    pub fp_remote: [u8; 32],
+    pub device: Id,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct CallRoster {
+    #[psio(max = 8)]
+    pub parties: Vec<CallParty>,
+}
+
+/// WHAT BECAME OF A CALL, for the account that keeps it: the value of the
+/// state entry `call/<conv>/<call>` (`crate::state::CALL`), from which the
+/// call's line in the conversation is drawn on every device of the account.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[psio(definition_will_not_change)]
+pub struct CallLog {
+    /// Who called.
+    pub from: Account,
+    pub video: bool,
+    /// `call_outcome`.
+    pub outcome: u8,
+    /// When it rang.
+    pub at_ms: u64,
+    /// How long it was talked for (an answered call).
+    pub secs: u32,
+    /// The other account of a conversation of two (0: a group's call): a
+    /// device of the account that does not have the conversation yet makes it.
+    pub peer: Account,
+}
+
+/// What became of a call, ascending: of two devices' words about one call
+/// THE GREATER HOLDS (it was answered on one device and missed on another:
+/// it was answered).
+pub mod call_outcome {
+    /// It rang here and was not answered.
+    pub const MISSED: u8 = 1;
+    /// The account's own call: nobody answered.
+    pub const NO_ANSWER: u8 = 2;
+    /// The account's own call, taken back before an answer.
+    pub const CANCELLED: u8 = 3;
+    /// The account's own call: the other was in a call.
+    pub const BUSY: u8 = 4;
+    /// Declined (by the one called).
+    pub const DECLINED: u8 = 5;
+    /// Talked: `secs` says for how long.
+    pub const ANSWERED: u8 = 6;
 }
 
 // -------------------------------------------------------- reconciliation
@@ -549,8 +674,8 @@ pub struct Fetched {
 // ------------------------------------------- clear, signed, with no content
 
 /// "I want to write to you": the ONLY thing sent to an account that cannot
-/// be sealed to (it has published no key). Clear, signed by the sender's
-/// chat signing key, and with NO CONTENT: the receiver learns who, and
+/// be sealed to (it has published no key). Clear, signed with the sender's
+/// key in Chat, and with NO CONTENT: the receiver learns who, and
 /// nothing else. What the sender wrote waits on the sender's device.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 #[psio(definition_will_not_change)]
@@ -660,7 +785,7 @@ macro_rules! wire {
 
 wire! {
     Sealed => MAX_SEALED,
-    SealedHeader => MAX_SLOTS * 64 + 128,
+    SealedHeader => MAX_SLOTS * 96 + 128,
     Message => MAX_SEALED,
     KnockSigned => 64,
     Knock => 128,
@@ -671,12 +796,12 @@ wire! {
     SignedOp => 1024,
     Op => 1024,
     Entry => MAX_STATE_KEY + MAX_STATE_VALUE + 64,
+    Reacted => 16,
     Hello => 128,
     SignedHello => 192,
     Transcript => 256,
     Proof => 64,
-    CallBind => 160,
-    CallBindSigned => 128,
+    CallLog => 32,
     Part => MAX_PART_BYTES + 64,
     Row => MAX_ROW + 64,
     RowAad => MAX_ROW_TABLE + MAX_ROW_KEY + 32,

@@ -1,0 +1,145 @@
+// @vitest-environment node
+// The platform publishes an account's key roots (publish-roots.ts): when it sends, what it sends, and that
+// nothing a page or a plugin asks for can carry the same action (consent.ts).
+import { sha256 } from "@noble/hashes/sha256";
+import { describe, expect, it } from "vitest";
+
+import type { AppKeySaid } from "./app-keys";
+import { denied } from "./consent";
+import { OTHER_FOR_MS, type Roots, type RootsDoors, ensureRoots, packSet } from "./publish-roots";
+import { accountNumber, actionsOf, claimsOf, methodNumber, signedOf } from "./transaction";
+
+const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+const MINE: Roots = { enc: "02" + "11".repeat(64), sig: "03" + "22".repeat(64) };
+const OTHER: Roots = { enc: "02" + "33".repeat(64), sig: "03" + "44".repeat(64) };
+const DER = "3059301306072a8648ce3d020106082a8648ce3d030107034200" + "ab".repeat(32);
+const SIGNATURE = "cd".repeat(64);
+
+const made = (o: { vault?: Roots | AppKeySaid; chain?: Roots | null | Error; signs?: AppKeySaid; push?: Error } = {}) => {
+    const asked: string[] = [];
+    const pushed: Uint8Array[] = [];
+    const kept = new Map<string, string>();
+    let now = 1_000_000;
+    let row: Roots | null | Error = o.chain === undefined ? null : o.chain;
+    const doors: RootsDoors = {
+        chain: "c0ffee",
+        vault: async (request) => {
+            asked.push(request.op === "ks/sign" ? `sign ${request.publicKey} ${request.digest}` : `roots ${request.account}`);
+            if (request.op === "ks/sign") return o.signs ?? { ok: true, value: { signature: SIGNATURE } };
+            const said = o.vault ?? MINE;
+            return "ok" in said ? said : { ok: true, value: said };
+        },
+        published: async (account) => {
+            asked.push(`row ${account}`);
+            if (row instanceof Error) throw row;
+            return row;
+        },
+        activeKey: async () => ({ verifier: "verify-sig", der: DER }),
+        head: async () => ({ refBlockIndex: 7, refBlockSuffix: 3141592653, time: "2027-01-15T08:00:00.750000Z" }),
+        push: async (signed) => {
+            if (o.push) throw o.push;
+            pushed.push(signed);
+            row = MINE;
+        },
+        sha256: async (bytes) => sha256(bytes),
+        kept: { get: (k) => kept.get(k) ?? null, set: (k, v) => void kept.set(k, v) },
+        now: () => now,
+    };
+    return { doors, asked, pushed, kept, later: (ms: number) => void (now += ms), setRow: (r: Roots | null) => void (row = r) };
+};
+
+describe("the platform publishes an account's key roots", () => {
+    it("an account with no row: ONE transaction of one action, key-roots::set(0, 1, the vault's two roots), sent by the account, signed over its bytes by the account's key", async () => {
+        const h = made();
+        expect(await ensureRoots("bob", h.doors)).toBe("published");
+        expect(h.pushed.length).toBe(1);
+        const { transaction, proofs } = signedOf(h.pushed[0]);
+        const actions = actionsOf(transaction);
+        expect(actions.length).toBe(1);
+        expect(actions[0].sender).toBe(accountNumber("bob"));
+        expect(actions[0].service).toBe(accountNumber("key-roots"));
+        expect(actions[0].method).toBe(methodNumber("set"));
+        expect(hex(actions[0].data)).toBe(hex(packSet(MINE)));
+        // The roots are in the action as the vault said them, and the row is only ever created (version 0).
+        expect(hex(actions[0].data)).toContain(MINE.enc);
+        expect(hex(actions[0].data)).toContain(MINE.sig);
+        expect(claimsOf(transaction).map((c) => [c.service, hex(c.data)])).toEqual([[accountNumber("verify-sig"), DER]]);
+        expect(proofs.map(hex)).toEqual([SIGNATURE]);
+        // What the vault signed is the hash of exactly the transaction that was sent.
+        expect(h.asked).toEqual(["roots bob", "row bob", `sign ${DER} ${hex(sha256(transaction))}`]);
+    });
+
+    it("is idempotent and quiet: a second time nothing is asked of the vault or the chain, and nothing is sent", async () => {
+        const h = made();
+        await ensureRoots("bob", h.doors);
+        h.asked.length = 0;
+        expect(await ensureRoots("bob", h.doors)).toBe("same");
+        expect(h.asked).toEqual([]);
+        expect(h.pushed.length).toBe(1);
+        // Another account of the same device is its own question.
+        expect(await ensureRoots("carol", h.doors)).toBe("same");
+        expect(h.asked).toEqual(["roots carol", "row carol"]);
+    });
+
+    it("a row with this vault's roots (another device published them): nothing is sent, and it is remembered", async () => {
+        const h = made({ chain: MINE });
+        expect(await ensureRoots("bob", h.doors)).toBe("same");
+        expect(h.pushed).toEqual([]);
+        expect(h.asked).toEqual(["roots bob", "row bob"]);
+        expect([...h.kept.values()]).toEqual(["same"]);
+    });
+
+    it("a row with OTHER roots (a second passkey): nothing is sent and nothing is signed, now or later; the chain is read again after a day", async () => {
+        const h = made({ chain: OTHER });
+        expect(await ensureRoots("bob", h.doors)).toBe("other-passkey");
+        expect(h.asked).toEqual(["roots bob", "row bob"]);
+        h.asked.length = 0;
+        expect(await ensureRoots("bob", h.doors)).toBe("other-passkey");
+        expect(h.asked).toEqual([]);
+        h.later(OTHER_FOR_MS + 1);
+        expect(await ensureRoots("bob", h.doors)).toBe("other-passkey");
+        expect(h.asked).toEqual(["roots bob", "row bob"]);
+        expect(h.pushed).toEqual([]);
+        // One differing root is enough.
+        const half = made({ chain: { enc: MINE.enc, sig: OTHER.sig } });
+        expect(await ensureRoots("bob", half.doors)).toBe("other-passkey");
+        expect(half.pushed).toEqual([]);
+    });
+
+    it("a vault that cannot say the roots (locked, not here, kept apart, a malformed answer): the chain is not even read", async () => {
+        for (const vault of [
+            { ok: false, code: "locked" },
+            { ok: false, code: "not-here", detail: { partition: true } },
+            { ok: true, value: { enc: MINE.enc } },
+            { ok: true, value: { enc: MINE.enc, sig: MINE.enc } },
+            { ok: true, value: { enc: "04" + "11".repeat(64), sig: MINE.sig } },
+            { ok: true, value: { enc: MINE.enc.slice(2), sig: MINE.sig } },
+        ] as AppKeySaid[]) {
+            const h = made({ vault });
+            expect(await ensureRoots("bob", h.doors), JSON.stringify(vault).slice(0, 60)).toBe("no-vault");
+            expect(h.asked).toEqual(["roots bob"]);
+            expect(h.kept.size).toBe(0);
+        }
+    });
+
+    it("what could not be read or was not applied decides nothing: it throws, nothing is remembered, and the next page tries again", async () => {
+        const unread = made({ chain: new Error("refused: the node refused the query (404)") });
+        await expect(ensureRoots("bob", unread.doors)).rejects.toThrow(/refused/);
+        expect(unread.pushed).toEqual([]);
+        expect(unread.kept.size).toBe(0);
+        const refused = made({ push: new Error("chain: the row is not at the version this was made for") });
+        await expect(ensureRoots("bob", refused.doors)).rejects.toThrow(/^chain: /);
+        expect(refused.kept.size).toBe(0);
+        // (The race it lost: the other device's row is there for the next page.)
+        refused.setRow(MINE);
+        expect(await ensureRoots("bob", refused.doors)).toBe("same");
+        const unsigned = made({ signs: { ok: false, code: "no-key" } });
+        expect(await ensureRoots("bob", unsigned.doors)).toBe("no-vault");
+        expect(unsigned.pushed).toEqual([]);
+        await expect(ensureRoots("Not An Account", made().doors)).rejects.toThrow(/not an account/);
+    });
+
+    it("no page and no plugin can have the same action signed: key-roots is on the denylist of the one check", () => {
+        expect(denied("key-roots")).toBe(true);
+    });
+});

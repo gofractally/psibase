@@ -1,22 +1,26 @@
 // @vitest-environment happy-dom
 //
 // The page itself over the plugin mocked at its API (test/fake-plugin.ts),
-// a vault and a file in memory, and an rtc module that only writes down
+// and an rtc module that only writes down
 // what was pressed: what each screen draws from the plugin's answers, what
 // a press becomes as a call of the plugin, and that the page reads again
 // when the plugin says something changed.
+import fs from "node:fs";
+import path from "node:path";
 import { act } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import { createMemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DRAFT_MS } from "@/components/composer";
+import { WORDS_A_MANAGER_READS } from "@/components/fields";
 import { REACTIONS } from "@/components/message";
 import { THREAD_MAX, THREAD_PAGE } from "@/hooks/use-chat";
-import { type Vault, vaultSeedStore } from "@/identity";
+import { PENDING_MS } from "@/keys";
 import { ATTACHMENT_CAP } from "@/lib/attachments";
 import type { CallLine, Hex } from "@/plugin";
-import type { CallMedia, Rtc } from "@/rtc/types";
+import { NO_MEDIA } from "@/rtc/media";
+import { type CallMedia, type MediaRefusal, MediaRefused, type Rtc } from "@/rtc/types";
 import { DAY, FakePlugin, NOON, hex16, pictureHash } from "@/test/fake-plugin";
 
 import { App, type Router, routes } from "./app";
@@ -34,26 +38,6 @@ vi.mock("@/lib/group-picture", async (original) => ({
 
 // ------------------------------------------------------------ what stands in
 
-/** The vault: "sealing" puts one byte in front. Locked: it answers as the supervisor does (`code: "locked"`). */
-class FakeVault implements Vault {
-    locked = false;
-    sealed = 0;
-    opened = 0;
-    private check() {
-        if (this.locked) throw Object.assign(new Error("the vault is locked in this browser"), { code: "locked" });
-    }
-    async seal(_name: string, bytes: Uint8Array) {
-        this.check();
-        this.sealed++;
-        return new Uint8Array([0x5e, ...bytes]);
-    }
-    async unseal(_name: string, sealed: Uint8Array) {
-        this.check();
-        this.opened++;
-        return sealed.slice(1);
-    }
-}
-
 /** The carriers' module: the plugin is told what the buttons mean, and everything pressed is written down. */
 const fakeRtc = (plugin: FakePlugin) => {
     const pressed: string[] = [];
@@ -61,29 +45,35 @@ const fakeRtc = (plugin: FakePlugin) => {
     const listeners = new Set<() => void>();
     /** How the channel to an account travels, as a test says. */
     const routes = new Map<string, "direct" | "relayed">();
-    const of = (call: Hex) => media.get(call) ?? { muted: false, camera: false, route: null };
+    const of = (call: Hex): CallMedia => media.get(call) ?? NO_MEDIA;
     const set = (call: Hex, patch: Partial<CallMedia>) => {
         media.set(call, { ...of(call), ...patch });
         listeners.forEach((l) => l());
     };
+    /** What the microphone and the camera answer, as a test says: a refusal, typed. */
+    const refuses: { kind?: MediaRefusal } = {};
+    const asked = (video: boolean) => {
+        if (refuses.kind) throw new MediaRefused(refuses.kind, video);
+    };
     const rtc: Rtc = {
         start: () => () => undefined,
-        startCall: (conv, video) => (pressed.push(`start ${video ? "video" : "audio"}`), plugin.call("call_start", { conv, video })),
-        accept: async (call) => void pressed.push(`accept ${call}`),
+        startCall: async (conv, video) => (asked(video), pressed.push(`start ${video ? "video" : "audio"}`), plugin.call("call_start", { conv, video })),
+        accept: async (call, video) => (asked(video), void pressed.push(`accept ${call} ${video ? "video" : "audio"}`)),
         decline: async (call) => void pressed.push(`decline ${call}`),
         hangup: async (call) => void pressed.push(`hangup ${call}`),
         setMuted: (call, muted) => (pressed.push(`muted ${muted}`), set(call, { muted })),
-        setCamera: (call, camera) => (pressed.push(`camera ${camera}`), set(call, { camera })),
+        setCamera: async (call, camera) => (camera && asked(true), pressed.push(`camera ${camera}`), set(call, { camera })),
+        switchCamera: async () => void pressed.push("flip"),
+        setOutput: (call, output) => (pressed.push(`output ${output}`), set(call, { output })),
         media: of,
         route: (account) => routes.get(account) ?? null,
         subscribe: (listener) => (listeners.add(listener), () => void listeners.delete(listener)),
-        attach: (call) => (pressed.push(`attach ${call}`), () => undefined),
     };
     const routed = (account: string, route: "direct" | "relayed") => {
         routes.set(account, route);
         listeners.forEach((l) => l());
     };
-    return { rtc, pressed, set, routed };
+    return { rtc, pressed, set, routed, refuses };
 };
 
 let root: Root;
@@ -95,20 +85,17 @@ const settle = async (rounds = 20) => {
 };
 const wait = (ms: number) => act(async () => { await new Promise((done) => setTimeout(done, ms)); });
 
-type Shown = { vault: FakeVault; pressed: string[]; setMedia: (call: Hex, patch: Partial<CallMedia>) => void; routed: (account: string, route: "direct" | "relayed") => void; signIn: ReturnType<typeof vi.fn> };
-const show = async (plugin: FakePlugin, path = "/", more: { vault?: FakeVault; ownTab?: boolean } = {}): Promise<Shown> => {
+type Shown = { pressed: string[]; setMedia: (call: Hex, patch: Partial<CallMedia>) => void; routed: (account: string, route: "direct" | "relayed") => void; signIn: ReturnType<typeof vi.fn>; refuses: { kind?: MediaRefusal } };
+const show = async (plugin: FakePlugin, path = "/", more: { ownTab?: boolean } = {}): Promise<Shown> => {
     const host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
     router = createMemoryRouter(routes, { initialEntries: [path] });
-    const vault = more.vault ?? new FakeVault();
-    const { rtc, pressed, set, routed } = fakeRtc(plugin);
+    const { rtc, pressed, set, routed, refuses } = fakeRtc(plugin);
     const signIn = vi.fn();
-    const stores = new Map<string, ReturnType<typeof vaultSeedStore>>();
-    const seeds = (user: string) => stores.get(user) ?? stores.set(user, vaultSeedStore(plugin, vault, user)).get(user)!;
-    await act(async () => root.render(<App plugin={plugin} rtc={rtc} router={router} seeds={seeds} ownTab={more.ownTab ?? false} onSignIn={signIn} onProceed={() => undefined} />));
+    await act(async () => root.render(<App plugin={plugin} rtc={rtc} router={router} ownTab={more.ownTab ?? false} onSignIn={signIn} onProceed={() => undefined} />));
     await settle();
-    return { vault, pressed, setMedia: set, routed, signIn };
+    return { pressed, setMedia: set, routed, signIn, refuses };
 };
 
 const text = (within: Element | null = document.body) => (within?.textContent ?? "").replace(/\s+/g, " ").trim();
@@ -161,7 +148,7 @@ const bubble = (id: Hex) => document.querySelector<HTMLElement>(`[data-testid="m
 const composer = () => find<HTMLTextAreaElement>("composer-text");
 const accountsIn = (within: Element | null) => Array.from(within?.querySelectorAll<HTMLElement>("[data-account]") ?? [], (el) => el.dataset.account);
 
-/** alice, with her keys, who knows bob ("Bobby"), carol and dave (who never opened Chat); erin is an account she does not know. */
+/** alice, with her keys, who knows bob ("Bobby"), carol and dave (who has not signed in yet); erin is an account she does not know. */
 const alice = () =>
     new FakePlugin("alice")
         .ready()
@@ -247,10 +234,19 @@ describe("the list", () => {
 // ----------------------------------------------------------- a conversation
 
 describe("a conversation", () => {
+    it("says what a message waits for in the note's own words when it waits for somebody to sign in, and after the state's word otherwise", async () => {
+        const plugin = talking();
+        plugin.say(1, "alice", "for later", NOON - 20, { state: "waiting", note: "Waiting for @bob to sign in. This waits on this device and is sent when they do." });
+        plugin.say(1, "alice", "by the channel", NOON - 10, { state: "waiting", note: "the direct channel is being made" });
+        await show(plugin, `/c/${hex16(1)}`);
+        const mine = bubbles().filter((b) => b.classList.contains("mine"));
+        expect(mine.slice(-2).map((b) => text(find("state", b)))).toEqual(["Waiting for @bob to sign in. This waits on this device and is sent when they do.", "Waiting: the direct channel is being made"]);
+    });
+
     it("marks it read when opened and draws the bubbles under their days, each with how far it got", async () => {
         const plugin = talking();
         const states = ["sending", "waiting", "sent", "delivered", "read", "failed"] as const;
-        states.forEach((state, i) => plugin.say(1, "alice", `mine ${state}`, NOON - 3000 + i, { state, note: state === "failed" ? "bob has no chat key" : "" }));
+        states.forEach((state, i) => plugin.say(1, "alice", `mine ${state}`, NOON - 3000 + i, { state, note: state === "failed" ? "bob did not sign in in 30 days, so this was never sent" : "" }));
         await show(plugin, `/c/${hex16(1)}`);
         expect(plugin.made("mark_read")).toContainEqual({ conv: hex16(1) });
         expect(plugin.made("messages")[0]).toEqual({ conv: hex16(1), page: { first: null, after: null, last: THREAD_PAGE, before: null } });
@@ -260,7 +256,7 @@ describe("a conversation", () => {
         expect(bubbles().map((b) => text(b.querySelector(".text")))).toEqual(["are you there?", "yes", "lunch?", "at one", ...states.map((s) => `mine ${s}`)]);
         const mine = bubbles().filter((b) => b.classList.contains("mine"));
         expect(mine.map((b) => b.dataset.state)).toEqual(["read", ...states]);
-        expect(mine.slice(1).map((b) => text(find("state", b)))).toEqual(["Sending", "Waiting", "Sent", "Delivered", "Read", "Not sent: bob has no chat key"]);
+        expect(mine.slice(1).map((b) => text(find("state", b)))).toEqual(["Sending", "Waiting", "Sent", "Delivered", "Read", "Not sent: bob did not sign in in 30 days, so this was never sent"]);
         // Somebody else's bubble says no state.
         expect(find("state", bubbles()[0])).toBeNull();
         expect(text(find("conv-title"))).toBe("Bobby");
@@ -311,10 +307,10 @@ describe("a conversation", () => {
         const plugin = talking();
         await show(plugin, `/c/${hex16(1)}`);
         const call = plugin.call.bind(plugin);
-        plugin.call = ((method: string, args: never) => (method === "send_text" ? Promise.reject(new Error("bob has no chat key.")) : call(method as "status", args))) as typeof plugin.call;
+        plugin.call = ((method: string, args: never) => (method === "send_text" ? Promise.reject(new Error("that is too large to send.")) : call(method as "status", args))) as typeof plugin.call;
         await type(composer(), "hello?");
         await press(find("send"));
-        expect(text(find("composer-error"))).toBe("bob has no chat key.");
+        expect(text(find("composer-error"))).toBe("that is too large to send.");
         expect(composer()!.value).toBe("hello?");
     });
 
@@ -477,15 +473,15 @@ describe("a conversation", () => {
         expect(find("typing")).toBeNull();
     });
 
-    it("draws the conversation's own lines: a group's changes, a missed call, changed safety info", async () => {
+    it("draws the conversation's own lines: a group's changes, a call, changed safety info", async () => {
         const plugin = alice().group(3, "Garden", ["alice", "bob", "carol"], "bob");
         plugin.say(3, "bob", "Garden", NOON - 9000, { kind: "group", note: "created" });
         plugin.say(3, "bob", "carol erin", NOON - 8000, { kind: "group", note: "added" });
         plugin.say(3, "bob", "erin", NOON - 7000, { kind: "group", note: "removed" });
         plugin.say(3, "carol", "", NOON - 6000, { kind: "group", note: "left" });
         plugin.say(3, "alice", "Allotment", NOON - 5000, { kind: "group", note: "renamed" });
-        plugin.say(3, "bob", "", NOON - 4000, { kind: "missed", note: "video" });
-        plugin.say(3, "alice", "", NOON - 3000, { kind: "missed", note: "" });
+        plugin.say(3, "bob", "video 0", NOON - 4000, { kind: "call", note: "missed" });
+        plugin.say(3, "alice", "voice 0", NOON - 3000, { kind: "call", note: "no-answer" });
         plugin.say(3, "carol", "", NOON - 2000, { kind: "safety" });
         await show(plugin, `/c/${hex16(3)}`);
         const lines = all("system-line");
@@ -495,7 +491,7 @@ describe("a conversation", () => {
             "@bob removed @erin",
             "@carol left the group",
             "You named the group “Allotment”",
-            "Missed video call from @bob",
+            "Missed video call",
             "No answer to your call",
             "The safety info of @carol changed",
         ]);
@@ -729,9 +725,9 @@ describe("a request", () => {
 
 describe("a new message", () => {
     const people = () => all("person").map((p) => p.dataset.person);
-    const person = (account: string) => document.querySelector<HTMLButtonElement>(`[data-testid="person"][data-person="${account}"]`);
+    const person = (account: string) => document.querySelector<HTMLElement>(`[data-testid="person"][data-person="${account}"]`);
 
-    it("offers the account itself first, then the people it knows with their names; one who never opened Chat can be written to", async () => {
+    it("offers the account itself first, then the people it knows with their names; one who has not signed in yet can be written to", async () => {
         const plugin = talking();
         await show(plugin, "/new");
         expect(plugin.made("people")).toContainEqual({ filter: "" });
@@ -739,8 +735,8 @@ describe("a new message", () => {
         expect(text(person("alice"))).toBe("Notes to self@aliceFor you alone, kept on this device");
         expect(text(person("bob"))).toBe("Bobby@bob");
         expect(text(person("carol"))).toBe("Carol Jones@carol");
-        expect(person("dave")!.disabled).toBe(false);
-        expect(text(person("dave"))).toBe("@davehas not opened Chat yet");
+        expect(person("dave")!.getAttribute("aria-disabled")).toBeNull();
+        expect(text(person("dave"))).toBe("@daveWaiting for @dave to sign in: until then nothing can be sealed to them. You can write now: the message waits on this device and is sent when they do.");
         expect(all("person").map((p) => p.dataset.state)).toEqual(["me", "ready", "ready", "no-key"]);
         expect(accountsIn(find("people"))).toEqual(["alice", "bob", "carol", "dave", "dave"]);
     });
@@ -755,14 +751,14 @@ describe("a new message", () => {
         expect(text(find("person-gone"))).toBe("No such account: nobody on this network has the account name “zed”. Check the spelling; an account name is typed exactly.");
         expect(find("people-none")).toBeNull();
         expect(find("person-waits")).toBeNull();
-        // 2. An account that exists and never opened Chat: what is true today, and what will happen.
+        // 2. An account that exists and has not signed in yet: what is true today, and what will happen.
         await type(filter(), "frank");
         expect(people()).toEqual(["frank"]);
         expect(find("person-gone")).toBeNull();
         expect(text(find("person-waits"))).toBe(
-            "@frank has not opened Chat yet, so there is no key to seal a message to. You can write now: the message waits on this device and is sent the first time they open Chat.",
+            "Waiting for @frank to sign in: until then nothing can be sealed to them. You can write now: the message waits on this device and is sent when they do.",
         );
-        expect(person("frank")!.disabled).toBe(false);
+        expect(person("frank")!.getAttribute("aria-disabled")).toBeNull();
         expect(text()).not.toContain("not an account");
         // 3. Ready: the account, and nothing said about it.
         await type(filter(), "erin");
@@ -776,7 +772,7 @@ describe("a new message", () => {
         expect(text(find("people-none"))).toBe('Nobody in your contacts matches "No Such!", and "No Such!" cannot be an account name.');
     });
 
-    it("writes to an account that never opened Chat: the message waits, and goes when they open it", async () => {
+    it("writes to an account that has not signed in yet: the message waits, and goes when they do", async () => {
         const plugin = talking();
         await show(plugin, "/new");
         await type(find<HTMLInputElement>("people-filter"), "frank");
@@ -787,7 +783,7 @@ describe("a new message", () => {
         await press(find("send"));
         const sent = bubbles().at(-1)!;
         expect(sent.dataset.state).toBe("waiting");
-        expect(text(find("state", sent))).toBe("Waiting: frank has not opened Chat yet. This waits on this device and is sent the first time they open Chat.");
+        expect(text(find("state", sent))).toBe("Waiting for @frank to sign in. This waits on this device and is sent when they do.");
         expect(find("retry", sent)).toBeNull();
         expect(find("waiting", document.querySelector(`[data-testid="conv-row"][data-conv="${conv}"]`)!)).toBeTruthy();
         await say(() => plugin.opens("frank"));
@@ -846,7 +842,7 @@ describe("a new message", () => {
 // ------------------------------------------------------------------ groups
 
 describe("a group", () => {
-    const person = (account: string) => document.querySelector<HTMLButtonElement>(`[data-testid="person"][data-person="${account}"]`);
+    const person = (account: string) => document.querySelector<HTMLElement>(`[data-testid="person"][data-person="${account}"]`);
     const members = () => all("member").map((m) => m.dataset.member);
 
     const formMembers = () => all("group-member").map((m) => m.dataset.member);
@@ -872,9 +868,12 @@ describe("a group", () => {
         await type(find<HTMLInputElement>("group-name"), "Book club");
         await press(person("bob"));
         await press(person("carol"));
-        // Nobody is put in a group before they have opened Chat, and the account itself is in it already.
-        expect(person("dave")!.disabled).toBe(true);
-        expect(text(person("dave"))).toBe("@davehas not opened Chat yet: can be added after they open Chat");
+        // Nobody is put in a group before they have signed in, and the account itself is in it already.
+        expect(person("dave")!.getAttribute("aria-disabled")).toBe("true");
+        expect(text(person("dave"))).toBe("@daveHas not signed in yet: can be added after they do");
+        // (What cannot be pressed does nothing when it is pressed.)
+        await press(person("dave"));
+        expect(formMembers()).toEqual(["alice", "bob", "carol"]);
         expect(find("person-waits")).toBeNull();
         expect(person("alice")).toBeNull();
         expect(formMembers()).toEqual(["alice", "bob", "carol"]);
@@ -890,7 +889,7 @@ describe("a group", () => {
         expect(plugin.made("create_group")).toEqual([{ name: "Book club", members: ["carol", "bob"], picture: null }]);
         expect(find("info")).toBeTruthy();
         expect(members()).toEqual(["alice", "carol", "bob"]);
-        expect(text(document.querySelector('[data-member="alice"]'))).toContain("you · admin");
+        expect(text(document.querySelector('[data-member="alice"]'))).toBe("@aliceYouAdmin");
         expect(find<HTMLInputElement>("group-name")!.value).toBe("Book club");
     });
 
@@ -919,8 +918,11 @@ describe("a group", () => {
         // Add people: from the conversation's own line, with what the added will and will not see.
         await press(find("alone-add"));
         await press(find("members-add"));
-        expect(text(find("members-add-note"))).toBe("31 more can join (32 at most). People you add see what is written after they join, not what was written before.");
-        expect(person("dave")!.disabled).toBe(true);
+        expect(text(find("members-add-note"))).toBe("31 more can join. They see what is written after they join, not before.");
+        expect(person("dave")!.getAttribute("aria-disabled")).toBe("true");
+        // ONE primary button, which waits for somebody to be chosen; who is chosen is a chip with its way out.
+        expect(find<HTMLButtonElement>("members-add-done")!.disabled).toBe(true);
+        expect(find("people-chosen")).toBeNull();
         await press(person("bob"));
         await press(find("members-add-done"));
         expect(plugin.made("add_members")).toEqual([{ conv: plugin.convs.at(-1)!.conv, members: ["bob"] }]);
@@ -955,7 +957,7 @@ describe("a group", () => {
         // The round one is the button; the words say what becomes of what is picked. Nothing to remove yet.
         expect(labelled("Choose a picture for the group")).toBe(find("picture-pick"));
         expect(find<HTMLInputElement>("picture-input")!.accept).toBe("image/*");
-        expect(text(find("picture-cap"))).toBe("Made small on this device: a 128 px square, up to 8 KB, sealed to the members like a message.");
+        expect(text(find("picture-cap"))).toBe("Made small on this device (128 px, up to 8 KB) and sealed like a message.");
         expect(find("picture-preview")).toBeNull();
         expect(find("picture-remove")).toBeNull();
         // A file that is no picture: said, and nothing is taken.
@@ -1042,7 +1044,9 @@ describe("a group", () => {
         expect(members()).toEqual(["alice", "bob"]);
         // Add: the people who are not members.
         await press(find("members-add"));
-        expect(all("person").map((p) => p.dataset.person)).toEqual(["carol", "dave"]);
+        // Who is in already is shown as that, and cannot be pressed.
+        expect(all("person").map((p) => [p.dataset.person, p.dataset.state, p.getAttribute("aria-disabled")])).toEqual([["bob", "in", "true"], ["carol", "ready", null], ["dave", "no-key", "true"]]);
+        expect(text(person("bob"))).toBe("Bobby@bobAlready in this group");
         await press(person("carol"));
         await press(find("members-add-done"));
         expect(plugin.made("add_members")).toEqual([{ conv: hex16(3), members: ["carol"] }]);
@@ -1064,7 +1068,7 @@ describe("a group", () => {
         await show(plugin, `/c/${hex16(3)}/info`);
         expect(members()).toEqual(["bob", "alice", "carol"]);
         expect(all("member-remove")).toEqual([]);
-        expect(text(document.querySelector('[data-member="bob"]'))).toContain("admin");
+        expect(text(document.querySelector('[data-member="bob"]'))).toBe("Bobby@bobAdmin");
         expect(find("members-add")).toBeTruthy();
         await press(find("group-leave"));
         expect(plugin.made("leave_group")).toEqual([]);
@@ -1087,19 +1091,43 @@ describe("a group", () => {
 // ------------------------------------------------------------------- calls
 
 describe("a call", () => {
-    const ring = (more: Partial<CallLine> = {}): CallLine => ({ call: hex16(0xc1), conv: hex16(1), from: "bob", video: true, state: "ringing-in", reason: "", verified: false, peers: [{ account: "bob", cid: "c1", verified: false }], ...more });
+    const CALL = hex16(0xc1);
+    const bobLeg = (more: Partial<CallLine["peers"][number]> = {}) => ({ account: "bob", device: hex16(0xd1), leg: "l1", state: "connecting" as const, verified: false, audio: true, video: true, ...more });
+    const ring = (more: Partial<CallLine> = {}): CallLine => ({
+        call: CALL,
+        conv: hex16(1),
+        group: false,
+        from: "bob",
+        outgoing: false,
+        video: true,
+        state: "ringing-in",
+        reason: "",
+        verified: false,
+        at_ms: NOON,
+        active_ms: 0,
+        audio: true,
+        camera: true,
+        peers: [bobLeg({ state: "ringing" })],
+        ...more,
+    });
+    const tell = (plugin: FakePlugin, more: Partial<CallLine> = {}) => say(() => plugin.emit("call", { info: ring(more) }));
+    const stream = () => new MediaStream();
 
-    it("is started by the buttons of the conversation, through the carriers' module", async () => {
+    it("is started by the buttons of the conversation, through the carriers' module, and is its own screen with the controls named", async () => {
         const plugin = talking();
         const { pressed } = await show(plugin, `/c/${hex16(1)}`);
         await press(find("call-audio"));
         expect(pressed).toContain("start audio");
         expect(plugin.made("call_start")).toEqual([{ conv: hex16(1), video: false }]);
-        expect(find("call")!.dataset.state).toBe("ringing-out");
-        expect(text(find("call"))).toContain("Calling…");
-        await press(find("call-video"));
-        expect(plugin.made("call_start")[1]).toEqual({ conv: hex16(1), video: true });
-        expect(all("call")).toHaveLength(2);
+        const screen = find("call")!;
+        expect(screen.dataset.state).toBe("ringing-out");
+        expect(text(find("call-said"))).toBe("Calling…");
+        expect(accountsIn(find("call")!.querySelector(".call-title"))).toEqual(["bob"]);
+        expect(Array.from(screen.querySelectorAll(".call-word"), (w) => w.textContent)).toEqual(["Mute", "Camera on", "Cancel"]);
+        // (One call at a time: the buttons wait.)
+        expect(find<HTMLButtonElement>("call-video")!.disabled).toBe(true);
+        // It is drawn over the conversation's pane, and nowhere in a bar of the dock's.
+        expect(screen.parentElement!.className).toBe("call-over");
     });
 
     it("says the plugin's words when a call cannot be started, and goes on when typing cannot be told", async () => {
@@ -1115,63 +1143,247 @@ describe("a call", () => {
         expect(find("composer-error")).toBeNull();
     });
 
-    it("rings with Accept and Decline, then shows Mute, Camera and Hang up, pressed on the module", async () => {
+    it.each([
+        ["blocked", true, "Chat may not use the microphone and the camera here", "In Home, open Settings and turn Chat on under “May use the camera and microphone”"],
+        ["denied", false, "The browser did not let Chat use the microphone", "site settings"],
+        ["none", false, "No microphone was found", "Connect one"],
+        ["in-use", true, "Chat could not read the microphone and the camera", "Another app may be using it"],
+        ["unsupported", true, "This browser cannot make calls here", "WebRTC"],
+        ["no-relay", false, "This call cannot connect", "Relay only is on in Settings and there is no relay server: this call cannot connect."],
+    ] as const)("where the microphone or the camera cannot be had (%s) says so on a typed screen, with how to allow it, and starts no call", async (kind, video, title, how) => {
         const plugin = talking();
-        const { pressed } = await show(plugin);
-        await say(() => plugin.emit("call", ring()));
-        const bar = () => find("call")!;
-        expect(text(bar())).toContain("Incoming video call");
-        expect(accountsIn(bar())).toEqual(["bob"]);
-        expect(pressed).toContain(`attach ${hex16(0xc1)}`);
-        expect(button("Hang up", bar())).toBeUndefined();
-        await press(button("Accept", bar()));
-        expect(pressed).toContain(`accept ${hex16(0xc1)}`);
-        await say(() => plugin.emit("call", ring({ state: "active" })));
-        expect(all("call")).toHaveLength(1);
-        expect(button("Accept", bar())).toBeUndefined();
-        await press(button("Mute", bar()));
-        expect(pressed).toContain("muted true");
-        expect(button("Unmute", bar())).toBeTruthy();
-        await press(button("Camera on", bar()));
-        expect(pressed).toContain("camera true");
-        expect(button("Camera off", bar())).toBeTruthy();
-        await press(button("Hang up", bar()));
-        expect(pressed).toContain(`hangup ${hex16(0xc1)}`);
-        await say(() => plugin.emit("call", ring({ state: "ended", reason: "you hung up" })));
-        expect(text(bar())).toContain("Call ended");
-        expect(text(bar())).toContain("you hung up");
-        await press(labelled("Dismiss", bar()));
+        const { refuses, pressed } = await show(plugin, `/c/${hex16(1)}`);
+        refuses.kind = kind;
+        await press(find(video ? "call-video" : "call-audio"));
+        const screen = find("media-refused")!;
+        expect(screen.dataset.kind).toBe(kind);
+        expect(text(screen.querySelector("h2"))).toBe(title);
+        expect(text(screen)).toContain(how);
+        expect(text(screen)).toContain("No call was started, and nothing was sent.");
+        // NO HALF-STARTED CALL: the plugin was told nothing, and no call is drawn.
+        expect(plugin.made("call_start")).toEqual([]);
+        expect(pressed).toEqual([]);
         expect(find("call")).toBeNull();
+        expect(find("conversation-error")).toBeNull();
+        await press(find("media-refused-ok"));
+        expect(find("media-refused")).toBeNull();
     });
 
-    it("declines a call that rings, and a voice call has no camera button", async () => {
+    it("a call that rings stays ringing when the microphone is refused at Accept", async () => {
+        const plugin = talking();
+        const { refuses, pressed } = await show(plugin);
+        await tell(plugin);
+        refuses.kind = "denied";
+        await press(find("call-accept"));
+        expect(find("media-refused")!.dataset.kind).toBe("denied");
+        expect(find("call-incoming")).toBeTruthy();
+        expect(pressed).toEqual([]);
+    });
+
+    it("rings as a sheet with who calls, Accept, Audio only and Decline; then the call's screen with Mute, Camera and End, pressed on the module", async () => {
         const plugin = talking();
         const { pressed } = await show(plugin);
-        await say(() => plugin.emit("call", ring({ video: false })));
-        expect(text(find("call"))).toContain("Incoming call");
-        await press(button("Decline", find("call")!));
-        expect(pressed).toContain(`decline ${hex16(0xc1)}`);
-        await say(() => plugin.emit("call", ring({ video: false, state: "active" })));
-        expect(button("Camera on", find("call")!)).toBeUndefined();
-        expect(button("Mute", find("call")!)).toBeTruthy();
+        await tell(plugin);
+        const sheet = find("call-incoming")!;
+        expect(sheet.getAttribute("role")).toBe("alertdialog");
+        expect(text(sheet)).toContain("Incoming video call");
+        expect(accountsIn(sheet)).toEqual(["bob"]);
+        expect(Array.from(sheet.querySelectorAll(".call-word"), (w) => w.textContent)).toEqual(["Decline", "Audio only", "Accept"]);
+        expect(find("call")).toBeNull();
+        await press(find("call-accept"));
+        expect(pressed).toContain(`accept ${CALL} video`);
+        await tell(plugin, { state: "connecting", peers: [bobLeg()] });
+        expect(find("call-incoming")).toBeNull();
+        expect(text(find("call-said"))).toBe("Connecting…");
+        await tell(plugin, { state: "active", active_ms: NOON - 192_000, verified: true, peers: [bobLeg({ state: "active", verified: true })] });
+        expect(all("call")).toHaveLength(1);
+        expect(text(find("call-said"))).toBe("3:12");
+        await press(find("call-mute"));
+        expect(pressed).toContain("muted true");
+        expect(find("call-mute")!.getAttribute("aria-label")).toBe("Unmute");
+        expect(find("call-mute")!.getAttribute("aria-pressed")).toBe("true");
+        await press(find("call-camera"));
+        expect(pressed).toContain("camera true");
+        expect(find("call-camera")!.getAttribute("aria-label")).toBe("Camera off");
+        await press(find("call-end"));
+        expect(pressed).toContain(`hangup ${CALL}`);
+        await tell(plugin, { state: "ended", reason: "" });
+        expect(find("call")).toBeNull();
+        expect(text(find("call-ended"))).toBe("Call ended");
+        await press(labelled("Dismiss", find("call-ended")!));
+        expect(find("call-ended")).toBeNull();
+    });
+
+    it("accepts a video call with the microphone only, and declines", async () => {
+        const plugin = talking();
+        const { pressed } = await show(plugin);
+        await tell(plugin);
+        await press(find("call-accept-audio"));
+        expect(pressed).toContain(`accept ${CALL} audio`);
+        await tell(plugin, { video: false });
+        expect(text(find("call-incoming"))).toContain("Incoming call");
+        expect(find("call-accept-audio")).toBeNull();
+        await press(find("call-decline"));
+        expect(pressed).toContain(`decline ${CALL}`);
+    });
+
+    it.each([
+        ["answered-elsewhere", "Answered on another device"],
+        ["declined-elsewhere", "Declined on another device"],
+        ["missed", "Missed call from @bob"],
+        ["declined", "Declined"],
+        ["busy", "Busy: they are in another call"],
+        ["no-answer", "No answer"],
+        ["cancelled", "Call cancelled"],
+        ["unverified", "Call ended: the connection was not between the keys the accounts signed. Nothing was sent or played."],
+    ])("says how a call ended (%s)", async (reason, said) => {
+        const plugin = talking();
+        await show(plugin);
+        await tell(plugin);
+        await tell(plugin, { state: "ended", reason });
+        expect(find("call-incoming")).toBeNull();
+        expect(find("call-ended")!.dataset.reason).toBe(reason);
+        expect(text(find("call-ended"))).toBe(said);
     });
 
     it("says verified only from the plugin's flag, and direct or relayed only from the module", async () => {
         const plugin = talking();
         const { setMedia } = await show(plugin);
-        await say(() => plugin.emit("call", ring({ state: "active" })));
+        await tell(plugin, { state: "active", active_ms: NOON });
         expect(find("call-verified")).toBeNull();
         expect(find("call-route")).toBeNull();
         // The module knowing the route says nothing about who is at the other end.
-        await say(() => setMedia(hex16(0xc1), { route: "direct" }));
-        expect(text(find("call-route"))).toBe("direct");
+        await say(() => setMedia(CALL, { route: "direct" }));
+        expect(text(find("call-route"))).toBe("Direct");
         expect(find("call-verified")).toBeNull();
-        await say(() => plugin.emit("call", ring({ state: "active", verified: true })));
+        await tell(plugin, { state: "active", active_ms: NOON, verified: true });
         expect(text(find("call-verified"))).toBe("verified");
-        await say(() => setMedia(hex16(0xc1), { route: "relayed" }));
-        expect(text(find("call-route"))).toBe("relayed");
-        await say(() => plugin.emit("call", ring({ state: "active", verified: false })));
+        await say(() => setMedia(CALL, { route: "relayed" }));
+        expect(text(find("call-route"))).toBe("Via a relay");
+        await say(() => setMedia(CALL, { relayFrom: "host" }));
+        expect(text(find("call-route"))).toBe("Via your host's relay");
+        await say(() => setMedia(CALL, { relayFrom: "own" }));
+        expect(text(find("call-route"))).toBe("Via your own relay server");
+        // No relay at all is said in plain words only where the module says the host failed and there is none.
+        expect(find("call-no-relay")).toBeNull();
+        await say(() => setMedia(CALL, { relay: "host-unreachable" }));
+        expect(text(find("call-no-relay"))).toBe("No relay available: this call works only where the two devices can reach each other directly, such as on the same network.");
+        await tell(plugin, { state: "active", active_ms: NOON, verified: false });
         expect(find("call-verified")).toBeNull();
+    });
+
+    it("shows a picture only of a verified connection that sends one, plays the sound apart from the screen, and this device's camera small", async () => {
+        const plugin = talking();
+        const { setMedia } = await show(plugin);
+        const theirs = stream();
+        await tell(plugin, { state: "connecting", peers: [bobLeg()] });
+        expect(find("call-tile")!.dataset.picture).toBe("0");
+        expect(find("call-remote")).toBeNull();
+        expect(find("call-sound")).toBeNull();
+        expect(find("call-self")).toBeNull();
+        // (The module hands a stream over only for a verified connection: the screen draws what it is handed.)
+        await say(() => setMedia(CALL, { remote: [{ leg: "l1", account: "bob", stream: theirs }], self: stream(), camera: true }));
+        await tell(plugin, { state: "active", active_ms: NOON, verified: true, peers: [bobLeg({ state: "active", verified: true })] });
+        expect(find("call-tile")!.dataset.picture).toBe("1");
+        expect((find("call-remote") as HTMLVideoElement).srcObject).toBe(theirs);
+        expect((find("call-remote") as HTMLVideoElement).muted).toBe(true);
+        expect(find("call-sound")!.tagName).toBe("AUDIO");
+        expect((find("call-sound") as HTMLAudioElement).srcObject).toBe(theirs);
+        expect(find("call-self")).toBeTruthy();
+        // Their camera off: the face again, the sound still.
+        await tell(plugin, { state: "active", active_ms: NOON, verified: true, peers: [bobLeg({ state: "active", verified: true, video: false, audio: false })] });
+        expect(find("call-tile")!.dataset.picture).toBe("0");
+        expect(labelled("muted", find("call-tile")!)).toBeTruthy();
+        expect(find("call-sound")).toBeTruthy();
+    });
+
+    it("offers to flip the camera only with more than one, and where the sound goes only where the browser lets a page choose", async () => {
+        const plugin = talking();
+        const { setMedia, pressed } = await show(plugin);
+        await tell(plugin, { state: "active", active_ms: NOON, verified: true, peers: [bobLeg({ state: "active", verified: true })] });
+        expect(find("call-flip")).toBeNull();
+        expect(find("call-output")).toBeNull();
+        expect(text(find("call-no-output"))).toContain("This browser does not let a page choose between speaker and earpiece");
+        await say(() => setMedia(CALL, { camera: true, cameras: 1 }));
+        expect(find("call-flip")).toBeNull();
+        await say(() => setMedia(CALL, { cameras: 2, outputs: [{ id: "a", label: "Speaker" }, { id: "b", label: "Headset" }], output: "a" }));
+        expect(find("call-no-output")).toBeNull();
+        await press(find("call-flip"));
+        expect(pressed).toContain("flip");
+        expect(find("call-output")!.getAttribute("aria-label")).toBe("Speaker");
+        await press(find("call-output"));
+        expect(pressed).toContain("output b");
+        expect(find("call-output")!.getAttribute("aria-label")).toBe("Headset");
+    });
+
+    it("becomes a bar that leads back when another conversation is looked at, and the sound goes on", async () => {
+        const plugin = talking();
+        const { setMedia, pressed } = await show(plugin, `/c/${hex16(1)}`);
+        await say(() => setMedia(CALL, { remote: [{ leg: "l1", account: "bob", stream: stream() }] }));
+        await tell(plugin, { state: "active", active_ms: NOON - 7000, verified: true, peers: [bobLeg({ state: "active", verified: true })] });
+        expect(find("call")).toBeTruthy();
+        expect(find("call-mini")).toBeNull();
+        const sound = find("call-sound");
+        await say(() => router.navigate(`/c/${hex16(2)}`));
+        expect(find("call")).toBeNull();
+        const bar = find("call-mini")!;
+        expect(text(bar)).toContain("@bob");
+        expect(text(find("call-said"))).toBe("0:07");
+        expect(find("call-verified")).toBeTruthy();
+        // (The same element plays: it was not made again.)
+        expect(find("call-sound")).toBe(sound);
+        await press(find("call-mute"));
+        expect(pressed).toContain("muted true");
+        await press(find("call-show"));
+        expect(find("call")).toBeTruthy();
+        expect(find("call-mini")).toBeNull();
+        await press(find("call-hide"));
+        expect(find("call-mini")).toBeTruthy();
+        await press(find("call-end"));
+        expect(pressed).toContain(`hangup ${CALL}`);
+    });
+
+    it("draws everybody of a group call, says a group is too large for one, and offers to join one that is on", async () => {
+        const plugin = talking().group(4, "Choir", ["alice", "bob", "carol", "dave", "erin"]);
+        const { pressed } = await show(plugin, `/c/${hex16(4)}`);
+        await press(find("call-audio"));
+        expect(text(find("conversation-error"))).toBe("Group calls are limited to 4 people, and this group has 5.");
+        expect(pressed).toEqual([]);
+        plugin.callOn.add(hex16(3));
+        await say(() => router.navigate(`/c/${hex16(3)}`));
+        expect(text(find("call-on"))).toContain("A call is on in this group.");
+        await press(find("call-join"));
+        expect(plugin.made("call_start")).toEqual([{ conv: hex16(3), video: false }]);
+        const two = [bobLeg({ state: "active", verified: true }), { ...bobLeg(), account: "carol", leg: "l2" }];
+        await say(() => plugin.emit("call", { info: ring({ call: plugin.made("call_start").length ? hex16(0xca12) : CALL, conv: hex16(3), group: true, outgoing: true, from: "alice", state: "active", active_ms: NOON, peers: two }) }));
+        expect(all("call-tile").map((t) => t.dataset.account)).toEqual(["bob", "carol"]);
+        expect(find("call")!.dataset.parties).toBe("3");
+        expect(text(find("call")!.querySelector(".call-title b"))).toBe("Garden");
+        expect(Array.from(find("call")!.querySelectorAll(".call-word"), (w) => w.textContent).at(-1)).toBe("Leave");
+        expect(find("call-on")).toBeNull();
+    });
+
+    it("writes a call's line in the conversation: how long, missed, declined, no answer", async () => {
+        const plugin = talking();
+        plugin.say(1, "alice", "video 192", NOON - 900, { kind: "call", note: "answered" });
+        plugin.say(1, "bob", "voice 45", NOON - 800, { kind: "call", note: "answered" });
+        plugin.say(1, "bob", "voice 0", NOON - 700, { kind: "call", note: "missed" });
+        plugin.say(1, "bob", "voice 0", NOON - 600, { kind: "call", note: "declined" });
+        plugin.say(1, "alice", "video 0", NOON - 500, { kind: "call", note: "no-answer" });
+        plugin.say(1, "alice", "voice 0", NOON - 400, { kind: "call", note: "cancelled" });
+        plugin.say(1, "alice", "voice 0", NOON - 300, { kind: "call", note: "busy" });
+        await show(plugin, `/c/${hex16(1)}`);
+        expect(all("call-line").map((l) => [l.dataset.outcome, text(l)])).toEqual([
+            ["answered", "Video call, 3 min 12 s"],
+            ["answered", "Call, 45 s"],
+            ["missed", "Missed call"],
+            ["declined", "Declined call"],
+            ["no-answer", "No answer to your video call"],
+            ["cancelled", "Cancelled call"],
+            ["busy", "Busy: your call was not taken"],
+        ]);
+        // (Each with its time.)
+        expect(all("call-line").every((l) => /\d\d:\d\d$/.test(text(l.closest("[data-testid=system-line]"))))).toBe(true);
     });
 });
 
@@ -1244,180 +1456,99 @@ describe("the layout", () => {
     });
 });
 
-// ---------------------------------------------------------- the chat key
+// ------------------------------------------------- the account's keys
 
-describe("the account's chat key", () => {
-    it("is made, saved sealed to the account's file, handed to the plugin and published, the first time", async () => {
+/** What the page asked the plugin about keys: only ever `open`. */
+const KEY_METHODS = ["open", "unlock", "publish_keys", "make_seed_needed", "settings_read", "settings_write"];
+const keyCalls = (plugin: FakePlugin) => plugin.calls.map((c) => c.method as string).filter((m) => KEY_METHODS.includes(m));
+
+/** Chat is open: no screen stands in front, and the list's page is drawn. */
+const open = () => document.querySelector('[data-testid^="gate-"]') === null && document.querySelector(".gate") === null && text() !== "";
+
+describe("the account's keys", () => {
+    it("THE FIRST RUN ASKS NOTHING ABOUT KEYS: Chat opens, with one call and no screen in between", async () => {
+        const plugin = new FakePlugin("alice").ready().contact("bob");
+        await show(plugin);
+        expect(document.querySelector('[data-testid^="gate-"]')).toBeNull();
+        expect(open()).toBe(true);
+        // (Once, and once more when the plugin says its status changed: the second finds Chat open and asks nobody.)
+        expect(keyCalls(plugin)).toEqual(["open", "open"]);
+        // Nothing of a key is anywhere on the page or kept by it.
+        expect(text()).not.toMatch(/seed|publish|your chat key|unlock/i);
+        expect(JSON.stringify({ ...localStorage })).not.toMatch(/seed|key/i);
+    });
+
+    it("an account whose key roots are not on the network yet is told to wait, and Chat opens by itself when they are", async () => {
         const plugin = new FakePlugin("alice").contact("bob");
-        const { vault } = await show(plugin);
-        const unlocked = plugin.made("unlock");
-        expect(unlocked).toHaveLength(1);
-        const seed = unlocked[0].seed as string;
-        expect(seed).toMatch(/^[0-9a-f]{64}$/);
-        expect(seed).not.toBe("00".repeat(32));
-        // The file: what the vault sealed, of a document that holds the seed. Written BEFORE the plugin was given it.
-        expect(vault.sealed).toBe(1);
-        expect(plugin.file!.startsWith("5e")).toBe(true);
-        const document_ = JSON.parse(new TextDecoder().decode(Uint8Array.from(plugin.file!.slice(2).match(/../g)!, (h) => parseInt(h, 16))));
-        expect(document_.values).toEqual({ seed });
-        const order = plugin.calls.map((c) => c.method).filter((m) => ["settings_read", "make_seed_needed", "settings_write", "unlock", "publish_keys"].includes(m));
-        expect(order).toEqual(["settings_read", "make_seed_needed", "settings_write", "unlock", "publish_keys"]);
-        expect(plugin.chainSeed).toBe(seed);
-        expect(find("list")).toBeTruthy();
-        // Nothing of it is kept in the browser's own stores.
-        expect(JSON.stringify({ ...localStorage })).not.toContain(seed);
-        expect(localStorage.length).toBe(0);
-        expect(sessionStorage.length).toBe(0);
-    });
-
-    it("is opened from the file on another device, and nothing is published again", async () => {
-        const first = new FakePlugin("alice");
-        await show(first);
-        const seed = first.made("unlock")[0].seed as string;
-        await act(async () => root.unmount());
-        // Another device: the same file and chain, a plugin that has no seed yet.
-        const second = new FakePlugin("alice");
-        second.file = first.file;
-        second.chainSeed = first.chainSeed;
-        second.keyVersion = first.keyVersion;
-        const { vault } = await show(second);
-        expect(second.made("unlock")).toEqual([{ seed }]);
-        expect(second.made("publish_keys")).toEqual([]);
-        expect(second.made("settings_write")).toEqual([]);
-        expect(vault.opened).toBe(1);
-        expect(find("list")).toBeTruthy();
-    });
-
-    it("asks nothing of the vault when the plugin already has the key (a reload)", async () => {
-        const plugin = alice();
-        const { vault } = await show(plugin);
-        expect(plugin.made("unlock")).toEqual([]);
-        expect(plugin.made("settings_read")).toEqual([]);
-        expect(vault.opened + vault.sealed).toBe(0);
-        expect(find("list")).toBeTruthy();
-    });
-
-    it("says so when the vault is locked, makes no key, and goes on when it is unlocked", async () => {
-        const first = new FakePlugin("alice");
-        await show(first);
-        await act(async () => root.unmount());
-        const plugin = new FakePlugin("alice");
-        plugin.file = first.file;
-        plugin.chainSeed = first.chainSeed;
-        plugin.keyVersion = 1;
-        const vault = new FakeVault();
-        vault.locked = true;
-        await show(plugin, "/", { vault });
-        expect(text(find("gate-locked"))).toContain("Unlock your vault to read your messages");
-        expect(accountsIn(find("gate-locked"))).toEqual(["alice"]);
-        expect(plugin.made("unlock")).toEqual([]);
-        expect(plugin.made("settings_write")).toEqual([]);
-        expect(find("list")).toBeNull();
-        vault.locked = false;
-        await press(button("Try again"));
-        expect(plugin.made("unlock")).toHaveLength(1);
-        expect(find("list")).toBeTruthy();
-    });
-
-    it("in the dock, where Files' question was put off, says what Files asks and asks again on the one press", async () => {
-        // (In the dock the dock shows Files' question over this page and the call waits; "Not now" ends it with the
-        // refusal and no hop: there is no page to go to.)
-        const plugin = new FakePlugin("alice");
-        const call = plugin.call.bind(plugin);
-        let allowed = false;
-        let asked = 0;
-        plugin.call = ((method: string, args: never) =>
-            method === "settings_write" && !allowed
-                ? (++asked, Promise.reject(new Error("needs-user: ipfs grant-chat: whether chat may keep files for you is yours to decide, in Files")))
-                : call(method as "status", args)) as typeof plugin.call;
         await show(plugin);
-        expect(text(find("gate-grant"))).toContain("whether chat may keep files for you is yours to decide, in Files");
-        expect(text(find("gate-grant"))).not.toContain("needs-user");
-        expect(Array.from(find("gate-grant")!.querySelectorAll("button")).map((b) => text(b))).toEqual(["Ask me again"]);
-        expect(plugin.made("unlock")).toEqual([]);
-        // Nothing but the person's press asks again: a `status` event of the plugin's would put Files' question
-        // back over the page the moment they said "Not now" (seen on the scratch chain).
-        expect(asked).toBe(1);
-        await act(async () => plugin.emit("status", {}));
+        expect(text(find("gate-pending"))).toContain("Getting your account ready");
+        // Nothing to press: no button is offered.
+        expect(find("gate-pending")!.querySelectorAll("button")).toHaveLength(0);
+        plugin.ready();
+        await wait(PENDING_MS + 200);
         await settle();
-        expect(asked).toBe(1);
-        expect(find("gate-grant")).toBeTruthy();
-        allowed = true;
-        await press(button("Ask me again"));
-        expect(plugin.made("unlock")).toHaveLength(1);
-        expect(find("list")).toBeTruthy();
+        expect(find("gate-pending")).toBeNull();
+        expect(open()).toBe(true);
+        expect(keyCalls(plugin).every((m) => m === "open")).toBe(true);
     });
 
-    it("makes no key when the vault is locked and there is no file yet: a key that cannot be saved is not used", async () => {
-        const plugin = new FakePlugin("alice");
-        const vault = new FakeVault();
-        vault.locked = true;
-        await show(plugin, "/", { vault });
+    it("says so when the vault is locked, and goes on when it is unlocked", async () => {
+        const plugin = new FakePlugin("alice").contact("bob").keysBecome("locked");
+        await show(plugin);
+        expect(text(find("gate-locked"))).toContain("Unlock your vault to read your messages");
+        expect(text(find("gate-locked"))).toContain("@alice");
+        expect(open()).toBe(false);
+        plugin.ready();
+        await press(button("Try again"));
+        expect(find("gate-locked")).toBeNull();
+        expect(open()).toBe(true);
+    });
+
+    it("a vault that locks while Chat is open closes it: the screen says so, and what was shown is gone", async () => {
+        const plugin = talking();
+        await show(plugin);
+        expect(rowsOf().length).toBeGreaterThan(0);
+        await say(() => plugin.keysBecome("locked"));
         expect(find("gate-locked")).toBeTruthy();
-        expect(plugin.made("unlock")).toEqual([]);
-        expect(plugin.made("publish_keys")).toEqual([]);
-        expect(plugin.file).toBeNull();
+        expect(rowsOf()).toEqual([]);
+        plugin.ready();
+        await press(button("Try again"));
+        expect(rowsOf().length).toBeGreaterThan(0);
     });
 
-    it("says so when the chain has another key than this device's, and publishes only on the one press", async () => {
-        // This device's file holds one seed; the chain has the keys of another.
-        const first = new FakePlugin("alice");
-        await show(first);
-        await act(async () => root.unmount());
-        const plugin = new FakePlugin("alice");
-        plugin.file = first.file;
-        plugin.chainSeed = "ee".repeat(32);
-        plugin.keyVersion = 4;
+    it("says so when this device signed in with another passkey than the account's: nothing is offered that would change the account", async () => {
+        const plugin = new FakePlugin("alice").contact("bob").keysBecome("other-passkey");
         await show(plugin);
-        expect(text(find("gate-mismatch"))).toContain("This device's chat key is not the one published for your account");
-        expect(plugin.made("publish_keys")).toEqual([]);
-        // The file was read again, once, before saying so.
-        expect(plugin.made("settings_read")).toHaveLength(2);
-        expect(find("list")).toBeNull();
-        const only = Array.from(find("gate-mismatch")!.querySelectorAll("button"));
-        expect(only).toHaveLength(1);
-        expect(text(only[0])).toBe("Publish this device's key as @alice");
-        await press(only[0]);
-        expect(plugin.made("publish_keys")).toEqual([{}]);
-        expect(plugin.chainSeed).toBe(first.chainSeed);
-        expect(find("list")).toBeTruthy();
+        const screen = find("gate-other-passkey")!;
+        expect(text(screen)).toContain("This device used a different passkey");
+        expect(text(screen)).toContain("Nothing is changed on the network from here");
+        // One button, and it only asks again.
+        expect(Array.from(screen.querySelectorAll("button")).map((b) => text(b))).toEqual(["Try again"]);
+        await press(button("Try again"));
+        expect(find("gate-other-passkey")).toBeTruthy();
+        expect(keyCalls(plugin)).toEqual(["open", "open"]);
     });
 
-    it("makes no key when the chain has one and the files have none, until the one press", async () => {
-        const plugin = new FakePlugin("alice");
-        plugin.chainSeed = "ee".repeat(32);
-        plugin.keyVersion = 2;
-        const { vault } = await show(plugin);
-        expect(text(find("gate-lost"))).toContain("Your account's chat key is not in your files");
-        expect(plugin.made("unlock")).toEqual([]);
-        expect(plugin.made("settings_write")).toEqual([]);
-        expect(vault.sealed).toBe(0);
-        const only = Array.from(find("gate-lost")!.querySelectorAll("button"));
-        expect(only).toHaveLength(1);
-        expect(text(only[0])).toBe("Make a new key and publish it as @alice");
-        await press(only[0]);
-        expect(plugin.made("settings_write")).toHaveLength(1);
-        expect(plugin.made("unlock")).toHaveLength(1);
-        expect(plugin.made("publish_keys")).toEqual([{}]);
-        expect(plugin.chainSeed).toBe(plugin.made("unlock")[0].seed);
-        expect(plugin.keyVersion).toBe(3);
-        expect(find("list")).toBeTruthy();
-    });
-
-    it("takes the seed that won when another device's key landed first", async () => {
-        // The plugin holds a seed this device made; meanwhile another device wrote the file and published.
-        const plugin = new FakePlugin("alice");
-        plugin.seed = "aa".repeat(32);
-        const other = new FakePlugin("alice");
-        await show(other);
+    it("says so when the browser keeps the vault apart from this page, and where to open Chat instead on a page of its own", async () => {
+        const plugin = new FakePlugin("alice").contact("bob").keysBecome("apart");
+        await show(plugin, "/", { ownTab: true });
+        expect(text(find("gate-apart"))).toContain("This browser keeps your vault apart from this page");
+        expect(text(find("gate-apart"))).toContain("Open Chat from the network's home page");
         await act(async () => root.unmount());
-        plugin.file = other.file;
-        plugin.chainSeed = other.chainSeed;
-        plugin.keyVersion = 1;
         await show(plugin);
-        expect(plugin.made("unlock")).toEqual([{ seed: other.chainSeed }]);
-        expect(plugin.made("publish_keys")).toEqual([]);
-        expect(find("list")).toBeTruthy();
+        expect(text(find("gate-apart"))).not.toContain("Open Chat from the network's home page");
+    });
+
+    it("says what went wrong when the plugin refuses, with the way to try again", async () => {
+        const plugin = new FakePlugin("alice").ready().contact("bob");
+        const call = plugin.call.bind(plugin);
+        let fail = true;
+        plugin.call = ((method: string, args: never) => (method === "open" && fail ? Promise.reject(new Error("the node did not answer")) : call(method as "status", args))) as typeof plugin.call;
+        await show(plugin);
+        expect(text(find("gate-error"))).toContain("the node did not answer");
+        fail = false;
+        await press(button("Try again"));
+        expect(open()).toBe(true);
     });
 
     it("asks to sign in when nobody is, with the way there only on a page of its own", async () => {
@@ -1439,15 +1570,152 @@ describe("the account's chat key", () => {
         expect(plugin.calls).toEqual([]);
     });
 
-    it("an account that has not opened its chat key on this device is told who knocked, and nothing else", async () => {
-        const plugin = new FakePlugin("alice");
+    it("an account whose Chat is not open on this device is told who knocked, and nothing else", async () => {
+        const plugin = new FakePlugin("alice").keysBecome("locked");
         plugin.knocked = ["bob"];
-        const vault = new FakeVault();
-        vault.locked = true;
-        await show(plugin, "/", { vault });
+        await show(plugin);
         const told = document.querySelector(".knocks");
         expect(text(told)).toContain("bob wants to write to you");
         expect(told?.getAttribute("data-knocks")).toBe("bob");
         expect(find("gate-locked")).toBeTruthy();
+    });
+});
+
+// ------------------------------------------------------------------ the fields (components/fields.tsx)
+
+/** The words of a field that a password manager reads. */
+const wordsOf = (field: Element) => ["name", "id", "placeholder", "aria-label", "title", "autocomplete"].map((attr) => field.getAttribute(attr) ?? "");
+/** EVERY field that takes text on the page as it is now is one of the shared ones, and says so to a browser's password manager. */
+const quietFields = () => {
+    const fields = Array.from(document.querySelectorAll<HTMLElement>('input:not([type="file"]), textarea, [contenteditable]'));
+    for (const field of fields) {
+        const what = `${field.tagName} ${field.dataset.testid}`;
+        expect(field.dataset.field, what).toMatch(/^(search|line|message)$/);
+        expect(field.getAttribute("autocomplete"), what).toBe("off");
+        expect([field.getAttribute("data-1p-ignore"), field.getAttribute("data-lpignore"), field.getAttribute("data-bwignore"), field.getAttribute("data-form-type")], what).toEqual(["true", "true", "true", "other"]);
+        expect(field.hasAttribute("name") || field.hasAttribute("id"), what).toBe(false);
+        for (const words of wordsOf(field).slice(0, 5)) expect(words, what).not.toMatch(WORDS_A_MANAGER_READS);
+        expect(field.closest("form"), what).toBeNull();
+        expect(field.getAttribute("type") ?? "", what).not.toMatch(/^(password|email|tel)$/);
+    }
+    return fields.map((field) => `${field.dataset.field}:${field.dataset.testid}`);
+};
+
+describe("every field that takes text", () => {
+    it("is made in components/fields.tsx and nowhere else, and no page has a form", () => {
+        const src = path.resolve(__dirname);
+        const files = (dir: string): string[] => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? files(path.join(dir, entry.name)) : /\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name) && entry.name !== "fields.tsx" ? [path.join(dir, entry.name)] : []));
+        const found: string[] = [];
+        for (const file of files(src)) {
+            const text = fs.readFileSync(file, "utf8");
+            // (A tag in the code, not the word in a comment: a tag is followed by a space, a line's end or its close.)
+            for (const made of text.matchAll(/<(input|textarea|form|select)(?=[\s/>])[^>]*/g)) {
+                const hiddenFile = made[1] === "input" && /type="file"/.test(made[0]) && /\bhidden\b/.test(made[0]);
+                if (!hiddenFile && !/^\s*(\/\/|\*)/.test(text.slice(text.lastIndexOf("\n", made.index) + 1, made.index))) found.push(`${path.relative(src, file)}: <${made[1]}`);
+            }
+            expect(text, file).not.toMatch(/contentEditable/);
+        }
+        expect(found).toEqual([]);
+        // And the shared ones themselves: three, each with what tells a manager it is nobody's sign-in.
+        const fields = fs.readFileSync(path.join(src, "components/fields.tsx"), "utf8");
+        expect(Array.from(fields.matchAll(/^\s*(?:return )?<(input|textarea)\b/gm), (m) => m[1])).toEqual(["input", "input", "textarea"]);
+        expect(fields.match(/\{\.\.\.QUIET\}/g)).toHaveLength(3);
+    });
+
+    it("says nothing a password manager reads as a sign-in's, on every screen that has one", async () => {
+        const plugin = talking();
+        // A new message: the search.
+        await show(plugin, "/new");
+        expect(quietFields()).toEqual(["search:people-filter"]);
+        const search = find<HTMLInputElement>("people-filter")!;
+        expect([search.type, search.getAttribute("role"), search.getAttribute("autocorrect"), search.getAttribute("autocapitalize"), search.getAttribute("spellcheck"), search.getAttribute("enterkeyhint")]).toEqual(["search", "combobox", "off", "none", "false", "search"]);
+        expect([search.placeholder, search.getAttribute("aria-label")]).toEqual(["Search people", "Search people"]);
+        // What a person needs told at length is beside the field, not in it.
+        expect(text(find("people-hint"))).toBe("Type a nickname from your contacts, or somebody’s exact @account.");
+        // A new group: the title, and with "+" the search.
+        await act(async () => void router.navigate("/new-group"));
+        await settle();
+        await press(find("group-add"));
+        expect(quietFields()).toEqual(["line:group-name", "search:people-filter"]);
+        expect([find<HTMLInputElement>("group-name")!.type, find<HTMLInputElement>("group-name")!.placeholder]).toEqual(["text", "Group title"]);
+        // A group's sheet with "Add people" open: the title and the search.
+        await act(async () => void router.navigate(`/c/${hex16(3)}/info`));
+        await settle();
+        await press(find("members-add"));
+        expect(quietFields()).toEqual(["line:group-name", "search:people-filter"]);
+        // A conversation: the message.
+        await act(async () => void router.navigate(`/c/${hex16(1)}`));
+        await settle();
+        expect(quietFields()).toEqual(["message:composer-text"]);
+    });
+
+    it("refuses, as it is made, words that would make a manager take it for a sign-in's field", () => {
+        for (const words of ["Account name", "Username", "Your e-mail", "Login", "Name"]) expect(WORDS_A_MANAGER_READS.test(words), words).toBe(true);
+        for (const words of ["Search people", "Group title", "Message"]) expect(WORDS_A_MANAGER_READS.test(words), words).toBe(false);
+    });
+});
+
+describe("the search for people", () => {
+    const person = (account: string) => document.querySelector<HTMLElement>(`[data-testid="person"][data-person="${account}"]`);
+    it("is a combobox over its results: the arrows move, Enter presses, Escape empties", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(3)}/info`);
+        await press(find("members-add"));
+        const search = find<HTMLInputElement>("people-filter")!;
+        const list = find("people")!;
+        expect([list.getAttribute("role"), search.getAttribute("aria-controls"), search.getAttribute("aria-expanded"), search.getAttribute("aria-activedescendant")]).toEqual(["listbox", list.id, "true", null]);
+        expect(all("person").map((p) => p.getAttribute("role"))).toEqual(["option", "option", "option"]);
+        // erin is no member, has a key and is found by her exact name: with dave (no key) and the members (in already), she alone can be pressed.
+        await type(search, "erin");
+        expect(all("person").map((p) => [p.dataset.person, p.getAttribute("aria-disabled")])).toEqual([["erin", null]]);
+        await key(search, { key: "ArrowDown" });
+        expect(search.getAttribute("aria-activedescendant")).toBe(person("erin")!.id);
+        expect(person("erin")!.dataset.onKeys).toBe("1");
+        await key(search, { key: "Enter" });
+        // Chosen: a chip with its way out, and the one primary button counts.
+        expect(all("person-chip").map((chip) => chip.dataset.person)).toEqual(["erin"]);
+        expect(person("erin")!.getAttribute("aria-selected")).toBe("true");
+        expect(find<HTMLButtonElement>("members-add-done")!.disabled).toBe(false);
+        await key(search, { key: "Escape" });
+        expect(search.value).toBe("");
+        // The keys pass over what cannot be pressed (bob and carol are in already, dave has no key).
+        await key(search, { key: "ArrowDown" });
+        expect(search.getAttribute("aria-activedescendant")).toBeNull();
+        // The chip's way out.
+        await press(labelled("Take out @erin"));
+        expect(find("people-chosen")).toBeNull();
+        expect(find<HTMLButtonElement>("members-add-done")!.disabled).toBe(true);
+        expect(plugin.made("add_members")).toEqual([]);
+        await press(find("members-add-cancel"));
+        expect(find("people-filter")).toBeNull();
+        expect(find("members-add")).toBeTruthy();
+    });
+});
+
+describe("leaving a group", () => {
+    it("is a row apart from the rest, and asks once more before it is done", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(3)}/info`);
+        expect(text(find("group-count"))).toBe("3 members");
+        expect(find("group-leave")!.closest(".leave")).toBeTruthy();
+        expect(find("group-leave-ask")).toBeNull();
+        await press(find("group-leave"));
+        expect(find("group-leave-ask")!.getAttribute("role")).toBe("alertdialog");
+        expect(text(find("group-leave-ask"))).toContain("Leave “Garden”?");
+        await press(find("group-leave-stay"));
+        expect(find("group-leave-ask")).toBeNull();
+        expect(plugin.made("leave_group")).toEqual([]);
+    });
+
+    it("the title is edited in place: Enter or Save keeps it, Cancel puts it back", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(3)}/info`);
+        await type(find<HTMLInputElement>("group-name"), "Orchard");
+        await press(find("group-rename-cancel"));
+        expect(find<HTMLInputElement>("group-name")!.value).toBe("Garden");
+        await type(find<HTMLInputElement>("group-name"), "Orchard");
+        await key(find("group-name"), { key: "Enter" });
+        expect(plugin.made("rename_group")).toEqual([{ conv: hex16(3), name: "Orchard" }]);
+        expect(find("group-rename")).toBeNull();
     });
 });

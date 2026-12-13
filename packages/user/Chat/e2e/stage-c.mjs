@@ -8,8 +8,17 @@
 //   /opt/homebrew/opt/node@22/bin/node packages/user/Chat/e2e/stage-c.mjs
 //
 // Four NEW accounts each run, five browser contexts. Everything is pressed and typed in the app's frame and read
-// from what the frame shows; the chain is asked directly where a step says so, and the page's own `__chat` is
-// asked what the plugin says of its connections (it reads; it does nothing). PASS / FAIL lines; exit 1 on FAIL.
+// from what the frame shows; the chain is asked directly where a step says so. PASS / FAIL lines; exit 1 on FAIL.
+//
+// HOW THE WALK LEARNS WHAT THE PAGE DOES NOT SHOW. The page has nothing for a walk in it (no switch, no object on
+// its window): it is the build people get. What the plugin says of its connections (`channels`, `status`) the
+// walk asks the plugin itself, in the app's frame, through the page library the page was loaded with
+// (`/common/common-lib.js`, whose `clientPlugin()` is the frame's one connection to its own app's plugin: the
+// same queries the page makes). How a channel travels is the attribute `data-route` of the head's "Direct".
+// A DOCK THAT HAS NO INTRODUCER (C7) is played from outside the page: a script the walk puts into the frame
+// before the page's own takes the word `peer` out of what the dock's hello says it carries, and the page does
+// what it does in any dock without one. A LARGE DESCRIPTION (C5) likewise: a script of the walk's makes the
+// browser's own `localDescription` longer by lines no browser reads.
 // "ZERO TRANSACTIONS" is said from a quiet chain: every block made meanwhile holds none, no device pushed one,
 // and nobody's fuel moved. Pictures: ~/agents/app/forum-build/chat/logs/stage-c/.
 //
@@ -73,7 +82,20 @@ const chat = (query, token) => {
     if (answer.errors?.length) throw new Error(`chat's query service: ${answer.errors[0].message}`);
     return answer.data;
 };
-const keysOf = (account) => chat(`{ keys(account: "${account}") { account version encKey signKey setAt } }`).keys;
+/** The account's key roots as the chain has them (the service key-roots, asked as nobody): Chat keeps no key of its own. */
+const tokensEver = new Set();
+const keysOf = (account) => {
+    // (The key roots are read by a signed-in account: any token a device of this walk was seen to send.)
+    for (const d of devices) for (const t of [d.chatToken, ...(d.seenTokens ?? [])]) if (t) tokensEver.add(t);
+    let last = "no device has signed in yet";
+    for (const token of [...tokensEver].reverse()) {
+        const out = execFileSync("/usr/bin/curl", ["-s", "--resolve", `${new URL(originOf("key-roots")).host}:127.0.0.1`, `${originOf("key-roots")}/graphql`, "-H", "Content-Type: application/graphql", "-H", `Authorization: ${token}`, "-d", `{ roots(account: "${account}") { state roots { version encRoot sigRoot setAt } } }`], { encoding: "utf8" });
+        const answer = JSON.parse(out);
+        if (!answer.errors?.length) return answer.data.roots?.roots ?? null;
+        last = answer.errors[0].message;
+    }
+    throw new Error(`key-roots: ${last}`);
+};
 /**
  * The mails in the account's inbox on the chain, asked AS THE ACCOUNT: with a token the device's own host sent the
  * node (the host's requests for chat are made in its worker, which this walk cannot watch, so the tokens seen for
@@ -260,7 +282,14 @@ const explorer = async (query) => (await (await fetch(`${originOf("explorer")}/g
 // header's is 105 or 106 bytes with none, and at least 168 with one.)
 const EMPTY_BODY = 106;
 const blocks = async (n) => (await explorer(`{ blocks(last: ${n}) { edges { node { size headerSize header { blockNum } } } } }`)).blocks.edges.map((e) => ({ num: e.node.header.blockNum, body: e.node.size - e.node.headerSize }));
-const quietChain = () => until("six empty blocks in a row", async () => ((await blocks(6)).every((x) => x.body <= EMPTY_BODY) ? true : undefined), 120000, 1000);
+/**
+ * THE NODE'S OWN PERIODIC BLOCK is no transaction: every 256th block (the numbers that are 2 above a multiple of 256) has a
+ * body of exactly 168 bytes whoever does or does not push anything (seen on this chain from block 1282 on, 33 of them in a
+ * row before any of this was installed). A measured window that happens to span one made nothing.
+ */
+const NODE_BLOCK_BODY = 168;
+const hasTransaction = (x) => x.body > EMPTY_BODY && !(x.num % 256 === 2 && x.body === NODE_BLOCK_BODY);
+const quietChain = () => until("six empty blocks in a row", async () => ((await blocks(6)).every((x) => !hasTransaction(x)) ? true : undefined), 120000, 1000);
 
 /**
  * WHAT SOMETHING COST: from a quiet chain, until `done()` is called (which waits three more seconds): the
@@ -274,7 +303,7 @@ const meter = async (list) => {
         await sleep(3000);
         const head1 = (await blocks(1))[0].num;
         const made = (await blocks(head1 - head0 + 2)).filter((x) => x.num > head0 && x.num <= head1);
-        const busy = made.filter((x) => x.body > EMPTY_BODY);
+        const busy = made.filter(hasTransaction);
         const rows = await Promise.all(
             before.map(async ({ d, pushed, did, res }) => {
                 const now = await resources(d);
@@ -289,7 +318,41 @@ const free = (m) => m.busy === 0 && m.blocks >= 3 && m.rows.every((r) => r.trans
 
 // ------------------------------------------------------------------ what the page says of its connections
 
-const chatSays = (d, what, ...args) => F(d).evaluate(([what, args]) => window.__chat[what](...args), [what, args]);
+/** What the app's own plugin answers to a query that takes nothing (`channels`, `status`), asked in the app's frame through the page library. */
+const chatSays = (d, what) => F(d).evaluate(async (what) => (await import("/common/common-lib.js")).clientPlugin().call(what, {}), what);
+/** How the channel of the conversation that is open travels, as the page's head says it: "direct", "relayed", or null. */
+const travels = (d) => F(d).locator('[data-testid="route"]').first().getAttribute("data-route").catch(() => null);
+/**
+ * The walk's own script for a device's Chat frames (nothing of the page's): while the frame's `sessionStorage`
+ * says `walk.pad`, a description the browser made reads ~6 KB longer (lines of an attribute no browser knows,
+ * which every one skips), so that its sealed introduction is more than the introducer passes in one blob.
+ */
+const padsDescriptions = (d) =>
+    d.context.addInitScript(() => {
+        if (!location.host.startsWith("chat.") || typeof RTCPeerConnection !== "function") return;
+        const real = Object.getOwnPropertyDescriptor(RTCPeerConnection.prototype, "localDescription");
+        Object.defineProperty(RTCPeerConnection.prototype, "localDescription", {
+            configurable: true,
+            get() {
+                const made = real.get.call(this);
+                if (!made || sessionStorage.getItem("walk.pad") !== "1") return made;
+                let pad = "";
+                for (let n = 0; n < 75; ++n) pad += `a=x-walk-pad:${String(n).padStart(3, "0")} ${(BigInt(n + 1) * 0x9e3779b97f4a7c15n).toString(36).padEnd(60, "k")}\r\n`;
+                return { type: made.type, sdp: made.sdp + pad };
+            },
+        });
+    });
+/** Every message the open thread shows: its text, its tick where it is the user's own, its reactions. */
+const marksOf = (d) =>
+    F(d)
+        .locator('[data-testid="message"]')
+        .evaluateAll((all) => all.map((m) => [(m.querySelector("p.text")?.innerText ?? "").replace(/\s+/g, " ").trim(), m.getAttribute("data-state") ?? "", [...m.querySelectorAll('[data-testid="reaction"]')].map((r) => `${r.innerText.replace(/\s+/g, " ").trim()}${r.getAttribute("aria-pressed") === "true" ? " (mine)" : ""}`).join(", ")]));
+const reactTo = async (d, text) => {
+    const line = msg(d, text).first();
+    await line.locator('[data-testid="message-more"]').click();
+    await line.locator('[data-testid="message-actions"] button[aria-label^="React"]').first().click();
+    await wait(d, "the reaction under it", () => line.locator('[data-testid="reaction"]').first().isVisible(), 20000);
+};
 const channelsOf = async (d) => (F(d) ? await chatSays(d, "channels").catch(() => []) : []);
 /**
  * A verified channel to `account` that was verified after `since` (the plugin outlives a page, and until the new
@@ -365,11 +428,11 @@ const addContact = async (d, name) => {
 try {
     // ================================================================ the accounts
     for (const [d, name] of [[A, alice], [B, bob]])
-        await step(`0: ${name} signs up and opens Chat (the chat key is made and published)`, async () => {
+        await step(`0: ${name} signs up and opens Chat (its keys in Chat come from its key roots; nothing is made or published for Chat)`, async () => {
             await signUp(d, name);
             const f = await openChat(d);
             await until("the empty list", () => f.locator('[data-testid="list-empty"]').isVisible(), 30000);
-            hold(keysOf(name)?.version === 1, "the chain has no chat key of the account");
+            hold(keysOf(name)?.version >= 1, "the chain has no key roots of the account");
         });
     await step(`0: ${alice} and ${bob} add each other in the Contacts app`, async () => {
         await addContact(A, bob);
@@ -413,6 +476,8 @@ try {
         hold(atA.via === "provider" && atB.via === "provider" && atA.cid === atB.cid && !atA.own, `the channels: ${JSON.stringify([atA, atB])}`);
         const status = await chatSays(A, "status");
         hold(status.introducer === "provider", `introducer: ${status.introducer}`);
+        // (The channel is up sooner than three blocks are made now that the first open reads no file: the meter watches at least three.)
+        await sleep(Math.max(0, 4000 - (Date.now() - start)));
         measured.connect = await done();
         measured.introBytes = { [A.label]: { out: atA.intro_out, in: atA.intro_in }, [B.label]: { out: atB.intro_out, in: atB.intro_in } };
         const inbox1 = [inboxOf(A).length, inboxOf(B).length];
@@ -425,7 +490,8 @@ try {
         await openConv(B, conv);
         await wait(A, "Direct", async () => (await routeOf(A)) === "Direct", 15000);
         await wait(B, "Direct", async () => (await routeOf(B)) === "Direct", 15000);
-        measured.route = [await chatSays(A, "route", bob), await chatSays(B, "route", alice)];
+        measured.route = [await travels(A), await travels(B)];
+        hold(measured.route.every((r) => r === "direct" || r === "relayed"), `the heads do not say how the channel travels: ${JSON.stringify(measured.route)}`);
         await shot(A, "c1-alice-direct");
         return `the connection's own statistics say: ${JSON.stringify(measured.route)}`;
     });
@@ -542,6 +608,22 @@ try {
     // ================================================================ 5: a second device
     const DRAFT = "a draft from the first device";
     const A2 = await device(browser, { label: "alice2" });
+    await step(`C5: before her second device exists, ${bob} reacts to a message of hers and she to one of his (over the channel, ZERO TRANSACTIONS)`, async () => {
+        await openConv(A, conv);
+        await openConv(B, conv);
+        const done = await meter([A, B]);
+        await reactTo(B, "direct one");
+        await wait(A, "his reaction on her page", () => msg(A, "direct one").first().locator('[data-testid="reaction"]').first().isVisible(), 20000);
+        const his = (await F(A).locator('[data-testid="message"]:not([data-state]) p.text').allInnerTexts()).map(flat).filter((t) => t);
+        hold(his.length > 0, "there is no message of his in the thread");
+        measured.reacted = his[his.length - 1];
+        await reactTo(A, measured.reacted);
+        await wait(B, "her reaction on his page", () => msg(B, measured.reacted).first().locator('[data-testid="reaction"]').first().isVisible(), 20000);
+        await sleep(4000);
+        const m = await done();
+        hold(free(m), `it cost something: ${costWords(m)}`);
+        return `she reacted to "${measured.reacted}"; ${costWords(m)}`;
+    });
     await step(`C5: ${alice} types a draft on her first device, then signs in on a SECOND device (a new context, the passkey carried) and opens Chat there`, async () => {
         await type(A, DRAFT);
         await sleep(1200);
@@ -551,7 +633,7 @@ try {
         const own = await until("a verified channel between her two devices", async () => (await channelsOf(A2)).find((c) => c.own && c.verified), 90000, 100);
         measured.ownVerified = Date.now() - t0;
         hold(own.account === alice, JSON.stringify(own));
-        return `${measured.ownVerified} ms from opening Chat on the new device to a verified channel to the first (the first open there: the seed is read from the account's Files and opened by the vault); ${JSON.stringify({ intro_out: own.intro_out, intro_in: own.intro_in })} bytes of introductions`;
+        return `${measured.ownVerified} ms from opening Chat on the new device to a verified channel to the first (the first open there: the vault gives the store key and the account's key in Chat is checked against its roots); ${JSON.stringify({ intro_out: own.intro_out, intro_in: own.intro_in })} bytes of introductions`;
     });
     await step(`C5: the new device has her conversation with ${bob}: the messages of both directions in the first device's order, nothing unread, the picture, and the draft`, async () => {
         const t0 = Date.now();
@@ -575,8 +657,22 @@ try {
         const pictures = await F(A2).locator('[data-testid="message"] [data-testid="attachment-picture"]').count();
         measured.own = { sameOrder, pictures, unread, pushed: A2.pushed.length };
         hold(unread === 0, `the conversation is unread on the new device though it was read on the first; its row said: ${row}`);
+        hold(sameOrder, `the new device's thread is in another order than the first's: ${got.join(" | ")}  /  ${want.join(" | ")}`);
         await shot(A2, "c5-alice2-thread");
         return `${measured.ownConverged} ms after the channel; thread on the new device: ${got.join(" | ")}; the same order as on the first: ${sameOrder}; pictures drawn: ${pictures}; the draft is in the composer; whose "direct one" is: ${mine ?? "(not said by the page)"}; the new device pushed ${A2.pushed.length} transaction(s) since it signed in`;
+    });
+    await step(`C5: the new device shows the SAME TICKS under her messages and the SAME REACTIONS as the first (learned there before it existed)`, async () => {
+        const same = await wait(A2, "the same ticks and reactions on both of her devices", async () => {
+            const [first, second] = [await marksOf(A), await marksOf(A2)];
+            measured.marks = { first, second };
+            return JSON.stringify(first) === JSON.stringify(second) ? second : undefined;
+        }, 30000).catch(() => null);
+        hold(same, `first device: ${JSON.stringify(measured.marks?.first)}  second: ${JSON.stringify(measured.marks?.second)}`);
+        const ticks = same.filter((m) => m[1]);
+        hold(ticks.some((m) => m[1] === "read") && ticks.every((m) => ["read", "delivered", "sent"].includes(m[1])), `the ticks: ${JSON.stringify(ticks)}`);
+        hold(same.find((m) => m[0] === "direct one")?.[2] && same.find((m) => m[0] === measured.reacted)?.[2].includes("(mine)"), `the reactions: ${JSON.stringify(same.filter((m) => m[2]))}`);
+        await shot(A2, "c5-alice2-marks");
+        return `${ticks.length} of her messages with the same tick on both (${[...new Set(ticks.map((m) => m[1]))].join(", ")}); reactions on both: ${same.filter((m) => m[2]).map((m) => `"${m[0]}": ${m[2]}`).join("; ")}`;
     });
     await step(`C5: what she sends from the second device is on the first and on ${bob}'s; what ${bob} sends is on both of hers`, async () => {
         await F(A2).locator('[data-testid="composer-text"]').fill("");
@@ -603,6 +699,59 @@ try {
         const unread = F(A).locator(`[data-testid="conv-row"][data-conv="${conv}"] [data-testid="unread"]`);
         await wait(A, "the first device's row to have nothing unread", async () => (await F(A).locator(`[data-testid="conv-row"][data-conv="${conv}"]`).innerText()).includes("read on one") && (await unread.count()) === 0, 30000);
         return "the first device's list has the message and counts nothing unread";
+    });
+    await step(`C5: the other way: with her FIRST device's Chat closed, a message of the second is read by ${bob} and she takes her reaction back there; the first device, opened again, shows the same`, async () => {
+        await closeChat(A);
+        await openConv(B, conv);
+        await sendText(A2, "while the first is closed");
+        await wait(A2, "Read on the second device", async () => (await stateOf(A2, "while the first is closed")) === "read", 60000);
+        const mine = msg(A2, measured.reacted).first().locator('[data-testid="reaction"][aria-pressed="true"]');
+        await wait(A2, "her reaction on the second device", () => mine.first().isVisible(), 20000);
+        await mine.first().click();
+        await wait(A2, "the reaction to go on the second device", async () => (await mine.count()) === 0, 20000);
+        await reactTo(A2, "to both of you");
+        await sleep(1500);
+        await A.page.goto(`${originOf("home")}/@chat/`);
+        await wait(A, "the list on the first device", () => F(A)?.locator(`[data-testid="conv-row"][data-conv="${conv}"]`).isVisible(), 60000);
+        await openConv(A, conv);
+        const same = await wait(A, "the same ticks and reactions on both of her devices", async () => {
+            const [first, second] = [await marksOf(A), await marksOf(A2)];
+            measured.marks = { first, second };
+            return first.some((m) => m[0] === "while the first is closed") && JSON.stringify(first) === JSON.stringify(second) ? first : undefined;
+        }, 60000).catch(() => null);
+        hold(same, `first device: ${JSON.stringify(measured.marks?.first)}  second: ${JSON.stringify(measured.marks?.second)}`);
+        hold(same.find((m) => m[0] === "while the first is closed")?.[1] === "read", `its tick on the first device: ${JSON.stringify(same.find((m) => m[0] === "while the first is closed"))}`);
+        hold(!same.find((m) => m[0] === measured.reacted)?.[2].includes("(mine)") && same.find((m) => m[0] === "to both of you")?.[2].includes("(mine)"), `the reactions on the first device: ${JSON.stringify(same.filter((m) => m[2]))}`);
+        return `on the first device "while the first is closed" is Read, her reaction to "${measured.reacted}" is gone and the one to "to both of you" is there; the two threads are line for line the same (${same.length} messages, order, ticks, reactions)`;
+    });
+    await step(`C5: descriptions made ~6 KB longer (more than the introducer's 4096 bytes a blob): the introduction goes in parts and the channel between ${alice} and ${bob} comes up all the same, ZERO TRANSACTIONS`, async () => {
+        await A2.page.goto("about:blank");
+        for (const d of [A, B]) {
+            await padsDescriptions(d);
+            await F(d).evaluate(() => sessionStorage.setItem("walk.pad", "1"));
+            await settled(d);
+        }
+        await closeChat(A);
+        await closeChat(B);
+        const done = await meter([A, B]);
+        const start = Date.now();
+        await openChat(A);
+        await B.page.goto(`${originOf("home")}/@chat/`);
+        const atB = await until("the channel, verified, on bob's device", () => verifiedTo(B, alice, "", start), 60000, 50);
+        const atA = await until("the channel, verified, on alice's device", () => verifiedTo(A, bob, "", start), 20000, 50);
+        measured.largeBytes = { [A.label]: { out: atA.intro_out, in: atA.intro_in }, [B.label]: { out: atB.intro_out, in: atB.intro_in } };
+        hold(atA.via === "provider" && atA.cid === atB.cid, `the channels: ${JSON.stringify([atA, atB])}`);
+        hold(atA.intro_out > 4096 && atB.intro_out > 4096, `the introductions were not larger than one blob: ${JSON.stringify(measured.largeBytes)}`);
+        await openConv(A, conv);
+        await openConv(B, conv);
+        const at = await sendText(A, "over a channel introduced in parts");
+        const shown = await shownAfter(B, "over a channel introduced in parts", at);
+        await wait(A, "Read", async () => (await stateOf(A, "over a channel introduced in parts")) === "read", 15000, 20);
+        await sleep(3000);
+        const m = await done();
+        hold(free(m), `it cost something: ${costWords(m)}`);
+        for (const d of [A, B]) await F(d).evaluate(() => sessionStorage.removeItem("walk.pad"));
+        return `introductions through the introducer, bytes: ${JSON.stringify(measured.largeBytes)} (each side's offer or answer in parts of at most 4096); a message shown after ${shown} ms; ${costWords(m)}`;
     });
     if (UPTO < 6) throw new Error("stopped (UPTO)");
 
@@ -645,10 +794,15 @@ try {
     if (UPTO < 7) throw new Error("stopped (UPTO)");
 
     // ================================================================ 7: the fallback, the chain's signal
-    await step(`C7: with the introducer switched off for the two pages (a test's switch), nothing connects by itself and nothing is spent`, async () => {
+    await step(`C7: in a dock that says it has no introducer (the walk takes the word out of the dock's hello on its way to the two pages; the page has no switch), nothing connects by itself and nothing is spent`, async () => {
         for (const d of [C, D]) {
             await d.context.addInitScript(() => {
-                if (location.host.startsWith("chat.")) sessionStorage.setItem("chat.test.no-introducer", "1");
+                if (!location.host.startsWith("chat.")) return;
+                // (Before the page's own listener: what the dock says it carries, less `peer`.)
+                window.addEventListener("message", (event) => {
+                    const said = event.data;
+                    if (said && typeof said === "object" && Array.isArray(said.carries)) said.carries = said.carries.filter((what) => what !== "peer");
+                });
             });
             await openChat(d);
         }

@@ -15,6 +15,7 @@
 //! ```
 
 mod across;
+mod appkeys;
 mod apps;
 mod brokerd;
 
@@ -1128,16 +1129,36 @@ fn test_sign_in(key: &std::path::Path, port: u16, nonce: Option<String>, chain: 
         });
         match sealed.error {
             Some(error) => bail!("the record's key is not one the vault takes: {error}"),
-            None => Ok((record, sealed.text)),
+            None => {
+                // The account's key roots, as the vault's module reads them: their PUBLIC halves.
+                let roots = match record.roots_for_the_vault() {
+                    None => None,
+                    Some(text) => {
+                        let taken = vault.handle(&psibase_vault::Request {
+                            method: psibase_vault::method::ROOTS_SEAL.to_string(),
+                            name: "test".to_string(),
+                            passphrase: "test".to_string(),
+                            text,
+                            entropy: handoff::random(28)?,
+                            ..Default::default()
+                        });
+                        match taken.error {
+                            Some(error) => bail!("the record's key roots are not ones the vault takes: {error}"),
+                            None => Some(taken.bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()),
+                        }
+                    }
+                };
+                Ok((record, sealed.text, roots))
+            }
         }
     });
     match opened {
-        Ok((record, public)) => {
+        Ok((record, public, roots)) => {
             let _ = delivery.verdict.send(Ok((record.account.clone(), root.to_string())));
             println!(
                 "{}",
                 serde_json::json!({ "ok": true, "v": record.v, "chain": record.chain, "account": record.account,
-                    "keyType": record.key_type, "publicKey": public, "expires": record.expires })
+                    "keyType": record.key_type, "publicKey": public, "expires": record.expires, "publicRoots": roots })
             );
         }
         Err(error) => {

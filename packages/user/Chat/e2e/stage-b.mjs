@@ -5,6 +5,12 @@
 //
 // Three NEW accounts each run. Everything is pressed and typed in the app's frame and read from what the frame
 // shows; the chain is asked directly where a step says so (pql-cli.mjs). PASS / FAIL / SKIP lines; exit 1 on FAIL.
+//
+// WHAT THE COSTS HERE ARE OF. Since stage C two devices whose pages are both open in the dock connect directly
+// once a request is accepted, and what they then say to each other costs no transaction: every step from B3 on
+// that has both pages open measures THAT (its COST line says DIRECT, from what was counted). The mailbox's own
+// costs are measured in one step (B3m) with the other side AWAY each time, which is when the mailbox is used:
+// those lines say MAILBOX, and the step fails if no transaction was counted.
 // Pictures: ~/agents/app/forum-build/chat/logs/stage-b/.
 import fs from "node:fs";
 import path from "node:path";
@@ -64,7 +70,20 @@ const chat = (query, token) => {
     if (answer.errors?.length) throw new Error(`chat's query service: ${answer.errors[0].message}`);
     return answer.data;
 };
-const keysOf = (account) => chat(`{ keys(account: "${account}") { account version encKey signKey setAt } }`).keys;
+/** The account's key roots as the chain has them (the service key-roots, asked as nobody): Chat keeps no key of its own. */
+const tokensEver = new Set();
+const keysOf = (account) => {
+    // (The key roots are read by a signed-in account: any token a device of this walk was seen to send.)
+    for (const d of devices) for (const t of [d.chatToken, ...(d.seenTokens ?? [])]) if (t) tokensEver.add(t);
+    let last = "no device has signed in yet";
+    for (const token of [...tokensEver].reverse()) {
+        const out = execFileSync("/usr/bin/curl", ["-s", "--resolve", `${new URL(originOf("key-roots")).host}:127.0.0.1`, `${originOf("key-roots")}/graphql`, "-H", "Content-Type: application/graphql", "-H", `Authorization: ${token}`, "-d", `{ roots(account: "${account}") { state roots { version encRoot sigRoot setAt } } }`], { encoding: "utf8" });
+        const answer = JSON.parse(out);
+        if (!answer.errors?.length) return answer.data.roots?.roots ?? null;
+        last = answer.errors[0].message;
+    }
+    throw new Error(`key-roots: ${last}`);
+};
 /**
  * The mails in the account's inbox on the chain, asked AS THE ACCOUNT: with a token the device's own host sent the
  * node (the host's requests for chat are made in its worker, which this walk cannot watch, so the tokens seen for
@@ -261,7 +280,7 @@ try {
         });
     for (const [d, name] of who) {
         const from = d.log.length;
-        await step(`A: ${name} opens Chat in the dock and reaches the empty list (seed made, saved, keys published)`, async () => {
+        await step(`A: ${name} opens Chat in the dock and reaches the empty list (nothing is made, saved or published for Chat: its keys come from the account's key roots)`, async () => {
             d.doing = "the first open";
             const f = await openChat(d);
             await until("the empty list", () => f.locator('[data-testid="list-empty"]').isVisible(), 30000);
@@ -270,11 +289,14 @@ try {
             return `first open took ${(d.opened / 1000).toFixed(1)} s, ${(asked[name] ?? []).length} question(s); the list says: ${flat(await f.locator('[data-testid="list-empty"]').innerText())}`;
         });
         told[name] = saidAsked(name);
-        await step(`A: the chain has ${name}'s chat keys (query keys, as nobody)`, async () => {
+        await step(`A: the chain has ${name}'s key roots (the service key-roots, asked as a signed-in account), and Chat's own queries have no keys`, async () => {
             const row = keysOf(name);
-            hold(row && row.version === 1 && /^[0-9a-f]{66}$/.test(row.encKey) && /^[0-9a-f]{66}$/.test(row.signKey), `the row: ${JSON.stringify(row)}`);
+            hold(row && row.version >= 1 && /^[0-9a-f]{130}$/.test(row.encRoot) && /^[0-9a-f]{130}$/.test(row.sigRoot), `the row: ${JSON.stringify(row)}`);
+            let gone = "";
+            try { chat(`{ keys(account: "${name}") { account } }`); } catch (e) { gone = String(e.message).split("\n")[0].slice(0, 160); }
+            hold(gone, "Chat's query service still answers `keys`");
             d.keys = row;
-            return `version ${row.version}, enc ${row.encKey.slice(0, 12)}…, sign ${row.signKey.slice(0, 12)}…`;
+            return `roots version ${row.version}, enc root ${row.encRoot.slice(0, 12)}…, sig root ${row.sigRoot.slice(0, 12)}…; chat's query \`keys\`: ${gone}`;
         });
         const errors = errorsOf(d, from);
         say(errors.length === 0, `A: no console error, uncaught error or failed request while ${name} opened Chat`, errors.slice(0, 6).join(" | "));
@@ -294,6 +316,8 @@ try {
                 }),
             ));
     };
+    /** How it travelled, from what was counted: nothing by the chain is the direct channel. */
+    const travelled = (rows) => (!rows ? "not measured" : rows.every((r) => r.transactions === 0) ? "DIRECT, over the channel: no transaction" : "MAILBOX, by the chain");
     const costWords = (rows) => rows.map((r) => `${r.account}: ${r.transactions} transaction(s), ${r.cost === null ? "fuel ?" : `${r.cost.toFixed(4)} PSI of fuel`}`).join("; ");
     const measured = {};
 
@@ -412,7 +436,7 @@ try {
         await sleep(3000);
         measured.read = await done();
         await shot(A, "b3-alice-read");
-        return `shown to ${bob} (unread mark) ${measured.shown2Ms} ms after Enter; Delivered on ${alice}'s bubble after ${measured.deliveredMs} ms; Read ${measured.readMs} ms after he opened it. The send: ${costWords(measured.send2)}. Received (ack + delivered receipt, and ${alice}'s ack of the receipt): ${costWords(measured.delivered)}. Read: ${costWords(measured.read)}`;
+        return `shown to ${bob} (unread mark) ${measured.shown2Ms} ms after Enter; Delivered on ${alice}'s bubble after ${measured.deliveredMs} ms; Read ${measured.readMs} ms after he opened it. Both pages are open, so this is ${travelled(measured.send2)}: the send: ${costWords(measured.send2)}. Its Delivered mark (${travelled(measured.delivered)}): ${costWords(measured.delivered)}. Its Read mark (${travelled(measured.read)}): ${costWords(measured.read)}`;
     });
     await step(`B3: ${bob}'s inbox on the chain is empty again, and so is ${alice}'s (every mail and receipt was acknowledged)`, async () => {
         let last = "";
@@ -430,6 +454,48 @@ try {
         }, 30000, 1000).catch(() => {
             throw new Error(`after 30 s: ${last}`);
         });
+    });
+    await step(`B3m: THE MAILBOX'S OWN COSTS, measured with the other side AWAY each time (with both pages open the devices are connected directly and the chain is not used)`, async () => {
+        const row = (d) => F(d).locator(`[data-testid="conv-row"][data-conv="${conv}"]`);
+        await sleep(2500);
+        // ---- bob away: the send.
+        await B.page.goto("about:blank");
+        await sleep(2000);
+        let done = await meter([A]);
+        await sendText(A, "by the mailbox, measured");
+        await wait(A, "Sent", async () => (await stateOf(A, "by the mailbox, measured")) === "sent", 40000);
+        await sleep(3000);
+        measured.mailSend = await done();
+        hold((await stateOf(A, "by the mailbox, measured")) === "sent", "it went past Sent with nobody there");
+        hold(inboxOf(B).length === 1, `the inbox of ${bob}: ${JSON.stringify(inboxOf(B))}`);
+        // ---- alice away, bob back (at his list): his ack and the Delivered receipt, by the mailbox.
+        await A.page.goto("about:blank");
+        const had = inboxOf(A).length;
+        done = await meter([B]);
+        await openChat(B);
+        await wait(B, "the unread mark", () => row(B).locator('[data-testid="unread"]').isVisible(), 60000);
+        await until(`${bob}'s inbox to be empty and ${alice}'s to hold the Delivered receipt`, () => (inboxOf(B).length === 0 && inboxOf(A).length > had ? true : undefined), 60000, 1000);
+        await sleep(3000);
+        measured.mailReceived = await done();
+        const delivered = inboxOf(A).length;
+        // ---- he opens it: the Read receipt, by the mailbox.
+        done = await meter([B]);
+        await row(B).click();
+        await until(`${alice}'s inbox to hold the Read receipt too`, () => (inboxOf(A).length > delivered ? true : undefined), 60000, 1000);
+        await sleep(3000);
+        measured.mailRead = await done();
+        const receipts = inboxOf(A);
+        // ---- alice back: her ack of the receipts.
+        done = await meter([A]);
+        await openChat(A);
+        await row(A).click();
+        await wait(A, "Read", async () => (await stateOf(A, "by the mailbox, measured")) === "read", 60000);
+        await until(`${alice}'s inbox to be empty`, () => (inboxOf(A).length === 0 ? true : undefined), 60000, 1000);
+        await sleep(3000);
+        measured.mailAcks = await done();
+        for (const [what, rows] of [["the send", measured.mailSend], ["the receiver's ack and Delivered receipt", measured.mailReceived], ["the Read receipt", measured.mailRead], ["the sender's ack of the receipts", measured.mailAcks]])
+            hold(rows.every((r) => r.transactions >= 1), `${what} made no transaction: ${costWords(rows)}`);
+        return `the send: ${costWords(measured.mailSend)}. The receiver comes back (ack + Delivered receipt): ${costWords(measured.mailReceived)}. He opens it (Read receipt): ${costWords(measured.mailRead)}. The sender comes back (ack of ${receipts.length} receipt(s): ${receipts.map((r) => `${r.size} bytes`).join(", ")}): ${costWords(measured.mailAcks)}`;
     });
     if (UPTO < 4) throw new Error("stopped (UPTO)");
 
@@ -474,7 +540,7 @@ try {
         hold(rows.length === 2 && rows.every((r) => r.from === alice), `the inbox of ${bob}: ${JSON.stringify(rows)}`);
         return `inbox of ${bob} on the chain: ${rows.map((r) => `mail ${r.id} from ${r.from}, ${r.size} bytes`).join("; ")}`;
     });
-    await step(`B4b: ${bob} signs in in a NEW context (second device: the passkey carried, its password typed): the same seed opens, no mismatch, no new key`, async () => {
+    await step(`B4b: ${bob} signs in in a NEW context (second device: the passkey carried, its password typed): Chat opens with nothing asked and nothing published`, async () => {
         B = await device(browser, { label: "bob2" });
         const from = (asked[bob] ?? []).length;
         await signIn(B, bob);
@@ -482,10 +548,10 @@ try {
         const gate = await gateOf(B);
         hold(!gate, `Chat stands at ${gate}`);
         const now = keysOf(bob);
-        hold(now.version === before4b.keys.version && now.encKey === before4b.keys.encKey && now.signKey === before4b.keys.signKey && now.setAt === before4b.keys.setAt, `the key row changed: ${JSON.stringify(before4b.keys)} -> ${JSON.stringify(now)}`);
+        hold(now.version === before4b.keys.version && now.encRoot === before4b.keys.encRoot && now.sigRoot === before4b.keys.sigRoot && now.setAt === before4b.keys.setAt, `the key row changed: ${JSON.stringify(before4b.keys)} -> ${JSON.stringify(now)}`);
         const transactions = B.pushed.length;
         const q = (asked[bob] ?? []).slice(from);
-        return `the list is shown (no "mismatch" or "lost" screen); the chain's key row is the same (version ${now.version}, set at ${now.setAt}); this device pushed ${transactions} transaction(s) to get here; opening took ${(B.opened / 1000).toFixed(1)} s; asked ${q.length} question(s)${q.length ? `: ${q.map((x) => x.app).join(", ")}` : ""}`;
+        return `the list is shown (no gate); the account's key roots are the same (version ${now.version}, set at ${now.setAt}); this device pushed ${transactions} transaction(s) to get here; opening took ${(B.opened / 1000).toFixed(1)} s; asked ${q.length} question(s)${q.length ? `: ${q.map((x) => x.app).join(", ")}` : ""}`;
     });
     await step(`B4b: on the new device the two messages arrive (as a Request: this device's store is new); accepted, they are shown in order; ${alice} sees them delivered or read`, async () => {
         const row = F(B).locator('[data-testid="request-row"]');
@@ -574,21 +640,16 @@ try {
 
     // ---------------------------------------------------------------- 8: a group (stage D, over the mailbox)
     const C = await device(browser, { label: "carol" });
-    await step(`B8: ${carol} signs up and opens Chat; she puts Files' question off once: Chat says what Files asks, and asks again`, async () => {
+    await step(`B8: ${carol} signs up and opens Chat: nothing is asked (Files is not used for a key any more), and the list is shown`, async () => {
         await signUp(C, carol);
-        C.putOff = 1;
+        const from = (asked[carol] ?? []).length;
         await openApp(C, "chat");
-        await wait(C, "the screen that says what Files asks", async () => (await gateOf(C)) === "gate-grant", 60000);
-        const said = flat(await F(C).locator('[data-testid="gate-grant"]').innerText());
-        await shot(C, "b8-carol-put-off");
-        hold(!/needs-user|could not start/i.test(said), `it says: ${said}`);
-        // (Nothing asks again by itself: the question does not come back until she presses.)
-        await sleep(3000);
-        hold((await gateOf(C)) === "gate-grant" && !sheetOf(C), "the question came back, or the screen went, without her press");
-        await F(C).locator('[data-testid="gate-grant"] button', { hasText: "Ask me again" }).click();
         await wait(C, "the empty list", () => F(C).locator('[data-testid="list-empty"]').isVisible(), 60000);
-        hold(keysOf(carol)?.version === 1, "her keys are not on the chain");
-        return `put off, Chat says: "${said}"; asked again and allowed, the list is shown and her keys are on the chain`;
+        await shot(C, "b8-carol-list");
+        const q = (asked[carol] ?? []).slice(from);
+        hold(q.length === 0, `she was asked: ${q.map((x) => x.app).join(", ")}`);
+        hold(keysOf(carol)?.version >= 1, "her key roots are not on the chain");
+        return `the list is shown, no question; her key roots are on the chain (version ${keysOf(carol).version})`;
     });
     told[carol] = saidAsked(carol);
     const sysLines = async (d) => (await F(d).locator('[data-testid="system-line"]').allInnerTexts()).map((t) => flat(t).replace(/ \d\d:\d\d$/, ""));
@@ -749,17 +810,23 @@ try {
     say(all.length === 0, "the whole walk: no console error, uncaught error or failed request on any device", all.slice(0, 8).join(" | "));
     const unapplied = devices.flatMap((d) => d.notApplied.map((l) => `${d.label}: ${l}`));
     say(unapplied.length === 0, "the whole walk: every transaction a device pushed was applied (none refused by the node)", unapplied.slice(0, 4).join(" | "));
-    const line = (what, rows) => console.log(`COST ${what}: ${rows ? costWords(rows) : "not measured"}`);
+    const line = (what, rows) => console.log(`COST [${travelled(rows)}] ${what}: ${rows ? costWords(rows) : "not measured"}`);
     console.log("");
-    line("the first message of a conversation (1 send; new rows)", measured.send);
-    line("a later message (1 send)", measured.send2);
-    line("a message with a 512-byte picture (1 send)", measured.picture);
-    line("a received message: the receiver's ack + delivered receipt, and the sender's ack of that receipt (its other transaction here is the send itself)", measured.delivered);
-    line("a read receipt: the reader's transaction, and the sender's ack of it", measured.read);
-    line("a request accepted and opened (the read receipt), and the sender's ack of it", measured.accept);
-    line("a group of three made, and its first message (the operation's mail + the message's)", measured.group);
+    console.log("COST (each line says how it travelled, from what was counted: a transaction of anybody's is the mailbox)");
+    line("the first message of a conversation: a request, and no channel is made for a request (1 send; new rows)", measured.send);
+    line("a request accepted and opened: the read receipt, and the sender's ack of it (the channel comes up after this)", measured.accept);
+    line("a later message, both pages open", measured.send2);
+    line("its Delivered mark, both pages open (the receiver elsewhere in Chat)", measured.delivered);
+    line("its Read mark, both pages open", measured.read);
+    line("a message with a 512-byte picture, both pages open", measured.picture);
+    line("a group of three made, and its first message (a group's operations and a message to a member who is not connected go by the chain)", measured.group);
+    console.log("COST the mailbox's own, each measured with the other side away (step B3m):");
+    line("  a message to somebody whose page is closed (1 send)", measured.mailSend);
+    line("  the receiver comes back while the sender is away: the ack + the Delivered receipt", measured.mailReceived);
+    line("  the receiver opens it: the Read receipt", measured.mailRead);
+    line("  the sender comes back: the ack of the two receipts", measured.mailAcks);
     console.log(`TIME Enter -> the sender's bubble says Sent: ${measured.sendMs} ms (first message); Enter -> shown on an online receiver's page: ${measured.shownMs} ms (first message, as a request), ${measured.shown2Ms} ms (a later one); Enter -> Delivered on the sender's bubble: ${measured.deliveredMs} ms; the receiver opens it -> Read on the sender's bubble: ${measured.readMs} ms`);
-    console.log(`TIME the first open of Chat (plugin wasm 1.4 MB, Files' question answered by the automation, two transactions: the seed's file and setKeys): ${who.map(([d, n]) => `${n} ${(d.firstOpen / 1000).toFixed(1)} s`).join(", ")}; opened again after a reload: ${(measured.reopenMs / 1000).toFixed(1)} s`);
+    console.log(`TIME the first open of Chat (plugin wasm 2.2 MB; nothing asked, no transaction: no file and no key of Chat's own): ${who.map(([d, n]) => `${n} ${(d.firstOpen / 1000).toFixed(1)} s`).join(", ")}; opened again after a reload: ${(measured.reopenMs / 1000).toFixed(1)} s`);
     for (const d of [A, B, C]) {
         const r = await resources(d);
         if (r) console.log(`FUEL ${d.account} (${d.label}) has ${r.balance} PSI of fuel left (a new account is given 10.25 by the sponsor here); its devices of this walk pushed ${d.label === "bob2" ? `${d.pushed.length} (the second device only)` : d.pushed.length} transactions`);

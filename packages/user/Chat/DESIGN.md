@@ -12,37 +12,37 @@ transaction it signs. This file is the contract between the crates; the README i
 | queries `chat+1` | `query-service/` | pql: keys, whether a name is an account (`account`, `accountsOf`: Accounts is asked), own inbox, the rooms registry (ROOMS-DESIGN.md section 4) |
 | wire | `wire/` (if present) | limits, rows, events shared by chain and client |
 | core | `core/` (`chat-core`) | ALL crypto, every pssz format, group log, last-writer-wins state, reconciliation, the engine's pure logic. No host, no chain, no clock, no randomness of its own (the caller passes time and random bytes). Native tests |
-| client plugin | `client-plugin/` + `api/` | the app: identity, store (persistent tables, sealed), conversations, transports' logic, chain I/O. Its API is the UI, for the page and the terminal alike |
+| client plugin | `client-plugin/` + `api/` | the app: the account's keys as its vault uses them, store (persistent tables, sealed), conversations, transports' logic, chain I/O. Its API is the UI, for the page and the terminal alike |
 | web view | `ui/` | draws; owns only what only a browser has: RTCPeerConnection / data channels / media, the introducer socket, the vault's seal/open call, file pickers |
 | terminal view | `cli-view/` | lists conversations, shows one, sends text |
 | introducer | `packages/local/XIntro` (if buildable) | node-local, no transaction: presence and passing sealed introductions between live sockets |
 
 ## Keys
 
-- Suite 1: P-256. ECDH + HKDF-SHA-256 + AES-256-GCM to seal; ECDSA (SHA-256, RFC 6979, low S, 64 bytes r||s) to sign.
-  Public keys are compressed SEC1 (33 bytes). (The vault's own suite for app keys is P-256 too, `slip10-p256-v1`,
-  so the private halves can move into the vault when it gains an ECDH call.)
-- One 32-byte chat seed per account. From it (HKDF-SHA-256, salt = chain id, info as below), the same on every device:
-  `enc` secret scalar (`psibase chat/1/enc`), `sign` secret scalar (`psibase chat/1/sign`), store key
-  (`psibase chat/1/store`, AES-256-GCM, rows at rest), device-pairing key (`psibase chat/1/own`).
-  A scalar is the 32 HKDF bytes with a counter byte in the info, counter raised until the bytes are a valid scalar.
-- WHERE THE SEED COMES FROM (stand-in, flagged): the vault has no ECDH/sign-for-an-app call a page or client plugin
-  can reach (only `seal`/`unseal` of bytes under the app's passkey-derived settings key). So the seed is 32 random
-  bytes made once, kept as the app's settings file `identity` in the account's Files, sealed by the vault (common-lib
-  `openSettings`): every device with the passkey opens the same seed. The page opens it and hands it to the plugin
-  (`unlock`). The chain's key row is the arbiter if two devices make a seed at once: the one whose `setKeys` lands
-  wins, the other reads the file again.
-- The chain row (service `chat`, table Keys): `{ account, version, enc_key, sign_key, set_at }`, set by `setKeys`
-  in a transaction the account signs. Peers PIN `(version, enc_key, sign_key)` per account on first use; a later
-  version is accepted and the conversation shows "safety info changed" until the user acknowledges it.
+- THE ACCOUNT'S KEYS IN CHAT ARE ITS OWN, FROM ITS PASSKEY (KEYS-DESIGN.md). Every account publishes two key roots
+  (the service `key-roots`; the platform does it at sign-in); anybody derives the account's two public keys in
+  Chat from them (`psibase_app_keys`: secp256k1, compressed, 33 bytes), and only the account's vault derives the
+  private halves, which never leave it. Chat makes no key, keeps none, and publishes none.
+- Suite 2: secp256k1. A slot is the vault's KEM (ECDH + HKDF-SHA-256, bound to the network, the account, the app
+  and the message type's context `chat/<type>/<schema version>`) and AES-256-GCM; a signature is the vault's ECDSA
+  (RFC 6979, low S, 64 bytes r||s) over a digest bound the same way. The plugin asks the vault through the host:
+  `app_sign` for what `chat-core` says is to be signed, `app_decap` (ONE call for a page of the inbox) for the
+  slots of envelopes whose signature verified, `app_secret` once for the key of this device's store.
+- Peers PIN `(version, enc, sign)` per account on first use, from the directory of key roots; a later version of
+  the roots (the account was set up again with another passkey) is accepted and the conversation shows "safety
+  info changed" until the user acknowledges it; a lower one is refused.
+- An account that has published no roots yet (it has not signed in since accounts have them) can be written to:
+  the message is held on the sender's device ("Waiting for @name to sign in") and sealed when the roots appear.
+- The service keeps no keys and checks none (table 0, the old key directory, is retired).
 
 ## Formats (all pssz; defined once in `chat-core::wire`)
 
 ```
-Sealed   { suite: u8, from: Account, from_version: u32, eph: [33], slots: Vec<Slot>, nonce: [12], text: Vec<u8>, sig: [64] }
-Slot     { to: Account, version: u32, wrapped: [48] }        // AES-256-GCM(content key), key = HKDF(ECDH(eph, to.enc), info = "psibase chat/1/slot" | from | to | eph), nonce 0
-sig      = ECDSA(sign key of `from`, SHA-256("psibase chat/1/sealed" | pssz(Sealed with sig zeroed)))
-text     = AES-256-GCM(content key, nonce, pssz(Message)), AAD = SHA-256(pssz(header fields: suite, from, from_version, eph, slots))
+Sealed   { suite: u8 (2), from: Account, from_version: u32, slots: Vec<Slot>, nonce: [12], text: Vec<u8>, sig: [64] }
+Slot     { to: Account, version: u32, wrapped: [81] }        // psibase_app_keys::seal_to(to's key in Chat): a one-time public key [33] of this slot's own, then
+                                                             // AES-256-GCM(content key) [48] under the KEM's secret; context = "chat/<mail|intro>/2/slot/" | from u64le
+sig      = the vault's signature of `from` (app_sign) over SHA-256(pssz(Sealed with sig zeroed)), context "chat/<mail|intro>/2"
+text     = AES-256-GCM(content key, nonce, pssz(Message)), AAD = SHA-256(pssz(header fields: suite, from, from_version, slots))
 Message  { id: [16], conv: [16], sent_ms: u64, body: Body }
 Body     = one of: Text { text, reply_to: Option<[16]>, attachments: Vec<Attachment{ name, mime, bytes }> }
                    React { target: [16], emoji: String, on: bool }
@@ -54,7 +54,7 @@ Body     = one of: Text { text, reply_to: Option<[16]>, attachments: Vec<Attachm
                    Picture { op: SignedOp, bytes: Vec<u8> ≤ 8192 } // a group's picture: the operation that names it, and its bytes
 ```
 
-- One ephemeral key per message serves every slot. The sender has a slot of its own (its other devices).
+- Every slot has a one-time key of its own. The sender has a slot of its own (its other devices). Mail of suite 1 (the build before) is refused before any key is looked up and acknowledged: it is not read.
 - A receiver shows nothing before: the signature verifies under the PINNED sign key of `from` at `from_version`;
   its own slot opens; `Message.conv` is a conversation that `from` is a member of at the receiver's membership
   state (a 1:1 id is derived, below); `id` was not seen before (replay) — a second copy is dropped silently.
@@ -63,7 +63,7 @@ Body     = one of: Text { text, reply_to: Option<[16]>, attachments: Vec<Attachm
 - No double ratchet and no shared long-lived group key: every message is fanned out to each member's long-term key
   with a fresh ephemeral key. (A ratchet conflicts with keys that are the same on every device and derive from
   the passkey.) Consequence, stated in the README: no forward secrecy against a later compromise of an account's
-  chat seed; compromise of one message key exposes one message.
+  passkey; compromise of one message key exposes one message.
 
 ### Groups (cap 32 members)
 
@@ -179,24 +179,240 @@ instance the hello came from. With the fallback (the page said `intro_state(fals
 hello is sent ONLY together with a message (the `signal` action rides in the message's transaction): nothing is
 spent to find out whether somebody is there, and the user's own devices are not looked for.
 
+A LARGE DESCRIPTION (stage C fixes). A sealed `intro` of more than 4096 bytes (what `dock.peer` passes in one
+blob; `wire::MAX_PEER`) is NOT dropped and nothing is cut out of it: it goes through the introducer as the
+schema's `part`s, each at most `PEER_PART_BYTES` (3900) of the envelope, exactly as it goes over the chain's
+signal, and the other side puts it together (`direct::peer_part`: pieces only from the own account and known
+accounts, at most 32 senders' at once, the whole only if it is an `intro` of at most a frame). This was chosen
+over trimming because it loses nothing, needs no new type and no rule about which candidates matter. The
+plugin takes a description of at most `MAX_SDP` (12,000) bytes, which is four parts; only ABOVE that does the
+page leave candidates out (`rtc/live.ts` `fitted`): one at a time, the last of the kind (host, srflx, prflx,
+relay) there are most of, until it fits, so every kind that was gathered stays. Limit: between two accounts
+that are not each other's Contacts the dock lets three blobs an hour through from a sender it has not
+answered, so an offer in several parts to such an account can fall short; then no channel is made and the
+mailbox carries, as when nobody is there.
+
 ### ICE servers
 
-`ice_servers()` (page): async, returns `{ stun: string[], turn: [{ urls, username, credential, expires }] }`; today
-empty lists; the future node endpoint is ONE constant (`/common/ice-servers`, not fetched while the constant
-`ICE_FROM_NODE` is false). Empty = host candidates only. The UI says "direct" or "relayed" from getStats.
-
-AS BUILT: the servers are `dock.peer.iceServers()` and nothing else (common-lib's `ICE_SERVERS_LIVE`, false today);
+The servers are `dock.peer.iceServers()` and nothing else (the dock's answer: see below);
 the page has no list of its own. `Rtc.route(account)` is "direct" or "relayed" from the candidate pair in use;
 the head of a conversation says "Relayed" in place of "Direct" where a server carries a member's channel.
 
+#### The ICE list: two sources, merged by the dock (owner's rulings, 2026-12-12)
+
+RULING 1 (host-run): STUN and TURN are run BY HOSTS, a door of the host's node. Chat builds no credential service
+and names no server. THE CONTRACT (the Hosts work, branch claude/hosts, XFILES.md "The relay"):
+
+- `GET https://x-files.<domain>/v1/ice`, `Authorization: Bearer <host session token>` → `{ urls, username,
+  credential, expires_ms, refresh_ms }`; in the store library `HostStore.ice()` → `{ urls, username, credential,
+  expiresMs, refreshMs } | null`. null / 404 `no-relay`: that host runs no relay, which is normal: the next is asked.
+- WHICH HOST: the hosts of the person's ordered list whose listing offers a relay, in order; the first that
+  answers. Each side of a call uses ITS OWN host's relay.
+- The credential lasts an hour. ASK AGAIN at `expiresMs - refreshMs` (ten minutes before the end) and hand the new
+  entry to the connection (`pc.setConfiguration`). A call already connected through the relay is said not to be cut
+  when its credential ends (only new allocations need a fresh one): TURN behaviour as documented, NOT TESTED,
+  there is no relay on this machine.
+- ERRORS: 429 `over-allowance` → `no-allowance` ("This month's transfer at your host is used: the call goes on
+  without its relay"); 429 `too-often` → keep the credential already held, no failure; the host's challenge not
+  verified, or no answer → that host is not used, `host-unreachable`; no listed host offers a relay → `no-host`.
+- NOT LIVE: the door needs a host session, which today only the Files plugin can open, for the app `ipfs`. The
+  dock cannot open one for itself until the hosts' session module is shared; hosts outside the network's domain
+  are reachable only through Home's approval path (ruling pending). `hostIce` stays "none".
+
+RULING 2: "users should be able to configure/enable public/third-party stun/turn so they are not locked in". So
+the one function, `dock.peer.iceServers()`, gives the MERGE of (1) the person's host's servers and (2) THE PERSON'S
+OWN LIST. (2) is built; (1) is not asked yet (`ICE_SERVERS_LIVE` false; Home ui/src/main.ts `hostIce` is the one
+place it will be asked).
+
+- WHERE: a setting of the PERSON, not of Chat: every app that connects devices directly gets the same answer
+  through the dock. It is one key (`relays`) of the dock's settings, kept as those are: the sealed file
+  `@<account>/apps/home/preferences` in the account's own files (a relay's password is a secret; of the dock's
+  settings only the preferences are told to other pages). Screen: Home > Settings > Connections. Code: Home
+  ui/src/relays.ts (pure: validation, merge, the words), relay-test.ts, peer.ts op `ice`, main.ts
+  `connectionsPanel`.
+- DEFAULT: EMPTY AND OFF. Nothing is preset or suggested; the format is shown with example.com. Adding a server
+  sends it nothing.
+- PER SERVER: a switch (off = kept, handed to nobody), Test, Remove. ORDER: "Try first: my host's relay / my own
+  servers" (the order of the lists handed over). RELAY ONLY: the person's address is never shown to the other
+  side: the app must connect with `iceTransportPolicy: "relay"`, and where there is no relay it does not connect
+  and says so.
+- WHAT IT MEANS, in the screen's words: "A STUN server learns the address your device is seen at. A TURN relay
+  sees the addresses of the people you call and how much is sent, never what is said: that stays sealed between
+  the two devices."
+- VALIDATION: `stun:`, `turn:`, `turns:` only; a host's name or number; port 1..65535; `?transport=udp|tcp` for a
+  relay only; a relay needs username and password (the browser takes no relay without), a STUN server takes
+  neither; no server twice; at most 8.
+- TEST: the only time a server is contacted outside a connection: the person's press, a gather with that server
+  alone, the result in plain words.
+- WHAT AN APP IS HANDED: `{ stun: string[], turn: [{ urls, username, credential, expires, refreshAt (both seconds
+  since 1970; 0: never), from: "host" | "own" }], relayOnly: boolean, hostFailure: null | "no-host" |
+  "no-allowance" | "host-unreachable" }`. The host's entry (its addresses, one credential) is ADDED to the person's
+  own, never in their place, as one entry among the relays. A host that fails takes nothing from the person's own
+  servers, so the function does not reject for it. The app asks again at the earliest `refreshAt`.
+- THE CALL SCREEN SAYS THE PATH IN USE: direct / via your host's relay / via your own relay server (from the
+  candidate pair in use, matched to `from`).
+- OUR RUNS STILL USE NO PUBLIC OR OUTSIDE SERVER: unit tests of the merge and validation, and the walk
+  (Home ui/e2e/connections.mjs) asks only a STUN responder it starts on this machine. There is no TURN relay on
+  this machine: a relayed connection has not been run by anybody here.
+
+OPEN, for the owner: (a) the dock hands the list (with a relay's password) to any app of the account's dock that
+asks; narrowing it to apps the person allowed, as for the camera, is one line in Home's peer.ts.
+
+NOT ON THE DEVICE: the dock's settings have a copy on the device (localStorage) for the first picture; `relays` is
+left out of it (Home desk.ts `deviceCopy`), so the servers and a relay's password are only in the sealed file and
+in the page's memory, and a change of them is written to the file at once. Until the file is read (a locked vault)
+an app is handed no server of the person's.
+
+#### The ICE list as Chat's page takes it (the contract assumed; `ui/src/rtc/ice.ts`)
+
+NO PUBLIC OR THIRD-PARTY STUN/TURN SERVER IS NAMED ANYWHERE in Chat, its tests or its walks. The list comes from
+ONE function on the page side, and that function asks the dock and nobody else:
+
+```ts
+type IceSource = () => Promise<IceServers>;          // dock.peer.iceServers
+type IceServers = {
+    stun: string[];
+    turn: { urls: string | string[]; username: string; credential: string;   // "" and "": none
+            expires: number;            // seconds since 1970; 0: does not expire
+            from?: "host" | "own" }[];  // absent: "host"
+    relayOnly?: boolean;                // absent: false
+    hostFailure?: null | "no-host" | "no-allowance" | "host-unreachable";   // absent: null
+};
+iceFor(source: IceSource): Promise<IceList>          // never rejects
+type IceList = { config: RTCConfiguration; turn: { urls: string[]; from: "host" | "own" }[]; relay: boolean;
+                 relayOnly: boolean; blocked: boolean; expires_ms: number; failure: IceFailure | null };
+```
+
+(The three fields a dock may not say are optional in Chat's type so that the page builds against the dock's
+answer as it was and as it is; an absent one means what is written beside it.)
+
+- ASKED AT THE START OF EVERY CALL, in the press that starts or accepts it (after the microphone was had), and for
+  every data-channel connection. Never kept for the session.
+- EXPIRY AND REFRESH (`iceKeeper`, one for each call): `expires_ms` is the earliest `expires` that is not 0. The
+  list is asked for again `REFRESH_BEFORE_MS` (60 s) before that, never sooner than `REFRESH_LEAST_MS` (5 s) after
+  the last ask, for as long as the call lasts; after a host's failure, `RETRY_MS` (120 s) later. BUILT: the new
+  list is put on every connection of the call with `pc.setConfiguration`, and a connection made later in the call
+  (somebody joins) starts with it. An answer that lost its relays through the host's failure does not take away
+  relays whose credentials still hold. ONLY PREPARED: an ICE RESTART. A restart needs a new offer and answer, which
+  would have to be sealed, signed and sent as the first were, and no signal for that exists (calls never
+  renegotiate). So a call whose relay allocation dies mid-call ends as a failed connection; it is not repaired.
+- THE HOST'S FAILURE IS TYPED and is not an error of the call: `hostFailure` "no-host" (the account lists no host),
+  "no-allowance" (its host gives this account no relay), "host-unreachable" (no answer). A REJECTION of the whole
+  request is read as "host-unreachable", and so is a failure with a name this page does not know. The person's own
+  servers still hold. Where there is then NO RELAY AT ALL, the call goes on with the devices' own addresses and its
+  screen says in plain words: "No relay available: this call works only where the two devices can reach each other
+  directly, such as on the same network." No raw error text reaches the screen. WHERE THE LIST IS SIMPLY EMPTY AND
+  NOTHING FAILED (today), THAT LINE IS NOT SHOWN: an empty list is the design, not a fault.
+- RELAY ONLY (`relayOnly`): connections are made with `iceTransportPolicy: "relay"`. With no relay server there is
+  nothing to connect through: the call is NOT ATTEMPTED (the media is released, the plugin is told nothing) and
+  the typed screen says "Relay only is on in Settings and there is no relay server: this call cannot connect." A
+  data-channel connection is not attempted either (messages go by the mailbox).
+- THE PATH IN USE is said on the call's screen from the connection's own statistics (`relayOf`, `pathSaid`):
+  "Direct"; "Via your host's relay" / "Via your own relay server" where this device's candidate of the pair in use
+  is a relay, by matching the candidate's `url` to the entry it came from (where the browser gives no url: the one
+  source that has relays); "Via a relay" where it cannot be told, or the relay is the other side's.
+- Tested with a fake clock and no server: `ui/src/rtc/ice.test.ts`, `ui/src/rtc/media.test.ts` (names used:
+  `relay.host.example`, `127.0.0.1`; nothing is contacted).
+
 ## Calls
 
-Media rides the SAME verified RTCPeerConnection as the data channel (tracks added, renegotiated over the channel:
-`Call::Offer/Answer { call: [16], video, sdp }`, `Ring`, `Accept`, `Decline`, `Hangup`, `Busy`). Each side also
-sends `CallBind { call, fp_local, fp_remote, sig }` signed by its chat sign key over the DTLS fingerprints of the SDP
-in use; the UI shows "verified" only when the peer's CallBind verifies and matches. No channel to the callee →
-introduce first; the callee offline or no answer in 30 s → `Missed` is stored in the conversation on both sides
-(mailbox for the callee). Group call: a mesh of the pairwise connections, at most 4 participants.
+THE DESIGN BEFORE THE BUILD (kept for the record; replaced by what follows): media on the data channel's own
+connection, renegotiated; a signed `CallBind` after the fact; `Missed` after 30 s.
+
+### Calls, AS BUILT
+
+**One connection for each pair of a call, of its own** (a "leg"), not the data channel's connection renegotiated.
+Why: a call rings on every device of the callee and is answered on one, which may have no channel to the caller;
+the two fingerprints can be signed in the call's own offer and answer, before anything connects, with no second
+round; hanging up closes the leg and leaves messaging as it was; and a data channel's connection never has to be
+renegotiated under traffic. Every leg has an audio and a video transceiver from the start with NO track on
+either, so mute, camera on/off and making an audio call a video call are `replaceTrack` and a small `Media`
+signal: NO DESCRIPTION IS EVER RENEGOTIATED, so nothing new has to be signed during a call.
+
+**Signals.** Every signal of a call is ONE sealed, signed envelope (schema version 3; `call-bind` is REMOVED, its
+binding is inside the offer and the answer): `call-offer` (`CallOffer { video, join, fp, sdp }`), `call-answer`
+(`CallAnswer { video, fp, offer_fp, sdp }`), and `call` for the rest (`Ringing`, `Decline`, `Busy`,
+`Hangup(reason)`, `Taken { device, accepted }`, `Media { audio, video }`, `Roster { parties }`). Each opens to a
+`Message { body: Call(CallSignal { call, conv, what }) }`. To ONE device a signal goes over the verified data
+channel to that device where there is one, else through the dock's introducer to its instance (in `part`s above
+one blob). To an ACCOUNT (the offer, `Taken` to one's own devices, the caller giving up) it goes over every
+verified channel to it AND through the introducer to the account; copies are dropped by message id. A call makes
+NO TRANSACTION and uses no chain signal: both sides need Chat open in the dock. (The one transaction a call can
+cause: nobody of the callee has Chat open, so the caller leaves a `Missed` mail in the mailbox.)
+
+**How a call is authenticated (exactly).**
+1. BYTES SIGNED. The offerer's page makes the offer; `call::make_offer` reads the DTLS certificate fingerprint out
+   of the very SDP text that is sent (every `a=fingerprint:sha-256` line; they must all be the same 32 bytes, and
+   no other hash may be named) into the field `fp`. The `Message` is sealed to the other account's key in Chat
+   (its `enc` child from its key roots; and to the sender's own for its devices) and the account's vault signs
+   (`app_sign`) SHA-256("psibase chat/2/sealed" | pssz(`Sealed` with `sig` zeroed)) under the context
+   `chat/call-offer/3`. The signature therefore covers the ciphertext of the SDP, of `fp`, of the call's id, the
+   conversation, the sender's device and the time. The answer is the same under `chat/call-answer/3`, and carries
+   the answerer's `fp` AND `offer_fp`, the fingerprint of the offer it answers: both ends in one signed record.
+2. TYPE. A 32-byte SHA-256 certificate fingerprint, twice (as the SDP's own line and as the pssz field).
+3. CHECKS ON RECEIPT (after the signature verified under the sender's PINNED key, the time is within `FRESH_MS`
+   = 120 s, and neither the message id nor the call id was seen): `check_offer` (field == what the SDP names);
+   `check_answer` (field == what its SDP names, and `offer_fp` == the fingerprint THIS device signed).
+4. THE COMPARISON. When a leg's connection reaches `connected`, the page reads the fingerprints out of the two
+   descriptions THE CONNECTION USES (`currentLocalDescription`, `currentRemoteDescription`) and reports them
+   (`call_connected`). The plugin compares (`call::check_connection`): local == what this account signed, remote
+   == what THE OTHER ACCOUNT signed. A browser completes DTLS only with the certificate its remote description
+   names, so equality here means the encrypted connection ends at a certificate the other account's key signed.
+5. WHEN MEDIA STARTS. Only after that check does the plugin say the leg is `verified` (the `call` event). Only
+   then does the page put the microphone's and the camera's tracks on the senders (`replaceTrack`), hand the
+   remote stream to the screen and play it, and only from that word is "verified" drawn. Before it: transceivers
+   with no track send nothing, and what arrives is held by nothing that plays.
+6. ON MISMATCH. The plugin sends `Hangup(UNVERIFIED)`, tells the page to close the leg (`call_close`), and the
+   call ends with reason "unverified": "the connection was not between the keys the accounts signed. Nothing was
+   sent or played." Tested: plugin `tests/calls.rs`, core `tests/call.rs`, page `rtc/media.test.ts`.
+
+**Ringing and stopping.** `RING_MS` 45 s. The offer goes to the ACCOUNT: every device of the callee that has Chat
+open rings and says `Ringing`. ACCEPT on one: `call-answer` to the caller's device, and `Taken { accepted: true }`
+to the callee's own account: its other devices stop ("Answered on another device"); a second device that answers
+late is told `Hangup(ELSEWHERE)`. DECLINE on one is the account's answer: `Decline` to the caller ("Declined") and
+`Taken { accepted: false }` to the own devices ("Declined on another device"). THE CALLER GIVES UP or its 45 s
+run out: `Hangup(CANCELLED | TIMEOUT)` to the account, every device stops ("Missed call"); a device also stops by
+itself `RING_GRACE_MS` (5 s) after the 45. BUSY: a device in a call answers `Busy` and does not ring; the caller
+ends "Busy" and tells the account's other devices to stop. THE CALLER'S OWN OTHER DEVICES are never told of an
+outgoing call and never ring. `CONNECT_MS` 30 s from accept to a verified leg, else "failed".
+
+**Glare** (each calls the other at once): THE OFFER OF THE LOWER ACCOUNT STANDS (`call::my_offer_stands`: account
+numbers compared). The higher account withdraws its own (`Hangup(GLARE)`, no line written) and answers the other's
+at once without ringing. The same rule decides two devices of a group call that offer each other a leg at once.
+
+**Group calls: a mesh, at most `MAX_CALL_PARTIES` = 4.** Every device sends its sound and picture separately to
+every other (n-1 uplinks and n-1 decodes each), with no server in the middle that could mix or forward: at 4 that
+is 3 uplinks, which a phone on a home uplink still carries with video; at 5 and above the uplink and the decoding
+grow past what small devices do well, and a forwarding server would have to be trusted with (or be blind to) the
+media, which is another design. A group of more than 4 members is told "Group calls are limited to 4 people" and
+nobody is rung. JOIN AND LEAVE: when a leg is verified each side sends its `Roster`; a device offers a leg
+(`join: true`, straight to that device, no ringing) to every party it has none with, so every pair ends up with
+its own verified leg. Leaving closes one's legs (`Hangup(LEFT)`); the rest go on. A member not in the call sees
+"A call is on in this group" (`ConvInfo.call_on`, kept 4 h at most) and `call_start` joins it. The last one out
+tells the members who were not in it that it is over.
+
+**Call lines and history.** What became of a call for an account is an entry of the account's reconciled STATE
+(`call/<conv>/<call>` = pssz `CallLog { from, video, outcome, at_ms, secs, peer }`), carried between the account's
+own devices by the same state path as read marks; of two entries the GREATER (outcome, seconds) holds (missed <
+no answer < cancelled < busy < declined < answered), so a device that only saw it ring agrees with the one that
+answered. The conversation's line (kind `call`, id = the call's id) is drawn from that entry: "Call, 3 min 12 s",
+"Video call, 45 s", "Missed call", "Declined call", "No answer to your call", "Cancelled call", "Busy: your call
+was not taken", each with the time it rang. A missed call counts as unread.
+
+**The page** (`ui/src/rtc/media.ts`, `ui/src/components/calls.tsx`). The microphone (and camera) is asked for in
+the press, BEFORE the plugin is told anything; where it cannot be had the press ends in a typed `MediaRefused`
+("blocked": the frame may not use them, i.e. Chat is off under "May use the camera and microphone" in Home's
+Settings; "denied"; "none"; "in-use"; "unsupported"; "no-relay") and a screen says which, and how to allow it.
+No call is half-started. Screens: the incoming sheet; the call's own screen (the other side large, this device's
+camera small, name, time, "verified", round 56 px controls with their words); a bar that leads back while
+something else is looked at (the sound is played by elements that are not part of the screen); a line that says
+how it ended. "Flip" only with more than one camera. Where the sound goes (speaker, earpiece, headset) is offered
+only where the browser has `setSinkId` and more than one output; elsewhere the screen says that the device's own
+controls decide. NOTHING OF A CALL IS IN THE DOCK'S BAR.
+
+**What "may reach me when closed" does for calls today: nothing.** A call rings only where Chat's frame is open in
+a dock that is on the screen or in a background tab of a running browser. With Chat closed, the browser closed or
+the phone locked, nothing rings; the caller's `Missed` mail makes the line "Missed call" the next time Chat opens.
 
 ## Local store and own-device state
 
@@ -217,11 +433,44 @@ where large) or as `state` frames. The spaces: the conversations (2), the groups
 per conversation its state (1) and its messages (0). After that each device sends the other, as it happens,
 every envelope it sends or receives and every state entry it writes.
 WHAT CONVERGES: conversations (groups with their logs and pictures), messages of both directions with their
-attachments, when each was read, drafts, accepted requests, declined (blocked) ones, deleted-for-me, acknowledged
-safety changes. WHAT DOES NOT: reactions and the delivered/read marks under one's own messages that were made
-before the two devices met (they travel live only: receipts are not kept as envelopes); the place of a message
-that arrives late (it is appended, not put in by its time). On the chain's fallback there is no own-device
-connection at all.
+attachments, when each was read, drafts, accepted requests (and that a conversation the user opened is none),
+declined (blocked) ones, deleted-for-me, acknowledged safety changes, and since the stage C fixes THE TICKS
+UNDER ONE'S OWN MESSAGES, THE REACTIONS and THE ORDER OF THE LINES.
+
+TICKS AND REACTIONS ARE STATE (stage C fixes), not kept envelopes. Why state: the Delivered tick of a message
+that went over a channel is the channel's `ack`, which is no envelope at all, so "keep the signed envelope and
+reconcile it" could not have carried it; a reaction is put and taken back, which needs "what was said last
+holds", and that is what the state map is; and the map is the ONE path two devices already reconcile by (its
+space, its `state` frames, its live push), so nothing new travels. The entries (`chat-core::state`):
+`got/<conv>/<message>/<account>` and `readby/...`: when that account first had, first read, a message of the
+user's: a time, THE EARLIEST HOLDS. `react/<conv>/<message>/<account>/<emoji>` = pssz `wire::Reacted { at_ms,
+on }`: put or taken back and when its author said so, THE LATEST `at_ms` HOLDS (a device's own next saying is
+always later than what it holds). A receipt or a reaction that arrives writes the entry and the line; an entry
+merged from another device does the same to the line; a line that arrives after its entries is dressed from
+them (`engine::tick`, `react`, `dress`). Receipts and reactions are therefore no longer handed to the other
+device as envelopes. Reactions under a line are listed by emoji and then by account name, so the list is the
+same everywhere (before: in the order they came to that device).
+
+THE ORDER OF A THREAD (stage C fixes; `chat-core::order`, the one definition). A line's place is `(at, said,
+id)` ascending. `said` is the time its sender said (`sent_ms`; a group operation's `at_ms`); `at` is `said`,
+EXCEPT that nobody's clock puts a line in the future: where a line says a later time than the moment this
+account first received it (or made it), that moment is `at`, written once as state (`at/<conv>/<message>`, the
+earliest holds), so every device of the account has the same. A message that arrives late (the mailbox after
+direct ones, another device of the account) is therefore PUT IN where it was sent, not appended
+(`engine::append` finds the place from the end, one look for a line that is newest; `put_again` moves a line
+whose `at` another device knew earlier). A sender says now, at least 1 ms more than its previous message, and
+at least 1 ms more than every one of the newest lines it has SAYS: an answer stands after what it answers on
+the other side too, whose clock may be the one ahead. The time shown beside a line is `at`.
+Not done by this: a message from a clock that is BEHIND is taken at its word and stands among older lines;
+two ACCOUNTS need not see one order (each clamps to its own arrivals); conversations kept before this fix
+keep the order they had (nothing is sorted again); the state of a conversation is reconciled for its newest
+4096 entries, beyond which an old line's `at`, ticks and reactions are what each device has.
+
+WHAT STILL DOES NOT CONVERGE: whether an own message is still `sending`, `waiting` or `failed` (the outbox is
+a device's own; once it is delivered or read the tick is state); the lines that say a key changed (each
+device notices for itself; that it was acknowledged converges); a conversation the user opened BEFORE this fix
+and never accepted can still show as a request on a second device until it is opened there. On the chain's
+fallback there is no own-device connection at all.
 
 ## Who is who
 
@@ -234,24 +483,20 @@ decoded, until accepted (a last-writer-wins entry, so every device agrees).
 The plugin is the brain; a view owns only what its host alone has. All lists are connections (`Page` in). This
 section is the interface as built (`client-plugin/api/src/lib.rs`, crate `chat-client-api`; interface `chat`,
 events `chat.events`). Only the app's own view is answered (but `card`, for the landing page). An id (`conv`,
-a message's `id`, `device`) is 16 bytes as 32 lowercase hex digits. Before `unlock` every method but `status`,
-`make_seed_needed`, `unlock`, `settings_read` and `settings_write` fails with "locked: ...".
+a message's `id`, `device`) is 16 bytes as 32 lowercase hex digits. Until Chat is open (`open`) every method but
+`status`, `open` and `knocks` fails with "not open: ...".
 
-Identity
-- `status() -> { user, unlocked, published, mismatch, key_version, device, introducer: "provider"|"chain"|"none", pending }`.
-  `published`: the chain's key row holds exactly this seed's keys. `mismatch`: the chain has a row with OTHER keys
-  (another seed was published); nothing is published over it except by `publish_keys`, and nothing is sent while
-  it lasts. `key_version`: the chain row's version (0: none). `introducer` is `"none"` today. `pending`: how many
-  pieces of work wait for a transaction (see `sync`).
-- `make_seed_needed() -> bool`: the account has no key row (a view that finds no seed file then makes a seed).
-- `unlock(seed) -> status`: the 32-byte seed the view opened with the vault; kept in memory only. Derives the
-  keys, opens this device's store, reads the chain's key row, reads the whole inbox (pages of 50) and subscribes.
-  It publishes nothing.
-- `publish_keys() -> status`: one transaction (`setKeys`) if the chain row is absent or differs; with `mismatch`
-  it is the user's "use this device's key" and the version rises. Nothing if the row is this seed's already.
-- `settings_read() -> bytes | null`, `settings_write(bytes)`: the seed's file (`apps/chat/identity` in the
-  account's files, the vault's sealed bytes, at most 4096), through the Files plugin (`ipfs`: `app_read`,
-  `app_write`). Files asks the user once whether Chat may keep files for the account.
+Keys
+- `status() -> { user, keys, key_version, device, introducer: "provider"|"chain"|"none", pending }`.
+  `keys`: `""` (not opened yet), `"ready"`, or what stands in the way: `"pending"` (the account's key roots are
+  not on the chain yet: the platform publishes them a moment after sign-in), `"locked"` (the vault is locked on
+  this device), `"other-passkey"` (this device's vault is of another passkey than the roots), `"apart"` (the
+  browser keeps the vault's storage apart from this page). `key_version`: the version of the roots Chat is open
+  under (0: not open). `pending`: how many pieces of work wait for a transaction (see `sync`).
+- `open() -> status`: opens Chat for the signed-in account, asking the user nothing and making no transaction:
+  reads the account's roots, asks the vault for the store key (`app_secret("chat/store/1")`), opens this device's
+  store, reads the whole inbox (pages of 50, one vault call a page) and subscribes. A vault that refuses later
+  closes Chat again (memory dropped, with the store key) and `status().keys` says why.
 - `sync() -> n`: does the work that waits for a transaction, in one; `n` transactions were made (0: nothing to
   do). A view calls it when it hears `sync_wanted`. See "Transactions" below for why a view must.
 Conversations and messages
@@ -271,9 +516,11 @@ Carriers (the page reports, the plugin decides). BUILT (stage C).
 - to the page (events): `rtc_offer { cid, account, device }` (make an offer), `rtc_answer { cid, account, device, sdp }` (take this offer, make an answer), `rtc_accept { cid, sdp }` (take this answer), `rtc_send { cid, bytes }`, `rtc_close { cid }`; `cid` is 8 bytes as 16 hex digits. Introductions leave by `peer_send { to, instance, bytes }` like every blob for `dock.peer`.
 - from the page: `rtc_local(cid, sdp)` (the offer/answer it made, ICE gathered), `rtc_open(cid, fp_local, fp_remote)`, `rtc_frame(cid, bytes)`, `rtc_closed(cid)`, `rtc_failed(cid)`, `intro_state(up)` (at every start of the page), `presence(accounts: [{ account, online }])` (at most 64; also the plugin's turn to say hello again), `typing(conv, on)`. Introductions arrive by `peer_in(from, instance, bytes)`.
 - reads: `channels() -> [{ cid, account, device, own, verified, via: "provider"|"chain", intro_out, intro_in, verified_ms }]` (the connections as they are, with the bytes of introductions each took); `seen_at(conv, id) -> ms` (0: not read); `ConvInfo.direct`; `ConvLine.online` / `Member.online` (a verified channel, or the dock said so in the last 90 s); `status().introducer` ("provider", "chain", or "none" before the page said).
-Calls (media is the page's; who may ring whom, state and verification are the plugin's). DECLARED, NOT BUILT, as above.
-- `call_start(conv, video) -> call`; `call_accept(call)`; `call_decline(call)`; `call_hangup(call)`; `call_sdp(call, cid, kind, sdp, fp_local, fp_remote)`
-- events: `call { call, conv, from, video, state: "ringing-out"|"ringing-in"|"connecting"|"active"|"ended", reason, verified, peers: [{ account, cid, verified }] }`, `call_sdp { call, cid, kind, sdp }`
+Calls (media is the page's; who may ring whom, state and verification are the plugin's). AS BUILT ("Calls, AS BUILT" above).
+- `call_start(conv, video) -> call` (in a group where a call is on: joins it); `call_accept(call, video)`; `call_decline(call)`; `call_hangup(call)`; `calls() -> [CallInfo]`
+- from the page: `call_local(call, leg, sdp)` (the offer or answer it made for a leg, ICE gathered); `call_connected(call, leg, fp_local, fp_remote)` (the leg's connection stands: the fingerprints of the descriptions in use); `call_lost(call, leg)`; `call_media(call, audio, video)` (what this device sends now)
+- events: `call { info: CallInfo }` where `CallInfo { call, conv, group, from, outgoing, video, state: "ringing-out"|"ringing-in"|"connecting"|"active"|"ended", reason: ""|"declined"|"busy"|"no-answer"|"missed"|"cancelled"|"answered-elsewhere"|"declined-elsewhere"|"unverified"|"failed"|"over"|"unreachable", verified, at_ms, active_ms, audio, camera, peers: [{ account, device, leg, state: "ringing"|"connecting"|"active", verified, audio, video }] }`; `call_offer { call, leg, account }` (make a leg and its offer); `call_answer { call, leg, account, sdp }` (take this offer, answer); `call_accept { call, leg, sdp }` (take this answer); `call_close { call, leg }`
+- `ConvInfo.call_on` (a group call is on that this device is not in); `MessageLine.kind == "call"` with `note`: "answered"|"missed"|"declined"|"no-answer"|"cancelled"|"busy" and `text`: "video"|"voice", a space, the seconds talked
 Events that ARE emitted: `changed { conv }` (read that conversation's line and thread again; an empty `conv`: the list), `status` (what `status()` answers changed), `sync_wanted` (call `sync()`), `typing { conv, account, on }` (said over a verified channel by a member of the conversation; never by the chain).
 
 ### The client plugin as built (stages B and D): decisions
@@ -295,19 +542,17 @@ Every mail is acknowledged whatever became of it (stored, a copy, refused, held)
 take must not come back at every start. Only a failure of the device's store or of the node leaves it.
 
 Randomness. Every host gives a plugin WASI `random_get` (Supervisor `wasm-module.ts`, clpsi, Cli), so ids,
-nonces, salts, the device id and the 64 bytes each `seal` takes come from it (`rand.rs`). `unlock` takes the
-seed and nothing else.
+nonces, salts, the device id and the 64 bytes each `seal` takes come from it (`rand.rs`). The plugin holds no private key: only the store key, in memory.
 
-Tables (persistent, on the device; `store.rs`). `Device` is plain: user -> this device's 16-byte id (needed
-before the seed). Everything else is sealed: `Pin` (pinned keys, every version seen), `Conv` (a conversation's
+Tables (persistent, on the device; `store.rs`). `Device` is plain: user -> this device's 16-byte id. Everything else is sealed: `Pin` (pinned keys, every version seen), `Conv` (a conversation's
 line and counters), `Ops` (a group's signed log), `Chunk` (messages, 32 to a chunk), `Loc` (message id -> its
 place), `Env` (the sealed envelope of every message taken, by sender and id: the replay set, and what own-device
 reconciliation will serve), `Attach` (attachment bytes), `Pic` (a group's picture bytes, by group and SHA-256; only bytes a signed operation of the group's log names), `State` (the last-writer-wins map: `accept/`, `block/`,
 `draft/`, `seen/`, `safety/`, `del/`), `Held` (envelopes waiting for a group's operations, at most 64), `Outbox`
-(what is `sending`, `waiting` or `failed`, and what is held unsealed for a recipient's first chat key), `Meta` (receipts owed). A sealed row's key is the first 16 bytes of
+(what is `sending`, `waiting` or `failed`, and what is held unsealed for a recipient that has published no key roots yet), `Meta` (receipts owed). A sealed row's key is the first 16 bytes of
 SHA-256("psibase chat/1/rowkey" | store key | table | 0 | the row's own key), so the host sees neither accounts
-nor conversation ids, and its value is `store::seal_row` (AES-256-GCM, a random nonce, AAD = table | key). With
-another seed the rows are not found at all.
+nor conversation ids, and its value is `store::seal_row` (AES-256-GCM, a random nonce, AAD = table | key). Under
+another passkey's store key the rows are not found at all.
 
 Receiving (`engine::place`). An envelope is unpacked within its carrier's bound, its sender's key pinned at
 first use (re-read from the chain once if it names a version not pinned here), opened and checked by
@@ -359,7 +604,7 @@ The carrier seam (`carrier.rs`), for the direct carriers and calls. `carrier::ro
 (`Mailbox` | `Wait(why)`) decides which carrier takes a sealed message; a direct carrier adds `Route::Direct`
 there. A carrier reports with `engine::carried(id, Carried::Sent | Failed(why))`; the direct carrier with
 `engine::acked(id, account)` and `engine::unacked(id)`. What a carrier received goes to
-`engine::place_from(identity, bytes, carrier, source)` (the same pipeline; `source` is the mailbox, a peer's
+`engine::place_from(keyring, bytes, carrier, source)` (the same pipeline; `source` is the mailbox, a peer's
 channel, or an own device's), and `engine::offer_waiting()` hands over the `waiting` messages when a channel
 is verified. `carrier::mailbox` /
 `send_args` / `ack_args` / `set_keys_args` are the chain carrier.

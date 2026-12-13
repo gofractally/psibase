@@ -1,0 +1,20 @@
+[package]
+name = "psibase_app_keys"
+version.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
+description = "An account's key roots and its key in every app: BIP32 derivation on secp256k1, sealing to a derived key, signatures under one. The same bytes as the vault's key-roots.ts"
+license.workspace = true
+
+[dependencies]
+# Pure Rust, no operating system and no randomness of its own: what is random (a one-time key) the caller hands in.
+k256 = { version = "0.13", default-features = false, features = ["ecdsa", "arithmetic", "alloc"] }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+hkdf = "0.12"
+hmac = "0.12"
+sha2 = { version = "0.10", default-features = false }
+
+[dev-dependencies]
+serde_json.workspace = true

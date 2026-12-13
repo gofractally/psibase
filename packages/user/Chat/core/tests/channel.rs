@@ -1,9 +1,8 @@
 mod common;
 use chat_core::conv;
-use chat_core::hello::{make_call_bind, make_hello, make_proof, verify_call_bind, verify_hello, verify_proof, HelloError};
+use chat_core::hello::{verify_hello, verify_proof, HelloError};
 use chat_core::parts::{part_id, split, Assembler, PartError};
 use chat_core::recon::{self, Collector, ReconError};
-use chat_core::seal::seal;
 use chat_core::wire::{
     self, Attachment, Body, Have, Part, Space, MAX_FRAME, MAX_IDS_PER_FRAME, MAX_PARTS, MAX_PART_BYTES,
     MAX_RECON_IDS, MAX_SEALED, MAX_SIGNAL, SIGNAL_PART_BYTES, SPACE_MESSAGES,
@@ -18,8 +17,8 @@ const FP_M2: [u8; 32] = [0xE2; 32];
 #[test]
 fn hello_and_proof_verify_on_both_sides_of_one_session() {
     let (alice, bob) = (who(1), who(2));
-    let ha = make_hello(&alice.id, alice.account, 1, [1; 16], [0x11; 32], FP_A, FP_B);
-    let hb = make_hello(&bob.id, bob.account, 1, [2; 16], [0x22; 32], FP_B, FP_A);
+    let ha = make_hello(&alice, [1; 16], [0x11; 32], FP_A, FP_B);
+    let hb = make_hello(&bob, [2; 16], [0x22; 32], FP_B, FP_A);
     // Through the wire, as frames.
     let ha = match open_frame(&chat_core::schema::pack(&Frame::Hello(ha)).unwrap()).unwrap() {
         Frame::Hello(h) => h,
@@ -27,8 +26,8 @@ fn hello_and_proof_verify_on_both_sides_of_one_session() {
     };
     assert_eq!(verify_hello(&hb.hello, &ha, &alice.pin()), Ok(()));
     assert_eq!(verify_hello(&ha.hello, &hb, &bob.pin()), Ok(()));
-    let pa = make_proof(&alice.id, &ha.hello, &hb.hello);
-    let pb = make_proof(&bob.id, &hb.hello, &ha.hello);
+    let pa = make_proof(&alice, &ha.hello, &hb.hello);
+    let pb = make_proof(&bob, &hb.hello, &ha.hello);
     assert_eq!(verify_proof(&hb.hello, &ha.hello, &pa, &alice.pin()), Ok(()));
     assert_eq!(verify_proof(&ha.hello, &hb.hello, &pb, &bob.pin()), Ok(()));
     // A proof is one side's: bob's does not pass as alice's, nor alice's sent back to her.
@@ -39,18 +38,18 @@ fn hello_and_proof_verify_on_both_sides_of_one_session() {
 #[test]
 fn two_devices_of_one_account_verify_each_other() {
     let alice = who(1);
-    let h1 = make_hello(&alice.id, alice.account, 1, [1; 16], [0x11; 32], FP_A, FP_B);
-    let h2 = make_hello(&alice.id, alice.account, 1, [2; 16], [0x22; 32], FP_B, FP_A);
+    let h1 = make_hello(&alice, [1; 16], [0x11; 32], FP_A, FP_B);
+    let h2 = make_hello(&alice, [2; 16], [0x22; 32], FP_B, FP_A);
     assert_eq!(verify_hello(&h1.hello, &h2, &alice.pin()), Ok(()));
     assert_eq!(verify_hello(&h2.hello, &h1, &alice.pin()), Ok(()));
-    let p1 = make_proof(&alice.id, &h1.hello, &h2.hello);
+    let p1 = make_proof(&alice, &h1.hello, &h2.hello);
     assert_eq!(verify_proof(&h2.hello, &h1.hello, &p1, &alice.pin()), Ok(()));
     // Its own proof reflected is not the other device's.
     assert_eq!(verify_proof(&h1.hello, &h2.hello, &p1, &alice.pin()), Err(HelloError::BadSignature));
     // Its own Hello reflected: the fingerprints are not mirrored; and were
     // they equal, the device and the nonce are its own.
     assert_eq!(verify_hello(&h1.hello, &h1, &alice.pin()), Err(HelloError::WrongFingerprint));
-    let same = make_hello(&alice.id, alice.account, 1, [1; 16], [0x11; 32], FP_A, FP_A);
+    let same = make_hello(&alice, [1; 16], [0x11; 32], FP_A, FP_A);
     assert_eq!(verify_hello(&same.hello, &same, &alice.pin()), Err(HelloError::Reflected));
 }
 
@@ -58,8 +57,8 @@ fn two_devices_of_one_account_verify_each_other() {
 fn a_man_in_the_middle_who_swapped_the_sdp_is_refused_by_the_fingerprints() {
     let (alice, bob) = (who(1), who(2));
     // Mallory sits between: alice's session is A <-> M1, bob's is M2 <-> B.
-    let ha = make_hello(&alice.id, alice.account, 1, [1; 16], [0x11; 32], FP_A, FP_M1);
-    let hb = make_hello(&bob.id, bob.account, 1, [2; 16], [0x22; 32], FP_B, FP_M2);
+    let ha = make_hello(&alice, [1; 16], [0x11; 32], FP_A, FP_M1);
+    let hb = make_hello(&bob, [2; 16], [0x22; 32], FP_B, FP_M2);
     // She passes each side's genuine, signed Hello to the other.
     assert_eq!(verify_hello(&hb.hello, &ha, &alice.pin()), Err(HelloError::WrongFingerprint));
     assert_eq!(verify_hello(&ha.hello, &hb, &bob.pin()), Err(HelloError::WrongFingerprint));
@@ -69,26 +68,26 @@ fn a_man_in_the_middle_who_swapped_the_sdp_is_refused_by_the_fingerprints() {
     rewritten.hello.fp_remote = FP_B;
     assert_eq!(verify_hello(&hb.hello, &rewritten, &alice.pin()), Err(HelloError::BadSignature));
     // Only one of the two right is not enough.
-    let half = make_hello(&alice.id, alice.account, 1, [1; 16], [0x11; 32], FP_M2, FP_M1);
+    let half = make_hello(&alice, [1; 16], [0x11; 32], FP_M2, FP_M1);
     assert_eq!(verify_hello(&hb.hello, &half, &alice.pin()), Err(HelloError::WrongFingerprint));
 }
 
 #[test]
 fn a_hello_signed_by_another_key_or_for_another_account_or_version_is_refused() {
     let (alice, bob, mallory) = (who(1), who(2), who(66));
-    let hb = make_hello(&bob.id, bob.account, 1, [2; 16], [0x22; 32], FP_B, FP_A);
+    let hb = make_hello(&bob, [2; 16], [0x22; 32], FP_B, FP_A);
     // Mallory, with the right fingerprints (her own session with bob), as alice.
-    let forged = make_hello(&mallory.id, alice.account, 1, [1; 16], [0x11; 32], FP_A, FP_B);
+    let forged = make_hello(&mallory.claiming(alice.account, 1), [1; 16], [0x11; 32], FP_A, FP_B);
     assert_eq!(verify_hello(&hb.hello, &forged, &alice.pin()), Err(HelloError::BadSignature));
     // As herself, on a channel that was introduced as alice's.
-    let hers = make_hello(&mallory.id, mallory.account, 1, [1; 16], [0x11; 32], FP_A, FP_B);
+    let hers = make_hello(&mallory, [1; 16], [0x11; 32], FP_A, FP_B);
     assert_eq!(verify_hello(&hb.hello, &hers, &alice.pin()), Err(HelloError::WrongAccount));
     // Alice at a key version bob has not pinned.
-    let v2 = make_hello(&alice.id, alice.account, 2, [1; 16], [0x11; 32], FP_A, FP_B);
+    let v2 = make_hello(&alice.at_version(2), [1; 16], [0x11; 32], FP_A, FP_B);
     assert_eq!(verify_hello(&hb.hello, &v2, &alice.pin()), Err(HelloError::WrongKeyVersion));
     // A proof from mallory for alice's genuine Hello.
-    let ha = make_hello(&alice.id, alice.account, 1, [1; 16], [0x11; 32], FP_A, FP_B);
-    let forged = make_proof(&mallory.id, &ha.hello, &hb.hello);
+    let ha = make_hello(&alice, [1; 16], [0x11; 32], FP_A, FP_B);
+    let forged = make_proof(&mallory, &ha.hello, &hb.hello);
     assert_eq!(verify_proof(&hb.hello, &ha.hello, &forged, &alice.pin()), Err(HelloError::BadSignature));
 }
 
@@ -96,42 +95,18 @@ fn a_hello_signed_by_another_key_or_for_another_account_or_version_is_refused() 
 fn a_replayed_hello_with_its_old_proof_does_not_verify_against_a_fresh_nonce() {
     let (alice, bob) = (who(1), who(2));
     // An earlier session, recorded whole.
-    let old_a = make_hello(&alice.id, alice.account, 1, [1; 16], [0x11; 32], FP_A, FP_B);
-    let old_b = make_hello(&bob.id, bob.account, 1, [2; 16], [0x22; 32], FP_B, FP_A);
-    let old_proof = make_proof(&alice.id, &old_a.hello, &old_b.hello);
+    let old_a = make_hello(&alice, [1; 16], [0x11; 32], FP_A, FP_B);
+    let old_b = make_hello(&bob, [2; 16], [0x22; 32], FP_B, FP_A);
+    let old_proof = make_proof(&alice, &old_a.hello, &old_b.hello);
     assert_eq!(verify_proof(&old_b.hello, &old_a.hello, &old_proof, &alice.pin()), Ok(()));
     // Now, at worst with the same certificates: bob's Hello has a fresh nonce.
-    let new_b = make_hello(&bob.id, bob.account, 1, [2; 16], [0x99; 32], FP_B, FP_A);
+    let new_b = make_hello(&bob, [2; 16], [0x99; 32], FP_B, FP_A);
     assert_eq!(verify_hello(&new_b.hello, &old_a, &alice.pin()), Ok(()), "the old Hello alone is a valid Hello");
     assert_eq!(
         verify_proof(&new_b.hello, &old_a.hello, &old_proof, &alice.pin()),
         Err(HelloError::BadSignature),
         "but nobody without alice's key can follow it with a Proof"
     );
-}
-
-#[test]
-fn a_call_bind_verifies_for_its_call_and_session_and_no_other() {
-    let (alice, mallory) = (who(1), who(66));
-    let call = [7; 16];
-    let bind = make_call_bind(&alice.id, alice.account, 1, call, FP_A, FP_B);
-    let bind = match open_frame(&chat_core::schema::pack(&Frame::CallBind(bind)).unwrap()).unwrap() {
-        Frame::CallBind(b) => b,
-        _ => panic!(),
-    };
-    // Bob: his certificate is B, the other side's is A.
-    assert_eq!(verify_call_bind(&bind, &alice.pin(), &call, &FP_B, &FP_A), Ok(()));
-    assert_eq!(verify_call_bind(&bind, &alice.pin(), &[8; 16], &FP_B, &FP_A), Err(HelloError::WrongCall));
-    // The media goes through somebody else's certificate.
-    assert_eq!(verify_call_bind(&bind, &alice.pin(), &call, &FP_B, &FP_M1), Err(HelloError::WrongFingerprint));
-    assert_eq!(verify_call_bind(&bind, &alice.pin(), &call, &FP_M2, &FP_A), Err(HelloError::WrongFingerprint));
-    // Signed by somebody else, or altered.
-    let forged = make_call_bind(&mallory.id, alice.account, 1, call, FP_A, FP_B);
-    assert_eq!(verify_call_bind(&forged, &alice.pin(), &call, &FP_B, &FP_A), Err(HelloError::BadSignature));
-    assert_eq!(verify_call_bind(&bind, &mallory.pin(), &call, &FP_B, &FP_A), Err(HelloError::BadSignature));
-    let mut altered = bind.clone();
-    altered.sig[5] ^= 1;
-    assert_eq!(verify_call_bind(&altered, &alice.pin(), &call, &FP_B, &FP_A), Err(HelloError::BadSignature));
 }
 
 // ------------------------------------------------------------------ parts
@@ -142,7 +117,7 @@ fn big_sealed(bytes: usize) -> Vec<u8> {
     if let Body::Text(t) = &mut m.body {
         t.attachments.push(Attachment { name: "f".into(), mime: "x/y".into(), bytes: vec![0x5C; bytes] });
     }
-    wire::pack(&seal(&alice.id, alice.account, 1, &[bob.pin(), alice.pin()], &m, &rnd(1)).unwrap()).unwrap()
+    wire::pack(&seal(&alice, &[bob.pin(), alice.pin()], &m, &rnd(1)).unwrap()).unwrap()
 }
 
 #[test]

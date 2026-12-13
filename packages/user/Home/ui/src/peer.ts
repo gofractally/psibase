@@ -47,6 +47,7 @@ import type { Delivery, Link } from "./intro-link";
 import { KIND, MAX_BLOB, MAX_LABELS, isInstance } from "./intro-wire";
 import { peerCalls } from "./peer-calls";
 import type { SchemaCheck } from "./peer-schema";
+import type { IceAnswer } from "./relays";
 
 /** An account's name. */
 const ACCOUNT = /^[a-z][a-z0-9-]{0,9}$/;
@@ -104,6 +105,11 @@ export const peerRouter = (deps: {
     serves(app: string): boolean;
     /** The apps the account lets be reached while their page is closed (those the dock serves). */
     reachClosed(): string[];
+    /**
+     * The STUN and TURN servers a direct connection of this account may try: its host's and the person's own, merged
+     * as the person set them (relays.ts `iceOf`). Never rejects.
+     */
+    ice(): Promise<IceAnswer>;
     /** Whether `account` is one of this account's contacts. */
     isContact(account: string): Promise<boolean>;
     /** The origin of the node `account`'s profile names; undefined: none, or this node. */
@@ -334,6 +340,17 @@ export const peerRouter = (deps: {
                     }
                     deps.changed();
                 }
+                return true;
+            }
+            if (m.op === "ice") {
+                // THE SERVERS A DIRECT CONNECTION MAY TRY, for an app of the account's dock: the one answer for every
+                // app, asked for each connection (a relay's password is in it: it is said to no page of another app
+                // than the dock serves, and to none while nobody is signed in).
+                const then = era;
+                void deps.ice().then(
+                    (value) => (then === era ? reply({ ok: true, value }) : no("unavailable", "the account changed")),
+                    () => no("unavailable", "not now"),
+                );
                 return true;
             }
             if (m.op !== "send" && m.op !== "call" && m.op !== "call-close" && m.op !== "is-present") return true;

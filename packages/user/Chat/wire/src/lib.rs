@@ -25,8 +25,6 @@ pub const DEFAULT_ROOM: &str = "everyone";
 
 /// The bounds of the service's inputs and what it keeps.
 pub mod limits {
-    /// A public key: a compressed SEC1 point of P-256 (`02` or `03`, then x).
-    pub const KEY_LEN: usize = 33;
     /// The most bytes of one sealed mail.
     pub const MAX_BODY: usize = 16 * 1024;
     /// The most accounts one mail is addressed to.
@@ -333,7 +331,7 @@ pub mod events {
     /// Which of the service's events a body is: the number a subscription
     /// selects it by.
     pub mod index {
-        pub const KEYS_CHANGED: u8 = 0;
+        // (0 was the event of the key directory, which is gone: the number is not used again.)
         pub const MAIL: u8 = 1;
         pub const ACKED: u8 = 2;
         pub const SIGNAL: u8 = 3;
@@ -346,16 +344,6 @@ pub mod events {
         pub const ROOM_LINK: u8 = 10;
         pub const ROOM_HINT: u8 = 11;
         pub const ROOM_STANDING: u8 = 12;
-    }
-
-    /// An account set its chat keys: the whole new row of the key
-    /// directory, except the time. To everybody: the directory is public.
-    #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
-    pub struct KeysChanged {
-        pub account: Account,
-        pub version: u32,
-        pub enc_key: Vec<u8>,
-        pub sign_key: Vec<u8>,
     }
 
     /// A mail was stored: the row a recipient's inbox gains. To its
@@ -508,7 +496,6 @@ pub mod events {
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum Event {
-        KeysChanged(KeysChanged),
         Mail(Mail),
         Acked(Acked),
         Signal(Signal),
@@ -526,7 +513,6 @@ pub mod events {
     impl Event {
         pub fn index(&self) -> u8 {
             match self {
-                Event::KeysChanged(_) => index::KEYS_CHANGED,
                 Event::Mail(_) => index::MAIL,
                 Event::Acked(_) => index::ACKED,
                 Event::Signal(_) => index::SIGNAL,
@@ -545,7 +531,6 @@ pub mod events {
         /// The event's data: its record, as pssz.
         pub fn data(&self) -> Vec<u8> {
             match self {
-                Event::KeysChanged(e) => psio::to_pssz(e),
                 Event::Mail(e) => psio::to_pssz(e),
                 Event::Acked(e) => psio::to_pssz(e),
                 Event::Signal(e) => psio::to_pssz(e),
@@ -565,7 +550,6 @@ pub mod events {
         /// index and the data); none for an index or data that is not ours.
         pub fn unpack(index: u8, data: &[u8]) -> Option<Event> {
             Some(match index {
-                index::KEYS_CHANGED => Event::KeysChanged(psio::from_pssz(data).ok()?),
                 index::MAIL => Event::Mail(psio::from_pssz(data).ok()?),
                 index::ACKED => Event::Acked(psio::from_pssz(data).ok()?),
                 index::SIGNAL => Event::Signal(psio::from_pssz(data).ok()?),
@@ -583,8 +567,8 @@ pub mod events {
         }
 
         /// The record the node's `emitEvent` takes. Who may read is a part
-        /// of each kind and cannot be forgotten: a key change is public,
-        /// an acknowledgement goes to its account alone, and a mail or a
+        /// of each kind and cannot be forgotten: an
+        /// acknowledgement goes to its account alone, and a mail or a
         /// signal goes to `to` (its recipients), which is not used for the
         /// others. A room event is public (of a private room only the hint
         /// is ever made); an account's own standing goes to it alone. None
@@ -592,7 +576,7 @@ pub mod events {
         /// sent did nothing.
         pub fn pack(&self, to: &[Account]) -> Option<Vec<u8>> {
             let audience = match self {
-                Event::KeysChanged(_) | Event::RoomChanged(_) | Event::RoomAdmin(_) | Event::RoomMember(_) | Event::RoomBan(_) | Event::RoomMute(_) | Event::RoomRequest(_) | Event::RoomLink(_) | Event::RoomHint(_) => Audience::Public,
+                Event::RoomChanged(_) | Event::RoomAdmin(_) | Event::RoomMember(_) | Event::RoomBan(_) | Event::RoomMute(_) | Event::RoomRequest(_) | Event::RoomLink(_) | Event::RoomHint(_) => Audience::Public,
                 Event::Acked(e) => Audience::of(&[e.account]),
                 Event::RoomStanding(e) => Audience::of(&[e.account]),
                 Event::Mail(_) | Event::Signal(_) => Audience::of(to),
@@ -623,8 +607,6 @@ mod tests {
 
     #[test]
     fn the_largest_of_each_event_fits_an_event_and_reads_back() {
-        let key = vec![2u8; KEY_LEN];
-        assert_eq!(round(Event::KeysChanged(KeysChanged { account: 5, version: u32::MAX, enc_key: key.clone(), sign_key: key }), &[]), Audience::Public);
         let to: Vec<u64> = (1..=MAX_RECIPIENTS as u64).collect();
         let mail = Mail { id: u64::MAX, from: 7, sent: 1, expires: 2, size: EVENT_INLINE_BODY as u32, body: vec![9; EVENT_INLINE_BODY] };
         assert_eq!(round(Event::Mail(mail), &to), Audience::Accounts(to));

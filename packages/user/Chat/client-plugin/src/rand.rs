@@ -3,7 +3,7 @@
 //! A module built for WASI has them from `random_get`, which every host of
 //! client plugins gives (a browser: `crypto.getRandomValues`,
 //! `Supervisor/ui/src/host/wasm-module.ts`; the terminal clients: the
-//! system's generator). Nothing here seeds or stretches anything.
+//! system's generator). Nothing here stretches anything or makes its own generator.
 
 use psibase_client_plugin::{Error, Result};
 

@@ -81,11 +81,6 @@ pub fn ack_args(ids: &[u64]) -> Vec<u8> {
     psio::to_pssz(&(ids.to_vec(),))
 }
 
-/// `setKeys(expectVersion, encKey, signKey)`
-pub fn set_keys_args(expect: u32, enc: &[u8], sign: &[u8]) -> Vec<u8> {
-    psio::to_pssz(&(expect, enc.to_vec(), sign.to_vec()))
-}
-
 /// `signal(to, data)`: the fallback introducer, one event to one account's connected pages.
 pub fn signal_args(to: Account, data: &[u8]) -> Vec<u8> {
     psio::to_pssz(&(vec![to], data.to_vec()))

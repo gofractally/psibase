@@ -15,8 +15,10 @@
 //! typed into clpsi's own question (never a view's) or given in
 //! `$CLPSI_PASSPHRASE`; no plugin and no view is on the way.
 //!
-//! The process owns the key files (`~/.clpsi/keys/<name>.key`, as before)
-//! and the randomness; the module in it owns the private keys once they
+//! The process owns the key files (`~/.clpsi/keys/<name>.key`, as before;
+//! and `keys/<account>.roots`, the account's key roots, where it was
+//! signed in through the browser: `psibase_vault::roots`) and the
+//! randomness; the module in it owns the private keys once they
 //! are unlocked, and gives out signatures. If the process ends, the keys
 //! are locked: the next one is started locked and the passphrase is asked
 //! for again.
@@ -40,7 +42,13 @@ pub(crate) struct Ask {
     /// one the key is under, `text`: the one to put it under); `opens`
     /// (whether `passphrase` opens the key: a flag, nothing is unlocked);
     /// `put_aside` (answers the file's new name) and `discard` (`text`:
-    /// that name; the file is deleted).
+    /// that name; the file is deleted). The account's key roots:
+    /// `import_roots` (`text`: `psibase_vault::roots::Handed`, JSON),
+    /// `has_roots` (a flag), `app_decap` and `app_sign` (`bytes`: a
+    /// packed `psibase_vault::roots::Use`; answers a packed
+    /// `Vec<Vec<u8>>`). `unlock` and `rewrap` take the roots' file with
+    /// the key's; `put_aside` deletes it (the roots are made again from
+    /// the passkey at the next sign-in through the browser).
     op: String,
     name: String,
     passphrase: String,
@@ -147,6 +155,17 @@ impl Server {
         Ok(self.home.path(format!("keys/{name}.key")))
     }
 
+    /// Where the key roots of the account `name` are kept.
+    fn roots_path(&self, name: &str) -> Result<PathBuf> {
+        Ok(self.home.path(format!("keys/{}.roots", key_name(name)?)))
+    }
+
+    fn entropy(len: usize) -> Result<Vec<u8>> {
+        let mut entropy = vec![0u8; len];
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut entropy).map_err(|_| anyhow!("no randomness"))?;
+        Ok(entropy)
+    }
+
     fn file(&self, name: &str) -> Result<Vec<u8>> {
         std::fs::read(self.key_path(name)?).with_context(|| format!("the vault has no key `{name}`"))
     }
@@ -194,7 +213,32 @@ impl Server {
             }
             // A key is put aside, not destroyed: its file is renamed, so
             // that it is no longer a key of the vault under that name.
-            "put_aside" => Answer { text: set_aside(&self.home, &ask.name)?, ..Answer::default() },
+            "put_aside" => {
+                let aside = set_aside(&self.home, &ask.name)?;
+                // The account's key roots go with its key: forgotten, and
+                // their file deleted (ONE file, `keys/<name>.roots`).
+                let _ = self.module.ask(&request(method::ROOTS_FORGET));
+                let _ = std::fs::remove_file(self.roots_path(&ask.name)?);
+                Answer { text: aside, ..Answer::default() }
+            }
+            "import_roots" => {
+                let path = self.roots_path(&ask.name)?;
+                let reply = self.module(Request { passphrase: ask.passphrase.clone(), text: ask.text.clone(), entropy: Self::entropy(28)?, ..request(method::ROOTS_SEAL) })?;
+                write_private(&path, &reply.file)?;
+                Answer { bytes: reply.bytes, ..Answer::default() }
+            }
+            "has_roots" => Answer { flag: self.roots_path(&ask.name)?.is_file(), ..Answer::default() },
+            "app_decap" | "app_sign" | "app_secret" => {
+                if !self.roots_path(&ask.name)?.is_file() {
+                    bail!("{NO_ROOTS}");
+                }
+                let method = match ask.op.as_str() {
+                    "app_sign" => method::APP_SIGN,
+                    "app_secret" => method::APP_SECRET,
+                    _ => method::APP_DECAP,
+                };
+                Answer { bytes: self.module(Request { bytes: ask.bytes.clone(), ..request(method) })?.bytes, ..Answer::default() }
+            }
             // The file a key was put aside as is deleted: for a key whose
             // passphrase nobody has any more (`keep::sign_out`).
             "discard" => {
@@ -222,12 +266,29 @@ impl Server {
                 let mut entropy = vec![0u8; 60];
                 ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut entropy).map_err(|_| anyhow!("no randomness"))?;
                 let reply = self.module(Request { passphrase: ask.text.clone(), text: taken, entropy, ..request(method::SEAL) })?;
+                // The account's key roots are under the key's passphrase:
+                // put under the new one with it, by the module (nothing
+                // of them comes out), before either file is written.
+                let roots_path = self.roots_path(&ask.name)?;
+                let roots = match std::fs::read(&roots_path) {
+                    Ok(file) => Some(self.module(Request { passphrase: ask.passphrase.clone(), text: ask.text.clone(), file, entropy: Self::entropy(28)?, ..request(method::ROOTS_REWRAP) })?.file),
+                    Err(_) => None,
+                };
+                if let Some(roots) = roots {
+                    write_private(&roots_path, &roots)?;
+                }
                 write_private(&path, &reply.file)?;
                 Answer { text: reply.text, ..Answer::default() }
             }
             "unlock" => {
                 let file = self.file(&ask.name)?;
                 let reply = self.module(Request { passphrase: ask.passphrase.clone(), file, ..request(method::OPEN) })?;
+                // The account's key roots, where this vault has them, are
+                // unlocked with its key. (A roots file that does not open
+                // does not keep the key locked: a use of the roots says so.)
+                if let Ok(file) = std::fs::read(self.roots_path(&ask.name)?) {
+                    let _ = self.module.ask(&Request { passphrase: ask.passphrase.clone(), file, ..request(method::ROOTS_OPEN) });
+                }
                 Answer { text: reply.text, ..Answer::default() }
             }
             "export" => {
@@ -247,6 +308,9 @@ impl Server {
         })
     }
 }
+
+/// How the vault process refuses a use of key roots it has no file of.
+pub(crate) const NO_ROOTS: &str = "this terminal's vault has no key roots of the account";
 
 /// A key's name, as a file's: nothing that is a path.
 fn key_name(name: &str) -> Result<&str> {
@@ -447,6 +511,24 @@ impl VaultClient {
     pub fn discard(&self, name: &str, aside: &std::path::Path) -> Result<()> {
         let file = aside.file_name().map(|file| file.to_string_lossy().to_string()).unwrap_or_default();
         self.ask(Ask { text: file, ..Self::named("discard", name) }).map(|_| ())
+    }
+    /// Takes in the key roots of the account `name` (`handed`:
+    /// `psibase_vault::roots::Handed`, JSON), under the passphrase its
+    /// key is under. The two PUBLIC roots (65 + 65 bytes).
+    pub fn import_roots(&self, name: &str, handed: &str, passphrase: &str) -> Result<Vec<u8>> {
+        Ok(self.ask(Ask { passphrase: passphrase.to_string(), text: handed.to_string(), ..Self::named("import_roots", name) })?.bytes)
+    }
+    /// Whether the vault keeps key roots of the account `name`.
+    pub fn has_roots(&self, name: &str) -> bool {
+        self.ask(Self::named("has_roots", name)).is_ok_and(|answer| answer.flag)
+    }
+    /// The account's key in ONE app, used (`op`: `app_decap`, each box's
+    /// secret; `app_sign`, each digest's signature; `app_secret`, the
+    /// account's own secret in the app for one context). Only for what
+    /// the broker handed out (`psibase_broker::Broker::app_keys`).
+    pub fn app_keys(&self, name: &str, op: &str, asked: &psibase_vault::roots::Use) -> Result<Vec<Vec<u8>>> {
+        let answer = self.ask(Ask { bytes: psio::to_pssz(asked), ..Self::named(op, name) })?;
+        psio::from_pssz(&answer.bytes).map_err(|e| anyhow!("the vault's answer: {e}"))
     }
     pub fn public_key(&self, name: &str) -> Result<String> {
         Ok(self.ask(Self::named("public", name))?.text)

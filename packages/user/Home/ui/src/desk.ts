@@ -11,6 +11,8 @@
 // is in the middle of. An account never sees another's.
 
 /** An account's name, and so a label of a host name: nothing else is made into an address. */
+import { type Relays, cleanRelays } from "./relays";
+
 const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
 export const isApp = (name: unknown): name is string => typeof name === "string" && ACCOUNT.test(name) && !name.endsWith("-");
 
@@ -332,6 +334,12 @@ export interface HomeSettings {
      * site. An app that is not named has the default (`MEDIA_DEFAULT`).
      */
     media?: Record<string, boolean>;
+    /**
+     * THE PERSON'S OWN STUN AND TURN SERVERS, the order between them and the host's, and "relay only" (relays.ts).
+     * Not there: none, the host's first, not relay only. A relay's password is in here: the settings are sealed
+     * in the account's files, and of the dock's settings only the preferences are told to other pages.
+     */
+    relays?: Relays;
 }
 /** The apps whose frame may ask for the camera and microphone until the account says otherwise: `chat` (calls), and no other. */
 export const MEDIA_DEFAULT: readonly string[] = ["chat"];
@@ -357,12 +365,31 @@ export const HOME_SETTINGS: HomeSettings = { appearance: "auto" };
 /** The device's copy of them, for one account. */
 export const settingsKeyOf = (account: string) => `home.settings.v1.${account}`;
 
+/**
+ * WHAT OF THE SETTINGS IS KEPT ON THE DEVICE (the copy for the page's first picture; `text` is common-lib
+ * settings.ts's document): EVERYTHING BUT `relays`. A relay's password is a secret and no first picture needs it,
+ * so the person's servers are only ever in the sealed file and in this page's memory. A copy that left them out
+ * also forgets which file it was made equal to (`seen`): the next page then opens the file, where they are.
+ */
+export const deviceCopy = (text: string): string => {
+    try {
+        const said = JSON.parse(text) as { values?: Record<string, unknown>; seen?: unknown } | null;
+        if (!said || typeof said !== "object" || !said.values || typeof said.values !== "object" || !("relays" in said.values)) return text;
+        const { relays: _left, ...values } = said.values;
+        const { seen: _seen, ...rest } = said;
+        return JSON.stringify({ ...rest, values });
+    } catch {
+        return text;
+    }
+};
+
 /** What is taken of settings read from anywhere: each key that is not well made is left to its default. */
 export const cleanSettings = (values: Record<string, unknown>): Partial<HomeSettings> => ({
     ...(values.appearance === "dark" || values.appearance === "auto" || values.appearance === "light" ? { appearance: values.appearance } : {}),
     ...(Array.isArray(values.favourites) ? { favourites: [...new Set(values.favourites.filter(isApp))].slice(0, MAX_FAVS) } : {}),
     ...(cleanReach(values.reach) ? { reach: cleanReach(values.reach) } : {}),
     ...(cleanReach(values.media) ? { media: cleanReach(values.media) } : {}),
+    ...(cleanRelays(values.relays) ? { relays: cleanRelays(values.relays) } : {}),
 });
 
 /**

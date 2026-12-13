@@ -1,0 +1,96 @@
+// Key notes: the page of each demonstration app. Everything it shows is what the app's client plugin answered.
+import { account, clientPlugin, ownsTab } from "/common/common-lib.js";
+
+// (Inside the dock the page acts as the dock's account, through the dock's one supervisor.)
+if (!ownsTab()) void account.ready;
+const plugin = clientPlugin();
+const $ = (id) => document.getElementById(id);
+const say = (id, text) => void ($(id).textContent = text);
+const why = (e) => String(e?.message ?? e);
+const STATE = { 1: "has key roots", 2: "has published no key roots: nothing can be sealed to it", 3: "is not an account" };
+
+const showMine = async () => {
+    try {
+        const mine = await plugin.call("mine", {});
+        say("title", `Key notes: ${mine.app}`);
+        say("mine", mine.state === 1 ? `Your key in ${mine.app}: ${mine.enc}` : `Your account ${STATE[mine.state] ?? "could not be read"}.`);
+        document.body.dataset.app = mine.app;
+        document.body.dataset.key = mine.enc ?? "";
+        document.body.dataset.state = String(mine.state);
+    } catch (e) {
+        say("mine", `Your key could not be read: ${why(e)}`);
+    }
+};
+
+const seal = async (method) => {
+    say("sent", "Sealing…");
+    $("sealed").value = "";
+    try {
+        const to = $("to").value.trim();
+        const out = await plugin.call(method, { to, text: $("text").value });
+        if (out.state !== 1) return say("sent", `Not sealed: ${to} ${STATE[out.state] ?? "has no key"}.`);
+        $("sealed").value = out.sealed;
+        say("sent", method === "send" ? `Sealed to ${to}'s key in this app, and sent.` : `Sealed to ${to}'s key in this app.`);
+    } catch (e) {
+        say("sent", `Failed: ${why(e)}`);
+    }
+};
+$("send").addEventListener("submit", (event) => (event.preventDefault(), void seal("send")));
+$("seal-button").addEventListener("click", () => void seal("seal_for"));
+
+$("read").addEventListener("click", async () => {
+    say("inbox-status", "Reading…");
+    $("inbox").replaceChildren();
+    try {
+        const notes = await plugin.call("inbox", {});
+        for (const note of notes) {
+            const item = document.createElement("li");
+            item.dataset.n = String(note.n);
+            item.dataset.from = note.from;
+            item.dataset.sealed = note.sealed;
+            item.className = note.opened ? "opened" : "problem";
+            item.textContent = note.opened ? `${note.from}: ${note.text}` : `${note.from}: (not opened: ${note.problem})`;
+            $("inbox").append(item);
+        }
+        say("inbox-status", `${notes.length} note${notes.length === 1 ? "" : "s"}.`);
+    } catch (e) {
+        say("inbox-status", `Failed: ${why(e)}`);
+    }
+});
+
+$("open").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    say("opened", "Opening…");
+    try {
+        say("opened", `Opened: ${await plugin.call("open_given", { sealed: $("given").value.trim() })}`);
+    } catch (e) {
+        say("opened", `Not opened: ${why(e)}`);
+    }
+});
+
+$("sign").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    say("signed", "Signing…");
+    try {
+        $("signature").value = await plugin.call("sign", { text: $("sign-text").value });
+        say("signed", "Signed with your key in this app.");
+    } catch (e) {
+        say("signed", `Not signed: ${why(e)}`);
+    }
+});
+$("verify").addEventListener("click", async () => {
+    say("signed", "Checking…");
+    try {
+        const ok = await plugin.call("verify", { account: $("by").value.trim(), text: $("sign-text").value, signature: $("signature").value.trim() });
+        say("signed", ok ? `Yes: ${$("by").value.trim()} signed this in this app.` : "No: that is not their signature of this text in this app.");
+    } catch (e) {
+        say("signed", `Not checked: ${why(e)}`);
+    }
+});
+
+plugin.onState((state) => {
+    say("who", state.user ? `Signed in as ${state.user}.` : state.status === "starting" ? "Starting…" : "Nobody is signed in.");
+    document.body.dataset.user = state.user ?? "";
+    document.body.dataset.status = state.status ?? "";
+    if (state.user && state.status === "live") void showMine();
+});

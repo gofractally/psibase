@@ -33,6 +33,15 @@
 //! its point in the form the key says (WIF's compression flag; the form
 //! of the point in a PEM file, uncompressed if it holds none): a claim
 //! must name the key byte for byte as the account stores it.
+//!
+//! THE ACCOUNT'S KEY ROOTS ([`roots`]) are the one other thing it keeps:
+//! the two root private keys an account's key in every app is derived
+//! from (`psibase_app_keys`), handed to a terminal when the user signs it
+//! in through the browser. They come in once, are kept in a file of
+//! their own under the passphrase, and NEVER GO OUT: there is no export
+//! of them, and what the module answers with them is a box's secret or
+//! a signature under ONE app's key, never a root and never an app's
+//! private key.
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -74,8 +83,36 @@ pub mod method {
     /// `name`, `bytes` (a SHA-256 digest, 32 bytes): the signature
     /// (`bytes`: r and s, 64 bytes, s in the lower half of the order).
     pub const SIGN: &str = "sign";
-    /// Forgets every unlocked key.
+    /// Forgets every unlocked key, and every account's key roots.
     pub const LOCK: &str = "lock";
+
+    // The account's key roots (`crate::roots`). `name` is the account.
+
+    /// `passphrase`, `entropy` (28 bytes), `text`: the roots as they
+    /// were handed over ([`crate::roots::Handed`], JSON). Gives the
+    /// `file` to store and the two PUBLIC roots (`bytes`: 65 + 65). The
+    /// roots are unlocked.
+    pub const ROOTS_SEAL: &str = "roots-seal";
+    /// `passphrase`, `file`: unlocks the roots until `lock`. Gives the
+    /// two public roots (`bytes`).
+    pub const ROOTS_OPEN: &str = "roots-open";
+    /// `passphrase` (the one the file is under), `text` (the one to put
+    /// it under), `file`, `entropy` (28 bytes): the `file` again, under
+    /// the other passphrase. Nothing of the roots is in the answer.
+    pub const ROOTS_REWRAP: &str = "roots-rewrap";
+    /// `bytes`: a packed [`crate::roots::Use`]. Gives (`bytes`, a packed
+    /// `Vec<Vec<u8>>`) the 32-byte secret of each box sealed to the
+    /// account's key in that app, in the order asked.
+    pub const APP_DECAP: &str = "app-decap";
+    /// `bytes`: a packed [`crate::roots::Use`]. Gives the 64-byte
+    /// signature of each digest under the account's key in that app.
+    pub const APP_SIGN: &str = "app-sign";
+    /// `bytes`: a packed [`crate::roots::Use`] of ONE item whose value is
+    /// empty. Gives the 32-byte secret of the account's own in that app
+    /// for the item's context ([`crate::roots::Roots::secret`]).
+    pub const APP_SECRET: &str = "app-secret";
+    /// Forgets the account's unlocked key roots (its signing key stays).
+    pub const ROOTS_FORGET: &str = "roots-forget";
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
@@ -266,10 +303,14 @@ fn decrypt(name: &str, passphrase: &str, file: &[u8]) -> Result<String, String> 
     String::from_utf8(plain).map_err(|_| "the key's file is damaged".to_string())
 }
 
-/// The vault's state: the keys that are unlocked. Nothing else.
+pub mod roots;
+
+/// The vault's state: the keys that are unlocked, and the accounts' key
+/// roots that are. Nothing else.
 #[derive(Default)]
 pub struct Vault {
     unlocked: BTreeMap<String, Key>,
+    roots: BTreeMap<String, roots::Roots>,
 }
 
 impl Vault {
@@ -356,7 +397,38 @@ impl Vault {
             }
             method::LOCK => {
                 self.unlocked.clear();
+                self.roots.clear();
                 Ok(Reply::default())
+            }
+            method::ROOTS_SEAL => {
+                let held = roots::Roots::handed(&r.text)?;
+                let file = held.sealed(&r.name, &r.passphrase, &r.entropy)?;
+                let bytes = held.public()?;
+                self.roots.insert(r.name.clone(), held);
+                Ok(Reply { file, bytes, ..Reply::default() })
+            }
+            method::ROOTS_OPEN => {
+                let held = roots::Roots::opened(&r.name, &r.passphrase, &r.file)?;
+                let bytes = held.public()?;
+                self.roots.insert(r.name.clone(), held);
+                Ok(Reply { bytes, ..Reply::default() })
+            }
+            method::ROOTS_REWRAP => {
+                if r.text.is_empty() {
+                    return Err("a passphrase to keep the key roots under is needed".to_string());
+                }
+                let held = roots::Roots::opened(&r.name, &r.passphrase, &r.file)?;
+                Ok(Reply { file: held.sealed(&r.name, &r.text, &r.entropy)?, ..Reply::default() })
+            }
+            method::ROOTS_FORGET => {
+                self.roots.remove(&r.name);
+                Ok(Reply::default())
+            }
+            method::APP_DECAP | method::APP_SIGN | method::APP_SECRET => {
+                let held = self.roots.get(&r.name).ok_or_else(|| format!("{}: sign in to {} through the browser (`clpsi login`), or unlock its key", roots::fault::LOCKED, r.name))?;
+                let asked: roots::Use = psio::from_pssz(&r.bytes).map_err(|e| format!("{}: {e}", roots::fault::BAD))?;
+                let answers = if r.method == method::APP_SECRET { held.secret(&asked)? } else { held.used(r.method == method::APP_SIGN, &asked)? };
+                Ok(Reply { bytes: psio::to_pssz(&answers), ..Reply::default() })
             }
             other => Err(format!("the vault has no `{other}`")),
         }

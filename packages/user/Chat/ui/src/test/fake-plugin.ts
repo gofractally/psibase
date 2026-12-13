@@ -6,7 +6,7 @@
 // request has no attachment to give).
 import type { ClientPluginState } from "@psibase/common-lib";
 
-import type { ChatPlugin, Connection, ConvInfo, ConvLine, Events, Hex, Member, MessageLine, Methods, Page, Person, PersonState, Status } from "@/plugin";
+import type { ChatPlugin, Connection, ConvInfo, ConvLine, Events, Hex, KeysState, Member, MessageLine, Methods, Page, Person, PersonState, Status } from "@/plugin";
 
 export type Call = { method: keyof Methods; args: Record<string, unknown> };
 
@@ -43,25 +43,28 @@ export const DAY = 86_400_000;
 export class FakePlugin implements ChatPlugin {
     calls: Call[] = [];
     convs: Conv[] = [];
-    /** Contacts and Profiles: who the account knows, and every account of the network (`state`: "no-key" never opened Chat). */
+    /** Contacts and Profiles: who the account knows, and every account of the network (`state`: "no-key" has not signed in yet). */
     contacts: Person[] = [];
     accounts = new Map<string, { name: string; avatar: string; state: PersonState }>();
     online = new Set<string>();
     /** The accounts a verified direct channel is open to. */
     direct = new Set<string>();
+    /** The groups a call is on in that this device is not in. */
+    callOn = new Set<string>();
     /** Contacts' own: nicknames (lower case) only Contacts knows -> the account. */
     book = new Map<string, string>();
     /** Whether Contacts lets Chat look names up; "ask": it would ask the person first. */
     lookup: "allowed" | "ask" = "allowed";
     /** What the person answers when Contacts asks (`people_in_contacts`): "put-off" is the dock's own Not now, "hop" a page of its own. */
     contactsAnswer: "allow" | "declined" | "put-off" | "hop" = "allow";
-    // ---- identity ----
-    seed: Hex | null = null;
-    /** The seed whose keys the chain has for the account; null: it has no key row. */
-    chainSeed: Hex | null = null;
+    // ---- the account's keys ----
+    /** What `open` answers (`KeysState`): what the vault and the network would make of this account on this device. */
+    keysWillBe: KeysState = "pending";
+    /** Chat is open (`open` answered "ready"). */
+    opened = false;
+    /** What `status().keys` says while Chat is not open. */
+    private said: KeysState = "";
     keyVersion = 0;
-    /** The account's file `apps/chat/identity` (sealed bytes, hex). */
-    file: Hex | null = null;
     /** Work that waits for a transaction (`Status.pending`). */
     pending = 0;
     /** The typing and call methods answer as the plugin of today does: "not built yet". */
@@ -80,13 +83,23 @@ export class FakePlugin implements ChatPlugin {
 
     // ---- what a test puts there ----
 
-    /** The account has its keys and they are the chain's: what most tests start from. */
-    ready(seed: Hex = "11".repeat(32)) {
-        this.seed = this.chainSeed = seed;
+    /** The account's key roots are on the network and its vault is open here: what most tests start from. */
+    ready() {
+        this.keysWillBe = "ready";
         this.keyVersion = 1;
         return this;
     }
-    /** An account of the network. `opened`: it has opened Chat (it has a chat key). */
+    /** What stands in the way from now on (or nothing: "ready"), as the plugin says it when it happens. */
+    keysBecome(state: KeysState) {
+        this.keysWillBe = state;
+        if (state !== "ready" && this.opened) {
+            this.opened = false;
+            this.said = state;
+            this.emit("status", {});
+        }
+        return this;
+    }
+    /** An account of the network. `opened`: it has signed in (its key roots are on the network). */
     account(account: string, name = "", opened = true, avatar = "") {
         this.accounts.set(account, { name, avatar, state: opened ? "ready" : "no-key" });
         return this;
@@ -96,7 +109,7 @@ export class FakePlugin implements ChatPlugin {
         this.contacts.push({ account, nickname, name, avatar, state: opened ? "ready" : "no-key", me: false });
         return this;
     }
-    /** The key an account that never opened Chat now has: what waited for it goes. */
+    /** An account that had not signed in does: what waited for it goes. */
     opens(account: string) {
         this.accounts.get(account)!.state = "ready";
         for (const c of this.convs.filter((x) => !x.group && x.members.includes(account)))
@@ -201,11 +214,9 @@ export class FakePlugin implements ChatPlugin {
     private statusNow(): Status {
         return {
             user: this.user,
-            unlocked: this.seed !== null,
-            published: this.seed !== null && this.seed === this.chainSeed,
-            mismatch: this.seed !== null && this.chainSeed !== null && this.seed !== this.chainSeed,
-            key_version: this.keyVersion,
-            device: this.seed === null ? "" : "d1".repeat(16),
+            keys: this.opened ? "ready" : this.said,
+            key_version: this.opened ? this.keyVersion : 0,
+            device: this.opened ? "d1".repeat(16) : "",
             introducer: "none",
             pending: this.pending,
         };
@@ -218,22 +229,16 @@ export class FakePlugin implements ChatPlugin {
             switch (method as keyof Methods) {
                 case "status":
                     return this.statusNow();
-                case "make_seed_needed":
-                    return this.chainSeed === null;
-                case "unlock":
-                    if (!/^[0-9a-f]{64}$/.test(a.seed)) throw new Error("a chat seed is 32 bytes");
-                    this.seed = a.seed;
-                    this.emit("status", {});
-                    this.emit("changed", { conv: "" });
-                    return this.statusNow();
-                case "publish_keys":
-                    if (this.seed === null) throw new Error("Chat has no key to publish.");
-                    if (this.chainSeed !== this.seed) {
-                        this.chainSeed = this.seed;
-                        this.keyVersion += 1;
+                case "open": {
+                    const was = this.opened;
+                    this.opened = this.keysWillBe === "ready";
+                    this.said = this.keysWillBe;
+                    if (this.opened && !was) {
+                        this.emit("status", {});
+                        this.emit("changed", { conv: "" });
                     }
-                    this.emit("status", {});
                     return this.statusNow();
+                }
                 case "sync": {
                     const had = this.pending;
                     this.pending = 0;
@@ -247,11 +252,6 @@ export class FakePlugin implements ChatPlugin {
                     this.emit("changed", { conv: a.conv });
                     return null;
                 }
-                case "settings_read":
-                    return this.file;
-                case "settings_write":
-                    this.file = a.bytes;
-                    return null;
                 case "conversations":
                     return this.page(
                         this.convs.map((c) => this.lineOf(c)).sort((x, y) => Number(y.last_at_ms) - Number(x.last_at_ms)),
@@ -259,7 +259,7 @@ export class FakePlugin implements ChatPlugin {
                     );
                 case "conversation": {
                     const c = this.conv(a.conv);
-                    return { conv: c.conv, group: c.group, title: c.title, admin: c.admin, members: c.members.map((m) => this.memberOf(m)), request: c.request, safety_changed: c.safety_changed, draft: c.draft, left: c.left, picture: c.group && !c.request ? (c.picture?.hash ?? null) : null, direct: c.members.some((m) => m !== this.user) && c.members.every((m) => m === this.user || this.direct.has(m)) } satisfies ConvInfo;
+                    return { conv: c.conv, group: c.group, title: c.title, admin: c.admin, members: c.members.map((m) => this.memberOf(m)), request: c.request, safety_changed: c.safety_changed, draft: c.draft, left: c.left, picture: c.group && !c.request ? (c.picture?.hash ?? null) : null, direct: c.members.some((m) => m !== this.user) && c.members.every((m) => m === this.user || this.direct.has(m)), call_on: this.callOn.has(c.conv) } satisfies ConvInfo;
                 }
                 case "messages": {
                     const c = this.conv(a.conv);
@@ -279,13 +279,13 @@ export class FakePlugin implements ChatPlugin {
                     const s = args as Methods["send_text"]["args"];
                     const c = this.conv(s.conv);
                     const answered = s.reply_to ? c.messages.find((m) => m.id === s.reply_to) : undefined;
-                    // Nobody else there: a note to self is read, a line in a group of one is sent. To an account with no chat key: it waits.
+                    // Nobody else there: a note to self is read, a line in a group of one is sent. To an account that has not signed in: it waits.
                     const others = c.members.filter((m) => m !== this.user);
                     const unopened = others.filter((m) => this.accounts.get(m)?.state === "no-key");
                     if (unopened.length) c.waiting = true;
                     const line = this.say(Number.parseInt(s.conv, 16), this.user, s.text, (this.now += 1000), {
                         state: others.length === 0 ? (c.group ? "sent" : "read") : unopened.length ? "waiting" : "sending",
-                        note: unopened.length ? `${unopened.join(", ")} has not opened Chat yet. This waits on this device and is sent the first time they open Chat.` : "",
+                        note: unopened.length ? `Waiting for ${unopened.map((m) => `@${m}`).join(", ")} to sign in. This waits on this device and is sent when they do.` : "",
                         reply_to: s.reply_to,
                         reply_preview: answered?.text ?? null,
                         attachments: s.attachments.map((at, index) => ({ index, name: at.name, mime: at.mime, size: at.bytes.length / 2 })),
@@ -350,7 +350,7 @@ export class FakePlugin implements ChatPlugin {
                     const g = args as Methods["create_group"]["args"];
                     if (g.members.length + 1 > 32) throw new Error("A group has at most 32 members.");
                     const keyless = g.members.find((m) => this.accounts.get(m)?.state !== "ready");
-                    if (keyless) throw new Error(`${keyless} has no chat key yet: an account can be added to a group after it has opened Chat`);
+                    if (keyless) throw new Error(`${keyless} has not signed in yet: an account can be added to a group after it has`);
                     const n = this.nextId++;
                     this.group(n, g.name, [this.user, ...g.members]);
                     this.say(n, this.user, g.name, (this.now += 1000), { kind: "group", note: "created" });
@@ -435,7 +435,7 @@ export class FakePlugin implements ChatPlugin {
                     // The account itself, first: "Notes to self".
                     const own = this.accounts.get(this.user);
                     if (!filter || this.user.includes(filter) || "notes to self".startsWith(filter)) found.unshift({ account: this.user, nickname: "", name: own?.name ?? "", avatar: own?.avatar ?? "", state: "ready", me: true });
-                    // The name that was typed: an account (with or without a chat key), or none.
+                    // The name that was typed: an account (that has signed in, or not yet), or none.
                     const exact = this.accounts.get(filter);
                     const nameLike = /^[a-z][a-z0-9-]{0,17}$/.test(filter);
                     const stands = this.lookup === "allowed" || (method === "people_in_contacts" && this.contactsAnswer === "allow") ? this.book.has(filter) : false;
@@ -461,7 +461,7 @@ export class FakePlugin implements ChatPlugin {
                     if (!this.built) throw new Error("not built yet");
                     const s = args as Methods["call_start"]["args"];
                     const call = hex16(0xca11 + this.nextCall++);
-                    this.emit("call", { call, conv: s.conv, from: this.user, video: s.video, state: "ringing-out", reason: "", verified: false, peers: [] });
+                    this.emit("call", { info: { call, conv: s.conv, group: this.conv(s.conv).group, from: this.user, outgoing: true, video: s.video, state: "ringing-out", reason: "", verified: false, at_ms: this.now, active_ms: 0, audio: true, camera: s.video, peers: [] } });
                     return call;
                 }
                 case "call_accept":

@@ -494,7 +494,8 @@ await dock.peer.send("bob", envelope, instance);                               /
 const call = dock.peer.call("bob", request, { onReply: ({ from, instance, data }) => {} });
 const all = await call.replies;                // 0..N, when its 15 s are up or after call.close()
 const mine = await dock.peer.instance();       // this dock's own instance id
-const { stun, turn } = await dock.peer.iceServers();   // empty lists today
+const ice = await dock.peer.iceServers();   // { stun, turn[{…, from: "host" | "own"}], relayOnly, hostFailure }: the dock's merge of the host's servers
+                                              // (not asked yet) and the person's own (Home > Settings > Connections; empty by default). Ask per connection; keep nothing.
 ```
 
 - **What you send is an envelope of YOUR APP'S PUBLISHED MESSAGE SCHEMA**, and nothing else passes. Your app

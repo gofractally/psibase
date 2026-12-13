@@ -296,7 +296,151 @@ crate::interface! {
         /// One request to `https://<host><path>`, if the user's list
         /// allows it. Use [`outside`].
         fn outside(host: String, request: OutsideRequest) -> OutsideResponse;
+        // ---- the user's key in THIS app (see [`app_decap`]); a host
+        // without a vault answers "no such method" ----
+        /// The secret of each box sealed to the user's key in the asking
+        /// plugin's app. Use [`app_decap`].
+        fn app_decap(expected: Vec<u8>, items: Vec<DecapItem>) -> Vec<Vec<u8>>;
+        /// A signature for each digest, under the user's signing key in
+        /// the asking plugin's app. Use [`app_sign`].
+        fn app_sign(expected: Vec<u8>, items: Vec<SignItem>) -> Vec<Vec<u8>>;
+        /// 32 bytes of the user's own in the asking plugin's app, for
+        /// `context`. Use [`app_secret`].
+        fn app_secret(expected: Vec<u8>, context: Vec<u8>) -> Vec<u8>;
     }
+}
+
+/// One box to be opened: see [`app_decap`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct DecapItem {
+    /// The box's one-time public key: 33 bytes, compressed secp256k1.
+    pub eph: Vec<u8>,
+    /// What the box is (the app's message type name and its schema
+    /// version): at most 256 bytes, bound into the secret.
+    pub context: Vec<u8>,
+}
+
+/// One digest to be signed: see [`app_sign`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct SignItem {
+    /// SHA-256 of what is signed: 32 bytes.
+    pub digest: Vec<u8>,
+    /// What is signed (the app's message type name and its schema
+    /// version): at most 256 bytes, bound into what the key signs.
+    pub context: Vec<u8>,
+}
+
+/// The most items one [`app_decap`] or [`app_sign`] takes.
+pub const MAX_APP_ITEMS: usize = 256;
+/// The most bytes of an item's context; it has at least one.
+pub const MAX_APP_CONTEXT: usize = 256;
+
+/// Why these arguments are not a request for the user's key in an app, in
+/// words; `None`: they are one. EVERY HOST holds a request to this before
+/// its vault is asked (the broker does, for all of them): 1 to
+/// [`MAX_APP_ITEMS`] items; `expected` empty or 33 bytes; a one-time key
+/// of 33 bytes, or a digest of 32; a context of 1 to [`MAX_APP_CONTEXT`]
+/// bytes. `value`: each item's one-time key or digest.
+pub fn app_request_fault<'a>(sign: bool, expected: &[u8], items: impl ExactSizeIterator<Item = (&'a [u8], &'a [u8])>) -> Option<String> {
+    if !expected.is_empty() && expected.len() != 33 {
+        return Some("the expected key is 33 bytes, or empty".to_string());
+    }
+    if items.len() == 0 {
+        return Some("nothing to do: no items".to_string());
+    }
+    if items.len() > MAX_APP_ITEMS {
+        return Some(format!("at most {MAX_APP_ITEMS} items at a time"));
+    }
+    for (value, context) in items {
+        if value.len() != if sign { 32 } else { 33 } {
+            return Some(if sign { "a digest is 32 bytes" } else { "a box's one-time key is 33 bytes" }.to_string());
+        }
+        if context.is_empty() || context.len() > MAX_APP_CONTEXT {
+            return Some(format!("a context is 1 to {MAX_APP_CONTEXT} bytes: the message type and its version"));
+        }
+    }
+    None
+}
+
+/// THE USER'S KEY IN THIS APP, USED BY THE VAULT. Every account publishes
+/// two key roots (the service `key-roots`); the account's key in an app is
+/// derived from a root and the app's account number, by anyone for the
+/// public half and only by the account's own vault for the private half.
+/// A plugin never holds that private key: it asks for what the key DOES.
+///
+/// `app_decap` answers, for each item, the 32-byte secret of a box sealed
+/// to the user's encryption key in THE ASKING PLUGIN'S OWN APP (the host
+/// knows which app's plugin asks; a plugin cannot name another). The
+/// secret opens that one box (`psibase_app_keys::box_open`); it is of no
+/// use for any other box, app, account or context.
+///
+/// `expected`: the user's public key in this app as the plugin derived it
+/// from the chain's row, or empty. Where the vault of this device derives
+/// another (a passkey that is not the one the roots were made with) the
+/// failure is [`crate::kind::OTHER_PASSKEY`] instead of secrets that open
+/// nothing.
+///
+/// FAILURES: [`crate::kind::NOT_SIGNED_IN`]; [`crate::kind::VAULT_LOCKED`]
+/// (the user's vault is not open on this device now);
+/// [`crate::kind::VAULT_APART`] (this browser keeps the vault's storage
+/// apart under this page, and nothing that could do this is carried
+/// there); [`crate::kind::OTHER_PASSKEY`]; [`crate::kind::HOST`] for a
+/// malformed item. A terminal answers "no such method".
+pub fn app_decap(expected: Vec<u8>, items: Vec<DecapItem>) -> Call<Vec<Vec<u8>>> {
+    api::Proxy(Remote::new(HOST)).app_decap(expected, items)
+}
+
+/// A signature (64 bytes: r, s; secp256k1, low s) for each digest, under
+/// the user's SIGNING key in the asking plugin's own app, bound to the
+/// item's context: `psibase_app_keys::verify_for` checks one, from the
+/// account's published signing root. It is not a transaction signature
+/// and authorizes nothing on chain. `expected` and the failures are
+/// [`app_decap`]'s.
+pub fn app_sign(expected: Vec<u8>, items: Vec<SignItem>) -> Call<Vec<Vec<u8>>> {
+    api::Proxy(Remote::new(HOST)).app_sign(expected, items)
+}
+
+/// Why these arguments are not a request for [`app_secret`], in words;
+/// `None`: they are one. Every host holds a request to this before its
+/// vault is asked (the broker does, for all of them): `expected` empty or
+/// 33 bytes; a context of 1 to [`MAX_APP_CONTEXT`] bytes.
+pub fn app_secret_fault(expected: &[u8], context: &[u8]) -> Option<String> {
+    if !expected.is_empty() && expected.len() != 33 {
+        return Some("the expected key is 33 bytes, or empty".to_string());
+    }
+    if context.is_empty() || context.len() > MAX_APP_CONTEXT {
+        return Some(format!("a context is 1 to {MAX_APP_CONTEXT} bytes: what the secret is for and its version"));
+    }
+    None
+}
+
+/// A SECRET OF THE USER'S OWN IN THIS APP: 32 bytes that the user's vault
+/// makes for THE ASKING PLUGIN'S OWN APP and `context`, the same on every
+/// device the user's passkey is used on, and that nobody without that
+/// passkey can make. What an app keeps its own data on a device under
+/// (the key of a sealed local store), or tells the account's other devices
+/// by. One for each context: name what it is for and that thing's version
+/// (`chat/store/1`), 1 to [`MAX_APP_CONTEXT`] bytes.
+///
+/// WHAT IT IS (`psibase_app_keys::app_secret`): HKDF-SHA-256 over the
+/// private root things are sealed to, under a domain of its own
+/// (`psibase/vault/app-secret/v1`), the network, the account, the app and
+/// the context. It is a KDF's output: it is no key of the curve, nothing
+/// of the user's keys can be had from it, and it is never what
+/// [`app_decap`] or [`app_sign`] make for any input. It CHANGES ONLY WHEN
+/// THE ACCOUNT'S KEY ROOTS DO (another passkey; the roots' version on the
+/// chain rises): an app that keeps data under it must then seal that data
+/// again, or start without it. THE PLUGIN HOLDS IT: unlike the user's
+/// keys, this one is handed to the app's code, so whoever reads the
+/// plugin's memory has it (for this app and context, nothing else).
+///
+/// `expected`: the user's public key in this app that things are sealed
+/// to, as the plugin derived it from the chain's row, or empty: as for
+/// [`app_decap`], a vault of another passkey fails with
+/// [`crate::kind::OTHER_PASSKEY`] instead of answering a secret that
+/// opens nothing. The failures are [`app_decap`]'s.
+pub fn app_secret(expected: Vec<u8>, context: Vec<u8>) -> Call<Vec<u8>> {
+    api::Proxy(Remote::new(HOST)).app_secret(expected, context)
 }
 
 /// A request to a host outside the network. See [`outside`].

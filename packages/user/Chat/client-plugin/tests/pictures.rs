@@ -6,7 +6,6 @@ use chat_client_plugin::api::{OutPicture, Picture, MAX_PICTURE_BYTES};
 use chat_core::group::Group;
 use chat_core::keys::digest;
 use chat_core::wire::{self, Body, GroupPicture, Message, PictureRef, Sealed, What};
-use chat_core::{seal, Identity};
 use common::*;
 
 /// Three accounts that have each opened a conversation with the others (nobody is a stranger).
@@ -26,8 +25,8 @@ fn names(names: &[&str]) -> Vec<String> {
 }
 
 /// Bytes that stand for a small picture (the plugin never decodes one: it is the view's to draw).
-fn pixels(seed: u8, len: usize) -> Vec<u8> {
-    (0..len).map(|at| seed.wrapping_add(at as u8).wrapping_mul(31)).collect()
+fn pixels(first: u8, len: usize) -> Vec<u8> {
+    (0..len).map(|at| first.wrapping_add(at as u8).wrapping_mul(31)).collect()
 }
 
 fn hash_of(bytes: &[u8]) -> String {
@@ -70,8 +69,8 @@ fn changes(peer: &Peer, conv: &str) -> Vec<(String, String)> {
     peer.lines(conv).into_iter().filter(|line| line.kind == "group" && line.note == "picture").map(|line| (line.from, line.text)).collect()
 }
 
-fn identity(user: &str) -> Identity {
-    Identity::from_seed(&<[u8; 32]>::try_from(seed(user)).unwrap(), &[0xc0, 0xff, 0xee])
+fn vault_of(user: &str) -> Who {
+    who(user)
 }
 
 fn id_of(conv: &str) -> [u8; 16] {
@@ -214,14 +213,14 @@ fn bytes_that_are_not_what_the_signed_operation_names_are_refused() {
     // ... and what she is sent instead is bob's signed operation with OTHER BYTES beside it, sealed and signed
     // as bob (a member's device that lies: nobody else could seal as him).
     let (me, him) = (account("alice"), account("bob"));
-    let (mine, his) = (identity("alice"), identity("bob"));
+    let (mine, his) = (vault_of("alice"), vault_of("bob"));
     let Ok((chat_core::schema::ChatWire::Mail(sealed), None)) = chat_core::schema::open(chat_core::schema::Carrier::Mailbox, &honest.body) else { panic!("mail travels in its envelope") };
-    let message = seal::open(&mine, me, 1, &sealed, &his.pinned(him, 1)).unwrap();
+    let message = vault::open(&mine, &sealed, &his.pin()).unwrap();
     let Body::Picture(GroupPicture { op, bytes }) = message.body.clone() else { panic!("a picture travels as Body::Picture") };
     assert_eq!(bytes, real);
     let lie = |id: u8, bytes: Vec<u8>| {
         let forged = Message { id: [id; 16], body: Body::Picture(GroupPicture { op: op.clone(), bytes }), ..message.clone() };
-        chat_core::schema::pack(&chat_core::schema::ChatWire::Mail(seal::seal(&his, him, 1, &[mine.pinned(me, 1)], &forged, &[id; 64]).unwrap())).unwrap()
+        chat_core::schema::pack(&chat_core::schema::ChatWire::Mail(vault::seal(&his, &[mine.pin()], &forged, &[id; 64]).unwrap())).unwrap()
     };
     let mut other = real.clone();
     other[100] ^= 1;
@@ -252,15 +251,14 @@ fn somebody_who_is_not_a_member_cannot_change_it() {
     // Carol was never in it: her device has no such conversation ...
     assert!(set(&carol, &conv, &pixels(9, 100)).is_err());
     // ... and an operation she signs herself, with its bytes, sealed to the members, changes nothing.
-    let (her, hers) = (account("carol"), identity("carol"));
+    let (her, hers) = (account("carol"), vault_of("carol"));
     let bytes = pixels(9, 100);
-    let op = Group::new(id_of(&conv)).make_op(&hers, her, 1, 9_999, What::Picture(PictureRef::of(&bytes, "image/webp")));
-    let mut op = op;
+    let mut op = Group::new(id_of(&conv)).make_op(her, 1, 9_999, What::Picture(PictureRef::of(&bytes, "image/webp")));
     op.op.seq = 2;
-    let op = chat_core::group::sign_op(&hers, op.op, her, 1);
+    let op = vault::sign_op(&hers, op.op, her, 1);
     let forged = Message { id: [5; 16], conv: id_of(&conv), sent_ms: 9_999, body: Body::Picture(GroupPicture { op, bytes }) };
-    let pins = [identity("alice").pinned(account("alice"), 1), identity("bob").pinned(account("bob"), 1)];
-    let body = chat_core::schema::pack(&chat_core::schema::ChatWire::Mail(seal::seal(&hers, her, 1, &pins, &forged, &[6; 64]).unwrap())).unwrap();
+    let pins = [vault_of("alice").pin(), vault_of("bob").pin()];
+    let body = chat_core::schema::pack(&chat_core::schema::ChatWire::Mail(vault::seal(&hers, &pins, &forged, &[6; 64]).unwrap())).unwrap();
     world.chain(|chain| chain.send(her, vec![account("alice"), account("bob")], body).unwrap());
     world.settle(&all);
     for peer in [&alice, &bob] {

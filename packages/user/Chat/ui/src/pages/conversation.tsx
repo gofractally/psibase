@@ -14,7 +14,7 @@ import { Face, GroupFace } from "@/components/face";
 import { Message } from "@/components/message";
 import { useChat, useEvent, useInfo, useThread } from "@/hooks/use-chat";
 import { dayKey, dayName } from "@/lib/format";
-import { type ConvInfo, type Hex, type MessageLine, isConv, ms, why } from "@/plugin";
+import { type ConvInfo, type Hex, MAX_CALL_PARTIES, type MessageLine, isConv, ms, why } from "@/plugin";
 import { Title } from "@/pages/list";
 
 /** How long somebody is shown as typing after they last said so, if they never say they stopped. */
@@ -71,14 +71,14 @@ const Route = ({ info, user }: { info: ConvInfo; user: string }) => {
     if (!info.direct) return null;
     const relayed = info.members.some((m) => m.account !== user && rtc.route(m.account) === "relayed");
     return (
-        <span className="route" data-testid="route" title={relayed ? "Sent through a relay, sealed: no transaction" : "Sent straight to their device: no transaction"}>
+        <span className="route" data-testid="route" data-route={relayed ? "relayed" : "direct"} title={relayed ? "Sent through a relay, sealed: no transaction" : "Sent straight to their device: no transaction"}>
             {relayed ? "Relayed" : "Direct"}
         </span>
     );
 };
 
 const Conversation = ({ conv }: { conv: Hex }) => {
-    const { plugin, user, rtc, narrow } = useChat();
+    const { plugin, user, narrow, calls, startCall } = useChat();
     const navigate = useNavigate();
     const { info, error: infoError, reload } = useInfo(conv);
     const thread = useThread(conv);
@@ -169,12 +169,17 @@ const Conversation = ({ conv }: { conv: Hex }) => {
             </div>
         );
     const peer = info ? peerOf(info, user) : undefined;
+    // A CALL: the press asks for the microphone (and the camera) and only then is anybody called (hooks/use-chat).
+    // A group larger than a call holds is told so here, and nobody is rung.
+    const inCall = calls.some((c) => c.state !== "ended");
     const call = (video: boolean) =>
-        act(() =>
-            rtc.startCall(conv, video).catch((e) => {
+        act(async () => {
+            if (info?.group && info.members.length > MAX_CALL_PARTIES && !info.call_on)
+                throw new Error(`Group calls are limited to ${MAX_CALL_PARTIES} people, and this group has ${info.members.length}.`);
+            await startCall(conv, video).catch((e) => {
                 throw new Error(`The call could not be started: ${why(e)}`);
-            }),
-        );
+            });
+        });
     const left = info?.left ?? false;
     // The conversation with my own account, and a group I am the only member of: nobody else reads what is written.
     const notes = !!info && !info.group && peer?.account === user;
@@ -204,10 +209,10 @@ const Conversation = ({ conv }: { conv: Hex }) => {
                 <span className="grow" />
                 {info && !request && !left && !notes && !alone && (
                     <>
-                        <button type="button" className="icon-btn" aria-label="Voice call" data-testid="call-audio" disabled={busy} onClick={() => void call(false)}>
+                        <button type="button" className="icon-btn" aria-label="Voice call" data-testid="call-audio" disabled={busy || inCall} onClick={() => void call(false)}>
                             <Phone aria-hidden />
                         </button>
-                        <button type="button" className="icon-btn" aria-label="Video call" data-testid="call-video" disabled={busy} onClick={() => void call(true)}>
+                        <button type="button" className="icon-btn" aria-label="Video call" data-testid="call-video" disabled={busy || inCall} onClick={() => void call(true)}>
                             <Video aria-hidden />
                         </button>
                     </>
@@ -218,11 +223,20 @@ const Conversation = ({ conv }: { conv: Hex }) => {
                     </Link>
                 )}
             </header>
+            {info?.call_on && !inCall && !left && (
+                <div className="banner" data-testid="call-on" role="status">
+                    <Phone aria-hidden />
+                    <span>A call is on in this group.</span>
+                    <button type="button" className="btn ok" data-testid="call-join" disabled={busy} onClick={() => void call(false)}>
+                        Join
+                    </button>
+                </div>
+            )}
             {info?.safety_changed && (
                 <div className="banner warn" data-testid="safety-banner" role="status">
                     <ShieldAlert aria-hidden />
                     <span>
-                        Safety info changed{peer ? <> for <Account name={peer.account} /></> : " for somebody in this group"}: they published a new chat key. If you did not expect that, check with them another way before you go on.
+                        Safety info changed{peer ? <> for <Account name={peer.account} /></> : " for somebody in this group"}: their account's keys changed (it was set up again with another passkey). If you did not expect that, check with them another way before you go on.
                     </span>
                     <button type="button" className="btn" disabled={busy} onClick={() => void act(() => plugin.call("acknowledge_safety", { conv }).then(reload))}>
                         Acknowledge

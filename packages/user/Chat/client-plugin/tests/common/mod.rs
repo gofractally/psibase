@@ -1,12 +1,20 @@
 //! Chat's plugin against a played host and a played chain: no node and no
 //! broker.
 //!
-//! THE CHAIN ([`Chain`]) does what the service `chat` does with `setKeys`,
-//! `send` and `ack` (the same bounds, the same refusals, the same events to
-//! the same readers), and answers the three queries the plugin makes as its
+//! THE CHAIN ([`Chain`]) does what the service `chat` does with `send`,
+//! `ack` and `signal` (the same bounds, the same refusals, the same events
+//! to the same readers), and answers the queries the plugin makes as its
 //! host would (GraphQL text in, the JSON of a GraphQL answer out). That
 //! the REAL service answers these texts in this shape is a chain test
-//! (`service/src/tests.rs`).
+//! (`service/src/tests.rs`). It also holds THE KEY ROOTS the accounts
+//! published (`Chain::roots`), which the plugin of `key-roots` answers
+//! from (`roots_of`).
+//!
+//! THE VAULT of a device ([`Vault`]) is played too: it has the account's
+//! vault secret (what the passkey gives), makes the account's private keys
+//! in Chat from it as the real one does (`psibase_app_keys`), and answers
+//! the host's `app_decap` and `app_sign`: locked, kept apart, or opened
+//! with another passkey, it refuses in the real host's words.
 //!
 //! A DEVICE ([`Peer`]) is one instance of the plugin with a host of its own
 //! ([`Host`]: the persistent tables, the subscription, the transactions it
@@ -35,7 +43,12 @@ use std::thread::JoinHandle;
 
 pub const VIEW: &str = "chat/view";
 /// The network's id, in hex, as a host gives it at login.
-pub const CHAIN_ID: &str = "c0ffee";
+pub const CHAIN_ID: &str = "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00";
+
+/// The network's id as bytes.
+pub fn chain_id() -> [u8; 32] {
+    psio::hex::from_hex(CHAIN_ID).unwrap().try_into().unwrap()
+}
 
 pub fn account(name: &str) -> u64 {
     psibase::AccountNumber::from_exact(name).unwrap().value
@@ -45,11 +58,35 @@ pub fn name(account: u64) -> String {
     psibase::AccountNumber::new(account).to_string()
 }
 
-/// An account's chat seed in these tests.
-pub fn seed(user: &str) -> Vec<u8> {
-    let mut seed = vec![7u8; 32];
-    seed[..user.len()].copy_from_slice(user.as_bytes());
-    seed
+/// What an account's passkey gives its vault in these tests: the secret its key roots are made from.
+pub fn secret(user: &str) -> [u8; 32] {
+    let mut secret = [7u8; 32];
+    secret[..user.len()].copy_from_slice(user.as_bytes());
+    secret
+}
+
+/// THE ACCOUNT'S VAULT, as a test plays it apart from any device (to seal
+/// or sign what a device is then sent): `chat-core`'s own test vault.
+#[path = "../../../core/tests/common/mod.rs"]
+pub mod vault;
+pub use vault::Who;
+
+/// The vault of `user` at version 1 of its roots.
+pub fn who(user: &str) -> Who {
+    Who::of(account(user), 1, secret(user), chain_id())
+}
+
+/// The key roots an account with this vault secret publishes, as the directory answers them.
+pub fn entry(user: &str, version: u32, secret: &[u8; 32]) -> key_roots_client_api::Entry {
+    let root = |kind| psibase_app_keys::root_private(secret, &chain_id(), account(user), kind).unwrap().public().unwrap().encode().to_vec();
+    key_roots_client_api::Entry {
+        account: user.to_string(),
+        state: key_roots_client_api::state::ROOTS,
+        version,
+        suite: psibase_app_keys::SUITE,
+        enc_root: root(psibase_app_keys::KIND_ENC),
+        sig_root: root(psibase_app_keys::KIND_SIG),
+    }
 }
 
 // ------------------------------------------------------------- the chain
@@ -64,10 +101,13 @@ pub struct Mail {
 
 #[derive(Debug, Clone, Default)]
 pub struct Chain {
-    /// account -> (version, enc, sign)
-    pub keys: BTreeMap<u64, (u32, Vec<u8>, Vec<u8>)>,
-    /// The accounts of the network that have set no chat key (one that has, exists).
+    /// THE KEY ROOTS the accounts published (the service `key-roots`): account -> (version, the vault secret
+    /// they were made from; the chain has only the public roots, which `roots_of` answers).
+    pub roots: BTreeMap<u64, (u32, [u8; 32])>,
+    /// The accounts of the network that have published no roots (one that has, exists).
     pub accounts: std::collections::BTreeSet<u64>,
+    /// How often the directory of key roots was asked, and for how many accounts.
+    pub roots_asked: (usize, usize),
     pub mails: BTreeMap<u64, Mail>,
     pub last: u64,
     /// The live events, in order: who may read (none: everybody), the body a subscriber is sent.
@@ -100,9 +140,20 @@ impl Chain {
         self.events.push((readers, body_of(&event)));
     }
 
-    /// A key change said to everybody, whatever the table holds: what a node that lies would send.
-    pub fn say_keys(&mut self, who: &str, version: u32, enc: Vec<u8>, sign: Vec<u8>) {
-        self.emit(None, Event::KeysChanged(events::KeysChanged { account: account(who), version, enc_key: enc, sign_key: sign }));
+    /// What the directory of key roots says of these names.
+    pub fn roots_of(&mut self, names: &[String]) -> Vec<key_roots_client_api::Entry> {
+        self.roots_asked = (self.roots_asked.0 + 1, self.roots_asked.1 + names.len());
+        names
+            .iter()
+            .map(|name| match self.roots.get(&account(name)) {
+                Some((version, secret)) => entry(name, *version, secret),
+                None => key_roots_client_api::Entry {
+                    account: name.clone(),
+                    state: if self.accounts.contains(&account(name)) { key_roots_client_api::state::NO_ROOTS } else { key_roots_client_api::state::NO_ACCOUNT },
+                    ..Default::default()
+                },
+            })
+            .collect()
     }
 
     /// `send`, as the service does it.
@@ -116,12 +167,6 @@ impl Chain {
         if to.iter().enumerate().any(|(at, account)| to[..at].contains(account)) {
             return Err("a recipient is named once".into());
         }
-        if !self.keys.contains_key(&from) {
-            return Err("sender has no chat key".into());
-        }
-        if to.iter().any(|account| !self.keys.contains_key(account)) {
-            return Err("recipient has no chat key".into());
-        }
         self.last += 1;
         let id = self.last;
         let inline = if body.len() <= EVENT_INLINE_BODY { body.clone() } else { Vec::new() };
@@ -132,16 +177,6 @@ impl Chain {
 
     fn act(&mut self, sender: u64, action: &Action) -> Result<(), String> {
         match action.method.as_str() {
-            "setKeys" => {
-                let (expect, enc, sign): (u32, Vec<u8>, Vec<u8>) = psio::from_pssz(&action.data).map_err(|e| e.to_string())?;
-                let version = self.keys.get(&sender).map_or(0, |row| row.0);
-                if version != expect {
-                    return Err("the keys are not at the version expected".into());
-                }
-                self.keys.insert(sender, (version + 1, enc.clone(), sign.clone()));
-                self.emit(None, Event::KeysChanged(events::KeysChanged { account: sender, version: version + 1, enc_key: enc, sign_key: sign }));
-                Ok(())
-            }
             "send" => {
                 let (to, ttl, body): (Vec<u64>, u32, Vec<u8>) = psio::from_pssz(&action.data).map_err(|e| e.to_string())?;
                 assert_eq!(ttl, 0, "the plugin leaves the time to the service's default");
@@ -170,9 +205,6 @@ impl Chain {
                 }
                 if data.is_empty() || data.len() > MAX_SIGNAL {
                     return Err("a signal is 1 to 1900 bytes".into());
-                }
-                if !self.keys.contains_key(&sender) {
-                    return Err("sender has no chat key".into());
                 }
                 self.emit(Some(to), Event::Signal(events::Signal { from: sender, data }));
                 Ok(())
@@ -224,44 +256,6 @@ impl Chain {
             let body = if body { format!(",\"body\":\"{}\"", psio::hex::to_hex_lower(&mail.body)) } else { String::new() };
             format!("{{\"id\":{},\"from\":\"{}\",\"sent\":1,\"expires\":{},\"size\":{}{body}}}", mail.id, name(mail.from), 1 + DEFAULT_TTL, mail.body.len())
         };
-        if let Some(at) = query.find("keysOf(accounts: [") {
-            let list = &query[at + 18..];
-            let list = &list[..list.find(']').unwrap()];
-            let rows: Vec<String> = list
-                .split(',')
-                .map(|name| name.trim().trim_matches('"'))
-                .filter(|name| !name.is_empty())
-                .map(|name| match self.keys.get(&account(name)) {
-                    Some((version, enc, sign)) => {
-                        format!("{{\"account\":\"{name}\",\"version\":{version},\"encKey\":\"{}\",\"signKey\":\"{}\"}}", psio::hex::to_hex_lower(enc), psio::hex::to_hex_lower(sign))
-                    }
-                    None => "null".to_string(),
-                })
-                .collect();
-            assert!(rows.len() <= MAX_RECIPIENTS, "at most 32 accounts");
-            return format!("{{\"data\":{{\"keysOf\":[{}]}}}}", rows.join(","));
-        }
-        if let Some(at) = query.find("accountsOf(accounts: [") {
-            let list = &query[at + 22..];
-            let list = &list[..list.find(']').unwrap()];
-            let rows: Vec<String> = list
-                .split(',')
-                .map(|name| name.trim().trim_matches('"'))
-                .filter(|name| !name.is_empty())
-                .map(|name| {
-                    let keys = match self.keys.get(&account(name)) {
-                        Some((version, enc, sign)) => {
-                            format!("{{\"account\":\"{name}\",\"version\":{version},\"encKey\":\"{}\",\"signKey\":\"{}\"}}", psio::hex::to_hex_lower(enc), psio::hex::to_hex_lower(sign))
-                        }
-                        None => "null".to_string(),
-                    };
-                    let exists = self.keys.contains_key(&account(name)) || self.accounts.contains(&account(name));
-                    format!("{{\"account\":\"{name}\",\"exists\":{exists},\"keys\":{keys}}}")
-                })
-                .collect();
-            assert!(rows.len() <= MAX_RECIPIENTS, "at most 32 accounts");
-            return format!("{{\"data\":{{\"accountsOf\":[{}]}}}}", rows.join(","));
-        }
         if query.contains("inbox(user: ") {
             let asked = Self::quoted(query, "inbox(user: \"").unwrap();
             if asked != user {
@@ -283,6 +277,37 @@ impl Chain {
             return "{\"data\":{\"headBlock\":1}}".to_string();
         }
         panic!("the plugin asked its service: {query}");
+    }
+}
+
+// -------------------------------------------------------------- the vault
+
+/// The account's vault on a device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Vault {
+    /// Open, with this secret (what the passkey that opened it gives).
+    Open([u8; 32]),
+    Locked,
+    /// The browser keeps the vault's storage apart from the page.
+    Apart,
+}
+
+impl Vault {
+    /// The user's private key of `kind` in the app `chat`, and what it is bound to: or the host's refusal.
+    /// `expected`: the public key the plugin derived from the chain's roots; another is `other-passkey`.
+    fn keys(&self, user: &str, expected: &[u8], kind: u8) -> Result<([u8; 32], psibase_app_keys::Scope), String> {
+        let secret = match self {
+            Vault::Open(secret) => secret,
+            Vault::Locked => return Err("vault-locked: your vault is locked on this device: open it with your passkey".to_string()),
+            Vault::Apart => return Err("vault-apart: this browser keeps your vault apart from this page".to_string()),
+        };
+        let app = account("chat");
+        let root = psibase_app_keys::root_private(secret, &chain_id(), account(user), kind).unwrap();
+        let public = psibase_app_keys::app_public(&root.public().unwrap(), app).unwrap();
+        if !expected.is_empty() && expected != public {
+            return Err("other-passkey: this device's passkey is not the one your account's key roots were made with".to_string());
+        }
+        Ok((psibase_app_keys::app_private(&root, app).unwrap(), psibase_app_keys::Scope { chain_id: chain_id(), account: account(user), app }))
     }
 }
 
@@ -315,8 +340,13 @@ pub struct Host {
     pub profiles: Option<BTreeMap<String, String>>,
     /// How often Profiles' plugin was asked (each one where it is not allowed is a question).
     pub profiles_asked: usize,
-    /// The account's files of this app.
-    pub files: BTreeMap<String, Vec<u8>>,
+    /// THE ACCOUNT'S VAULT ON THIS DEVICE.
+    pub vault: Vault,
+    /// How often the vault was asked to open (`app_decap`: calls, items) and to sign (`app_sign`: calls, items).
+    pub decaps: (usize, usize),
+    pub signs: (usize, usize),
+    /// The contexts the vault was asked the account's own secret for (`app_secret`), in order.
+    pub secrets: Vec<Vec<u8>>,
     next: u64,
     /// TIMERS: a sleep of [`TIMER_MS`] or more is not answered at once (as the short pauses are, which
     /// only move the clock): it is answered when this device's clock has passed it (`wait`, or the
@@ -351,7 +381,10 @@ impl Host {
             contacts_asked: 0,
             profiles: Some(BTreeMap::new()),
             profiles_asked: 0,
-            files: BTreeMap::new(),
+            vault: Vault::Open(secret(user)),
+            decaps: (0, 0),
+            secrets: Vec::new(),
+            signs: (0, 0),
             next: 10,
             sleepers: Vec::new(),
             taken: 0,
@@ -426,19 +459,11 @@ impl Host {
                         }
                         continue;
                     }
-                    "ipfs" => {
-                        match envelope.method.as_str() {
-                            "app_read" => {
-                                let (path,): (String,) = psio::from_pssz(&envelope.body).unwrap();
-                                broker::reply(plugin, id, OK, psio::to_pssz(&self.files.get(&path).cloned()));
-                            }
-                            "app_write" => {
-                                let (path, bytes): (String, Vec<u8>) = psio::from_pssz(&envelope.body).unwrap();
-                                self.files.insert(path, bytes);
-                                broker::reply(plugin, id, OK, Vec::new());
-                            }
-                            other => panic!("the plugin asked Files for {other}"),
-                        }
+                    "key-roots" => {
+                        assert_eq!(envelope.method, "roots_of");
+                        let (names,): (Vec<String>,) = psio::from_pssz(&envelope.body).unwrap();
+                        assert!(names.len() <= key_roots_client_api::MAX_ACCOUNTS, "at most 64 accounts a question");
+                        broker::reply(plugin, id, OK, psio::to_pssz(&self.chain.lock().unwrap().roots_of(&names)));
                         continue;
                     }
                     _ => {}
@@ -473,6 +498,57 @@ impl Host {
                             self.parked.push((id, a.actions));
                         } else {
                             self.submit(id, a.actions);
+                        }
+                        continue;
+                    }
+                    "app_secret" => {
+                        let a: args::app_secret = psio::from_pssz(&envelope.body).unwrap();
+                        self.secrets.push(a.context.clone());
+                        // (The vault checks the key the plugin expects, then makes the secret from the root.)
+                        let answer = self.vault.keys(&self.user, &a.expected, psibase_app_keys::KIND_ENC).and_then(|(_, scope)| {
+                            let Vault::Open(secret) = &self.vault else { unreachable!("it gave a key") };
+                            let root = psibase_app_keys::root_private(secret, &chain_id(), account(&self.user), psibase_app_keys::KIND_ENC).unwrap();
+                            psibase_app_keys::app_secret(&root, &scope, &a.context).map(|secret| secret.to_vec()).map_err(|_| "host: app_secret: a context is 1 to 256 bytes".to_string())
+                        });
+                        match answer {
+                            Ok(secret) => broker::reply(plugin, id, OK, psio::to_pssz(&secret)),
+                            Err(words) => broker::reply(plugin, id, ERROR, psio::to_pssz(&words)),
+                        }
+                        continue;
+                    }
+                    "app_decap" => {
+                        let a: args::app_decap = psio::from_pssz(&envelope.body).unwrap();
+                        self.decaps = (self.decaps.0 + 1, self.decaps.1 + a.items.len());
+                        let answer = self.vault.keys(&self.user, &a.expected, psibase_app_keys::KIND_ENC).and_then(|(key, scope)| {
+                            a.items
+                                .iter()
+                                .map(|item| {
+                                    let eph = <[u8; 33]>::try_from(&item.eph[..]).map_err(|_| "host: app_decap: a one-time key is 33 bytes".to_string())?;
+                                    psibase_app_keys::decapsulate(&key, &scope, &item.context, &eph).map(|secret| secret.to_vec()).map_err(|_| "host: app_decap: not a one-time key".to_string())
+                                })
+                                .collect::<Result<Vec<Vec<u8>>, String>>()
+                        });
+                        match answer {
+                            Ok(secrets) => broker::reply(plugin, id, OK, psio::to_pssz(&secrets)),
+                            Err(words) => broker::reply(plugin, id, ERROR, psio::to_pssz(&words)),
+                        }
+                        continue;
+                    }
+                    "app_sign" => {
+                        let a: args::app_sign = psio::from_pssz(&envelope.body).unwrap();
+                        self.signs = (self.signs.0 + 1, self.signs.1 + a.items.len());
+                        let answer = self.vault.keys(&self.user, &a.expected, psibase_app_keys::KIND_SIG).and_then(|(key, scope)| {
+                            a.items
+                                .iter()
+                                .map(|item| {
+                                    let digest = <[u8; 32]>::try_from(&item.digest[..]).map_err(|_| "host: app_sign: a digest is 32 bytes".to_string())?;
+                                    psibase_app_keys::sign_for(&key, &scope, &item.context, &digest).map(|sig| sig.to_vec()).map_err(|_| "host: app_sign: not signed".to_string())
+                                })
+                                .collect::<Result<Vec<Vec<u8>>, String>>()
+                        });
+                        match answer {
+                            Ok(sigs) => broker::reply(plugin, id, OK, psio::to_pssz(&sigs)),
+                            Err(words) => broker::reply(plugin, id, ERROR, psio::to_pssz(&words)),
                         }
                         continue;
                     }
@@ -691,11 +767,21 @@ impl Peer {
     pub fn status(&self) -> Status {
         self.call("status", ())
     }
-    pub fn unlock(&self) -> Status {
-        self.call("unlock", (seed(&self.user),))
+    /// The page opens Chat: what `open` answers.
+    pub fn open(&self) -> Status {
+        self.call("open", ())
     }
-    pub fn publish(&self) -> Status {
-        self.call("publish_keys", ())
+    /// How often this device's vault was asked to open, and for how many slots.
+    pub fn decaps(&self) -> (usize, usize) {
+        self.on(|host| host.decaps)
+    }
+    /// The contexts this device's vault was asked the account's own secret for.
+    pub fn secrets(&self) -> Vec<Vec<u8>> {
+        self.on(|host| host.secrets.clone())
+    }
+    /// How often this device's vault was asked to sign, and how many things.
+    pub fn signs(&self) -> (usize, usize) {
+        self.on(|host| host.signs)
     }
     pub fn open_dm(&self, with: &str) -> String {
         self.call("open_dm", (with.to_string(),))
@@ -734,6 +820,15 @@ impl Peer {
     }
     pub fn wait(&self, ms: u64) {
         self.on(move |host| host.wait(ms))
+    }
+    /// What this device's clock says.
+    pub fn clock(&self) -> u64 {
+        self.on(|_| psibase_client_plugin::now_ms())
+    }
+    /// This device's clock is brought up to `other`'s (every played device has its own, which starts anew
+    /// with it; real ones agree to within seconds, and a line stands at the time its sender's says).
+    pub fn level_with(&self, other: &Peer) {
+        self.wait(other.clock().saturating_sub(self.clock()));
     }
     /// The actions of each transaction of this device's account, in order.
     pub fn applied(&self) -> Vec<Vec<String>> {
@@ -786,31 +881,32 @@ impl World {
         World { chain: Arc::new(Mutex::new(Chain::default())) }
     }
 
-    /// An account of the network that never opened Chat: it exists, and has no chat key.
+    /// An account of the network that has published no key roots (it never signed in since accounts have them).
     pub fn account(&self, user: &str) {
         self.chain(|chain| chain.accounts.insert(account(user)));
     }
 
-    /// A device of `user` that kept nothing, with its seed opened; not published.
-    pub fn device(&self, user: &str) -> Peer {
-        self.account(user);
-        let peer = Peer::start(&self.chain, user, Store::default());
-        peer.unlock();
-        peer
+    /// WHAT THE PLATFORM DOES AT SIGN-IN: the account's key roots, made from its vault's secret, are on the chain.
+    pub fn sign_in(&self, user: &str) {
+        self.chain(|chain| {
+            chain.accounts.insert(account(user));
+            chain.roots.entry(account(user)).or_insert((1, secret(user)));
+        });
     }
 
-    /// A device of `user` whose keys are on the chain.
+    /// A device of `user` that kept nothing, with Chat open: its roots are on the chain and its vault is open.
     pub fn member(&self, user: &str) -> Peer {
-        let peer = self.device(user);
-        assert!(peer.publish().published);
+        self.sign_in(user);
+        let peer = Peer::start(&self.chain, user, Store::default());
+        assert_eq!(peer.open().keys, "ready");
         peer
     }
 
-    /// A device switched on again over what it kept, with the same seed.
+    /// A device switched on again over what it kept: Chat is opened again.
     pub fn restart(&self, peer: Peer) -> Peer {
         let user = peer.user.clone();
         let peer = Peer::start(&self.chain, &user, peer.stop());
-        peer.unlock();
+        assert_eq!(peer.open().keys, "ready");
         peer
     }
 

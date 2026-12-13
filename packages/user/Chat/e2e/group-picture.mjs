@@ -148,7 +148,7 @@ const png = (side, paint) => {
     return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header), chunk("IDAT", zlib.deflateSync(raw, { level: 0 })), chunk("IEND", Buffer.alloc(0))]);
 };
 /** (Noise does not compress: the first is far over the cap as a file, so the page's making-small is what is proved.) */
-const noisy = (seed) => png(400, (x, y) => [(x * 7 + y * 13 + seed * 31) & 255, (x * y + seed * 17) & 255, (Math.imul(x + 1, y + seed + 1) >> 3) & 255]);
+const noisy = (n) => png(400, (x, y) => [(x * 7 + y * 13 + n * 31) & 255, (x * y + n * 17) & 255, (Math.imul(x + 1, y + n + 1) >> 3) & 255]);
 const plain = (rgb) => png(64, (x, y) => (x < 32 === y < 32 ? rgb : [255 - rgb[0], 255 - rgb[1], 255 - rgb[2]]));
 
 /**

@@ -24,7 +24,7 @@ private derivation so their compromise doesn't hurt the root signing keys".
 5. Who publishes ("the app should publish"): read as one root pair per account, published once by the platform;
    being confirmed with the owner; 2.1 says what changes if it is per app.
 6. The terminal gets the roots at `cli-login` (2.5), and the same never-a-scalar rule holds there.
-7. Not built in this run. Chat keeps its present stand-in (a random seed sealed by the vault, its own key rows)
+7. (BUILT SINCE: sections 4 and 4.1 are what Chat does now.) Not built in the run that wrote this: Chat kept its stand-in (a random seed sealed by the vault, its own key rows)
    until the vault operations exist; no shortcut that hands app code a derived key.
 
 ## 1. Findings: what the tree has
@@ -350,14 +350,87 @@ Changed, plugin: `engine::place` (`engine.rs:582-`) = `check` -> `host::vault_de
 attach; `chain_keys` (`engine.rs:242-246`) reads `key-roots.rootsOf`; `ensure_pins` (`engine.rs:335-355`) returns
 "no root" as a state, not an error, and `carrier::route` answers `Wait("waiting for <name> to sign in")`;
 `status()` loses `published/mismatch/key_version`, gains `keys: "ready" | "locked" | "other-passkey"`.
-THE STORE KEY (rows at rest, used for every row, `store.rs:86-133`): 32 random bytes made per DEVICE, sealed with
-the vault's existing `seal` (name `store`) and kept in the plain `Device` table; opened once at start. It is not a
-root of anything needed elsewhere (the store is this device's), and no app key leaves the vault for it. (Not
-taken: a store key derived by a fixed `decap`: it would be a long-lived app secret handed out by derivation,
-which the README already flags for `derive-secret`.)
+THE STORE KEY (rows at rest): see section 4.1, which replaces what this paragraph first proposed (a per-device
+random key sealed by the vault) and the fixed-point `decap` it rejected.
 
 Changed, views: `ui/src/app.tsx` boot (no seed, no mismatch screen; "vault locked" and "other passkey" states);
 the picker's three sentences (3); `cli-view`: "open Chat in a browser" until open question 3 is answered.
+
+### 4.1 The store key and the own-device key (AS BUILT; FOR SECURITY REVIEW)
+
+Two secrets of the account's own in Chat, neither a key of the curve. Both come from ONE vault operation made for
+this purpose, `host::app_secret(expected, context)` (browser: `ks/app-secret`; terminal: `app-secret`; the
+construction and its tests are the platform's: `packages/user/Vault/README.md`, "An app's own secret";
+`rust/psibase_app_keys::app_secret`):
+
+```
+app_secret(context) = HKDF-SHA-256( salt = chain id,
+                                    ikm  = d_root[32] || c_root[32]     (the PRIVATE root things are sealed to)
+                                    info = "psibase/vault/app-secret/v1" || account u64le || chat u64le
+                                           || u16le(len(context)) || context )
+
+STORE KEY      = app_secret("chat/store/1")     as the vault answers it; nothing else derives it
+OWN-DEVICE KEY = app_secret("chat/own/1")       defined; NOT ASKED FOR BY ANY CODE TODAY (see below)
+```
+
+`expected` = the account's public key in Chat that things are sealed to, as the plugin derived it from the roots
+the chain holds: a vault opened with another passkey answers `other-passkey`, not a key that opens nothing.
+
+RULED (owner, 2026-12-12): THE ROOTS' VERSION IS NOT IN THE SECRET, and that is accepted. `app_secret` depends on
+the chain, the account, the app, the context and the root private material of the passkey; not on which version
+of the roots the chain holds. So the store key is the same before and after the account publishes roots again
+from the same passkey (what was written on a device still opens), and it changes only when the root material
+itself does (another passkey). Nothing in the store is re-sealed when a roots version changes.
+
+How Chat uses the store key (`client-plugin/src/keyring.rs`, `store.rs`, `core/src/store.rs`): asked ONCE when
+Chat is opened (`open`), held in the plugin's memory (`Zeroizing`), and from it per row: the row's key in the
+host's table = first 16 bytes of SHA-256("psibase chat/1/rowkey" | store key | table | 0 | the row's own key);
+the row's value = AES-256-GCM under HKDF-SHA-256(store key), a random 12-byte nonce, AAD = table | key. When the
+vault refuses anything while Chat is open (locked, apart, another passkey) the plugin drops what it held in
+memory, the store key with it (`engine::close`), and `status().keys` says which.
+
+Properties, each with its test:
+- The same on every device of the passkey, another for another passkey, account or network
+  (`core/tests/bounds.rs`: `two_devices_with_one_passkey...`; Vault `key-roots-ops.test.ts`).
+- Never what opening a box answers, for any one-time key or context, including a box "to oneself" and a context
+  made to imitate the secret's info (`core/tests/bounds.rs`: `the_store_key_and_the_own_key_are_the_vaults_secrets...`;
+  `rust/psibase_app_keys/tests/vectors.rs`: `an_apps_own_secret_is_its_alone...`).
+- Vectors: `core/tests/bounds.rs` `key_derivation_vectors_are_stable`; `rust/psibase_app_keys/vectors/cross.json`
+  (member `app_secret`), made by the TypeScript vault, made again by the Rust, and checked a third time with
+  Python's `hmac`/`hashlib` alone.
+- A device whose vault is of another passkey does not open Chat and reads none of the rows
+  (`client-plugin/tests/private.rs`, `keys.rs`).
+
+WHY NOT a `decap` on a fixed point (what the first build of this section did, and what was replaced): it made
+the operation that opens messages also the source of a long-lived key, with the context string the only thing
+between the two. A dedicated operation has its own domain and its own key material, so no input to `app_decap`
+can ever produce it, and one construction serves every app.
+
+RISKS AND WHAT IT DOES NOT PROTECT (flagged for review):
+1. A LONG-LIVED SECRET IS HANDED TO APP CODE. Unlike the account's keys (never out of the vault), the store key
+   is in the Chat plugin's memory while Chat is open. Whoever reads that memory can decrypt THIS DEVICE'S Chat
+   store (history, pins, drafts) for as long as the account's roots stand. It gives nothing of another app,
+   nothing to open a message in transit with, and no ability to sign.
+2. EVERY DEVICE HAS THE SAME STORE KEY. A store copied from one device opens with the key from another device of
+   the same passkey. This is intended (a second device needs nothing handed over) and it means a device is not
+   a separate compartment.
+3. ROTATION ONLY WITH THE ROOTS. The key changes exactly when the account's key roots are replaced by another
+   passkey's. Chat does NOT re-seal then: a device whose vault is of the new passkey derives another store key
+   and finds none of the old rows (it starts empty, as a new device does); a device still on the old passkey is
+   told `other-passkey` and opens nothing. Old rows stay on the device as ciphertext nobody is offered a way to
+   open. There is no "change the store key" without changing the passkey.
+4. NO FORWARD SECRECY AT REST. One key seals every row for the life of the roots.
+5. `chat/store/1` IS THE STORE'S VERSION, not the message schema's: a schema bump leaves the store readable. A
+   change of how rows are sealed takes `chat/store/2` and a migration that holds both keys at once.
+6. THE OWN-DEVICE KEY HAS NO CALLER. The channel between two devices of one account is verified by the account's
+   signatures over both DTLS fingerprints (`core/src/hello.rs`), so nothing needs a shared symmetric key today.
+   The context is fixed (`chat_core::keys::OWN_CONTEXT`) and tested to differ from the store key; the plugin never
+   asks the vault for it. If it gains a use, that use needs its own review (what it authenticates, and that a
+   device holding it can then impersonate another device of the account to a third).
+7. A PRE-EXISTING RULE WORTH A LOOK: an envelope signed under an OLDER version of its sender's roots is still
+   accepted where that version was pinned before the change (`engine.rs`, `Look::pin`: mail in flight when the
+   keys changed). After a recovery from a compromised passkey the old key can therefore still speak to peers
+   who pinned it. Not changed in this release.
 
 ## 5. Build order, with rough sizes (lines changed, tests apart)
 

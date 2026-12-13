@@ -6,8 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FakePlugin, hex16 } from "@/test/fake-plugin";
 
-import { GATHER_MS, HIGH_WATER, LABEL, MAX_FRAME, OPEN_MS, PRESENCE_MS, configOf, fingerprintOf, gathered, liveRtc, routeOf } from "./live";
-import type { IceServers } from "./types";
+import { GATHER_MS, HIGH_WATER, LABEL, MAX_FRAME, MAX_SDP, OPEN_MS, PRESENCE_MS, configOf, fingerprintOf, fitted, gathered, liveRtc, routeOf } from "./live";
+import { type IceServers, MediaRefused } from "./types";
 
 const FP_A = Array.from({ length: 32 }, (_, i) => (i + 1).toString(16).padStart(2, "0").toUpperCase()).join(":");
 const FP_B = Array.from({ length: 32 }, (_, i) => (i + 0x41).toString(16).padStart(2, "0").toUpperCase()).join(":");
@@ -116,7 +116,7 @@ const settle = async () => {
     for (let i = 0; i < 30; ++i) await Promise.resolve();
 };
 
-const made = (more: { inDock?: boolean; introducer?: boolean; ice?: IceServers; present?: Record<string, boolean | "fail"> } = {}) => {
+const made = (more: { inDock?: boolean; noIntroducer?: boolean; ice?: IceServers; present?: Record<string, boolean | "fail"> } = {}) => {
     const plugin = new FakePlugin("alice").dm(1, "bob").dm(2, "carol").group(3, "Trip", ["alice", "bob", "dave"]);
     const pcs: Pc[] = [];
     const asked: string[] = [];
@@ -124,7 +124,12 @@ const made = (more: { inDock?: boolean; introducer?: boolean; ice?: IceServers; 
     let leave: (() => void) | undefined;
     const rtc = liveRtc({
         peer: {
-            present: () => (more.inDock === false ? Promise.reject(Object.assign(new Error("no dock"), { code: "not-in-dock" })) : Promise.resolve()),
+            present: () =>
+                more.inDock === false
+                    ? Promise.reject(Object.assign(new Error("no dock"), { code: "not-in-dock" }))
+                    : more.noIntroducer
+                      ? Promise.reject(Object.assign(new Error("this dock has no introducer"), { code: "unavailable" }))
+                      : Promise.resolve(),
             isPresent: async (account) => {
                 asked.push(account);
                 const is = more.present?.[account] ?? false;
@@ -133,7 +138,6 @@ const made = (more: { inDock?: boolean; introducer?: boolean; ice?: IceServers; 
             },
             iceServers: async () => more.ice ?? { stun: [], turn: [] },
         },
-        introducer: more.introducer,
         make: (config) => {
             const pc = new Pc(config);
             pcs.push(pc);
@@ -246,12 +250,12 @@ describe("a description with its candidates", () => {
 });
 
 describe("the rtc module that makes data channels", () => {
-    it("tells the plugin at the start that the introducer is there, in the dock; that it is not, outside it or with the test's switch", async () => {
+    it("tells the plugin at the start that the introducer is there, in the dock; that it is not, outside it or in a dock that has none", async () => {
         const inDock = made();
         inDock.rtc.start(inDock.plugin, "alice");
         await settle();
         expect(inDock.plugin.made("intro_state")).toEqual([{ up: true }]);
-        for (const more of [{ inDock: false }, { introducer: false }]) {
+        for (const more of [{ inDock: false }, { noIntroducer: true }]) {
             const t = made(more);
             t.rtc.start(t.plugin, "alice");
             await settle();
@@ -280,6 +284,51 @@ describe("the rtc module that makes data channels", () => {
         const [said] = t.plugin.made("rtc_local") as { cid: string; sdp: string }[];
         expect(said.cid).toBe("c1");
         expect(said.sdp).toContain("a=candidate:1 1 udp 1 192.0.2.7 5000 typ host");
+    });
+
+    it("sends a large description whole, and leaves out candidates only above what the plugin takes: the last of the kind there are most of", async () => {
+        const candidate = (n: number, kind: string) => `a=candidate:${n} 1 udp ${2_000_000_000 - n} 10.${n % 250}.${(n >> 3) % 250}.${(n * 7) % 250} ${40_000 + n} typ ${kind}${kind === "host" ? "" : " raddr 10.0.0.1 rport 9"}\r\n`;
+        const withHosts = (hosts: number) => Array.from({ length: hosts }, (_, n) => candidate(n, "host")).join("") + candidate(900, "srflx") + candidate(901, "relay") + candidate(902, "relay") + "a=end-of-candidates\r\n";
+        // 9 KB (more than the introducer passes in one blob, 4096 bytes): as it is. The plugin sends it in parts.
+        const some = made();
+        some.rtc.start(some.plugin, "alice");
+        await settle();
+        some.plugin.emit("rtc_offer", { cid: "c1", account: "bob", device: "00".repeat(16) });
+        await settle();
+        some.pcs[0].gathers(withHosts(150));
+        await settle();
+        const [whole] = some.plugin.made("rtc_local") as { cid: string; sdp: string }[];
+        expect(whole.sdp.length).toBeGreaterThan(8_000);
+        expect(whole.sdp).toBe(some.pcs[0].localDescription!.sdp);
+
+        // 40 KB: cut to what the plugin takes. Hosts go, from the last; the others and everything else stay.
+        const many = made();
+        many.rtc.start(many.plugin, "alice");
+        await settle();
+        many.plugin.emit("rtc_offer", { cid: "c2", account: "bob", device: "00".repeat(16) });
+        await settle();
+        many.pcs[0].gathers(withHosts(700));
+        await settle();
+        const full = many.pcs[0].localDescription!.sdp;
+        const [cut] = many.plugin.made("rtc_local") as { cid: string; sdp: string }[];
+        expect(full.length).toBeGreaterThan(40_000);
+        expect(cut.sdp.length).toBeLessThanOrEqual(MAX_SDP);
+        expect(cut.sdp.length).toBeGreaterThan(MAX_SDP - 100);
+        const kept = cut.sdp.split("\r\n");
+        const lines = full.split("\r\n");
+        // What is left is the description's lines in their order, less some candidates ...
+        expect(kept.every((line) => lines.includes(line))).toBe(true);
+        expect(lines.filter((line) => !kept.includes(line)).every((line) => line.startsWith("a=candidate:") && line.endsWith("typ host"))).toBe(true);
+        // ... the FIRST hosts, with no gap; the reflexive one, both relays, the fingerprint, the end mark.
+        const hosts = kept.filter((line) => line.endsWith("typ host"));
+        expect(hosts).toEqual(lines.filter((line) => line.endsWith("typ host")).slice(0, hosts.length));
+        expect(hosts.length).toBeGreaterThan(100);
+        expect(kept.filter((line) => / typ (srflx|relay) /.test(line))).toHaveLength(3);
+        expect(fingerprintOf(cut.sdp)).toBe(fingerprintOf(full));
+        expect(kept).toContain("a=end-of-candidates");
+        // A description that fits is not touched; one with nothing to leave out is handed on as it is (the plugin refuses it).
+        expect(fitted(whole.sdp)).toBe(whole.sdp);
+        expect(fitted("v=0\r\n" + "a=x:".padEnd(13_000, "y"))).toHaveLength(13_005);
     });
 
     it("sends the description as it is after two seconds where gathering does not end", async () => {
@@ -505,11 +554,12 @@ describe("the rtc module that makes data channels", () => {
         expect(told).toBe(2);
     });
 
-    it("passes the call buttons to the plugin, as the module with no carrier does", async () => {
+    it("starts no call where the microphone cannot be asked for: the typed refusal, and the plugin is not told (the media: ./media.test.ts)", async () => {
         const t = made();
         await expect(t.rtc.startCall(hex16(1), false)).rejects.toThrow("Chat is still starting.");
         t.rtc.start(t.plugin, "alice");
-        await t.rtc.startCall(hex16(1), true);
-        expect(t.plugin.made("call_start")).toEqual([{ conv: hex16(1), video: true }]);
+        const refused = await t.rtc.startCall(hex16(1), true).catch((e) => e);
+        expect(refused).toBeInstanceOf(MediaRefused);
+        expect(t.plugin.made("call_start")).toEqual([]);
     });
 });

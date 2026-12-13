@@ -1,6 +1,9 @@
 //! The one module of query text and answer parsing: what is asked of
 //! Chat's query service (`r-chat`), and what its answers are. Nothing else
 //! in the plugin, and nothing in a view, knows what an answer looks like.
+//! (WHOSE KEYS ARE WHAT is not asked of this service: an account's keys in
+//! Chat come from the key roots it published, `key-roots`, whose plugin is
+//! asked: `engine::chain_accounts`.)
 //! It needs no host, so the chain tests compile it too
 //! (`service/src/tests.rs`) and ask the real service these texts.
 //!
@@ -11,28 +14,8 @@
 use psibase_client_plugin::{Error, Result};
 use serde_json::Value;
 
-/// The most accounts one `keysOf` names (the service's bound).
-pub const MAX_KEYS: usize = 32;
 /// The mails of one page of the inbox (the service's most).
 pub const INBOX_PAGE: u32 = 50;
-
-/// A row of the key directory.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeyRow {
-    pub account: String,
-    pub version: u32,
-    pub enc_key: Vec<u8>,
-    pub sign_key: Vec<u8>,
-}
-
-/// What the service says of an account name: whether the network has
-/// such an account, and its chat keys if it has set any.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Known {
-    pub account: String,
-    pub exists: bool,
-    pub keys: Option<KeyRow>,
-}
 
 /// A mail of the user's inbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,18 +39,6 @@ pub struct InboxPage {
 /// A string as GraphQL text takes it.
 pub fn quoted(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string())
-}
-
-/// The key rows of up to [`MAX_KEYS`] accounts, in the order asked.
-pub fn keys_of(accounts: &[String]) -> String {
-    let names: Vec<String> = accounts.iter().map(|account| quoted(account)).collect();
-    format!("query {{ keysOf(accounts: [{}]) {{ account version encKey signKey }} }}", names.join(", "))
-}
-
-/// Whether up to [`MAX_KEYS`] names are accounts, and their key rows, in the order asked.
-pub fn accounts_of(accounts: &[String]) -> String {
-    let names: Vec<String> = accounts.iter().map(|account| quoted(account)).collect();
-    format!("query {{ accountsOf(accounts: [{}]) {{ account exists keys {{ account version encKey signKey }} }} }}", names.join(", "))
 }
 
 /// One page of `user`'s inbox, oldest first. `bodies`: with each mail's
@@ -118,10 +89,6 @@ fn bytes(value: &Value, name: &str) -> Result<Vec<u8>> {
     psio::hex::from_hex(&text(value, name)?).map_err(|_| Error::new(format!("the chat service's answer: {name} is not hex")))
 }
 
-fn key_row(value: &Value) -> Result<KeyRow> {
-    Ok(KeyRow { account: text(value, "account")?, version: number(value, "version")? as u32, enc_key: bytes(value, "encKey")?, sign_key: bytes(value, "signKey")? })
-}
-
 fn mail_row(value: &Value) -> Result<MailRow> {
     Ok(MailRow {
         id: number(value, "id")?,
@@ -132,28 +99,6 @@ fn mail_row(value: &Value) -> Result<MailRow> {
         // (Not asked for where only the ids are wanted.)
         body: if value["body"].is_null() { Vec::new() } else { bytes(value, "body")? },
     })
-}
-
-/// The answer to [`keys_of`]: none for an account that has set no keys.
-pub fn read_keys(answer: &[u8]) -> Result<Vec<Option<KeyRow>>> {
-    let data = data(answer)?;
-    let rows = data["keysOf"].as_array().ok_or_else(|| Error::new("the chat service's answer: keysOf is not a list"))?;
-    rows.iter().map(|row| if row.is_null() { Ok(None) } else { key_row(row).map(Some) }).collect()
-}
-
-/// The answer to [`accounts_of`].
-pub fn read_accounts(answer: &[u8]) -> Result<Vec<Known>> {
-    let data = data(answer)?;
-    let rows = data["accountsOf"].as_array().ok_or_else(|| Error::new("the chat service's answer: accountsOf is not a list"))?;
-    rows.iter()
-        .map(|row| {
-            Ok(Known {
-                account: text(row, "account")?,
-                exists: row["exists"].as_bool().ok_or_else(|| Error::new("the chat service's answer: exists is not yes or no"))?,
-                keys: if row["keys"].is_null() { None } else { Some(key_row(&row["keys"])?) },
-            })
-        })
-        .collect()
 }
 
 /// The answer to [`inbox`].

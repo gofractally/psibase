@@ -1,0 +1,14 @@
+[package]
+name = "key-notes-plugin-core"
+description = "Key notes demonstration: the one client plugin both apps are built from"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
+psibase_app_keys = { path = "../../../../rust/psibase_app_keys" }
+key-roots-client-api = { path = "../../KeyRoots/client-plugin/api", version = "0.29.0" }
+serde_json.workspace = true

@@ -1,8 +1,11 @@
 //! The registry of rooms on a test chain (ROOMS-DESIGN.md, section 12 step 1).
 //!
-//! An account that can chat is made by `people`, `crowd` or `can_chat`
-//! (tests.rs) and nowhere else: nothing here names a key of an account.
-//! (A LINK's key is the link's own, and is made here.)
+//! THE REGISTRY ASKS NO ACCOUNT FOR KEYS: an account's keys in Chat derive
+//! from the key roots it published (`key-roots`), which the clients read.
+//! Nothing here names a key of an account, and no account of `people` or
+//! `crowd` (tests.rs) has roots. (A LINK's key is the link's own, and is
+//! made here.) An account somebody else names an admin or the new owner
+//! must be an account of the network: that is all the chain asks of it.
 
 use super::*;
 use chat_wire::log::Kind;
@@ -12,7 +15,7 @@ use k256::ecdsa::signature::hazmat::PrehashSigner;
 /// The network's own room.
 const DEFAULT: &str = chat_wire::DEFAULT_ROOM;
 const NO_ROOM: &str = "no such room";
-const NO_KEY: &str = "sender has no chat key";
+const NO_ACCOUNT: &str = "no such account";
 const OWNER_ONLY: &str = "the owner only";
 const EVERYONE: &str = "everyone is in this room";
 const DAY: i64 = 24 * 3600;
@@ -47,7 +50,7 @@ fn picture(n: u8) -> Vec<u8> {
 }
 
 /// `who` makes the public room `name`, with a title and nothing else.
-fn create(chain: &Chain, who: AccountNumber, name: &str) -> Result<(), anyhow::Error> {
+pub(super) fn create(chain: &Chain, who: AccountNumber, name: &str) -> Result<(), anyhow::Error> {
     by!(*chain, who).createRoom(s(name), format!("The {name} room"), String::new(), Vec::new(), 0, false, None).get()
 }
 
@@ -129,7 +132,7 @@ fn featured_names(chain: &Chain) -> Vec<String> {
 /// ban binds is a member, an admin or a requester; the log's rows are the
 /// entries the room says it keeps, at most 1,024; and no row belongs to a
 /// room that is not there.
-fn rooms_agree(chain: &Chain) -> Vec<Room> {
+pub(super) fn rooms_agree(chain: &Chain) -> Vec<Room> {
     let at = now(chain);
     let all: Vec<Room> = chain.open::<Room, RoomTable>().get_index_pk().iter().collect();
     assert!(all.windows(2).all(|pair| pair[0].name < pair[1].name), "the rooms in the order of their names");
@@ -342,14 +345,9 @@ macro_rules! paid {
 // ------------------------------------------------------------- createRoom
 
 #[psibase::test_case(packages("Chat"))]
-fn a_room_is_made_public_or_private_by_an_account_that_can_chat_which_is_its_owner(chain: psibase::Chain) -> Outcome {
-    let [alice, bob, _, mallory] = people(&chain)?;
+fn a_room_is_made_public_or_private_by_an_account_which_is_its_owner(chain: psibase::Chain) -> Outcome {
+    let [alice, bob, _, _] = people(&chain)?;
     told(&chain);
-    // Without what it takes to chat: refused, and nothing is stored or told.
-    no(create(&chain, mallory, "lobby"), NO_KEY);
-    for keeper in [mallory, account!("nobody")] {
-        no(by!(chain, alice).createRoom(s("lobby"), s("Lobby"), String::new(), Vec::new(), 0, false, Some(keeper)).get(), "keeper has no chat key");
-    }
     assert!(rooms_agree(&chain).is_empty());
     assert_eq!(told(&chain), vec![]);
 
@@ -630,7 +628,8 @@ fn admins_are_named_within_the_rule(chain: psibase::Chain) -> Outcome {
 
     // Who can be an admin, and the form of what is given.
     assert!(set(alice, frank, rights::BAN).contains("an admin of a public room is a member of it"));
-    assert!(set(alice, mallory, rights::BAN).contains("an admin has a chat key"));
+    assert!(set(alice, mallory, rights::BAN).contains("an admin of a public room is a member of it"));
+    assert!(set(alice, account!("nobody"), rights::BAN).contains(NO_ACCOUNT));
     assert!(set(alice, carol, 128).contains("rights are the bits 1 to 64"));
     assert!(set(alice, carol, rights::ALL + 1).contains("rights are the bits 1 to 64"));
     no(by!(chain, alice).setAdmin(s("lobby"), carol, rights::BAN, "t".repeat(MAX_ADMIN_TITLE + 1)).get(), "an admin's title is at most 32 bytes");
@@ -703,7 +702,7 @@ fn only_the_owner_hands_a_room_over_and_is_then_a_plain_member(chain: psibase::C
     assert!(hand(bob, bob).contains(OWNER_ONLY));
     assert!(hand(carol, carol).contains(OWNER_ONLY));
     assert!(hand(alice, alice).contains("already the owner"));
-    assert!(hand(alice, mallory).contains("the new owner has no chat key"));
+    assert!(hand(alice, account!("nobody")).contains(NO_ACCOUNT));
     assert!(hand(alice, carol).contains("the new owner must be a member of the room"));
     join(&chain, carol, "lobby")?;
     by!(chain, alice).ban(s("lobby"), carol, s(""), Some(now(&chain) + 50)).get()?;
@@ -730,9 +729,9 @@ fn only_the_owner_hands_a_room_over_and_is_then_a_plain_member(chain: psibase::C
     by!(chain, bob).ban(s("lobby"), alice, s("was the owner"), None).get()?;
     assert_eq!(member_rows(&chain, "lobby"), vec![bob]);
 
-    // A private room: the new owner need be no member (there are none), and must be able to chat.
+    // A private room: the new owner need be no member (there are none), and must be an account.
     create_private(&chain, bob, "cellar")?;
-    no(by!(chain, bob).handOver(s("cellar"), mallory).get(), "the new owner has no chat key");
+    no(by!(chain, bob).handOver(s("cellar"), account!("nobody")).get(), NO_ACCOUNT);
     by!(chain, bob).handOver(s("cellar"), carol).get()?;
     assert_eq!((room(&chain, "cellar").owner, member_rows(&chain, "cellar")), (carol, vec![]));
     assert_eq!(standing(&chain, "cellar", bob), standing_of(serde_json::json!({})));
@@ -977,7 +976,6 @@ fn a_link_lets_in_whoever_its_key_signed_for_and_nobody_else(chain: psibase::Cha
     assert!(come(bob, &id, vec![1; 63]).contains("a link's signature is 64 bytes"));
     assert!(come(bob, &id, vec![1; 65]).contains("a link's signature is 64 bytes"));
     assert!(come(bob, &fake_id(5), vec![1; 64]).contains("no such link"));
-    assert!(come(mallory, &id, signed(&key, "lobby", mallory)).contains(NO_KEY));
     // THE WRONG SIGNATURE: by another key; of nothing; the right key's for this account in another room.
     assert!(come(bob, &id, signed(&other_key, "lobby", bob)).contains("signature invalid"));
     assert!(come(bob, &id, vec![1; 64]).contains("signature invalid"));
@@ -1104,7 +1102,6 @@ fn with_requests_on_a_join_waits_for_an_approval(chain: psibase::Chain) -> Outco
     assert_eq!(told(&chain), vec![(Audience::Public, Event::RoomRequest(events::RoomRequest { name: s("lobby"), account: bob.value, waiting: true })), standing_event("lobby", bob)]);
     assert_eq!(standing(&chain, "lobby", bob), standing_of(serde_json::json!({"requested": true})));
     no(join(&chain, bob, "lobby"), "already asked");
-    no(join(&chain, mallory, "lobby"), NO_KEY);
     for who in [carol, dave, erin] {
         join(&chain, who, "lobby")?;
     }
@@ -1186,9 +1183,8 @@ fn a_private_room_has_no_member_rows_ever_and_is_joined_by_a_link_whose_request_
     assert_eq!(standing(&chain, "cellar", bob), standing_of(serde_json::json!({})), "the chain does not say who is in a private room");
     no(by!(chain, alice).admit(s("cellar"), bob).get(), "no request of that account waits");
     // Where members may add members, one without the invite right admits while the request's link is in use
-    // (the chain cannot tell a member of a private room from anybody else who can chat and is not banned).
+    // (the chain cannot tell a member of a private room from anybody else who is not banned).
     by!(chain, alice).setModes(s("cellar"), false, 0, permissions::NEW_ROOM | permissions::ADD, 0, 0, 0, 2, 0).get()?;
-    no(by!(chain, mallory).admit(s("cellar"), carol).get(), "this needs the invite right");
     by!(chain, bob).admit(s("cellar"), carol).get()?;
     // Not once the link is revoked: then only the invite right.
     by!(chain, alice).revokeLink(s("cellar"), id.clone()).get()?;
@@ -1266,7 +1262,6 @@ fn the_owner_makes_a_room_private_and_public_again(chain: psibase::Chain) -> Out
     assert_eq!(standing(&chain, "lobby", carol), standing_of(serde_json::json!({})));
     assert_eq!(list(&chain, Some(carol), "myRooms", "user: \"carol\"", "room { name }", 50).len(), 0);
     // No member row is written from here on.
-    no(join(&chain, mallory, "lobby"), NO_KEY);
     by!(chain, alice).setRequests(s("lobby"), true).get()?;
     let dave = crowd(&chain, 1)?[0];
     join(&chain, dave, "lobby")?;
@@ -1452,7 +1447,6 @@ fn the_networks_own_room_is_there_from_the_install_with_no_title_owned_by_the_se
     assert_eq!((row.owner, row.private, row.members, row.admins, row.closed, row.epoch), (CHAT, false, 0, 0, false, 0));
     assert!(row.created > 0 && row.created <= now(&chain));
     assert_eq!(logged(&chain, DEFAULT), vec![(Kind::Created, CHAT, None, s("private=0"))]);
-    assert_eq!(keys(&chain, CHAT), None, "the service's account is nobody's, and has no chat key");
     assert_eq!(chain.open::<Room, RoomTable>().get_index_pk().iter().count(), 1, "and no other room");
     assert_eq!((member_rows(&chain, DEFAULT), featured_names(&chain)), (vec![], vec![]));
     assert_eq!(room_asked(&chain, DEFAULT), room_json(&row));
@@ -1507,9 +1501,9 @@ fn the_networks_own_room_is_never_closed_made_private_handed_over_joined_or_left
     }
     assert_eq!(room(&chain, DEFAULT), before);
     assert_eq!(told(&chain), vec![]);
-    // Everything else is as for any room: its owner names admins (any account that can chat: it has no members), who govern it.
+    // Everything else is as for any room: its owner names admins (any account: it has no members), who govern it.
     no(by!(chain, bob).ban(own(), mallory, s(""), None).get(), &needs(rights::BAN));
-    no(admin(&chain, CHAT, DEFAULT, mallory, rights::BAN), "an admin has a chat key");
+    no(admin(&chain, CHAT, DEFAULT, account!("nobody"), rights::BAN), NO_ACCOUNT);
     admin(&chain, alice, DEFAULT, bob, rights::BAN)?;
     by!(chain, alice).editRoom(own(), s(""), s("The whole network"), vec![], 120).get()?;
     by!(chain, alice).setModes(own(), false, 10, 1, 0, 0, 0, 2, 0).get()?;
@@ -1536,11 +1530,10 @@ fn the_networks_own_room_is_never_closed_made_private_handed_over_joined_or_left
 // ----------------------------------------------------- joining and closing
 
 #[psibase::test_case(packages("Chat"))]
-fn an_account_that_can_chat_joins_and_leaves_a_public_room(chain: psibase::Chain) -> Outcome {
+fn an_account_joins_and_leaves_a_public_room(chain: psibase::Chain) -> Outcome {
     let [alice, bob, carol, mallory] = people(&chain)?;
     create(&chain, alice, "lobby")?;
     told(&chain);
-    no(join(&chain, mallory, "lobby"), NO_KEY);
     no(join(&chain, alice, "lobby"), "already a member");
     let at = now(&chain);
     join(&chain, bob, "lobby")?;
@@ -1582,7 +1575,6 @@ fn only_the_owner_closes_a_room_which_is_gone_at_once_and_whose_name_is_free_whe
     by!(chain, alice).mute(s("lobby"), carol, now(&chain) + 100).get()?;
     by!(chain, alice).makeLink(s("lobby"), fake_id(1), s(""), None, None).get()?;
     by!(chain, alice).setRequests(s("lobby"), true).get()?;
-    join(&chain, mallory, "lobby").unwrap_err();
     no(by!(chain, bob).closeRoom(s("lobby")).get(), OWNER_ONLY);
     no(by!(chain, mallory).closeRoom(s("lobby")).get(), OWNER_ONLY);
     told(&chain);
@@ -1783,7 +1775,7 @@ fn standing_says_what_an_account_is_to_a_room_in_each_state(chain: psibase::Chai
     let at = now(&chain);
     let of = |account: AccountNumber| standing(&chain, "lobby", account);
     let is = |with: serde_json::Value| standing_of(with);
-    // Nothing to the room: an account that can chat, one that cannot, and a name that is no account.
+    // Nothing to the room: two accounts, and a name that is no account.
     for nobody in [bob, mallory, account!("nobody")] {
         assert_eq!(of(nobody), is(serde_json::json!({})));
     }

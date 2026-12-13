@@ -153,8 +153,9 @@ describe("the record a terminal is handed", () => {
                 account: "alice",
                 privateKey: "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn",
                 expires: 2000000000,
+                roots: { enc: "aa".repeat(64), sig: "bb".repeat(64) },
             }),
-        ).toBe(VECTOR.plaintext);
+        ).toBe(`${VECTOR.plaintext.slice(0, -1)},"roots":{"enc":"${"aa".repeat(64)}","sig":"${"bb".repeat(64)}"}}`);
     });
 
     it("seals to the specification's bytes", async () => {

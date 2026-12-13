@@ -1,8 +1,6 @@
 mod common;
 use chat_core::conv;
-use chat_core::hello::make_hello;
-use chat_core::keys::{valid_key, Identity};
-use chat_core::seal::seal;
+use chat_core::keys::{self, valid_key};
 use chat_core::wire::{self, *};
 use common::*;
 use psio::pssz::Pssz;
@@ -17,7 +15,6 @@ struct SealedT {
     suite: u8,
     from: u64,
     from_version: u32,
-    eph: [u8; 33],
     #[psio(max = 41)]
     slots: Vec<Slot>,
     nonce: [u8; 12],
@@ -137,10 +134,25 @@ struct AckT {
     ids: Vec<[u8; 16]>,
 }
 #[derive(PsszPack, PsszUnpack, Clone, Default)]
-struct CallSdpT {
+struct CallOfferT {
     video: bool,
+    join: bool,
+    fp: [u8; 32],
     #[psio(max = 12001)]
     sdp: String,
+}
+#[derive(PsszPack, PsszUnpack, Clone, Default)]
+struct CallAnswerT {
+    video: bool,
+    fp: [u8; 32],
+    offer_fp: [u8; 32],
+    #[psio(max = 12001)]
+    sdp: String,
+}
+#[derive(PsszPack, PsszUnpack, Clone, Default)]
+struct CallRosterT {
+    #[psio(max = 9)]
+    parties: Vec<chat_core::wire::CallParty>,
 }
 #[derive(PsszPack, PsszUnpack, Clone, Default)]
 struct HaveT {
@@ -196,12 +208,11 @@ fn ids(n: usize) -> Vec<[u8; 16]> {
 
 #[test]
 fn every_unpack_refuses_a_field_over_its_bound() {
-    let slot = Slot { to: 1, version: 1, wrapped: [0; 48] };
+    let slot = Slot { to: 1, version: 1, wrapped: [0; 81] };
     let sealed = |slots: usize, text: usize| SealedT {
-        suite: 1,
+        suite: 2,
         from: 1,
         from_version: 1,
-        eph: [2; 33],
         slots: vec![slot.clone(); slots],
         nonce: [0; 12],
         text: vec![0; text],
@@ -229,8 +240,12 @@ fn every_unpack_refuses_a_field_over_its_bound() {
     let named = |n: usize| PictureRefT { hash: [0; 32], mime: s(n), size: 1 };
     bounded::<chat_core::wire::PictureRef, _>("PictureRef.mime", &named(MAX_MIME), &named(MAX_MIME + 1));
     bounded::<Sdp, _>("Sdp.sdp", &SdpT { sdp: s(MAX_SDP) }, &SdpT { sdp: s(MAX_SDP + 1) });
-    let call = |n: usize| CallSdpT { video: true, sdp: s(n) };
-    bounded::<CallSdp, _>("CallSdp.sdp", &call(MAX_SDP), &call(MAX_SDP + 1));
+    let call = |n: usize| CallOfferT { video: true, join: false, fp: [0; 32], sdp: s(n) };
+    bounded::<chat_core::wire::CallOffer, _>("CallOffer.sdp", &call(MAX_SDP), &call(MAX_SDP + 1));
+    let answer = |n: usize| CallAnswerT { video: true, fp: [0; 32], offer_fp: [0; 32], sdp: s(n) };
+    bounded::<chat_core::wire::CallAnswer, _>("CallAnswer.sdp", &answer(MAX_SDP), &answer(MAX_SDP + 1));
+    let roster = |n: usize| CallRosterT { parties: vec![chat_core::wire::CallParty::default(); n] };
+    bounded::<chat_core::wire::CallRoster, _>("CallRoster.parties", &roster(8), &roster(9));
     let entry = |k: usize, v: usize| EntryT { key: s(k), value: vec![0; v], lamport: 1, device: [0; 16], deleted: false };
     bounded::<Entry, _>("Entry.key", &entry(MAX_STATE_KEY, 1), &entry(MAX_STATE_KEY + 1, 1));
     bounded::<Entry, _>("Entry.value", &entry(1, MAX_STATE_VALUE), &entry(1, MAX_STATE_VALUE + 1));
@@ -282,7 +297,7 @@ fn pack_refuses_a_field_over_its_bound_too() {
     };
     assert_eq!(wire::pack(&long), Err(WireError::Malformed));
     let alice = who(1);
-    assert!(seal(&alice.id, alice.account, 1, &[alice.pin()], &long, &rnd(1)).is_err());
+    assert!(seal(&alice, &[alice.pin()], &long, &rnd(1)).is_err());
     let part = Part { id: [0; 16], index: 0, count: 1, bytes: vec![0; MAX_PART_BYTES + 1] };
     assert_eq!(chat_core::schema::pack(&Frame::Part(part)), Err(WireError::Malformed));
     let ack = Ack { ids: ids(MAX_RECEIPT_IDS + 1) };
@@ -303,12 +318,12 @@ fn unpack_refuses_too_many_bytes_before_reading_and_garbage_after() {
     // ends, so a cut inside `text` is a well-formed envelope with a
     // shorter text: the signature is what refuses it.)
     let alice = who(1);
-    let sealed = seal(&alice.id, alice.account, 1, &[alice.pin()], &text([1; 16], 1, "hello"), &rnd(1)).unwrap();
+    let sealed = seal(&alice, &[alice.pin()], &text([1; 16], 1, "hello"), &rnd(1)).unwrap();
     let frame = chat_core::schema::pack(&Frame::Mail(sealed.clone())).unwrap();
     let opens = |bytes: &[u8]| match open_frame(bytes) {
         Ok(Frame::Mail(s)) if s == sealed => true,
         Ok(Frame::Mail(s)) => {
-            assert!(chat_core::seal::open(&alice.id, alice.account, 1, &s, &alice.pin()).is_err());
+            assert!(open(&alice, &s, &alice.pin()).is_err());
             false
         }
         _ => false,
@@ -325,7 +340,7 @@ fn unpack_refuses_too_many_bytes_before_reading_and_garbage_after() {
         }
     }
     // A frame holding a whole frame's worth of mail is over the frame limit.
-    let big = Sealed { suite: 1, from: 1, from_version: 1, eph: [2; 33], slots: vec![], nonce: [0; 12], text: vec![0; MAX_FRAME], sig: [0; 64] };
+    let big = Sealed { suite: 2, from: 1, from_version: 1, slots: vec![], nonce: [0; 12], text: vec![0; MAX_FRAME], sig: [0; 64] };
     assert!(!wire::fits_frame(wire::pack(&big).unwrap().len()));
     assert_eq!(open_frame(&chat_core::schema::pack(&Frame::Mail(big)).unwrap()), Err(WireError::TooLarge));
 }
@@ -335,6 +350,7 @@ fn every_frame_and_body_round_trips() {
     let id = [7u8; 16];
     let op = SignedOp::default();
     let entry = Entry { key: "k".into(), value: vec![1, 2], lamport: 9, device: id, deleted: false };
+    let call = |what: CallWhat| Body::Call(chat_core::wire::CallSignal { call: id, from_device: id, to_device: Some(id), what });
     let bodies = vec![
         Body::Text(Text { text: "héllo".into(), reply_to: Some(id), attachments: vec![Attachment { name: "a".into(), mime: "b/c".into(), bytes: vec![1, 2, 3] }] }),
         Body::React(React { target: id, emoji: "🎉".into(), on: false }),
@@ -347,6 +363,15 @@ fn every_frame_and_body_round_trips() {
         Body::Intro(Intro { from_device: id, to_device: Some(id), cid: [1; 8], what: IntroWhat::Bye }),
         Body::Own(Own { entries: vec![entry.clone()] }),
         Body::Picture(chat_core::wire::GroupPicture { op: op.clone(), bytes: vec![9, 8, 7] }),
+        call(CallWhat::Offer(chat_core::wire::CallOffer { video: true, join: false, fp: [1; 32], sdp: "v=0".into() })),
+        call(CallWhat::Answer(chat_core::wire::CallAnswer { video: false, fp: [2; 32], offer_fp: [1; 32], sdp: "v=0".into() })),
+        call(CallWhat::Ringing),
+        call(CallWhat::Decline),
+        call(CallWhat::Busy),
+        call(CallWhat::Hangup(chat_core::wire::CallEnd { reason: chat_core::wire::call_end::TIMEOUT })),
+        call(CallWhat::Taken(chat_core::wire::CallTaken { device: id, accepted: true })),
+        call(CallWhat::Media(chat_core::wire::CallMedia { audio: true, video: false })),
+        call(CallWhat::Roster(chat_core::wire::CallRoster { parties: vec![chat_core::wire::CallParty { account: 7, device: id }] })),
     ];
     for body in bodies {
         let m = Message { id, conv: id, sent_ms: 1, body };
@@ -356,32 +381,24 @@ fn every_frame_and_body_round_trips() {
         assert_eq!(psio::from_json::<Message>(&json).unwrap(), m, "{json}");
     }
     let alice = who(1);
-    let sealed = seal(&alice.id, alice.account, 1, &[alice.pin()], &text(id, 1, "x"), &rnd(1)).unwrap();
+    let sealed = seal(&alice, &[alice.pin()], &text(id, 1, "x"), &rnd(1)).unwrap();
     let space = Space { kind: SPACE_STATE, conv: [0; 16] };
-    let whats = vec![
-        CallWhat::Ring(Ring { conv: id, video: true }),
-        CallWhat::Accept,
-        CallWhat::Decline,
-        CallWhat::Hangup,
-        CallWhat::Busy,
-    ];
-    let mut frames = vec![
-        Frame::Hello(make_hello(&alice.id, 1, 1, id, [1; 32], [2; 32], [3; 32])),
+    let frames = vec![
+        Frame::Hello(make_hello(&alice, id, [1; 32], [2; 32], [3; 32])),
         Frame::Proof(Proof { sig: [4; 64] }),
-        Frame::Mail(sealed),
+        Frame::Mail(sealed.clone()),
         Frame::Part(Part { id, index: 1, count: 2, bytes: vec![1, 2, 3] }),
         Frame::Typing(Typing { conv: id, on: true }),
         Frame::Ack(Ack { ids: vec![id] }),
-        Frame::CallBind(CallBind { call: id, fp_local: [1; 32], fp_remote: [2; 32], sig: [3; 64] }),
         Frame::Summary(Summary { space, count: 3, xor: id }),
         Frame::Have(Have { space, more: true, ids: vec![id] }),
         Frame::Want(Want { space, ids: vec![id] }),
         Frame::State(StateEntries { entries: vec![entry] }),
-        Frame::CallOffer(chat_core::wire::CallOffer { call: id, conv: id, offer: CallSdp { video: true, sdp: "v=0".into() } }),
-        Frame::CallAnswer(chat_core::wire::CallAnswer { call: id, answer: CallSdp { video: false, sdp: "v=0".into() } }),
+        Frame::CallOffer(sealed.clone()),
+        Frame::CallAnswer(sealed.clone()),
+        Frame::Call(sealed.clone()),
         Frame::Fetched(chat_core::wire::Fetched { space, sent: 2, missing: 1 }),
     ];
-    frames.extend(whats.into_iter().map(|what| Frame::Call(Call { call: id, what })));
     for f in frames {
         let bytes = chat_core::schema::pack(&f).unwrap();
         assert_eq!(open_frame(&bytes), Ok(f));
@@ -391,51 +408,69 @@ fn every_frame_and_body_round_trips() {
 // --------------------------------------------------------------------- keys
 
 #[test]
-fn two_devices_with_one_seed_derive_the_same_keys_and_other_seeds_or_chains_do_not() {
-    let seed = [0x11u8; 32];
-    let a = Identity::from_seed(&seed, b"chain A");
-    let b = Identity::from_seed(&seed, b"chain A");
-    assert_eq!(a.public(), b.public());
-    assert_eq!(a.store_key(), b.store_key());
+fn two_devices_with_one_passkey_have_the_same_keys_and_another_passkey_or_network_has_others() {
+    let a = who(0x11);
+    let b = a.other_device();
+    assert_eq!(a.pin(), b.pin());
+    assert_eq!(a.store_key().bytes(), b.store_key().bytes());
     assert_eq!(a.own_key(), b.own_key());
-    assert_eq!(a.sign_digest(&[5; 32]), b.sign_digest(&[5; 32]));
-    let other_seed = Identity::from_seed(&[0x12u8; 32], b"chain A");
-    let other_chain = Identity::from_seed(&seed, b"chain B");
-    for other in [&other_seed, &other_chain] {
-        assert_ne!(a.public().enc, other.public().enc);
-        assert_ne!(a.public().sign, other.public().sign);
-        assert_ne!(a.store_key(), other.store_key());
+    let other_passkey = a.replaced(0x12).at_version(1);
+    let other_chain = a.on_chain([0xD5; 32]);
+    for other in [&other_passkey, &other_chain] {
+        assert_ne!(a.pin().enc, other.pin().enc);
+        assert_ne!(a.pin().sign, other.pin().sign);
+        assert_ne!(a.store_key().bytes(), other.store_key().bytes());
         assert_ne!(a.own_key(), other.own_key());
     }
-    // The four keys of one identity are four keys.
-    assert_ne!(a.public().enc, a.public().sign);
-    assert_ne!(a.store_key(), a.own_key());
-    assert!(valid_key(&a.public().enc) && valid_key(&a.public().sign));
+    // Another account with the same vault secret has other keys too.
+    let other_account = a.claiming(77, 1);
+    assert_ne!(a.pin().enc, other_account.pin().enc);
+    assert_ne!(a.store_key().bytes(), other_account.store_key().bytes());
+    // The four keys of one account are four keys.
+    assert_ne!(a.pin().enc, a.pin().sign);
+    assert_ne!(*a.store_key().bytes(), a.own_key());
+    assert!(valid_key(&a.pin().enc) && valid_key(&a.pin().sign));
     assert!(!valid_key(&[0; 33]) && !valid_key(&[0xFF; 33]));
+}
+
+/// THE STORE KEY AND THE OWN-DEVICE KEY are the vault's own secrets for
+/// two contexts: two keys, and neither is what opening a box answers for
+/// the same context, whoever's one-time key the box has.
+#[test]
+fn the_store_key_and_the_own_key_are_the_vaults_secrets_for_their_contexts_and_no_box_gives_them() {
+    assert_eq!((keys::STORE_CONTEXT, keys::OWN_CONTEXT), (&b"chat/store/1"[..], &b"chat/own/1"[..]));
+    let alice = who(1);
+    assert_eq!(*alice.store_key().bytes(), alice.app_secret(keys::STORE_CONTEXT));
+    assert_ne!(*alice.store_key().bytes(), alice.own_key());
+    // A box sealed to her under the store's context, by anybody, and a box "to herself" whose one-time key is
+    // her own public key: the secret the vault answers for either is not the store key.
+    let boxed = psibase_app_keys::seal_to(&alice.pin().enc, &alice.pin().scope(), keys::STORE_CONTEXT, &[0; 32], &[7; 32]).unwrap();
+    let (eph, _) = psibase_app_keys::split_sealed(&boxed).unwrap();
+    for eph in [eph, alice.pin().enc] {
+        assert_ne!(alice.decap(&eph, keys::STORE_CONTEXT), *alice.store_key().bytes());
+        assert_ne!(alice.decap(&eph, keys::OWN_CONTEXT), alice.own_key());
+    }
 }
 
 #[test]
 fn key_derivation_vectors_are_stable() {
-    let seed: [u8; 32] = core::array::from_fn(|i| i as u8);
-    let id = Identity::from_seed(&seed, b"psibase chat test vector");
+    let id = who(1);
     let got = [
-        hex(&id.public().enc),
-        hex(&id.public().sign),
-        hex(id.store_key()),
-        hex(id.own_key()),
-        hex(&id.sign_digest(&[0xAB; 32])),
+        hex(&id.pin().enc),
+        hex(&id.pin().sign),
+        hex(id.store_key().bytes()),
+        hex(&id.own_key()),
         hex(&conv::dm(1001, 1002)),
         hex(&conv::group(1001, &[0x5A; 16])),
     ];
     let want = [
-        // enc public key, sign public key
-        "026e3f15f3bc9368e5e11e8e4a7d32d4530e07a646c6ae97b32eb59c9ff04164f1",
-        "02101189860a1f2288ef9c6abeff921622ef9851dfa710799c36a566df9cbf643c",
-        // store key, own-devices key
-        "519cdee9139babe1b36bc5dda48375b6d40ff9f8be4e4599e11f2a98410582d9",
-        "df59f98f8c6e4971e64e108d855106a0dedf231b303473a6e970601716e6bc22",
-        // the (deterministic) signature of the digest ab..ab
-        "25819557e05370c8f8513a7d609a97d41c1c71eb9d41db15fe97ff9610bfd27f23e50dcaf63c2a9319f7b2439794e46a9b263b2e23bc2e9fdb5b4c5da9384ea6",
+        // account 1001's keys in Chat on the test network: sealed to, signs
+        "03de2dc4f18e66125fe5db2c8449738686682848fa6fb1e17a316490ba86effc94",
+        "0264af506b4f77c52f2aea1273128a19c4be8a4a404e1a81582b00a710907ec15b",
+        // its store key and its own-devices key: the vault's own secrets for `chat/store/1` and `chat/own/1`
+        // (checked apart from this code: HMAC and HKDF of Python's standard library over the same inputs)
+        "4d504584edf558eb509ddb0c6b25790b769d26e47ba472de7d8e89194dc7fc07",
+        "cdd24d21c835d354953b9a901af9cdeb9cf908f0434fb7929e44ec822364ca83",
         // conv::dm(1001, 1002), conv::group(1001, 5a..5a)
         "4abd9f67489afa14f867cf80d7ce8609",
         "6efda1fcfae12a200d3f8fc82c8f0dc1",
@@ -453,10 +488,10 @@ fn sizes_of_what_travels_fit_their_carriers() {
     let hundred = "x".repeat(100);
 
     let dm = text(conv::dm(alice.account, bob.account), 1, &hundred);
-    let one = wire::pack(&seal(&alice.id, alice.account, 1, &[bob.pin(), alice.pin()], &dm, &rnd(1)).unwrap()).unwrap();
+    let one = wire::pack(&seal(&alice, &[bob.pin(), alice.pin()], &dm, &rnd(1)).unwrap()).unwrap();
     let group = text([9; 16], 1, &hundred);
-    let all = wire::pack(&seal(&alice.id, alice.account, 1, &pins, &group, &rnd(1)).unwrap()).unwrap();
-    let hello = chat_core::schema::pack(&Frame::Hello(make_hello(&alice.id, alice.account, 1, [1; 16], [2; 32], [3; 32], [4; 32]))).unwrap();
+    let all = wire::pack(&seal(&alice, &pins, &group, &rnd(1)).unwrap()).unwrap();
+    let hello = chat_core::schema::pack(&Frame::Hello(make_hello(&alice, [1; 16], [2; 32], [3; 32], [4; 32]))).unwrap();
     let intro = Message {
         id: [1; 16],
         conv: conv::dm(alice.account, bob.account),
@@ -468,12 +503,12 @@ fn sizes_of_what_travels_fit_their_carriers() {
             what: IntroWhat::Offer(Sdp { sdp: "a".repeat(700) }),
         }),
     };
-    let intro_sealed = wire::pack(&seal(&alice.id, alice.account, 1, &[bob.pin()], &intro, &rnd(1)).unwrap()).unwrap();
+    let intro_sealed = wire::pack(&seal(&alice, &[bob.pin()], &intro, &rnd(1)).unwrap()).unwrap();
     let intro_frame = chat_core::schema::pack(&Frame::Intro(wire::unpack::<Sealed>(&intro_sealed).unwrap())).unwrap();
     let presence = Message { body: Body::Intro(Intro { from_device: [1; 16], to_device: None, cid: [3; 8], what: IntroWhat::Hello }), ..intro.clone() };
-    let presence = wire::pack(&seal(&alice.id, alice.account, 1, &[alice.pin()], &presence, &rnd(1)).unwrap()).unwrap();
+    let presence = wire::pack(&seal(&alice, &[alice.pin()], &presence, &rnd(1)).unwrap()).unwrap();
     let max_text = text([9; 16], 1, &"x".repeat(MAX_TEXT));
-    let full = wire::pack(&seal(&alice.id, alice.account, 1, &pins, &max_text, &rnd(1)).unwrap()).unwrap();
+    let full = wire::pack(&seal(&alice, &pins, &max_text, &rnd(1)).unwrap()).unwrap();
 
     println!("SIZE sealed 100-char text, 1 recipient + own slot: {}", one.len());
     println!("SIZE sealed 100-char text, 32 slots: {}", all.len());
@@ -486,7 +521,8 @@ fn sizes_of_what_travels_fit_their_carriers() {
     let enveloped = |sealed: &[u8]| chat_core::schema::pack(&Frame::Mail(wire::unpack::<Sealed>(sealed).unwrap())).unwrap().len();
     assert_eq!(enveloped(&one), one.len() + chat_core::schema::mail_overhead());
     println!("SIZE the envelope around a mail: {} bytes", chat_core::schema::mail_overhead());
-    assert!(all.len() <= MAX_SIGNAL + 600 && enveloped(&all) <= MAX_MAILBOX);
+    // (A slot is 93 bytes: the account, the version, a one-time key and the boxed content key.)
+    assert!(all.len() <= 3400 && enveloped(&all) <= MAX_MAILBOX);
     assert!(hello.len() <= 256);
     assert!(intro_frame.len() <= MAX_SIGNAL, "an offer with a 700-byte SDP fits one signalling event");
     assert!(enveloped(&full) <= MAX_MAILBOX, "the longest text to a full group fits the mailbox, in its envelope");

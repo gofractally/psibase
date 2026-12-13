@@ -20,11 +20,13 @@
 //! the order they arrived in.
 
 use crate::conv;
-use crate::keys::{digest, verify_digest, Identity, Key};
+use crate::keys::{self, digest, PinnedKey, ToSign};
 use crate::wire::{self, Account, Op, PictureRef, SignedOp, What, MAX_GROUP_NAME, MAX_MEMBERS, MAX_PICTURE_BYTES, PICTURE_MIMES};
 use crate::Id;
 
-pub const DOMAIN_OP: &[u8] = b"psibase chat/1/op";
+pub const DOMAIN_OP: &[u8] = b"psibase chat/2/op";
+/// The name a group operation is signed as (it is no envelope's type: it rides inside mail).
+pub const OP: &str = "group-op";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupError {
@@ -92,13 +94,13 @@ pub fn op_hash(op: &SignedOp) -> [u8; 32] {
     digest(b"", &wire::pack(op).expect("a SignedOp within its bounds"))
 }
 
-/// What the author signs:
-/// SHA-256("psibase chat/1/op" | pssz(SignedOp with sig zeroed)), so the
+/// What the author's vault signs:
+/// SHA-256("psibase chat/2/op" | pssz(SignedOp with sig zeroed)), so the
 /// signature covers the author and its key version with the operation.
-pub fn signed_digest(op: &SignedOp) -> Option<[u8; 32]> {
+pub fn to_sign(op: &SignedOp) -> Option<ToSign> {
     let mut unsigned = op.clone();
     unsigned.sig = [0u8; 64];
-    Some(digest(DOMAIN_OP, &wire::pack(&unsigned).ok()?))
+    Some(ToSign::of(OP, digest(DOMAIN_OP, &wire::pack(&unsigned).ok()?)))
 }
 
 fn distinct(list: &[Account]) -> bool {
@@ -273,7 +275,7 @@ impl Group {
     pub fn apply(
         &mut self,
         op: &SignedOp,
-        key_of: impl Fn(Account, u32) -> Option<Key>,
+        key_of: impl Fn(Account, u32) -> Option<PinnedKey>,
     ) -> Result<Applied, GroupError> {
         if op.op.group != self.id {
             return Err(GroupError::WrongGroup);
@@ -282,7 +284,7 @@ impl Group {
         if seq > self.log.len() {
             return Err(GroupError::Gap);
         }
-        let signed = signed_digest(op).ok_or(GroupError::Invalid)?;
+        let signed = to_sign(op).ok_or(GroupError::Invalid)?;
         let hash = op_hash(op);
         if seq < self.log.len() && self.hashes[seq] == hash {
             return Ok(Applied::Duplicate);
@@ -293,7 +295,7 @@ impl Group {
         let before = self.state_at(seq);
         let after = transition(&self.id, &before, op)?;
         let key = key_of(op.by, op.by_version).ok_or(GroupError::UnknownKey)?;
-        if !verify_digest(&key, &signed, &op.sig) {
+        if key.account != op.by || !keys::verify(&key, &signed, &op.sig) {
             return Err(GroupError::BadSignature);
         }
         let audience = audience(&before, &after);
@@ -319,33 +321,20 @@ impl Group {
         Ok(Applied::Replaced { dropped, audience })
     }
 
-    /// Authors the next operation of this group (the first, a Create, on
-    /// a group made with `new(conv::group(by, salt))`). It is not applied:
-    /// the author applies it as every receiver does.
-    pub fn make_op(&self, identity: &Identity, by: Account, by_version: u32, at_ms: u64, what: What) -> SignedOp {
-        let op = Op {
-            group: self.id,
-            seq: self.log.len() as u32,
-            prev: self.hash_before(self.log.len()),
-            at_ms,
-            what,
-        };
-        sign_op(identity, op, by, by_version)
+    /// The next operation of this group, by `by` (the first, a Create, on
+    /// a group made with `new(conv::group(by, salt))`), NOT SIGNED: its
+    /// `sig` is zero until the caller puts in what the author's vault
+    /// signed for [`to_sign`] of it. It is not applied: the author applies
+    /// it as every receiver does.
+    pub fn make_op(&self, by: Account, by_version: u32, at_ms: u64, what: What) -> SignedOp {
+        let op = Op { group: self.id, seq: self.log.len() as u32, prev: self.hash_before(self.log.len()), at_ms, what };
+        SignedOp { op, by, by_version, sig: [0u8; 64] }
     }
-}
-
-/// Signs an operation as it is.
-pub fn sign_op(identity: &Identity, op: Op, by: Account, by_version: u32) -> SignedOp {
-    let mut signed = SignedOp { op, by, by_version, sig: [0u8; 64] };
-    if let Some(digest) = signed_digest(&signed) {
-        signed.sig = identity.sign_digest(&digest);
-    }
-    signed
 }
 
 /// The group of a whole log, from its Create on. Every operation must
 /// apply as new.
-pub fn fold(log: &[SignedOp], key_of: impl Fn(Account, u32) -> Option<Key>) -> Result<Group, GroupError> {
+pub fn fold(log: &[SignedOp], key_of: impl Fn(Account, u32) -> Option<PinnedKey>) -> Result<Group, GroupError> {
     let first = log.first().ok_or(GroupError::Empty)?;
     let mut group = Group::new(first.op.group);
     for op in log {

@@ -1,0 +1,17 @@
+[package]
+name = "key-notes-cli-view"
+description = "Key notes demonstration: the terminal view of notes-x and of notes-y (cli/cli.wasm), what clpsi shows of their client plugin"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin", features = ["view"] }
+key-notes-plugin-core = { path = "../plugin-core", version = "0.29.0" }
+ratatui = { version = "0.29", default-features = false }

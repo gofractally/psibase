@@ -1,6 +1,6 @@
 [package]
 name = "chat-pkg"
-description = "Chat: end-to-end-encrypted messages; the chain keeps public chat keys and sealed mail for readers who are away"
+description = "Chat: end-to-end-encrypted messages, sealed to the keys an account has in Chat from its published key roots; the chain keeps sealed mail for readers who are away"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true
@@ -21,6 +21,10 @@ Ipfs = "0.29.0"
 Transact = "0.29.0"
 # The chain's secp256k1 signature service: a link join's signature is checked by it.
 VerifyK1 = "0.29.0"
+# The account's key roots, from which its keys in Chat are derived (read by the client plugin).
+KeyRoots = "0.29.0"
+# Its `setSchema` is the one that takes a schema without the table this service retired (the key directory).
+Packages = "0.29.0"
 
 [lib]
 crate-type = ["rlib"]

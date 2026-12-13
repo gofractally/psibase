@@ -54,7 +54,9 @@ import { schemaCheck } from "./peer-schema";
 // (The one list of what each app is called: read as text, as it is written.)
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 
-import { type Desk, type HomeSettings, type Named, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, isShown, makeFront } from "./desk";
+import { gatherWith } from "./relay-test";
+import { type HostIce, type TestVerdict, NO_HOST_ICE, RELAYS_DEFAULT, WHAT_IT_MEANS, addRelay, iceOf, kindOf, testVerdict } from "./relays";
+import { type Desk, type HomeSettings, type Named, deviceCopy, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, isShown, makeFront } from "./desk";
 import "./dock.css";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
@@ -286,6 +288,15 @@ let carry: Carrier | undefined;
 const peerReady = () => !!who && !!carry && apart === undefined && device === who;
 /** This network's own origin (the dock's host less its first label): the provider an account that names none is asked at. */
 const ownProvider = () => `${here.protocol}//${here.host.slice(here.host.indexOf(".") + 1)}`;
+/**
+ * WHAT THE PERSON'S HOST OFFERS: a relay's addresses and an hour's credential for this account (the door
+ * `GET /v1/ice` of the host's x-files, `HostStore.ice()` of the store library; relays.ts `HostIce`). The hosts of
+ * the person's list that offer a relay are asked in order, and the first that answers is the one.
+ * NOT ASKED TODAY (common-lib `ICE_SERVERS_LIVE` is false): the door needs a host session, and only the Files
+ * plugin can open one, for the app `ipfs`; the dock cannot open one for itself until the hosts' session module is
+ * shared. Until then the answer is "none, and nothing failed". The one place it will be asked.
+ */
+const hostIce = async (): Promise<HostIce> => NO_HOST_ICE;
 const CONTACTS_APP = "contacts";
 const peer = peerRouter({
     who: () => (peerReady() ? who : null),
@@ -296,6 +307,8 @@ const peer = peerRouter({
     serves: (app) => apart === undefined && isListed(app),
     // (Only an app in the account's own dock: one it removed, or never added, reaches nobody while closed.)
     reachClosed: () => (peerReady() ? apps.map((a) => a.app).filter((app) => mayReachClosed(settings?.get(), app)) : []),
+    // THE STUN AND TURN SERVERS A DIRECT CONNECTION MAY TRY: the host's and the person's own, merged (relays.ts).
+    ice: async () => iceOf(settings?.get().relays, await hostIce()),
     // THE ACCOUNT'S CONTACTS are on its device, kept by the Contacts app's plugin: asked as that app's view, through
     // the one supervisor, as the bar's figures are (carry.ts `ask`). An account without the app has no contacts here.
     isContact: async (other) => {
@@ -1059,7 +1072,9 @@ const drawTop = () => {
 type Panel = "net" | "me" | "intro";
 /** What the bar has open, and which of its views. */
 let panel: Panel | undefined;
-let view: "main" | "all" | "about" | "settings" = "main";
+let view: "main" | "all" | "about" | "settings" | "connections" = "main";
+/** What a "Test" of one of the person's own servers found (by its address), while this page lives. */
+const relayTests = new Map<string, TestVerdict | "testing">();
 let forgot = false;
 
 const openPanel = (which: Panel, of: typeof view = "main") => {
@@ -1231,7 +1246,8 @@ const takeSettings = () => {
         name: "preferences",
         defaults: HOME_SETTINGS,
         clean: cleanSettings,
-        cache: { read: () => localStorage.getItem(key), write: (text) => localStorage.setItem(key, text) },
+        // (The device's copy never holds the person's own servers, a relay's password among them: desk.ts `deviceCopy`.)
+        cache: { read: () => localStorage.getItem(key), write: (text) => localStorage.setItem(key, deviceCopy(text)) },
         // THE VAULT'S TWO CALLS, through the one supervisor on the dock's own channel (carry.ts `seal`): the app is the
         // supervisor's word (the dock's origin), the account is this one, and no key comes here.
         seal: {
@@ -1314,8 +1330,86 @@ const appearanceRow = () => {
     );
 };
 
+/** The person's own servers and choices, or the default: none, the host's first, not relay only. */
+const relaysNow = () => settings?.get().relays ?? RELAYS_DEFAULT;
+/**
+ * A change of them is kept in the account's sealed file AT ONCE, not after the usual wait: the device's copy does
+ * not hold them (desk.ts `deviceCopy`), so until the file is written the change is in this page's memory only.
+ */
+const setRelays = (relays: HomeSettings["relays"]) => {
+    const mine = settings;
+    if (!mine) return;
+    mine.set({ relays });
+    void mine.flush().catch(() => undefined);
+};
+const connectionsLine = () => {
+    const now = relaysNow();
+    const on = now.servers.filter((server) => server.on).length;
+    const servers = on === 0 ? (now.servers.length ? "Your servers are switched off" : "No servers of your own") : on === 1 ? "1 server of your own" : `${on} servers of your own`;
+    return now.relayOnly ? `${servers}. Relay only` : servers;
+};
+/**
+ * "CONNECTIONS": THE SERVERS THAT HELP TWO DEVICES REACH EACH OTHER (relays.ts). The person's own list is empty until
+ * they type one; nothing here contacts a server but the press on "Test".
+ */
+const connectionsPanel = (): (Node | string)[] => {
+    const now = relaysNow();
+    // (Not a password field: no password manager is to offer the account's passkey or a saved login here. Hidden as one by the style.)
+    const field = (id: string, label: string, more: Record<string, string> = {}) =>
+        el("input", { id, type: "text", "aria-label": label, placeholder: label, autocomplete: "off", autocapitalize: "none", autocorrect: "off", spellcheck: "false", "data-1p-ignore": "true", "data-lpignore": "true", ...more });
+    return [
+        el("div", { class: "head" }, el("span", {}, "Connections"), el("button", { class: "link", type: "button", "data-do": "me-settings" }, "Back")),
+        el("p", { class: "said", id: "relay-what" }, "Calls and direct messages go straight between two devices. Where the devices cannot reach each other, a server helps: a STUN server tells a device its address, a TURN relay passes the sealed data on."),
+        el("div", { class: "head" }, el("span", {}, "Your host")),
+        el("p", { class: "said", id: "relay-host" }, "Your host offers no relay yet."),
+        el("div", { class: "head" }, el("span", {}, "Your own servers")),
+        ...(now.servers.length
+            ? now.servers.map((server) => {
+                  const test = relayTests.get(server.url);
+                  const what = kindOf(server) === "stun" ? "STUN" : `Relay, as ${server.username}`;
+                  const result = test === "testing" ? "Testing…" : test ? test.words : server.on ? "On" : "Off: used by nothing";
+                  return el(
+                      "div",
+                      { class: "relay-row", "data-url": server.url },
+                      el("button", { class: "item switch-row", type: "button", role: "switch", "aria-checked": String(server.on), "data-do": "relay-on", "data-url": server.url }, el("div", {}, el("span", { class: "relay-url" }, server.url), el("small", { class: test && test !== "testing" ? (test.ok ? "relay-ok" : test.ok === false ? "relay-bad" : "") : "" }, `${what}. ${result}`)), el("span", { class: `switch${server.on ? " on" : ""}`, "aria-hidden": "true" })),
+                      el("div", { class: "relay-acts" }, el("button", { class: "link", type: "button", "data-do": "relay-test", "data-url": server.url, ...(test === "testing" ? { disabled: "" } : {}) }, "Test"), el("button", { class: "link", type: "button", "data-do": "relay-remove", "data-url": server.url, "aria-label": `Remove ${server.url}` }, "Remove")),
+                  );
+              })
+            : [el("p", { class: "said", id: "relay-none" }, "None. Nothing is preset: add a server only if you or someone you trust runs one, or you have an account with one.")]),
+        el(
+            "form",
+            { class: "relay-form", id: "relay-form", autocomplete: "off" },
+            field("relay-url", "turn:relay.example.com:3478"),
+            field("relay-user", "Username (for a relay)"),
+            field("relay-pass", "Password (for a relay)", { class: "secret" }),
+            el("p", { class: "relay-error", id: "relay-error", role: "alert" }),
+            el("button", { class: "relay-add", type: "submit", "data-do": "relay-add" }, "Add server"),
+        ),
+        el("p", { class: "said", id: "relay-means" }, WHAT_IT_MEANS, " Adding a server sends it nothing; it is used when a call or a direct connection is made, and when you press Test."),
+        ...(now.servers.length
+            ? [
+                  el(
+                      "div",
+                      { class: "choice", id: "relay-first" },
+                      el("span", { id: "relay-first-name" }, "Try first"),
+                      el("div", { class: "seg", role: "radiogroup", "aria-labelledby": "relay-first-name" }, el("button", { type: "button", role: "radio", "aria-checked": String(now.first === "host"), "data-do": "relay-first-host" }, "My host's relay"), el("button", { type: "button", role: "radio", "aria-checked": String(now.first === "own"), "data-do": "relay-first-own" }, "My own servers")),
+                  ),
+              ]
+            : []),
+        el("div", { class: "rule" }),
+        el(
+            "button",
+            { class: "item switch-row", type: "button", role: "switch", "aria-checked": String(now.relayOnly), id: "relay-only", "data-do": "relay-only" },
+            el("div", {}, "Relay only", el("small", {}, now.relayOnly ? "Your address is never shown to the other side. Where no relay answers, calls and direct connections are not made" : "Off: devices connect directly where they can, and each side then sees the other's address")),
+            el("span", { class: `switch${now.relayOnly ? " on" : ""}`, "aria-hidden": "true" }),
+        ),
+        synced ? el("p", { class: "said", id: "relay-kept" }, "Kept in your files, sealed with your passkey: the same wherever you sign in.") : el("p", { class: "said", id: "relay-kept" }, "Not in your files yet: they could not be written now. Your servers are never kept on a device, so until then they last only while this page is open."),
+    ];
+};
+
 const mePanel = (): (Node | string)[] => {
     if (!who) return [];
+    if (view === "connections") return connectionsPanel();
     if (view === "settings")
         return [
             el("div", { class: "head" }, el("span", {}, "Settings"), el("button", { class: "link", type: "button", "data-do": "me-main" }, "Back")),
@@ -1329,6 +1423,7 @@ const mePanel = (): (Node | string)[] => {
             ...reachRows(),
             ...mediaRows(),
             el("div", { class: "rule" }),
+            el("button", { class: "item", type: "button", id: "me-connections", "data-do": "me-connections" }, el("div", {}, "Connections", el("small", {}, connectionsLine()))),
             el("button", { class: "item", type: "button", "data-do": "forget-places" }, el("div", {}, forgot ? "Forgotten" : "Forget where each app was", el("small", {}, "Each app then opens at its first page"))),
             synced ? el("p", { class: "said", id: "me-kept" }, "Kept in your files, sealed with your passkey: the same wherever you sign in.") : el("p", { class: "said", id: "me-kept" }, "Kept on this device, for ", acct(who), " only."),
         ];
@@ -1432,6 +1527,9 @@ document.addEventListener("keydown", (event) => {
 // ---------------------------------------------------------------------
 // Input.
 
+// (The form of "Connections": Return in a field is the press on "Add server", which the page hears as a click; the form goes nowhere.)
+document.addEventListener("submit", (event) => event.preventDefault());
+
 document.addEventListener("click", (event) => {
     const target = event.target as Element;
     const t = target.closest<HTMLElement>("[data-open],[data-do],[data-switch],[data-continue],[data-star],[data-add],[data-cat]");
@@ -1530,6 +1628,49 @@ document.addEventListener("click", (event) => {
             return openPanel("net");
         case "me-settings":
             return openPanel("me", "settings");
+        case "me-connections":
+            return openPanel("me", "connections");
+        case "relay-add": {
+            // ONE MORE SERVER OF THE PERSON'S OWN: taken only if it is a server's address (relays.ts), and nothing is sent to it.
+            if (!who || !settings) return;
+            const added = addRelay(relaysNow(), { url: $<HTMLInputElement>("relay-url").value, username: $<HTMLInputElement>("relay-user").value, credential: $<HTMLInputElement>("relay-pass").value });
+            // (Said in the row itself, which is not drawn again: what was typed stays for the correction.)
+            if (!added.ok) return void ($("relay-error").textContent = added.why);
+            setRelays(added.relays);
+            return drawPanels();
+        }
+        case "relay-on":
+        case "relay-remove": {
+            const url = t.dataset.url;
+            if (!who || !settings || !url) return;
+            const now = relaysNow();
+            if (t.dataset.do === "relay-remove") relayTests.delete(url);
+            setRelays({ ...now, servers: t.dataset.do === "relay-remove" ? now.servers.filter((server) => server.url !== url) : now.servers.map((server) => (server.url === url ? { ...server, on: !server.on } : server)) });
+            drawPanels();
+            return void [...document.querySelectorAll<HTMLElement>('#panel-me [data-do="relay-on"]')].find((b) => b.dataset.url === url)?.focus();
+        }
+        case "relay-test": {
+            // THE PERSON ASKED: the one time a server is contacted from here. A gather with that server alone (relay-test.ts).
+            const server = relaysNow().servers.find((of) => of.url === t.dataset.url);
+            if (!server || relayTests.get(server.url) === "testing") return;
+            relayTests.set(server.url, "testing");
+            drawPanels();
+            return void gatherWith(server).then((seen) => {
+                relayTests.set(server.url, testVerdict(kindOf(server), seen));
+                drawPanels();
+            });
+        }
+        case "relay-first-host":
+        case "relay-first-own":
+            if (!who || !settings) return;
+            setRelays({ ...relaysNow(), first: t.dataset.do === "relay-first-own" ? "own" : "host" });
+            drawPanels();
+            return void document.querySelector<HTMLElement>(`#panel-me [data-do="${t.dataset.do}"]`)?.focus();
+        case "relay-only":
+            if (!who || !settings) return;
+            setRelays({ ...relaysNow(), relayOnly: !relaysNow().relayOnly });
+            drawPanels();
+            return void $("relay-only")?.focus();
         case "me-main":
             return openPanel("me");
         case "look-dark":

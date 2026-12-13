@@ -17,7 +17,7 @@ export const PICTURE_SIDES = [PICTURE_SIDE, 96, 64];
 /** The qualities tried, in order, at each side. */
 export const PICTURE_QUALITIES = [0.85, 0.7, 0.55, 0.4, 0.25];
 /** What the page says where a picture is chosen. */
-export const PICTURE_WORDS = `Made small on this device: a ${PICTURE_SIDE} px square, up to 8 KB, sealed to the members like a message.`;
+export const PICTURE_WORDS = `Made small on this device (${PICTURE_SIDE} px, up to 8 KB) and sealed like a message.`;
 
 export type SmallPicture = { mime: string; bytes: Uint8Array };
 

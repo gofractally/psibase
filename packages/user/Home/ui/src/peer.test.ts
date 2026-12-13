@@ -8,6 +8,7 @@ import { KIND, MAX_BLOB, type Status } from "./intro-wire";
 import { CALL_MS } from "./peer-calls";
 import { type Published, type SchemaCheck, schemaCheck } from "./peer-schema";
 import { MessageEnvelope, MessageSchema, schemaCodec } from "./peer-schema-codec";
+import type { IceAnswer } from "./relays";
 import { ANSWER_MS, ASK_MS, HOLD_MAX, HOLD_MS, REQUESTS_PER_SENDER, REQUEST_WINDOW_MS, peerRouter } from "./peer";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -71,13 +72,14 @@ const dockOf = (account: string, net: ReturnType<typeof node>, time: ReturnType<
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const told: { page: number; message: any }[] = [];
     const woke: string[] = [];
-    const state = { who: account as string | null, contacts: more.contacts ?? [], reach: more.reach ?? [], apps: more.apps ?? ["chat", "mailapp", "otherapp"], changes: 0, foreign: [] as (string | undefined)[] };
+    const state = { who: account as string | null, contacts: more.contacts ?? [], reach: more.reach ?? [], apps: more.apps ?? ["chat", "mailapp", "otherapp"], changes: 0, foreign: [] as (string | undefined)[], ice: { stun: [], turn: [], relayOnly: false, hostFailure: null } as IceAnswer };
     let n = 0;
     const router = peerRouter({
         who: () => state.who,
         tell: (page, message) => told.push({ page, message }),
         serves: (app) => state.apps.includes(app),
         reachClosed: () => state.reach.filter((app) => state.apps.includes(app)),
+        ice: async () => state.ice,
         isContact: async (other) => state.contacts.includes(other),
         providerOf: async (other) => more.providers?.[other],
         // (The routing is what these tests are of: every blob passes. The check itself: ./peer-schema.test.ts, and
@@ -256,6 +258,24 @@ describe("who may reach the account", () => {
         await settle();
         time.pass(ASK_MS);
         expect(alice.replies(1).at(-1)).toEqual({ dock: 1, type: "peer-reply", id: 4, ok: true, value: false });
+    });
+
+    it("the servers a direct connection may try are said to an app of the dock, and to nobody while signed out", async () => {
+        const { alice } = pair();
+        alice.state.ice = { stun: ["stun:stun.example.com"], turn: [{ urls: "turn:relay.example.com", username: "me", credential: "secret", expires: 0, refreshAt: 0, from: "own" }], relayOnly: true, hostFailure: null };
+        // (Asked without being present: it is the dock's answer, not the introducer's.)
+        alice.say(1, "chat", { op: "ice", id: 1 });
+        await settle();
+        expect(alice.replies(1).at(-1)).toEqual({ dock: 1, type: "peer-reply", id: 1, ok: true, value: alice.state.ice });
+        // An app the dock does not serve for this account is told nothing.
+        alice.say(2, "strangerapp", { op: "ice", id: 1 });
+        await settle();
+        expect(alice.replies(2)).toHaveLength(0);
+        // Nobody signed in: no list.
+        alice.state.who = null;
+        alice.say(1, "chat", { op: "ice", id: 2 });
+        await settle();
+        expect(alice.replies(1).at(-1)).toMatchObject({ id: 2, ok: false, code: "signed-out" });
     });
 
     it("a yes that was not asked for, or that carries another question's number, is nobody's answer", async () => {

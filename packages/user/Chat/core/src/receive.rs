@@ -2,15 +2,22 @@
 //! whatever carried it.
 //!
 //! Nothing is returned as accepted unless: the signature verifies under
-//! the PINNED sign key of `from` at `from_version`; this account's own
-//! slot opens; the message is in a conversation `from` may write to at
-//! this device's membership state; and its id was not seen before from
-//! that sender (a second copy is `Duplicate`, to be dropped silently).
+//! the PINNED key of `from` at `from_version`; this account's own slot
+//! opens; the message is in a conversation `from` may write to at this
+//! device's membership state; and its id was not seen before from that
+//! sender (a second copy is `Duplicate`, to be dropped silently).
+//!
+//! TWO STEPS, because the slot is opened by the account's vault and not
+//! here: [`check`] (the signature, then this account's slot: what the
+//! vault is asked) and [`finish`] (with the vault's secret: the content
+//! and the rules). THE SIGNATURE IS VERIFIED BEFORE THE VAULT IS ASKED
+//! ANYTHING: mail that is not from who it says costs its reader nothing
+//! but a verification.
 
 use crate::conv;
 use crate::group;
-use crate::keys::{Identity, Key, PinnedKey};
-use crate::seal::{self, OpenError};
+use crate::keys::PinnedKey;
+use crate::seal::{self, Kind, MySlot, OpenError};
 use crate::wire::{Account, Body, Message, Sealed};
 use crate::Id;
 
@@ -31,10 +38,10 @@ pub enum Membership {
 pub trait Lookup {
     /// The pinned keys of an account; none: never seen (read the chain, pin, and call again).
     fn pin(&self, account: Account) -> Option<PinnedKey>;
-    /// The pinned sign key of an account at a version of its key row, for
+    /// The pinned keys of an account at a version of its roots, for
     /// membership operations (which may be older than the current pin).
-    fn sign_key(&self, account: Account, version: u32) -> Option<Key> {
-        self.pin(account).filter(|p| p.version == version).map(|p| p.sign)
+    fn pin_at(&self, account: Account, version: u32) -> Option<PinnedKey> {
+        self.pin(account).filter(|p| p.version == version)
     }
     fn membership(&self, conv: &Id, account: Account) -> Membership;
     /// Whether a message with this id from this sender was accepted before.
@@ -70,30 +77,31 @@ pub enum Received {
     Rejected(Reject),
 }
 
-/// Runs every check on one incoming envelope for account `me` whose key
-/// row is at `my_version`.
+/// THE FIRST STEP for one incoming envelope for account `me`: its sender
+/// has pinned keys here, its signature verifies under them, and it has a
+/// slot for this account. What the account's vault is then asked.
+pub fn check(me: Account, sealed: &Sealed, lookup: &impl Lookup, kind: Kind) -> Result<MySlot, Reject> {
+    let sender = lookup.pin(sealed.from).ok_or(Reject::UnknownSender)?;
+    seal::check(me, sealed, &sender, kind).map_err(Reject::Open)
+}
+
+/// THE SECOND STEP, with the secret the vault gave for the slot that
+/// [`check`] answered: the content is opened and every rule is run.
 ///
 /// For an accepted `Body::Group` the caller applies the operations with
 /// `Group::apply`, which checks each; this function only decides whether
 /// the sender may bring them.
-pub fn receive(identity: &Identity, me: Account, my_version: u32, sealed: &Sealed, lookup: &impl Lookup) -> Received {
-    match check(identity, me, my_version, sealed, lookup) {
+pub fn finish(me: Account, sealed: &Sealed, slot: &MySlot, secret: &[u8; 32], lookup: &impl Lookup) -> Received {
+    match rules(me, sealed, slot, secret, lookup) {
         Ok(Some(message)) => Received::Accepted(message),
         Ok(None) => Received::Duplicate,
         Err(reject) => Received::Rejected(reject),
     }
 }
 
-fn check(
-    identity: &Identity,
-    me: Account,
-    my_version: u32,
-    sealed: &Sealed,
-    lookup: &impl Lookup,
-) -> Result<Option<Message>, Reject> {
+fn rules(me: Account, sealed: &Sealed, slot: &MySlot, secret: &[u8; 32], lookup: &impl Lookup) -> Result<Option<Message>, Reject> {
     let from = sealed.from;
-    let sender = lookup.pin(from).ok_or(Reject::UnknownSender)?;
-    let message = seal::open(identity, me, my_version, sealed, &sender).map_err(Reject::Open)?;
+    let message = seal::finish(sealed, slot, secret).map_err(Reject::Open)?;
     if lookup.seen(from, &message.id) {
         return Ok(None);
     }
@@ -116,6 +124,22 @@ fn check(
             // To oneself only from oneself: dm(me, me) is dm(me, from) only then.
             if *conv != conv::dm(me, from) {
                 return Err(Reject::WrongConversation);
+            }
+        }
+        Body::Call(_) => {
+            // A call's signal: of the conversation of the two, or of a
+            // group both are members of here. From the account's own
+            // other device (the call was taken there): of dm(me, me).
+            if from == me {
+                if *conv != conv::dm(me, me) {
+                    return Err(Reject::NotOwn);
+                }
+            } else if *conv != conv::dm(me, from) {
+                match (lookup.membership(conv, from), lookup.membership(conv, me)) {
+                    (Membership::Group(true), Membership::Group(true)) => {}
+                    (Membership::Group(_), Membership::Group(_)) => return Err(Reject::NotMember),
+                    _ => return Err(Reject::UnknownConversation),
+                }
             }
         }
         Body::Group(ops) => {
@@ -178,7 +202,7 @@ fn was_member(ops: &[crate::wire::SignedOp], account: Account, lookup: &impl Loo
     let mut group = group::Group::new(ops[0].op.group);
     let mut was = false;
     for op in ops {
-        match group.apply(op, |a, v| lookup.sign_key(a, v)) {
+        match group.apply(op, |a, v| lookup.pin_at(a, v)) {
             Ok(group::Applied::New { audience }) => was |= audience.contains(&account),
             _ => return false,
         }

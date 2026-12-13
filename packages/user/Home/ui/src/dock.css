@@ -303,6 +303,21 @@ body[data-width="narrow"][data-win] #stage { top: calc(var(--top) + 44px); }
 #intro .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--acc); }
 @media (prefers-reduced-motion: no-preference) { #intro .dot { animation: intro-dot 1.6s ease-in-out infinite; } }
 @keyframes intro-dot { 50% { opacity: .35; } }
+/* "CONNECTIONS" (main.ts `connectionsPanel`): the person's own STUN and TURN servers. A row: the server and its switch, then what can be done with it. */
+.relay-row { border-radius: 8px; }
+.relay-row .relay-url { display: block; overflow-wrap: anywhere; font-variant-ligatures: none; }
+.relay-row small.relay-ok { color: var(--text); }
+.relay-row small.relay-bad { color: var(--text); font-weight: 600; }
+.relay-acts { display: flex; justify-content: flex-end; gap: 4px; padding: 0 4px 4px; }
+.relay-acts .link[disabled] { opacity: .5; }
+.relay-form { display: flex; flex-direction: column; gap: 6px; padding: 6px 9px 8px; }
+.relay-form input { width: 100%; min-height: 32px; padding: 4px 9px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--text); font: inherit; }
+.relay-form input.secret { -webkit-text-security: disc; }
+.relay-form input::placeholder { color: var(--dim); }
+.relay-error { margin: 0; min-height: 0; color: var(--text); font-weight: 600; }
+.relay-error:empty { display: none; }
+.relay-add { min-height: 32px; border: 0; border-radius: 9px; background: var(--acc); color: var(--on-acc); font-weight: 600; }
+body[data-width="narrow"] .relay-form input, body[data-width="narrow"] .relay-add { min-height: 44px; font-size: 17px; }
 .intro-row { display: flex; align-items: center; gap: 4px; }
 .intro-row .item { flex: 1; }
 .intro-row .link { flex: none; min-height: 36px; padding: 0 9px; }

@@ -21,41 +21,24 @@ fn why<T>(result: Result<T, anyhow::Error>) -> String {
     result.err().map(|error| error.to_string()).unwrap_or_default()
 }
 
-/// A key of the right form (no point of the curve: the chain does not look).
-fn key(n: u8) -> Vec<u8> {
-    let mut key = vec![n; KEY_LEN];
-    key[0] = 2 + n % 2;
-    key
-}
-
-/// THE ONE PLACE an account is given what it needs to chat (today: its
-/// chat keys). Every test that needs an account that can chat comes here,
-/// through `people` and `crowd` or by itself.
-fn can_chat(chain: &Chain, account: AccountNumber, n: u8) -> Result<(), psibase::Error> {
-    Wrapper::push_from(chain, account).setKeys(0, key(n), key(10 + n)).get()?;
-    Ok(())
-}
-
-/// alice, bob and carol have chat keys; mallory has an account and none.
+/// Four accounts. (THE SERVICE KEEPS NO KEYS AND ASKS FOR NONE: an account's keys in Chat are derived by
+/// its peers from the key roots it published, `key-roots`, and whom a message can be sealed to is the
+/// sender's device's to know. The chain carries sealed bytes.)
 fn people(chain: &Chain) -> Result<[AccountNumber; 4], psibase::Error> {
     let all = [account!("alice"), account!("bob"), account!("carol"), account!("mallory")];
-    for (n, account) in all.iter().enumerate() {
+    for account in all.iter() {
         chain.new_account(*account)?;
-        if n < 3 {
-            can_chat(chain, *account, n as u8)?;
-        }
     }
     Ok(all)
 }
 
-/// `count` more accounts with chat keys.
+/// `count` more accounts.
 fn crowd(chain: &Chain, count: usize) -> Result<Vec<AccountNumber>, psibase::Error> {
     let mut all = Vec::new();
     for n in 0..count {
         let name = format!("r{}{}", (b'a' + (n / 26) as u8) as char, (b'a' + (n % 26) as u8) as char);
         let account = name.parse::<AccountNumber>().unwrap();
         chain.new_account(account)?;
-        can_chat(chain, account, 1)?;
         all.push(account);
     }
     Ok(all)
@@ -125,10 +108,6 @@ fn expiry_order(chain: &Chain) -> Vec<u64> {
 
 fn inbox_rows(chain: &Chain) -> Vec<(AccountNumber, u64)> {
     chain.open::<Inbox, InboxTable>().get_index_pk().iter().map(|row| (row.to, row.id)).collect()
-}
-
-fn keys(chain: &Chain, account: AccountNumber) -> Option<Keys> {
-    chain.open::<Keys, KeysTable>().get_index_pk().get(&account)
 }
 
 // The queries.
@@ -250,80 +229,6 @@ fn mail(chain: &Chain, user: AccountNumber, id: u64) -> Option<(u64, Held)> {
     (!data["mail"].is_null()).then(|| held(&data["mail"]))
 }
 
-// ------------------------------------------------------------------ setKeys
-
-#[psibase::test_case(packages("Chat"))]
-fn first_keys_are_version_1_and_each_change_is_the_next(chain: psibase::Chain) -> Outcome {
-    let dave = account!("dave");
-    chain.new_account(dave)?;
-    assert_eq!(keys(&chain, dave), None);
-    // No row yet: only "from none" is taken.
-    for wrong in [1, 2, u32::MAX] {
-        assert!(why(Wrapper::push_from(&chain, dave).setKeys(wrong, key(1), key(2)).get()).contains("the keys are not at the version expected"));
-    }
-    assert_eq!(keys(&chain, dave), None);
-    let at = now(&chain);
-    Wrapper::push_from(&chain, dave).setKeys(0, key(1), key(2)).get()?;
-    assert_eq!(keys(&chain, dave), Some(Keys { account: dave, version: 1, enc_key: key(1), sign_key: key(2), set_at: at }));
-
-    // A change names the version it replaces; anything else is refused and changes nothing.
-    for wrong in [0, 2, 7] {
-        assert!(why(Wrapper::push_from(&chain, dave).setKeys(wrong, key(3), key(4)).get()).contains("the keys are not at the version expected"));
-    }
-    assert_eq!(keys(&chain, dave).unwrap().version, 1);
-    Wrapper::push_from(&chain, dave).setKeys(1, key(3), key(4)).get()?;
-    Wrapper::push_from(&chain, dave).setKeys(2, key(5), key(6)).get()?;
-    let row = keys(&chain, dave).unwrap();
-    assert_eq!((row.version, row.enc_key, row.sign_key), (3, key(5), key(6)));
-    // The row is the sender's own: nobody else's changed.
-    let erin = account!("erin");
-    chain.new_account(erin)?;
-    Wrapper::push_from(&chain, erin).setKeys(0, key(7), key(8)).get()?;
-    assert_eq!(keys(&chain, dave).unwrap().version, 3);
-    assert_eq!(keys(&chain, erin).unwrap().version, 1);
-    Ok(())
-}
-
-#[psibase::test_case(packages("Chat"))]
-fn a_key_is_33_bytes_that_start_with_2_or_3(chain: psibase::Chain) -> Outcome {
-    let dave = account!("dave");
-    chain.new_account(dave)?;
-    let mut uncompressed = key(1);
-    uncompressed[0] = 4;
-    let mut zero = key(1);
-    zero[0] = 0;
-    for bad in [Vec::new(), vec![2; 32], vec![2; 34], vec![3; 65], uncompressed, zero] {
-        for (enc, sign) in [(bad.clone(), key(2)), (key(1), bad.clone())] {
-            assert!(why(Wrapper::push_from(&chain, dave).setKeys(0, enc, sign).get()).contains("a key is 33 bytes, the first 2 or 3"), "{bad:?}");
-        }
-    }
-    assert_eq!(keys(&chain, dave), None);
-    // Both forms of a compressed point are taken.
-    let (even, odd) = (key(0), key(1));
-    assert_eq!((even[0], odd[0]), (2, 3));
-    Wrapper::push_from(&chain, dave).setKeys(0, even, odd).get()?;
-    Ok(())
-}
-
-#[psibase::test_case(packages("Chat"))]
-fn a_key_change_is_told_to_everybody_with_the_whole_row(chain: psibase::Chain) -> Outcome {
-    let dave = account!("dave");
-    chain.new_account(dave)?;
-    told(&chain);
-    Wrapper::push_from(&chain, dave).setKeys(0, key(1), key(2)).get()?;
-    Wrapper::push_from(&chain, dave).setKeys(1, key(3), key(4)).get()?;
-    // A refused change tells nothing.
-    assert!(Wrapper::push_from(&chain, dave).setKeys(1, key(5), key(6)).get().is_err());
-    assert_eq!(
-        told(&chain),
-        vec![
-            (Audience::Public, Event::KeysChanged(events::KeysChanged { account: dave.value, version: 1, enc_key: key(1), sign_key: key(2) })),
-            (Audience::Public, Event::KeysChanged(events::KeysChanged { account: dave.value, version: 2, enc_key: key(3), sign_key: key(4) })),
-        ]
-    );
-    Ok(())
-}
-
 // --------------------------------------------------------------------- send
 
 #[psibase::test_case(packages("Chat"))]
@@ -382,18 +287,37 @@ fn a_small_body_travels_in_its_event_and_a_larger_one_does_not(chain: psibase::C
     Ok(())
 }
 
+/// NO KEY OF THIS SERVICE: it has none. Any account sends, to any name: one that never signed in, and a
+/// name no account has (its mail waits out its time, at its sender's cost). Whom a message can be SEALED
+/// to is the sender's device's to know, from the key roots the recipient published.
 #[psibase::test_case(packages("Chat"))]
-fn a_mail_needs_chat_keys_at_both_ends(chain: psibase::Chain) -> Outcome {
+fn a_mail_needs_no_key_of_this_service(chain: psibase::Chain) -> Outcome {
     let [alice, bob, _, mallory] = people(&chain)?;
-    assert!(why(send(&chain, alice, &[mallory], 0, b"x")).contains("recipient has no chat key"));
-    assert!(why(send(&chain, alice, &[bob, mallory], 0, b"x")).contains("recipient has no chat key"));
-    assert!(why(send(&chain, alice, &[account!("nobody")], 0, b"x")).contains("recipient has no chat key"));
-    assert!(why(send(&chain, mallory, &[bob], 0, b"x")).contains("sender has no chat key"));
-    assert!(mail_ids(&chain).is_empty() && inbox_rows(&chain).is_empty());
-    // With keys, both go through; the first id is still 1.
-    Wrapper::push_from(&chain, mallory).setKeys(0, key(1), key(2)).get()?;
     assert_eq!(send(&chain, alice, &[bob, mallory], 0, b"x")?, 1);
     assert_eq!(send(&chain, mallory, &[bob], 0, b"x")?, 2);
+    assert_eq!(send(&chain, alice, &[account!("nobody")], 0, b"x")?, 3);
+    assert_eq!(inbox_rows(&chain), vec![(bob, 1), (bob, 2), (mallory, 1), (account!("nobody"), 3)]);
+    Ok(())
+}
+
+// ------------------------------------------------------------------ cleanup
+
+/// `cleanup`: anybody's, bounded, and nothing where nothing is stored under a retired number (the Keys
+/// table, number 0, and the first rooms registry, numbers 5 to 8, are gone from the schema: on a chain
+/// that had them this sweeps their rows; a chain that never had them has nothing to sweep). No row of a
+/// live table is touched: the rooms of today (numbers 9 to 17) among them.
+#[psibase::test_case(packages("Chat"))]
+fn cleanup_is_anybodys_and_does_nothing_where_nothing_is_retiring(chain: psibase::Chain) -> Outcome {
+    let [alice, bob, _, mallory] = people(&chain)?;
+    send(&chain, alice, &[bob], 0, b"sealed")?;
+    rooms::create(&chain, alice, "lobby")?;
+    let before = (mail_ids(&chain), body_ids(&chain), inbox_rows(&chain), rooms::rooms_agree(&chain));
+    told(&chain);
+    for (who, max) in [(mallory, 0), (mallory, 1), (alice, 64), (CHAT, u32::MAX)] {
+        assert_eq!(Wrapper::push_from(&chain, who).cleanup(max).get()?, 0, "{who} {max}");
+    }
+    assert_eq!((mail_ids(&chain), body_ids(&chain), inbox_rows(&chain), rooms::rooms_agree(&chain)), before);
+    assert_eq!(told(&chain), vec![]);
     Ok(())
 }
 
@@ -536,7 +460,7 @@ fn a_sweep_removes_up_to_n_expired_mails_and_no_other(chain: psibase::Chain) -> 
     Wrapper::push_from(&chain, mallory).sweep(1).get()?;
     assert_eq!(whole_mails(&chain, 2), vec![1, 3, 4, 5, 6]);
 
-    // Anybody sweeps (mallory has no keys and no mail). Up to n, oldest first.
+    // Anybody sweeps (mallory has no mail). Up to n, oldest first.
     pass(&chain, 600);
     told(&chain);
     Wrapper::push_from(&chain, mallory).sweep(2).get()?;
@@ -595,7 +519,6 @@ fn the_queries_refuse_an_expired_mail_that_is_not_yet_removed(chain: psibase::Ch
 #[psibase::test_case(packages("Chat"))]
 fn only_an_addressee_can_delete_a_mail(chain: psibase::Chain) -> Outcome {
     let [alice, bob, carol, mallory] = people(&chain)?;
-    Wrapper::push_from(&chain, mallory).setKeys(0, key(1), key(2)).get()?;
     let id = send(&chain, alice, &[bob], 0, b"sealed")?;
     told(&chain);
     // A stranger, another user of the app, and the one who sent it: none is an addressee.
@@ -699,7 +622,7 @@ fn an_acknowledgement_is_told_to_its_account_only(chain: psibase::Chain) -> Outc
 fn a_signal_reaches_its_readers_and_is_stored_nowhere(chain: psibase::Chain) -> Outcome {
     let [alice, bob, carol, mallory] = people(&chain)?;
     told(&chain);
-    // A reader needs no keys and no mail: a signal is only heard.
+    // A reader needs no mail: a signal is only heard.
     Wrapper::push_from(&chain, alice).signal(vec![bob, carol, mallory], b"sealed offer".to_vec()).get()?;
     Wrapper::push_from(&chain, bob).signal(vec![alice], vec![5; MAX_SIGNAL]).get()?;
     assert_eq!(
@@ -720,7 +643,7 @@ fn a_signal_reaches_its_readers_and_is_stored_nowhere(chain: psibase::Chain) -> 
 }
 
 #[psibase::test_case(packages("Chat"))]
-fn a_signal_is_1_to_1900_bytes_for_1_to_64_readers_from_an_account_with_keys(chain: psibase::Chain) -> Outcome {
+fn a_signal_is_1_to_1900_bytes_for_1_to_64_readers(chain: psibase::Chain) -> Outcome {
     let [alice, bob, carol, mallory] = people(&chain)?;
     told(&chain);
     let signal = |from: AccountNumber, to: Vec<AccountNumber>, data: Vec<u8>| why(Wrapper::push_from(&chain, from).signal(to, data).get());
@@ -730,8 +653,8 @@ fn a_signal_is_1_to_1900_bytes_for_1_to_64_readers_from_an_account_with_keys(cha
     assert!(signal(alice, vec![], vec![1]).contains("a signal has 1 to 64 readers"));
     assert!(signal(alice, many.clone(), vec![1]).contains("a signal has 1 to 64 readers"));
     assert!(signal(alice, vec![bob, carol, bob], vec![1]).contains("a reader is named once"));
-    assert!(signal(mallory, vec![bob], vec![1]).contains("sender has no chat key"));
     assert_eq!(told(&chain), vec![]);
+    let _ = mallory;
 
     // The largest: 64 readers and 1900 bytes fit one event.
     assert_eq!(signal(alice, many[..MAX_SIGNAL_READERS].to_vec(), vec![9; MAX_SIGNAL]), "");
@@ -773,74 +696,6 @@ fn an_inbox_and_a_mail_are_answered_to_their_user_only(chain: psibase::Chain) ->
     // anybody is told, as in Forum's query service; no test chain here has such an app to ask through.)
     assert_eq!(number(&ask_through(&chain, Some(bob), true, inbox)["data"]["inbox"]["nodes"][0]["id"]), id);
     assert_eq!(ask_through(&chain, None, true, inbox)["errors"][0]["message"], refused);
-    Ok(())
-}
-
-#[psibase::test_case(packages("Chat"))]
-fn the_key_directory_is_public(chain: psibase::Chain) -> Outcome {
-    let [alice, bob, _, mallory] = people(&chain)?;
-    let at = keys(&chain, bob).unwrap().set_at;
-    for asker in [None, Some(mallory), Some(alice)] {
-        let data = answer(&chain, asker, "query { keys(account: \"bob\") { account version encKey signKey setAt } none: keys(account: \"mallory\") { version } }");
-        assert_eq!(data["keys"], serde_json::json!({"account": "bob", "version": 1, "encKey": psio::hex::to_hex_lower(&key(1)), "signKey": psio::hex::to_hex_lower(&key(11)), "setAt": at}));
-        assert!(data["none"].is_null());
-    }
-    Wrapper::push_from(&chain, bob).setKeys(1, key(4), key(5)).get()?;
-    let data = answer(&chain, None, "query { keysOf(accounts: [\"bob\", \"mallory\", \"alice\", \"nobody\"]) { account version encKey } }");
-    assert_eq!(
-        data["keysOf"],
-        serde_json::json!([
-            {"account": "bob", "version": 2, "encKey": psio::hex::to_hex_lower(&key(4))},
-            null,
-            {"account": "alice", "version": 1, "encKey": psio::hex::to_hex_lower(&key(0))},
-            null,
-        ])
-    );
-    let names = |count: usize| (0..count).map(|n| format!("\"x{}\"", (b'a' + (n % 26) as u8) as char)).collect::<Vec<_>>().join(", ");
-    assert_eq!(answer(&chain, None, &format!("query {{ keysOf(accounts: [{}]) {{ version }} }}", names(MAX_RECIPIENTS)))["keysOf"].as_array().unwrap().len(), MAX_RECIPIENTS);
-    let reply = ask(&chain, None, &format!("query {{ keysOf(accounts: [{}]) {{ version }} }}", names(MAX_RECIPIENTS + 1)));
-    assert_eq!(reply["errors"][0]["message"], "at most 32 accounts", "{reply}");
-    Ok(())
-}
-
-/// WHO CAN BE WRITTEN TO: whether a name is an account at all (Accounts'
-/// word, asked by the query service), and its chat keys. The three cases a
-/// picker tells apart: no such account; an account that never opened Chat;
-/// one with keys.
-#[psibase::test_case(packages("Chat"))]
-fn an_account_is_known_to_exist_whether_or_not_it_has_chat_keys(chain: psibase::Chain) -> Outcome {
-    let [alice, _, _, mallory] = people(&chain)?;
-    for asker in [None, Some(mallory), Some(alice)] {
-        let data = answer(
-            &chain,
-            asker,
-            "query { ready: account(name: \"bob\") { account exists keys { account version encKey signKey } } unopened: account(name: \"mallory\") { account exists keys { version } } none: account(name: \"nobody\") { account exists keys { version } } }",
-        );
-        assert_eq!(data["ready"], serde_json::json!({"account": "bob", "exists": true, "keys": {"account": "bob", "version": 1, "encKey": psio::hex::to_hex_lower(&key(1)), "signKey": psio::hex::to_hex_lower(&key(11))}}));
-        assert_eq!(data["unopened"], serde_json::json!({"account": "mallory", "exists": true, "keys": null}));
-        assert_eq!(data["none"], serde_json::json!({"account": "nobody", "exists": false, "keys": null}));
-    }
-    // An account of the chain itself (a service) is an account like any other: it exists, and has no chat keys.
-    let data = answer(&chain, None, "query { accountsOf(accounts: [\"chat\", \"accounts\", \"alice\", \"nobody\", \"mallory\"]) { account exists keys { version } } }");
-    assert_eq!(
-        data["accountsOf"],
-        serde_json::json!([
-            {"account": "chat", "exists": true, "keys": null},
-            {"account": "accounts", "exists": true, "keys": null},
-            {"account": "alice", "exists": true, "keys": {"version": 1}},
-            {"account": "nobody", "exists": false, "keys": null},
-            {"account": "mallory", "exists": true, "keys": null},
-        ])
-    );
-    // The moment it sets keys it is ready; the moment an account is made it exists.
-    Wrapper::push_from(&chain, mallory).setKeys(0, key(7), key(8)).get()?;
-    chain.new_account(account!("nobody"))?;
-    let data = answer(&chain, None, "query { accountsOf(accounts: [\"mallory\", \"nobody\"]) { exists keys { version encKey } } }");
-    assert_eq!(data["accountsOf"], serde_json::json!([{"exists": true, "keys": {"version": 1, "encKey": psio::hex::to_hex_lower(&key(7))}}, {"exists": true, "keys": null}]));
-    let names = |count: usize| (0..count).map(|n| format!("\"x{}\"", (b'a' + (n % 26) as u8) as char)).collect::<Vec<_>>().join(", ");
-    assert_eq!(answer(&chain, None, &format!("query {{ accountsOf(accounts: [{}]) {{ exists }} }}", names(MAX_RECIPIENTS)))["accountsOf"].as_array().unwrap().len(), MAX_RECIPIENTS);
-    let reply = ask(&chain, None, &format!("query {{ accountsOf(accounts: [{}]) {{ exists }} }}", names(MAX_RECIPIENTS + 1)));
-    assert_eq!(reply["errors"][0]["message"], "at most 32 accounts", "{reply}");
     Ok(())
 }
 
@@ -952,7 +807,6 @@ fn the_query_service_answers_pql_and_serves_the_site_from_files(chain: psibase::
     send(&chain, alice, &[bob], 0, b"sealed")?;
     for query in [
         "{ headBlock time }",
-        "{ keys(account: \"alice\") { account version encKey signKey setAt } keysOf(accounts: [\"alice\", \"bob\"]) { account version encKey signKey setAt } }",
         "{ inbox(user: \"bob\", first: 5) { edges { cursor node { id from sent expires size body } } nodes { id } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } } }",
         "{ mail(user: \"bob\", id: 1) { id from sent expires size body } }",
     ] {
@@ -1076,10 +930,10 @@ fn an_inbox_and_its_events_give_the_inbox_again(chain: psibase::Chain) -> Outcom
     assert!(Wrapper::push_from(&chain, bob).ack(vec![4]).get().is_err());
     assert_eq!(step(&mut copies, "more acknowledgements"), 2);
 
-    // Other accounts' actions that change no inbox of these: keys, signals.
-    Wrapper::push_from(&chain, mallory).setKeys(0, key(1), key(2)).get()?;
+    // Other accounts' actions that change no inbox of these: signals.
+    Wrapper::push_from(&chain, mallory).signal(vec![alice], b"ring".to_vec()).get()?;
     Wrapper::push_from(&chain, alice).signal(vec![bob, carol], b"ring".to_vec()).get()?;
-    assert_eq!(step(&mut copies, "keys and signals"), 2);
+    assert_eq!(step(&mut copies, "signals"), 2);
 
     // Time passes: mail 2 (300 seconds) expires, and no event says so.
     pass(&chain, 400);
@@ -1118,44 +972,13 @@ fn plugin_asks(chain: &Chain, user: AccountNumber, query: &str) -> Vec<u8> {
 }
 
 /// Every query text the client plugin sends is answered by the real query
-/// service, and the plugin's readers take the answers: the key directory
-/// (in the order asked, none for an account without keys), the inbox a
+/// service, and the plugin's readers take the answers: the inbox a
 /// page at a time by its cursor (60 mails: 50 and 10), one mail by its id,
 /// and the subscription's query. What is refused is a failure in the
 /// service's words, not an empty answer.
 #[psibase::test_case(packages("Chat"))]
 fn the_client_plugins_query_texts_are_answered_and_its_readers_take_the_answers(chain: psibase::Chain) -> Outcome {
     let [alice, bob, carol, _mallory] = people(&chain)?;
-
-    // The key directory.
-    let names = ["bob".to_string(), "mallory".to_string(), "alice".to_string()];
-    let rows = answers::read_keys(&plugin_asks(&chain, alice, &answers::keys_of(&names))).unwrap();
-    assert_eq!(rows.len(), 3);
-    assert_eq!(rows[0], Some(answers::KeyRow { account: "bob".into(), version: 1, enc_key: key(1), sign_key: key(11) }));
-    assert_eq!(rows[1], None);
-    assert_eq!(rows[2], Some(answers::KeyRow { account: "alice".into(), version: 1, enc_key: key(0), sign_key: key(10) }));
-    Wrapper::push_from(&chain, bob).setKeys(1, key(4), key(14)).get()?;
-    let rows = answers::read_keys(&plugin_asks(&chain, alice, &answers::keys_of(&names[..1]))).unwrap();
-    assert_eq!(rows, [Some(answers::KeyRow { account: "bob".into(), version: 2, enc_key: key(4), sign_key: key(14) })]);
-    // The most one question names.
-    let many: Vec<String> = (0..answers::MAX_KEYS).map(|n| if n == 7 { "carol".to_string() } else { format!("nobody{n}") }).collect();
-    let rows = answers::read_keys(&plugin_asks(&chain, alice, &answers::keys_of(&many))).unwrap();
-    assert_eq!(rows.iter().filter(|row| row.is_some()).count(), 1);
-    assert_eq!(rows[7].as_ref().unwrap().account, "carol");
-
-    // Who exists, and who has keys: an account that never opened Chat, one that did, and a name nobody has.
-    let asked = ["bob".to_string(), "mallory".to_string(), "nobody".to_string(), "chat".to_string()];
-    let known = answers::read_accounts(&plugin_asks(&chain, alice, &answers::accounts_of(&asked))).unwrap();
-    assert_eq!(
-        known,
-        [
-            answers::Known { account: "bob".into(), exists: true, keys: Some(answers::KeyRow { account: "bob".into(), version: 2, enc_key: key(4), sign_key: key(14) }) },
-            answers::Known { account: "mallory".into(), exists: true, keys: None },
-            answers::Known { account: "nobody".into(), exists: false, keys: None },
-            answers::Known { account: "chat".into(), exists: true, keys: None },
-        ]
-    );
-    assert_eq!(answers::read_accounts(&plugin_asks(&chain, alice, &answers::accounts_of(&many))).unwrap().iter().filter(|known| known.exists).count(), 1);
 
     // 60 mails for bob, one of them too large for an event.
     let mut sent = Vec::new();

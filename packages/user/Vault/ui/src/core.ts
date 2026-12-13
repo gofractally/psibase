@@ -50,8 +50,10 @@ export class VaultError extends Error {
             | "invalid-input"
             | "unsupported-suite"
             | "expected-public-key-mismatch"
-            /** This place holds one app's keys, and another service's were asked for. */
-            | "not-here",
+            /** This place holds one app's keys, and another service's were asked for; or the vault's own storage is needed and this is not it. */
+            | "not-here"
+            /** The account has published no key roots: there is no key of it, and nothing stands in for one. */
+            | "no-roots",
         message: string,
         /** What the one who asked can act on, beside the words: never anything secret. */
         readonly detail?: Record<string, unknown>,

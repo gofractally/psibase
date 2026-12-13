@@ -8,7 +8,7 @@
 // ../../DESIGN.md, "The client plugin's API", which that file follows). A
 // changed method, record or event is a change here, and where the compiler
 // then points. The carriers' half of the API (`rtc_*`, `intro_state`,
-// `presence`, `call_sdp`) is in ./rtc/types.ts: the components never call it.
+// `presence`, `call_local`, ...) is in ./rtc/types.ts: the components never call it.
 //
 // How a value is spelled in JSON: a record's members as the Rust names them
 // (snake case), a connection's own members in camel case (`pageInfo`),
@@ -18,6 +18,8 @@
 import type { ClientPluginState } from "@psibase/common-lib";
 
 import type { CallMethods, RtcEvents, RtcMethods } from "@/rtc/types";
+
+export type { CallLine, CallPeer, CallState } from "@/rtc/types";
 
 // ------------------------------------------------------------- connections
 
@@ -57,20 +59,28 @@ export type Ms = number | string;
 export type Status = {
     /** Who is signed in; "": nobody. */
     user: string;
-    /** The plugin has the account's chat seed (`unlock`). */
-    unlocked: boolean;
-    /** The chain's key row for the account holds exactly the keys of that seed. */
-    published: boolean;
-    /** The chain has a key row for the account with OTHER keys than this seed's. Nothing is published over it except by `publish_keys`, which the person asks for. */
-    mismatch: boolean;
-    /** The version of the chain's key row for the account; 0: it has none. */
+    /** Whether Chat is open for the account on this device, or what stands in the way (`KeysState`). */
+    keys: KeysState;
+    /** The version of the account's key roots that Chat is open under; 0: it is not open. */
     key_version: number;
-    /** This device's id; "" before the first `unlock`. */
+    /** This device's id; "" while Chat is not open. */
     device: Hex | "";
     introducer: "provider" | "chain" | "none";
     /** Work that waits for a transaction (mails to acknowledge, receipts and messages to send): not 0 means `sync` has something to do. */
     pending: number;
 };
+
+/**
+ * THE ACCOUNT'S KEYS IN CHAT ON THIS DEVICE (the plugin's api, `keys`). The keys are the account's vault's, made
+ * from its passkey; their public roots are published by the platform at sign-in. Chat asks the person nothing:
+ *   "":              `open` has not been called for this account;
+ *   "ready":         Chat is open;
+ *   "pending":       the account's key roots are not on the network yet (a moment after sign-in): open again;
+ *   "locked":        the vault is locked on this device;
+ *   "other-passkey": this device's vault was opened with another passkey than the one the roots were made with;
+ *   "apart":         the browser keeps the vault's storage apart from this page.
+ */
+export type KeysState = "" | "ready" | "pending" | "locked" | "other-passkey" | "apart";
 
 export type ConvLine = {
     conv: Hex;
@@ -86,7 +96,7 @@ export type ConvLine = {
     request: boolean;
     safety_changed: boolean;
     online: boolean;
-    /** Something of mine is "waiting": for the other account's first chat key (it never opened Chat), or for a direct channel. */
+    /** Something of mine is "waiting": for the other account to sign in (it has published no key roots yet), or for a direct channel. */
     waiting: boolean;
     /** A group's picture, where it has one and its bytes are on this device: their SHA-256 (64 hex digits; `group_picture` gives the bytes). null: the generated one is drawn. Always null for a request. */
     picture: string | null;
@@ -118,6 +128,8 @@ export type ConvInfo = {
     picture: string | null;
     /** EVERY other member has a verified direct channel to this device now: what is written goes over it, with no transaction. */
     direct: boolean;
+    /** A group call is on here, as far as this device knows, that it is not in: the call button joins it. */
+    call_on: boolean;
 };
 
 /** A connection to another device, for a view that tells of them. */
@@ -138,7 +150,10 @@ export type Channel = {
     verified_ms: Ms;
 };
 
-export type MessageKind = "text" | "missed" | "group" | "safety";
+/** How many accounts a group call holds (chat-core `wire::MAX_CALL_PARTIES`: a mesh, every device sends to every other). */
+export const MAX_CALL_PARTIES = 4;
+
+export type MessageKind = "text" | "call" | "group" | "safety";
 export type MessageState = "sending" | "waiting" | "sent" | "delivered" | "read" | "failed";
 
 export type Reaction = { emoji: string; by: string[] };
@@ -161,7 +176,9 @@ export type MessageLine = {
      *   kind "group":  what was done: "created" | "added" | "removed" | "left" | "renamed" | "picture"; `from` did it,
      *                  and `text` is what it was done to (the group's name, or the accounts, separated by spaces; for
      *                  "picture" the new picture's hash, or "" where the picture was taken away);
-     *   kind "missed": "video" or "voice";
+     *   kind "call":   what became of the call `from` made, for this account: "answered" | "missed" | "declined" |
+     *                  "no-answer" | "cancelled" | "busy"; `text` is "video" or "voice", a space, and the seconds it
+     *                  was talked for (0 unless answered);
      *   kind "safety": the keys of `from` changed;
      *   state "failed" or "waiting": why, in the plugin's (or the host's) words. "waiting": the recipient has no chat
      *                  key yet (sent the first time it opens Chat; fails after 30 days), or it is too large for the mailbox.
@@ -173,10 +190,10 @@ export type MessageLine = {
 
 /**
  * What the chain says of an account (the plugin's api, `person`):
- *   "ready":      it has chat keys; a message is sealed to it and sent at once;
- *   "no-key":     the account EXISTS and never opened Chat (a service's account never will). It can be written to:
- *                 the message waits on this device ("waiting") and is sent the first time it opens Chat. It cannot
- *                 be put in a group before that;
+ *   "ready":      it has published its key roots; a message is sealed to it and sent at once;
+ *   "no-key":     the account EXISTS and has not signed in since accounts have key roots (a service's account
+ *                 never will). It can be written to: the message waits on this device ("waiting") and is sent
+ *                 when it signs in. It cannot be put in a group before that;
  *   "no-account": the network has no account of this name. Only the name that was typed is ever answered so.
  */
 export type PersonState = "ready" | "no-key" | "no-account";
@@ -197,19 +214,6 @@ export type OutPicture = { mime: string; bytes: Hex };
 /** A group's picture as the plugin has it: `hash` is the SHA-256 of `bytes`, which it checked against the group's signed log. */
 export type GroupPicture = { hash: string; mime: string; bytes: Hex };
 
-export type CallState = "ringing-out" | "ringing-in" | "connecting" | "active" | "ended";
-export type CallLine = {
-    call: Hex;
-    conv: Hex;
-    from: string;
-    video: boolean;
-    state: CallState;
-    reason: string;
-    /** Every peer's binding of the call to its chat key verified: the only thing "verified" is ever said from. */
-    verified: boolean;
-    peers: { account: string; cid: string; verified: boolean }[];
-};
-
 // ----------------------------------------------------------------- methods
 
 type In<A extends object, R> = { args: A; result: R };
@@ -217,20 +221,12 @@ type OnConv = { conv: Hex };
 
 export type Methods = {
     status: In<Record<string, never>, Status>;
-    /** Whether the account has NO chat keys on the chain: a view that finds no seed file then makes a seed. (A key row and no seed file: the seed is on another device, or lost.) */
-    make_seed_needed: In<Record<string, never>, boolean>;
-    /** The account's 32-byte chat seed, which the view opened with the vault. Kept by the plugin in memory only. */
-    unlock: In<{ seed: Hex }, Status>;
-    /** `setKeys`: one transaction. Where the row holds other keys (`mismatch`) this is the person's "use this device's key". Refused if another device set the row meanwhile. */
-    publish_keys: In<Record<string, never>, Status>;
     /**
-     * THE ACCOUNT'S FILE `apps/chat/identity` (the chat seed, as the vault sealed it), read and written through
-     * the Files app's plugin by this app's own (packages/user/Supervisor/DOCK-APPS.md, section 11): a page has no
-     * other way to an account's files. A write is one transaction; Files asks the person once whether Chat may
-     * keep files for the account.
+     * OPENS CHAT for the signed-in account on this device, and answers the status: `keys` says "ready", or what
+     * stands in the way. No transaction, and nobody is asked anything: the account's key roots are read from the
+     * network and its vault gives the key of this device's store.
      */
-    settings_read: In<Record<string, never>, Hex | null>;
-    settings_write: In<{ bytes: Hex }, null>;
+    open: In<Record<string, never>, Status>;
     /**
      * Does the work that waits for a transaction (`Status.pending`), in one: a view calls it when it hears
      * `sync_wanted` (a plugin acting on an event cannot submit; a page's call can). How many transactions it made.
@@ -255,11 +251,11 @@ export type Methods = {
     set_draft: In<OnConv & { text: string }, null>;
     typing: In<OnConv & { on: boolean }, null>;
 
-    /** Any account that exists (one with no chat key yet: what is written waits), and my own (Notes to self). Refused for a name that is no account. */
+    /** Any account that exists (one that has not signed in yet: what is written waits), and my own (Notes to self). Refused for a name that is no account. */
     open_dm: In<{ account: string }, Hex>;
-    /** `members`: the others, NONE to 31. With none the group is me alone (no transaction) and people are added later. Each must have a chat key. */
+    /** `members`: the others, NONE to 31. With none the group is me alone (no transaction) and people are added later. Each must have signed in (its key roots are on the network). */
     create_group: In<{ name: string; members: string[]; picture: OutPicture | null }, Hex>;
-    /** The added get the group's log and what is written from then on, nothing from before. Each must have a chat key. */
+    /** The added get the group's log and what is written from then on, nothing from before. Each must have signed in (its key roots are on the network). */
     add_members: In<OnConv & { members: string[] }, null>;
     remove_members: In<OnConv & { members: string[] }, null>;
     rename_group: In<OnConv & { name: string }, null>;
@@ -292,7 +288,7 @@ export type Methods = {
     peer_in: In<{ from: string; instance: string; bytes: Hex }, null>;
     /** The accounts that knocked: "X wants to write to you", and nothing else (a knock has no content). */
     knocks: In<Record<string, never>, string[]>;
-    /** The knocks to send now: one for each account a message waits for because it has no chat key, once. */
+    /** The knocks to send now: one for each account a message waits for because it has published no key roots, once. */
     knocks_out: In<Record<string, never>, PeerOut[]>;
     /** The node took the knock for `to`: it is not sent again. */
     knock_sent: In<{ to: string }, null>;
@@ -310,7 +306,6 @@ export type Events = {
     typing: { conv: Hex; account: string; on: boolean };
     /** What `status()` answers changed: ask again. */
     status: Record<string, never>;
-    call: CallLine;
     /** Send this through `dock.peer`. */
     peer_send: PeerOut;
     /** What `knocks()` answers changed. */

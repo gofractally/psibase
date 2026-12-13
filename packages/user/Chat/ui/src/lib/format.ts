@@ -38,3 +38,18 @@ export const sizeOf = (bytes: number): string => {
     if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 };
+
+/** How long a call was: "45 s", "3 min 12 s", "1 h 4 min". */
+export const lasted = (secs: number): string => {
+    const s = Math.max(0, Math.floor(secs));
+    if (s < 60) return `${s} s`;
+    if (s < 3600) return `${Math.floor(s / 60)} min ${s % 60} s`;
+    return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+};
+
+/** A call's running time: "0:07", "12:40", "1:02:09". */
+export const timer = (secs: number): string => {
+    const s = Math.max(0, Math.floor(secs));
+    const two = (n: number) => String(n).padStart(2, "0");
+    return s < 3600 ? `${Math.floor(s / 60)}:${two(s % 60)}` : `${Math.floor(s / 3600)}:${two(Math.floor((s % 3600) / 60))}:${two(s % 60)}`;
+};

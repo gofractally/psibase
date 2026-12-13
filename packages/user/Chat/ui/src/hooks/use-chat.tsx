@@ -10,7 +10,7 @@
 import { type ReactNode, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 
 import { type CallLine, type ChatPlugin, type Connection, type ConvInfo, type ConvLine, type Edge, type EventName, type Events, type Hex, type MessageLine, type Page, type Person, first, last, why } from "@/plugin";
-import type { Rtc } from "@/rtc/types";
+import { MediaRefused, type MediaRefusal, type Rtc } from "@/rtc/types";
 
 /** The dock calls a frame this wide or narrower "narrow": a phone. One pane at a time, the navigation at the bottom. */
 export const NARROW = "(max-width: 700px)";
@@ -53,6 +53,19 @@ type Chat = {
     /** The calls the plugin told of that are not over and dismissed, the newest last. */
     calls: CallLine[];
     dismissCall: (call: Hex) => void;
+    /**
+     * THE CALL BUTTONS. The microphone (and the camera) is asked for in the press; where it cannot be had the
+     * typed reason is `refused` (a screen says it, and how to allow it), and no call was started. Any other
+     * failure is thrown, to be said where the button is.
+     */
+    startCall: (conv: Hex, video: boolean) => Promise<void>;
+    acceptCall: (call: Hex, video: boolean) => Promise<void>;
+    setCamera: (call: Hex, on: boolean) => Promise<void>;
+    refused: { kind: MediaRefusal; video: boolean } | null;
+    dismissRefused: () => void;
+    /** The call's own screen is shown (false: the bar that leads back to it). */
+    callShown: boolean;
+    showCall: (shown: boolean) => void;
     lookup: Lookup;
     setLookup: (lookup: Lookup) => void;
     /** The one button of a request another app must decide, on a page of its own (common-lib `proceed`). */
@@ -111,7 +124,22 @@ export const ChatProvider = ({
     }, [plugin]);
 
     const dismissCall = useCallback((call: Hex) => setCalls((had) => had.filter((c) => c.call !== call)), []);
-    useEvent(plugin, "call", (line) => {
+    const [refused, setRefused] = useState<Chat["refused"]>(null);
+    const [callShown, showCall] = useState(true);
+    const dismissRefused = useCallback(() => setRefused(null), []);
+    const media = useCallback(async (run: () => Promise<unknown>) => {
+        setRefused(null);
+        try {
+            await run();
+        } catch (error) {
+            if (!(error instanceof MediaRefused)) throw error;
+            setRefused({ kind: error.kind, video: error.video });
+        }
+    }, []);
+    const startCall = useCallback((conv: Hex, video: boolean) => media(() => rtc.startCall(conv, video).then(() => showCall(true))), [rtc, media]);
+    const acceptCall = useCallback((call: Hex, video: boolean) => media(() => rtc.accept(call, video).then(() => showCall(true))), [rtc, media]);
+    const setCamera = useCallback((call: Hex, on: boolean) => media(() => rtc.setCamera(call, on)), [rtc, media]);
+    useEvent(plugin, "call", ({ info: line }) => {
         setCalls((had) => (had.some((c) => c.call === line.call) ? had.map((c) => (c.call === line.call ? line : c)) : [...had, line]));
         if (line.state === "ended") setTimeout(() => dismissCall(line.call), ENDED_SHOWN_MS);
     });
@@ -148,8 +176,8 @@ export const ChatProvider = ({
     useEffect(() => rtc.start(plugin, user), [rtc, plugin, user]);
 
     const chat = useMemo<Chat>(
-        () => ({ plugin, user, rtc, narrow, ownTab, behind, person: (account) => people.get(account), calls, dismissCall, lookup, setLookup, proceed }),
-        [plugin, user, rtc, narrow, ownTab, behind, people, calls, dismissCall, lookup, proceed],
+        () => ({ plugin, user, rtc, narrow, ownTab, behind, person: (account) => people.get(account), calls, dismissCall, startCall, acceptCall, setCamera, refused, dismissRefused, callShown, showCall, lookup, setLookup, proceed }),
+        [plugin, user, rtc, narrow, ownTab, behind, people, calls, dismissCall, startCall, acceptCall, setCamera, refused, dismissRefused, callShown, lookup, proceed],
     );
     return <Context.Provider value={chat}>{children}</Context.Provider>;
 };
