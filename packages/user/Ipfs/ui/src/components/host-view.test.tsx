@@ -283,7 +283,7 @@ describe("a host's files in the Files page", () => {
         await press(at("share-level-3"));
         expect((at("share-save") as HTMLButtonElement).disabled).toBe(true);
         await typed(at("share-readers"), "@Bob, carol bob");
-        expect(text(at("share-sealed"))).toMatch(/This file is sealed\..*cannot open it yet/);
+        expect(text(at("share-sealed"))).toBe("This file is sealed. The people you share with are handed it but cannot open it yet.");
         await press(at("share-save"));
         expect([plugin.last("share"), at("confirm-sheet")]).toEqual([{ domain: "files.example", path: "taxes.pdf", read: 3, readers: ["bob", "carol"] }, undefined]);
         expect(text(at("host-file-who", fileRow("taxes.pdf")))).toBe("@bob, @carol");

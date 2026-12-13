@@ -165,8 +165,8 @@ const ShareSheet = ({
                 </div>
                 {sharing.sealed && sharing.read !== READ.ALONE && (
                     <p className="text-sm text-amber-700 dark:text-amber-400" data-testid="share-sealed">
-                        {sharing.folder ? "Files in it are sealed." : "This file is sealed."} The people you share with are handed {sharing.folder ? "them" : "it"}, and cannot open{" "}
-                        {sharing.folder ? "them" : "it"} yet: giving them the key is not built.
+                        {sharing.folder ? "Files in it are sealed." : "This file is sealed."} The people you share with are handed {sharing.folder ? "them" : "it"} but cannot open{" "}
+                        {sharing.folder ? "them" : "it"} yet.
                     </p>
                 )}
                 {nobody && <p className="text-muted-foreground text-sm">Name at least one account.</p>}

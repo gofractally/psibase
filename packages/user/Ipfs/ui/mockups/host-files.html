@@ -87,7 +87,7 @@ const shareSheet = (folder) => {
     ${folder ? "" : `<div class="field"><span class="chip">@bob ✕</span><span class="chip">@carol ✕</span><input type="text" placeholder="Add an account"></div>`}
     ${level(folder, 2, "Anyone signed in at this host", "Anyone with an account who has the link. They pay for what they read.")}
     ${level(false, 1, "Anyone, with no sign-in (public)", `<b class="warn">You pay @${m.host.account} for the reads by people who are not signed in</b>, for as long as it stays public. You are asked once more before this is done.`)}
-    ${sealed ? `<p class="warn">The files in it are sealed. The people you share with are handed them, and cannot open them yet: giving them the key is not built.</p>` : ""}
+    ${sealed ? `<p class="warn">The files in it are sealed. The people you share with are handed them but cannot open them yet.</p>` : ""}
     <div class="acts"><button class="btn">Cancel</button><button class="btn pri">Save</button></div></div>`;
 };
 const hostsSheet = () => `<div class="sheet"><h2>Choose your hosts</h2>

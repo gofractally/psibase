@@ -17,9 +17,15 @@ export default ((env) =>
     mergeConfig((app as UserConfigFnObject)(env), {
         plugins: [
             {
-                // After the shared config's own plugin, which names a port of its own. The account menu and the
-                // sign-in talk to the supervisor: played (src/mock/shared.tsx).
+                // THE PORT IS THIS CONFIG'S OWN, whatever the shared config names (8081) and whatever order the
+                // plugins' `config` are merged in: set here after the shared plugin's, and once more on the
+                // resolved config, with `strictPort` so a port in use is an error and never another port.
+                // The account menu and the sign-in talk to the supervisor: played (src/mock/shared.tsx).
                 name: "mock",
+                enforce: "post" as const,
+                configResolved(resolved: { server: { host?: string | boolean; port?: number; strictPort?: boolean } }) {
+                    Object.assign(resolved.server, { host: "127.0.0.1", port, strictPort: true });
+                },
                 config: () => ({
                     server: { host: "127.0.0.1", port, strictPort: true },
                     resolve: { alias: [{ find: /^@shared\/(components\/account-menu|hooks\/use-connect-account)$/, replacement: played }] },

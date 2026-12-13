@@ -566,6 +566,16 @@ two tables took other numbers and the configuration row lost its key
 field. A host of before installs anew (its accounts' blocks are stored
 again by their clients; nothing but scratch hosts existed).
 
+**For the landing note, the gaps as they stand.** (1) The database above is
+not carried. (2) A rotation and the relay credential on a real vault are
+not walked: each needs an administrator's passkey touch; they belong to
+the production-mode walk. (3) NO PAGE SETS AN ACCOUNT'S HOSTS: nothing in
+a browser calls `hosts.setMyHosts`, so the live walk of the Files page
+plays the account's list through a twin account made by the command-line
+tool. REVISIT, the next piece after landing: the Choose-hosts page, what
+the account has used and paid at a host, and "Pay ahead" (all three are
+in `Ipfs/ui/mockups/host-files.html` and nothing answers them yet).
+
 **A rotation is the vault's, in two steps of an administrator** (`prepare`,
 `activate`), and the host follows it without being told:
 - every signature asks the epoch first and is made by the key of that
