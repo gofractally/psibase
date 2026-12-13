@@ -79,8 +79,8 @@ const equip = async (p, page, hasPrf, from) => {
 export const promptedAt = [];
 export const people = [];
 /** One visitor: a browser profile, one page, and the passkeys of one device. */
-export const person = async (label, hasPrf) => {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
+export const person = async (label, hasPrf, { userAgent } = {}) => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 1000 }, ...(userAgent ? { userAgent } : {}) });
     await context.addInitScript(() => {
         if (!navigator.credentials) return;
         for (const m of ["get", "create"]) {
@@ -97,17 +97,27 @@ export const person = async (label, hasPrf) => {
     const page = await context.newPage();
     const log = [];
     const visited = [];
+    // What has been asked and not answered: when a page stops responding, this is what it waits for.
+    const unanswered = new Map();
+    context.on("request", (r) => unanswered.set(r, { at: Date.now(), what: `${r.method()} ${r.resourceType()} ${r.url().slice(0, 140)}` }));
+    context.on("requestfinished", (r) => unanswered.delete(r));
+    context.on("requestfailed", (r) => unanswered.delete(r));
     const { cdp, authenticatorId } = await equip({ context, log, visited }, page, hasPrf);
-    const one = { context, page, log, visited, cdp, label, authenticatorId, hasPrf };
+    const one = { context, page, log, visited, unanswered, cdp, label, authenticatorId, hasPrf };
     people.push(one);
     return one;
 };
 
 let n = 0;
 export const results = [];
-export const snap = async (p, name) => {
+/**
+ * A picture of the visitor's page. `fullPage: false` for a page with a menu open: Chromium takes a full page's
+ * picture by resizing the window for a moment (1 px wide, seen in the vault's window a sign-up ends in), and a
+ * sidebar that has a narrow form (shared-ui `useIsMobile`) changes to it and back, which takes its open menu away.
+ */
+export const snap = async (p, name, { fullPage = true } = {}) => {
     const file = `${shots}/${String(++n).padStart(2, "0")}-${name}.png`;
-    await p.page.screenshot({ path: file, fullPage: true }).catch(() => {});
+    await p.page.screenshot({ path: file, fullPage }).catch(() => {});
     return file;
 };
 export const step = async (p, label, fn) => {
@@ -119,6 +129,11 @@ export const step = async (p, label, fn) => {
         console.log(`ok   ${label}${out ? " — " + out : ""}`);
     } catch (e) {
         console.log(`FAIL ${label} — ${e.message.split("\n")[0]}`);
+        // First, before anything that waits on the page: what it had asked for and not been answered.
+        const now = Date.now();
+        const waited = [...(p.unanswered?.values() ?? [])].filter((o) => now - o.at > 3000).sort((x, y) => x.at - y.at);
+        for (const o of waited.slice(0, 12)) console.log(`     unanswered for ${now - o.at} ms: ${o.what}`);
+        for (const f of p.page.frames()) console.log("     frame " + f.url().slice(0, 110));
         console.log("     at " + p.page.url() + "  (" + (await snap(p, "fail")) + ")");
         const text = await p.page.locator("body").innerText().catch(() => "");
         console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 500));
@@ -197,8 +212,11 @@ export const toFirstScreen = async (page) => {
  * Carries a sign-up or sign-in on from the first screen's button to the
  * app, doing what a visitor would at each screen, each thing once. Returns
  * what it did.
+ *
+ * `switching`: the supervisor's switching page, which asks before an app is
+ * switched to another of its accounts, is answered too (one press).
  */
-export const carryOn = async (p, name, { password, host = `${app}.${root}` } = {}) => {
+export const carryOn = async (p, name, { password, host = `${app}.${root}`, switching = false } = {}) => {
     // (The page the visitor is on: it becomes the vault's window when a sign-up's passkey is made there.)
     let page = p.page;
     const did = [];
@@ -277,6 +295,13 @@ export const carryOn = async (p, name, { password, host = `${app}.${root}` } = {
                 await p.invitePage.close().catch(() => {});
                 await page.goto(`${S}://${host}/`);
             });
+        } else if (did.includes("to-app") && new URL(page.url()).host.startsWith("supervisor.") && (await visible(page, `text=Continue as ${name}`))) {
+            // An app that is not the network's own asks which account it is to see (the sign-in page's account step):
+            // the new account is on this device, and the visitor says so. (The wallet and Home ask nothing.)
+            await once("continue", () => page.click(`text=Continue as ${name}`));
+        } else if (switching && new URL(page.url()).pathname === "/switch.html" && (await visible(page, "#ask-switch:not([disabled])"))) {
+            // The supervisor's switching page asks before an app is switched to another of its accounts (gofractally/psibase#2390).
+            await once("switch", () => page.click("#ask-switch"));
         } else if (await visible(page, "#login")) {
             await once("provider-page", async () => {
                 await page.fill("#login", p.handle ?? name);
