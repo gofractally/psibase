@@ -1857,7 +1857,7 @@ fn verify_bls_accepts_and_refuses() {
 // fixed here.
 
 /// What the script saw: one line for each step
-fn sdk_conform_script(code: &[u8]) -> Vec<String> {
+fn sdk_conform_script(code: &[u8], round: u32) -> Vec<String> {
     let mut chain = Chain::with_services(
         "sdkconform",
         wat::parse_str(TRANSACT_WAT).unwrap(),
@@ -2019,13 +2019,90 @@ fn sdk_conform_script(code: &[u8]) -> Vec<String> {
     step(&mut chain, "oneRemove", "alice", "oneRemove", Vec::new(), false);
     step(&mut chain, "oneGet after", "alice", "oneGet", Vec::new(), false);
     rows(&chain, "after removals");
+    if round < 2 {
+        return seen.into_inner();
+    }
+
+    // THE SECOND ROUND (its lines follow the first round's)
+    seen.borrow_mut().push("second round".to_string());
+    // 3. Two more kinds of bytes that do not decode: a valid argument
+    // list with a byte after it, and one whose heap starts a byte late
+    let valid = psio::to_pssz(&tuple);
+    let mut trailing = valid.clone();
+    trailing.push(0xaa);
+    step(&mut chain, "echo trailing byte", "alice", "echo", trailing, true);
+    let mut gap = valid.clone();
+    let fixed = 4 + u32::from_le_bytes(gap[..4].try_into().unwrap()) as usize;
+    for at in [fixed - 12, fixed - 8, fixed - 4] {
+        let offset = u32::from_le_bytes(gap[at..at + 4].try_into().unwrap()) + 1;
+        gap[at..at + 4].copy_from_slice(&offset.to_le_bytes());
+    }
+    gap.insert(fixed, 0);
+    step(&mut chain, "echo heap a byte late", "alice", "echo", gap, true);
+    // 15. A secondary key that two rows would share
+    step(&mut chain, "tagPut 1 red", "alice", "tagPut", psio::to_pssz(&(1u32, String::from("red"))), false);
+    step(&mut chain, "tagPut 2 blue", "alice", "tagPut", psio::to_pssz(&(2u32, String::from("blue"))), false);
+    step(&mut chain, "tagPut 3 red", "alice", "tagPut", psio::to_pssz(&(3u32, String::from("red"))), false);
+    step(&mut chain, "tagPut 1 red again", "alice", "tagPut", psio::to_pssz(&(1u32, String::from("red"))), false);
+    step(&mut chain, "tagPut 1 blue", "alice", "tagPut", psio::to_pssz(&(1u32, String::from("blue"))), false);
+    step(&mut chain, "tagPut 1 green", "alice", "tagPut", psio::to_pssz(&(1u32, String::from("green"))), false);
+    step(&mut chain, "tagPut 3 red now", "alice", "tagPut", psio::to_pssz(&(3u32, String::from("red"))), false);
+    // 16. Raw rows, and ranges of them removed by the host
+    for key in [&b"a"[..], b"b", b"ba", b"c", b"d", b"e"] {
+        step(&mut chain, &format!("rawPut {}", String::from_utf8_lossy(key)), "alice", "rawPut", psio::to_pssz(&(key.to_vec(), key.to_vec())), false);
+    }
+    let remove = |chain: &mut Chain, lower: &[u8], upper: &[u8], max: u32| {
+        let what = format!("rawRemoveRange {:?}..{:?} at most {max}", String::from_utf8_lossy(lower), String::from_utf8_lossy(upper));
+        step(chain, &what, "alice", "rawRemoveRange", psio::to_pssz(&(lower.to_vec(), upper.to_vec(), max)), false);
+    };
+    remove(&mut chain, b"b", b"c", 10);
+    remove(&mut chain, b"b", b"c", 10);
+    remove(&mut chain, b"c", b"e", 2);
+    remove(&mut chain, b"", b"", 1);
+    remove(&mut chain, b"", b"", 10);
+    remove(&mut chain, b"", b"", 10);
+    // 17. Who is asking, after a call returned
+    step(&mut chain, "callThenWho", "alice", "callThenWho", psio::to_pssz(&(peer,)), false);
+    // 18. The service calling itself, to the chain's depth and past it
+    for depth in [0u32, 1, 2, 3, 4, 5, 11, 12, 13, 14, 15] {
+        step(&mut chain, &format!("nest {depth}"), "alice", "nest", psio::to_pssz(&(depth,)), false);
+    }
+    rows(&chain, "second round");
     seen.into_inner()
+}
+
+/// The second round of the pair. The C++ twin is compared when the module
+/// in tests/data has the round's actions.
+#[test]
+fn the_sdks_agree_in_the_second_round() {
+    let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let second = |code: &[u8]| -> Vec<String> {
+        let lines = sdk_conform_script(code, 2);
+        let at = lines.iter().position(|line| line == "second round").unwrap();
+        lines[at + 1..].to_vec()
+    };
+    let rust = second(&std::fs::read(data.join("sdkconform-rs.wasm")).unwrap());
+    for line in &rust {
+        println!("{line}");
+    }
+    let cpp = data.join("sdkconform-cpp.wasm");
+    if cpp.exists() {
+        let cpp = second(&std::fs::read(cpp).unwrap());
+        if cpp.iter().any(|line| line == "tagPut 1 red: refused unknown service action: tagput") {
+            println!("(tests/data/sdkconform-cpp.wasm has no second round yet: the Rust service alone)");
+            return;
+        }
+        for (i, (r, c)) in rust.iter().zip(&cpp).enumerate() {
+            assert_eq!(r, c, "step {i}: the Rust service (left) and the C++ service (right) differ");
+        }
+        assert_eq!(rust.len(), cpp.len());
+    }
 }
 
 #[test]
 fn the_sdks_agree() {
     let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
-    let rust = sdk_conform_script(&std::fs::read(data.join("sdkconform-rs.wasm")).unwrap());
+    let rust = sdk_conform_script(&std::fs::read(data.join("sdkconform-rs.wasm")).unwrap(), 1);
     for line in &rust {
         println!("{line}");
     }
@@ -2061,7 +2138,7 @@ fn the_sdks_agree() {
     // The C++ twin, when it is there: line for line
     let cpp = data.join("sdkconform-cpp.wasm");
     if cpp.exists() {
-        let cpp = sdk_conform_script(&std::fs::read(cpp).unwrap());
+        let cpp = sdk_conform_script(&std::fs::read(cpp).unwrap(), 1);
         for (i, (r, c)) in rust.iter().zip(&cpp).enumerate() {
             assert_eq!(r, c, "step {i}: the Rust service (left) and the C++ service (right) differ");
         }

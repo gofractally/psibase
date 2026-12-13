@@ -133,7 +133,7 @@ pub mod service {
     #[action]
     fn startBoot(bootTransactions: Vec<Checksum256>) {
         let _entered = enter();
-        recurse();
+        crate::state::recurse();
         let table = TransactStatusTable::read_write();
         check(table.get_index_pk().get(&()).is_none(), "already started");
         table
@@ -144,7 +144,7 @@ pub mod service {
     #[action]
     fn finishBoot() {
         let _entered = enter();
-        recurse();
+        crate::state::recurse();
         let table = TransactStatusTable::read_write();
         match table.get_index_pk().get(&()) {
             None => check(
@@ -172,7 +172,7 @@ pub mod service {
     fn startBlock() {
         let _entered = enter();
         check(get_sender().value == 0, "Only native code may call startBlock");
-        recurse();
+        crate::state::recurse();
 
         if let Some(indexer) = EventIndexerTable::read_write().get_index_pk().get(&()) {
             events::Wrapper::call_to(indexer.service).startBlock();
@@ -227,7 +227,7 @@ pub mod service {
     fn setMaxBlockSize(bytes: u32) {
         let _entered = enter();
         check(get_sender() == get_service(), WRONG_SENDER);
-        recurse();
+        crate::state::recurse();
         let (native, mut config) = config_to_change();
         config.maxBlockSize = bytes;
         // The node checks the range when the row is written.
@@ -238,7 +238,7 @@ pub mod service {
     fn setMaxUiEvents(count: u32) {
         let _entered = enter();
         check(get_sender() == get_service(), WRONG_SENDER);
-        recurse();
+        crate::state::recurse();
         let (native, mut config) = config_to_change();
         config.maxUiEvents = count;
         kv_put(&native, &config_key(), &config);
@@ -248,7 +248,7 @@ pub mod service {
     fn setMaxHistoryEvents(count: u32) {
         let _entered = enter();
         check(get_sender() == get_service(), WRONG_SENDER);
-        recurse();
+        crate::state::recurse();
         let (native, mut config) = config_to_change();
         // Every block and every transaction emits history events of the
         // system's own: below this, no transaction could raise it again.
@@ -261,7 +261,7 @@ pub mod service {
     fn setMaxCallDepth(depth: u32) {
         let _entered = enter();
         check(get_sender() == get_service(), WRONG_SENDER);
-        recurse();
+        crate::state::recurse();
         let (native, mut config) = config_to_change();
         if depth < ConfigRow::CALL_DEPTH_FLOOR {
             abort_message(&format!("maxCallDepth must be at least {}", ConfigRow::CALL_DEPTH_FLOOR));
@@ -305,7 +305,7 @@ pub mod service {
     fn setMaxServicesPerTransaction(count: u32) {
         let _entered = enter();
         check(get_sender() == get_service(), WRONG_SENDER);
-        recurse();
+        crate::state::recurse();
         let (native, mut config) = config_to_change();
         if count < ConfigRow::SERVICES_PER_TRANSACTION_FLOOR {
             abort_message(&format!(
@@ -335,7 +335,7 @@ pub mod service {
     fn setSnapTime(seconds: u32) {
         let _entered = enter();
         check(get_sender() == get_service(), WRONG_SENDER);
-        recurse();
+        crate::state::recurse();
         let stat = status();
         let table = SnapshotInfoTable::read_write();
         let interval = Seconds::from_ticks(seconds as i64);
@@ -379,7 +379,7 @@ pub mod service {
         let _entered = enter();
         let me = get_service();
         check(get_sender() == me, WRONG_SENDER);
-        recurse();
+        crate::state::recurse();
         if objective {
             check(action.sender == me, "Objective callbacks must have 'transact' as sender");
             check_objective_callback(r#type);
@@ -424,7 +424,7 @@ pub mod service {
     fn removeCallback(r#type: u32, objective: bool, action: Action) {
         let _entered = enter();
         check(get_sender() == get_service(), WRONG_SENDER);
-        recurse();
+        crate::state::recurse();
         if objective {
             let table = CallbacksTable::read_write();
             if let Some(mut value) = table.get_index_pk().get(&r#type) {
@@ -460,7 +460,7 @@ pub mod service {
     fn regEvIdx(service: AccountNumber) {
         let _entered = enter();
         check(get_sender() == get_service(), WRONG_SENDER);
-        recurse();
+        crate::state::recurse();
         EventIndexerTable::read_write().put(&EventIndexer { service }).unwrap();
     }
 
@@ -469,7 +469,7 @@ pub mod service {
         let _entered = enter();
         let requester = get_sender();
         let transact_status = TransactStatusTable::read().get_index_pk().get(&());
-        recurse();
+        crate::state::recurse();
 
         // (No status row: no check of authority.)
         if transact_status.is_some_and(|status| status.enforceAuth) {
@@ -506,7 +506,7 @@ pub mod service {
     fn checkFirstAuth(id: Checksum256, transaction: Transaction) -> bool {
         let _entered = enter();
         check(!transaction.actions.is_empty(), "transaction has no actions");
-        recurse();
+        crate::state::recurse();
         // (A sequenced transaction's sequence is not looked at here:
         // nothing is stored by this action.)
         let enforce_auth = check_tapos(&id, &transaction.tapos, true, false);
@@ -522,7 +522,7 @@ pub mod service {
         check(!in_transaction(), "Cannot reenter execTrx");
         let sender = get_sender();
         check(sender.value == 0 || sender == account!("r-transact"), WRONG_SENDER);
-        recurse();
+        crate::state::recurse();
         process_transaction(transaction.bytes(), speculative);
     }
 
@@ -530,7 +530,7 @@ pub mod service {
     fn resMonitoring(enable: bool) {
         let _entered = enter();
         check(get_sender() == account!("vserver"), WRONG_SENDER);
-        recurse();
+        crate::state::recurse();
         ResMonitoringConfigTable::read_write().put(&ResMonitoringConfig { enabled: enable }).unwrap();
         res_monitoring_set(enable);
     }

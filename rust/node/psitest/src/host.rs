@@ -383,6 +383,9 @@ fn http_request(
             psinode_native::error::fail_trace(&mut trace, &e);
         }
         *socket.trace.borrow_mut() = trace;
+        // The run closed the socket with its error's words: answered now
+        // that the trace says who failed it
+        socket.answer_failure();
         let end_exec_time = Instant::now();
         let billable = tc.get_billable_time();
         socket.query_times.set(Some(QueryTimes {

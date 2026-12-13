@@ -18,7 +18,8 @@ use crate::{
 custom_error! {
     #[allow(clippy::enum_variant_names)] pub Error
 
-    DuplicatedKey       = "Duplicated secondary key",
+    // (the words of the C++ table for the same refusal)
+    DuplicatedKey       = "key already exists",
 }
 
 /// Whether a table of `service` in `db` is the running service's own.

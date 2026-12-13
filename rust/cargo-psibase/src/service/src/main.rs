@@ -96,7 +96,7 @@ mod psibase_tester_polyfill {
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn setRetval(_retval: *const u8, _len: u32) -> u32 {
+    pub unsafe extern "C" fn setRetval(_retval: *const u8, _len: u32) {
         panic!("setRetval not supported in tester");
     }
     #[no_mangle]

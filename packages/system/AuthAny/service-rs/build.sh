@@ -7,7 +7,9 @@
 # the service is built. The check below says the service itself was built.
 set -e
 cd "$(dirname "$0")"
+# (removed first: a module left by an earlier build is not taken for this one's)
+rm -f target/wasm32-wasip1/release/auth-any-service.wasm
 ../../../../rust/target/release/cargo-psibase build >/dev/null 2>&1 || true
-test target/wasm32-wasip1/release/auth-any-service.wasm -nt src/lib.rs
+test -f target/wasm32-wasip1/release/auth-any-service.wasm
 cp target/wasm32-wasip1/release/auth-any-service.wasm \
    ../../../../rust/node/psinode-native/tests/data/auth-any-service.wasm

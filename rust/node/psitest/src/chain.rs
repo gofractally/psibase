@@ -189,6 +189,9 @@ pub struct HttpSocket {
     pub chain: Cell<bool>,
     /// The chain's file store: a reply may be part of a file.
     pub files: Option<Rc<FileStore>>,
+    /// The words the socket was closed with before it was answered
+    /// (`answer_failure`).
+    closed_with: RefCell<Option<String>>,
 }
 
 impl HttpSocket {
@@ -205,7 +208,41 @@ impl HttpSocket {
             query_times: Cell::new(None),
             request: RefCell::new(RequestInfo::default()),
             chain: Cell::new(false),
+            closed_with: RefCell::new(None),
         })
+    }
+
+    /// The answer to a request whose run failed and sent none, as the
+    /// node answers it: status 500, the refusal as JSON, who failed it
+    /// taken from the run's trace (doc/consensus/host-api.md, section 16).
+    /// Called when the run is over and its trace is the socket's.
+    pub fn answer_failure(&self) {
+        let Some(message) = self.closed_with.borrow_mut().take() else {
+            return;
+        };
+        if !self.response.borrow().is_empty() {
+            return;
+        }
+        let failed = {
+            let trace = self.trace.borrow();
+            trace.error_text().map(|text| (u32::from(trace.cause.unwrap_or(12)), text.to_string()))
+        };
+        let reply = match failed {
+            Some((cause, text)) => HttpReply {
+                status: 500,
+                contentType: "application/json".into(),
+                body: psinode_native::error::serve_refusal(cause, text),
+                headers: Vec::new(),
+            },
+            // (closed with words by something that is no failure of the run)
+            None => HttpReply {
+                status: 500,
+                contentType: "text/html".into(),
+                body: message.into_bytes(),
+                headers: Vec::new(),
+            },
+        };
+        self.send_impl(psio::to_pssz(&reply));
     }
 
     /// `sendImpl`
@@ -272,31 +309,19 @@ impl Socket for HttpSocket {
         if !self.response.borrow().is_empty() {
             return;
         }
-        // A run of `serve` that failed is answered as the node answers
-        // it: the refusal as JSON, who failed it taken from the run's
-        // trace. A service that only sent nothing gets the node's words.
-        let failed = {
-            let trace = self.trace.borrow();
-            trace.error_text().map(|text| (u32::from(trace.cause.unwrap_or(12)), text.to_string()))
-        };
-        let reply = match (message, failed) {
-            (Some(_), Some((cause, text))) => HttpReply {
-                status: 500,
-                contentType: "application/json".into(),
-                body: psinode_native::error::serve_refusal(cause, text),
-                headers: Vec::new(),
-            },
-            (message, _) => HttpReply {
+        // The close of a run that failed comes from inside the run, with
+        // the error's words, before the run's trace (which says who
+        // failed it) is the socket's: the answer waits for
+        // `answer_failure`. A close with no words is answered here.
+        match message {
+            Some(message) => *self.closed_with.borrow_mut() = Some(message),
+            None => self.send_impl(psio::to_pssz(&HttpReply {
                 status: 500,
                 contentType: "text/html".into(),
-                body: match message {
-                    Some(message) => message.into_bytes(),
-                    None => b"service did not send a response".to_vec(),
-                },
+                body: b"service did not send a response".to_vec(),
                 headers: Vec::new(),
-            },
-        };
-        self.send_impl(psio::to_pssz(&reply));
+            })),
+        }
     }
     fn send(self: Rc<Self>, _writer: &Writer, data: &[u8], flags: u32) -> Result<()> {
         if flags == SEND_FILE_FLAG {
@@ -826,6 +851,46 @@ pub fn log_serve(socket: &HttpSocket, chain: &TestChain) {
 #[cfg(test)]
 mod tests {
     use super::ui_event::*;
+
+    /// A run of `serve` that fails closes its socket from inside the run,
+    /// with the error's words, BEFORE the run's trace is the socket's. The
+    /// answer is the node's: the refusal as JSON, who failed it from the
+    /// trace. (The order is the point: answered at the close, the trace
+    /// has no error yet and the words went out as text.)
+    #[test]
+    fn a_failed_run_of_serve_is_answered_with_the_refusal() {
+        use super::*;
+        let answer = |cause: Option<u8>, error: Option<&str>, closed: Option<&str>| -> HttpReply {
+            let socket = HttpSocket::new(None);
+            // the run: its close first
+            (socket.clone() as Rc<dyn Socket>).on_close(closed.map(String::from));
+            // then the run's trace, and the answer
+            *socket.trace.borrow_mut() =
+                TransactionTrace { action_traces: Vec::new(), error: error.map(|e| e.to_string().into()), cause };
+            socket.answer_failure();
+            let reply = psio::from_pssz(&socket.response.borrow()).unwrap();
+            reply
+        };
+        let words = "account bob does not exist";
+        let reply = answer(Some(0), Some(words), Some(words));
+        assert_eq!((reply.status, reply.contentType.as_str()), (500, "application/json"));
+        assert_eq!(
+            String::from_utf8(reply.body).unwrap(),
+            format!(
+                r#"{{"cause":"service","error":{{"trxId":"","actionIndex":null,"service":null,"method":null,"bytes":"{}"}},"text":"{words}"}}"#,
+                words.bytes().map(|b| format!("{b:02x}")).collect::<String>()
+            )
+        );
+        let reply = answer(Some(10), Some("unknown service account: db"), Some("unknown service account: db"));
+        assert_eq!(
+            String::from_utf8(reply.body).unwrap(),
+            r#"{"cause":"node","error":{"trxId":"","actionIndex":null,"service":null,"method":null,"bytes":"0a000000"},"text":"unknown service account: db"}"#
+        );
+        // A service that sent nothing and did not fail: the node's words
+        let reply = answer(None, None, None);
+        assert_eq!((reply.status, reply.contentType.as_str()), (500, "text/html"));
+        assert_eq!(reply.body, b"service did not send a response");
+    }
     use psibase::AccountNumber;
 
     fn account(name: &str) -> AccountNumber {

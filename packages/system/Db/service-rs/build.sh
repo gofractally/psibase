@@ -9,7 +9,9 @@ root=../../../..
 # cargo-psibase's last step writes the schema with the tester: without
 # CARGO_PSIBASE_PSITEST (the psitest-rs of this tree) that step fails after
 # the service is built. The check below says the service itself was built.
+# (removed first: a module left by an earlier build is not taken for this one's)
+rm -f target/wasm32-wasip1/release/db-service.wasm
 "$root/rust/target/release/cargo-psibase" build >/dev/null 2>&1 || true
-test target/wasm32-wasip1/release/db-service.wasm -nt src/lib.rs
+test -f target/wasm32-wasip1/release/db-service.wasm
 cp target/wasm32-wasip1/release/db-service.wasm \
    "$root/rust/node/psinode-native/tests/data/db-service.wasm"

@@ -82,6 +82,57 @@ pub mod tables {
         #[primary_key]
         fn pk(&self) {}
     }
+
+    // Table 3 is the raw rows of putNew / putExisting / rawPut: written
+    // through a handle on its prefix, never through this type (the tables
+    // of a service are numbered without a gap).
+    #[table(name = "RawTable", index = 3)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Raw {
+        pub key: Vec<u8>,
+    }
+    impl Raw {
+        #[primary_key]
+        fn pk(&self) -> Vec<u8> {
+            self.key.clone()
+        }
+    }
+
+    // A secondary key that is the tag alone: two rows cannot share one
+    #[table(name = "TagTable", index = 4)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Tag {
+        pub id: u32,
+        pub tag: String,
+    }
+    impl Tag {
+        #[primary_key]
+        fn pk(&self) -> u32 {
+            self.id
+        }
+        #[secondary_key(1)]
+        fn by_tag(&self) -> String {
+            self.tag.clone()
+        }
+    }
 }
 
 #[allow(non_snake_case, unused_variables)]
@@ -304,6 +355,45 @@ pub mod service {
             status.current.blockNum,
             status.current.time.since_epoch().ticks(),
         )
+    }
+
+    // SECOND ROUND
+
+    // 15. A secondary key two rows would share
+    #[action]
+    fn tagPut(id: u32, tag: String) {
+        if let Err(error) = TagTable::read_write().put(&Tag { id, tag }) {
+            abort_message(&error.to_string())
+        }
+    }
+
+    // 16. Raw rows (table 3) written whatever is there, and a range of
+    // them removed by the host: how many, and whether more are left
+    #[action]
+    fn rawPut(key: Vec<u8>, value: Vec<u8>) {
+        kv_put_bytes(&raw_table(), &key, &value);
+    }
+
+    #[action]
+    fn rawRemoveRange(lower: Vec<u8>, upper: Vec<u8>, maxRows: u32) -> (u32, bool) {
+        kv_remove_range(&raw_table(), &lower, &upper, 0, maxRows)
+    }
+
+    // 17. Who is asking is the same after a call returned
+    #[action]
+    fn callThenWho(service: AccountNumber) -> (AccountNumber, AccountNumber) {
+        Wrapper::call_to(service).nothing();
+        (get_sender(), get_service())
+    }
+
+    // 18. This service calling itself `depth` times more: how deep it got
+    #[action]
+    fn nest(depth: u32) -> u32 {
+        if depth == 0 {
+            return 0;
+        }
+        let _reentry = recurse();
+        Wrapper::call().nest(depth - 1) + 1
     }
 
     // 14. A handle the db service granted, used

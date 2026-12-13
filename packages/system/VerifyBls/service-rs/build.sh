@@ -16,7 +16,9 @@ cd "$(dirname "$0")"
 export CC_wasm32_wasip1="$WASI_SDK_PREFIX/bin/clang"
 export AR_wasm32_wasip1="$WASI_SDK_PREFIX/bin/llvm-ar"
 export CFLAGS_wasm32_wasip1="--sysroot=$WASI_SDK_PREFIX/share/wasi-sysroot"
+# (removed first: a module left by an earlier build is not taken for this one's)
+rm -f target/wasm32-wasip1/release/verify-bls-service.wasm
 ../../../../rust/target/release/cargo-psibase build >/dev/null 2>&1 || true
-test target/wasm32-wasip1/release/verify-bls-service.wasm -nt src/lib.rs
+test -f target/wasm32-wasip1/release/verify-bls-service.wasm
 cp target/wasm32-wasip1/release/verify-bls-service.wasm \
    ../../../../rust/node/psinode-native/tests/data/verify-bls-service.wasm
