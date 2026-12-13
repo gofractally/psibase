@@ -40,6 +40,10 @@ pub mod service {
         if request.path() == "/api" {
             return Some(HttpReply { status: 200, contentType: "text/plain".into(), body: b"the app's own answer".to_vec().into(), headers: Vec::new() });
         }
+        // An answer of its own with status 404: it is this app's answer (the http service sends it as it is).
+        if request.path().starts_with("/api/") {
+            return Some(HttpReply { status: 404, contentType: "application/json".into(), body: br#"{"error":"no such order"}"#.to_vec().into(), headers: Vec::new() });
+        }
         let folder = DocRootTable::read().get_index_pk().get(&()).map_or("site".to_string(), |row| row.folder);
         serve_site(&request, &folder)
     }
