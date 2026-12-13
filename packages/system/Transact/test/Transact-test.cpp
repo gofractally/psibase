@@ -775,6 +775,26 @@ TEST_CASE("Test stats")
    CHECK(stats.expired == 0);
 }
 
+// HttpServer answers a service's /graphql by asking its /pql, and asks
+// with no socket: the reply is HttpServer's to send. A query reads no
+// socket, so it is answered. Only a push that waits needs one. (The
+// service asked for a socket before every route, and each such query was
+// answered 500 "Missing socket".)
+TEST_CASE("A query is answered when it comes with no socket")
+{
+   DefaultTestChain t;
+   for (std::string_view query :
+        {"query { __typename }", "query { snapshotInfo { snapshotInterval } }"})
+   {
+      auto reply = t.post(Transact::service, "/graphql", GraphQLBody{query});
+      std::string body{reply.body.begin(), reply.body.end()};
+      INFO(query << ": " << body);
+      CHECK(reply.status == HttpStatus::ok);
+      CHECK(body.find("\"data\"") != std::string::npos);
+      CHECK(body.find("Missing socket") == std::string::npos);
+   }
+}
+
 TEST_CASE("Test runAs")
 {
    DefaultTestChain t;
