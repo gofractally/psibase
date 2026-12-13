@@ -1050,7 +1050,7 @@ export class ClientHost {
                         if (method === "key_answer") {
                             const kind = await this.publications().answerKind(names.app);
                             if (kind === "held") throw refuse(KEY_HELD, `you removed your key in ${names.app}: it is told to nobody until you publish it again`);
-                            if (kind === "untold") throw refuse("host", "this device could not tell whether you removed your key in the app");
+                            if (kind === "untold") throw refuse("host", `this device does not know which kind of key ${names.app} publishes (the app has not said since it started), or whether you removed it: no answer is made`);
                             given.kind = kind;
                         } else {
                             const read = (text: string) => this.deps.query(KEY_DIRECTORY, GRAPHQL, new TextEncoder().encode(text), this.anyFloor()).then((body) => new TextDecoder().decode(body));

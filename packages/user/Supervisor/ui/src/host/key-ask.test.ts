@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps } from "./host";
-import { ASKS_AN_HOUR, ASK_EVERY_MS, AskBounds, type KeyAskRequest, firstContactOf, keyAskAnswer, keyAskRequest } from "./key-ask";
+import { ASKS_AN_HOUR, ASKS_AN_HOUR_OF_ONE, ASK_EVERY_MS, AskBounds, type KeyAskRequest, firstContactOf, keyAskAnswer, keyAskRequest } from "./key-ask";
 import { markKey, MARKS_TABLE, removedMark } from "./publications";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
@@ -19,6 +19,8 @@ const PLAIN = "02" + "44".repeat(32);
 const EXTENDED = "03" + "77".repeat(64);
 /** An answer as long as a plain key's (66 bytes) or an extended key's (98), naming `nonce`. */
 const answerOf = (kind: 1 | 2, nonce = NONCE, fill = "ee") => nonce + fill.repeat(kind === 1 ? 50 : 82);
+/** Another ask: other random bytes. */
+const other = (n: number) => n.toString(16).padStart(2, "0").repeat(16) + "02" + "11".repeat(32);
 
 const made = (options: { user?: string; door?: boolean } = {}) => {
     const world = { now: 1_000_000, first: FIRST as string | undefined, queryFails: false, tablesFail: false, vault: undefined as string | undefined, opened: true };
@@ -79,9 +81,11 @@ const made = (options: { user?: string; door?: boolean } = {}) => {
         return answer && { method: answer.method, value: JSON.parse(answer.json) };
     };
     const hold = (app: string) => rows.set(`key-roots/${MARKS_TABLE}/${markKey(app)}`, removedMark(world.now));
+    /** This device's mark that `app`'s key of `kind` is published (as publications.ts keeps it: hex of `same:<kind>:<when>`). */
+    const published = (app: string, kind: number) => rows.set(`key-roots/${MARKS_TABLE}/${markKey(app)}`, Buffer.from(`same:${kind}:${world.now}`).toString("hex"));
     /** `app`'s plugin declares the kind of key it publishes (`app_publish`). */
     const declare = (app: string, kind: number) => ask("app_publish", { kind }, undefined, app);
-    return { world, asked, queries, ask, hold, declare };
+    return { world, asked, queries, ask, hold, declare, published };
 };
 
 describe("`key_ask`: the user's vault makes an ask for another account", () => {
@@ -130,8 +134,9 @@ describe("`key_ask`: the user's vault makes an ask for another account", () => {
 });
 
 describe("`key_answer`: the user's vault answers an ask", () => {
-    it("with the kind the app declared on this device, plain where it declared none; the plugin does not choose it", async () => {
+    it("with the kind the app declared on this device; the plugin does not choose it", async () => {
         const h = made();
+        await h.declare("chat", 1);
         expect(await h.ask("key_answer", { from: "bob", app: "chat", ask: ASK, kind: 2 }, "chat")).toEqual({ method: "ok", value: answerOf(1) });
         expect(h.asked).toEqual([{ op: "ks/key-answer", app: "chat", kind: 1, ask: ASK }]);
         await h.declare("rooms", 2);
@@ -141,20 +146,46 @@ describe("`key_answer`: the user's vault answers an ask", () => {
         expect(h.queries.filter((q) => q.includes("account(account"))).toEqual([]);
     });
 
+    it("A KIND IS NEVER GUESSED: an app that has not declared one since this host started is not answered, unless this device knows the kind it published", async () => {
+        // A NEW HOST (a browser restart), and the person replies before the app's plugin has said its kind. The app
+        // publishes the EXTENDED kind: answered as plain, the peer would open another key than the one it uses and be
+        // told the key changed. No answer rides instead, and the peer is told nothing.
+        const h = made();
+        expect((await h.ask("key_answer", { from: "bob", app: "rooms", ask: ASK }, "rooms"))?.value).toMatch(/^host: key_answer: this device does not know which kind of key rooms publishes/);
+        expect(h.asked).toEqual([]);
+        // Once the app has said it: answered, with that kind.
+        await h.declare("rooms", 2);
+        expect(await h.ask("key_answer", { from: "bob", app: "rooms", ask: ASK }, "rooms")).toEqual({ method: "ok", value: answerOf(2) });
+        expect(h.asked).toEqual([{ op: "ks/key-answer", app: "rooms", kind: 2, ask: ASK }]);
+        // ANOTHER NEW HOST, where this device's mark says the app's extended key is published: that kind, before any
+        // declaration. And a plain one's.
+        const again = made();
+        again.published("rooms", 2);
+        again.published("chat", 1);
+        expect(await again.ask("key_answer", { from: "bob", app: "rooms", ask: ASK }, "rooms")).toEqual({ method: "ok", value: answerOf(2) });
+        expect(await again.ask("key_answer", { from: "bob", app: "chat", ask: ASK }, "chat")).toEqual({ method: "ok", value: answerOf(1) });
+        // What the app declares in this life comes before the mark.
+        await again.declare("mail", 1);
+        expect(again.asked.map((r) => (r as { kind?: number }).kind)).toEqual([2, 1]);
+    });
+
     it("REMOVE HOLDS: no answer for an app whose key the person removed and holds, and none where the device cannot tell; the vault is not asked", async () => {
         const h = made();
+        await h.declare("chat", 1);
+        await h.declare("notes", 1);
         h.hold("chat");
         expect((await h.ask("key_answer", { from: "bob", app: "chat", ask: ASK }, "chat"))?.value).toMatch(/^key-held: key_answer: you removed your key in chat/);
         // Another app of the same person is answered.
         expect((await h.ask("key_answer", { from: "bob", app: "notes", ask: ASK }, "notes"))?.method).toBe("ok");
         expect(h.asked.map((r) => r.app)).toEqual(["notes"]);
         h.world.tablesFail = true;
-        expect((await h.ask("key_answer", { from: "carol", app: "notes", ask: ASK.replace("5a", "5b") }, "notes"))?.value).toMatch(/could not tell whether you removed your key/);
+        expect((await h.ask("key_answer", { from: "carol", app: "notes", ask: ASK.replace("5a", "5b") }, "notes"))?.value).toMatch(/does not know which kind of key notes publishes .* or whether you removed it/);
         expect(h.asked).toHaveLength(1);
     });
 
     it("an answer made before is NOT said again from memory once the person holds the app's key", async () => {
         const h = made();
+        await h.declare("chat", 1);
         expect((await h.ask("key_answer", { from: "bob", app: "chat", ask: ASK }, "chat"))?.method).toBe("ok");
         h.hold("chat");
         expect((await h.ask("key_answer", { from: "bob", app: "chat", ask: ASK }, "chat"))?.value).toMatch(/^key-held: /);
@@ -162,14 +193,16 @@ describe("`key_answer`: the user's vault answers an ask", () => {
 
     it("ONLY WHEN THE PERSON IS DOING SOMETHING IN A PAGE OF THAT APP: never in a chain no page began (a message arriving), nor one another app's page began", async () => {
         const h = made();
+        await h.declare("chat", 1);
         expect((await h.ask("key_answer", { from: "bob", app: "chat", ask: ASK }))?.value).toMatch(/an answer is made when the person does something in a page of chat, not when a message arrives$/);
         expect((await h.ask("key_answer", { from: "bob", app: "chat", ask: ASK }, "shop"))?.value).toMatch(/in a page of chat/);
         expect(h.asked).toEqual([]);
     });
 
-    it("THE VAULT IS ASKED AT MOST ONCE A (SENDER, APP) A MINUTE AND 60 TIMES AN HOUR; the same ask again is answered from memory", async () => {
+    it("THE VAULT IS ASKED AT MOST ONCE A (SENDER, APP) A MINUTE; the same ask again is answered from memory", async () => {
         const h = made();
-        const other = (n: number) => n.toString(16).padStart(2, "0").repeat(16) + "02" + "11".repeat(32);
+        await h.declare("chat", 1);
+        await h.declare("notes", 1);
         expect((await h.ask("key_answer", { from: "bob", app: "chat", ask: ASK }, "chat"))?.method).toBe("ok");
         // The same ask, any number of times: the same bytes, and no vault message.
         for (let i = 0; i < 5; i++) expect(await h.ask("key_answer", { from: "bob", app: "chat", ask: ASK }, "chat")).toEqual({ method: "ok", value: answerOf(1) });
@@ -184,17 +217,49 @@ describe("`key_answer`: the user's vault answers an ask", () => {
         h.world.now += ASK_EVERY_MS;
         expect((await h.ask("key_answer", { from: "bob", app: "chat", ask: other(2) }, "chat"))?.method).toBe("ok");
         expect(h.asked).toHaveLength(4);
-        // SIXTY AN HOUR IN ALL, whoever sends: the sixty-first is refused; an hour on it is asked again.
+    });
+
+    it("AN HOUR: 6 a (sender, app), so that one sender does not spend the app's hour; 60 AN APP, so that one app does not spend another's", async () => {
+        // ONE SENDER, a new ask every minute: six are answered, the seventh within the hour is not; another sender is.
+        const one = made();
+        await one.declare("chat", 1);
+        for (let i = 0; i < ASKS_AN_HOUR_OF_ONE; i++) {
+            expect((await one.ask("key_answer", { from: "bob", app: "chat", ask: other(i) }, "chat"))?.method, String(i)).toBe("ok");
+            one.world.now += ASK_EVERY_MS;
+        }
+        expect((await one.ask("key_answer", { from: "bob", app: "chat", ask: other(50) }, "chat"))?.value).toMatch(/asked too often/);
+        expect((await one.ask("key_answer", { from: "carol", app: "chat", ask: other(50) }, "chat"))?.method).toBe("ok");
+        expect(one.asked).toHaveLength(ASKS_AN_HOUR_OF_ONE + 1);
+        // An hour after his first, he is answered again.
+        one.world.now += 3_600_000;
+        expect((await one.ask("key_answer", { from: "bob", app: "chat", ask: other(51) }, "chat"))?.method).toBe("ok");
+        // ONE APP, naming a new sender each time: sixty in the hour, the sixty-first is refused; ANOTHER APP IS STILL
+        // ANSWERED, and so is the opening of an answer in the first (each kind of question has its own count).
         const many = made();
+        await many.declare("chat", 1);
+        await many.declare("mail", 1);
         for (let i = 0; i < ASKS_AN_HOUR; i++) expect((await many.ask("key_answer", { from: `s${i}`, app: "chat", ask: other(i) }, "chat"))?.method, String(i)).toBe("ok");
         expect((await many.ask("key_answer", { from: "late", app: "chat", ask: other(99) }, "chat"))?.value).toMatch(/asked too often/);
         expect(many.asked).toHaveLength(ASKS_AN_HOUR);
+        expect((await many.ask("key_answer", { from: "late", app: "mail", ask: other(99) }, "mail"))?.method).toBe("ok");
+        expect((await many.ask("key_answer_open", { from: "late", app: "chat", ask: ASK, answer: answerOf(1) }))?.method).toBe("ok");
         many.world.now += 3_600_000;
         expect((await many.ask("key_answer", { from: "late", app: "chat", ask: other(99) }, "chat"))?.method).toBe("ok");
+        // THE OPENINGS, the same two counts: junk "answers" from one sender spend six of an hour and no more.
+        const opens = made();
+        opens.world.opened = false;
+        for (let i = 0; i < ASKS_AN_HOUR_OF_ONE; i++) {
+            expect((await opens.ask("key_answer_open", { from: "bob", app: "chat", ask: ASK, answer: answerOf(1, NONCE, i.toString(16).padStart(2, "0")) }))?.method, String(i)).toBe("ok");
+            opens.world.now += ASK_EVERY_MS;
+        }
+        expect((await opens.ask("key_answer_open", { from: "bob", app: "chat", ask: ASK, answer: answerOf(1, NONCE, "77") }))?.value).toMatch(/asked too often/);
+        opens.world.opened = true;
+        expect((await opens.ask("key_answer_open", { from: "carol", app: "chat", ask: ASK, answer: answerOf(1) }))?.value).toMatchObject({ opened: true });
     });
 
     it("what is not an ask never reaches the vault; a locked vault is said as that", async () => {
         const h = made();
+        await h.declare("chat", 1);
         for (const ask of [undefined, "", ASK.slice(2), ASK + "00", "zz".repeat(49), 7])
             expect((await h.ask("key_answer", { from: "bob", app: "chat", ask }, "chat"))?.value, String(ask)).toMatch(/^host: key_answer: an ask is 49 bytes$/);
         expect(h.asked).toEqual([]);

@@ -297,10 +297,13 @@ export class Publications<Page = unknown> {
     }
 
     /**
-     * THE KIND OF KEY AN ASK ABOUT `app` IS ANSWERED WITH (./key-ask.ts): the one the app declared on this device,
-     * plain where it declared none. `held`: THE PERSON REMOVED THE APP'S KEY AND HOLDS IT, and no answer is made:
-     * Remove would not hold if anybody who asks were handed the key. `untold`: the device's mark could not be read,
-     * and then none is made either.
+     * THE KIND OF KEY AN ASK ABOUT `app` IS ANSWERED WITH (./key-ask.ts): the one the app declared in this host's
+     * life (`app_publish`); or, where it has not yet, the kind this device knows it published (the `same` mark).
+     * `held`: THE PERSON REMOVED THE APP'S KEY AND HOLDS IT, and no answer is made: Remove would not hold if
+     * anybody who asks were handed the key. `untold`: THE KIND IS NOT KNOWN (the app has declared none since this
+     * host started and the device holds no mark of one), or the mark could not be read: NO ANSWER IS MADE. A kind
+     * is never guessed: an answer of the other kind than the account's key in use reads, on the asker's device,
+     * as a key that changed.
      */
     async answerKind(app: string): Promise<PublishKind | "held" | "untold"> {
         if (app === KEY_ROOTS_APP || accountNumber(app) === undefined) return "untold";
@@ -311,7 +314,9 @@ export class Publications<Page = unknown> {
             return "untold";
         }
         if (mark?.what === "removed") return "held";
-        return this.declared.get(app) ?? 1;
+        const declared = this.declared.get(app);
+        if (declared !== undefined) return declared;
+        return mark?.what === "same" && (mark.kind === KEY_PLAIN || mark.kind === KEY_EXTENDED) ? mark.kind : "untold";
     }
 
     /**

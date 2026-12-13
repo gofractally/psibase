@@ -14,10 +14,10 @@
 //     (./publications.ts `answerKind`): the asker stays on the public child, as before the ask existed.
 //   - WHEN: an answer is made only inside a call that a page of that app began (the person is doing something
 //     there), never when a message arrives.
-//   - WHICH KIND OF KEY IS ANSWERED: the one the app declared on this device (`app_publish`), plain where it
-//     declared none. The plugin does not choose it.
-//   - HOW OFTEN THE VAULT IS ASKED for somebody else's bytes (`AskBounds`): an ask and an answer arrive in
-//     messages, so whoever writes to the person decides how many there are.
+//   - WHICH KIND OF KEY IS ANSWERED: the one the app declared on this device (`app_publish`), or the kind this
+//     device knows it published. NOT KNOWN: no answer is made; a kind is never guessed. The plugin does not choose it.
+//   - HOW OFTEN THE VAULT IS ASKED for somebody else's bytes (`AskBounds`, THIS HOST'S: the vault has no bound of
+//     its own): an ask and an answer arrive in messages, so whoever writes to the person decides how many there are.
 //
 // Every value in and out is public: keys, and boxes of keys.
 import { failure } from "./failure";
@@ -128,22 +128,27 @@ export const keyAskAnswer = (request: KeyAskRequest, said: VaultSaid): KeyAskAns
     throw not();
 };
 
-/** At most one new question a (kind of question, other account, app) in this long, and this many an hour in all, of each kind. */
+/** At most one new question a (kind of question, other account, app) in this long. */
 export const ASK_EVERY_MS = 60_000;
+/** And in an hour: this many a (kind of question, other account, app), and this many an app. */
+export const ASKS_AN_HOUR_OF_ONE = 6;
 export const ASKS_AN_HOUR = 60;
 const HOUR_MS = 3_600_000;
 const MOST_KEPT = 512;
 
 /**
  * HOW OFTEN THE VAULT IS ASKED FOR SOMEBODY ELSE'S BYTES. An ask to answer and an answer to open arrive in messages
- * anybody may send, so: an answer already made for the same ask and kind is said again from memory (the vault
- * makes the same bytes each time); otherwise the vault is asked at most once a (sender, app) a minute and 60 times
- * an hour in all, for answers and for openings each. The rest is refused, the plugin drops it in silence, and the
- * next message brings it again. In memory: this host is the one of the user and network, for every tab.
+ * anybody may send, so: an answer already made for the same ask and kind, and an answer already opened, are said
+ * again from memory (the vault makes the same bytes each time). Otherwise the vault is asked, for answering and for
+ * opening each: at most once a (sender, app) a minute; at most 6 times a (sender, app) an hour, so that one sender
+ * cannot spend the app's hour; and at most 60 times AN APP an hour, so that one app (which names the sender it
+ * likes) cannot spend another app's. The rest is refused, the plugin drops it in silence, and the next message
+ * brings it again. THESE ARE THIS HOST'S BOUNDS, in its memory (the host of the user and network, for every tab;
+ * a new host starts them again): the vault itself has none.
  */
 export class AskBounds {
     private readonly last = new Map<string, number>();
-    private readonly times: Record<string, number[]> = {};
+    private readonly times = new Map<string, number[]>();
     private readonly made = new Map<string, KeyAskAnswer>();
     constructor(private readonly now: () => number = () => Date.now()) {}
 
@@ -159,19 +164,30 @@ export class AskBounds {
         return key === undefined ? undefined : this.made.get(key);
     }
 
+    /** The times in the last hour counted under `key`. */
+    private recent(key: string, now: number): number[] {
+        const times = (this.times.get(key) ?? []).filter((at) => now - at < HOUR_MS);
+        if (times.length) this.times.set(key, times);
+        else this.times.delete(key);
+        return times;
+    }
+
     /** Whether the vault may be asked this now; if so it counts as asked. `other`: who the bytes came from. An ask of the user's own making is not bounded here. */
     allow(request: KeyAskRequest, other: string): boolean {
         if (request.op === "ks/key-ask") return true;
         const now = this.now();
-        const who = `${request.op}/${other}/${request.app}`;
-        const before = this.last.get(who);
+        const [ofApp, ofOne] = [`${request.op}/${request.app}`, `${request.op}/${other}/${request.app}`];
+        const before = this.last.get(ofOne);
         if (before !== undefined && now - before < ASK_EVERY_MS) return false;
-        const times = (this.times[request.op] ?? []).filter((at) => now - at < HOUR_MS);
-        this.times[request.op] = times;
-        if (times.length >= ASKS_AN_HOUR) return false;
-        times.push(now);
+        const [app, one] = [this.recent(ofApp, now), this.recent(ofOne, now)];
+        if (app.length >= ASKS_AN_HOUR || one.length >= ASKS_AN_HOUR_OF_ONE) return false;
         if (this.last.size >= MOST_KEPT) for (const [key, at] of this.last) if (now - at >= ASK_EVERY_MS) this.last.delete(key);
-        this.last.set(who, now);
+        if (this.times.size >= MOST_KEPT) for (const key of [...this.times.keys()]) this.recent(key, now);
+        // (Still full of live counts: nothing more is asked until some lapse. What is bounded stays bounded.)
+        if (this.last.size >= MOST_KEPT || this.times.size >= MOST_KEPT) return false;
+        this.times.set(ofApp, [...app, now]);
+        this.times.set(ofOne, [...one, now]);
+        this.last.set(ofOne, now);
         return true;
     }
 
