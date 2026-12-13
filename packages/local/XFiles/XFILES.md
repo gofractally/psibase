@@ -3455,6 +3455,22 @@ Tested by ending a request between the two (`test_stop_before_free`,
 taken only by a host set up for tests): the file is still on the disk
 after the release, and gone at a later request.
 
+A FILE REMOVED WHILE A REPLY IS STILL SENDING IT: the reader gets the
+whole file. Looked at on the head C++ node (2026-12-13, the land build
+86e68a7d35, over the node's socket; `client/tests/live.rs` with
+`LIVE_SLOW_READ`): a public block of 1,040,000 bytes; a reader at the
+read door takes the first 4,096 bytes of the reply and stops; the owner
+releases the block, and the node's owner's count of files on the disk
+goes down by one while the reader waits; the reader goes on and receives
+all 1,040,000 bytes, byte for byte, and the connection closes normally.
+A reader who asks after the release is refused. So a reply that has
+begun is not cut short and never carries other bytes; a release does not
+wait for readers. WHAT THIS DOES NOT SAY: whether the node holds the
+bytes in memory or an open file (either gives this), and nothing about a
+file larger than a block (there is none: a block is at most 1 MiB).
+psinode-rs is said by its builder to send an open file to its end: to be
+looked at the same way when that node is here.
+
 ## Every read writes one row, and what would end that
 
 A read that is charged (every read: the owner's own, a reader's, a public

@@ -3328,6 +3328,9 @@ pub mod service {
     }
 
     /// How many due rows one request reads at most to find the accounts to bring to now.
+    /// NOT TESTED, and said so: the bound changes how much one request reads, never what is freed or charged
+    /// (rows past it are found by the next request, and each account is charged to its block's own time
+    /// whenever it is found); a test could only count rows read in one request, which is this number.
     const DUE_LOOKS: usize = 64;
 
     /// FILES LEFT BY A REQUEST THAT DID NOT GET TO REMOVE THEM (the node stopped after the write that let a

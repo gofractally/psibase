@@ -18,7 +18,8 @@
 //! file) and `LIVE_APP` (default `ipfs`). `LIVE_SOCKET`: the node's unix
 //! socket, in place of the port and the CA. `LIVE_TEST_WINDOW`: the host
 //! is set up for tests with a window of that many milliseconds, and the
-//! walk waits it out.
+//! walk waits it out. `LIVE_SLOW_READ` (with `LIVE_SOCKET`): also looks at
+//! what the node does when a file is removed while a reply is sending it.
 
 use hosts_client_api::Host as Row;
 use key_roots_client_api::keys::{self, KIND_ENC, KIND_SIG};
@@ -149,6 +150,127 @@ impl Seal for Bound {
         }
         Ok(block[at..].to_vec())
     }
+}
+
+/// WHAT THE NODE DOES WHEN A FILE IS REMOVED WHILE A REPLY IS STILL SENDING IT (`LIVE_SLOW_READ`, over the node's
+/// socket). A block of the largest size, anybody's to read; a reader that asks for it at the public door, takes
+/// the first bytes and stops; the account releases the block (its file goes with the root move); the reader goes
+/// on. Says what arrived. Nothing is asserted but that the block is gone afterwards: this is a look.
+async fn removed_while_sending(store: &mut Store<Curl>, domain: &str) -> Result<String> {
+    use std::io::Read;
+    let block: Vec<u8> = (0..1_040_000u32)
+        .map(|i| (i.wrapping_mul(2654435761) >> 24) as u8)
+        .collect();
+    // (The node's owner's count of files on the disk: its own door, on the node's socket.)
+    let on_disk = || -> u64 {
+        let out = Command::new("curl")
+            .args(["-sS", "-m", "10", "--unix-socket", &env("LIVE_SOCKET")])
+            .arg(format!("http://x-files.{domain}/config"))
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        let at = text.find("\"files\":").expect("the owner's disk count") + 8;
+        text[at..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .parse()
+            .unwrap()
+    };
+    let cid = store.put(&block).await?;
+    let files_with = on_disk();
+    let now = store.root().await?;
+    let moved = store
+        .move_root(
+            &now.root,
+            0,
+            1,
+            std::slice::from_ref(&cid),
+            &[],
+            &[wire::Share {
+                read: wire::read::PUBLIC,
+                readers: Vec::new(),
+                cids: vec![cid.clone()],
+            }],
+        )
+        .await?;
+    check(
+        matches!(moved, xfiles_client::store::Moved::Taken(_)),
+        "the block is adopted, public",
+    )?;
+    let mut reader = std::os::unix::net::UnixStream::connect(env("LIVE_SOCKET"))
+        .map_err(|e| Error::new(format!("the node's socket: {e}")))?;
+    reader
+        .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+        .unwrap();
+    let request = format!(
+        "GET /v1/read/{}/{}/{} HTTP/1.1\r\nHost: x-files.{domain}\r\nConnection: close\r\n\r\n",
+        env("LIVE_ACCOUNT"),
+        app(),
+        wire::cid_text(&cid)
+    );
+    reader.write_all(request.as_bytes()).unwrap();
+    let mut got = vec![0u8; 4096];
+    let first = reader.read(&mut got).unwrap_or(0);
+    got.truncate(first);
+    let head = String::from_utf8_lossy(&got[..got.len().min(300)]).to_string();
+    // The reader stops; the account lets the block go.
+    let now = store.root().await?;
+    let moved = store
+        .move_root(&now.root, 0, 1, &[], std::slice::from_ref(&cid), &[])
+        .await?;
+    check(
+        matches!(moved, xfiles_client::store::Moved::Taken(_)),
+        "the block is released",
+    )?;
+    check(
+        store.get(&cid).await.is_err(),
+        "and it is the account's no more",
+    )?;
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let files_without = on_disk();
+    check(
+        files_without + 1 == files_with,
+        "the file is off the disk while the reader has 4,096 of its bytes",
+    )?;
+    // The reader goes on.
+    let mut rest = Vec::new();
+    let ended = match reader.read_to_end(&mut rest) {
+        Ok(_) => "the node closed the connection".to_string(),
+        Err(e) => format!("the read ended with: {e}"),
+    };
+    got.extend(rest);
+    let body = got
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|at| got[at + 4..].to_vec())
+        .unwrap_or_default();
+    let whole = body == block;
+    let prefix = body.len() <= block.len() && body[..] == block[..body.len()];
+    // And a reader who comes now.
+    let mut late = std::os::unix::net::UnixStream::connect(env("LIVE_SOCKET")).unwrap();
+    late.write_all(request.as_bytes()).unwrap();
+    let mut answer = Vec::new();
+    let _ = late.read_to_end(&mut answer);
+    let late_line = String::from_utf8_lossy(&answer[..answer.len().min(40)])
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_string();
+    Ok(format!(
+        "REMOVED WHILE SENDING: the reader had taken {first} bytes ({}) when the block of {} bytes was released and its file removed (the owner's count of files went {files_with} -> {files_without}); then {}: {} body bytes arrived in all, {}; a reader who asks afterwards gets: {late_line}",
+        head.lines().next().unwrap_or(""),
+        block.len(),
+        ended,
+        body.len(),
+        if whole {
+            "THE WHOLE BLOCK, byte for byte"
+        } else if prefix {
+            "A PREFIX of the block (cut short)"
+        } else {
+            "bytes that are NOT the block's"
+        }
+    ))
 }
 
 fn check(ok: bool, what: &str) -> Result<()> {
@@ -461,6 +583,9 @@ async fn walk() -> Result<String> {
             "(b) with a window of {window} ms: a block stored and never adopted was freed by the host with nobody asking; the host keeps {} blocks, all live, exactly the root's",
             kept.len()
         ));
+    }
+    if std::env::var("LIVE_SLOW_READ").is_ok() {
+        said.push(removed_while_sending(&mut b.store, &domain).await?);
     }
     let room = b.store.room().await?;
     said.push(format!(
