@@ -75,11 +75,17 @@ pub fn size(bytes: u64) -> String {
 }
 
 /// WHO MAY WATCH AND WHO PAYS THE HOST, for the account `me` looking at
-/// `video`: the page's own sentences.
+/// `video`: the page's own sentences. THE HOST'S RULE (`wire::read::pays`):
+/// whoever is signed in pays for what they read, at every level; the owner
+/// pays only for a public video read by somebody who is not signed in
+/// (`me` empty).
 pub fn who_pays(video: &Video, me: &str) -> &'static str {
+    if video.read == PUBLIC && me.is_empty() {
+        return "Anyone can watch this. The channel pays the host for what you watch.";
+    }
     match (video.read, video.owner == me) {
-        (PUBLIC, true) => "Anyone can watch this, and you pay the host for their views.",
-        (PUBLIC, false) => "Anyone can watch this. The channel pays the host for views.",
+        (PUBLIC, true) => "Anyone can watch this. You pay the host for views by people who are not signed in.",
+        (PUBLIC, false) => "Anyone can watch this. You pay the host for what you watch from it.",
         (SIGNED_IN, true) => "Anyone signed in can watch. Each viewer pays the host for what they take from it.",
         (SIGNED_IN, false) => "You pay the host for what you watch from it.",
         (LIST, true) => "Only the accounts you listed at the host can watch. Each pays the host for what they take.",

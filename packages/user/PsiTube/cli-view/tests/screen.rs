@@ -29,8 +29,10 @@ fn lengths_sizes_and_days_are_said_plainly() {
 
 #[test]
 fn who_pays_is_said_for_each_level_and_each_side() {
-    assert_eq!(who_pays(&video(1, "alice", 1), "alice"), "Anyone can watch this, and you pay the host for their views.");
-    assert_eq!(who_pays(&video(1, "alice", 1), "bob"), "Anyone can watch this. The channel pays the host for views.");
+    assert_eq!(who_pays(&video(1, "alice", 1), "alice"), "Anyone can watch this. You pay the host for views by people who are not signed in.");
+    assert_eq!(who_pays(&video(1, "alice", 1), "bob"), "Anyone can watch this. You pay the host for what you watch from it.", "signed in: the reader pays, on a public video too");
+    assert_eq!(who_pays(&video(1, "alice", 1), ""), "Anyone can watch this. The channel pays the host for what you watch.", "nobody signed in: the channel");
+    assert_eq!(who_pays(&video(1, "", 1), ""), "Anyone can watch this. The channel pays the host for what you watch.", "a guest owns nothing");
     assert_eq!(who_pays(&video(1, "alice", 2), "bob"), "You pay the host for what you watch from it.");
     assert!(who_pays(&video(1, "alice", 2), "alice").starts_with("Anyone signed in can watch."));
     assert!(who_pays(&video(1, "alice", 3), "alice").starts_with("Only the accounts you listed"));
@@ -55,7 +57,7 @@ fn the_screen_says_each_state_in_words() {
     // The chosen video: what it is, where it is kept, who pays, and that sharing is off until turned on.
     assert!(shown.contains("Video 5  (1:02:03 by carol, 1280x720, 1.20 GB)"));
     assert!(shown.contains("Kept at: hosta, hostb"));
-    assert!(shown.contains("Anyone can watch this. The channel pays the host for views."));
+    assert!(shown.contains("Anyone can watch this. You pay the host for what you watch from it."));
     assert!(shown.contains("it is off until you turn it on"));
     assert!(!flat(&Model { videos: Some(vec![video(9, "alice", 2)]), ..Model::default() }).contains("older videos"));
 }

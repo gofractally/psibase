@@ -91,10 +91,13 @@ test("the line under the player says where the segments came from", () => {
 test("with sharing on, paying is said for what the host sent and no more", () => {
     const video = (read, owner = "bob") => ({ read, owner });
     assert.equal(paysLine("on", { played: 30, peers: 14 }, video(2), "alice"), "You pay the host for the 16 it sent.");
-    assert.equal(paysLine("on", { played: 30, peers: 14 }, video(1), "alice"), "The channel pays the host for the 16 it sent.");
+    assert.equal(paysLine("on", { played: 30, peers: 14 }, video(1), "alice"), "You pay the host for the 16 it sent.", "signed in: the reader pays, on a public video too");
+    assert.equal(paysLine("on", { played: 30, peers: 14 }, video(1), ""), "The channel pays the host for the 16 it sent.", "nobody signed in");
+    assert.equal(paysLine("on", { played: 30, peers: 14 }, video(2), ""), "You pay the host for the 16 it sent.", "the channel pays for a public video only");
     assert.equal(paysLine("on", { played: 30, peers: 14 }, video(1, "alice"), "alice"), "You pay the host for the 16 it sent.", "the channel is the person");
     assert.equal(paysLine("on", { played: 3, peers: 3 }, video(2), "alice"), "The host sent none of them, so you pay it nothing for them.");
-    assert.equal(paysLine("on", { played: 3, peers: 9 }, video(1), "alice"), "The host sent none of them, so the channel pays it nothing for them.");
+    assert.equal(paysLine("on", { played: 3, peers: 9 }, video(1), "alice"), "The host sent none of them, so you pay it nothing for them.");
+    assert.equal(paysLine("on", { played: 3, peers: 9 }, video(1), ""), "The host sent none of them, so the channel pays it nothing for them.");
     assert.equal(paysLine("on", { played: 2, peers: 1 }, video(3), "alice"), "You pay the host for the 1 it sent.");
     // Off, or nothing taken yet: the general sentence, with no count.
     assert.equal(paysLine("off", { played: 30, peers: 0 }, video(2), "alice"), "You pay the host for what you watch from it.");
@@ -109,8 +112,9 @@ test("the opt-in says plainly what peers see, and who pays is said for each side
     assert.match(seen, /tracker.*sees your account and which video you are watching/);
     const v = (read, owner = "alice") => ({ read, owner });
     assert.equal(whoPays(v(2), "bob"), "You pay the host for what you watch from it.");
-    assert.equal(whoPays(v(1), "bob"), "Anyone can watch this. The channel pays the host for views.");
-    assert.equal(whoPays(v(1), "alice"), "Anyone can watch this, and you pay the host for their views.");
-    assert.equal(whoPays(v(1, ""), ""), "Anyone can watch this. The channel pays the host for views.", "a guest owns nothing");
+    assert.equal(whoPays(v(1), "bob"), "Anyone can watch this. You pay the host for what you watch from it.", "signed in: the reader pays, on a public video too");
+    assert.equal(whoPays(v(1), "alice"), "Anyone can watch this. You pay the host for views by people who are not signed in.");
+    assert.equal(whoPays(v(1), ""), "Anyone can watch this. The channel pays the host for what you watch.", "nobody signed in: the channel");
+    assert.equal(whoPays(v(1, ""), ""), "Anyone can watch this. The channel pays the host for what you watch.", "a guest owns nothing");
     assert.equal(whoPays(v(3), "bob"), "Only listed accounts can watch.");
 });

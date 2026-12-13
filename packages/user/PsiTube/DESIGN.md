@@ -106,9 +106,11 @@ From `packages/local/XFiles/XFILES.md` at 9723519def:
   and a file of several blocks asked with no `Range` is refused (400).
 - A file's parts are chunks of EXACTLY 1 MiB (profile `unixfs-v1-2025`,
   `common-lib/src/cid.ts`); a raw block's id is `sha256` of its bytes.
-- Read levels: 1 PUBLIC (the owner pays, `public_out`), 2 SIGNED_IN (the
-  reader pays, `bytes_out`), 3 LIST (listed readers, in the file's app; the
-  reader pays). Every block starts at level 3 with an empty list. A level
+- Read levels: 1 PUBLIC, 2 SIGNED_IN, 3 LIST (listed readers, in the
+  file's app). WHO PAYS FOR A READ (`wire::read::pays(level, session)`):
+  the reader when the request carries a session, at every level
+  (`bytes_out`); the owner only for a public file read with no session
+  (`public_out`). Every block starts at level 3 with an empty list. A level
   is set per block by the owner's signed `Permit` (at most 1,000 ids an
   order), and only for LIVE blocks (blocks a root names).
 - The live set: a block is kept only while a signed root order names it;
@@ -640,24 +642,23 @@ what the list left open:
   60`). Both come AFTER the may-read rule: an id the asker may not read
   has the read door's one answer however often the asker asked, so the
   door stays no oracle. The door reads the pin and block tables read-only.
-- WHO `charged` IS, AND WHY IT DIFFERS FROM A READ. `charged` is always
-  THE ASKER. A read of a PUBLIC file is charged to its OWNER
-  (`read::reader_pays`). The two differ on purpose: bytes of a public
-  video are what the channel chose to pay for when it made the video
-  public; joining the swarm is the viewer's own choice, made to spend
-  less of the host's bytes, and its cost (one signature, one socket, a
-  few small messages a minute) is the chooser's. Were it the owner's, any
-  signed-in account could run up a channel's count by asking for passes.
-  CHANGING (ruled 2026-12-13, not yet in the tree): a signed-in reader
-  will pay for what it reads AT EVERY LEVEL, and the owner only for reads
-  with no session. The Hosts builder changes `read::reader_pays`; when
-  that is merged here the page says "You pay the host for the N it sent"
-  to anyone signed in, on public videos too, and "The channel pays ..."
-  only to a guest. Until then the page says what the host does today:
-  THE VIEWER'S WHO-PAYS LINE FOLLOWS THE READ, NOT THE PASS: it speaks of
-  the host's bytes ("The channel pays the host for the 16 it sent" on a
-  public video, "You pay ..." otherwise) and does not mention the
+- WHO `charged` IS: always THE ASKER, as a read with a session is the
+  reader's (`read::pays`). A pass is asked for with a session only, so
+  the two agree: joining the swarm is the viewer's own choice, and its
+  cost (one signature, one socket, a few small messages a minute) is the
+  chooser's. Were it the owner's, any signed-in account could run up a
+  channel's count by asking for passes.
+  THE VIEWER'S WHO-PAYS LINE speaks of the host's bytes and follows the
+  read door's rule: "You pay the host for the 16 it sent" to anyone
+  signed in, on a public video too; "The channel pays ..." only to
+  somebody not signed in, on a public video. It does not mention the
   tracker's work, which is requests, not video.
+- THE KEY THAT SIGNS A PASS is the node's vault's (P-256), asked through
+  the host function for every signature, and the tracker checks against
+  the key the registry has. DURING A ROTATION NOT YET PUBLISHED (the
+  vault signs with a key the chain does not have yet) passes fail at the
+  tracker, as every other statement of the host fails for its readers;
+  the video plays from the host meanwhile.
 - Bounds built: one pass one socket (used ids kept until no clock within
   the tolerance admits them, in the node's own store); 4 sockets an account; 16 KB a message; 10 offers
   an announce; a burst of 20 messages then 2 a second, a socket; at most
@@ -794,21 +795,28 @@ messages between accounts, not for bulk video; it is not used here.
 
 ## 5. Billing
 
-WHO PAYS THE HOST FOR A SEGMENT IT SENDS (the read door's rule, unchanged;
-PsiTube adds nothing):
+WHO PAYS THE HOST FOR A SEGMENT IT SENDS (the read door's rule,
+`wire::read::pays`; PsiTube adds nothing). WHOEVER IS SIGNED IN PAYS FOR
+WHAT THEY READ, AT EVERY LEVEL; the channel pays only for a public video
+read by somebody who is not signed in:
 
 | video's level | viewer | pays |
 |---|---|---|
-| 1 public | anyone, signed in or not (a guest) | the channel (`public_out`) |
+| 1 public | a signed-in account (the channel's own too) | the viewer (`bytes_out`) |
+| 1 public | nobody signed in (a guest) | the channel (`public_out`) |
 | 2 signed-in | any signed-in account | the viewer (`bytes_out`) |
 | 3 listed | a listed account, in PsiTube | the viewer (`bytes_out`) |
 | 2 or 3 | a guest | nobody: refused (`sign-in`); the page says "Sign in to watch" |
+
+A signed-in viewer with nothing left is refused a public video too (429);
+the charge does not fall to the channel.
 
 PROPOSED DEFAULT FOR A NEW VIDEO: level 2. That is the owner's sentence
 ("if they turn it off they pay to download from the server themselves"):
 the viewer pays for what the viewer takes from the host. Level 1 is the
 channel's choice, made with the standing sentence at that moment: "Anyone
-can watch this, and you pay for their views."
+can watch this. You pay the host for views by people who are not signed
+in."
 
 BYTES FROM A PEER ARE NOT BILLED BY ANYONE: the host did not send them and
 does not see them. The tracker's messages are requests, not bytes (4.1).
@@ -819,22 +827,25 @@ WHEN THE PAYER HAS NOTHING LEFT the read door answers 429
 `over-allowance`. For a viewer who pays: the page asks to fund the host
 (the standing rule: an app asks for more, never shows the raw refusal);
 segments from peers still play meanwhile. For a public video whose channel
-has nothing left: the host serves nobody, AND THE SWARM STILL CAN: viewers
-with sharing on keep playing what peers hold. (The manifest and init must
-have been fetched before; a new viewer who cannot get the manifest from
-the host cannot start. PROPOSED later: peers also serve the manifest and
-init, checked against their ids like any block.)
+has nothing left: the host serves no guest; a signed-in viewer pays for
+itself and is served as before. (A viewer the host refuses cannot
+start from the swarm alone: the manifest and the init block come from
+the host. PROPOSED later: peers also serve those, checked against their
+ids like any block.)
 
 WHAT A POPULAR VIDEO COSTS. Take a 100 MB video, 1,000 views, a host price
 of P per GB, and `f` the share of bytes that came from peers:
 
-- PUBLIC, no sharing: the channel pays 100 GB × P.
-- PUBLIC, viewers sharing: the channel pays (1 − f) × 100 GB × P. The
+- PUBLIC, every viewer a guest, no sharing: the channel pays 100 GB × P.
+  (A guest cannot share: the setting is an account's. So the channel's
+  bill for guests is never lowered by a swarm; a signed-in viewer of a
+  public video pays for itself, as below.)
+- PUBLIC, SIGNED-IN viewers sharing: each pays (1 − f) × 100 MB × P. The
   first seconds of every play come from the host (3.3), so f is below 1
   even in a full swarm; the library's authors speak of 50 to 90 percent
   for popular content (UNVERIFIED; the proof's two-viewer figure is in the
   report and is not a forecast).
-- SIGNED-IN (the default): the channel pays nothing for views, only its
+- SIGNED-IN level (the default): the channel pays nothing for views, only its
   storage. Each viewer pays 100 MB × P with sharing off, and
   (1 − f) × 100 MB × P with it on. THE SAVING IS THE VIEWER'S OWN, which
   is exactly why the setting is the viewer's.

@@ -38,10 +38,15 @@ export const fromViewers = (peers, total) => `${peers} of ${total} ${total === 1
 /** With sharing off, or where it cannot be had: every segment is the host's. */
 export const fromHost = (total) => (total === 1 ? "The 1 segment came from the host" : `All ${total} segments came from the host`);
 
-/** WHO MAY WATCH AND WHO PAYS THE HOST, for the account `me` looking at `video`. */
+/**
+ * WHO MAY WATCH AND WHO PAYS THE HOST, for the account `me` looking at
+ * `video`. THE HOST'S RULE (`wire::read::pays`): whoever is signed in pays
+ * for what they read, at every level; the owner pays only for a public
+ * video read by somebody who is not signed in (`me` is "").
+ */
 export const whoPays = (video, me) => {
     const mine = me !== "" && video.owner === me;
-    if (video.read === 1) return mine ? "Anyone can watch this, and you pay the host for their views." : "Anyone can watch this. The channel pays the host for views.";
+    if (video.read === 1) return mine ? "Anyone can watch this. You pay the host for views by people who are not signed in." : me !== "" ? "Anyone can watch this. You pay the host for what you watch from it." : "Anyone can watch this. The channel pays the host for what you watch.";
     if (video.read === 2) return mine ? "Anyone signed in can watch. Each viewer pays the host for what they take from it." : "You pay the host for what you watch from it.";
     return mine ? "Only the accounts you listed at the host can watch. Each pays the host for what they take." : "Only listed accounts can watch.";
 };
@@ -52,7 +57,7 @@ export const whoPays = (video, me) => {
  * `host`: how many of the segments taken so far the host sent.
  */
 export const paysForSent = (video, me, host) => {
-    const payer = video.read === 1 && !(me !== "" && video.owner === me) ? "The channel pays" : "You pay";
+    const payer = video.read === 1 && me === "" ? "The channel pays" : "You pay";
     return host === 0 ? `The host sent none of them, so ${payer === "You pay" ? "you pay" : "the channel pays"} it nothing for them.` : `${payer} the host for the ${host} it sent.`;
 };
 
