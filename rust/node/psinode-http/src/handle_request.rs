@@ -1797,6 +1797,15 @@ pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: Repl
         // Runs posted while this request is served are charged to it
         *bc.usage.borrow_mut() = usage_record.clone();
 
+        // The node thread has no budget of its own (`LocalExec::run`
+        // sets a thread's): its run of `serve` gets the same limit from
+        // the watchdog, so that a request is not without one because of
+        // where it runs (one with an Upgrade header runs here).
+        let node_thread_limit = (!node.thread)
+            .then(|| {
+                crate::threads::worker_limit(&node.config.limits, crate::threads::budget_hint(&req))
+            })
+            .flatten();
         let reply = reply.take().expect("not answered yet");
         let socket = HttpSocket::new(node, req, peer, reply);
         socket.base().set_usage(usage_record.clone());
@@ -1816,6 +1825,9 @@ pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: Repl
             let dyn_socket: Rc<dyn Socket> = socket.clone();
             node.sockets
                 .add(&node.writer, &dyn_socket, Some(&tc.owned_sockets), None)?;
+            if let Some(limit) = node_thread_limit {
+                tc.set_watchdog(limit);
+            }
             let action = Action {
                 sender: AccountNumber::default(),
                 service: proxy_service(),
