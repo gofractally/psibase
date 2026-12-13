@@ -42,7 +42,7 @@ use std::time::Duration;
 /// back. NEVER `Debug`: it carries a passphrase (`crate::keep::never_debug`).
 #[derive(Clone, Default, PsszPack, PsszUnpack)]
 pub(crate) struct Ask {
-    /// `names`, `generate`, `import`, `export`, `public`, `unlock`,
+    /// One of [`OPS`]: `names`, `generate`, `import`, `export`, `public`, `unlock`,
     /// `unlocked`, `spki`, `sign`, `stop`; `rewrap` (`passphrase`: the
     /// one the key is under, `text`: the one to put it under); `opens`
     /// (whether `passphrase` opens the key: a flag, nothing is unlocked);
@@ -51,7 +51,8 @@ pub(crate) struct Ask {
     /// `hold_roots` (`text`: `psibase_vault::roots::Handed`, JSON; kept
     /// in the process's memory only), `has_roots` (a flag), `app_decap`
     /// and `app_sign` (`bytes`: a packed `psibase_vault::roots::Use`;
-    /// answers a packed `Vec<Vec<u8>>`). `put_aside` forgets them (they
+    /// answers a packed `Vec<Vec<u8>>`), `app_pub` (the same `Use` with
+    /// no items; answers a public key). `put_aside` forgets them (they
     /// are made again from the passkey at the next sign-in through the
     /// browser).
     op: String,
@@ -69,6 +70,17 @@ struct Answer {
     names: Vec<String>,
     flag: bool,
 }
+
+/// EVERY OPERATION OF THE VAULT PROCESS, each once. [`Server::handle`]
+/// answers no name that is not in this table, and the test of what an
+/// answer may carry (`no_answer_of_the_vault_process_carries_...`) asks
+/// every name in it and fails for a name it has no request for: an
+/// operation cannot be added without being added here, and cannot be
+/// added here without being searched.
+pub(crate) const OPS: &[&str] = &[
+    "names", "generate", "import", "put_aside", "discard", "hold_roots", "has_roots", "app_decap", "app_sign", "app_pub", "opens", "rewrap", "unlock", "export", "public",
+    "unlocked", "spki", "sign", "stop",
+];
 
 fn socket_path(home: &Home) -> PathBuf {
     home.path("vault.sock")
@@ -206,7 +218,13 @@ impl Server {
 
     fn handle(&mut self, ask: Ask) -> Result<Answer> {
         let request = |m: &str| Request { method: m.to_string(), name: ask.name.clone(), ..Request::default() };
+        // The table first: what is not in it is not an operation, whatever is written below.
+        if !OPS.contains(&ask.op.as_str()) {
+            bail!("the vault process has no such operation");
+        }
         Ok(match ask.op.as_str() {
+            // (The process ends after answering: `serve`.)
+            "stop" => Answer::default(),
             "names" => Answer { names: self.names(), ..Answer::default() },
             "generate" | "import" => {
                 let path = self.key_path(&ask.name)?;
@@ -303,7 +321,7 @@ impl Server {
             "unlocked" => Answer { flag: self.module(request(method::UNLOCKED))?.flag, ..Answer::default() },
             "spki" => Answer { bytes: self.module(request(method::SPKI))?.bytes, ..Answer::default() },
             "sign" => Answer { bytes: self.module(Request { bytes: ask.bytes.clone(), ..request(method::SIGN) })?.bytes, ..Answer::default() },
-            other => bail!("the vault process has no `{other}`"),
+            _ => bail!("the vault process has no such operation"),
         })
     }
 }
@@ -345,6 +363,8 @@ pub(crate) fn discard_aside(home: &Home, name: &str, aside: &str) -> Result<()> 
 /// `clpsi vault serve`: the vault process. Runs until it is told to stop
 /// or nobody has asked it anything for the idle time.
 pub async fn serve(home: Home) -> Result<()> {
+    // This process holds keys in its memory: it writes no core file.
+    crate::handoff::no_core_file()?;
     let path = socket_path(&home);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -382,11 +402,10 @@ pub async fn serve(home: Home) -> Result<()> {
         let mut stop = false;
         while let Ok(frame) = read_frame(&mut stream) {
             let answer = match psio::from_pssz::<Ask>(&frame) {
-                Ok(ask) if ask.op == "stop" => {
-                    stop = true;
-                    Answer::default()
+                Ok(ask) => {
+                    stop = ask.op == "stop";
+                    server.handle(ask).unwrap_or_else(|error| Answer { error: Some(format!("{error:#}")), ..Answer::default() })
                 }
-                Ok(ask) => server.handle(ask).unwrap_or_else(|error| Answer { error: Some(format!("{error:#}")), ..Answer::default() }),
                 Err(error) => Answer { error: Some(format!("not a request: {error}")), ..Answer::default() },
             };
             if write_frame(&mut stream, &psio::to_pssz(&answer)).is_err() || stop {
@@ -707,8 +726,9 @@ mod tests {
         }
     }
 
-    /// What must never be on a disk: an account's two root private keys, and its private key in an app.
-    fn root_secrets() -> (String, Vec<Vec<u8>>, psibase_app_keys::Xprv) {
+    /// What must never be on a disk or in an answer, for alice in notes-x: the text the page hands over, and
+    /// by name each private thing the roots and the master make. (`enc` is returned for sealing to.)
+    fn root_secrets() -> (String, Vec<(&'static str, Vec<u8>)>, psibase_app_keys::Xprv) {
         use psibase_app_keys as keys;
         let chain = [0xc4u8; 32];
         let account = psibase::AccountNumber::from_exact("alice").unwrap().value;
@@ -719,98 +739,128 @@ mod tests {
         let master = keys::Master::derive(&[1; 32], &chain, account, 0).unwrap();
         let handed = format!(r#"{{"chain":"{}","account":"{account}","enc":"{}","sig":"{}","master":"{}"}}"#, hex(&chain), whole(&enc), whole(&sig), hex(master.bytes()));
         let app = psibase::AccountNumber::from_exact("notes-x").unwrap().value;
-        let secrets = vec![enc.key.to_vec(), enc.chain_code.to_vec(), sig.key.to_vec(), sig.chain_code.to_vec(), keys::app_private(&enc, app).unwrap().to_vec(), keys::app_private(&sig, app).unwrap().to_vec()];
+        let (extension, first) = (master.extension(app).unwrap(), master.first_contact().unwrap());
+        let extended = extension.extended("room").unwrap();
+        // (A root's CHAIN CODE is half of its PUBLIC root, which `hold_roots` answers: not among these.)
+        let secrets = vec![
+            ("the enc root's private key", enc.key.to_vec()),
+            ("the sig root's private key", sig.key.to_vec()),
+            ("the app's private key under the enc root", keys::app_private(&enc, app).unwrap().to_vec()),
+            ("the app's private key under the sig root", keys::app_private(&sig, app).unwrap().to_vec()),
+            ("the master", master.bytes().to_vec()),
+            ("the app's extension", extension.bytes().to_vec()),
+            ("the app's plain private key", extension.plain("enc").unwrap().to_vec()),
+            ("the app's extended private key", extended.key.to_vec()),
+            ("a child's private key", keys::child_private(&extended, 5).unwrap().to_vec()),
+            ("the first-contact private key", first.key.to_vec()),
+            ("the app's first-contact private key", keys::child_private(&first, app).unwrap().to_vec()),
+        ];
         (handed, secrets, enc)
     }
 
-    /// THE EXPORT RULE (packages/user/KeyRoots/APP-KEYS-DESIGN.md, section 3): no operation of the terminal's
-    /// vault process answers a root's private key, the app-keys master, an app's extension, an app's or a
-    /// child's private key, or the first-contact private key. The process holds the two roots AND THE
-    /// MASTER here, and every operation it has is asked, with every kind of key an app can name.
+    /// Whether `said` holds `secret`: as its bytes, or as hex of either case.
+    fn holds(said: &[u8], secret: &[u8]) -> bool {
+        let has = |what: &[u8]| said.windows(what.len()).any(|w| w == what);
+        let hex = secret.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        has(secret) || has(hex.as_bytes()) || has(hex.to_uppercase().as_bytes())
+    }
+
+    /// THE EXPORT RULE (packages/user/KeyRoots/APP-KEYS-DESIGN.md, section 3), as far as a test can hold it:
+    /// with the two roots and the master held, EVERY operation in the table [`super::OPS`] is asked (a name
+    /// in the table that this test has no request for fails it), with requests that succeed and requests
+    /// that are refused, and everything of every answer, THE REFUSALS' TEXTS among it, is searched for each
+    /// private thing the roots and the master make.
+    ///
+    /// FAULTS THIS CATCHES (each was planted with the operations unchanged, seen to fail here, and taken out):
+    /// `hold_roots` answering the record it was given; a refusal of `hold_roots` or of `import` that repeats
+    /// its input; an operation that answers only a flag (`has_roots`) carrying the held master; `app_pub`
+    /// answering a private key; an operation added to `handle` and not to the table (it is refused), and
+    /// one added to the table and not asked here.
+    /// WHAT IT DOES NOT SHOW: that no operation EXISTS for giving a root out. That is read, in the table and
+    /// in `handle`, which answers nothing outside the table.
     #[test]
-    fn no_operation_of_the_vault_process_answers_a_root_or_a_childs_private_key() {
-        use super::{Ask, Module, Server};
+    fn no_answer_of_the_vault_process_carries_a_private_key_of_the_roots_or_of_the_master() {
+        use super::{Ask, Module, Server, OPS};
         use crate::config::Home;
         use psibase_app_keys as keys;
-        use psibase_vault::roots::{Item, Use};
+        use psibase_vault::roots::{key, Item, Use};
         let dir = std::env::temp_dir().join(format!("clpsi-vault-export-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("keys")).unwrap();
-        let (handed, mut secrets, enc) = root_secrets();
+        let (handed, secrets, enc) = root_secrets();
         let app = psibase::AccountNumber::from_exact("notes-x").unwrap().value;
-        // What the master makes, none of which is ever answered: itself, the app's extension, its plain and
-        // extended private keys, a child's private key, the first-contact private key and the app's child of it.
-        let master = keys::Master::derive(&[1; 32], &[0xc4; 32], psibase::AccountNumber::from_exact("alice").unwrap().value, 0).unwrap();
-        let (extension, first) = (master.extension(app).unwrap(), master.first_contact().unwrap());
-        let extended = extension.extended("room").unwrap();
-        let of_the_master = vec![
-            master.bytes().to_vec(),
-            extension.bytes().to_vec(),
-            extension.plain("enc").unwrap().to_vec(),
-            extended.key.to_vec(),
-            keys::child_private(&extended, 5).unwrap().to_vec(),
-            first.key.to_vec(),
-            keys::child_private(&first, app).unwrap().to_vec(),
-        ];
-        // (Of the roots: their private keys and the app's two. A chain code is half of a PUBLIC root.)
-        let roots_own = [0usize, 2, 4, 5].map(|n| secrets[n].clone());
-        secrets = roots_own.into_iter().chain(of_the_master).collect();
         let with_key = |kind: u8, label: &str, child: u64, value: &[u8]| psio::to_pssz(&Use { app, items: vec![Item { value: value.to_vec(), context: b"note/1".to_vec() }], kind, label: label.into(), child, ..Use::default() });
         let public = |kind: u8, label: &str| psio::to_pssz(&Use { app, kind, label: label.into(), ..Use::default() });
-        use psibase_vault::roots::key;
         let named = |op: &str| Ask { op: op.to_string(), name: "alice".to_string(), ..Ask::default() };
         let scope = keys::Scope { chain_id: [0xc4; 32], account: psibase::AccountNumber::from_exact("alice").unwrap().value, app };
         let sealed = keys::seal_to(&keys::app_public(&enc.public().unwrap(), app).unwrap(), &scope, b"note/1", b"hello", &[5; 32]).unwrap();
         let (eph, _) = keys::split_sealed(&sealed).unwrap();
-        let decap = psio::to_pssz(&Use { app, expected: vec![], items: vec![Item { value: eph.to_vec(), context: b"note/1".to_vec() }], ..Use::default() });
-        let sign = psio::to_pssz(&Use { app, expected: vec![], items: vec![Item { value: vec![7; 32], context: b"signed-text/1".to_vec() }], ..Use::default() });
 
         let mut server = Server { home: Home(dir.clone()), module: Module::Native(Box::default()) };
-        // EVERY operation the process has (`handle`), with the roots held; `export` gives the account's
-        // signing key, which is its purpose, and nothing of the roots.
+        // (op's request, whether it is to be answered: a refusal is searched as an answer is.)
         let asks = vec![
-            Ask { passphrase: "correct horse".into(), ..named("generate") },
-            Ask { text: handed.clone(), ..named("hold_roots") },
-            named("has_roots"),
-            named("names"),
-            Ask { bytes: decap, ..named("app_decap") },
-            Ask { bytes: sign, ..named("app_sign") },
-            // (Each kind of key an app can name, from the master: a box's secret, or a public key.)
-            Ask { bytes: with_key(key::PLAIN, "enc", 0, &eph), ..named("app_decap") },
-            Ask { bytes: with_key(key::CHILD, "room", 5, &eph), ..named("app_decap") },
-            Ask { bytes: with_key(key::FIRST_CONTACT, "", 0, &eph), ..named("app_decap") },
-            Ask { bytes: public(key::PLAIN, "enc"), ..named("app_pub") },
-            Ask { bytes: public(key::EXTENDED, "room"), ..named("app_pub") },
-            Ask { passphrase: "correct horse".into(), ..named("opens") },
-            Ask { passphrase: "correct horse".into(), text: "another".into(), ..named("rewrap") },
-            Ask { passphrase: "another".into(), ..named("unlock") },
-            Ask { passphrase: "another".into(), ..named("export") },
-            named("public"),
-            named("unlocked"),
-            named("spki"),
-            Ask { bytes: vec![9; 32], ..named("sign") },
+            (Ask { passphrase: "correct horse".into(), ..named("generate") }, true),
+            (Ask { text: handed.clone(), ..named("hold_roots") }, true),
+            // Refused, each with the real roots and master whole in what was given.
+            (Ask { text: handed.replace("{", r#"{"extra":1,"#), ..named("hold_roots") }, false),
+            (Ask { text: handed.replace(r#""master":""#, r#""master":"00"#), ..named("hold_roots") }, false),
+            (Ask { text: handed.replace(r#""enc":""#, r#""enc":"00"#), ..named("hold_roots") }, false),
+            (Ask { text: handed.replace(r#""account":""#, r#""account":"x"#), ..named("hold_roots") }, false),
+            (Ask { text: handed.clone(), bytes: handed.clone().into_bytes(), ..named("../alice") }, false),
+            // The roots' text given where a signing key is taken in.
+            (Ask { name: "other".into(), passphrase: "correct horse".into(), text: handed.clone(), ..named("import") }, false),
+            (named("has_roots"), true),
+            (named("names"), true),
+            (Ask { bytes: with_key(key::ROOT, "", 0, &eph), ..named("app_decap") }, true),
+            (Ask { bytes: with_key(key::ROOT, "", 0, &[7; 32]), ..named("app_sign") }, true),
+            // Each kind of key an app can name, from the master: a box's secret, or a public key.
+            (Ask { bytes: with_key(key::PLAIN, "enc", 0, &eph), ..named("app_decap") }, true),
+            (Ask { bytes: with_key(key::CHILD, "room", 5, &eph), ..named("app_decap") }, true),
+            (Ask { bytes: with_key(key::FIRST_CONTACT, "", 0, &eph), ..named("app_decap") }, true),
+            (Ask { bytes: public(key::PLAIN, "enc"), ..named("app_pub") }, true),
+            (Ask { bytes: public(key::EXTENDED, "room"), ..named("app_pub") }, true),
+            // What is refused of the roots: a key of the master's that would sign, a key boxes are not sealed
+            // to, a public key that is none, an app that is no account, and what is no request at all.
+            (Ask { bytes: with_key(key::PLAIN, "enc", 0, &[7; 32]), ..named("app_sign") }, false),
+            (Ask { bytes: with_key(key::EXTENDED, "room", 0, &eph), ..named("app_decap") }, false),
+            (Ask { bytes: public(key::FIRST_CONTACT, ""), ..named("app_pub") }, false),
+            (Ask { bytes: psio::to_pssz(&Use { app: 0, items: vec![Item { value: eph.to_vec(), context: b"note/1".to_vec() }], ..Use::default() }), ..named("app_decap") }, false),
+            (Ask { bytes: handed.clone().into_bytes(), ..named("app_decap") }, false),
+            (Ask { passphrase: "correct horse".into(), ..named("opens") }, true),
+            (Ask { passphrase: "correct horse".into(), text: "another".into(), ..named("rewrap") }, true),
+            (Ask { passphrase: "another".into(), ..named("unlock") }, true),
+            (Ask { passphrase: "another".into(), ..named("export") }, true),
+            (named("public"), true),
+            (named("unlocked"), true),
+            (named("spki"), true),
+            (Ask { bytes: vec![9; 32], ..named("sign") }, true),
+            (Ask { text: "alice.aside-0".into(), ..named("discard") }, false),
+            (named("stop"), true),
+            // (Last: it forgets the roots.)
+            (named("put_aside"), true),
         ];
-        let has = |bytes: &[u8], what: &[u8]| bytes.windows(what.len()).any(|w| w == what);
-        for ask in asks {
+        let mut asked = std::collections::BTreeSet::new();
+        for (ask, answered) in asks {
             let op = ask.op.clone();
-            let answer = server.handle(ask).unwrap_or_else(|error| panic!("{op}: {error:#}"));
-            let mut said = answer.bytes.clone();
-            said.extend_from_slice(answer.text.as_bytes());
-            said.extend(answer.names.iter().flat_map(|name| name.bytes()));
-            for secret in &secrets {
-                let hex = secret.iter().map(|b| format!("{b:02x}")).collect::<String>();
-                assert!(!has(&said, secret) && !has(&said, hex.as_bytes()) && !has(&said, hex.to_uppercase().as_bytes()), "{op} answers a private key of the roots or of the master");
+            asked.insert(op.clone());
+            let (mut said, ok) = match server.handle(ask) {
+                Ok(answer) => {
+                    let mut said = answer.bytes.clone();
+                    said.extend_from_slice(answer.text.as_bytes());
+                    said.extend(answer.names.iter().flat_map(|name| name.bytes()));
+                    (said, true)
+                }
+                Err(error) => (format!("{error:#} {error:?}").into_bytes(), false),
+            };
+            assert_eq!(ok, answered, "{op}: {}", String::from_utf8_lossy(&said));
+            said.push(b' ');
+            for (what, secret) in &secrets {
+                assert!(!holds(&said, secret), "{op} ({}) carries {what}", if ok { "answered" } else { "refused" });
             }
         }
-        assert_eq!(secrets.len(), 11);
-        // A key of the master's is refused where it would sign, and where what is asked is not a key boxes are sealed to.
-        for (op, bytes) in [("app_sign", with_key(key::PLAIN, "enc", 0, &[7; 32])), ("app_decap", with_key(key::EXTENDED, "room", 0, &eph)), ("app_pub", with_key(key::PLAIN, "enc", 0, &eph)), ("app_pub", public(key::FIRST_CONTACT, ""))] {
-            assert!(server.handle(Ask { bytes, ..named(op) }).is_err(), "{op}");
-        }
-        // And there is no operation named for giving one out.
-        for none in ["export_roots", "roots", "master", "export_master", "extension", "app_private", "child_private", "first_contact", "first_contact_private", "app_secret"] {
-            assert!(server.handle(Ask { passphrase: "another".into(), bytes: vec![1; 32], text: handed.clone(), ..named(none) }).is_err(), "{none}");
-        }
-        server.handle(named("put_aside")).unwrap();
+        // The table and this test are of the same operations: none in the table is unasked, and what is not
+        // in the table (`../alice` above) was refused.
+        asked.remove("../alice");
+        assert_eq!(asked.into_iter().collect::<Vec<_>>(), { let mut all = OPS.iter().map(|op| op.to_string()).collect::<Vec<_>>(); all.sort(); all });
 
         // (The test's own directory, file by file: nothing is removed by a tree.)
         let mut left = std::collections::BTreeMap::new();
@@ -835,6 +885,8 @@ mod tests {
         }
     }
 
+    /// FAULT THIS CATCHES (planted, seen to fail here, taken out): `hold_roots` also writing what it was
+    /// handed to a file of the home.
     #[test]
     fn the_accounts_key_roots_are_in_the_vault_processs_memory_and_in_no_file_of_the_home() {
         use super::{Ask, Module, Server};
@@ -873,22 +925,25 @@ mod tests {
             }
         }
         assert!(psibase::AccountNumber::from_exact("psibase/coordinator").is_err());
+        // The master's keys are used too, and a refused hand-over is tried: none of it may reach a file.
+        let plain = psio::to_pssz(&Use { app, items: vec![Item { value: eph.to_vec(), context: b"note/1".to_vec() }], kind: psibase_vault::roots::key::PLAIN, label: "enc".into(), ..Use::default() });
+        server.handle(Ask { bytes: plain, ..named("app_decap") }).unwrap();
+        assert!(server.handle(Ask { name: "other".into(), passphrase: "correct horse".into(), text: handed.clone(), ..named("import") }).is_err());
         // The key under another passphrase, unlocked, exported: none of it writes roots.
         server.handle(Ask { passphrase: "correct horse".into(), text: "another".into(), ..named("rewrap") }).unwrap();
         server.handle(Ask { passphrase: "another".into(), ..named("unlock") }).unwrap();
         server.handle(Ask { passphrase: "another".into(), ..named("export") }).unwrap();
 
-        // THE HOME: one file, the account's signing key; and no file holds a root, a chain code or an
-        // app's private key, as bytes or as hex of either case, nor the text that was handed over.
+        // THE HOME: one file, the account's signing key; and no file holds a private key of the roots or of
+        // the master, as bytes or as hex of either case, nor the text that was handed over.
         let mut found = std::collections::BTreeMap::new();
         files_under(&dir, &dir, &mut found);
         assert_eq!(found.keys().map(String::as_str).collect::<Vec<_>>(), ["keys/alice.key"]);
         let has = |bytes: &[u8], what: &[u8]| bytes.windows(what.len()).any(|w| w == what);
         for (name, bytes) in &found {
             assert!(!has(bytes, handed.as_bytes()) && !has(bytes, b"roots"), "{name} names key roots");
-            for secret in &secrets {
-                let hex = secret.iter().map(|b| format!("{b:02x}")).collect::<String>();
-                assert!(!has(bytes, secret) && !has(bytes, hex.as_bytes()) && !has(bytes, hex.to_uppercase().as_bytes()), "{name} holds key material of the roots");
+            for (what, secret) in &secrets {
+                assert!(!holds(bytes, secret), "{name} holds {what}");
             }
         }
 
@@ -899,10 +954,6 @@ mod tests {
         assert!(!again.handle(named("has_roots")).unwrap().flag);
         let refused = again.handle(Ask { bytes: asked.clone(), ..named("app_decap") }).err().map(|error| format!("{error:#}")).unwrap();
         assert!(refused.starts_with(fault::NOT_HELD), "{refused}");
-        // There is no operation that reads or writes a file of roots.
-        for gone in ["import_roots", "roots-open", "roots-seal", "roots-rewrap"] {
-            assert!(again.handle(Ask { passphrase: "another".into(), text: handed.clone(), ..named(gone) }).is_err(), "{gone}");
-        }
         // Put aside (signing out): the roots held are forgotten with the key.
         server.handle(named("put_aside")).unwrap();
         assert!(!server.handle(named("has_roots")).unwrap().flag);

@@ -155,6 +155,12 @@ enum Command {
         /// The nonce, base64url of 16 bytes (default: a random one)
         #[arg(long, allow_hyphen_values = true)]
         nonce: Option<String>,
+        /// The account the sign-in is for: part of the code, and the one account a record is taken for
+        #[arg(long)]
+        account: String,
+        /// The machine's name the link carries (default: this machine's)
+        #[arg(long)]
+        machine: Option<String>,
         /// The chain id a record must name (default: any)
         #[arg(long, default_value = "", allow_hyphen_values = true)]
         chain: String,
@@ -558,7 +564,7 @@ async fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Command::SignIn { test_key, port, nonce, chain, root, json: _ } => test_sign_in(&test_key, port, nonce, &chain, &root),
+        Command::SignIn { test_key, port, nonce, account, machine, chain, root, json: _ } => test_sign_in(&test_key, port, nonce, &account, machine, &chain, &root),
         Command::Login { account, key, network: Some(network) } => {
             let home = Home::locate()?;
             let key = key.unwrap_or_else(|| account.clone());
@@ -1090,7 +1096,7 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
 /// as the sign-in page's own tests need it. Two JSON lines: the link and
 /// code; then the record that arrived (its private key as its public key),
 /// or why it was refused.
-fn test_sign_in(key: &std::path::Path, port: u16, nonce: Option<String>, chain: &str, root: &str) -> Result<()> {
+fn test_sign_in(key: &std::path::Path, port: u16, nonce: Option<String>, account: &str, machine: Option<String>, chain: &str, root: &str) -> Result<()> {
     use p256::pkcs8::DecodePrivateKey;
     if std::env::var("CLPSI_TEST_SIGN_IN").as_deref() != Ok("1") {
         bail!("`clpsi sign-in --test-key` is for tests of the sign-in page: it signs nothing in. Set CLPSI_TEST_SIGN_IN=1 to run it.");
@@ -1107,7 +1113,8 @@ fn test_sign_in(key: &std::path::Path, port: u16, nonce: Option<String>, chain: 
         Some(nonce) => handoff::unb64(&nonce)?,
         None => handoff::random(16)?,
     };
-    let offer = handoff::Offer { secret, nonce, port };
+    let machine = machine.map_or_else(handoff::machine, |name| handoff::machine_name(name.as_bytes()));
+    let offer = handoff::Offer { secret, nonce, port, machine, account: account.to_string() };
     let listener = handoff::Listener::start(port, &offer.nonce)?;
     println!("{}", serde_json::json!({ "link": offer.link(root), "code": offer.code(), "port": listener.port, "nonce": handoff::b64(&offer.nonce) }));
     let wait = std::env::var("CLPSI_SIGNIN_TIMEOUT_S").ok().and_then(|s| s.parse().ok()).unwrap_or(300);
@@ -1117,7 +1124,7 @@ fn test_sign_in(key: &std::path::Path, port: u16, nonce: Option<String>, chain: 
     };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let opened = offer.open(&delivery.sealed).and_then(|record| {
-        handoff::check(&record, chain, now)?;
+        handoff::check(&record, chain, now, account)?;
         // The key as the vault's own module reads it: its public key.
         let mut vault = psibase_vault::Vault::new();
         let sealed = vault.handle(&psibase_vault::Request {
@@ -1132,20 +1139,16 @@ fn test_sign_in(key: &std::path::Path, port: u16, nonce: Option<String>, chain: 
             Some(error) => bail!("the record's key is not one the vault takes: {error}"),
             None => {
                 // The account's key roots, as the vault's module reads them: their PUBLIC halves.
-                let roots = match record.roots_for_the_vault() {
-                    None => None,
-                    Some(text) => {
-                        let taken = vault.handle(&psibase_vault::Request {
-                            method: psibase_vault::method::ROOTS_HOLD.to_string(),
-                            name: "test".to_string(),
-                            text,
-                            ..Default::default()
-                        });
-                        match taken.error {
-                            Some(error) => bail!("the record's key roots are not ones the vault takes: {error}"),
-                            None => Some(taken.bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()),
-                        }
-                    }
+                let text = record.roots_for_the_vault()?;
+                let taken = vault.handle(&psibase_vault::Request {
+                    method: psibase_vault::method::ROOTS_HOLD.to_string(),
+                    name: "test".to_string(),
+                    text: text.as_str().to_string(),
+                    ..Default::default()
+                });
+                let roots = match taken.error {
+                    Some(error) => bail!("the record's key roots are not ones the vault takes: {error}"),
+                    None => taken.bytes.iter().map(|b| format!("{b:02x}")).collect::<String>(),
                 };
                 Ok((record, sealed.text, roots))
             }
@@ -1195,18 +1198,18 @@ mod tests {
         // A nonce: base64url of 16 bytes (the one that was refused).
         const NONCE: &str = "-NcEW7lKfxP_P3ckI_3E0A";
         for words in [
-            ["clpsi", "sign-in", "--test-key", "k.pem", "--port", "4000", "--nonce", NONCE].as_slice(),
-            ["clpsi", "sign-in", "--test-key", "k.pem", "--port", "4000", &option("nonce", NONCE)].as_slice(),
+            ["clpsi", "sign-in", "--account", "alice", "--test-key", "k.pem", "--port", "4000", "--nonce", NONCE].as_slice(),
+            ["clpsi", "sign-in", "--account", "alice", "--test-key", "k.pem", "--port", "4000", &option("nonce", NONCE)].as_slice(),
             // (An option after it is still an option.)
-            ["clpsi", "sign-in", "--nonce", NONCE, "--test-key", "k.pem", "--port", "4000", "--json"].as_slice(),
+            ["clpsi", "sign-in", "--account", "alice", "--nonce", NONCE, "--test-key", "k.pem", "--port", "4000", "--json"].as_slice(),
         ] {
             let Command::SignIn { nonce, port, json, .. } = parsed(words) else { panic!("{words:?}") };
             assert_eq!((nonce.as_deref(), port), (Some(NONCE), 4000), "{words:?}");
             assert_eq!(json, words.contains(&"--json"), "{words:?}");
         }
         for words in [
-            ["clpsi", "sign-in", "--test-key", "k.pem", "--port", "4000", "--chain", "-c0ffee"].as_slice(),
-            ["clpsi", "sign-in", "--test-key", "k.pem", "--port", "4000", "--chain=-c0ffee"].as_slice(),
+            ["clpsi", "sign-in", "--account", "alice", "--test-key", "k.pem", "--port", "4000", "--chain", "-c0ffee"].as_slice(),
+            ["clpsi", "sign-in", "--account", "alice", "--test-key", "k.pem", "--port", "4000", "--chain=-c0ffee"].as_slice(),
         ] {
             let Command::SignIn { chain, .. } = parsed(words) else { panic!("{words:?}") };
             assert_eq!(chain, "-c0ffee", "{words:?}");
@@ -1233,7 +1236,7 @@ mod tests {
             assert_eq!((args.keys.as_str(), args.headless, args.app.as_deref()), ("- dump", true, Some("tokens")), "{words:?}");
         }
         // What is not a value is still refused: an option nobody defined.
-        assert!(Cli::try_parse_from(["clpsi", "sign-in", "--test-key", "k.pem", "--port", "4000", "-N"]).is_err());
+        assert!(Cli::try_parse_from(["clpsi", "sign-in", "--account", "alice", "--test-key", "k.pem", "--port", "4000", "-N"]).is_err());
     }
 
     /// A command clpsi shows a person carries such a value as ONE word.

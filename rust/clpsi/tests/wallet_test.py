@@ -1541,7 +1541,7 @@ def c9_landing(alice, bob):
         env = alice.env
         alice.env = {k: v for k, v in env.items() if k != 'CLPSI_PASSPHRASE'}
         try:
-            keys = ('until:Create_an_account Enter until:Sign_in_with_your_browser dump Enter until:If_it_asks_for_a_code Esc Down Enter '
+            keys = ('until:Create_an_account Enter until:Sign_in_with_your_browser dump Enter until:Which_account Esc Down Enter '
                     'until:The_passphrase_of_the_key dump text:wrong Enter until:Try_again text:%s Enter' % PASSPHRASE.replace(' ', '_'))
             result = alice.clpsi('open', '--headless', '--size', '110x30', '--keys', keys, ok=False)
         finally:

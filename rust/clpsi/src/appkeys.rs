@@ -122,14 +122,14 @@ mod tests {
             key_type: "secp256k1".into(),
             private_key: String::new(),
             expires: 0,
-            roots: Some(crate::handoff::Roots {
+            roots: crate::handoff::Roots {
                 enc: hex(&[enc.key, enc.chain_code].concat()),
                 sig: hex(&[sig.key, sig.chain_code].concat()),
                 master: hex(keys::Master::derive(&[p; 32], &CHAIN, number("alice"), 0).unwrap().bytes()),
-            }),
+            },
         };
         let mut vault = Vault::new();
-        let taken = vault.handle(&Request { method: method::ROOTS_HOLD.into(), name: "alice".into(), text: record.roots_for_the_vault().unwrap(), ..Request::default() });
+        let taken = vault.handle(&Request { method: method::ROOTS_HOLD.into(), name: "alice".into(), text: record.roots_for_the_vault().unwrap().as_str().to_string(), ..Request::default() });
         assert_eq!(taken.error, None);
         (enc, sig, vault)
     }

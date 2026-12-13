@@ -433,8 +433,23 @@ through the browser (`ui/src/cli-login`) therefore hands it, in the SAME
 sealed record as the account's signing key and after the same passkey
 prompt, the account's two ROOT PRIVATE KEYS (`cli-login/terminal-roots.ts`:
 each a private key and a chain code, from the P this passkey makes; the
-page has just checked that the passkey is the account's). The page says so
-before the passkey is asked for.
+page has just checked that the passkey is the account's), and the MASTER
+the account's app keys of the current derivation come from
+(`KeyRoots/APP-KEYS-DESIGN.md`, section 3). The page says so before the
+passkey is asked for.
+
+**The approval is bound to the terminal.** The terminal asks which account
+first and shows a 12-letter code made of its one-time key and that account;
+the page asks for the account and that code, typed, BEFORE the passkey, and
+`cli-login/cli-login-link.ts` `sealForTerminal` (the only sealing the module
+gives out) seals to the key in the link only when the code typed is that
+key's. A link with somebody else's key has another code than the person's
+own terminal shows, and is refused with no passkey prompt. The page shows
+the machine name the link carries as the terminal's own claim, shows
+nothing inside a frame (it is served with `frame-ancestors 'none'`) or when
+another page opened it, and its button is enabled only by its own script.
+The exact bytes are in the design page ("Signing in to the terminal client
+through the browser").
 
 - **In transit**: HPKE (RFC 9180, DHKEM(P-256, HKDF-SHA256), HKDF-SHA256,
   AES-128-GCM, as the record always was), sealed to the terminal's one-time
@@ -456,7 +471,7 @@ before the passkey is asked for.
 
 **What the terminal ends up holding**: on disk, the account's signing
 (active) key under its passphrase, as before, and nothing else. In the
-vault process's memory, while it lives: the two root private keys with
+vault process's memory, while it lives: the master, and the two root private keys with
 their chain codes, which are the account's key in EVERY app on this
 network, present and future, for as long as these roots are the account's.
 Not the owner key, not the passkey's secret, not P.
@@ -477,8 +492,9 @@ built. Signing out of the terminal forgets the roots it holds.
 
 **Tests.** `rust/psibase_vault/tests/roots.rs` (5), `rust/clpsi/src/appkeys.rs`
 (2), `rust/clpsi/src/vaultd.rs` (the roots are in no file of the home), `ui/src/cli-login/terminal-roots.test.ts` (3), and end to end
-`KeyNotes/e2e/key-roots-terminal.mjs` (12 steps: the note sealed in the
-browser read in the terminal, and back).
+`KeyNotes/e2e/key-roots-terminal.mjs` (the terminal told the account, its
+code typed into the page; the note sealed in the browser read in the
+terminal, and back).
 
 **Tests.** `src/key-roots.test.ts` (BIP32 vectors 1 to 4; the properties;
 what it costs; the shared vectors), `src/key-roots-ops.test.ts` (two

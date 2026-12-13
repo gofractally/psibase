@@ -187,6 +187,9 @@ enum Stage {
     Asking { account: String, since: Instant, told: bool },
     /// Account, file, passphrase; and which is typed into.
     KeyFile { fields: [String; 3], focus: usize },
+    /// The browser sign-in: WHICH ACCOUNT, typed here before any link is
+    /// shown. The code this terminal then shows is of that account too.
+    Account { typed: String },
     /// The link and the code are shown; the listener waits for the page.
     Waiting(Box<Handoff>),
     /// The page could not reach this terminal: its text is pasted here.
@@ -328,12 +331,12 @@ impl SignIn {
     /// will be kept under is this terminal's, not the account's, and
     /// nobody is asked for it: the one given beforehand, else one clpsi
     /// makes now and keeps when the key arrives.
-    fn browser(&mut self, _vault: &VaultClient) {
+    fn browser(&mut self, _vault: &VaultClient, account: String) {
         if let Some(passphrase) = self.given.clone() {
-            return self.offer(passphrase, false, false);
+            return self.offer(passphrase, false, false, account);
         }
         match self.kept.fresh() {
-            Ok(Some((passphrase, in_file))) => self.offer(passphrase, true, in_file),
+            Ok(Some((passphrase, in_file))) => self.offer(passphrase, true, in_file, account),
             // A broker process whose terminal lent it none (the channel
             // between them is not the user's alone, so no passphrase
             // crosses it).
@@ -346,12 +349,17 @@ impl SignIn {
 
     /// Makes the one-time key, listens on 127.0.0.1 and shows the link.
     /// Where it cannot listen, the text to paste is the way.
-    fn offer(&mut self, passphrase: String, clpsi_made: bool, in_file: bool) {
+    fn offer(&mut self, passphrase: String, clpsi_made: bool, in_file: bool, account: String) {
+        // This process is about to hold the account's keys in its memory: it writes no core file from here on.
+        if let Err(error) = handoff::no_core_file() {
+            self.message = format!("{error:#}. Nothing was started.");
+            return;
+        }
         let port = std::env::var("CLPSI_SIGNIN_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(0);
         let started = Instant::now();
         let deadline = started + seconds("CLPSI_SIGNIN_TIMEOUT_S", 300);
         // The nonce is made first: the listener checks it.
-        let made = Offer::new(0).and_then(|mut offer| {
+        let made = Offer::new(0, &account).and_then(|mut offer| {
             // For tests only (as `clpsi sign-in --test-key`): a GIVEN
             // one-time key and nonce, so that a response can be made
             // beforehand. Refused unless the test switch is on.
@@ -362,6 +370,9 @@ impl SignIn {
                 }
                 if let Ok(nonce) = std::env::var("CLPSI_SIGNIN_TEST_NONCE") {
                     offer.nonce = handoff::unb64(&nonce)?;
+                }
+                if let Ok(machine) = std::env::var("CLPSI_SIGNIN_TEST_MACHINE") {
+                    offer.machine = handoff::machine_name(machine.as_bytes());
                 }
             }
             let listener = Listener::start(port, &offer.nonce);
@@ -433,9 +444,9 @@ impl SignIn {
     /// or pasted: opened, checked, the key put in the vault, and the node
     /// asked whether it is the account's.
     fn take(&mut self, sealed: &str, verdict: Option<mpsc::Sender<std::result::Result<(String, String), String>>>, vault: &VaultClient) {
-        let (record, passphrase, made) = {
+        let (record, passphrase, made, asked) = {
             let (Stage::Waiting(handoff) | Stage::Paste { handoff, .. }) = &self.stage else { return };
-            (handoff.offer.open(sealed), handoff.passphrase.clone(), handoff.made)
+            (handoff.offer.open(sealed), handoff.passphrase.clone(), handoff.made, handoff.offer.account.clone())
         };
         let refuse = |verdict: &Option<mpsc::Sender<_>>, why: &str| {
             if let Some(verdict) = verdict {
@@ -455,7 +466,7 @@ impl SignIn {
                 return;
             }
         };
-        let checked = handoff::check(&record, &self.chain, now_seconds()).and_then(|_| {
+        let checked = handoff::check(&record, &self.chain, now_seconds(), &asked).and_then(|_| {
             // A key of that name from before is put aside: this one is the account's now.
             if vault.names().unwrap_or_default().iter().any(|name| *name == record.account) {
                 vault.put_aside(&record.account)?;
@@ -479,12 +490,11 @@ impl SignIn {
                 }
                 return Err(error);
             }
-            // The account's key roots, where the page handed them over:
-            // into the vault process's memory, and nowhere else (no file,
-            // no passphrase: they are gone when that process ends).
-            if let Some(roots) = record.roots_for_the_vault() {
-                vault.hold_roots(&record.account, &roots).map_err(|error| anyhow::anyhow!("The account's key was taken in, and its key roots were not ({error:#}). Start the sign-in again."))?;
-            }
+            // The account's key roots, which every record has: into the
+            // vault process's memory, and nowhere else (no file, no
+            // passphrase: they are gone when that process ends).
+            let roots = record.roots_for_the_vault()?;
+            vault.hold_roots(&record.account, roots.as_str()).map_err(|error| anyhow::anyhow!("The account's key was taken in, and its key roots were not ({error:#}). Start the sign-in again."))?;
             Ok(wrote)
         });
         // The one-time key is of no more use, whatever comes: it goes with the stage.
@@ -496,7 +506,7 @@ impl SignIn {
                 if !self.accounts.contains(&record.account) {
                     self.accounts.push(record.account.clone());
                 }
-                self.try_with(Attempt { account: record.account.clone(), key: record.account, imported: true });
+                self.try_with(Attempt { account: record.account.clone(), key: record.account.clone(), imported: true });
             }
             Err(error) => {
                 self.message = format!("{error:#}");
@@ -600,6 +610,20 @@ impl SignIn {
                     self.stage = Stage::Menu;
                 }
             }
+            Stage::Account { typed: text } => match code {
+                "Esc" => self.stage = Stage::Menu,
+                "Enter" => {
+                    let account = text.trim().to_string();
+                    if account.is_empty() || psibase::AccountNumber::from_exact(&account).is_err() {
+                        self.message = "That is not an account's name. Type the account this terminal is to act as, or Esc.".to_string();
+                    } else {
+                        self.message.clear();
+                        self.stage = Stage::Menu;
+                        self.browser(vault, account);
+                    }
+                }
+                _ => typed(text),
+            },
             Stage::Waiting(handoff) => match code {
                 "Esc" => {
                     self.message = "The sign-in was cancelled.".to_string();
@@ -647,7 +671,9 @@ impl SignIn {
                     "Enter" => {
                         self.message.clear();
                         if self.selected == 0 {
-                            self.browser(vault);
+                            // Which account, first: the code that binds the browser's approval to this
+                            // terminal is of the account too. (Signing in again after a replaced key: the same one.)
+                            self.stage = Stage::Account { typed: if self.again { self.user.clone() } else { String::new() } };
                         } else if self.selected == entries.len() - 1 {
                             self.stage = Stage::KeyFile { fields: Default::default(), focus: 0 };
                         } else {
@@ -711,6 +737,7 @@ impl SignIn {
             Stage::Menu => "↑↓ and Enter: choose   Esc back",
             Stage::Passphrase { .. } => "Enter: unlock and sign in   Esc back",
             Stage::KeyFile { .. } => "Tab next field   Enter next, and on the last: sign in   Esc back",
+            Stage::Account { .. } => "Enter: show the link and the code   Esc back",
             Stage::Waiting(_) => "waiting for your browser…   Esc cancels",
             Stage::Paste { .. } => "Enter: sign in with the pasted response   Esc cancels",
             Stage::Working(_) => "asking the network…",
@@ -760,14 +787,15 @@ impl SignIn {
                     line(y, format!("  {}", piece.iter().collect::<String>()), 14, 0);
                     y += 1;
                 }
-                line(y + 1, format!("Your browser will sign this terminal in. If it asks for a code, type:  {}", handoff.offer.code()), 0, term::style::BOLD);
+                line(y + 1, format!("The page asks for this terminal's code for {}. Type it there:  {}", handoff.offer.account, handoff.offer.code()), 0, term::style::BOLD);
+                line(y + 2, format!("(This terminal tells the page it is on \"{}\". A page that takes another code is not this sign-in's.)", handoff.offer.machine), 9, 0);
                 let left = handoff.deadline.saturating_duration_since(Instant::now()).as_secs();
-                line(y + 3, format!("Waiting for your browser…   {}:{:02} left", left / 60, left % 60), 9, 0);
+                line(y + 4, format!("Waiting for your browser…   {}:{:02} left", left / 60, left % 60), 9, 0);
                 if handoff.started.elapsed() >= seconds("CLPSI_SIGNIN_PASTE_AFTER_S", 20) {
-                    line(y + 4, "p   the browser is on another computer, or this did not work: paste the response".to_string(), 9, 0);
+                    line(y + 5, "p   the browser is on another computer, or this did not work: paste the response".to_string(), 9, 0);
                 }
-                line(y + 5, "On a remote shell, a key file works meanwhile: Esc, then \"I have a key file\".".to_string(), 9, 0);
-                y += 6;
+                line(y + 6, "On a remote shell, a key file works meanwhile: Esc, then \"I have a key file\".".to_string(), 9, 0);
+                y += 7;
                 if handoff.made && handoff.in_file {
                     // Where the passphrase clpsi makes will rest: said, plainly.
                     y += 1;
@@ -779,9 +807,9 @@ impl SignIn {
             }
             Stage::Paste { handoff, typed } => {
                 line(y, "Paste the response".to_string(), 0, term::style::BOLD);
-                line(y + 2, format!("Where the sign-in page could not reach this terminal it shows a text, after you typed your account's name"), 0, 0);
-                line(y + 3, format!("and the code {} there. Paste that text here.", handoff.offer.code()), 0, 0);
-                line(y + 5, "That text is this account's signing key, sealed for this terminal. Paste it only here.".to_string(), 11, 0);
+                line(y + 2, format!("Where the sign-in page could not reach this terminal it shows a text, after you typed {} and this", handoff.offer.account), 0, 0);
+                line(y + 3, format!("terminal's code {} there. Paste that text here.", handoff.offer.code()), 0, 0);
+                line(y + 5, "That text is this account's signing key and what reads everything sealed to it, sealed for this terminal. Paste it only here.".to_string(), 11, 0);
                 line(y + 6, "Anybody who asks you to send it to them is trying to take the account.".to_string(), 11, 0);
                 line(y + 7, "If a website, a message or a person gave you the link or the code, stop:".to_string(), 11, 0);
                 line(y + 8, "only a terminal you started yourself shows them.".to_string(), 11, 0);
@@ -794,6 +822,15 @@ impl SignIn {
                 cursor = Some((12 + shown.chars().count() as u16, y + 10));
                 line(y + 10, format!("Response  {shown}"), 0, 0);
                 y += 11;
+            }
+            Stage::Account { typed } => {
+                line(y, "Sign in with your browser   (accounts made with a passkey)".to_string(), 0, term::style::BOLD);
+                line(y + 2, "Which account is this terminal to act as?".to_string(), 0, 0);
+                cursor = Some((2 + 9 + typed.chars().count() as u16, y + 4));
+                line(y + 4, format!("Account  {typed}"), 0, term::style::BOLD);
+                line(y + 6, "The link and a code are shown next. The code is this terminal's, for this account: the page in".to_string(), 9, 0);
+                line(y + 7, "your browser hands nothing over until you type it there.".to_string(), 9, 0);
+                y += 8;
             }
             Stage::Passphrase { account, typed } => {
                 line(y, format!("The passphrase of the key `{account}` in this terminal's vault:"), 0, 0);

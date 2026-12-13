@@ -170,14 +170,22 @@ or a private key out. EXPORT IS ALWAYS MASTER-LEVEL MATERIAL: nothing exports on
 THE EXPORT RULE (the review, 2026-12-13): WITH M HANDED TO THE TERMINAL, NO OPERATION RETURNS M, AN
 EXTENSION, A CHILD PRIVATE KEY OR THE FIRST-CONTACT SECRET. A child's private key with the public `Account` row
 gives the whole first-contact root (section 5), so the terminal's vault answers decapsulations and public keys
-and nothing else of them. IT HOLDS BY A TEST, not by absence
-(`rust/clpsi/src/vaultd.rs` `no_operation_of_the_vault_process_answers_a_root_or_a_childs_private_key`): with
-the two roots AND M held, EVERY operation of the vault process is asked, with every kind of key an app can
-name, and no answer holds a root's private key, the app's key under a root, M, the app's extension, its plain
-or extended private key, a child's private key, the first-contact private key, or the app's child of it. The
-module's own test does the same over every member of every reply
-(`rust/psibase_vault/tests/roots.rs`
-`the_master_opens_what_is_sealed_to_an_apps_own_keys_and_to_first_contact_and_is_never_answered`).
+and nothing else of them. WHAT HOLDS IT is first the construction: the answer types of the module carry
+public keys, shared secrets and signatures and have no member for a private key, and the vault process has ONE
+table of its operations (`vaultd.rs` `OPS`) which its dispatcher refuses everything outside of. WHAT THE TESTS
+ADD is the paths a fault could still carry a secret along, each seen failing with such a fault planted and the
+interface unchanged (`rust/clpsi/src/vaultd.rs`
+`no_answer_of_the_vault_process_carries_a_private_key_of_the_roots_or_of_the_master`; the module's
+`rust/psibase_vault/tests/roots.rs`): every operation OF THAT TABLE is asked (the test fails when an operation
+is in the table and not asked), with every kind of key an app can name, and every answer AND EVERY REFUSAL'S
+TEXT is searched for the named secrets (a root's private key, the app's key under a root, M, the app's
+extension, its plain or extended private key, a child's private key, the first-contact private key, the app's
+child of it). Faults caught: an error that formats what it was handed; `hold_roots` echoing its record; a
+refusal repeating the request; `has_roots` or `roots-held` carrying M; `app_pub` answering the private key or
+the extension in place of the public key (caught by comparing with the right public key); `app-sign` answering
+the key; a refusal naming the first-contact key; `hold_roots` writing a file in the home. What they do NOT
+show: that no log line, no panic text and no memory image holds a secret (the core-file limit is set to 0 by
+the vault process and the sign-in, held by a test; a debugger or root is not stopped).
 
 **M HANDED TO THE TERMINAL, BUILT** (decided by the coordinator, changeable; the owner may choose P instead):
 - THE PAYLOAD, one place each side. The sealed sign-in record's `roots` has a third member, `master`: M's 32
@@ -203,12 +211,36 @@ module's own test does the same over every member of every reply
   `V_S = K(V, 4, service)` with V = P, its sub-seeds and the settings key `K(V_S, 6, service)` come from it
   (`Vault/ui/src/derive.ts`), and M = `K(P, 10, generation)` is one one-way step from P that leads to none of
   them. So the consent sentence's last clause is true of both.
-- THE CONSENT SENTENCE on the browser's page (`cli-login/page.ts`), as built: "A program on this computer will
-  be able to act as <account> until you replace the account's signing key. It will also be able to read
+- THE CONSENT SENTENCE on the browser's page (`cli-login/page.ts`), as built: "The terminal whose code you type
+  will be able to act as <account> until you replace the account's signing key. It will also be able to read
   everything sealed to <account> on this network, in every app, including apps you have not opened yet: what
   was sealed before today and what is sealed later. Replacing the signing key does not take that back. There
   is no way yet to take this back. It does not get your wallets or your apps' settings."
-- OPEN: HOW READING IS TAKEN BACK. A new passkey makes a new P, so a new M and new published keys; what was
+- THE APPROVAL IS BOUND TO THE TERMINAL (the review's blocker, 2026-12-13; BUILT). Before, the record was
+  sealed to whatever key the link carried and nothing was compared before the passkey: a look-alike link, or a
+  local program that put its own key in the link, received M. Now: the terminal asks WHICH ACCOUNT first, and
+  shows a code made of ITS one-time key, the nonce, the port, the name its machine gives itself and that
+  account (SHA-256 under the label `psibase cli-login v2`, 12 letters of a 31-letter alphabet without
+  look-alikes, 59.45 bits, `XXXX-XXXX-XXXX`; the exact bytes and the vector are in the design page, "Signing in
+  to the terminal client through the browser"). The page asks for the account and for THAT CODE, TYPED, before
+  the passkey, computes the code of the key in its own link, and one function (`sealForTerminal`) seals, to
+  that key only, and only when the two are equal. The page shows the machine's name as the terminal's own
+  claim. The terminal takes no record for another account than the one it asked for. The page is served with
+  `frame-ancestors 'none'` and itself shows nothing in a frame or when another page opened it; its button is
+  enabled only by its own script. The link and the record are VERSION 2; a page and a clpsi of different
+  versions say so in words. Tests, each seen failing with the fault planted: a link with another key and the
+  terminal's own code typed is refused (unit: the sealing without the comparison; the code leaving out the key,
+  or the account; in a browser: the page and the sealing comparing no code, where the walk sees a passkey
+  prompt and a delivery that must not happen); a record for another account taken by the terminal; the page
+  ignoring its opener. WHAT IT DOES NOT STOP: a person who types a code that a person or a web page GAVE them
+  (the code is not a secret between the person and their terminal; whoever made a link knows its code); and a
+  same-user program that reads the terminal's memory.
+- clpsi's OWN COPIES of the signing key and of M are overwritten when the record is done with (`handoff.rs`
+  `Record`'s drop, `Wiped`), and the sign-in and `vault serve` set the core-file limit to 0 first
+  (`handoff::no_core_file`). This narrows what a later memory image holds; it is not a guarantee about copies
+  the allocator, serde or the terminal made on the way.
+- OPEN: HOW READING IS TAKEN BACK. ONLY A NEW MASTER REVOKES: signing out of the terminal, replacing the
+  signing key and stopping the vault process take nothing back from somebody who copied M. A new passkey makes a new P, so a new M and new published keys; what was
   sealed to the old keys stays readable by whoever holds the old M, and what moves to the new keys, when, and
   what the account's contacts see (every key "changed") is not designed. Generation (question 7) is the other
   lever and is as unspecified. Until one is built and walked the page says there is no way.
@@ -293,7 +325,7 @@ C. NO PASSWORD YET, on a new home: the first `set_password` wins, and any progra
    and every sealed box; the key files stay) is the way back. That is denial, not reading.
 D. WHEN THE PROCESS ENDS (a restart of the machine, `clpsi vault stop`) the sealed boxes are gone with it, as
    the roots were before; the next sign-in through the browser brings them again.
-E. THE SIGNING KEY AT REST is unchanged (the owner's question, section 10): its file is still under a
+E. THE SIGNING KEY AT REST is unchanged (the owner's question 11, section 12): its file is still under a
    passphrase clpsi made and keeps in the Keychain or in a file. The lock is one more gate in front of
    `unlock`, `sign` and `export`; the two secrets are not folded into one here.
 F. UNATTENDED MACHINES (nobody to type a password) have no way to unlock. OPEN, the owner's.
@@ -1866,6 +1898,16 @@ THE OWNER'S QUESTIONS (the review's nine, being put to him by the coordinator):
 8. May a person remove an app's published key?
 9. Two passkeys on one account: accept for now, or bridge first?
 10. RULED 2026-12-13: yes, and invite acceptance too (section 6B).
+11. OPEN (the review, 2026-12-13): THE TERMINAL'S SIGNING KEY AT REST. A terminal keeps the account's active
+    key in a file under a passphrase (`rust/clpsi/src/signin.rs`, the vault's key files), and where there is no
+    keychain the passphrase clpsi made is kept beside it. That is a key guarded by a password, against the rule
+    that keys derive from the passkey and none sits under a per-device secret. The alternatives: the signing key
+    in the vault process's memory only, as the roots are (then every restart of that process is a sign-in
+    through the browser); or the terminal's own key approved by the browser, once accounts hold several keys.
+    Not built either way; his to rule.
+12. RULED 2026-12-13 (the decap oracle: any same-user program reaching `vault.sock` could have every app's
+    boxes opened silently): "socket gate locked except for the login handoff used for importing keys to the
+    vault". Section 3A.
 
 Also for his eyes, outside this change: a terminal keeps the account's ACTIVE key in a file under a passphrase,
 as on head. After this change it is the only thing of the account on a terminal's disk, and it is a key at rest

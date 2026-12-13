@@ -1,5 +1,5 @@
 // The address a terminal client's link names
-// (`https://supervisor.<root>/cli-login.html#v=1&k=…&p=…&n=…`, see "Signing
+// (`https://supervisor.<root>/cli-login.html#v=2&k=…&p=…&n=…&m=…`, see "Signing
 // in to the terminal client through the browser" in
 // doc/src/specifications/app-architecture/client-plugins.md).
 //

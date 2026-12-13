@@ -91,7 +91,7 @@ try {
     try {
         await step(`${bob} signs a TERMINAL in through the browser: clpsi's own sign-in screen, the Vault's page in the browser, the passkey asked anew`, async () => {
             const linkFile = path.join(home, "link.txt");
-            const child = spawn(CLPSI, [...node, "open", "--headless", "--size", "120x30", "--keys", "until:Create_an_account Enter until:Sign_in_with_your_browser Enter until:If_it_asks_for_a_code dump wait:15000 dump wait:15000 dump wait:15000 dump wait:90000"], {
+            const child = spawn(CLPSI, [...node, "open", "--headless", "--size", "120x30", "--keys", `until:Create_an_account Enter until:Sign_in_with_your_browser Enter until:Which_account text:${bob} Enter until:Type_it_there dump wait:15000 dump wait:15000 dump wait:15000 dump wait:90000`], {
                 env: { ...env, CLPSI_SIGNIN_LINK_FILE: linkFile },
                 stdio: ["ignore", "pipe", "pipe"],
             });
@@ -99,7 +99,10 @@ try {
             child.stdout.on("data", (d) => (screens += d));
             child.stderr.on("data", (d) => (screens += d));
             try {
-                const link = await until("the terminal's link", () => (fs.existsSync(linkFile) && fs.readFileSync(linkFile, "utf8").split("\n").length >= 2 ? fs.readFileSync(linkFile, "utf8").split("\n")[0] : undefined), 60000);
+                // The terminal was told the account, and shows its link and, under it, ITS code for that account
+                // (the same two lines it writes for whoever cannot read the screen).
+                const [link, code] = await until("the terminal's link and code", () => (fs.existsSync(linkFile) && fs.readFileSync(linkFile, "utf8").split("\n").length >= 3 ? fs.readFileSync(linkFile, "utf8").split("\n") : undefined), 60000);
+                if (!/^[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}$/.test(code)) throw new Error(`the terminal's code: ${code}`);
                 // (The scratch chain is plain http; the terminal writes the link for a network's https.)
                 const page = D.page;
                 await page.goto("about:blank");
@@ -107,6 +110,8 @@ try {
                 await page.waitForURL((u) => u.host === `vault.${HOST}:${PORT}` && u.pathname === "/cli-login.html", { timeout: 30000 });
                 await page.waitForSelector("#cl-name:not([hidden])", { timeout: 30000 });
                 await page.fill("#cl-name", bob);
+                // The page asks for the terminal's code BEFORE the passkey, and seals only to the key whose code it is.
+                await page.fill("#cl-code", code);
                 const what = ((await page.textContent("#cl-what")) ?? "").replace(/\s+/g, " ");
                 if (!what.includes(`act as ${bob}`) || !what.includes(`read everything sealed to ${bob} on this network, in every app, including apps you have not opened yet`) || !what.includes("There is no way yet to take this back.")) throw new Error(`the page says: ${what}`);
                 // Approved with the passkey (and, for a passkey that carries no secret of its own, the password the

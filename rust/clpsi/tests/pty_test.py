@@ -855,14 +855,16 @@ def p8_the_link_at_once(bob, broker, transcripts):
         terminal.send(b'\r')
         terminal.until(lambda s: 'I have a key file' in s.text() and '▸ Sign in with your browser' in s.text(), 'clpsi\'s sign-in screen, the browser first')
         terminal.send(b'\r')
-        # Nothing is typed between that Enter and the link.
-        text = terminal.until(lambda s: '/cli-login.html#v=1&k=' in s.text() and 'If it asks for a code, type:' in s.text() and 'in a file only you can read' in s.text()
+        # The account is said first (the code is of the account too); nothing else is typed before the link.
+        terminal.until(lambda s: 'Which account is this terminal to act as?' in s.text(), 'the terminal asks which account')
+        terminal.send(b'bob\r')
+        text = terminal.until(lambda s: '/cli-login.html#v=2&k=' in s.text() and 'Type it there:' in s.text() and 'in a file only you can read' in s.text()
                               and 'Waiting for your browser' in s.text(), 'the link, the code and the countdown, at once')
         check('A passphrase to keep it under' not in text and 'If a website, a message or a person gave you a link or a code, stop' in text,
-              'choosing the browser shows the link at once: no passphrase is asked for; the warning about links and codes is on the screen')
+              'after the account is said the link is shown at once: no passphrase is asked for; the warning about links and codes is on the screen')
         link, code = open(link_file).read().split('\n')[:2]
-        public_key, port, nonce = page.parse_link(link)
-        check(code in text and page.code_of(public_key, nonce, port) == code, 'the code on the screen is the link\'s checksum')
+        public_key, port, nonce, machine = page.parse_link(link)
+        check(code in text and page.code_of(public_key, nonce, port, machine, 'bob') == code, 'the code on the screen is the link\'s, for bob')
         status, answer = page.post(port, page.seal_record(public_key, nonce, chain, 'bob', 'p256', key, int(time.time()) + 300), nonce)
         check(status == 200 and 'signed in as bob' in answer, 'the page delivers bob\'s key: its tab is told he is signed in')
         # The session that follows is bob's, in the same terminal.
@@ -957,7 +959,8 @@ def p10_a_browser_is_each_terminals_own(bob, broker, transcripts):
         check(wait_exit(before, WAIT), 'the broker process of the phase before is ended')
     started = broker.started()
     at_menu = lambda s: 'I have a key file' in s.text() and '▸ Sign in with your browser' in s.text()
-    at_link = lambda s: '/cli-login.html#v=1&k=' in s.text() and 'Waiting for your browser' in s.text()
+    at_link = lambda s: '/cli-login.html#v=2&k=' in s.text() and 'Waiting for your browser' in s.text()
+    at_account = lambda s: 'Which account is this terminal to act as?' in s.text()
     key_of = lambda link: link.split('k=', 1)[1][:16]
     quiet = Terminal(bob)
     landing(quiet)
@@ -970,6 +973,8 @@ def p10_a_browser_is_each_terminals_own(bob, broker, transcripts):
     quiet.send(b's')
     quiet.until(at_menu, 'clpsi\'s sign-in screen on the terminal with --no-browser')
     quiet.send(b'\r')
+    quiet.until(at_account, 'which account, on the terminal with --no-browser')
+    quiet.send(b'bob\r')
     quiet.until(at_link, 'the link, on the terminal with --no-browser')
     time.sleep(2)
     check(said() == [], 'the terminal with --no-browser: the link is on its screen and no browser is opened')
@@ -977,17 +982,21 @@ def p10_a_browser_is_each_terminals_own(bob, broker, transcripts):
     loud.send(b's')
     loud.until(at_menu, 'clpsi\'s sign-in screen on the terminal without --no-browser')
     loud.send(b'\r')
+    loud.until(at_account, 'which account, on the terminal without --no-browser')
+    loud.send(b'bob\r')
     text = loud.until(at_link, 'the link, on the terminal without --no-browser')
     end = time.time() + WAIT
     while said() == [] and time.time() < end:
         time.sleep(0.2)
     links = said()
-    check(len(links) == 1 and '/cli-login.html#v=1&k=' in links[0] and key_of(links[0]) in text and key_of(links[0]) not in quiet.screen.text(),
+    check(len(links) == 1 and '/cli-login.html#v=2&k=' in links[0] and key_of(links[0]) in text and key_of(links[0]) not in quiet.screen.text(),
           'the terminal without it, attached to the SAME process: its own link is handed to the opener, once (%d), and it is not the other terminal\'s link' % len(links))
     # The first again, after the second: its own word still holds.
     quiet.send(b'\x1b')
     quiet.until(lambda s: at_menu(s) and 'The sign-in was cancelled' in s.text(), 'the sign-in cancelled on the terminal with --no-browser')
     quiet.send(b'\r')
+    quiet.until(at_account, 'which account, again')
+    quiet.send(b'bob\r')
     quiet.until(at_link, 'a new link on the terminal with --no-browser')
     time.sleep(2)
     check(said() == links and broker.pid() == pid,

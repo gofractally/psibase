@@ -341,8 +341,8 @@ const withPassword = async (p, password, over) => {
         await p.page.waitForTimeout(300);
     }
 };
-/** The terminal client's listener in its test mode (it asks no node): the link, and what arrived. */
-const terminal = async (chain) => {
+/** The terminal client's listener in its test mode (it asks no node), told the account it is for: the link, its code, and what arrived. */
+const terminal = async (chain, account) => {
     const keyFile = path.join(work, "onetime.pem");
     if (!fs.existsSync(keyFile)) {
         const ec = execFileSync("openssl", ["ecparam", "-name", "prime256v1", "-genkey", "-noout"]);
@@ -356,7 +356,7 @@ const terminal = async (chain) => {
             s.close(() => resolve(port));
         });
     });
-    const child = spawn(clpsi, ["sign-in", "--test-key", keyFile, "--port", String(port), "--chain", chain, "--root", root, "--json"], {
+    const child = spawn(clpsi, ["sign-in", "--test-key", keyFile, "--account", account, "--port", String(port), "--chain", chain, "--root", root, "--json"], {
         env: { ...process.env, CLPSI_TEST_SIGN_IN: "1", CLPSI_SIGNIN_TIMEOUT_S: "120" },
         stdio: ["ignore", "pipe", "pipe"],
     });
@@ -381,12 +381,14 @@ const terminal = async (chain) => {
 };
 /** Hands the account's key to a terminal from the vault's page; what the listener says arrived, and its tab. */
 const handOver = async (p, name, password) => {
-    const t = await terminal(await chainId(p));
+    const t = await terminal(await chainId(p), name);
     try {
         await p.page.goto("about:blank");
         await p.page.goto(t.link);
         await p.page.waitForSelector("#view-start:not([hidden])", { timeout: T });
         await p.page.fill("#cl-name", name);
+        // (The terminal's code, typed before the passkey is asked for.)
+        await p.page.fill("#cl-code", t.code);
         const opened = p.context.waitForEvent("page", { timeout: 90000 });
         await p.page.click("#cl-approve");
         await withPassword(p, password, async () => (await visible(p.page, "#view-send:not([hidden])")) || (await visible(p.page, "#notice:not([hidden])")));

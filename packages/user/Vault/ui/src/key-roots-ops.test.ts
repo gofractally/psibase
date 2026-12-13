@@ -286,6 +286,9 @@ describe("NEVER A PRIVATE KEY", () => {
         // The functions that make private keys are used in session.ts (none of them is exported from it), and in the
         // ONE place a root is written out: the record that signs a terminal in (cli-login/terminal-roots.ts), sealed
         // to that terminal's one-time key after the passkey's prompt. No key-store operation reaches that file.
+        // (WHAT THIS IS: a check of the SOURCE'S TEXT, which files name these functions. It catches one fault, a new
+        // file that starts to make a private key, and catches it only by the function's name. It says nothing about
+        // what an answer carries: that is held by the tests that ask the operations.)
         const all = readdirSync(new URL("./", import.meta.url), { recursive: true }) as string[];
         const users = all.filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts") && f !== "key-roots.ts").filter((f) => /\b(rootPrivate|appPrivate|ckdPriv)\b/.test(readFileSync(new URL(`./${f}`, import.meta.url), "utf8")));
         // (ask.ts: the ask key's private half, made and wiped inside it; it stores nothing and talks to nobody.)

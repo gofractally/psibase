@@ -36,6 +36,8 @@ ring = "0.17"
 p256 = { version = "0.13", features = ["ecdh", "pkcs8", "pem"] }
 rpassword = "7.2"
 sha2 = "0.10"
+# The machine's name for the sign-in link, and no core file of a process that holds keys (src/handoff.rs).
+libc = "0.2"
 chrono = "0.4"
 psibase-rust-workspace-hack.workspace = true
 

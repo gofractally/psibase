@@ -189,10 +189,17 @@ fn one_item_that_is_not_allowed_refuses_the_whole_request() {
     assert!(vault.handle(&Request { bytes: vec![1, 2, 3], ..request(method::APP_DECAP) }).error.unwrap().starts_with(fault::BAD));
 }
 
+/// What a reply could carry that it must not, with the roots and the master held, over every method the
+/// module has. FAULTS THIS CATCHES (each was planted, seen to fail here, and taken out again): `roots-hold`
+/// answering the private roots instead of the public ones; `roots-held` (or any method that answers only a
+/// flag) carrying the held master in its bytes; `app-sign` answering the app's private key in place of a
+/// signature. It does NOT show that no method exists for giving a root out: that is read in `Vault::handle`,
+/// whose methods are the list in `method`.
 #[test]
 fn no_answer_of_the_vault_holds_a_root_or_an_apps_private_key_and_none_is_a_file() {
     let (enc, sig, text) = roots(1);
-    let never = secrets(&enc, &sig);
+    let mut never = secrets(&enc, &sig);
+    never.extend(master_secrets(1));
     let mut vault = Vault::new();
     let taken = held(&mut vault, &text);
     let (eph, _) = a_box(&enc, NOTES, b"note/1", b"x", 5);
@@ -215,10 +222,8 @@ fn no_answer_of_the_vault_holds_a_root_or_an_apps_private_key_and_none_is_a_file
         with(method::SPKI, "", "", vec![]),
         with(method::SIGN, "", "", vec![9; 32]),
         with(method::UNLOCKED, "", "", vec![]),
-        with("roots-export", "correct horse", "", vec![]),
-        with("roots-seal", "correct horse", &text, vec![]),
-        with("roots-rewrap", "correct horse", "another", vec![]),
-        with("app-private", "correct horse", "", asked(NOTES, eph, b"note/1")),
+        // (What is not a method: refused, and the refusal does not repeat the roots it was given as text.)
+        with("no-such-method", "correct horse", &text, asked(NOTES, eph, b"note/1")),
     ];
     let mut replies = vec![taken.clone()];
     for request in &every {
@@ -235,9 +240,6 @@ fn no_answer_of_the_vault_holds_a_root_or_an_apps_private_key_and_none_is_a_file
         let reply = &replies[index + 1];
         if request.method != method::SEAL {
             assert!(reply.file.is_empty(), "{} answered a file", request.method);
-        }
-        if ["roots-export", "roots-seal", "roots-rewrap", "app-private"].contains(&request.method.as_str()) {
-            assert!(reply.error.is_some(), "{}", request.method);
         }
     }
 }
@@ -264,6 +266,13 @@ fn what_is_not_key_roots_is_not_taken_in() {
         let reply = held(&mut vault, &bad);
         assert!(reply.error.is_some() && reply.bytes.is_empty(), "{bad}");
         assert!(!vault.handle(&request(method::ROOTS_HELD)).flag, "{bad}");
+        // THE REFUSAL DOES NOT REPEAT WHAT IT REFUSED: most of these texts hold the real roots and the real
+        // master whole. Catches (planted and seen to fail here): an error of `Roots::handed` that formats
+        // the text it was given.
+        let (enc, sig, _) = roots(1);
+        for secret in secrets(&enc, &sig).iter().chain(&master_secrets(1)[..1]) {
+            assert!(!holds(&reply, secret), "the refusal of {bad:?} repeats a key");
+        }
     }
 }
 
@@ -360,8 +369,10 @@ fn the_master_opens_what_is_sealed_to_an_apps_own_keys_and_to_first_contact_and_
     // A vault that was handed nothing answers none of it.
     let reply = Vault::new().handle(&Request { bytes: psio::to_pssz(&named(NOTES, key::PLAIN, "enc")), ..request(method::APP_PUB) });
     assert!(reply.error.as_deref().is_some_and(|error| error.starts_with(fault::NOT_HELD)));
-    // NOTHING THAT WAS ANSWERED, in any member of any reply, is the master, an extension, or a private key.
-    assert!(replies.len() > 40);
+    // NOTHING THAT WAS ANSWERED, in any member of any reply (the refusals' texts among them), is the master, an
+    // extension, or a private key. Catches (planted and seen to fail at this search): a refusal of `app-decap`
+    // that names the first-contact private key. (`app-pub` answering a plain key's private half, or an app's
+    // extension in place of its extended public key, fails earlier, at the equality with the public key.)
     let mut never = master_secrets(1);
     never.extend(secrets(&enc, &sig));
     for (n, reply) in replies.iter().enumerate() {

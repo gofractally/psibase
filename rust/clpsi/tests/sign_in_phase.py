@@ -58,8 +58,9 @@ def c10_browser_sign_in(t, alice):
                                       capture_output=True, text=True).stdout)
     link_file = dora.home + '/link.txt'
     delay = os.environ.get('CLPSI_C10_DUMP_DELAY_MS')
-    to_screen = ('until:Create_an_account Enter until:Sign_in_with_your_browser Enter until:If_it_asks_for_a_code '
-                 + ('wait:%s ' % delay if delay else '') + 'dump ')
+    # (The account is said in the terminal before any link is shown: the code is of the account too.)
+    to_screen = ('until:Create_an_account Enter until:Sign_in_with_your_browser Enter until:Which_account text:%s Enter '
+                 'until:Type_it_there ' % name + ('wait:%s ' % delay if delay else '') + 'dump ')
 
     def run(keys, act, to=to_screen, **env):
         """clpsi headless at the waiting screen; `act(link, code)` plays the page meanwhile.
@@ -108,13 +109,13 @@ def c10_browser_sign_in(t, alice):
         result = subprocess.CompletedProcess(process.args, process.returncode, ''.join(lines), errors[0] if errors else '')
         return result, (got[0] if got else None)
 
-    def sealed_for(link, account=name, key=None, chain_id=None, expires=300):
-        public_key, port, nonce = page.parse_link(link)
-        return port, nonce, page.seal_record(public_key, nonce, chain_id or chain, account, 'secp256k1', key or wif, int(time.time()) + expires)
+    def sealed_for(link, account=name, key=None, chain_id=None, expires=300, **record):
+        public_key, port, nonce, _ = page.parse_link(link)
+        return port, nonce, page.seal_record(public_key, nonce, chain_id or chain, account, 'secp256k1', key or wif, int(time.time()) + expires, **record)
 
     def post(link, code, **how):
-        public_key, port, nonce = page.parse_link(link)
-        code_ok = page.code_of(public_key, nonce, port) == code
+        public_key, port, nonce, machine = page.parse_link(link)
+        code_ok = page.code_of(public_key, nonce, port, machine, name) == code
         port, nonce, sealed = sealed_for(link, **how)
         status, text = page.post(port, sealed, nonce)
         return code_ok, status, text, port, sealed, nonce
@@ -125,21 +126,29 @@ def c10_browser_sign_in(t, alice):
         except (urllib.error.URLError, OSError):
             return True
 
-    # 1. The loopback delivery: no code is ever typed anywhere.
+    # 1. The loopback delivery. (The person types the terminal's code into the page before the passkey:
+    # the stand-in page works the same code out from the link and the account, `code_ok`.)
     result, (code_ok, status, text, port, sealed, nonce) = run('wait:30000', post)
     waiting = result.stdout.split('----\n')[0]
     show('S1. the sign-in screen while it waits for the browser', waiting)
     check('Paste it HERE, in this terminal, and nowhere else: not in a chat, not in a form, not to a person.' in waiting
-          and waiting.index('nowhere else') < waiting.index('/cli-login.html#v=1&k='),
+          and waiting.index('nowhere else') < waiting.index('/cli-login.html#v=2&k='),
           'the screen says where a pasted text belongs BEFORE it shows the link')
-    check('Your browser will sign this terminal in. If it asks for a code, type:' in waiting and ' left' in waiting
+    check("The page asks for this terminal's code for %s. Type it there:" % name in waiting and ' left' in waiting
+          and 'This terminal tells the page it is on' in waiting
           and 'accounts made with a passkey' in waiting and 'paste the response' not in waiting,
           'the link, the code, the countdown; the paste is not offered up front')
-    check(code_ok, 'the code on the screen is the checksum the page computes from the link (key, nonce, port)')
+    check(code_ok, 'the code on the screen is the one the page computes from the link (key, nonce, port, machine) and the account')
+    link_now = open(link_file).read().split('\n')
+    key_now, nonce_now, port_now, machine_now = page.parse_link(link_now[0])[0], page.parse_link(link_now[0])[2], page.parse_link(link_now[0])[1], page.parse_link(link_now[0])[3]
+    other_key = page.encode(page.mul(int('33' * 32, 16), page.G))
+    check(page.code_of(other_key, nonce_now, port_now, machine_now, name) != link_now[1]
+          and page.code_of(key_now, nonce_now, port_now, machine_now, 'alice') != link_now[1],
+          'a link with another key, or the same link for another account, has another code than this terminal shows')
     check(status == 200 and 'signed in as %s on psibase.localhost. You can close this tab.' % name in text and '<script' not in text,
           'the page\'s POST to 127.0.0.1 is answered: signed in as dora, named from the record that was unsealed')
     check('signed in as ' + name in result.stderr and name + ' on' in dora.clpsi('whoami') and name in dora.clpsi('key', 'list').split(),
-          'the terminal is signed in as dora at once, her key in its vault: no code was involved')
+          'the terminal is signed in as dora at once, her key in its vault')
     check(refused(port, sealed, nonce), 'a second request after the first: nobody listens any more')
     receipt = dora.call('tokens', 'send', {'token': 1, 'to': 'alice', 'amount': '1', 'memo': 'from the browser', 'require_ack': False})
     check(len(receipt['transaction']) == 64, 'and a transaction signed with the handed-off secp256k1 key is applied')
@@ -161,6 +170,15 @@ def c10_browser_sign_in(t, alice):
     timed_out = result.stdout.split('----\n')[1]
     check('No browser reached this terminal in time' in timed_out and 'Paste the response' in timed_out,
           'nothing came in time: said so, and the paste is offered')
+    # A record for another account than the one the terminal was told; a record with no key roots; a record of another version.
+    result, got = run('until:started_for dump', lambda link, code: post(link, code, account='alice'))
+    check('Not signed in' in got[2] and 'is for the account alice, and this sign-in was started for ' + name in ' '.join(result.stdout.split()),
+          'a record for another account than the one this terminal showed its code for: refused, said so')
+    result, got = run('until:not_a_sign-in_record dump', lambda link, code: post(link, code, roots=None))
+    check('Not signed in' in got[2], 'a record with the signing key alone (no key roots): no sign-in record, nothing is taken in')
+    result, got = run('until:different_versions dump', lambda link, code: post(link, code, v=1))
+    check('Not signed in' in got[2] and 'Update the older one' in ' '.join(result.stdout.split()),
+          'a record of another version: the terminal says the page and clpsi are of different versions')
     check('nobody' in dora.clpsi('whoami'), 'none of these signed anything in')
 
     # 3. No POST: the paste, after the code. (The one-time key is fixed for
@@ -175,20 +193,20 @@ def c10_browser_sign_in(t, alice):
     seen = {}
 
     def keep(link, code):
-        key, port, nonce = page.parse_link(link)
-        seen.update(port=port, code=code, computed=page.code_of(key, nonce, port))
+        key, port, nonce, machine = page.parse_link(link)
+        seen.update(port=port, code=code, computed=page.code_of(key, nonce, port, machine, name))
     result, _ = run('wait:1200 dump p until:Paste_the_response dump text:' + pasted + ' Enter wait:30000', keep, **fixed)
     parts = result.stdout.split('----\n')
     show('S2. the paste, offered after a while', parts[1])
     show('S3. the paste screen', parts[2])
     check('p   the browser is on another computer, or this did not work: paste the response' in parts[1],
           'after a while the waiting screen offers the paste')
-    check('That text is this account\'s signing key, sealed for this terminal. Paste it only here.' in parts[2]
+    check('That text is this account\'s signing key and what reads everything sealed to it, sealed for this terminal. Paste it only here.' in ' '.join(parts[2].split())
           and 'Anybody who asks you to send it to them is trying to take the account.' in parts[2] and seen['code'] in parts[2]
           and 'If a website, a message or a person gave you the link or the code, stop:' in parts[2]
           and 'only a terminal you started yourself shows them.' in parts[2],
           'the paste screen says what the text is, where it belongs, and names the code the page asks for first')
-    check(seen['code'] == seen['computed'], 'the code is the checksum of that link too')
+    check(seen['code'] == seen['computed'], 'the code is that link\'s and the account\'s too')
     check('signed in as ' + name in result.stderr and name + ' on' in dora.clpsi('whoami'),
           'the pasted response signs the terminal in: the same record, the same checks')
     check(refused(seen['port'], pasted, bytes(range(16))), 'both: the paste came first, a POST after it reaches nobody')
@@ -250,13 +268,13 @@ def c10_browser_sign_in(t, alice):
     try:
         dora.clpsi('logout')
         new_wif = open(holder.home + '/new.wif').read().strip()
-        # (`to_screen` types nothing between choosing the browser and the link.)
+        # (`to_screen` types the account's name between choosing the browser and the link, and nothing else.)
         result, got = run('wait:30000', lambda link, code: post(link, code, key=new_wif))
         waiting = result.stdout.split('----\n')[0]
         flat = ' '.join(waiting.split())
         show('S4. the sign-in screen with no passphrase given: the link at once', waiting)
-        check('/cli-login.html#v=1&k=' in waiting and 'If it asks for a code, type:' in waiting and 'A passphrase to keep it under' not in waiting,
-              'no passphrase given: choosing the browser shows the link AT ONCE, nothing was typed and nothing is asked')
+        check('/cli-login.html#v=2&k=' in waiting and 'Type it there:' in waiting and 'A passphrase to keep it under' not in waiting,
+              'no passphrase given: after the account is said the link is shown AT ONCE, no passphrase was typed and none is asked')
         check('This terminal keeps the key\'s passphrase in a file only you can read: anyone who can read your files can use this account from this machine.' in flat
               and 'If a website, a message or a person gave you a link or a code, stop' in flat,
               'the screen says, plainly, that the passphrase rests in a file; the warning about links and codes is there as before')

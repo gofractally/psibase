@@ -47,11 +47,14 @@ subscriptions with a query it does not answer.
 `clpsi` with nobody signed in shows the network's landing page; "Sign in" there is clpsi's own
 screen (`signin.rs`), with three ways in:
 
-1. **With your browser** (accounts made with a passkey): clpsi shows a link and an 8-character
-   code, listens on `127.0.0.1`, and the sign-in page delivers the account's key sealed to a
-   one-time key (`handoff.rs`; the contract with the page is in the design page, "Signing in
-   to the terminal client through the browser"). The link is shown AT ONCE: nobody is asked
-   for a passphrase to keep the key under (clpsi makes one and keeps it: "The passphrase clpsi
+1. **With your browser** (accounts made with a passkey): clpsi asks which account, then shows
+   a link and a 12-letter code made of ITS one-time key and that account, and listens on
+   `127.0.0.1`. The sign-in page asks for that code before the passkey and seals only to a
+   key whose code it is, so a link that is not this terminal's gets nothing; it delivers the
+   account's signing key and its key roots sealed to the one-time key (`handoff.rs`; the
+   contract with the page is in the design page, "Signing in to the terminal client through
+   the browser"). clpsi takes no record for another account than the one it asked for. Nobody
+   is asked for a passphrase to keep the key under (clpsi makes one and keeps it: "The passphrase clpsi
    keeps", below). `--no-browser` shows the link without opening it. Where the browser cannot reach this machine, the page shows a text to paste into the
    terminal (offered after a while; on a remote shell a key file is the way meanwhile).
 2. An account whose key is already in this terminal's vault.
@@ -62,7 +65,8 @@ screen (`signin.rs`), with three ways in:
 listen on instead of one the system picks. For tests: `$CLPSI_SIGNIN_LINK_FILE` (the link and
 the code are also written there), and, only with `CLPSI_TEST_SIGN_IN=1`,
 `$CLPSI_SIGNIN_TEST_KEY` / `$CLPSI_SIGNIN_TEST_NONCE` (a given one-time key and nonce) and the
-command `clpsi sign-in --test-key <file> --port <n> --json` (the real listener and unsealing
+command `clpsi sign-in --test-key <file> --port <n> --account <name> [--machine <name>] --json`
+(with `$CLPSI_SIGNIN_TEST_MACHINE` for the screen's own sign-in; the real listener and unsealing
 for the sign-in page's own tests: it prints what arrived and signs nothing in).
 (A value a program made may begin with "-": a nonce is base64url, so one in 64 does. `--nonce`,
 `--chain`, `--key`, `--name` and `--keys` take such a value in either form, `--nonce -Nc…` or
