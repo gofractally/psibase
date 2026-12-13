@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <psibase/Failure.hpp>
 #include <psibase/block.hpp>
 #include <psibase/storage.hpp>
 #include <psizam/config.hpp>
@@ -383,20 +384,29 @@ namespace psibase
    /// Part of the admission rule: an export with one of these names must be
    /// a function with exactly this signature, or the module is refused.
    ///
+   ///    called:             (i64, i64, i64, i32, i32) -> ()
+   ///                        sender, this service, method, arguments
+   ///    psibase_alloc:      (i32) -> i32      a size; where that many bytes are
    ///    start:              (i64) -> ()       this service
-   ///    called:             (i64, i64) -> ()  this service, sender
-   ///    serve:              () -> ()
-   ///    processTransaction: () -> ()
+   ///    serve:              (i32, i32) -> ()  the arguments
+   ///    processTransaction: (i32, i32) -> ()
+   ///    recv:               (i32, i32) -> ()
+   ///    close:              (i32, i32) -> ()
    ///
-   /// start and called are required: a module without either is refused
-   /// (gofractally/psibase#2261). serve and processTransaction are optional:
-   /// a service without one fails when the node tries to call it.
+   /// (doc/consensus/host-api.json, `exports`.) called is required: a module
+   /// without it is refused (gofractally/psibase#2261). The others are
+   /// optional. A module without start is initialised; one without
+   /// psibase_alloc takes no arguments and no answer in the alloc form; a
+   /// service without one of the rest fails when the node tries to call it.
    struct NativeEntryPoints
    {
       std::optional<std::uint32_t> start;
       std::optional<std::uint32_t> called;
       std::optional<std::uint32_t> serve;
       std::optional<std::uint32_t> processTransaction;
+      std::optional<std::uint32_t> recv;
+      std::optional<std::uint32_t> close;
+      std::optional<std::uint32_t> alloc;
       friend bool operator==(const NativeEntryPoints&, const NativeEntryPoints&) = default;
    };
 
@@ -439,11 +449,49 @@ namespace psibase
    /// calls it on its own parse. Throws std::runtime_error with the reason.
    NativeEntryPoints nativeEntryPoints(const psizam::module& module);
 
+   /// Runs `f`, a step of admission, for a node that reports the refusal to
+   /// whoever asked for the code to be stored or run: what the step refuses
+   /// the code with (a std::runtime_error, as every rule here throws) goes
+   /// on as a Failure with the cause `code` and the same text. Anything
+   /// else is not a refusal and goes on as it is.
+   template <typename F>
+   decltype(auto) refusalIsCode(F&& f)
+   {
+      try
+      {
+         return f();
+      }
+      catch (const Failure&)
+      {
+         throw;
+      }
+      catch (const std::runtime_error& e)
+      {
+         fail(Cause::code, e.what());
+      }
+   }
+
+   /// Whose code admitNativeWasm is asked about.
+   enum class AdmissionScope : std::uint8_t
+   {
+      /// The chain's rule for a service of a chain whose debug status is
+      /// not set: what a transaction that sets code is checked with there.
+      /// writeConsole is refused.
+      chain,
+      /// The chain's rule on a chain whose debug status is set
+      /// (doc/consensus/host-api.md, section 6): the same, with
+      /// writeConsole.
+      debugChain,
+      /// The same, also accepting the host functions of node-local services
+      /// (localHostFunctions). Never for code a transaction puts on chain.
+      local,
+   };
+
    /// The chain's admission rule for service code, the same on every engine:
    /// the version names a float profile, validateNativeWasm, psizam's parser
    /// and validator under NativeVMOptions, and every import is a host
    /// function of NativeHostFunctions.hpp with that function's signature, and
-   /// it exports start and called, and every entry point it exports has its
+   /// it exports called, and every entry point it exports has its
    /// fixed signature (NativeEntryPoints). It
    /// reads nothing but its arguments and that fixed table, so every node
    /// decides alike. It runs when a code row is
@@ -456,14 +504,14 @@ namespace psibase
    ///
    /// Throws std::runtime_error with the reason.
    ///
-   /// `allowLocal` also accepts the host functions of node-local services
-   /// (localHostFunctions). It is false wherever the chain's rule is being
-   /// applied: a transaction that sets code is checked without it. An engine
-   /// about to compile passes true, because by then chain code has passed
-   /// the chain's rule and what remains to be allowed is local code.
+   /// `scope` is `chain` or `debugChain`, by the chain's debug status,
+   /// wherever the chain's rule is being applied: a transaction that sets
+   /// code is checked with one of the two. An engine about to compile
+   /// passes `local`, because by then chain code has passed the chain's
+   /// rule and what remains to be allowed is local code.
    NativeAdmission admitNativeWasm(std::span<const std::uint8_t> code,
                                    const VMOptions&              options,
                                    std::uint8_t                  vmVersion,
-                                   bool                          allowLocal = false);
+                                   AdmissionScope scope = AdmissionScope::chain);
 
 }  // namespace psibase

@@ -2935,7 +2935,18 @@ void run(const std::string&              db_path,
          BlockContext bc{*system, system->sharedDatabase.getHead(),
                          system->sharedDatabase.createWriter(), true};
 
-         bc.execAsyncAction(std::move(act));
+         // A start that fails ends the node, and its last line says what
+         // failed: "startSession failed: <words>", as the Rust node's
+         // does. (A service's abort is its bytes alone, and which service
+         // below x-http it was is not the node's to say.)
+         try
+         {
+            bc.execAsyncAction(std::move(act));
+         }
+         catch (std::exception& e)
+         {
+            throw std::runtime_error("startSession failed: " + std::string(e.what()));
+         }
       }
 
       // This starts threads that can run wasm, so it isn't safe to run

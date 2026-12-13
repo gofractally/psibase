@@ -728,9 +728,9 @@ class TestConsensusRecord(unittest.TestCase):
         self.assertNotIn('was given: it signs without waiting', log)
         # (Whether the node then stays up is not asked here. At the time
         # of writing a soft restart through x-admin ends a moment later
-        # with "service 'x-admin' aborted with message: Unknown option:
-        # <the producer name>", also in a build without the consensus
-        # record; the start that this test is about has happened by then.)
+        # with "startSession failed: Unknown option: <the producer
+        # name>", also in a build without the consensus record; the start
+        # that this test is about has happened by then.)
         (left, wait, _) = waiting(self, n, offset)
         self.assertGreaterEqual(wait, 300)
         self.assertGreaterEqual(left, wait - 60)

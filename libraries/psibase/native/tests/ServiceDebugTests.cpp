@@ -1,7 +1,9 @@
 // Service debugging on the wasmtime engine (vm::serviceDebugging): what it
 // gives a developer, and that it changes nothing a chain computes.
 
+#include <boost/log/attributes/value_extraction.hpp>
 #include <boost/log/core.hpp>
+#include <boost/log/expressions.hpp>
 #include <boost/log/sinks/sync_frontend.hpp>
 #include <boost/log/sinks/text_ostream_backend.hpp>
 #include <boost/smart_ptr/make_shared.hpp>
@@ -61,8 +63,8 @@ namespace
    // As its DWARF names the source: the compilation directory and the file.
    const char* const dwarfSource = "./psizam-debug-dwarf-service.c";
    // Lines of psizam-debug-dwarf-service.c.
-   constexpr int recurseLine = 73, abortLine = 84, divideLine = 91, callPeerLine = 93,
-                 middleLine = 104, outerLine = 110, entryLine = 117;
+   constexpr int recurseLine = 96, abortLine = 108, divideLine = 115, passOnLine = 122,
+                 middleLine = 136, outerLine = 142, entryLine = 149;
 
    // What a fixture service does; see psizam-debug-service.wat.
    enum Mode : char
@@ -189,25 +191,29 @@ namespace
          auto code  = transact == Service::names
                           ? names
                           : psizam::read_wasm(PSIBASE_PSIZAM_DEBUG_DWARF_SERVICE_WASM);
-         // The actions the service sends its peer, as the SDK serializes them.
+         // The calls the service makes of its peer: the sender, the service
+         // and the arguments, 24 bytes where the marker is.
          auto patch = [&](std::string_view marker, Mode mode, char argument)
          {
-            auto nested = psio::to_pssz(Action{.sender  = transactionServiceNum,
-                                               .service = peer,
-                                               .rawData = marked(mode, argument)});
             auto slot = std::search(code.begin(), code.end(), marker.begin(), marker.end());
             REQUIRE(slot != code.end());
-            REQUIRE(nested.size() + 4 <= 64);
-            std::fill_n(slot, 64, 0);
-            auto size = static_cast<std::uint32_t>(nested.size());
-            std::memcpy(std::addressof(*slot), &size, sizeof(size));
-            std::memcpy(std::addressof(*(slot + 4)), nested.data(), nested.size());
+            REQUIRE(code.end() - slot >= 24);
+            const auto sender    = transactionServiceNum.value;
+            const auto service   = peer.value;
+            const auto arguments = marked(mode, argument);
+            REQUIRE(arguments.size() == 6);
+            std::fill_n(slot, 24, 0);
+            std::memcpy(std::addressof(*slot), &sender, sizeof(sender));
+            std::memcpy(std::addressof(*(slot + 8)), &service, sizeof(service));
+            std::memcpy(std::addressof(*(slot + 16)), arguments.data(), arguments.size());
          };
          patch("DEBUG_PEER_ABORT_ACTION", Mode::abort, 0);
          patch("DEBUG_PEER_WRITE_ACTION", Mode::write, 'p');
 
          GenesisActionData genesis;
-         auto              install =
+         // (a debug chain: the fixture services write to the console)
+         genesis.debug = true;
+         auto install =
              [&](AccountNumber account, std::uint8_t vmVersion, const std::vector<std::uint8_t>& code)
          {
             genesis.services.push_back(
@@ -288,10 +294,10 @@ namespace
       return trace.error.value_or("");
    }
 
-   const char* const transactAborted =
-       "service 'transact' aborted with message: debug fixture abort";
-   const char* const peerAborted =
-       "service 'debug-peer' aborted with message: debug fixture abort";
+   // (a service's abort is its bytes as they are; the transaction service
+   // passes the peer's on)
+   const char* const transactAborted = "debug fixture abort";
+   const char* const peerAborted     = "debug fixture abort";
 
    // The trace of the one call `action` made to `service`.
    const ActionTrace& callTo(const ActionTrace& action, AccountNumber service)
@@ -549,12 +555,12 @@ TEST_CASE("A node that debugs services logs where a failed service was")
       }
       {
          // The peer has no DWARF and logs names; the caller logs the line
-         // of its call.
+         // where it passed the abort on.
          LogCapture log;
          CHECK(error(chain.push(Mode::peerAborts)) == peerAborted);
          requireInOrder(log.text(), {"service debug-peer failed here", "0: debug_inner (12) +0x",
                                      "service transact failed here"});
-         requireFrames(log.text() + "\n", "debug_inner", callPeerLine);
+         requireFrames(log.text() + "\n", "debug_inner", passOnLine);
       }
       {
          LogCapture log;
@@ -686,5 +692,84 @@ TEST_CASE("A run whose continuation fails is run once and its row removed")
       CHECK(count(text, "async debug-peer::") == 1);
       if (ok)
          CHECK(there(6));
+   }
+}
+
+// Who failed a posted run (TransactionTrace::cause, which the run's
+// continuation and the log are given): 0 for a service's own abort, the
+// node's code otherwise. The context of the run is still there when its
+// trace is written (its time is read afterwards), so the context's
+// destructor is not what says it.
+TEST_CASE("A posted run that fails says whose failure it was")
+{
+   Chain chain{false};
+   auto  key = [](std::uint64_t id) { return psio::encode(psio::key{}, runKey(id)); };
+   // Each record of the log with the cause of the trace it carries
+   struct Causes
+   {
+      using Sink = boost::log::sinks::synchronous_sink<boost::log::sinks::text_ostream_backend>;
+      boost::shared_ptr<std::ostringstream> stream = boost::make_shared<std::ostringstream>();
+      boost::shared_ptr<Sink>               sink   = boost::make_shared<Sink>();
+      Causes()
+      {
+         sink->locked_backend()->add_stream(stream);
+         sink->set_formatter(
+             [](const boost::log::record_view& record, boost::log::formatting_ostream& out)
+             {
+                out << record[boost::log::expressions::smessage];
+                if (auto trace = boost::log::extract<TransactionTrace>("Trace", record))
+                   if (trace->cause)
+                      out << " [cause " << static_cast<int>(*trace->cause) << "]";
+             });
+         boost::log::core::get()->add_sink(sink);
+      }
+      ~Causes() { boost::log::core::get()->remove_sink(sink); }
+      std::string text() const
+      {
+         sink->flush();
+         return stream->str();
+      }
+   };
+   auto run = [&](std::uint64_t id, Mode mode)
+   {
+      RunRow row{.id           = id,
+                 .mode         = RunMode::rpc,
+                 .maxTime      = MicroSeconds{5'000'000},
+                 .action       = Action{.sender  = AccountNumber{},
+                                        .service = chain.peer,
+                                        .rawData = Chain::marked(mode, 'r')},
+                 .continuation = {.service = AccountNumber{"absent"},
+                                  .method  = MethodNumber{"done"}}};
+      auto   bytes = psio::to_pssz(row);
+      chain.database.kvPutSubjective(*chain.writer, RunRow::db, key(id), bytes);
+      Causes       log;
+      BlockContext bc{chain.system, chain.database.getHead(), chain.writer, true};
+      bc.start();
+      bc.callRun(psio::pssz_view<RunRow>(bytes));
+      return log.text();
+   };
+   const auto has = [](const std::string& text, std::string_view what)
+   { return text.find(what) != std::string::npos; };
+   {
+      // The service's own abort
+      const auto text = run(11, Mode::abort);
+      INFO(text);
+      CHECK(has(text, std::string("async debug-peer:: failed: ") + peerAborted + " [cause 0]"));
+   }
+   {
+      // A trap is the node's (3, `trap`)
+      const auto text = run(12, Mode::unreachable);
+      INFO(text);
+      CHECK(has(text, "async debug-peer:: failed: "));
+      CHECK(has(text, " [cause 3]"));
+      CHECK(!has(text, " [cause 0]"));
+   }
+   {
+      // The continuation's failure is its own: there is no such service
+      // (10, `code`)
+      const auto text = run(13, Mode::abort);
+      INFO(text);
+      CHECK(has(text, "async continuation absent::done failed: unknown service account: absent"
+                      " [cause 10]"));
    }
 }

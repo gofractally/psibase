@@ -5,6 +5,7 @@
 #include <functional>
 #include <psibase/BlockContext.hpp>
 #include <psibase/BucketSet.hpp>
+#include <psibase/Failure.hpp>
 #include <psibase/Socket.hpp>
 #include <psibase/Watchdog.hpp>
 #include <psibase/finally.hpp>
@@ -70,10 +71,10 @@ namespace psibase
       // Whether this context keeps a trace (SystemContext::trace)
       const bool tracing;
 
-      // A service's abort (gofractally/psibase#2311). With returnAborts
-      // (SystemContext::returnAborts) it stops at the call that reached the
-      // aborting service and that call returns -size(error) - 1.
-      const bool returnAborts;
+      // A service's abort (doc/consensus/host-api.md, "Aborts") stops at
+      // the call that reached the aborting service, and that call returns
+      // -size(error) - 1.
+      //
       // Set by abortMessage as it throws: the exception in flight is a
       // service's abort and not a failure of the node (a limit, a timeout,
       // a trap), which is never given to a caller.
@@ -87,9 +88,13 @@ namespace psibase
       // is a developer's view, so with one the transaction's error stays
       // this whatever the callers above replaced it with.
       std::optional<std::string> firstAbort;
-      // Throws the transaction's failure if a service has aborted: for
-      // whatever would otherwise go on as if nothing had happened.
+      // The node's own failure for a service that goes on after `call`
+      // told it of an abort: it made a host call other than abortMessage or
+      // a user interface event, or it returned. No caller runs after this.
       void failIfAborting() const;
+      // Whether this run is out of time: asked by the node's own loops
+      // (a range of rows), which end then as wasm would.
+      bool timedOut() const;
 
       // One more call is open until what this returns is destroyed. Fails,
       // in the caller, if that is deeper than the chain allows: before the
@@ -164,6 +169,11 @@ namespace psibase
          TransactionContext& context;
       };
 
+      // The chain's debug status (doc/consensus/host-api.md, section 6):
+      // the genesis record's in the genesis block, the status row's after
+      // it.
+      bool chainDebug();
+
       // Service code is about to be stored (a CodeByHashRow with vmType 0).
       // Runs the chain's admission rule (admitNativeWasm) under this
       // context's VM limits and throws its error if the code is not
@@ -232,4 +242,12 @@ namespace psibase
       std::unique_ptr<TransactionContextImpl> impl;
    };  // TransactionContext
 
+
+   // Writes the failure in flight into a transaction's trace (call it in a
+   // handler): the text, and who failed it (TransactionTrace::cause): the
+   // node's cause for the failure (causeInFlight), or, where its place
+   // gave none, 0 if the context the trace was of ended by a service's own
+   // abort (its destructor marks the trace) and the node's (12) if not.
+   // The Rust node's twin is `fail_trace` in psinode-native's error.rs.
+   void failTrace(TransactionTrace& trace, std::string_view what);
 }  // namespace psibase

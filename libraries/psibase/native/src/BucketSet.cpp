@@ -1,5 +1,6 @@
 #include <psibase/BucketSet.hpp>
 
+#include <psibase/Failure.hpp>
 #include <psibase/check.hpp>
 #include <psio/to_hex.hpp>
 
@@ -32,7 +33,7 @@ std::optional<Database::KVResult> Bucket::trimResult(std::optional<Database::KVR
 
 KvHandle BucketSet::open(DbId db, std::vector<char> prefix, KvMode mode, std::uint32_t limit)
 {
-   check(mode != KvMode::none, "Invalid mode");
+   check(mode != KvMode::none, Cause::argument, "Invalid mode");
    for (auto& bucket : buckets)
    {
       if (!bucket)
@@ -41,7 +42,7 @@ KvHandle BucketSet::open(DbId db, std::vector<char> prefix, KvMode mode, std::ui
          return static_cast<KvHandle>(&bucket - &buckets[0]);
       }
    }
-   check(buckets.size() < limit, "Too many database handles");
+   check(buckets.size() < limit, Cause::limit, "Too many database handles");
    buckets.push_back({db, std::move(prefix), mode});
    return static_cast<KvHandle>(buckets.size() - 1);
 }
@@ -61,7 +62,7 @@ std::vector<KvHandle> BucketSet::add(std::vector<Bucket>&& src, std::uint32_t li
       }
       if (destIter == destEnd)
       {
-         check(srcEnd - srcIter <= limit - buckets.size(), "Too many database handles");
+         check(srcEnd - srcIter <= limit - buckets.size(), Cause::limit, "Too many database handles");
          while (srcIter != srcEnd)
          {
             result.push_back(static_cast<KvHandle>(buckets.size()));
@@ -82,7 +83,7 @@ std::vector<KvHandle> BucketSet::add(std::vector<Bucket>&& src, std::uint32_t li
 void BucketSet::close(KvHandle handle)
 {
    auto idx = static_cast<std::size_t>(handle);
-   check(idx < buckets.size() && buckets[idx].mode != KvMode::none, "Invalid bucket");
+   check(idx < buckets.size() && buckets[idx].mode != KvMode::none, Cause::refused, "Invalid bucket");
    //buckets[idx] = {};
    buckets[idx].mode = KvMode::none;
 }
@@ -90,6 +91,6 @@ void BucketSet::close(KvHandle handle)
 const Bucket& BucketSet::operator[](KvHandle handle) const
 {
    auto idx = static_cast<std::size_t>(handle);
-   check(idx < buckets.size() && buckets[idx].mode != KvMode::none, "Invalid bucket");
+   check(idx < buckets.size() && buckets[idx].mode != KvMode::none, Cause::refused, "Invalid bucket");
    return buckets[idx];
 }

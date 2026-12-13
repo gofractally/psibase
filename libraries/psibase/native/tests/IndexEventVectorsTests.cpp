@@ -388,8 +388,9 @@ TEST_CASE("Index events come to what the Rust node's vectors say", "[index-event
    }
    // (every line was one or the other)
    CHECK(ends + fails == lines.size());
-   CHECK(ends >= 92);
-   CHECK(fails >= 113);
+   // (the file of the host API switch, 319b48514a: 90 and 115)
+   CHECK(ends >= 90);
+   CHECK(fails >= 115);
 }
 
 TEST_CASE("The node that produces a block marks the events that fail and keeps their rows",
@@ -1074,18 +1075,25 @@ namespace
    const MethodNumber  openMethod{"open"};
 
    // db's open of the caller's rows under `prefix`, to read and write, as
-   // a service's wrapper packs the call; or the same arguments for
-   // another service or another action
+   // the fixture reads a call from an event's value: the sender, the
+   // service and the method, then the arguments as a service's wrapper
+   // packs them; or the same arguments for another service or another
+   // action
    std::vector<char> openCall(std::vector<char> prefix,
                               AccountNumber     to     = dbService,
                               MethodNumber      method = openMethod)
    {
-      return psio::to_pssz(Action{
-          .sender  = service,
-          .service = to,
-          .method  = method,
-          .rawData = psio::to_pssz(std::tuple{static_cast<std::uint32_t>(DbId::service),
-                                              std::move(prefix), std::uint8_t{3}})});
+      std::vector<char> result;
+      for (std::uint64_t word : {service.value, to.value, method.value})
+      {
+         char bytes[sizeof(word)];
+         std::memcpy(bytes, &word, sizeof(word));
+         result.insert(result.end(), bytes, bytes + sizeof(word));
+      }
+      const auto arguments = psio::to_pssz(
+          std::tuple{static_cast<std::uint32_t>(DbId::service), std::move(prefix), std::uint8_t{3}});
+      result.insert(result.end(), arguments.begin(), arguments.end());
+      return result;
    }
 
    // An event for the fixture that makes the call its value holds: `how`

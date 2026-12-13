@@ -175,9 +175,10 @@ namespace psibase
    {
       for (const auto& entry : vmOptionCeilings)
          if (options.*entry.member > entry.ceiling)
-            throw std::runtime_error("wasm configuration: " + std::string(entry.name) + " is " +
-                                     std::to_string(options.*entry.member) +
-                                     ", above its ceiling of " + std::to_string(entry.ceiling));
+            // (of a row a service writes: the argument's)
+            fail(Cause::argument, "wasm configuration: " + std::string(entry.name) + " is " +
+                                      std::to_string(options.*entry.member) +
+                                      ", above its ceiling of " + std::to_string(entry.ceiling));
    }
 
    VMOptions vmOptionsAtCeiling()
@@ -620,10 +621,12 @@ namespace psibase
       // Every import must be a function the node provides, with the node's
       // signature. (validateNativeWasm has already refused imports that are
       // not functions.) Importing a function more than once is allowed.
-      // `allowLocal`: the functions of node-local services are accepted
-      // too. Never for code a transaction puts on chain.
-      void checkImports(const psizam::module& module, bool allowLocal)
+      // Scope `local`: the functions of node-local services are accepted
+      // too. Never for code a transaction puts on chain. Scope `chain`:
+      // the debug function is refused.
+      void checkImports(const psizam::module& module, AdmissionScope scope)
       {
+         const bool allowLocal = scope == AdmissionScope::local;
          auto text = [](const std::vector<std::uint8_t>& bytes)
          { return std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()); };
          for (const auto& import : module.imports)
@@ -645,6 +648,9 @@ namespace psibase
             if (!found)
                throw std::runtime_error("native WASM imports " + name +
                                         ", which is not a host function");
+            if (scope == AdmissionScope::chain && found->name == debugHostFunction)
+               throw std::runtime_error("native WASM imports " + name +
+                                        ", which only a service of a debug chain may");
             const auto& type = module.types.at(import.type.func_t);
             if (!std::ranges::equal(found->params, type.param_types) ||
                 !std::ranges::equal(found->results, type.return_types))
@@ -656,24 +662,33 @@ namespace psibase
 
    NativeEntryPoints nativeEntryPoints(const psizam::module& module)
    {
+      constexpr std::uint8_t i32 = 0x7f;
       constexpr std::uint8_t i64 = 0x7e;
       struct EntryPoint
       {
          std::string_view                           name;
          std::vector<std::uint8_t>                  params;
+         std::vector<std::uint8_t>                  results;
          std::optional<std::uint32_t> NativeEntryPoints::* index;
          const char*                                signature;
          // Whether a module without it is refused (gofractally/psibase#2261).
-         // Every action goes through start and called, so a service must
-         // have both; serve and processTransaction are for the services
-         // that are asked for them.
+         // Every action goes through called, so a service must have it; the
+         // others are for the services that are asked for them.
          bool required;
       };
+      // In the order of the Rust admission's table (KNOWN in
+      // rust/node/psizam/src/admission/host.rs): which refusal a module
+      // with two faults gets depends on it.
       static const std::vector<EntryPoint> known = {
-          {"start", {i64}, &NativeEntryPoints::start, "(i64) -> ()", true},
-          {"called", {i64, i64}, &NativeEntryPoints::called, "(i64, i64) -> ()", true},
-          {"serve", {}, &NativeEntryPoints::serve, "() -> ()", false},
-          {"processTransaction", {}, &NativeEntryPoints::processTransaction, "() -> ()", false},
+          {"called", {i64, i64, i64, i32, i32}, {}, &NativeEntryPoints::called,
+           "(i64, i64, i64, i32, i32) -> ()", true},
+          {"psibase_alloc", {i32}, {i32}, &NativeEntryPoints::alloc, "(i32) -> i32", false},
+          {"start", {i64}, {}, &NativeEntryPoints::start, "(i64) -> ()", false},
+          {"serve", {i32, i32}, {}, &NativeEntryPoints::serve, "(i32, i32) -> ()", false},
+          {"processTransaction", {i32, i32}, {}, &NativeEntryPoints::processTransaction,
+           "(i32, i32) -> ()", false},
+          {"recv", {i32, i32}, {}, &NativeEntryPoints::recv, "(i32, i32) -> ()", false},
+          {"close", {i32, i32}, {}, &NativeEntryPoints::close, "(i32, i32) -> ()", false},
       };
       NativeEntryPoints result;
       for (const auto& exported : module.exports)
@@ -692,7 +707,8 @@ namespace psibase
             if (exported.kind != psizam::external_kind::Function)
                refuse();
             const auto& type = module.get_function_type(exported.index);
-            if (!std::ranges::equal(entry.params, type.param_types) || !type.return_types.empty())
+            if (!std::ranges::equal(entry.params, type.param_types) ||
+                !std::ranges::equal(entry.results, type.return_types))
                refuse();
             result.*entry.index = exported.index;
          }
@@ -1005,13 +1021,13 @@ namespace psibase
    NativeAdmission admitNativeWasm(std::span<const std::uint8_t> code,
                                    const VMOptions&              options,
                                    std::uint8_t                  vmVersion,
-                                   bool                          allowLocal)
+                                   AdmissionScope                scope)
    {
       NativeAdmission result;
       admit(code, NativeVMOptions{options, {}, vmVersion},
             [&](const psizam::module& module)
             {
-               checkImports(module, allowLocal);
+               checkImports(module, scope);
                result.entryPoints = nativeEntryPoints(module);
                result.costs       = costsOf(module);
             });

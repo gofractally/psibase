@@ -116,6 +116,14 @@ target_link_libraries(ExecutionMemoriesTests PRIVATE psibase Catch2::Catch2WithM
 add_test(NAME ExecutionMemoriesTests COMMAND ExecutionMemoriesTests)
 set_tests_properties(ExecutionMemoriesTests PROPERTIES TIMEOUT 120 PROCESSORS 6)
 
+# The node's answer to a run of `serve` that failed
+# (doc/consensus/host-api.md, section 16).
+add_executable(ServeRefusalTests ServeRefusalTests.cpp)
+target_link_directories(ServeRefusalTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(ServeRefusalTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
+add_test(NAME ServeRefusalTests COMMAND ServeRefusalTests)
+set_tests_properties(ServeRefusalTests PROPERTIES TIMEOUT 120)
+
 add_executable(PsitriDatabaseTests PsitriDatabaseTests.cpp)
 target_compile_definitions(PsitriDatabaseTests PRIVATE PSIBASE_STORAGE_TEST_ROOT="${ROOT_BINARY_DIR}/storage-contract-databases"
     PSIBASE_STATE_DELTA_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/state-deltas.json"
@@ -155,6 +163,7 @@ set_tests_properties(StorageTimeoutTests PROPERTIES TIMEOUT 30 PROCESSORS 2)
 #   wat2wasm psizam-<name>.wat -o psizam-<name>.wasm
 set(PSIZAM_POLICY_WASM "${CMAKE_CURRENT_SOURCE_DIR}/psizam-policy.wasm")
 set(PSIZAM_SERVICE_WASM "${CMAKE_CURRENT_SOURCE_DIR}/psizam-service.wasm")
+set(PSIZAM_MEMORY16_SERVICE_WASM "${CMAKE_CURRENT_SOURCE_DIR}/psizam-memory16-service.wasm")
 find_program(PSIZAM_WAT2WASM NAMES wat2wasm)
 if(PSIZAM_WAT2WASM)
     add_test(NAME PsizamFixtureTests
@@ -171,6 +180,8 @@ add_executable(PsizamTests PsizamTests.cpp)
 target_compile_definitions(PsizamTests PRIVATE
     PSIBASE_PSIZAM_POLICY_WASM="${PSIZAM_POLICY_WASM}"
     PSIBASE_PSIZAM_SERVICE_WASM="${PSIZAM_SERVICE_WASM}"
+    PSIBASE_PSIZAM_MEMORY16_SERVICE_WASM="${PSIZAM_MEMORY16_SERVICE_WASM}"
+    PSIBASE_HOST_API_TABLE="${ROOT_SOURCE_DIR}/doc/consensus/host-api.json"
     PSIBASE_STORAGE_BILLING_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/storage-billing.json"
     PSIBASE_DELTA_ATTEST_RULES_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/delta-attest-rules.json"
     # The byte forms of index requests and the known answers of the host
@@ -258,6 +269,29 @@ if(vm_default_engine STREQUAL "WASMTIME")
     target_link_libraries(IndexBlockVectorsTests psibase Catch2::Catch2WithMain Threads::Threads)
     add_test(NAME IndexBlockVectorsTests COMMAND IndexBlockVectorsTests)
     set_tests_properties(IndexBlockVectorsTests PROPERTIES TIMEOUT 300 PROCESSORS 2)
+endif()
+
+# The host functions against the vectors both nodes answer
+# (doc/consensus/host-api-vectors/conformance.json, which the Rust node
+# writes: rust/node/psinode-native/tests/native_functions.rs), on every
+# engine this build has.
+add_executable(HostApiConformanceTests HostApiConformanceTests.cpp)
+target_compile_definitions(HostApiConformanceTests PRIVATE
+    PSIBASE_CONFORMANCE_SCRIPTS="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/conformance-scripts.json"
+    PSIBASE_CONFORMANCE_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/host-api-vectors/conformance.json"
+    PSIBASE_CONFORMANCE_WASM="${ROOT_SOURCE_DIR}/rust/node/conformance/native-conformance.wasm")
+target_link_directories(HostApiConformanceTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(HostApiConformanceTests psibase Catch2::Catch2WithMain Threads::Threads)
+if(PSIBASE_VM_BACKEND STREQUAL "DYNAMIC")
+    foreach(engine IN LISTS PSIBASE_VM_ENGINES)
+        string(TOLOWER "${engine}" engine_name)
+        add_test(NAME HostApiConformanceTests-${engine_name} COMMAND HostApiConformanceTests)
+        set_tests_properties(HostApiConformanceTests-${engine_name} PROPERTIES
+            ENVIRONMENT "PSIBASE_VM_ENGINE=${engine_name}" TIMEOUT 300 PROCESSORS 2)
+    endforeach()
+else()
+    add_test(NAME HostApiConformanceTests COMMAND HostApiConformanceTests)
+    set_tests_properties(HostApiConformanceTests PROPERTIES TIMEOUT 300 PROCESSORS 2)
 endif()
 
 find_package(Python3 COMPONENTS Interpreter REQUIRED)

@@ -50,7 +50,9 @@ namespace
          std::uint32_t type;
          Bytes         body;  // locals declarations and instructions, with the end
       };
-      std::vector<Type>     types{{{0x7e}, {}}, {{0x7e, 0x7e}, {}}, {{}, {}}};
+      std::vector<Type>     types{{{0x7e}, {}},
+                                  {{0x7e, 0x7e, 0x7e, 0x7f, 0x7f}, {}},
+                                  {{}, {}}};
       std::uint32_t         fillerTypes = 0;  // more copies of () -> ()
       std::uint32_t         imports     = 0;  // of the first host function
       std::vector<Function> functions;        // after start and called
