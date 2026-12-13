@@ -544,6 +544,33 @@ Examples: Favor (`ui/src/app.tsx`, its 30 second read), Exchange
 (`ui/src/app.js`, `whenShown`: its reads on news of the chain, and its
 footer's clock), the Wallet's approval page (`Tokens/ui/src/approve/main.ts`).
 
+## 13. Your address is not the person's word — everywhere
+
+THE RULE: **a page does nothing that changes state because of its address
+alone.** No plugin call that signs or sends a transaction, accepts, joins,
+votes, pays or records anything, on load or from the path, the query or the
+fragment, before the person has pressed something IN YOUR PAGE on this
+visit. An address may choose what is SHOWN and may FILL a form; the press is
+the person's.
+
+WHY. The dock opens an installed app at whatever place an address names,
+with no press (Home's README, decision 45): `home.<network>/@<you>/<path>`
+can be a link on any site, a redirect, or a window another page opened, and
+your page then runs as the person signed in to the dock, its own actions
+signed unasked. Your own address (`<you>.<network>/<path>`) can be reached
+the same way. So an action your page takes by itself from its route is an
+action ANY PAGE ON THE WEB can make the person take.
+
+COMING BACK FROM A ROUND (the wallet's question, a sign-in) is the one case
+that looks like an exception and is not: go on only with a draft YOUR PAGE
+kept in this tab's `sessionStorage` at the person's press (Invite, Exchange
+`?funds=back`, Symbol `?resume=1`, Bridge `?back=send`), never with what the
+address says.
+
+HOW TO CHECK ONE PAGE: load it in a fresh tab at each of its routes with
+the parameters filled in, press nothing, and watch that your plugin is
+asked for nothing but reads.
+
 ## Rules that do not change
 
 - A page reaches its own app's plugin and no other.

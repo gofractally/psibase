@@ -814,9 +814,10 @@ Each with the alternative that was not taken.
     ALONE DECIDES: `apps.txt` only names things, it puts nothing in a
     dock. THE DOCK ASSUMES THE STORE: a network without the AppStore
     package has an empty dock and a line saying the store is waited for.
-    AN ADDRESS THAT NAMES A LISTED APP OPENS IT whether or not the account
-    added it (the store is asked about that one account, once); it is in
-    no list until it is added. An account the store does not list gets
+    AN ADDRESS THAT NAMES A LISTED APP THE ACCOUNT HAS NOT ADDED opens
+    nothing of that app: the dock shows the app's page in the store
+    (decision 45; until 2026-12-12 it opened the app, "whether or not the
+    account added it"). An account the store does not list gets
     the line and the link to a tab of its own, as before. The search
     field looks in both parts and says `No app matches "..."` once, when
     neither has it.
@@ -847,9 +848,10 @@ Each with the alternative that was not taken.
       an address the dock cannot show (another site, an account that is no
       app, the same app's own second tab) still gets a tab: leaving is the
       point there, and an installed app hands that to the browser.
-    - *An app that is listed but not added opens all the same* (`openFor`:
-      `dock.open`, a plain link): "try before adding", as an address
-      already did (decision 36). It is in no list until it is added. An
+    - *An app that is listed but not added is NOT opened* (`openFor`:
+      `dock.open`, a plain link): the dock shows its page in the store
+      and keeps the place (decision 45; until 2026-12-12 it opened all
+      the same, "try before adding"). An
       app the dock has not heard of is asked of the store once; what the
       store does not list gets its own tab while the press is fresh, and
       the dock's line with a link where the press was spent asking.
@@ -1296,6 +1298,80 @@ Each with the alternative that was not taken.
     browser is 140 or later (a private window answers the same, and a
     page cannot tell that it is in one).
 
+45. **Only an app the person has installed is opened in the dock; an
+    address that names any other listed app shows its page in the App
+    Store, and the place is opened after it is added there** (2026-12-12;
+    the owner: an outside link "may only open your installed app or
+    direct you to the app store, after install it can redirect you to the
+    link's destination"). `ui/src/arrive.ts` (the rules, tested apart),
+    `main.ts` `show`, `drawCarried`, `readDock`.
+    THE FAULT IT ENDS. Any page on the web can send a browser to
+    `home.<network>/@<app>/<path>?<query>#<fragment>` (a link, a redirect,
+    a window it opens). The dock asked the store about that account, and
+    if it was listed framed it at once at that place: the supervisor then
+    entered it as the dock's account with no round (`seedFromDock`:
+    `login-for`, its own service's actions signed unasked, and a device
+    record that enters it at its own address too). Anybody may list an app
+    (`appstore.list`, sent by the app's own account, which needs only a
+    deployed site; names are not unique). So an outside page could make an
+    app the person never chose run as them.
+    THE RULE, in the one function every way of opening goes through
+    (`show`): a frame is made only for an app IN THE ACCOUNT'S OWN LIST
+    (added by the account, or pre-added by the network), for the store and
+    for "Account & keys".
+    - *Installed*: opens at the place asked for, with no press, as before.
+      Deep links to installed apps are honoured. THAT MAKES ONE RULE FOR
+      EVERY APP'S PAGE: **a page does nothing that changes state because
+      of its address alone** (`../Supervisor/DOCK-APPS.md`); the pages
+      that break it today are listed under "Not done".
+    - *Listed, not installed*: no frame, no request to the app's host, no
+      entry, no record. The dock shows THE APP'S PAGE IN THE STORE
+      (`/@appstore/app/<app>`; the tab's address becomes that, so a reload
+      or Back never asks for the app again by itself) and keeps where the
+      person was going in its own memory (`carried`). ITS OWN LINE under
+      the bar says which app (by its account, whatever the listing calls
+      itself), that nothing of it has been loaded, and THE PLACE AS TEXT
+      (`shownPath`: as it would be sent, never decoded, anything but plain
+      ASCII in its percent form, cut at 160 with the cut said), with "Not
+      now". The stage starts under the line. The deciding is in the
+      store's own page ("Add app").
+    - *Going on*: the store's plugin says `changed`, as for any add; the
+      dock reads the account's list again from the store and goes on only
+      if THAT list now has exactly the app it kept the place for, the
+      store is still in front and the account is the same (`mayGoOn`).
+      The store's page never names the destination and cannot change it.
+    - *Let go*: "Not now", Home, any other app, the store's page moving
+      off that listing, a change of account. Not kept across a reload.
+    - *Not listed at all*: the dock's plain line, as before.
+    - *Signed out*: nothing is framed (as before); at an app's address the
+      welcome says where the person was going, as text. Signing in comes
+      back to the same address, which is read again by the same rules
+      (`desk.ts parse`); no parameter carries the destination.
+    THE OTHER DOORS, each through `show` and so under the same rule: Back
+    and Forward; a row or tile of the dock's own; another app's page
+    asking (`open-app`, `open-link`: the line then says who asked, by the
+    frame that said it); the installed app's launch (its manifest has no
+    share target and no protocol handler; `launch_handler` hands a link
+    in scope to the same address reading; "starts where it was put away",
+    decision 33, is an address the dock itself kept). There are no
+    notifications.
+    WHAT IS GIVEN UP: "try before adding" (decisions 36 and 37). The
+    account's rows for Resources, the wallet, Profile and "Create a new
+    account" open the store's page of that app on a network that does not
+    pre-add it.
+    NOT COVERED: the device's copy of the account's list (decision 36) is
+    what the dock goes by until the store answers, so an app removed on
+    ANOTHER device is still framed from an address in that moment; the
+    dock's own questions for its bar (fuel, balance) are still asked of
+    those apps' plugins whether or not they are installed (decision 17).
+    Alternatives not taken: (a) the dock's own card, "Open / Not now",
+    for an app that is not installed: a press on a card is less of a
+    decision than installing, and leaves "an app I never added ran as me"
+    one press away; (b) honouring the deep link only for a navigation
+    that began in the dock: decided against, deep links to installed apps
+    are wanted; (c) handing the destination to the store's page as a
+    parameter: the page could then be made to name another app.
+
 ## Ways to use the network (`/ways.html`)
 
 One page that says the three ways in and what each costs: **Web**,
@@ -1710,7 +1786,10 @@ it, each with what it needs.
 
 `SESSION-MODEL.md` beside this file says why. What a person meets:
 
-- **Only the apps of the dock's list are shown in it.** An address that
+- **Only the apps the account has installed are shown in it** (decision
+  45): an address that names an app the store lists and the account has
+  not added shows that app's page in the store, and nothing of the app.
+  An address that
   names any other account (`home.<network>/@<account>/`) gets one line, "…is
   not one of the apps here.", and a link that opens that site in a tab of its
   own. Alternative not taken: showing any account's site in a frame, as
@@ -1783,6 +1862,8 @@ listed apps), so the chain under test is booted WITHOUT the Bridge package.
 cd packages/user/Home/ui && yarn vitest run
 cd packages/user/Supervisor/ui && yarn vitest run
 cd packages/user/CommonApi/common/packages/common-lib && yarn test
+# decision 45 (only an installed app is opened): Home `src/arrive.test.ts`; in a headless Chromium, against a chain
+# with sign-up open and an app listed in the store and NOT pre-added: `node e2e/arrive.mjs <port> [app]`
 # decision 40 (shown or not): Home `src/desk.test.ts`, common-lib `test/dock.test.mjs`; in a browser, against a
 # chain with sign-up open: `node e2e/front.mjs <port>` (PSIBASE_HOST, PSIBASE_SCHEME as for dock-apps.mjs)
 # decisions 32, 38, 39, 41, 42, 43, 44 ("Improve your experience", its sheet, the shown how-to, why the browser has
