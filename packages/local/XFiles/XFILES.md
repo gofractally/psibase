@@ -160,7 +160,7 @@ Everything below is about the session's own (account, app) and nothing else.
 | `GET /ice` | → `Ice { urls, username, credential, expires_ms, refresh_ms }` (below); 404 `no-relay` where the host runs none. |
 | `GET /root` | → the stored `RootAck`, or 404. |
 | `POST /root` | `RootUpdate { root, signature }` → `RootAck`; 409 if it is not the next. |
-| `GET /stats` | → `Stats { account, app, bytes, blocks, files, root, storage_price, net_price, cpu_price, credit_limit, period, bytes_in, bytes_out, requests, byte_ms, block, quota, charge, public_out, relay_bytes, balance }`. What is left before reads stop is `balance + credit_limit - charge`. Prices are the host's row on chain; `storage_price` is per GB for thirty days. Not signed: for showing. The signed word is the statement. |
+| `GET /stats` | → `Stats { account, app, bytes, blocks, files, root, storage_price, net_price, cpu_price, credit_limit, period, bytes_in, bytes_out, requests, byte_ms, block, quota, charge, public_out, relay_bytes, balance, owed }`. What is left before reads stop is `balance + grace - owed` (`owed`: all the account has used at the host, in every app and month, that the host has not drawn for). Prices are the host's row on chain; `storage_price` is per GB for thirty days. Not signed: for showing. The signed word is the statement. |
 
 ### Large files: in pieces, resumed, and read in part
 
