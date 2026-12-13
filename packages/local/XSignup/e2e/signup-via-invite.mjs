@@ -153,8 +153,11 @@ const person = async (label) => {
     const page = await context.newPage();
     const log = [];
     watch(page, log);
+    // EVERYTHING THIS BROWSER SENDS, from every window of it: each request's address and its body.
+    const sent = [];
+    context.on("request", (request) => sent.push({ url: request.url(), body: request.postData() ?? "" }));
     await virtualPasskeys(context, page);
-    const one = { context, page, log, label };
+    const one = { context, page, log, sent, label };
     people.push(one);
     return one;
 };
@@ -188,6 +191,12 @@ const step = async (p, label, fn) => {
     }
 };
 const bodyText = async (page) => (await page.locator("body").innerText()).replace(/\s+/g, " ");
+/**
+ * The requests of `p`'s browser that carry `secret`, in their address or their body, as it is or percent
+ * encoded. (A fragment is not part of what a browser sends: an address is recorded as it goes on the wire.)
+ */
+const carrying = (p, secret) =>
+    p.sent.filter(({ url, body }) => [secret, encodeURIComponent(secret)].some((form) => url.split("#")[0].includes(form) || body.includes(form))).map(({ url }) => url.split("#")[0].slice(0, 120));
 
 /**
  * On an invite's own page: the name, "Create passkey", the vault's window (where the passkey is made),
@@ -251,7 +260,10 @@ await step(a, "the development provider vouches, and the visitor is at the invit
     check(said.includes("Fuel to get started"), "the invite's page does not show the fuel");
     // The node made it, and never had its secret: no request to the sign-up service carried it.
     const secret = at.hash.slice(1);
-    check(!a.log.some((l) => l.includes(secret)), "the link's secret is in a request or a console line");
+    a.secret = secret;
+    check(a.sent.length > 5, `only ${a.sent.length} requests of the browser were recorded`);
+    check(carrying(a, secret).length === 0, `the link's secret was sent in a request: ${carrying(a, secret).join(" , ")}`);
+    check(!a.log.some((l) => l.includes(secret)), "the link's secret is in a console line");
     const record = await giftOf(inviteA);
     check(record?.inviter === INVITER && record.state === "open", `the invite's record: ${JSON.stringify(record)}`);
     await snap(page, "invite-page");
@@ -263,6 +275,8 @@ await step(a, `a name, a passkey in the vault's window, and Home, signed in as $
     a.home = home;
     await home.waitForFunction((name) => document.getElementById("me")?.textContent?.includes(name), A, { timeout: T });
     const said = await bodyText(home);
+    // ... nor did accepting it send the secret anywhere: not to the invite's host, the vault's, or Home's.
+    check(carrying(a, a.secret).length === 0, `the link's secret was sent in a request while the invite was accepted: ${carrying(a, a.secret).join(" , ")}`);
     await snap(home, "home-signed-in");
     return `Home says: "${(await home.locator("#me").innerText()).trim()}"; ${said.includes(INVITER) ? `the welcome names @${INVITER}` : "no welcome names the inviter"}`;
 });
