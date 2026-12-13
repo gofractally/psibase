@@ -13,16 +13,24 @@ server = "r-ipfs"
 data = [
     { src = "../ui/dist", dst = "/" },
     { src = "../client-plugin/dist", dst = "/" },
+    # The site's settings, which are files of the folder (../SITES.md):
+    # `_spa` (the page is one document for every address under it,
+    # `/@<account>/<path>`: what is not a file of the site is the page) and
+    # `_csp` (the wallet's policy, Tokens/site-settings/_csp, less its token
+    # icons: the default policy with the key vault's frame, which a round of
+    # signing in begun from the account menu needs, the account menu's
+    # avatar, and the dock as a frame's parent).
+    { src = "../site-settings", dst = "/" },
 ]
+# THE FILE STORE'S OWN SITE IS KEPT IN THE FILE STORE: the folder `site` of
+# this account's files, which the query service serves itself
+# (`site::serve`), so the store can list the app as it lists any other
+# (gofractally/psibase#2524). This is the one package that keeps a site in
+# Files without depending on the package Ipfs: it is that package. Its site
+# is stored after its code is set: a boot sets every package's code before
+# any package's files, and an upgrade uploads to the store that is running.
+site-store = "files"
 postinstall = [
-    # The page is one document for every address under it
-    # (`/@<account>/<path>`): what is not a file of the site is the page.
-    { sender = "ipfs", service = "sites", method = "enablespa", data = { enable = true } },
-    # The wallet's policy (Tokens/service/Cargo.toml) less its token icons:
-    # the default policy (Sites) with the key vault's frame (`frame-src`),
-    # which a round of signing in begun from the account menu needs, and
-    # the account menu's avatar. A policy is set whole.
-    { sender = "ipfs", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ branding.{{root}};font-src 'self';connect-src 'self' profiles.{{root}};frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self';object-src 'none';" } },
     # THE DOCK'S FOLDER IN EVERY ACCOUNT'S FILES, BY DEFAULT (src/apps.rs, `AppDefault`): 64 KiB at
     # `@<user>/apps/home/`, for the dock's one small settings file, without the user being asked. A user sees
     # it in Files' Apps list and can end it. (A proposal, not yet the owner's decision: REVISIT.md.)

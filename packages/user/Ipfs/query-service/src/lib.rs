@@ -758,14 +758,21 @@ mod service {
     /// The Files page itself (`../ui`, this app's site), for a page load
     /// of an address that names nothing: the page says so in its own
     /// words ("… has no folder …") and leads to the account's files. Asked
-    /// of `sites` as its front page, whatever the address is: left to
-    /// itself, `sites` answers a missing name that has an ending
-    /// (`nope.cpp`) with its bare "The resource … was not found".
-    /// None: `sites` has no page for this app (the caller's not-found applies).
+    /// of this app's own site as its front page, whatever the address is:
+    /// left to itself, a site answers a missing name that has an ending
+    /// (`nope.cpp`) with its bare "Not found".
+    /// None: this app has no site (the caller's not-found applies).
     fn files_page(request: &HttpRequest) -> Option<HttpReply> {
         let mut front = request.clone();
         front.target = "/".to_string().into();
-        psibase::services::sites::Wrapper::call().serveSys(front, None)
+        own_site(&front)
+    }
+
+    /// This app's own pages: the folder `site` of ITS OWN files, as any
+    /// app's site is kept (SITES.md, "A package's site"). Answered here,
+    /// not through the SDK's `serve_site`, which would call this service.
+    fn own_site(request: &HttpRequest) -> Option<HttpReply> {
+        site::serve(ipfs::SERVICE, site::SITE_FOLDER, request)
     }
 
     fn unescape(text: &str) -> Option<String> {
@@ -941,6 +948,6 @@ mod service {
     #[action]
     #[allow(unused_variables)]
     fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
-        None.or_else(|| serve_files(&request)).or_else(|| serve_pql(&request, &crate::apps::Apps)).or_else(|| serve_graphql(&request, Query)).or_else(|| serve_graphiql(&request))
+        None.or_else(|| serve_files(&request)).or_else(|| serve_pql(&request, &crate::apps::Apps)).or_else(|| serve_graphql(&request, Query)).or_else(|| serve_graphiql(&request)).or_else(|| own_site(&request))
     }
 }
