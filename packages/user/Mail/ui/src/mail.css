@@ -265,14 +265,34 @@ select {
 select {
     padding-right: 4px;
 }
+/* A box that is ticked, drawn here: the shared reset takes the browser's own drawing away, and a ticked box must
+   not look like an empty one. */
 input[data-field="tick"] {
-    width: 16px;
-    height: 16px;
+    appearance: none;
+    display: inline-grid;
+    place-content: center;
+    width: 18px;
+    height: 18px;
     min-height: 0;
     padding: 0;
-    accent-color: var(--brand);
+    border: 1.5px solid var(--muted-foreground);
+    border-radius: 4px;
+    background: var(--background);
     flex: none;
     margin: 0 8px;
+    cursor: pointer;
+}
+input[data-field="tick"]:checked {
+    background: var(--brand);
+    border-color: var(--brand);
+}
+input[data-field="tick"]:checked::after {
+    content: "";
+    width: 10px;
+    height: 5px;
+    border-left: 2px solid var(--brand-fg);
+    border-bottom: 2px solid var(--brand-fg);
+    transform: translateY(-1px) rotate(-45deg);
 }
 input[data-field="search"]::-webkit-search-cancel-button {
     display: none;
