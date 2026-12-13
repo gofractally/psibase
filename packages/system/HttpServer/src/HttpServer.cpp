@@ -668,6 +668,33 @@ namespace SystemService
          return out;
       }
 
+      // Step 4 for a page load that nothing answered: the "Nothing here
+      // yet" page, with status 404. It is a file of the shared library
+      // (`common-api`'s site), which `sites` read from its own rows while
+      // the library was kept there; it is asked of the file store now.
+      // Nothing: not a page load, no file store, or no such page.
+      std::optional<HttpReply> notFoundPage(auto&& ipfs, const HttpRequest& req)
+      {
+         if (!isNavigation(req))
+            return std::nullopt;
+         auto code = Native::tables(KvMode::read).open<CodeTable>().get(IpfsSiteInterface::service);
+         if (!code || code->codeHash == Checksum256{})
+            return std::nullopt;
+         // Asked as the request was (its host and scheme are in the page's
+         // policy, what it accepts decides how the page is sent), but for
+         // that page and always in full.
+         HttpRequest ask = withoutBody(req);
+         ask.target      = "/common/default-pages/index.html";
+         std::erase_if(ask.headers, [](const auto& header)
+                       { return header.matches("if-none-match") || header.matches("range"); });
+         auto page  = ipfs.serveSiteFiles(HttpServer::commonApiService,
+                                          std::string{IpfsSiteInterface::siteFolder}, ask);
+         if (!page || page->status != HttpStatus::ok)
+            return std::nullopt;
+         page->status = HttpStatus::notFound;
+         return page;
+      }
+
       // Step 3 of the list above. `ipfs` is the caller's
       // recurse().to<IpfsSiteInterface>(IpfsSiteInterface::service).
       std::optional<HttpReply> siteFolderReply(auto&&                              ipfs,
@@ -1371,6 +1398,10 @@ namespace SystemService
             sendReplyImpl(server, sock,
                           {.status = HttpStatus::ok,
                            .headers = http_detail::defaultPreflightHeaders()});
+         }
+         else if (auto page = notFoundPage(recurse().to<IpfsSiteInterface>(IpfsSiteInterface::service), req))
+         {
+            sendReplyImpl(server, sock, std::move(*page), proxied);
          }
          else
          {
