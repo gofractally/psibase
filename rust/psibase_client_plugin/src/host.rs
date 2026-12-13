@@ -304,6 +304,9 @@ crate::interface! {
         /// A signature for each digest, under the user's signing key in
         /// the asking plugin's app. Use [`app_sign`].
         fn app_sign(expected: Vec<u8>, items: Vec<SignItem>) -> Vec<Vec<u8>>;
+        /// 32 bytes of the user's own in the asking plugin's app, for
+        /// `context`. Use [`app_secret`].
+        fn app_secret(expected: Vec<u8>, context: Vec<u8>) -> Vec<u8>;
     }
 }
 
@@ -395,6 +398,49 @@ pub fn app_decap(expected: Vec<u8>, items: Vec<DecapItem>) -> Call<Vec<Vec<u8>>>
 /// [`app_decap`]'s.
 pub fn app_sign(expected: Vec<u8>, items: Vec<SignItem>) -> Call<Vec<Vec<u8>>> {
     api::Proxy(Remote::new(HOST)).app_sign(expected, items)
+}
+
+/// Why these arguments are not a request for [`app_secret`], in words;
+/// `None`: they are one. Every host holds a request to this before its
+/// vault is asked (the broker does, for all of them): `expected` empty or
+/// 33 bytes; a context of 1 to [`MAX_APP_CONTEXT`] bytes.
+pub fn app_secret_fault(expected: &[u8], context: &[u8]) -> Option<String> {
+    if !expected.is_empty() && expected.len() != 33 {
+        return Some("the expected key is 33 bytes, or empty".to_string());
+    }
+    if context.is_empty() || context.len() > MAX_APP_CONTEXT {
+        return Some(format!("a context is 1 to {MAX_APP_CONTEXT} bytes: what the secret is for and its version"));
+    }
+    None
+}
+
+/// A SECRET OF THE USER'S OWN IN THIS APP: 32 bytes that the user's vault
+/// makes for THE ASKING PLUGIN'S OWN APP and `context`, the same on every
+/// device the user's passkey is used on, and that nobody without that
+/// passkey can make. What an app keeps its own data on a device under
+/// (the key of a sealed local store), or tells the account's other devices
+/// by. One for each context: name what it is for and that thing's version
+/// (`chat/store/1`), 1 to [`MAX_APP_CONTEXT`] bytes.
+///
+/// WHAT IT IS (`psibase_app_keys::app_secret`): HKDF-SHA-256 over the
+/// private root things are sealed to, under a domain of its own
+/// (`psibase/vault/app-secret/v1`), the network, the account, the app and
+/// the context. It is a KDF's output: it is no key of the curve, nothing
+/// of the user's keys can be had from it, and it is never what
+/// [`app_decap`] or [`app_sign`] make for any input. It CHANGES ONLY WHEN
+/// THE ACCOUNT'S KEY ROOTS DO (another passkey; the roots' version on the
+/// chain rises): an app that keeps data under it must then seal that data
+/// again, or start without it. THE PLUGIN HOLDS IT: unlike the user's
+/// keys, this one is handed to the app's code, so whoever reads the
+/// plugin's memory has it (for this app and context, nothing else).
+///
+/// `expected`: the user's public key in this app that things are sealed
+/// to, as the plugin derived it from the chain's row, or empty: as for
+/// [`app_decap`], a vault of another passkey fails with
+/// [`crate::kind::OTHER_PASSKEY`] instead of answering a secret that
+/// opens nothing. The failures are [`app_decap`]'s.
+pub fn app_secret(expected: Vec<u8>, context: Vec<u8>) -> Call<Vec<u8>> {
+    api::Proxy(Remote::new(HOST)).app_secret(expected, context)
 }
 
 /// A request to a host outside the network. See [`outside`].

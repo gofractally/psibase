@@ -228,11 +228,15 @@ impl Server {
                 Answer { bytes: reply.bytes, ..Answer::default() }
             }
             "has_roots" => Answer { flag: self.roots_path(&ask.name)?.is_file(), ..Answer::default() },
-            "app_decap" | "app_sign" => {
+            "app_decap" | "app_sign" | "app_secret" => {
                 if !self.roots_path(&ask.name)?.is_file() {
                     bail!("{NO_ROOTS}");
                 }
-                let method = if ask.op == "app_sign" { method::APP_SIGN } else { method::APP_DECAP };
+                let method = match ask.op.as_str() {
+                    "app_sign" => method::APP_SIGN,
+                    "app_secret" => method::APP_SECRET,
+                    _ => method::APP_DECAP,
+                };
                 Answer { bytes: self.module(Request { bytes: ask.bytes.clone(), ..request(method) })?.bytes, ..Answer::default() }
             }
             // The file a key was put aside as is deleted: for a key whose
@@ -518,11 +522,12 @@ impl VaultClient {
     pub fn has_roots(&self, name: &str) -> bool {
         self.ask(Self::named("has_roots", name)).is_ok_and(|answer| answer.flag)
     }
-    /// The account's key in ONE app, used: each box's secret (`sign`
-    /// false) or each digest's signature. Only for what the broker
-    /// handed out (`psibase_broker::Broker::app_keys`).
-    pub fn app_keys(&self, name: &str, sign: bool, asked: &psibase_vault::roots::Use) -> Result<Vec<Vec<u8>>> {
-        let answer = self.ask(Ask { bytes: psio::to_pssz(asked), ..Self::named(if sign { "app_sign" } else { "app_decap" }, name) })?;
+    /// The account's key in ONE app, used (`op`: `app_decap`, each box's
+    /// secret; `app_sign`, each digest's signature; `app_secret`, the
+    /// account's own secret in the app for one context). Only for what
+    /// the broker handed out (`psibase_broker::Broker::app_keys`).
+    pub fn app_keys(&self, name: &str, op: &str, asked: &psibase_vault::roots::Use) -> Result<Vec<Vec<u8>>> {
+        let answer = self.ask(Ask { bytes: psio::to_pssz(asked), ..Self::named(op, name) })?;
         psio::from_pssz(&answer.bytes).map_err(|e| anyhow!("the vault's answer: {e}"))
     }
     pub fn public_key(&self, name: &str) -> Result<String> {

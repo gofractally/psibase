@@ -1,5 +1,6 @@
-//! The user's key in an app, in a terminal: `host::app_decap` and
-//! `host::app_sign` of `psibase_client_plugin`, answered by clpsi.
+//! The user's key in an app, in a terminal: `host::app_decap`,
+//! `host::app_sign` and `host::app_secret` of `psibase_client_plugin`,
+//! answered by clpsi.
 //!
 //! ```text
 //!   a plugin ── app_decap / app_sign ──> the broker ── AppKeyCall ──> clpsi ── Use ──> the vault process
@@ -31,6 +32,15 @@ pub fn asked_of_the_vault(call: &AppKeyCall) -> Result<Use, String> {
     })
 }
 
+/// The vault process's operation (`vaultd`) for a call the broker handed out.
+pub fn op(call: &AppKeyCall) -> &'static str {
+    match (call.secret, call.sign) {
+        (true, _) => "app_secret",
+        (false, true) => "app_sign",
+        (false, false) => "app_decap",
+    }
+}
+
 /// Whether the vault said the roots are locked (the one refusal clpsi
 /// answers by unlocking with a passphrase it was given, and asking again).
 pub fn locked(error: &str) -> bool {
@@ -50,12 +60,16 @@ pub fn refusal(account: &str, error: &str) -> String {
     }
 }
 
-/// The plugin's answer (packed `Vec<Vec<u8>>`), from what the vault
-/// said: one answer an item, each of the one size the contract gives it.
-pub fn answer(call: &AppKeyCall, said: Vec<Vec<u8>>) -> Result<Vec<u8>, String> {
+/// The plugin's answer (packed `Vec<Vec<u8>>`; for `app_secret`, the one
+/// packed `Vec<u8>`), from what the vault said: one answer an item, each
+/// of the one size the contract gives it.
+pub fn answer(call: &AppKeyCall, mut said: Vec<Vec<u8>>) -> Result<Vec<u8>, String> {
     let size = if call.sign { 64 } else { 32 };
     if said.len() != call.items.len() || said.iter().any(|one| one.len() != size) {
         return Err(failure(kind::HOST, "the vault answered what is not an answer to this request: nothing of it is passed on"));
+    }
+    if call.secret {
+        return Ok(psio::to_pssz(&said.remove(0)));
     }
     Ok(psio::to_pssz(&said))
 }
@@ -115,7 +129,7 @@ mod tests {
     fn served(broker: &mut Broker, vault: &mut Vault, id: u64) -> Result<Vec<Vec<u8>>, String> {
         let call = broker.app_keys(id)?;
         let asked = asked_of_the_vault(&call)?;
-        let reply = vault.handle(&Request { method: if call.sign { method::APP_SIGN } else { method::APP_DECAP }.into(), name: call.user.clone(), bytes: psio::to_pssz(&asked), ..Request::default() });
+        let reply = vault.handle(&Request { method: match op(&call) { "app_secret" => method::APP_SECRET, "app_sign" => method::APP_SIGN, _ => method::APP_DECAP }.into(), name: call.user.clone(), bytes: psio::to_pssz(&asked), ..Request::default() });
         match reply.error {
             Some(error) => Err(refusal(&call.user, &error)),
             None => Ok(psio::from_pssz(&answer(&call, psio::from_pssz(&reply.bytes).unwrap())?).unwrap()),
@@ -177,6 +191,57 @@ mod tests {
         }
     }
 
+    /// `served`, for `app_secret`: the plugin's answer is the one secret.
+    fn served_secret(vault: &mut Vault, app: &str, expected: Vec<u8>, context: &[u8]) -> Result<Vec<u8>, String> {
+        let mut broker = Broker::new("alice", &hex(&CHAIN));
+        let asked = Envelope { to: "host".into(), method: "app_secret".into(), request: 1, body: psio::to_pssz(&(expected, context.to_vec())), ..Envelope::default() };
+        let id = handed_out(&mut broker, app, asked).id;
+        let call = broker.app_keys(id)?;
+        assert!(call.secret && !call.sign);
+        let reply = vault.handle(&Request { method: method::APP_SECRET.into(), name: call.user.clone(), bytes: psio::to_pssz(&asked_of_the_vault(&call)?), ..Request::default() });
+        match reply.error {
+            Some(error) => Err(refusal(&call.user, &error)),
+            None => Ok(psio::from_pssz(&answer(&call, psio::from_pssz(&reply.bytes).unwrap())?).unwrap()),
+        }
+    }
+
+    #[test]
+    fn an_apps_own_secret_is_the_one_every_vault_of_the_passkey_makes_for_that_apps_plugin_and_no_other() {
+        let (enc, sig, mut vault) = a_vault(1);
+        let scope = |app: &str| keys::Scope { chain_id: CHAIN, account: number("alice"), app: number(app) };
+        let key = |app: &str| keys::app_public(&enc.public().unwrap(), number(app)).unwrap().to_vec();
+        let secret = served_secret(&mut vault, "notes-x", key("notes-x"), b"store/1").unwrap();
+        // What `psibase_app_keys` makes from the root (and so what the browser's vault makes: the shared vectors).
+        assert_eq!(secret, keys::app_secret(&enc, &scope("notes-x"), b"store/1").unwrap());
+        // Another terminal handed the same roots: the same. Another context, another app: another.
+        assert_eq!(served_secret(&mut a_vault(1).2, "notes-x", vec![], b"store/1").unwrap(), secret);
+        assert_ne!(served_secret(&mut vault, "notes-x", vec![], b"store/2").unwrap(), secret);
+        let theirs = served_secret(&mut vault, "notes-y", vec![], b"store/1").unwrap();
+        assert_ne!(theirs, secret);
+        assert_eq!(theirs, keys::app_secret(&enc, &scope("notes-y"), b"store/1").unwrap());
+        // notes-y, expecting the key of notes-x, is told the key is not its; a vault of another passkey likewise.
+        assert!(served_secret(&mut vault, "notes-y", key("notes-x"), b"store/1").unwrap_err().starts_with("other-passkey: "));
+        assert!(served_secret(&mut a_vault(2).2, "notes-x", key("notes-x"), b"store/1").unwrap_err().starts_with("other-passkey: "));
+        // Locked: nothing unlocked in this start of the vault.
+        assert!(served_secret(&mut Vault::new(), "notes-x", vec![], b"store/1").unwrap_err().starts_with("vault-locked: "));
+        // It is no key, and not what opening a box for the same context answers, for the app's own key as the box's.
+        for never in [enc.key, sig.key, keys::app_private(&enc, number("notes-x")).unwrap()] {
+            assert_ne!(secret, never);
+        }
+        let mut broker = Broker::new("alice", &hex(&CHAIN));
+        let call = handed_out(&mut broker, "notes-x", decap(vec![], vec![DecapItem { eph: key("notes-x"), context: b"store/1".to_vec() }]));
+        assert_ne!(served(&mut broker, &mut vault, call.id).unwrap()[0], secret);
+        // The module itself holds the bounds: more than the one item, a value with it, an empty context.
+        let ask = |vault: &mut Vault, items: Vec<Item>| vault.handle(&Request { method: method::APP_SECRET.into(), name: "alice".into(), bytes: psio::to_pssz(&Use { app: number("notes-x"), expected: vec![], items }), ..Request::default() }).error;
+        let item = |value: Vec<u8>, context: &[u8]| Item { value, context: context.to_vec() };
+        assert!(ask(&mut vault, vec![item(vec![], b"a")]).is_none());
+        assert!(ask(&mut vault, vec![]).is_some());
+        assert!(ask(&mut vault, vec![item(vec![], b"a"), item(vec![], b"b")]).is_some());
+        assert!(ask(&mut vault, vec![item(vec![2; 33], b"a")]).is_some());
+        assert!(ask(&mut vault, vec![item(vec![], b"")]).is_some());
+        assert!(ask(&mut vault, vec![item(vec![], &[1; 257])]).is_some());
+    }
+
     #[test]
     fn a_refusal_is_one_of_the_contracts_kinds_and_a_vault_that_answers_another_shape_is_not_relayed() {
         let (enc, _, mut vault) = a_vault(1);
@@ -205,7 +270,7 @@ mod tests {
         let error = served(&mut broker, &mut vault, call.id).unwrap_err();
         assert!(error.starts_with("host: not a use of a key"), "{error}");
         // A vault's answer of another shape (a count, a size) is never the plugin's answer.
-        let call = AppKeyCall { call: 1, user: "alice".into(), app: "notes-x".into(), sign: false, expected: vec![], items: vec![(key.to_vec(), b"note/1".to_vec())] };
+        let call = AppKeyCall { call: 1, user: "alice".into(), app: "notes-x".into(), sign: false, secret: false, expected: vec![], items: vec![(key.to_vec(), b"note/1".to_vec())] };
         assert!(answer(&call, vec![vec![7; 32]]).is_ok());
         for said in [vec![], vec![vec![7; 32], vec![7; 32]], vec![vec![7; 64]], vec![vec![7; 31]]] {
             assert!(answer(&call, said).unwrap_err().starts_with("host: "));

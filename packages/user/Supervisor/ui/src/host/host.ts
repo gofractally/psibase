@@ -938,7 +938,8 @@ export class ClientHost {
             // word for whose plugin asks and the account is this host's user: neither is an argument. No page
             // need be at the root (a subscription's update opens what arrived), and the person is asked nothing.
             case "app_decap":
-            case "app_sign": {
+            case "app_sign":
+            case "app_secret": {
                 if (call.notification) return;
                 const door = this.deps.appKeys;
                 if (!door) return this.fail(id, `${UNKNOWN_METHOD}${call.method}`);

@@ -5,7 +5,7 @@ import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils";
 
 import { ERASABLE, IMPORTED, Keys, VaultError, cleanPhrase } from "./core";
 import { accountNumber, portableWrapKey, serviceSecret, settingsKey, stateKey } from "./derive";
-import { type AppScope, type RootKind, type Xprv, appNumber, appPrivate, appPublic, decapsulate, encodeXpub, publicOf, rootPrivate, signFor } from "./key-roots";
+import { type AppScope, type RootKind, type Xprv, appNumber, appPrivate, appPublic, appSecret, decapsulate, encodeXpub, publicOf, rootPrivate, signFor } from "./key-roots";
 import * as store from "./store";
 
 /** The host of the network: this page's host without its first label. */
@@ -291,6 +291,19 @@ export const appDecap = (account: string, app: string, v: Uint8Array, items: { e
 /** A SIGNATURE FOR EACH DIGEST under the account's signing key in `app`, for the item's context. Undefined: P is not here yet. */
 export const appSign = (account: string, app: string, v: Uint8Array, items: { digest: Uint8Array; context: Uint8Array }[], expected?: Uint8Array): Promise<Uint8Array[] | undefined> =>
     withAppKey(account, app, v, "sig", expected, (secret, scope) => items.map((item) => signFor(secret, scope, item.context, item.digest)));
+
+/**
+ * A SECRET OF THE ACCOUNT'S OWN IN `app` FOR `context` (key-roots.ts `appSecret`): a KDF's output from the root
+ * things are sealed to, the same on every device the passkey is used on. `expected`: as for `appDecap` (the
+ * account's public key in the app, from the chain's row). Undefined: P is not in this vault yet.
+ */
+export const appSecretOf = async (account: string, app: string, v: Uint8Array, context: Uint8Array, expected?: Uint8Array): Promise<Uint8Array | undefined> => {
+    const scope: AppScope = { chainId: await chainId(), account: accountNumber(account), app: appNumber(app) };
+    return withRoot(account, v, "enc", (root) => {
+        if (expected && !same(appPublic(publicOf(root), scope.app), expected)) throw new VaultError("expected-public-key-mismatch", "this device's passkey is not the one the account's key roots were made with");
+        return appSecret(root, scope, context);
+    });
+};
 
 // ------------------------------------------------- an app's data, sealed
 //

@@ -182,6 +182,27 @@ impl Roots {
         roots
     }
 
+    /// A SECRET OF THE ACCOUNT'S OWN IN `asked.app` (`keys::app_secret`):
+    /// `asked.items` is ONE item, its value empty and its context the
+    /// secret's (1 to 256 bytes). The answer is one 32-byte secret: a
+    /// KDF's output from the root things are sealed to, and no key.
+    pub fn secret(&self, asked: &Use) -> Result<Vec<Vec<u8>>, String> {
+        let bad = |why: &str| format!("{}: {why}", fault::BAD);
+        let [item] = &asked.items[..] else { return Err(bad("a secret is asked for one context")) };
+        if !item.value.is_empty() || item.context.is_empty() || item.context.len() > keys::MAX_CONTEXT {
+            return Err(bad("a secret's context is 1 to 256 bytes, and nothing else is asked with it"));
+        }
+        if !asked.expected.is_empty() && asked.expected.len() != 33 {
+            return Err(bad("the expected key is 33 bytes, or empty"));
+        }
+        let public = self.enc.public().and_then(|public| keys::app_public(&public, asked.app)).map_err(|e| bad(&e.to_string()))?;
+        if !asked.expected.is_empty() && asked.expected != public {
+            return Err(fault::OTHER.to_string());
+        }
+        let scope = keys::Scope { chain_id: self.chain, account: self.account, app: asked.app };
+        keys::app_secret(&self.enc, &scope, &item.context).map(|secret| vec![secret.to_vec()]).map_err(|e| bad(&e.to_string()))
+    }
+
     /// The account's key in `asked.app`, used: each box's 32-byte secret
     /// (`sign` false), or each digest's 64-byte signature. ALL of the
     /// request or none of it: one item that is not what the contract
