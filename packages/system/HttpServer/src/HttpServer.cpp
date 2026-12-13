@@ -770,7 +770,9 @@ namespace SystemService
          // server) are served through it. Dropping the rule this way also
          // takes `/common/*` out of Files: common-api's files would then
          // have to be asked for by name where notFoundPage does.
-         if (registered)
+         // (An account with `sites` registered has no server of its own:
+         // its folder is its site, as with none registered.)
+         if (registered && *registered != "sites"_a)
             return ipfs.serveSiteFiles(account, folder, ask);
          return ipfs.serveSite(account, folder, ask);
       }
@@ -1406,8 +1408,11 @@ namespace SystemService
       }
 
       // A registered server's OWN answer stands, whatever its status: its
-      // 404 is an answer (siteFallbackApplies).
-      bool serverAnswered = registered && result.has_value();
+      // 404 is an answer (siteFallbackApplies). `sites` is not such a
+      // server even where an account has it registered as one (the
+      // installer registers it for a package that dropped its own
+      // server): what `sites` says is step 2, and its 404 falls through.
+      bool serverAnswered = registered && *registered != "sites"_a && result.has_value();
 
       // Otherwise, check the sites service
       if (!registered || (!result && owned.get(sock)))
@@ -1537,7 +1542,7 @@ namespace SystemService
             result = recurse().to<ServerInterface>(*registered)
                          .serveSys(req, std::optional<std::int32_t>{}, user);
       }
-      bool serverAnswered = registered && result.has_value();
+      bool serverAnswered = registered && *registered != "sites"_a && result.has_value();
       if (!result)
          result = recurse().to<ServerInterface>("sites"_a)
                       .serveSys(req, std::optional<std::int32_t>{}, user);

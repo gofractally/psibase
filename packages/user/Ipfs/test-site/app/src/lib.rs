@@ -41,6 +41,15 @@ pub mod service {
             return Some(HttpReply { status: 200, contentType: "text/plain".into(), body: b"the app's own answer".to_vec().into(), headers: Vec::new() });
         }
         // An answer of its own with status 404: it is this app's answer (the http service sends it as it is).
+        // Other answers of its own: each is sent as it is, whatever the folder holds.
+        let own = |status: u16, headers: Vec<HttpHeader>| Some(HttpReply { status, contentType: "text/plain".into(), body: Vec::new().into(), headers });
+        let path: String = request.path().to_string();
+        match &path[..] {
+            "/api/moved" => return own(302, vec![HttpHeader::new("Location", "/api")]),
+            "/api/empty" => return own(200, Vec::new()),
+            "/api/same" => return own(304, vec![HttpHeader::new("ETag", "\"app\"")]),
+            _ => {}
+        }
         if request.path().starts_with("/api/") {
             return Some(HttpReply { status: 404, contentType: "application/json".into(), body: br#"{"error":"no such order"}"#.to_vec().into(), headers: Vec::new() });
         }
