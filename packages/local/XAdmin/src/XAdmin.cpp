@@ -938,6 +938,21 @@ namespace LocalService
          // Open to a visitor with no authority: this is how one is gained.
          return AdminLogin::serve(req, [&] { return !checkAuth(req, socket).has_value(); });
       }
+      else if (target == "/vault" || target.starts_with("/vault/"))
+      {
+         // The node's vault. Who may ask what is AdminLogin's to say; a
+         // caller that is no admin at all gets the admin check's refusal.
+         std::optional<HttpReply> refusal;
+         bool                     asked = false;
+         auto reply = AdminLogin::serveVault(req, [&] {
+            asked   = true;
+            refusal = checkAuth(req, socket);
+            return !refusal.has_value();
+         });
+         if (asked && refusal)
+            return refusal;
+         return reply;
+      }
       else if (target == "/config")
       {
          if (auto reply = checkAuth(req, socket))
