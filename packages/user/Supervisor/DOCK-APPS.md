@@ -273,7 +273,9 @@ shown once at the fixed path `/welcome.html?inviter=<account>&invite=<id>`
   inviter it reads the invite's record (`giftInvite(id)` of the invite
   service, asked through the page's own host: `ui/src/invited.ts`, the same
   few lines in each app) and holds to it only if that invite was used, made
-  the signed-in account, and was paid for by the account named. Otherwise
+  the signed-in account, and was paid for by the account named. (The record
+  names the account an invite made to its inviter alone; the page asks
+  whether the invite made its own account by name, `made(id, account)`.) Otherwise
   it names nobody. Nothing is done without a press, and no figure is shown
   that was not read from the chain.
 

@@ -337,6 +337,12 @@ namespace LocalService
       /// SHA-256 (hex) of the secret in the cookie of the browser the
       /// ticket was issued to. The secret itself is not kept.
       std::string browser;
+      /// WHERE THE VISITOR WAS GOING before the sign-up, or empty: an app's
+      /// account name, `/`, and a page in the app, as text (not percent
+      /// encoded). Given once, with `/begin`, and kept only in the one
+      /// shape (see `/begin`). This service never goes there: it gives it
+      /// to the invite's page for the arrival at Home (`/arrival`).
+      std::string next;
       using ByExpires = psibase::CompositeKey<&SignupTicket::expires, &SignupTicket::ticket>;
       /// The tickets in one state, the one that expires first at the front:
       /// to bound how many unverified tickets are kept in all
@@ -354,7 +360,8 @@ namespace LocalService
                    attr(error, utf8),
                    attr(code, utf8),
                    expires,
-                   attr(browser, utf8))
+                   attr(browser, utf8),
+                   attr(next, utf8))
    };
    using SignupTicketTable = psibase::Table<SignupTicket,
                                             &SignupTicket::ticket,
@@ -388,14 +395,18 @@ namespace LocalService
    /// at again from `look` on (the chain's time), to take back what an
    /// invite nobody used still holds once it has expired, and to delete the
    /// record of one that was used. `fuel` and `gift` are what it held.
+   /// `ticket` is the sign-up it was made for: what that sign-up carries
+   /// to the arrival (SignupTicket::next) is found by the invite's id, and
+   /// told to the browser that holds the ticket's cookie only.
    struct SignupInvite
    {
       std::uint32_t         id = 0;
       std::uint64_t         fuel = 0;
       std::uint64_t         gift = 0;
       psibase::TimePointSec look;
+      std::string           ticket;
       using ByLook = psibase::CompositeKey<&SignupInvite::look, &SignupInvite::id>;
-      PSIO_REFLECT(SignupInvite, id, fuel, gift, look)
+      PSIO_REFLECT(SignupInvite, id, fuel, gift, look, attr(ticket, utf8))
    };
    using SignupInviteTable =
        psibase::Table<SignupInvite, &SignupInvite::id, SignupInvite::ByLook{}>;
@@ -488,7 +499,10 @@ namespace LocalService
    ///   the node's head block: send it at once.
    /// - `GET /`, `/ready`, `/how.js`, `/ready.js`, `/common.js`,
    ///   `/signup.css`: the service's own pages (`ui/src`), which are part
-   ///   of its code. They ask only this host. The pages come with
+   ///   of its code. The first page is reached as
+   ///   `/?next=<app>/<page in the app>` (one percent-encoded query value)
+   ///   by whoever sends a visitor to sign up on the way somewhere: it
+   ///   gives that to `/begin`. They ask only this host. The pages come with
    ///   `Referrer-Policy: no-referrer` and a content policy that allows
    ///   nothing but this host's own scripts, styles and requests.
    ///   `GET /ready?ticket=<ticket>` for a ticket that is known, from a
@@ -496,8 +510,18 @@ namespace LocalService
    ///   redirects (303) to `/?provider_error=other-browser`. From the
    ///   browser that holds it, the cookie is set again for the time the
    ///   ticket has left.
-   /// - `POST /begin {provider}`, from this host's own pages only (Origin),
-   ///   with no session: the first request of a sign-up. `{ticket, url}`: a
+   /// - `POST /begin {provider, next}`, from this host's own pages only
+   ///   (Origin), with no session: the first request of a sign-up.
+   ///   `next` (it may be left out) is WHERE THE VISITOR WAS GOING: an
+   ///   app's account name, `/`, and a page in that app, as text that is
+   ///   not percent encoded (`chat/room/5?thread=2`). It is taken here and
+   ///   nowhere later, kept with the ticket, and given to the invite's page
+   ///   for the arrival at Home (`/arrival`). It has that one shape; one
+   ///   that has not is dropped and the sign-up goes on without it: longer
+   ///   than 512 bytes, no `/`, a first part that is not an account's name
+   ///   in lower case (so no scheme, host or port), `//`, `\`, `@`, `#`, a
+   ///   control character, text that is not UTF-8, or a `..` segment
+   ///   (written out or as `%2e`) in the page's path. `{ticket, url}`: a
    ///   new ticket, and the provider's page to send the browser to, or null
    ///   for a provider that has none (the development provider: the ticket
    ///   is verified already). It sets the ticket's cookie,
@@ -548,17 +572,41 @@ namespace LocalService
    ///   same invite. Asking with another key (the tab that had the secret
    ///   is gone) takes the unused invite back (`invite::delInvite`) and
    ///   makes a new one, in one transaction.
+   /// - `GET /arrival?invite=<address>`, from the invite service's pages
+   ///   only (Origin `invite.<network>`; the answer names that origin and
+   ///   allows credentials): WHAT THIS SERVICE ADDS TO THE ARRIVAL of the
+   ///   account the invite makes. `{"next": text | null}`: the `next` of
+   ///   the sign-up the invite was made for, checked again for its shape
+   ///   and percent encoded as ONE query value (every byte but letters,
+   ///   digits, `-._~` and `/`), to be written as it is:
+   ///   `home.<network>/?welcome=<inviter>&invite=<address>&next=<text>`.
+   ///   It is told only to the browser that shows the cookie of the ticket
+   ///   that made the invite, while the ticket lives. Any other request,
+   ///   an invite this node did not make, or a sign-up that named no
+   ///   destination: null. Nothing in an invite's link decides it.
    /// - `GET|PUT /config`, `GET /inviter`, `POST /inviter/accept`: node
    ///   administrators only.
    ///   `/config` is a SignupConfig: `{open, inviter, gift, fuel,
    ///   max_per_day, max_total, dev_provider, providers}`; a PUT may leave
    ///   out any member, which then has its default (`fuel` and `max_total`:
    ///   none). `/inviter`: `{account, key, ready, made_today, made_total,
-   ///   unfinished}`: the inviting account, the public key this node signs
+   ///   unfinished, balance, deposit, fuel, invite_cost, unit, covers}`:
+   ///   the inviting account, the public key this node signs
    ///   as it with, whether the account exists on chain with that key, how
    ///   many invites were made in the current 24 hours and in all, and how
    ///   many of them this node has not finished with (unused, or used and
-   ///   not yet deleted). `POST /inviter/accept`: the inviting account
+   ///   not yet deleted). And WHAT THE ACCOUNT HOLDS, so that the operator
+   ///   sees it run dry before it has: `balance` (what invites are paid
+   ///   out of), `deposit` (what it has with the invite service), `fuel`
+   ///   (what its transactions are billed to), `invite_cost` (what one
+   ///   invite made now takes: gift, fuel and the invite service's own
+   ///   cost), as decimals of the token called `unit`, and `covers`: how
+   ///   many more invites that funds, the least of what the balance with
+   ///   the deposit pays for and of what the fuel carries (an estimate for
+   ///   the fuel). They are asked as the account itself, which this node
+   ///   holds the key of (`x-keys.askAs`): the chain tells them to nobody
+   ///   else. Left out while the account is not ready or the network bills
+   ///   in no token. `POST /inviter/accept`: the inviting account
    ///   accepts the network's token (`tokens.accept` and `setState`, signed
    ///   here and handed to the node), so that payments to it land in its
    ///   balance: its own act, which only this node can sign.

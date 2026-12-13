@@ -466,9 +466,11 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
       // `signup=1`: the sign-in page sent the visitor round by here so that
       // the vault's frame leaves its one-time key for this app before an
       // account is made (gofractally/psibase#2390); on to the node's
-      // sign-up service, which is told the app and the path and no more.
+      // sign-up service, which is told the app and the path and no more:
+      // `next` is the two as one value, where the visitor was going, which
+      // the new account's arrival at Home carries (gofractally/psibase#2532).
       if (new URLSearchParams(location.search).get("signup") === "1") {
-        location.replace(scheme + "x-signup." + d.root + "/?" + new URLSearchParams({ app: d.app, path: d.path }));
+        location.replace(scheme + "x-signup." + d.root + "/?" + new URLSearchParams({ app: d.app, path: d.path, next: d.app + d.path }));
         return;
       }
       leave(a.type === "enter/begun" ? a.request : undefined, false);

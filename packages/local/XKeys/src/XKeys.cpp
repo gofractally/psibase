@@ -170,4 +170,27 @@ SignedTransaction XKeys::signTxFor(std::vector<psibase::Action> actions, std::ui
    return signedTrx;
 }
 
+std::vector<char> XKeys::askAs(psibase::Action action)
+{
+   auto sender = getSender();
+   check(isLocal(sender), "only a service of this node asks as an account");
+   // The keys the caller holds, as claims
+   std::vector<Claim> claims;
+   PSIBASE_SUBJECTIVE_TX
+   {
+      claims.clear();
+      for (auto row : open<KeyTable>().getIndex<0>().subindex(sender))
+      {
+         auto pub = getSubjectPublicKeyInfo(row.key);
+         claims.push_back(Claim{.service = requireVerifierFor(pub.data),
+                                .rawData = {pub.data.begin(), pub.data.end()}});
+      }
+   }
+   // An account whose auth service asks for no key is not the caller's by
+   // holding none: there must be a key, and it must be the account's.
+   check(!claims.empty() && AuthChecker{{action}}.checkAuth(claims),
+         "the caller does not hold the keys of " + action.sender.str());
+   return psibase::call(action);
+}
+
 PSIBASE_DISPATCH(XKeys)

@@ -716,9 +716,13 @@ TEST_CASE("x-signup: the node makes the invite of a ticket, and the account it m
    CHECK(account.active.seq == 12);
    // ITS RECOVERY PARTNER IS THE INVITING ACCOUNT: the invite's maker.
    CHECK(account.partner == inviter);
+   // The invite's record says to anybody that it was used, and to its
+   // inviter alone which account it made (gofractally/psibase#2532): the
+   // producer, who asks here, is not told. This service asks as the
+   // inviting account and is (below: it names the account).
    record = f.gift(made.id);
    CHECK(record.state == GiftState::used);
-   CHECK(record.account == name);
+   CHECK(record.account == AccountNumber{});
 
    // ONE IDENTITY, ONE ACCOUNT: the invite was used, and this sign-in gets
    // no other, with the same key or another.
@@ -1683,4 +1687,430 @@ TEST_CASE("x-signup: tickets whose provider step is not complete are bounded")
    // are, and the unverified ones stay.
    CHECK(f.infoOf(f.begun("dev").ticket).state == "verified");
    CHECK(f.infoOf(second).state == "started");
+}
+
+namespace
+{
+   struct Arrival
+   {
+      std::optional<std::string> next;
+      PSIO_REFLECT(Arrival, next)
+   };
+   const std::string inviteOrigin = "https://invite.psibase.io";
+
+   // Text as a JSON string
+   std::string quoted(std::string_view text)
+   {
+      std::string out = "\"";
+      for (unsigned char c : text)
+         if (c == '"' || c == '\\')
+            out += std::string{'\\'} + static_cast<char>(c);
+         else if (c < 0x20)
+            out += std::format("\\u{:04x}", c);
+         else
+            out += static_cast<char>(c);
+      return out + "\"";
+   }
+
+   // A query value read out of an address, once
+   std::string decoded(std::string_view text)
+   {
+      auto        digit = [](char c) { return c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10; };
+      std::string out;
+      for (std::size_t i = 0; i < text.size(); ++i)
+         if (text[i] == '%' && i + 2 < text.size())
+         {
+            out += static_cast<char>(digit(text[i + 1]) * 16 + digit(text[i + 2]));
+            i += 2;
+         }
+         else
+            out += text[i];
+      return out;
+   }
+
+   // A sign-up begun with a destination, as far as its invite
+   struct Carried
+   {
+      std::string ticket;
+      Invited     invite;
+   };
+   Carried carry(Fixture& f, const std::optional<std::string>& next)
+   {
+      auto reply = f.own("/begin", next ? R"({"provider":"dev","next":)" + quoted(*next) + "}"
+                                        : std::string{R"({"provider":"dev"})"});
+      INFO(textOf(reply));
+      REQUIRE(reply.status == HttpStatus::ok);
+      auto ticket = psio::from_ijson<BeginReply>(textOf(reply)).ticket;
+      Key  key;
+      // Whatever it was begun with, the sign-up has its invite.
+      return {ticket, f.invited(ticket, key)};
+   }
+
+   // What the invite's page is told for an invite's arrival
+   HttpReply arrival(Fixture&           f,
+                     const std::string& address,
+                     const std::string& cookie,
+                     const std::string& origin = inviteOrigin)
+   {
+      HttpRequestBuilder builder{XSignup::service};
+      if (!origin.empty())
+         builder.header("Origin", origin);
+      if (!cookie.empty())
+         builder.header("Cookie", cookie);
+      return f.t.http(builder.get("/arrival?invite=" + address));
+   }
+   std::optional<std::string> nextOf(Fixture& f, const Carried& made)
+   {
+      auto reply = arrival(f, made.invite.address, f.cookieOf(made.ticket));
+      INFO(textOf(reply));
+      REQUIRE(reply.status == HttpStatus::ok);
+      REQUIRE(reply.contentType == "application/json");
+      return psio::from_ijson<Arrival>(textOf(reply)).next;
+   }
+}  // namespace
+
+TEST_CASE("x-signup: where the visitor was going is carried from the first request to the arrival")
+{
+   Fixture f{true};
+   f.configure(R"("open":true,"dev_provider":true,"max_per_day":1000,"gift":"1","fuel":"1")");
+
+   // A destination: an app's name, `/`, a page. It comes back as ONE query
+   // value, and reading that value out of an address once gives the text.
+   {
+      auto made = carry(f, "chat/a b?c=d&e%");
+      auto next = nextOf(f, made);
+      REQUIRE(next.has_value());
+      CHECK(*next == "chat/a%20b%3Fc%3Dd%26e%25");
+   }
+   const std::string good[] = {
+       "chat/",
+       "tokens/pending",
+       "x-admin/",
+       "chat/room 5/\xc3\xbcn\xc3\xaf\xc2\xa9\xc3\xb8""d\xc3\xa9/\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e/\xf0\x9f\x98\x80?a=1&b=2&c=100%&d=%41%2F%25&e=x:y;z,+'\"<>[]{}|^`",
+       "a-b-c9/.hidden/a..b/...?next=other/..&u=../x",
+       "chat/" + std::string(507, 'p'),
+   };
+   for (const auto& text : good)
+   {
+      INFO(text);
+      auto next = nextOf(f, carry(f, text));
+      REQUIRE(next.has_value());
+      CHECK(decoded(*next) == text);
+      // One value: nothing in it ends the value or starts another.
+      CHECK(next->find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                                    "0123456789-._~/%") == std::string::npos);
+   }
+
+   // Anything else is no destination: it is dropped, nothing is said, and
+   // the sign-up has its invite all the same (`carry` requires it).
+   const std::string refused[] = {
+       "",
+       "chat",
+       "/chat/room",
+       "https://evil.example/x",
+       "javascript:alert(1)/",
+       "//evil.example/x",
+       "chat//evil.example",
+       "chat/a//b",
+       "evil.example/x",
+       "chat:8080/x",
+       "chat.evil.example:443/x",
+       "user@chat/x",
+       "chat/user@evil.example",
+       "chat/a\\b",
+       "chat\\/a",
+       "\\\\evil.example/x",
+       "chat/../other",
+       "chat/a/..",
+       "chat/a/../b?c",
+       "chat/%2e%2e/b",
+       "chat/.%2E/b",
+       "chat/a\nb",
+       "chat/a\tb",
+       std::string{"chat/a\0b", 8},
+       "chat/a\x7f",
+       "chat/a\xc2\x85",
+       "Chat/a",
+       "CHAT/a",
+       "9chat/a",
+       "-chat/a",
+       "ch_at/a",
+       "ch at/a",
+       "anamethatismuchtoolongforanaccount/a",
+       "chat/" + std::string(508, 'p'),
+       "chat/" + std::string(2000, 'p'),
+   };
+   for (const auto& text : refused)
+   {
+      INFO(text);
+      CHECK(!nextOf(f, carry(f, text)).has_value());
+   }
+   // Bytes that are not text at all are not a request of this host's pages
+   // (a browser writes none): refused whole, as any body that is not JSON.
+   for (const std::string& bytes :
+        std::vector<std::string>{"chat/\xff\xfe", "chat/\xed\xa0\x80", "chat/\xc0\xaf"})
+   {
+      INFO(bytes);
+      auto reply = f.own("/begin", R"({"provider":"dev","next":)" + quoted(bytes) + "}");
+      CHECK(reply.status == HttpStatus::badRequest);
+      CHECK(cookiesOf(reply).empty());
+   }
+   // No destination named, or one that is not text: none carried.
+   CHECK(!nextOf(f, carry(f, std::nullopt)).has_value());
+   {
+      auto reply = f.own("/begin", R"({"provider":"dev","next":null})");
+      CHECK(reply.status == HttpStatus::ok);
+   }
+
+   // WHO IS TOLD. The invite's own page, in the browser that began the
+   // sign-up the invite was made for; nobody else, and nothing by what an
+   // address says.
+   auto mine   = carry(f, "chat/room");
+   auto theirs = carry(f, "tokens/pending");
+   auto cookie = f.cookieOf(mine.ticket);
+   {
+      auto reply = arrival(f, mine.invite.address, cookie);
+      CHECK(headerOf(reply, "Access-Control-Allow-Origin") == inviteOrigin);
+      CHECK(headerOf(reply, "Access-Control-Allow-Credentials") == "true");
+      CHECK(headerOf(reply, "Cache-Control") == "no-store");
+      CHECK(psio::from_ijson<Arrival>(textOf(reply)).next == std::optional<std::string>{"chat/room"});
+   }
+   auto told = [&](const std::string& address, const std::string& shown)
+   {
+      auto reply = arrival(f, address, shown);
+      INFO(textOf(reply));
+      REQUIRE(reply.status == HttpStatus::ok);
+      return psio::from_ijson<Arrival>(textOf(reply)).next;
+   };
+   // Another browser: no cookie, another sign-up's cookie, a cookie somebody wrote.
+   CHECK(!told(mine.invite.address, "").has_value());
+   CHECK(!told(mine.invite.address, f.cookieOf(theirs.ticket)).has_value());
+   CHECK(!told(mine.invite.address,
+               Fixture::ticketCookieName(mine.ticket) + "=" + std::string(43, 'A'))
+              .has_value());
+   // Another invite's address with this sign-up's cookie: that invite's
+   // destination is its own sign-up's, and this cookie is not that one's.
+   CHECK(!told(theirs.invite.address, cookie).has_value());
+   CHECK(told(theirs.invite.address, cookie + "; " + f.cookieOf(theirs.ticket)) ==
+         std::optional<std::string>{"tokens/pending"});
+   // An address is the invite's id and no more: nothing appended to it is read.
+   for (const std::string& address : std::vector<std::string>{
+            "", "0", "zzzzzzzz", "ZZ", "1&next=chat/evil",
+            mine.invite.address + "%26next%3Devil/x", mine.invite.address + "&next=evil/x"})
+   {
+      INFO(address);
+      auto next = told(address, cookie);
+      CHECK((!next || *next == "chat/room"));
+   }
+   // Asked by any page but the invite's: refused, and that page is not let read it.
+   for (std::string origin : {"", "https://x-signup.psibase.io", "https://evil.psibase.io",
+                              "https://invite.psibase.io.evil.example", "http://invite.psibase.io"})
+   {
+      INFO(origin);
+      auto reply = arrival(f, mine.invite.address, cookie, origin);
+      CHECK(reply.status == HttpStatus::forbidden);
+      CHECK(headerOf(reply, "Access-Control-Allow-Origin").empty());
+      CHECK(textOf(reply).find("chat/room") == std::string::npos);
+   }
+
+   // CHECKED AGAIN AS IT LEAVES: what is stored is not believed for being
+   // stored. The ticket's row, changed underneath the service to something
+   // that is no destination, gives none.
+   auto key = std::tuple{XSignup::service, std::uint16_t{7}, std::uint8_t{0}, mine.ticket};
+   auto row = f.t.kvGet<SignupTicket>(DbId::subjective, key);
+   REQUIRE(row.has_value());
+   CHECK(row->next == "chat/room");
+   for (const std::string& bad : std::vector<std::string>{
+            "https://evil.example/x", "//evil.example/x", "chat/../x", "chat/a#b", "chat/a\\b",
+            "chat/user@evil", "chat/" + std::string(600, 'p')})
+   {
+      INFO(bad);
+      row->next = bad;
+      f.t.kvPut(DbId::subjective, key, *row);
+      CHECK(!told(mine.invite.address, cookie).has_value());
+   }
+   row->next = "chat/other room";
+   f.t.kvPut(DbId::subjective, key, *row);
+   CHECK(told(mine.invite.address, cookie) == std::optional<std::string>{"chat/other%20room"});
+}
+
+// A FRAGMENT IS CUT OFF, and what is before it is the destination. A
+// fragment never leaves a browser in a request, so a destination loses
+// nothing by it; the rest is held to every rule as before.
+TEST_CASE("x-signup: a destination's fragment is cut off and the rest is carried")
+{
+   Fixture f{true};
+   f.configure(R"("open":true,"dev_provider":true,"max_per_day":1000,"gift":"1","fuel":"1")");
+
+   // Fault caught: a `#` anywhere refuses the whole value, so a link to a
+   // page with a query and a fragment arrives nowhere.
+   {
+      auto next = nextOf(f, carry(f, "home/@exchange/x?y=1#z"));
+      REQUIRE(next.has_value());
+      CHECK(*next == "home/%40exchange/x%3Fy%3D1");
+      CHECK(decoded(*next) == "home/@exchange/x?y=1");
+   }
+   // THE DOCK'S ADDRESS OF AN APP'S PAGE is `home/@<app>/<page>`: an `@`
+   // that begins a segment of the path is part of a page. Fault caught: any
+   // `@` refuses the value, so no page in the dock is a destination. One
+   // anywhere else (`user@host`, in the query) is refused as before.
+   CHECK(nextOf(f, carry(f, "home/@exchange/x")) ==
+         std::optional<std::string>{"home/%40exchange/x"});
+   for (const std::string& text : std::vector<std::string>{
+            "chat/user@evil.example", "chat/a@", "chat/@a@b", "user@chat/x", "@chat/x",
+            "chat/x?u=/@a", "chat/x?@a"})
+   {
+      INFO(text);
+      CHECK(!nextOf(f, carry(f, text)).has_value());
+   }
+
+   // Fault caught: the cut is made at the last `#`, or the fragment is kept.
+   CHECK(nextOf(f, carry(f, "chat/a#b#c")) == std::optional<std::string>{"chat/a"});
+   CHECK(nextOf(f, carry(f, "chat/a?b#c")) == std::optional<std::string>{"chat/a%3Fb"});
+   CHECK(nextOf(f, carry(f, "chat/#")) == std::optional<std::string>{"chat/"});
+
+   // Fault caught: what is left of an app alone is taken for a destination.
+   // An app's name with no `/` is none today (`chat`), so `home#z` is none.
+   CHECK(!nextOf(f, carry(f, "home#z")).has_value());
+   CHECK(!nextOf(f, carry(f, "#home/x")).has_value());
+
+   // Fault caught: the text is percent decoded a second time before the
+   // cut. A `#` written `%23` in the text (`%2523` in an address) is three
+   // characters of the page, carried as they are.
+   {
+      auto next = nextOf(f, carry(f, "home/x%23z"));
+      REQUIRE(next.has_value());
+      CHECK(*next == "home/x%2523z");
+      CHECK(decoded(*next) == "home/x%23z");
+   }
+
+   // Fault caught: the cut comes before the other rules are asked of the
+   // rest, and so lets by what they refuse; or a fragment hides the length.
+   for (const std::string& text : std::vector<std::string>{
+            "https://evil.example/x#y", "//evil.example/x#y", "chat/../other#y", "chat/a\\b#y",
+            "chat/user@evil.example#y", "chat/a//b#y", "chat/" + std::string(508, 'p') + "#y"})
+   {
+      INFO(text);
+      CHECK(!nextOf(f, carry(f, text)).has_value());
+   }
+   // (The fragment is not counted: 512 bytes of destination, and a fragment after.)
+   {
+      auto text = "chat/" + std::string(507, 'p');
+      CHECK(nextOf(f, carry(f, text + "#" + std::string(100, 'f'))) == std::optional<std::string>{text});
+   }
+}
+
+namespace
+{
+   // What GET /inviter says the inviting account holds
+   struct InviterFunds
+   {
+      AccountNumber                account;
+      bool                         ready;
+      std::uint64_t                made_total;
+      std::optional<std::string>   balance;
+      std::optional<std::string>   deposit;
+      std::optional<std::string>   fuel;
+      std::optional<std::string>   invite_cost;
+      std::optional<std::string>   unit;
+      std::optional<std::uint64_t> covers;
+      PSIO_REFLECT(InviterFunds, account, ready, made_total, balance, deposit, fuel, invite_cost, unit, covers)
+   };
+
+   // A decimal of the network's token (four places) in its smallest unit
+   std::uint64_t unitsIn(const std::optional<std::string>& said)
+   {
+      REQUIRE(said.has_value());
+      auto          point = said->find('.');
+      std::uint64_t whole = std::stoull(said->substr(0, point));
+      std::string   rest  = point == std::string::npos ? "" : said->substr(point + 1);
+      REQUIRE(rest.size() <= 4);
+      rest.resize(4, '0');
+      return whole * psi + std::stoull(rest);
+   }
+}  // namespace
+
+TEST_CASE("x-signup: the operator is told what the inviting account holds and how many invites that funds")
+{
+   Fixture f{true};
+   f.configure(R"("open":true,"dev_provider":true,"gift":"2.5","fuel":"7")");
+   auto funds = [&] { return f.t.http(XSignup::service).get<InviterFunds>("/inviter"); };
+
+   // What the invite service takes for an invite beyond what it gives
+   auto reserve = f.t.from(producer).to<Invite>().getGiftCost().returnVal().value;
+   REQUIRE(reserve > 0);
+   const std::uint64_t each = 2 * psi + psi / 2 + 7 * psi + reserve;
+
+   // As the fixture left it: all of what it was sent is in its balance,
+   // nothing in its deposit, and its fuel is what it was sent less what
+   // accepting the token cost.
+   auto before = funds();
+   CHECK(before.ready);
+   CHECK(before.unit == std::optional<std::string>{"PSI"});
+   CHECK(unitsIn(before.balance) == 100000 * psi);
+   CHECK(unitsIn(before.deposit) == 0);
+   CHECK(unitsIn(before.fuel) > 0);
+   CHECK(unitsIn(before.fuel) <= 1000 * psi);
+   CHECK(unitsIn(before.invite_cost) == each);
+   // How many more invites: the least of what the balance with the
+   // deposit pays for, and of what the fuel carries (a transaction that
+   // makes an invite is reckoned at what the one that uses it is).
+   auto covered = [&](const InviterFunds& now)
+   {
+      return std::min((unitsIn(now.balance) + unitsIn(now.deposit)) / each,
+                      unitsIn(now.fuel) / reserve);
+   };
+   REQUIRE(before.covers.has_value());
+   CHECK(*before.covers == covered(before));
+   CHECK(*before.covers > 0);
+
+   // After each invite: the balance is lower by exactly what one takes,
+   // the deposit is empty again, the fuel is lower by what the
+   // transaction cost.
+   auto last = before;
+   for (int n = 1; n <= 3; ++n)
+   {
+      Key k;
+      (void)f.invited(f.begun("dev").ticket, k);
+      f.settle();
+      auto now = funds();
+      INFO(n);
+      CHECK(now.made_total == static_cast<std::uint64_t>(n));
+      CHECK(unitsIn(now.balance) == 100000 * psi - n * each);
+      CHECK(unitsIn(now.deposit) == 0);
+      CHECK(unitsIn(now.fuel) < unitsIn(last.fuel));
+      REQUIRE(now.covers.has_value());
+      CHECK(*now.covers == covered(now));
+      CHECK(*now.covers <= *last.covers);
+      last = now;
+   }
+
+   // An account that is nearly dry: what it has left pays for two.
+   f.configure(std::format(R"("open":true,"dev_provider":true,"gift":"{}","fuel":"7")",
+                           (unitsIn(last.balance) - 2 * (7 * psi + reserve)) / (2 * psi) - 1));
+   auto low = funds();
+   CHECK(low.covers == std::optional<std::uint64_t>{2});
+   {
+      Key k;
+      (void)f.invited(f.begun("dev").ticket, k);
+      f.settle();
+   }
+   CHECK(funds().covers == std::optional<std::uint64_t>{1});
+
+   // A visitor is told none of it.
+   {
+      HttpRequestBuilder visitor{XSignup::service};
+      visitor.header("X-Forwarded-For", "203.0.113.9");
+      auto reply = f.t.http(visitor.get("/inviter"));
+      CHECK(reply.status == HttpStatus::unauthorized);
+      CHECK(textOf(reply).find("balance") == std::string::npos);
+   }
+
+   // Before there is an account to ask as, the figures are left out and
+   // the rest is said as before.
+   Fixture bare;
+   auto    none = bare.t.http(XSignup::service).get<InviterFunds>("/inviter");
+   CHECK(!none.ready);
+   CHECK(!none.balance.has_value());
+   CHECK(!none.covers.has_value());
 }

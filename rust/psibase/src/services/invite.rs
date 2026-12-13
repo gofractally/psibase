@@ -250,7 +250,9 @@ mod service {
     }
 
     /// The terms of a gift invite and what became of it; nothing for an id
-    /// that never was one. Public: it holds no secret.
+    /// that never was one. It holds no secret. `account`, the account the
+    /// invite made, is told to the invite's maker and to the invite
+    /// service's own accounts; for any other sender it is the null account.
     #[action]
     fn getGift(inviteId: u32) -> Option<crate::services::invite::GiftRecord> {
         unimplemented!()
@@ -258,6 +260,7 @@ mod service {
 
     /// The gift invites `inviter` made, whatever became of them, by id: at
     /// most `limit` (never more than 100) of those whose id is above `after`.
+    /// Each as `getGift` says it to the sender.
     #[action]
     fn getGifts(
         inviter: AccountNumber,

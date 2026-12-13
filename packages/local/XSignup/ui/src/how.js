@@ -4,6 +4,14 @@
 // page or from the sign-in page: the app is where "Not now" goes back to,
 // and nothing else.
 //
+// WHERE THE VISITOR WAS GOING comes as `next=<app>/<page in the app>`, one
+// percent-encoded value of this page's query (the app's account name, `/`,
+// the page: `next=chat%2Froom%2F5%3Fthread%3D2`). This page reads it out of
+// the address once and gives it to `/begin`, which keeps it with the ticket
+// or, when it has not that shape, drops it and says nothing. It is what the
+// new account's arrival at Home carries on (`&next=`), for Home to open
+// after its welcome. This page never goes there.
+//
 // A NEW ACCOUNT ENTERS BY AN INVITE. This node makes one, as an account its
 // operator controls, for a visitor one of these ways vouches for; the
 // visitor then accepts it as any invite is accepted.
@@ -13,7 +21,8 @@
 //   GET  /status            which ways there are, whether the node is
 //                           inviting at all, who invites and what the
 //                           invite carries
-//   POST /begin {provider}  the visitor chose one. The service makes the
+//   POST /begin {provider, next}
+//                           the visitor chose one. The service makes the
 //                           ticket for this sign-up and answers
 //                           { ticket, url }: `url` is the provider's page,
 //                           or null for a provider that has none (it
@@ -29,6 +38,8 @@ import { $, api, appAddress, appName, beginErrorWords, localPath, notice, provid
 const query = new URLSearchParams(location.search);
 const app = appName(query.get("app"));
 const path = localPath(query.get("path"));
+// (Longer than the service takes it is not sent: the request is to be answered whatever a link says.)
+const next = ((value) => (typeof value === "string" && value && new TextEncoder().encode(value).length <= 512 ? value : undefined))(query.get("next"));
 
 /** What an invite from this node carries, in words; nothing where the node does not say. */
 const offered = (status) => {
@@ -44,7 +55,9 @@ const start = async () => {
     // Why the provider sent the visitor back, if it did.
     const providerError = query.get("provider_error");
     if (providerError !== null) {
-        history.replaceState(null, "", app ? `/?${new URLSearchParams({ app, path })}` : "/");
+        const kept = new URLSearchParams(app ? { app, path } : {});
+        if (next !== undefined) kept.set("next", next);
+        history.replaceState(null, "", `/${kept.size ? `?${kept}` : ""}`);
         notice(providerErrorWords(providerError));
     }
     // "Not now": back to the app the visitor came from, or to the network.
@@ -71,7 +84,7 @@ const start = async () => {
             notice();
             for (const each of $("providers").querySelectorAll("button")) each.disabled = true;
             try {
-                const begun = await api("/begin", { provider: provider.name });
+                const begun = await api("/begin", next === undefined ? { provider: provider.name } : { provider: provider.name, next });
                 if (typeof begun.ticket !== "string") throw new Error("Something went wrong. Try again.");
                 // (In place of this page: Back from the provider or the invitation is not to begin a second sign-up.)
                 location.replace(typeof begun.url === "string" && begun.url ? begun.url : `/ready?${new URLSearchParams({ ticket: begun.ticket })}`);

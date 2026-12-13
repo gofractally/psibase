@@ -21,11 +21,15 @@
 //     for it) is signed by the vault with the account's own key and sent
 //     from here. Then the vault's window goes on to Home as the account.
 //
-// Every request is to this page's own host. Nothing here is markup made
+// Every request is to this page's own host, but one: the node's sign-up
+// service is asked what the arrival carries for an invite IT made (where
+// the person was going before they signed up: arrival.ts). Nothing of
+// that is read from this page's own address. Nothing here is markup made
 // of the record: every word of it is set as text.
 // (This one module of the shared library, from its source: it imports nothing.)
 import { fetchHead } from "../../../CommonApi/common/packages/common-lib/src/tapos";
-import { NOT_IN_TIME, type Node, refusalOf, sendFresh } from "./create";
+import { arrivalPath, askNext } from "./arrival";
+import { NOT_IN_TIME, type Node, OUT_OF_FUEL, refusalOf, sendFresh } from "./create";
 import { identiconElement } from "./identicon";
 import { fromB64url, open, sign, toHex } from "./link";
 
@@ -37,6 +41,7 @@ type Record = {
     gift: string;
     favor: string;
     state: string;
+    /** The account it made, in the document its inviter is given; empty for everybody else. Not read here. */
     account: string;
     expires: number;
     secret: string;
@@ -149,6 +154,9 @@ const OVER: { [state: string]: [string, string] } = {
     cancelled: ["invited you", "This invitation was cancelled. Ask for a new one."],
 };
 
+/** Where the person was going, as the sign-up service gave it for this invite; nothing until it has answered, or if it gave none. */
+let next: string | undefined;
+
 const start = async () => {
     if (record.state === "unknown" || !record.state) return over("No such invitation", "This link does not lead to an invitation. Check that you have all of it.");
     if (record.state !== "open") return over(...OVER[record.state] ?? ["invited you", "This invitation cannot be used."]);
@@ -161,6 +169,8 @@ const start = async () => {
 
     head(`has invited you to ${record.network}`);
     main.append(rows());
+    // (Asked while the person chooses a name; the page does not wait for it.)
+    void askNext(hostOf("x-signup"), record.id).then((told) => (next = told));
 
     const form = el("form");
     form.noValidate = true;
@@ -254,7 +264,7 @@ const start = async () => {
             do: "invite",
             account: name,
             app: "home",
-            path: `/?${new URLSearchParams({ welcome: record.inviter, invite: record.id })}`,
+            path: arrivalPath(record.inviter, record.id, next),
             return: `${location.origin}${location.pathname}`,
         })}`;
         const opened = window.open(vault, "_blank");
@@ -273,6 +283,7 @@ const start = async () => {
 const codeOf = (why: string): string => {
     // (The chain twice refused the transaction's own time, not the invite: nothing was made; the person presses again.)
     if (why === NOT_IN_TIME) return "not-confirmed";
+    if (why === OUT_OF_FUEL) return "refused";
     if (/already exists|name.*taken|account.*exists/i.test(why)) return "name-taken";
     if (/cannot be used to create more accounts|does not exist|credential|expired/i.test(why)) return "ticket-unknown";
     if (why === "closed") return "closed";
@@ -295,10 +306,17 @@ const FAILED: { [code: string]: string } = {
     failed: "The account was not created. Press again.",
 };
 
+/** The invitation's prepaid fuel did not cover creating the account, twice: only its maker can do anything about it. */
+const outOfFuel = (inviter: string) =>
+    `The account was not created: the fuel this invitation carries for creating it did not cover the cost. Ask ${inviter ? `@${inviter}` : "whoever invited you"} for a new invitation.`;
+
 const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; publicKey: Uint8Array<ArrayBuffer> }, fail: (text: string) => void) => {
     const origin = hostOf("vault");
     let created = false;
     let finished = false;
+    // The chain refused twice for the invitation's prepaid fuel. (The vault's window knows the codes of any
+    // sign-up and tells this one back as `refused`: this page keeps what it was.)
+    let fuelShort = false;
 
     const create = async (said: { owner?: { key?: unknown; seq?: unknown }; active?: { key?: unknown; seq?: unknown } }) => {
         const part = (spec?: { key?: unknown; seq?: unknown }) => (typeof spec?.key === "string" && /^[0-9a-f]+$/i.test(spec.key) && /^\d+$/.test(String(spec.seq)) ? { key: spec.key.toLowerCase(), seq: String(spec.seq) } : undefined);
@@ -325,6 +343,7 @@ const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; pu
             created = true;
             return { created: true };
         }
+        fuelShort = sent.why === OUT_OF_FUEL;
         return { created: false, code: codeOf(sent.why) };
     };
 
@@ -341,7 +360,7 @@ const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; pu
                 return create(said as Parameters<typeof create>[0]).catch(() => ({ created: false, code: "not-confirmed" }));
             case "claim": {
                 if (!created) return {};
-                const { claim } = await ask<{ claim: { accept: string; take: string } | null }>(`{ claim(id: ${parseInt(record.id, 36)}) { accept take } }`);
+                const { claim } = await ask<{ claim: { accept: string; take: string } | null }>(`{ claim(id: ${parseInt(record.id, 36)}, account: "${plain(name)}") { accept take } }`);
                 return claim ? { actions: [{ method: "accept", rawData: claim.accept }, { method: "transfer", rawData: claim.take }] } : {};
             }
             case "send": {
@@ -351,7 +370,7 @@ const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; pu
             case "failed":
                 finished = true;
                 if (created) return void arrived(name, false);
-                fail(FAILED[String(said.code)] ?? FAILED.failed);
+                fail(fuelShort ? outOfFuel(record.inviter) : (FAILED[String(said.code)] ?? FAILED.failed));
                 return undefined;
             case "done":
                 finished = true;
@@ -389,7 +408,7 @@ const arrived = (name: string, there: boolean) => {
     line.append("Welcome, ", el("b", `@${name}`));
     main.append(line, el("p", there ? `Your account is made. ${record.network} is open in the other window; this one can be closed.` : "Your account is made. Sign in with the passkey you just made.", "lede"));
     const home = el("a", `Go to ${record.network}`, "button primary");
-    home.href = `${hostOf("home")}/?${new URLSearchParams({ welcome: record.inviter, invite: record.id })}`;
+    home.href = `${hostOf("home")}${arrivalPath(record.inviter, record.id, next)}`;
     main.append(home);
 };
 

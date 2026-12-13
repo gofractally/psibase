@@ -286,7 +286,7 @@
 {"service":"x-admin","methods":{"isAdmin":["account","socket","forwardedFor"],"checkAuth":["req","socket"],"serveSys":["req","socket"],"startSession":[],"options":[]}},
 {"service":"x-db","methods":{"open":["db","prefix","mode"]}},
 {"service":"x-http","methods":{"send":["socket","data","flags"],"sendRequest":["request","tls","endpoint"],"websocket":["request","tls","endpoint"],"autoClose":["socket","value"],"giveSocket":["socket","service","local"],"takeSocket":["socket","local"],"sendReply":["socket","response"],"accept":["socket","reply"],"setCallback":["socket","callback","err"],"asyncClose":["socket"],"log":["severity","msg"],"rootHost":["host"],"serveSys":["request","socket"],"query":["request"],"identityRequired":[],"startSession":[],"isSecure":["socket"]}},
-{"service":"x-keys","methods":{"newKey":[],"deleteKey":["key"],"signTx":["actions"],"signTxFor":["actions","seconds"]}},
+{"service":"x-keys","methods":{"newKey":[],"deleteKey":["key"],"signTx":["actions"],"signTxFor":["actions","seconds"],"askAs":["action"]}},
 {"service":"x-packages","methods":{"serveSys":["request","socket"]}},
 {"service":"x-sites","methods":{"serveSys":["req","socket"]}},
 {"service":"credential","methods":{"init":[],"canAuthUserSys":["user"],"checkAuthSys":["flags","sender","action","claims"],"getDlgsSys":["sender"],"isAuthSys":["sender","authorizers"],"isRejectSys":["sender","rejecters"],"issue":["pubkey_fingerprint","expires","allowed_actions"],"get_active":[],"getFingerprint":["id"],"get_expiry_date":["id"],"consume":["id"]}},
