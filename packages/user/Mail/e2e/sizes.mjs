@@ -67,7 +67,7 @@ try {
         await fa.locator('.compose .tools button[aria-label^="Discard"]').click();
         return ok || undefined;
     }, 120000, 1500);
-    for (const [name, bytes] of [["4 kB", 4000], ["60 kB", 60000], ["short (21 bytes)", 21]]) {
+    for (const [name, bytes] of [["a first one (not counted: the first send of a new page)", 100], ["4 kB", 4000], ["60 kB", 60000], ["short (21 bytes)", 21]]) {
         try {
             await fa.locator(".side .write").click();
             const field = fa.locator('.people[data-people="To"] input');

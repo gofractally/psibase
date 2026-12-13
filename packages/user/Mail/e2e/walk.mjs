@@ -483,8 +483,11 @@ try {
     await step(`dark, by the person's preference (their device's scheme, which Auto follows): wide and narrow`, async () => {
         for (const d of [A, B2]) await d.page.emulateMedia({ colorScheme: "dark" });
         await sleep(600);
-        await fa.locator('.thread [aria-label="Back to the list"]').click();
+        // (Wherever the steps before left the two pages: her list, and a thread on his phone.)
+        await fa.locator('.thread [aria-label="Back to the list"]').click({ timeout: 2000 }).catch(() => {});
         await fa.locator('.side [data-folder="inbox"]').click();
+        if ((await fb2.locator(".thread").count()) === 0) await fb2.locator(".line .open").first().click();
+        await fb2.locator(".thread").waitFor();
         await sleep(400);
         const background = await fa.locator("body").evaluate((e) => getComputedStyle(e).backgroundColor);
         await shot(A, "wide-dark-inbox");
