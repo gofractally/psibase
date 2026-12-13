@@ -492,17 +492,20 @@ initAccount(alice, init) arguments (90)
 
 ### The call chain: the keys ride the creation call
 
-`auth-sig::newAccount(name, owner, active, init: Option<InitKeys>)`. BOTH paths already end in that action:
+`auth-sig::newAccount(name, owner, active, init: Option<InitKeys>)`, reached by ONE path: THE INVITE.
 
-- SIGN-UP: `Vault/ui/src/passkey/page.ts` -> `signup.ts` `finalise` (POST `x-signup.<root>/finalise`,
-  `{ ticket, name, owner, active }`) -> `packages/local/XSignup/src/XSignup.cpp` `finaliseTicket` ->
-  `creationActions` (1170), a transaction SENT BY THE NETWORK'S SPONSOR ACCOUNT: `auth-sig::newAccount`, then
-  `genesis::welcome` where the network funds new accounts. (`serveCreate`, 1200, builds the same.)
-  CHANGE: `FinaliseRequest` and `CreateRequest` gain `init`, and it is packed into `newAccount`'s arguments.
-- INVITE: `page.ts` (`via`) -> `Invite/ui/src/accept.ts` `create` (303) -> the invite query service's
+THE OWNER'S DIRECTION (2026-12-13, first-hand to the peer; issue 2532): every user comes in through the invite
+path. After the provider login the sign-up service only makes an invite as the operator's account (with the
+operator's gift and fuel) and the person accepts it like any invite. The sponsor's creation transaction
+(`XSignup.cpp` `creationActions`: `auth-sig::newAccount` then `genesis::welcome`) GOES, in the peer's design; it is
+not kept beside this, and nothing here builds on it or adds `init` to it.
+
+- `Vault/ui/src/passkey/page.ts` (`via`: the invite's page asked; the passkey is made at 548, the keys told at
+  617) -> `Invite/ui/src/accept.ts` `create` (303) -> the invite query service's
   `creation(account, owner, ownerSeq, active, activeSeq)` (query-service/src/lib.rs:455) -> one action,
-  `invite::newAccount(newAccount, owner, active)`, sent by the credential sender -> `Invite.cpp:397` ->
-  `auth-sig::newAccount`. CHANGE: `creation` and `invite::newAccount` gain `init` and pass it on.
+  `invite::newAccount(newAccount, owner, active)`, sent by the credential sender and signed with the invite's key
+  -> `Invite.cpp:397` -> `auth-sig::newAccount` (the invite service is the sender, so the recovery partner).
+  CHANGE: `creation` and `invite::newAccount` gain `init` and pass it on.
   `invite::createAccount(name, key)` (one key, no passkey behind it) is left as it is.
 
 INSIDE `auth-sig::newAccount`, and only after `accounts::newAccount(name, auth-sig, RequireNew)` has succeeded
@@ -514,8 +517,8 @@ or refuses. Absent: no call, no row. The vault's passkey sign-up and its invite 
 optional argument that is `None` is packed by leaving it out (checked), so every existing caller's packed bytes
 read as `init = None`: chain tests and service accounts that create through `auth-sig` need no change to what
 they send. What changes in source: `AuthSig.hpp` / `AuthSig.cpp` / `service-rs`, `rust/psibase/src/services/
-auth_sig.rs` (the wrapper), `XSignup.cpp`, `Invite.cpp` / `Invite.hpp` / `rust/psibase/src/services/invite.rs`,
-the invite query service, `accept.ts`, `signup.ts`, `page.ts`; callers that pass three arguments positionally in
+auth_sig.rs` (the wrapper), `Invite.cpp` / `Invite.hpp` / `rust/psibase/src/services/invite.rs`,
+the invite query service, `accept.ts`, `page.ts`; callers that pass three arguments positionally in
 C++ (`AuthSig-test.cpp`, `AuthSig-control-test.cpp`, `XSignup-test.cpp`, `Invite-test.cpp`, `XKeys-test.cpp`,
 `Transact-test.cpp`, `test_guest.cpp`, `test_verifier_keys.cpp`, `DefaultTestChain.cpp`, `AuthRecover`) compile
 unchanged if the new parameter has a default, and get no row.
@@ -533,7 +536,7 @@ and on a wrong suite, a length that is not 65, or a key that is no point; the cr
 right here (nothing of an existing person's is taken down). No existing account can be given keys by it: auth-sig
 never calls it for one.
 
-WHAT THE CREATOR IS TRUSTED WITH, plainly: the sign-up service (or the invite's page) could hand over another
+WHAT THE CREATOR IS TRUSTED WITH, plainly: the invite's page could hand over another
 first-contact key than the vault told it. That is a NEW AND QUIET trust: a wrong active key shows at once (the
 person cannot sign in), a wrong first-contact key leaves the account working while strangers' first messages
 are sealed to somebody else's key. What answers it: the account's first host reads the row after sign-up and
@@ -560,7 +563,7 @@ remainder case of section 6A: pending, and it rides the account's first transact
   point. The vector above, byte for byte, both as the record and as the arguments.
 - `auth-sig` (the peer's): `newAccount` with `init` leaves the row in the same block; without, none; with `init`
   on a chain without `key-roots`, no account; on an existing name, nothing changes.
-- XSignup: the finalise transaction's `newAccount` carries `init`. Invite: `newAccount` with `init` writes the
+- Invite: `newAccount` with `init` writes the
   row; a bad `init` creates nothing and the invite is not counted.
 - Vault: the `init` the page tells equals what `ks/account-keys` answers for the account after sign-in.
 - Host: an account whose row was written at creation has nothing pending at its first sign-in; a row that holds
