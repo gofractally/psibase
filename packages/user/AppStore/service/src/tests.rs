@@ -1282,15 +1282,13 @@ fn the_first_install_sets_the_packages_own_pre_added_list(
     Ok(())
 }
 
-/// The block the chain finished last.
-fn head_block(chain: &Chain) -> u64 {
+/// The block the chain is building: the one an action pushed now is in.
+fn building(chain: &Chain) -> u64 {
     chain
         .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
         .unwrap()
         .unwrap()
-        .head
-        .unwrap()
-        .header
+        .current
         .blockNum as u64
 }
 
@@ -1330,17 +1328,17 @@ fn anybody_reads_the_block_of_an_accounts_last_change_to_its_apps_and_nothing_el
 
     // Adding: the block the add is in.
     chain.start_block();
+    let added = building(&chain);
     Wrapper::push_from(&chain, alice).add(todo).get()?;
     chain.finish_block();
-    let added = head_block(&chain);
     assert!(added > 0);
     assert_eq!(stamp("alice"), added);
     // Blocks that go by change nothing, nor does another account's change.
     chain.start_block();
     chain.start_block();
+    let bobs = building(&chain);
     Wrapper::push_from(&chain, bob).add(todo).get()?;
     chain.finish_block();
-    let bobs = head_block(&chain);
     assert!(bobs > added);
     assert_eq!((stamp("alice"), stamp("bob")), (added, bobs));
     // A refused change is none.
@@ -1351,23 +1349,23 @@ fn anybody_reads_the_block_of_an_accounts_last_change_to_its_apps_and_nothing_el
 
     // Removing what it added.
     chain.start_block();
+    let removed = building(&chain);
     Wrapper::push_from(&chain, alice).remove(todo).get()?;
     chain.finish_block();
-    let removed = head_block(&chain);
     assert!(removed > bobs);
     assert_eq!((stamp("alice"), stamp("bob")), (removed, bobs));
 
     // Hiding a pre-added app, and taking it back.
     chain.start_block();
+    let hidden = building(&chain);
     Wrapper::push_from(&chain, alice).remove(tokens).get()?;
     chain.finish_block();
-    let hidden = head_block(&chain);
     assert!(hidden > removed);
     assert_eq!(stamp("alice"), hidden);
     chain.start_block();
+    let shown = building(&chain);
     Wrapper::push_from(&chain, alice).add(tokens).get()?;
     chain.finish_block();
-    let shown = head_block(&chain);
     assert!(shown > hidden);
     assert_eq!((stamp("alice"), stamp("bob")), (shown, bobs));
 
@@ -1391,5 +1389,60 @@ fn anybody_reads_the_block_of_an_accounts_last_change_to_its_apps_and_nothing_el
         ask(&chain, Some(alice), "query { myApps }")["data"]["myApps"],
         serde_json::json!(["tokens", "ipfs", "appstore", "profiles", "vserver", "contacts"])
     );
+    Ok(())
+}
+
+/// The store's pql schema is tagged with the code that wrote it, and a
+/// browser that kept it is told "still that one" with no body (psibase
+/// `serve_pql`, gofractally/psibase#2315; Contacts' tests have the whole
+/// of it, and are not among the tests a landing runs).
+#[psibase::test_case(packages("AppStore"))]
+fn the_stores_schema_is_tagged_with_its_code_and_answered_304_to_who_kept_it(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let ask = |headers: &[(&str, &str)]| {
+        chain
+            .http(&HttpRequest {
+                host: format!("{STORE}.psibase.io"),
+                method: "GET".into(),
+                target: "/pql-schema".into(),
+                contentType: "".into(),
+                body: Vec::new().into(),
+                headers: headers
+                    .iter()
+                    .map(|(name, value)| HttpHeader::new(name, value))
+                    .collect(),
+            })
+            .unwrap()
+    };
+    let header = |reply: &HttpReply, name: &str| {
+        reply
+            .headers
+            .iter()
+            .find(|h| h.matches(name))
+            .map(|h| h.value.to_string_lossy().to_string())
+            .unwrap_or_default()
+    };
+    // The code of the service that answers the store's queries.
+    let server = AccountNumber::from_exact("appstore+1").unwrap();
+    let code = chain
+        .kv_get::<CodeRow, _>(CodeRow::DB, &code_key(server))
+        .unwrap()
+        .unwrap()
+        .codeHash;
+    let tag = format!(
+        "\"{}\"",
+        code.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    );
+    let schema = ask(&[]);
+    assert_eq!(schema.status, 200);
+    assert!(!schema.body.is_empty());
+    assert_eq!(header(&schema, "ETag"), tag);
+    assert_eq!(header(&schema, "Cache-Control"), "no-cache");
+    let same = ask(&[("If-None-Match", &tag)]);
+    assert_eq!((same.status, same.body.len()), (304, 0));
+    assert_eq!(header(&same, "ETag"), tag);
+    let other = ask(&[("If-None-Match", "\"0123\"")]);
+    assert_eq!((other.status, &other.body), (200, &schema.body));
     Ok(())
 }
