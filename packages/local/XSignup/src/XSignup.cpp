@@ -49,6 +49,9 @@ namespace
    constexpr auto partnerSeconds = static_cast<std::uint32_t>(hashSignAhead.count());
    constexpr auto          devProvider     = "dev";
    constexpr auto          devProviderLabel = "Development sign-in (no identity check)";
+   // How many development sign-ups are looked through for the one an account
+   // was invited with (a recovery through the development provider).
+   constexpr std::size_t   maxDevLinksLooked = 4096;
    // How long a recovery grant lasts once a provider sign-in has earned it
    constexpr auto          recoveryGrantTtl = std::chrono::minutes(10);
    // An account list is exactly this long: the browser pads it, so that its
@@ -494,6 +497,16 @@ namespace
             for (auto row : table.getIndex<1>().subindex(account))
                if (row.provider == devProvider)
                   candidates.push_back(std::move(row));
+            // And the development sign-ups whose invite was not looked at
+            // since it was made: one of them may have made the account.
+            // (Development only: a bounded look through them.)
+            for (auto row : table.getIndex<1>().subindex(AccountNumber{}))
+            {
+               if (candidates.size() >= maxDevLinksLooked)
+                  break;
+               if (row.provider == devProvider && row.invite)
+                  candidates.push_back(std::move(row));
+            }
          }
          else if (auto link = table.get(std::tuple{std::string{provider}, std::string{subject}}))
             candidates.push_back(std::move(*link));

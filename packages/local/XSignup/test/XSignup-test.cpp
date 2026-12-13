@@ -320,7 +320,18 @@ namespace
             // nothing, whatever it is sent.
             t.addService(AccountNumber{"favor"}, "Nop.wasm");
             // The end of a boot: the treasury, fuel, billing on.
-            REQUIRE(t.from(VirtualServer::service).to<Genesis>().start().succeeded());
+            // (`genesis::start`, sent as `vserver`: what the boot's last
+            // script does. A transaction is billed to the sender of its
+            // first action: the producer, which `start` gives fuel, and
+            // not `vserver`, which has none once billing is on.)
+            {
+               auto trace = t.pushTransaction(t.makeTransaction(
+                   {transactor<VirtualServer>{producer, VirtualServer::service}.is_billing_enabled(),
+                    transactor<Genesis>{VirtualServer::service, Genesis::service}.start()}));
+               INFO(trace.error.value_or(""));
+               REQUIRE(!trace.error);
+            }
+            REQUIRE(t.from(producer).to<VirtualServer>().is_billing_enabled().returnVal());
             token = t.from(producer).to<VirtualServer>().get_billing_token().returnVal().value();
          }
          // A node that invites, with the development provider
