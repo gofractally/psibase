@@ -27,6 +27,117 @@ namespace SystemService::http_detail
                     [](const auto& header) { return header.matches("authorization"); });
    }
 
+   /// A cookie name that is this network's to give: every name under the
+   /// `__Host-` and `__Secure-` prefixes. All the cookies the node and the
+   /// platform's services set are named so (the session, the billing and
+   /// anonymous ids, the admin's session, values in transit during a
+   /// sign-in, sign-up tickets), so the rule covers the ones not yet
+   /// thought of. A browser applies the prefixes' rules whatever the case
+   /// of the prefix; so does this.
+   inline bool isPlatformCookieName(std::string_view name)
+   {
+      auto first = name.find_first_not_of(" \t");
+      auto last  = name.find_last_not_of(" \t");
+      name = first == std::string_view::npos ? std::string_view{}
+                                             : name.substr(first, last - first + 1);
+      auto begins = [&](std::string_view prefix)
+      {
+         return name.size() >= prefix.size() &&
+                std::ranges::equal(name.substr(0, prefix.size()), prefix,
+                                   [](unsigned char a, unsigned char b)
+                                   { return std::tolower(a) == std::tolower(b); });
+      };
+      return begins("__host-") || begins("__secure-");
+   }
+
+   /// For a request that leaves the network (to a server an administrator
+   /// named, which is not the node's and not a service's): removes every
+   /// cookie this network could have set (isPlatformCookieName) and the
+   /// Authorization header. Every other cookie stays: it is the outside
+   /// site's own. A site that names its own cookies `__Host-...` or
+   /// `__Secure-...` does not get them back through the node.
+   ///
+   /// Unlike removeCookies, an item without `=` is not an error here: the
+   /// request is somebody else's site's, and is passed on as it came.
+   inline void stripPlatformCredentials(psibase::HttpRequest& request)
+   {
+      for (auto iter = request.headers.begin(); iter != request.headers.end();)
+      {
+         if (iter->matches("authorization"))
+         {
+            iter = request.headers.erase(iter);
+            continue;
+         }
+         if (iter->matches("cookie"))
+         {
+            std::string      kept;
+            std::string_view rest{iter->value};
+            while (!rest.empty())
+            {
+               auto item = rest.substr(0, rest.find(';'));
+               rest.remove_prefix(std::min(rest.size(), item.size() + 1));
+               auto start = item.find_first_not_of(" \t");
+               if (start == std::string_view::npos)
+                  continue;
+               item = item.substr(start);
+               if (isPlatformCookieName(item.substr(0, item.find('='))))
+                  continue;
+               if (!kept.empty())
+                  kept += "; ";
+               kept += item;
+            }
+            if (kept.empty())
+            {
+               iter = request.headers.erase(iter);
+               continue;
+            }
+            iter->value = std::move(kept);
+         }
+         ++iter;
+      }
+   }
+
+   /// For a reply that an outside server gives on a host of this network:
+   /// removes every Set-Cookie that names a cookie this network could
+   /// have set (isPlatformCookieName; a cookie without a name is judged by
+   /// its value, as a browser reads it), and from the others the `Domain`
+   /// attribute, so that what the site sets is for the host it answered
+   /// on and no other host of the network.
+   inline void stripPlatformSetCookies(std::vector<psibase::HttpHeader>& headers)
+   {
+      std::erase_if(headers,
+                    [](psibase::HttpHeader& header)
+                    {
+                       if (!header.matches("set-cookie"))
+                          return false;
+                       std::string_view rest{header.value};
+                       auto             pair = rest.substr(0, rest.find(';'));
+                       if (isPlatformCookieName(pair.substr(0, pair.find('='))))
+                          return true;
+                       std::string kept{pair};
+                       rest.remove_prefix(std::min(rest.size(), pair.size() + 1));
+                       while (!rest.empty())
+                       {
+                          auto item = rest.substr(0, rest.find(';'));
+                          rest.remove_prefix(std::min(rest.size(), item.size() + 1));
+                          auto name  = item.substr(0, item.find('='));
+                          auto first = name.find_first_not_of(" \t");
+                          auto last  = name.find_last_not_of(" \t");
+                          name = first == std::string_view::npos
+                                     ? std::string_view{}
+                                     : name.substr(first, last - first + 1);
+                          if (std::ranges::equal(name, std::string_view{"domain"},
+                                                 [](unsigned char a, unsigned char b)
+                                                 { return std::tolower(a) == b; }))
+                             continue;
+                          kept += ';';
+                          kept += item;
+                       }
+                       header.value = std::move(kept);
+                       return false;
+                    });
+   }
+
    /// The header by which a service is told which app's page a request was
    /// made through (gofractally/psibase#2328): the app whose host answered
    /// `/proxy/<service>/...`. Only the node sets it. Whatever a request
