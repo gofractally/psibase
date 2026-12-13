@@ -80,7 +80,14 @@ const rows = (device) => device.page.$$eval(".relay-row", (all) => all.map((row)
 const press = (device, what, url) => device.page.evaluate(([what, url]) => [...document.querySelectorAll(`#panel-me [data-do="${what}"]`)].find((b) => !url || b.dataset.url === url).click(), [what, url]);
 const iceOfApp = (device, app) => appFrame(device, app).evaluate(async () => (await import("/common/common-lib.js")).dock.peer.iceServers());
 
-const browser = await launch();
+/**
+ * A TURN RELAY OF THIS MACHINE, where the walk is given one: RELAY='{"url":"turn:127.0.0.1:<port>","username":"…",
+ * "credential":"…"}' (a coturn on the loopback, started for the walk; forum-build/chat/relay). Then "Test" of a
+ * relay is walked too: the right password, and a wrong one. Without it that part is left out and said so.
+ */
+const RELAY = process.env.RELAY ? JSON.parse(process.env.RELAY) : null;
+// (A relay on the loopback is reached only by a browser told to gather there.)
+const browser = await launch({ args: RELAY ? ["--allow-loopback-in-peer-connection"] : [] });
 try {
     const a = await newDevice(browser, { width: 1280, height: 800, label: "A" });
     // EVERY REQUEST THE BROWSER MAKES, of any page or frame: none may leave this machine.
@@ -152,6 +159,23 @@ try {
     must(silent.startsWith("STUN. No answer") || silent.startsWith("STUN. Nothing new was learned"), "Test of a server that never answers does not say it answered", silent);
     must(asked.silent > 0, "it was asked", JSON.stringify(asked));
     if (out) await a.page.screenshot({ path: `${out}/connections-tested.png` });
+
+    // ---- "Test" of a relay, against the relay of this machine: the right password, and a wrong one.
+    if (RELAY) {
+        const wrong = RELAY.url.replace("turn:", "turn:").replace(/$/, "?transport=tcp");
+        must((await add(a, RELAY.url, RELAY.username, RELAY.credential)) === "", `added: ${RELAY.url} (the relay of this machine)`);
+        must((await add(a, wrong, RELAY.username, "not-the-password")) === "", `added: ${wrong} with a wrong password`);
+        await press(a, "relay-test", RELAY.url);
+        await until("the test of the relay", async () => !(await rows(a))[3].says.includes("Testing") && !(await rows(a))[3].says.endsWith(". On"), 20000);
+        must((await rows(a))[3].says === `Relay, as ${RELAY.username}. It answered and will relay for you.`, "Test of a relay that answers says it will relay", (await rows(a))[3].says);
+        await press(a, "relay-test", wrong);
+        await until("the test of the relay with a wrong password", async () => !(await rows(a))[4].says.includes("Testing") && !(await rows(a))[4].says.endsWith(". On"), 20000);
+        must((await rows(a))[4].says === `Relay, as ${RELAY.username}. It answered, and refused the username or password.`, "Test with a wrong password says it was refused", (await rows(a))[4].says);
+        if (out) await a.page.screenshot({ path: `${out}/connections-relay-tested.png` });
+        await press(a, "relay-remove", RELAY.url);
+        await press(a, "relay-remove", wrong);
+        must((await rows(a)).length === 3, "the two are removed again");
+    } else console.log("     (no relay given: Test of a relay is not walked)");
 
     // ---- A switch off: kept, and handed to nobody. Own first. Relay only.
     await press(a, "relay-on", SILENT);
