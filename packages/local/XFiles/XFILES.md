@@ -1129,6 +1129,8 @@ His rulings since, each in his words:
   their outbox".
 - WHERE: "These inbox/outbox should be stored in a node-local mail db top
   root".
+- A PERSON WITH NO HOST: "on chain is an option they report the host as
+  the chain if they don't want any other host".
 - ONE ENTRY FOR AN ACCOUNT, NOT FOR AN APP: "no, one entry per account,
   not per account/app... whoever is coordinating the account organizes
   all apps under one IPFS root. so this should be a feature coordinated
@@ -1140,8 +1142,9 @@ So there are three things: AN ENTRY in the receiver's inbox (one small row
 that says "this account has something for you, here"), ONE FOLDER in the
 sender's outbox for that receiver (a sub-folder for each app, under one
 root, with the receiver named as a guest), and A FETCH by the receiver.
-The chain carries nothing of a message, and is used only for a receiver
-that has no inbox a sender can learn of.
+THE CHAIN IS ONE OF THE HOSTS A PERSON MAY NAME (7): it carries an
+account's inbox and outbox where that account CHOSE it, and nothing of
+anybody's otherwise. Nothing ever falls to the chain by itself.
 
 **It is the account's, and Home runs it.** "Whoever is coordinating the
 account" is HOME in the dock; in a terminal, clpsi plays that part. Called
@@ -1196,6 +1199,23 @@ clpsi in a terminal, another dock tomorrow), not an app, and it acts
 under A RESERVED LABEL THAT CANNOT BE AN ACCOUNT'S NAME:
 `psibase/coordinator`. (Labels beginning `psibase/` are the platform's;
 an account name has no `/`.) Written `the coordinator's label` below.
+
+**HOW AN OFFER, A CLEAR AND AN INBOX RULE ARE AUTHENTICATED IS PENDING
+THE OWNER.** Two ways are before him: (a) KEY AGREEMENT AND MACs, with
+no signatures at all; (b) THE ACCOUNT'S STATEMENT KEY. THIS TEXT DOES
+NOT SETTLE IT. Wherever it says "signed", "signature", `SignedOffer` or
+"signed order" of these three, read "authenticated by whichever is
+chosen". What is fixed whichever is chosen: NOTHING DERIVED FROM THE
+ENCRYPTION ROOT EVER SIGNS (the first-contact key and its children seal
+and open and do nothing else; the reviewer's caution, taken); the
+authentication is the coordinator's and bound to the reserved label,
+never an app's; and a verifier takes neither the label nor the account
+from the message. What differs, to be worked out when it is chosen:
+under (a) only the two accounts can check an offer, so a HOST CANNOT:
+it would bound a sender by its session alone, could not tell a forged
+entry from a true one (the receiver discards it), and the "reply
+proved by the receiver's own offer" in 5 and the chain service's check
+in 7 need another form; under (b) everything below stands as written.
 
 WHY NOT AN APP'S NAME SUCH AS `home` (the reviewer's correction of the
 first proposal, taken):
@@ -1558,8 +1578,8 @@ default (a setting of the person's, 15 seconds to 10 minutes; one small
 request, the receiver's own). A sender who is online and may reach the
 receiver through the dock's peer channel says "look now", and Home looks
 at once. An app is told by `changed` (3A) and never looks itself. At a look Home lists the inbox at the account's
-inbox host (and, where the account hid that host or has none, the
-chain's rows, 7), and for each offer checks: the signature against the
+inbox host (the chain's rows, where the account named the chain, 7), and
+for each offer checks: the signature against the
 sender's key under the coordinator's label from the chain; `to`; that it is not past
 `expires_ms`; that its sequence is above what it has handled (1); and
 the refuse list (5). Then, for each sender:
@@ -1624,11 +1644,15 @@ inbox at is readable by signed-in accounts, as the rows of its keys are:
 without that nobody could write to anybody. Nothing else of the list is
 told (the other hosts, the deposit and what was drawn stay with the
 account and the host named). THE PERSON MAY HIDE IT, and the setting says
-in plain words what that does: "Strangers can then reach you only through
-the network itself, where it is recorded for good that they wrote to you,
-and when." Hidden, the sender still learns it where the two are in contact
-already (every offer names its sender's host) or the receiver is online
-and the dock asks it; otherwise the last resort (7).
+in plain words what that does: "People you are not in contact with will
+not be able to write to you while you are offline." Hidden, a sender
+still learns it where the two are in contact already (every offer names
+its sender's host) or the receiver is online and the dock asks it;
+otherwise the sender is told `no-inbox` and NOTHING GOES TO THE CHAIN:
+the chain takes mail only for an account that named it (7). (CHANGED BY
+THE OWNER'S RULING ON THE CHAIN AS A HOST: the earlier wording, in which
+a hidden host sent strangers to the chain, is withdrawn here; the words
+in the Hosts note and page follow when this is built.)
 
 ONE PATH, NO EXCEPTION, AND WHAT THAT COSTS: a host is reached only if the
 person's list has it. Mail from somebody at a host the person has never
@@ -1678,8 +1702,8 @@ the same calls through its host. Under clpsi the terminal answers them.
         // in the place of the blocks named in `replaces`" (those `mine` showed it). The coordinator stores the
         // block, moves its own root (merging, 2), writes the top block, signs the permissions and the offer,
         // posts it (after its 2 seconds of gathering). An empty `folder`: only take `replaces` out.
-        // Answers when the receiver's host took it, or with a word: `no-inbox` (7 applies and the person is
-        // asked), `no-keys`, `held` (inbox full or the host away: it will be tried again; the app is told
+        // Answers when the receiver's host took it, or with a word: `no-inbox` (the receiver named no inbox
+        // host this sender can learn of: nothing is sent), `no-keys`, `held` (inbox full or the host away: it will be tried again; the app is told
         // by `sent`), `files-full`.
     sent(listener: ({ to, sequence, state }) => void)
         // `state`: "posted", "received" (the receiver's ack covers it: the app may now offer a sub-folder
@@ -1711,8 +1735,10 @@ by the host to the account); the requests to hosts made for it; and its
 guests' reads (Home knows which app each file is of from its own top
 blocks, and the host's statement gives the reads for each file's
 guests). An app over the limit the person set gets `over-budget` from
-`put` and `offer`, and nothing is sent. The last resort (7) IS a
-transaction: Home's own, asked of the person each time.
+`put` and `offer`, and nothing is sent. WHERE THE CHAIN IS A PARTY'S
+HOST (7) a post or a stored block IS a transaction: Home's own, under
+the fuel rules as any transaction, with the budget the person gave the
+app it is for.
 
 ### 4. Who pays what
 
@@ -1779,9 +1805,9 @@ not answer: the sender's coordinator HOLDS the offer, the app is told
 a minute, then doubling to once a day). It does not publish. Otherwise
 whoever fills an inbox, or a host by going silent, would make every
 honest sender pay a fee and record who they write to; and a refused
-sender would get round the refuse list by one row. The chain is for a
-receiver with NO inbox host a sender can learn of, and for nothing else
-(7).
+sender would get round the refuse list by one row. THE CHAIN IS USED
+ONLY WHERE AN ACCOUNT NAMED IT AS ITS HOST (7), never as where things
+fall.
 
 NOT DETERMINED, and the bound rests on it: WHAT AN INVITATION COSTS.
 Nothing above bounds a person who makes many accounts and posts from
@@ -1819,51 +1845,92 @@ other services').
   sender there.
 - A DIRECT FETCH: neither host learns of the fetch; the introducer learns
   that the two connected; each side learns the other's network address.
-- THE CHAIN: nothing, unless the last resort is used; then everything in 7,
-  for every node, for good.
+- THE CHAIN: nothing of a pair neither of whom named it. Where one did:
+  what 7 says, for every node, for good.
 - NOT DONE: hiding the sender from the receiver's host. One entry a
   sender, the session bound and the refuse list all need the host to know
   who posts.
 
-### 7. A receiver with no inbox host a sender can learn of
+### 7. The chain as a host (the owner: "they report the host as the chain if they don't want any other host")
 
-The receiver has no host, or hid its inbox host and the sender has no
-other way to it (3): THE LAST RESORT, AND ONLY THEN. Never for a full
-inbox, a refusal or a host that does not answer (5). Its form on chain
-is the signed offer and nothing else: ONE ROW for each (receiver,
-sender), replaced by a greater sequence, in a small service of its own:
+AN ACCOUNT THAT WANTS NO OTHER HOST NAMES THE CHAIN. It is the person's
+explicit choice, made in Home, recorded in the Hosts registry as the
+account's inbox host (`setInbox` takes, beside a host of the list, the
+one reserved value that means "this network itself"; `inboxOf` answers
+it like any other, and an offer's `at` is then the reserved word `chain`
+and not a domain). Before it is set Home says what it costs, in these
+words or plainer: "Everything sent to you and by you while you are
+offline will be kept on the network itself. Every node keeps, for good
+and readable by whoever runs one, that you and each person wrote to each
+other, when, and how much. Nobody but the two of you can read what was
+written. Sending costs you network fees."
 
-    offer(signed: SignedOffer)        any account's transaction may carry it; the row is the 256 bytes; whoever sends the transaction pays for it
-    clear(from, sequence)             the receiver's action; deletes the row where the sequence is the one named
-    sweep(n)                          anybody's action: deletes up to n rows past their expiry
+THEN ITS INBOX AND ITS OUTBOX ARE ROWS OF ONE SMALL SERVICE (called
+`mailbox` here), with the same doors in the form of actions:
 
-- THE SIGNATURE IS CHECKED AS A HOST CHECKS IT: against `from`'s key for
-  the coordinator's label, as published, and no app's. So no app's plugin
-  can write or replace the row for a pair. (A transaction is signed with
-  the account's own key and says nothing of who built it; hence the
-  offer's own signature is kept.)
-- THE SAME BOUNDS AS A HOST'S INBOX, kept by the service: one row a
-  sender for a receiver; `expires_ms` at most SEVEN DAYS; at most 1,000
-  rows for a receiver; a sender's rows for different receivers at most
-  50 at a time. THE RECEIVER'S REFUSE AND `only` LISTS ARE APPLIED BY ITS
-  COORDINATOR when it reads the rows (a refused sender's row is never
-  fetched): the lists are not put on chain, where every node would read
-  whom a person refuses.
-- WHO IS TOLD A ROW: default deny, as the registry: the query service
-  answers `to` and `from` and nobody else.
-- STORAGE: whoever's transaction deletes a row is credited as the
-  standing rule says (the deleter, with the share to everyone), be it
-  the receiver clearing, or anybody sweeping after expiry. Every `offer`
-  sweeps a few expired rows of that receiver first.
-- No body, no key, no app's name ever goes on chain. An ack alone is
-  never put there.
+THE INBOX ON CHAIN: one row for each (receiver, sender), the offer and
+nothing else (about 110 bytes without its authentication, 256 at most
+with it), replaced by a greater sequence. The same caps as a host's
+inbox, kept by the service: one row a sender; `expires` at most ninety
+days; at most 1,000 rows for a receiver from senders not on its `only`
+list; a sender's rows for different receivers at most 50 at a time.
+READS ARE DEFAULT DENY: the query service answers a row to `to` and
+`from` and nobody else. The receiver's `clear(from, sequence)` deletes
+it where the sequence is the one named; anybody's `sweep(n)` deletes
+rows past their expiry; every `offer` sweeps a few of that receiver's
+first. THE RECEIVER'S REFUSE AND `only` LISTS ARE NOT PUT ON CHAIN
+(every node would read whom a person refuses): its coordinator applies
+them when it reads its rows, and never fetches a refused sender's.
 
-WHAT IT GIVES UP, said before the first such send ("<receiver> has no
-host you can write to; this will be recorded on the network"): the row is
-hidden from apps and accounts, NOT from whoever runs a node, and the
-action's arguments stay in the chain's history on every node after the
-row is gone: that this account wrote to that one, when, and where the
-sender's host is, for good.
+THE OUTBOX ON CHAIN HOLDS THE SEALED BODY: each block of the sender's
+folder for a receiver (the top block, the apps' sub-folder blocks, the
+files) is a row: its content id, the owner, its guests (the receivers),
+its expiry, and its bytes. THE SENDER PAYS for the transaction and the
+storage. THE SIZE BOUND AND THE PADDING ARE THOSE OF THE CHAIN MAILBOXES
+OF TODAY: a block is at most 16 KiB (Chat's mailbox bound; a larger
+thing is not sent this way, and Home says "too large to send without a
+host"), an account's outbox at most 256 KiB in all, and every block is
+filled up to its step of the "Hide message length" ladder before it is
+sealed (a multiple of 256 bytes up to 4 KiB, then sixteenths of the
+power of two), the sender's setting, default on. Guests READ by query,
+default deny (the owner and the guests); a read is the reader's own
+query at its own node and nobody is billed for it, so "one time" has
+nothing to bound here. REMOVED BY THE SENDER'S CLEAR (on the ack, 8),
+and by anybody's sweep after expiry; WHOEVER'S TRANSACTION DELETES A ROW
+IS CREDITED as the standing rule says: the deleter, with the share to
+everyone.
+
+THE FOUR CASES, and what the chain learns in each:
+
+| Sender | Receiver | The entry | The body | The chain learns |
+|---|---|---|---|---|
+| at a host | at a host | the receiver's host | the sender's host | NOTHING |
+| ON CHAIN | at a host | the receiver's host, `at` = `chain` | rows on chain; the receiver's coordinator reads them by query at its own node (no outside host, no question to ask) | that the sender has these blocks for these guests: THE PAIR, THE SIZES (to the padding's step), THE TIMES |
+| at a host | ON CHAIN | a row on chain (the sender pays that transaction) | the sender's host; the receiver fetches there as any guest does (the question "fetch from this host?" applies) | THE PAIR, THE TIMES, the total `bytes` and the sender's host's name; not the blocks |
+| ON CHAIN | ON CHAIN | a row on chain | rows on chain | all of the above |
+
+WHAT "LEARNS" MEANS ON A CHAIN, said plainly because it is the whole
+price: default deny keeps the rows from apps and other accounts, NOT
+from whoever runs a node; and the actions that wrote them stay in the
+chain's history on every node after the rows are deleted. The pair, the
+sizes and the times are PUBLIC AND PERMANENT. The content is sealed and
+stays so only as long as the keys do: a body on chain can be kept by
+anybody for the day a key leaks, which a body at a host that deleted it
+cannot.
+
+A PERSON WHO WRITES TO SOMEBODY ON CHAIN did not choose the chain: Home
+says so before the first such send ("<receiver> keeps their mail on the
+network itself: that you wrote to them, and when, will be recorded
+there for good") and the person may decline.
+
+DIRECT DELIVERY STAYS FIRST in every case (3): two people online with a
+live channel put nothing on chain and nothing at a host.
+
+WHAT NEVER HAPPENS: a full inbox, a refusal, a silent or absent host
+sending anything to the chain (5). An account with no host that did NOT
+name the chain has no inbox and no outbox: it can be written to and can
+write only directly, while both are online, and Home says so and offers
+the two ways out (a host; or the network itself, with the words above).
 
 ### 8. When the sender clears its outbox
 
@@ -1915,31 +1982,12 @@ Both would call `dock.pass` (3A) and stop keeping a mailbox of their own.
 
 
 NO SECOND PATH: when this is built and an app moves onto it, that app's
-own mailbox is REMOVED WHOLE in the same change: Chat's `send`, `ack`
-and `sweep` on chain, Mail's pointer and body rows. Nothing reads both.
-
-### 10. A SENDER with no host (PROPOSED; this one may be the owner's)
-
-No host, no outbox: there is nowhere to keep what is offered, and the
-last-resort row (7) carries a root, not a body, so it does not help. What
-such a sender can do:
-
-- DIRECT ONLY: where its app has a live channel and the receiver is
-  online, it sends and is acked there (3). Nothing else is needed.
-- OTHERWISE IT CANNOT SEND TO SOMEBODY WHO IS NOT ONLINE, and Home says
-  so and offers the way out in the same breath: "To send to people who
-  are not online you need a host", with the network's own host first
-  where the network runs one (reached under the same rule as any host:
-  the person allows it once).
-
-PROPOSED: that, and NO MESSAGE BODY ON CHAIN. The alternative, for the
-owner to choose if a host-less account must still be able to leave a
-message: the body itself on chain as the true last resort, one row for a
-(receiver, sender, app), sealed, padded and capped as Chat's mailbox row
-is today, paid by the sender. It is the one case where the chain would
-carry content again (sealed), every node would keep it for good in its
-history, and it would be a second path beside this one for the same
-thing; that is why it is not the proposal.
+own mailbox is REMOVED WHOLE in the same change, and what there is of
+mail on chain is the ONE chain-as-host form of 7, the coordinator's, for
+every app: Chat's `send`, `ack`, `sweep` and its head, body and inbox
+rows; Mail's `send`, `take`, `recall`, `sweep`, its pointer and body
+rows, and the knock family. An app has no chain mailbox of its own and
+nothing reads both.
 
 ### Where it is stored (the owner: "These inbox/outbox should be stored in a node-local mail db top root")
 
@@ -2128,8 +2176,10 @@ are for its builder to confirm).
 
 FOR THE OWNER:
 
-1. A sender with no host (10): proposed, direct only and no body on
-   chain.
+1. (Ruled: the chain is a host a person may name, 7.) What that changed
+   and wants his eye: a HIDDEN inbox host no longer sends strangers to
+   the chain; they get `no-inbox`. And the bounds on chain: 16 KiB a
+   block, 256 KiB an outbox.
 2. "One time" read as a bound on what the pinner pays (K = 2), with
    access open until the sender clears: the coordinator's reading of his
    two sentences.
