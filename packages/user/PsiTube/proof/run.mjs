@@ -184,6 +184,21 @@ try {
     console.log(`\n   ${line("v", v2)}\n   V's segment errors: ${JSON.stringify(v2.errors.map((e) => ({ segment: segmentIds.indexOf(e.cid), type: e.type, source: e.source })))}; refused segments numbered ${v2.peer_refused.map((cid) => segmentIds.indexOf(cid)).join(" ")}`);
     await Promise.all([l.close(), v.close()]);
 
+    console.log("\n4. A HOST that gives wrong bytes to pages that check (the page's own check of the host, sharing off and on)");
+    const hostWrong = new Set(segmentIds.slice(1, 3));
+    server.corrupt.cids = hostWrong;
+    for (const [name, sharing] of [["h", false], ["hs", true]]) {
+        server.corrupt.who = name;
+        const h = await viewer(name, { sharing });
+        // (Not `until`: the player giving up on a block it cannot have is the right end here.)
+        let h1 = await h.read();
+        for (const end = Date.now() + 60000; Date.now() < end && !(h1.host_refused >= 1 && (h1.state === "failed" || h1.host_refused >= 4)); h1 = await h.read()) await new Promise((r) => setTimeout(r, 250));
+        const lied = fromHost(name).filter((x) => x.lied);
+        check(lied.length >= 1 && h1.host_refused === lied.length, `${name} (sharing ${sharing ? "on" : "off"}): the host sent wrong bytes ${lied.length} time(s) and the page refused every one (${h1.host_refused})`);
+        check(!h1.segments.some((x) => hostWrong.has(x.cid)) && h1.buffered < 6.5, `${name}: no wrong block reached the player (it holds ${h1.buffered.toFixed(1)} s, up to the first wrong block, and ${h1.segments.length} segments, none of them one of the two)`);
+        await h.close();
+    }
+
     check(refused.length === 0, `no page asked for any address but 127.0.0.1 (${refused.length} refused${refused.length ? `: ${JSON.stringify(refused)}` : ""})`);
     check(opened.every((o) => o.url.startsWith(tracker.address)), `every websocket the browser opened was to the tracker (${opened.length})`);
 } catch (error) {

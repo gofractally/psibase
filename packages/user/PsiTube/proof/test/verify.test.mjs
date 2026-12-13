@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cidText, fileCid, rawCid } from "../lib/cid.mjs";
+import { cidBytes, cidText, fileCid, rawCid, sha256 } from "../lib/cid.mjs";
 import { blockAddress, cidOfAddress, isBlock, validateP2PSegment } from "../lib/verify.mjs";
 
 const bytes = (n, seed) => Uint8Array.from({ length: n }, (_, i) => (i * 31 + seed) & 255);
@@ -24,6 +24,11 @@ test("only a raw block's id is a segment's: a file's id is refused", async () =>
     assert.equal(file[1], "a", "sanity: a dag-pb id as text begins bafy");
     assert.equal(await isBlock(file, large), false);
     assert.equal(await isBlock("not an id", large), false);
+    // The case that only the codec decides: an id that says "a file's top block" (dag-pb) over the TRUE sha2-256
+    // of these very bytes. (A file's real id, above, already differs in its digest, so it proves nothing of the codec.)
+    const block = bytes(5000, 3);
+    assert.equal(await isBlock(cidText(cidBytes(0x55, await sha256(block))), block), true);
+    assert.equal(await isBlock(cidText(cidBytes(0x70, await sha256(block))), block), false);
 });
 
 test("an address names a block only under the one prefix, with nothing after", async () => {

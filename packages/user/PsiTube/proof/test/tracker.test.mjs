@@ -42,8 +42,13 @@ test("a socket is one peer, and only the three messages are carried", () => {
     t.take(b, "v", announce("B"));
     t.take(b, "v", announce("A", ["o9"]));
     assert.equal(a.got.length, 1, "B speaking as A reached nobody");
+    // And B did not TAKE A's place: what is sent to A still reaches A's socket and not B's.
+    const c = end();
+    t.take(c, "v", { action: "announce", info_hash: "H", peer_id: "C", to_peer_id: "A", offer_id: "o1", answer: { type: "answer", sdp: "sdp" } });
+    assert.equal(a.got.at(-1)?.answer?.sdp, "sdp", "an answer for A went to A");
+    assert.ok(!b.got.some((m) => m.answer), "and not to the socket that spoke as A");
     for (const junk of [null, 7, { action: "scrape", info_hash: "H", peer_id: "B" }, { action: "announce", peer_id: "B" }, { action: "announce", info_hash: "H", peer_id: "B", media: "x".repeat(100) }]) t.take(b, "v", junk);
-    assert.equal(a.got.length, 1, "nothing of it was passed on (the last is an announce and carries only its known members)");
+    assert.equal(a.got.length, 2, "nothing of it was passed on (the last is an announce and carries only its known members)");
     t.take(b, "v", announce("B", [], { event: "stopped" }));
     assert.equal(t.peersOf("v"), 1);
     t.leave(a, "v");
