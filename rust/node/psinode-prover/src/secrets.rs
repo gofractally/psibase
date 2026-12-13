@@ -137,7 +137,8 @@ fn write_encrypted_file(info: &EncryptedFileInfo, data: &[u8]) -> Result<(), Err
             info.filename.display()
         ))
     };
-    let mut buffer = Vec::with_capacity(PREFIX.len() + PARAMS_SIZE + IV_SIZE + data.len() + TAG_SIZE);
+    let mut buffer =
+        Vec::with_capacity(PREFIX.len() + PARAMS_SIZE + IV_SIZE + data.len() + TAG_SIZE);
     buffer.extend_from_slice(&PREFIX);
     info.params.write(&mut buffer);
     let additional_data_size = buffer.len();
@@ -238,11 +239,14 @@ impl Secrets {
     }
 
     fn position(&self, key: &[u8]) -> Result<usize, usize> {
-        self.items.binary_search_by(|item| item.key.as_slice().cmp(key))
+        self.items
+            .binary_search_by(|item| item.key.as_slice().cmp(key))
     }
 
     pub fn get(&self, key: &[u8]) -> Option<&[u8]> {
-        self.position(key).ok().map(|pos| self.items[pos].value.as_slice())
+        self.position(key)
+            .ok()
+            .map(|pos| self.items[pos].value.as_slice())
     }
 
     pub fn put(&mut self, key: &[u8], value: &[u8]) -> Result<(), Error> {
@@ -355,7 +359,9 @@ mod tests {
             secrets.put(b"a", b"value").unwrap();
         }
         let err = Secrets::new(&dir.file(), b"open sez me").err().unwrap();
-        assert!(err.to_string().starts_with("Failed to read encrypted file: "));
+        assert!(err
+            .to_string()
+            .starts_with("Failed to read encrypted file: "));
     }
 
     #[test]

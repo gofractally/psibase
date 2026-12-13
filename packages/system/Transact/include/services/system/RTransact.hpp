@@ -5,6 +5,7 @@
 #include <psibase/Table.hpp>
 #include <psibase/block.hpp>
 #include <psibase/trace.hpp>
+#include <services/system/PushRefusal.hpp>
 
 #include <cstdint>
 
@@ -257,6 +258,10 @@ namespace SystemService
       std::optional<psibase::TransactionTrace> trace;
       /// Present iff outcome is not "ok"
       std::optional<std::string> error;
+      /// A failed trial ("trial_failed"): who refused it and with what
+      /// (doc/consensus/host-api.md, section 16). The same object as the
+      /// body of a status 500, in the JSON reply and in the packed one.
+      std::optional<PushRefusal> refusal;
    };
    PSIO_REFLECT(PushReply,
                 attr(level, utf8),
@@ -265,7 +270,8 @@ namespace SystemService
                 head,
                 block,
                 trace,
-                error)
+                error,
+                refusal)
 
    using ReversibleBlocksTable =
        psibase::Table<ReversibleBlocksRow, &ReversibleBlocksRow::blockNum>;

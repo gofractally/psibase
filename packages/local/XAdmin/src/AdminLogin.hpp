@@ -46,6 +46,14 @@ namespace LocalService::AdminLogin
    /// upgrade, or any request whose Origin is the admin host's own origin.
    bool authorizes(const psibase::HttpRequest& req);
 
+   /// Whether a request whose authority is a cookie (which a browser adds
+   /// by itself to what any page of this network asks) may act on it: a
+   /// GET or HEAD that is not a protocol upgrade, or any request whose
+   /// Origin is the origin of the host it was sent to, or the admin
+   /// host's own origin where it was sent to another host of the node.
+   /// The rule of `authorizes`, for any other cookie that names an admin.
+   bool cookieMayAct(const psibase::HttpRequest& req);
+
    /// True if the request carries a live `Bearer padm.<token>` and may act
    /// on it: it is for a host of the node other than the admin host, and
    /// its Origin is the admin host's own origin. On the admin host a token

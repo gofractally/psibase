@@ -27,8 +27,9 @@ pub fn connect_p2p(socket_path: &std::path::Path, host: &str, target: &str) -> R
     stream.set_read_timeout(Some(Duration::from_secs(30)))?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
     let url = format!("ws://{}{}", host, target);
-    let (socket, response) = tungstenite::client::client_with_config(url, stream, Some(config()))
-        .map_err(|e| anyhow!("WebSocket handshake with {}: {}", socket_path.display(), e))?;
+    let (socket, response) =
+        tungstenite::client::client_with_config(url, stream, Some(config()))
+            .map_err(|e| anyhow!("WebSocket handshake with {}: {}", socket_path.display(), e))?;
     if response.status().as_u16() != 101 {
         return Err(anyhow!("handshake status {}", response.status()));
     }

@@ -1,4 +1,4 @@
-use p256::ecdsa::{Signature, SigningKey, signature::hazmat::PrehashSigner};
+use p256::ecdsa::{signature::hazmat::PrehashSigner, Signature, SigningKey};
 use p256::pkcs8::DecodePrivateKey;
 use psibase::{
     account,
@@ -15,19 +15,19 @@ use psibase::{
 use rand::Rng;
 use std::str::FromStr;
 
-use crate::Wrapper;
 use crate::tables::capacity_limit_pricing::Curve;
+use crate::Wrapper;
 
 use super::utils::{fmt_mb, fmt_num, fmt_sys};
 
 use super::helpers::{
-    FEES, Tokens, account_row, assert_error, buy_fuel, check_balance, credit_of, escrow_balance, reserve_row,
-    fees_held, own_balance, enable_billing as setup_enable_billing, initial_setup, send,
-    system_writes,
+    account_row, assert_error, buy_fuel, check_balance, credit_of,
+    enable_billing as setup_enable_billing, escrow_balance, fees_held, initial_setup, own_balance,
+    reserve_row, send, system_writes, Tokens, FEES,
 };
 use super::query::{
-    DiskPricingState, get_billing_config, get_disk_state, get_invite_cost, get_network_vars,
-    get_server_specs, get_user_resources,
+    get_billing_config, get_disk_state, get_invite_cost, get_network_vars, get_server_specs,
+    get_user_resources, DiskPricingState,
 };
 
 fn consumption_details(
@@ -44,8 +44,14 @@ fn consumption_details(
     println!("  consumed:      {} bytes", fmt_num(consumed as u64));
     println!("  remaining_cap: {} MB", fmt_mb(disk.remaining_capacity));
     println!("  unpaid:        {} bytes", fmt_num(disk.unpaid));
-    println!("  collateral:    {}", fmt_sys(disk.collateral.quantity.value));
-    println!("  spot per MB:   {}", fmt_sys(disk.spot_price.quantity.value));
+    println!(
+        "  collateral:    {}",
+        fmt_sys(disk.collateral.quantity.value)
+    );
+    println!(
+        "  spot per MB:   {}",
+        fmt_sys(disk.spot_price.quantity.value)
+    );
     disk
 }
 
@@ -73,15 +79,26 @@ fn fuel_of(chain: &psibase::Chain, account: AccountNumber) -> Quantity {
 // the collateral stays at nothing. More capacity and a lower budget lower
 // the price; neither changes what is held.
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
-fn unpaid_bytes_capacity_and_budget_move_the_price_not_the_collateral(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn unpaid_bytes_capacity_and_budget_move_the_price_not_the_collateral(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
     chain.finish_block();
 
     let token_prod = chain.login(PRODUCER_ACCOUNT, Wrapper::SERVICE)?;
 
     let initial = get_disk_state(&chain);
-    assert_eq!(initial.collateral.quantity.value, 0, "nobody has paid for a byte");
-    assert!(initial.unpaid > 0, "what the first block stored is counted, unpaid");
-    assert_eq!(initial.unpaid, initial.max_capacity - initial.remaining_capacity);
+    assert_eq!(
+        initial.collateral.quantity.value, 0,
+        "nobody has paid for a byte"
+    );
+    assert!(
+        initial.unpaid > 0,
+        "what the first block stored is counted, unpaid"
+    );
+    assert_eq!(
+        initial.unpaid,
+        initial.max_capacity - initial.remaining_capacity
+    );
 
     // Increase server storage to accommodate increased obj allocation
     let mut specs = get_server_specs(&chain);
@@ -95,7 +112,10 @@ fn unpaid_bytes_capacity_and_budget_move_the_price_not_the_collateral(chain: psi
     // The transaction stored rows (billing is off: nobody paid): less is
     // left, the same nothing is held, the price is higher.
     assert!(stored.remaining_capacity < initial.remaining_capacity);
-    assert_eq!(stored.unpaid, stored.max_capacity - stored.remaining_capacity);
+    assert_eq!(
+        stored.unpaid,
+        stored.max_capacity - stored.remaining_capacity
+    );
     assert_eq!(stored.collateral.quantity.value, 0);
     assert!(stored.spot_price.quantity.value > initial.spot_price.quantity.value);
     // The price is the curve's through the point it is at: (x + x0) / (y + y0).
@@ -256,7 +276,14 @@ fn metering(chain: psibase::Chain) -> Result<(), psibase::Error> {
     // Filling the resource buffer is a transfer into one's fuel: the resource
     // service is not called. What is bought waits in the escrow, and is part
     // of what the account has.
-    buy_fuel(&chain, token, PRODUCER_ACCOUNT, PRODUCER_ACCOUNT, min_resource_buffer / 2).get()?;
+    buy_fuel(
+        &chain,
+        token,
+        PRODUCER_ACCOUNT,
+        PRODUCER_ACCOUNT,
+        min_resource_buffer / 2,
+    )
+    .get()?;
     assert_eq!(
         get_user_resources(&chain, PRODUCER_ACCOUNT, &auth_prod)?
             .balance
@@ -348,7 +375,9 @@ fn metering(chain: psibase::Chain) -> Result<(), psibase::Error> {
 }
 
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
-fn the_systems_writes_are_bytes_nobody_paid_for(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn the_systems_writes_are_bytes_nobody_paid_for(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
     let token = initial_setup(&chain)?;
     setup_enable_billing(&chain, token)?;
 
@@ -366,7 +395,10 @@ fn the_systems_writes_are_bytes_nobody_paid_for(chain: psibase::Chain) -> Result
     chain.start_block();
     chain.finish_block();
     let disk_idle = get_disk_state(&chain);
-    assert_eq!(super::helpers::transaction_record_rows(&chain), records_before);
+    assert_eq!(
+        super::helpers::transaction_record_rows(&chain),
+        records_before
+    );
     assert_eq!(disk_idle.remaining_capacity, disk_before.remaining_capacity);
     assert_eq!(disk_idle.unpaid, disk_before.unpaid);
 
@@ -387,20 +419,40 @@ fn the_systems_writes_are_bytes_nobody_paid_for(chain: psibase::Chain) -> Result
     let bob = account!("bob");
     let sent = send(&chain, token, PRODUCER_ACCOUNT, bob, 1_0000);
     sent.get()?;
-    let settled = sent.trace.storage_settled().expect("the transaction was settled");
+    let settled = sent
+        .trace
+        .storage_settled()
+        .expect("the transaction was settled");
     let user = settled.user.objectiveAdded as i128 - settled.user.objectiveRemoved as i128;
-    println!("a transfer while billing is on: user {user}, system {:?}", settled.system);
-    assert_eq!(records.changed(&chain), (2, 1), "two expired rows removed, its own written");
+    println!(
+        "a transfer while billing is on: user {user}, system {:?}",
+        settled.system
+    );
+    assert_eq!(
+        records.changed(&chain),
+        (2, 1),
+        "two expired rows removed, its own written"
+    );
     assert_eq!(super::helpers::TRANSACTION_RECORD, 51);
-    assert_eq!((settled.system.objectiveAdded, settled.system.objectiveRemoved), (51, 2 * 51));
-    assert_eq!(system_writes(&records, &chain, &sent.trace), Vec::<i64>::new());
+    assert_eq!(
+        (
+            settled.system.objectiveAdded,
+            settled.system.objectiveRemoved
+        ),
+        (51, 2 * 51)
+    );
+    assert_eq!(
+        system_writes(&records, &chain, &sent.trace),
+        Vec::<i64>::new()
+    );
     assert_eq!(super::helpers::stored_after(&sent.trace), 0);
     assert_eq!(user, 0);
     chain.finish_block();
 
     let disk_after = get_disk_state(&chain);
     let records_after = super::helpers::transaction_record_rows(&chain);
-    let records_freed = (super::helpers::rows_bytes(&records_before) - super::helpers::rows_bytes(&records_after)) as i128;
+    let records_freed = (super::helpers::rows_bytes(&records_before)
+        - super::helpers::rows_bytes(&records_after)) as i128;
     assert_eq!(records_freed, 51);
     let freed_bytes =
         disk_after.remaining_capacity as i128 - disk_before.remaining_capacity as i128;
@@ -409,14 +461,24 @@ fn the_systems_writes_are_bytes_nobody_paid_for(chain: psibase::Chain) -> Result
         "Expected the rows of transaction records freed by the transaction's system writes, got {}",
         freed_bytes,
     );
-    assert_eq!((disk_before.unpaid - disk_after.unpaid) as i128, records_freed, "such a byte freed again moves the count the other way");
-    assert_eq!(disk_after.collateral.quantity.value, disk_before.collateral.quantity.value);
+    assert_eq!(
+        (disk_before.unpaid - disk_after.unpaid) as i128,
+        records_freed,
+        "such a byte freed again moves the count the other way"
+    );
+    assert_eq!(
+        disk_after.collateral.quantity.value,
+        disk_before.collateral.quantity.value
+    );
     // (51 bytes of 499 GB: under a unit of the price per MB.)
     assert!(disk_after.spot_price.quantity.value <= disk_before.spot_price.quantity.value);
 
     chain.finish_block();
     assert!(
-        check_disk_invariant("end of the_systems_writes_are_bytes_nobody_paid_for", &chain),
+        check_disk_invariant(
+            "end of the_systems_writes_are_bytes_nobody_paid_for",
+            &chain
+        ),
         "disk accounting invariant violated"
     );
 
@@ -477,20 +539,28 @@ fn fees_are_owed_at_settlement_and_paid_on_request(
     let before = records(&chain);
     let first = send(&chain, token, alice, bob, 1);
     first.get()?;
-    assert_eq!(system_writes(&before, &chain, &first.trace), vec![row_bytes(alice)]);
+    assert_eq!(
+        system_writes(&before, &chain, &first.trace),
+        vec![row_bytes(alice)]
+    );
     let before = records(&chain);
     let transfer = send(&chain, token, alice, bob, 1);
     transfer.get()?;
-    assert_eq!(system_writes(&before, &chain, &transfer.trace), Vec::<i64>::new());
+    assert_eq!(
+        system_writes(&before, &chain, &transfer.trace),
+        Vec::<i64>::new()
+    );
     let before = records(&chain);
-    let writes_disk = Wrapper::push_from(&chain, alice).conf_buffer(Some(
-        crate::tables::tables::BufferConfig {
+    let writes_disk =
+        Wrapper::push_from(&chain, alice).conf_buffer(Some(crate::tables::tables::BufferConfig {
             threshold_percent: 0,
             capacity: 0,
-        },
-    ));
+        }));
     writes_disk.get()?;
-    assert_eq!(system_writes(&before, &chain, &writes_disk.trace), Vec::<i64>::new());
+    assert_eq!(
+        system_writes(&before, &chain, &writes_disk.trace),
+        Vec::<i64>::new()
+    );
 
     // The fees are owed, and nothing has been paid yet.
     let collected = owed(FEES)?;
@@ -502,7 +572,10 @@ fn fees_are_owed_at_settlement_and_paid_on_request(
     let before = records(&chain);
     let paying = Wrapper::push_from(&chain, alice).pay_fees();
     paying.get()?;
-    assert_eq!(system_writes(&before, &chain, &paying.trace), Vec::<i64>::new());
+    assert_eq!(
+        system_writes(&before, &chain, &paying.trace),
+        Vec::<i64>::new()
+    );
     let paid = fees_held(&chain, token, FEES);
     // Exactly what was owed: asking what is owed is a read as the receiver
     // and costs nothing. (When the question was a pushed transaction its own
@@ -557,7 +630,9 @@ fn fees_are_owed_at_settlement_and_paid_on_request(
 // unit. A reserve's escrow is now taken whole when the reserve is first billed
 // to, so it is the credit row that reaches zero.)
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
-fn a_named_reserve_leaves_no_row_when_it_is_used_up(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn a_named_reserve_leaves_no_row_when_it_is_used_up(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
     let token = initial_setup(&chain)?;
     let alice = account!("alice");
     setup_enable_billing(&chain, token)?;
@@ -590,7 +665,12 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(chain: psibase::Chain) -> Re
     };
     // (What the token service's rows are billed as, in all: the escrow's
     // row is the one that goes when a reserve's escrow is taken whole.)
-    let tokens_rows_bytes = || super::helpers::rows_bytes(&super::helpers::rows_under(&chain, &psio::to_key(&Tokens::SERVICE)));
+    let tokens_rows_bytes = || {
+        super::helpers::rows_bytes(&super::helpers::rows_under(
+            &chain,
+            &psio::to_key(&Tokens::SERVICE),
+        ))
+    };
     let mut guess = quote(super::helpers::TRANSACTION_RECORD as u64)?;
     let mut emptied = None;
     for _ in 0..30 {
@@ -613,12 +693,17 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(chain: psibase::Chain) -> Re
         assert_eq!(escrow_balance(&chain, token, games.clone()), 0);
         let left = credit_of(&chain, alice, Some("games"));
         if left == 0 {
-            emptied = Some((system_writes(&before, &chain, &billed.trace), super::helpers::stored_after(&billed.trace), tokens_rows - tokens_rows_bytes()));
+            emptied = Some((
+                system_writes(&before, &chain, &billed.trace),
+                super::helpers::stored_after(&billed.trace),
+                tokens_rows - tokens_rows_bytes(),
+            ));
             break;
         }
         guess -= left;
     }
-    let (writes, after, escrow_row) = emptied.expect("no transaction took exactly what the reserve held");
+    let (writes, after, escrow_row) =
+        emptied.expect("no transaction took exactly what the reserve held");
     // What the reserve's row of fuel is billed as (it is not there now).
     let credit_row = super::helpers::table_row_bytes::<_, crate::tables::tables::CreditTable>(
         &chain,
@@ -640,7 +725,10 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(chain: psibase::Chain) -> Re
     // and -).
     assert_eq!(writes, vec![credit_row - escrow_row]);
     assert_eq!(after, -credit_row);
-    assert!(reserve_row(&chain, alice, "games").is_none(), "an empty reserve kept its row");
+    assert!(
+        reserve_row(&chain, alice, "games").is_none(),
+        "an empty reserve kept its row"
+    );
 
     // The next deposit opens it again, paid for by whoever makes it.
     top_up(7)?;
@@ -681,11 +769,7 @@ fn settlement_exhausts_resource_buffer(chain: psibase::Chain) -> Result<(), psib
             .propose::<Wrapper>(PRODUCER_ACCOUNT, services::transact::Wrapper::SERVICE)
             .useCpuSys(alice, 1);
         charged.get()?;
-        assert_eq!(
-            fuel_of(&chain, alice)
-                .value,
-            0
-        );
+        assert_eq!(fuel_of(&chain, alice).value, 0);
     }
 
     // One unit more than she has is refused.
@@ -697,7 +781,10 @@ fn settlement_exhausts_resource_buffer(chain: psibase::Chain) -> Result<(), psib
     );
 
     chain.finish_block();
-    assert!(check_disk_invariant("exhausted resource buffer settlement", &chain));
+    assert!(check_disk_invariant(
+        "exhausted resource buffer settlement",
+        &chain
+    ));
     Ok(())
 }
 
@@ -794,8 +881,7 @@ fn resources_bought_in_a_transaction_pay_for_the_rest_of_it(
         "a transaction that bought resources in its first action did not complete: {}",
         trace.error_text().unwrap_or_default()
     );
-    let left = fuel_of(&chain, alice)
-        .value;
+    let left = fuel_of(&chain, alice).value;
     assert!(
         left > start && left < start + purchase.value,
         "the purchase was not what paid: {left} left of {start} + {}",
@@ -832,16 +918,14 @@ fn named_reserves(chain: psibase::Chain) -> Result<(), psibase::Error> {
             0,
         )
         .get()?;
-    let before = fuel_of(&chain, alice)
-        .value;
+    let before = fuel_of(&chain, alice).value;
 
     // Its owner returns it to the main fuel: all of it arrives (alice pays for
     // the transaction from the same fuel).
     Wrapper::push_from(&chain, alice)
         .del_res_sub("games".to_string())
         .get()?;
-    let after = fuel_of(&chain, alice)
-        .value;
+    let after = fuel_of(&chain, alice).value;
     assert!(
         after > before && after < before + 500_0000,
         "{before} then {after}"
@@ -885,14 +969,31 @@ thread_local! {
 /// shows itself by name and not as a bare delta. (A row of a counted table
 /// that a transaction wrote is listed too: the scan cannot tell who wrote.
 /// The previous look is another test's chain when this is a test's first.)
-fn print_native_changes(label: &str, before: &Option<(String, std::collections::BTreeMap<Vec<u8>, usize>)>, now: &std::collections::BTreeMap<Vec<u8>, usize>) {
-    let cost = |key: &[u8], value: usize| psibase::storage_cost(key.len() as u64, value as u64) as i128;
+fn print_native_changes(
+    label: &str,
+    before: &Option<(String, std::collections::BTreeMap<Vec<u8>, usize>)>,
+    now: &std::collections::BTreeMap<Vec<u8>, usize>,
+) {
+    let cost =
+        |key: &[u8], value: usize| psibase::storage_cost(key.len() as u64, value as u64) as i128;
     let hex = |key: &[u8]| key.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    let whose = |key: &[u8]| if crate::is_node_own_row(key) { "the node's own, left out" } else { "counted" };
+    let whose = |key: &[u8]| {
+        if crate::is_node_own_row(key) {
+            "the node's own, left out"
+        } else {
+            "counted"
+        }
+    };
     let table = |key: &[u8]| crate::native_table_of(key).map_or("?".to_string(), |t| t.to_string());
     println!("[{label}] the node's own rows now:");
     for (key, value) in now.iter().filter(|(key, _)| crate::is_node_own_row(key)) {
-        println!("    native table {} key {} value {} bytes, cost {}", table(key), hex(key), value, cost(key, *value));
+        println!(
+            "    native table {} key {} value {} bytes, cost {}",
+            table(key),
+            hex(key),
+            value,
+            cost(key, *value)
+        );
     }
     let Some((then, before)) = before else {
         println!("[{label}] no earlier look to tell the native rows' changes against");
@@ -902,13 +1003,24 @@ fn print_native_changes(label: &str, before: &Option<(String, std::collections::
     let mut counted = 0i128;
     let mut own = 0i128;
     let mut line = |key: &[u8], old: Option<usize>, new: Option<usize>| {
-        let (was, is) = (old.map_or(0, |v| cost(key, v)), new.map_or(0, |v| cost(key, v)));
+        let (was, is) = (
+            old.map_or(0, |v| cost(key, v)),
+            new.map_or(0, |v| cost(key, v)),
+        );
         if was == is {
             return;
         }
-        if crate::is_node_own_row(key) { own += is - was } else { counted += is - was }
+        if crate::is_node_own_row(key) {
+            own += is - was
+        } else {
+            counted += is - was
+        }
         // (a code-by-hash row's key is long: its start is enough)
-        let shown = if key.len() > 24 { format!("{}..({} bytes)", hex(&key[..24]), key.len()) } else { hex(key) };
+        let shown = if key.len() > 24 {
+            format!("{}..({} bytes)", hex(&key[..24]), key.len())
+        } else {
+            hex(key)
+        };
         println!(
             "    native table {} key {shown} value {:?} -> {:?} bytes, cost {was} -> {is} ({:+}) [{}]",
             table(key), old, new, is - was, whose(key),
@@ -927,12 +1039,19 @@ fn print_native_changes(label: &str, before: &Option<(String, std::collections::
 fn disk_invariant_delta(label: &str, chain: &psibase::Chain) -> i128 {
     // (Each row as the node counts it: `psibase::storage_cost`.)
     let billed = |key: usize, value: usize| psibase::storage_cost(key as u64, value as u64);
-    let rows: std::collections::BTreeMap<Vec<u8>, usize> = chain.database_rows(DbId::Native).into_iter().collect();
-    let all_native: u64 = rows.iter().map(|(key, value)| billed(key.len(), *value)).sum();
+    let rows: std::collections::BTreeMap<Vec<u8>, usize> =
+        chain.database_rows(DbId::Native).into_iter().collect();
+    let all_native: u64 = rows
+        .iter()
+        .map(|(key, value)| billed(key.len(), *value))
+        .sum();
     // The node's own rows are outside "consumed": the one list of them is
     // the service's, which leaves them out of its prealloc the same way.
-    let node_own: u64 =
-        rows.iter().filter(|(key, _)| crate::is_node_own_row(key)).map(|(key, value)| billed(key.len(), *value)).sum();
+    let node_own: u64 = rows
+        .iter()
+        .filter(|(key, _)| crate::is_node_own_row(key))
+        .map(|(key, value)| billed(key.len(), *value))
+        .sum();
     let service = chain.database_usage_as(DbId::Service, billed);
 
     let scanned_bytes = all_native - node_own + service;
@@ -972,16 +1091,21 @@ fn disk_accounting_invariant(chain: psibase::Chain) -> Result<(), psibase::Error
 
     // The status row is written by native internally during an isVerify service upload.
     // The service is never called, but its code is checked when it is stored: the
-    // smallest thing that is admitted is a module that exports the two entry points
-    // every service must have, `start: (i64) -> ()` and `called: (i64, i64) -> ()`,
-    // here with empty bodies.
+    // module here has the entry point of doc/consensus/host-api.md, section 9, with
+    // empty bodies (wat2wasm; the node refuses `called` of the old type (i64, i64)
+    // when the code is set):
+    // (module (memory (export "memory") 1)
+    //         (func (export "start") (param i64))
+    //         (func (export "called") (param i64 i64 i64 i32 i32))
+    //         (func (export "psibase_alloc") (param i32) (result i32) i32.const 1024))
     chain.deploy_service_with_flags(
         account!("vrfy-svc"),
         b"\0asm\x01\0\0\0\
-          \x01\x0a\x02\x60\x01\x7e\0\x60\x02\x7e\x7e\0\
-          \x03\x03\x02\0\x01\
-          \x07\x12\x02\x05start\0\0\x06called\0\x01\
-          \x0a\x07\x02\x02\0\x0b\x02\0\x0b",
+          \x01\x12\x03\x60\x01\x7e\0\x60\x05\x7e\x7e\x7e\x7f\x7f\0\x60\x01\x7f\x01\x7f\
+          \x03\x04\x03\0\x01\x02\
+          \x05\x03\x01\0\x01\
+          \x07\x2b\x04\x06memory\x02\0\x05start\0\0\x06called\0\x01\x0dpsibase_alloc\0\x02\
+          \x0a\x0d\x03\x02\0\x0b\x02\0\x0b\x05\0\x41\x80\x08\x0b",
         psibase::CodeRow::IS_VERIFY,
     )?;
     chain.finish_block();
@@ -1012,9 +1136,14 @@ fn disk_accounting_invariant(chain: psibase::Chain) -> Result<(), psibase::Error
     let status_grew = {
         let key = psio::to_key(&psibase::status_key());
         let cost = |value: usize| psibase::storage_cost(key.len() as u64, value as u64) as i128;
-        let written = chain.kv_get_bytes(DbId::Native, &key).expect("the status row");
+        let written = chain
+            .kv_get_bytes(DbId::Native, &key)
+            .expect("the status row");
         let mut row: psibase::StatusRow = psio::from_pssz(&written).expect("a status row");
-        assert!(row.consensus.next.is_some(), "the producers' service left a change pending");
+        assert!(
+            row.consensus.next.is_some(),
+            "the producers' service left a change pending"
+        );
         row.consensus.next = None;
         cost(written.len()) - cost(psio::to_pssz(&row).len())
     };
@@ -1069,7 +1198,14 @@ fn invites(chain: psibase::Chain) -> Result<(), psibase::Error> {
         .bufferCapacity
         .quantity
         .value;
-    buy_fuel(&chain, token, PRODUCER_ACCOUNT, cred_sys, min_resource_buffer).get()?;
+    buy_fuel(
+        &chain,
+        token,
+        PRODUCER_ACCOUNT,
+        cred_sys,
+        min_resource_buffer,
+    )
+    .get()?;
 
     // Create the invite
     let (public_key, private_key) = psibase::generate_keypair()?;
@@ -1127,7 +1263,7 @@ fn invites(chain: psibase::Chain) -> Result<(), psibase::Error> {
                 account!("alicealice"),
                 SubjectPublicKeyInfo(new_pub_key_der),
             ))
-                .into(),
+            .into(),
         }],
         claims: vec![Claim {
             service: psibase::verifier_for(&inv_pubkey_der).unwrap(),
@@ -1187,14 +1323,25 @@ fn invites(chain: psibase::Chain) -> Result<(), psibase::Error> {
 /// the transaction failed with "resource billing attempted during
 /// end-of-tx settlement" (gofractally/psibase#2404).
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
-fn a_transfer_proven_by_a_merkle_event_is_settled_like_any_other(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn a_transfer_proven_by_a_merkle_event_is_settled_like_any_other(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
     let token = initial_setup(&chain)?;
     setup_enable_billing(&chain, token)?;
     let (alice, bob) = (account!("alice"), account!("bob"));
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 1_000_0000).get()?;
     chain.finish_block();
     let proven = |flags: u8| {
-        Tokens::push_from(&chain, alice).transfer(token, Address::own(alice), Address::own(bob), 5.into(), "".into(), vec![], flags, 0)
+        Tokens::push_from(&chain, alice).transfer(
+            token,
+            Address::own(alice),
+            Address::own(bob),
+            5.into(),
+            "".into(),
+            vec![],
+            flags,
+            0,
+        )
     };
     // Without a merkle event, and with one (flag 1), twice in one block
     // and again in the next.
@@ -1208,14 +1355,20 @@ fn a_transfer_proven_by_a_merkle_event_is_settled_like_any_other(chain: psibase:
     // A TRANSACTION WITH NO MERKLE EVENT WRITES NOTHING ON THE SYSTEM'S
     // ACCOUNT for the tree: the tree's row keeps its size, so the budget
     // the system write is given is not drawn on.
-    assert_eq!(system_writes(&before, &chain, &plain.trace), Vec::<i64>::new());
+    assert_eq!(
+        system_writes(&before, &chain, &plain.trace),
+        Vec::<i64>::new()
+    );
     assert_eq!(super::helpers::stored_after(&plain.trace), 0);
     let first = proven(1);
     first.get()?;
     // With one, what the system writes for it is the tree's growth, and
     // well inside the budget (`Transact`, `merkleTreeBudget`).
     let grown = super::helpers::stored_after(&first.trace);
-    assert!((0..=4096).contains(&grown), "the tree grew by {grown} billed bytes");
+    assert!(
+        (0..=4096).contains(&grown),
+        "the tree grew by {grown} billed bytes"
+    );
     proven(1).get()?;
     chain.finish_block();
     proven(1).get()?;
@@ -1231,7 +1384,9 @@ fn a_transfer_proven_by_a_merkle_event_is_settled_like_any_other(chain: psibase:
 /// payer's fuel, not the issuer taking a payer's fuel, not its service
 /// refusing a transfer, not a cancellation.
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
-fn billing_takes_only_a_token_whose_issuer_gave_up_freezing_and_taking(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn billing_takes_only_a_token_whose_issuer_gave_up_freezing_and_taking(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
     use psibase::services::tokens::{PROXY_TRANSFER, TOKEN_ISSUER_SEES_ALL};
     let token = initial_setup(&chain)?;
     Wrapper::push(&chain).init().get()?;
@@ -1239,7 +1394,12 @@ fn billing_takes_only_a_token_whose_issuer_gave_up_freezing_and_taking(chain: ps
     let issuer = super::helpers::ISSUER;
     let precision = || psibase::services::token_types::Precision::new(4).unwrap();
     let refused = |other: u32| {
-        chain.propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE).init_billing(FEES, other).trace.error_text().unwrap_or_default()
+        chain
+            .propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE)
+            .init_billing(FEES, other)
+            .trace
+            .error_text()
+            .unwrap_or_default()
     };
     // EACH OF THE FOUR CHECKS, by a token that fails that one alone
     // (settings: 0 unrecallable, 1 unfreezable, 2 uncancellable).
@@ -1249,30 +1409,60 @@ fn billing_takes_only_a_token_whose_issuer_gave_up_freezing_and_taking(chain: ps
         (&[0, 1], "the billing token must be uncancellable"),
         (&[], "the billing token must be unrecallable"),
     ] {
-        let other = Tokens::push_from(&chain, issuer).create(precision(), 1_000_000u64.into()).get()?;
+        let other = Tokens::push_from(&chain, issuer)
+            .create(precision(), 1_000_000u64.into())
+            .get()?;
         for setting in given_up {
-            Tokens::push_from(&chain, issuer).setTokenConf(other, *setting, true).get()?;
+            Tokens::push_from(&chain, issuer)
+                .setTokenConf(other, *setting, true)
+                .get()?;
         }
         let said = refused(other);
-        assert!(said.contains(says), "a token with only {given_up:?} given up: {said}");
+        assert!(
+            said.contains(says),
+            "a token with only {given_up:?} given up: {said}"
+        );
     }
     // A token that may be proxied (which keeps all three rights: the
     // token service lets it give none of them up) is refused as proxied.
     let proxied = Tokens::push_from(&chain, issuer)
-        .createWith(precision(), 1_000_000u64.into(), TOKEN_ISSUER_SEES_ALL, PROXY_TRANSFER)
+        .createWith(
+            precision(),
+            1_000_000u64.into(),
+            TOKEN_ISSUER_SEES_ALL,
+            PROXY_TRANSFER,
+        )
         .get()?;
     let said = refused(proxied);
-    assert!(said.contains("the billing token must not be proxied"), "{said}");
+    assert!(
+        said.contains("the billing token must not be proxied"),
+        "{said}"
+    );
     // Having given the proxy right up, and then the three rights, it is
     // a token like the first: nothing is left of what it could do.
-    Tokens::push_from(&chain, issuer).giveUpProxy(proxied, PROXY_TRANSFER).get()?;
+    Tokens::push_from(&chain, issuer)
+        .giveUpProxy(proxied, PROXY_TRANSFER)
+        .get()?;
     assert!(refused(proxied).contains("the billing token must be unrecallable"));
     // A token that does not exist; an account that does not; a sender
     // that is not this service.
-    assert!(refused(9_999).contains("Billing token not found"), "{}", refused(9_999));
-    let nobody = chain.propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE).init_billing(account!("nobodyhere"), token);
-    assert!(nobody.trace.error_text().unwrap_or_default().contains("Fee_receiver DNE"));
-    assert_error(Wrapper::push_from(&chain, account!("alice")).init_billing(FEES, token), "Unauthorized");
+    assert!(
+        refused(9_999).contains("Billing token not found"),
+        "{}",
+        refused(9_999)
+    );
+    let nobody = chain
+        .propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE)
+        .init_billing(account!("nobodyhere"), token);
+    assert!(nobody
+        .trace
+        .error_text()
+        .unwrap_or_default()
+        .contains("Fee_receiver DNE"));
+    assert_error(
+        Wrapper::push_from(&chain, account!("alice")).init_billing(FEES, token),
+        "Unauthorized",
+    );
     // The one that is never proxied and gave all three up is taken.
     setup_enable_billing(&chain, token)?;
     let (alice, bob) = (account!("alice"), account!("bob"));
@@ -1283,17 +1473,36 @@ fn billing_takes_only_a_token_whose_issuer_gave_up_freezing_and_taking(chain: ps
     // The issuer can freeze nothing: not this service's balance, not a
     // payer's fuel, not a payer's balance. Nor take from any of them.
     let issuer_as = Tokens::push_from(&chain, issuer);
-    for address in [Address::own(Wrapper::SERVICE), fuel_address(alice, None), Address::own(alice)] {
-        assert_error(issuer_as.freeze(token, address.clone(), true), "token is unfreezable");
+    for address in [
+        Address::own(Wrapper::SERVICE),
+        fuel_address(alice, None),
+        Address::own(alice),
+    ] {
         assert_error(
-            issuer_as.transfer(token, address, Address::own(issuer), 1.into(), "".into(), vec![], 0, 0),
+            issuer_as.freeze(token, address.clone(), true),
+            "token is unfreezable",
+        );
+        assert_error(
+            issuer_as.transfer(
+                token,
+                address,
+                Address::own(issuer),
+                1.into(),
+                "".into(),
+                vec![],
+                0,
+                0,
+            ),
             "not authorized",
         );
     }
     // Nobody else freezes anything either, and a payer cannot take its
     // fuel out or put a hold on settlement.
     for other in [alice, bob, PRODUCER_ACCOUNT] {
-        assert_error(Tokens::push_from(&chain, other).freeze(token, Address::own(Wrapper::SERVICE), true), "only the token's owner");
+        assert_error(
+            Tokens::push_from(&chain, other).freeze(token, Address::own(Wrapper::SERVICE), true),
+            "only the token's owner",
+        );
     }
     // And settlement goes on.
     send(&chain, token, alice, bob, 1).get()?;
@@ -1309,7 +1518,9 @@ fn billing_takes_only_a_token_whose_issuer_gave_up_freezing_and_taking(chain: ps
 /// (CHANGED for gofractally/psibase#2408: it was every settlement that
 /// moved tokens out of the escrow. The settlements here move none.)
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
-fn a_payer_with_a_standing_order_on_its_fuel_is_settled(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn a_payer_with_a_standing_order_on_its_fuel_is_settled(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
     use super::helpers::token_calls;
     let token = initial_setup(&chain)?;
     setup_enable_billing(&chain, token)?;
@@ -1317,7 +1528,9 @@ fn a_payer_with_a_standing_order_on_its_fuel_is_settled(chain: psibase::Chain) -
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 1_000_0000).get()?;
     chain.finish_block();
     let fuel = fuel_address(alice, None);
-    Tokens::push_from(&chain, alice).setOrder(token, fuel.clone(), true, None).get()?;
+    Tokens::push_from(&chain, alice)
+        .setOrder(token, fuel.clone(), true, None)
+        .get()?;
     // More is bought for her, and she has it taken: the transfer that takes
     // it is proven.
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 500_0000).get()?;
@@ -1328,9 +1541,15 @@ fn a_payer_with_a_standing_order_on_its_fuel_is_settled(chain: psibase::Chain) -
     // The tree is stored after settlement. It is a small row, and every
     // byte it grows by is counted (gofractally/psibase#2509).
     let grown = super::helpers::stored_after(&taking.trace);
-    assert!((0..=4096).contains(&grown), "the tree grew by {grown} billed bytes");
+    assert!(
+        (0..=4096).contains(&grown),
+        "the tree grew by {grown} billed bytes"
+    );
     assert_eq!(escrow_balance(&chain, token, fuel.clone()), 0);
-    assert!(credit_of(&chain, alice, None) > credit, "what was bought is not in her credit");
+    assert!(
+        credit_of(&chain, alice, None) > credit,
+        "what was bought is not in her credit"
+    );
     send(&chain, token, alice, bob, 1).get()?;
     send(&chain, token, alice, bob, 1).get()?;
     chain.finish_block();
@@ -1338,15 +1557,29 @@ fn a_payer_with_a_standing_order_on_its_fuel_is_settled(chain: psibase::Chain) -
     // A named reserve, with the order on it too.
     let games = fuel_address(alice, Some("games"));
     Tokens::push_from(&chain, alice)
-        .transfer(token, Address::own(alice), games.clone(), 500_0000u64.into(), "".into(), vec![], 0, 0)
+        .transfer(
+            token,
+            Address::own(alice),
+            games.clone(),
+            500_0000u64.into(),
+            "".into(),
+            vec![],
+            0,
+            0,
+        )
         .get()?;
-    Tokens::push_from(&chain, alice).setOrder(token, games.clone(), true, None).get()?;
+    Tokens::push_from(&chain, alice)
+        .setOrder(token, games.clone(), true, None)
+        .get()?;
     let billed = Wrapper::push_from(&chain, alice).bill_to_sub("games".to_string());
     billed.get()?;
     assert_eq!(token_calls(&billed.trace), vec!["transfer".to_string()]);
     assert_eq!(escrow_balance(&chain, token, games), 0);
     let left = credit_of(&chain, alice, Some("games"));
-    assert!(left > 0 && left < 500_0000, "the reserve was not charged: {left}");
+    assert!(
+        left > 0 && left < 500_0000,
+        "the reserve was not charged: {left}"
+    );
     assert!(super::credit::holds_what_it_owes(&chain, token));
     Ok(())
 }
@@ -1367,7 +1600,9 @@ fn a_payer_with_a_standing_order_on_its_fuel_is_settled(chain: psibase::Chain) -
 // sweeper was refunded the price of the freed bytes less a fee, and
 // sweeping paid.)
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
-fn whoever_sweeps_a_cancelled_token_is_not_credited_rows_it_did_not_pay_for(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn whoever_sweeps_a_cancelled_token_is_not_credited_rows_it_did_not_pay_for(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
     let token = initial_setup(&chain)?;
     let (alice, bob, sweeper) = (account!("alice"), account!("bob"), account!("sweeper"));
     chain.new_account(sweeper).unwrap();
@@ -1383,11 +1618,31 @@ fn whoever_sweeps_a_cancelled_token_is_not_credited_rows_it_did_not_pay_for(chai
     // funded escrows she holds for bob; then she cancels it, with no days
     // of her own: anybody may sweep at once.
     let a = Tokens::push_from(&chain, alice);
-    let doomed = a.create(psibase::services::token_types::Precision::new(0).unwrap(), 1_000_000u64.into()).get()?;
+    let doomed = a
+        .create(
+            psibase::services::token_types::Precision::new(0).unwrap(),
+            1_000_000u64.into(),
+        )
+        .get()?;
     a.mint(doomed, 1_000u64.into(), "".into()).get()?;
-    let row = |kind: u8| Address { trustee: alice, beneficiary: bob, kind, tag: String::new() };
+    let row = |kind: u8| Address {
+        trustee: alice,
+        beneficiary: bob,
+        kind,
+        tag: String::new(),
+    };
     for kind in 16..32u8 {
-        a.transfer(doomed, Address::own(alice), row(kind), 10u64.into(), "".into(), vec![], 0, 0).get()?;
+        a.transfer(
+            doomed,
+            Address::own(alice),
+            row(kind),
+            10u64.into(),
+            "".into(),
+            vec![],
+            0,
+            0,
+        )
+        .get()?;
     }
     chain.finish_block();
     a.cancel(doomed, 0).get()?;
@@ -1395,7 +1650,10 @@ fn whoever_sweeps_a_cancelled_token_is_not_credited_rows_it_did_not_pay_for(chai
 
     let fees = |chain: &psibase::Chain| -> u64 {
         use crate::tables::tables::FeesOwedTable;
-        (&chain.open::<_, FeesOwedTable>().get_index_pk()).into_iter().map(|row| row.amount).sum()
+        (&chain.open::<_, FeesOwedTable>().get_index_pk())
+            .into_iter()
+            .map(|row| row.amount)
+            .sum()
     };
     // (What a sweep frees is read from the token service's rows: those
     // that are there before it and gone after, each as the node counts
@@ -1411,11 +1669,22 @@ fn whoever_sweeps_a_cancelled_token_is_not_credited_rows_it_did_not_pay_for(chai
         swept.get().unwrap();
         let owed = fees(&chain) - owed;
         let after = tokens_rows();
-        let gone: Vec<_> = before.iter().filter(|row| !after.iter().any(|kept| kept.0 == row.0)).cloned().collect();
+        let gone: Vec<_> = before
+            .iter()
+            .filter(|row| !after.iter().any(|kept| kept.0 == row.0))
+            .cloned()
+            .collect();
         // What the node counted for the sweeper's transaction is those rows.
-        assert_eq!(user.objectiveRemoved as i64 - user.objectiveAdded as i64, super::helpers::rows_bytes(&before) - super::helpers::rows_bytes(&after));
+        assert_eq!(
+            user.objectiveRemoved as i64 - user.objectiveAdded as i64,
+            super::helpers::rows_bytes(&before) - super::helpers::rows_bytes(&after)
+        );
         chain.finish_block();
-        (fuel_of(&chain, sweeper).value as i64 - fuel as i64, gone, owed as i64)
+        (
+            fuel_of(&chain, sweeper).value as i64 - fuel as i64,
+            gone,
+            owed as i64,
+        )
     };
     // Nothing there to free (the kinds 48 up were never opened): the
     // transaction's own cost.
@@ -1423,34 +1692,71 @@ fn whoever_sweeps_a_cancelled_token_is_not_credited_rows_it_did_not_pay_for(chai
     // Eight rows, twice.
     let (first, gone_first, fee_first) = sweep((16..24u8).map(row).collect());
     let (second, gone_second, fee_second) = sweep((24..32u8).map(row).collect());
-    let (freed_nothing, freed_first, freed_second) =
-        (super::helpers::rows_bytes(&gone_nothing), super::helpers::rows_bytes(&gone_first), super::helpers::rows_bytes(&gone_second));
+    let (freed_nothing, freed_first, freed_second) = (
+        super::helpers::rows_bytes(&gone_nothing),
+        super::helpers::rows_bytes(&gone_first),
+        super::helpers::rows_bytes(&gone_second),
+    );
     println!(
         "sweeper: a sweep that frees nothing changes its fuel by {cost} (disk freed {freed_nothing}, fees {fee_nothing}); \
          eight rows: {first} (freed {freed_first} bytes, fees {fee_first}); eight more: {second} (freed {freed_second} bytes, fees {fee_second})"
     );
-    assert!(cost < 0, "a transaction that frees nothing costs its sender: {cost}");
+    assert!(
+        cost < 0,
+        "a transaction that frees nothing costs its sender: {cost}"
+    );
     // Eight rows each time, all of one size: each is billed what the
     // node counts a row of its key and value as (they were 256 each, the
     // least cost of a row, before gofractally/psibase#2509).
-    let sizes = |gone: &[(Vec<u8>, usize)]| gone.iter().map(|(key, value)| key.len() + value).collect::<Vec<_>>();
-    println!("sweeper: rows freed, key and value: {:?} and {:?}", sizes(&gone_first), sizes(&gone_second));
-    assert_eq!((gone_nothing.len(), gone_first.len(), gone_second.len()), (0, 8, 8));
+    let sizes = |gone: &[(Vec<u8>, usize)]| {
+        gone.iter()
+            .map(|(key, value)| key.len() + value)
+            .collect::<Vec<_>>()
+    };
+    println!(
+        "sweeper: rows freed, key and value: {:?} and {:?}",
+        sizes(&gone_first),
+        sizes(&gone_second)
+    );
+    assert_eq!(
+        (gone_nothing.len(), gone_first.len(), gone_second.len()),
+        (0, 8, 8)
+    );
     let each = sizes(&gone_first)[0];
     assert_eq!((each, psibase::storage_cost(each as u64, 0)), (96, 144));
-    assert!(sizes(&gone_first).iter().chain(&sizes(&gone_second)).all(|size| *size == each), "rows of one size");
+    assert!(
+        sizes(&gone_first)
+            .iter()
+            .chain(&sizes(&gone_second))
+            .all(|size| *size == each),
+        "rows of one size"
+    );
     let eight = 8 * psibase::storage_cost(each as u64, 0) as i64;
-    assert_eq!((freed_nothing, freed_first, freed_second), (0, eight, eight), "eight rows of {each} bytes");
+    assert_eq!(
+        (freed_nothing, freed_first, freed_second),
+        (0, eight, eight),
+        "eight rows of {each} bytes"
+    );
     // The sweeper's fuel fell by its transaction's cost, as when it freed
     // nothing (to the few units by which a transaction's size differs).
-    assert!(first < 0 && second < 0, "the sweeper was credited tokens: {first}, {second}");
+    assert!(
+        first < 0 && second < 0,
+        "the sweeper was credited tokens: {first}, {second}"
+    );
     // And it holds no reserved disk for it.
     use crate::tables::tables::DiskAccountTable;
-    let held = chain.open::<_, DiskAccountTable>().get_index_pk().get(&sweeper).unwrap_or_default();
+    let held = chain
+        .open::<_, DiskAccountTable>()
+        .get_index_pk()
+        .get(&sweeper)
+        .unwrap_or_default();
     assert_eq!((held.reserved, held.paid, held.cost_basis), (0, 0, 0));
     // Nothing went to the fee receiver for the bytes: they are in the
     // pool, for the accounts that have paid for disk.
-    assert!((fee_first - fee_nothing).abs() < 100 && (fee_second - fee_nothing).abs() < 100, "{fee_nothing}, {fee_first}, {fee_second}");
+    assert!(
+        (fee_first - fee_nothing).abs() < 100 && (fee_second - fee_nothing).abs() < 100,
+        "{fee_nothing}, {fee_first}, {fee_second}"
+    );
     let pool = super::disk::pool(&chain);
     println!("sweeper: the pool holds {} bytes", pool.bytes);
     assert_eq!(pool.bytes as i64, 2 * eight);

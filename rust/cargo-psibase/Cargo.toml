@@ -27,6 +27,7 @@ url.workspace = true
 walrus = "0.28.0"
 wasmparser = { version = "0.245.1" }
 tempfile = { version = "3.10" }
+toml = "0.8.19"
 zip.workspace = true
 
 

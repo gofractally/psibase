@@ -105,7 +105,10 @@ table!(RequestRow as "Request", transient, u64, |row| row.newest_first);
 
 impl RequestRow {
     pub fn of(request: api::Request) -> RequestRow {
-        RequestRow { newest_first: u64::MAX - request.id, request }
+        RequestRow {
+            newest_first: u64::MAX - request.id,
+            request,
+        }
     }
 }
 
@@ -147,7 +150,10 @@ pub struct Reader {
     pub app: String,
     pub allowed: bool,
 }
-table!(Reader, persistent, (String, String), |row| (row.user.clone(), row.app.clone()));
+table!(Reader, persistent, (String, String), |row| (
+    row.user.clone(),
+    row.app.clone()
+));
 
 /// What this device recorded of a sub-account when it was made or named
 /// here, by its tag: its type (the chain forgets an emptied one), and its
@@ -210,7 +216,10 @@ pub struct Place {
 impl Place {
     /// One text for a key: "trustee.beneficiary.kind.tag".
     pub fn key(&self) -> String {
-        format!("{}.{}.{}.{}", self.trustee, self.beneficiary, self.kind, self.tag)
+        format!(
+            "{}.{}.{}.{}",
+            self.trustee, self.beneficiary, self.kind, self.tag
+        )
     }
 }
 
@@ -241,7 +250,11 @@ pub struct StandingTo {
     pub place: Place,
     pub permission: Vec<u8>,
 }
-table!(StandingTo, persistent, (String, u32, String), |row| (row.app.clone(), row.token_id, row.to.clone()));
+table!(StandingTo, persistent, (String, u32, String), |row| (
+    row.app.clone(),
+    row.token_id,
+    row.to.clone()
+));
 
 /// That the user approved something here for (asker, sender, destination),
 /// and when they first did. Written ONLY by an approval given in the
@@ -259,12 +272,17 @@ pub struct Approved {
     /// Seconds since 1970.
     pub first: u64,
 }
-table!(Approved, persistent, (String, String, String, String), |row| (
-    row.user.clone(),
-    row.asker.clone(),
-    row.sender.clone(),
-    row.to.clone()
-));
+table!(
+    Approved,
+    persistent,
+    (String, String, String, String),
+    |row| (
+        row.user.clone(),
+        row.asker.clone(),
+        row.sender.clone(),
+        row.to.clone()
+    )
+);
 
 pub fn decisions_changed() {
     emit().decisions_changed();
@@ -326,7 +344,14 @@ fn emit() -> events::api::Proxy<Notify> {
 pub fn liveness() -> api::Liveness {
     STATE.with(|s| {
         let s = s.borrow();
-        crate::show::liveness(s.status, &s.reason, s.head, s.view.as_ref().map_or(0, |v| v.block), s.heard_ms, pcp::now_ms())
+        crate::show::liveness(
+            s.status,
+            &s.reason,
+            s.head,
+            s.view.as_ref().map_or(0, |v| v.block),
+            s.heard_ms,
+            pcp::now_ms(),
+        )
     })
 }
 
@@ -343,7 +368,11 @@ pub fn basis() -> Option<u32> {
     STATE.with(|s| {
         let s = s.borrow();
         let block = s.shown.as_ref().map_or(0, |shown| shown.block);
-        let quiet = if s.heard_ms == 0 { 0 } else { pcp::now_ms().saturating_sub(s.heard_ms) };
+        let quiet = if s.heard_ms == 0 {
+            0
+        } else {
+            pcp::now_ms().saturating_sub(s.heard_ms)
+        };
         let live = crate::show::live_state(s.status, quiet, s.heard_ms != 0) == api::live::LIVE;
         (live && block > 0 && block >= s.head && block >= s.floor).then_some(block)
     })
@@ -357,7 +386,9 @@ pub fn basis() -> Option<u32> {
 pub fn applied(block: Option<u32>) {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
-        let at = block.filter(|b| *b > 0).unwrap_or_else(|| s.head.saturating_add(1));
+        let at = block
+            .filter(|b| *b > 0)
+            .unwrap_or_else(|| s.head.saturating_add(1));
         s.floor = s.floor.max(at);
     });
 }
@@ -400,7 +431,10 @@ async fn watch_for_silence() -> Result<()> {
         });
         // ONE-SHOT PER NEWS ARRIVAL, never a timer: each sleep below is for news that came (the first, or
         // news that arrived during the sleep before); when a sleep ends and nothing came, the task ENDS.
-        let slept = quiet <= api::live::STALL_MS && host::sleep((api::live::STALL_MS - quiet + 100) as u32).await.is_ok();
+        let slept = quiet <= api::live::STALL_MS
+            && host::sleep((api::live::STALL_MS - quiet + 100) as u32)
+                .await
+                .is_ok();
         let news = slept && STATE.with(|s| s.borrow().heard_ms != heard);
         if !news {
             // Silent for a stall's length (or a host without a clock to
@@ -443,7 +477,9 @@ pub fn rows_by_token() -> BTreeMap<u32, Vec<(api::Address, String)>> {
                 tag: logic::tag_text(addr.tag),
                 name: String::new(),
             };
-            rows.entry(*token).or_default().push((address, tokens_core::decimal::format(row.amount, precision)));
+            rows.entry(*token)
+                .or_default()
+                .push((address, tokens_core::decimal::format(row.amount, precision)));
         }
         rows
     })
@@ -577,14 +613,24 @@ fn changes<R: pcp::Row + Clone + PartialEq>(
 async fn publish(block: u32) -> Result<()> {
     let Some((new, old)) = STATE.with(|s| {
         let s = s.borrow();
-        s.view.as_ref().map(|view| (logic::wallet(view, &s.memos), s.shown.clone()))
+        s.view
+            .as_ref()
+            .map(|view| (logic::wallet(view, &s.memos), s.shown.clone()))
     }) else {
         return Ok(());
     };
     // Nothing shown yet: an empty wallet of the same user. (The rest by
     // default, so that a member added to the record needs nothing here.)
-    let old = old.unwrap_or_else(|| WalletData { user: new.user.clone(), ..WalletData::default() });
-    let tokens = |data: &WalletData| keyed(data.tokens.iter().map(|t| Token { id: t.id, info: token_info(t) }));
+    let old = old.unwrap_or_else(|| WalletData {
+        user: new.user.clone(),
+        ..WalletData::default()
+    });
+    let tokens = |data: &WalletData| {
+        keyed(data.tokens.iter().map(|t| Token {
+            id: t.id,
+            info: token_info(t),
+        }))
+    };
     let (batch, tokens_changed, _) = changes(Batch::new(), &tokens(&old), &tokens(&new));
     let balances = |data: &WalletData| keyed(data.balances.iter().map(balance_row));
     let (batch, balances_changed, balances_gone) = changes(batch, &balances(&old), &balances(&new));
@@ -604,9 +650,15 @@ async fn publish(block: u32) -> Result<()> {
     batch.commit().await?;
 
     let info = |id: u32| {
-        new.tokens.iter().chain(old.tokens.iter()).find(|t| t.id == id).map(token_info).unwrap_or_else(|| {
-            api::TokenInfo { id, ..api::TokenInfo::default() }
-        })
+        new.tokens
+            .iter()
+            .chain(old.tokens.iter())
+            .find(|t| t.id == id)
+            .map(token_info)
+            .unwrap_or_else(|| api::TokenInfo {
+                id,
+                ..api::TokenInfo::default()
+            })
     };
     // The wallet took a movement: the history may have changed.
     let moved = (old.since, old.moves) != (new.since, new.moves);
@@ -633,8 +685,13 @@ async fn publish(block: u32) -> Result<()> {
         emit().balance_changed(balance_line(balance, info(balance.token_id)));
     }
     for balance in &balances_gone {
-        let zero =
-            Balance { amount: "0".into(), held_for_me: "0".into(), held_for_others: "0".into(), frozen: false, ..balance.clone() };
+        let zero = Balance {
+            amount: "0".into(),
+            held_for_me: "0".into(),
+            held_for_others: "0".into(),
+            frozen: false,
+            ..balance.clone()
+        };
         emit().balance_changed(balance_line(&zero, info(balance.token_id)));
     }
     let escrow_tokens: BTreeSet<u32> = waiting_changed
@@ -669,7 +726,9 @@ pub async fn sent_memos(user: &str, waiting: &[logic::Waiting]) -> logic::Memos 
     match host::query(query).await {
         Ok(answer) => logic::sent_memos_from_json(&answer, waiting).unwrap_or_default(),
         Err(error) => {
-            pcp::log(&format!("the memos of the waiting transfers could not be read: {error}"));
+            pcp::log(&format!(
+                "the memos of the waiting transfers could not be read: {error}"
+            ));
             logic::Memos::new()
         }
     }
@@ -678,7 +737,13 @@ pub async fn sent_memos(user: &str, waiting: &[logic::Waiting]) -> logic::Memos 
 /// Reads the details of the tokens the view has come to mention and does
 /// not hold. (A separate query: they may be of a later block than the view.)
 async fn supply_missing() -> Result<()> {
-    let missing = STATE.with(|s| s.borrow().view.as_ref().map(|v| v.missing_tokens()).unwrap_or_default());
+    let missing = STATE.with(|s| {
+        s.borrow()
+            .view
+            .as_ref()
+            .map(|v| v.missing_tokens())
+            .unwrap_or_default()
+    });
     if missing.is_empty() {
         return Ok(());
     }
@@ -727,7 +792,8 @@ async fn follow(answered: &mut bool) -> Result<String> {
             Some(answer) => {
                 // The answer is the service's bytes; that they are JSON is
                 // `logic`'s to know (the one module of query text and parsing).
-                let answer = std::str::from_utf8(answer).map_err(|_| pcp::Error::new("the wallet's answer is not text"))?;
+                let answer = std::str::from_utf8(answer)
+                    .map_err(|_| pcp::Error::new("the wallet's answer is not text"))?;
                 // An answer that cannot be read (the service says the
                 // query is not one of its: its shape changed) is no answer:
                 // the stream is let go of, and the failure is the reason.
@@ -758,22 +824,29 @@ async fn follow(answered: &mut bool) -> Result<String> {
                     None => Vec::new(),
                 });
                 for notice in told {
-                    emit().notice(if notice.text.is_empty() { notice.title } else { format!("{}: {}", notice.title, notice.text) });
+                    emit().notice(if notice.text.is_empty() {
+                        notice.title
+                    } else {
+                        format!("{}: {}", notice.title, notice.text)
+                    });
                 }
                 // A token the user created is in the list of the tokens
                 // they issue from now on: the service says who created it
                 // (`TokenCreated`), and the table follows.
-                let created: Vec<u32> = STATE.with(|s| match s.borrow().view.as_ref() {
-                    Some(view) => logic::block_events(view, update.block, &update.events)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter_map(|event| match event {
-                            tokens_core::events::Event::TokenCreated { token, issuer, .. } if issuer == me && me != 0 => Some(token),
-                            _ => None,
-                        })
-                        .collect(),
-                    None => Vec::new(),
-                });
+                let created: Vec<u32> =
+                    STATE.with(|s| match s.borrow().view.as_ref() {
+                        Some(view) => logic::block_events(view, update.block, &update.events)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter_map(|event| match event {
+                                tokens_core::events::Event::TokenCreated {
+                                    token, issuer, ..
+                                } if issuer == me && me != 0 => Some(token),
+                                _ => None,
+                            })
+                            .collect(),
+                        None => Vec::new(),
+                    });
                 issued_set(created, update.block).await?;
                 // And a token whose record was removed (a cancelled
                 // token, swept) leaves that list: the service says so to
@@ -793,9 +866,14 @@ async fn follow(answered: &mut bool) -> Result<String> {
                 let complete = STATE.with(|s| {
                     let mut s = s.borrow_mut();
                     let s = &mut *s;
-                    let Some(view) = s.view.as_mut() else { return true };
+                    let Some(view) = s.view.as_mut() else {
+                        return true;
+                    };
                     // (A block the view already covers changes nothing.)
-                    let Some(events) = logic::block_events(view, update.block, &update.events) else { return true };
+                    let Some(events) = logic::block_events(view, update.block, &update.events)
+                    else {
+                        return true;
+                    };
                     let complete = view.apply_block(update.block, &events);
                     // A transfer that was just sent says its memo itself.
                     logic::keep_memos(&mut s.memos, view, &events);
@@ -816,7 +894,9 @@ async fn follow(answered: &mut bool) -> Result<String> {
             // change and does not end the subscription.
             pcp::spawn(async {
                 if let Err(error) = refresh_issued().await {
-                    pcp::log(&format!("the tokens the user issues could not be read: {error}"));
+                    pcp::log(&format!(
+                        "the tokens the user issues could not be read: {error}"
+                    ));
                     STATE.with(|s| s.borrow_mut().issued_stale = true);
                 }
                 Ok(())
@@ -848,7 +928,14 @@ async fn keep_current() -> Result<()> {
         // held can no longer be trusted to be complete.
         let refused = !answered
             && (kind == pcp::kind::REFUSED
-                || ![pcp::kind::NO_PLACE, pcp::kind::LOST, pcp::kind::TOO_SLOW, pcp::kind::RESET, pcp::kind::HOST].contains(&kind.as_str()));
+                || ![
+                    pcp::kind::NO_PLACE,
+                    pcp::kind::LOST,
+                    pcp::kind::TOO_SLOW,
+                    pcp::kind::RESET,
+                    pcp::kind::HOST,
+                ]
+                .contains(&kind.as_str()));
         let status = if kind == pcp::kind::NO_PLACE && answered {
             sync::ANSWERED
         } else if refused {
@@ -1018,13 +1105,18 @@ pub async fn request_asked(what: String) -> Result<api::Request> {
         at: pcp::now_ms(),
         kind: String::new(),
     };
-    Table::<RequestRow>::new().put(&RequestRow::of(request.clone())).await?;
+    Table::<RequestRow>::new()
+        .put(&RequestRow::of(request.clone()))
+        .await?;
     emit().request_changed(request.clone());
     Ok(request)
 }
 
 /// Records what became of a command.
-pub async fn request_done(mut request: api::Request, outcome: &Result<host::Applied>) -> Result<()> {
+pub async fn request_done(
+    mut request: api::Request,
+    outcome: &Result<host::Applied>,
+) -> Result<()> {
     match outcome {
         Ok(applied) => {
             request.status = api::status::CONFIRMED.to_string();
@@ -1040,7 +1132,9 @@ pub async fn request_done(mut request: api::Request, outcome: &Result<host::Appl
         let mut s = s.borrow_mut();
         s.open_requests = s.open_requests.saturating_sub(1);
     });
-    Table::<RequestRow>::new().put(&RequestRow::of(request.clone())).await?;
+    Table::<RequestRow>::new()
+        .put(&RequestRow::of(request.clone()))
+        .await?;
     emit().request_changed(request);
     Ok(())
 }
@@ -1092,7 +1186,10 @@ pub async fn refresh_issued() -> Result<bool> {
 }
 
 fn issued_row((token_id, info): (u32, tokens_core::view::TokenInfo)) -> Issued {
-    Issued { token_id, info: token_info(&logic::token_details(token_id, &info)) }
+    Issued {
+        token_id,
+        info: token_info(&logic::token_details(token_id, &info)),
+    }
 }
 
 /// Whether the user issues more tokens than the table holds.
@@ -1103,7 +1200,12 @@ pub fn issued_more() -> bool {
 /// A page of the tokens the user issues after the token `after`, from the
 /// node: a read at a block, not kept.
 pub async fn issued_page(first: usize, after: &str) -> Result<(Vec<Issued>, bool)> {
-    let answer = host::query(logic::issued_tokens_page_query(&host::user(), first as u32, after)?).await?;
+    let answer = host::query(logic::issued_tokens_page_query(
+        &host::user(),
+        first as u32,
+        after,
+    )?)
+    .await?;
     let page = logic::issued_page_from_json(&answer)?;
     Ok((page.tokens.into_iter().map(issued_row).collect(), page.more))
 }
@@ -1117,7 +1219,12 @@ pub fn more_of(list: logic::List) -> bool {
 /// The service's cursor of the last key the plugin's view holds of a
 /// list; none if it holds the list whole (or holds nothing yet).
 pub fn held_through(list: logic::List) -> Option<String> {
-    STATE.with(|s| s.borrow().view.as_ref().and_then(|view| logic::held_through(view, list)))
+    STATE.with(|s| {
+        s.borrow()
+            .view
+            .as_ref()
+            .and_then(|view| logic::held_through(view, list))
+    })
 }
 
 pub fn balance_of(line: &logic::BalanceLine) -> Balance {
@@ -1179,7 +1286,8 @@ async fn issued_set(created: Vec<u32>, block: u32) -> Result<()> {
             continue;
         }
         let answer = match host::read_at(logic::token_query(token_id), block).await {
-            Ok(answer) => String::from_utf8(answer.body).map_err(|_| pcp::Error::new("the wallet's answer is not text"))?,
+            Ok(answer) => String::from_utf8(answer.body)
+                .map_err(|_| pcp::Error::new("the wallet's answer is not text"))?,
             // (A client without that service: the plain read.)
             Err(_) => host::query(logic::token_query(token_id)).await?,
         };

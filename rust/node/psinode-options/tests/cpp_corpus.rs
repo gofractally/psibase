@@ -15,7 +15,9 @@ use psinode_options::options::{self, Environment, Outcome};
 use std::path::{Path, PathBuf};
 
 fn fixture() -> serde_json::Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("config-corpus.json");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures")
+        .join("config-corpus.json");
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
 
@@ -23,7 +25,11 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(name: &str) -> Scratch {
-        let dir = std::env::temp_dir().join(format!("psinode-rs-prover-corpus-{}-{}", name, std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "psinode-rs-prover-corpus-{}-{}",
+            name,
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // The directory as the system names it (/private/var/... on macOS)
@@ -45,10 +51,16 @@ fn unhex(s: &str) -> Vec<u8> {
 
 /// What `psinode-rs` would do with an entry: `Ok` (the host configuration)
 /// or `Err` (the message)
-fn run(argv: &[String], env: &Environment, vm_engine: Option<&str>, debug: Option<&str>) -> Result<serde_json::Value, String> {
+fn run(
+    argv: &[String],
+    env: &Environment,
+    vm_engine: Option<&str>,
+    debug: Option<&str>,
+) -> Result<serde_json::Value, String> {
     match options::parse(argv, env) {
         Outcome::Run(options) => {
-            let startup = psinode_options::startup::prepare(&options, &env.current_dir, vm_engine, debug)?;
+            let startup =
+                psinode_options::startup::prepare(&options, &env.current_dir, vm_engine, debug)?;
             let text = psio::json::encode::<psio::json::IJson, _>(&startup.config.host.to_json());
             Ok(serde_json::from_str(&text).unwrap())
         }
@@ -65,12 +77,17 @@ fn the_corpus_as_the_cpp_node_took_it() {
     // The installation: only its config template matters.
     let prefix = scratch.0.join("prefix");
     std::fs::create_dir_all(prefix.join("share/psibase")).unwrap();
-    std::fs::write(prefix.join("share/psibase/config.in"), fixture["template"].as_str().unwrap()).unwrap();
+    std::fs::write(
+        prefix.join("share/psibase/config.in"),
+        fixture["template"].as_str().unwrap(),
+    )
+    .unwrap();
     // The check wrote the two installations' paths as these.
     std::env::set_var("PSIBASE_DATADIR", "<DATADIR>");
     std::env::set_var("PREFIX", "<PREFIX>");
 
-    let (mut accepted, mut refused, mut same_message, mut other_message, mut hosts) = (0, 0, 0, 0, 0);
+    let (mut accepted, mut refused, mut same_message, mut other_message, mut hosts) =
+        (0, 0, 0, 0, 0);
     for (n, entry) in fixture["entries"].as_array().unwrap().iter().enumerate() {
         let name = entry["name"].as_str().unwrap();
         let cwd = scratch.0.join(format!("e{n}"));
@@ -81,7 +98,11 @@ fn the_corpus_as_the_cpp_node_took_it() {
             std::fs::create_dir_all(full.parent().unwrap()).unwrap();
             let bytes = match content.get("hex") {
                 Some(hex) => unhex(hex.as_str().unwrap()),
-                None => content["text"].as_str().unwrap().replace("@CWD@", cwd_text).into_bytes(),
+                None => content["text"]
+                    .as_str()
+                    .unwrap()
+                    .replace("@CWD@", cwd_text)
+                    .into_bytes(),
             };
             std::fs::write(full, bytes).unwrap();
         }
@@ -103,7 +124,12 @@ fn the_corpus_as_the_cpp_node_took_it() {
             prefix: prefix.clone(),
             passphrase: var("PSIBASE_PASSPHRASE").map(String::from),
         };
-        let ours = run(&argv, &env, var("PSIBASE_VM_ENGINE"), var("PSIBASE_DEBUG_SERVICES"));
+        let ours = run(
+            &argv,
+            &env,
+            var("PSIBASE_VM_ENGINE"),
+            var("PSIBASE_DEBUG_SERVICES"),
+        );
         for key in vars.keys() {
             if !key.starts_with("PSIBASE_") {
                 std::env::remove_var(key);
@@ -116,7 +142,9 @@ fn the_corpus_as_the_cpp_node_took_it() {
                 let host = ours.unwrap_or_else(|e| panic!("{name}: the C++ took it; here: {e}"));
                 accepted += 1;
                 if !cpp["host"].is_null() {
-                    let text = serde_json::to_string(&host).unwrap().replace(cwd_text, "<CWD>");
+                    let text = serde_json::to_string(&host)
+                        .unwrap()
+                        .replace(cwd_text, "<CWD>");
                     let host: serde_json::Value = serde_json::from_str(&text).unwrap();
                     assert_eq!(host, cpp["host"], "{name}: the host configuration");
                     hosts += 1;
@@ -125,7 +153,10 @@ fn the_corpus_as_the_cpp_node_took_it() {
             "reject" => {
                 let message = match ours {
                     Err(message) => message.replace(cwd_text, "<CWD>"),
-                    Ok(_) => panic!("{name}: the C++ refused it ({}); here it is taken", cpp["message"]),
+                    Ok(_) => panic!(
+                        "{name}: the C++ refused it ({}); here it is taken",
+                        cpp["message"]
+                    ),
                 };
                 refused += 1;
                 if message == "<help>" {
@@ -133,7 +164,11 @@ fn the_corpus_as_the_cpp_node_took_it() {
                 }
                 if cpp["message_differs"].is_null() {
                     // (the check recorded the message without white space at its ends)
-                    assert_eq!(message.trim(), cpp["message"].as_str().unwrap(), "{name}: the message");
+                    assert_eq!(
+                        message.trim(),
+                        cpp["message"].as_str().unwrap(),
+                        "{name}: the message"
+                    );
                     same_message += 1;
                 } else {
                     other_message += 1;
@@ -162,9 +197,14 @@ fn config_files_as_the_cpp_node_rewrote_them() {
         let root = cwd.join("db");
         std::fs::create_dir_all(&root).unwrap();
         let cwd_text = cwd.to_str().unwrap();
-        let original = entry["original"].as_str().unwrap().replace("<CWD>", cwd_text);
+        let original = entry["original"]
+            .as_str()
+            .unwrap()
+            .replace("<CWD>", cwd_text);
         if entry["cpp"].get("refused").is_some() {
-            let document = serde_json::to_string(&entry["document"]).unwrap().replace("<CWD>", cwd_text);
+            let document = serde_json::to_string(&entry["document"])
+                .unwrap()
+                .replace("<CWD>", cwd_text);
             assert!(
                 CombinedConfig::parse(&document, &root).is_err(),
                 "{name}: the C++ node refused this document"
@@ -172,7 +212,10 @@ fn config_files_as_the_cpp_node_rewrote_them() {
             refused += 1;
             continue;
         }
-        let expected = entry["cpp"]["rewritten"].as_str().unwrap().replace("<CWD>", cwd_text);
+        let expected = entry["cpp"]["rewritten"]
+            .as_str()
+            .unwrap()
+            .replace("<CWD>", cwd_text);
         let ours = if let Some(key_lines) = entry.get("keys") {
             // The keys the node held: those of its config file
             std::fs::write(root.join("config"), &original).unwrap();
@@ -184,14 +227,22 @@ fn config_files_as_the_cpp_node_rewrote_them() {
             let Outcome::Run(options) = options::parse(&["db".to_string()], &env) else {
                 panic!("{name}: the original config file is not read");
             };
-            let lines: Vec<String> = key_lines.as_array().unwrap().iter().map(|k| k.as_str().unwrap().to_string()).collect();
+            let lines: Vec<String> = key_lines
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|k| k.as_str().unwrap().to_string())
+                .collect();
             let (rewritten, added) = add_keys(original.as_bytes(), &options.keys, &lines).unwrap();
             assert_eq!(added.len(), lines.len());
             keys += 1;
             rewritten
         } else {
-            let document = serde_json::to_string(&entry["document"]).unwrap().replace("<CWD>", cwd_text);
-            let config = CombinedConfig::parse(&document, &root).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let document = serde_json::to_string(&entry["document"])
+                .unwrap()
+                .replace("<CWD>", cwd_text);
+            let config =
+                CombinedConfig::parse(&document, &root).unwrap_or_else(|e| panic!("{name}: {e}"));
             config.rewrite_config_file(original.as_bytes()).unwrap()
         };
         assert!(

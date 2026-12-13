@@ -26,7 +26,13 @@ extern "C" {
         fs_rights_base: u64,
         config: *const u8,
     ) -> u32;
-    fn kvGreaterEqual(chain: u32, db: u32, key: *const u8, key_len: u32, match_key_size: u32) -> u32;
+    fn kvGreaterEqual(
+        chain: u32,
+        db: u32,
+        key: *const u8,
+        key_len: u32,
+        match_key_size: u32,
+    ) -> u32;
     fn getResult(dest: *mut u8, dest_size: u32, offset: u32) -> u32;
     fn getKey(dest: *mut u8, dest_size: u32) -> u32;
 }
@@ -57,7 +63,10 @@ fn main() {
         std::process::exit(2);
     }
     let dbs: Vec<u32> = if args.len() > 3 {
-        args[3..].iter().map(|a| a.parse().expect("db number")).collect()
+        args[3..]
+            .iter()
+            .map(|a| a.parse().expect("db number"))
+            .collect()
     } else {
         DEFAULT_DBS.to_vec()
     };
@@ -87,7 +96,11 @@ fn main() {
             let key_size = unsafe { getKey(std::ptr::null_mut(), 0) };
             key.resize(key_size as usize, 0);
             unsafe { getKey(key.as_mut_ptr(), key_size) };
-            let value = if db == BLOCK_LOG { block_of(&key, &value) } else { value };
+            let value = if db == BLOCK_LOG {
+                block_of(&key, &value)
+            } else {
+                value
+            };
             let size = value.len() as u32;
             out.extend_from_slice(&db.to_le_bytes());
             out.extend_from_slice(&key_size.to_le_bytes());

@@ -22,8 +22,16 @@ pub enum StoreError {
 
 /// The AAD (SHA-256 of pssz(RowAad)) and the row key
 /// (HKDF(store key, info = "psibase chat/1/row" | that digest)).
-fn place(store_key: &[u8; 32], table: &str, key: &[u8]) -> Result<([u8; 32], Zeroizing<[u8; 32]>), StoreError> {
-    let aad = wire::pack(&RowAad { table: table.to_string(), key: key.to_vec() }).map_err(|_| StoreError::TooLarge)?;
+fn place(
+    store_key: &[u8; 32],
+    table: &str,
+    key: &[u8],
+) -> Result<([u8; 32], Zeroizing<[u8; 32]>), StoreError> {
+    let aad = wire::pack(&RowAad {
+        table: table.to_string(),
+        key: key.to_vec(),
+    })
+    .map_err(|_| StoreError::TooLarge)?;
     let aad = digest(b"", &aad);
     let mut row_key = Zeroizing::new([0u8; 32]);
     Hkdf::<Sha256>::new(None, store_key)
@@ -47,16 +55,37 @@ pub fn seal_row(
     let (aad, row_key) = place(store_key, table, key)?;
     let cipher = Aes256Gcm::new_from_slice(&*row_key).expect("32-byte key");
     let sealed = cipher
-        .encrypt(Nonce::from_slice(nonce), Payload { msg: plain, aad: &aad })
+        .encrypt(
+            Nonce::from_slice(nonce),
+            Payload {
+                msg: plain,
+                aad: &aad,
+            },
+        )
         .map_err(|_| StoreError::TooLarge)?;
-    wire::pack(&Row { nonce: *nonce, sealed }).map_err(|_| StoreError::TooLarge)
+    wire::pack(&Row {
+        nonce: *nonce,
+        sealed,
+    })
+    .map_err(|_| StoreError::TooLarge)
 }
 
-pub fn open_row(store_key: &[u8; 32], table: &str, key: &[u8], row: &[u8]) -> Result<Vec<u8>, StoreError> {
+pub fn open_row(
+    store_key: &[u8; 32],
+    table: &str,
+    key: &[u8],
+    row: &[u8],
+) -> Result<Vec<u8>, StoreError> {
     let row = wire::unpack::<Row>(row).map_err(|_| StoreError::Tampered)?;
     let (aad, row_key) = place(store_key, table, key)?;
     let cipher = Aes256Gcm::new_from_slice(&*row_key).expect("32-byte key");
     cipher
-        .decrypt(Nonce::from_slice(&row.nonce), Payload { msg: &row.sealed, aad: &aad })
+        .decrypt(
+            Nonce::from_slice(&row.nonce),
+            Payload {
+                msg: &row.sealed,
+                aad: &aad,
+            },
+        )
         .map_err(|_| StoreError::Tampered)
 }

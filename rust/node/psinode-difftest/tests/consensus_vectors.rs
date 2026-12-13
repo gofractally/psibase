@@ -64,17 +64,24 @@ mod before {
             list.iter()
                 .map(|p| {
                     assert!(p.finality.is_none());
-                    Producer { name: p.name, auth: p.auth.clone() }
+                    Producer {
+                        name: p.name,
+                        auth: p.auth.clone(),
+                    }
                 })
                 .collect()
         };
         Consensus {
             data: match &c.data {
                 psibase::ConsensusData::CftConsensus(c) => {
-                    ConsensusData::CftConsensus(CftConsensus { producers: producers(&c.producers) })
+                    ConsensusData::CftConsensus(CftConsensus {
+                        producers: producers(&c.producers),
+                    })
                 }
                 psibase::ConsensusData::BftConsensus(c) => {
-                    ConsensusData::BftConsensus(BftConsensus { producers: producers(&c.producers) })
+                    ConsensusData::BftConsensus(BftConsensus {
+                        producers: producers(&c.producers),
+                    })
                 }
             },
             services: c.services.clone(),
@@ -99,13 +106,20 @@ fn account(name: &str) -> AccountNumber {
 
 /// A producer's block key: 33 bytes that stand for one (nothing verifies it)
 fn auth(name: &str) -> Claim {
-    let mut key = sha256(format!("psibase consensus vector: block key of {}", name).as_bytes()).to_vec();
+    let mut key =
+        sha256(format!("psibase consensus vector: block key of {}", name).as_bytes()).to_vec();
     key.insert(0, 0x02);
-    Claim { service: account("verify-k1"), rawData: key.into() }
+    Claim {
+        service: account("verify-k1"),
+        rawData: key.into(),
+    }
 }
 
 fn finality(name: &str) -> Claim {
-    Claim { service: account("verify-bls"), rawData: bls::public(&bls::secret(name)).to_vec().into() }
+    Claim {
+        service: account("verify-bls"),
+        rawData: bls::public(&bls::secret(name)).to_vec().into(),
+    }
 }
 
 fn consensus_of(case: &Case) -> Consensus {
@@ -138,9 +152,10 @@ fn consensus_of(case: &Case) -> Consensus {
 fn joint_of(case: &Case, consensus: &Consensus) -> JointConsensus {
     JointConsensus {
         current: consensus.clone(),
-        next: case
-            .pending
-            .map(|blockNum| PendingConsensus { consensus: consensus.clone(), blockNum }),
+        next: case.pending.map(|blockNum| PendingConsensus {
+            consensus: consensus.clone(),
+            blockNum,
+        }),
     }
 }
 
@@ -162,11 +177,41 @@ fn header_of(consensus: &Consensus, state: Checksum256) -> BlockHeader {
 
 fn cases() -> Vec<Case> {
     vec![
-        Case { name: "without the members", producers: vec![("a", false), ("b", false)], bft: true, aggregate: false, pending: None },
-        Case { name: "without the members, a change pending", producers: vec![("a", false), ("b", false), ("c", false)], bft: false, aggregate: false, pending: Some(4) },
-        Case { name: "one producer with a finality key", producers: vec![("a", false), ("b", true)], bft: true, aggregate: false, pending: None },
-        Case { name: "finality by one aggregated signature", producers: vec![("a", true), ("b", true)], bft: true, aggregate: true, pending: None },
-        Case { name: "finality by one aggregated signature, a change pending", producers: vec![("a", true), ("b", true), ("c", true), ("d", true)], bft: true, aggregate: true, pending: Some(4) },
+        Case {
+            name: "without the members",
+            producers: vec![("a", false), ("b", false)],
+            bft: true,
+            aggregate: false,
+            pending: None,
+        },
+        Case {
+            name: "without the members, a change pending",
+            producers: vec![("a", false), ("b", false), ("c", false)],
+            bft: false,
+            aggregate: false,
+            pending: Some(4),
+        },
+        Case {
+            name: "one producer with a finality key",
+            producers: vec![("a", false), ("b", true)],
+            bft: true,
+            aggregate: false,
+            pending: None,
+        },
+        Case {
+            name: "finality by one aggregated signature",
+            producers: vec![("a", true), ("b", true)],
+            bft: true,
+            aggregate: true,
+            pending: None,
+        },
+        Case {
+            name: "finality by one aggregated signature, a change pending",
+            producers: vec![("a", true), ("b", true), ("c", true), ("d", true)],
+            bft: true,
+            aggregate: true,
+            pending: Some(4),
+        },
     ]
 }
 
@@ -188,8 +233,16 @@ fn document() -> J {
         let id = block_id(&header);
 
         // Read back and written again
-        assert_eq!(psio::from_pssz::<Consensus>(&packed).unwrap(), consensus, "{}", case.name);
-        assert_eq!(psio::to_pssz(&psio::from_pssz::<BlockHeader>(&header_packed).unwrap()), header_packed);
+        assert_eq!(
+            psio::from_pssz::<Consensus>(&packed).unwrap(),
+            consensus,
+            "{}",
+            case.name
+        );
+        assert_eq!(
+            psio::to_pssz(&psio::from_pssz::<BlockHeader>(&header_packed).unwrap()),
+            header_packed
+        );
 
         let has_members = case.aggregate || case.producers.iter().any(|(_, key)| *key);
         if !has_members {
@@ -198,12 +251,18 @@ fn document() -> J {
             assert_eq!(psio::to_pssz(&old), packed, "{}", case.name);
             let old_joint = before::JointConsensus {
                 current: old.clone(),
-                next: case.pending.map(|blockNum| before::PendingConsensus { consensus: old.clone(), blockNum }),
+                next: case.pending.map(|blockNum| before::PendingConsensus {
+                    consensus: old.clone(),
+                    blockNum,
+                }),
             };
             assert_eq!(psio::to_pssz(&old_joint), joint_packed, "{}", case.name);
             // And what was written before the members existed reads as a
             // consensus without them
-            assert_eq!(psio::from_pssz::<Consensus>(&psio::to_pssz(&old)).unwrap(), consensus);
+            assert_eq!(
+                psio::from_pssz::<Consensus>(&psio::to_pssz(&old)).unwrap(),
+                consensus
+            );
             if case.pending.is_none() {
                 plain_state = Some(state);
             }
@@ -247,8 +306,14 @@ fn document() -> J {
                         .collect(),
                 ),
             ),
-            ("aggregateFinality", consensus.aggregateFinality.map_or(J::Null, J::account)),
-            ("pending", case.pending.map_or(J::Null, |n| J::Num(n as u64))),
+            (
+                "aggregateFinality",
+                consensus.aggregateFinality.map_or(J::Null, J::account),
+            ),
+            (
+                "pending",
+                case.pending.map_or(J::Null, |n| J::Num(n as u64)),
+            ),
             ("hasMembers", J::Bool(has_members)),
             ("consensus", J::hex(&packed)),
             ("jointConsensus", J::hex(&joint_packed)),
@@ -340,8 +405,18 @@ fn consensus_vectors_read() {
             aggregateFinality: case["aggregateFinality"].as_str().map(account),
         };
         let packed = psio::to_pssz(&consensus);
-        assert_eq!(hex(&packed), case["consensus"].as_str().unwrap(), "{}", name);
-        assert_eq!(psio::from_pssz::<Consensus>(&packed).unwrap(), consensus, "{}", name);
+        assert_eq!(
+            hex(&packed),
+            case["consensus"].as_str().unwrap(),
+            "{}",
+            name
+        );
+        assert_eq!(
+            psio::from_pssz::<Consensus>(&packed).unwrap(),
+            consensus,
+            "{}",
+            name
+        );
         let joint = JointConsensus {
             current: consensus.clone(),
             next: case["pending"].as_u64().map(|n| PendingConsensus {
@@ -350,9 +425,19 @@ fn consensus_vectors_read() {
             }),
         };
         let joint_packed = psio::to_pssz(&joint);
-        assert_eq!(hex(&joint_packed), case["jointConsensus"].as_str().unwrap(), "{}", name);
+        assert_eq!(
+            hex(&joint_packed),
+            case["jointConsensus"].as_str().unwrap(),
+            "{}",
+            name
+        );
         let state = sha256(&joint_packed);
-        assert_eq!(hex(&state), case["consensusState"].as_str().unwrap(), "{}", name);
+        assert_eq!(
+            hex(&state),
+            case["consensusState"].as_str().unwrap(),
+            "{}",
+            name
+        );
         let h = &case["header"];
         let header = BlockHeader {
             previous: unhex(h["previous"].as_str().unwrap()).try_into().unwrap(),
@@ -364,13 +449,35 @@ fn consensus_vectors_read() {
             newConsensus: Some(consensus.clone()),
             ..Default::default()
         };
-        assert_eq!(hex(&psio::to_pssz(&header)), h["packed"].as_str().unwrap(), "{}", name);
-        assert_eq!(hex(&block_id(&header)), h["blockId"].as_str().unwrap(), "{}", name);
+        assert_eq!(
+            hex(&psio::to_pssz(&header)),
+            h["packed"].as_str().unwrap(),
+            "{}",
+            name
+        );
+        assert_eq!(
+            hex(&block_id(&header)),
+            h["blockId"].as_str().unwrap(),
+            "{}",
+            name
+        );
         let has_members = consensus.aggregateFinality.is_some()
-            || producers_of(&consensus).iter().any(|p| p.finality.is_some());
-        assert_eq!(has_members, case["hasMembers"].as_bool().unwrap(), "{}", name);
+            || producers_of(&consensus)
+                .iter()
+                .any(|p| p.finality.is_some());
+        assert_eq!(
+            has_members,
+            case["hasMembers"].as_bool().unwrap(),
+            "{}",
+            name
+        );
         if !has_members {
-            assert_eq!(psio::to_pssz(&before::consensus(&consensus)), packed, "{}", name);
+            assert_eq!(
+                psio::to_pssz(&before::consensus(&consensus)),
+                packed,
+                "{}",
+                name
+            );
         }
         seen += 1;
     }

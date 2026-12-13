@@ -19,6 +19,8 @@ import {
 import { Separator } from "@shared/shadcn/ui/separator";
 import { Toaster, toast } from "@shared/shadcn/ui/sonner";
 
+import { failed } from "./failed";
+
 const DEFAULT_BYPASS_PREFIXES = ["/common", "/plugin.wasm"];
 
 type Scheme = "http" | "https";
@@ -91,9 +93,9 @@ async function removeOrigin(subdomain: string): Promise<void> {
         }),
     ]);
     if (!rm.ok && rm.status !== 404)
-        throw new Error(`remove_origin_server: ${await rm.text()}`);
+        throw await failed("remove_origin_server", rm);
     if (!unreg.ok && unreg.status !== 404)
-        throw new Error(`unregister_server: ${await unreg.text()}`);
+        throw await failed("unregister_server", unreg);
 }
 
 async function saveRows(rows: ProxyRow[]): Promise<void> {
@@ -108,7 +110,7 @@ async function saveRows(rows: ProxyRow[]): Promise<void> {
             body: JSON.stringify({ service: row.appName, server: "x-proxy" }),
         });
         if (!regRes.ok)
-            throw new Error(`register_server: ${await regRes.text()}`);
+            throw await failed("register_server", regRes);
 
         const originRes = await fetch(setOriginUrl, {
             ...opts,
@@ -136,7 +138,7 @@ async function saveRows(rows: ProxyRow[]): Promise<void> {
             })(),
         });
         if (!originRes.ok)
-            throw new Error(`set_origin_server: ${await originRes.text()}`);
+            throw await failed("set_origin_server", originRes);
     }
 }
 

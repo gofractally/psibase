@@ -116,7 +116,9 @@ fn rowid(row: &Json) -> Result<u64, String> {
 }
 
 fn text<'a>(row: &'a Json, name: &str) -> Result<&'a str, String> {
-    row[name].as_str().ok_or_else(|| format!("{name}: not text"))
+    row[name]
+        .as_str()
+        .ok_or_else(|| format!("{name}: not text"))
 }
 
 fn account(row: &Json, name: &str) -> Result<Account, String> {
@@ -124,7 +126,9 @@ fn account(row: &Json, name: &str) -> Result<Account, String> {
     if name_text.is_empty() {
         return Ok(0);
     }
-    psibase::AccountNumber::from_exact(name_text).map(|a| a.value).map_err(|_| format!("{name}: not an account"))
+    psibase::AccountNumber::from_exact(name_text)
+        .map(|a| a.value)
+        .map_err(|_| format!("{name}: not an account"))
 }
 
 fn flag(row: &Json, name: &str) -> Result<bool, String> {
@@ -144,7 +148,9 @@ pub fn unhex(hex: &str) -> Option<Vec<u8>> {
     if hex.len() % 2 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()).collect()
+    (0..hex.len() / 2)
+        .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok())
+        .collect()
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -157,7 +163,14 @@ fn bytes(row: &Json, name: &str) -> Result<Vec<u8>, String> {
     let not = || format!("{name}: not bytes: {}", row[name]);
     match &row[name] {
         Json::String(hex) => unhex(hex).ok_or_else(not),
-        Json::Array(list) => list.iter().map(|b| b.as_u64().and_then(|b| u8::try_from(b).ok()).ok_or_else(not)).collect(),
+        Json::Array(list) => list
+            .iter()
+            .map(|b| {
+                b.as_u64()
+                    .and_then(|b| u8::try_from(b).ok())
+                    .ok_or_else(not)
+            })
+            .collect(),
         // (What the events reader cannot show, it gives as nothing.)
         Json::Null => Ok(Vec::new()),
         _ => Err(not()),
@@ -175,7 +188,13 @@ pub fn tag_value(tag: &str) -> Option<u128> {
     u128::from_str_radix(tag, 16).ok()
 }
 
-fn address(row: &Json, trustee: &str, beneficiary: &str, kind: &str, tag: &str) -> Result<Addr, String> {
+fn address(
+    row: &Json,
+    trustee: &str,
+    beneficiary: &str,
+    kind: &str,
+    tag: &str,
+) -> Result<Addr, String> {
     Ok(Addr {
         trustee: account(row, trustee)?,
         beneficiary: account(row, beneficiary)?,
@@ -211,7 +230,11 @@ pub fn stepped_from_json(json: &str) -> Result<Vec<Stepped>, String> {
             Ok(Stepped {
                 rowid: rowid(row)?,
                 token: number(row, "token_id")? as u32,
-                parties: Parties { buyer: account(row, "buyer")?, seller: account(row, "seller")?, agent: account(row, "agent")? },
+                parties: Parties {
+                    buyer: account(row, "buyer")?,
+                    seller: account(row, "seller")?,
+                    agent: account(row, "agent")?,
+                },
                 by: account(row, "by")?,
                 step: number(row, "step")? as u8,
                 expires: number(row, "expires")? as u32,
@@ -285,13 +308,21 @@ pub fn entry_of(escrow: Account, t: Transfer) -> Entry {
         Some(e) => What::Paid(e),
         None => What::Moved,
     };
-    Entry { rowid: t.rowid, what, transfer: Some(t) }
+    Entry {
+        rowid: t.rowid,
+        what,
+        transfer: Some(t),
+    }
 }
 
 /// THE MERGE: both lists in the order of the chain's history events.
 pub fn merge(escrow: Account, transfers: Vec<Transfer>, stepped: Vec<Stepped>) -> Vec<Entry> {
     let mut entries: Vec<Entry> = transfers.into_iter().map(|t| entry_of(escrow, t)).collect();
-    entries.extend(stepped.into_iter().map(|s| Entry { rowid: s.rowid, what: What::Said(s), transfer: None }));
+    entries.extend(stepped.into_iter().map(|s| Entry {
+        rowid: s.rowid,
+        what: What::Said(s),
+        transfer: None,
+    }));
     entries.sort_by_key(|e| e.rowid);
     entries
 }
@@ -334,7 +365,11 @@ fn parties_of(escrow: Account, e: &Envelope, t: &Transfer) -> Option<Parties> {
     } else {
         return None;
     };
-    Some(Parties { buyer: e.buyer, seller, agent: e.agent })
+    Some(Parties {
+        buyer: e.buyer,
+        seller,
+        agent: e.agent,
+    })
 }
 
 /// THE DEALS of one tag's merged history. A deal starts at an opening
@@ -359,7 +394,14 @@ pub fn deals(escrow: Account, entries: Vec<Entry>) -> Vec<Deal> {
             Some((parties, token, expires)) => {
                 let opening = entry.step() == Some(step::OPEN);
                 if opening || deals.last().is_none_or(|d| d.parties != parties) {
-                    deals.push(Deal { token, parties, expires, disputed: false, closed: false, entries: Vec::new() });
+                    deals.push(Deal {
+                        token,
+                        parties,
+                        expires,
+                        disputed: false,
+                        closed: false,
+                        entries: Vec::new(),
+                    });
                 }
                 let deal = deals.last_mut().unwrap();
                 deal.disputed |= entry.disputed() || entry.step() == Some(step::DISPUTE);
@@ -367,8 +409,14 @@ pub fn deals(escrow: Account, entries: Vec<Entry>) -> Vec<Deal> {
                 deal.entries.push(entry);
             }
             None => {
-                let Some(party) = entry.transfer.as_ref().and_then(|t| mover(escrow, t)) else { continue };
-                if let Some(deal) = deals.iter_mut().rev().find(|d| d.parties.buyer == party || d.parties.seller == party) {
+                let Some(party) = entry.transfer.as_ref().and_then(|t| mover(escrow, t)) else {
+                    continue;
+                };
+                if let Some(deal) = deals
+                    .iter_mut()
+                    .rev()
+                    .find(|d| d.parties.buyer == party || d.parties.seller == party)
+                {
                     deal.entries.push(entry);
                 }
             }
@@ -391,7 +439,11 @@ pub struct Picked<'a> {
 /// (`open`: its parties and whether it is disputed, from its row), if the
 /// asker reads it; otherwise the latest earlier deal the asker reads.
 /// `None`: nothing, which is also the answer where there is no such id.
-pub fn pick<'a>(asker: Option<Account>, open: Option<(Parties, bool)>, deals: &'a [Deal]) -> Option<Picked<'a>> {
+pub fn pick<'a>(
+    asker: Option<Account>,
+    open: Option<(Parties, bool)>,
+    deals: &'a [Deal],
+) -> Option<Picked<'a>> {
     let mut past = deals;
     if let Some((parties, disputed)) = open {
         let current = deals.last().filter(|d| d.parties == parties && !d.closed);
@@ -400,18 +452,30 @@ pub fn pick<'a>(asker: Option<Account>, open: Option<(Parties, bool)>, deals: &'
         }
         let access = access(asker, &parties, disputed);
         if access != Access::None {
-            return Some(Picked { deal: current, access, open: true });
+            return Some(Picked {
+                deal: current,
+                access,
+                open: true,
+            });
         }
     }
     past.iter().rev().find_map(|deal| {
         let access = access(asker, &deal.parties, deal.disputed);
-        (access != Access::None).then_some(Picked { deal: Some(deal), access, open: false })
+        (access != Access::None).then_some(Picked {
+            deal: Some(deal),
+            access,
+            open: false,
+        })
     })
 }
 
 /// The history an asker is given: the lines of the deal it reads in
 /// full; `None` (a refusal that says nothing) otherwise.
-pub fn history<'a>(asker: Option<Account>, open: Option<(Parties, bool)>, deals: &'a [Deal]) -> Option<&'a [Entry]> {
+pub fn history<'a>(
+    asker: Option<Account>,
+    open: Option<(Parties, bool)>,
+    deals: &'a [Deal],
+) -> Option<&'a [Entry]> {
     let picked = pick(asker, open, deals)?;
     if picked.access != Access::Full {
         return None;
@@ -443,9 +507,18 @@ pub type Seek = (u32, Account, u8, u128);
 /// `(token, account, RELEASED, 0)`. A page that ends inside them is
 /// continued after its last row; one that has left them is continued at
 /// the same place in the next token that has any row.
-pub fn next_seek(account: Account, asked: Seek, page: &[Row], more: bool) -> (Vec<Row>, Option<Seek>) {
+pub fn next_seek(
+    account: Account,
+    asked: Seek,
+    page: &[Row],
+    more: bool,
+) -> (Vec<Row>, Option<Seek>) {
     let token = asked.0;
-    let mine: Vec<Row> = page.iter().take_while(|r| r.token == token && r.beneficiary == account && r.kind == KIND_RELEASED).cloned().collect();
+    let mine: Vec<Row> = page
+        .iter()
+        .take_while(|r| r.token == token && r.beneficiary == account && r.kind == KIND_RELEASED)
+        .cloned()
+        .collect();
     let next = if mine.len() == page.len() {
         // All of the page is the account's: more of the same token, if
         // there is more at all.
@@ -460,11 +533,12 @@ pub fn next_seek(account: Account, asked: Seek, page: &[Row], more: bool) -> (Ve
         // account's place there, that token is read from the account's
         // place; past it, the account has nothing there either.
         let other = &page[mine.len()];
-        let next_token = if other.token > token && (other.beneficiary, other.kind) <= (account, KIND_RELEASED) {
-            Some(other.token)
-        } else {
-            other.token.checked_add(1)
-        };
+        let next_token =
+            if other.token > token && (other.beneficiary, other.kind) <= (account, KIND_RELEASED) {
+                Some(other.token)
+            } else {
+                other.token.checked_add(1)
+            };
         next_token.map(|t| (t, account, KIND_RELEASED, 0))
     };
     (mine, next)

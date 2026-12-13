@@ -38,7 +38,10 @@ pub enum Door {
 /// What is known of each service's door: shared by every app of a session
 /// (the clones of a [`crate::node::Node`] hold one).
 #[derive(Clone, Default)]
-pub struct Doors(Arc<Mutex<HashMap<String, Door>>>, Arc<Mutex<HashMap<String, u32>>>);
+pub struct Doors(
+    Arc<Mutex<HashMap<String, Door>>>,
+    Arc<Mutex<HashMap<String, u32>>>,
+);
 
 impl Doors {
     pub fn known(&self, service: &str) -> Option<Door> {
@@ -96,11 +99,24 @@ pub enum Text {
 /// `text` against `published`; the error is why it does not compile.
 pub fn compile(published: &Arc<Published>, text: &str) -> Result<Text, String> {
     if psio::graphql::is_introspection(text) {
-        return Ok(Text::Answered(psio::graphql::introspect(&published.schema, text, &Variables::new()).into_bytes()));
+        return Ok(Text::Answered(
+            psio::graphql::introspect(&published.schema, text, &Variables::new()).into_bytes(),
+        ));
     }
-    let query = Query::new(&published.schema, text, None, &Variables::new(), Some(handlers())).map_err(|e| e.to_string())?;
+    let query = Query::new(
+        &published.schema,
+        text,
+        None,
+        &Variables::new(),
+        Some(handlers()),
+    )
+    .map_err(|e| e.to_string())?;
     let body = service::request(&query)?;
-    Ok(Text::Compiled(Compiled { body, query, published: published.clone() }))
+    Ok(Text::Compiled(Compiled {
+        body,
+        query,
+        published: published.clone(),
+    }))
 }
 
 /// What a service answered to a compiled query.
@@ -138,7 +154,9 @@ pub fn refused(why: &str) -> Vec<u8> {
 
 /// A text that does not compile, as the answer says it.
 pub fn not_compiled(why: &str) -> Vec<u8> {
-    refused(&format!("the query does not meet the service's schema: {why}"))
+    refused(&format!(
+        "the query does not meet the service's schema: {why}"
+    ))
 }
 
 pub const OTHER_DEFINITIONS: &str = "the service refused the query as compiled for other field definitions than the ones it publishes";
@@ -164,7 +182,9 @@ pub mod tests {
         }
         /// Who asks; a refusal for nobody.
         async fn mine(&self) -> Result<String, String> {
-            self.user.clone().ok_or_else(|| "sign in to read this".to_string())
+            self.user
+                .clone()
+                .ok_or_else(|| "sign in to read this".to_string())
         }
         /// One of the chain's own leaf types, in and out.
         async fn owner(&self, account: psibase::AccountNumber) -> psibase::AccountNumber {
@@ -176,7 +196,10 @@ pub mod tests {
     #[psio::graphql_object]
     impl Upgraded {
         async fn thing(&self, id: u32, more: Option<u32>) -> Thing {
-            Thing { id: id + more.unwrap_or(0), big: 1 }
+            Thing {
+                id: id + more.unwrap_or(0),
+                big: 1,
+            }
         }
     }
 
@@ -187,7 +210,13 @@ pub mod tests {
         service::published_schema::<Upgraded>().unwrap().0
     }
     pub fn answer_of_root(user: Option<&str>, body: &[u8]) -> Vec<u8> {
-        service::answer(&Root { user: user.map(str::to_string) }, body, &Limits::default())
+        service::answer(
+            &Root {
+                user: user.map(str::to_string),
+            },
+            body,
+            &Limits::default(),
+        )
     }
     pub fn answer_of_upgraded(body: &[u8]) -> Vec<u8> {
         service::answer(&Upgraded, body, &Limits::default())
@@ -211,12 +240,21 @@ pub mod tests {
         let schema = schema_of_root();
         let query = compiled(&schema, "{ thing(id: 7) { id big } }");
         // 64-bit integers as numbers, as a text door writes them.
-        assert_eq!(json(query.answer(&answer_of_root(None, &query.body)).unwrap()), r#"{"data":{"thing":{"id":7,"big":18446744073709551615}}}"#);
+        assert_eq!(
+            json(query.answer(&answer_of_root(None, &query.body)).unwrap()),
+            r#"{"data":{"thing":{"id":7,"big":18446744073709551615}}}"#
+        );
         // Who asks is the service's to know; a refusal is a field error beside the data.
         let mine = compiled(&schema, "{ mine thing(id: 1) { id } }");
-        let signed_in = json(mine.answer(&answer_of_root(Some("alice"), &mine.body)).unwrap());
+        let signed_in = json(
+            mine.answer(&answer_of_root(Some("alice"), &mine.body))
+                .unwrap(),
+        );
         assert_eq!(signed_in, r#"{"data":{"mine":"alice","thing":{"id":1}}}"#);
-        let nobody: serde_json::Value = serde_json::from_str(&json(mine.answer(&answer_of_root(None, &mine.body)).unwrap())).unwrap();
+        let nobody: serde_json::Value = serde_json::from_str(&json(
+            mine.answer(&answer_of_root(None, &mine.body)).unwrap(),
+        ))
+        .unwrap();
         assert_eq!(nobody["errors"][0]["message"], "sign in to read this");
         assert_eq!(nobody["errors"][0]["path"][0], "mine");
     }
@@ -228,14 +266,23 @@ pub mod tests {
         let schema = published(&schema_of_root()).unwrap();
         let why = compile(&schema, "{ nothing }").err().unwrap();
         let said: serde_json::Value = serde_json::from_slice(&not_compiled(&why)).unwrap();
-        assert!(said["errors"][0]["message"].as_str().unwrap().contains("nothing"), "{said}");
+        assert!(
+            said["errors"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("nothing"),
+            "{said}"
+        );
         assert!(said.get("data").is_none());
     }
 
     #[test]
     fn a_question_about_the_schema_is_answered_from_it() {
         let schema = published(&schema_of_root()).unwrap();
-        let Ok(Text::Answered(answer)) = compile(&schema, "{ __schema { queryType { name } } }") else { panic!("answered here") };
+        let Ok(Text::Answered(answer)) = compile(&schema, "{ __schema { queryType { name } } }")
+        else {
+            panic!("answered here")
+        };
         let answer: serde_json::Value = serde_json::from_slice(&answer).unwrap();
         assert!(answer["data"]["__schema"]["queryType"]["name"].is_string());
     }
@@ -243,16 +290,25 @@ pub mod tests {
     #[test]
     fn an_upgraded_service_says_so() {
         let old = compiled(&schema_of_root(), "{ thing(id: 7) { id } }");
-        assert!(matches!(old.answer(&answer_of_upgraded(&old.body)).unwrap(), Answer::OtherSchema));
+        assert!(matches!(
+            old.answer(&answer_of_upgraded(&old.body)).unwrap(),
+            Answer::OtherSchema
+        ));
         let new = compiled(&schema_of_upgraded(), "{ thing(id: 7) { id } }");
         assert_ne!(old.schema_hash(), new.schema_hash());
-        assert_eq!(json(new.answer(&answer_of_upgraded(&new.body)).unwrap()), r#"{"data":{"thing":{"id":7}}}"#);
+        assert_eq!(
+            json(new.answer(&answer_of_upgraded(&new.body)).unwrap()),
+            r#"{"data":{"thing":{"id":7}}}"#
+        );
     }
 
     #[test]
     fn an_account_is_written_and_read_as_its_name() {
         let query = compiled(&schema_of_root(), r#"{ owner(account: "alice") }"#);
-        assert_eq!(json(query.answer(&answer_of_root(None, &query.body)).unwrap()), r#"{"data":{"owner":"alice"}}"#);
+        assert_eq!(
+            json(query.answer(&answer_of_root(None, &query.body)).unwrap()),
+            r#"{"data":{"owner":"alice"}}"#
+        );
     }
 
     /// What the browser's host (packages/user/Supervisor/ui/src/host/pql.ts)
@@ -271,7 +327,12 @@ pub mod tests {
             (r#"{ owner(account: "alice") }"#, None, "root", "root"),
             ("{ thing(id: 7) { id } }", None, "root", "upgraded"),
             ("{ thing(id: 7) { id } }", None, "upgraded", "upgraded"),
-            ("{ thing(id: 7, more: 1) { id } }", None, "upgraded", "upgraded"),
+            (
+                "{ thing(id: 7, more: 1) { id } }",
+                None,
+                "upgraded",
+                "upgraded",
+            ),
         ];
         let cases: Vec<serde_json::Value> = cases
             .iter()
@@ -285,11 +346,22 @@ pub mod tests {
                 serde_json::json!({ "text": text, "user": user, "compiledFor": compiled_for, "answeredBy": answered_by, "request": hex(&query.body), "answer": hex(&answer), "json": read })
             })
             .collect();
-        let fixture = serde_json::to_string_pretty(&serde_json::json!({ "root": hex(&root), "upgraded": hex(&upgraded), "cases": cases })).unwrap() + "\n";
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packages/user/Supervisor/ui/src/host/pql-fixture.json");
+        let fixture = serde_json::to_string_pretty(
+            &serde_json::json!({ "root": hex(&root), "upgraded": hex(&upgraded), "cases": cases }),
+        )
+        .unwrap()
+            + "\n";
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../packages/user/Supervisor/ui/src/host/pql-fixture.json"
+        );
         if std::env::var_os("CLPSI_WRITE_PQL_FIXTURE").is_some() {
             std::fs::write(path, &fixture).unwrap();
         }
-        assert_eq!(std::fs::read_to_string(path).unwrap_or_default(), fixture, "write it again: CLPSI_WRITE_PQL_FIXTURE=1");
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap_or_default(),
+            fixture,
+            "write it again: CLPSI_WRITE_PQL_FIXTURE=1"
+        );
     }
 }

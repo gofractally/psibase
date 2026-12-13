@@ -97,8 +97,6 @@
 //! [`session`] as a `BoxStream` of its own, with the same thread table,
 //! budgets and queues; it is not implemented.
 
-use psinode_native::usage::UsageField;
-use psinode_native::usage_meter::{UsageConnection, UsageHandle, UsageMeter};
 use crate::handle_request::{handle_request, Limits, Outcome};
 use crate::message::{Peer, Request};
 use crate::node::Executor;
@@ -106,15 +104,19 @@ use crate::parking::{self, ParkingList, Release, Wish};
 use crate::parser;
 use crate::ring::{ring, Consumer, Producer};
 use crate::threads::{
-    budget_hint, bump, busy_reply, drop_one, is_node_request, timeout_reply, worker, worker_limit, LocalExec,
-    Ran, RanSend, ThreadShared, ThreadStats, ThreadsConfig, ThreadsStatus, WorkDone, WorkItem, WorkerArgs,
-    WorkerPort, WorkerShared,
+    budget_hint, bump, busy_reply, drop_one, is_node_request, timeout_reply, worker, worker_limit,
+    LocalExec, Ran, RanSend, ThreadShared, ThreadStats, ThreadsConfig, ThreadsStatus, WorkDone,
+    WorkItem, WorkerArgs, WorkerPort, WorkerShared,
 };
 use crate::websocket::{self, WsCommand, WsLink};
 use futures_util::task::AtomicWaker;
 use futures_util::{SinkExt, StreamExt};
-use psibase::{IPV4Address, IPV4Endpoint, IPV6Address, IPV6Endpoint, LocalEndpoint, SocketEndpoint};
+use psibase::{
+    IPV4Address, IPV4Endpoint, IPV6Address, IPV6Endpoint, LocalEndpoint, SocketEndpoint,
+};
 use psinode_native::budget::BudgetClock;
+use psinode_native::usage::UsageField;
+use psinode_native::usage_meter::{UsageConnection, UsageHandle, UsageMeter};
 use std::cell::{Cell, RefCell};
 use std::future::{poll_fn, Future};
 use std::net::SocketAddr;
@@ -286,7 +288,12 @@ fn bind_local(path: &PathBuf) -> std::io::Result<std::os::unix::net::UnixListene
     match std::os::unix::net::UnixStream::connect(path) {
         // looks like a service is already running on that socket, don't
         // touch it... fail out
-        Ok(_) => return Err(Error::new(ErrorKind::AddrInUse, "http unix socket is in use")),
+        Ok(_) => {
+            return Err(Error::new(
+                ErrorKind::AddrInUse,
+                "http unix socket is in use",
+            ))
+        }
         // socket exists but no one home, go ahead and remove it
         Err(e) if e.kind() == ErrorKind::ConnectionRefused => {
             let _ = std::fs::remove_file(path);
@@ -355,7 +362,8 @@ impl Server {
         }
         let per_thread = n > 1 && listener_per_thread();
         let mut listeners = Vec::new();
-        let mut thread_listeners: Vec<Vec<(std::net::TcpListener, bool)>> = (0..n).map(|_| Vec::new()).collect();
+        let mut thread_listeners: Vec<Vec<(std::net::TcpListener, bool)>> =
+            (0..n).map(|_| Vec::new()).collect();
         let mut bound = Vec::new();
         let mut local_paths = Vec::new();
         let mut errors = Vec::new();
@@ -379,11 +387,15 @@ impl Server {
                                 for listeners in thread_listeners.iter_mut().skip(1) {
                                     match bind_tcp_shared(actual) {
                                         Ok(l) => listeners.push((l, secure)),
-                                        Err(e) => errors.push(format!("unable to open listen socket {actual}: {e}")),
+                                        Err(e) => errors.push(format!(
+                                            "unable to open listen socket {actual}: {e}"
+                                        )),
                                     }
                                 }
                             }
-                            Err(e) => errors.push(format!("unable to open listen socket {addr}: {e}")),
+                            Err(e) => {
+                                errors.push(format!("unable to open listen socket {addr}: {e}"))
+                            }
                         }
                         continue;
                     }
@@ -423,7 +435,8 @@ impl Server {
                 })
             })
             .collect();
-        let workers_shared: Vec<Arc<WorkerShared>> = (0..w).map(|i| Arc::new(WorkerShared::new(i))).collect();
+        let workers_shared: Vec<Arc<WorkerShared>> =
+            (0..w).map(|i| Arc::new(WorkerShared::new(i))).collect();
         let status = Arc::new(ThreadsStatus {
             service: service.clone(),
             workers: workers_shared.clone(),
@@ -431,11 +444,12 @@ impl Server {
             config: threads_config.clone(),
         });
         let clients_open = Arc::new(AtomicU64::new(0));
-        let counter = |field: fn(&ThreadStats) -> &AtomicU64, extra: Option<Arc<AtomicU64>>| Counter {
-            status: status.clone(),
-            field,
-            extra,
-        };
+        let counter =
+            |field: fn(&ThreadStats) -> &AtomicU64, extra: Option<Arc<AtomicU64>>| Counter {
+                status: status.clone(),
+                field,
+                extra,
+            };
         let stats = Arc::new(ServerStats {
             accepted: counter(|s| &s.accepted, None),
             open: counter(|s| &s.open, Some(clients_open.clone())),
@@ -705,7 +719,9 @@ async fn stopped(stop: &mut watch::Receiver<u8>, at_least: u8) {
 pub(crate) fn tcp_endpoint(addr: SocketAddr) -> SocketEndpoint {
     match addr {
         SocketAddr::V4(a) => SocketEndpoint::IPV4Endpoint(IPV4Endpoint {
-            address: IPV4Address { bytes: a.ip().octets() },
+            address: IPV4Address {
+                bytes: a.ip().octets(),
+            },
             port: a.port(),
         }),
         SocketAddr::V6(a) => SocketEndpoint::IPV6Endpoint(IPV6Endpoint {
@@ -731,13 +747,19 @@ fn set_buffers<S: std::os::fd::AsFd>(stream: &S, config: &ThreadsConfig) {
 
 /// The acceptor thread: accepts on every listener that is not a service
 /// thread's own and hands each connection to a service thread.
-async fn accept(listeners: Vec<Listener>, threads: Vec<(Producer<Accepted>, Arc<ThreadShared>)>, shared: Arc<Shared>) {
+async fn accept(
+    listeners: Vec<Listener>,
+    threads: Vec<(Producer<Accepted>, Arc<ThreadShared>)>,
+    shared: Arc<Shared>,
+) {
     let threads = Rc::new(threads);
     let next = Rc::new(Cell::new(0usize));
     // In turn; a thread whose ring is full is skipped.
     let hand_over = {
         let shared = shared.clone();
-        move |threads: &[(Producer<Accepted>, Arc<ThreadShared>)], next: &Cell<usize>, mut accepted: Accepted| {
+        move |threads: &[(Producer<Accepted>, Arc<ThreadShared>)],
+              next: &Cell<usize>,
+              mut accepted: Accepted| {
             for _ in 0..threads.len() {
                 let at = next.get() % threads.len();
                 next.set(at + 1);
@@ -956,7 +978,10 @@ impl Conn {
         };
         conns.entries[id as usize].used = true;
         bump(&svc.me.stats.open, 1);
-        Conn { svc: svc.clone(), id }
+        Conn {
+            svc: svc.clone(),
+            id,
+        }
     }
 }
 
@@ -987,13 +1012,19 @@ enum Waited<T> {
 
 impl Svc {
     /// This thread's handle of the database, to read the rows of a reply.
-    fn rows_db(&self, rows: &crate::rows::RowsBody) -> Result<psinode_native::db::SharedDatabase, String> {
+    fn rows_db(
+        &self,
+        rows: &crate::rows::RowsBody,
+    ) -> Result<psinode_native::db::SharedDatabase, String> {
         if let Some(exec) = &self.exec {
             return Ok(exec.node.system.shared_database.clone());
         }
         let mut kept = self.rows_db.borrow_mut();
         if kept.is_none() {
-            let shared = rows.db.as_ref().ok_or("a reply of rows without a database")?;
+            let shared = rows
+                .db
+                .as_ref()
+                .ok_or("a reply of rows without a database")?;
             *kept = Some(shared.attach().map_err(|e| e.to_string())?);
         }
         Ok(kept.clone().expect("set above"))
@@ -1028,7 +1059,11 @@ impl Svc {
                 if watch_closing && self.stop.get() >= CLOSING {
                     return Poll::Ready(Waited::Closing);
                 }
-                if !entry.waker.as_ref().is_some_and(|w| w.will_wake(cx.waker())) {
+                if !entry
+                    .waker
+                    .as_ref()
+                    .is_some_and(|w| w.will_wake(cx.waker()))
+                {
                     entry.waker = Some(cx.waker().clone());
                 }
             }
@@ -1045,7 +1080,11 @@ impl Svc {
             match entry.delivered.take() {
                 Some(delivered) => Poll::Ready(delivered),
                 None => {
-                    if !entry.waker.as_ref().is_some_and(|w| w.will_wake(cx.waker())) {
+                    if !entry
+                        .waker
+                        .as_ref()
+                        .is_some_and(|w| w.will_wake(cx.waker()))
+                    {
                         entry.waker = Some(cx.waker().clone());
                     }
                     Poll::Pending
@@ -1092,7 +1131,8 @@ impl Svc {
             }
         }
         while let Some((token, outcome)) = self.from_node.pop() {
-            self.node_in_flight.set(self.node_in_flight.get().saturating_sub(1));
+            self.node_in_flight
+                .set(self.node_in_flight.get().saturating_sub(1));
             self.deliver(token, Delivered::Node(outcome));
         }
         for from in &self.from_workers {
@@ -1135,7 +1175,9 @@ impl Svc {
                     return;
                 };
                 let peer = Peer {
-                    endpoint: Some(SocketEndpoint::LocalEndpoint(LocalEndpoint { path: name.into() })),
+                    endpoint: Some(SocketEndpoint::LocalEndpoint(LocalEndpoint {
+                        path: name.into(),
+                    })),
                     secure: false,
                     usage: Default::default(),
                 };
@@ -1156,19 +1198,28 @@ impl Svc {
         let socket = Some(stream.as_raw_fd());
         if secure {
             tokio::task::spawn_local(async move {
-                let Some(tls) = self.shared.tls.clone() else { return };
+                let Some(tls) = self.shared.tls.clone() else {
+                    return;
+                };
                 // The handshake has the idle time of a connection to
                 // finish in: a client that connects and says nothing is
                 // dropped like one that never sends a request. (The C++
                 // session starts its timer after the handshake.)
                 let usec = self.shared.limits.idle_timeout_us.load(Ordering::Relaxed);
                 let stream = if usec >= 0 {
-                    match tokio::time::timeout(Duration::from_micros(usec as u64), tls.accept(stream)).await {
+                    match tokio::time::timeout(
+                        Duration::from_micros(usec as u64),
+                        tls.accept(stream),
+                    )
+                    .await
+                    {
                         Ok(Ok(stream)) => stream,
                         _ => return,
                     }
                 } else {
-                    let Ok(stream) = tls.accept(stream).await else { return };
+                    let Ok(stream) = tls.accept(stream).await else {
+                        return;
+                    };
                     stream
                 };
                 session(self, stream, socket, peer).await;
@@ -1269,7 +1320,11 @@ impl Svc {
     async fn to_node(&self, id: u32, request: Request, peer: &Peer) -> Option<Outcome> {
         if self.node_in_flight.get() >= self.shared.config.node_queue.max(1) {
             bump(&self.stats().busy, 1);
-            return Some(Outcome::Response(busy_reply(&self.shared.limits, &request, peer)));
+            return Some(Outcome::Response(busy_reply(
+                &self.shared.limits,
+                &request,
+                peer,
+            )));
         }
         self.node_in_flight.set(self.node_in_flight.get() + 1);
         let token = self.token(id);
@@ -1300,23 +1355,26 @@ impl Svc {
         parking::at_least_block(request)?;
         let arrived = std::time::Instant::now();
         let stats = self.stats();
-        let (block, session) = match parking::wish(request, exec.head_block(), &self.shared.sessions) {
-            Wish::Park { block, session } => (block, session),
-            refused => {
-                match refused {
-                    Wish::TooFar => bump(&stats.unparked_too_far, 1),
-                    Wish::NoSession => bump(&stats.unparked_no_session, 1),
-                    Wish::SessionLimit => bump(&stats.unparked_session_limit, 1),
-                    _ => {}
+        let (block, session) =
+            match parking::wish(request, exec.head_block(), &self.shared.sessions) {
+                Wish::Park { block, session } => (block, session),
+                refused => {
+                    match refused {
+                        Wish::TooFar => bump(&stats.unparked_too_far, 1),
+                        Wish::NoSession => bump(&stats.unparked_no_session, 1),
+                        Wish::SessionLimit => bump(&stats.unparked_session_limit, 1),
+                        _ => {}
+                    }
+                    return None;
                 }
-                return None;
-            }
-        };
+            };
         bump(&stats.parked, 1);
-        let ticket = self
-            .parking
-            .borrow_mut()
-            .park(block, Some(session), arrived + self.park_wait, self.token(id));
+        let ticket = self.parking.borrow_mut().park(
+            block,
+            Some(session),
+            arrived + self.park_wait,
+            self.token(id),
+        );
         // A head published since this request read it is seen by the next
         // look, whatever the version the last look saw; and the thread's
         // loop starts looking, if this is the first.
@@ -1358,9 +1416,13 @@ impl Svc {
             let version = exec.head_version();
             if version != self.park_seen.get() {
                 self.park_seen.set(version);
-                parking.published(exec.head_block(), |token| released.push((token, Release::AtBlock)));
+                parking.published(exec.head_block(), |token| {
+                    released.push((token, Release::AtBlock))
+                });
             }
-            parking.expired(std::time::Instant::now(), |token| released.push((token, Release::WaitEnded)));
+            parking.expired(std::time::Instant::now(), |token| {
+                released.push((token, Release::WaitEnded))
+            });
         }
         for (token, release) in released {
             self.deliver(token, Delivered::Released(release));
@@ -1433,9 +1495,17 @@ impl Svc {
                     bump(&stats.module_misses, 1);
                     request = unshare(shared_request);
                 }
-                Ran::TimedOut { produced, restart: false } => {
+                Ran::TimedOut {
+                    produced,
+                    restart: false,
+                } => {
                     bump(&stats.timeouts, 1);
-                    return Some(Outcome::Response(timeout_reply(limits, &shared_request, peer, produced)));
+                    return Some(Outcome::Response(timeout_reply(
+                        limits,
+                        &shared_request,
+                        peer,
+                        produced,
+                    )));
                 }
                 Ran::TimedOut { restart: true, .. } => {
                     // The inline budget passed and nothing of the run left
@@ -1465,7 +1535,9 @@ impl Svc {
             RanSend::TimedOut(produced) => {
                 bump(&self.stats().timeouts, 1);
                 let produced = produced.or_else(|| {
-                    done.req.as_ref().map(|req| timeout_reply(limits, req, peer, None))
+                    done.req
+                        .as_ref()
+                        .map(|req| timeout_reply(limits, req, peer, None))
                 })?;
                 Some(Outcome::Response(produced))
             }
@@ -1474,8 +1546,15 @@ impl Svc {
                 // (Said in the log when the worker failed to start.)
                 let req = done.req?;
                 Some(Outcome::Response(
-                    crate::handle_request::HttpReplyBuilder::detached(limits.clone(), &req, peer.secure)
-                        .error(500, "the query worker that had this request could not start"),
+                    crate::handle_request::HttpReplyBuilder::detached(
+                        limits.clone(),
+                        &req,
+                        peer.secure,
+                    )
+                    .error(
+                        500,
+                        "the query worker that had this request could not start",
+                    ),
                 ))
             }
         }
@@ -1524,7 +1603,10 @@ fn service_thread(start: ThreadStart) {
                     // thread.
                     (local.logger)(
                         crate::node::Level::Error,
-                        &format!("service thread {}: {e}; its requests go to the node thread", me.index),
+                        &format!(
+                            "service thread {}: {e}; its requests go to the node thread",
+                            me.index
+                        ),
                     );
                     None
                 }
@@ -1643,7 +1725,9 @@ fn resolve_usage<'a>(
     let mut count = 0;
     if trusted {
         for field in &request.headers.0 {
-            if field.name.eq_ignore_ascii_case("forwarded") || field.name.eq_ignore_ascii_case("x-forwarded-for") {
+            if field.name.eq_ignore_ascii_case("forwarded")
+                || field.name.eq_ignore_ascii_case("x-forwarded-for")
+            {
                 if count == forwarded.len() {
                     count = 0;
                     break;
@@ -1680,7 +1764,12 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, socket: Option<RawFd>, mut
     let limits = svc.shared.limits.clone();
     // Usage metering: the connection's identity, resolved once and kept
     // here (C++ `usage_connection`).
-    let meter = svc.shared.config.usage.clone().filter(|meter| meter.enabled());
+    let meter = svc
+        .shared
+        .config
+        .usage
+        .clone()
+        .filter(|meter| meter.enabled());
     let mut usage_connection = UsageConnection::default();
     bump(&svc.stats().accepted, 1);
     let conn = Conn::new(&svc);
@@ -1709,7 +1798,11 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, socket: Option<RawFd>, mut
             // idle, and what arrives now is a request's first bytes.
             let was_idle = reader.is_idle();
             let filled = svc
-                .wait(id, !closing, poll_fn(|cx| svc.poll_fill(&mut stream, &mut reader, cx)))
+                .wait(
+                    id,
+                    !closing,
+                    poll_fn(|cx| svc.poll_fill(&mut stream, &mut reader, cx)),
+                )
                 .await;
             match filled {
                 // The peer closed (end_of_stream: do_close) or the read
@@ -1744,8 +1837,12 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, socket: Option<RawFd>, mut
                     // time). A request that had begun before the deadline
                     // and is not whole has had its time.
                     if was_idle {
-                        let late = poll_fn(|cx| Poll::Ready(svc.poll_fill(&mut stream, &mut reader, cx))).await;
-                        if matches!(late, Poll::Ready(Ok(n)) if n > 0) || socket.is_some_and(bytes_waiting) {
+                        let late =
+                            poll_fn(|cx| Poll::Ready(svc.poll_fill(&mut stream, &mut reader, cx)))
+                                .await;
+                        if matches!(late, Poll::Ready(Ok(n)) if n > 0)
+                            || socket.is_some_and(bytes_waiting)
+                        {
                             svc.set_deadline(id, idle_deadline(&limits));
                             continue;
                         }
@@ -1827,7 +1924,11 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, socket: Option<RawFd>, mut
                 Outcome::Response(response) => (response.status, Some(response.body_len())),
                 Outcome::Upgrade { response, .. } => (response.status, None),
             };
-            let endpoint = peer.endpoint.as_ref().map(|e| e.to_string()).unwrap_or_default();
+            let endpoint = peer
+                .endpoint
+                .as_ref()
+                .map(|e| e.to_string())
+                .unwrap_or_default();
             logger(&crate::RequestLog {
                 method: &method,
                 host: &host,
@@ -1967,8 +2068,7 @@ pub(crate) async fn websocket_session(
     // frame.
     config.read_buffer_size = shared.config.idle_buffer.max(WS_READ_BUFFER_MIN);
     config.write_buffer_size = WS_WRITE_BUFFER;
-    let mut ws =
-        WebSocketStream::from_partially_read(stream, leftover, role, Some(config)).await;
+    let mut ws = WebSocketStream::from_partially_read(stream, leftover, role, Some(config)).await;
     post(Box::new(move |node| websocket::on_ready(node, key)));
     let mut stop = shared.stop.clone();
     // C++ `WebSocketImpl::close`: code `normal` whatever the reason ("TODO:
@@ -1980,7 +2080,10 @@ pub(crate) async fn websocket_session(
     // (C++ `uiCloseCode`, `closeReason`). Such a peer may not be reading
     // at all (which is why it is too slow), so the whole of the close has
     // a deadline (C++ `uiCloseDeadline`).
-    async fn close(ws: &mut WebSocketStream<BoxStream>, said: Option<(u16, std::borrow::Cow<'static, str>)>) {
+    async fn close(
+        ws: &mut WebSocketStream<BoxStream>,
+        said: Option<(u16, std::borrow::Cow<'static, str>)>,
+    ) {
         let frame = match said {
             Some((code, reason)) => CloseFrame {
                 code: CloseCode::from(code),
@@ -2123,7 +2226,11 @@ pub(crate) async fn websocket_session(
             } => break,
         };
         match step {
-            Step::Command(Some(WsCommand::Message { data, binary, written })) => {
+            Step::Command(Some(WsCommand::Message {
+                data,
+                binary,
+                written,
+            })) => {
                 let message = if binary {
                     Message::Binary(data.into())
                 } else {
@@ -2143,7 +2250,11 @@ pub(crate) async fn websocket_session(
             Step::Command(Some(WsCommand::ReadNext)) => reading = true,
             Step::Command(Some(WsCommand::Pump)) => pump = true,
             Step::Command(Some(WsCommand::Close) | None) => draining = true,
-            Step::Command(Some(WsCommand::CloseWith { code, reason, drop_pending })) => {
+            Step::Command(Some(WsCommand::CloseWith {
+                code,
+                reason,
+                drop_pending,
+            })) => {
                 if drop_pending {
                     // All but the message being written, if one is
                     outbox.clear();
@@ -2189,12 +2300,16 @@ pub(crate) async fn websocket_session(
                 Some(Ok(Message::Text(text))) => {
                     reading = false;
                     let data = text.as_bytes().to_vec();
-                    post(Box::new(move |node| websocket::on_message(node, key, data, false)));
+                    post(Box::new(move |node| {
+                        websocket::on_message(node, key, data, false)
+                    }));
                 }
                 Some(Ok(Message::Binary(data))) => {
                     reading = false;
                     let data = data.to_vec();
-                    post(Box::new(move |node| websocket::on_message(node, key, data, true)));
+                    post(Box::new(move |node| {
+                        websocket::on_message(node, key, data, true)
+                    }));
                 }
                 // Pings are answered by the library; pongs are dropped.
                 Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {
@@ -2227,8 +2342,12 @@ pub(crate) async fn websocket_session(
                         _ => None,
                     };
                     if let Some(code) = code {
-                        let frame = CloseFrame { code, reason: "".into() };
-                        let _ = tokio::time::timeout(Duration::from_secs(1), ws.close(Some(frame))).await;
+                        let frame = CloseFrame {
+                            code,
+                            reason: "".into(),
+                        };
+                        let _ = tokio::time::timeout(Duration::from_secs(1), ws.close(Some(frame)))
+                            .await;
                     }
                     break;
                 }

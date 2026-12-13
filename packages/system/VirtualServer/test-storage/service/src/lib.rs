@@ -50,7 +50,11 @@ pub mod service {
     fn swap(remove_id: u8, put_id: u8, key_len: u32, value_len: u32) {
         let handle = KvHandle::new(DbId::Service, &prefix(), KvMode::ReadWrite);
         kv_remove_bytes(&handle, &key(remove_id, key_len));
-        kv_put_bytes(&handle, &key(put_id, key_len), &vec![7u8; value_len as usize]);
+        kv_put_bytes(
+            &handle,
+            &key(put_id, key_len),
+            &vec![7u8; value_len as usize],
+        );
     }
 
     /// Writes the row `id` and removes it again, in one action: a row

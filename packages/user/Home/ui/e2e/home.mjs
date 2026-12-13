@@ -257,7 +257,8 @@ await step(p, `a second app (${SHOP}, the test's asking app) is put on the chain
     } catch {
         // (It exists: this chain was used before.)
     }
-    P(["push", "-"], JSON.stringify([{ sender: "prod", service: "genesis", method: "welcome", data: { account: SHOP } }]));
+    // (100 of the network's token that wait for it, released by the producer from what genesis holds; its fuel is the transfer below.)
+    P(["push", "-"], JSON.stringify([{ sender: "prod", service: "genesis", method: "release", data: { to: SHOP, amount: { value: 1000000 } } }]));
     const token = Number(fs.readFileSync(path.join(process.env.CHAIN_DIR, "psi-token"), "utf8").trim() || 1);
     const own = { trustee: "prod", beneficiary: "prod", kind: 0, tag: "" };
     P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens", method: "transfer", data: { token_id: token, from: own, to: { trustee: "vserver", beneficiary: SHOP, kind: 31, tag: "" }, amount: { value: 50000000 }, memo: "fuel from the treasury", data: "", flags: 0, terms: 0 } }]));
@@ -330,7 +331,7 @@ await step(p, "the shop asks the wallet for a payment nothing covers: THE WALLET
     await page.waitForSelector("#ask:not([hidden])", { timeout: T });
     const said = (await page.locator("#ask > header").innerText()).replace(/\s+/g, " ");
     // (The asking app is named as the dock names the account it stands at: the one list's name for `bridge`.)
-    check(/\bWallet\b/.test(said) && said.includes("Bridge asked for this"), `the dock's bar over it says: ${said}`);
+    check(said.includes('@tokens ("Wallet")') && said.includes('@bridge ("Token Bridge") asked for this'), `the dock's bar over it says: ${said}`);
     // IT TAKES NO PRESS AT FIRST: the page on top is not given the pointer for a moment after it appears, so a press
     // that was on its way to the asking app's page does not land on Approve.
     check(await page.evaluate(() => document.getElementById("ask").classList.contains("hold") && getComputedStyle(document.querySelector("#ask iframe")).pointerEvents === "none"), "the approval page takes presses from the moment it appears");

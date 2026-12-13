@@ -25,6 +25,17 @@ custom_error! { Error
     WrongContentType{ty:String} = "HTTP response has unexpected Content-Type: {ty}",
 }
 
+/// The words of a node's answer to a request that failed: `text` of the
+/// refusal when the body is one (doc/consensus/host-api.md, section 16:
+/// what a node answers a failed run of a service with), otherwise the body
+/// as it is.
+pub fn refusal_words(body: &str) -> String {
+    match serde_json::from_str::<PushRefusal>(body) {
+        Ok(refusal) => refusal.text,
+        Err(_) => body.to_string(),
+    }
+}
+
 pub async fn as_text(builder: reqwest::RequestBuilder) -> Result<String, anyhow::Error> {
     let mut response = builder.send().await?;
     if response.status().is_client_error() {
@@ -32,7 +43,7 @@ pub async fn as_text(builder: reqwest::RequestBuilder) -> Result<String, anyhow:
     }
     if response.status().is_server_error() {
         return Err(anyhow::Error::new(Error::Message {
-            message: response.text().await?,
+            message: refusal_words(&response.text().await?),
         }));
     }
     Ok(response.text().await?)
@@ -44,7 +55,9 @@ pub async fn as_json<T: DeserializeOwned>(
     Ok(serde_json::de::from_str(&as_text(builder).await?)?)
 }
 
-async fn as_json_or_pssz<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz> + DeserializeOwned>(
+async fn as_json_or_pssz<
+    T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz> + DeserializeOwned,
+>(
     builder: reqwest::RequestBuilder,
 ) -> Result<T, anyhow::Error> {
     let mut response = builder.send().await?;
@@ -53,7 +66,7 @@ async fn as_json_or_pssz<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszU
     }
     if response.status().is_server_error() {
         return Err(anyhow::Error::new(Error::Message {
-            message: response.text().await?,
+            message: refusal_words(&response.text().await?),
         }));
     }
     match response.headers().get("Content-Type") {
@@ -183,12 +196,15 @@ struct HeadReply {
 fn head_of_reply(status: u16, body: &str) -> Result<HeadTapos, anyhow::Error> {
     const NO_TIME: &str = "the node's /common/tapos/head does not give the head's time";
     if status != 200 {
-        anyhow::bail!("{NO_TIME} (HTTP {status}: {})", body.trim());
+        anyhow::bail!("{NO_TIME} (HTTP {status}: {})", refusal_words(body.trim()));
     }
-    let reply: HeadReply =
-        serde_json::from_str(body).map_err(|e| anyhow::anyhow!("{NO_TIME} ({e}): {}", body.trim()))?;
+    let reply: HeadReply = serde_json::from_str(body)
+        .map_err(|e| anyhow::anyhow!("{NO_TIME} ({e}): {}", body.trim()))?;
     let (Some(block_num), Some(time)) = (reply.block_num, reply.time) else {
-        anyhow::bail!("{NO_TIME} (no `time` or no `blockNum` in its reply): {}", body.trim());
+        anyhow::bail!(
+            "{NO_TIME} (no `time` or no `blockNum` in its reply): {}",
+            body.trim()
+        );
     };
     Ok(HeadTapos {
         block_num,
@@ -211,13 +227,19 @@ pub async fn get_tapos_for_head(
         .await
         .context("Failed to get tapos for head block")?;
     let status = response.status().as_u16();
-    let body = response.text().await.context("Failed to get tapos for head block")?;
+    let body = response
+        .text()
+        .await
+        .context("Failed to get tapos for head block")?;
     head_of_reply(status, &body).context("Failed to get tapos for head block")
 }
 
 /// Hash-mode tapos from this node's head: what an online tool signs with
 /// unless it is asked for the sequenced mode.
-pub async fn get_hash_tapos(base_url: &Url, client: reqwest::Client) -> Result<Tapos, anyhow::Error> {
+pub async fn get_hash_tapos(
+    base_url: &Url,
+    client: reqwest::Client,
+) -> Result<Tapos, anyhow::Error> {
     Ok(get_tapos_for_head(base_url, client).await?.hash_tapos())
 }
 
@@ -228,7 +250,9 @@ pub async fn get_sequenced_tapos(
     client: reqwest::Client,
     account: AccountNumber,
 ) -> Result<Tapos, anyhow::Error> {
-    Ok(get_tapos_for_head(base_url, client).await?.sequenced_tapos(account))
+    Ok(get_tapos_for_head(base_url, client)
+        .await?
+        .sequenced_tapos(account))
 }
 
 /// The value of a tool's option that gives the life of its hash-mode
@@ -239,7 +263,9 @@ pub async fn get_sequenced_tapos(
 /// the transaction, which is later than the head the tool read.
 pub fn parse_hash_lifetime(text: &str) -> Result<i64, String> {
     let limit = Tapos::HASH_SIGN_AHEAD_SECONDS;
-    let seconds: i64 = text.parse().map_err(|_| format!("{text} is not a number of seconds"))?;
+    let seconds: i64 = text
+        .parse()
+        .map_err(|_| format!("{text} is not a number of seconds"))?;
     if (1..=limit).contains(&seconds) {
         Ok(seconds)
     } else {
@@ -256,7 +282,8 @@ pub fn parse_hash_lifetime(text: &str) -> Result<i64, String> {
 /// submitted too early: ...`). Transact's words. A signer that meets one
 /// reads the head again and signs again, once.
 pub fn outside_hash_window(error: &str) -> bool {
-    error.contains("transaction has expired") || error.contains("transaction was submitted too early")
+    error.contains("transaction has expired")
+        || error.contains("transaction was submitted too early")
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -409,10 +436,23 @@ where
     with_one_resign(move || async move {
         let head = get_tapos_for_head(base_url, client.clone()).await?;
         let packed = psio::to_pssz(&make(&head)?);
-        let wait_for = if optimistic { PUSH_LEVEL_BLOCK } else { PUSH_LEVEL_FINAL };
-        push_transaction_impl(base_url, client.clone(), packed, fmt, console, progress, wait_for, afmt)
-            .await
-            .context("Failed to push transaction")
+        let wait_for = if optimistic {
+            PUSH_LEVEL_BLOCK
+        } else {
+            PUSH_LEVEL_FINAL
+        };
+        push_transaction_impl(
+            base_url,
+            client.clone(),
+            packed,
+            fmt,
+            console,
+            progress,
+            wait_for,
+            afmt,
+        )
+        .await
+        .context("Failed to push transaction")
     })
     .await
 }
@@ -458,6 +498,39 @@ pub struct PushReply {
     /// Present iff `outcome` is not `"ok"`.
     #[serde(default)]
     pub error: Option<String>,
+    /// A failed trial (`"trial_failed"`): who refused it and with what
+    /// (doc/consensus/host-api.md, section 16).
+    #[serde(default)]
+    pub refusal: Option<PushRefusal>,
+}
+
+/// The answer to a refused push (doc/consensus/host-api.md, section 16):
+/// the body of a status 500, and `PushReply::refusal`. Every member is
+/// text, as the reply's own are.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, Serialize, Deserialize)]
+pub struct PushRefusal {
+    /// `"service"` or `"node"`.
+    pub cause: String,
+    pub error: PushRefusalError,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushRefusalError {
+    /// The transaction id, 64 lower-case hex digits.
+    pub trx_id: String,
+    /// The top-level action that failed; none of the three when the
+    /// failure is outside an action.
+    #[serde(default)]
+    pub action_index: Option<u32>,
+    #[serde(default)]
+    pub service: Option<String>,
+    #[serde(default)]
+    pub method: Option<String>,
+    /// Lower-case hex: a service's bytes as they are, or the node's cause
+    /// code as a u32, low byte first.
+    pub bytes: String,
 }
 
 /// Answered when a block containing the transaction is published: a query
@@ -511,7 +584,11 @@ async fn push_transaction_impl<'a, F: SchemaFetcher>(
     };
     let Some(trace) = reply.trace.clone() else {
         // (`expired`, or a trace too large to be sent)
-        return if failed { Err(Error::ExecutionFailed { message: why() })? } else { Ok(()) };
+        return if failed {
+            Err(Error::ExecutionFailed { message: why() })?
+        } else {
+            Ok(())
+        };
     };
     if console {
         progress.suspend(|| {
@@ -519,7 +596,10 @@ async fn push_transaction_impl<'a, F: SchemaFetcher>(
             std::io::stdout().flush()
         })?;
     }
-    let traced_error = trace.error.as_ref().is_some_and(|e| !e.to_string_lossy().is_empty());
+    let traced_error = trace
+        .error
+        .as_ref()
+        .is_some_and(|e| !e.to_string_lossy().is_empty());
     fmt.error_for_trace(trace, progress, afmt).await?;
     if failed && !traced_error {
         Err(Error::ExecutionFailed { message: why() })?;
@@ -653,7 +733,10 @@ mod tapos_tests {
         // The same block, from its number, id and time
         let mut id = [0u8; 32];
         id[28..].copy_from_slice(&1161044754u32.to_le_bytes());
-        assert_eq!(HeadTapos::of_block(387, &id, "2027-01-15T08:00:00.750000Z".parse().unwrap()), head);
+        assert_eq!(
+            HeadTapos::of_block(387, &id, "2027-01-15T08:00:00.750000Z".parse().unwrap()),
+            head
+        );
     }
 
     #[test]
@@ -667,15 +750,29 @@ mod tapos_tests {
             message
         };
         // Before the first block: 404 with a plain text
-        assert!(says(head_of_reply(404, "The chain has no block yet\n")).contains("HTTP 404: The chain has no block yet"));
+        assert!(says(head_of_reply(404, "The chain has no block yet\n"))
+            .contains("HTTP 404: The chain has no block yet"));
         // A node whose services are older: the reference only
         says(head_reply(r#"{"refBlockIndex":3,"refBlockSuffix":7}"#));
-        says(head_reply(r#"{"refBlockIndex":3,"refBlockSuffix":7,"blockNum":387}"#));
-        says(head_reply(r#"{"refBlockIndex":3,"refBlockSuffix":7,"time":"2027-01-15T08:00:00.750000Z"}"#));
+        says(head_reply(
+            r#"{"refBlockIndex":3,"refBlockSuffix":7,"blockNum":387}"#,
+        ));
+        says(head_reply(
+            r#"{"refBlockIndex":3,"refBlockSuffix":7,"time":"2027-01-15T08:00:00.750000Z"}"#,
+        ));
         // Not the reply at all
         says(head_reply("<html>502</html>"));
-        says(head_reply(&HEAD.replace("2027-01-15T08:00:00.750000Z", "soon")));
+        says(head_reply(
+            &HEAD.replace("2027-01-15T08:00:00.750000Z", "soon"),
+        ));
         says(head_of_reply(500, "service unavailable"));
+        // A failed run of the service: the refusal's words, not the object
+        let refused = r#"{"cause":"node","error":{"trxId":"","actionIndex":null,"service":null,"method":null,"bytes":"0a000000"},"text":"unknown service account: db"}"#;
+        assert!(
+            says(head_of_reply(500, refused)).ends_with("(HTTP 500: unknown service account: db)")
+        );
+        assert_eq!(refusal_words(refused), "unknown service account: db");
+        assert_eq!(refusal_words("plain words"), "plain words");
     }
 
     #[test]
@@ -683,14 +780,26 @@ mod tapos_tests {
         let head = head_reply(HEAD).unwrap();
         let tapos = head.hash_tapos();
         assert_eq!(tapos.expiration, head.time + crate::Seconds::from_ticks(8));
-        assert_eq!(tapos.expiration.ticks() - head.time.ticks(), Tapos::HASH_SIGN_AHEAD_SECONDS);
+        assert_eq!(
+            tapos.expiration.ticks() - head.time.ticks(),
+            Tapos::HASH_SIGN_AHEAD_SECONDS
+        );
         assert_eq!(tapos.flags, 0);
-        assert_eq!((tapos.refBlockIndex, tapos.refBlockSuffix), (head.ref_block_index, head.ref_block_suffix));
+        assert_eq!(
+            (tapos.refBlockIndex, tapos.refBlockSuffix),
+            (head.ref_block_index, head.ref_block_suffix)
+        );
         // This computer's clock has no part in it: a head of long ago
         // gives an expiration of long ago.
-        let old = HeadTapos { time: TimePointSec::from_ticks(1_000), ..head };
+        let old = HeadTapos {
+            time: TimePointSec::from_ticks(1_000),
+            ..head
+        };
         assert_eq!(old.hash_tapos().expiration, TimePointSec::from_ticks(1_008));
-        assert_eq!(old.tapos(ReplayMode::Hash, AccountNumber::new(0)), old.hash_tapos());
+        assert_eq!(
+            old.tapos(ReplayMode::Hash, AccountNumber::new(0)),
+            old.hash_tapos()
+        );
     }
 
     #[test]
@@ -702,19 +811,39 @@ mod tapos_tests {
         let burst: Vec<Tapos> = (0..4).map(|_| head.sequenced_tapos(account)).collect();
         for (i, tapos) in burst.iter().enumerate() {
             assert_eq!(tapos.flags, Tapos::SEQUENCED_FLAG);
-            assert_eq!(tapos.replay_protection(), crate::ReplayProtection::Sequenced { sequence: s0 + i as i64 });
-            assert_eq!((tapos.refBlockIndex, tapos.refBlockSuffix), (head.ref_block_index, head.ref_block_suffix));
+            assert_eq!(
+                tapos.replay_protection(),
+                crate::ReplayProtection::Sequenced {
+                    sequence: s0 + i as i64
+                }
+            );
+            assert_eq!(
+                (tapos.refBlockIndex, tapos.refBlockSuffix),
+                (head.ref_block_index, head.ref_block_suffix)
+            );
             assert!(tapos.refBlockIndex < 0x80, "the short reference form");
         }
         // Another account is not moved by it
         assert_eq!(other_sequence(&head, other), s0);
         // A later head, behind what was signed: one above the last
-        let later = HeadTapos { time: head.time + crate::Seconds::from_ticks(2), ..head };
+        let later = HeadTapos {
+            time: head.time + crate::Seconds::from_ticks(2),
+            ..head
+        };
         assert_eq!(other_sequence(&later, account), s0 + 4);
         // A head past it: the head's time
-        let much_later = HeadTapos { time: head.time + crate::Seconds::from_ticks(60), ..head };
+        let much_later = HeadTapos {
+            time: head.time + crate::Seconds::from_ticks(60),
+            ..head
+        };
         assert_eq!(other_sequence(&much_later, account), s0 + 60);
-        assert_eq!(much_later.tapos(ReplayMode::Sequenced, account).expiration.ticks(), s0 + 61);
+        assert_eq!(
+            much_later
+                .tapos(ReplayMode::Sequenced, account)
+                .expiration
+                .ticks(),
+            s0 + 61
+        );
     }
 
     fn other_sequence(head: &HeadTapos, account: AccountNumber) -> i64 {
@@ -729,7 +858,9 @@ mod tapos_tests {
             let result = with_one_resign(|| {
                 let answer = answers[calls.get()];
                 calls.set(calls.get() + 1);
-                async move { answer.map_err(|e| anyhow::anyhow!(e).context("Failed to push transaction")) }
+                async move {
+                    answer.map_err(|e| anyhow::anyhow!(e).context("Failed to push transaction"))
+                }
             })
             .await;
             (result.map_err(|e| format!("{e:#}")), calls.get())
@@ -737,17 +868,34 @@ mod tapos_tests {
         // Accepted: one attempt
         assert_eq!(run(&[Ok(7)]).await, (Ok(7), 1));
         // Refused as expired, or as too far ahead: a second attempt, whose answer stands
-        assert_eq!(run(&[Err("transaction has expired"), Ok(8)]).await, (Ok(8), 2));
+        assert_eq!(
+            run(&[Err("transaction has expired"), Ok(8)]).await,
+            (Ok(8), 2)
+        );
         assert_eq!(
             run(&[Err("transaction was submitted too early: it may expire at most 10 seconds after the block's time"), Ok(9)]).await,
             (Ok(9), 2)
         );
         // Refused twice: no third attempt
-        let (result, calls) = run(&[Err("transaction has expired"), Err("transaction has expired"), Ok(1)]).await;
-        assert_eq!((result.unwrap_err().contains("transaction has expired"), calls), (true, 2));
+        let (result, calls) = run(&[
+            Err("transaction has expired"),
+            Err("transaction has expired"),
+            Ok(1),
+        ])
+        .await;
+        assert_eq!(
+            (
+                result.unwrap_err().contains("transaction has expired"),
+                calls
+            ),
+            (true, 2)
+        );
         // Any other refusal: not signed again
         let (result, calls) = run(&[Err("duplicate transaction"), Ok(1)]).await;
-        assert_eq!((result.unwrap_err().contains("duplicate transaction"), calls), (true, 1));
+        assert_eq!(
+            (result.unwrap_err().contains("duplicate transaction"), calls),
+            (true, 1)
+        );
     }
 
     #[test]
@@ -760,12 +908,17 @@ mod tapos_tests {
             assert!(message.contains(&format!("not {refused}")), "{message}");
             assert!(message.contains("at most 10 seconds"), "{message}");
         }
-        assert!(parse_hash_lifetime("soon").unwrap_err().contains("not a number"));
+        assert!(parse_hash_lifetime("soon")
+            .unwrap_err()
+            .contains("not a number"));
         let head = head_reply(HEAD).unwrap();
         assert_eq!(head.hash_tapos_expiring(8), head.hash_tapos());
         let short = head.hash_tapos_expiring(3);
         assert_eq!(short.expiration, head.time + crate::Seconds::from_ticks(3));
-        assert_eq!((short.flags, short.refBlockIndex, short.refBlockSuffix), (0, head.ref_block_index, head.ref_block_suffix));
+        assert_eq!(
+            (short.flags, short.refBlockIndex, short.refBlockSuffix),
+            (0, head.ref_block_index, head.ref_block_suffix)
+        );
     }
 
     #[test]

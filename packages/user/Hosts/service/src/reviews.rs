@@ -34,7 +34,10 @@ pub fn review_text_ok(text: &str) -> Result<(), &'static str> {
 
 /// A review's text as a person typed it, made ready to send.
 pub fn review_text_typed(text: &str) -> String {
-    text.replace("\r\n", "\n").replace('\r', "\n").trim().to_string()
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim()
+        .to_string()
 }
 
 /// A rating as it may be kept, or why not.
@@ -60,14 +63,20 @@ impl Bars {
     /// fault, and is said: it is never passed over.
     pub fn discount(&mut self, stars: u8) -> Result<(), &'static str> {
         let bar = &mut self.0[(stars.clamp(1, 5) - 1) as usize];
-        *bar = bar.checked_sub(1).ok_or("FAULT: a rating's counter would go below zero. Report this.")?;
+        *bar = bar
+            .checked_sub(1)
+            .ok_or("FAULT: a rating's counter would go below zero. Report this.")?;
         Ok(())
     }
     pub fn reviews(&self) -> u64 {
         self.0.iter().map(|n| *n as u64).sum()
     }
     pub fn sum(&self) -> u64 {
-        self.0.iter().zip(1u64..).map(|(n, stars)| *n as u64 * stars).sum()
+        self.0
+            .iter()
+            .zip(1u64..)
+            .map(|(n, stars)| *n as u64 * stars)
+            .sum()
     }
     /// The average in tenths of a star, to the nearest (45 = 4.5); 0
     /// where there is no review.

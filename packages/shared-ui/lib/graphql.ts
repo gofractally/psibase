@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { siblingUrl } from "@psibase/common-lib";
+import { failedAnswer, siblingUrl } from "@psibase/common-lib";
 
 import { zAccount } from "@shared/lib/schemas/account";
 
@@ -62,9 +62,18 @@ export const graphql = async <T>(
         body: JSON.stringify({ query }),
     });
 
+    const text = await res.text().catch(() => "");
+    // A RUN THAT FAILED (status 500): the node's answer is the refusal
+    // (doc/consensus/host-api.md, section 16), or from an older node the
+    // words as text; common-lib's reader gives the plain words of both. A
+    // service's own error, of any status, is read below as before.
+    if (!res.ok) {
+        const said = failedAnswer(res.status, text);
+        if (said.refusal && !said.words.includes("<")) throw new Error(said.words);
+    }
+
     let body: unknown;
     try {
-        const text = await res.text();
         body = text ? JSON.parse(text) : null;
     } catch {
         if (!res.ok) {

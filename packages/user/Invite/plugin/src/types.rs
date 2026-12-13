@@ -1,6 +1,5 @@
 use crate::errors::ErrorTypes::*;
 
-
 use psibase_plugin::types::*;
 use serde::Deserialize;
 
@@ -28,12 +27,21 @@ pub struct FixedDetails {
 }
 
 #[allow(non_snake_case)]
-#[derive(psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct CurrentDetailsResponse {
     pub numAccounts: u16,
 }
 
-#[derive(Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText)]
+#[derive(
+    Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText,
+)]
 pub struct DeviceDetails {
     // Whether this device created an account with this invite
     pub account_created: bool,

@@ -99,7 +99,13 @@ impl Stats {
     /// the totals as they stood before it are those of the close of
     /// `day`, an earlier day on which the token moved: to be put into
     /// the day's event.
-    pub fn add(&mut self, what: Counted, amount: Amount, today: u16, supply: bool) -> Option<(u16, Stats)> {
+    pub fn add(
+        &mut self,
+        what: Counted,
+        amount: Amount,
+        today: u16,
+        supply: bool,
+    ) -> Option<(u16, Stats)> {
         if what == Counted::No && !supply {
             return None;
         }
@@ -132,7 +138,12 @@ mod tests {
     const APP: u64 = 20;
     const OTHER: u64 = 21;
     fn held(trustee: u64, beneficiary: u64, kind: u8, tag: u128) -> Addr {
-        Addr { trustee, beneficiary, kind, tag }
+        Addr {
+            trustee,
+            beneficiary,
+            kind,
+            tag,
+        }
     }
 
     #[test]
@@ -140,28 +151,55 @@ mod tests {
         // Balance to balance; into what an app keeps for somebody else;
         // between two accounts' holdings at one app (a trade).
         assert_eq!(counted(&Addr::own(A), &Addr::own(B)), Counted::Transfer);
-        assert_eq!(counted(&Addr::own(A), &held(APP, B, 16, 0)), Counted::Transfer);
-        assert_eq!(counted(&held(APP, A, 16, 0), &held(APP, B, 16, 0)), Counted::Transfer);
-        assert_eq!(counted(&held(APP, A, 16, 0), &held(OTHER, B, 16, 0)), Counted::Transfer);
+        assert_eq!(
+            counted(&Addr::own(A), &held(APP, B, 16, 0)),
+            Counted::Transfer
+        );
+        assert_eq!(
+            counted(&held(APP, A, 16, 0), &held(APP, B, 16, 0)),
+            Counted::Transfer
+        );
+        assert_eq!(
+            counted(&held(APP, A, 16, 0), &held(OTHER, B, 16, 0)),
+            Counted::Transfer
+        );
         // A transfer that waits: the receiver's from when it is sent.
-        assert_eq!(counted(&Addr::own(A), &held(A, B, kind::PENDING, 7)), Counted::Transfer);
+        assert_eq!(
+            counted(&Addr::own(A), &held(A, B, kind::PENDING, 7)),
+            Counted::Transfer
+        );
         // Sent back: the sender's again.
-        assert_eq!(counted(&held(A, B, kind::PENDING, 7), &Addr::own(A)), Counted::Transfer);
+        assert_eq!(
+            counted(&held(A, B, kind::PENDING, 7), &Addr::own(A)),
+            Counted::Transfer
+        );
     }
 
     #[test]
     fn the_same_accounts_funds_in_anothers_keeping_are_a_custody_move() {
         // A deposit with an app, a withdrawal, and from one app to another.
-        assert_eq!(counted(&Addr::own(A), &held(APP, A, 16, 0)), Counted::Custody);
-        assert_eq!(counted(&held(APP, A, 16, 0), &Addr::own(A)), Counted::Custody);
-        assert_eq!(counted(&held(APP, A, 16, 0), &held(OTHER, A, 16, 0)), Counted::Custody);
+        assert_eq!(
+            counted(&Addr::own(A), &held(APP, A, 16, 0)),
+            Counted::Custody
+        );
+        assert_eq!(
+            counted(&held(APP, A, 16, 0), &Addr::own(A)),
+            Counted::Custody
+        );
+        assert_eq!(
+            counted(&held(APP, A, 16, 0), &held(OTHER, A, 16, 0)),
+            Counted::Custody
+        );
     }
 
     #[test]
     fn one_sub_address_to_another_of_the_same_two_accounts_is_counted_nowhere() {
         assert_eq!(counted(&Addr::own(A), &held(A, A, 16, 5)), Counted::No);
         assert_eq!(counted(&held(A, A, 16, 5), &held(A, A, 17, 6)), Counted::No);
-        assert_eq!(counted(&held(APP, A, 16, 0), &held(APP, A, 17, 9)), Counted::No);
+        assert_eq!(
+            counted(&held(APP, A, 16, 0), &held(APP, A, 17, 9)),
+            Counted::No
+        );
     }
 
     #[test]
@@ -170,18 +208,27 @@ mod tests {
         // A mint into the issuer's balance: the issuer's, kept by the issuer: nowhere.
         assert_eq!(counted(&Addr::unissued(A), &Addr::own(A)), Counted::No);
         // Issued straight to another account: a transfer.
-        assert_eq!(counted(&Addr::unissued(A), &Addr::own(B)), Counted::Transfer);
+        assert_eq!(
+            counted(&Addr::unissued(A), &Addr::own(B)),
+            Counted::Transfer
+        );
         // A holder retires its tokens: a transfer, to the issuer's retired address.
         assert_eq!(counted(&Addr::own(B), &Addr::retired(A)), Counted::Transfer);
         // The issuer retires its own: nowhere.
         assert_eq!(counted(&Addr::own(A), &Addr::retired(A)), Counted::No);
         // Retired out of what an app keeps for the issuer: a custody move.
-        assert_eq!(counted(&held(APP, A, 16, 0), &Addr::retired(A)), Counted::Custody);
+        assert_eq!(
+            counted(&held(APP, A, 16, 0), &Addr::retired(A)),
+            Counted::Custody
+        );
     }
 
     #[test]
     fn taking_what_waited_is_counted_when_it_was_sent() {
-        assert_eq!(counted(&held(A, B, kind::PENDING, 7), &Addr::own(B)), Counted::No);
+        assert_eq!(
+            counted(&held(A, B, kind::PENDING, 7), &Addr::own(B)),
+            Counted::No
+        );
     }
 
     #[test]
@@ -190,8 +237,15 @@ mod tests {
         // The first movement ever: nothing closed before it.
         assert_eq!(s.add(Counted::Transfer, 5, 100, false), None);
         assert_eq!(s.add(Counted::Custody, 7, 100, false), None);
-        assert_eq!(s.add(Counted::No, 9, 101, false), None, "what is not counted closes no day");
-        assert_eq!((s.transfers, s.volume, s.moves, s.moved, s.day), (1, 5, 1, 7, 100));
+        assert_eq!(
+            s.add(Counted::No, 9, 101, false),
+            None,
+            "what is not counted closes no day"
+        );
+        assert_eq!(
+            (s.transfers, s.volume, s.moves, s.moved, s.day),
+            (1, 5, 1, 7, 100)
+        );
         // Day 103 (nothing moved on 101 and 102): day 100's close, once.
         let before = s;
         assert_eq!(s.add(Counted::Transfer, 2, 103, false), Some((100, before)));
@@ -201,6 +255,9 @@ mod tests {
         let before = s;
         assert_eq!(s.add(Counted::No, 50, 104, true), Some((103, before)));
         assert_eq!((s.transfers, s.volume, s.moves, s.day), (3, 9, 1, 104));
-        assert_eq!((day_of(0), day_of(86_399), day_of(86_400), day_of(u32::MAX)), (0, 0, 1, 49_710));
+        assert_eq!(
+            (day_of(0), day_of(86_399), day_of(86_400), day_of(u32::MAX)),
+            (0, 0, 1, 49_710)
+        );
     }
 }

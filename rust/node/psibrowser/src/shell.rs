@@ -87,7 +87,10 @@ fn trace() -> bool {
 }
 
 fn now() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 /// The network's own pages: `<scheme>://<host>:<port>` and
@@ -125,7 +128,11 @@ impl Network {
 
     /// The front page of one of the network's apps.
     pub fn app(&self, app: &str) -> String {
-        format!("{}{}/", self.scheme(), self.authority(&format!("{app}.{}", self.host)))
+        format!(
+            "{}{}/",
+            self.scheme(),
+            self.authority(&format!("{app}.{}", self.host))
+        )
     }
 
     /// The port a connection to the network's pages is made to.
@@ -149,7 +156,10 @@ impl Network {
             _ => return false,
         };
         let name = name.to_ascii_lowercase();
-        name == self.host || name.strip_suffix(&self.host).is_some_and(|app| app.ends_with('.') && app.len() > 1)
+        name == self.host
+            || name
+                .strip_suffix(&self.host)
+                .is_some_and(|app| app.ends_with('.') && app.len() > 1)
     }
 }
 
@@ -160,8 +170,15 @@ impl Network {
         if !self.owns(url) {
             return None;
         }
-        let authority = url.strip_prefix(self.scheme())?.split(['/', '?', '#']).next()?.to_ascii_lowercase();
-        let host = authority.rsplit_once(':').map_or(authority.as_str(), |(host, _)| host).to_string();
+        let authority = url
+            .strip_prefix(self.scheme())?
+            .split(['/', '?', '#'])
+            .next()?
+            .to_ascii_lowercase();
+        let host = authority
+            .rsplit_once(':')
+            .map_or(authority.as_str(), |(host, _)| host)
+            .to_string();
         // As a browser writes an origin: without the scheme's own port.
         Some((format!("{}{}", self.scheme(), self.authority(&host)), host))
     }
@@ -177,7 +194,11 @@ fn open_outside(url: &str) {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return;
     }
-    let program = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
     if let Err(e) = std::process::Command::new(program).arg(url).spawn() {
         log::warn!(target: "psibrowser", "{program} {url}: {e}");
     }
@@ -185,12 +206,14 @@ fn open_outside(url: &str) {
 
 /// Asks the node where it is, every [`POLL`], until the node is gone.
 fn watch(node: NodeHandle, tell: impl Fn(Progress) + Send + 'static) {
-    let _ = std::thread::Builder::new().name("psibrowser-watch".to_string()).spawn(move || {
-        while let Some(progress) = node.blocking_call(|node| Progress::of(node)) {
-            tell(progress);
-            std::thread::sleep(POLL);
-        }
-    });
+    let _ = std::thread::Builder::new()
+        .name("psibrowser-watch".to_string())
+        .spawn(move || {
+            while let Some(progress) = node.blocking_call(|node| Progress::of(node)) {
+                tell(progress);
+                std::thread::sleep(POLL);
+            }
+        });
 }
 
 fn progress_line(progress: &Progress) -> String {
@@ -208,7 +231,11 @@ fn progress_line(progress: &Progress) -> String {
 
 /// The node without a window. Returns the exit status.
 pub fn headless(config: NodeConfig) -> u8 {
-    let network = Network { host: config.host.clone(), port: Some(config.port), secure: false };
+    let network = Network {
+        host: config.host.clone(),
+        port: Some(config.port),
+        secure: false,
+    };
     let (tx, rx) = mpsc::channel::<Result<Progress, Result<i32, String>>>();
     let tell = {
         let tx = tx.clone();
@@ -262,17 +289,25 @@ enum UserEvent {
     /// The passive reader of the node's store, once the node runs.
     Store(psinode_storage::HealthReader),
     /// The web view began or finished loading a page.
-    Loaded { finished: bool },
+    Loaded {
+        finished: bool,
+    },
     /// The node's word on who is signed in at `host` (session.rs);
     /// `account` is `None` for nobody.
-    Who { host: String, account: Option<String> },
+    Who {
+        host: String,
+        account: Option<String>,
+    },
     /// Trace only: report what the page in the web view is.
     Probe,
     /// A page's request to the passkeys of this program.
     WebAuthn(WebAuthnCall),
     /// Its answer: the script that gives it to the page, for the page at
     /// `origin` only.
-    WebAuthnAnswer { origin: String, script: String },
+    WebAuthnAnswer {
+        origin: String,
+        script: String,
+    },
 }
 
 /// The menu bar. Without one a macOS window has no Copy and Paste either.
@@ -325,11 +360,24 @@ fn menu_bar(proxy: tao::event_loop::EventLoopProxy<UserEvent>) -> Option<muda::M
             &item("forward", "Forward", CMD_OR_CTRL, Code::BracketRight),
             &item("reload", "Reload", CMD_OR_CTRL, Code::KeyR),
             &PredefinedMenuItem::separator(),
-            &item("storage", "Storage Monitor", CMD_OR_CTRL | Modifiers::SHIFT, Code::KeyM),
+            &item(
+                "storage",
+                "Storage Monitor",
+                CMD_OR_CTRL | Modifiers::SHIFT,
+                Code::KeyM,
+            ),
         ],
     )
     .ok()?;
-    let window = Submenu::with_items("Window", true, &[&PredefinedMenuItem::minimize(None), &PredefinedMenuItem::fullscreen(None)]).ok()?;
+    let window = Submenu::with_items(
+        "Window",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(None),
+            &PredefinedMenuItem::fullscreen(None),
+        ],
+    )
+    .ok()?;
     let menu = Menu::with_items(&[&app, &edit, &view, &window]).ok()?;
     menu.init_for_nsapp();
     let proxy = std::sync::Mutex::new(proxy);
@@ -348,7 +396,8 @@ const MONITOR_FRAME: Duration = Duration::from_millis(16);
 /// from the store's own header (monitor.rs). No page is in it.
 struct MonitorWindow {
     window: std::rc::Rc<tao::window::Window>,
-    surface: softbuffer::Surface<std::rc::Rc<tao::window::Window>, std::rc::Rc<tao::window::Window>>,
+    surface:
+        softbuffer::Surface<std::rc::Rc<tao::window::Window>, std::rc::Rc<tao::window::Window>>,
     monitor: crate::monitor::Monitor,
     last_frame: std::time::Instant,
     frames: u64,
@@ -356,7 +405,10 @@ struct MonitorWindow {
 }
 
 impl MonitorWindow {
-    fn open(target: &tao::event_loop::EventLoopWindowTarget<UserEvent>, reader: psinode_storage::HealthReader) -> Option<MonitorWindow> {
+    fn open(
+        target: &tao::event_loop::EventLoopWindowTarget<UserEvent>,
+        reader: psinode_storage::HealthReader,
+    ) -> Option<MonitorWindow> {
         let window = WindowBuilder::new()
             .with_title("Storage — psibrowser")
             .with_inner_size(tao::dpi::LogicalSize::new(900.0, 560.0))
@@ -384,7 +436,10 @@ impl MonitorWindow {
             return false;
         };
         let size = self.window.inner_size();
-        let (Some(width), Some(height)) = (std::num::NonZeroU32::new(size.width), std::num::NonZeroU32::new(size.height)) else {
+        let (Some(width), Some(height)) = (
+            std::num::NonZeroU32::new(size.width),
+            std::num::NonZeroU32::new(size.height),
+        ) else {
             // Minimized: nothing to draw on, and nothing wrong.
             return true;
         };
@@ -394,15 +449,28 @@ impl MonitorWindow {
         let Ok(mut buffer) = self.surface.buffer_mut() else {
             return false;
         };
-        let mut canvas = crate::monitor::Canvas { pixels: &mut buffer, width: size.width as usize, height: size.height as usize, face: &mut self.face };
-        self.monitor.view.draw(&health, &mut canvas, self.window.scale_factor().round() as usize);
+        let mut canvas = crate::monitor::Canvas {
+            pixels: &mut buffer,
+            width: size.width as usize,
+            height: size.height as usize,
+            face: &mut self.face,
+        };
+        self.monitor.view.draw(
+            &health,
+            &mut canvas,
+            self.window.scale_factor().round() as usize,
+        );
         self.frames += 1;
         // Trace only: PSIBROWSER_MONITOR_DUMP=<file> keeps the picture of
         // every 120th frame there (a PPM), for whoever cannot see the window.
         if trace() && self.frames.is_multiple_of(120) {
             if let Ok(path) = std::env::var("PSIBROWSER_MONITOR_DUMP") {
                 let mut file = format!("P6\n{} {}\n255\n", size.width, size.height).into_bytes();
-                file.extend(buffer.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]));
+                file.extend(
+                    buffer
+                        .iter()
+                        .flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]),
+                );
                 let _ = std::fs::write(path, file);
             }
         }
@@ -438,15 +506,25 @@ impl WebAuthnCall {
 }
 
 /// The script that gives a passkey request its answer.
-fn webauthn_answer(id: &str, result: Result<serde_json::Value, crate::passkeys::Refusal>) -> String {
+fn webauthn_answer(
+    id: &str,
+    result: Result<serde_json::Value, crate::passkeys::Refusal>,
+) -> String {
     let (ok, value) = match result {
         Ok(value) => (true, value),
-        Err(refusal) => (false, serde_json::json!({ "name": refusal.name, "message": refusal.message })),
+        Err(refusal) => (
+            false,
+            serde_json::json!({ "name": refusal.name, "message": refusal.message }),
+        ),
     };
     // JSON is a JavaScript expression once `<` cannot end a script and the
     // two separators JSON allows raw are escaped.
     let literal = |value: &serde_json::Value| {
-        value.to_string().replace('<', "\\u003c").replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029")
+        value
+            .to_string()
+            .replace('<', "\\u003c")
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029")
     };
     format!(
         "window.__psibrowserWebauthn&&window.__psibrowserWebauthn({},{ok},{});",
@@ -456,7 +534,9 @@ fn webauthn_answer(id: &str, result: Result<serde_json::Value, crate::passkeys::
 }
 
 fn escape(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// The page of this program: what the node is doing.
@@ -479,9 +559,21 @@ pub fn window(config: NodeConfig, no_wait: bool) -> u8 {
     let network = match (&config.name, config.tls_port) {
         // Under the network's own name, through the proxy of this program
         // (proxy.rs): no port in a URL, as in any browser.
-        (Some(name), Some(_)) => Network { host: name.clone(), port: None, secure: true },
-        (_, Some(port)) => Network { host: config.host.clone(), port: Some(port), secure: true },
-        (_, None) => Network { host: config.host.clone(), port: Some(config.port), secure: false },
+        (Some(name), Some(_)) => Network {
+            host: name.clone(),
+            port: None,
+            secure: true,
+        },
+        (_, Some(port)) => Network {
+            host: config.host.clone(),
+            port: Some(port),
+            secure: true,
+        },
+        (_, None) => Network {
+            host: config.host.clone(),
+            port: Some(config.port),
+            secure: false,
+        },
     };
     let proxied = config.name.as_ref().and(config.tls_port);
     let config_socket = node::admin_socket(&config);
@@ -555,7 +647,11 @@ pub fn window(config: NodeConfig, no_wait: bool) -> u8 {
         .with_devtools(trace())
         // Passkeys, where this program keeps them (passkeys.rs). Before
         // the trace hooks, which then see the calls of either.
-        .with_initialization_script(if authenticator.is_some() { WEBAUTHN } else { "" })
+        .with_initialization_script(if authenticator.is_some() {
+            WEBAUTHN
+        } else {
+            ""
+        })
         .with_initialization_script(if trace() { TRACE_HOOKS } else { "" })
         .with_ipc_handler({
             let proxy = event_loop.create_proxy();
@@ -575,7 +671,9 @@ pub fn window(config: NodeConfig, no_wait: bool) -> u8 {
         .with_on_page_load_handler({
             let proxy = event_loop.create_proxy();
             move |event, url| {
-                let _ = proxy.send_event(UserEvent::Loaded { finished: matches!(event, wry::PageLoadEvent::Finished) });
+                let _ = proxy.send_event(UserEvent::Loaded {
+                    finished: matches!(event, wry::PageLoadEvent::Finished),
+                });
                 if !trace() {
                     return;
                 }
@@ -604,7 +702,11 @@ pub fn window(config: NodeConfig, no_wait: bool) -> u8 {
     // Trace only: a page keeps its timers when the window is not in front
     // (a script that drives it must not stop when the display sleeps).
     // Otherwise the web view treats a page out of sight as it always does.
-    let builder = if trace() { builder.with_background_throttling(wry::BackgroundThrottlingPolicy::Disabled) } else { builder };
+    let builder = if trace() {
+        builder.with_background_throttling(wry::BackgroundThrottlingPolicy::Disabled)
+    } else {
+        builder
+    };
     let webview = match builder.build(&window) {
         Ok(webview) => webview,
         Err(e) => {
@@ -628,7 +730,9 @@ pub fn window(config: NodeConfig, no_wait: bool) -> u8 {
                     eprintln!("psibrowser: the web view will ask the keychain for its WebCrypto master key (its delegate could not be given one)");
                 }
             }
-            Err(e) => eprintln!("psibrowser: the web view will ask the keychain for its WebCrypto master key: {e}"),
+            Err(e) => eprintln!(
+                "psibrowser: the web view will ask the keychain for its WebCrypto master key: {e}"
+            ),
         }
         // Every connection of the window goes to the proxy of this
         // program: the network's name is this node and nothing else, and
@@ -636,7 +740,10 @@ pub fn window(config: NodeConfig, no_wait: bool) -> u8 {
         if let Some(node_port) = proxied {
             let wk = webview.webview();
             let object: &objc2::runtime::AnyObject = &wk;
-            let started = crate::proxy::start(crate::proxy::Route { name: network.host.clone(), node_port });
+            let started = crate::proxy::start(crate::proxy::Route {
+                name: network.host.clone(),
+                node_port,
+            });
             if !started.is_ok_and(|address| crate::proxy::use_proxy(object, address)) {
                 eprintln!("psibrowser: the window could not be given its proxy; pages under {} will not load", network.host);
             }
@@ -647,7 +754,13 @@ pub fn window(config: NodeConfig, no_wait: bool) -> u8 {
             let trusted = crate::tls::identity(place, &network.host).map(|identity| {
                 let wk = webview.webview();
                 let object: &objc2::runtime::AnyObject = &wk;
-                crate::tls::trust(object, identity.certificate, &network.host, network.connection_port(), trace())
+                crate::tls::trust(
+                    object,
+                    identity.certificate,
+                    &network.host,
+                    network.connection_port(),
+                    trace(),
+                )
             });
             if !matches!(trusted, Ok(true)) {
                 eprintln!("psibrowser: the window cannot be made to trust this node's certificate; its pages will not load");
@@ -690,9 +803,11 @@ pub fn window(config: NodeConfig, no_wait: bool) -> u8 {
                 let asked = host.clone();
                 let node_socket = node_socket.clone();
                 crate::session::cookies_for(object, host, move |cookies| {
-                    let (proxy, host, node_socket) = (proxy.clone(), asked.clone(), node_socket.clone());
+                    let (proxy, host, node_socket) =
+                        (proxy.clone(), asked.clone(), node_socket.clone());
                     std::thread::spawn(move || {
-                        if let Some(account) = crate::session::whoami(&node_socket, &host, &cookies) {
+                        if let Some(account) = crate::session::whoami(&node_socket, &host, &cookies)
+                        {
                             let _ = proxy.send_event(UserEvent::Who { host, account });
                         }
                     });
@@ -984,7 +1099,9 @@ fn serde_free_json_string(text: &str) -> String {
             '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
             '<' => out.push_str("\\u003c"),
-            c if (c as u32) < 0x20 || c == '\u{2028}' || c == '\u{2029}' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if (c as u32) < 0x20 || c == '\u{2028}' || c == '\u{2029}' => {
+                out.push_str(&format!("\\u{:04x}", c as u32))
+            }
             c => out.push(c),
         }
     }
@@ -998,7 +1115,11 @@ mod tests {
 
     #[test]
     fn the_networks_pages() {
-        let network = Network { host: "psibase.localhost".to_string(), port: Some(8080), secure: false };
+        let network = Network {
+            host: "psibase.localhost".to_string(),
+            port: Some(8080),
+            secure: false,
+        };
         for url in [
             "http://psibase.localhost:8080/",
             "http://tokens.psibase.localhost:8080/a?b#c",
@@ -1018,16 +1139,26 @@ mod tests {
         ] {
             assert!(!network.owns(url), "{url}");
         }
-        let secure = Network { secure: true, ..network.clone() };
+        let secure = Network {
+            secure: true,
+            ..network.clone()
+        };
         assert!(secure.owns("https://tokens.psibase.localhost:8080/"));
         assert!(!secure.owns("http://tokens.psibase.localhost:8080/"));
         assert_eq!(secure.home(), "https://psibase.localhost:8080/");
         assert_eq!(
             secure.origin_of("https://Tokens.psibase.localhost:8080/a"),
-            Some(("https://tokens.psibase.localhost:8080".to_string(), "tokens.psibase.localhost".to_string()))
+            Some((
+                "https://tokens.psibase.localhost:8080".to_string(),
+                "tokens.psibase.localhost".to_string()
+            ))
         );
         // Behind the proxy: the network's own name, and no port.
-        let named = Network { host: "psinet.example".to_string(), port: None, secure: true };
+        let named = Network {
+            host: "psinet.example".to_string(),
+            port: None,
+            secure: true,
+        };
         assert_eq!(named.home(), "https://psinet.example/");
         assert_eq!(named.app("x-admin"), "https://x-admin.psinet.example/");
         assert!(named.owns("https://tokens.psinet.example/a"));
@@ -1036,7 +1167,10 @@ mod tests {
         assert!(!named.owns("https://psinet.example.evil.com/"));
         assert_eq!(
             named.origin_of("https://Tokens.psinet.example:443/a"),
-            Some(("https://tokens.psinet.example".to_string(), "tokens.psinet.example".to_string()))
+            Some((
+                "https://tokens.psinet.example".to_string(),
+                "tokens.psinet.example".to_string()
+            ))
         );
         assert!(stays_inside(&network, "about:blank"));
         assert!(!stays_inside(&network, "https://example.com/"));
@@ -1044,6 +1178,9 @@ mod tests {
 
     #[test]
     fn script_strings() {
-        assert_eq!(serde_free_json_string("a\"b\\c\n</script>"), "\"a\\\"b\\\\c\\n\\u003c/script>\"");
+        assert_eq!(
+            serde_free_json_string("a\"b\\c\n</script>"),
+            "\"a\\\"b\\\\c\\n\\u003c/script>\""
+        );
     }
 }

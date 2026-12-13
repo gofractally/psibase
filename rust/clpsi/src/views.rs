@@ -21,7 +21,9 @@
 //! address is a member goes to the member.
 
 use psibase_broker::broker::{Broker, ModuleIo, Outside};
-use psibase_client_plugin::envelope::{self, view_address, Envelope, CANCEL, ERROR, HELD, HOST, LOGIN, NEXT, OK};
+use psibase_client_plugin::envelope::{
+    self, view_address, Envelope, CANCEL, ERROR, HELD, HOST, LOGIN, NEXT, OK,
+};
 use std::collections::{HashMap, VecDeque};
 
 /// A terminal attached to this process (0: the one terminal of a clpsi
@@ -71,11 +73,25 @@ impl Views {
     /// Starts `app`'s view for the terminal `seat`: a new instance (one
     /// that ran there before is over: what it asked is never answered to
     /// this one), and its `login`.
-    pub fn start(&mut self, seat: SeatId, app: &str, module: Box<dyn ModuleIo>, user: &str, chain: &str) {
+    pub fn start(
+        &mut self,
+        seat: SeatId,
+        app: &str,
+        module: Box<dyn ModuleIo>,
+        user: &str,
+        chain: &str,
+    ) {
         self.end(seat, app);
         self.next_instance += 1;
         let number = self.next_instance;
-        self.running.insert((seat, app.to_string()), Instance { number, module, dead: false });
+        self.running.insert(
+            (seat, app.to_string()),
+            Instance {
+                number,
+                module,
+                dead: false,
+            },
+        );
         let login = Envelope {
             instance: number,
             from: HOST.to_string(),
@@ -88,13 +104,16 @@ impl Views {
     }
 
     pub fn has(&self, seat: SeatId, app: &str) -> bool {
-        self.running.get(&(seat, app.to_string())).map_or(false, |instance| !instance.dead)
+        self.running
+            .get(&(seat, app.to_string()))
+            .map_or(false, |instance| !instance.dead)
     }
 
     /// The view is over: its instance is dropped, and what it asked is forgotten.
     fn end(&mut self, seat: SeatId, app: &str) {
         if self.running.remove(&(seat, app.to_string())).is_some() {
-            self.asked.retain(|_, asked| !(asked.seat == seat && asked.app == app));
+            self.asked
+                .retain(|_, asked| !(asked.seat == seat && asked.app == app));
             self.queue.retain(|(s, a, _)| !(*s == seat && a == app));
         }
     }
@@ -113,12 +132,17 @@ impl Views {
     /// The terminal whose view made the outside request `root` (a host
     /// call's `root`), if it is still there.
     pub fn seat_of(&self, root: u64) -> Option<SeatId> {
-        self.asked.get(&root).map(|asked| asked.seat).or_else(|| self.told.get(&root).copied())
+        self.asked
+            .get(&root)
+            .map(|asked| asked.seat)
+            .or_else(|| self.told.get(&root).copied())
     }
 
     /// Delivers to a view and queues what it sends in turn.
     fn hand(&mut self, seat: SeatId, app: &str, envelope: Envelope) {
-        let Some(instance) = self.running.get_mut(&(seat, app.to_string())) else { return };
+        let Some(instance) = self.running.get_mut(&(seat, app.to_string())) else {
+            return;
+        };
         if instance.dead || instance.number != envelope.instance {
             return;
         }
@@ -130,22 +154,43 @@ impl Views {
             }
             Err(error) => {
                 instance.dead = true;
-                self.log.push(format!("{} stopped: {error:#}", view_address(app)));
-                self.asked.retain(|_, asked| !(asked.seat == seat && asked.app == app));
+                self.log
+                    .push(format!("{} stopped: {error:#}", view_address(app)));
+                self.asked
+                    .retain(|_, asked| !(asked.seat == seat && asked.app == app));
             }
         }
     }
 
     /// A message to a view from the host itself (a key, a resize).
     pub fn notify(&mut self, seat: SeatId, app: &str, method: &str, body: Vec<u8>) {
-        let Some(number) = self.running.get(&(seat, app.to_string())).map(|instance| instance.number) else { return };
-        let envelope = Envelope { instance: number, from: HOST.to_string(), to: view_address(app), method: method.to_string(), body, ..Envelope::default() };
+        let Some(number) = self
+            .running
+            .get(&(seat, app.to_string()))
+            .map(|instance| instance.number)
+        else {
+            return;
+        };
+        let envelope = Envelope {
+            instance: number,
+            from: HOST.to_string(),
+            to: view_address(app),
+            method: method.to_string(),
+            body,
+            ..Envelope::default()
+        };
         self.hand(seat, app, envelope);
     }
 
     /// Answers a view's request to the host (`local`: the view's number).
     pub fn answer(&mut self, seat: SeatId, app: &str, local: u64, result: Result<Vec<u8>, String>) {
-        let Some(number) = self.running.get(&(seat, app.to_string())).map(|instance| instance.number) else { return };
+        let Some(number) = self
+            .running
+            .get(&(seat, app.to_string()))
+            .map(|instance| instance.number)
+        else {
+            return;
+        };
         let (method, body) = match result {
             Ok(body) => (OK, body),
             Err(why) => (ERROR, psio::to_pssz(&why)),
@@ -168,7 +213,9 @@ impl Views {
     /// broker tells its members this and nobody outside; the broker's own
     /// clock for the request is the broker's to stop and to start again.
     pub fn held(&mut self, root: u64) {
-        let Some(asked) = self.asked.get(&root) else { return };
+        let Some(asked) = self.asked.get(&root) else {
+            return;
+        };
         let (seat, app) = (asked.seat, asked.app.clone());
         let envelope = Envelope {
             instance: asked.instance,
@@ -199,7 +246,8 @@ impl Views {
                         rest.push(message);
                         continue;
                     };
-                    let (seat, app, instance, local) = (asked.seat, asked.app.clone(), asked.instance, asked.local);
+                    let (seat, app, instance, local) =
+                        (asked.seat, asked.app.clone(), asked.instance, asked.local);
                     if message.method != NEXT {
                         self.asked.remove(&number);
                     }
@@ -217,7 +265,12 @@ impl Views {
                 }
                 None => {
                     let app = envelope::app_of(&message.to).to_string();
-                    let mut seats: Vec<(SeatId, u64)> = self.running.iter().filter(|((_, a), _)| *a == app).map(|((seat, _), instance)| (*seat, instance.number)).collect();
+                    let mut seats: Vec<(SeatId, u64)> = self
+                        .running
+                        .iter()
+                        .filter(|((_, a), _)| *a == app)
+                        .map(|((seat, _), instance)| (*seat, instance.number))
+                        .collect();
                     seats.sort_unstable();
                     for (seat, number) in seats {
                         let envelope = Envelope {
@@ -248,7 +301,14 @@ impl Views {
         let mut routed = false;
         while let Some((seat, app, envelope)) = self.queue.pop_front() {
             // Only what the current start of the view says counts.
-            let Some(number) = self.running.get(&(seat, app.clone())).filter(|instance| !instance.dead).map(|instance| instance.number) else { continue };
+            let Some(number) = self
+                .running
+                .get(&(seat, app.clone()))
+                .filter(|instance| !instance.dead)
+                .map(|instance| instance.number)
+            else {
+                continue;
+            };
             if envelope.instance != number {
                 continue;
             }
@@ -262,21 +322,47 @@ impl Views {
                     // A request of its own the view no longer wants (a
                     // stream it let go of): what still comes for it is dropped.
                     if let Ok(local) = psio::from_pssz::<u64>(&envelope.body) {
-                        self.asked.retain(|_, asked| !(asked.seat == seat && asked.app == app && asked.instance == number && asked.local == local));
+                        self.asked.retain(|_, asked| {
+                            !(asked.seat == seat
+                                && asked.app == app
+                                && asked.instance == number
+                                && asked.local == local)
+                        });
                     }
                     continue;
                 }
-                calls.push((ScreenCall { seat, app, method: envelope.method, body: envelope.body }, envelope.request));
+                calls.push((
+                    ScreenCall {
+                        seat,
+                        app,
+                        method: envelope.method,
+                        body: envelope.body,
+                    },
+                    envelope.request,
+                ));
                 continue;
             }
-            let id = broker.request_as(&view_address(&app), &envelope.to, &envelope.method, envelope.body);
+            let id = broker.request_as(
+                &view_address(&app),
+                &envelope.to,
+                &envelope.method,
+                envelope.body,
+            );
             // (A notification is delivered as a request whose answer is nobody's.)
             match envelope.request {
                 0 => {
                     self.told.insert(id, seat);
                 }
                 local => {
-                    self.asked.insert(id, Asked { seat, app, instance: number, local });
+                    self.asked.insert(
+                        id,
+                        Asked {
+                            seat,
+                            app,
+                            instance: number,
+                            local,
+                        },
+                    );
                 }
             }
         }
@@ -310,23 +396,47 @@ pub(crate) mod tests {
             self.got.borrow().clone()
         }
         pub(crate) fn instance(&self) -> u64 {
-            self.got().iter().find(|e| e.method == LOGIN).map(|e| e.instance).expect("it was started")
+            self.got()
+                .iter()
+                .find(|e| e.method == LOGIN)
+                .map(|e| e.instance)
+                .expect("it was started")
         }
         /// Sent with the next delivery.
         pub(crate) fn will_send(&self, to: &str, request: u64, method: &str, body: &[u8]) {
-            let envelope = Envelope { instance: self.instance(), request, to: to.to_string(), method: method.to_string(), body: body.to_vec(), ..Envelope::default() };
+            let envelope = Envelope {
+                instance: self.instance(),
+                request,
+                to: to.to_string(),
+                method: method.to_string(),
+                body: body.to_vec(),
+                ..Envelope::default()
+            };
             self.next.borrow_mut().push(envelope);
         }
         fn will_reply(&self, to_request: u64, method: &str, body: &[u8]) {
-            let envelope = Envelope { instance: self.instance(), in_reply_to: Some(to_request), method: method.to_string(), body: body.to_vec(), ..Envelope::default() };
+            let envelope = Envelope {
+                instance: self.instance(),
+                in_reply_to: Some(to_request),
+                method: method.to_string(),
+                body: body.to_vec(),
+                ..Envelope::default()
+            };
             self.next.borrow_mut().push(envelope);
         }
         /// The replies it got to its request `local`: (method, body).
         pub(crate) fn replies(&self, local: u64) -> Vec<(String, Vec<u8>)> {
-            self.got().into_iter().filter(|e| e.in_reply_to == Some(local)).map(|e| (e.method, e.body)).collect()
+            self.got()
+                .into_iter()
+                .filter(|e| e.in_reply_to == Some(local))
+                .map(|e| (e.method, e.body))
+                .collect()
         }
         fn heard(&self, method: &str) -> usize {
-            self.got().iter().filter(|e| e.in_reply_to.is_none() && e.method == method).count()
+            self.got()
+                .iter()
+                .filter(|e| e.in_reply_to.is_none() && e.method == method)
+                .count()
         }
     }
 
@@ -383,29 +493,66 @@ pub(crate) mod tests {
     /// view (what `request_as` returned: a reply's `in_reply_to`, a host
     /// call's `root`). The plugin sees another: the broker's own for it.
     fn number_of(views: &Views, seat: SeatId) -> u64 {
-        let numbers: Vec<u64> = views.asked.iter().filter(|(_, asked)| asked.seat == seat).map(|(number, _)| *number).collect();
+        let numbers: Vec<u64> = views
+            .asked
+            .iter()
+            .filter(|(_, asked)| asked.seat == seat)
+            .map(|(number, _)| *number)
+            .collect();
         assert_eq!(numbers.len(), 1, "terminal {seat} has one open request");
         numbers[0]
     }
 
     /// The plugin's requests from views, in the order they came: (the number to answer it by, method).
     fn asked_of(plugin: &Fake) -> Vec<(u64, String)> {
-        plugin.got().into_iter().filter(|e| e.request != 0).map(|e| (e.request, e.method)).collect()
+        plugin
+            .got()
+            .into_iter()
+            .filter(|e| e.request != 0)
+            .map(|e| (e.request, e.method))
+            .collect()
     }
 
     #[test]
     fn a_view_is_started_with_its_login_and_is_no_member_of_the_broker() {
         let (broker, _plugin, views, one, two) = two_terminals();
         let login = &one.got()[0];
-        assert_eq!((login.method.as_str(), login.from.as_str(), login.to.as_str()), (LOGIN, HOST, "shop/view"));
-        assert_eq!(psio::from_pssz::<(String, String, String)>(&login.body).unwrap(), ("alice".to_string(), "shop".to_string(), "c0ffee".to_string()));
-        assert_ne!(one.instance(), two.instance(), "each terminal's view is an instance of its own");
-        assert!(views.has(1, "shop") && views.has(2, "shop") && !views.has(3, "shop") && !views.has(1, "tokens"));
-        assert!(!broker.has("shop/view"), "the broker has no view: a reply for a member's address would go to the member");
+        assert_eq!(
+            (
+                login.method.as_str(),
+                login.from.as_str(),
+                login.to.as_str()
+            ),
+            (LOGIN, HOST, "shop/view")
+        );
+        assert_eq!(
+            psio::from_pssz::<(String, String, String)>(&login.body).unwrap(),
+            (
+                "alice".to_string(),
+                "shop".to_string(),
+                "c0ffee".to_string()
+            )
+        );
+        assert_ne!(
+            one.instance(),
+            two.instance(),
+            "each terminal's view is an instance of its own"
+        );
+        assert!(
+            views.has(1, "shop")
+                && views.has(2, "shop")
+                && !views.has(3, "shop")
+                && !views.has(1, "tokens")
+        );
+        assert!(
+            !broker.has("shop/view"),
+            "the broker has no view: a reply for a member's address would go to the member"
+        );
     }
 
     #[test]
-    fn two_terminals_requests_of_one_app_are_stamped_as_the_apps_view_and_answered_each_under_its_own_number() {
+    fn two_terminals_requests_of_one_app_are_stamped_as_the_apps_view_and_answered_each_under_its_own_number(
+    ) {
         let (mut broker, plugin, mut views, one, two) = two_terminals();
         // Both views number their request 7.
         one.will_send("shop", 7, "list", b"one");
@@ -413,29 +560,59 @@ pub(crate) mod tests {
         poke(&mut broker, &mut views, 1);
         poke(&mut broker, &mut views, 2);
         carry(&mut broker, &mut views);
-        let requests: Vec<Envelope> = plugin.got().into_iter().filter(|e| e.request != 0).collect();
+        let requests: Vec<Envelope> = plugin
+            .got()
+            .into_iter()
+            .filter(|e| e.request != 0)
+            .collect();
         assert_eq!(requests.len(), 2);
         for request in &requests {
             // The sender and the origin are the broker's words, as for a view it runs itself.
-            assert_eq!((request.from.as_str(), request.origin.as_deref(), request.method.as_str()), ("shop/view", Some("shop"), "list"));
+            assert_eq!(
+                (
+                    request.from.as_str(),
+                    request.origin.as_deref(),
+                    request.method.as_str()
+                ),
+                ("shop/view", Some("shop"), "list")
+            );
         }
         let (first, second) = (requests[0].request, requests[1].request);
-        assert_eq!((requests[0].body.as_slice(), requests[1].body.as_slice()), (&b"one"[..], &b"two"[..]));
+        assert_eq!(
+            (requests[0].body.as_slice(), requests[1].body.as_slice()),
+            (&b"one"[..], &b"two"[..])
+        );
         let (root_one, root_two) = (number_of(&views, 1), number_of(&views, 2));
-        assert_eq!((views.seat_of(root_one), views.seat_of(root_two), views.seat_of(999)), (Some(1), Some(2), None));
+        assert_eq!(
+            (
+                views.seat_of(root_one),
+                views.seat_of(root_two),
+                views.seat_of(999)
+            ),
+            (Some(1), Some(2), None)
+        );
         // The second is answered first.
         plugin.will_reply(second, OK, b"for two");
         poke(&mut broker, &mut views, 0);
         carry(&mut broker, &mut views);
         assert_eq!(two.replies(7), [(OK.to_string(), b"for two".to_vec())]);
-        assert!(one.replies(7).is_empty(), "the other terminal's view heard nothing");
+        assert!(
+            one.replies(7).is_empty(),
+            "the other terminal's view heard nothing"
+        );
         assert_eq!(views.seat_of(root_two), None, "answered: forgotten");
         // A stream: each `next` under the view's number, until it ends.
         plugin.will_reply(first, NEXT, b"a");
         plugin.will_reply(first, NEXT, b"b");
         poke(&mut broker, &mut views, 0);
         carry(&mut broker, &mut views);
-        assert_eq!(one.replies(7), [(NEXT.to_string(), b"a".to_vec()), (NEXT.to_string(), b"b".to_vec())]);
+        assert_eq!(
+            one.replies(7),
+            [
+                (NEXT.to_string(), b"a".to_vec()),
+                (NEXT.to_string(), b"b".to_vec())
+            ]
+        );
         assert_eq!(views.seat_of(root_one), Some(1));
         assert_eq!(two.replies(7).len(), 1);
     }
@@ -448,11 +625,40 @@ pub(crate) mod tests {
         plugin.will_send(VIEWS, 0, "changed", b"x");
         poke(&mut broker, &mut views, 0);
         let (_, rest) = carry(&mut broker, &mut views);
-        assert_eq!((one.heard("changed"), two.heard("changed"), other.heard("changed")), (1, 1, 0));
-        let event = one.got().into_iter().find(|e| e.method == "changed").unwrap();
-        assert_eq!((event.from.as_str(), event.to.as_str(), event.body.as_slice()), ("shop", "shop/view", &b"x"[..]));
-        assert_eq!(rest.len(), 1, "and it is handed on: a terminal shows a notice of an app in the background");
-        assert_eq!((rest[0].from.as_str(), rest[0].method.as_str(), rest[0].in_reply_to), ("shop", "changed", None));
+        assert_eq!(
+            (
+                one.heard("changed"),
+                two.heard("changed"),
+                other.heard("changed")
+            ),
+            (1, 1, 0)
+        );
+        let event = one
+            .got()
+            .into_iter()
+            .find(|e| e.method == "changed")
+            .unwrap();
+        assert_eq!(
+            (
+                event.from.as_str(),
+                event.to.as_str(),
+                event.body.as_slice()
+            ),
+            ("shop", "shop/view", &b"x"[..])
+        );
+        assert_eq!(
+            rest.len(),
+            1,
+            "and it is handed on: a terminal shows a notice of an app in the background"
+        );
+        assert_eq!(
+            (
+                rest[0].from.as_str(),
+                rest[0].method.as_str(),
+                rest[0].in_reply_to
+            ),
+            ("shop", "changed", None)
+        );
     }
 
     #[test]
@@ -481,13 +687,23 @@ pub(crate) mod tests {
         one.will_send(HOST, 0, "frame", b"cells");
         poke(&mut broker, &mut views, 1);
         let (calls, _) = carry(&mut broker, &mut views);
-        let said: Vec<(SeatId, &str, &str, u64)> = calls.iter().map(|(call, local)| (call.seat, call.app.as_str(), call.method.as_str(), *local)).collect();
+        let said: Vec<(SeatId, &str, &str, u64)> = calls
+            .iter()
+            .map(|(call, local)| (call.seat, call.app.as_str(), call.method.as_str(), *local))
+            .collect();
         assert_eq!(said, [(1, "shop", "identity", 4), (1, "shop", "frame", 0)]);
-        assert_eq!(plugin.got().len(), 1, "the plugin got its login and nothing else");
+        assert_eq!(
+            plugin.got().len(),
+            1,
+            "the plugin got its login and nothing else"
+        );
         views.answer(1, "shop", 4, Ok(b"alice".to_vec()));
         views.answer(1, "shop", 5, Err("no".to_string()));
         assert_eq!(one.replies(4), [(OK.to_string(), b"alice".to_vec())]);
-        assert_eq!(one.replies(5), [(ERROR.to_string(), psio::to_pssz(&"no".to_string()))]);
+        assert_eq!(
+            one.replies(5),
+            [(ERROR.to_string(), psio::to_pssz(&"no".to_string()))]
+        );
         assert_eq!(two.got().len(), 1);
     }
 
@@ -503,8 +719,16 @@ pub(crate) mod tests {
             assert_eq!((replies.len(), replies[0].0.as_str()), (1, ERROR));
             psio::from_pssz::<String>(&replies[0].1).unwrap()
         };
-        assert!(words(5).contains("a view talks only to its own app's plugin"), "{}", words(5));
-        assert!(words(6).contains("the vault is not a module's to reach"), "{}", words(6));
+        assert!(
+            words(5).contains("a view talks only to its own app's plugin"),
+            "{}",
+            words(5)
+        );
+        assert!(
+            words(6).contains("the vault is not a module's to reach"),
+            "{}",
+            words(6)
+        );
     }
 
     #[test]
@@ -526,9 +750,22 @@ pub(crate) mod tests {
         plugin.will_send(VIEWS, 0, "changed", b"");
         poke(&mut broker, &mut views, 0);
         let (_, rest) = carry(&mut broker, &mut views);
-        assert!(again.replies(7).is_empty() && one.replies(7).is_empty() && two.replies(7).is_empty());
-        assert_eq!(rest.iter().filter(|m| m.in_reply_to.is_some()).count(), 2, "both replies are nobody's");
-        assert_eq!((again.heard("changed"), one.heard("changed"), two.heard("changed")), (1, 0, 0));
+        assert!(
+            again.replies(7).is_empty() && one.replies(7).is_empty() && two.replies(7).is_empty()
+        );
+        assert_eq!(
+            rest.iter().filter(|m| m.in_reply_to.is_some()).count(),
+            2,
+            "both replies are nobody's"
+        );
+        assert_eq!(
+            (
+                again.heard("changed"),
+                one.heard("changed"),
+                two.heard("changed")
+            ),
+            (1, 0, 0)
+        );
     }
 
     #[test]
@@ -541,7 +778,10 @@ pub(crate) mod tests {
         one.will_send(HOST, 0, CANCEL, &psio::to_pssz(&9u64));
         poke(&mut broker, &mut views, 1);
         let (calls, _) = carry(&mut broker, &mut views);
-        assert!(calls.is_empty(), "letting go is not a call about the screen");
+        assert!(
+            calls.is_empty(),
+            "letting go is not a call about the screen"
+        );
         plugin.will_reply(number, NEXT, b"more");
         poke(&mut broker, &mut views, 0);
         carry(&mut broker, &mut views);
@@ -554,7 +794,14 @@ pub(crate) mod tests {
         *one.trap.borrow_mut() = true;
         poke(&mut broker, &mut views, 1);
         assert!(!views.has(1, "shop") && views.has(2, "shop"));
-        assert!(views.log.iter().any(|line| line.contains("shop/view stopped")), "{:?}", views.log);
+        assert!(
+            views
+                .log
+                .iter()
+                .any(|line| line.contains("shop/view stopped")),
+            "{:?}",
+            views.log
+        );
         plugin.will_send(VIEWS, 0, "changed", b"");
         poke(&mut broker, &mut views, 0);
         carry(&mut broker, &mut views);

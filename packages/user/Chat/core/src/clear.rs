@@ -5,7 +5,10 @@
 //! against the key row of the version it names.
 
 use crate::keys::{digest, verify_digest, Identity, PinnedKey};
-use crate::wire::{self, Account, Knock, KnockSigned, RoomLine, RoomLineSigned, Welcome, WelcomeSigned, MAX_ROOM_NAME, MAX_ROOM_TEXT, MIN_ROOM_NAME};
+use crate::wire::{
+    self, Account, Knock, KnockSigned, RoomLine, RoomLineSigned, Welcome, WelcomeSigned,
+    MAX_ROOM_NAME, MAX_ROOM_TEXT, MIN_ROOM_NAME,
+};
 use crate::Id;
 
 pub const DOMAIN_KNOCK: &[u8] = b"psibase chat/1/knock";
@@ -34,11 +37,17 @@ pub enum ClearError {
 }
 
 fn knock_digest(knock: &KnockSigned) -> [u8; 32] {
-    digest(DOMAIN_KNOCK, &wire::pack(knock).expect("a KnockSigned is fixed-size"))
+    digest(
+        DOMAIN_KNOCK,
+        &wire::pack(knock).expect("a KnockSigned is fixed-size"),
+    )
 }
 
 fn welcome_digest(welcome: &WelcomeSigned) -> [u8; 32] {
-    digest(DOMAIN_WELCOME, &wire::pack(welcome).expect("a WelcomeSigned is fixed-size"))
+    digest(
+        DOMAIN_WELCOME,
+        &wire::pack(welcome).expect("a WelcomeSigned is fixed-size"),
+    )
 }
 
 fn fresh(at_ms: u64, now_ms: u64) -> bool {
@@ -46,8 +55,21 @@ fn fresh(at_ms: u64, now_ms: u64) -> bool {
 }
 
 /// "`from` wants to write to `to`". `nonce`: 16 fresh random bytes.
-pub fn make_knock(identity: &Identity, from: Account, from_version: u32, to: Account, at_ms: u64, nonce: [u8; 16]) -> Knock {
-    let knock = KnockSigned { from, from_version, to, at_ms, nonce };
+pub fn make_knock(
+    identity: &Identity,
+    from: Account,
+    from_version: u32,
+    to: Account,
+    at_ms: u64,
+    nonce: [u8; 16],
+) -> Knock {
+    let knock = KnockSigned {
+        from,
+        from_version,
+        to,
+        at_ms,
+        nonce,
+    };
     let sig = identity.sign_digest(&knock_digest(&knock));
     Knock { knock, sig }
 }
@@ -55,7 +77,13 @@ pub fn make_knock(identity: &Identity, from: Account, from_version: u32, to: Acc
 /// Whether a knock the carrier says is from `from` is one: for `me`, in
 /// time, and signed by `sender`, the key row of `from` at the version the
 /// knock names.
-pub fn verify_knock(knock: &Knock, from: Account, me: Account, sender: &PinnedKey, now_ms: u64) -> Result<(), ClearError> {
+pub fn verify_knock(
+    knock: &Knock,
+    from: Account,
+    me: Account,
+    sender: &PinnedKey,
+    now_ms: u64,
+) -> Result<(), ClearError> {
     let said = &knock.knock;
     if said.from != from || sender.account != from {
         return Err(ClearError::WrongSender);
@@ -77,15 +105,32 @@ pub fn verify_knock(knock: &Knock, from: Account, me: Account, sender: &PinnedKe
 
 /// The answer to `knock`, by the account it was for, which has version
 /// `version` of a key row now.
-pub fn make_welcome(identity: &Identity, me: Account, version: u32, knock: &Knock, at_ms: u64) -> Welcome {
-    let welcome = WelcomeSigned { from: me, from_version: version, to: knock.knock.from, nonce: knock.knock.nonce, at_ms };
+pub fn make_welcome(
+    identity: &Identity,
+    me: Account,
+    version: u32,
+    knock: &Knock,
+    at_ms: u64,
+) -> Welcome {
+    let welcome = WelcomeSigned {
+        from: me,
+        from_version: version,
+        to: knock.knock.from,
+        nonce: knock.knock.nonce,
+        at_ms,
+    };
     let sig = identity.sign_digest(&welcome_digest(&welcome));
     Welcome { welcome, sig }
 }
 
 /// Whether `welcome` answers `knock` (this account's own): from the account
 /// knocked at, signed by `sender`, its key row at the version it names.
-pub fn verify_welcome(welcome: &Welcome, knock: &KnockSigned, sender: &PinnedKey, now_ms: u64) -> Result<(), ClearError> {
+pub fn verify_welcome(
+    welcome: &Welcome,
+    knock: &KnockSigned,
+    sender: &PinnedKey,
+    now_ms: u64,
+) -> Result<(), ClearError> {
     let said = &welcome.welcome;
     if said.from != knock.to || sender.account != said.from {
         return Err(ClearError::WrongSender);
@@ -108,17 +153,39 @@ pub fn verify_welcome(welcome: &Welcome, knock: &KnockSigned, sender: &PinnedKey
 /// Whether a room's name and a line's text are allowed: a name of 3 to 32
 /// bytes, a text of 1 to `MAX_ROOM_TEXT`.
 fn line_allowed(line: &RoomLineSigned) -> bool {
-    (MIN_ROOM_NAME..=MAX_ROOM_NAME).contains(&line.room.len()) && !line.text.is_empty() && line.text.len() <= MAX_ROOM_TEXT
+    (MIN_ROOM_NAME..=MAX_ROOM_NAME).contains(&line.room.len())
+        && !line.text.is_empty()
+        && line.text.len() <= MAX_ROOM_TEXT
 }
 
 fn line_digest(line: &RoomLineSigned) -> Result<[u8; 32], ClearError> {
-    Ok(digest(DOMAIN_ROOM_LINE, &wire::pack(line).map_err(|_| ClearError::Malformed)?))
+    Ok(digest(
+        DOMAIN_ROOM_LINE,
+        &wire::pack(line).map_err(|_| ClearError::Malformed)?,
+    ))
 }
 
 /// A line of the public room `room`, by `author`.
 #[allow(clippy::too_many_arguments)]
-pub fn make_room_line(identity: &Identity, room: &str, id: Id, author: Account, author_version: u32, at_ms: u64, text: &str, reply_to: Option<Id>) -> Result<RoomLine, ClearError> {
-    let line = RoomLineSigned { room: room.to_string(), id, author, author_version, at_ms, text: text.to_string(), reply_to };
+pub fn make_room_line(
+    identity: &Identity,
+    room: &str,
+    id: Id,
+    author: Account,
+    author_version: u32,
+    at_ms: u64,
+    text: &str,
+    reply_to: Option<Id>,
+) -> Result<RoomLine, ClearError> {
+    let line = RoomLineSigned {
+        room: room.to_string(),
+        id,
+        author,
+        author_version,
+        at_ms,
+        text: text.to_string(),
+        reply_to,
+    };
     if !line_allowed(&line) {
         return Err(ClearError::Malformed);
     }

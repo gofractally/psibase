@@ -3,14 +3,14 @@
 
 use crate::actions::{execute, Action};
 use crate::events::{Audience, Event};
-use crate::name::TokenName;
 use crate::ledger::{
-    held_key, mine_key, take_rows, Addr, Ask, Config, IconType, Ledger, LedgerRead, Reply, Row, RowKey, Rows, Slice, Token,
-    Totals,
+    held_key, mine_key, take_rows, Addr, Ask, Config, IconType, Ledger, LedgerRead, Reply, Row,
+    RowKey, Rows, Slice, Token, Totals,
 };
-use std::rc::Rc;
+use crate::name::TokenName;
 use crate::{terms, Account, Amount, Hash, Holder, Result, Tid};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 /// The token service's own account in the model.
 pub const SERVICE: Account = 1;
@@ -183,7 +183,8 @@ impl MemLedger {
     pub fn read(&mut self, asker: Account, token: Tid, addr: &Addr) -> Result<Amount> {
         self.depth = 0;
         self.entered_at = self.writes;
-        self.read_row(asker, token, addr).map(|row| row.map_or(0, |row| row.amount))
+        self.read_row(asker, token, addr)
+            .map(|row| row.map_or(0, |row| row.amount))
     }
 
     /// The same, with the row's terms and orders: `None` is no row.
@@ -210,12 +211,20 @@ impl MemLedger {
 
     /// Every row of a token that is not an own balance.
     pub fn escrows(&self, token: Tid) -> Vec<(Addr, Row)> {
-        self.rows_of(token).into_iter().filter(|(addr, _)| !addr.is_own()).collect()
+        self.rows_of(token)
+            .into_iter()
+            .filter(|(addr, _)| !addr.is_own())
+            .collect()
     }
 
     /// Every row of a token.
     pub fn rows_of(&self, token: Tid) -> Vec<(Addr, Row)> {
-        self.state.rows.iter().filter(|((t, _), _)| *t == token).map(|((_, addr), row)| (*addr, *row)).collect()
+        self.state
+            .rows
+            .iter()
+            .filter(|((t, _), _)| *t == token)
+            .map(|((_, addr), row)| (*addr, *row))
+            .collect()
     }
 
     /// THE INVARIANTS of a token, at every moment. Panics with what broke.
@@ -234,17 +243,33 @@ impl MemLedger {
         // token is not zero, kept in the record with each movement. (A
         // cancelled token's rows are swept with no count kept.)
         if let Some(t) = self.state.tokens.get(&token).filter(|t| t.live()) {
-            let holding = self.rows_of(token).iter().filter(|(addr, row)| addr.is_own() && row.amount > 0).count();
-            assert_eq!(t.stats.holders as usize, holding, "token {token}: the holders counted and the own balances that hold something");
+            let holding = self
+                .rows_of(token)
+                .iter()
+                .filter(|(addr, row)| addr.is_own() && row.amount > 0)
+                .count();
+            assert_eq!(
+                t.stats.holders as usize, holding,
+                "token {token}: the holders counted and the own balances that hold something"
+            );
         }
         let Some(t) = self.state.tokens.get(&token) else {
             // A cancelled token whose record was swept: no funds are left.
-            assert!(!self.state.totals.contains_key(&token), "token {token}: totals without a record");
-            assert!(self.rows_of(token).iter().all(|(_, row)| row.amount == 0), "token {token}: funds without a record");
+            assert!(
+                !self.state.totals.contains_key(&token),
+                "token {token}: totals without a record"
+            );
+            assert!(
+                self.rows_of(token).iter().all(|(_, row)| row.amount == 0),
+                "token {token}: funds without a record"
+            );
             return;
         };
         let totals = self.state.totals[&token];
-        assert!(totals.issued <= t.max_issued && totals.retired <= totals.issued, "token {token}: {t:?} {totals:?}");
+        assert!(
+            totals.issued <= t.max_issued && totals.retired <= totals.issued,
+            "token {token}: {t:?} {totals:?}"
+        );
         // What a token proxies it may proxy; and one that may be proxied
         // keeps its issuer's rights.
         assert!(t.proxies & !t.may_proxy == 0, "token {token}: {t:?}");
@@ -257,20 +282,38 @@ impl MemLedger {
         let mut total: Amount = 0;
         for (addr, row) in self.rows_of(token) {
             total += row.amount;
-            assert!(!row.is_empty(&addr), "token {token}: {addr:?} is stored empty: {row:?}");
+            assert!(
+                !row.is_empty(&addr),
+                "token {token}: {addr:?} is stored empty: {row:?}"
+            );
             // NO ROW HAS THE TERMS 0: that is what lets a transfer's
             // `terms` byte say "nothing stated" with 0.
             assert!(row.terms != 0, "token {token}: {addr:?} has no terms");
             assert!(!addr.is_of_token(), "token {token}: {addr:?} is a row");
-            assert!(row.terms & !terms::OFFERABLE & !terms::REFUSES == 0, "{addr:?}: {row:?}");
+            assert!(
+                row.terms & !terms::OFFERABLE & !terms::REFUSES == 0,
+                "{addr:?}: {row:?}"
+            );
             if addr.is_own() {
-                assert!(row.terms & !terms::ARRIVAL == terms::OWN, "{addr:?}: {row:?}");
-                assert!(row.terms & terms::ARRIVAL != terms::ARRIVAL, "{addr:?} accepts and rejects");
+                assert!(
+                    row.terms & !terms::ARRIVAL == terms::OWN,
+                    "{addr:?}: {row:?}"
+                );
+                assert!(
+                    row.terms & terms::ARRIVAL != terms::ARRIVAL,
+                    "{addr:?} accepts and rejects"
+                );
             } else {
-                assert!(row.terms & terms::REFUSES == 0 && row.terms & terms::DEFAULT != 0, "{addr:?}: {row:?}");
+                assert!(
+                    row.terms & terms::REFUSES == 0 && row.terms & terms::DEFAULT != 0,
+                    "{addr:?}: {row:?}"
+                );
             }
             if addr.is_pending() {
-                assert!(row.terms == terms::WAITING && addr.tag != 0, "{addr:?}: a waiting transfer");
+                assert!(
+                    row.terms == terms::WAITING && addr.tag != 0,
+                    "{addr:?}: a waiting transfer"
+                );
             }
             assert_eq!(
                 self.state.by_trustee.contains(&(token, addr)),
@@ -280,20 +323,40 @@ impl MemLedger {
             );
         }
         for (t, addr) in &self.state.by_trustee {
-            assert!(self.state.rows.contains_key(&(*t, *addr)), "{addr:?} is listed and is no row");
+            assert!(
+                self.state.rows.contains_key(&(*t, *addr)),
+                "{addr:?} is listed and is no row"
+            );
         }
-        assert_eq!(total, totals.issued - totals.retired, "token {token}: supply");
+        assert_eq!(
+            total,
+            totals.issued - totals.retired,
+            "token {token}: supply"
+        );
         if !t.live() {
             // (Being swept: its rows, its issuer's among them, are going.)
             return;
         }
         // The issuer is the account that created the token, and holds it.
-        assert!(self.state.issued.contains(&(t.issuer, token)), "token {token}: not in its issuer's list");
-        assert!(self.state.rows.contains_key(&(token, Addr::own(t.issuer))), "token {token}: its issuer has no balance");
+        assert!(
+            self.state.issued.contains(&(t.issuer, token)),
+            "token {token}: not in its issuer's list"
+        );
+        assert!(
+            self.state.rows.contains_key(&(token, Addr::own(t.issuer))),
+            "token {token}: its issuer has no balance"
+        );
         // The issuer of a token that sees all is given every holder.
         if t.flags & crate::token_flag::ISSUER_SEES_ALL != 0 {
-            for (addr, _) in self.rows_of(token).into_iter().filter(|(addr, _)| addr.is_own()) {
-                assert!(self.state.accepted.contains(&(token, addr.trustee)), "token {token}: {addr:?} is not listed");
+            for (addr, _) in self
+                .rows_of(token)
+                .into_iter()
+                .filter(|(addr, _)| addr.is_own())
+            {
+                assert!(
+                    self.state.accepted.contains(&(token, addr.trustee)),
+                    "token {token}: {addr:?} is not listed"
+                );
             }
         }
     }
@@ -362,7 +425,11 @@ impl Ledger for MemLedger {
         self.state.rows.get(&(token, *addr)).copied()
     }
     fn set_row(&mut self, token: Tid, addr: &Addr, row: Option<&Row>, existed: bool) {
-        assert_eq!(existed, self.state.rows.contains_key(&(token, *addr)), "{addr:?}: `existed`");
+        assert_eq!(
+            existed,
+            self.state.rows.contains_key(&(token, *addr)),
+            "{addr:?}: `existed`"
+        );
         self.writes += 1;
         match row {
             Some(row) => self.state.rows.insert((token, *addr), *row),
@@ -425,11 +492,18 @@ impl Ledger for MemLedger {
     }
     fn ask(&mut self, issuer: Account, token: Tid, question: &Ask) -> Result<Reply> {
         // THE INVARIANT: the action that asks has written nothing.
-        assert_eq!(self.writes, self.entered_at, "an issuer was asked after its action had written: {question:?}");
+        assert_eq!(
+            self.writes, self.entered_at,
+            "an issuer was asked after its action had written: {question:?}"
+        );
         self.asked.push((issuer, token, question.clone()));
         let Some(handler) = self.issuer_services.get(&issuer).cloned() else {
             // A plain account: there is no service to call.
-            return Err(if matches!(question, Ask::Accept { .. }) { crate::Error::NotApproved } else { crate::Error::Refused });
+            return Err(if matches!(question, Ask::Accept { .. }) {
+                crate::Error::NotApproved
+            } else {
+                crate::Error::Refused
+            });
         };
         // (The node's call depth: a handler that calls the action it is
         // asked about is asked again, and so on to here.)
@@ -472,8 +546,17 @@ impl Ledger for MemLedger {
     fn emit(&mut self, audience: Audience, event: Event) {
         self.events.push((audience, event));
     }
-    fn prove(&mut self, token: Tid, from: &Addr, to: &Addr, amount: Amount, memo: &str, data: &[u8]) {
-        self.proofs.push((token, *from, *to, amount, memo.into(), data.into()));
+    fn prove(
+        &mut self,
+        token: Tid,
+        from: &Addr,
+        to: &Addr,
+        amount: Amount,
+        memo: &str,
+        data: &[u8],
+    ) {
+        self.proofs
+            .push((token, *from, *to, amount, memo.into(), data.into()));
     }
 }
 
@@ -519,7 +602,9 @@ impl LedgerRead for MemLedger {
             .accepted
             .range((token, 0)..=(token, Account::MAX))
             .map(|key| (key.1, ()))
-            .filter(|(account, _)| core::ops::RangeBounds::contains(&(slice.from, slice.to), account));
+            .filter(|(account, _)| {
+                core::ops::RangeBounds::contains(&(slice.from, slice.to), account)
+            });
         take_rows(stretch, slice.limit, slice.from_end)
     }
 }
@@ -530,7 +615,9 @@ pub mod fuzz {
     use super::{Handler, MemLedger};
     use crate::actions::{Action, SweepItem};
     use crate::ledger::{Addr, Ask, IconType, Reply};
-    use crate::{flag, kind, orders, proxy, terms, token_flag, Account, Amount, Error, Holder, State, Tid};
+    use crate::{
+        flag, kind, orders, proxy, terms, token_flag, Account, Amount, Error, Holder, State, Tid,
+    };
 
     /// AN ISSUER'S SERVICE FOR RANDOM SEQUENCES: what it answers depends
     /// only on the question, so that a sequence is the same every time.
@@ -566,7 +653,9 @@ pub mod fuzz {
             }
             Ask::Accept { account } if account % 2 == 0 => Ok(Reply::Continue),
             Ask::Accept { .. } => Err(Error::NotApproved),
-            Ask::SetOrder { on: true, .. } | Ask::SetOffer { terms: Some(_), .. } => Ok(Reply::Continue),
+            Ask::SetOrder { on: true, .. } | Ask::SetOffer { terms: Some(_), .. } => {
+                Ok(Reply::Continue)
+            }
             Ask::SetOrder { .. } | Ask::SetOffer { .. } => Ok(Reply::Handled(0)),
             Ask::Read { addr, .. } if addr.is_own() => Ok(Reply::Continue),
             Ask::Read { .. } => Ok(Reply::Handled(42)),
@@ -670,12 +759,26 @@ pub mod fuzz {
             4 => Addr::escrow(c.exchange, a, TRADING),
             5 => Addr::escrow(c.vserver, a, FUEL),
             6 => Addr::escrow(a, account(r, c), SAVINGS),
-            7 => Addr::tagged(a, account(r, c), r.pick(&[TRADING, SAVINGS, kind::PENDING]), 7),
+            7 => Addr::tagged(
+                a,
+                account(r, c),
+                r.pick(&[TRADING, SAVINGS, kind::PENDING]),
+                7,
+            ),
             8 => {
                 let other = account(r, c);
-                r.pick(&[Addr::escrow(a, other, kind::NONE), Addr::unissued(a), Addr::retired(a)])
+                r.pick(&[
+                    Addr::escrow(a, other, kind::NONE),
+                    Addr::unissued(a),
+                    Addr::retired(a),
+                ])
             }
-            _ => Addr { trustee: a, beneficiary: account(r, c), kind: r.below(20) as u8, tag: r.below(3) as u128 },
+            _ => Addr {
+                trustee: a,
+                beneficiary: account(r, c),
+                kind: r.below(20) as u8,
+                tag: r.below(3) as u128,
+            },
         }
     }
 
@@ -698,11 +801,25 @@ pub mod fuzz {
                     4 => (r.below(32) as u8, r.below(20) as u8),
                     _ => (0, 0),
                 };
-                Action::Create { precision: r.below(20) as u8, max_issued: 1_000_000, flags, may_proxy }
+                Action::Create {
+                    precision: r.below(20) as u8,
+                    max_issued: 1_000_000,
+                    flags,
+                    may_proxy,
+                }
             }
-            25 => Action::SetProxies { token, proxies: r.below(17) as u8 },
-            26 if r.below(4) == 0 => Action::GiveUpProxy { token, bits: r.below(17) as u8 },
-            26 => Action::SetProxies { token, proxies: r.pick(&[proxy::TRANSFER, proxy::ALL, proxy::ACCEPT | proxy::READ, 0]) },
+            25 => Action::SetProxies {
+                token,
+                proxies: r.below(17) as u8,
+            },
+            26 if r.below(4) == 0 => Action::GiveUpProxy {
+                token,
+                bits: r.below(17) as u8,
+            },
+            26 => Action::SetProxies {
+                token,
+                proxies: r.pick(&[proxy::TRANSFER, proxy::ALL, proxy::ACCEPT | proxy::READ, 0]),
+            },
             27 => Action::BaseTransfer {
                 token,
                 from: address(r, c),
@@ -713,10 +830,17 @@ pub mod fuzz {
                 flags: flags(r),
                 terms: 0,
             },
-            28 if r.below(2) == 0 => {
-                Action::BaseSetOrder { token, addr: address(r, c), on: r.below(2) == 0, terms: None }
-            }
-            28 => Action::BaseSetOffer { token, kind: r.pick(&[TRADING, SAVINGS, kind::PENDING]), terms: Some(EXCHANGE_TERMS) },
+            28 if r.below(2) == 0 => Action::BaseSetOrder {
+                token,
+                addr: address(r, c),
+                on: r.below(2) == 0,
+                terms: None,
+            },
+            28 => Action::BaseSetOffer {
+                token,
+                kind: r.pick(&[TRADING, SAVINGS, kind::PENDING]),
+                terms: Some(EXCHANGE_TERMS),
+            },
             29 => Action::IssuerEvent {
                 token,
                 from: address(r, c),
@@ -728,20 +852,40 @@ pub mod fuzz {
             // Rarely: a cancelled token moves no more. 0 days: anyone
             // sweeps at once; 5: only the issuer, for longer than any
             // sequence runs; 31: refused.
-            30 if r.below(6) == 0 => Action::Cancel { token, days: r.pick(&[0, 0, 5, 31]) },
+            30 if r.below(6) == 0 => Action::Cancel {
+                token,
+                days: r.pick(&[0, 0, 5, 31]),
+            },
             30 | 31 => {
-                let mut items: Vec<SweepItem> = (0..r.below(4)).map(|_| SweepItem::Row(address(r, c))).collect();
+                let mut items: Vec<SweepItem> = (0..r.below(4))
+                    .map(|_| SweepItem::Row(address(r, c)))
+                    .collect();
                 match r.below(4) {
                     0 => items.push(SweepItem::Record),
-                    1 => items.push(SweepItem::Offer { trustee: account(r, c), kind: r.pick(&[TRADING, SAVINGS, FUEL]) }),
+                    1 => items.push(SweepItem::Offer {
+                        trustee: account(r, c),
+                        kind: r.pick(&[TRADING, SAVINGS, FUEL]),
+                    }),
                     2 => items.push(SweepItem::Holder(account(r, c))),
                     _ => {}
                 }
                 Action::Sweep { token, items }
             }
-            1 | 2 => Action::Mint { token, amount: amount(r), memo: memo(r) },
-            3 => Action::Burn { token, amount: amount(r), memo: memo(r) },
-            4 => Action::Freeze { token, addr: address(r, c), frozen: r.below(3) != 0 },
+            1 | 2 => Action::Mint {
+                token,
+                amount: amount(r),
+                memo: memo(r),
+            },
+            3 => Action::Burn {
+                token,
+                amount: amount(r),
+                memo: memo(r),
+            },
+            4 => Action::Freeze {
+                token,
+                addr: address(r, c),
+                frozen: r.below(3) != 0,
+            },
             5 => Action::SetOrder {
                 token,
                 addr: address(r, c),
@@ -749,7 +893,10 @@ pub mod fuzz {
                 terms: (r.below(4) == 0).then(|| r.below(128) as u8),
             },
             6 if r.below(2) == 0 => Action::Accept { token },
-            6 => Action::SetState { token, state: r.pick(&[State::Ask, State::Accept, State::Reject]) },
+            6 => Action::SetState {
+                token,
+                state: r.pick(&[State::Ask, State::Accept, State::Reject]),
+            },
             7 => Action::SetOffer {
                 token,
                 kind: r.pick(&[TRADING, SAVINGS, FUEL, kind::PENDING, kind::NONE]),
@@ -760,7 +907,11 @@ pub mod fuzz {
                     _ => Some(FUEL_TERMS),
                 },
             },
-            8 => Action::SetTokenConf { token, index: r.below(6) as u8, enabled: r.below(2) == 0 },
+            8 => Action::SetTokenConf {
+                token,
+                index: r.below(6) as u8,
+                enabled: r.below(2) == 0,
+            },
             12 => Action::SetHolder {
                 token,
                 account: account(r, c),
@@ -774,7 +925,11 @@ pub mod fuzz {
             },
             11 if r.below(5) == 0 => Action::SetName {
                 token,
-                name: crate::name::TokenName::parse(r.pick(&["", "open"]), r.pick(&["PSI", "GOLD", "A1"])).unwrap(),
+                name: crate::name::TokenName::parse(
+                    r.pick(&["", "open"]),
+                    r.pick(&["PSI", "GOLD", "A1"]),
+                )
+                .unwrap(),
             },
             10 => Action::RemoveIcon { token },
             11 => {
@@ -782,18 +937,29 @@ pub mod fuzz {
                 if r.below(4) != 0 {
                     sender = c.symbols;
                 }
-                Action::SetSymbol { token, symbol: if r.below(4) == 0 { 0 } else { 500 + r.below(4) } }
+                Action::SetSymbol {
+                    token,
+                    symbol: if r.below(4) == 0 { 0 } else { 500 + r.below(4) },
+                }
             }
             _ => Action::Transfer {
                 token,
-                from: if r.below(3) == 0 { address(r, c) } else { Addr::own(sender) },
+                from: if r.below(3) == 0 {
+                    address(r, c)
+                } else {
+                    Addr::own(sender)
+                },
                 to: address(r, c),
                 amount: amount(r),
                 memo: memo(r),
                 data: data(r, c),
                 flags: flags(r),
                 // Mostly nothing stated.
-                terms: if r.below(8) == 0 { r.pick(&[EXCHANGE_TERMS, FUEL_TERMS, terms::DEFAULT, 0x7f]) } else { 0 },
+                terms: if r.below(8) == 0 {
+                    r.pick(&[EXCHANGE_TERMS, FUEL_TERMS, terms::DEFAULT, 0x7f])
+                } else {
+                    0
+                },
             },
         };
         (sender, action)
@@ -811,7 +977,13 @@ pub mod fuzz {
             .values()
             // (And a cancelled token for as long as it has a record: it
             // is to be swept, down to that.)
-            .filter(|t| !t.live() || l.state.totals.get(&t.id).is_some_and(|totals| totals.issued > totals.retired))
+            .filter(|t| {
+                !t.live()
+                    || l.state
+                        .totals
+                        .get(&t.id)
+                        .is_some_and(|totals| totals.issued > totals.retired)
+            })
             .map(|t| t.id)
             .collect();
         if tokens.is_empty() {
@@ -825,16 +997,26 @@ pub mod fuzz {
         // and now and then its record (refused while funds are left).
         if !record.live() {
             let rows = l.rows_of(token);
-            let mut items: Vec<SweepItem> =
-                (0..1 + r.below(3)).filter(|_| !rows.is_empty()).map(|_| SweepItem::Row(r.pick(&rows).0)).collect();
+            let mut items: Vec<SweepItem> = (0..1 + r.below(3))
+                .filter(|_| !rows.is_empty())
+                .map(|_| SweepItem::Row(r.pick(&rows).0))
+                .collect();
             items.dedup();
             if r.below(3) == 0 {
                 items.push(SweepItem::Record);
             }
-            let sender = if r.below(2) == 0 { issuer } else { r.pick(&c.users) };
+            let sender = if r.below(2) == 0 {
+                issuer
+            } else {
+                r.pick(&c.users)
+            };
             return Some((sender, Action::Sweep { token, items }));
         }
-        let escrows: Vec<_> = l.escrows(token).into_iter().filter(|(_, row)| row.amount > 0).collect();
+        let escrows: Vec<_> = l
+            .escrows(token)
+            .into_iter()
+            .filter(|(_, row)| row.amount > 0)
+            .collect();
         let transfer = |from: Addr, to: Addr, amount: Amount, flags: u8| Action::Transfer {
             token,
             from,
@@ -854,11 +1036,24 @@ pub mod fuzz {
             // proxied.)
             12 if record.proxies & proxy::SET_UP != 0 && r.below(2) == 0 => {
                 let action = if r.below(2) == 0 {
-                    let on = l.state.rows.get(&(token, Addr::own(issuer))).is_some_and(|row| row.orders & orders::PROVES == 0);
-                    Action::BaseSetOrder { token, addr: Addr::own(issuer), on, terms: None }
+                    let on = l
+                        .state
+                        .rows
+                        .get(&(token, Addr::own(issuer)))
+                        .is_some_and(|row| row.orders & orders::PROVES == 0);
+                    Action::BaseSetOrder {
+                        token,
+                        addr: Addr::own(issuer),
+                        on,
+                        terms: None,
+                    }
                 } else {
                     let offered = l.state.offers.contains_key(&(issuer, token, SAVINGS));
-                    Action::BaseSetOffer { token, kind: SAVINGS, terms: (!offered).then_some(terms::DEFAULT) }
+                    Action::BaseSetOffer {
+                        token,
+                        kind: SAVINGS,
+                        terms: (!offered).then_some(terms::DEFAULT),
+                    }
                 };
                 return Some((issuer, action));
             }
@@ -868,7 +1063,11 @@ pub mod fuzz {
             }
             13 if record.proxies & proxy::TRANSFER == 0 => 6,
             13 => {
-                let rows: Vec<_> = l.rows_of(token).into_iter().filter(|(_, row)| row.amount > 0).collect();
+                let rows: Vec<_> = l
+                    .rows_of(token)
+                    .into_iter()
+                    .filter(|(_, row)| row.amount > 0)
+                    .collect();
                 let (from, row) = r.pick(&rows);
                 let to = Addr::own(issuer);
                 let amount = 1 + r.below(row.amount);
@@ -876,9 +1075,25 @@ pub mod fuzz {
                 return Some((
                     issuer,
                     if r.below(4) == 0 || from == to {
-                        Action::IssuerEvent { token, from, to: Addr::own(r.pick(&c.users)), amount, memo, data }
+                        Action::IssuerEvent {
+                            token,
+                            from,
+                            to: Addr::own(r.pick(&c.users)),
+                            amount,
+                            memo,
+                            data,
+                        }
                     } else {
-                        Action::BaseTransfer { token, from, to, amount, memo, data, flags: 0, terms: 0 }
+                        Action::BaseTransfer {
+                            token,
+                            from,
+                            to,
+                            amount,
+                            memo,
+                            data,
+                            flags: 0,
+                            terms: 0,
+                        }
                     },
                 ));
             }
@@ -903,7 +1118,19 @@ pub mod fuzz {
                     _ => Addr::own(sender),
                 };
                 let flags = r.pick(&[0, 0, 0, flag::PROVE]);
-                Some((sender, transfer(from, to, if whole { row.amount } else { 1 + r.below(row.amount) }, flags)))
+                Some((
+                    sender,
+                    transfer(
+                        from,
+                        to,
+                        if whole {
+                            row.amount
+                        } else {
+                            1 + r.below(row.amount)
+                        },
+                        flags,
+                    ),
+                ))
             }
             // Out of a balance.
             4..=8 => {
@@ -917,7 +1144,8 @@ pub mod fuzz {
                     return None;
                 }
                 let (sender, have) = r.pick(&holders);
-                let others: Vec<Account> = c.users.iter().copied().filter(|u| *u != sender).collect();
+                let others: Vec<Account> =
+                    c.users.iter().copied().filter(|u| *u != sender).collect();
                 let to = match r.below(9) {
                     0 => Addr::escrow(c.exchange, sender, TRADING),
                     1 => Addr::escrow(c.vserver, r.pick(&c.users), FUEL),
@@ -925,8 +1153,20 @@ pub mod fuzz {
                     3 => Addr::retired(issuer),
                     _ => Addr::own(r.pick(&others)),
                 };
-                let flags = r.pick(&[0, 0, 0, 0, flag::WAIT, flag::PROVE, flag::WAIT | flag::PROVE]);
-                let flags = if to.is_own() { flags } else { flags & !flag::WAIT };
+                let flags = r.pick(&[
+                    0,
+                    0,
+                    0,
+                    0,
+                    flag::WAIT,
+                    flag::PROVE,
+                    flag::WAIT | flag::PROVE,
+                ]);
+                let flags = if to.is_own() {
+                    flags
+                } else {
+                    flags & !flag::WAIT
+                };
                 let mut action = transfer(Addr::own(sender), to, 1 + r.below(have.min(50)), flags);
                 if let (Action::Transfer { data, .. }, 0) = (&mut action, r.below(4)) {
                     *data = c.data.to_vec();
@@ -946,7 +1186,11 @@ pub mod fuzz {
             // something (what recall was), to retired or to somebody.
             9 => {
                 let (from, row) = r.pick(&escrows);
-                let to = if r.below(2) == 0 { Addr::retired(issuer) } else { Addr::own(from.trustee) };
+                let to = if r.below(2) == 0 {
+                    Addr::retired(issuer)
+                } else {
+                    Addr::own(from.trustee)
+                };
                 Some((issuer, transfer(from, to, 1 + r.below(row.amount), 0)))
             }
             // The issuer freezes or unfreezes a row there is.
@@ -955,7 +1199,14 @@ pub mod fuzz {
                 let (addr, row) = r.pick(&rows);
                 // Mostly unfreezes, so that the sequence keeps moving.
                 let frozen = row.orders & orders::FROZEN == 0 && r.below(4) == 0;
-                Some((issuer, Action::Freeze { token, addr, frozen }))
+                Some((
+                    issuer,
+                    Action::Freeze {
+                        token,
+                        addr,
+                        frozen,
+                    },
+                ))
             }
             // A party sets a standing order on a row it is a party of, or
             // withdraws one it has.
@@ -965,9 +1216,21 @@ pub mod fuzz {
                     return None;
                 }
                 let (addr, row) = r.pick(&rows);
-                let sender = if r.below(2) == 0 { addr.trustee } else { addr.beneficiary };
+                let sender = if r.below(2) == 0 {
+                    addr.trustee
+                } else {
+                    addr.beneficiary
+                };
                 let has = row.orders & orders::PROVES != 0;
-                Some((sender, Action::SetOrder { token, addr, on: !has || r.below(3) == 0, terms: None }))
+                Some((
+                    sender,
+                    Action::SetOrder {
+                        token,
+                        addr,
+                        on: !has || r.below(3) == 0,
+                        terms: None,
+                    },
+                ))
             }
         }
     }

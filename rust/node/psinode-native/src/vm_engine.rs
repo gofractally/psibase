@@ -136,7 +136,8 @@ pub struct WasmCache {
 }
 
 /// The failure of a run on a thread that does not load modules.
-pub const MODULE_ELSEWHERE: &str = "the service's module is not loaded yet: it is loaded on another thread";
+pub const MODULE_ELSEWHERE: &str =
+    "the service's module is not loaded yet: it is loaded on another thread";
 
 const _: fn() = || {
     fn send_sync<T: Send + Sync>() {}
@@ -146,7 +147,9 @@ const _: fn() = || {
 
 /// The modules any thread of this process has loaded.
 /// `metered`: of the engines that count fuel, whose code is not the others'.
-fn loaded(metered: bool) -> std::sync::MutexGuard<'static, std::collections::HashMap<CodeKey, Compiled>> {
+fn loaded(
+    metered: bool,
+) -> std::sync::MutexGuard<'static, std::collections::HashMap<CodeKey, Compiled>> {
     static LOADED: [OnceLock<std::sync::Mutex<std::collections::HashMap<CodeKey, Compiled>>>; 2] =
         [OnceLock::new(), OnceLock::new()];
     LOADED[usize::from(metered)]

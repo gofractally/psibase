@@ -93,7 +93,11 @@ fn main() {
                 "Snapshot of block {} written: {} bytes{}, {} signatures",
                 made.head.header.blockNum,
                 made.bytes,
-                if options.gzip { " before compression" } else { "" },
+                if options.gzip {
+                    " before compression"
+                } else {
+                    ""
+                },
                 made.signatures
             );
         }

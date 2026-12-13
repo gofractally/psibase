@@ -421,8 +421,17 @@ fn serde_reads_and_writes_psio_s_text() {
         serde_json::to_string(&account("alice")).unwrap(),
         r#""alice""#
     );
-    assert_eq!(serde_json::to_string(&account("alice")).unwrap(), psio::to_ijson(&account("alice")));
+    assert_eq!(
+        serde_json::to_string(&account("alice")).unwrap(),
+        psio::to_ijson(&account("alice"))
+    );
     // A method number that compresses is written lower case; every spelling is read.
-    assert_eq!(serde_json::to_string(&method("setCode")).unwrap(), r#""setcode""#);
-    assert_eq!(serde_json::from_str::<MethodNumber>(r#""setCode""#).unwrap(), method("setCode"));
+    assert_eq!(
+        serde_json::to_string(&method("setCode")).unwrap(),
+        r#""setcode""#
+    );
+    assert_eq!(
+        serde_json::from_str::<MethodNumber>(r#""setCode""#).unwrap(),
+        method("setCode")
+    );
 }

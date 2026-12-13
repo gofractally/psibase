@@ -95,7 +95,12 @@ pub mod limits {
     /// Whether these four bytes then a digest can be a content id of Files:
     /// version 1, codec raw (0x55) or dag-pb (0x70), sha2-256, 32 bytes.
     pub fn a_picture(picture: &[u8]) -> bool {
-        picture.is_empty() || (picture.len() == PICTURE_LEN && picture[0] == 1 && (picture[1] == 0x55 || picture[1] == 0x70) && picture[2] == 0x12 && picture[3] == 0x20)
+        picture.is_empty()
+            || (picture.len() == PICTURE_LEN
+                && picture[0] == 1
+                && (picture[1] == 0x55 || picture[1] == 0x70)
+                && picture[2] == 0x12
+                && picture[3] == 0x20)
     }
 
     /// Text of one line: no control character.
@@ -289,7 +294,10 @@ pub mod events {
         /// nothing.
         pub fn pack(&self, to: &[Account]) -> Option<Vec<u8>> {
             let audience = match self {
-                Event::KeysChanged(_) | Event::RoomChanged(_) | Event::RoomMember(_) | Event::RoomBan(_) => Audience::Public,
+                Event::KeysChanged(_)
+                | Event::RoomChanged(_)
+                | Event::RoomMember(_)
+                | Event::RoomBan(_) => Audience::Public,
                 Event::Acked(e) => Audience::of(&[e.account]),
                 Event::RoomMembership(e) => Audience::of(&[e.account]),
                 Event::Mail(_) | Event::Signal(_) => Audience::of(to),
@@ -321,15 +329,49 @@ mod tests {
     #[test]
     fn the_largest_of_each_event_fits_an_event_and_reads_back() {
         let key = vec![2u8; KEY_LEN];
-        assert_eq!(round(Event::KeysChanged(KeysChanged { account: 5, version: u32::MAX, enc_key: key.clone(), sign_key: key }), &[]), Audience::Public);
+        assert_eq!(
+            round(
+                Event::KeysChanged(KeysChanged {
+                    account: 5,
+                    version: u32::MAX,
+                    enc_key: key.clone(),
+                    sign_key: key
+                }),
+                &[]
+            ),
+            Audience::Public
+        );
         let to: Vec<u64> = (1..=MAX_RECIPIENTS as u64).collect();
-        let mail = Mail { id: u64::MAX, from: 7, sent: 1, expires: 2, size: EVENT_INLINE_BODY as u32, body: vec![9; EVENT_INLINE_BODY] };
+        let mail = Mail {
+            id: u64::MAX,
+            from: 7,
+            sent: 1,
+            expires: 2,
+            size: EVENT_INLINE_BODY as u32,
+            body: vec![9; EVENT_INLINE_BODY],
+        };
         assert_eq!(round(Event::Mail(mail), &to), Audience::Accounts(to));
-        let acked = Acked { account: 7, ids: (0..MAX_ACK as u64).collect() };
-        assert_eq!(round(Event::Acked(acked), &[1, 2, 3]), Audience::Accounts(vec![7]), "to its account alone, whatever was given");
+        let acked = Acked {
+            account: 7,
+            ids: (0..MAX_ACK as u64).collect(),
+        };
+        assert_eq!(
+            round(Event::Acked(acked), &[1, 2, 3]),
+            Audience::Accounts(vec![7]),
+            "to its account alone, whatever was given"
+        );
         let readers: Vec<u64> = (1..=MAX_SIGNAL_READERS as u64).collect();
         assert!(readers.len() <= MAX_READERS);
-        assert_eq!(round(Event::Signal(Signal { from: 7, data: vec![1; MAX_SIGNAL] }), &readers), Audience::Accounts(readers));
+        assert_eq!(
+            round(
+                Event::Signal(Signal {
+                    from: 7,
+                    data: vec![1; MAX_SIGNAL]
+                }),
+                &readers
+            ),
+            Audience::Accounts(readers)
+        );
     }
 
     #[test]
@@ -351,31 +393,121 @@ mod tests {
         };
         let size = Event::RoomChanged(largest.clone()).data().len();
         println!("ROOM-CHANGED-BYTES {size} of {MAX_EVENT_DATA}");
-        assert!(size <= 512, "{size} bytes: a quarter of what an event may carry");
+        assert!(
+            size <= 512,
+            "{size} bytes: a quarter of what an event may carry"
+        );
         assert!(MAX_EVENT_DATA >= 4 * 512);
         // Whatever readers are given, a room's row, members and bans go to everybody.
-        assert_eq!(round(Event::RoomChanged(largest), &[1, 2]), Audience::Public);
+        assert_eq!(
+            round(Event::RoomChanged(largest), &[1, 2]),
+            Audience::Public
+        );
         let longest = "n".repeat(ROOM_NAME_MAX);
-        assert_eq!(round(Event::RoomChanged(RoomChanged { name: longest.clone(), ..Default::default() }), &[]), Audience::Public);
-        let joined = Event::RoomMember(RoomMember { name: longest.clone(), account: 7, joined: true, members: u32::MAX });
-        assert!(joined.data().len() <= 64, "{} bytes: the event of every join is small", joined.data().len());
+        assert_eq!(
+            round(
+                Event::RoomChanged(RoomChanged {
+                    name: longest.clone(),
+                    ..Default::default()
+                }),
+                &[]
+            ),
+            Audience::Public
+        );
+        let joined = Event::RoomMember(RoomMember {
+            name: longest.clone(),
+            account: 7,
+            joined: true,
+            members: u32::MAX,
+        });
+        assert!(
+            joined.data().len() <= 64,
+            "{} bytes: the event of every join is small",
+            joined.data().len()
+        );
         assert_eq!(round(joined, &[1]), Audience::Public);
-        assert_eq!(round(Event::RoomBan(RoomBan { name: longest.clone(), account: 7, banned: true, members: 3, bans: MAX_BANS }), &[1]), Audience::Public);
+        assert_eq!(
+            round(
+                Event::RoomBan(RoomBan {
+                    name: longest.clone(),
+                    account: 7,
+                    banned: true,
+                    members: 3,
+                    bans: MAX_BANS
+                }),
+                &[1]
+            ),
+            Audience::Public
+        );
         // An account's own list of rooms: to it alone, whatever was given.
-        assert_eq!(round(Event::RoomMembership(RoomMembership { name: longest.clone(), account: 7, joined: true }), &[1, 2, 3]), Audience::Accounts(vec![7]));
-        assert_eq!(round(Event::RoomMembership(RoomMembership { name: longest, account: 7, joined: false }), &[]), Audience::Accounts(vec![7]));
+        assert_eq!(
+            round(
+                Event::RoomMembership(RoomMembership {
+                    name: longest.clone(),
+                    account: 7,
+                    joined: true
+                }),
+                &[1, 2, 3]
+            ),
+            Audience::Accounts(vec![7])
+        );
+        assert_eq!(
+            round(
+                Event::RoomMembership(RoomMembership {
+                    name: longest,
+                    account: 7,
+                    joined: false
+                }),
+                &[]
+            ),
+            Audience::Accounts(vec![7])
+        );
     }
 
     #[test]
     fn a_room_name_is_3_to_32_small_letters_digits_and_hyphens_that_begin_with_a_letter() {
         let longest = "abcdefghijklmnopqrstuvwxyz-01234";
         assert_eq!((longest.len(), ROOM_NAME_MAX, ROOM_NAME_MIN), (32, 32, 3));
-        for good in ["abc", "a-b", "a1b", "a12", "psibase-developers", "the-long-name-of-a-room", "x-1-y-2", "everyone", longest] {
+        for good in [
+            "abc",
+            "a-b",
+            "a1b",
+            "a12",
+            "psibase-developers",
+            "the-long-name-of-a-room",
+            "x-1-y-2",
+            "everyone",
+            longest,
+        ] {
             assert!(a_room_name(good), "{good}");
         }
         let too_long = format!("{longest}a");
         for bad in [
-            "", "a", "ab", too_long.as_str(), "1ab", "-ab", "9lives", "ab-", "abc-", "a--b", "a---b", "Abc", "aBc", "ABC", "a_b", "a.b", "a b", " abc", "abc ", "a:b", "a/b", "caf\u{e9}", "abc\0", "a\0c", "abc\n",
+            "",
+            "a",
+            "ab",
+            too_long.as_str(),
+            "1ab",
+            "-ab",
+            "9lives",
+            "ab-",
+            "abc-",
+            "a--b",
+            "a---b",
+            "Abc",
+            "aBc",
+            "ABC",
+            "a_b",
+            "a.b",
+            "a b",
+            " abc",
+            "abc ",
+            "a:b",
+            "a/b",
+            "caf\u{e9}",
+            "abc\0",
+            "a\0c",
+            "abc\n",
             "\u{430}\u{431}\u{432}",
         ] {
             assert!(!a_room_name(bad), "{bad:?}");
@@ -385,7 +517,10 @@ mod tests {
         // The order of rooms is the order of their names' bytes: a name sorts before every name it begins.
         let mut names = vec!["music-box", "music", "mus", "musicians", "music2", "art"];
         names.sort();
-        assert_eq!(names, ["art", "mus", "music", "music-box", "music2", "musicians"]);
+        assert_eq!(
+            names,
+            ["art", "mus", "music", "music-box", "music2", "musicians"]
+        );
     }
 
     #[test]
@@ -400,9 +535,19 @@ mod tests {
             bad[at] = byte;
             assert!(!a_picture(&bad), "{at}");
         }
-        assert!(!a_picture(&id[..35]) && !a_picture(&[id.clone(), vec![0]].concat()) && !a_picture(&[1]));
+        assert!(
+            !a_picture(&id[..35])
+                && !a_picture(&[id.clone(), vec![0]].concat())
+                && !a_picture(&[1])
+        );
         assert!(one_line("") && one_line("A room, with words: caf\u{e9} \u{1f600}"));
-        assert!(!one_line("two\nlines") && !one_line("a\ttab") && !one_line("\r") && !one_line("\u{7f}") && !one_line("nul\0"));
+        assert!(
+            !one_line("two\nlines")
+                && !one_line("a\ttab")
+                && !one_line("\r")
+                && !one_line("\u{7f}")
+                && !one_line("nul\0")
+        );
     }
 
     #[test]

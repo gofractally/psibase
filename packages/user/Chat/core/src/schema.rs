@@ -35,8 +35,9 @@
 //! `call-answer`, `summary` -> `have`, `want` -> `fetched`.
 
 use crate::wire::{
-    Ack, Call, CallAnswer, CallBind, CallOffer, Fetched, Have, Knock, Message, Part, Proof, RoomLine, Sealed, SignedHello, StateEntries, Summary, Typing, Want, Welcome, WireError, MAX_FRAME,
-    MAX_PART_BYTES, MAX_ROOM_NAME, MAX_ROOM_TEXT, MAX_SDP, MAX_SEALED,
+    Ack, Call, CallAnswer, CallBind, CallOffer, Fetched, Have, Knock, Message, Part, Proof,
+    RoomLine, Sealed, SignedHello, StateEntries, Summary, Typing, Want, Welcome, WireError,
+    MAX_FRAME, MAX_PART_BYTES, MAX_ROOM_NAME, MAX_ROOM_TEXT, MAX_SDP, MAX_SEALED,
 };
 pub use psibase_client_plugin::message::{MessageError, MessageSchema, Messages};
 
@@ -174,7 +175,9 @@ pub fn open(carrier: Carrier, bytes: &[u8]) -> Result<(ChatWire, Option<u64>), R
         return Err(Refused::WrongCarrier(message.name()));
     }
     if id.is_some() && carrier.stores() {
-        return Err(Refused::Message(MessageError::NotACall(message.name().to_string())));
+        return Err(Refused::Message(MessageError::NotACall(
+            message.name().to_string(),
+        )));
     }
     Ok((message, id))
 }

@@ -94,13 +94,16 @@ fn place<T: Sealed>(identity: &Identity, own: &[u8]) -> Vec<u8> {
 }
 
 fn broken(table: &str) -> Error {
-    Error::new(format!("the store on this device: a row of {table} cannot be written"))
+    Error::new(format!(
+        "the store on this device: a row of {table} cannot be written"
+    ))
 }
 
 fn sealed<T: Sealed>(identity: &Identity, own: &[u8], plain: &[u8]) -> Result<T> {
     let key = place::<T>(identity, own);
     let nonce = rand::bytes::<12>()?;
-    let value = seal_row(identity.store_key(), T::NAME, &key, plain, &nonce).map_err(|_| broken(T::NAME))?;
+    let value = seal_row(identity.store_key(), T::NAME, &key, plain, &nonce)
+        .map_err(|_| broken(T::NAME))?;
     Ok(T::make(key, value))
 }
 
@@ -108,13 +111,24 @@ fn sealed<T: Sealed>(identity: &Identity, own: &[u8], plain: &[u8]) -> Result<T>
 /// that does not open (changed on the device) is a failure, not an absence.
 pub async fn get<T: Sealed>(identity: &Identity, own: &[u8]) -> Result<Option<Vec<u8>>> {
     let key = place::<T>(identity, own);
-    let Some(row) = Table::<T>::new().get(&key).await? else { return Ok(None) };
+    let Some(row) = Table::<T>::new().get(&key).await? else {
+        return Ok(None);
+    };
     let (_, value) = row.parts();
-    open_row(identity.store_key(), T::NAME, &key, &value).map(Some).map_err(|_| Error::new(format!("the store on this device: a row of {} does not open", T::NAME)))
+    open_row(identity.store_key(), T::NAME, &key, &value)
+        .map(Some)
+        .map_err(|_| {
+            Error::new(format!(
+                "the store on this device: a row of {} does not open",
+                T::NAME
+            ))
+        })
 }
 
 pub async fn put<T: Sealed>(identity: &Identity, own: &[u8], plain: &[u8]) -> Result<()> {
-    Table::<T>::new().put(&sealed::<T>(identity, own, plain)?).await
+    Table::<T>::new()
+        .put(&sealed::<T>(identity, own, plain)?)
+        .await
 }
 
 pub async fn erase<T: Sealed>(identity: &Identity, own: &[u8]) -> Result<()> {
@@ -146,8 +160,11 @@ pub fn pack<T: psio::pssz::PsszPack<psio::Pssz>>(row: &T) -> Vec<u8> {
     psio::to_pssz(row)
 }
 
-pub fn unpack<T: psio::pssz::PsszUnpack<psio::Pssz> + psio::pssz::PsszPack<psio::Pssz>>(bytes: &[u8]) -> Result<T> {
-    psio::from_pssz::<T>(bytes).map_err(|_| Error::new("the store on this device: a row is not what was written"))
+pub fn unpack<T: psio::pssz::PsszUnpack<psio::Pssz> + psio::pssz::PsszPack<psio::Pssz>>(
+    bytes: &[u8],
+) -> Result<T> {
+    psio::from_pssz::<T>(bytes)
+        .map_err(|_| Error::new("the store on this device: a row is not what was written"))
 }
 
 // --------------------------------------------------------- the rows, plain

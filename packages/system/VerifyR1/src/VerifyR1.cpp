@@ -126,11 +126,15 @@ namespace
        0x57, 0x6b, 0x31, 0x5e, 0xce, 0xcb, 0xb6, 0x40, 0x68, 0x37, 0xbf, 0x51, 0xf5};
 }  // namespace
 
-extern "C" void called(AccountNumber thisService, AccountNumber sender)
+extern "C" void called(AccountNumber sender,
+                       AccountNumber thisService,
+                       MethodNumber  method,
+                       const char*   args,
+                       std::uint32_t argsLen)
 {
-   auto act = getCurrentAction();
-   check(act.method == MethodNumber{"verifySys"}, "Unknown action");
-   auto data = psio::from_pssz<VerifyArgs>(act.rawData);
+   psibase::EntryArguments given{args, argsLen};
+   check(method == MethodNumber{"verifySys"}, "Unknown action");
+   auto data = psio::from_pssz<VerifyArgs>(given.bytes());
 
    Bytes key{reinterpret_cast<const std::uint8_t*>(data.claim.rawData.data()),
              data.claim.rawData.size()};

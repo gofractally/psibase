@@ -68,7 +68,10 @@ fn queue_key(expires: i64, block: u32, event: u32) -> Vec<u8> {
 
 fn numbers(tail: &[u8]) -> (u32, u32) {
     let n = tail.len();
-    (u32::from_be_bytes(tail[n - 8..n - 4].try_into().unwrap()), u32::from_be_bytes(tail[n - 4..].try_into().unwrap()))
+    (
+        u32::from_be_bytes(tail[n - 8..n - 4].try_into().unwrap()),
+        u32::from_be_bytes(tail[n - 4..].try_into().unwrap()),
+    )
 }
 
 #[derive(psio::PsszPack, psio::PsszUnpack)]
@@ -105,10 +108,19 @@ pub enum Found {
 /// time plus the days its sender stated: both come from the block, so
 /// every index holds the same events at the same block. Returns what was
 /// dropped.
-pub fn insert<S: Store>(store: &mut S, now: i64, block: u32, event: u32, leaf: &Leaf, expires: i64) -> Vec<(u32, u32)> {
+pub fn insert<S: Store>(
+    store: &mut S,
+    now: i64,
+    block: u32,
+    event: u32,
+    leaf: &Leaf,
+    expires: i64,
+) -> Vec<(u32, u32)> {
     let mut dropped = Vec::new();
     for _ in 0..DROPS_PER_INSERT {
-        let Some((key, value)) = store.first_from(&[QUEUE], &[QUEUE]) else { break };
+        let Some((key, value)) = store.first_from(&[QUEUE], &[QUEUE]) else {
+            break;
+        };
         let at = (u64::from_be_bytes(key[1..9].try_into().unwrap()) ^ (1 << 63)) as i64;
         if at > now {
             break;
@@ -122,28 +134,48 @@ pub fn insert<S: Store>(store: &mut S, now: i64, block: u32, event: u32, leaf: &
         store.remove(&key);
         dropped.push((b, e));
     }
-    let kept = Kept { expires, emitter: leaf.emitter, key: leaf.key.clone(), value: leaf.value.clone() };
+    let kept = Kept {
+        expires,
+        emitter: leaf.emitter,
+        key: leaf.key.clone(),
+        value: leaf.value.clone(),
+    };
     store.put(&event_key(block, event), &psio::to_pssz(&kept));
     let mut by_key = by_key_prefix(leaf.emitter, &leaf.key);
     by_key.extend_from_slice(&block.to_be_bytes());
     by_key.extend_from_slice(&event.to_be_bytes());
     store.put(&by_key, &[]);
-    store.put(&queue_key(expires, block, event), &psio::to_pssz(&Queued { emitter: leaf.emitter, key: leaf.key.clone() }));
+    store.put(
+        &queue_key(expires, block, event),
+        &psio::to_pssz(&Queued {
+            emitter: leaf.emitter,
+            key: leaf.key.clone(),
+        }),
+    );
     dropped
 }
 
 /// The event at (block, event), as of `now`.
 pub fn lookup<S: Store>(store: &S, now: i64, block: u32, event: u32) -> Found {
-    match store.get(&event_key(block, event)).map(|bytes| psio::from_pssz::<Kept>(&bytes).unwrap()) {
+    match store
+        .get(&event_key(block, event))
+        .map(|bytes| psio::from_pssz::<Kept>(&bytes).unwrap())
+    {
         None => Found::Nothing,
         Some(kept) if kept.expires <= now => Found::Expired,
-        Some(kept) => Found::Kept(Leaf { emitter: kept.emitter, key: kept.key, value: kept.value }),
+        Some(kept) => Found::Kept(Leaf {
+            emitter: kept.emitter,
+            key: kept.key,
+            value: kept.value,
+        }),
     }
 }
 
 /// The latest event kept under (emitter, key): its block and event number.
 pub fn latest<S: Store>(store: &S, emitter: AccountNumber, key: &[u8]) -> Option<(u32, u32)> {
-    store.last_under(&by_key_prefix(emitter, key)).map(|(found, _)| numbers(&found))
+    store
+        .last_under(&by_key_prefix(emitter, key))
+        .map(|(found, _)| numbers(&found))
 }
 
 #[cfg(test)]
@@ -165,17 +197,29 @@ mod tests {
             self.0.remove(key);
         }
         fn first_from(&self, key: &[u8], prefix: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
-            self.0.range(key.to_vec()..).next().filter(|(k, _)| k.starts_with(prefix)).map(|(k, v)| (k.clone(), v.clone()))
+            self.0
+                .range(key.to_vec()..)
+                .next()
+                .filter(|(k, _)| k.starts_with(prefix))
+                .map(|(k, v)| (k.clone(), v.clone()))
         }
         fn last_under(&self, prefix: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
-            self.0.iter().rev().find(|(k, _)| k.starts_with(prefix)).map(|(k, v)| (k.clone(), v.clone()))
+            self.0
+                .iter()
+                .rev()
+                .find(|(k, _)| k.starts_with(prefix))
+                .map(|(k, v)| (k.clone(), v.clone()))
         }
     }
 
     const DAY: i64 = 86_400;
 
     fn leaf(key: &[u8]) -> Leaf {
-        Leaf { emitter: account!("alice"), key: key.to_vec(), value: b"v".to_vec() }
+        Leaf {
+            emitter: account!("alice"),
+            key: key.to_vec(),
+            value: b"v".to_vec(),
+        }
     }
 
     fn rows(store: &Mem, table: u8) -> usize {
@@ -189,9 +233,27 @@ mod tests {
             assert!(insert(&mut store, 1000, 7, n, &leaf(&[n as u8]), 1000 + DAY).is_empty());
         }
         // One second before the expiry: still nothing, and all are kept.
-        assert!(insert(&mut store, 1000 + DAY - 1, 8, 0, &leaf(b"x"), 1000 + 2 * DAY).is_empty());
-        assert_eq!((rows(&store, EVENT), rows(&store, BY_KEY), rows(&store, QUEUE)), (6, 6, 6));
-        assert_eq!(lookup(&store, 1000 + DAY - 1, 7, 0), Found::Kept(leaf(&[0])));
+        assert!(insert(
+            &mut store,
+            1000 + DAY - 1,
+            8,
+            0,
+            &leaf(b"x"),
+            1000 + 2 * DAY
+        )
+        .is_empty());
+        assert_eq!(
+            (
+                rows(&store, EVENT),
+                rows(&store, BY_KEY),
+                rows(&store, QUEUE)
+            ),
+            (6, 6, 6)
+        );
+        assert_eq!(
+            lookup(&store, 1000 + DAY - 1, 7, 0),
+            Found::Kept(leaf(&[0]))
+        );
     }
 
     #[test]
@@ -210,18 +272,38 @@ mod tests {
         assert_eq!(lookup(&store, now, 1, 1), Found::Expired);
         assert_eq!(lookup(&store, now, 1, 4), Found::Kept(leaf(b"long")));
 
-        assert_eq!(insert(&mut store, now, 2, 0, &leaf(b"e"), now + DAY), vec![(1, 1), (1, 2)]);
+        assert_eq!(
+            insert(&mut store, now, 2, 0, &leaf(b"e"), now + DAY),
+            vec![(1, 1), (1, 2)]
+        );
         assert_eq!(lookup(&store, now, 1, 1), Found::Nothing);
         assert_eq!(latest(&store, account!("alice"), b"a"), None);
         assert_eq!(latest(&store, account!("alice"), b"c"), Some((1, 0)));
         // Every row of a dropped event is gone, its row in the queue too.
-        assert_eq!((rows(&store, EVENT), rows(&store, BY_KEY), rows(&store, QUEUE)), (4, 4, 4));
+        assert_eq!(
+            (
+                rows(&store, EVENT),
+                rows(&store, BY_KEY),
+                rows(&store, QUEUE)
+            ),
+            (4, 4, 4)
+        );
 
-        assert_eq!(insert(&mut store, now, 2, 1, &leaf(b"f"), now + DAY), vec![(1, 0), (1, 3)]);
+        assert_eq!(
+            insert(&mut store, now, 2, 1, &leaf(b"f"), now + DAY),
+            vec![(1, 0), (1, 3)]
+        );
         // Nothing more is due: what has not expired is never touched.
         assert!(insert(&mut store, now, 2, 2, &leaf(b"g"), now + DAY).is_empty());
         assert_eq!(lookup(&store, now, 1, 4), Found::Kept(leaf(b"long")));
-        assert_eq!((rows(&store, EVENT), rows(&store, BY_KEY), rows(&store, QUEUE)), (4, 4, 4));
+        assert_eq!(
+            (
+                rows(&store, EVENT),
+                rows(&store, BY_KEY),
+                rows(&store, QUEUE)
+            ),
+            (4, 4, 4)
+        );
     }
 
     #[test]

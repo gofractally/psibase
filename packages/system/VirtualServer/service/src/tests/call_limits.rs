@@ -24,10 +24,13 @@ use psibase::{
 use std::collections::BTreeSet;
 
 fn children(atrace: &ActionTrace) -> impl Iterator<Item = &ActionTrace> {
-    atrace.inner_traces.iter().filter_map(|inner| match &inner.inner {
-        InnerTraceEnum::ActionTrace(child) => Some(child),
-        _ => None,
-    })
+    atrace
+        .inner_traces
+        .iter()
+        .filter_map(|inner| match &inner.inner {
+            InnerTraceEnum::ActionTrace(child) => Some(child),
+            _ => None,
+        })
 }
 
 /// How many calls were open at the deepest point, below the action the node
@@ -40,12 +43,29 @@ fn call_depth(trace: &TransactionTrace) -> u32 {
 }
 
 /// The depth at which `service` runs `method`, if it does.
-fn depth_of(trace: &TransactionTrace, service: AccountNumber, method: psibase::MethodNumber) -> Option<u32> {
-    fn find(atrace: &ActionTrace, at: u32, service: AccountNumber, method: psibase::MethodNumber) -> Option<u32> {
-        let own = (atrace.action.service == service && atrace.action.method == method).then_some(at);
-        children(atrace).filter_map(|c| find(c, at + 1, service, method)).max().or(own)
+fn depth_of(
+    trace: &TransactionTrace,
+    service: AccountNumber,
+    method: psibase::MethodNumber,
+) -> Option<u32> {
+    fn find(
+        atrace: &ActionTrace,
+        at: u32,
+        service: AccountNumber,
+        method: psibase::MethodNumber,
+    ) -> Option<u32> {
+        let own =
+            (atrace.action.service == service && atrace.action.method == method).then_some(at);
+        children(atrace)
+            .filter_map(|c| find(c, at + 1, service, method))
+            .max()
+            .or(own)
     }
-    trace.action_traces.iter().filter_map(|a| find(a, 0, service, method)).max()
+    trace
+        .action_traces
+        .iter()
+        .filter_map(|a| find(a, 0, service, method))
+        .max()
 }
 
 /// The distinct services in a trace: those the transaction opened, and those
@@ -79,10 +99,16 @@ fn billing_on(chain: &psibase::Chain, token: psibase::services::token_types::TID
         .bufferCapacity
         .quantity
         .value;
-    send(chain, token, alice, PRODUCER_ACCOUNT, buffer).get().unwrap();
-    buy_fuel(chain, token, PRODUCER_ACCOUNT, PRODUCER_ACCOUNT, buffer).get().unwrap();
+    send(chain, token, alice, PRODUCER_ACCOUNT, buffer)
+        .get()
+        .unwrap();
+    buy_fuel(chain, token, PRODUCER_ACCOUNT, PRODUCER_ACCOUNT, buffer)
+        .get()
+        .unwrap();
     buy_fuel(chain, token, alice, alice, buffer).get().unwrap();
-    send(chain, token, alice, PRODUCER_ACCOUNT, 50_000_0000).get().unwrap();
+    send(chain, token, alice, PRODUCER_ACCOUNT, 50_000_0000)
+        .get()
+        .unwrap();
     chain
         .propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE)
         .enable_billing()
@@ -115,14 +141,18 @@ fn nest(chain: &psibase::Chain, service: AccountNumber, n: u32) -> TransactionTr
 }
 
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
-fn the_producers_set_the_call_limits_with_billing_on(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn the_producers_set_the_call_limits_with_billing_on(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
     let alice = account!("alice");
     let token = initial_setup(&chain)?;
     billing_on(&chain, token);
     chain.finish_block();
 
     let set_depth = |proposer: AccountNumber, depth: u32| {
-        chain.propose::<transact::Wrapper>(proposer, transact::SERVICE).setMaxCallDepth(depth)
+        chain
+            .propose::<transact::Wrapper>(proposer, transact::SERVICE)
+            .setMaxCallDepth(depth)
     };
     let set_services = |proposer: AccountNumber, count: u32| {
         chain
@@ -146,7 +176,9 @@ fn the_producers_set_the_call_limits_with_billing_on(chain: psibase::Chain) -> R
 
     // A producer whose authority is delegated to another account, which
     // proposes for it.
-    auth_delegate::Wrapper::push_from(&chain, PRODUCER_ACCOUNT).setOwner(alice).get()?;
+    auth_delegate::Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
+        .setOwner(alice)
+        .get()?;
     accounts::Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
         .setAuthServ(auth_delegate::SERVICE)
         .get()?;
@@ -173,12 +205,22 @@ fn the_producers_set_the_call_limits_with_billing_on(chain: psibase::Chain) -> R
     // another run mode, which is not counted. (Measured from the node, and
     // held by the floor test below: at a limit of 16 the path runs.)
     assert_eq!(s, 12, "the services in the trace");
-    assert!(k < ConfigRow::CALL_DEPTH_FLOOR, "the floor leaves no margin over {k}");
-    assert!((s as u32) < ConfigRow::SERVICES_PER_TRANSACTION_FLOOR, "the floor leaves no margin over {s}");
+    assert!(
+        k < ConfigRow::CALL_DEPTH_FLOOR,
+        "the floor leaves no margin over {k}"
+    );
+    assert!(
+        (s as u32) < ConfigRow::SERVICES_PER_TRANSACTION_FLOOR,
+        "the floor leaves no margin over {s}"
+    );
 
     // Below the floors: refused, by the service with the number.
     let low = set_depth(alice, ConfigRow::CALL_DEPTH_FLOOR - 1);
-    assert!(low.trace.error_text().unwrap_or_default().contains("maxCallDepth must be at least"));
+    assert!(low
+        .trace
+        .error_text()
+        .unwrap_or_default()
+        .contains("maxCallDepth must be at least"));
     let low = set_services(alice, ConfigRow::SERVICES_PER_TRANSACTION_FLOOR - 1);
     assert!(low
         .trace
@@ -215,12 +257,17 @@ fn the_producers_set_the_call_limits_with_billing_on(chain: psibase::Chain) -> R
 fn a_write_costs_no_call_depth(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let token = initial_setup(&chain)?;
     let data = std::env::var("PSIBASE_DATADIR").expect("PSIBASE_DATADIR");
-    let code = std::fs::read(format!("{data}/../../Nest.wasm")).expect("Nest.wasm, built with the tree's tests");
+    let code = std::fs::read(format!("{data}/../../Nest.wasm"))
+        .expect("Nest.wasm, built with the tree's tests");
     // The service under seven names: one to find the depth with, and one
     // for each first write.
     let fresh = [
-        account!("nestb"), account!("nestc"), account!("nestd"),
-        account!("neste"), account!("nestf"), account!("nestg"),
+        account!("nestb"),
+        account!("nestc"),
+        account!("nestd"),
+        account!("neste"),
+        account!("nestf"),
+        account!("nestg"),
     ];
     chain.deploy_service(NEST, &code)?;
     for name in fresh {
@@ -236,7 +283,10 @@ fn a_write_costs_no_call_depth(chain: psibase::Chain) -> Result<(), psibase::Err
             match trace.error_text() {
                 None => most += 1,
                 Some(e) => {
-                    assert!(e.contains("call depth exceeded: at most 14 nested calls"), "{e}");
+                    assert!(
+                        e.contains("call depth exceeded: at most 14 nested calls"),
+                        "{e}"
+                    );
                     return most;
                 }
             }
@@ -250,7 +300,10 @@ fn a_write_costs_no_call_depth(chain: psibase::Chain) -> Result<(), psibase::Err
         let trace = nest(chain, service, n);
         let error = trace.error_text();
         if let Some(e) = &error {
-            assert!(e.contains("call depth exceeded: at most 14 nested calls"), "{e}");
+            assert!(
+                e.contains("call depth exceeded: at most 14 nested calls"),
+                "{e}"
+            );
         }
         fn deepest_path(a: &ActionTrace, path: &mut Vec<String>, best: &mut Vec<String>) {
             path.push(format!("{}::{}", a.action.service, a.action.method));
@@ -261,16 +314,25 @@ fn a_write_costs_no_call_depth(chain: psibase::Chain) -> Result<(), psibase::Err
             path.pop();
         }
         let mut path = vec![];
-        trace.action_traces.iter().for_each(|a| deepest_path(a, &mut vec![], &mut path));
+        trace
+            .action_traces
+            .iter()
+            .for_each(|a| deepest_path(a, &mut vec![], &mut path));
         let bottom = depth_of(&trace, service, method!("nest")).unwrap();
-        (bottom, error.is_none(), path[(bottom as usize + 1).min(path.len())..].to_vec())
+        (
+            bottom,
+            error.is_none(),
+            path[(bottom as usize + 1).min(path.len())..].to_vec(),
+        )
     };
     // A write that makes a row is applied as deep as one that leaves a row
     // its size: at the bottom of the deepest nest there is. Nothing of
     // the transaction service or of this one is called below it.
     let no_billing_below = |below: &[String]| {
         assert!(
-            !below.iter().any(|call| call.starts_with("transact::") || call.starts_with("vserver::")),
+            !below
+                .iter()
+                .any(|call| call.starts_with("transact::") || call.starts_with("vserver::")),
             "{below:?}"
         );
     };

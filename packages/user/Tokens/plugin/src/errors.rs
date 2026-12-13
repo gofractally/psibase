@@ -30,7 +30,9 @@ pub enum ErrorType {
     BadCursor(String),
     #[error("At most 100 tokens may be watched")]
     TooManyWatched,
-    #[error("{0} has no permission to take payments in this token. It asks for one at the wallet.")]
+    #[error(
+        "{0} has no permission to take payments in this token. It asks for one at the wallet."
+    )]
     NoStanding(String),
     #[error("One payment may be at most {0}")]
     OverEach(String),

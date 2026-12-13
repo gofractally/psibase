@@ -1,0 +1,28 @@
+<!doctype html>
+<!-- The visitor is verified: their invitation is asked for, and they go to it (src/ready.js). -->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="referrer" content="no-referrer" />
+        <link rel="icon" href="data:," />
+        <title>Your invitation</title>
+        <link rel="stylesheet" href="/signup.css" />
+        <script type="module" src="/ready.js"></script>
+    </head>
+    <body>
+        <main>
+            <ol class="steps">
+                <li>Verify</li>
+                <li class="now">Invitation</li>
+                <li>Account</li>
+            </ol>
+            <h1 id="title">Your invitation</h1>
+            <p class="host" id="host"></p>
+            <p id="lede"></p>
+            <p class="notice" id="notice" role="alert" hidden></p>
+            <button class="primary" id="again" type="button" hidden>Try again</button>
+            <p><a id="leave" href="/" hidden>Start again</a></p>
+        </main>
+    </body>
+</html>

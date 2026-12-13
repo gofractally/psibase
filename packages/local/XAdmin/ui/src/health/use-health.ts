@@ -6,6 +6,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 
 import { adminFetch, adminWebSocket } from "../lib/admin-fetch";
+import { failedWords } from "../lib/failed-answer";
 import { type HealthRecord, decodeRange, rangePath } from "./record";
 import { type HealthInfo, INFO_ROUTE, assumedInfo, infoOf } from "./info";
 import { RECORDER_ROUTE, type Setting, settingOf } from "./recorder";
@@ -29,7 +30,7 @@ export const useHealthInfo = (on: boolean) =>
             const reply = await adminFetch(INFO_ROUTE, { headers: { Accept: "application/json" } });
             if (reply.status === 404) return assumedInfo("this node does not say its store's sizes");
             if (reply.status === 503) return assumedInfo("this node had no store open when it started, and does not know its sizes");
-            if (!reply.ok) throw new Error((await reply.text()) || `The node answered ${reply.status}.`);
+            if (!reply.ok) throw new Error(await failedWords(reply));
             return infoOf(await reply.json());
         },
     });
@@ -46,7 +47,7 @@ const STAND_IN = "X-Psibase-Stand-In";
 
 const said = async (reply: Response): Promise<Recorder> => {
     if (reply.status === 404) return { absent: true };
-    if (!reply.ok) throw new Error((await reply.text()) || `The node answered ${reply.status}.`);
+    if (!reply.ok) throw new Error(await failedWords(reply));
     return { absent: false, ...settingOf(await reply.json()), sample: reply.headers.get(STAND_IN) === "1" };
 };
 
@@ -129,7 +130,7 @@ export const useHealthRange = (span: number | undefined, end: () => number, poin
         queryFn: async () => {
             const to = end();
             const reply = await adminFetch(rangePath(to - span!, to, points));
-            if (!reply.ok) throw new Error((await reply.text()) || `The node answered ${reply.status}.`);
+            if (!reply.ok) throw new Error(await failedWords(reply));
             return { ...decodeRange(new Uint8Array(await reply.arrayBuffer())), from: to - span!, to };
         },
     });
@@ -150,7 +151,7 @@ export const useLatestHealth = () =>
             const to = Math.floor(Date.now() / 1000) + 1;
             const reply = await adminFetch(rangePath(to - 10, to, 1));
             if (reply.status === 404) return { absent: true };
-            if (!reply.ok) throw new Error((await reply.text()) || `The node answered ${reply.status}.`);
+            if (!reply.ok) throw new Error(await failedWords(reply));
             const range = decodeRange(new Uint8Array(await reply.arrayBuffer()));
             return { absent: false, record: range.buckets[0]?.max, sample: reply.headers.get(STAND_IN) === "1" };
         },

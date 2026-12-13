@@ -35,7 +35,11 @@ mod service {
                 .range((account, 0)..=(account, u32::MAX))
                 .rev()
                 .take(50)
-                .map(|row| Note { n: row.n, from: row.from, sealed: psio::hex::to_hex_lower(&row.sealed) })
+                .map(|row| Note {
+                    n: row.n,
+                    from: row.from,
+                    sealed: psio::hex::to_hex_lower(&row.sealed),
+                })
                 .collect();
             notes.reverse();
             Ok(notes)
@@ -44,12 +48,28 @@ mod service {
 
     #[action]
     #[allow(unused_variables)]
-    fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
-        assert_eq!(get_sender(), http_server::SERVICE, "permission denied: only 'http-server' may call serveSys");
+    fn serveSys(
+        request: HttpRequest,
+        socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
+        assert_eq!(
+            get_sender(),
+            http_server::SERVICE,
+            "permission denied: only 'http-server' may call serveSys"
+        );
         let root = http_server::Wrapper::call().rootHost(request.host.clone());
         let root = root.to_string_lossy();
-        let via_another_app = request.headers.iter().any(|header| header.matches("X-Psibase-Via"));
-        let user = (!via_another_app && request.host.eq_ignore_ascii_case(&format!("notes-x.{root}"))).then_some(user).flatten();
+        let via_another_app = request
+            .headers
+            .iter()
+            .any(|header| header.matches("X-Psibase-Via"));
+        let user = (!via_another_app
+            && request
+                .host
+                .eq_ignore_ascii_case(&format!("notes-x.{root}")))
+        .then_some(user)
+        .flatten();
         serve_pql(&request, &Query { user }).or_else(|| psibase::serve_site(&request, "site"))
     }
 }

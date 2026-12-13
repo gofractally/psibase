@@ -254,7 +254,10 @@ pub struct Policy {
     /// The reporting window in Bitcoin blocks. A policy stored before this existed reads as the
     /// default, and the default is not written: the stored JSON, and so the policy id that
     /// batches carry, are byte for byte what they were.
-    #[serde(default = "default_report_blocks", skip_serializing_if = "is_default_report_blocks")]
+    #[serde(
+        default = "default_report_blocks",
+        skip_serializing_if = "is_default_report_blocks"
+    )]
     pub report_blocks: u32,
 }
 impl Policy {
@@ -306,7 +309,11 @@ impl Policy {
 /// The network fee is not taken from the withdrawn amount: the recipient output is the amount,
 /// which is at least `MIN_PAYMENT`, and the requester's separate allowance pays the fee. So a
 /// withdrawal at the minimum can complete and `min_withdrawal` needs no fee term.
-pub fn with_test_minimums(current: &Policy, min_deposit: u64, min_withdrawal: u64) -> Result<Policy> {
+pub fn with_test_minimums(
+    current: &Policy,
+    min_deposit: u64,
+    min_withdrawal: u64,
+) -> Result<Policy> {
     if network(&current.network)? == Network::Bitcoin {
         return Err("Limits are fixed on mainnet".into());
     }
@@ -631,7 +638,8 @@ fn build_plan_inner(
 }
 /// The planner's answer when the offered custody outputs cannot pay the payments, their fee and
 /// the change the bridge keeps.
-pub const INSUFFICIENT: &str = "Insufficient confirmed UTXOs (including economical change and fees)";
+pub const INSUFFICIENT: &str =
+    "Insufficient confirmed UTXOs (including economical change and fees)";
 
 /// Why `withdraw` refuses a request, with the figure that would work.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -690,7 +698,8 @@ pub fn admit_withdrawal(
             let (mut value, mut most) = (0u64, 0u64);
             for (n, input) in ordered.iter().take(policy.max_inputs as usize).enumerate() {
                 value = add(value, input.value)?;
-                let fee = budgeted_weight(n as u64 + 1, &[script_len]).div_ceil(4) * policy.fee_rate;
+                let fee =
+                    budgeted_weight(n as u64 + 1, &[script_len]).div_ceil(4) * policy.fee_rate;
                 most = most.max(value.saturating_sub(fee + policy.dust));
             }
             if most < policy.min_withdrawal.max(MIN_PAYMENT) {
@@ -721,7 +730,12 @@ fn funded(policy: &Policy, batch: u32, candidates: &[Input], requests: &[Payment
     }
 }
 /// Whether the available custody outputs can pay this request by itself, whatever its fee allowance.
-pub fn fundable_alone(policy: &Policy, batch: u32, candidates: &[Input], request: &Payment) -> Result<bool> {
+pub fn fundable_alone(
+    policy: &Policy,
+    batch: u32,
+    candidates: &[Input],
+    request: &Payment,
+) -> Result<bool> {
     funded(policy, batch, candidates, std::slice::from_ref(request))
 }
 /// Choose a batch from the oldest queued requests so that no request can hold up the others.

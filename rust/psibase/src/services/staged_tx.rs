@@ -4,7 +4,6 @@ pub mod service {
     use crate::{AccountNumber, Action, Checksum256, TimePointUSec};
     use async_graphql::SimpleObject;
 
-
     #[derive(
         SimpleObject,
         psio::PsszPack,

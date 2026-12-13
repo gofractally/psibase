@@ -1,4 +1,3 @@
-
 use async_graphql::SimpleObject;
 
 /// The specs of the virtual server and the specs required by each node
@@ -180,7 +179,8 @@ pub struct BufferConfig {
 #[allow(non_snake_case, unused_variables)]
 mod service {
     use super::{
-        BufferConfig, Candle, DiskAccount, DiskRecord, DiskIndex, DiskParams, Fuel, NetworkVariables, ServerSpecs, StorageCost,
+        BufferConfig, Candle, DiskAccount, DiskIndex, DiskParams, DiskRecord, Fuel,
+        NetworkVariables, ServerSpecs, StorageCost,
     };
     use crate::services::token_types::Quantity;
     use crate::*;
@@ -746,7 +746,6 @@ mod service {
     fn candle1d(candle: Candle) {}
     #[event(history)]
     fn candle4d(candle: Candle) {}
-
 }
 
 /// The three integers of the curve a stored row is counted by
@@ -810,7 +809,9 @@ impl Default for StorageCost {
 /// service's account and the table's number.
 pub fn net_storage_cost(added: &[(u64, u64)], removed: &[(u64, u64)]) -> i128 {
     let sum = |rows: &[(u64, u64)]| -> i128 {
-        rows.iter().map(|(key, value)| crate::storage_cost(*key, *value) as i128).sum()
+        rows.iter()
+            .map(|(key, value)| crate::storage_cost(*key, *value) as i128)
+            .sum()
     };
     sum(added) - sum(removed)
 }
@@ -1238,7 +1239,19 @@ impl Summary {
     pub const SIZE: usize = 96;
 
     fn figures(&self) -> [u64; 11] {
-        [self.spot_price, self.surge_fee, self.surge_ppm, self.disk_used, self.disk_reserved, self.disk_pool, self.disk_unpaid, self.disk_capacity, self.disk_index, self.cpu_price, self.net_price]
+        [
+            self.spot_price,
+            self.surge_fee,
+            self.surge_ppm,
+            self.disk_used,
+            self.disk_reserved,
+            self.disk_pool,
+            self.disk_unpaid,
+            self.disk_capacity,
+            self.disk_index,
+            self.cpu_price,
+            self.net_price,
+        ]
     }
 
     pub fn pack(&self) -> [u8; Self::SIZE] {
@@ -1474,11 +1487,7 @@ pub fn fuel_address(
     sub_account: Option<&str>,
 ) -> crate::services::tokens::Address {
     match sub_account {
-        None => crate::services::tokens::Address::held(
-            SERVICE,
-            account,
-            KIND_FUEL,
-        ),
+        None => crate::services::tokens::Address::held(SERVICE, account, KIND_FUEL),
         Some(name) => crate::services::tokens::Address {
             trustee: SERVICE,
             beneficiary: account,

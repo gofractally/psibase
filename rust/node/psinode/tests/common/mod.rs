@@ -24,12 +24,20 @@ impl log::Log for Recorder {
     fn log(&self, record: &log::Record) {
         if record.level() <= log::Level::Debug && record.target() != "p2p" {
             LOG.with(|log| {
-                log.borrow_mut()
-                    .push((record.level(), record.target().to_string(), record.args().to_string()))
+                log.borrow_mut().push((
+                    record.level(),
+                    record.target().to_string(),
+                    record.args().to_string(),
+                ))
             });
         }
         if std::env::var_os("PSINODE_RS_TEST_LOG").is_some() && record.level() <= log::Level::Info {
-            eprintln!("[{}] [{}] {}", record.level(), record.target(), record.args());
+            eprintln!(
+                "[{}] [{}] {}",
+                record.level(),
+                record.target(),
+                record.args()
+            );
         }
     }
     fn flush(&self) {}
@@ -62,10 +70,15 @@ pub fn artifacts() -> Option<PathBuf> {
 pub fn open(dir: &Path, mode: OpenMode) -> (Rc<SystemContext>, SharedDatabase) {
     let config = DatabaseConfig::with_sizes(1 << 30);
     let shared = SharedDatabase::open(dir, &config, mode).expect("open");
-    let cache = artifacts().as_ref().map(psizam::engine::ArtifactCache::in_directory);
+    let cache = artifacts()
+        .as_ref()
+        .map(psizam::engine::ArtifactCache::in_directory);
     let wasm_cache = WasmCache::new(128, cache).expect("wasm cache");
     // As the node makes its own (with the store of state deltas).
-    (psinode::run::node_system_context(&shared, wasm_cache).expect("the node's system context"), shared)
+    (
+        psinode::run::node_system_context(&shared, wasm_cache).expect("the node's system context"),
+        shared,
+    )
 }
 
 /// A node whose link is this struct: frames it sends are kept, writes
@@ -103,7 +116,11 @@ impl Harness {
     pub fn drain(&mut self) -> ForkResult<()> {
         while let Some(action) = self.node.actions.pop_front() {
             match action {
-                Action::Send { peer, frame, notify } => {
+                Action::Send {
+                    peer,
+                    frame,
+                    notify,
+                } => {
                     self.sent.push((peer, frame));
                     if notify {
                         self.node.on_sent(peer, true)?;

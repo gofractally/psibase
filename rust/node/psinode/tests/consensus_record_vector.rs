@@ -38,7 +38,9 @@ fn id(first: u8) -> Checksum256 {
 
 /// A signature of `len` bytes: `first`, `first + 3`, ...
 fn signature(first: u8, len: usize) -> Vec<u8> {
-    (0..len).map(|i| first.wrapping_add((i * 3) as u8)).collect()
+    (0..len)
+        .map(|i| first.wrapping_add((i * 3) as u8))
+        .collect()
 }
 
 fn chain() -> Checksum256 {
@@ -186,12 +188,16 @@ fn the_record_file_is_the_shared_vector() {
 #[test]
 fn the_shared_record_file_reads_as_listed() {
     let stored = std::fs::read(vectors().join("consensus-record.bin")).unwrap();
-    let expected: Value =
-        serde_json::from_str(&std::fs::read_to_string(vectors().join("consensus-record.json")).unwrap())
-            .unwrap();
+    let expected: Value = serde_json::from_str(
+        &std::fs::read_to_string(vectors().join("consensus-record.json")).unwrap(),
+    )
+    .unwrap();
     assert_eq!(stored.len() as u64, expected["size"].as_u64().unwrap());
     assert_eq!(stored.len(), FILE_SIZE);
-    assert_eq!(expected["headerSize"].as_u64().unwrap() as usize, HEADER_SIZE);
+    assert_eq!(
+        expected["headerSize"].as_u64().unwrap() as usize,
+        HEADER_SIZE
+    );
     assert_eq!(expected["slotSize"].as_u64().unwrap() as usize, SLOT_SIZE);
     assert_eq!(expected["slotCount"].as_u64().unwrap() as usize, SLOT_COUNT);
     assert_eq!(stored[..HEADER_SIZE], consensus_record::header()[..]);
@@ -213,5 +219,8 @@ fn the_shared_record_file_reads_as_listed() {
     assert_eq!(store.records(), records().as_slice());
     assert_eq!(*store.chain_id(), chain());
     drop(store);
-    assert!(std::fs::read(&copy).unwrap() == stored, "a look at the file changed it");
+    assert!(
+        std::fs::read(&copy).unwrap() == stored,
+        "a look at the file changed it"
+    );
 }

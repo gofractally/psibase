@@ -54,7 +54,15 @@ fn group_id(conv: &Id, head: &[u8; 32]) -> Id {
 }
 
 fn groups() -> Vec<(Id, Id)> {
-    with(|core| core.groups.iter().filter(|(conv, _)| core.convs.contains_key(*conv)).filter_map(|(conv, group)| group.head().map(|(_, head)| (*conv, group_id(conv, &head)))).collect())
+    with(|core| {
+        core.groups
+            .iter()
+            .filter(|(conv, _)| core.convs.contains_key(*conv))
+            .filter_map(|(conv, group)| {
+                group.head().map(|(_, head)| (*conv, group_id(conv, &head)))
+            })
+            .collect()
+    })
 }
 
 /// The messages of a conversation that are lines of their own (texts and
@@ -64,7 +72,14 @@ async fn lines(identity: &Identity, conv: &Id) -> Result<Vec<(Id, bool)>> {
     let mut all = Vec::new();
     for n in (0..count.div_ceil(CHUNK)).rev() {
         let chunk = engine::read_chunk(identity, conv, n).await?;
-        all.extend(chunk.messages.iter().rev().filter(|msg| msg.kind == code::TEXT || msg.kind == code::MISSED).map(|msg| (msg.id, msg.deleted)));
+        all.extend(
+            chunk
+                .messages
+                .iter()
+                .rev()
+                .filter(|msg| msg.kind == code::TEXT || msg.kind == code::MISSED)
+                .map(|msg| (msg.id, msg.deleted)),
+        );
     }
     Ok(all)
 }
@@ -75,12 +90,22 @@ pub async fn ids(identity: &Identity, space: Space) -> Result<Vec<Id>> {
         wire::SPACE_CONVS => with(|core| core.convs.keys().copied().collect()),
         wire::SPACE_GROUPS => groups().into_iter().map(|(_, id)| id).collect(),
         wire::SPACE_STATE => with(|core| {
-            let Some(state) = core.state.as_ref() else { return Vec::new() };
-            let mut entries: Vec<&wire::Entry> = state.entries().filter(|entry| engine::conv_of_key(&entry.key) == space.conv).collect();
+            let Some(state) = core.state.as_ref() else {
+                return Vec::new();
+            };
+            let mut entries: Vec<&wire::Entry> = state
+                .entries()
+                .filter(|entry| engine::conv_of_key(&entry.key) == space.conv)
+                .collect();
             entries.sort_by(|a, b| b.lamport.cmp(&a.lamport).then(a.key.cmp(&b.key)));
             entries.into_iter().map(entry_digest).collect()
         }),
-        wire::SPACE_MESSAGES => lines(identity, &space.conv).await?.into_iter().filter(|(_, deleted)| !deleted).map(|(id, _)| id).collect(),
+        wire::SPACE_MESSAGES => lines(identity, &space.conv)
+            .await?
+            .into_iter()
+            .filter(|(_, deleted)| !deleted)
+            .map(|(id, _)| id)
+            .collect(),
         _ => Vec::new(),
     })
 }
@@ -93,10 +118,25 @@ pub fn spaces(theirs: &[Id]) -> Vec<Space> {
     let mut convs: BTreeSet<Id> = with(|core| core.convs.keys().copied().collect());
     convs.extend(theirs.iter().copied());
     convs.remove(&[0; 16]);
-    let mut all = vec![Space { kind: wire::SPACE_GROUPS, conv: [0; 16] }, Space { kind: wire::SPACE_STATE, conv: [0; 16] }];
+    let mut all = vec![
+        Space {
+            kind: wire::SPACE_GROUPS,
+            conv: [0; 16],
+        },
+        Space {
+            kind: wire::SPACE_STATE,
+            conv: [0; 16],
+        },
+    ];
     for conv in convs {
-        all.push(Space { kind: wire::SPACE_STATE, conv });
-        all.push(Space { kind: wire::SPACE_MESSAGES, conv });
+        all.push(Space {
+            kind: wire::SPACE_STATE,
+            conv,
+        });
+        all.push(Space {
+            kind: wire::SPACE_MESSAGES,
+            conv,
+        });
     }
     all
 }
@@ -107,13 +147,37 @@ pub async fn lacking(identity: &Identity, space: Space, theirs: &[Id]) -> Result
     Ok(match space.kind {
         wire::SPACE_GROUPS => {
             let mine: BTreeSet<Id> = groups().into_iter().map(|(_, id)| id).collect();
-            theirs.iter().copied().filter(|id| !mine.contains(id)).collect()
+            theirs
+                .iter()
+                .copied()
+                .filter(|id| !mine.contains(id))
+                .collect()
         }
-        wire::SPACE_STATE => with(|core| theirs.iter().copied().filter(|digest| core.state.as_ref().is_some_and(|state| state.entry(digest).is_none())).collect()),
+        wire::SPACE_STATE => with(|core| {
+            theirs
+                .iter()
+                .copied()
+                .filter(|digest| {
+                    core.state
+                        .as_ref()
+                        .is_some_and(|state| state.entry(digest).is_none())
+                })
+                .collect()
+        }),
         wire::SPACE_MESSAGES => {
             // (What is here, deleted or not, is not asked for; nor what the state says was deleted.)
-            let mine: BTreeSet<Id> = lines(identity, &space.conv).await?.into_iter().map(|(id, _)| id).collect();
-            let mut lacking: Vec<Id> = theirs.iter().copied().filter(|id| !mine.contains(id) && !with(|core| core.flag(&engine::del_key(&space.conv, id)))).collect();
+            let mine: BTreeSet<Id> = lines(identity, &space.conv)
+                .await?
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
+            let mut lacking: Vec<Id> = theirs
+                .iter()
+                .copied()
+                .filter(|id| {
+                    !mine.contains(id) && !with(|core| core.flag(&engine::del_key(&space.conv, id)))
+                })
+                .collect();
             lacking.reverse();
             lacking
         }
@@ -123,8 +187,17 @@ pub async fn lacking(identity: &Identity, space: Space, theirs: &[Id]) -> Result
 
 /// The sealed envelope of a message of a conversation, as it was kept.
 pub async fn envelope(identity: &Identity, conv: &Id, id: &Id) -> Result<Option<Vec<u8>>> {
-    let Some(msg) = engine::find(identity, conv, id).await?.filter(|msg| !msg.deleted) else { return Ok(None) };
-    Ok(store::get::<store::Env>(identity, &store::key_env(msg.from, id)).await?.filter(|bytes| !bytes.is_empty()))
+    let Some(msg) = engine::find(identity, conv, id)
+        .await?
+        .filter(|msg| !msg.deleted)
+    else {
+        return Ok(None);
+    };
+    Ok(
+        store::get::<store::Env>(identity, &store::key_env(msg.from, id))
+            .await?
+            .filter(|bytes| !bytes.is_empty()),
+    )
 }
 
 /// The group with this reconciliation id, as mail of the account to
@@ -132,19 +205,38 @@ pub async fn envelope(identity: &Identity, conv: &Id, id: &Id) -> Result<Option<
 /// picture, if its bytes are here. The other device applies each operation
 /// as any receiver does.
 pub async fn group_mails(identity: &Identity, id: &Id) -> Result<Option<Vec<Vec<u8>>>> {
-    let Some((conv, _)) = groups().into_iter().find(|(_, held)| held == id) else { return Ok(None) };
-    let Some((log, picture)) = with(|core| core.groups.get(&conv).map(|group| (group.log().to_vec(), group.picture_op().cloned()))) else { return Ok(None) };
-    let mut bodies: Vec<Body> = log.chunks(wire::MAX_OPS).map(|ops| Body::Group(GroupOps { ops: ops.to_vec() })).collect();
+    let Some((conv, _)) = groups().into_iter().find(|(_, held)| held == id) else {
+        return Ok(None);
+    };
+    let Some((log, picture)) = with(|core| {
+        core.groups
+            .get(&conv)
+            .map(|group| (group.log().to_vec(), group.picture_op().cloned()))
+    }) else {
+        return Ok(None);
+    };
+    let mut bodies: Vec<Body> = log
+        .chunks(wire::MAX_OPS)
+        .map(|ops| Body::Group(GroupOps { ops: ops.to_vec() }))
+        .collect();
     if let Some(op) = picture {
         if let What::Picture(named) = &op.op.what {
             if let Some(row) = engine::picture_bytes(identity, &conv, &named.hash).await? {
-                bodies.push(Body::Picture(GroupPicture { op: op.clone(), bytes: row.bytes }));
+                bodies.push(Body::Picture(GroupPicture {
+                    op: op.clone(),
+                    bytes: row.bytes,
+                }));
             }
         }
     }
     let mut mails = Vec::new();
     for body in bodies {
-        let message = Message { id: crate::rand::bytes::<16>()?, conv, sent_ms: pcp::now_ms(), body };
+        let message = Message {
+            id: crate::rand::bytes::<16>()?,
+            conv,
+            sent_ms: pcp::now_ms(),
+            body,
+        };
         mails.push(engine::seal_packed(identity, &[], &message)?);
     }
     Ok(Some(mails))

@@ -42,7 +42,9 @@ fn module(paths: &[&Path], open_last: bool, end: End) -> String {
     assert!(at < 2 * 65536);
     wat.push_str("  (func (export \"_start\")\n");
     for (at, len) in &places {
-        wat.push_str(&format!("    (call $remove (i32.const {at}) (i32.const {len}))\n"));
+        wat.push_str(&format!(
+            "    (call $remove (i32.const {at}) (i32.const {len}))\n"
+        ));
     }
     for (i, (at, len)) in places.iter().enumerate() {
         if i + 1 == places.len() && !open_last {
@@ -73,7 +75,12 @@ fn psitest(module: &Path) -> (i32, String) {
         .spawn()
         .expect("psitest-rs starts");
     let mut stderr = String::new();
-    child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
     (child.wait().unwrap().code().unwrap_or(-1), stderr)
 }
 
@@ -82,7 +89,8 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(name: &str) -> Scratch {
-        let dir = std::env::temp_dir().join(format!("psitest-remove-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("psitest-remove-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         Scratch(dir)
@@ -144,18 +152,34 @@ fn run(end: End) -> (i32, Places) {
 }
 
 fn assert_removed(what: &str, places: &Places) {
-    assert!(!places.absent.exists(), "{what}: the path that was not there is there");
+    assert!(
+        !places.absent.exists(),
+        "{what}: the path that was not there is there"
+    );
     assert!(!places.unused.exists(), "{what}");
     assert_eq!(names(&places.there), ["kept", "kept-too"], "{what}");
-    assert_eq!(std::fs::read(places.there.join("kept")).unwrap(), b"as it was", "{what}");
+    assert_eq!(
+        std::fs::read(places.there.join("kept")).unwrap(),
+        b"as it was",
+        "{what}"
+    );
     assert_eq!(names(&places.there.join("kept-too")), ["inside"], "{what}");
-    assert!(places.wat.exists(), "{what}: a path that was not asked for is gone");
+    assert!(
+        places.wat.exists(),
+        "{what}: a path that was not asked for is gone"
+    );
 }
 
 fn assert_kept(what: &str, places: &Places) {
-    assert!(!names(&places.absent).is_empty(), "{what}: no chain at the path that was not there");
+    assert!(
+        !names(&places.absent).is_empty(),
+        "{what}: no chain at the path that was not there"
+    );
     let there = names(&places.there);
-    assert!(there.len() > 2 && there.contains(&"kept".to_string()), "{what}: {there:?}");
+    assert!(
+        there.len() > 2 && there.contains(&"kept".to_string()),
+        "{what}: {there:?}"
+    );
     assert!(!places.unused.exists(), "{what}");
 }
 
@@ -197,5 +221,8 @@ fn a_path_that_was_not_named_is_left() {
     let text = text.replace("  (memory", "  (func $none (param i32 i32))\n  (memory");
     std::fs::write(&wat, text).unwrap();
     assert_eq!(psitest(&wat).0, 1);
-    assert!(!names(&other).is_empty(), "a chain at a path that was not named is gone");
+    assert!(
+        !names(&other).is_empty(),
+        "a chain at a path that was not named is gone"
+    );
 }

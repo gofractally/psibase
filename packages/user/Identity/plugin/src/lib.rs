@@ -9,7 +9,6 @@ use bindings::host::http::api as CommonServer;
 use bindings::host::types::types as HostTypes;
 use bindings::transact::plugin::api as Transact;
 
-
 use serde::Deserialize;
 
 mod errors;

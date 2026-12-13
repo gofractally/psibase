@@ -136,7 +136,10 @@ pub trait TrustConfig {
     }
 }
 
-pub fn authorized<T: TrustConfig + ?Sized>(level: TrustLevel, fn_name: &str) -> Result<bool, Error> {
+pub fn authorized<T: TrustConfig + ?Sized>(
+    level: TrustLevel,
+    fn_name: &str,
+) -> Result<bool, Error> {
     authorized_with_whitelist::<T>(level, fn_name, &[])
 }
 

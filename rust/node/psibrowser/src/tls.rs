@@ -33,29 +33,46 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .mode(0o600)
         .open(path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    file.write_all(bytes).map_err(|e| format!("{}: {e}", path.display()))
+    file.write_all(bytes)
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The identity kept in `dir` for `host` (and `*.host`), made on first use.
 pub fn identity(dir: &Path, host: &str) -> Result<Identity, String> {
     let dir = dir.join("tls");
-    let (der, certificate_file, key_file, host_file) =
-        (dir.join("certificate.der"), dir.join("certificate.pem"), dir.join("key.pem"), dir.join("host"));
-    if let (Ok(certificate), true, true, Ok(kept)) =
-        (std::fs::read(&der), certificate_file.is_file(), key_file.is_file(), std::fs::read_to_string(&host_file))
-    {
+    let (der, certificate_file, key_file, host_file) = (
+        dir.join("certificate.der"),
+        dir.join("certificate.pem"),
+        dir.join("key.pem"),
+        dir.join("host"),
+    );
+    if let (Ok(certificate), true, true, Ok(kept)) = (
+        std::fs::read(&der),
+        certificate_file.is_file(),
+        key_file.is_file(),
+        std::fs::read_to_string(&host_file),
+    ) {
         if kept == host {
-            return Ok(Identity { certificate, certificate_file, key_file });
+            return Ok(Identity {
+                certificate,
+                certificate_file,
+                key_file,
+            });
         }
     }
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let made = rcgen::generate_simple_self_signed(vec![host.to_string(), format!("*.{host}")]).map_err(|e| e.to_string())?;
+    let made = rcgen::generate_simple_self_signed(vec![host.to_string(), format!("*.{host}")])
+        .map_err(|e| e.to_string())?;
     let certificate = made.cert.der().to_vec();
     write_private(&key_file, made.signing_key.serialize_pem().as_bytes())?;
     write_private(&certificate_file, made.cert.pem().as_bytes())?;
     write_private(&der, &certificate)?;
     write_private(&host_file, host.as_bytes())?;
-    Ok(Identity { certificate, certificate_file, key_file })
+    Ok(Identity {
+        certificate,
+        certificate_file,
+        key_file,
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -104,7 +121,13 @@ mod macos {
         if CFArrayGetCount(chain) >= 1 {
             let data = SecCertificateCopyData(CFArrayGetValueAtIndex(chain, 0));
             if !data.is_null() {
-                found = Some(std::slice::from_raw_parts(CFDataGetBytePtr(data), CFDataGetLength(data) as usize).to_vec());
+                found = Some(
+                    std::slice::from_raw_parts(
+                        CFDataGetBytePtr(data),
+                        CFDataGetLength(data) as usize,
+                    )
+                    .to_vec(),
+                );
                 CFRelease(data);
             }
         }
@@ -113,7 +136,10 @@ mod macos {
     }
 
     fn is_or_is_under(name: &str, parent: &str) -> bool {
-        name == parent || name.strip_suffix(parent).is_some_and(|rest| rest.ends_with('.') && rest.len() > 1)
+        name == parent
+            || name
+                .strip_suffix(parent)
+                .is_some_and(|rest| rest.ends_with('.') && rest.len() > 1)
     }
 
     /// Whether this challenge is this node's server showing the pinned certificate.
@@ -153,7 +179,8 @@ mod macos {
                     if PINNED.get().is_some_and(|p| p.trace) {
                         eprintln!("psibrowser: the web view was shown this node's certificate, and took it");
                     }
-                    let credential: *mut AnyObject = msg_send![class!(NSURLCredential), credentialForTrust: trust];
+                    let credential: *mut AnyObject =
+                        msg_send![class!(NSURLCredential), credentialForTrust: trust];
                     // NSURLSessionAuthChallengeUseCredential
                     handler.call((0, credential));
                 }
@@ -167,8 +194,19 @@ mod macos {
     /// Makes the window (a `WKWebView`) accept `certificate`, and only it,
     /// from `host` and its subdomains on `port`. Returns whether its
     /// delegate now answers the challenge.
-    pub fn trust(webview: &AnyObject, certificate: Vec<u8>, host: &str, port: u16, trace: bool) -> bool {
-        let _ = PINNED.set(Pinned { certificate, host: host.to_ascii_lowercase(), port: i64::from(port), trace });
+    pub fn trust(
+        webview: &AnyObject,
+        certificate: Vec<u8>,
+        host: &str,
+        port: u16,
+        trace: bool,
+    ) -> bool {
+        let _ = PINNED.set(Pinned {
+            certificate,
+            host: host.to_ascii_lowercase(),
+            port: i64::from(port),
+            trace,
+        });
         // SAFETY: as webcrypto.rs's `install`.
         unsafe {
             let delegate: *mut AnyObject = msg_send![webview, navigationDelegate];
@@ -199,13 +237,27 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("psibrowser-tls-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let first = identity(&dir, "psibase.localhost").unwrap();
-        assert_eq!(identity(&dir, "psibase.localhost").unwrap().certificate, first.certificate);
-        assert!(std::fs::read_to_string(&first.certificate_file).unwrap().starts_with("-----BEGIN CERTIFICATE-----"));
-        assert!(std::fs::read_to_string(&first.key_file).unwrap().contains("PRIVATE KEY-----"));
+        assert_eq!(
+            identity(&dir, "psibase.localhost").unwrap().certificate,
+            first.certificate
+        );
+        assert!(std::fs::read_to_string(&first.certificate_file)
+            .unwrap()
+            .starts_with("-----BEGIN CERTIFICATE-----"));
+        assert!(std::fs::read_to_string(&first.key_file)
+            .unwrap()
+            .contains("PRIVATE KEY-----"));
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&first.key_file).unwrap().permissions().mode();
+        let mode = std::fs::metadata(&first.key_file)
+            .unwrap()
+            .permissions()
+            .mode();
         assert_eq!(mode & 0o777, 0o600);
-        assert_ne!(identity(&dir, "other.localhost").unwrap().certificate, first.certificate, "another name, another certificate");
+        assert_ne!(
+            identity(&dir, "other.localhost").unwrap().certificate,
+            first.certificate,
+            "another name, another certificate"
+        );
         for name in ["certificate.der", "certificate.pem", "key.pem", "host"] {
             std::fs::remove_file(dir.join("tls").join(name)).unwrap();
         }

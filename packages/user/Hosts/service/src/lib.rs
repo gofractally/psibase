@@ -79,7 +79,10 @@ pub fn valid_domain(d: &str) -> bool {
         if b.is_empty() || b.len() > 63 || b[0] == b'-' || b[b.len() - 1] == b'-' {
             return false;
         }
-        if !b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-') {
+        if !b
+            .iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+        {
             return false;
         }
         labels += 1;
@@ -106,7 +109,9 @@ pub fn line_ok(text: &str, max: usize, what: &'static str) -> Result<(), String>
         return Err(format!("{what} is at most {max} bytes"));
     }
     if text.chars().any(|c| c == '\n' || !review_char_ok(c)) || text != text.trim() {
-        return Err(format!("{what} is one line of plain text, with no space at either end"));
+        return Err(format!(
+            "{what} is one line of plain text, with no space at either end"
+        ));
     }
     Ok(())
 }
@@ -114,7 +119,9 @@ pub fn line_ok(text: &str, max: usize, what: &'static str) -> Result<(), String>
 /// A listing's text ("about"): plain text, several lines.
 pub fn about_ok(text: &str) -> Result<(), String> {
     if text.len() > MAX_ABOUT {
-        return Err(format!("The text of a listing is at most {MAX_ABOUT} bytes"));
+        return Err(format!(
+            "The text of a listing is at most {MAX_ABOUT} bytes"
+        ));
     }
     if !text.chars().all(review_char_ok) || text != text.trim() {
         return Err("The text of a listing is plain text, with no space at either end".to_string());
@@ -135,7 +142,18 @@ pub mod tables {
     use psibase::AccountNumber;
 
     #[table(name = "HostTable", index = 0)]
-    #[derive(Default, Debug, Clone, PartialEq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Default,
+        Debug,
+        Clone,
+        PartialEq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Host {
         #[primary_key]
         pub account: AccountNumber,
@@ -170,7 +188,18 @@ pub mod tables {
     }
 
     #[table(name = "DomainTable", index = 1)]
-    #[derive(Default, Debug, Clone, PartialEq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Default,
+        Debug,
+        Clone,
+        PartialEq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Domain {
         pub host: AccountNumber,
         pub domain: String,
@@ -191,7 +220,19 @@ pub mod tables {
     /// How a host is rated: how many reviews gave it each number of stars.
     /// Gone when no review is left.
     #[table(name = "RatingTable", index = 2)]
-    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Rating {
         #[primary_key]
         pub subject: AccountNumber,
@@ -207,13 +248,31 @@ pub mod tables {
         }
         pub fn of(subject: AccountNumber, bars: Bars) -> Self {
             let [one, two, three, four, five] = bars.0;
-            Rating { subject, one, two, three, four, five }
+            Rating {
+                subject,
+                one,
+                two,
+                three,
+                four,
+                five,
+            }
         }
     }
 
     /// `account`'s review of `subject`: one for each pair.
     #[table(name = "ReviewTable", index = 3)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Review {
         pub subject: AccountNumber,
         pub account: AccountNumber,
@@ -240,7 +299,19 @@ pub mod tables {
     /// service's `hostsOf`); these hosts hold the account's inbox and
     /// outbox, and one who writes to it tries them in this order.
     #[table(name = "MyHostsTable", index = 4)]
-    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct MyHosts {
         #[primary_key]
         pub account: AccountNumber,
@@ -252,7 +323,19 @@ pub mod tables {
     /// host now (the lists that name it are what is counted); gone when
     /// both are zero.
     #[table(name = "ChosenTable", index = 5)]
-    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Chosen {
         #[primary_key]
         pub host: AccountNumber,
@@ -262,7 +345,19 @@ pub mod tables {
 
     /// A host that asked to produce. `state`: see `crate::asking`.
     #[table(name = "CandidacyTable", index = 6)]
-    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Candidacy {
         #[primary_key]
         pub host: AccountNumber,
@@ -276,7 +371,19 @@ pub mod tables {
 
     /// One producer's vote on one host's asking.
     #[table(name = "VoteTable", index = 7)]
-    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Vote {
         pub host: AccountNumber,
         pub producer: AccountNumber,
@@ -293,7 +400,17 @@ pub mod tables {
     /// The token deposits are in: the network's. Set once by this
     /// service's own account.
     #[table(name = "ConfigTable", index = 8)]
-    #[derive(Default, Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Default,
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Config {
         pub token: u32,
     }
@@ -305,7 +422,17 @@ pub mod tables {
     /// What a host has drawn from one account's deposit against one month
     /// of one app's use, and the statement it named when it last did.
     #[table(name = "ClaimTable", index = 9)]
-    #[derive(Default, Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Default,
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct ClaimRow {
         pub host: AccountNumber,
         pub account: AccountNumber,
@@ -334,7 +461,17 @@ pub mod tables {
     /// this row by itself: what the account still owes is what it used
     /// less this.
     #[table(name = "ClaimedTable", index = 10)]
-    #[derive(Default, Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Default,
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Claimed {
         pub host: AccountNumber,
         pub account: AccountNumber,
@@ -355,7 +492,19 @@ pub mod tables {
     /// ROW, OR A CAP OF NOTHING: THE HOST DRAWS NOTHING, and its node
     /// counts nothing as paid in advance (`deposits::counted`).
     #[table(name = "CapTable", index = 12)]
-    #[derive(Default, Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Default,
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Cap {
         pub account: AccountNumber,
         pub host: AccountNumber,
@@ -396,7 +545,17 @@ pub mod tables {
     /// after the notice is not under the notice: it stays until a notice
     /// given after it has run out (`deposits::freed`).
     #[table(name = "NoticeTable", index = 11)]
-    #[derive(Default, Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Default,
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Notice {
         pub account: AccountNumber,
         pub host: AccountNumber,
@@ -461,7 +620,9 @@ pub mod deposits {
     pub fn relied_on(balance: u64, notice: Option<(u64, u64)>, claimed_now: u64) -> u64 {
         match notice {
             None => balance,
-            Some((noticed, claimed_then)) => balance.saturating_sub(freed(noticed, claimed_then, claimed_now)),
+            Some((noticed, claimed_then)) => {
+                balance.saturating_sub(freed(noticed, claimed_then, claimed_now))
+            }
         }
     }
 
@@ -505,12 +666,19 @@ pub mod deposits {
     /// only the figure the person sets.
     pub fn proposed_cap(storage_price: u64, quota_bytes: u64) -> u64 {
         let month = (storage_price as u128 * quota_bytes as u128).div_ceil(1_000_000_000);
-        u64::try_from(month + month.div_ceil(4)).unwrap_or(u64::MAX).max(1)
+        u64::try_from(month + month.div_ceil(4))
+            .unwrap_or(u64::MAX)
+            .max(1)
     }
 
     /// Where what `account` paid `host` in advance is.
     pub fn address(service: AccountNumber, account: AccountNumber, host: AccountNumber) -> Address {
-        Address { trustee: service, beneficiary: account, kind: KIND_DEPOSIT, tag: format!("{:032x}", host.value as u128) }
+        Address {
+            trustee: service,
+            beneficiary: account,
+            kind: KIND_DEPOSIT,
+            tag: format!("{:032x}", host.value as u128),
+        }
     }
 }
 
@@ -524,11 +692,20 @@ pub mod asking {
 }
 
 /// The votes on `host` of accounts that are among `producers`: (yes, no).
-pub fn votes_of(service: psibase::AccountNumber, host: psibase::AccountNumber, producers: &[psibase::AccountNumber]) -> (u32, u32) {
+pub fn votes_of(
+    service: psibase::AccountNumber,
+    host: psibase::AccountNumber,
+    producers: &[psibase::AccountNumber],
+) -> (u32, u32) {
     use psibase::Table;
     let mut yes = 0;
     let mut no = 0;
-    for vote in tables::VoteTable::with_service(service).get_index_pk().range((host, psibase::AccountNumber::new(0))..=(host, psibase::AccountNumber::new(u64::MAX))) {
+    for vote in tables::VoteTable::with_service(service)
+        .get_index_pk()
+        .range(
+            (host, psibase::AccountNumber::new(0))..=(host, psibase::AccountNumber::new(u64::MAX)),
+        )
+    {
         if producers.contains(&vote.producer) {
             if vote.admit {
                 yes += 1;
@@ -543,9 +720,13 @@ pub fn votes_of(service: psibase::AccountNumber, host: psibase::AccountNumber, p
 #[psibase::service(name = "hosts", tables = "tables")]
 pub mod service {
     use crate::admission::{self, Outcome};
-    use crate::tables::*;
     use crate::reviews::{review_text_ok, stars_ok, Bars};
-    use crate::{about_ok, asking, host_key_ok, line_ok, offers, valid_address, valid_country, valid_domain, votes_of, MAX_ADDRESSES, MAX_COUNTRIES, MAX_DOMAINS, MAX_MY_HOSTS, MAX_NAME, MAX_PITCH, MAX_PROP, MAX_PROPS};
+    use crate::tables::*;
+    use crate::{
+        about_ok, asking, host_key_ok, line_ok, offers, valid_address, valid_country, valid_domain,
+        votes_of, MAX_ADDRESSES, MAX_COUNTRIES, MAX_DOMAINS, MAX_MY_HOSTS, MAX_NAME, MAX_PITCH,
+        MAX_PROP, MAX_PROPS,
+    };
     use psibase::services::producers::Wrapper as Producers;
     use psibase::services::transact::Wrapper as Transact;
     use psibase::*;
@@ -563,10 +744,26 @@ pub mod service {
     /// `account` reviewed `host` with `stars`; `was`: the stars of the
     /// review this replaced, 0 if it is new.
     #[event(history)]
-    pub fn reviewed(account: AccountNumber, host: AccountNumber, stars: u8, was: u8, time: u32, reviews: u64, sum: u64) {}
+    pub fn reviewed(
+        account: AccountNumber,
+        host: AccountNumber,
+        stars: u8,
+        was: u8,
+        time: u32,
+        reviews: u64,
+        sum: u64,
+    ) {
+    }
 
     #[event(history)]
-    pub fn reviewRemoved(account: AccountNumber, host: AccountNumber, stars: u8, reviews: u64, sum: u64) {}
+    pub fn reviewRemoved(
+        account: AccountNumber,
+        host: AccountNumber,
+        stars: u8,
+        reviews: u64,
+        sum: u64,
+    ) {
+    }
 
     /// A host asked to produce (`asked`), or accepted its admission.
     #[event(history)]
@@ -578,7 +775,14 @@ pub mod service {
     /// this account. (A DEPOSIT has no event here: it is the account's own
     /// transfer in the token ledger, to the deposit's address.)
     #[event(history)]
-    pub fn claimed(host: AccountNumber, account: AccountNumber, amount: u64, total: u64, time: u32) {}
+    pub fn claimed(
+        host: AccountNumber,
+        account: AccountNumber,
+        amount: u64,
+        total: u64,
+        time: u32,
+    ) {
+    }
 
     /// `account` gave `host` notice (it may take its deposit back from
     /// `until`), or took the notice back (`until` 0).
@@ -606,7 +810,10 @@ pub mod service {
     }
 
     fn registered(account: AccountNumber) -> Host {
-        HostTable::read().get_index_pk().get(&account).unwrap_or_else(|| abort_message("not a registered host"))
+        HostTable::read()
+            .get_index_pk()
+            .get(&account)
+            .unwrap_or_else(|| abort_message("not a registered host"))
     }
 
     fn is_host(account: AccountNumber) -> bool {
@@ -614,7 +821,11 @@ pub mod service {
     }
 
     fn domains_of(account: AccountNumber) -> Vec<Domain> {
-        DomainTable::read().get_index_pk().range((account, String::new())..).take_while(|d| d.host == account).collect()
+        DomainTable::read()
+            .get_index_pk()
+            .range((account, String::new())..)
+            .take_while(|d| d.host == account)
+            .collect()
     }
 
     /// The sender becomes a host, or replaces its prices and credit limit.
@@ -623,7 +834,11 @@ pub mod service {
         let account = get_sender();
         let table = HostTable::new();
         let old = table.get_index_pk().get(&account);
-        let mut row = old.clone().unwrap_or_else(|| Host { account, since: now(), ..Default::default() });
+        let mut row = old.clone().unwrap_or_else(|| Host {
+            account,
+            since: now(),
+            ..Default::default()
+        });
         row.cpu_price = cpu_price;
         row.net_price = net_price;
         row.storage_price = storage_price;
@@ -632,11 +847,20 @@ pub mod service {
             return;
         }
         table.put(&row).unwrap();
-        if old.as_ref().map_or(true, |o| (o.cpu_price, o.net_price, o.storage_price) != (cpu_price, net_price, storage_price)) {
-            Wrapper::emit().history().prices(account, cpu_price, net_price, storage_price);
+        if old.as_ref().map_or(true, |o| {
+            (o.cpu_price, o.net_price, o.storage_price) != (cpu_price, net_price, storage_price)
+        }) {
+            Wrapper::emit()
+                .history()
+                .prices(account, cpu_price, net_price, storage_price);
         }
-        if old.as_ref().map_or(true, |o| o.credit_limit != credit_limit) {
-            Wrapper::emit().history().credit_limit(account, credit_limit);
+        if old
+            .as_ref()
+            .map_or(true, |o| o.credit_limit != credit_limit)
+        {
+            Wrapper::emit()
+                .history()
+                .credit_limit(account, credit_limit);
         }
     }
 
@@ -645,23 +869,52 @@ pub mod service {
     /// text, what it offers (`offers`), and the countries its nodes are
     /// in (ISO 3166-1 alpha-2, capitals; its own statement).
     #[action]
-    fn setListing(name: String, pitch: String, props: Vec<String>, about: String, services: u8, countries: Vec<String>) {
+    fn setListing(
+        name: String,
+        pitch: String,
+        props: Vec<String>,
+        about: String,
+        services: u8,
+        countries: Vec<String>,
+    ) {
         let mut row = registered(get_sender());
         let fault = line_ok(&name, MAX_NAME, "A host's name")
             .and_then(|_| line_ok(&pitch, MAX_PITCH, "A host's line"))
-            .and_then(|_| props.iter().try_for_each(|p| if p.is_empty() { Err("A point is not empty".to_string()) } else { line_ok(p, MAX_PROP, "A point") }))
+            .and_then(|_| {
+                props.iter().try_for_each(|p| {
+                    if p.is_empty() {
+                        Err("A point is not empty".to_string())
+                    } else {
+                        line_ok(p, MAX_PROP, "A point")
+                    }
+                })
+            })
             .and_then(|_| about_ok(&about));
         if let Err(why) = fault {
             abort_message(&why);
         }
         check(props.len() <= MAX_PROPS, "a listing has at most 6 points");
         check(services & !offers::ALL == 0, "not a service a host offers");
-        check(countries.len() <= MAX_COUNTRIES, "a host lists at most 8 countries");
+        check(
+            countries.len() <= MAX_COUNTRIES,
+            "a host lists at most 8 countries",
+        );
         for (i, c) in countries.iter().enumerate() {
-            check(valid_country(c), "a country is two capital letters (ISO 3166-1), as in DE");
+            check(
+                valid_country(c),
+                "a country is two capital letters (ISO 3166-1), as in DE",
+            );
             check(!countries[..i].contains(c), "a country is listed twice");
         }
-        let new = Host { name, pitch, props, about, services, countries, ..row.clone() };
+        let new = Host {
+            name,
+            pitch,
+            props,
+            about,
+            services,
+            countries,
+            ..row.clone()
+        };
         if new != row {
             row = new;
             HostTable::new().put(&row).unwrap();
@@ -675,7 +928,10 @@ pub mod service {
     #[action]
     fn setKey(key: Vec<u8>) {
         let mut row = registered(get_sender());
-        check(host_key_ok(&key), "a host key is 33 bytes: a compressed secp256k1 public key");
+        check(
+            host_key_ok(&key),
+            "a host key is 33 bytes: a compressed secp256k1 public key",
+        );
         if row.host_key != key {
             row.host_key = key;
             HostTable::new().put(&row).unwrap();
@@ -687,13 +943,24 @@ pub mod service {
     fn addDomain(domain: String) {
         let account = get_sender();
         registered(account);
-        check(valid_domain(&domain), "not a host name: lowercase labels of letters, digits and hyphens, no port");
+        check(
+            valid_domain(&domain),
+            "not a host name: lowercase labels of letters, digits and hyphens, no port",
+        );
         let existing = domains_of(account);
         if existing.iter().any(|d| d.domain == domain) {
             return;
         }
-        check(existing.len() < MAX_DOMAINS, "a host registers at most 8 domains");
-        DomainTable::new().put(&Domain { host: account, domain }).unwrap();
+        check(
+            existing.len() < MAX_DOMAINS,
+            "a host registers at most 8 domains",
+        );
+        DomainTable::new()
+            .put(&Domain {
+                host: account,
+                domain,
+            })
+            .unwrap();
     }
 
     #[action]
@@ -705,7 +972,10 @@ pub mod service {
     #[action]
     fn setAddresses(addresses: Vec<String>) {
         let mut row = registered(get_sender());
-        check(addresses.len() <= MAX_ADDRESSES, "a host registers at most 8 addresses");
+        check(
+            addresses.len() <= MAX_ADDRESSES,
+            "a host registers at most 8 addresses",
+        );
         for (i, a) in addresses.iter().enumerate() {
             check(valid_address(a), "not an IPv4 or IPv6 address");
             check(!addresses[..i].contains(a), "an address is listed twice");
@@ -746,7 +1016,11 @@ pub mod service {
 
     fn rate(host: AccountNumber, was: u8, stars: u8) -> Bars {
         let table = RatingTable::new();
-        let mut bars = table.get_index_pk().get(&host).map(|row| row.bars()).unwrap_or_default();
+        let mut bars = table
+            .get_index_pk()
+            .get(&host)
+            .map(|row| row.bars())
+            .unwrap_or_default();
         if was != 0 {
             if let Err(fault) = bars.discount(was) {
                 abort_message(fault);
@@ -776,11 +1050,30 @@ pub mod service {
         check(is_host(host), "not a registered host");
         check(account != host, "A host does not review itself");
         let table = ReviewTable::new();
-        let was = table.get_index_pk().get(&(host, account)).map_or(0, |row| row.stars);
+        let was = table
+            .get_index_pk()
+            .get(&(host, account))
+            .map_or(0, |row| row.stars);
         let time = now();
-        table.put(&Review { subject: host, account, stars, time, text }).unwrap();
+        table
+            .put(&Review {
+                subject: host,
+                account,
+                stars,
+                time,
+                text,
+            })
+            .unwrap();
         let bars = rate(host, was, stars);
-        Wrapper::emit().history().reviewed(account, host, stars, was, time, bars.reviews(), bars.sum());
+        Wrapper::emit().history().reviewed(
+            account,
+            host,
+            stars,
+            was,
+            time,
+            bars.reviews(),
+            bars.sum(),
+        );
     }
 
     /// The sender removes its own review of `host`. Nobody else can.
@@ -788,10 +1081,18 @@ pub mod service {
     fn removeReview(host: AccountNumber) {
         let account = get_sender();
         let table = ReviewTable::new();
-        let Some(row) = table.get_index_pk().get(&(host, account)) else { abort_message("You have not reviewed this host") };
+        let Some(row) = table.get_index_pk().get(&(host, account)) else {
+            abort_message("You have not reviewed this host")
+        };
         table.erase(&(host, account));
         let bars = rate(host, row.stars, 0);
-        Wrapper::emit().history().reviewRemoved(account, host, row.stars, bars.reviews(), bars.sum());
+        Wrapper::emit().history().reviewRemoved(
+            account,
+            host,
+            row.stars,
+            bars.reviews(),
+            bars.sum(),
+        );
     }
 
     // ---- an account's hosts ----------------------------------------------
@@ -799,8 +1100,16 @@ pub mod service {
     fn chosen(host: AccountNumber, primary: i32, listed: i32) {
         let table = ChosenTable::new();
         let old = table.get_index_pk().get(&host);
-        let mut row = old.clone().unwrap_or(Chosen { host, primary: 0, listed: 0 });
-        let moved = |n: u32, by: i32| n.checked_add_signed(by).unwrap_or_else(|| abort_message("FAULT in hosts: a count would go below zero. Report this."));
+        let mut row = old.clone().unwrap_or(Chosen {
+            host,
+            primary: 0,
+            listed: 0,
+        });
+        let moved = |n: u32, by: i32| {
+            n.checked_add_signed(by).unwrap_or_else(|| {
+                abort_message("FAULT in hosts: a count would go below zero. Report this.")
+            })
+        };
         row.primary = moved(row.primary, primary);
         row.listed = moved(row.listed, listed);
         if row.primary != 0 || row.listed != 0 {
@@ -822,7 +1131,11 @@ pub mod service {
             check(is_host(*host), "not a registered host");
         }
         let table = MyHostsTable::new();
-        let old = table.get_index_pk().get(&account).map(|row| row.hosts).unwrap_or_default();
+        let old = table
+            .get_index_pk()
+            .get(&account)
+            .map(|row| row.hosts)
+            .unwrap_or_default();
         if old == hosts {
             return;
         }
@@ -853,7 +1166,10 @@ pub mod service {
 
     fn drop_candidacy(host: AccountNumber) {
         let votes = VoteTable::new();
-        let all: Vec<Vote> = votes.get_index_pk().range((host, AccountNumber::new(0))..=(host, AccountNumber::new(u64::MAX))).collect();
+        let all: Vec<Vote> = votes
+            .get_index_pk()
+            .range((host, AccountNumber::new(0))..=(host, AccountNumber::new(u64::MAX)))
+            .collect();
         for vote in all {
             votes.erase(&vote.pk());
         }
@@ -873,15 +1189,27 @@ pub mod service {
         check(!producers().contains(&host), "already a producer");
         drop_candidacy(host);
         let time = now();
-        CandidacyTable::new().put(&Candidacy { host, asked: time, state: asking::ASKED, accepted: 0 }).unwrap();
-        Wrapper::emit().history().candidacy(host, asking::ASKED, time);
+        CandidacyTable::new()
+            .put(&Candidacy {
+                host,
+                asked: time,
+                state: asking::ASKED,
+                accepted: 0,
+            })
+            .unwrap();
+        Wrapper::emit()
+            .history()
+            .candidacy(host, asking::ASKED, time);
     }
 
     /// The sender takes back its asking.
     #[action]
     fn withdraw() {
         let host = get_sender();
-        check(CandidacyTable::read().get_index_pk().get(&host).is_some(), "this host has not asked to produce");
+        check(
+            CandidacyTable::read().get_index_pk().get(&host).is_some(),
+            "this host has not asked to produce",
+        );
         drop_candidacy(host);
     }
 
@@ -890,11 +1218,27 @@ pub mod service {
     #[action]
     fn voteHost(host: AccountNumber, admit: bool) {
         let producer = get_sender();
-        check(producers().contains(&producer), "only a producer votes on a host");
-        let Some(asked) = CandidacyTable::read().get_index_pk().get(&host) else { abort_message("this host has not asked to produce") };
+        check(
+            producers().contains(&producer),
+            "only a producer votes on a host",
+        );
+        let Some(asked) = CandidacyTable::read().get_index_pk().get(&host) else {
+            abort_message("this host has not asked to produce")
+        };
         let time = now();
-        check(asked.state == asking::ASKED && time < asked.asked.saturating_add(admission::VOTING_SECONDS), "the voting on this host is over");
-        VoteTable::new().put(&Vote { host, producer, admit, time }).unwrap();
+        check(
+            asked.state == asking::ASKED
+                && time < asked.asked.saturating_add(admission::VOTING_SECONDS),
+            "the voting on this host is over",
+        );
+        VoteTable::new()
+            .put(&Vote {
+                host,
+                producer,
+                admit,
+                time,
+            })
+            .unwrap();
     }
 
     /// The sender, a host the count admits, accepts the nomination. From
@@ -903,7 +1247,9 @@ pub mod service {
     #[action]
     fn acceptNom() {
         let host = get_sender();
-        let Some(mut row) = CandidacyTable::read().get_index_pk().get(&host) else { abort_message("this host has not asked to produce") };
+        let Some(mut row) = CandidacyTable::read().get_index_pk().get(&host) else {
+            abort_message("this host has not asked to produce")
+        };
         check(row.state == asking::ASKED, "already accepted");
         let set = producers();
         let (yes, no) = votes_of(get_service(), host, &set);
@@ -917,16 +1263,25 @@ pub mod service {
         row.state = asking::ACCEPTED;
         row.accepted = time;
         CandidacyTable::new().put(&row).unwrap();
-        Wrapper::emit().history().candidacy(host, asking::ACCEPTED, time);
+        Wrapper::emit()
+            .history()
+            .candidacy(host, asking::ACCEPTED, time);
     }
 
     // ---- paid in advance (`crate::deposits`) -----------------------------
 
     fn token() -> u32 {
-        ConfigTable::read().get_index_pk().get(&()).map(|c| c.token).unwrap_or_else(|| abort_message("deposits are not set up on this network"))
+        ConfigTable::read()
+            .get_index_pk()
+            .get(&())
+            .map(|c| c.token)
+            .unwrap_or_else(|| abort_message("deposits are not set up on this network"))
     }
 
-    fn deposit_of(account: AccountNumber, host: AccountNumber) -> psibase::services::tokens::Address {
+    fn deposit_of(
+        account: AccountNumber,
+        host: AccountNumber,
+    ) -> psibase::services::tokens::Address {
         crate::deposits::address(get_service(), account, host)
     }
 
@@ -935,13 +1290,23 @@ pub mod service {
     /// which an account's own transfer makes its deposit's address.
     #[action]
     fn setToken(token: u32) {
-        check(get_sender() == get_service(), "only the hosts service's own account");
-        check(ConfigTable::read().get_index_pk().get(&()).is_none(), "the token is set, for good");
+        check(
+            get_sender() == get_service(),
+            "only the hosts service's own account",
+        );
+        check(
+            ConfigTable::read().get_index_pk().get(&()).is_none(),
+            "the token is set, for good",
+        );
         let tokens = psibase::services::tokens::Wrapper::call();
         check(tokens.getToken(token).is_some(), "no such token");
         // (A trustee offers escrows only in a token it has accepted.)
         tokens.accept(token);
-        tokens.setOffer(token, crate::deposits::KIND_DEPOSIT, Some(crate::deposits::DEPOSIT_TERMS));
+        tokens.setOffer(
+            token,
+            crate::deposits::KIND_DEPOSIT,
+            Some(crate::deposits::DEPOSIT_TERMS),
+        );
         ConfigTable::new().put(&Config { token }).unwrap();
     }
 
@@ -951,7 +1316,10 @@ pub mod service {
     #[action]
     fn setNotice(seconds: u32) {
         let mut row = registered(get_sender());
-        check(seconds <= crate::deposits::MAX_NOTICE, "a notice is at most ninety days");
+        check(
+            seconds <= crate::deposits::MAX_NOTICE,
+            "a notice is at most ninety days",
+        );
         row.notice_secs = Some(seconds);
         HostTable::new().put(&row).unwrap();
     }
@@ -973,33 +1341,85 @@ pub mod service {
     /// can compare; the account's remedy for a claim it disputes is that
     /// record, its review, and leaving.
     #[action]
-    fn claim(account: AccountNumber, app: AccountNumber, period: u32, amount: u64, statement: Checksum256) {
+    fn claim(
+        account: AccountNumber,
+        app: AccountNumber,
+        period: u32,
+        amount: u64,
+        statement: Checksum256,
+    ) {
         let host = get_sender();
         registered(host);
         check(amount > 0, "nothing to draw");
-        check((197_001..=999_912).contains(&period) && (1..=12).contains(&(period % 100)), "a period is year * 100 + month");
+        check(
+            (197_001..=999_912).contains(&period) && (1..=12).contains(&(period % 100)),
+            "a period is year * 100 + month",
+        );
         let token = token();
         let time = now();
         // (The cap is of the month the claim is MADE in: the month it names is the host's own word, and a cap
         // on that would be drawn once for every month a host cared to name.)
-        let Some(cap) = CapTable::read().get_index_pk().get(&(account, host)) else { abort_message("this account set no cap for this host: nothing may be drawn") };
+        let Some(cap) = CapTable::read().get_index_pk().get(&(account, host)) else {
+            abort_message("this account set no cap for this host: nothing may be drawn")
+        };
         let mut cap = cap.at(crate::deposits::period_of(time));
-        check(cap.cap > 0, "this account set no cap for this host: nothing may be drawn");
-        check(cap.drawn.checked_add(amount).is_some_and(|drawn| drawn <= cap.cap), "over the account's cap for this month");
+        check(
+            cap.cap > 0,
+            "this account set no cap for this host: nothing may be drawn",
+        );
+        check(
+            cap.drawn
+                .checked_add(amount)
+                .is_some_and(|drawn| drawn <= cap.cap),
+            "over the account's cap for this month",
+        );
         cap.drawn += amount;
         CapTable::new().put(&cap).unwrap();
-        psibase::services::tokens::Wrapper::call().transfer(token, deposit_of(account, host), psibase::services::tokens::Address::own(host), amount.into(), "host claim".into(), vec![], 0, 0);
+        psibase::services::tokens::Wrapper::call().transfer(
+            token,
+            deposit_of(account, host),
+            psibase::services::tokens::Address::own(host),
+            amount.into(),
+            "host claim".into(),
+            vec![],
+            0,
+            0,
+        );
         let claims = ClaimTable::new();
-        let mut month = claims.get_index_pk().get(&(host, account, app, period)).unwrap_or(ClaimRow { host, account, app, period, ..Default::default() });
-        month.amount = month.amount.checked_add(amount).unwrap_or_else(|| abort_message("too much"));
+        let mut month = claims
+            .get_index_pk()
+            .get(&(host, account, app, period))
+            .unwrap_or(ClaimRow {
+                host,
+                account,
+                app,
+                period,
+                ..Default::default()
+            });
+        month.amount = month
+            .amount
+            .checked_add(amount)
+            .unwrap_or_else(|| abort_message("too much"));
         month.statement = statement.clone();
         month.time = time;
         claims.put(&month).unwrap();
         let totals = ClaimedTable::new();
-        let mut all = totals.get_index_pk().get(&(host, account)).unwrap_or(Claimed { host, account, total: 0 });
-        all.total = all.total.checked_add(amount).unwrap_or_else(|| abort_message("too much"));
+        let mut all = totals
+            .get_index_pk()
+            .get(&(host, account))
+            .unwrap_or(Claimed {
+                host,
+                account,
+                total: 0,
+            });
+        all.total = all
+            .total
+            .checked_add(amount)
+            .unwrap_or_else(|| abort_message("too much"));
         totals.put(&all).unwrap();
-        Wrapper::emit().history().claimed(host, account, amount, all.total, time);
+        Wrapper::emit()
+            .history()
+            .claimed(host, account, amount, all.total, time);
     }
 
     /// THE SENDER'S CAP FOR `host`: the most that host may draw from the
@@ -1018,7 +1438,13 @@ pub mod service {
         let row = match table.get_index_pk().get(&(account, host)) {
             None => {
                 check(cap > 0, "a cap is more than nothing");
-                Cap { account, host, cap, period: month, ..Default::default() }
+                Cap {
+                    account,
+                    host,
+                    cap,
+                    period: month,
+                    ..Default::default()
+                }
             }
             Some(row) => {
                 let mut row = row.at(month);
@@ -1044,15 +1470,41 @@ pub mod service {
     #[action]
     fn giveNotice(host: AccountNumber) {
         let account = get_sender();
-        check(NoticeTable::read().get_index_pk().get(&(account, host)).is_none(), "notice is given already");
-        let amount = psibase::services::tokens::Wrapper::call().getEscrow(token(), deposit_of(account, host)).amount.value;
+        check(
+            NoticeTable::read()
+                .get_index_pk()
+                .get(&(account, host))
+                .is_none(),
+            "notice is given already",
+        );
+        let amount = psibase::services::tokens::Wrapper::call()
+            .getEscrow(token(), deposit_of(account, host))
+            .amount
+            .value;
         check(amount > 0, "nothing is deposited with this host");
-        let claimed = ClaimedTable::read().get_index_pk().get(&(host, account)).map_or(0, |c| c.total);
+        let claimed = ClaimedTable::read()
+            .get_index_pk()
+            .get(&(host, account))
+            .map_or(0, |c| c.total);
         let time = now();
         // (An account that is no host any more keeps nobody waiting.)
-        let wait = HostTable::read().get_index_pk().get(&host).map_or(0, |row| row.notice_secs.unwrap_or(crate::deposits::DEFAULT_NOTICE));
+        let wait = HostTable::read()
+            .get_index_pk()
+            .get(&host)
+            .map_or(0, |row| {
+                row.notice_secs.unwrap_or(crate::deposits::DEFAULT_NOTICE)
+            });
         let until = time.saturating_add(wait);
-        NoticeTable::new().put(&Notice { account, host, given: time, until, amount, claimed }).unwrap();
+        NoticeTable::new()
+            .put(&Notice {
+                account,
+                host,
+                given: time,
+                until,
+                amount,
+                claimed,
+            })
+            .unwrap();
         Wrapper::emit().history().notice(account, host, until, time);
     }
 
@@ -1060,7 +1512,13 @@ pub mod service {
     #[action]
     fn cancelNotice(host: AccountNumber) {
         let account = get_sender();
-        check(NoticeTable::read().get_index_pk().get(&(account, host)).is_some(), "no notice was given");
+        check(
+            NoticeTable::read()
+                .get_index_pk()
+                .get(&(account, host))
+                .is_some(),
+            "no notice was given",
+        );
         NoticeTable::new().erase(&(account, host));
         Wrapper::emit().history().notice(account, host, 0, now());
     }
@@ -1071,17 +1529,37 @@ pub mod service {
     #[action]
     fn takeBack(host: AccountNumber) {
         let account = get_sender();
-        let Some(given) = NoticeTable::read().get_index_pk().get(&(account, host)) else { abort_message("give notice first") };
+        let Some(given) = NoticeTable::read().get_index_pk().get(&(account, host)) else {
+            abort_message("give notice first")
+        };
         let time = now();
         check(time >= given.until, "the notice has not run out");
         let tokens = psibase::services::tokens::Wrapper::call();
-        let claimed = ClaimedTable::read().get_index_pk().get(&(host, account)).map_or(0, |c| c.total);
-        let left = tokens.getEscrow(token(), deposit_of(account, host)).amount.value.min(crate::deposits::freed(given.amount, given.claimed, claimed));
+        let claimed = ClaimedTable::read()
+            .get_index_pk()
+            .get(&(host, account))
+            .map_or(0, |c| c.total);
+        let left = tokens
+            .getEscrow(token(), deposit_of(account, host))
+            .amount
+            .value
+            .min(crate::deposits::freed(given.amount, given.claimed, claimed));
         if left > 0 {
-            tokens.transfer(token(), deposit_of(account, host), psibase::services::tokens::Address::own(account), left.into(), "deposit taken back".into(), vec![], 0, 0);
+            tokens.transfer(
+                token(),
+                deposit_of(account, host),
+                psibase::services::tokens::Address::own(account),
+                left.into(),
+                "deposit taken back".into(),
+                vec![],
+                0,
+                0,
+            );
         }
         NoticeTable::new().erase(&(account, host));
-        Wrapper::emit().history().tookBack(account, host, left, time);
+        Wrapper::emit()
+            .history()
+            .tookBack(account, host, left, time);
     }
 }
 

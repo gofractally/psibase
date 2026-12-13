@@ -68,7 +68,10 @@ pub fn route(out: &OutRow, direct: bool) -> Route {
 /// the service `chat`. More than 32 recipients are two `send`s of the same
 /// envelope.
 pub fn mailbox(out: &OutRow) -> Vec<(&'static str, Vec<u8>)> {
-    out.to.chunks(MAX_RECIPIENTS).map(|to| ("send", send_args(to, &out.bytes))).collect()
+    out.to
+        .chunks(MAX_RECIPIENTS)
+        .map(|to| ("send", send_args(to, &out.bytes)))
+        .collect()
 }
 
 /// `send(to, ttl, body)`: a ttl of 0 is the service's default, 30 days.

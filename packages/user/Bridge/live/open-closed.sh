@@ -179,12 +179,10 @@ A=https://$OPEN:$PORT_OPEN B=https://$CLOSED:$PORT_CLOSED DIR_A=$WORK/a DIR_B=$W
 echo "== sign-up is opened on both"
 signup() { # dir host port
     local dir=$1 host=$2 port=$3
-    curl -sS --unix-socket "$dir/socket" -X PUT "http://x-signup.$host/config" -H "Content-Type: application/json" \
-        -d '{"open":true,"sponsor":"signupsvc","dev_provider":true,"providers":[]}' -o /dev/null
-    curl -sS --unix-socket "$dir/socket" "http://x-signup.$host/sponsor" | python3 -c "import json,sys;open('$dir/sponsor.pem','w').write(json.load(sys.stdin)['key'])"
-    (cd "$BUILD" && "$PSIBASE" create -a "http://$host/" --proxy "unix:$dir/socket" --sign "$dir/block.key" -k "$dir/sponsor.pem" signupsvc) > "$dir/sponsor.log" 2>&1 || echo "the sponsor account on $host failed; see $dir/sponsor.log" >&2
-    echo '[{"sender":"prod","service":"genesis","method":"set_sponsor","data":{"account":"signupsvc","enabled":true}}]' |
-        (cd "$BUILD" && "$PSIBASE" push -a "http://$host/" --proxy "unix:$dir/socket" --sign "$dir/block.key" -) >> "$dir/sponsor.log" 2>&1 || echo "naming the sponsor on $host failed; see $dir/sponsor.log" >&2
+    # (The account the sign-up service invites new accounts as, funded from
+    # the treasury: tools/signup/open-signup.sh, gofractally/psibase#2532.)
+    (cd "$BUILD" && bash "$HERE/../../../../tools/signup/open-signup.sh" "$dir/socket" "$host" "$PSIBASE" -a "http://$host/" --proxy "unix:$dir/socket" --sign "$dir/block.key") \
+        > "$dir/signup-open.log" 2>&1 || echo "opening sign-up on $host failed; see $dir/signup-open.log" >&2
     curl -sS --cacert "$CA" "https://x-signup.$host:$port/status" | python3 -c "import json,sys; s=json.load(sys.stdin); print('  $host: sign-up', 'open' if s.get('open') else 'NOT open')"
 }
 signup "$WORK/a" "$OPEN" "$PORT_OPEN"

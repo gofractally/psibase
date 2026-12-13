@@ -26,7 +26,9 @@ pub(crate) fn open_tx_table() -> Bucket {
     )
 }
 
-fn load<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>>(key: &str) -> Option<T> {
+fn load<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>>(
+    key: &str,
+) -> Option<T> {
     open_tx_table()
         .get(key)
         .map(|bytes| psio::from_pssz::<T>(&bytes).unwrap())
@@ -113,21 +115,26 @@ impl OpenTx {
     }
 
     pub(crate) fn add_evidence(claim: Claim, proof: Vec<u8>) -> Result<(), &'static str> {
-        if Self::publication_started() { return Err("cannot add evidence during publication"); }
+        if Self::publication_started() {
+            return Err("cannot add evidence during publication");
+        }
         let mut entries: Vec<(Claim, Vec<u8>)> = load(EVIDENCE).unwrap_or_default();
         if entries.len() >= 8 || claim.rawData.len() > 65536 || proof.len() > 262144 {
             return Err("evidence count or entry size limit");
         }
-        let bytes: usize = entries.iter().map(|(c,p)|c.rawData.len()+p.len()).sum();
+        let bytes: usize = entries.iter().map(|(c, p)| c.rawData.len() + p.len()).sum();
         if bytes + claim.rawData.len() + proof.len() > 1_048_576 {
             return Err("total evidence size limit");
         }
-        entries.push((claim,proof)); store(EVIDENCE,&entries); Ok(())
+        entries.push((claim, proof));
+        store(EVIDENCE, &entries);
+        Ok(())
     }
 
     pub(crate) fn take_evidence() -> Vec<(Claim, Vec<u8>)> {
-        let entries=load(EVIDENCE).unwrap_or_default();
-        open_tx_table().delete(EVIDENCE); entries
+        let entries = load(EVIDENCE).unwrap_or_default();
+        open_tx_table().delete(EVIDENCE);
+        entries
     }
 
     pub(crate) fn latch_sender() -> Option<String> {

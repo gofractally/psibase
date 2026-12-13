@@ -86,13 +86,16 @@ pub fn event_record(
     gql: bool,
     psibase_mod: &proc_macro2::TokenStream,
 ) -> proc_macro2::TokenStream {
-    let is_psio = |attr: &Attribute| {
-        attr.meta.path().is_ident("pssz") || attr.meta.path().is_ident("psio")
-    };
+    let is_psio =
+        |attr: &Attribute| attr.meta.path().is_ident("pssz") || attr.meta.path().is_ident("psio");
     let annotations: Vec<_> = f.attrs.iter().filter(|a| is_psio(a)).cloned().collect();
     f.attrs.retain(|a| !is_psio(a));
     let name = &f.sig.ident;
-    let schema_name = format!("{}.{}", interface_name, name.to_string().trim_start_matches("r#"));
+    let schema_name = format!(
+        "{}.{}",
+        interface_name,
+        name.to_string().trim_start_matches("r#")
+    );
     let doc = format!("The arguments of the event `{}`.", name);
     let mut fields = Vec::new();
     let mut checks = Vec::new();
@@ -170,10 +173,14 @@ pub fn process_event_callers(
                     let name = &name.ident;
                     quote! { let __psibase_event_audience: ::core::option::Option<#psibase_mod::Audience> = ::core::option::Option::Some(::core::clone::Clone::clone(&#name)); }
                 }
-                _ => quote! { let __psibase_event_audience: ::core::option::Option<#psibase_mod::Audience> = ::core::option::Option::None; },
+                _ => {
+                    quote! { let __psibase_event_audience: ::core::option::Option<#psibase_mod::Audience> = ::core::option::Option::None; }
+                }
             }
         }
-        _ => quote! { let __psibase_event_audience: ::core::option::Option<#psibase_mod::Audience> = ::core::option::Option::None; },
+        _ => {
+            quote! { let __psibase_event_audience: ::core::option::Option<#psibase_mod::Audience> = ::core::option::Option::None; }
+        }
     };
 
     // The data of an event is the PSSZ of its argument record.

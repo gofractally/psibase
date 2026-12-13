@@ -8,9 +8,9 @@
 //! Nothing here can be sorted or filtered by anything else: that would be
 //! a read of the whole list.
 
-use psio::graphql::Connection;
 use core::ops::Bound;
 use psibase::AccountNumber;
+use psio::graphql::Connection;
 use tokens_core::ledger::{RowKey, Rows, Slice};
 use tokens_core::Tid;
 
@@ -83,8 +83,18 @@ pub fn connection<K, T, N>(
     cursor: impl Fn(&K) -> String,
     node: impl Fn(K, T) -> N,
 ) -> Connection<N> {
-    let (previous, next) = if from_end { (rows.more, had_before) } else { (had_after, rows.more) };
-    Connection::new(rows.rows.into_iter().map(|(key, row)| (cursor(&key), node(key, row))), previous, next)
+    let (previous, next) = if from_end {
+        (rows.more, had_before)
+    } else {
+        (had_after, rows.more)
+    };
+    Connection::new(
+        rows.rows
+            .into_iter()
+            .map(|(key, row)| (cursor(&key), node(key, row))),
+        previous,
+        next,
+    )
 }
 
 // ---- cursors: a row's key, as text ----
@@ -109,7 +119,13 @@ fn account_from_cursor(text: &str) -> Option<u64> {
 /// `token/account/kind/tag`: a row in one of its two accounts' lists;
 /// the account is the other one of the address.
 pub fn row_cursor(key: &RowKey) -> String {
-    format!("{}/{}/{}/{}", key.0, AccountNumber::new(key.1), key.2, tokens::tag_text(key.3))
+    format!(
+        "{}/{}/{}/{}",
+        key.0,
+        AccountNumber::new(key.1),
+        key.2,
+        tokens::tag_text(key.3)
+    )
 }
 
 pub fn row_from_cursor(text: &str) -> Option<RowKey> {
@@ -125,7 +141,10 @@ pub fn row_from_cursor(text: &str) -> Option<RowKey> {
 
 /// A cursor a caller gave, read with `read`; one that is not a key of
 /// the list is refused, not taken for the list's start.
-pub fn cursor<K>(given: &Option<String>, read: impl Fn(&str) -> Option<K>) -> Result<Option<K>, &'static str> {
+pub fn cursor<K>(
+    given: &Option<String>,
+    read: impl Fn(&str) -> Option<K>,
+) -> Result<Option<K>, &'static str> {
     match given {
         None => Ok(None),
         Some(text) => read(text).map(Some).ok_or("not a cursor of this list"),
@@ -143,13 +162,31 @@ mod tests {
         assert_eq!(token_from_cursor(&token_cursor(&7)), Some(7));
         assert_eq!(row_cursor(&(7, bob, 2, 0)), "7/bob/2/");
         assert_eq!(row_from_cursor("7/bob/2/"), Some((7, bob, 2, 0)));
-        assert_eq!(row_from_cursor(&row_cursor(&(7, bob, 33, tag))), Some((7, bob, 33, tag)));
+        assert_eq!(
+            row_from_cursor(&row_cursor(&(7, bob, 33, tag))),
+            Some((7, bob, 33, tag))
+        );
         // What is not a key is not a cursor.
-        for bad in ["", "x", "-1", "+1", "7/bob", "7/bob/2", "7/bob/2//", "7/Bob/2/", "7/bob/300/", "7/bob/2/zz", "99999999999/bob/2/"] {
+        for bad in [
+            "",
+            "x",
+            "-1",
+            "+1",
+            "7/bob",
+            "7/bob/2",
+            "7/bob/2//",
+            "7/Bob/2/",
+            "7/bob/300/",
+            "7/bob/2/zz",
+            "99999999999/bob/2/",
+        ] {
             assert_eq!(row_from_cursor(bad), None, "{bad}");
         }
         assert_eq!(token_from_cursor("+1"), None);
-        assert_eq!(cursor(&Some("nope".to_string()), token_from_cursor), Err("not a cursor of this list"));
+        assert_eq!(
+            cursor(&Some("nope".to_string()), token_from_cursor),
+            Err("not a cursor of this list")
+        );
         assert_eq!(cursor(&None, token_from_cursor), Ok(None));
     }
 
@@ -157,15 +194,35 @@ mod tests {
     fn a_page_is_a_slice_of_the_list_held_to_its_stretch_and_its_size() {
         let all = (Bound::Unbounded, Bound::Unbounded);
         // Nothing asked: the first rows, as many as one page may have.
-        assert_eq!(slice::<u32>(None, None, None, None, all), Ok(Slice::first(crate::MAX_IDS)));
-        assert_eq!(slice(Some(10), None, Some(4u32), None, all), Ok(Slice::after(4, 10)));
+        assert_eq!(
+            slice::<u32>(None, None, None, None, all),
+            Ok(Slice::first(crate::MAX_IDS))
+        );
+        assert_eq!(
+            slice(Some(10), None, Some(4u32), None, all),
+            Ok(Slice::after(4, 10))
+        );
         // No page is longer than the most a query may return, or shorter than nothing.
-        assert_eq!(slice::<u32>(Some(100_000), None, None, None, all).unwrap().limit, crate::MAX_IDS);
-        assert_eq!(slice::<u32>(Some(-5), None, None, None, all).unwrap().limit, 0);
-        assert_eq!(slice::<u32>(Some(1), Some(1), None, None, all), Err("give `first` or `last`, not both"));
+        assert_eq!(
+            slice::<u32>(Some(100_000), None, None, None, all)
+                .unwrap()
+                .limit,
+            crate::MAX_IDS
+        );
+        assert_eq!(
+            slice::<u32>(Some(-5), None, None, None, all).unwrap().limit,
+            0
+        );
+        assert_eq!(
+            slice::<u32>(Some(1), Some(1), None, None, all),
+            Err("give `first` or `last`, not both")
+        );
         // From the end, before a cursor.
         let back = slice(None, Some(3), None, Some(9u32), all).unwrap();
-        assert_eq!((back.from, back.to, back.limit, back.from_end), (Bound::Unbounded, Bound::Excluded(9), 3, true));
+        assert_eq!(
+            (back.from, back.to, back.limit, back.from_end),
+            (Bound::Unbounded, Bound::Excluded(9), 3, true)
+        );
         // One token's stretch holds whatever the cursors say.
         let one = (Bound::Included(20u32), Bound::Included(29u32));
         let s = slice(Some(5), None, Some(3), Some(100), one).unwrap();

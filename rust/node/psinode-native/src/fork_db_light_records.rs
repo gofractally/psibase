@@ -37,7 +37,8 @@ const PRUNE_BATCH: usize = 64;
 /// `psinode::snapshot::light_verify`: verifies the header that ends a
 /// producer change against the producers a [`LightHeaderState`] holds and
 /// returns the number of the block it proves irreversible.
-pub type LightVerifyFn = fn(&ForkDb, &LightHeaderState, &BlockInfo, &SignedBlock) -> Result<BlockNum>;
+pub type LightVerifyFn =
+    fn(&ForkDb, &LightHeaderState, &BlockInfo, &SignedBlock) -> Result<BlockNum>;
 
 /// `psinode::snapshot::verify_block_confirm`: verifies a `BlockConfirm` of
 /// the block of a state against the producers of that state (and, if a
@@ -87,7 +88,9 @@ pub struct BlockConfirmBytes {
 
 /// The number of the block a `BlockConfirm` is of, if the bytes are one.
 pub fn confirm_block_num(confirm: &[u8]) -> Option<BlockNum> {
-    psio::from_pssz::<BlockConfirmBytes>(confirm).ok().map(|c| c.blockNum)
+    psio::from_pssz::<BlockConfirmBytes>(confirm)
+        .ok()
+        .map(|c| c.blockNum)
 }
 
 /// A header as the records hold it: `pssz(BlockHeader)` with `authCode`
@@ -131,7 +134,10 @@ pub fn block_info_of(block: &super::StoredBlock) -> Result<BlockInfo> {
     let id = psibase::packed_signed_block_header_bytes(&block.packed)
         .and_then(psibase::packed_header_block_id)
         .map_err(|e| not_the_bytes_received(block, e))?;
-    Ok(BlockInfo { blockId: id, header: block.block.block.header.clone() })
+    Ok(BlockInfo {
+        blockId: id,
+        header: block.block.block.header.clone(),
+    })
 }
 
 impl ForkDb {
@@ -149,8 +155,12 @@ impl ForkDb {
 /// The header and id of a header a record holds.
 pub fn read_light_header(bytes: &[u8]) -> Result<BlockInfo> {
     // L1 and P: the id is the hash of the bytes the record holds.
-    let info = BlockInfo::from_packed(bytes).map_err(|e| Error::msg(format!("header of a light record: {}", e.0)))?;
-    check(info.header.authCode.is_none(), "a header of a light record has authCode")?;
+    let info = BlockInfo::from_packed(bytes)
+        .map_err(|e| Error::msg(format!("header of a light record: {}", e.0)))?;
+    check(
+        info.header.authCode.is_none(),
+        "a header of a light record has authCode",
+    )?;
     Ok(info)
 }
 
@@ -185,10 +195,16 @@ pub fn check_producer_change_shape(record: &ProducerChangeRecord) -> Result<()> 
         "the headers of a producer change name different consensus states",
     )?;
     if record.commit == record.start {
-        check(record.commitHeader == record.startHeader, "two headers of one block differ")?;
+        check(
+            record.commitHeader == record.startHeader,
+            "two headers of one block differ",
+        )?;
     }
     if record.commit == record.end {
-        check(record.commitHeader == record.endHeader, "two headers of one block differ")?;
+        check(
+            record.commitHeader == record.endHeader,
+            "two headers of one block differ",
+        )?;
     }
     match record.proofKind {
         ProducerChangeRecord::END_SIGNATURE => {}
@@ -250,9 +266,17 @@ impl PendingLightRecords {
     /// the bound on a validator read).
     pub fn held_bytes(&self) -> usize {
         self.first_block.as_ref().map_or(0, Vec::len)
-            + self.confirms.iter().map(|(_, bytes)| bytes.len()).sum::<usize>()
+            + self
+                .confirms
+                .iter()
+                .map(|(_, bytes)| bytes.len())
+                .sum::<usize>()
             + self.headers.values().map(Vec::len).sum::<usize>()
-            + self.own_rows.iter().map(|(key, value)| key.len() + value.len()).sum::<usize>()
+            + self
+                .own_rows
+                .iter()
+                .map(|(key, value)| key.len() + value.len())
+                .sum::<usize>()
     }
 }
 
@@ -281,30 +305,36 @@ impl ForkDb {
 
     /// One row of a record database.
     pub fn light_record(&self, db: DbId, num: BlockNum) -> Result<Option<Vec<u8>>> {
-        Ok(self
-            .system_context
-            .shared_database
-            .kv_get_subjective(&self.writer, db, &psio::to_key(&num))?)
+        Ok(self.system_context.shared_database.kv_get_subjective(
+            &self.writer,
+            db,
+            &psio::to_key(&num),
+        )?)
     }
 
     /// Every row of a record database, in order of block number.
     pub fn light_records(&self, db: DbId) -> Result<Vec<(BlockNum, Vec<u8>)>> {
         let mut rows = Vec::new();
-        self.system_context
-            .shared_database
-            .kv_scan_subjective(&self.writer, db, &[], |key, value| {
+        self.system_context.shared_database.kv_scan_subjective(
+            &self.writer,
+            db,
+            &[],
+            |key, value| {
                 if let Ok(key) = <[u8; 4]>::try_from(key) {
                     rows.push((BlockNum::from_be_bytes(key), value.to_vec()));
                 }
-            })?;
+            },
+        )?;
         Ok(rows)
     }
 
     fn put_light_record(&self, db: DbId, num: BlockNum, value: &[u8]) -> Result<()> {
-        Ok(self
-            .system_context
-            .shared_database
-            .kv_put_subjective(&self.writer, db, &psio::to_key(&num), value)?)
+        Ok(self.system_context.shared_database.kv_put_subjective(
+            &self.writer,
+            db,
+            &psio::to_key(&num),
+            value,
+        )?)
     }
 
     /// The first row of `db` at or after `num`.
@@ -416,7 +446,11 @@ impl ForkDb {
     /// holds a `BlockConfirm` of this block that passes the check (BFT;
     /// `own_confirm`), or this block's header commits the revealing block
     /// (CFT: the proof is this block's signature).
-    fn record_delta_reveal(&mut self, state: &BlockHeaderState, own_confirm: Option<&[u8]>) -> Result<()> {
+    fn record_delta_reveal(
+        &mut self,
+        state: &BlockHeaderState,
+        own_confirm: Option<&[u8]>,
+    ) -> Result<()> {
         let num = state.block_num();
         // (key 0 is not a record: `psinode::delta_proof::inherited_key`)
         let from = num.saturating_sub(MAX_FINALITY_DISTANCE).max(1);
@@ -481,10 +515,18 @@ impl ForkDb {
         let mut previous: Option<Checksum256> = None;
         for between in reveal..=num {
             let (header, id, bytes) = if between == num {
-                (state.info.header.clone(), state.info.blockId, self.light_header_of_state(state)?)
+                (
+                    state.info.header.clone(),
+                    state.info.blockId,
+                    self.light_header_of_state(state)?,
+                )
             } else {
                 match self.get_block_by_num(between)? {
-                    Some(block) => (block.block.block.header.clone(), block_info_of(&block)?.blockId, light_header_of(&block)?),
+                    Some(block) => (
+                        block.block.block.header.clone(),
+                        block_info_of(&block)?.blockId,
+                        light_header_of(&block)?,
+                    ),
                     None => return Ok(None),
                 }
             };
@@ -594,9 +636,13 @@ impl ForkDb {
         let Some(bytes) = self.light_record(DbId::ProducerChange, start)? else {
             return Ok(None);
         };
-        let mut record: ProducerChangeRecord =
-            psio::from_pssz(&bytes).map_err(|e| Error::msg(format!("ProducerChangeRecord: {e}")))?;
-        if record.finality.is_some() || record.end != end || num < end || num - end > MAX_FINALITY_DISTANCE {
+        let mut record: ProducerChangeRecord = psio::from_pssz(&bytes)
+            .map_err(|e| Error::msg(format!("ProducerChangeRecord: {e}")))?;
+        if record.finality.is_some()
+            || record.end != end
+            || num < end
+            || num - end > MAX_FINALITY_DISTANCE
+        {
             return Ok(None);
         }
         let mut headers = Vec::new();
@@ -657,16 +703,28 @@ impl ForkDb {
     /// The record of the producer change that `state`, an irreversible
     /// block of this node's chain, ends: built from the node's own headers
     /// and passed through the light check.
-    fn producer_change_record(&self, state: &BlockHeaderState, verify: LightVerifyFn) -> Result<ProducerChangeRecord> {
+    fn producer_change_record(
+        &self,
+        state: &BlockHeaderState,
+        verify: LightVerifyFn,
+    ) -> Result<ProducerChangeRecord> {
         let start = state.next_producers_block_num;
         let end = state.block_num();
-        let missing = |num: BlockNum| Error::msg(format!("producer change {start}..{end}: block {num} is missing"));
+        let missing = |num: BlockNum| {
+            Error::msg(format!(
+                "producer change {start}..{end}: block {num} is missing"
+            ))
+        };
         let end_block = self.get(state.block_id())?.ok_or_else(|| missing(end))?;
         // (P: the headers of the record are of the bytes the blocks came as)
         let start_bytes = if start == end {
             self.light_header_of_state(state)?
         } else {
-            light_header_of(&self.get_block_by_num(start)?.ok_or_else(|| missing(start))?)?
+            light_header_of(
+                &self
+                    .get_block_by_num(start)?
+                    .ok_or_else(|| missing(start))?,
+            )?
         };
         let revision = state
             .revision
@@ -674,7 +732,11 @@ impl ForkDb {
             .ok_or_else(|| Error::msg("the state of the block is not known"))?;
         let xid_of = |num: BlockNum| -> Result<Xid> {
             Ok(Xid {
-                id: if num == end { *state.block_id() } else { self.get_block_id(num)? },
+                id: if num == end {
+                    *state.block_id()
+                } else {
+                    self.get_block_id(num)?
+                },
                 num,
             })
         };
@@ -709,7 +771,11 @@ impl ForkDb {
         let (commit, proof_kind, proof) = match state.producers.algorithm {
             ConsensusAlgorithm::Cft => {
                 let commit = verify(self, &light_state(None)?, &state.info, &signed(None))?;
-                (commit, ProducerChangeRecord::END_SIGNATURE, end_block.block.signature.clone())
+                (
+                    commit,
+                    ProducerChangeRecord::END_SIGNATURE,
+                    end_block.block.signature.clone(),
+                )
             }
             ConsensusAlgorithm::Bft => {
                 // The confirm the end block carried is what every node that
@@ -734,7 +800,12 @@ impl ForkDb {
                     if of < start || of > end {
                         continue;
                     }
-                    match verify(self, &light_state(Some(of))?, &state.info, &signed(Some(aux.clone()))) {
+                    match verify(
+                        self,
+                        &light_state(Some(of))?,
+                        &state.info,
+                        &signed(Some(aux.clone())),
+                    ) {
                         Ok(commit) => {
                             found = Some((commit, ProducerChangeRecord::BLOCK_CONFIRM, aux));
                             break;
@@ -754,7 +825,11 @@ impl ForkDb {
         } else if commit == start {
             start_bytes.clone()
         } else {
-            light_header_of(&self.get_block_by_num(commit)?.ok_or_else(|| missing(commit))?)?
+            light_header_of(
+                &self
+                    .get_block_by_num(commit)?
+                    .ok_or_else(|| missing(commit))?,
+            )?
         };
         let record = ProducerChangeRecord {
             start,
@@ -778,12 +853,20 @@ impl ForkDb {
     /// they are a part of (psinode `delta_proof::verify`).
     pub fn write_pending_own_rows(&self, records: &PendingLightRecords) -> Result<()> {
         for (key, value) in &records.own_rows {
-            self.system_context.shared_database.kv_put_subjective(&self.writer, DbId::NativeSubjective, key, value)?;
+            self.system_context.shared_database.kv_put_subjective(
+                &self.writer,
+                DbId::NativeSubjective,
+                key,
+                value,
+            )?;
         }
         Ok(())
     }
 
-    pub(super) fn write_pending_light_records(&mut self, records: &PendingLightRecords) -> Result<()> {
+    pub(super) fn write_pending_light_records(
+        &mut self,
+        records: &PendingLightRecords,
+    ) -> Result<()> {
         self.write_pending_own_rows(records)?;
         if let Some(first) = &records.first_block {
             self.put_light_record(DbId::FirstBlock, 2, first)?;
@@ -805,7 +888,11 @@ impl ForkDb {
     /// The time a block of this node's chain was made, if the node has its
     /// header.
     fn block_time_micros(&self, num: BlockNum) -> Result<Option<i64>> {
-        if let Some(state) = self.by_blocknum_index.get(&num).and_then(|id| self.states.get(id)) {
+        if let Some(state) = self
+            .by_blocknum_index
+            .get(&num)
+            .and_then(|id| self.states.get(id))
+        {
             return Ok(Some(state.info.header.time.ticks()));
         }
         let Some(revision) = self.head_state().revision.clone() else {
@@ -858,13 +945,17 @@ impl ForkDb {
             .then_some(newest.next_producers_block_num);
         let mut removed = 0;
         for _ in 0..PRUNE_BATCH {
-            let Some(num) = self.next_light_record(DbId::BlockConfirm, self.confirm_prune_from)? else {
+            let Some(num) = self.next_light_record(DbId::BlockConfirm, self.confirm_prune_from)?
+            else {
                 break;
             };
             if num >= newest.block_num() || pending_from.is_some_and(|from| num >= from) {
                 break;
             }
-            if self.block_time_micros(num)?.is_some_and(|time| time >= cutoff) {
+            if self
+                .block_time_micros(num)?
+                .is_some_and(|time| time >= cutoff)
+            {
                 // Not old enough, and what follows is newer.
                 break;
             }
@@ -896,14 +987,30 @@ mod held_bytes {
         let mut signed = psibase::SignedBlock::default();
         signed.block.header.blockNum = 9;
         let packed = psio::to_pssz(&signed);
-        let held = |packed: Vec<u8>| crate::fork_db::StoredBlock { packed: Rc::new(packed), block: Rc::new(signed.clone()), body_checked: false };
+        let held = |packed: Vec<u8>| crate::fork_db::StoredBlock {
+            packed: Rc::new(packed),
+            block: Rc::new(signed.clone()),
+            body_checked: false,
+        };
         let good = held(packed.clone());
-        assert_eq!(light_header_of(&good).unwrap(), light_header_bytes(&signed.block.header));
-        assert_eq!(block_info_of(&good).unwrap().blockId, psibase::block_id(&signed.block.header));
+        assert_eq!(
+            light_header_of(&good).unwrap(),
+            light_header_bytes(&signed.block.header)
+        );
+        assert_eq!(
+            block_info_of(&good).unwrap().blockId,
+            psibase::block_id(&signed.block.header)
+        );
         for bad in [Vec::new(), packed[..40].to_vec()] {
             let bad = held(bad);
-            let refused = light_header_of(&bad).expect_err("not a header packed again").to_string();
-            assert!(refused.contains("block 9: the bytes this node holds for it do not give its header"), "{refused}");
+            let refused = light_header_of(&bad)
+                .expect_err("not a header packed again")
+                .to_string();
+            assert!(
+                refused
+                    .contains("block 9: the bytes this node holds for it do not give its header"),
+                "{refused}"
+            );
             assert!(block_info_of(&bad).is_err());
         }
     }

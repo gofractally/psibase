@@ -6,7 +6,7 @@
 //! The engine is `psizam::engine`; this is the chain policy on top of it.
 
 use crate::action_context::ActionContext;
-use crate::error::{check, Error, Result};
+use crate::error::{check_as, Cause, Error, Result};
 use crate::native_functions::{vm_options, NativeFunctions};
 use crate::transaction_context::TransactionContext;
 use psibase as nt;
@@ -61,9 +61,16 @@ fn get_code(tc: &TransactionContext, service: AccountNumber) -> Result<(CodeRow,
     // Use objective service
     let ca = database.kv_get::<CodeRow, _>(DbId::Native, &nt::code_key(service))?;
     let Some(mut ca) = ca else {
-        return Err(Error::msg(format!("unknown service account: {service}")));
+        return Err(Error::caused(
+            Cause::Code,
+            format!("unknown service account: {service}"),
+        ));
     };
-    check(ca.codeHash != [0u8; 32], "service account has no code")?;
+    check_as(
+        ca.codeHash != [0u8; 32],
+        Cause::Code,
+        "service account has no code",
+    )?;
     ca.flags &= CodeRow::CHAIN_SERVICE_FLAGS;
     Ok((ca, DbId::Native))
 }
@@ -82,28 +89,32 @@ impl ExecutionContext {
         // still exist, so that a node with the module cached and one
         // without agree.
         let code_key = nt::code_by_hash_key(&code.codeHash, code.vmType, code.vmVersion);
-        check(
+        check_as(
             database.kv_contains(db, &psio::to_key(&code_key))?,
+            Cause::Code,
             "service code record is missing",
         )?;
-        check(code.vmType == 0, "vmType is not 0")?;
+        check_as(code.vmType == 0, Cause::Code, "vmType is not 0")?;
         // The version a service was deployed under selects the execution
         // policy its code keeps until it is next deployed.
-        check(
+        check_as(
             psizam::admission::FloatProfile::of_vm_version(code.vmVersion).is_some(),
+            Cause::Code,
             "vmVersion is not supported",
         )?;
         if tc.db_mode.get().verify_only {
-            check(
+            check_as(
                 code.flags & CodeRow::IS_VERIFY != 0,
+                Cause::Refused,
                 &format!("service account {service} cannot be used in verify mode"),
             )?;
             // Ignore all other flags
             code.flags &= CodeRow::IS_VERIFY;
         }
-        check(
+        check_as(
             u64::from(options.max_stack_bytes) * NATIVE_BYTES_PER_BUDGET
                 <= SERVICE_NATIVE_STACK_BYTES,
+            Cause::Node,
             "max_stack_bytes is larger than the wasmtime engine's native stack allows",
         )?;
 
@@ -116,7 +127,10 @@ impl ExecutionContext {
                 if cache.defers() {
                     // This thread does not stop to load a module (plan
                     // T32): the run goes to a thread that does.
-                    return Err(Error::msg(crate::vm_engine::MODULE_ELSEWHERE));
+                    return Err(Error::caused(
+                        Cause::Node,
+                        crate::vm_engine::MODULE_ELSEWHERE,
+                    ));
                 }
                 // Loading or compiling the code is not billed to the
                 // transaction (no watchdog here). The limits may have
@@ -125,26 +139,34 @@ impl ExecutionContext {
                 // (C++ `BillingPause`)
                 let load_began = std::time::Instant::now();
                 let compiled = tc
-                    .unbilled(|| cache.obtain(&key, &vm_options, Scope::Local, || -> Result<Vec<u8>> {
-                        let row = database.kv_get::<CodeByHashRow, _>(db, &code_key)?;
-                        let Some(row) = row else {
-                            return Err(Error::msg("service code record is missing"));
-                        };
-                        // TransactionContext::codeNotCompiled: whether this
-                        // run compiles here, waits or does not go on is the
-                        // node's rule; this node compiles here.
-                        tc.code_not_compiled(&code.codeHash, code.vmVersion)?;
-                        Ok(row.code)
-                    }))
+                    .unbilled(|| {
+                        cache.obtain(&key, &vm_options, Scope::Local, || -> Result<Vec<u8>> {
+                            let row = database.kv_get::<CodeByHashRow, _>(db, &code_key)?;
+                            let Some(row) = row else {
+                                return Err(Error::caused(
+                                    Cause::Code,
+                                    "service code record is missing",
+                                ));
+                            };
+                            // TransactionContext::codeNotCompiled: whether this
+                            // run compiles here, waits or does not go on is the
+                            // node's rule; this node compiles here.
+                            tc.code_not_compiled(&code.codeHash, code.vmVersion)?;
+                            Ok(row.code)
+                        })
+                    })
                     .map_err(|e| match e {
                         ObtainError::Code(error) => error,
-                        other => Error::msg(other.to_string()),
+                        other => Error::caused(Cause::Code, other.to_string()),
                     })?;
                 cache.add(&key, &compiled);
                 // (measured: a thread that is the writer of the node-local
                 // root while it loads a module keeps every section of the
                 // node waiting, `section_stats.rs`)
-                tc.block_context.system_context.shared_database.note_module_load(load_began.elapsed());
+                tc.block_context
+                    .system_context
+                    .shared_database
+                    .note_module_load(load_began.elapsed());
                 compiled
             }
         };
@@ -170,6 +192,7 @@ impl ExecutionContext {
             result_key: Vec::new(),
             result_value: Vec::new(),
             buckets: Default::default(),
+            in_alloc: false,
             index_service: self
                 .transaction_context
                 .upgrade()
@@ -190,10 +213,55 @@ impl ExecutionContext {
     ) -> (ActionContext, Result<()>) {
         let started = tc.tracing.then(std::time::Instant::now);
         let stack = tc.remaining_stack.get();
-        let (a, b) = (ac.action.service.value, ac.action.sender.value);
+        // What the entry is given (`doc/consensus/host-api.md`, section 3):
+        // an action's three words, and its arguments where the instance's
+        // `psibase_alloc` makes room for them. An export entered by name
+        // is x-http's `recv` or `close`, which take their bytes the same
+        // way.
+        let entry = match name {
+            Some("recv") => EntryPoint::Recv,
+            Some("close") => EntryPoint::Close,
+            _ => entry,
+        };
+        let name = name.filter(|name| !matches!(*name, "recv" | "close"));
+        let words = [
+            ac.action.sender.value,
+            ac.action.service.value,
+            ac.action.method.value,
+        ];
+        let service = ac.action.service.value;
+        // The bytes are read out before the instance runs: the action
+        // context is the instance's while it does.
+        let args: Vec<u8> = ac.action.rawData.to_vec();
+        let index_service = tc.db_mode.get().index.is_some();
         let enter_instance = |instance: &mut Instance<NativeFunctions>| match name {
             Some(name) => instance.call_void(name),
-            None => instance.enter(entry, a, b),
+            None => {
+                let ptr = if args.is_empty() {
+                    0
+                } else {
+                    if !instance.has_entry(EntryPoint::Alloc) {
+                        return Err(no_alloc());
+                    }
+                    // An index service pays for the bytes of its action
+                    // as it is given them (`index_gas::HOST_BYTE` each),
+                    // as it pays for the bytes of any answer.
+                    // (a thread that counts no gas has no fuel set)
+                    if let (true, Some(left)) =
+                        (index_service && tc.fuel.get().is_some(), instance.fuel())
+                    {
+                        let cost = (args.len() as u64).saturating_mul(crate::index_gas::HOST_BYTE);
+                        instance.set_fuel(left.saturating_sub(cost));
+                        if left < cost {
+                            return Err(out_of_gas());
+                        }
+                    }
+                    let ptr = instance.alloc(args.len() as u32)?;
+                    placed(instance.memory_mut(), ptr, &args)?;
+                    ptr
+                };
+                instance.enter(entry, &entry_args(entry, words, ptr, args.len()))
+            }
         };
 
         let active = self.active.get();
@@ -205,7 +273,8 @@ impl ExecutionContext {
                 // one here. No service does this; refuse it.
                 return (
                     ac,
-                    Err(Error::msg(
+                    Err(Error::caused(
+                        Cause::Code,
                         "service was called while it was being initialized",
                     )),
                 );
@@ -222,7 +291,30 @@ impl ExecutionContext {
             self.active.set(std::ptr::null_mut());
             let outcome = cx.run(stack, |cx| match name {
                 Some(name) => cx.call_void(name),
-                None => cx.enter(entry, a, b),
+                None => {
+                    let ptr = if args.is_empty() {
+                        0
+                    } else {
+                        if !cx.has_entry(EntryPoint::Alloc) {
+                            return Err(no_alloc());
+                        }
+                        // (the stack `run` set is the callee's whole
+                        // budget: the entry's one charge covers this)
+                        let ptr = enter_alloc(cx, args.len() as u32)?;
+                        let mut memory = cx.memory();
+                        memory
+                            .copy_to(
+                                psizam::engine::Span {
+                                    ptr,
+                                    len: args.len() as u32,
+                                },
+                                &args,
+                            )
+                            .map_err(|_| outside_memory())?;
+                        ptr
+                    };
+                    cx.enter(entry, &entry_args(entry, words, ptr, args.len()))
+                }
             });
             self.active.set(active);
             let ac = cx.host_mut().act_stack.pop().expect("pushed above");
@@ -257,8 +349,12 @@ impl ExecutionContext {
                         InstanceLimits::of(&self.vm_options),
                     );
                     let instantiated = instantiate_began.elapsed();
-                    tc.instantiate_time.set(tc.instantiate_time.get() + instantiated);
-                    tc.block_context.system_context.shared_database.note_instantiation(instantiated);
+                    tc.instantiate_time
+                        .set(tc.instantiate_time.get() + instantiated);
+                    tc.block_context
+                        .system_context
+                        .shared_database
+                        .note_instantiation(instantiated);
                     match created {
                         Err(e) => (ac, Err(Error::from(e))),
                         Ok(mut instance) => {
@@ -271,8 +367,9 @@ impl ExecutionContext {
                             instance.host_mut().act_stack.push(ac);
                             self.initializing.set(true);
                             let init_began = std::time::Instant::now();
-                            let mut outcome = instance.init(stack, a);
-                            tc.start_time.set(tc.start_time.get() + init_began.elapsed());
+                            let mut outcome = instance.init(stack, service);
+                            tc.start_time
+                                .set(tc.start_time.get() + init_began.elapsed());
                             self.initializing.set(false);
                             let initialized = outcome.is_ok();
                             if initialized {
@@ -333,7 +430,8 @@ impl ExecutionContext {
         {
             (
                 ac,
-                Err(Error::msg(
+                Err(Error::caused(
+                    Cause::Refused,
                     "on-chain service cannot sudo when calling a node-local service",
                 )),
             )
@@ -344,7 +442,11 @@ impl ExecutionContext {
         result
     }
 
-    pub fn exec_serve(&self, tc: &TransactionContext, ac: ActionContext) -> (ActionContext, Result<()>) {
+    pub fn exec_serve(
+        &self,
+        tc: &TransactionContext,
+        ac: ActionContext,
+    ) -> (ActionContext, Result<()>) {
         self.run(tc, ac, EntryPoint::Serve, None)
     }
 
@@ -358,4 +460,63 @@ impl ExecutionContext {
     ) -> (ActionContext, Result<()>) {
         self.run(tc, ac, EntryPoint::Called, Some(name))
     }
+}
+
+/// The arguments of an entry point: `called` takes the action's three
+/// words and where its arguments are; the others only where their bytes
+/// are.
+fn entry_args(entry: EntryPoint, words: [u64; 3], ptr: u32, len: usize) -> Vec<u64> {
+    match entry {
+        EntryPoint::Called => vec![words[0], words[1], words[2], u64::from(ptr), len as u64],
+        _ => vec![u64::from(ptr), len as u64],
+    }
+}
+
+/// A service that is to take arguments has no `psibase_alloc`.
+fn no_alloc() -> psizam::engine::CallError {
+    psizam::engine::CallError::NoExport("no callable export named psibase_alloc".into())
+}
+
+/// What `psibase_alloc` returned does not lie inside the instance's memory.
+fn out_of_gas() -> psizam::engine::CallError {
+    psizam::engine::CallError::Host(psizam::engine::HostError::new(Error::caused(
+        Cause::Gas,
+        "the event is out of gas",
+    )))
+}
+
+fn outside_memory() -> psizam::engine::CallError {
+    psizam::engine::CallError::Host(psizam::engine::HostError::new(Error::caused(
+        Cause::Alloc,
+        "psibase_alloc returned a range outside the memory",
+    )))
+}
+
+/// Copies `bytes` to `ptr` of an instance's memory, which must hold them.
+fn placed(
+    memory: &mut [u8],
+    ptr: u32,
+    bytes: &[u8],
+) -> std::result::Result<(), psizam::engine::CallError> {
+    let start = ptr as usize;
+    let room = start
+        .checked_add(bytes.len())
+        .and_then(|end| memory.get_mut(start..end));
+    match room {
+        Some(room) => {
+            room.copy_from_slice(bytes);
+            Ok(())
+        }
+        None => Err(outside_memory()),
+    }
+}
+
+/// `psibase_alloc` of the instance a host function is suspended in, for
+/// the arguments of an entry into it: the stack is the one the entry runs
+/// on, already set.
+fn enter_alloc(
+    cx: &mut psizam::engine::HostContext<'_, NativeFunctions>,
+    size: u32,
+) -> std::result::Result<u32, psizam::engine::CallError> {
+    cx.alloc_on_this_stack(size)
 }

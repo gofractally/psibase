@@ -107,7 +107,12 @@ impl KeyVault for HostCrypto {
     fn import_key(private_key: Pem) -> Result<Pem, HostTypes::Error> {
         assert_authorized_with_whitelist(
             FunctionName::import_key,
-            vec!["x-admin".into(), "invite".into(), "auth-sig".into(), "auth-rcovr".into()],
+            vec![
+                "x-admin".into(),
+                "invite".into(),
+                "auth-sig".into(),
+                "auth-rcovr".into(),
+            ],
         )?;
 
         Supervisor::import_key(&private_key)

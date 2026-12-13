@@ -943,23 +943,38 @@ fn the_sweep_takes_only_old_unnamed_blocks_that_are_the_owners_alone() {
     };
     let old = NOW - AFTER_MS - 1;
     let kept = vec![
-        block(1, old),                                   // a leftover: the one that goes
-        block(2, old),                                   // named by the root
-        block(3, NOW - AFTER_MS),                        // 24 hours exactly: MORE than 24 hours is the rule
-        block(4, NOW - 1),                               // just stored, not named yet
-        block(5, 0),                                     // the host gave no time for it
-        block(6, NOW + 5),                               // a time after the host's own clock
-        BlockRef { held: true, ..block(7, old) },        // an outbox permission holds it
-        BlockRef { read: read::SIGNED_IN, ..block(8, old) }, // somebody signed in may read it
-        BlockRef { read: read::PUBLIC, ..block(9, old) },
-        BlockRef { readers: 1, ..block(10, old) },       // an account is on its list
-        block(11, 1),                                    // very old: goes
+        block(1, old),            // a leftover: the one that goes
+        block(2, old),            // named by the root
+        block(3, NOW - AFTER_MS), // 24 hours exactly: MORE than 24 hours is the rule
+        block(4, NOW - 1),        // just stored, not named yet
+        block(5, 0),              // the host gave no time for it
+        block(6, NOW + 5),        // a time after the host's own clock
+        BlockRef {
+            held: true,
+            ..block(7, old)
+        }, // an outbox permission holds it
+        BlockRef {
+            read: read::SIGNED_IN,
+            ..block(8, old)
+        }, // somebody signed in may read it
+        BlockRef {
+            read: read::PUBLIC,
+            ..block(9, old)
+        },
+        BlockRef {
+            readers: 1,
+            ..block(10, old)
+        }, // an account is on its list
+        block(11, 1), // very old: goes
     ];
     assert_eq!(candidates(&kept, &[id(2)], NOW), vec![id(1), id(11)]);
     // Named, nothing goes; nothing kept, nothing goes; the device's own clock is not asked.
     assert!(candidates(&kept, &[id(1), id(2), id(11)], NOW).is_empty());
     assert!(candidates(&[], &[id(1)], NOW).is_empty());
-    assert!(candidates(&kept, &[], 0).is_empty(), "a host that says no time: nothing is old");
+    assert!(
+        candidates(&kept, &[], 0).is_empty(),
+        "a host that says no time: nothing is old"
+    );
     assert_eq!((AFTER_MS, EVERY_MS), (86_400_000, 86_400_000));
 
     // WHEN A SWEEP IS DUE: never swept; a day since; and where the device's clock went back.

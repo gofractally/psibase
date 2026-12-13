@@ -30,15 +30,23 @@ async fn ask(query: String, at_least: Option<u32>) -> Result<(Value, u32)> {
         Err(error) if error.is_unknown_method() => (host::query(query).await?.into_bytes(), 0),
         Err(error) => return Err(error),
     };
-    let mut answer: Value = serde_json::from_slice(&body).map_err(|e| Error::new(format!("the file store's answer: {e}")))?;
+    let mut answer: Value = serde_json::from_slice(&body)
+        .map_err(|e| Error::new(format!("the file store's answer: {e}")))?;
     match answer.get_mut("data").map(Value::take) {
         Some(data) if !data.is_null() => Ok((data, block)),
-        _ => Err(Error::new(format!("the file store refused the query: {}", answer.get("errors").cloned().unwrap_or_default()))),
+        _ => Err(Error::new(format!(
+            "the file store refused the query: {}",
+            answer.get("errors").cloned().unwrap_or_default()
+        ))),
     }
 }
 
 fn text(value: &Value, name: &str) -> String {
-    value.get(name).and_then(Value::as_str).unwrap_or_default().to_string()
+    value
+        .get(name)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
 }
 
 fn number(value: &Value, name: &str) -> u64 {
@@ -54,7 +62,12 @@ pub struct FolderPage {
 }
 
 /// One page of a folder, after the name `after`. None: there is no such folder.
-pub async fn folder(account: &str, path: &str, after: &str, at_least: Option<u32>) -> Result<Option<FolderPage>> {
+pub async fn folder(
+    account: &str,
+    path: &str,
+    after: &str,
+    at_least: Option<u32>,
+) -> Result<Option<FolderPage>> {
     let query = format!(
         "query {{ folder(account: {}, path: {}, first: 200, after: {}) {{ id hasNextPage endCursor entries {{ name kind size contentType handle encoding }} }} }}",
         quoted(account),
@@ -62,16 +75,28 @@ pub async fn folder(account: &str, path: &str, after: &str, at_least: Option<u32
         quoted(after)
     );
     let (data, block) = ask(query, at_least).await?;
-    let Some(page) = data.get("folder").filter(|page| !page.is_null()) else { return Ok(None) };
+    let Some(page) = data.get("folder").filter(|page| !page.is_null()) else {
+        return Ok(None);
+    };
     let entries = page.get("entries").and_then(Value::as_array).map(|rows| {
         rows.iter()
-            .map(|row| Entry { name: text(row, "name"), kind: text(row, "kind"), size: number(row, "size"), content_type: text(row, "contentType"), handle: text(row, "handle"), encoding: text(row, "encoding") })
+            .map(|row| Entry {
+                name: text(row, "name"),
+                kind: text(row, "kind"),
+                size: number(row, "size"),
+                content_type: text(row, "contentType"),
+                handle: text(row, "handle"),
+                encoding: text(row, "encoding"),
+            })
             .collect()
     });
     Ok(Some(FolderPage {
         id: text(page, "id"),
         entries: entries.unwrap_or_default(),
-        more: page.get("hasNextPage").and_then(Value::as_bool).unwrap_or(false),
+        more: page
+            .get("hasNextPage")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         end: text(page, "endCursor"),
         block,
     }))
@@ -84,12 +109,25 @@ pub async fn have(cids: &[Cid], tier: u8) -> Result<Vec<bool>> {
         return Ok(Vec::new());
     }
     let list: Vec<String> = cids.iter().map(|cid| quoted(&cid.to_string())).collect();
-    let (data, _) = ask(format!("query {{ tiers(handles: [{}]) }}", list.join(",")), None).await?;
-    let tiers: Vec<i64> = data.get("tiers").and_then(Value::as_array).map(|list| list.iter().map(|v| v.as_i64().unwrap_or(-1)).collect()).unwrap_or_default();
+    let (data, _) = ask(
+        format!("query {{ tiers(handles: [{}]) }}", list.join(",")),
+        None,
+    )
+    .await?;
+    let tiers: Vec<i64> = data
+        .get("tiers")
+        .and_then(Value::as_array)
+        .map(|list| list.iter().map(|v| v.as_i64().unwrap_or(-1)).collect())
+        .unwrap_or_default();
     if tiers.len() != cids.len() {
-        return Err(Error::new("the file store's answer does not match the question"));
+        return Err(Error::new(
+            "the file store's answer does not match the question",
+        ));
     }
-    Ok(tiers.into_iter().map(|stored| stored == 0 || (stored == 1 && tier == core::REPLICATED)).collect())
+    Ok(tiers
+        .into_iter()
+        .map(|stored| stored == 0 || (stored == 1 && tier == core::REPLICATED))
+        .collect())
 }
 
 pub struct ChunkPage {
@@ -100,14 +138,34 @@ pub struct ChunkPage {
 
 /// One page of a stored file's chunks. None: the store does not have the file.
 pub async fn chunks(cid: &Cid, page: u32) -> Result<Option<ChunkPage>> {
-    let (data, _) = ask(format!("query {{ chunks(handle: {}, page: {page}) {{ size pages chunks {{ hash size }} }} }}", quoted(&cid.to_string())), None).await?;
-    let Some(found) = data.get("chunks").filter(|found| !found.is_null()) else { return Ok(None) };
+    let (data, _) = ask(
+        format!(
+            "query {{ chunks(handle: {}, page: {page}) {{ size pages chunks {{ hash size }} }} }}",
+            quoted(&cid.to_string())
+        ),
+        None,
+    )
+    .await?;
+    let Some(found) = data.get("chunks").filter(|found| !found.is_null()) else {
+        return Ok(None);
+    };
     let mut out = Vec::new();
-    for row in found.get("chunks").and_then(Value::as_array).into_iter().flatten() {
-        let hash = core::digest_of_hex(&text(row, "hash")).ok_or_else(|| Error::new("the file store's answer names a chunk by something that is not a hash"))?;
+    for row in found
+        .get("chunks")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let hash = core::digest_of_hex(&text(row, "hash")).ok_or_else(|| {
+            Error::new("the file store's answer names a chunk by something that is not a hash")
+        })?;
         out.push((hash, number(row, "size") as u32));
     }
-    Ok(Some(ChunkPage { size: number(found, "size"), pages: number(found, "pages") as u32, chunks: out }))
+    Ok(Some(ChunkPage {
+        size: number(found, "size"),
+        pages: number(found, "pages") as u32,
+        chunks: out,
+    }))
 }
 
 /// A chunk's bytes, as the store sends them (not checked here).
@@ -137,14 +195,31 @@ pub async fn stat(cids: &[Cid]) -> Result<Vec<Stat>> {
         return Ok(Vec::new());
     }
     let list: Vec<String> = cids.iter().map(|cid| quoted(&cid.to_string())).collect();
-    let (data, _) = ask(format!("query {{ stat(handles: [{}]) {{ stored kind tsize }} }}", list.join(",")), None).await?;
+    let (data, _) = ask(
+        format!(
+            "query {{ stat(handles: [{}]) {{ stored kind tsize }} }}",
+            list.join(",")
+        ),
+        None,
+    )
+    .await?;
     let rows: Vec<Stat> = data
         .get("stat")
         .and_then(Value::as_array)
-        .map(|list| list.iter().map(|row| Stat { stored: row.get("stored").and_then(Value::as_bool).unwrap_or(false), folder: text(row, "kind") == "folder", tsize: number(row, "tsize") }).collect())
+        .map(|list| {
+            list.iter()
+                .map(|row| Stat {
+                    stored: row.get("stored").and_then(Value::as_bool).unwrap_or(false),
+                    folder: text(row, "kind") == "folder",
+                    tsize: number(row, "tsize"),
+                })
+                .collect()
+        })
         .unwrap_or_default();
     if rows.len() != cids.len() {
-        return Err(Error::new("the file store's answer does not match the question"));
+        return Err(Error::new(
+            "the file store's answer does not match the question",
+        ));
     }
     Ok(rows)
 }
@@ -155,7 +230,11 @@ pub async fn resolve(account: &str, path: &str) -> Result<Option<Found>> {
     Ok(data
         .get("resolve")
         .filter(|found| !found.is_null() && text(found, "kind") == "file")
-        .map(|found| Found { handle: text(found, "handle"), content_type: text(found, "contentType"), encoding: text(found, "encoding") }))
+        .map(|found| Found {
+            handle: text(found, "handle"),
+            content_type: text(found, "contentType"),
+            encoding: text(found, "encoding"),
+        }))
 }
 
 pub struct Price {
@@ -167,25 +246,54 @@ pub struct Price {
 /// (gofractally/psibase#2509), the same on every network, so nothing is
 /// asked of the node.
 pub fn rows() -> core::cost::Rows {
-    core::cost::Rows { cost: psibase::storage_cost }
+    core::cost::Rows {
+        cost: psibase::storage_cost,
+    }
 }
 
 /// The estimated price, now, of an upload that keeps `kept` billed bytes
 /// and holds `held` more from one transaction to a later one.
 pub async fn upload_price(kept: u64, held: u64) -> Result<Price> {
-    let (data, _) = ask(format!("query {{ uploadPrice(kept: {kept}, held: {held}) {{ billed cost }} }}"), None).await?;
+    let (data, _) = ask(
+        format!("query {{ uploadPrice(kept: {kept}, held: {held}) {{ billed cost }} }}"),
+        None,
+    )
+    .await?;
     let price = data.get("uploadPrice").cloned().unwrap_or_default();
-    Ok(Price { billed: price.get("billed").and_then(Value::as_bool).unwrap_or(false), cost: text(&price, "cost") })
+    Ok(Price {
+        billed: price
+            .get("billed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        cost: text(&price, "cost"),
+    })
 }
 
 pub async fn unpin_estimate(account: &str, path: &str) -> Result<Option<Cost>> {
-    let (data, _) = ask(format!("query {{ unpinEstimate(account: {}, path: {}) {{ bytes complete billed refund }} }}", quoted(account), quoted(path)), None).await?;
-    Ok(data.get("unpinEstimate").filter(|found| !found.is_null()).map(|found| Cost {
-        bytes: number(found, "bytes"),
-        billed: found.get("billed").and_then(Value::as_bool).unwrap_or(false),
-        amount: text(found, "refund"),
-        complete: found.get("complete").and_then(Value::as_bool).unwrap_or(false),
-    }))
+    let (data, _) = ask(
+        format!(
+            "query {{ unpinEstimate(account: {}, path: {}) {{ bytes complete billed refund }} }}",
+            quoted(account),
+            quoted(path)
+        ),
+        None,
+    )
+    .await?;
+    Ok(data
+        .get("unpinEstimate")
+        .filter(|found| !found.is_null())
+        .map(|found| Cost {
+            bytes: number(found, "bytes"),
+            billed: found
+                .get("billed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            amount: text(found, "refund"),
+            complete: found
+                .get("complete")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        }))
 }
 
 // ---- an app's folder (the pql door: `query-service/src/apps.rs`) ----
@@ -205,20 +313,49 @@ fn wide(value: &Value, name: &str) -> u64 {
 
 fn app_folder_of(row: &Value) -> AppFolder {
     let flag = |name: &str| row.get(name).and_then(Value::as_bool).unwrap_or(false);
-    AppFolder { app: text(row, "app"), granted: flag("granted"), quota: wide(row, "quota"), used: wide(row, "used"), by_default: flag("byDefault"), ended: flag("ended"), tier: tier::FILES }
+    AppFolder {
+        app: text(row, "app"),
+        granted: flag("granted"),
+        quota: wide(row, "quota"),
+        used: wide(row, "used"),
+        by_default: flag("byDefault"),
+        ended: flag("ended"),
+        tier: tier::FILES,
+    }
 }
 
 /// `app`'s folder in `user`'s files and its grant, as the chain has them now.
 pub async fn app_folder(user: &str, app: &str) -> Result<AppFolder> {
-    let (data, _) = ask(format!("query {{ appFolder(user: {}, app: {}) {{ {APP_FIELDS} }} }}", quoted(user), quoted(app)), None).await?;
+    let (data, _) = ask(
+        format!(
+            "query {{ appFolder(user: {}, app: {}) {{ {APP_FIELDS} }} }}",
+            quoted(user),
+            quoted(app)
+        ),
+        None,
+    )
+    .await?;
     match data.get("appFolder").filter(|row| !row.is_null()) {
         Some(row) => Ok(app_folder_of(row)),
-        None => Err(Error::new("the file store did not say what that app may keep")),
+        None => Err(Error::new(
+            "the file store did not say what that app may keep",
+        )),
     }
 }
 
 /// Every app with a folder or a grant in `user`'s files.
 pub async fn app_folders(user: &str) -> Result<Vec<AppFolder>> {
-    let (data, _) = ask(format!("query {{ appFolders(user: {}) {{ {APP_FIELDS} }} }}", quoted(user)), None).await?;
-    Ok(data.get("appFolders").and_then(Value::as_array).map(|rows| rows.iter().map(app_folder_of).collect()).unwrap_or_default())
+    let (data, _) = ask(
+        format!(
+            "query {{ appFolders(user: {}) {{ {APP_FIELDS} }} }}",
+            quoted(user)
+        ),
+        None,
+    )
+    .await?;
+    Ok(data
+        .get("appFolders")
+        .and_then(Value::as_array)
+        .map(|rows| rows.iter().map(app_folder_of).collect())
+        .unwrap_or_default())
 }

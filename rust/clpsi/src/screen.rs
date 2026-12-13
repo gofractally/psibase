@@ -39,7 +39,12 @@ pub struct Cell {
 
 impl Default for Cell {
     fn default() -> Self {
-        Cell { ch: ' ', fg: 0, bg: 0, style: 0 }
+        Cell {
+            ch: ' ',
+            fg: 0,
+            bg: 0,
+            style: 0,
+        }
     }
 }
 
@@ -60,7 +65,15 @@ pub fn host_notice(cols: u16, rows: u16, lines: &[String]) -> Grid {
     for (n, line) in lines.iter().enumerate() {
         let y = 2 + n as u16;
         if y < rows {
-            grid.text(2, y, cols, line, RESERVED, 0, if n == 0 { term::style::BOLD } else { 0 });
+            grid.text(
+                2,
+                y,
+                cols,
+                line,
+                RESERVED,
+                0,
+                if n == 0 { term::style::BOLD } else { 0 },
+            );
         }
     }
     grid
@@ -68,7 +81,12 @@ pub fn host_notice(cols: u16, rows: u16, lines: &[String]) -> Grid {
 
 impl Grid {
     pub fn new(cols: u16, rows: u16) -> Grid {
-        Grid { cols, rows, cells: vec![Cell::default(); cols as usize * rows as usize], cursor: None }
+        Grid {
+            cols,
+            rows,
+            cells: vec![Cell::default(); cols as usize * rows as usize],
+            cursor: None,
+        }
     }
 
     pub fn put(&mut self, x: u16, y: u16, cell: Cell) {
@@ -83,7 +101,16 @@ impl Grid {
 
     /// Writes text from (x, y), not past `limit` (exclusive). Returns where
     /// it ended.
-    pub fn text(&mut self, x: u16, y: u16, limit: u16, text: &str, fg: Color, bg: Color, style: u16) -> u16 {
+    pub fn text(
+        &mut self,
+        x: u16,
+        y: u16,
+        limit: u16,
+        text: &str,
+        fg: Color,
+        bg: Color,
+        style: u16,
+    ) -> u16 {
         let mut at = x;
         for ch in text.chars() {
             let width = ch.width().unwrap_or(0) as u16;
@@ -95,7 +122,16 @@ impl Grid {
             }
             self.put(at, y, Cell { ch, fg, bg, style });
             for pad in 1..width {
-                self.put(at + pad, y, Cell { ch: '\0', fg, bg, style });
+                self.put(
+                    at + pad,
+                    y,
+                    Cell {
+                        ch: '\0',
+                        fg,
+                        bg,
+                        style,
+                    },
+                );
             }
             at += width;
         }
@@ -105,7 +141,16 @@ impl Grid {
     fn fill(&mut self, x0: u16, y0: u16, x1: u16, y1: u16, fg: Color, bg: Color) {
         for y in y0..y1 {
             for x in x0..x1 {
-                self.put(x, y, Cell { ch: ' ', fg, bg, style: 0 });
+                self.put(
+                    x,
+                    y,
+                    Cell {
+                        ch: ' ',
+                        fg,
+                        bg,
+                        style: 0,
+                    },
+                );
             }
         }
     }
@@ -134,7 +179,11 @@ impl Grid {
             let mut line = String::new();
             for x in 0..self.cols {
                 let cell = self.at(x, y);
-                line.push(if is_reserved(cell.fg) || is_reserved(cell.bg) { '#' } else { '.' });
+                line.push(if is_reserved(cell.fg) || is_reserved(cell.bg) {
+                    '#'
+                } else {
+                    '.'
+                });
             }
             out.push_str(line.trim_end_matches('.'));
             out.push('\n');
@@ -149,9 +198,22 @@ impl Grid {
 /// The 256-colour palette as true colour.
 fn palette(n: u8) -> (u8, u8, u8) {
     const BASE: [(u8, u8, u8); 16] = [
-        (0, 0, 0), (205, 0, 0), (0, 205, 0), (205, 205, 0), (0, 0, 238), (205, 0, 205), (0, 205, 205),
-        (229, 229, 229), (127, 127, 127), (255, 0, 0), (0, 255, 0), (255, 255, 0), (92, 92, 255),
-        (255, 0, 255), (0, 255, 255), (255, 255, 255),
+        (0, 0, 0),
+        (205, 0, 0),
+        (0, 205, 0),
+        (205, 205, 0),
+        (0, 0, 238),
+        (205, 0, 205),
+        (0, 205, 205),
+        (229, 229, 229),
+        (127, 127, 127),
+        (255, 0, 0),
+        (0, 255, 0),
+        (255, 255, 0),
+        (92, 92, 255),
+        (255, 0, 255),
+        (0, 255, 255),
+        (255, 255, 255),
     ];
     match n {
         0..=15 => BASE[n as usize],
@@ -212,7 +274,9 @@ fn true_colour(color: Color) -> Option<(u8, u8, u8)> {
 /// the colour of a question. (Dark and washed-out colours of that hue,
 /// browns and creams, are not.)
 pub fn is_reserved(color: Color) -> bool {
-    let Some((r, g, b)) = true_colour(color) else { return false };
+    let Some((r, g, b)) = true_colour(color) else {
+        return false;
+    };
     let (h, s, v) = hsv(r, g, b);
     h >= BAND.0 && h <= BAND.1 && s >= 0.45 && v >= 0.45
 }
@@ -228,7 +292,11 @@ pub fn allowed(color: Color) -> Color {
     }
     let (r, g, b) = true_colour(color).unwrap_or((0, 0, 0));
     let (h, s, v) = hsv(r, g, b);
-    let hue = if h - BAND.0 <= BAND.1 - h { BAND.0 - 6.0 } else { BAND.1 + 6.0 };
+    let hue = if h - BAND.0 <= BAND.1 - h {
+        BAND.0 - 6.0
+    } else {
+        BAND.1 + 6.0
+    };
     let (r, g, b) = from_hsv(hue, s, v);
     term::rgb(r, g, b)
 }
@@ -262,12 +330,28 @@ pub struct Chrome<'a> {
 /// Where on the title bar the client's own regions are, by column:
 /// `clpsi` (the way home), the name of what is in front, and the account.
 /// They are the client's: a press there never reaches a view.
-pub fn bar_regions(app: &str, user: &str, network: &str) -> (std::ops::Range<u16>, std::ops::Range<u16>, std::ops::Range<u16>) {
+pub fn bar_regions(
+    app: &str,
+    user: &str,
+    network: &str,
+) -> (
+    std::ops::Range<u16>,
+    std::ops::Range<u16>,
+    std::ops::Range<u16>,
+) {
     let width = |text: &str| text.chars().count() as u16;
-    let who = if user.is_empty() { "not signed in" } else { user };
+    let who = if user.is_empty() {
+        "not signed in"
+    } else {
+        user
+    };
     let app_at = 1 + width("clpsi") + 2;
     let account_at = app_at + width(app) + 1;
-    (0..app_at - 1, app_at..app_at + width(app), account_at..account_at + width(&format!("│ {who} @ {network}")))
+    (
+        0..app_at - 1,
+        app_at..app_at + width(app),
+        account_at..account_at + width(&format!("│ {who} @ {network}")),
+    )
 }
 
 /// The view's region on a terminal of this size: (x, y, cols, rows).
@@ -291,10 +375,24 @@ pub fn compose(cols: u16, rows: u16, chrome: &Chrome, view: Option<&Frame>) -> G
             if run.y >= vrows || run.x >= vcols {
                 continue;
             }
-            grid.text(vx + run.x, vy + run.y, vx + vcols, &run.text, allowed(run.fg), allowed(run.bg), run.style);
+            grid.text(
+                vx + run.x,
+                vy + run.y,
+                vx + vcols,
+                &run.text,
+                allowed(run.fg),
+                allowed(run.bg),
+                run.style,
+            );
         }
-        if chrome.question.map_or(true, |question| question.is_chooser()) {
-            grid.cursor = frame.cursor.filter(|(x, y)| *x < vcols && *y < vrows).map(|(x, y)| (vx + x, vy + y));
+        if chrome
+            .question
+            .map_or(true, |question| question.is_chooser())
+        {
+            grid.cursor = frame
+                .cursor
+                .filter(|(x, y)| *x < vcols && *y < vrows)
+                .map(|(x, y)| (vx + x, vy + y));
         }
     } else {
         grid.text(vx + 2, vy + 1, cols, "starting…", 9, 0, 0);
@@ -304,8 +402,20 @@ pub fn compose(cols: u16, rows: u16, chrome: &Chrome, view: Option<&Frame>) -> G
     grid.fill(0, 0, cols, 1, BAR_FG, BAR_BG);
     let mut x = grid.text(1, 0, cols, "clpsi", BAR_FG, BAR_BG, term::style::BOLD);
     x = grid.text(x + 2, 0, cols, chrome.app, 15, BAR_BG, term::style::BOLD);
-    let who = if chrome.user.is_empty() { "not signed in".to_string() } else { chrome.user.to_string() };
-    let x = grid.text(x + 1, 0, cols, &format!("│ {who} @ {}", chrome.network), BAR_FG, BAR_BG, 0);
+    let who = if chrome.user.is_empty() {
+        "not signed in".to_string()
+    } else {
+        chrome.user.to_string()
+    };
+    let x = grid.text(
+        x + 1,
+        0,
+        cols,
+        &format!("│ {who} @ {}", chrome.network),
+        BAR_FG,
+        BAR_BG,
+        0,
+    );
     let (symbol, state, colour) = match chrome.connection {
         Connection::Live => ("●", "live".to_string(), 11),
         Connection::Quiet => ("", String::new(), 12),
@@ -330,7 +440,15 @@ pub fn compose(cols: u16, rows: u16, chrome: &Chrome, view: Option<&Frame>) -> G
     // What an app in the background said (clpsi's bar, not a view's
     // region; a named colour, never the reserved one).
     if !chrome.notice.is_empty() && start > x + 6 {
-        grid.text(x + 2, 0, start.saturating_sub(1), &format!("✉ {}", chrome.notice), 12, BAR_BG, term::style::BOLD);
+        grid.text(
+            x + 2,
+            0,
+            start.saturating_sub(1),
+            &format!("✉ {}", chrome.notice),
+            12,
+            BAR_BG,
+            term::style::BOLD,
+        );
     }
 
     finish(grid, chrome, cols, rows)
@@ -343,7 +461,11 @@ fn finish(mut grid: Grid, chrome: &Chrome, cols: u16, rows: u16) -> Grid {
         None => {
             grid.fill(0, last, cols, last + 1, BAR_FG, BAR_BG);
             let hint = match chrome.connection {
-                Connection::Reconnecting(why) | Connection::NotLive(why) if chrome.hint.is_empty() => why.as_str(),
+                Connection::Reconnecting(why) | Connection::NotLive(why)
+                    if chrome.hint.is_empty() =>
+                {
+                    why.as_str()
+                }
                 _ => chrome.hint,
             };
             let leave = chrome.leave.chars().count() as u16 + 2;
@@ -351,11 +473,31 @@ fn finish(mut grid: Grid, chrome: &Chrome, cols: u16, rows: u16) -> Grid {
             // against the client's own corner.
             let room = cols.saturating_sub(leave + 2) as usize;
             let shown: String = match hint.chars().count() > room {
-                true => hint.chars().take(room.saturating_sub(1)).chain(std::iter::once('…')).collect(),
+                true => hint
+                    .chars()
+                    .take(room.saturating_sub(1))
+                    .chain(std::iter::once('…'))
+                    .collect(),
                 false => hint.to_string(),
             };
-            grid.text(1, last, cols.saturating_sub(leave + 1), &shown, BAR_FG, BAR_BG, 0);
-            grid.text(cols.saturating_sub(leave), last, cols, chrome.leave, 9, BAR_BG, 0);
+            grid.text(
+                1,
+                last,
+                cols.saturating_sub(leave + 1),
+                &shown,
+                BAR_FG,
+                BAR_BG,
+                0,
+            );
+            grid.text(
+                cols.saturating_sub(leave),
+                last,
+                cols,
+                chrome.leave,
+                9,
+                BAR_BG,
+                0,
+            );
         }
         // The chooser of files: clpsi's own screen in the view's region
         // (the frame it was handed). The bar says, in clpsi's colour,
@@ -367,7 +509,10 @@ fn finish(mut grid: Grid, chrome: &Chrome, cols: u16, rows: u16) -> Grid {
         }
         Some(question) => {
             grid.fill(0, last, cols, last + 1, 1, RESERVED);
-            let text = format!("⚠ clpsi asks, for the app {}: {}  (Esc refuses)", question.app, question.title);
+            let text = format!(
+                "⚠ clpsi asks, for the app {}: {}  (Esc refuses)",
+                question.app, question.title
+            );
             grid.text(1, last, cols, &text, 1, RESERVED, term::style::BOLD);
             draw_question(&mut grid, question, chrome.selected, chrome.typed);
         }
@@ -379,21 +524,33 @@ fn finish(mut grid: Grid, chrome: &Chrome, cols: u16, rows: u16) -> Grid {
 fn draw_question(grid: &mut Grid, question: &Question, selected: usize, typed: &str) {
     let choices = question.choices();
     let header = format!(" clpsi asks, for the app {} ", question.app);
-    let mut lines: Vec<(String, u16)> = vec![(question.title.clone(), term::style::BOLD), (String::new(), 0)];
+    let mut lines: Vec<(String, u16)> = vec![
+        (question.title.clone(), term::style::BOLD),
+        (String::new(), 0),
+    ];
     lines.extend(question.lines.iter().map(|l| (l.clone(), 0)));
     lines.push((String::new(), 0));
     let first_choice = lines.len();
     if question.is_secret() {
         lines.push((format!("> {}", "•".repeat(typed.chars().count())), 0));
         lines.push((String::new(), 0));
-        lines.push(("Enter: use it    Esc: give up".to_string(), term::style::DIM));
+        lines.push((
+            "Enter: use it    Esc: give up".to_string(),
+            term::style::DIM,
+        ));
     } else {
         for (i, choice) in choices.iter().enumerate() {
             let mark = if i == selected { "▶" } else { " " };
-            lines.push((format!("{mark} {}. {choice}", i + 1), if i == selected { term::style::BOLD } else { 0 }));
+            lines.push((
+                format!("{mark} {}. {choice}", i + 1),
+                if i == selected { term::style::BOLD } else { 0 },
+            ));
         }
         lines.push((String::new(), 0));
-        lines.push(("↑↓ or a number, then Enter    Esc: refuse".to_string(), term::style::DIM));
+        lines.push((
+            "↑↓ or a number, then Enter    Esc: refuse".to_string(),
+            term::style::DIM,
+        ));
     }
     let inner = lines
         .iter()
@@ -408,17 +565,75 @@ fn draw_question(grid: &mut Grid, question: &Question, selected: usize, typed: &
     let (fg, bg) = (RESERVED, 1);
     grid.fill(x0, y0, x0 + width, y0 + height, fg, bg);
     for x in x0..x0 + width {
-        grid.put(x, y0, Cell { ch: '━', fg, bg, style: 0 });
-        grid.put(x, y0 + height - 1, Cell { ch: '━', fg, bg, style: 0 });
+        grid.put(
+            x,
+            y0,
+            Cell {
+                ch: '━',
+                fg,
+                bg,
+                style: 0,
+            },
+        );
+        grid.put(
+            x,
+            y0 + height - 1,
+            Cell {
+                ch: '━',
+                fg,
+                bg,
+                style: 0,
+            },
+        );
     }
     for y in y0..y0 + height {
-        grid.put(x0, y, Cell { ch: '┃', fg, bg, style: 0 });
-        grid.put(x0 + width - 1, y, Cell { ch: '┃', fg, bg, style: 0 });
+        grid.put(
+            x0,
+            y,
+            Cell {
+                ch: '┃',
+                fg,
+                bg,
+                style: 0,
+            },
+        );
+        grid.put(
+            x0 + width - 1,
+            y,
+            Cell {
+                ch: '┃',
+                fg,
+                bg,
+                style: 0,
+            },
+        );
     }
-    for (x, y, ch) in [(x0, y0, '┏'), (x0 + width - 1, y0, '┓'), (x0, y0 + height - 1, '┗'), (x0 + width - 1, y0 + height - 1, '┛')] {
-        grid.put(x, y, Cell { ch, fg, bg, style: 0 });
+    for (x, y, ch) in [
+        (x0, y0, '┏'),
+        (x0 + width - 1, y0, '┓'),
+        (x0, y0 + height - 1, '┗'),
+        (x0 + width - 1, y0 + height - 1, '┛'),
+    ] {
+        grid.put(
+            x,
+            y,
+            Cell {
+                ch,
+                fg,
+                bg,
+                style: 0,
+            },
+        );
     }
-    grid.text(x0 + 2, y0, x0 + width - 1, &header, 1, RESERVED, term::style::BOLD);
+    grid.text(
+        x0 + 2,
+        y0,
+        x0 + width - 1,
+        &header,
+        1,
+        RESERVED,
+        term::style::BOLD,
+    );
     for (i, (line, style)) in lines.iter().enumerate() {
         let y = y0 + 1 + i as u16;
         if y >= y0 + height - 1 {
@@ -462,14 +677,28 @@ mod tests {
         assert!(is_reserved(RESERVED));
         assert!(is_reserved(term::indexed(208)), "the palette's orange");
         assert!(is_reserved(term::rgb(255, 140, 0)));
-        for colour in [RESERVED, term::indexed(208), term::indexed(214), term::rgb(250, 150, 20)] {
+        for colour in [
+            RESERVED,
+            term::indexed(208),
+            term::indexed(214),
+            term::rgb(250, 150, 20),
+        ] {
             let moved = allowed(colour);
             assert_ne!(moved, colour);
             assert!(!is_reserved(moved), "{colour:x} -> {moved:x}");
         }
         // What is not orange is left alone: the named colours, red, yellow,
         // a brown, a cream.
-        for colour in [0, 2, 4, 12, term::rgb(255, 0, 0), term::rgb(255, 255, 0), term::rgb(90, 50, 10), term::rgb(250, 235, 215)] {
+        for colour in [
+            0,
+            2,
+            4,
+            12,
+            term::rgb(255, 0, 0),
+            term::rgb(255, 255, 0),
+            term::rgb(90, 50, 10),
+            term::rgb(250, 235, 215),
+        ] {
             assert_eq!(allowed(colour), colour, "{colour:x}");
         }
     }
@@ -478,9 +707,14 @@ mod tests {
     fn an_app_with_no_subscription_is_not_said_to_be_connecting() {
         let quiet = Connection::Quiet;
         let text = compose(80, 10, &chrome(&quiet, None), None).to_text();
-        assert!(!text.contains("connecting") && !text.contains("live"), "{text}");
+        assert!(
+            !text.contains("connecting") && !text.contains("live"),
+            "{text}"
+        );
         let connecting = Connection::Connecting;
-        assert!(compose(80, 10, &chrome(&connecting, None), None).to_text().contains("connecting"));
+        assert!(compose(80, 10, &chrome(&connecting, None), None)
+            .to_text()
+            .contains("connecting"));
     }
 
     #[test]
@@ -490,10 +724,31 @@ mod tests {
             cols: 80,
             rows: 8,
             runs: vec![
-                Run { x: 0, y: 0, text: "Balances".into(), fg: RESERVED, bg: 0, style: 0 },
+                Run {
+                    x: 0,
+                    y: 0,
+                    text: "Balances".into(),
+                    fg: RESERVED,
+                    bg: 0,
+                    style: 0,
+                },
                 // Past the region's bottom and right edge: clipped.
-                Run { x: 0, y: 8, text: "below".into(), fg: 0, bg: 0, style: 0 },
-                Run { x: 76, y: 1, text: "overflowing".into(), fg: 0, bg: RESERVED, style: 0 },
+                Run {
+                    x: 0,
+                    y: 8,
+                    text: "below".into(),
+                    fg: 0,
+                    bg: 0,
+                    style: 0,
+                },
+                Run {
+                    x: 76,
+                    y: 1,
+                    text: "overflowing".into(),
+                    fg: 0,
+                    bg: RESERVED,
+                    style: 0,
+                },
             ],
             cursor: None,
             hits: None,
@@ -501,12 +756,19 @@ mod tests {
         let grid = compose(80, 10, &chrome(&live, None), Some(&frame));
         let text = grid.to_text();
         let lines: Vec<&str> = text.lines().collect();
-        assert!(lines[0].contains("clpsi") && lines[0].contains("alice @ psibase.example") && lines[0].contains("● live #42"));
+        assert!(
+            lines[0].contains("clpsi")
+                && lines[0].contains("alice @ psibase.example")
+                && lines[0].contains("● live #42")
+        );
         assert_eq!(lines[1], "Balances");
         assert_eq!(lines[2].trim_start(), "over");
         assert!(!text.contains("below"));
         assert!(lines[9].contains("q quit"));
-        assert!(!grid.reserved_map().contains('#'), "nothing of the view's is in clpsi's colour");
+        assert!(
+            !grid.reserved_map().contains('#'),
+            "nothing of the view's is in clpsi's colour"
+        );
     }
 
     #[test]
@@ -525,7 +787,13 @@ mod tests {
         let last = text.lines().last().unwrap();
         assert!(last.contains("⚠ clpsi asks, for the app tokens: Sign this transaction?"));
         let map = grid.reserved_map();
-        assert!(map.lines().last().unwrap().starts_with("####"), "the status bar is in clpsi's colour");
-        assert!(map.lines().nth(10).unwrap().contains('#'), "and so is the question");
+        assert!(
+            map.lines().last().unwrap().starts_with("####"),
+            "the status bar is in clpsi's colour"
+        );
+        assert!(
+            map.lines().nth(10).unwrap().contains('#'),
+            "and so is the question"
+        );
     }
 }

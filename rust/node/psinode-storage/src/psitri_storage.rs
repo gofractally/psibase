@@ -1,6 +1,7 @@
 //! `psitriStorage.cpp`, in the order of that file.
 
 use crate::accounting;
+use crate::memory::Seek;
 use crate::walked::Walked;
 use psitri::big as engine;
 pub use psitri::big::{HealthLimitKind, HealthReader, PriorShutdown, SegmentHealth, StoreHealth};
@@ -205,7 +206,10 @@ fn full_info(error: &psitri::Error, config: &DatabaseConfig, size_now: u64) -> F
 /// own directory (`<database>/state`). Not on any path of a running node.
 pub fn verify_store(state: &Path) -> Result<()> {
     if !state.join(FORMAT_FILE).exists() {
-        return Err(Error::runtime(format!("{}: no psibase store", state.display())));
+        return Err(Error::runtime(format!(
+            "{}: no psibase store",
+            state.display()
+        )));
     }
     if needs_recovery(state) {
         return Err(Error::runtime(format!(
@@ -227,7 +231,9 @@ pub fn verify_store(state: &Path) -> Result<()> {
         },
     )?;
     if db.recovery_performed() != engine::RecoveryMode::FullVerify {
-        return Err(Error::runtime("the engine did not run its full verification"));
+        return Err(Error::runtime(
+            "the engine did not run its full verification",
+        ));
     }
     db.close()?;
     Ok(())
@@ -556,7 +562,11 @@ fn native(state: &Arc<State>, r: &SharedRoot) -> Result<engine::Tree> {
 }
 
 /// [`native`] through the engine session of the thread that edits.
-fn native_of(state: &Arc<State>, writer: &engine::WriteSession, r: &SharedRoot) -> Result<engine::Tree> {
+fn native_of(
+    state: &Arc<State>,
+    writer: &engine::WriteSession,
+    r: &SharedRoot,
+) -> Result<engine::Tree> {
     match &r.0 {
         None => Ok(writer.create_temporary_tree()?),
         Some(root) => {
@@ -642,41 +652,23 @@ fn read_value(
     Ok(())
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Seek {
-    Lower,
-    Less,
-    Max,
-}
-
-/// The three seeks of the node, on any cursor: the first key `>= key`; the
-/// last key `< key`; the last key that starts with `key`.
+/// The three seeks of the node ([`Seek`]), on any cursor: each is the search
+/// of a range of keys from one of its ends, and so one search for a tree
+/// alone and for a tree under changes. The cursor's place after a search that
+/// found nothing is not defined.
 fn position<C: MergeableCursor>(
     c: &mut C,
     key: &[u8],
     kind: Seek,
 ) -> std::result::Result<bool, C::Error> {
-    Ok(match kind {
-        Seek::Lower => c.lower_bound(key)?,
-        Seek::Less => {
-            if c.lower_bound(key)? {
-                c.prev()?
-            } else {
-                c.seek_last()?
-            }
-        }
-        Seek::Max => {
-            let end = prefix_end(key);
-            let found = if end.is_empty() {
-                c.seek_last()?
-            } else if c.lower_bound(&end)? {
-                c.prev()?
-            } else {
-                c.seek_last()?
-            };
-            found && c.key().starts_with(key)
-        }
-    })
+    let Some((lower, upper)) = kind.range(key) else {
+        return Ok(false);
+    };
+    if kind.from_the_top() {
+        c.last(lower, &upper)
+    } else {
+        c.first(lower, &upper)
+    }
 }
 
 /// C++ `seek` (on a tree).
@@ -704,29 +696,6 @@ fn seek(
         read_value(&root.state, &mut c, value, roots)?;
         Ok(true)
     })
-}
-
-/// C++ `seekBelow`: the last key before `bound`, searched for from the top.
-/// `upper_bound` of a psitri cursor is the last key at or before its
-/// argument (not `std::map::upper_bound`), so one step back when that is the
-/// bound itself.
-///
-/// Not `lower_bound` and a step back, as the search of a tree alone has it
-/// ([`position`]). The merged cursor steps over every removal that lies in
-/// its way, and its `lower_bound` goes forwards from the bound: over the
-/// removals at the start of whatever follows the keys that were asked for
-/// (another table's rows, another service's), and `prev()` after a forward
-/// move is a new search backwards from the key found, over the same
-/// removals once more. A search from the top has no business above its
-/// bound.
-fn seek_below<Base: MergeableCursor>(
-    c: &mut MergedCursor<Base>,
-    bound: &[u8],
-) -> std::result::Result<bool, Base::Error> {
-    if !c.upper_bound(bound)? {
-        return Ok(false);
-    }
-    Ok(c.key() != bound || c.prev()?)
 }
 
 const _: () = assert!(Walked::LONGEST == psitri::MAX_KEY_SIZE + 1);
@@ -773,6 +742,12 @@ impl<C: MergeableCursor> KvCursor for CountedCursor<'_, C> {
 }
 
 impl<C: MergeableCursor> MergeableCursor for CountedCursor<'_, C> {
+    fn first(&mut self, lower: &[u8], upper: &[u8]) -> std::result::Result<bool, C::Error> {
+        self.c.first(lower, upper)
+    }
+    fn last(&mut self, lower: &[u8], upper: &[u8]) -> std::result::Result<bool, C::Error> {
+        self.c.last(lower, upper)
+    }
     fn seek_last(&mut self) -> std::result::Result<bool, C::Error> {
         self.c.seek_last()
     }
@@ -792,20 +767,35 @@ impl<C: MergeableCursor> MergeableCursor for CountedCursor<'_, C> {
     fn get_value(&mut self, callback: impl FnOnce(&[u8])) -> std::result::Result<bool, C::Error> {
         self.c.get_value(callback)
     }
-    fn get_with(&mut self, key: &[u8], callback: impl FnOnce(&[u8])) -> std::result::Result<bool, C::Error> {
+    fn get_with(
+        &mut self,
+        key: &[u8],
+        callback: impl FnOnce(&[u8]),
+    ) -> std::result::Result<bool, C::Error> {
         self.c.get_with(key, callback)
     }
 }
 
-/// C++ `seekMerged`: the same seeks on a tree seen through changes. The
-/// search of a tree alone is [`position`]: there is nothing to step over
-/// there.
+/// C++ `seekMerged`: the same seeks on a tree seen through changes, with
+/// what earlier ones remembered. The search itself is [`position`]'s: the
+/// range of keys the seek may find, from one of its ends. The merged cursor
+/// looks at nothing outside the range, so the removals of whatever lies
+/// before and after it (another table's rows, another service's) cost the
+/// search nothing.
 ///
 /// `memory`: what earlier searches of this tree through these changes found
 /// empty ([`Walked`]). A search that starts in such a stretch starts where
-/// the stretch ends, and one that went far (`turns`, how often the merged
-/// cursor turned to the tree) or started from a stretch leaves what it went
-/// through.
+/// the stretch ends, and one that went far or started from a stretch leaves
+/// what it went through: the part of its range it found empty, and nothing
+/// outside the range.
+///
+/// A search went far when the merged cursor turned to the tree often
+/// (`turns`), or stepped over many removals of the changes
+/// (`MergedCursor::skipped`): [`Walked::remember_after`] of either. The
+/// second is what the first does not see: removals of rows the tree never
+/// had (put and removed in the same block), which the search steps over in
+/// the changes alone when the tree has no row left in its range to compare
+/// them with.
 fn seek_merged<Base>(
     mut c: MergedCursor<Base>,
     key: &[u8],
@@ -819,55 +809,62 @@ where
     Base: MergeableCursor,
     Error: From<Base::Error>,
 {
+    let Some((lower, upper)) = kind.range(key) else {
+        return Ok(false);
+    };
+    let upper = &upper[..];
     let remembered = memory.as_deref().is_some_and(|memory| !memory.empty());
-    let far = |memory: &Walked| turns.is_some_and(|turns| turns.get() >= memory.remember_after);
-    let found = if kind == Seek::Lower {
+    // (`skipped`: read right after the search, before the cursor is asked
+    // for anything else)
+    let far = |memory: &mut Walked, skipped: u32| {
+        memory.stepped(skipped);
+        skipped >= memory.remember_after
+            || turns.is_some_and(|turns| turns.get() >= memory.remember_after)
+    };
+    let found = if !kind.from_the_top() {
         let mut start = Vec::new();
         let (mut moved, mut nothing) = (false, false);
         if let (true, Some(memory)) = (remembered, memory.as_deref_mut()) {
-            start.extend_from_slice(key);
+            start.extend_from_slice(lower);
             (moved, nothing) = memory.forward(&mut start);
         }
         if nothing {
             return Ok(false);
         }
-        let found = c.lower_bound(if moved { &start } else { key })?;
+        // (from the end of a stretch that reaches the upper bound: nothing,
+        // without a search)
+        let found = c.first(if moved { &start } else { lower }, upper)?;
+        let skipped = c.skipped();
         if let Some(memory) = memory.as_deref_mut() {
-            if moved || far(memory) {
-                memory.forward_found(key, found.then(|| c.key()));
+            if far(memory, skipped) || moved {
+                memory.forward_found(lower, upper, found.then(|| c.key()));
             }
         }
         found
     } else {
-        // The last key before a bound: the key itself, or the end of the
-        // prefix. A prefix of 0xff bytes only has no end: the last key.
-        let end;
-        let (bound, bounded) = if kind == Seek::Max {
-            end = prefix_end(key);
-            (&end[..], !end.is_empty())
-        } else {
-            (key, true)
-        };
-        // Where a stretch the bound is in says to go on below
+        // Where a stretch the upper bound is in says to go on below
+        let bounded = !upper.is_empty();
         let mut below = Vec::new();
         let (mut moved, mut below_bounded) = (false, bounded);
         if let (true, Some(memory)) = (remembered, memory.as_deref_mut()) {
-            below.extend_from_slice(bound);
+            below.extend_from_slice(upper);
             moved = memory.backward(&mut below, &mut below_bounded);
         }
-        let found = if moved {
-            seek_below(&mut c, &below)?
-        } else if bounded {
-            seek_below(&mut c, bound)?
+        let (found, skipped) = if moved && below.as_slice() <= lower {
+            // A stretch that begins at or before the lower bound: nothing,
+            // without a search. (And an empty `below` is "no key", which the
+            // cursor would take for "no bound".)
+            (false, 0)
         } else {
-            c.seek_last()?
+            let found = c.last(lower, if moved { &below } else { upper })?;
+            (found, c.skipped())
         };
         if let Some(memory) = memory.as_deref_mut() {
-            if moved || far(memory) {
-                memory.backward_found(bounded.then_some(bound), found.then(|| c.key()));
+            if far(memory, skipped) || moved {
+                memory.backward_found(bounded.then_some(upper), lower, found.then(|| c.key()));
             }
         }
-        found && (kind != Seek::Max || c.key().starts_with(key))
+        found
     };
     if !found {
         return Ok(false);
@@ -990,7 +987,10 @@ enum SessionReader {
 }
 
 impl SessionReader {
-    fn borrow_cursor(&self, tree: &engine::SharedTree) -> std::result::Result<engine::Cursor, psitri::Error> {
+    fn borrow_cursor(
+        &self,
+        tree: &engine::SharedTree,
+    ) -> std::result::Result<engine::Cursor, psitri::Error> {
         match self {
             SessionReader::Read(session) => session.borrow_cursor(tree),
             SessionReader::Write(session) => session.adopt(tree).snapshot_cursor(),
@@ -1102,8 +1102,12 @@ impl ReadSession {
         let state = &self.view.state;
         self.reading(|session| {
             Ok(match session {
-                SessionReader::Read(session) => retain(state, session.get_root(HEAD_CACHE_ROOT_INDEX)?.share()),
-                SessionReader::Write(session) => retain(state, session.get_root(HEAD_CACHE_ROOT_INDEX)?.share()),
+                SessionReader::Read(session) => {
+                    retain(state, session.get_root(HEAD_CACHE_ROOT_INDEX)?.share())
+                }
+                SessionReader::Write(session) => {
+                    retain(state, session.get_root(HEAD_CACHE_ROOT_INDEX)?.share())
+                }
             })
         })
     }
@@ -1114,31 +1118,39 @@ impl ReadSession {
             .get_into(source, key, Some(&mut result), None)?
             .then_some(result))
     }
-    /// The first key `>= key`.
+    /// The first key `>= key` that agrees with `key` on its first
+    /// `match_size` bytes (0: the first key `>= key`): the first key from
+    /// `key` up to the end of that prefix ([`Seek::range`]). Nothing after
+    /// the prefix is looked at.
     pub fn get_greater_equal(
         &self,
         r: &SharedRoot,
         key: &[u8],
+        match_size: usize,
         out_key: Option<&mut Vec<u8>>,
         value: Option<&mut Vec<u8>>,
         roots: Option<&mut Vec<SharedRoot>>,
     ) -> Result<bool> {
         self.own(r)?;
-        seek(self, r, key, Seek::Lower, out_key, value, roots)
+        seek(self, r, key, Seek::Lower(match_size), out_key, value, roots)
     }
-    /// The last key `< key`.
+    /// The last key `< key` that agrees with `key` on its first `match_size`
+    /// bytes (0: the last key `< key`): the last key from that prefix up to
+    /// `key`. Nothing before the prefix is looked at.
     pub fn get_less_than(
         &self,
         r: &SharedRoot,
         key: &[u8],
+        match_size: usize,
         out_key: Option<&mut Vec<u8>>,
         value: Option<&mut Vec<u8>>,
         roots: Option<&mut Vec<SharedRoot>>,
     ) -> Result<bool> {
         self.own(r)?;
-        seek(self, r, key, Seek::Less, out_key, value, roots)
+        seek(self, r, key, Seek::Less(match_size), out_key, value, roots)
     }
-    /// The last key that starts with `key`.
+    /// The last key that starts with `key`: the last key from `key` up to
+    /// the end of the prefix `key`.
     pub fn get_max(
         &self,
         r: &SharedRoot,
@@ -1213,7 +1225,10 @@ impl ReadSession {
                 seek_merged(
                     MergedCursor::new(
                         store.freeze(),
-                        CountedCursor { c: session.borrow_cursor(&root.tree)?, turns: &turns },
+                        CountedCursor {
+                            c: session.borrow_cursor(&root.tree)?,
+                            turns: &turns,
+                        },
                     ),
                     key,
                     kind,
@@ -1233,22 +1248,24 @@ impl ReadSession {
         r: &SharedRoot,
         d: &Delta,
         key: &[u8],
+        match_size: usize,
         out_key: Option<&mut Vec<u8>>,
         value: Option<&mut Vec<u8>>,
         memory: Option<&mut Walked>,
     ) -> Result<bool> {
-        self.seek_through(r, d, key, Seek::Lower, out_key, value, memory)
+        self.seek_through(r, d, key, Seek::Lower(match_size), out_key, value, memory)
     }
     pub fn get_less_than_through(
         &self,
         r: &SharedRoot,
         d: &Delta,
         key: &[u8],
+        match_size: usize,
         out_key: Option<&mut Vec<u8>>,
         value: Option<&mut Vec<u8>>,
         memory: Option<&mut Walked>,
     ) -> Result<bool> {
-        self.seek_through(r, d, key, Seek::Less, out_key, value, memory)
+        self.seek_through(r, d, key, Seek::Less(match_size), out_key, value, memory)
     }
     pub fn get_max_through(
         &self,
@@ -1391,7 +1408,8 @@ impl WriteSession {
             let mut root = locked(&self.read.view.top).clone();
             let result = change(&mut root)?;
             self.read.own(&root)?;
-            *locked(&self.read.view.top) = self.edit(&root, |edit| Ok(edit.upsert(IDENTITY_KEY, IDENTITY)?))?;
+            *locked(&self.read.view.top) =
+                self.edit(&root, |edit| Ok(edit.upsert(IDENTITY_KEY, IDENTITY)?))?;
             return Ok(result);
         }
         let writer = self.engine()?;
@@ -1446,7 +1464,13 @@ impl WriteSession {
             return Ok(());
         }
         let writer = self.engine()?;
-        state.invoke(|| publish_unflushed(writer, HEAD_CACHE_ROOT_INDEX, &native_of(state, writer, tree)?))
+        state.invoke(|| {
+            publish_unflushed(
+                writer,
+                HEAD_CACHE_ROOT_INDEX,
+                &native_of(state, writer, tree)?,
+            )
+        })
     }
     /// A second published root for node-local state. Publishing it never
     /// touches the top root. It is published in the engine's transaction
@@ -1473,7 +1497,11 @@ impl WriteSession {
             if view.local_writer.swap(true, Ordering::Acquire) {
                 return Ok(None);
             }
-            return Ok(Some(LocalTransaction { view, tx: None, ended: false }));
+            return Ok(Some(LocalTransaction {
+                view,
+                tx: None,
+                ended: false,
+            }));
         }
         let writer = self.engine()?;
         let tx = match state.invoke(|| Ok(writer.start_transaction(local_root_of(0))))? {
@@ -1483,7 +1511,11 @@ impl WriteSession {
             Err(psitri::Error::InvalidArgument(_)) => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        Ok(Some(LocalTransaction { view, tx: Some(tx), ended: false }))
+        Ok(Some(LocalTransaction {
+            view,
+            tx: Some(tx),
+            ended: false,
+        }))
     }
     /// Publishes `source` as the node-local root and ends the transaction
     /// (the root has no writer afterwards). The commit is not flushed, in
@@ -1510,7 +1542,9 @@ impl WriteSession {
                 // store whose node-local record is ahead of its data is
                 // refused (gofractally/psibase#2432: known, deferred).
                 let sync = match state.config.sync {
-                    _ if !state.config.sync_local || state.temporary.load(Ordering::Relaxed) => psitri::SyncMode::None,
+                    _ if !state.config.sync_local || state.temporary.load(Ordering::Relaxed) => {
+                        psitri::SyncMode::None
+                    }
                     Durability::None => psitri::SyncMode::None,
                     Durability::Flush => psitri::SyncMode::Fsync,
                     Durability::Full => psitri::SyncMode::Full,
@@ -1529,7 +1563,12 @@ impl WriteSession {
     }
     /// C++ `upsert_tree(root&, key, tree)`: links `tree` whole as the value
     /// of `key` (a null root: an empty tree).
-    pub fn upsert_tree(&self, source: &mut SharedRoot, key: &[u8], tree: &SharedRoot) -> Result<()> {
+    pub fn upsert_tree(
+        &self,
+        source: &mut SharedRoot,
+        key: &[u8],
+        tree: &SharedRoot,
+    ) -> Result<()> {
         let state = self.state();
         self.writable()?;
         self.read.own(tree)?;
@@ -2181,7 +2220,10 @@ impl Database {
     pub fn start_thread_session(&self) -> Result<WriteSession> {
         let state = &self.view.state;
         let (reader, own) = if state.readonly {
-            (SessionReader::Read(state.engine()?.start_read_session()?), None)
+            (
+                SessionReader::Read(state.engine()?.start_read_session()?),
+                None,
+            )
         } else {
             let own = state.engine()?.start_write_session()?;
             (SessionReader::Write(own.clone()), Some(own))
@@ -2235,7 +2277,11 @@ impl Database {
     /// and does not keep the store open: once the store is closed its
     /// samples are `None`. `None` here: the store is closed already.
     pub fn health_reader(&self) -> Option<HealthReader> {
-        self.view.state.engine.as_ref().and_then(|db| db.health_reader().ok())
+        self.view
+            .state
+            .engine
+            .as_ref()
+            .and_then(|db| db.health_reader().ok())
     }
     /// The segment size and the compactor's thresholds in force, from the
     /// store's health figures (what the compactor's next pass goes by; psitri

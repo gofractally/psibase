@@ -26,13 +26,18 @@ pub fn parse(text: &str, precision: u8) -> Option<Amount> {
         return None;
     }
     if fraction.len() > precision as usize
-        || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit())
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
     {
         return None;
     }
     let mut amount: Amount = 0;
     for digit in whole.bytes().chain(fraction.bytes()) {
-        amount = amount.checked_mul(10)?.checked_add((digit - b'0') as Amount)?;
+        amount = amount
+            .checked_mul(10)?
+            .checked_add((digit - b'0') as Amount)?;
     }
     for _ in fraction.len()..precision as usize {
         amount = amount.checked_mul(10)?;
@@ -61,8 +66,22 @@ mod tests {
         assert_eq!(parse("5.", 2), Some(500));
         assert_eq!(parse(" 0.01 ", 2), Some(1));
         assert_eq!(parse("18.446744073709551615", 18), Some(u64::MAX));
-        for bad in ["", ".", "1.23456", "-1", "+1", "1e3", "1,000", "1.2.3", "18.446744073709551616"] {
-            assert_eq!(parse(bad, if bad.len() > 12 { 18 } else { 4 }), None, "{bad:?}");
+        for bad in [
+            "",
+            ".",
+            "1.23456",
+            "-1",
+            "+1",
+            "1e3",
+            "1,000",
+            "1.2.3",
+            "18.446744073709551616",
+        ] {
+            assert_eq!(
+                parse(bad, if bad.len() > 12 { 18 } else { 4 }),
+                None,
+                "{bad:?}"
+            );
         }
     }
 

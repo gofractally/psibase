@@ -75,17 +75,18 @@ void TestKV::test()
             printf("skip ");
          return;
       }
-      auto result = f(handle, key, matchKeySize);
+      // The row found, with its key: there is no key to read after a
+      // search that found nothing (getKey is gone)
+      std::optional<KvRowView> result = f(handle, key, matchKeySize);
       if (!result && !expected)
       {
-         check(getKey().empty(), "getKey() not empty");
          if (enable_print)
             printf("ok   ");
          return;
       }
       check(!!result, "missing result");
       check(!!expected, "result exists");
-      auto val = psio::from_pssz<uint8_t>(*result);
+      auto val = psio::from_pssz<uint8_t>(result->value);
       if (val != *expected)
       {
          if (enable_print)
@@ -97,13 +98,18 @@ void TestKV::test()
       {
          if (item.value != *expected)
             continue;
-         check(item.getKey() == getKey(), "getKey() does not match");
+         check(std::ranges::equal(item.getKey(), result->key), "the key found does not match");
          found = true;
       }
       check(found, "matching value missing in items");
       if (enable_print)
          printf("ok   ");
    };
+
+   auto lessThan = [](KvHandle db, std::span<const char> key, std::uint32_t matchKeySize)
+   { return kvLessThanRow(db, key, matchKeySize); };
+   auto greaterEqual = [](KvHandle db, std::span<const char> key, std::uint32_t matchKeySize)
+   { return kvGreaterEqualRow(db, key, matchKeySize); };
 
    if (enable_print)
       printf("kvLessThan\n");
@@ -115,9 +121,9 @@ void TestKV::test()
          printf("    0x%02x ", item.value);
          fflush(stdout);
       }
-      run(0, item.lt4, key, kvLessThanRaw);
-      run(1, item.lt5, key, kvLessThanRaw);
-      run(2, item.lt6, key, kvLessThanRaw);
+      run(0, item.lt4, key, lessThan);
+      run(1, item.lt5, key, lessThan);
+      run(2, item.lt6, key, lessThan);
       if (enable_print)
          printf("\n");
    }  // kvLessThan
@@ -132,9 +138,9 @@ void TestKV::test()
          printf("    0x%02x ", item.value);
          fflush(stdout);
       }
-      run(0, item.ge4, key, kvGreaterEqualRaw);
-      run(1, item.ge5, key, kvGreaterEqualRaw);
-      run(2, item.ge6, key, kvGreaterEqualRaw);
+      run(0, item.ge4, key, greaterEqual);
+      run(1, item.ge5, key, greaterEqual);
+      run(2, item.ge6, key, greaterEqual);
       if (enable_print)
          printf("\n");
    }  // kvGreaterEqual
@@ -150,7 +156,7 @@ void TestKV::test()
          fflush(stdout);
       }
       run(0, item.max, key,
-          [](KvHandle db, std::span<const char> key, size_t) { return kvMaxRaw(db, key); });
+          [](KvHandle db, std::span<const char> key, size_t) { return kvMaxRow(db, key); });
       if (enable_print)
          printf("\n");
    }  // kvMax

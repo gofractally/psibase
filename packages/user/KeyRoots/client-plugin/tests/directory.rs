@@ -9,30 +9,89 @@ const CHAIN: [u8; 32] = [7; 32];
 
 fn roots_of(p: u8, account: &str) -> (keys::Xprv, keys::Xprv) {
     let number = number_of(account).unwrap();
-    (keys::root_private(&[p; 32], &CHAIN, number, KIND_ENC).unwrap(), keys::root_private(&[p; 32], &CHAIN, number, KIND_SIG).unwrap())
+    (
+        keys::root_private(&[p; 32], &CHAIN, number, KIND_ENC).unwrap(),
+        keys::root_private(&[p; 32], &CHAIN, number, KIND_SIG).unwrap(),
+    )
 }
 
 fn entry(p: u8, account: &str) -> Entry {
     let (enc, sig) = roots_of(p, account);
-    Entry { account: account.into(), state: state::ROOTS, version: 1, suite: 1, enc_root: enc.public().unwrap().encode().to_vec(), sig_root: sig.public().unwrap().encode().to_vec() }
+    Entry {
+        account: account.into(),
+        state: state::ROOTS,
+        version: 1,
+        suite: 1,
+        enc_root: enc.public().unwrap().encode().to_vec(),
+        sig_root: sig.public().unwrap().encode().to_vec(),
+    }
 }
 
 #[test]
 fn an_account_with_no_roots_has_no_key_and_nothing_stands_in_for_one() {
-    let none = Entry { account: "bob".into(), state: state::NO_ROOTS, ..Entry::default() };
+    let none = Entry {
+        account: "bob".into(),
+        state: state::NO_ROOTS,
+        ..Entry::default()
+    };
     assert_eq!(none.keys("notes", &CHAIN), Err(NoKeys::NoRoots));
     // Whatever else an entry carries, the state decides: bytes beside "no roots" are never used as a key.
-    let dressed = Entry { state: state::NO_ROOTS, ..entry(1, "bob") };
+    let dressed = Entry {
+        state: state::NO_ROOTS,
+        ..entry(1, "bob")
+    };
     assert_eq!(dressed.keys("notes", &CHAIN), Err(NoKeys::NoRoots));
-    let gone = Entry { account: "nobody".into(), state: state::NO_ACCOUNT, ..Entry::default() };
+    let gone = Entry {
+        account: "nobody".into(),
+        state: state::NO_ACCOUNT,
+        ..Entry::default()
+    };
     assert_eq!(gone.keys("notes", &CHAIN), Err(NoKeys::NoAccount));
     // A state this code does not know, an unknown suite, a root that is not one: no key, and not "no roots".
-    assert_eq!(Entry { state: 0, ..entry(1, "bob") }.keys("notes", &CHAIN), Err(NoKeys::BadRoots));
-    assert_eq!(Entry { state: 9, ..entry(1, "bob") }.keys("notes", &CHAIN), Err(NoKeys::BadRoots));
-    assert_eq!(Entry { suite: 2, ..entry(1, "bob") }.keys("notes", &CHAIN), Err(NoKeys::BadRoots));
-    assert_eq!(Entry { enc_root: vec![2; 64], ..entry(1, "bob") }.keys("notes", &CHAIN), Err(NoKeys::BadRoots));
-    assert_eq!(Entry { sig_root: Vec::new(), ..entry(1, "bob") }.keys("notes", &CHAIN), Err(NoKeys::BadRoots));
-    assert_eq!(entry(1, "bob").keys("Not A Name", &CHAIN), Err(NoKeys::Invalid));
+    assert_eq!(
+        Entry {
+            state: 0,
+            ..entry(1, "bob")
+        }
+        .keys("notes", &CHAIN),
+        Err(NoKeys::BadRoots)
+    );
+    assert_eq!(
+        Entry {
+            state: 9,
+            ..entry(1, "bob")
+        }
+        .keys("notes", &CHAIN),
+        Err(NoKeys::BadRoots)
+    );
+    assert_eq!(
+        Entry {
+            suite: 2,
+            ..entry(1, "bob")
+        }
+        .keys("notes", &CHAIN),
+        Err(NoKeys::BadRoots)
+    );
+    assert_eq!(
+        Entry {
+            enc_root: vec![2; 64],
+            ..entry(1, "bob")
+        }
+        .keys("notes", &CHAIN),
+        Err(NoKeys::BadRoots)
+    );
+    assert_eq!(
+        Entry {
+            sig_root: Vec::new(),
+            ..entry(1, "bob")
+        }
+        .keys("notes", &CHAIN),
+        Err(NoKeys::BadRoots)
+    );
+    assert_eq!(
+        entry(1, "bob").keys("Not A Name", &CHAIN),
+        Err(NoKeys::Invalid)
+    );
 }
 
 #[test]
@@ -49,29 +108,65 @@ fn the_keys_of_an_entry_are_the_ones_the_vault_derives_and_they_are_one_app_s() 
     let sealed = notes.seal(b"note/1", b"hello bob", &[9; 32]).unwrap();
     let (eph, boxed) = keys::split_sealed(&sealed).unwrap();
     // ... opens with the secret bob's vault makes for `notes` under that label ...
-    let opened = keys::box_open(&keys::decapsulate(&secret, &notes.scope, b"note/1", &eph).unwrap(), b"note/1", boxed).unwrap();
+    let opened = keys::box_open(
+        &keys::decapsulate(&secret, &notes.scope, b"note/1", &eph).unwrap(),
+        b"note/1",
+        boxed,
+    )
+    .unwrap();
     assert_eq!(opened, b"hello bob");
     // ... and not with the one it makes for another app, or under another label.
     let secret2 = keys::app_private(&enc, number_of("notes2").unwrap()).unwrap();
-    assert!(keys::box_open(&keys::decapsulate(&secret2, &other.scope, b"note/1", &eph).unwrap(), b"note/1", boxed).is_err());
-    assert!(keys::box_open(&keys::decapsulate(&secret, &notes.scope, b"note/2", &eph).unwrap(), b"note/2", boxed).is_err());
+    assert!(keys::box_open(
+        &keys::decapsulate(&secret2, &other.scope, b"note/1", &eph).unwrap(),
+        b"note/1",
+        boxed
+    )
+    .is_err());
+    assert!(keys::box_open(
+        &keys::decapsulate(&secret, &notes.scope, b"note/2", &eph).unwrap(),
+        b"note/2",
+        boxed
+    )
+    .is_err());
     // A signature bob's vault makes in `notes` verifies there, under that label, and nowhere else.
-    let signature = keys::sign_for(&keys::app_private(&sig, app).unwrap(), &notes.scope, b"note/1", &[5; 32]).unwrap();
+    let signature = keys::sign_for(
+        &keys::app_private(&sig, app).unwrap(),
+        &notes.scope,
+        b"note/1",
+        &[5; 32],
+    )
+    .unwrap();
     assert!(notes.verify(b"note/1", &[5; 32], &signature));
     assert!(!notes.verify(b"note/2", &[5; 32], &signature));
     assert!(!other.verify(b"note/1", &[5; 32], &signature));
-    assert!(!entry(2, "bob").keys("notes", &CHAIN).unwrap().verify(b"note/1", &[5; 32], &signature));
+    assert!(!entry(2, "bob")
+        .keys("notes", &CHAIN)
+        .unwrap()
+        .verify(b"note/1", &[5; 32], &signature));
 }
 
 #[test]
 fn an_account_s_number_is_the_vault_s_number() {
-    let path = format!("{}/../../../../rust/psibase_app_keys/vectors/cross.json", env!("CARGO_MANIFEST_DIR"));
-    let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let path = format!(
+        "{}/../../../../rust/psibase_app_keys/vectors/cross.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let file: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let mut checked = 0;
     for case in file["cases"].as_array().unwrap() {
-        assert_eq!(number_of(case["account"].as_str().unwrap()).unwrap().to_string(), case["account_number"].as_str().unwrap());
+        assert_eq!(
+            number_of(case["account"].as_str().unwrap())
+                .unwrap()
+                .to_string(),
+            case["account_number"].as_str().unwrap()
+        );
         for app in case["apps"].as_array().unwrap() {
-            assert_eq!(number_of(app["app"].as_str().unwrap()).unwrap().to_string(), app["app_number"].as_str().unwrap());
+            assert_eq!(
+                number_of(app["app"].as_str().unwrap()).unwrap().to_string(),
+                app["app_number"].as_str().unwrap()
+            );
             checked += 1;
         }
     }
@@ -100,13 +195,26 @@ fn an_answer_is_read_exactly_or_not_at_all() {
     let asked = vec!["alice".to_string(), "bob".to_string(), "nobody".to_string()];
     let e = entry(1, "alice");
     let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    let alice = format!(r#"{{"account":"alice","state":"roots","roots":{{"version":3,"suite":1,"encRoot":"{}","sigRoot":"{}"}}}}"#, hex(&e.enc_root), hex(&e.sig_root));
+    let alice = format!(
+        r#"{{"account":"alice","state":"roots","roots":{{"version":3,"suite":1,"encRoot":"{}","sigRoot":"{}"}}}}"#,
+        hex(&e.enc_root),
+        hex(&e.sig_root)
+    );
     let bob = r#"{"account":"bob","state":"no-roots","roots":null}"#;
     let nobody = r#"{"account":"nobody","state":"no-account","roots":null}"#;
     let answer = format!(r#"{{"data":{{"rootsOf":[{alice},{bob},{nobody}]}}}}"#);
     let read = read_answer(&asked, &answer).unwrap();
-    assert_eq!(read[0], Entry { version: 3, ..e.clone() });
-    assert_eq!((read[1].state, read[2].state), (state::NO_ROOTS, state::NO_ACCOUNT));
+    assert_eq!(
+        read[0],
+        Entry {
+            version: 3,
+            ..e.clone()
+        }
+    );
+    assert_eq!(
+        (read[1].state, read[2].state),
+        (state::NO_ROOTS, state::NO_ACCOUNT)
+    );
     assert!(read[1].enc_root.is_empty() && read[1].version == 0);
     // "No roots" comes as its own state: it is told from an account that has them and from an error.
     assert_eq!(read[1].keys("notes", &CHAIN), Err(NoKeys::NoRoots));

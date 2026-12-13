@@ -45,8 +45,13 @@ pub enum Tab {
     Funds,
 }
 
-const TABS: [(Tab, &str, &str); 5] =
-    [(Tab::Markets, "1", "Markets"), (Tab::Book, "2", "Book"), (Tab::Chart, "3", "Chart"), (Tab::Mine, "4", "Mine"), (Tab::Funds, "5", "Funds")];
+const TABS: [(Tab, &str, &str); 5] = [
+    (Tab::Markets, "1", "Markets"),
+    (Tab::Book, "2", "Book"),
+    (Tab::Chart, "3", "Chart"),
+    (Tab::Mine, "4", "Mine"),
+    (Tab::Funds, "5", "Funds"),
+];
 /// What is the user's own, as the fourth screen lists it.
 /// A page of the history screen.
 const HISTORY_ROWS: u32 = 50;
@@ -142,7 +147,12 @@ fn history_page(height: usize) -> usize {
 /// in the colour kept for names. The `@` is the mark that does not depend
 /// on colour. Never applied to text somebody else wrote.
 pub(crate) fn account(name: &str) -> Span<'static> {
-    Span::styled(format!("@{name}"), Style::new().fg(Color::LightMagenta).add_modifier(Modifier::BOLD))
+    Span::styled(
+        format!("@{name}"),
+        Style::new()
+            .fg(Color::LightMagenta)
+            .add_modifier(Modifier::BOLD),
+    )
 }
 
 /// The footer's line: whether news of the chain is arriving. "Heard" is
@@ -156,7 +166,10 @@ fn news(d: &Desk, out: &mut Drawing) {
     // The words are the plugin's; the mark and the colour are this view's.
     let (mark, style) = match l.state.as_str() {
         "stalled" => ("✖", Style::new().fg(RED).add_modifier(Modifier::BOLD)),
-        "behind" => ("▲", Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+        "behind" => (
+            "▲",
+            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+        ),
         "fresh" => ("●", dim()),
         _ => ("○", dim()),
     };
@@ -166,21 +179,48 @@ fn news(d: &Desk, out: &mut Drawing) {
 
 fn history(d: &Desk, view: &History, height: usize, out: &mut Drawing) {
     let per = history_page(height);
-    out.line(Line::from(vec![Span::styled("  Your exchange history: what ", head()), account(&d.user), Span::styled(" did at ", head()), account(&host::service()), Span::styled(", newest first", head())]));
+    out.line(Line::from(vec![
+        Span::styled("  Your exchange history: what ", head()),
+        account(&d.user),
+        Span::styled(" did at ", head()),
+        account(&host::service()),
+        Span::styled(", newest first", head()),
+    ]));
     out.line(Line::styled("  Trades as a taker and as a maker, orders, stops, lending, loans, liquidity. Deposits and withdrawals are in your wallet's history.", dim()));
-    out.line(Line::styled(format!("  {:<20} {:<10} {:<30} {:>14} {:>9}", "Time (UTC)", "Market", "What", "Price", "Block"), dim()));
+    out.line(Line::styled(
+        format!(
+            "  {:<20} {:<10} {:<30} {:>14} {:>9}",
+            "Time (UTC)", "Market", "What", "Price", "Block"
+        ),
+        dim(),
+    ));
     if view.rows.is_empty() {
-        out.line(Line::styled("  Nothing yet: your trades, orders and the rest appear here as you make them.", dim()));
+        out.line(Line::styled(
+            "  Nothing yet: your trades, orders and the rest appear here as you make them.",
+            dim(),
+        ));
     }
     for row in view.rows.iter().skip(view.top).take(per) {
-        let what = if row.role.is_empty() { row.title.clone() } else { format!("{} ({})", row.title, row.role) };
+        let what = if row.role.is_empty() {
+            row.title.clone()
+        } else {
+            format!("{} ({})", row.title, row.role)
+        };
         out.line(Line::from(format!(
             "  {:<20} {:<10} {:<30} {:>14} {:>9}",
             row.when,
             row.pair,
             what,
-            if row.price.is_empty() { "—" } else { row.price.as_str() },
-            if row.block == 0 { "—".to_string() } else { row.block.to_string() }
+            if row.price.is_empty() {
+                "—"
+            } else {
+                row.price.as_str()
+            },
+            if row.block == 0 {
+                "—".to_string()
+            } else {
+                row.block.to_string()
+            }
         )));
         // What moved, under it.
         let moved = match (row.paid.is_empty(), row.received.is_empty()) {
@@ -189,7 +229,11 @@ fn history(d: &Desk, view: &History, height: usize, out: &mut Drawing) {
             (true, false) => format!("received {}", row.received),
             (true, true) => String::new(),
         };
-        let under = [moved, row.note.clone()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
+        let under = [moved, row.note.clone()]
+            .into_iter()
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
         if !under.is_empty() {
             out.line(Line::styled(format!("  {:<20} {under}", ""), dim()));
         }
@@ -275,7 +319,8 @@ impl Drawing {
         for (text, style, key) in pieces {
             let width = text.chars().count() as u16;
             if !key.is_empty() {
-                self.hits.push((self.lines.len(), x, width, key.to_string()));
+                self.hits
+                    .push((self.lines.len(), x, width, key.to_string()));
             }
             x += width;
             spans.push(Span::styled(text, style));
@@ -287,13 +332,25 @@ impl Drawing {
 fn tabs(d: &Desk, out: &mut Drawing) {
     let mut pieces = Vec::new();
     for (tab, key, name) in TABS {
-        let style = if d.tab == tab { Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED) } else { Style::new() };
+        let style = if d.tab == tab {
+            Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+        } else {
+            Style::new()
+        };
         // (While a ticket is open a digit is a figure, not a screen.)
-        pieces.push((format!(" {key} {name} "), style, if d.ticket.is_some() { "" } else { key }));
+        pieces.push((
+            format!(" {key} {name} "),
+            style,
+            if d.ticket.is_some() { "" } else { key },
+        ));
         pieces.push((" ".to_string(), Style::new(), ""));
     }
     if let Some(market) = &d.market {
-        pieces.push((format!("  {}  #{}  {}", market.pair, market.id, market.price), head(), ""));
+        pieces.push((
+            format!("  {}  #{}  {}", market.pair, market.id, market.price),
+            head(),
+            "",
+        ));
         pieces.push((format!("   as of block {}", market.block), dim(), ""));
     }
     out.pieces(pieces);
@@ -301,13 +358,23 @@ fn tabs(d: &Desk, out: &mut Drawing) {
 }
 
 fn markets(d: &Desk, out: &mut Drawing) {
-    out.line(Line::styled(format!("  {:<6} {:<16} {:>16} {:>20} {:>20}  {}", "#", "Market", "Price", "Base liquidity", "Quote liquidity", "Mode"), head()));
+    out.line(Line::styled(
+        format!(
+            "  {:<6} {:<16} {:>16} {:>20} {:>20}  {}",
+            "#", "Market", "Price", "Base liquidity", "Quote liquidity", "Mode"
+        ),
+        head(),
+    ));
     if d.markets.is_empty() {
         out.line(Line::styled("  No market yet.", dim()));
     }
     for (i, market) in d.markets.iter().enumerate() {
         let mark = if i == d.selected { "▸" } else { " " };
-        let style = if i == d.selected { Style::new().add_modifier(Modifier::BOLD) } else { Style::new() };
+        let style = if i == d.selected {
+            Style::new().add_modifier(Modifier::BOLD)
+        } else {
+            Style::new()
+        };
         out.row(
             Line::styled(
                 format!(
@@ -320,7 +387,11 @@ fn markets(d: &Desk, out: &mut Drawing) {
                     market.mode,
                     // (The plugin's, worked out on this device: the user's
                     // markets lead the list.)
-                    if market.mark.is_empty() { String::new() } else { format!("  · {}", market.mark) }
+                    if market.mark.is_empty() {
+                        String::new()
+                    } else {
+                        format!("  · {}", market.mark)
+                    }
                 ),
                 style,
             ),
@@ -336,7 +407,11 @@ fn markets(d: &Desk, out: &mut Drawing) {
         out.line(Line::from(""));
         out.pieces(vec![
             (format!("  {}  ", d.access.text), dim(), ""),
-            (format!(" g  {} ", d.access.button), Style::new().add_modifier(Modifier::REVERSED), "g"),
+            (
+                format!(" g  {} ", d.access.button),
+                Style::new().add_modifier(Modifier::REVERSED),
+                "g",
+            ),
         ]);
     }
     if let Some(typed) = &d.typing {
@@ -344,7 +419,14 @@ fn markets(d: &Desk, out: &mut Drawing) {
         out.line(Line::from(format!("  Open market number: {typed}_")));
     }
     out.line(Line::from(""));
-    out.pieces(vec![("  ".to_string(), Style::new(), ""), (" n New market ".to_string(), Style::new().add_modifier(Modifier::REVERSED), "n")]);
+    out.pieces(vec![
+        ("  ".to_string(), Style::new(), ""),
+        (
+            " n New market ".to_string(),
+            Style::new().add_modifier(Modifier::REVERSED),
+            "n",
+        ),
+    ]);
 }
 
 fn book(d: &Desk, height: usize, out: &mut Drawing) {
@@ -353,14 +435,27 @@ fn book(d: &Desk, height: usize, out: &mut Drawing) {
         return;
     };
     out.line(Line::from(vec![
-        Span::raw(format!("  Relay reserves {}   {}   {}   ", market.base_reserve_text, market.quote_reserve_text, market.rules_text)),
-        Span::styled(market.mode.clone(), if market.funding_paused { Style::new().fg(RED) } else { dim() }),
+        Span::raw(format!(
+            "  Relay reserves {}   {}   {}   ",
+            market.base_reserve_text, market.quote_reserve_text, market.rules_text
+        )),
+        Span::styled(
+            market.mode.clone(),
+            if market.funding_paused {
+                Style::new().fg(RED)
+            } else {
+                dim()
+            },
+        ),
     ]));
     // What each token's issuer has a say over, and where its terms are:
     // stated for whoever trades here.
     for token in [&market.base, &market.quote] {
         if !token.say.is_empty() {
-            out.line(Line::styled(format!("  {}. Terms: {}", token.say, token.terms_url), dim()));
+            out.line(Line::styled(
+                format!("  {}. Terms: {}", token.say, token.terms_url),
+                dim(),
+            ));
         }
     }
     out.line(Line::from(""));
@@ -368,7 +463,15 @@ fn book(d: &Desk, height: usize, out: &mut Drawing) {
     let side = (height.saturating_sub(9) / 2).clamp(3, 20);
     let mut left: Vec<(Line<'static>, String)> = Vec::new();
     left.push((
-        Line::styled(format!("  {:>14} {:>16} {:>16}", format!("Price {}", market.quote.symbol), format!("Amount {}", market.base.symbol), format!("Total {}", market.quote.symbol)), head()),
+        Line::styled(
+            format!(
+                "  {:>14} {:>16} {:>16}",
+                format!("Price {}", market.quote.symbol),
+                format!("Amount {}", market.base.symbol),
+                format!("Total {}", market.quote.symbol)
+            ),
+            head(),
+        ),
         String::new(),
     ));
     let asks: Vec<&api::Level> = d.asks.iter().take(side).collect();
@@ -377,31 +480,68 @@ fn book(d: &Desk, height: usize, out: &mut Drawing) {
     }
     for level in asks.iter().rev() {
         left.push((
-            Line::styled(format!("  {:>14} {:>16} {:>16}", level.price, level.size_text, level.total_quote_text), Style::new().fg(RED)),
+            Line::styled(
+                format!(
+                    "  {:>14} {:>16} {:>16}",
+                    level.price, level.size_text, level.total_quote_text
+                ),
+                Style::new().fg(RED),
+            ),
             format!("level:0:{}", level.price_ticks),
         ));
     }
-    left.push((Line::styled(format!("  {:>14}   spread {}", market.price, market.spread_text), Style::new().add_modifier(Modifier::BOLD)), String::new()));
+    left.push((
+        Line::styled(
+            format!("  {:>14}   spread {}", market.price, market.spread_text),
+            Style::new().add_modifier(Modifier::BOLD),
+        ),
+        String::new(),
+    ));
     for level in d.bids.iter().take(side) {
         left.push((
-            Line::styled(format!("  {:>14} {:>16} {:>16}", level.price, level.size_text, level.total_quote_text), Style::new().fg(GREEN)),
+            Line::styled(
+                format!(
+                    "  {:>14} {:>16} {:>16}",
+                    level.price, level.size_text, level.total_quote_text
+                ),
+                Style::new().fg(GREEN),
+            ),
             format!("level:1:{}", level.price_ticks),
         ));
     }
-    let mut right: Vec<Line<'static>> = vec![Line::styled(format!("{:>14} {:>14}  {}", "Price", "Size", "Time (UTC)"), head())];
+    let mut right: Vec<Line<'static>> = vec![Line::styled(
+        format!("{:>14} {:>14}  {}", "Price", "Size", "Time (UTC)"),
+        head(),
+    )];
     if d.trades.is_empty() {
         right.push(Line::styled("  No executions the node still keeps.", dim()));
     }
     for trade in d.trades.iter().take(left.len().saturating_sub(1)) {
-        let mark = if trade.kind == "trade" { String::new() } else { format!("  {}", trade.kind) };
-        right.push(Line::styled(format!("{:>14} {:>14}  {}{mark}", trade.price, trade.size, trade.time), Style::new().fg(if trade.sell { RED } else { GREEN })));
+        let mark = if trade.kind == "trade" {
+            String::new()
+        } else {
+            format!("  {}", trade.kind)
+        };
+        right.push(Line::styled(
+            format!(
+                "{:>14} {:>14}  {}{mark}",
+                trade.price, trade.size, trade.time
+            ),
+            Style::new().fg(if trade.sell { RED } else { GREEN }),
+        ));
     }
     for (i, (line, key)) in left.into_iter().enumerate() {
         let width: usize = line.spans.iter().map(|s| s.content.chars().count()).sum();
         let mut spans = line.spans;
         spans.push(Span::raw(" ".repeat(54usize.saturating_sub(width))));
         if let Some(other) = right.get(i) {
-            spans.extend(other.spans.iter().cloned().map(|s| Span::styled(s.content, other.style.patch(s.style))));
+            spans.extend(
+                other
+                    .spans
+                    .iter()
+                    .cloned()
+                    .map(|s| Span::styled(s.content, other.style.patch(s.style))),
+            );
         }
         if !key.is_empty() {
             out.hits.push((out.lines.len(), 0, 52, key));
@@ -419,7 +559,11 @@ fn book(d: &Desk, height: usize, out: &mut Drawing) {
 fn actions(what: &[(&str, &str)], out: &mut Drawing) {
     let mut pieces = vec![("  ".to_string(), Style::new(), "")];
     for (key, name) in what {
-        pieces.push((format!(" {key} {name} "), Style::new().add_modifier(Modifier::REVERSED), *key));
+        pieces.push((
+            format!(" {key} {name} "),
+            Style::new().add_modifier(Modifier::REVERSED),
+            *key,
+        ));
         pieces.push(("  ".to_string(), Style::new(), ""));
     }
     out.pieces(pieces);
@@ -434,7 +578,11 @@ fn bars(d: &Desk, width: usize, height: usize, out: &mut Drawing) {
     let mut controls: Vec<(String, Style, &str)> = vec![("  ".to_string(), Style::new(), "")];
     const KEYS: [&str; 5] = ["bar:0", "bar:1", "bar:2", "bar:3", "bar:4"];
     for (i, seconds) in api::INTERVALS.iter().enumerate() {
-        controls.push((format!(" {} ", interval_name(*seconds)), if i == d.interval { on } else { Style::new() }, KEYS[i]));
+        controls.push((
+            format!(" {} ", interval_name(*seconds)),
+            if i == d.interval { on } else { Style::new() },
+            KEYS[i],
+        ));
     }
     controls.push(("    ".to_string(), Style::new(), ""));
     controls.push((" - ".to_string(), Style::new(), "-"));
@@ -450,7 +598,10 @@ fn bars(d: &Desk, width: usize, height: usize, out: &mut Drawing) {
     out.pieces(controls);
     if d.bars.is_empty() {
         out.line(Line::from(""));
-        out.line(Line::styled("  No bars: no trades in what the node still keeps, at this bar length.", dim()));
+        out.line(Line::styled(
+            "  No bars: no trades in what the node still keeps, at this bar length.",
+            dim(),
+        ));
         return;
     }
     const AXIS: usize = 14;
@@ -465,23 +616,58 @@ fn bars(d: &Desk, width: usize, height: usize, out: &mut Drawing) {
         } else {
             String::new()
         };
-        let mut spans = vec![Span::styled(format!("{label:>width$} ", width = AXIS), dim())];
+        let mut spans = vec![Span::styled(
+            format!("{label:>width$} ", width = AXIS),
+            dim(),
+        )];
         for cell in row {
             let style = match cell {
-                chart::Cell::Wick { up } | chart::Cell::Body { up, .. } => Style::new().fg(if *up { GREEN } else { RED }),
+                chart::Cell::Wick { up } | chart::Cell::Body { up, .. } => {
+                    Style::new().fg(if *up { GREEN } else { RED })
+                }
                 _ => dim(),
             };
             spans.push(Span::styled(cell.glyph().to_string(), style));
         }
         out.line(Line::from(spans));
     }
-    let volume: String = drawn.volume.iter().map(|v| chart::volume_glyph(*v)).collect();
-    out.line(Line::from(vec![Span::styled(format!("{:>width$} ", format!("vol {}", market.base.symbol), width = AXIS), dim()), Span::styled(volume, dim())]));
+    let volume: String = drawn
+        .volume
+        .iter()
+        .map(|v| chart::volume_glyph(*v))
+        .collect();
+    out.line(Line::from(vec![
+        Span::styled(
+            format!(
+                "{:>width$} ",
+                format!("vol {}", market.base.symbol),
+                width = AXIS
+            ),
+            dim(),
+        ),
+        Span::styled(volume, dim()),
+    ]));
     // The first and the last bar's time, under their columns.
     let shown = &d.bars[d.bars.len() - drawn.shown..];
     let (first, last) = (&shown[0], &shown[shown.len() - 1]);
-    let space = cols.saturating_sub(drawn.first + first.label.chars().count() + last.label.chars().count());
-    out.line(Line::styled(format!("{:>width$} {}{}{}{}", "", " ".repeat(drawn.first), first.label, " ".repeat(space), if shown.len() > 1 { last.label.as_str() } else { "" }, width = AXIS), dim()));
+    let space =
+        cols.saturating_sub(drawn.first + first.label.chars().count() + last.label.chars().count());
+    out.line(Line::styled(
+        format!(
+            "{:>width$} {}{}{}{}",
+            "",
+            " ".repeat(drawn.first),
+            first.label,
+            " ".repeat(space),
+            if shown.len() > 1 {
+                last.label.as_str()
+            } else {
+                ""
+            },
+            width = AXIS
+        ),
+        dim(),
+    ));
     out.line(Line::from(format!(
         "  {}  last {}  close {} {}   volume {} {}   {} trades{}",
         interval_name(api::INTERVALS[d.interval]),
@@ -491,7 +677,11 @@ fn bars(d: &Desk, width: usize, height: usize, out: &mut Drawing) {
         last.volume_text,
         market.base.symbol,
         last.trades,
-        if last.complete { "" } else { "   (this bar is still open)" }
+        if last.complete {
+            ""
+        } else {
+            "   (this bar is still open)"
+        }
     )));
 }
 
@@ -499,7 +689,11 @@ fn mine(d: &Desk, width: usize, out: &mut Drawing) {
     const KEYS: [&str; 5] = ["kind:0", "kind:1", "kind:2", "kind:3", "kind:4"];
     let mut pieces: Vec<(String, Style, &str)> = vec![("  ".to_string(), Style::new(), "")];
     for (i, name) in KINDS.iter().enumerate() {
-        let style = if i == d.kind { Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED) } else { Style::new() };
+        let style = if i == d.kind {
+            Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+        } else {
+            Style::new()
+        };
         pieces.push((format!(" {name} "), style, KEYS[i]));
         pieces.push((" ".to_string(), Style::new(), ""));
     }
@@ -511,21 +705,51 @@ fn mine(d: &Desk, width: usize, out: &mut Drawing) {
     }
     let titles: &[&str] = match d.kind {
         0 => &["Market", "Order", "Price", "Remaining", "Earned", "Status"],
-        1 => &["Market", "Order", "Trigger", "Armed", "Bought", "Returned", "Status"],
-        2 => &["Market", "Position", "Liquidated at", "Owed", "Pledged", "Surplus", "Status"],
+        1 => &[
+            "Market", "Order", "Trigger", "Armed", "Bought", "Returned", "Status",
+        ],
+        2 => &[
+            "Market",
+            "Position",
+            "Liquidated at",
+            "Owed",
+            "Pledged",
+            "Surplus",
+            "Status",
+        ],
         _ => &["Market", "Position", "Worth"],
     };
     // As many columns as the kind has, in the width there is.
-    let column = (width.saturating_sub(2) / titles.len()).saturating_sub(1).clamp(8, 20);
-    let cells = |row: &[String]| row.iter().map(|cell| format!("{cell:<column$}")).collect::<Vec<_>>().join(" ");
-    out.line(Line::styled(format!("  {}", cells(&titles.iter().map(|t| t.to_string()).collect::<Vec<_>>())), head()));
+    let column = (width.saturating_sub(2) / titles.len())
+        .saturating_sub(1)
+        .clamp(8, 20);
+    let cells = |row: &[String]| {
+        row.iter()
+            .map(|cell| format!("{cell:<column$}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    out.line(Line::styled(
+        format!(
+            "  {}",
+            cells(&titles.iter().map(|t| t.to_string()).collect::<Vec<_>>())
+        ),
+        head(),
+    ));
     if d.mine.is_empty() {
         out.line(Line::styled("  None.", dim()));
     }
     for (i, row) in d.mine.iter().enumerate() {
         let chosen = i == d.chosen;
         out.row(
-            Line::styled(format!("{} {}", if chosen { "▸" } else { " " }, cells(&row.cells)), if chosen { Style::new().add_modifier(Modifier::BOLD) } else { Style::new() }),
+            Line::styled(
+                format!("{} {}", if chosen { "▸" } else { " " }, cells(&row.cells)),
+                if chosen {
+                    Style::new().add_modifier(Modifier::BOLD)
+                } else {
+                    Style::new()
+                },
+            ),
             format!("own:{i}"),
         );
     }
@@ -537,46 +761,105 @@ fn mine(d: &Desk, width: usize, out: &mut Drawing) {
     // to it (the plugin's too: its label, by the key of what it is).
     let chosen = d.mine.get(d.chosen);
     if let Some(row) = chosen {
-        let said = [&row.shown.what, &row.shown.detail, &row.shown.amount, &row.shown.status].into_iter().filter(|t| !t.is_empty()).cloned().collect::<Vec<_>>().join(" · ");
+        let said = [
+            &row.shown.what,
+            &row.shown.detail,
+            &row.shown.amount,
+            &row.shown.status,
+        ]
+        .into_iter()
+        .filter(|t| !t.is_empty())
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" · ");
         out.line(Line::styled(format!("  {said}"), dim()));
         out.line(Line::from(""));
     }
-    let mut what: Vec<(&str, &str)> = chosen.map_or(Vec::new(), |row| row.shown.actions.iter().map(|a| (action_key(&a.draft.kind), a.label.as_str())).collect());
+    let mut what: Vec<(&str, &str)> = chosen.map_or(Vec::new(), |row| {
+        row.shown
+            .actions
+            .iter()
+            .map(|a| (action_key(&a.draft.kind), a.label.as_str()))
+            .collect()
+    });
     what.push(("e", "Collect everything"));
     actions(&what, out);
 }
 
 fn funds(d: &Desk, out: &mut Drawing) {
     if d.user.is_empty() {
-        out.line(Line::styled("  Sign in to see what the exchange holds for you.", dim()));
+        out.line(Line::styled(
+            "  Sign in to see what the exchange holds for you.",
+            dim(),
+        ));
         return;
     }
-    out.line(Line::from(vec![Span::styled("  Your trading balances: what ", head()), account(&host::service()), Span::styled(" holds for ", head()), account(&d.user)]));
+    out.line(Line::from(vec![
+        Span::styled("  Your trading balances: what ", head()),
+        account(&host::service()),
+        Span::styled(" holds for ", head()),
+        account(&d.user),
+    ]));
     out.line(Line::styled("  What the exchange pays (fills, proceeds, repaid collateral) lands here, not in your wallet: withdraw to move it.", dim()));
     if d.market.is_none() {
         out.line(Line::styled("  Open a market (1) to see its two tokens; a deposit or a withdrawal takes any token's number.", dim()));
     }
     for held in &d.funds {
-        out.line(Line::from(format!("  {:<10} {:<34} as of block {}", held.token.symbol, held.held_text, held.block)));
+        out.line(Line::from(format!(
+            "  {:<10} {:<34} as of block {}",
+            held.token.symbol, held.held_text, held.block
+        )));
     }
     out.line(Line::from(""));
-    actions(&[("d", "Deposit"), ("w", "Withdraw"), ("e", "Collect everything"), ("h", "Your history")], out);
+    actions(
+        &[
+            ("d", "Deposit"),
+            ("w", "Withdraw"),
+            ("e", "Collect everything"),
+            ("h", "Your history"),
+        ],
+        out,
+    );
     let Some(market) = &d.market else { return };
     out.line(Line::from(""));
-    out.line(Line::styled(format!("  {}   {}", market.pair, market.mode), head()));
-    out.line(Line::from(format!("  Lending vaults' cash   {}   {}", market.vault_base_text, market.vault_quote_text)));
-    out.line(Line::from(format!("  Relay reserves         {}   {}", market.base_reserve_text, market.quote_reserve_text)));
+    out.line(Line::styled(
+        format!("  {}   {}", market.pair, market.mode),
+        head(),
+    ));
+    out.line(Line::from(format!(
+        "  Lending vaults' cash   {}   {}",
+        market.vault_base_text, market.vault_quote_text
+    )));
+    out.line(Line::from(format!(
+        "  Relay reserves         {}   {}",
+        market.base_reserve_text, market.quote_reserve_text
+    )));
     if !market.maturity_text.is_empty() {
-        out.line(Line::from(format!("  Lending term ends      {} (UTC)", market.maturity_text)));
+        out.line(Line::from(format!(
+            "  Lending term ends      {} (UTC)",
+            market.maturity_text
+        )));
     }
     out.line(Line::from(""));
-    actions(&[("l", "Lend"), ("a", "Add liquidity"), ("x", "Margin loan")], out);
-    actions(&[("L", "Process liquidations"), ("P", "Process stop orders"), ("R", "Renew lending term")], out);
+    actions(
+        &[("l", "Lend"), ("a", "Add liquidity"), ("x", "Margin loan")],
+        out,
+    );
+    actions(
+        &[
+            ("L", "Process liquidations"),
+            ("P", "Process stop orders"),
+            ("R", "Renew lending term"),
+        ],
+        out,
+    );
 }
 
 fn redraw() {
     with(|d| {
-        let Some(mut screen) = d.screen.take() else { return };
+        let Some(mut screen) = d.screen.take() else {
+            return;
+        };
         let (cols, rows) = screen.size();
         let mut out = Drawing::default();
         tabs(d, &mut out);
@@ -592,13 +875,24 @@ fn redraw() {
             },
         }
         out.line(Line::from(""));
-        out.line(Line::styled(format!("  {}", d.message), Style::new().fg(if d.failed { RED } else { GREEN })));
+        out.line(Line::styled(
+            format!("  {}", d.message),
+            Style::new().fg(if d.failed { RED } else { GREEN }),
+        ));
         news(d, &mut out);
         screen.draw(|frame| {
             let area = frame.area();
             for (line, x, width, key) in out.hits.drain(..) {
                 if (line as u16) < area.height && x < area.width {
-                    term::hit(Rect::new(area.x + x, area.y + line as u16, width.min(area.width - x), 1), key);
+                    term::hit(
+                        Rect::new(
+                            area.x + x,
+                            area.y + line as u16,
+                            width.min(area.width - x),
+                            1,
+                        ),
+                        key,
+                    );
                 }
             }
             frame.render_widget(Paragraph::new(std::mem::take(&mut out.lines)), area);
@@ -617,7 +911,11 @@ fn say(result: Result<String>) {
             // The wallet has to ask the person first (a deposit, a
             // withdrawal, reading balances): said plainly; the request's
             // id is the wallet's business and is not shown.
-            d.message = if error.kind() == pcp::kind::NEEDS_USER { APPROVE_FIRST.to_string() } else { error.text().to_string() };
+            d.message = if error.kind() == pcp::kind::NEEDS_USER {
+                APPROVE_FIRST.to_string()
+            } else {
+                error.text().to_string()
+            };
             d.failed = true;
         }
     });
@@ -668,7 +966,9 @@ async fn load_book(rows: u32) -> Result<()> {
     let watcher = BOOK.with(Watcher::clone);
     watcher
         .run(|| async move {
-            let Some(id) = with(|d| d.market.as_ref().map(|m| m.id)) else { return Ok(()) };
+            let Some(id) = with(|d| d.market.as_ref().map(|m| m.id)) else {
+                return Ok(());
+            };
             let market = plugin().market(id).await?;
             let bids = plugin().book(id, true, Page::first(rows)).await?;
             let asks = plugin().book(id, false, Page::first(rows)).await?;
@@ -688,7 +988,9 @@ async fn load_book(rows: u32) -> Result<()> {
 }
 
 async fn load_trades() -> Result<()> {
-    let Some(id) = with(|d| d.market.as_ref().map(|m| m.id)) else { return Ok(()) };
+    let Some(id) = with(|d| d.market.as_ref().map(|m| m.id)) else {
+        return Ok(());
+    };
     let found = plugin().trades(id, Page::first(40)).await?;
     with(|d| {
         if d.market.as_ref().map(|m| m.id) == Some(id) {
@@ -702,7 +1004,16 @@ async fn load_bars() -> Result<()> {
     let watcher = BARS.with(Watcher::clone);
     watcher
         .run(|| async move {
-            let Some((id, interval, count, before)) = with(|d| d.market.as_ref().map(|m| (m.id, api::INTERVALS[d.interval], ZOOMS[d.zoom], d.before.clone()))) else {
+            let Some((id, interval, count, before)) = with(|d| {
+                d.market.as_ref().map(|m| {
+                    (
+                        m.id,
+                        api::INTERVALS[d.interval],
+                        ZOOMS[d.zoom],
+                        d.before.clone(),
+                    )
+                })
+            }) else {
                 return Ok(());
             };
             let page = match before.clone() {
@@ -711,10 +1022,16 @@ async fn load_bars() -> Result<()> {
             };
             let found = plugin().candles(id, interval, page).await?;
             with(|d| {
-                if d.market.as_ref().map(|m| m.id) != Some(id) || api::INTERVALS[d.interval] != interval || d.before != before {
+                if d.market.as_ref().map(|m| m.id) != Some(id)
+                    || api::INTERVALS[d.interval] != interval
+                    || d.before != before
+                {
                     return;
                 }
-                d.older = found.page_info.has_previous_page.then(|| found.page_info.start_cursor.clone());
+                d.older = found
+                    .page_info
+                    .has_previous_page
+                    .then(|| found.page_info.start_cursor.clone());
                 d.bars = found.edges.into_iter().map(|e| e.node).collect();
             });
             Ok(())
@@ -733,14 +1050,41 @@ async fn load_mine(more: bool) -> Result<()> {
     let (rows, more_there): (Vec<OwnRow>, bool) = match kind {
         0 => {
             let found = plugin().orders(market, page).await?;
-            (found.nodes().map(|o| OwnRow { cells: vec![cell(&o.pair), cell(&o.shown.what), cell(&o.price), cell(&o.remaining), cell(&o.proceeds), cell(&o.shown.status)], shown: o.shown.clone() }).collect(), found.page_info.has_next_page)
+            (
+                found
+                    .nodes()
+                    .map(|o| OwnRow {
+                        cells: vec![
+                            cell(&o.pair),
+                            cell(&o.shown.what),
+                            cell(&o.price),
+                            cell(&o.remaining),
+                            cell(&o.proceeds),
+                            cell(&o.shown.status),
+                        ],
+                        shown: o.shown.clone(),
+                    })
+                    .collect(),
+                found.page_info.has_next_page,
+            )
         }
         1 => {
             let found = plugin().stops(page).await?;
             (
                 found
                     .nodes()
-                    .map(|s| OwnRow { cells: vec![cell(&s.pair), cell(&s.shown.what), cell(&s.trigger), cell(&s.remaining), cell(&s.received), cell(&s.returned), cell(&s.shown.status)], shown: s.shown.clone() })
+                    .map(|s| OwnRow {
+                        cells: vec![
+                            cell(&s.pair),
+                            cell(&s.shown.what),
+                            cell(&s.trigger),
+                            cell(&s.remaining),
+                            cell(&s.received),
+                            cell(&s.returned),
+                            cell(&s.shown.status),
+                        ],
+                        shown: s.shown.clone(),
+                    })
                     .collect(),
                 found.page_info.has_next_page,
             )
@@ -750,18 +1094,47 @@ async fn load_mine(more: bool) -> Result<()> {
             (
                 found
                     .nodes()
-                    .map(|l| OwnRow { cells: vec![cell(&l.pair), cell(&l.shown.what), cell(&l.price), cell(&l.owed), cell(&l.collateral), cell(&l.surplus), cell(&l.shown.status)], shown: l.shown.clone() })
+                    .map(|l| OwnRow {
+                        cells: vec![
+                            cell(&l.pair),
+                            cell(&l.shown.what),
+                            cell(&l.price),
+                            cell(&l.owed),
+                            cell(&l.collateral),
+                            cell(&l.surplus),
+                            cell(&l.shown.status),
+                        ],
+                        shown: l.shown.clone(),
+                    })
                     .collect(),
                 found.page_info.has_next_page,
             )
         }
         3 => {
             let found = plugin().lending(market, page).await?;
-            (found.nodes().map(|s| OwnRow { cells: vec![cell(&s.pair), cell(&s.shown.what), cell(&s.worth)], shown: s.shown.clone() }).collect(), found.page_info.has_next_page)
+            (
+                found
+                    .nodes()
+                    .map(|s| OwnRow {
+                        cells: vec![cell(&s.pair), cell(&s.shown.what), cell(&s.worth)],
+                        shown: s.shown.clone(),
+                    })
+                    .collect(),
+                found.page_info.has_next_page,
+            )
         }
         _ => {
             let found = plugin().liquidity(market, page).await?;
-            (found.nodes().map(|s| OwnRow { cells: vec![cell(&s.pair), cell(&s.shown.what), cell(&s.worth)], shown: s.shown.clone() }).collect(), found.page_info.has_next_page)
+            (
+                found
+                    .nodes()
+                    .map(|s| OwnRow {
+                        cells: vec![cell(&s.pair), cell(&s.shown.what), cell(&s.worth)],
+                        shown: s.shown.clone(),
+                    })
+                    .collect(),
+                found.page_info.has_next_page,
+            )
         }
     };
     with(|d| {
@@ -777,7 +1150,15 @@ async fn load_mine(more: bool) -> Result<()> {
 /// The user's trading balances in the open market's two tokens, as the
 /// plugin holds them (it keeps them current by what the exchange moves).
 async fn load_funds() -> Result<()> {
-    let Some(tokens) = with(|d| (!d.user.is_empty()).then(|| d.market.as_ref().map_or(Vec::new(), |m| vec![m.base.id, m.quote.id]))) else { return Ok(()) };
+    let Some(tokens) = with(|d| {
+        (!d.user.is_empty()).then(|| {
+            d.market
+                .as_ref()
+                .map_or(Vec::new(), |m| vec![m.base.id, m.quote.id])
+        })
+    }) else {
+        return Ok(());
+    };
     let found = plugin().funds(tokens).await?;
     with(|d| d.funds = found);
     Ok(())
@@ -788,7 +1169,13 @@ async fn load_history(older: bool) -> Result<()> {
     if with(|d| d.user.is_empty()) {
         return Err(pcp::Error::new("Sign in to see your history."));
     }
-    let after = with(|d| if older { d.history.as_ref().and_then(|h| h.older.clone()) } else { None });
+    let after = with(|d| {
+        if older {
+            d.history.as_ref().and_then(|h| h.older.clone())
+        } else {
+            None
+        }
+    });
     let page = match after {
         Some(cursor) => Page::after(HISTORY_ROWS, cursor),
         None => Page::first(HISTORY_ROWS),
@@ -800,7 +1187,10 @@ async fn load_history(older: bool) -> Result<()> {
             view.rows.clear();
             view.top = 0;
         }
-        view.older = found.page_info.has_next_page.then(|| found.page_info.end_cursor.clone());
+        view.older = found
+            .page_info
+            .has_next_page
+            .then(|| found.page_info.end_cursor.clone());
         view.rows.extend(found.edges.into_iter().map(|e| e.node));
     });
     Ok(())
@@ -810,10 +1200,13 @@ async fn load_history(older: bool) -> Result<()> {
 async fn estimate() {
     let Some((draft, asked)) = with(|d| {
         // (A ticket that cannot be filled in has nothing to estimate.)
-        d.ticket.as_mut().filter(|t| t.form.problem.is_empty()).map(|t| {
-            t.asked += 1;
-            (t.draft(), t.asked)
-        })
+        d.ticket
+            .as_mut()
+            .filter(|t| t.form.problem.is_empty())
+            .map(|t| {
+                t.asked += 1;
+                (t.draft(), t.asked)
+            })
     }) else {
         return;
     };
@@ -822,7 +1215,10 @@ async fn estimate() {
         if let Some(ticket) = d.ticket.as_mut().filter(|t| t.asked == asked) {
             ticket.estimate = Some(match answer {
                 Ok(estimate) => estimate,
-                Err(error) => api::Estimate { problem: error.text().to_string(), ..api::Estimate::default() },
+                Err(error) => api::Estimate {
+                    problem: error.text().to_string(),
+                    ..api::Estimate::default()
+                },
             });
         }
     });
@@ -848,7 +1244,12 @@ async fn open_ticket(draft: api::Draft) {
 }
 
 fn draft(kind: &str, market: u64, side: bool) -> api::Draft {
-    api::Draft { kind: kind.to_string(), market, side, ..api::Draft::default() }
+    api::Draft {
+        kind: kind.to_string(),
+        market,
+        side,
+        ..api::Draft::default()
+    }
 }
 
 /// The ticket was laid out again (its side or its kind changed).
@@ -873,7 +1274,9 @@ async fn lay_out(asked: api::Draft) {
 /// A part of what is available: the plugin resolves it and says the
 /// amount, which is written in the field.
 async fn part(percent: u32) {
-    let Some(mut asked) = with(|d| d.ticket.as_ref().map(|t| t.draft())) else { return };
+    let Some(mut asked) = with(|d| d.ticket.as_ref().map(|t| t.draft())) else {
+        return;
+    };
     asked.amount = format!("{percent}%");
     match plugin().estimate(asked).await {
         Ok(estimate) if estimate.problem.is_empty() && !estimate.amount.is_empty() => {
@@ -973,7 +1376,17 @@ async fn market_ticket(kind: &str, side: bool) {
 /// What a key asks of the row of `mine` that is chosen: the action of
 /// the plugin's that the key stands for, sent, or its ticket opened.
 async fn row_action(code: &str) {
-    let Some(action) = with(|d| d.mine.get(d.chosen).and_then(|row| row.shown.actions.iter().find(|a| action_key(&a.draft.kind) == code).cloned())) else { return };
+    let Some(action) = with(|d| {
+        d.mine.get(d.chosen).and_then(|row| {
+            row.shown
+                .actions
+                .iter()
+                .find(|a| action_key(&a.draft.kind) == code)
+                .cloned()
+        })
+    }) else {
+        return;
+    };
     if action.form {
         open_ticket(action.draft).await
     } else {
@@ -982,7 +1395,12 @@ async fn row_action(code: &str) {
 }
 
 fn book_rows() -> u32 {
-    with(|d| d.screen.as_ref().map_or(10, |s| (s.size().1 as u32).saturating_sub(9) / 2)).clamp(3, 20)
+    with(|d| {
+        d.screen
+            .as_ref()
+            .map_or(10, |s| (s.size().1 as u32).saturating_sub(9) / 2)
+    })
+    .clamp(3, 20)
 }
 
 /// What the screen in front shows, read (again).
@@ -1073,7 +1491,12 @@ impl ViewHandler for View {
         // A ticket that offers to let the exchange read the user's
         // balances: asked in the wallet, then laid out again.
         if code == "grant" {
-            if let Some(asked) = with(|d| d.ticket.as_ref().filter(|t| !t.form.ask.is_empty()).map(|t| t.form.draft.clone())) {
+            if let Some(asked) = with(|d| {
+                d.ticket
+                    .as_ref()
+                    .filter(|t| !t.form.ask.is_empty())
+                    .map(|t| t.form.draft.clone())
+            }) {
                 grant().await;
                 lay_out(asked).await;
                 return Ok(());
@@ -1119,11 +1542,17 @@ impl ViewHandler for View {
                     }
                     return Ok(());
                 }
-                digit if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() && typed.len() < 19 => with(|d| {
-                    if let Some(typed) = &mut d.typing {
-                        typed.push_str(digit);
-                    }
-                }),
+                digit
+                    if digit.len() == 1
+                        && digit.as_bytes()[0].is_ascii_digit()
+                        && typed.len() < 19 =>
+                {
+                    with(|d| {
+                        if let Some(typed) = &mut d.typing {
+                            typed.push_str(digit);
+                        }
+                    })
+                }
                 _ => {}
             }
             redraw();
@@ -1145,11 +1574,19 @@ impl ViewHandler for View {
             "4" => return Ok(show(Tab::Mine).await),
             "5" => return Ok(show(Tab::Funds).await),
             "e" if tab == Tab::Mine || tab == Tab::Funds => return Ok(collect().await),
-            "x" if tab != Tab::Markets && tab != Tab::Mine => return Ok(market_ticket("borrow", true).await),
-            "b" if tab == Tab::Book || tab == Tab::Chart => return Ok(market_ticket("market", true).await),
-            "s" if tab == Tab::Book || tab == Tab::Chart => return Ok(market_ticket("market", false).await),
+            "x" if tab != Tab::Markets && tab != Tab::Mine => {
+                return Ok(market_ticket("borrow", true).await)
+            }
+            "b" if tab == Tab::Book || tab == Tab::Chart => {
+                return Ok(market_ticket("market", true).await)
+            }
+            "s" if tab == Tab::Book || tab == Tab::Chart => {
+                return Ok(market_ticket("market", false).await)
+            }
             "Tab" => {
-                let next = TABS[(TABS.iter().position(|(t, _, _)| *t == tab).unwrap_or(0) + 1) % TABS.len()].0;
+                let next = TABS
+                    [(TABS.iter().position(|(t, _, _)| *t == tab).unwrap_or(0) + 1) % TABS.len()]
+                .0;
                 return Ok(show(next).await);
             }
             "r" => {
@@ -1174,7 +1611,9 @@ impl ViewHandler for View {
         match tab {
             Tab::Markets => match code {
                 "Up" | "k" => with(|d| d.selected = d.selected.saturating_sub(1)),
-                "Down" | "j" => with(|d| d.selected = (d.selected + 1).min(d.markets.len().saturating_sub(1))),
+                "Down" | "j" => {
+                    with(|d| d.selected = (d.selected + 1).min(d.markets.len().saturating_sub(1)))
+                }
                 "/" => with(|d| d.typing = Some(String::new())),
                 "n" => return Ok(open_ticket(draft("create_market", 0, false)).await),
                 "g" if with(|d| !d.access.button.is_empty()) => {
@@ -1217,11 +1656,20 @@ impl ViewHandler for View {
                     // for it (a limit order at its price).
                     let found = with(|d| {
                         let ticks = level[8..].parse::<u64>().unwrap_or(0);
-                        let level = d.bids.iter().chain(d.asks.iter()).find(|l| l.price_ticks == ticks).cloned();
+                        let level = d
+                            .bids
+                            .iter()
+                            .chain(d.asks.iter())
+                            .find(|l| l.price_ticks == ticks)
+                            .cloned();
                         level.zip(d.market.as_ref().map(|m| m.id))
                     });
                     if let Some((level, market)) = found {
-                        return Ok(open_ticket(api::Draft { ticks: level.price_ticks, ..draft("level", market, level.bid) }).await);
+                        return Ok(open_ticket(api::Draft {
+                            ticks: level.price_ticks,
+                            ..draft("level", market, level.bid)
+                        })
+                        .await);
                     }
                 }
                 _ => {}
@@ -1240,7 +1688,12 @@ impl ViewHandler for View {
                             }
                         }
                         ">" | "." => d.before = None,
-                        bar if bar.starts_with("bar:") => d.interval = bar[4..].parse::<usize>().unwrap_or(d.interval).min(api::INTERVALS.len() - 1),
+                        bar if bar.starts_with("bar:") => {
+                            d.interval = bar[4..]
+                                .parse::<usize>()
+                                .unwrap_or(d.interval)
+                                .min(api::INTERVALS.len() - 1)
+                        }
                         _ => {}
                     }
                     if before.0 != d.interval {
@@ -1265,8 +1718,18 @@ impl ViewHandler for View {
                         "Right" => d.kind = (d.kind + 1).min(KINDS.len() - 1),
                         "Up" => d.chosen = d.chosen.saturating_sub(1),
                         "Down" => d.chosen = (d.chosen + 1).min(d.mine.len().saturating_sub(1)),
-                        own if own.starts_with("own:") => d.chosen = own[4..].parse::<usize>().unwrap_or(0).min(d.mine.len().saturating_sub(1)),
-                        kind if kind.starts_with("kind:") => d.kind = kind[5..].parse::<usize>().unwrap_or(d.kind).min(KINDS.len() - 1),
+                        own if own.starts_with("own:") => {
+                            d.chosen = own[4..]
+                                .parse::<usize>()
+                                .unwrap_or(0)
+                                .min(d.mine.len().saturating_sub(1))
+                        }
+                        kind if kind.starts_with("kind:") => {
+                            d.kind = kind[5..]
+                                .parse::<usize>()
+                                .unwrap_or(d.kind)
+                                .min(KINDS.len() - 1)
+                        }
                         _ => {}
                     }
                     if before != d.kind {
@@ -1288,9 +1751,13 @@ impl ViewHandler for View {
             Tab::Funds if with(|d| d.history.is_some()) => match code {
                 "o" | "u" => {
                     // Older: the next screenful of what is held, then more from the node.
-                    let per = with(|d| history_page(d.screen.as_ref().map_or(30, |s| s.size().1 as usize)));
+                    let per = with(|d| {
+                        history_page(d.screen.as_ref().map_or(30, |s| s.size().1 as usize))
+                    });
                     let read = with(|d| {
-                        let Some(view) = &mut d.history else { return false };
+                        let Some(view) = &mut d.history else {
+                            return false;
+                        };
                         if code == "u" {
                             view.top = view.top.saturating_sub(per);
                             false
@@ -1317,13 +1784,24 @@ impl ViewHandler for View {
                 "d" | "w" => {
                     // Of the open market's quote token, until another number is typed.
                     let market = with(|d| d.market.as_ref().map_or(0, |m| m.id));
-                    return Ok(open_ticket(draft(if code == "d" { "deposit" } else { "withdraw" }, market, false)).await);
+                    return Ok(open_ticket(draft(
+                        if code == "d" { "deposit" } else { "withdraw" },
+                        market,
+                        false,
+                    ))
+                    .await);
                 }
                 "l" => return Ok(market_ticket("lend", false).await),
                 "a" => return Ok(market_ticket("add_liquidity", false).await),
                 "L" | "P" | "R" => match with(|d| d.market.as_ref().map(|m| m.id)) {
                     Some(market) => {
-                        command(draft(["liquidate", "process", "renew"][["L", "P", "R"].iter().position(|k| *k == code).unwrap_or(0)], market, false)).await;
+                        command(draft(
+                            ["liquidate", "process", "renew"]
+                                [["L", "P", "R"].iter().position(|k| *k == code).unwrap_or(0)],
+                            market,
+                            false,
+                        ))
+                        .await;
                         return Ok(());
                     }
                     None => say(Err(pcp::Error::new("Open a market first (1)."))),
@@ -1357,7 +1835,11 @@ impl EventsHandler for View {
     async fn market_changed(&self, market: u64) -> Result<()> {
         // What the plugin holds of the open market changed: shown from it.
         // A ticket's estimate is of the market as it now is.
-        if with(|d| d.ticket.as_ref().is_some_and(|t| t.market() == market && !t.sending)) {
+        if with(|d| {
+            d.ticket
+                .as_ref()
+                .is_some_and(|t| t.market() == market && !t.sending)
+        }) {
             estimate().await;
         }
         if with(|d| d.market.as_ref().map(|m| m.id) == Some(market) && d.tab != Tab::Markets) {

@@ -27,6 +27,7 @@ members = [
 
 exclude = [
     "Accounts/plugin/accounts",
+    "Accounts/plugin/query",
     "AuthAny/plugin/",
     "AuthNone/plugin/",
     "AuthDelegate/plugin/",

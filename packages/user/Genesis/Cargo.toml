@@ -1,6 +1,6 @@
 [package]
 name = "genesis-pkg"
-description = "What a booted network starts with: the default token PSI, resource billing in it switched on, and the funding of new accounts."
+description = "What a booted network starts with: the default token PSI, resource billing in it switched on, and the rest held until a producer releases it."
 version.workspace = true
 edition.workspace = true
 repository.workspace = true

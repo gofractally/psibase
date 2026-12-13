@@ -30,7 +30,10 @@ impl At {
     pub fn parse(cursor: &str) -> Option<At> {
         let rest = cursor.strip_prefix(NODE)?;
         let (list, cursor) = rest.split_once(':')?;
-        Some(At { list: list.parse().ok()?, cursor: cursor.to_string() })
+        Some(At {
+            list: list.parse().ok()?,
+            cursor: cursor.to_string(),
+        })
     }
     pub fn text(&self) -> String {
         format!("{NODE}{}:{}", self.list, self.cursor)

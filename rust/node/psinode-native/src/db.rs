@@ -128,19 +128,21 @@
 //! inside one, through the `socketP2P` callback. `socketOpen` is the other
 //! callback of the node's HTTP side: an outgoing connection.
 
+use crate::published::{Published, Reader};
+use crate::socket::{SocketAutoCloseSet, SocketChange, Sockets};
 use psibase::{snapshot_key, status_key, Checksum256, DbId, StatusRow};
 use psinode_storage as storage;
-use crate::socket::{SocketAutoCloseSet, SocketChange, Sockets};
-use psinode_storage::memory::{self, Changes, Map, MemTransaction, Overlay, Seek};
 use psinode_storage::layout::{self, BlockPart, LightPart};
+use psinode_storage::memory::{self, Changes, Map, MemTransaction, Overlay, Seek};
 use psinode_storage::{accounting, Delta, Mark, SharedRoot, Walked};
-use storage::memory::adb::{KvDatabase as _, KvTransaction as _, KvWriteSession as _, KvWriter as _};
-use crate::published::{Published, Reader};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use storage::memory::adb::{
+    KvDatabase as _, KvTransaction as _, KvWriteSession as _, KvWriter as _,
+};
 
 /// The trees of a [`Revision`]: the parts of a block's entry in the fork
 /// database.
@@ -168,7 +170,10 @@ struct Place {
 /// `native_prefix`: [`Revision::native_prefix`].
 fn chain_place(native_prefix: u8, db: DbId) -> Place {
     match db {
-        DbId::Native => Place { tree: OBJECTIVE_TREE, prefix: Some(native_prefix) },
+        DbId::Native => Place {
+            tree: OBJECTIVE_TREE,
+            prefix: Some(native_prefix),
+        },
         DbId::WriteOnly | DbId::Events1 | DbId::Events2 | DbId::Events3 => Place {
             tree: events_tree(db.events_thread().expect("an events database")),
             prefix: None,
@@ -180,7 +185,10 @@ fn chain_place(native_prefix: u8, db: DbId) -> Place {
             prefix: Some(LightPart::AuthPrevious as u8),
         },
         // service, blockLog, blockProof
-        _ => Place { tree: OBJECTIVE_TREE, prefix: Some(db as u32 as u8) },
+        _ => Place {
+            tree: OBJECTIVE_TREE,
+            prefix: Some(db as u32 as u8),
+        },
     }
 }
 /// The tree of a chain database.
@@ -429,21 +437,34 @@ fn load_revision(
     top_root: &SharedRoot,
     block_id: &Checksum256,
 ) -> Result<Option<Revision>> {
-    let Some(objective) = s.get_tree(top_root, &layout::block_part_key(block_id, BlockPart::Objective))? else {
+    let Some(objective) = s.get_tree(
+        top_root,
+        &layout::block_part_key(block_id, BlockPart::Objective),
+    )?
+    else {
         return Ok(None);
     };
     let mut revision = Revision::default();
     revision.trees[OBJECTIVE_TREE] = objective;
     // (a reader treats a part that is not there as an empty tree)
     revision.trees[EVENT_TREE] = s
-        .get_tree(top_root, &layout::block_part_key(block_id, BlockPart::EventIndex(0)))?
+        .get_tree(
+            top_root,
+            &layout::block_part_key(block_id, BlockPart::EventIndex(0)),
+        )?
         .unwrap_or_default();
     revision.trees[LIGHT_TREE] = s
-        .get_tree(top_root, &layout::block_part_key(block_id, BlockPart::Light))?
+        .get_tree(
+            top_root,
+            &layout::block_part_key(block_id, BlockPart::Light),
+        )?
         .unwrap_or_default();
     for thread in 1..DbId::NUM_INDEX_THREADS {
         revision.trees[events_tree(thread)] = s
-            .get_tree(top_root, &layout::block_part_key(block_id, BlockPart::EventIndex(thread as u8)))?
+            .get_tree(
+                top_root,
+                &layout::block_part_key(block_id, BlockPart::EventIndex(thread as u8)),
+            )?
             .unwrap_or_default();
     }
     revision.block_id = Some(*block_id);
@@ -457,7 +478,11 @@ fn link_entry(
     block_id: &Checksum256,
     r: &Revision,
 ) -> Result<()> {
-    session.upsert_tree(top_root, &layout::block_part_key(block_id, BlockPart::Light), &r.trees[LIGHT_TREE])?;
+    session.upsert_tree(
+        top_root,
+        &layout::block_part_key(block_id, BlockPart::Light),
+        &r.trees[LIGHT_TREE],
+    )?;
     session.upsert_tree(
         top_root,
         &layout::block_part_key(block_id, BlockPart::Objective),
@@ -506,20 +531,31 @@ fn link_before_head(session: &Writer, top_root: &mut SharedRoot, r: &Revision) -
         (BlockPart::Objective, OBJECTIVE_TREE),
         (BlockPart::EventIndex(0), EVENT_TREE),
     ] {
-        session.upsert_tree(top_root, &layout::before_head_part_key(part), &r.trees[tree])?;
+        session.upsert_tree(
+            top_root,
+            &layout::before_head_part_key(part),
+            &r.trees[tree],
+        )?;
     }
     Ok(())
 }
 
 /// See [`link_before_head`]. `None`: none is kept.
 fn load_before_head(s: &storage::ReadSession, top_root: &SharedRoot) -> Result<Option<Revision>> {
-    let Some(objective) = s.get_tree(top_root, &layout::before_head_part_key(BlockPart::Objective))? else {
+    let Some(objective) = s.get_tree(
+        top_root,
+        &layout::before_head_part_key(BlockPart::Objective),
+    )?
+    else {
         return Ok(None);
     };
     let mut revision = Revision::default();
     revision.trees[OBJECTIVE_TREE] = objective;
     revision.trees[EVENT_TREE] = s
-        .get_tree(top_root, &layout::before_head_part_key(BlockPart::EventIndex(0)))?
+        .get_tree(
+            top_root,
+            &layout::before_head_part_key(BlockPart::EventIndex(0)),
+        )?
         .unwrap_or_default();
     revision.trees[LIGHT_TREE] = s
         .get_tree(top_root, &layout::before_head_part_key(BlockPart::Light))?
@@ -535,7 +571,8 @@ pub type ValidateHostConfig = Box<dyn Fn(&[u8]) -> std::result::Result<(), Strin
 /// the row is given it (each thread's database handle has callbacks of its
 /// own: the check must be in all of them, or a write on another thread
 /// would be stored unchecked).
-pub type SharedValidateHostConfig = std::sync::Arc<dyn Fn(&[u8]) -> std::result::Result<(), String> + Send + Sync>;
+pub type SharedValidateHostConfig =
+    std::sync::Arc<dyn Fn(&[u8]) -> std::result::Result<(), String> + Send + Sync>;
 
 /// Certain rows may trigger callbacks when they are written.
 #[derive(Default)]
@@ -743,10 +780,15 @@ pub const NO_TREES_HERE: &str =
 
 /// How [`SharedDatabase::commit_run`] fails: the run was stopped at its
 /// limit before it did anything that left its thread.
-pub const RUN_STOPPED: &str = "the run was stopped at its limit before its first change outside its thread";
+pub const RUN_STOPPED: &str =
+    "the run was stopped at its limit before its first change outside its thread";
 
 impl Local {
-    fn new(imp: &SharedDatabaseImpl, session: storage::WriteSession, writer: bool) -> Result<Local> {
+    fn new(
+        imp: &SharedDatabaseImpl,
+        session: storage::WriteSession,
+        writer: bool,
+    ) -> Result<Local> {
         Ok(Local {
             callbacks: RefCell::new(None),
             head: RefCell::new(Cached::new(&imp.head)?),
@@ -775,7 +817,8 @@ impl Local {
     /// This thread is no longer the writer of the node-local root.
     fn hold_ended(&self) {
         if let Some(started) = self.hold_started.take() {
-            self.sections.held(started.elapsed(), self.hold_detail.take());
+            self.sections
+                .held(started.elapsed(), self.hold_detail.take());
         }
     }
     /// A part of the hold in progress, if there is one.
@@ -892,13 +935,26 @@ impl SharedDatabaseImpl {
         session.edit_top_root(true, |top| {
             link_entry(session, top, &block_id, &r)?;
             if let Some(delta) = delta {
-                session.upsert(top, &layout::block_part_key(&block_id, BlockPart::DeltaRef), &delta_ref_bytes(delta))?;
+                session.upsert(
+                    top,
+                    &layout::block_part_key(&block_id, BlockPart::DeltaRef),
+                    &delta_ref_bytes(delta),
+                )?;
             }
             match before {
                 Some(before) => link_before_head(session, top, before)?,
                 None => {
-                    if session.get_into(&*top, &layout::before_head_part_key(BlockPart::Objective), None, None)? {
-                        session.remove_range(top, &layout::BEFORE_HEAD_BEGIN, &layout::BEFORE_HEAD_END)?;
+                    if session.get_into(
+                        &*top,
+                        &layout::before_head_part_key(BlockPart::Objective),
+                        None,
+                        None,
+                    )? {
+                        session.remove_range(
+                            top,
+                            &layout::BEFORE_HEAD_BEGIN,
+                            &layout::BEFORE_HEAD_END,
+                        )?;
                     }
                 }
             }
@@ -921,27 +977,57 @@ impl SharedDatabaseImpl {
     /// block's entry, if the fork database has that entry (a block whose
     /// state is not stored has none, and nothing is written). Committed
     /// without a flush, as [`Self::write_revision`].
-    fn set_delta_reference(&self, session: &Writer, block_id: &Checksum256, delta: &psibase::StateDeltaRef) -> Result<bool> {
+    fn set_delta_reference(
+        &self,
+        session: &Writer,
+        block_id: &Checksum256,
+        delta: &psibase::StateDeltaRef,
+    ) -> Result<bool> {
         self.owns(session)?;
-        if !session.get_into(&session.get_top_root()?, &layout::block_part_key(block_id, BlockPart::Objective), None, None)? {
+        if !session.get_into(
+            &session.get_top_root()?,
+            &layout::block_part_key(block_id, BlockPart::Objective),
+            None,
+            None,
+        )? {
             return Ok(false);
         }
         session.edit_top_root(false, |top| {
-            Ok::<(), Error>(session.upsert(top, &layout::block_part_key(block_id, BlockPart::DeltaRef), &delta_ref_bytes(delta))?)
+            Ok::<(), Error>(session.upsert(
+                top,
+                &layout::block_part_key(block_id, BlockPart::DeltaRef),
+                &delta_ref_bytes(delta),
+            )?)
         })?;
         Ok(true)
     }
 
     /// What names the delta of `block_id`, from the block's entry.
-    fn get_delta_reference(&self, session: &Writer, block_id: &Checksum256) -> Result<Option<psibase::StateDeltaRef>> {
+    fn get_delta_reference(
+        &self,
+        session: &Writer,
+        block_id: &Checksum256,
+    ) -> Result<Option<psibase::StateDeltaRef>> {
         self.owns(session)?;
-        let Some(bytes) = session.get(&session.get_top_root()?, &layout::block_part_key(block_id, BlockPart::DeltaRef))? else {
+        let Some(bytes) = session.get(
+            &session.get_top_root()?,
+            &layout::block_part_key(block_id, BlockPart::DeltaRef),
+        )?
+        else {
             return Ok(None);
         };
-        let (Ok(id), Ok(size)) = (<[u8; 32]>::try_from(&bytes[..bytes.len().min(32)]), <[u8; 8]>::try_from(bytes.get(32..).unwrap_or(&[]))) else {
-            return fail("the reference of a block's state delta in the fork database is not 40 bytes");
+        let (Ok(id), Ok(size)) = (
+            <[u8; 32]>::try_from(&bytes[..bytes.len().min(32)]),
+            <[u8; 8]>::try_from(bytes.get(32..).unwrap_or(&[])),
+        ) else {
+            return fail(
+                "the reference of a block's state delta in the fork database is not 40 bytes",
+            );
         };
-        Ok(Some(psibase::StateDeltaRef { id, size: u64::from_le_bytes(size) }))
+        Ok(Some(psibase::StateDeltaRef {
+            id,
+            size: u64::from_le_bytes(size),
+        }))
     }
 
     /// Publishes the node-local databases and gives up the node-local
@@ -1057,7 +1143,9 @@ impl SharedDatabase {
         mode: storage::OpenMode,
     ) -> Result<Self> {
         if crate::state_deltas::join_is_unfinished(dir) {
-            return Err(Error::Message(crate::state_deltas::JOIN_UNFINISHED.to_string()));
+            return Err(Error::Message(
+                crate::state_deltas::JOIN_UNFINISHED.to_string(),
+            ));
         }
         Self::open_to_join(dir, config, mode)
     }
@@ -1189,10 +1277,19 @@ impl SharedDatabase {
             return Ok(());
         }
         let asked = std::time::Instant::now();
-        let first = self.local.memory.start_transaction(0).map_err(memory_error)?;
-        let second = self.local.memory.start_transaction(1).map_err(memory_error)?;
+        let first = self
+            .local
+            .memory
+            .start_transaction(0)
+            .map_err(memory_error)?;
+        let second = self
+            .local
+            .memory
+            .start_transaction(1)
+            .map_err(memory_error)?;
         let now = std::time::Instant::now();
-        self.local.hold_part(|d| d.memory_wait_ns += (now - asked).as_nanos() as u64);
+        self.local
+            .hold_part(|d| d.memory_wait_ns += (now - asked).as_nanos() as u64);
         self.local.sections.memory_waited(now - asked);
         self.local.memory_hold_started.set(Some(now));
         *self.local.memory_tx.borrow_mut() = Some([first, second]);
@@ -1232,7 +1329,11 @@ impl SharedDatabase {
     /// Where this thread's transactions on the memory databases are, if it
     /// has any.
     fn memory_marks(&self) -> Option<MemoryMarks> {
-        self.local.memory_tx.borrow().as_ref().map(|txs| std::array::from_fn(|i| txs[i].mark()))
+        self.local
+            .memory_tx
+            .borrow()
+            .as_ref()
+            .map(|txs| std::array::from_fn(|i| txs[i].mark()))
     }
     /// The changes of this thread's transactions as they were at `marks`
     /// (`None`: before the transactions began).
@@ -1359,7 +1460,10 @@ impl SharedDatabase {
         // (`session` and `nativeSession` are the clone's own, and empty)
         let subjective = self.get_subjective();
         // (the clone starts from the fork database as it is committed)
-        let trie = other.trie.clone_view().expect("the fork database is read for the clone");
+        let trie = other
+            .trie
+            .clone_view()
+            .expect("the fork database is read for the clone");
         let session = trie.start_write_session();
         let imp = Arc::new(SharedDatabaseImpl {
             trie,
@@ -1424,41 +1528,71 @@ impl SharedDatabase {
     }
     /// State deltas: [`Self::set_head`], and what names the delta of the
     /// block is written to its entry in the same publication.
-    pub fn set_head_with_delta(&self, writer: &Writer, revision: ConstRevisionPtr, delta: &psibase::StateDeltaRef) -> Result<()> {
+    pub fn set_head_with_delta(
+        &self,
+        writer: &Writer,
+        revision: ConstRevisionPtr,
+        delta: &psibase::StateDeltaRef,
+    ) -> Result<()> {
         self.imp.set_head(writer, revision, None, Some(delta))
     }
     /// State deltas: what names the delta of `block_id` is written to the
     /// block's entry, if it has one (`false`: it has none). Not flushed:
     /// it is durable with the next publication that is.
-    pub fn set_delta_reference(&self, writer: &Writer, block_id: &Checksum256, delta: &psibase::StateDeltaRef) -> Result<bool> {
+    pub fn set_delta_reference(
+        &self,
+        writer: &Writer,
+        block_id: &Checksum256,
+        delta: &psibase::StateDeltaRef,
+    ) -> Result<bool> {
         self.imp.set_delta_reference(writer, block_id, delta)
     }
     /// State deltas: what names the delta of `block_id`, from the block's
     /// entry in the fork database.
-    pub fn get_delta_reference(&self, writer: &Writer, block_id: &Checksum256) -> Result<Option<psibase::StateDeltaRef>> {
+    pub fn get_delta_reference(
+        &self,
+        writer: &Writer,
+        block_id: &Checksum256,
+    ) -> Result<Option<psibase::StateDeltaRef>> {
         self.imp.get_delta_reference(writer, block_id)
     }
     /// State deltas: [`Self::set_head`] for a block this node produced on
     /// the state `before`, which is kept beside the head, in the same
     /// publication, until the head moves again
     /// ([`Self::get_before_head`]).
-    pub fn set_head_produced(&self, writer: &Writer, revision: ConstRevisionPtr, before: &Revision) -> Result<()> {
+    pub fn set_head_produced(
+        &self,
+        writer: &Writer,
+        revision: ConstRevisionPtr,
+        before: &Revision,
+    ) -> Result<()> {
         self.imp.set_head(writer, revision, Some(before), None)
     }
     /// The state the head was produced on, if the head is a block this
     /// node produced. `block_id`: the block it is the state of, which the
     /// head's header names (the caller checks the state against it).
-    pub fn get_before_head(&self, writer: &Writer, block_id: &Checksum256) -> Result<Option<ConstRevisionPtr>> {
+    pub fn get_before_head(
+        &self,
+        writer: &Writer,
+        block_id: &Checksum256,
+    ) -> Result<Option<ConstRevisionPtr>> {
         self.imp.owns(writer)?;
-        Ok(load_before_head(writer, &writer.get_top_root()?)?.map(|mut revision| {
-            revision.block_id = Some(*block_id);
-            Arc::new(revision)
-        }))
+        Ok(
+            load_before_head(writer, &writer.get_top_root()?)?.map(|mut revision| {
+                revision.block_id = Some(*block_id);
+                Arc::new(revision)
+            }),
+        )
     }
     /// Stores `revision` under `block_id`, as the session that made it
     /// would have (`Session::write_revision`): for a revision that was
     /// finished without being stored (`OwnedSession::finish_revision`).
-    pub fn write_revision(&self, writer: &Writer, block_id: &Checksum256, revision: &Revision) -> Result<()> {
+    pub fn write_revision(
+        &self,
+        writer: &Writer,
+        block_id: &Checksum256,
+        revision: &Revision,
+    ) -> Result<()> {
         self.imp.write_revision(writer, block_id, revision)
     }
     /// The revision stored for `block_id`, if there is one.
@@ -1480,12 +1614,17 @@ impl SharedDatabase {
         // whose state is stored has the objective part.
         let mut key = layout::BLOCKS_BEGIN.to_vec();
         let (mut found, mut ids) = (Vec::new(), Vec::new());
-        while writer.get_greater_equal(&top_root, &key, Some(&mut found), None, None)? {
+        while writer.get_greater_equal(&top_root, &key, 0, Some(&mut found), None, None)? {
             if found.len() != 2 + layout::ID_LEN || found[0] != layout::BLOCK_TAG {
                 break;
             }
             let id: Checksum256 = found[1..=layout::ID_LEN].try_into().expect("checked");
-            if writer.get_into(&top_root, &layout::block_part_key(&id, layout::BlockPart::Objective), None, None)? {
+            if writer.get_into(
+                &top_root,
+                &layout::block_part_key(&id, layout::BlockPart::Objective),
+                None,
+                None,
+            )? {
                 ids.push(id);
             }
             key = storage::prefix_end(&layout::block_prefix(&id));
@@ -1502,7 +1641,7 @@ impl SharedDatabase {
         self.imp.owns(writer)?;
         let top_root = writer.get_top_root()?;
         let (mut key, mut found, mut out) = (Vec::new(), Vec::new(), Vec::new());
-        while writer.get_greater_equal(&top_root, &key, Some(&mut found), None, None)? {
+        while writer.get_greater_equal(&top_root, &key, 0, Some(&mut found), None, None)? {
             let value = match writer.get_tree(&top_root, &found) {
                 Ok(Some(_)) => None,
                 _ => writer.get(&top_root, &found)?,
@@ -1540,7 +1679,8 @@ impl SharedDatabase {
             // key names it.
             let head = writer.get(&*proposed, &layout::HEAD_KEY)?;
             let is_head = |id: &Checksum256| head.as_deref() == Some(&id[..]);
-            let entry_key = |key: &[u8]| key.len() == 2 + layout::ID_LEN && key[0] == layout::BLOCK_TAG;
+            let entry_key =
+                |key: &[u8]| key.len() == 2 + layout::ID_LEN && key[0] == layout::BLOCK_TAG;
             let remove_entry = |proposed: &mut SharedRoot, id: &Checksum256| {
                 let prefix = layout::block_prefix(id);
                 writer.remove_range(proposed, &prefix, &storage::prefix_end(&prefix))
@@ -1551,7 +1691,7 @@ impl SharedDatabase {
 
             // Remove everything with a blockNum <= irreversible's, except
             // irreversible and saved snapshots.
-            while writer.get_greater_equal(&*proposed, &key, Some(&mut found), None, None)? {
+            while writer.get_greater_equal(&*proposed, &key, 0, Some(&mut found), None, None)? {
                 key.clone_from(&found);
                 if !entry_key(&key) || key[1..5] > irreversible[..4] {
                     break;
@@ -1576,14 +1716,16 @@ impl SharedDatabase {
                 // Remove everything with a blockNum > irreversible's which builds
                 // on a block no longer present.
                 let sk = placed(DbId::Native as u32 as u8, &psio::to_key(&status_key()));
-                while writer.get_greater_equal(&*proposed, &key, Some(&mut found), None, None)? {
+                while writer.get_greater_equal(&*proposed, &key, 0, Some(&mut found), None, None)? {
                     key.clone_from(&found);
                     if !entry_key(&key) {
                         break;
                     }
                     let id: Checksum256 = key[1..=layout::ID_LEN].try_into().expect("checked");
-                    let Some(objective) =
-                        writer.get_tree(&*proposed, &layout::block_part_key(&id, BlockPart::Objective))?
+                    let Some(objective) = writer.get_tree(
+                        &*proposed,
+                        &layout::block_part_key(&id, BlockPart::Objective),
+                    )?
                     else {
                         return fail("a block of the fork database has no objective state");
                     };
@@ -1670,7 +1812,9 @@ impl SharedDatabase {
         self.imp.owns(reader)?;
         if is_memory(db) {
             accounting::check()?;
-            return Ok(self.memory_published(db, |base, layers| memory::get(base, layers, key).map(<[u8]>::to_vec)));
+            return Ok(self.memory_published(db, |base, layers| {
+                memory::get(base, layers, key).map(<[u8]>::to_vec)
+            }));
         }
         let root = self.get_native_subjective();
         Ok(reader.get(&root, &placed(persistent_prefix(db), key))?)
@@ -1685,12 +1829,21 @@ impl SharedDatabase {
         key: &[u8],
     ) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
         self.imp.owns(reader)?;
-        check(is_persistent(db) || is_node_record(db), "not a database of the store")?;
+        check(
+            is_persistent(db) || is_node_record(db),
+            "not a database of the store",
+        )?;
         let root = self.get_native_subjective();
         let prefix = persistent_prefix(db);
         let (mut found, mut value) = (Vec::new(), Vec::new());
-        if reader.get_greater_equal(&root, &placed(prefix, key), Some(&mut found), Some(&mut value), None)?
-            && found.first() == Some(&prefix)
+        if reader.get_greater_equal(
+            &root,
+            &placed(prefix, key),
+            0,
+            Some(&mut found),
+            Some(&mut value),
+            None,
+        )? && found.first() == Some(&prefix)
         {
             found.remove(0);
             return Ok(Some((found, value)));
@@ -1708,7 +1861,10 @@ impl SharedDatabase {
     ) -> Result<()> {
         let imp = &self.imp;
         imp.owns(writer)?;
-        check(is_independent(db) || is_node_record(db), "not a node-local database")?;
+        check(
+            is_independent(db) || is_node_record(db),
+            "not a node-local database",
+        )?;
         if writes.is_empty() {
             return Ok(());
         }
@@ -1716,7 +1872,9 @@ impl SharedDatabase {
         if self.keeps_socket_rows()
             && db == DbId::NativeSession
             && writes.iter().all(|w| w.key.starts_with(&socket_prefix))
-            && !writes.iter().any(|w| self.local.published_rows.borrow().contains(&w.key))
+            && !writes
+                .iter()
+                .any(|w| self.local.published_rows.borrow().contains(&w.key))
         {
             // A thread that is not the node thread: the rows of its own
             // sockets stay in the thread (nobody else can name them).
@@ -1797,7 +1955,8 @@ impl SharedDatabase {
             loop {
                 accounting::check()?;
                 let row = self.memory_published(db, |base, layers| {
-                    memory::seek(base, layers, &key, Seek::Lower).map(|(k, v)| (k.to_vec(), v.to_vec()))
+                    memory::seek(base, layers, &key, Seek::Lower(0))
+                        .map(|(k, v)| (k.to_vec(), v.to_vec()))
                 });
                 let Some((found, value)) = row else { break };
                 if !found.starts_with(prefix) {
@@ -1813,7 +1972,7 @@ impl SharedDatabase {
         let prefix = &placed(persistent_prefix(db), prefix)[..];
         let mut key = prefix.to_vec();
         let (mut found, mut value) = (Vec::new(), Vec::new());
-        while reader.get_greater_equal(&root, &key, Some(&mut found), Some(&mut value), None)? {
+        while reader.get_greater_equal(&root, &key, 0, Some(&mut found), Some(&mut value), None)? {
             if !found.starts_with(prefix) {
                 break;
             }
@@ -1846,10 +2005,12 @@ impl SharedDatabase {
                 let now = std::time::Instant::now();
                 self.local.sections.waited(now - asked);
                 self.local.hold_started.set(Some(now));
-                self.local.hold_detail.set(crate::section_stats::HoldDetail {
-                    service: self.local.section_service.get(),
-                    ..Default::default()
-                });
+                self.local
+                    .hold_detail
+                    .set(crate::section_stats::HoldDetail {
+                        service: self.local.section_service.get(),
+                        ..Default::default()
+                    });
                 *self.local.local_tx.borrow_mut() = Some(held);
                 self.local.local_tx_in_use.set(true);
                 Ok(())
@@ -1875,8 +2036,11 @@ impl SharedDatabase {
         let previous = self.get_subjective();
         let memory = self.memory_take();
         let began = std::time::Instant::now();
-        let published = self.imp.publish_subjective(writer, held, &previous, updated, memory);
-        self.local.hold_part(|d| d.commit_ns += began.elapsed().as_nanos() as u64);
+        let published = self
+            .imp
+            .publish_subjective(writer, held, &previous, updated, memory);
+        self.local
+            .hold_part(|d| d.commit_ns += began.elapsed().as_nanos() as u64);
         self.memory_hold_ended();
         self.local.hold_ended();
         published
@@ -1993,9 +2157,13 @@ pub fn read_write_log(mut segment: &[u8], mut f: impl FnMut(u8, &[u8], Option<&[
     while !segment.is_empty() {
         let head = take(&mut segment, 6);
         let (database, put) = (head[0], head[1] == 1);
-        let key = take(&mut segment, u32::from_le_bytes(head[2..6].try_into().expect("four bytes")) as usize);
+        let key = take(
+            &mut segment,
+            u32::from_le_bytes(head[2..6].try_into().expect("four bytes")) as usize,
+        );
         let value = put.then(|| {
-            let len = u32::from_le_bytes(take(&mut segment, 4).try_into().expect("four bytes")) as usize;
+            let len =
+                u32::from_le_bytes(take(&mut segment, 4).try_into().expect("four bytes")) as usize;
             take(&mut segment, len)
         });
         f(database, key, value);
@@ -2127,7 +2295,8 @@ const FOLD_BYTES: u64 = 256 << 20;
 pub const SPECULATIVE_CHANGE_LIMIT: u64 = FOLD_BYTES;
 
 /// How a write fails that goes over [`Database::set_change_limit`].
-pub const CHANGE_LIMIT_EXCEEDED: &str = "the run changed more of the chain's state than a speculative run may hold";
+pub const CHANGE_LIMIT_EXCEEDED: &str =
+    "the run changed more of the chain's state than a speculative run may hold";
 
 /// Chain databases keep their changes aside; node-local ones are edited as
 /// trees.
@@ -2167,7 +2336,10 @@ impl DatabaseImpl {
     /// every section that takes the root is the writer of the memory
     /// databases first.
     fn persistent_begin(&mut self) -> Result<()> {
-        if self.subjective_locked || self.subjective_isolated || self.subjective_revisions.is_empty() {
+        if self.subjective_locked
+            || self.subjective_isolated
+            || self.subjective_revisions.is_empty()
+        {
             return Ok(());
         }
         // (Without a write session nothing can be published: the section
@@ -2299,7 +2471,10 @@ impl DatabaseImpl {
     }
     fn memory_seek(&self, db: DbId, key: &[u8], kind: Seek) -> Result<Option<KvResult>> {
         self.memory_read(db, |base, layers| {
-            memory::seek(base, layers, key, kind).map(|(k, v)| KvResult { key: k.to_vec(), value: v.to_vec() })
+            memory::seek(base, layers, key, kind).map(|(k, v)| KvResult {
+                key: k.to_vec(),
+                value: v.to_vec(),
+            })
         })
     }
     /// One write of the open section to a memory database. `None`: remove.
@@ -2329,7 +2504,11 @@ impl DatabaseImpl {
     /// were at `marks` (a level abandoned).
     fn memory_rollback(&mut self, marks: Option<MemoryMarks>) {
         if self.subjective_isolated {
-            for (overlay, mark) in self.isolated_memory.iter_mut().zip(marks.unwrap_or_default()) {
+            for (overlay, mark) in self
+                .isolated_memory
+                .iter_mut()
+                .zip(marks.unwrap_or_default())
+            {
                 overlay.rollback(mark);
             }
         } else if self.memory_section {
@@ -2473,12 +2652,7 @@ impl DatabaseImpl {
             // The calling thread's own reader: this is reached off the
             // thread that opened the store too (an HTTP thread asking whether
             // the chain needs its genesis, the socket table being made).
-            self.read_session = Some(
-                self.shared
-                    .imp
-                    .trie
-                    .start_read_session_here()?,
-            );
+            self.read_session = Some(self.shared.imp.trie.start_read_session_here()?);
         }
         self.read_only_revision = Some(self.base_revision.clone());
         Ok(())
@@ -2588,27 +2762,48 @@ impl DatabaseImpl {
                 return Ok(()); // itself
             }
         }
-        let rows_of = |tree: &SharedRoot, pending: Option<&Delta>, prefix: u8| -> Result<Vec<KvResult>> {
-            let mut rows = Vec::new();
-            let mut key = vec![prefix];
-            let (mut k, mut v) = (Vec::new(), Vec::new());
-            loop {
-                let found = match pending {
-                    Some(pending) => {
-                        session.get_greater_equal_through(tree, pending, &key, Some(&mut k), Some(&mut v), None)?
+        let rows_of =
+            |tree: &SharedRoot, pending: Option<&Delta>, prefix: u8| -> Result<Vec<KvResult>> {
+                let mut rows = Vec::new();
+                let mut key = vec![prefix];
+                let (mut k, mut v) = (Vec::new(), Vec::new());
+                loop {
+                    let found = match pending {
+                        Some(pending) => session.get_greater_equal_through(
+                            tree,
+                            pending,
+                            &key,
+                            0,
+                            Some(&mut k),
+                            Some(&mut v),
+                            None,
+                        )?,
+                        None => session.get_greater_equal(
+                            tree,
+                            &key,
+                            0,
+                            Some(&mut k),
+                            Some(&mut v),
+                            None,
+                        )?,
+                    };
+                    if !found || k.first() != Some(&prefix) {
+                        return Ok(rows);
                     }
-                    None => session.get_greater_equal(tree, &key, Some(&mut k), Some(&mut v), None)?,
-                };
-                if !found || k.first() != Some(&prefix) {
-                    return Ok(rows);
+                    rows.push(KvResult {
+                        key: k.clone(),
+                        value: v.clone(),
+                    });
+                    // The next key in order
+                    key.clone_from(&k);
+                    key.push(0);
                 }
-                rows.push(KvResult { key: k.clone(), value: v.clone() });
-                // The next key in order
-                key.clone_from(&k);
-                key.push(0);
-            }
-        };
-        let old = rows_of(&self.work.trees[LIGHT_TREE], Some(&self.pending[LIGHT_TREE]), part)?;
+            };
+        let old = rows_of(
+            &self.work.trees[LIGHT_TREE],
+            Some(&self.pending[LIGHT_TREE]),
+            part,
+        )?;
         let new = match from {
             Some(from) => rows_of(&from.trees[OBJECTIVE_TREE], None, from.native_prefix)?,
             None => Vec::new(),
@@ -2657,12 +2852,18 @@ impl DatabaseImpl {
                 None => &status.consensus.current,
             };
             let rows = {
-                let source = Database::new(self.shared.clone(), Arc::new(self.work.clone_revision()));
+                let source =
+                    Database::new(self.shared.clone(), Arc::new(self.work.clone_revision()));
                 let _reading = source.start_read()?;
                 let copy = Database::new(self.shared.clone(), self.shared.empty_revision());
                 let _writing = copy.start_write(session.clone())?;
-                crate::header_validation::copy_services(&copy, &source, &newest.services, &newest.wasmConfig)
-                    .map_err(|e| Error::Message(e.to_string()))?;
+                crate::header_validation::copy_services(
+                    &copy,
+                    &source,
+                    &newest.services,
+                    &newest.wasmConfig,
+                )
+                .map_err(|e| Error::Message(e.to_string()))?;
                 copy.get_modified_revision()?
             };
             self.set_light_auth(LightPart::AuthCurrent, Some(&rows))?;
@@ -2816,7 +3017,11 @@ impl DatabaseImpl {
         let mut flags = 0;
         if self.write_session.is_some()
             && !self.subjective_isolated
-            && (self.subjective_dirty || self.socket_changes.iter().any(|change| change.socket.is_stand_in()))
+            && (self.subjective_dirty
+                || self
+                    .socket_changes
+                    .iter()
+                    .any(|change| change.socket.is_stand_in()))
         {
             // What the section wrote, and what it did to sockets of other
             // threads, leaves this thread now. (A run that was stopped at
@@ -2828,7 +3033,9 @@ impl DatabaseImpl {
         // transactions are committed).
         let memory_changed = !self.subjective_isolated
             && self.shared.memory_marks().is_some_and(|now| {
-                now != self.subjective_revisions[0].memory_marks.unwrap_or_default()
+                now != self.subjective_revisions[0]
+                    .memory_marks
+                    .unwrap_or_default()
             });
         if let (Some(session), false) = (&self.write_session, self.subjective_isolated) {
             if self.subjective_locked && self.subjective_dirty {
@@ -2844,7 +3051,9 @@ impl DatabaseImpl {
                 let changes = std::mem::take(&mut self.socket_changes);
                 if !changes.is_empty() {
                     let Some((sockets, closing)) = sockets else {
-                        return fail("a section changed a socket and was committed without a socket set");
+                        return fail(
+                            "a section changed a socket and was committed without a socket set",
+                        );
                     };
                     self.shared.imp.owns(session)?;
                     let callbacks = self.shared.get_callbacks();
@@ -2876,7 +3085,9 @@ impl DatabaseImpl {
                 // to one thread), so their flags are changed here.
                 let changes = std::mem::take(&mut self.socket_changes);
                 let Some((sockets, closing)) = sockets else {
-                    return fail("a section changed a socket and was committed without a socket set");
+                    return fail(
+                        "a section changed a socket and was committed without a socket set",
+                    );
                 };
                 let callbacks = self.shared.get_callbacks();
                 let connect = callbacks.as_ref().and_then(|c| c.socket_p2p.as_deref());
@@ -2914,7 +3125,10 @@ impl DatabaseImpl {
         {
             use crate::section_stats::Ended;
             let changed = || {
-                let (base, top) = (&self.subjective_revisions[0].db, &self.subjective_revisions[1].db);
+                let (base, top) = (
+                    &self.subjective_revisions[0].db,
+                    &self.subjective_revisions[1].db,
+                );
                 !top.ptr_eq(base)
             };
             let how = if self.subjective_isolated || !self.subjective_dirty {
@@ -3025,7 +3239,9 @@ impl DatabaseImpl {
             self.section_ended(crate::section_stats::Ended::Aborted);
         } else if self.subjective_limit < self.subjective_revisions.len() {
             if self.detached {
-                let mark = self.subjective_revisions[self.subjective_limit].temp_mark.clone();
+                let mark = self.subjective_revisions[self.subjective_limit]
+                    .temp_mark
+                    .clone();
                 self.temp_pending.restore(&mark);
             }
             let pos = self.subjective_revisions[self.subjective_limit].socket_change_pos;
@@ -3222,7 +3438,11 @@ impl Database {
             imp.pending[OBJECTIVE_TREE].empty(),
             "the write log comes before the first write",
         )?;
-        imp.write_log = Some(WriteLog { sender, segment: Vec::new(), room: 0 });
+        imp.write_log = Some(WriteLog {
+            sender,
+            segment: Vec::new(),
+            room: 0,
+        });
         Ok(())
     }
 
@@ -3296,7 +3516,10 @@ impl Database {
             "no such events database",
         )?;
         let tree = events_tree(thread);
-        check(imp.pending[tree].empty(), "an events database has one writer")?;
+        check(
+            imp.pending[tree].empty(),
+            "an events database has one writer",
+        )?;
         imp.work.trees[tree] = from.trees[tree].clone();
         imp.walked[tree].get_mut().clear();
         Ok(())
@@ -3414,7 +3637,9 @@ impl Database {
         sockets: &Sockets,
         closing: &SocketAutoCloseSet,
     ) -> Result<bool> {
-        self.imp.borrow_mut().commit_subjective(Some((sockets, closing)))
+        self.imp
+            .borrow_mut()
+            .commit_subjective(Some((sockets, closing)))
     }
     /// C++ `Database::socketSetFlags`: at once outside a section, with the
     /// section's publication inside one.
@@ -3567,11 +3792,15 @@ impl Database {
         let imp = self.imp.borrow();
         let (session, revision) = imp.reading()?;
         if is_memory(db) {
-            return imp.memory_read(db, |base, layers| memory::get(base, layers, key).map(<[u8]>::to_vec));
+            return imp.memory_read(db, |base, layers| {
+                memory::get(base, layers, key).map(<[u8]>::to_vec)
+            });
         }
         let root = imp.db_root(revision, db);
         let mut value = Vec::new();
-        let found = with_placed(DatabaseImpl::db_prefix(revision, db), key, |key| match imp.pending_for(db) {
+        let found = with_placed(DatabaseImpl::db_prefix(revision, db), key, |key| match imp
+            .pending_for(db)
+        {
             Some(pending) => session.get_through(&root, pending, key, Some(&mut value)),
             None => session.get_into(&root, key, Some(&mut value), None),
         })?;
@@ -3589,10 +3818,14 @@ impl Database {
             return imp.memory_read(db, |base, layers| memory::get(base, layers, key).is_some());
         }
         let root = imp.db_root(revision, db);
-        Ok(with_placed(DatabaseImpl::db_prefix(revision, db), key, |key| match imp.pending_for(db) {
-            Some(pending) => session.get_through(&root, pending, key, None),
-            None => session.get_into(&root, key, None, None),
-        })?)
+        Ok(with_placed(
+            DatabaseImpl::db_prefix(revision, db),
+            key,
+            |key| match imp.pending_for(db) {
+                Some(pending) => session.get_through(&root, pending, key, None),
+                None => session.get_into(&root, key, None, None),
+            },
+        )?)
     }
 
     /// The first row whose key is `>= key`, if that key is at least
@@ -3609,7 +3842,7 @@ impl Database {
         let imp = self.imp.borrow();
         let (session, revision) = imp.reading()?;
         if is_memory(db) {
-            let found = imp.memory_seek(db, key, Seek::Lower)?;
+            let found = imp.memory_seek(db, key, Seek::Lower(match_key_size))?;
             return Ok(found.and_then(|r| matched(true, r.key, r.value, key, match_key_size)));
         }
         let root = imp.db_root(revision, db);
@@ -3617,22 +3850,28 @@ impl Database {
         let (mut k, mut v) = (Vec::new(), Vec::new());
         // (under a prefix the row must be the database's: its byte is one
         // more that has to agree)
+        let match_size = match_key_size + usize::from(prefix.is_some());
         with_placed(prefix, key, |key| {
             let found = match imp.pending_for(db) {
                 Some(pending) => session.get_greater_equal_through(
                     &root,
                     pending,
                     key,
+                    match_size,
                     Some(&mut k),
                     Some(&mut v),
                     imp.walked_for(db).as_deref_mut(),
                 )?,
-                None => session.get_greater_equal(&root, key, Some(&mut k), Some(&mut v), None)?,
+                None => session.get_greater_equal(
+                    &root,
+                    key,
+                    match_size,
+                    Some(&mut k),
+                    Some(&mut v),
+                    None,
+                )?,
             };
-            Ok(unplaced(
-                prefix,
-                matched(found, k, v, key, match_key_size + usize::from(prefix.is_some())),
-            ))
+            Ok(unplaced(prefix, matched(found, k, v, key, match_size)))
         })
     }
 
@@ -3649,28 +3888,34 @@ impl Database {
         let imp = self.imp.borrow();
         let (session, revision) = imp.reading()?;
         if is_memory(db) {
-            let found = imp.memory_seek(db, key, Seek::Less)?;
+            let found = imp.memory_seek(db, key, Seek::Less(match_key_size))?;
             return Ok(found.and_then(|r| matched(true, r.key, r.value, key, match_key_size)));
         }
         let root = imp.db_root(revision, db);
         let prefix = DatabaseImpl::db_prefix(revision, db);
         let (mut k, mut v) = (Vec::new(), Vec::new());
+        let match_size = match_key_size + usize::from(prefix.is_some());
         with_placed(prefix, key, |key| {
             let found = match imp.pending_for(db) {
                 Some(pending) => session.get_less_than_through(
                     &root,
                     pending,
                     key,
+                    match_size,
                     Some(&mut k),
                     Some(&mut v),
                     imp.walked_for(db).as_deref_mut(),
                 )?,
-                None => session.get_less_than(&root, key, Some(&mut k), Some(&mut v), None)?,
+                None => session.get_less_than(
+                    &root,
+                    key,
+                    match_size,
+                    Some(&mut k),
+                    Some(&mut v),
+                    None,
+                )?,
             };
-            Ok(unplaced(
-                prefix,
-                matched(found, k, v, key, match_key_size + usize::from(prefix.is_some())),
-            ))
+            Ok(unplaced(prefix, matched(found, k, v, key, match_size)))
         })
     }
 
@@ -3699,7 +3944,10 @@ impl Database {
                 )?,
                 None => session.get_max(&root, key, Some(&mut k), Some(&mut v), None)?,
             };
-            Ok(unplaced(prefix, found.then_some(KvResult { key: k, value: v })))
+            Ok(unplaced(
+                prefix,
+                found.then_some(KvResult { key: k, value: v }),
+            ))
         })
     }
 
@@ -3724,7 +3972,11 @@ impl Database {
         self.kv_put_raw(DbId::BlockLog, &psio::to_key(&num), row)
     }
     pub fn put_block(&self, block: &psibase::Block) -> Result<()> {
-        self.kv_put_raw(DbId::BlockLog, &psio::to_key(&block.header.blockNum), &psibase::to_stored(block))
+        self.kv_put_raw(
+            DbId::BlockLog,
+            &psio::to_key(&block.header.blockNum),
+            &psibase::to_stored(block),
+        )
     }
     /// A block of the block log (`psibase::from_stored`). A row that is
     /// not a stored block is an error.
@@ -3812,11 +4064,16 @@ fn matched(
 ) -> Option<KvResult> {
     // (the caller has checked `match_key_size <= key.len()`: C++ kvGreaterEqual,
     // "matchKeySize is larger than key"; a larger one matches nothing here)
-    if !found
-        || k.len() < match_key_size
-        || key.len() < match_key_size
-        || k[..match_key_size] != key[..match_key_size]
-    {
+    //
+    // The search was given `match_key_size` and looked at no key that does
+    // not agree with `key` on that many bytes (`psinode_storage::memory::
+    // Seek::range`): a row it found passes this test, which is kept as the
+    // statement of what the caller is promised.
+    let agrees = k.len() >= match_key_size
+        && key.len() >= match_key_size
+        && k[..match_key_size] == key[..match_key_size];
+    debug_assert!(!found || agrees, "a search found a row outside its range");
+    if !found || !agrees {
         return None;
     }
     Some(KvResult { key: k, value: v })

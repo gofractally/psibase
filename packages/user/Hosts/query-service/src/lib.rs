@@ -224,24 +224,61 @@ mod service {
     }
 
     fn display_name(account: AccountNumber) -> String {
-        profiles::Wrapper::call().getProfile(account).map(|profile| profile.display_name.chars().filter(|c| !c.is_control()).take(60).collect()).unwrap_or_default()
+        profiles::Wrapper::call()
+            .getProfile(account)
+            .map(|profile| {
+                profile
+                    .display_name
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(60)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     fn rating(host: AccountNumber) -> RatingSummary {
-        let bars = RatingTable::with_service(HOSTS).get_index_pk().get(&host).map(|row| row.bars()).unwrap_or_default();
-        RatingSummary { reviews: bars.reviews(), tenths: bars.tenths(), average: average_says(bars.tenths()), bars: bars.0.into_iter().rev().collect() }
+        let bars = RatingTable::with_service(HOSTS)
+            .get_index_pk()
+            .get(&host)
+            .map(|row| row.bars())
+            .unwrap_or_default();
+        RatingSummary {
+            reviews: bars.reviews(),
+            tenths: bars.tenths(),
+            average: average_says(bars.tenths()),
+            bars: bars.0.into_iter().rev().collect(),
+        }
     }
 
     fn review_node(row: Review) -> ReviewNode {
-        ReviewNode { account: row.account.to_string(), name: display_name(row.account), stars: row.stars as u32, time: row.time, text: row.text }
+        ReviewNode {
+            account: row.account.to_string(),
+            name: display_name(row.account),
+            stars: row.stars as u32,
+            time: row.time,
+            text: row.text,
+        }
     }
 
     fn domains(host: AccountNumber) -> Vec<String> {
-        DomainTable::with_service(HOSTS).get_index_pk().range((host, String::new())..).take_while(|d| d.host == host).map(|d| d.domain).collect()
+        DomainTable::with_service(HOSTS)
+            .get_index_pk()
+            .range((host, String::new())..)
+            .take_while(|d| d.host == host)
+            .map(|d| d.domain)
+            .collect()
     }
 
-    fn asking(host: AccountNumber, set: &[AccountNumber], user: Option<AccountNumber>, time: u32) -> Option<Asking> {
-        let row = CandidacyTable::with_service(HOSTS).get_index_pk().get(&host)?;
+    fn asking(
+        host: AccountNumber,
+        set: &[AccountNumber],
+        user: Option<AccountNumber>,
+        time: u32,
+    ) -> Option<Asking> {
+        let row = CandidacyTable::with_service(HOSTS)
+            .get_index_pk()
+            .get(&host)?;
         let (yes, no) = votes_of(HOSTS, host, set);
         let closes = row.asked.saturating_add(admission::VOTING_SECONDS);
         let outcome = match admission::tally(set.len() as u32, yes, no, time >= closes) {
@@ -251,13 +288,22 @@ mod service {
         };
         let my_vote = user
             .filter(|u| set.contains(u))
-            .and_then(|u| VoteTable::with_service(HOSTS).get_index_pk().get(&(host, u)))
+            .and_then(|u| {
+                VoteTable::with_service(HOSTS)
+                    .get_index_pk()
+                    .get(&(host, u))
+            })
             .map_or("", |vote| if vote.admit { "yes" } else { "no" });
         Some(Asking {
             host: host.to_string(),
             asked: row.asked,
             closes,
-            state: if row.state == state::ACCEPTED { "accepted" } else { "asked" }.to_string(),
+            state: if row.state == state::ACCEPTED {
+                "accepted"
+            } else {
+                "asked"
+            }
+            .to_string(),
             yes,
             no,
             producers: set.len() as u32,
@@ -267,15 +313,32 @@ mod service {
         })
     }
 
-    fn node(row: Host, set: &[AccountNumber], user: Option<AccountNumber>, time: u32, with_name: bool) -> HostNode {
-        let chosen = ChosenTable::with_service(HOSTS).get_index_pk().get(&row.account).unwrap_or_default();
+    fn node(
+        row: Host,
+        set: &[AccountNumber],
+        user: Option<AccountNumber>,
+        time: u32,
+        with_name: bool,
+    ) -> HostNode {
+        let chosen = ChosenTable::with_service(HOSTS)
+            .get_index_pk()
+            .get(&row.account)
+            .unwrap_or_default();
         HostNode {
             account: row.account.to_string(),
-            name: if row.name.is_empty() && with_name { display_name(row.account) } else { row.name },
+            name: if row.name.is_empty() && with_name {
+                display_name(row.account)
+            } else {
+                row.name
+            },
             pitch: row.pitch,
             props: row.props,
             about: row.about,
-            services: offers::NAMES.iter().filter(|(bit, _)| row.services & bit != 0).map(|(_, name)| name.to_string()).collect(),
+            services: offers::NAMES
+                .iter()
+                .filter(|(bit, _)| row.services & bit != 0)
+                .map(|(_, name)| name.to_string())
+                .collect(),
             countries: row.countries,
             domains: domains(row.account),
             addresses: row.addresses,
@@ -305,7 +368,9 @@ mod service {
             match self.user {
                 Some(user) if user == account || user == host => Ok(()),
                 Some(_) => Err("that is told only to the account and to the host".to_string()),
-                None => Err("sign in: that is told only to the account and to the host".to_string()),
+                None => {
+                    Err("sign in: that is told only to the account and to the host".to_string())
+                }
             }
         }
     }
@@ -314,8 +379,16 @@ mod service {
     impl Query {
         /// One host. None: the account is not a registered host.
         fn host(&self, account: String) -> Option<HostNode> {
-            let row = HostTable::with_service(HOSTS).get_index_pk().get(&AccountNumber::from_exact(&account).ok()?)?;
-            Some(node(row, &Producers::call().getProducers(), self.user, now(), true))
+            let row = HostTable::with_service(HOSTS)
+                .get_index_pk()
+                .get(&AccountNumber::from_exact(&account).ok()?)?;
+            Some(node(
+                row,
+                &Producers::call().getProducers(),
+                self.user,
+                now(),
+                true,
+            ))
         }
 
         /// The hosts. `sort`: "primary" (accounts whose first host it is;
@@ -324,10 +397,21 @@ mod service {
         /// `service`: only hosts that offer it ("files", "mailbox",
         /// "relay"). `first`: at most 48; `skip`: how many to pass over.
         /// At most 400 hosts are read; `matched` says how many matched.
-        fn hosts(&self, sort: Option<String>, country: Option<String>, service: Option<String>, first: Option<u32>, skip: Option<u32>) -> Answer<HostPage> {
+        fn hosts(
+            &self,
+            sort: Option<String>,
+            country: Option<String>,
+            service: Option<String>,
+            first: Option<u32>,
+            skip: Option<u32>,
+        ) -> Answer<HostPage> {
             let bit = match service.as_deref().filter(|s| !s.is_empty()) {
                 None => 0,
-                Some(name) => offers::NAMES.iter().find(|(_, n)| *n == name).map(|(bit, _)| *bit).ok_or_else(|| "not a service a host offers".to_string())?,
+                Some(name) => offers::NAMES
+                    .iter()
+                    .find(|(_, n)| *n == name)
+                    .map(|(bit, _)| *bit)
+                    .ok_or_else(|| "not a service a host offers".to_string())?,
             };
             let country = country.filter(|c| !c.is_empty());
             let set = Producers::call().getProducers();
@@ -336,16 +420,39 @@ mod service {
                 .get_index_pk()
                 .iter()
                 .take(MAX_SCAN)
-                .filter(|row| (bit == 0 || row.services & bit != 0) && country.as_ref().map_or(true, |c| row.countries.contains(c)))
+                .filter(|row| {
+                    (bit == 0 || row.services & bit != 0)
+                        && country.as_ref().map_or(true, |c| row.countries.contains(c))
+                })
                 .map(|row| node(row, &set, self.user, time, false))
                 .collect();
             let price = |n: &HostNode| n.storage_price.parse::<u64>().unwrap_or(u64::MAX);
             match sort.as_deref().unwrap_or("primary") {
-                "" | "primary" => all.sort_by(|a, b| b.primary.cmp(&a.primary).then(b.listed.cmp(&a.listed)).then(a.account.cmp(&b.account))),
-                "listed" => all.sort_by(|a, b| b.listed.cmp(&a.listed).then(b.primary.cmp(&a.primary)).then(a.account.cmp(&b.account))),
-                "rating" => all.sort_by(|a, b| b.rating.tenths.cmp(&a.rating.tenths).then(b.rating.reviews.cmp(&a.rating.reviews)).then(a.account.cmp(&b.account))),
-                "storage" => all.sort_by(|a, b| price(a).cmp(&price(b)).then(a.account.cmp(&b.account))),
-                "newest" => all.sort_by(|a, b| b.since.cmp(&a.since).then(a.account.cmp(&b.account))),
+                "" | "primary" => all.sort_by(|a, b| {
+                    b.primary
+                        .cmp(&a.primary)
+                        .then(b.listed.cmp(&a.listed))
+                        .then(a.account.cmp(&b.account))
+                }),
+                "listed" => all.sort_by(|a, b| {
+                    b.listed
+                        .cmp(&a.listed)
+                        .then(b.primary.cmp(&a.primary))
+                        .then(a.account.cmp(&b.account))
+                }),
+                "rating" => all.sort_by(|a, b| {
+                    b.rating
+                        .tenths
+                        .cmp(&a.rating.tenths)
+                        .then(b.rating.reviews.cmp(&a.rating.reviews))
+                        .then(a.account.cmp(&b.account))
+                }),
+                "storage" => {
+                    all.sort_by(|a, b| price(a).cmp(&price(b)).then(a.account.cmp(&b.account)))
+                }
+                "newest" => {
+                    all.sort_by(|a, b| b.since.cmp(&a.since).then(a.account.cmp(&b.account)))
+                }
                 "name" => all.sort_by(|a, b| a.account.cmp(&b.account)),
                 _ => return Err("not an order of this list".to_string()),
             }
@@ -355,15 +462,26 @@ mod service {
             let mut hosts: Vec<HostNode> = all.into_iter().skip(skip).take(first).collect();
             for host in &mut hosts {
                 if host.name.is_empty() {
-                    host.name = AccountNumber::from_exact(&host.account).map(display_name).unwrap_or_default();
+                    host.name = AccountNumber::from_exact(&host.account)
+                        .map(display_name)
+                        .unwrap_or_default();
                 }
             }
-            Ok(HostPage { has_next_page: skip + hosts.len() < matched as usize, hosts, matched })
+            Ok(HostPage {
+                has_next_page: skip + hosts.len() < matched as usize,
+                hosts,
+                matched,
+            })
         }
 
         /// The countries any host lists, in order of the alphabet.
         fn countries(&self) -> Vec<String> {
-            let mut all: Vec<String> = HostTable::with_service(HOSTS).get_index_pk().iter().take(MAX_SCAN).flat_map(|row| row.countries).collect();
+            let mut all: Vec<String> = HostTable::with_service(HOSTS)
+                .get_index_pk()
+                .iter()
+                .take(MAX_SCAN)
+                .flat_map(|row| row.countries)
+                .collect();
             all.sort();
             all.dedup();
             all
@@ -372,7 +490,10 @@ mod service {
         /// Whether `host` has registered `domain`. A CLAIM: believed only
         /// when the node at the domain names the same account.
         fn claims(&self, host: String, domain: String) -> Answer<bool> {
-            Ok(DomainTable::with_service(HOSTS).get_index_pk().get(&(account(&host)?, domain)).is_some())
+            Ok(DomainTable::with_service(HOSTS)
+                .get_index_pk()
+                .get(&(account(&host)?, domain))
+                .is_some())
         }
 
         /// Every account that claims a domain, at most 20.
@@ -392,7 +513,12 @@ mod service {
 
         /// The reviews of `host`, newest first, at most 20 at a time;
         /// `after`: the `endCursor` of the page before.
-        fn reviews(&self, host: String, first: Option<u32>, after: Option<String>) -> Answer<ReviewPage> {
+        fn reviews(
+            &self,
+            host: String,
+            first: Option<u32>,
+            after: Option<String>,
+        ) -> Answer<ReviewPage> {
             let host = account(&host)?;
             let first = (first.unwrap_or(MAX_REVIEWS as u32) as usize).clamp(1, MAX_REVIEWS);
             let table = ReviewTable::with_service(HOSTS);
@@ -400,14 +526,21 @@ mod service {
             let upper = match after.as_deref().filter(|c| !c.is_empty()) {
                 None => Included((host, u32::MAX, AccountNumber::new(u64::MAX))),
                 Some(cursor) => {
-                    let author = AccountNumber::from_exact(cursor).map_err(|_| "not a cursor of this list".to_string())?;
-                    let row = table.get_index_pk().get(&(host, author)).ok_or_else(|| "that review is no longer there: start again".to_string())?;
+                    let author = AccountNumber::from_exact(cursor)
+                        .map_err(|_| "not a cursor of this list".to_string())?;
+                    let row = table
+                        .get_index_pk()
+                        .get(&(host, author))
+                        .ok_or_else(|| "that review is no longer there: start again".to_string())?;
                     Excluded((host, row.time, author))
                 }
             };
             let mut page = ReviewPage::default();
             let index = table.get_index_by_time();
-            for row in index.range((Included((host, 0, AccountNumber::new(0))), upper)).rev() {
+            for row in index
+                .range((Included((host, 0, AccountNumber::new(0))), upper))
+                .rev()
+            {
                 if page.reviews.len() == first {
                     page.has_next_page = true;
                     break;
@@ -420,7 +553,10 @@ mod service {
 
         /// The asker's own review of `host`.
         fn myReview(&self, host: String) -> Option<ReviewNode> {
-            ReviewTable::with_service(HOSTS).get_index_pk().get(&(AccountNumber::from_exact(&host).ok()?, self.user?)).map(review_node)
+            ReviewTable::with_service(HOSTS)
+                .get_index_pk()
+                .get(&(AccountNumber::from_exact(&host).ok()?, self.user?))
+                .map(review_node)
         }
 
         /// `account`'s hosts, the one it prefers first; only those that
@@ -432,22 +568,40 @@ mod service {
             if self.user.is_none() {
                 return Vec::new();
             }
-            let Ok(account) = AccountNumber::from_exact(&account) else { return Vec::new() };
+            let Ok(account) = AccountNumber::from_exact(&account) else {
+                return Vec::new();
+            };
             let hosts = HostTable::with_service(HOSTS);
-            let Some(row) = MyHostsTable::with_service(HOSTS).get_index_pk().get(&account) else { return Vec::new() };
-            row.hosts.iter().filter(|host| hosts.get_index_pk().get(host).is_some()).map(|host| host.to_string()).collect()
+            let Some(row) = MyHostsTable::with_service(HOSTS)
+                .get_index_pk()
+                .get(&account)
+            else {
+                return Vec::new();
+            };
+            row.hosts
+                .iter()
+                .filter(|host| hosts.get_index_pk().get(host).is_some())
+                .map(|host| host.to_string())
+                .collect()
         }
 
         /// The asker's own list.
         fn myHosts(&self) -> Vec<String> {
-            self.user.map(|user| self.hostsOf(user.to_string())).unwrap_or_default()
+            self.user
+                .map(|user| self.hostsOf(user.to_string()))
+                .unwrap_or_default()
         }
 
         /// The hosts that asked to produce, oldest asking first, at most 48.
         fn askings(&self) -> Vec<Asking> {
             let set = Producers::call().getProducers();
             let time = now();
-            let mut all: Vec<Asking> = CandidacyTable::with_service(HOSTS).get_index_pk().iter().take(MAX_SCAN).filter_map(|row| asking(row.host, &set, self.user, time)).collect();
+            let mut all: Vec<Asking> = CandidacyTable::with_service(HOSTS)
+                .get_index_pk()
+                .iter()
+                .take(MAX_SCAN)
+                .filter_map(|row| asking(row.host, &set, self.user, time))
+                .collect();
             all.sort_by(|a, b| a.asked.cmp(&b.asked).then(a.host.cmp(&b.host)));
             all.truncate(MAX_PAGE);
             all
@@ -457,11 +611,20 @@ mod service {
         fn deposit(&self, account: String, host: String) -> Answer<Deposit> {
             let (who, at) = (account_of(&account)?, account_of(&host)?);
             self.party(who, at)?;
-            let token = ConfigTable::with_service(HOSTS).get_index_pk().get(&()).map_or(0, |c| c.token);
+            let token = ConfigTable::with_service(HOSTS)
+                .get_index_pk()
+                .get(&())
+                .map_or(0, |c| c.token);
             let address = hosts::deposits::address(HOSTS, who, at);
-            let notice = NoticeTable::with_service(HOSTS).get_index_pk().get(&(who, at));
+            let notice = NoticeTable::with_service(HOSTS)
+                .get_index_pk()
+                .get(&(who, at));
             let month = hosts::deposits::period_of(now());
-            let cap = CapTable::with_service(HOSTS).get_index_pk().get(&(who, at)).map(|row| row.at(month)).unwrap_or_default();
+            let cap = CapTable::with_service(HOSTS)
+                .get_index_pk()
+                .get(&(who, at))
+                .map(|row| row.at(month))
+                .unwrap_or_default();
             Ok(Deposit {
                 cap: cap.cap.to_string(),
                 capLower: cap.lower.to_string(),
@@ -471,11 +634,32 @@ mod service {
                 account,
                 host,
                 token,
-                claimed: ClaimedTable::with_service(HOSTS).get_index_pk().get(&(at, who)).map_or(0, |c| c.total).to_string(),
-                noticeSecs: HostTable::with_service(HOSTS).get_index_pk().get(&at).map_or(0, |row| row.notice_secs.unwrap_or(hosts::deposits::DEFAULT_NOTICE)),
+                claimed: ClaimedTable::with_service(HOSTS)
+                    .get_index_pk()
+                    .get(&(at, who))
+                    .map_or(0, |c| c.total)
+                    .to_string(),
+                noticeSecs: HostTable::with_service(HOSTS)
+                    .get_index_pk()
+                    .get(&at)
+                    .map_or(0, |row| {
+                        row.notice_secs.unwrap_or(hosts::deposits::DEFAULT_NOTICE)
+                    }),
                 noticeGiven: notice.as_ref().map_or(0, |n| n.given),
                 noticeUntil: notice.as_ref().map_or(0, |n| n.until),
-                noticeFrees: notice.as_ref().map_or(0, |n| hosts::deposits::freed(n.amount, n.claimed, ClaimedTable::with_service(HOSTS).get_index_pk().get(&(at, who)).map_or(0, |c| c.total))).to_string(),
+                noticeFrees: notice
+                    .as_ref()
+                    .map_or(0, |n| {
+                        hosts::deposits::freed(
+                            n.amount,
+                            n.claimed,
+                            ClaimedTable::with_service(HOSTS)
+                                .get_index_pk()
+                                .get(&(at, who))
+                                .map_or(0, |c| c.total),
+                        )
+                    })
+                    .to_string(),
                 trustee: HOSTS.to_string(),
                 kind: hosts::deposits::KIND_DEPOSIT as u32,
                 tag: address.tag,
@@ -496,7 +680,15 @@ mod service {
                 .range((at, who, zero, 0u32)..)
                 .take_while(|c| c.host == at && c.account == who)
                 .take(MAX_SCAN)
-                .map(|c| ClaimNode { host: c.host.to_string(), account: c.account.to_string(), app: c.app.to_string(), period: c.period, amount: c.amount.to_string(), statement: hex(c.statement.as_ref()), time: c.time })
+                .map(|c| ClaimNode {
+                    host: c.host.to_string(),
+                    account: c.account.to_string(),
+                    app: c.app.to_string(),
+                    period: c.period,
+                    amount: c.amount.to_string(),
+                    statement: hex(c.statement.as_ref()),
+                    time: c.time,
+                })
                 .collect();
             rows.sort_by(|a, b| b.period.cmp(&a.period).then(a.app.cmp(&b.app)));
             rows.truncate(MAX_PAGE);
@@ -505,18 +697,30 @@ mod service {
 
         /// Whether the asker is a producer now (it may vote on a host).
         fn iProduce(&self) -> bool {
-            self.user.is_some_and(|user| Producers::call().getProducers().contains(&user))
+            self.user
+                .is_some_and(|user| Producers::call().getProducers().contains(&user))
         }
 
         fn totals(&self) -> Totals {
             let set = Producers::call().getProducers();
             let table = HostTable::with_service(HOSTS);
-            Totals { hosts: table.get_index_pk().iter().take(100_000).count() as u32, producers: set.len() as u32, both: set.iter().filter(|p| table.get_index_pk().get(p).is_some()).count() as u32 }
+            Totals {
+                hosts: table.get_index_pk().iter().take(100_000).count() as u32,
+                producers: set.len() as u32,
+                both: set
+                    .iter()
+                    .filter(|p| table.get_index_pk().get(p).is_some())
+                    .count() as u32,
+            }
         }
     }
 
     #[action]
-    fn serveSys(request: HttpRequest, _socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
+    fn serveSys(
+        request: HttpRequest,
+        _socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
         if get_sender() != http_server::SERVICE {
             abort_message("only the HTTP service may call serveSys");
         }

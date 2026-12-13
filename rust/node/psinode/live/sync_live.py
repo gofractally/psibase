@@ -7990,7 +7990,7 @@ def main():
     parser.add_argument('--follow-seconds', type=int, default=130, help='single: seconds of live follow')
     parser.add_argument('--kinds', default='signature,header,producer,transaction,startblock', help='bad: the corruptions')
     parser.add_argument('--packages', nargs='*', default=['Minimal', 'Explorer', 'AuthSig', 'TestUsers'])
-    parser.add_argument('--install', nargs='*', default=['Nop', 'Kvtests', 'Chainmail', 'Docs'])
+    parser.add_argument('--install', nargs='*', default=['Nop', 'Kvtests', 'Docs'])
     parser.add_argument('--transfers', type=int, default=10)
     parser.add_argument('--events-count', type=int, default=60, help='ui-events: transactions pushed per measurement')
     parser.add_argument('--events-no-compare', action='store_true',

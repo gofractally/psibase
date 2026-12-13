@@ -6,7 +6,12 @@ use crate::harness::*;
 
 /// Node `index` has a message of a service to send to the producers.
 fn send(sim: &mut Sim, index: usize, data: &[u8]) {
-    sim.with_node(index, |node| node.production.producer_outbox.borrow_mut().push_back(data.to_vec()));
+    sim.with_node(index, |node| {
+        node.production
+            .producer_outbox
+            .borrow_mut()
+            .push_back(data.to_vec())
+    });
 }
 
 fn received(sim: &Sim, index: usize) -> u64 {
@@ -23,16 +28,31 @@ fn a_producer_message_reaches_a_producer_that_is_not_a_neighbour() {
     sim.disconnect(0, 2);
     sim.run_for(secs(10));
     sim.assert_progress(secs(10), 3);
-    let before = (received(&sim, 1), received(&sim, 2), sim.node(1).stats.envelopes_forwarded);
+    let before = (
+        received(&sim, 1),
+        received(&sim, 2),
+        sim.node(1).stats.envelopes_forwarded,
+    );
     for n in 0..4u8 {
         send(&mut sim, 0, &[n; 20]);
     }
     sim.run_for(secs(3));
-    assert_eq!(sim.node(0).stats.producer_messages_sent, 8, "four messages, each to b and to c");
+    assert_eq!(
+        sim.node(0).stats.producer_messages_sent,
+        8,
+        "four messages, each to b and to c"
+    );
     assert_eq!(sim.node(0).stats.producer_messages_unrouted, 0);
     assert_eq!(received(&sim, 1) - before.0, 4, "b got each once");
-    assert_eq!(received(&sim, 2) - before.1, 4, "c, which a is not connected to, got each once, through b");
-    assert!(sim.node(1).stats.envelopes_forwarded - before.2 >= 4, "b forwarded them");
+    assert_eq!(
+        received(&sim, 2) - before.1,
+        4,
+        "c, which a is not connected to, got each once, through b"
+    );
+    assert!(
+        sim.node(1).stats.envelopes_forwarded - before.2 >= 4,
+        "b forwarded them"
+    );
     assert_eq!(received(&sim, 0), 0);
     // and back: c to a
     send(&mut sim, 2, b"from c");
@@ -48,7 +68,9 @@ fn on_a_full_mesh_a_producer_message_is_delivered_once() {
     let mut sim = Sim::new(seed_or(402));
     sim.setup(&cft(&["a", "b", "c", "d"]));
     sim.run_for(secs(8));
-    let forwarded: Vec<u64> = (0..4).map(|i| sim.node(i).stats.envelopes_forwarded).collect();
+    let forwarded: Vec<u64> = (0..4)
+        .map(|i| sim.node(i).stats.envelopes_forwarded)
+        .collect();
     for n in 0..5u8 {
         send(&mut sim, 0, &[n; 20]);
     }
@@ -61,7 +83,11 @@ fn on_a_full_mesh_a_producer_message_is_delivered_once() {
     // (consensus messages go by envelopes too, each to its destination
     // directly: on a full mesh nothing is forwarded at all)
     for index in 0..4 {
-        assert_eq!(sim.node(index).stats.envelopes_forwarded, forwarded[index], "node {index} forwarded nothing");
+        assert_eq!(
+            sim.node(index).stats.envelopes_forwarded,
+            forwarded[index],
+            "node {index} forwarded nothing"
+        );
         assert_eq!(sim.node(index).stats.producer_messages_not_returned, 0);
     }
 }
@@ -75,8 +101,13 @@ fn a_producer_with_no_route_is_counted() {
     sim.run_for(secs(5));
     sim.partition_names(&["a", "b"]);
     // (the route to c is given up when its updates stop)
-    sim.run_until(secs(120), secs(1), |sim| !sim.node(0).is_reachable(account("c")));
-    assert!(!sim.node(0).is_reachable(account("c")), "a still has a route to c");
+    sim.run_until(secs(120), secs(1), |sim| {
+        !sim.node(0).is_reachable(account("c"))
+    });
+    assert!(
+        !sim.node(0).is_reachable(account("c")),
+        "a still has a route to c"
+    );
     let before = received(&sim, 1);
     send(&mut sim, 0, b"to whoever is there");
     sim.run_for(secs(2));
@@ -95,23 +126,26 @@ use psinode_net::{Message, RoutingEnvelope, SignedMessage, WasmProducerMessage};
 /// signature (what a key the chain's verify service accepts looks like to
 /// a node: `joint.rs` has the same module).
 fn verify_anything() -> Vec<u8> {
-    let mut code = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
-    code.extend_from_slice(&[0x01, 0x0e, 0x03, 0x60, 0x01, 0x7e, 0x00, 0x60, 0x02, 0x7e, 0x7e, 0x00, 0x60, 0x00, 0x01, 0x7f]);
-    code.extend_from_slice(&[0x03, 0x04, 0x03, 0x00, 0x01, 0x02]);
-    code.extend_from_slice(&[0x05, 0x03, 0x01, 0x00, 0x01]);
-    code.extend_from_slice(&[0x07, 0x18, 0x03]);
-    code.extend_from_slice(b"\x05start\x00\x00\x06called\x00\x01\x03tag\x00\x02");
-    code.extend_from_slice(&[0x0a, 0x0c, 0x03, 0x02, 0x00, 0x0b, 0x02, 0x00, 0x0b, 0x04, 0x00, 0x41, 0x01, 0x0b]);
-    code
+    wat::parse_str(
+        r#"(module (memory 1) (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024)) (func (export "called") (param i64 i64 i64 i32 i32)) (func (export "tag") (result i32) (i32.const 1)))"#,
+    )
+    .unwrap()
 }
 
 fn producer_message(producer: &str, signer: Claim, signature: &[u8]) -> Message {
-    let msg = WasmProducerMessage { data: b"run this on the producer socket".to_vec(), producer: account(producer), signer };
+    let msg = WasmProducerMessage {
+        data: b"run this on the producer socket".to_vec(),
+        producer: account(producer),
+        signer,
+    };
     Message::WasmProducer(SignedMessage::new(&msg, signature.to_vec()))
 }
 
 fn enveloped(destination: &str, message: &Message) -> Message {
-    Message::RoutingEnvelope(RoutingEnvelope { destination: account(destination), data: message.encode() })
+    Message::RoutingEnvelope(RoutingEnvelope {
+        destination: account(destination),
+        data: message.encode(),
+    })
 }
 
 /// A peer that is no producer sends a service's message for the
@@ -131,7 +165,10 @@ fn a_producer_message_of_someone_who_is_not_the_producer_is_dropped() {
     sim.set_verify(0, "verify-x", verify_anything());
     sim.run_for(secs(8));
     sim.assert_progress(secs(5), 2);
-    let own = Claim { service: account("verify-x"), rawData: b"a key of the peer's own".to_vec().into() };
+    let own = Claim {
+        service: account("verify-x"),
+        rawData: b"a key of the peer's own".to_vec().into(),
+    };
     let puppet = sim.add_puppet("mallory");
     let link = sim.connect_puppet(puppet, 1);
     sim.run_for(secs(2));
@@ -144,23 +181,43 @@ fn a_producer_message_of_someone_who_is_not_the_producer_is_dropped() {
          enveloped("c", &producer_message("mallory", Claim::default(), b""))),
     ];
     for (what, message) in &forms {
-        let before: Vec<(u64, u64)> = (0..3).map(|i| (received(&sim, i), sim.node(i).stats.signed_dropped)).collect();
+        let before: Vec<(u64, u64)> = (0..3)
+            .map(|i| (received(&sim, i), sim.node(i).stats.signed_dropped))
+            .collect();
         sim.puppet_send_on(link, message);
         sim.run_for(secs(2));
         for index in 0..3 {
-            assert_eq!(received(&sim, index), before[index].0, "{what}: node {index} took it");
+            assert_eq!(
+                received(&sim, index),
+                before[index].0,
+                "{what}: node {index} took it"
+            );
         }
-        assert_eq!(sim.node(1).stats.signed_dropped, before[1].1 + 1, "{what}: b, which it was sent to, dropped it");
+        assert_eq!(
+            sim.node(1).stats.signed_dropped,
+            before[1].1 + 1,
+            "{what}: b, which it was sent to, dropped it"
+        );
         // (c neither took it nor dropped it: b did not carry it on)
-        assert_eq!(sim.node(2).stats.signed_dropped, before[2].1, "{what}: it reached c");
+        assert_eq!(
+            sim.node(2).stats.signed_dropped,
+            before[2].1,
+            "{what}: it reached c"
+        );
     }
     let bare = [
-        ("bare, naming someone who is no producer, with the sender's own claim and signature",
-         producer_message("mallory", own.clone(), b"its signature")),
-        ("bare, naming a producer, with the sender's own claim and signature",
-         producer_message("a", own.clone(), b"its signature")),
-        ("bare, naming someone who is no producer, with no claim and no signature",
-         producer_message("mallory", Claim::default(), b"")),
+        (
+            "bare, naming someone who is no producer, with the sender's own claim and signature",
+            producer_message("mallory", own.clone(), b"its signature"),
+        ),
+        (
+            "bare, naming a producer, with the sender's own claim and signature",
+            producer_message("a", own.clone(), b"its signature"),
+        ),
+        (
+            "bare, naming someone who is no producer, with no claim and no signature",
+            producer_message("mallory", Claim::default(), b""),
+        ),
     ];
     for (what, message) in bare {
         let before = (received(&sim, 1), sim.node(1).stats.signed_dropped);
@@ -169,14 +226,22 @@ fn a_producer_message_of_someone_who_is_not_the_producer_is_dropped() {
             node.recv(peer, message).unwrap();
         });
         assert_eq!(received(&sim, 1), before.0, "{what}: b took it");
-        assert_eq!(sim.node(1).stats.signed_dropped, before.1 + 1, "{what}: b dropped it");
+        assert_eq!(
+            sim.node(1).stats.signed_dropped,
+            before.1 + 1,
+            "{what}: b dropped it"
+        );
     }
     // The producers' own still go, bare and by envelope, through b too.
     let before = (received(&sim, 1), received(&sim, 2));
-    sim.puppet_send_on(link, &enveloped("c", &producer_message("a", Claim::default(), b"")));
+    sim.puppet_send_on(
+        link,
+        &enveloped("c", &producer_message("a", Claim::default(), b"")),
+    );
     sim.with_node(1, |node| {
         let peer = node.peers.first().expect("a peer").id;
-        node.recv(peer, producer_message("a", Claim::default(), b"")).unwrap();
+        node.recv(peer, producer_message("a", Claim::default(), b""))
+            .unwrap();
     });
     send(&mut sim, 0, b"from a");
     sim.run_for(secs(2));

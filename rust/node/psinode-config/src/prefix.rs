@@ -28,7 +28,10 @@ mod tests {
 
     #[test]
     fn prefix() {
-        assert_eq!(prefix_of("/opt/psibase/bin/psinode".into()), PathBuf::from("/opt/psibase"));
+        assert_eq!(
+            prefix_of("/opt/psibase/bin/psinode".into()),
+            PathBuf::from("/opt/psibase")
+        );
         assert_eq!(prefix_of("/build/psinode".into()), PathBuf::from("/build"));
         assert_eq!(prefix_of("/bin/psinode".into()), PathBuf::from("/"));
     }

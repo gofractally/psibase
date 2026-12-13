@@ -20,6 +20,7 @@
 #include <array>
 #include <chrono>
 #include <map>
+#include <variant>
 
 using namespace psibase;
 using SystemService::VerifyBr1;
@@ -141,6 +142,28 @@ namespace
       return result;
    }
 
+   // The service whose abort failed the transaction: that of the deepest
+   // action in the trace that failed. (Before the host API's new forms a
+   // node wrote it into the error, "service 'x' aborted with message: ";
+   // now the error is the service's own bytes and nothing else.)
+   const ActionTrace* deepestFailed(const ActionTrace& action)
+   {
+      if (!action.error)
+         return nullptr;
+      for (const auto& inner : action.innerTraces)
+         if (auto* below = std::get_if<ActionTrace>(&inner.inner))
+            if (auto* found = deepestFailed(*below))
+               return found;
+      return &action;
+   }
+   AccountNumber abortedIn(const TransactionTrace& trace)
+   {
+      for (const auto& action : trace.actionTraces)
+         if (auto* found = deepestFailed(action))
+            return found->action.service;
+      return {};
+   }
+
    struct Tally
    {
       std::size_t cases        = 0;
@@ -191,8 +214,10 @@ namespace
          if (!trace.error)
             return {};
          REQUIRE(!trace.error->empty());
-         // Anything but the verifier's own refusal is a fault of this test.
-         REQUIRE(trace.error->find("'" + service.str() + "' aborted") != std::string::npos);
+         // Anything but the verifier's own refusal is a fault of this test:
+         // a service's abort (cause 0), and of this verifier.
+         REQUIRE(trace.cause == std::optional<std::uint8_t>{0});
+         REQUIRE(abortedIn(trace) == service);
          return *trace.error;
       }
 
@@ -211,7 +236,7 @@ namespace
          for (int i = 0; i < 2; ++i)
             if (!accepted[i])
             {
-               // "service 'verify-r1' aborted with message: signature invalid"
+               // The verifier's words, or what follows the last ": " in them
                auto pos = decisions[i].rfind(": ");
                ++tally.reasons[i][pos == std::string::npos ? decisions[i]
                                                            : decisions[i].substr(pos + 2)];

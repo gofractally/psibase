@@ -224,9 +224,16 @@ pub async fn my_host_domains() -> Result<Vec<String>> {
     let user = user()?;
     let registry = registry::api::Proxy(Remote::new(registry::SERVICE));
     let mut domains: Vec<String> = Vec::new();
-    for account in registry.hosts_of(user).await?.into_iter().take(MY_HOSTS_READ) {
+    for account in registry
+        .hosts_of(user)
+        .await?
+        .into_iter()
+        .take(MY_HOSTS_READ)
+    {
         // (An account on the list that is no host any more has no row, and no domain.)
-        let Some(row) = registry.host(account).await? else { continue };
+        let Some(row) = registry.host(account).await? else {
+            continue;
+        };
         for domain in row.domains {
             if domain_ok(&domain).is_ok() && !domains.contains(&domain) {
                 domains.push(domain);

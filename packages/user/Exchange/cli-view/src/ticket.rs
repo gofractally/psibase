@@ -45,10 +45,17 @@ pub(crate) enum Did {
 
 impl Ticket {
     pub fn new(form: api::Form) -> Ticket {
-        let mut ticket = Ticket { priced: form.draft.ticks > 0, ..Ticket::default() };
+        let mut ticket = Ticket {
+            priced: form.draft.ticks > 0,
+            ..Ticket::default()
+        };
         ticket.lay_out(form);
         // The first thing still to be typed.
-        ticket.focus = ticket.fields.iter().position(|f| f.value.is_empty()).unwrap_or(0);
+        ticket.focus = ticket
+            .fields
+            .iter()
+            .position(|f| f.value.is_empty())
+            .unwrap_or(0);
         ticket
     }
 
@@ -63,10 +70,20 @@ impl Ticket {
         self.fields = form
             .fields
             .iter()
-            .map(|def| match before.iter().find(|f| f.def.name == def.name && f.touched) {
-                Some(was) => Field { def: def.clone(), value: was.value.clone(), touched: true },
-                None => Field { def: def.clone(), value: def.value.clone(), touched: false },
-            })
+            .map(
+                |def| match before.iter().find(|f| f.def.name == def.name && f.touched) {
+                    Some(was) => Field {
+                        def: def.clone(),
+                        value: was.value.clone(),
+                        touched: true,
+                    },
+                    None => Field {
+                        def: def.clone(),
+                        value: def.value.clone(),
+                        touched: false,
+                    },
+                },
+            )
             .collect();
         self.form = form;
         self.focus = self.focus.min(self.fields.len().saturating_sub(1));
@@ -80,7 +97,10 @@ impl Ticket {
     }
 
     fn value(&self, name: &str) -> Option<String> {
-        self.fields.iter().find(|f| f.def.name == name).map(|f| f.value.clone())
+        self.fields
+            .iter()
+            .find(|f| f.def.name == name)
+            .map(|f| f.value.clone())
     }
 
     /// The ticket as the plugin takes it: the form's draft with what is
@@ -90,7 +110,12 @@ impl Ticket {
         if !self.priced {
             draft.ticks = 0;
         }
-        for (name, to) in [("price", &mut draft.price), ("amount", &mut draft.amount), ("second", &mut draft.second), ("lot", &mut draft.lot)] {
+        for (name, to) in [
+            ("price", &mut draft.price),
+            ("amount", &mut draft.amount),
+            ("second", &mut draft.second),
+            ("lot", &mut draft.lot),
+        ] {
             if let Some(value) = self.value(name) {
                 *to = value;
             }
@@ -114,30 +139,57 @@ impl Ticket {
             "Esc" => return Did::Close,
             "Enter" if !blocked => return Did::Send,
             "Tab" | "Down" => self.focus = (self.focus + 1) % self.fields.len().max(1),
-            "Up" => self.focus = (self.focus + self.fields.len().max(1) - 1) % self.fields.len().max(1),
+            "Up" => {
+                self.focus = (self.focus + self.fields.len().max(1) - 1) % self.fields.len().max(1)
+            }
             "Left" | "Right" | "side:1" | "side:0" if self.form.sides.len() == 2 => {
                 let side = match code {
                     "side:1" => true,
                     "side:0" => false,
                     _ => !self.form.draft.side,
                 };
-                return Did::Layout(api::Draft { side, ..self.draft() });
+                return Did::Layout(api::Draft {
+                    side,
+                    ..self.draft()
+                });
             }
             "t" if !self.form.kinds.is_empty() => {
-                let at = self.form.kinds.iter().position(|c| c.kind == self.form.kind).unwrap_or(0);
-                let kind = self.form.kinds[(at + 1) % self.form.kinds.len()].kind.clone();
-                return Did::Layout(api::Draft { kind, ..self.draft() });
+                let at = self
+                    .form
+                    .kinds
+                    .iter()
+                    .position(|c| c.kind == self.form.kind)
+                    .unwrap_or(0);
+                let kind = self.form.kinds[(at + 1) % self.form.kinds.len()]
+                    .kind
+                    .clone();
+                return Did::Layout(api::Draft {
+                    kind,
+                    ..self.draft()
+                });
             }
-            kind if kind.starts_with("type:") && self.form.kinds.iter().any(|c| c.kind == kind[5..]) => {
-                return Did::Layout(api::Draft { kind: kind[5..].to_string(), ..self.draft() });
+            kind if kind.starts_with("type:")
+                && self.form.kinds.iter().any(|c| c.kind == kind[5..]) =>
+            {
+                return Did::Layout(api::Draft {
+                    kind: kind[5..].to_string(),
+                    ..self.draft()
+                });
             }
             part if part.starts_with("pct:") && !blocked => {
-                if let Some(percent) = part[4..].parse::<u32>().ok().filter(|p| self.form.parts.contains(p)) {
+                if let Some(percent) = part[4..]
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|p| self.form.parts.contains(p))
+                {
                     return Did::Part(percent);
                 }
             }
             field if field.starts_with("field:") => {
-                self.focus = field[6..].parse::<usize>().unwrap_or(0).min(self.fields.len().saturating_sub(1));
+                self.focus = field[6..]
+                    .parse::<usize>()
+                    .unwrap_or(0)
+                    .min(self.fields.len().saturating_sub(1));
             }
             "Backspace" => {
                 if let Some(field) = self.fields.get_mut(self.focus) {
@@ -154,7 +206,11 @@ impl Ticket {
                     return Did::Changed;
                 }
             }
-            typed if typed.len() == 1 && (typed.as_bytes()[0].is_ascii_digit() || matches!(typed, "." | "," | "%")) => {
+            typed
+                if typed.len() == 1
+                    && (typed.as_bytes()[0].is_ascii_digit()
+                        || matches!(typed, "." | "," | "%")) =>
+            {
                 if let Some(field) = self.fields.get_mut(self.focus) {
                     // The first figure typed takes the place of a default.
                     if !field.touched {
@@ -193,13 +249,26 @@ impl Ticket {
         out.line(Line::from(""));
         if !self.form.problem.is_empty() {
             // Why this ticket cannot be filled in, in the plugin's words.
-            out.line(Line::styled(format!("    {}", self.form.problem), Style::new().fg(RED)));
+            out.line(Line::styled(
+                format!("    {}", self.form.problem),
+                Style::new().fg(RED),
+            ));
             // The one thing to do about it, where it is done elsewhere.
             if !self.form.link.is_empty() {
-                out.line(Line::from(format!("    {}: {}", self.form.link_text, self.form.link)));
+                out.line(Line::from(format!(
+                    "    {}: {}",
+                    self.form.link_text, self.form.link
+                )));
             }
             out.line(Line::from(""));
-            out.pieces(vec![("  ".to_string(), Style::new(), ""), (" Esc  Close ".to_string(), Style::new().add_modifier(Modifier::REVERSED), "Esc")]);
+            out.pieces(vec![
+                ("  ".to_string(), Style::new(), ""),
+                (
+                    " Esc  Close ".to_string(),
+                    Style::new().add_modifier(Modifier::REVERSED),
+                    "Esc",
+                ),
+            ]);
             return;
         }
         // Something to know that holds nothing back, with where to read
@@ -207,10 +276,20 @@ impl Ticket {
         if !self.form.notice.is_empty() {
             out.line(Line::styled(format!("    {}", self.form.notice), dim()));
             if !self.form.link.is_empty() {
-                out.line(Line::from(format!("    {}: {}", self.form.link_text, self.form.link)));
+                out.line(Line::from(format!(
+                    "    {}: {}",
+                    self.form.link_text, self.form.link
+                )));
             }
             if !self.form.ask.is_empty() {
-                out.pieces(vec![("    ".to_string(), Style::new(), ""), (format!(" {} ", self.form.ask), Style::new().add_modifier(Modifier::REVERSED), "grant")]);
+                out.pieces(vec![
+                    ("    ".to_string(), Style::new(), ""),
+                    (
+                        format!(" {} ", self.form.ask),
+                        Style::new().add_modifier(Modifier::REVERSED),
+                        "grant",
+                    ),
+                ]);
             }
             out.line(Line::from(""));
         }
@@ -218,16 +297,37 @@ impl Ticket {
             let side = self.form.draft.side;
             out.pieces(vec![
                 ("  ".to_string(), Style::new(), ""),
-                (format!(" {yes} "), if side { on } else { Style::new() }, "side:1"),
+                (
+                    format!(" {yes} "),
+                    if side { on } else { Style::new() },
+                    "side:1",
+                ),
                 ("  ".to_string(), Style::new(), ""),
-                (format!(" {no} "), if side { Style::new() } else { on }, "side:0"),
+                (
+                    format!(" {no} "),
+                    if side { Style::new() } else { on },
+                    "side:0",
+                ),
             ]);
         }
         if !self.form.kinds.is_empty() {
-            let keys: Vec<String> = self.form.kinds.iter().map(|c| format!("type:{}", c.kind)).collect();
+            let keys: Vec<String> = self
+                .form
+                .kinds
+                .iter()
+                .map(|c| format!("type:{}", c.kind))
+                .collect();
             let mut pieces = vec![("  ".to_string(), Style::new(), "")];
             for (choice, key) in self.form.kinds.iter().zip(&keys) {
-                pieces.push((format!(" {} ", choice.label), if choice.kind == self.form.kind { on } else { Style::new() }, key.as_str()));
+                pieces.push((
+                    format!(" {} ", choice.label),
+                    if choice.kind == self.form.kind {
+                        on
+                    } else {
+                        Style::new()
+                    },
+                    key.as_str(),
+                ));
                 pieces.push(("  ".to_string(), Style::new(), ""));
             }
             out.pieces(pieces);
@@ -236,12 +336,25 @@ impl Ticket {
         for (i, field) in self.fields.iter().enumerate() {
             let focused = i == self.focus;
             // An empty field says what it stands for, where it stands for something.
-            let shown = if field.value.is_empty() && !focused && !field.def.placeholder.is_empty() { format!("({})", field.def.placeholder) } else { field.value.clone() };
+            let shown = if field.value.is_empty() && !focused && !field.def.placeholder.is_empty() {
+                format!("({})", field.def.placeholder)
+            } else {
+                field.value.clone()
+            };
             let typed = if focused { format!("{shown}_") } else { shown };
             out.row(
                 Line::styled(
-                    format!("  {} {:<34} [ {typed:<22} ] {}", if focused { "▸" } else { " " }, field.def.label, field.def.unit),
-                    if focused { Style::new().add_modifier(Modifier::BOLD) } else { Style::new() },
+                    format!(
+                        "  {} {:<34} [ {typed:<22} ] {}",
+                        if focused { "▸" } else { " " },
+                        field.def.label,
+                        field.def.unit
+                    ),
+                    if focused {
+                        Style::new().add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::new()
+                    },
                 ),
                 format!("field:{i}"),
             );
@@ -263,13 +376,20 @@ impl Ticket {
             Some(estimate) => {
                 action = estimate.action.clone();
                 if !estimate.available.is_empty() {
-                    out.line(Line::from(format!("    {:<34} {}", crate::AVAILABLE, estimate.available)));
+                    out.line(Line::from(format!(
+                        "    {:<34} {}",
+                        crate::AVAILABLE,
+                        estimate.available
+                    )));
                 }
                 for line in &estimate.lines {
                     out.line(Line::from(format!("    {:<34} {}", line.label, line.text)));
                 }
                 if !estimate.problem.is_empty() {
-                    out.line(Line::styled(format!("    {}", estimate.problem), Style::new().fg(RED)));
+                    out.line(Line::styled(
+                        format!("    {}", estimate.problem),
+                        Style::new().fg(RED),
+                    ));
                 } else {
                     out.line(Line::styled("    An estimate from what is held now: nothing is done until the chain applies it.", dim()));
                 }
@@ -277,12 +397,33 @@ impl Ticket {
         }
         out.line(Line::from(""));
         let ready = self.estimate.as_ref().is_some_and(|e| e.problem.is_empty()) && !self.sending;
-        let button = if self.sending { " Sending… ".to_string() } else { format!(" Enter  {} ", if action.is_empty() { "Send" } else { &action }) };
+        let button = if self.sending {
+            " Sending… ".to_string()
+        } else {
+            format!(
+                " Enter  {} ",
+                if action.is_empty() { "Send" } else { &action }
+            )
+        };
         out.pieces(vec![
             ("  ".to_string(), Style::new(), ""),
-            (button, if ready { Style::new().fg(GREEN).add_modifier(Modifier::BOLD | Modifier::REVERSED) } else { dim() }, "Enter"),
+            (
+                button,
+                if ready {
+                    Style::new()
+                        .fg(GREEN)
+                        .add_modifier(Modifier::BOLD | Modifier::REVERSED)
+                } else {
+                    dim()
+                },
+                "Enter",
+            ),
             ("   ".to_string(), Style::new(), ""),
-            (" Esc  Close ".to_string(), Style::new().add_modifier(Modifier::REVERSED), "Esc"),
+            (
+                " Esc  Close ".to_string(),
+                Style::new().add_modifier(Modifier::REVERSED),
+                "Esc",
+            ),
         ]);
         if !self.form.note.is_empty() {
             out.line(Line::from(""));

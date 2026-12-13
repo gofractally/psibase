@@ -1,5 +1,3 @@
-
-
 use crate as psibase;
 
 #[derive(
@@ -27,13 +25,7 @@ impl EventDb {
 /// An event as the node's indexer hands it over: who emitted it, its name
 /// and its packed argument list
 #[derive(
-    Debug,
-    Clone,
-    psio::PsszPack,
-    psio::PsszUnpack,
-    psio::ToPsszSchema,
-    psio::JsonText,
-    psio::Serde,
+    Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde,
 )]
 pub struct IndexedEvent {
     pub service: crate::AccountNumber,

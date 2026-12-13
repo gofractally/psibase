@@ -133,10 +133,18 @@ fn follows_a_cpp_node() {
                         // Its header is read from either.
                         message @ (Message::Block(_) | Message::BlockParts(_)) => {
                             let header = match &message {
-                                Message::Block(block) => block.block.decode().expect("the block decodes").block.header,
+                                Message::Block(block) => {
+                                    block
+                                        .block
+                                        .decode()
+                                        .expect("the block decodes")
+                                        .block
+                                        .header
+                                }
                                 Message::BlockParts(parts) => {
                                     as_parts += 1;
-                                    psibase::stored_header(&parts.block).expect("the header of the block parts decodes")
+                                    psibase::stored_header(&parts.block)
+                                        .expect("the header of the block parts decodes")
                                 }
                                 _ => unreachable!(),
                             };

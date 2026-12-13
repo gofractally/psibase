@@ -2,7 +2,6 @@ pub use crate::services::auth_sig::SubjectPublicKeyInfo;
 use crate::AccountNumber;
 use async_graphql::{InputObject, SimpleObject};
 
-
 #[derive(
     Debug,
     Clone,
@@ -84,12 +83,7 @@ pub struct GiftRecord {
 }
 
 #[derive(
-    Clone,
-    psio::PsszPack,
-    psio::PsszUnpack,
-    psio::PsszView,
-    psio::ToPsszSchema,
-    psio::JsonText,
+    Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText,
 )]
 pub struct InvPayload {
     pub fingerprint: Vec<u8>,
@@ -223,6 +217,7 @@ mod service {
     /// `createAccount` for an account with an owner key and an active key,
     /// each with the sequence value it was derived with: the account a
     /// sign-up makes (`auth-sig::newAccount`). Called by an invite credential.
+    /// The new account's recovery partner is the account that made the invite.
     #[action]
     fn newAccount(account: AccountNumber, owner: KeySpec, active: KeySpec) {
         unimplemented!()
@@ -264,7 +259,11 @@ mod service {
     /// The gift invites `inviter` made, whatever became of them, by id: at
     /// most `limit` (never more than 100) of those whose id is above `after`.
     #[action]
-    fn getGifts(inviter: AccountNumber, after: Option<u32>, limit: u16) -> Vec<crate::services::invite::GiftRecord> {
+    fn getGifts(
+        inviter: AccountNumber,
+        after: Option<u32>,
+        limit: u16,
+    ) -> Vec<crate::services::invite::GiftRecord> {
         unimplemented!()
     }
 
@@ -289,6 +288,13 @@ mod service {
 
     #[event(history)]
     pub fn updated(inviteId: u32, actor: AccountNumber, event: String) {
+        unimplemented!()
+    }
+
+    /// The invite `inviteId`, which `inviter` made, was used: it created
+    /// `account`. The inviter's to read (the query `consumed`).
+    #[event(history)]
+    pub fn consumed(inviteId: u32, inviter: AccountNumber, account: AccountNumber) {
         unimplemented!()
     }
 }

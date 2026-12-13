@@ -12,7 +12,18 @@ use tokens_core::ledger::Addr;
 /// Where funds are: `trustee.beneficiary[.kind[.tag]]`. The trustee holds
 /// them for the beneficiary. An account's own balance is the address with
 /// that account as both, kind 0 and no tag.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct Address {
     pub trustee: AccountNumber,
     pub beneficiary: AccountNumber,
@@ -25,7 +36,12 @@ pub struct Address {
 
 impl Address {
     pub fn own(account: AccountNumber) -> Address {
-        Address { trustee: account, beneficiary: account, kind: 0, tag: String::new() }
+        Address {
+            trustee: account,
+            beneficiary: account,
+            kind: 0,
+            tag: String::new(),
+        }
     }
     pub fn of(addr: &Addr) -> Address {
         Address {
@@ -67,13 +83,29 @@ pub fn tag_value(text: &str) -> Option<u128> {
 
 impl From<Address> for psibase::services::tokens::Address {
     fn from(a: Address) -> Self {
-        psibase::services::tokens::Address { trustee: a.trustee, beneficiary: a.beneficiary, kind: a.kind, tag: a.tag }
+        psibase::services::tokens::Address {
+            trustee: a.trustee,
+            beneficiary: a.beneficiary,
+            kind: a.kind,
+            tag: a.tag,
+        }
     }
 }
 
 /// WHAT IS AT AN ADDRESS, as `getEscrow` answers it: the row. A contract
 /// reads here, in its transaction, what it set up.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct Escrow {
     pub amount: psibase::services::token_types::Quantity,
     /// The row's terms (the bits of `setOffer`) and its orders (1 the
@@ -88,14 +120,30 @@ pub struct Escrow {
 
 impl From<psibase::services::tokens::Escrow> for Escrow {
     fn from(e: psibase::services::tokens::Escrow) -> Self {
-        Escrow { amount: e.amount, terms: e.terms, orders: e.orders, exists: e.exists }
+        Escrow {
+            amount: e.amount,
+            terms: e.terms,
+            orders: e.orders,
+            exists: e.exists,
+        }
     }
 }
 
 /// A TOKEN'S NAME as `getName` answers it: its issuer, and the group and
 /// the name the issuer gave it. Shown as `issuer.group.name`, or
 /// `issuer.name` where the group is empty.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct TokenName {
     pub issuer: AccountNumber,
     pub group: String,
@@ -103,7 +151,18 @@ pub struct TokenName {
 }
 
 /// The key of an offer, for `sweep`.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct OfferKey {
     pub trustee: AccountNumber,
     pub kind: u8,
@@ -238,7 +297,12 @@ pub mod service {
     /// reads nothing of it but what it is a party of.
     #[action]
     fn create(precision: Precision, max_issued: Quantity) -> u32 {
-        run_create(Action::Create { precision: precision.value(), max_issued: max_issued.value, flags: 0, may_proxy: 0 })
+        run_create(Action::Create {
+            precision: precision.value(),
+            max_issued: max_issued.value,
+            flags: 0,
+            may_proxy: 0,
+        })
     }
 
     /// `create`, with what the token starts with. `settings` (the bits
@@ -252,14 +316,26 @@ pub mod service {
     /// and let its issuer see all.
     #[action]
     fn createWith(precision: Precision, max_issued: Quantity, settings: u8, may_proxy: u8) -> u32 {
-        run_create(Action::Create { precision: precision.value(), max_issued: max_issued.value, flags: settings, may_proxy })
+        run_create(Action::Create {
+            precision: precision.value(),
+            max_issued: max_issued.value,
+            flags: settings,
+            may_proxy,
+        })
     }
 
     /// `createWith` and `setName` as one action: a token that has its
     /// issuer's name of it from the start (`setName` for what a name
     /// is). Refused whole where the sender has a token of that name.
     #[action]
-    fn createNamed(precision: Precision, max_issued: Quantity, settings: u8, may_proxy: u8, group: String, name: String) -> u32 {
+    fn createNamed(
+        precision: Precision,
+        max_issued: Quantity,
+        settings: u8,
+        may_proxy: u8,
+        group: String,
+        name: String,
+    ) -> u32 {
         let Some(name) = tokens_core::name::TokenName::parse(&group, &name) else {
             abort_message(Error::BadName.message());
         };
@@ -277,14 +353,22 @@ pub mod service {
     /// trustee, and no more leaves it than is authorized and not issued.
     #[action]
     fn mint(token_id: u32, amount: Quantity, memo: Memo) {
-        run(Action::Mint { token: token_id, amount: amount.value, memo: memo.to_string() });
+        run(Action::Mint {
+            token: token_id,
+            amount: amount.value,
+            memo: memo.to_string(),
+        });
     }
 
     /// ALIAS of `transfer`: from the sender's own balance to `{issuer,
     /// issuer, retired}`, which nothing leaves.
     #[action]
     fn burn(token_id: u32, amount: Quantity, memo: Memo) {
-        run(Action::Burn { token: token_id, amount: amount.value, memo: memo.to_string() });
+        run(Action::Burn {
+            token: token_id,
+            amount: amount.value,
+            memo: memo.to_string(),
+        });
     }
 
     /// THE ONE RULE THAT MOVES FUNDS: `amount` of a token from one
@@ -386,12 +470,21 @@ pub mod service {
     /// issuer, while the token proxies set-up.
     #[action]
     fn baseSetOrder(token_id: u32, address: Address, on: bool, terms: Option<u8>) {
-        run(Action::BaseSetOrder { token: token_id, addr: addr(&address), on, terms });
+        run(Action::BaseSetOrder {
+            token: token_id,
+            addr: addr(&address),
+            on,
+            terms,
+        });
     }
 
     #[action]
     fn baseSetOffer(token_id: u32, kind: u8, terms: Option<u8>) {
-        run(Action::BaseSetOffer { token: token_id, kind, terms });
+        run(Action::BaseSetOffer {
+            token: token_id,
+            kind,
+            terms,
+        });
     }
 
     /// What this service's own ledger holds at any address of the token,
@@ -408,7 +501,14 @@ pub mod service {
     /// the token proxies transfers. It changes nothing stored and is
     /// never a merkle event.
     #[action]
-    fn issuerEvent(token_id: u32, from: Address, to: Address, amount: Quantity, memo: Memo, data: Vec<u8>) {
+    fn issuerEvent(
+        token_id: u32,
+        from: Address,
+        to: Address,
+        amount: Quantity,
+        memo: Memo,
+        data: Vec<u8>,
+    ) {
         run(Action::IssuerEvent {
             token: token_id,
             from: addr(&from),
@@ -425,7 +525,10 @@ pub mod service {
     /// may proxy. Issuer only. Never proxied itself.
     #[action]
     fn setProxies(token_id: u32, proxies: u8) {
-        run(Action::SetProxies { token: token_id, proxies });
+        run(Action::SetProxies {
+            token: token_id,
+            proxies,
+        });
     }
 
     /// The issuer gives up, FOR GOOD, the right to proxy these groups.
@@ -433,7 +536,10 @@ pub mod service {
     /// service, whatever that service becomes.
     #[action]
     fn giveUpProxy(token_id: u32, bits: u8) {
-        run(Action::GiveUpProxy { token: token_id, bits });
+        run(Action::GiveUpProxy {
+            token: token_id,
+            bits,
+        });
     }
 
     /// CANCELS THE ISSUANCE, for good. Issuer only, unless it gave the
@@ -443,7 +549,10 @@ pub mod service {
     /// anyone after `days` (0 to 30). Holders lose what they held.
     #[action]
     fn cancel(token_id: u32, days: u8) {
-        run(Action::Cancel { token: token_id, days });
+        run(Action::Cancel {
+            token: token_id,
+            days,
+        });
     }
 
     /// REMOVES WHAT IS STORED OF A CANCELLED TOKEN: the rows at
@@ -455,14 +564,26 @@ pub mod service {
     /// any time for a token whose record is already gone. The storage
     /// freed is refunded to whoever pays for the transaction.
     #[action]
-    fn sweep(token_id: u32, rows: Vec<Address>, offers: Vec<crate::OfferKey>, holders: Vec<AccountNumber>, record: bool) {
+    fn sweep(
+        token_id: u32,
+        rows: Vec<Address>,
+        offers: Vec<crate::OfferKey>,
+        holders: Vec<AccountNumber>,
+        record: bool,
+    ) {
         let mut items: Vec<SweepItem> = rows.iter().map(|a| SweepItem::Row(addr(a))).collect();
-        items.extend(offers.iter().map(|o| SweepItem::Offer { trustee: o.trustee.value, kind: o.kind }));
+        items.extend(offers.iter().map(|o| SweepItem::Offer {
+            trustee: o.trustee.value,
+            kind: o.kind,
+        }));
         items.extend(holders.iter().map(|h| SweepItem::Holder(h.value)));
         if record {
             items.push(SweepItem::Record);
         }
-        run(Action::Sweep { token: token_id, items });
+        run(Action::Sweep {
+            token: token_id,
+            items,
+        });
     }
 
     /// Sets or clears the sender's own standing order for merkle events
@@ -478,7 +599,12 @@ pub mod service {
     /// balance. On a row that exists, `terms` is left out.
     #[action]
     fn setOrder(token_id: u32, address: Address, on: bool, terms: Option<u8>) {
-        run(Action::SetOrder { token: token_id, addr: addr(&address), on, terms });
+        run(Action::SetOrder {
+            token: token_id,
+            addr: addr(&address),
+            on,
+            terms,
+        });
     }
 
     /// The token's issuer freezes or unfreezes an address: frozen, it
@@ -487,7 +613,11 @@ pub mod service {
     /// unfreezing never is.
     #[action]
     fn freeze(token_id: u32, address: Address, frozen: bool) {
-        run(Action::Freeze { token: token_id, addr: addr(&address), frozen });
+        run(Action::Freeze {
+            token: token_id,
+            addr: addr(&address),
+            frozen,
+        });
     }
 
     /// ACCEPTING A TOKEN: the sender agrees to the terms of the token's
@@ -517,7 +647,11 @@ pub mod service {
         let Some(holder) = tokens_core::Holder::from_u8(holder) else {
             abort_message(Error::BadState.message());
         };
-        run(Action::SetHolder { token: token_id, account: account.value, holder });
+        run(Action::SetHolder {
+            token: token_id,
+            account: account.value,
+            holder,
+        });
     }
 
     /// What happens to strangers' deposits of this token into the
@@ -531,7 +665,10 @@ pub mod service {
             Some(state) => state,
             None => abort_message(Error::BadState.message()),
         };
-        run(Action::SetState { token: token_id, state });
+        run(Action::SetState {
+            token: token_id,
+            state,
+        });
     }
 
     /// The sender, as a trustee, offers escrows of `kind` in this token
@@ -541,7 +678,11 @@ pub mod service {
     /// withdraws the offer. Escrows already open keep theirs.
     #[action]
     fn setOffer(token_id: u32, kind: u8, terms: Option<u8>) {
-        run(Action::SetOffer { token: token_id, kind, terms });
+        run(Action::SetOffer {
+            token: token_id,
+            kind,
+            terms,
+        });
     }
 
     /// Turns one of a token's settings on, by number. Issuer only.
@@ -553,7 +694,11 @@ pub mod service {
     /// token is created and is refused here.
     #[action]
     fn setTokenConf(token_id: u32, index: u8, enabled: bool) {
-        run(Action::SetTokenConf { token: token_id, index, enabled });
+        run(Action::SetTokenConf {
+            token: token_id,
+            index,
+            enabled,
+        });
     }
 
     /// Sets the token's icon to a file already stored in `sites`, named by
@@ -563,7 +708,11 @@ pub mod service {
         let Some(kind) = IconType::from_u8(kind) else {
             abort_message("no such icon type");
         };
-        run(Action::SetIcon { token: token_id, hash, kind });
+        run(Action::SetIcon {
+            token: token_id,
+            hash,
+            kind,
+        });
     }
 
     #[action]
@@ -577,7 +726,10 @@ pub mod service {
     /// symbol is read with the token and reported like every other change.
     #[action]
     fn setSymbol(token_id: u32, symbol: Option<AccountNumber>) {
-        run(Action::SetSymbol { token: token_id, symbol: symbol.map_or(0, |s| s.value) });
+        run(Action::SetSymbol {
+            token: token_id,
+            symbol: symbol.map_or(0, |s| s.value),
+        });
     }
 
     /// THE ISSUER NAMES ITS TOKEN. `name`: 1 to 6 characters, `A-Z` and
@@ -596,7 +748,10 @@ pub mod service {
         let Some(name) = tokens_core::name::TokenName::parse(&group, &name) else {
             abort_message(Error::BadName.message());
         };
-        run(Action::SetName { token: token_id, name });
+        run(Action::SetName {
+            token: token_id,
+            name,
+        });
     }
 
     /// The name a token's issuer gave it, or nothing. Public.
@@ -693,7 +848,9 @@ pub mod service {
     #[action]
     fn canReceive(token_id: u32, from: Address, to: Address) -> u8 {
         match (from.addr(), to.addr()) {
-            (Some(from), Some(to)) => tokens_core::actions::can_receive(&mut reading(), token_id, &from, &to),
+            (Some(from), Some(to)) => {
+                tokens_core::actions::can_receive(&mut reading(), token_id, &from, &to)
+            }
             _ => 0,
         }
     }
@@ -804,7 +961,12 @@ pub(crate) mod stored {
                 break;
             }
         }
-        out.iter().rev().take(used).rev().map(|b| *b as char).collect()
+        out.iter()
+            .rev()
+            .take(used)
+            .rev()
+            .map(|b| *b as char)
+            .collect()
     }
 
     pub fn record(event: &Event) {
@@ -812,7 +974,12 @@ pub(crate) mod stored {
         let n = AccountNumber::new;
         let log = Wrapper::emit().history();
         match event.clone() {
-            Event::TokenCreated { token, max_issued, issuer, .. } => {
+            Event::TokenCreated {
+                token,
+                max_issued,
+                issuer,
+                ..
+            } => {
                 log.tokenLog(token, kind, max_issued, n(issuer));
             }
             Event::Accepted { token, account, .. } => {
@@ -821,16 +988,55 @@ pub(crate) mod stored {
             Event::TokenFlagsSet { token, flags } => {
                 log.tokenLog(token, kind, flags as u64, n(0));
             }
-            Event::ProxiesSet { token, proxies, may_proxy } => {
-                log.tokenLog(token, kind, u64::from(proxies) | u64::from(may_proxy) << 8, n(0));
+            Event::ProxiesSet {
+                token,
+                proxies,
+                may_proxy,
+            } => {
+                log.tokenLog(
+                    token,
+                    kind,
+                    u64::from(proxies) | u64::from(may_proxy) << 8,
+                    n(0),
+                );
             }
             Event::Cancelled { token, deadline } => {
                 log.tokenLog(token, kind, deadline as u64, n(0));
             }
-            Event::DayClosed { token, day, transfers, volume, moves, moved, holders, issued, retired } => {
-                log.dayclosed(token, day as u32, transfers, digits(volume), moves, digits(moved), holders, issued, retired);
+            Event::DayClosed {
+                token,
+                day,
+                transfers,
+                volume,
+                moves,
+                moved,
+                holders,
+                issued,
+                retired,
+            } => {
+                log.dayclosed(
+                    token,
+                    day as u32,
+                    transfers,
+                    digits(volume),
+                    moves,
+                    digits(moved),
+                    holders,
+                    issued,
+                    retired,
+                );
             }
-            Event::Transferred { token, from, to, amount, flags, memo, data, by, .. } => {
+            Event::Transferred {
+                token,
+                from,
+                to,
+                amount,
+                flags,
+                memo,
+                data,
+                by,
+                ..
+            } => {
                 log.transferred(
                     token,
                     n(from.trustee),
@@ -854,6 +1060,6 @@ pub(crate) mod stored {
 }
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod issuer_tests;
+#[cfg(test)]
+mod tests;

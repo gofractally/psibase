@@ -4,6 +4,7 @@ import { lookup } from "mrmime";
 import { siblingUrl } from "@psibase/common-lib";
 
 import { adminFetch } from "../admin-fetch";
+import { failedStep } from "../failed-answer";
 
 function parseFlags(flags: string[] | undefined): string {
     if (flags === undefined || flags.length == 0) {
@@ -51,10 +52,7 @@ export async function installService(
     });
 
     if (!response.ok) {
-        const errorText = await response.text();
-        throw new Error(
-            `Failed to install service ${serviceName}: ${response.status} ${errorText}`,
-        );
+        throw new Error(await failedStep(`Failed to install service ${serviceName}`, response));
     }
 
     if (info.server) {
@@ -70,10 +68,7 @@ export async function installService(
             },
         );
         if (!response.ok) {
-            const errorText = await response.text();
-            throw new Error(
-                `Failed to register server for ${serviceName}: ${response.status} ${errorText}`,
-            );
+            throw new Error(await failedStep(`Failed to register server for ${serviceName}`, response));
         }
     }
 }
@@ -146,10 +141,7 @@ export async function installDataFiles(zip: JSZip): Promise<void> {
             });
 
             if (!response.ok) {
-                const errorText = await response.text();
-                throw new Error(
-                    `Failed to upload data file ${filePath} to ${serviceName}: ${response.status} ${errorText}`,
-                );
+                throw new Error(await failedStep(`Failed to upload data file ${filePath} to ${serviceName}`, response));
             }
         }
     }

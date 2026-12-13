@@ -44,7 +44,16 @@ impl Host {
     fn start(user: &str) -> Host {
         broker::reset();
         broker::login(plugin, user, "mining", "c0ffee");
-        let mut host = Host { answers_for: None, started: true, due: false, none: false, waiting: Vec::new(), queries: Vec::new(), submitted: Vec::new(), next: 10 };
+        let mut host = Host {
+            answers_for: None,
+            started: true,
+            due: false,
+            none: false,
+            waiting: Vec::new(),
+            queries: Vec::new(),
+            submitted: Vec::new(),
+            next: 10,
+        };
         host.serve(None);
         host
     }
@@ -55,7 +64,9 @@ impl Host {
             let rows: Vec<String> = asked
                 .iter()
                 .map(|h| match self.waiting.iter().find(|(w, _, _)| w == h) {
-                    Some((_, payable, share)) => format!(r#"{{"waiting":true,"payable":{payable},"share":"{share}"}}"#),
+                    Some((_, payable, share)) => {
+                        format!(r#"{{"waiting":true,"payable":{payable},"share":"{share}"}}"#)
+                    }
                     None => r#"{"waiting":false,"payable":false,"share":"0"}"#.to_string(),
                 })
                 .collect();
@@ -67,7 +78,15 @@ impl Host {
         if self.none {
             return r#"{"data":{"rules":{"pot":"5000","precision":4,"tokenName":"PSI","windowBlocks":600,"proofBlocks":60},"noteDue":true,"work":null}}"#.to_string();
         }
-        let (block, number) = if self.submitted.iter().any(|actions| actions.iter().any(|(method, _)| method == "note")) { (NOTED, 150) } else { (BLOCK, 100) };
+        let (block, number) = if self
+            .submitted
+            .iter()
+            .any(|actions| actions.iter().any(|(method, _)| method == "note"))
+        {
+            (NOTED, 150)
+        } else {
+            (BLOCK, 100)
+        };
         let asked = query.split('"').nth(1).unwrap();
         let account = AccountNumber::from_exact(self.answers_for.unwrap_or(asked)).unwrap();
         format!(
@@ -106,9 +125,20 @@ impl Host {
                     }
                     "submit" => {
                         let a: args::submit = psio::from_pssz(&envelope.body).unwrap();
-                        self.submitted.push(a.actions.into_iter().map(|action| (action.method, action.data)).collect());
+                        self.submitted.push(
+                            a.actions
+                                .into_iter()
+                                .map(|action| (action.method, action.data))
+                                .collect(),
+                        );
                         self.none = false;
-                        psio::to_pssz(&Applied { id: String::new(), block: Some(Stamp { number: 101, id: String::new() }) })
+                        psio::to_pssz(&Applied {
+                            id: String::new(),
+                            block: Some(Stamp {
+                                number: 101,
+                                id: String::new(),
+                            }),
+                        })
                     }
                     other => panic!("the plugin asked the host for {other}"),
                 };
@@ -122,7 +152,18 @@ impl Host {
     fn call(&mut self, from: &str, origin: &str, method: &str, body: Vec<u8>) -> (String, Vec<u8>) {
         self.next += 1;
         let request = self.next;
-        rt::deliver(Envelope { instance: rt::instance(), request, from: from.to_string(), origin: Some(origin.to_string()), method: method.to_string(), body, ..Envelope::default() }, plugin);
+        rt::deliver(
+            Envelope {
+                instance: rt::instance(),
+                request,
+                from: from.to_string(),
+                origin: Some(origin.to_string()),
+                method: method.to_string(),
+                body,
+                ..Envelope::default()
+            },
+            plugin,
+        );
         let reply = self.serve(Some(request)).expect("an answer");
         (reply.method, reply.body)
     }
@@ -138,7 +179,8 @@ impl Host {
     }
 
     fn work(&mut self) -> Result<Work, String> {
-        self.view("work", psio::to_pssz(&())).map(|body| psio::from_pssz(&body).unwrap())
+        self.view("work", psio::to_pssz(&()))
+            .map(|body| psio::from_pssz(&body).unwrap())
     }
 }
 
@@ -151,19 +193,47 @@ fn the_work_is_for_the_account_signed_in_and_its_commitment_is_computed() {
     let mut host = Host::start("alice");
     let work = host.work().unwrap();
     assert!(work.started);
-    assert_eq!((work.account.as_str(), work.block_id, work.block_num, work.fresh_through), ("alice", BLOCK, 100, 220));
+    assert_eq!(
+        (
+            work.account.as_str(),
+            work.block_id,
+            work.block_num,
+            work.fresh_through
+        ),
+        ("alice", BLOCK, 100, 220)
+    );
     assert_eq!(work.commitment, commitment(&CHAIN, &BLOCK, alice()));
-    assert_eq!((work.target, work.pot, work.precision, work.token_name.as_str(), work.window_blocks, work.proof_blocks), (easy(), 5000, 4, "PSI", 600, 60));
+    assert_eq!(
+        (
+            work.target,
+            work.pot,
+            work.precision,
+            work.token_name.as_str(),
+            work.window_blocks,
+            work.proof_blocks
+        ),
+        (easy(), 5000, 4, "PSI", 600, 60)
+    );
     assert!(host.queries[0].contains(r#"work(account: "alice")"#));
 
     // A node that answers with another account's commitment: the page is not set to hash for it.
     host.answers_for = Some("mallory");
-    assert!(host.work().unwrap_err().contains("not that of its chain, its block and this account"));
+    assert!(host
+        .work()
+        .unwrap_err()
+        .contains("not that of its chain, its block and this account"));
 
     // A chain where mining has not been started.
     host.answers_for = None;
     host.started = false;
-    assert_eq!(host.work().unwrap(), Work { started: false, account: "alice".into(), ..Work::default() });
+    assert_eq!(
+        host.work().unwrap(),
+        Work {
+            started: false,
+            account: "alice".into(),
+            ..Work::default()
+        }
+    );
 }
 
 #[test]
@@ -176,8 +246,14 @@ fn the_newest_block_is_noted_when_the_noted_one_is_getting_old() {
     // Due: ONE transaction of the service's `note()`, then the work of the block it noted.
     host.due = true;
     let work = host.work().unwrap();
-    assert_eq!(host.submitted, vec![vec![("note".to_string(), psio::to_pssz(&()))]]);
-    assert_eq!((work.block_id, work.block_num, work.fresh_through), (NOTED, 150, 270));
+    assert_eq!(
+        host.submitted,
+        vec![vec![("note".to_string(), psio::to_pssz(&()))]]
+    );
+    assert_eq!(
+        (work.block_id, work.block_num, work.fresh_through),
+        (NOTED, 150, 270)
+    );
     assert_eq!(work.commitment, commitment(&CHAIN, &NOTED, alice()));
     // And not again while that one is fresh.
     host.work().unwrap();
@@ -187,7 +263,10 @@ fn the_newest_block_is_noted_when_the_noted_one_is_getting_old() {
     let mut host = Host::start("alice");
     host.none = true;
     let work = host.work().unwrap();
-    assert_eq!((host.submitted.len(), work.started, work.block_id), (1, true, NOTED));
+    assert_eq!(
+        (host.submitted.len(), work.started, work.block_id),
+        (1, true, NOTED)
+    );
 }
 
 #[test]
@@ -195,21 +274,44 @@ fn a_found_header_is_sent_as_a_direct_proof_for_the_account_signed_in() {
     let mut host = Host::start("alice");
     let work = host.work().unwrap();
     let header = mine(&work.commitment, &work.target);
-    let answer = host.view("submit", psio::to_pssz(&(header.clone(), work.block_id))).unwrap();
-    assert_eq!(psio::from_pssz::<[u8; 32]>(&answer).unwrap(), sha256d(&header));
+    let answer = host
+        .view("submit", psio::to_pssz(&(header.clone(), work.block_id)))
+        .unwrap();
+    assert_eq!(
+        psio::from_pssz::<[u8; 32]>(&answer).unwrap(),
+        sha256d(&header)
+    );
 
     // ONE transaction of ONE action of the app's own service: `submit(proof, blockId, account)`.
     assert_eq!(host.submitted.len(), 1);
-    let [(method, data)] = &host.submitted[0][..] else { panic!("one action") };
+    let [(method, data)] = &host.submitted[0][..] else {
+        panic!("one action")
+    };
     assert_eq!(method, "submit");
-    let (proof, block_id, account): (mining_core::Proof, [u8; 32], AccountNumber) = psio::from_pssz(data).unwrap();
+    let (proof, block_id, account): (mining_core::Proof, [u8; 32], AccountNumber) =
+        psio::from_pssz(data).unwrap();
     assert_eq!((block_id, account.value), (BLOCK, alice()));
-    assert_eq!(proof, mining_core::Proof::Direct(DirectProof { header: header.clone() }));
+    assert_eq!(
+        proof,
+        mining_core::Proof::Direct(DirectProof {
+            header: header.clone()
+        })
+    );
     // What was sent passes the service's own check.
-    assert!(mining_core::check(&proof, &commitment(&CHAIN, &block_id, account.value), 0, &easy()).is_ok());
+    assert!(mining_core::check(
+        &proof,
+        &commitment(&CHAIN, &block_id, account.value),
+        0,
+        &easy()
+    )
+    .is_ok());
 
     // Not a header: nothing is sent.
-    assert_eq!(host.view("submit", psio::to_pssz(&(vec![0u8; 79], BLOCK))).unwrap_err(), "a header is 80 bytes");
+    assert_eq!(
+        host.view("submit", psio::to_pssz(&(vec![0u8; 79], BLOCK)))
+            .unwrap_err(),
+        "a header is 80 bytes"
+    );
     assert_eq!(host.submitted.len(), 1);
 }
 
@@ -218,22 +320,55 @@ fn collect_pays_what_can_be_paid_in_one_transaction() {
     let mut host = Host::start("alice");
     let (a, b, c) = ([1u8; 32], [2u8; 32], [3u8; 32]);
     host.waiting = vec![(hex(&a), true, 500), (hex(&b), false, 250)];
-    let answer = host.view("collect", psio::to_pssz(&(vec![a, b, c],))).unwrap();
+    let answer = host
+        .view("collect", psio::to_pssz(&(vec![a, b, c],)))
+        .unwrap();
     let proofs: Vec<Proof> = psio::from_pssz(&answer).unwrap();
     assert_eq!(
         proofs,
-        vec![Proof { header: a, state: "paid".into(), amount: 500 }, Proof { header: b, state: "waiting".into(), amount: 0 }, Proof { header: c, state: "gone".into(), amount: 0 }]
+        vec![
+            Proof {
+                header: a,
+                state: "paid".into(),
+                amount: 500
+            },
+            Proof {
+                header: b,
+                state: "waiting".into(),
+                amount: 0
+            },
+            Proof {
+                header: c,
+                state: "gone".into(),
+                amount: 0
+            }
+        ]
     );
-    assert_eq!(host.submitted, vec![vec![("pay".to_string(), psio::to_pssz(&(a,)))]]);
+    assert_eq!(
+        host.submitted,
+        vec![vec![("pay".to_string(), psio::to_pssz(&(a,)))]]
+    );
 
     // Nothing payable: no transaction. Nothing asked about: no query either.
     host.waiting = vec![(hex(&b), false, 250)];
     host.view("collect", psio::to_pssz(&(vec![b],))).unwrap();
     assert_eq!(host.submitted.len(), 1);
     let asked = host.queries.len();
-    assert_eq!(psio::from_pssz::<Vec<Proof>>(&host.view("collect", psio::to_pssz(&(Vec::<[u8; 32]>::new(),))).unwrap()).unwrap(), vec![]);
+    assert_eq!(
+        psio::from_pssz::<Vec<Proof>>(
+            &host
+                .view("collect", psio::to_pssz(&(Vec::<[u8; 32]>::new(),)))
+                .unwrap()
+        )
+        .unwrap(),
+        vec![]
+    );
     assert_eq!(host.queries.len(), asked);
-    assert_eq!(host.view("collect", psio::to_pssz(&(vec![a; 9],))).unwrap_err(), "at most 8 proofs are collected at once");
+    assert_eq!(
+        host.view("collect", psio::to_pssz(&(vec![a; 9],)))
+            .unwrap_err(),
+        "at most 8 proofs are collected at once"
+    );
 }
 
 #[test]
@@ -241,15 +376,30 @@ fn nobody_signed_in_and_nobody_but_the_apps_own_view() {
     // No account: nothing is given to hash for, and nothing is sent.
     let mut host = Host::start("");
     assert!(host.work().unwrap_err().contains("sign in to mine"));
-    assert!(host.view("submit", psio::to_pssz(&(vec![0u8; 80], BLOCK))).unwrap_err().contains("sign in to mine"));
+    assert!(host
+        .view("submit", psio::to_pssz(&(vec![0u8; 80], BLOCK)))
+        .unwrap_err()
+        .contains("sign in to mine"));
     assert!(host.queries.is_empty() && host.submitted.is_empty());
 
     // Another app's plugin, and another app's view: refused in the same words.
     let mut host = Host::start("alice");
-    for (from, origin) in [("exchange", "exchange"), ("exchange/view", "exchange"), ("mining", "exchange")] {
-        for (method, body) in [("work", psio::to_pssz(&())), ("submit", psio::to_pssz(&(vec![0u8; 80], BLOCK))), ("collect", psio::to_pssz(&(vec![[1u8; 32]],)))] {
+    for (from, origin) in [
+        ("exchange", "exchange"),
+        ("exchange/view", "exchange"),
+        ("mining", "exchange"),
+    ] {
+        for (method, body) in [
+            ("work", psio::to_pssz(&())),
+            ("submit", psio::to_pssz(&(vec![0u8; 80], BLOCK))),
+            ("collect", psio::to_pssz(&(vec![[1u8; 32]],))),
+        ] {
             let (kind, body) = host.call(from, origin, method, body);
-            assert_eq!((kind.as_str(), String::from_utf8_lossy(&body).as_ref()), (ERROR, "this is for the Mining app's own view"), "{from} {method}");
+            assert_eq!(
+                (kind.as_str(), String::from_utf8_lossy(&body).as_ref()),
+                (ERROR, "this is for the Mining app's own view"),
+                "{from} {method}"
+            );
         }
     }
     assert!(host.queries.is_empty() && host.submitted.is_empty());

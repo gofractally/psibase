@@ -22,8 +22,17 @@ pub use event_wire::{Audience, Kind};
 pub enum Event {
     // History, public
     /// `flags`: the settings the token was created with.
-    TokenCreated { token: Tid, precision: u8, max_issued: Amount, issuer: Account, flags: u8 },
-    TokenFlagsSet { token: Tid, flags: u8 },
+    TokenCreated {
+        token: Tid,
+        precision: u8,
+        max_issued: Amount,
+        issuer: Account,
+        flags: u8,
+    },
+    TokenFlagsSet {
+        token: Tid,
+        flags: u8,
+    },
     // History, to the accounts of the two addresses
     /// THE ONE EVENT OF A MOVEMENT (gofractally/psibase#2404, decisions 1,
     /// 2 and 9). `amount` moved from `from` to `to`, with the memo and
@@ -58,53 +67,103 @@ pub enum Event {
         by: Account,
     },
     // UI, public
-    Supply { token: Tid, issued: Amount, retired: Amount },
-    IconSet { token: Tid, hash: Hash },
-    IconRemoved { token: Tid },
+    Supply {
+        token: Tid,
+        issued: Amount,
+        retired: Amount,
+    },
+    IconSet {
+        token: Tid,
+        hash: Hash,
+    },
+    IconRemoved {
+        token: Tid,
+    },
     /// What `trustee` offers for a kind of escrow in a token; `None`: the
     /// offer is withdrawn.
-    OfferSet { trustee: Account, token: Tid, kind: u8, terms: Option<u8> },
+    OfferSet {
+        trustee: Account,
+        token: Tid,
+        kind: u8,
+        terms: Option<u8>,
+    },
     // UI, to the account
-    StateSet { account: Account, token: Tid, state: State },
+    StateSet {
+        account: Account,
+        token: Tid,
+        state: State,
+    },
     // UI, public
     /// The symbol on a token, as an account number; 0: it has none now.
-    SymbolSet { token: Tid, symbol: Account },
+    SymbolSet {
+        token: Tid,
+        symbol: Account,
+    },
     // UI, to the account and the token's issuer
     /// What the token's issuer has recorded for `account`, in advance of
     /// its accepting the token: 0 nothing, 1 approved, 2 rejected.
-    HolderSet { token: Tid, account: Account, issuer: Account, holder: u8 },
+    HolderSet {
+        token: Tid,
+        account: Account,
+        issuer: Account,
+        holder: u8,
+    },
     // UI, to the accounts of the address
     /// The orders of the row at `addr` are these from now on, changed
     /// (a transfer never changes them): the issuer froze or unfroze it,
     /// or a party set or cleared its standing order.
     /// `terms` are the row's terms (0 for an own balance): the row may
     /// have been opened by this very act, so a reader may not have it.
-    OrdersSet { token: Tid, addr: Addr, terms: u8, orders: u8 },
+    OrdersSet {
+        token: Tid,
+        addr: Addr,
+        terms: u8,
+        orders: u8,
+    },
     // History, to the account, and to the token's issuer if it sees all
     /// `account` accepted `token`: it agreed to its issuer's terms, and
     /// holds a balance of it from now on. `issuer`: the token's issuer
     /// where the event is also for it (a token whose issuer sees all, or
     /// the issuer's own acceptance by creating the token); else 0.
-    Accepted { token: Tid, account: Account, issuer: Account },
+    Accepted {
+        token: Tid,
+        account: Account,
+        issuer: Account,
+    },
     // History, public
     /// ISSUER OVERRIDES: the groups of actions (`proxy` bits) the token
     /// routes to its issuer's service from now on, and those it may
     /// still come to route.
-    ProxiesSet { token: Tid, proxies: u8, may_proxy: u8 },
+    ProxiesSet {
+        token: Tid,
+        proxies: u8,
+        may_proxy: u8,
+    },
     /// The token's issuance is cancelled, for good: nothing of it moves
     /// again, and from `deadline` (seconds) anyone may sweep its rows.
-    Cancelled { token: Tid, deadline: u32 },
+    Cancelled {
+        token: Tid,
+        deadline: u32,
+    },
     // UI, to the accounts of the address
     /// The row at `addr` of a cancelled token was removed, with whatever
     /// it held.
-    Swept { token: Tid, addr: Addr },
+    Swept {
+        token: Tid,
+        addr: Addr,
+    },
     // UI, public
     /// The record of a cancelled token was removed: there is no such
     /// token any more.
-    TokenRemoved { token: Tid },
+    TokenRemoved {
+        token: Tid,
+    },
     // UI, public
     /// The token's issuer named it: its name from now on, for good.
-    NameSet { token: Tid, name: TokenName },
+    NameSet {
+        token: Tid,
+        name: TokenName,
+    },
     // History, public
     /// THE TOKEN'S TOTALS AT THE CLOSE OF A DAY on which it moved
     /// (`crate::stats`): emitted once, at the first counted movement of
@@ -134,7 +193,12 @@ fn put_addr(w: &mut Writer, a: &Addr) {
 }
 
 fn get_addr(r: &mut Reader) -> Option<Addr> {
-    Some(Addr { trustee: r.u64()?, beneficiary: r.u64()?, kind: r.u8()?, tag: r.u128()? })
+    Some(Addr {
+        trustee: r.u64()?,
+        beneficiary: r.u64()?,
+        kind: r.u8()?,
+        tag: r.u128()?,
+    })
 }
 
 impl Event {
@@ -175,20 +239,50 @@ impl Event {
     pub fn data(&self) -> Vec<u8> {
         let mut w = Writer::new();
         match self {
-            Event::TokenCreated { token, precision, max_issued, issuer, flags } => {
-                w.u32(*token).u8(*precision).u64(*max_issued).u64(*issuer).u8(*flags);
+            Event::TokenCreated {
+                token,
+                precision,
+                max_issued,
+                issuer,
+                flags,
+            } => {
+                w.u32(*token)
+                    .u8(*precision)
+                    .u64(*max_issued)
+                    .u64(*issuer)
+                    .u8(*flags);
             }
             Event::TokenFlagsSet { token, flags } => {
                 w.u32(*token).u8(*flags);
             }
-            Event::Transferred { token, from, from_terms, to, to_terms, amount, flags, memo, data, by } => {
+            Event::Transferred {
+                token,
+                from,
+                from_terms,
+                to,
+                to_terms,
+                amount,
+                flags,
+                memo,
+                data,
+                by,
+            } => {
                 w.u32(*token);
                 put_addr(&mut w, from);
                 w.u8(*from_terms);
                 put_addr(&mut w, to);
-                w.u8(*to_terms).u64(*amount).u8(*flags).str(memo).bytes(data).u64(*by);
+                w.u8(*to_terms)
+                    .u64(*amount)
+                    .u8(*flags)
+                    .str(memo)
+                    .bytes(data)
+                    .u64(*by);
             }
-            Event::Supply { token, issued, retired } => {
+            Event::Supply {
+                token,
+                issued,
+                retired,
+            } => {
                 w.u32(*token).u64(*issued).u64(*retired);
             }
             Event::IconSet { token, hash } => {
@@ -197,31 +291,58 @@ impl Event {
             Event::IconRemoved { token } => {
                 w.u32(*token);
             }
-            Event::OfferSet { trustee, token, kind, terms } => {
+            Event::OfferSet {
+                trustee,
+                token,
+                kind,
+                terms,
+            } => {
                 w.u64(*trustee).u32(*token).u8(*kind);
                 match terms {
                     Some(terms) => w.u8(1).u8(*terms),
                     None => w.u8(0),
                 };
             }
-            Event::StateSet { account, token, state } => {
+            Event::StateSet {
+                account,
+                token,
+                state,
+            } => {
                 w.u64(*account).u32(*token).u8(*state as u8);
             }
             Event::SymbolSet { token, symbol } => {
                 w.u32(*token).u64(*symbol);
             }
-            Event::HolderSet { token, account, issuer, holder } => {
+            Event::HolderSet {
+                token,
+                account,
+                issuer,
+                holder,
+            } => {
                 w.u32(*token).u64(*account).u64(*issuer).u8(*holder);
             }
-            Event::OrdersSet { token, addr, terms, orders } => {
+            Event::OrdersSet {
+                token,
+                addr,
+                terms,
+                orders,
+            } => {
                 w.u32(*token);
                 put_addr(&mut w, addr);
                 w.u8(*terms).u8(*orders);
             }
-            Event::Accepted { token, account, issuer } => {
+            Event::Accepted {
+                token,
+                account,
+                issuer,
+            } => {
                 w.u32(*token).u64(*account).u64(*issuer);
             }
-            Event::ProxiesSet { token, proxies, may_proxy } => {
+            Event::ProxiesSet {
+                token,
+                proxies,
+                may_proxy,
+            } => {
                 w.u32(*token).u8(*proxies).u8(*may_proxy);
             }
             Event::Cancelled { token, deadline } => {
@@ -238,8 +359,24 @@ impl Event {
                 let (group, name) = name.numbers();
                 w.u32(*token).u128(group).u64(name);
             }
-            Event::DayClosed { token, day, transfers, volume, moves, moved, holders, issued, retired } => {
-                w.u32(*token).u16(*day).u64(*transfers).u128(*volume).u64(*moves).u128(*moved).u32(*holders);
+            Event::DayClosed {
+                token,
+                day,
+                transfers,
+                volume,
+                moves,
+                moved,
+                holders,
+                issued,
+                retired,
+            } => {
+                w.u32(*token)
+                    .u16(*day)
+                    .u64(*transfers)
+                    .u128(*volume)
+                    .u64(*moves)
+                    .u128(*moved)
+                    .u32(*holders);
                 w.u64(*issued).u64(*retired);
             }
         }
@@ -258,7 +395,10 @@ impl Event {
                 issuer: r.u64()?,
                 flags: r.u8()?,
             },
-            1 => Event::TokenFlagsSet { token: r.u32()?, flags: r.u8()? },
+            1 => Event::TokenFlagsSet {
+                token: r.u32()?,
+                flags: r.u8()?,
+            },
             2 => Event::Transferred {
                 token: r.u32()?,
                 from: get_addr(&mut r)?,
@@ -271,8 +411,15 @@ impl Event {
                 data: r.bytes()?,
                 by: r.u64()?,
             },
-            3 => Event::Supply { token: r.u32()?, issued: r.u64()?, retired: r.u64()? },
-            4 => Event::IconSet { token: r.u32()?, hash: r.hash()? },
+            3 => Event::Supply {
+                token: r.u32()?,
+                issued: r.u64()?,
+                retired: r.u64()?,
+            },
+            4 => Event::IconSet {
+                token: r.u32()?,
+                hash: r.hash()?,
+            },
             5 => Event::IconRemoved { token: r.u32()? },
             6 => Event::OfferSet {
                 trustee: r.u64()?,
@@ -289,20 +436,45 @@ impl Event {
                 token: r.u32()?,
                 state: State::from_u8(r.u8()?)?,
             },
-            8 => Event::SymbolSet { token: r.u32()?, symbol: r.u64()? },
+            8 => Event::SymbolSet {
+                token: r.u32()?,
+                symbol: r.u64()?,
+            },
             9 => Event::HolderSet {
                 token: r.u32()?,
                 account: r.u64()?,
                 issuer: r.u64()?,
                 holder: crate::Holder::to_u8(crate::Holder::from_u8(r.u8()?)?),
             },
-            10 => Event::OrdersSet { token: r.u32()?, addr: get_addr(&mut r)?, terms: r.u8()?, orders: r.u8()? },
-            11 => Event::Accepted { token: r.u32()?, account: r.u64()?, issuer: r.u64()? },
-            12 => Event::ProxiesSet { token: r.u32()?, proxies: r.u8()?, may_proxy: r.u8()? },
-            13 => Event::Cancelled { token: r.u32()?, deadline: r.u32()? },
-            14 => Event::Swept { token: r.u32()?, addr: get_addr(&mut r)? },
+            10 => Event::OrdersSet {
+                token: r.u32()?,
+                addr: get_addr(&mut r)?,
+                terms: r.u8()?,
+                orders: r.u8()?,
+            },
+            11 => Event::Accepted {
+                token: r.u32()?,
+                account: r.u64()?,
+                issuer: r.u64()?,
+            },
+            12 => Event::ProxiesSet {
+                token: r.u32()?,
+                proxies: r.u8()?,
+                may_proxy: r.u8()?,
+            },
+            13 => Event::Cancelled {
+                token: r.u32()?,
+                deadline: r.u32()?,
+            },
+            14 => Event::Swept {
+                token: r.u32()?,
+                addr: get_addr(&mut r)?,
+            },
             15 => Event::TokenRemoved { token: r.u32()? },
-            16 => Event::NameSet { token: r.u32()?, name: TokenName::from_numbers(r.u128()?, r.u64()?)? },
+            16 => Event::NameSet {
+                token: r.u32()?,
+                name: TokenName::from_numbers(r.u128()?, r.u64()?)?,
+            },
             17 => Event::DayClosed {
                 token: r.u32()?,
                 day: r.u16()?,
@@ -327,10 +499,16 @@ impl Event {
             Event::StateSet { account: a, .. } => vec![*a],
             // (`issuer` 0: the record of a token that has no record any
             // more, swept; there is no issuer to tell.)
-            Event::HolderSet { account, issuer: 0, .. } => vec![*account],
-            Event::HolderSet { account, issuer, .. } => vec![*account, *issuer],
+            Event::HolderSet {
+                account, issuer: 0, ..
+            } => vec![*account],
+            Event::HolderSet {
+                account, issuer, ..
+            } => vec![*account, *issuer],
             Event::OrdersSet { addr, .. } | Event::Swept { addr, .. } => addr.parties(),
-            Event::Accepted { account, issuer, .. } => {
+            Event::Accepted {
+                account, issuer, ..
+            } => {
                 if *issuer == 0 {
                     vec![*account]
                 } else {

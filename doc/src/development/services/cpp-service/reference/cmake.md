@@ -15,7 +15,7 @@ Target variants:
 - `Psibase::service-simple-malloc`
 - `Psibase::service-full-malloc`
 
-`service-simple-malloc` will not free memory until the transaction finishes. `service-full-malloc` uses the default malloc implementation. The `Psibase::service` target is an alias for `Psibase::service-simple-malloc`.
+`service-simple-malloc` will not free memory until the transaction finishes. `service-full-malloc` uses the default malloc implementation. The `Psibase::service` target is an alias for `Psibase::service-simple-malloc`. Choose `service-full-malloc` for a service that scans many rows or builds many values in one action, since only it gives memory back before the transaction ends; a service that does little per action may stay on `service-simple-malloc`.
 
 ## Packages
 

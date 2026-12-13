@@ -27,7 +27,16 @@ pub mod tables {
 
     /// A token this service issues, and its rule.
     #[table(name = "TokenTable", index = 0)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Token {
         #[primary_key]
         pub token: u32,
@@ -36,7 +45,16 @@ pub mod tables {
 
     /// An account that may hold a token.
     #[table(name = "AllowedTable", index = 1)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Allowed {
         pub token: u32,
         pub account: AccountNumber,
@@ -58,7 +76,10 @@ pub mod service {
     use psibase::*;
 
     fn only_me() {
-        check(get_sender() == get_service(), "only this service's own account");
+        check(
+            get_sender() == get_service(),
+            "only this service's own account",
+        );
     }
 
     /// THE TERMS PAGE of each token this service issues, at
@@ -68,7 +89,11 @@ pub mod service {
     /// `/token/terms.txt`. Every other request goes to the site.
     #[action]
     #[allow(non_snake_case, unused_variables)]
-    fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
+    fn serveSys(
+        request: HttpRequest,
+        socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
         tokens_terms::serve(&request)
     }
 
@@ -86,7 +111,9 @@ pub mod service {
         );
         tokens.mint(token, Quantity::new(1_000_0000), "".into());
         tokens.setProxies(token, tokens::PROXY_ACCEPT);
-        TokenTable::read_write().put(&Token { token, rule }).unwrap();
+        TokenTable::read_write()
+            .put(&Token { token, rule })
+            .unwrap();
         token
     }
 
@@ -96,7 +123,12 @@ pub mod service {
         only_me();
         let table = AllowedTable::read_write();
         if allowed {
-            table.put(&Allowed { token: token_id, account }).unwrap();
+            table
+                .put(&Allowed {
+                    token: token_id,
+                    account,
+                })
+                .unwrap();
         } else {
             table.erase(&(token_id, account));
         }
@@ -106,12 +138,21 @@ pub mod service {
     /// for any other.
     #[action]
     fn onAccept(token_id: u32, account: AccountNumber) -> bool {
-        check(get_sender() == TOKENS, "only the token service asks an issuer");
+        check(
+            get_sender() == TOKENS,
+            "only the token service asks an issuer",
+        );
         let Some(token) = TokenTable::read().get_index_pk().get(&token_id) else {
             abort_message("ti-approve: not a token of this issuer");
         };
-        let listed = AllowedTable::read().get_index_pk().get(&(token_id, account)).is_some();
-        check(token.rule == 1 || listed, "ti-approve: this account is not on the issuer's list");
+        let listed = AllowedTable::read()
+            .get_index_pk()
+            .get(&(token_id, account))
+            .is_some();
+        check(
+            token.rule == 1 || listed,
+            "ti-approve: this account is not on the issuer's list",
+        );
         false
     }
 }

@@ -79,7 +79,9 @@
 //! until each claims it in an action of its own. `settle` nonetheless
 //! makes every transfer INTO a book before any out of one, so that no
 //! payment could ever wait on funds the same action brings.
-use crate::custody::{book_of, funds_of, BOOK_TERMS, FUNDS_TERMS, STATE_CANCELLED, STATE_FIRM, STATE_PROXIED};
+use crate::custody::{
+    book_of, funds_of, BOOK_TERMS, FUNDS_TERMS, STATE_CANCELLED, STATE_FIRM, STATE_PROXIED,
+};
 use crate::tables::tables::*;
 use exchange_core::claims::{part, written_down_is_due};
 use psibase::services::tokens::{Wrapper as Tokens, FROZEN};
@@ -133,7 +135,13 @@ fn cached(market: u64, token: u32) -> Escrow {
     EscrowTable::read()
         .get_index_pk()
         .get(&(market, token))
-        .unwrap_or(Escrow { market, token, balance: 0, short: 0, state: 0 })
+        .unwrap_or(Escrow {
+            market,
+            token,
+            balance: 0,
+            short: 0,
+            state: 0,
+        })
 }
 
 /// The book's token, from the exchange's row and ONE call of the ledger
@@ -149,7 +157,13 @@ pub fn look(market: u64, token: u32) -> Look {
         let row = Tokens::call().getEscrow(token, book_of(market));
         (row.amount.value, row.orders & FROZEN != 0)
     };
-    let found = Look { owed: e.balance, short: e.short, state: e.state, actual, frozen };
+    let found = Look {
+        owed: e.balance,
+        short: e.short,
+        state: e.state,
+        actual,
+        frozen,
+    };
     PENDING.with(|p| p.borrow_mut().seen.insert((market, token), found));
     found
 }
@@ -180,7 +194,12 @@ pub fn take_to_exit(user: AccountNumber, market: u64, token: u32, n: u64) {
     if n == 0 {
         return;
     }
-    PENDING.with(|p| *p.borrow_mut().owed.entry((user.value, market, token)).or_default() += n as i128);
+    PENDING.with(|p| {
+        *p.borrow_mut()
+            .owed
+            .entry((user.value, market, token))
+            .or_default() += n as i128
+    });
 }
 
 /// The book pays `n` into `user`'s trading balance.
@@ -188,13 +207,21 @@ pub fn give(user: AccountNumber, market: u64, token: u32, n: u64) {
     if n == 0 {
         return;
     }
-    PENDING.with(|p| *p.borrow_mut().owed.entry((user.value, market, token)).or_default() -= n as i128);
+    PENDING.with(|p| {
+        *p.borrow_mut()
+            .owed
+            .entry((user.value, market, token))
+            .or_default() -= n as i128
+    });
 }
 
 /// What the book owes `user` in a token and did not pay when it fell due:
 /// (kept to be paid, written down).
 pub fn owed_to(user: AccountNumber, market: u64, token: u32) -> (u64, u64) {
-    OwedTable::read().get_index_pk().get(&(user, market, token)).map_or((0, 0), |o| (o.amount, o.short))
+    OwedTable::read()
+        .get_index_pk()
+        .get(&(user, market, token))
+        .map_or((0, 0), |o| (o.amount, o.short))
 }
 
 /// What the action moved for each account and token, net: positive into
@@ -209,7 +236,16 @@ fn frozen_for(user: AccountNumber, token: u32) -> bool {
 }
 
 fn pay(user: AccountNumber, market: u64, token: u32, amount: u64) {
-    Tokens::call().transfer(token, book_of(market), funds_of(user), amount.into(), "exchange settlement".into(), vec![], 0, FUNDS_TERMS);
+    Tokens::call().transfer(
+        token,
+        book_of(market),
+        funds_of(user),
+        amount.into(),
+        "exchange settlement".into(),
+        vec![],
+        0,
+        FUNDS_TERMS,
+    );
 }
 
 fn keep(user: AccountNumber, market: u64, token: u32, kept: u64, short: u64) {
@@ -217,7 +253,16 @@ fn keep(user: AccountNumber, market: u64, token: u32, kept: u64, short: u64) {
         return;
     }
     let table = OwedTable::read_write();
-    let mut row = table.get_index_pk().get(&(user, market, token)).unwrap_or(Owed { owner: user, market, token, amount: 0, short: 0 });
+    let mut row = table
+        .get_index_pk()
+        .get(&(user, market, token))
+        .unwrap_or(Owed {
+            owner: user,
+            market,
+            token,
+            amount: 0,
+            short: 0,
+        });
     row.amount = row.amount.checked_add(kept).expect("owed amount");
     row.short = row.short.checked_add(short).expect("owed amount");
     table.put(&row).unwrap();
@@ -262,7 +307,16 @@ pub fn settle() -> (Moved, Held) {
                 // can be paid and nothing of it is worth being owed; the
                 // position closes all the same.
                 if !(exit && seen.cancelled()) {
-                    Tokens::call().transfer(token, funds_of(account), book_of(market), amount.into(), "exchange commitment".into(), vec![], 0, BOOK_TERMS);
+                    Tokens::call().transfer(
+                        token,
+                        funds_of(account),
+                        book_of(market),
+                        amount.into(),
+                        "exchange commitment".into(),
+                        vec![],
+                        0,
+                        BOOK_TERMS,
+                    );
                     moved.push((account, token, net));
                 }
                 change.0 += net;
@@ -271,7 +325,9 @@ pub fn settle() -> (Moved, Held) {
             // (A commitment found the book whole: the first three cannot be.)
             let (now, kept, short) = if seen.cancelled() {
                 (0, 0, amount)
-            } else if seen.frozen || (exit && seen.state & STATE_FIRM == 0 && frozen_for(account, token)) {
+            } else if seen.frozen
+                || (exit && seen.state & STATE_FIRM == 0 && frozen_for(account, token))
+            {
                 (0, amount, 0)
             } else if seen.state & STATE_PROXIED != 0 && movements > 1 {
                 (0, amount, 0)
@@ -311,11 +367,16 @@ pub fn settle() -> (Moved, Held) {
 /// by this payment). Fails where nothing can be paid.
 pub fn collect(user: AccountNumber, market: u64, token: u32) -> (u64, u64) {
     let table = OwedTable::read_write();
-    let mut row = table.get_index_pk().get(&(user, market, token)).unwrap_or_else(|| psibase::abort_message(NOTHING_TO_COLLECT));
+    let mut row = table
+        .get_index_pk()
+        .get(&(user, market, token))
+        .unwrap_or_else(|| psibase::abort_message(NOTHING_TO_COLLECT));
     let seen = look(market, token);
     PENDING.with(|p| p.borrow_mut().seen.clear());
     assert!(
-        !seen.cancelled() && !seen.frozen && (seen.state & STATE_FIRM != 0 || !frozen_for(user, token)),
+        !seen.cancelled()
+            && !seen.frozen
+            && (seen.state & STATE_FIRM != 0 || !frozen_for(user, token)),
         "{}",
         PAUSED
     );

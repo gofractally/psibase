@@ -165,18 +165,38 @@ pub enum Command {
     /// `sub`: `query` posted to `target` on the service's host (`/graphql`
     /// with GraphQL text, `/pql` with a pql request) as `content_type`
     /// (none: the node's default, GraphQL text).
-    Subscribe { sub: u32, service: String, target: String, query: Vec<u8>, content_type: Option<String> },
-    Unsubscribe { sub: u32 },
+    Subscribe {
+        sub: u32,
+        service: String,
+        target: String,
+        query: Vec<u8>,
+        content_type: Option<String>,
+    },
+    Unsubscribe {
+        sub: u32,
+    },
 }
 
 #[derive(Debug)]
 pub enum Event {
     State(Connection),
-    Answer { sub: u32, block: u32, status: u16, body: Vec<u8> },
-    Events { sub: u32, block: u32, bodies: Vec<Vec<u8>> },
+    Answer {
+        sub: u32,
+        block: u32,
+        status: u16,
+        body: Vec<u8>,
+    },
+    Events {
+        sub: u32,
+        block: u32,
+        bodies: Vec<Vec<u8>>,
+    },
     Head(Head),
     /// The subscription is over: what it delivered may no longer be complete.
-    Ended { sub: u32, reason: String },
+    Ended {
+        sub: u32,
+        reason: String,
+    },
 }
 
 struct Wanted {
@@ -193,7 +213,8 @@ fn pack(request: &EventSocketRequest) -> Message {
 
 /// What is sent for a subscription: the query as the node is to make it.
 fn query_request(sub: u32, wanted: &Wanted) -> anyhow::Result<EventSocketRequest> {
-    let service = AccountNumber::from_exact(&wanted.service).map_err(|_| anyhow::anyhow!("not a service"))?;
+    let service =
+        AccountNumber::from_exact(&wanted.service).map_err(|_| anyhow::anyhow!("not a service"))?;
     Ok(EventSocketRequest {
         query: Some(EventQueryRequest {
             sub,
@@ -217,7 +238,11 @@ async fn send_query(socket: &mut Socket, sub: u32, wanted: &mut Wanted) -> anyho
 }
 
 /// Runs the socket until the command channel closes.
-pub async fn run(node: Node, mut commands: mpsc::UnboundedReceiver<Command>, events: mpsc::UnboundedSender<Event>) {
+pub async fn run(
+    node: Node,
+    mut commands: mpsc::UnboundedReceiver<Command>,
+    events: mpsc::UnboundedSender<Event>,
+) {
     let mut wanted: HashMap<u32, Wanted> = HashMap::new();
     let mut failures = 0u32;
     let _ = events.send(Event::State(Connection::Connecting));
@@ -226,7 +251,15 @@ pub async fn run(node: Node, mut commands: mpsc::UnboundedReceiver<Command>, eve
         let (reason, not_live) = match node.connect_events().await {
             Err(error) => (failure(kind::LOST, format!("{error:#}")), false),
             Ok(mut socket) => {
-                let ended = serve(&node, &mut socket, &mut commands, &events, &mut wanted, &mut failures).await;
+                let ended = serve(
+                    &node,
+                    &mut socket,
+                    &mut commands,
+                    &events,
+                    &mut wanted,
+                    &mut failures,
+                )
+                .await;
                 let _ = socket.close(None).await;
                 match ended {
                     Ended::Shutdown => return,
@@ -235,14 +268,24 @@ pub async fn run(node: Node, mut commands: mpsc::UnboundedReceiver<Command>, eve
             }
         };
         for (sub, _) in wanted.drain() {
-            let _ = events.send(Event::Ended { sub, reason: reason.clone() });
+            let _ = events.send(Event::Ended {
+                sub,
+                reason: reason.clone(),
+            });
         }
         failures += 1;
         // A full node is asked again much later, and not by everybody it
         // turned away at the same moment.
-        let pause = if not_live { 30_000 + jitter(30_000) } else { (500u64 << failures.min(5)).min(10_000) };
-        let state =
-            if not_live { Connection::NotLive(reason.clone()) } else { Connection::Reconnecting(reason.clone()) };
+        let pause = if not_live {
+            30_000 + jitter(30_000)
+        } else {
+            (500u64 << failures.min(5)).min(10_000)
+        };
+        let state = if not_live {
+            Connection::NotLive(reason.clone())
+        } else {
+            Connection::Reconnecting(reason.clone())
+        };
         if events.send(Event::State(state)).is_err() {
             return;
         }
@@ -269,7 +312,11 @@ pub async fn run(node: Node, mut commands: mpsc::UnboundedReceiver<Command>, eve
 fn jitter(below: u64) -> u64 {
     use std::hash::{BuildHasher, Hasher};
     let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-    hasher.write_u64(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64));
+    hasher.write_u64(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64),
+    );
     hasher.finish() % below
 }
 
@@ -287,7 +334,12 @@ async fn serve(
     wanted: &mut HashMap<u32, Wanted>,
     failures: &mut u32,
 ) -> Ended {
-    let closed = |error: &dyn std::fmt::Display| Ended::Closed(failure(kind::LOST, format!("the connection dropped: {error}")), false);
+    let closed = |error: &dyn std::fmt::Display| {
+        Ended::Closed(
+            failure(kind::LOST, format!("the connection dropped: {error}")),
+            false,
+        )
+    };
     // Who is asking, then the node's own "a block became the head".
     let hello = EventSocketRequest {
         token: node.token.clone(),
@@ -421,7 +473,15 @@ mod tests {
         data.extend(id);
         data.extend([0u8; 32]);
         let head = head_of(&data).unwrap();
-        assert_eq!(head, Head { block: 300, time: 1_799_999_200, ref_block_suffix: 0xdeadbeef, ref_block_index: (300 & 0x7f) as u8 });
+        assert_eq!(
+            head,
+            Head {
+                block: 300,
+                time: 1_799_999_200,
+                ref_block_suffix: 0xdeadbeef,
+                ref_block_index: (300 & 0x7f) as u8
+            }
+        );
     }
 
     /// The record as the node declares it (services/local/XEvents.hpp):
@@ -440,7 +500,13 @@ mod tests {
 
     #[test]
     fn a_text_query_is_sent_as_it_always_was_and_a_pql_query_to_the_pql_door() {
-        let text = Wanted { service: "forum".into(), target: "/graphql".into(), query: b"{ mine }".to_vec(), content_type: None, sent: false };
+        let text = Wanted {
+            service: "forum".into(),
+            target: "/graphql".into(),
+            query: b"{ mine }".to_vec(),
+            content_type: None,
+            sent: false,
+        };
         let sent = query_request(17, &text).unwrap().query.unwrap();
         let nodes = NodesQueryRequest {
             sub: 17,
@@ -452,15 +518,40 @@ mod tests {
             mask: None,
             kinds: None,
         };
-        assert_eq!(psio::to_pssz(&sent), psio::to_pssz(&nodes), "bytes are packed as the node's string is");
+        assert_eq!(
+            psio::to_pssz(&sent),
+            psio::to_pssz(&nodes),
+            "bytes are packed as the node's string is"
+        );
 
         // A pql request is bytes that are no text: they arrive as they are.
         let body = vec![0xff, 0x00, 0xc3, 0x28, 0x80];
-        let pql = Wanted { service: "forum".into(), target: "/pql".into(), query: body.clone(), content_type: Some("application/octet-stream".into()), sent: false };
+        let pql = Wanted {
+            service: "forum".into(),
+            target: "/pql".into(),
+            query: body.clone(),
+            content_type: Some("application/octet-stream".into()),
+            sent: false,
+        };
         let packed = psio::to_pssz(&query_request(18, &pql).unwrap());
         let read: EventSocketRequest = psio::from_pssz(&packed).unwrap();
         let query = read.query.unwrap();
-        assert_eq!((query.sub, query.target.as_str(), query.content_type.as_deref(), query.body), (18, "/pql", Some("application/octet-stream"), Some(body)));
-        assert!(query_request(19, &Wanted { service: "Not A Service".into(), ..pql }).is_err());
+        assert_eq!(
+            (
+                query.sub,
+                query.target.as_str(),
+                query.content_type.as_deref(),
+                query.body
+            ),
+            (18, "/pql", Some("application/octet-stream"), Some(body))
+        );
+        assert!(query_request(
+            19,
+            &Wanted {
+                service: "Not A Service".into(),
+                ..pql
+            }
+        )
+        .is_err());
     }
 }

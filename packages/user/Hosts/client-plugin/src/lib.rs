@@ -16,7 +16,11 @@ struct Hosts;
 
 /// Only `a-z`, `0-9`, `-`: what an account's name is made of.
 pub fn is_account(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 18 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    !name.is_empty()
+        && name.len() <= 18
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// A domain as the registry keeps one: lower case, labels of letters,
@@ -24,7 +28,15 @@ pub fn is_account(name: &str) -> bool {
 pub fn is_domain(name: &str) -> bool {
     name.len() <= 253
         && name.split('.').count() >= 2
-        && name.split('.').all(|label| !label.is_empty() && label.len() <= 63 && !label.starts_with('-') && !label.ends_with('-') && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
 }
 
 const HOST_FIELDS: &str = "account name pitch props about services countries domains hostKey storagePrice netPrice cpuPrice creditLimit since rating { reviews tenths bars } primary listed producer";
@@ -33,12 +45,16 @@ pub fn host_query(account: &str) -> Result<String> {
     if !is_account(account) {
         return Err(Error::new(format!("{account:?} is not an account name")));
     }
-    Ok(format!("query {{ host(account: \"{account}\") {{ {HOST_FIELDS} }} }}"))
+    Ok(format!(
+        "query {{ host(account: \"{account}\") {{ {HOST_FIELDS} }} }}"
+    ))
 }
 
 pub fn claimants_query(domain: &str) -> Result<String> {
     if !is_domain(domain) {
-        return Err(Error::new(format!("{domain:?} is not a domain a host can register")));
+        return Err(Error::new(format!(
+            "{domain:?} is not a domain a host can register"
+        )));
     }
     Ok(format!("query {{ claimants(domain: \"{domain}\") }}"))
 }
@@ -49,9 +65,17 @@ fn bad(what: &str) -> Error {
 
 fn data(answer: &str) -> Result<Value> {
     let mut value: Value = serde_json::from_str(answer).map_err(|_| bad("not an answer"))?;
-    if let Some(errors) = value.get("errors").and_then(|errors| errors.as_array()).filter(|errors| !errors.is_empty()) {
+    if let Some(errors) = value
+        .get("errors")
+        .and_then(|errors| errors.as_array())
+        .filter(|errors| !errors.is_empty())
+    {
         let text = errors[0]["message"].as_str().unwrap_or("refused");
-        return Err(if text.starts_with("permission denied") { Error::of(kind::NOT_SIGNED_IN, text) } else { bad(text) });
+        return Err(if text.starts_with("permission denied") {
+            Error::of(kind::NOT_SIGNED_IN, text)
+        } else {
+            bad(text)
+        });
     }
     Ok(value["data"].take())
 }
@@ -60,20 +84,38 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
     if text.len() % 2 != 0 || !text.is_ascii() {
         return None;
     }
-    (0..text.len()).step_by(2).map(|at| u8::from_str_radix(&text[at..at + 2], 16).ok()).collect()
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).ok())
+        .collect()
 }
 
 fn text(row: &Value, name: &str) -> Result<String> {
-    row[name].as_str().map(str::to_string).ok_or_else(|| bad(&format!("{name} is missing")))
+    row[name]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| bad(&format!("{name} is missing")))
 }
 
 fn texts(row: &Value, name: &str) -> Result<Vec<String>> {
-    row[name].as_array().ok_or_else(|| bad(&format!("{name} is not a list")))?.iter().map(|v| v.as_str().map(str::to_string).ok_or_else(|| bad(&format!("{name} is not a list of words")))).collect()
+    row[name]
+        .as_array()
+        .ok_or_else(|| bad(&format!("{name} is not a list")))?
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .map(str::to_string)
+                .ok_or_else(|| bad(&format!("{name} is not a list of words")))
+        })
+        .collect()
 }
 
 fn number(row: &Value, name: &str) -> Result<u64> {
     // (A 64-bit number comes as its digits where pssz is written out as JSON: both are read.)
-    row[name].as_u64().or_else(|| row[name].as_str().and_then(|digits| digits.parse().ok())).ok_or_else(|| bad(&format!("{name} is not a number")))
+    row[name]
+        .as_u64()
+        .or_else(|| row[name].as_str().and_then(|digits| digits.parse().ok()))
+        .ok_or_else(|| bad(&format!("{name} is not a number")))
 }
 
 /// The host of an answer to [`host_query`] for `account`. None: it is not
@@ -87,7 +129,9 @@ pub fn read_host(account: &str, answer: &str) -> Result<Option<Host>> {
     if row["account"].as_str() != Some(account) {
         return Err(bad("not the account that was asked about"));
     }
-    let key = unhex(&text(row, "hostKey")?).filter(|key| key.is_empty() || key.len() == 33).ok_or_else(|| bad("a key that is not 33 bytes"))?;
+    let key = unhex(&text(row, "hostKey")?)
+        .filter(|key| key.is_empty() || key.len() == 33)
+        .ok_or_else(|| bad("a key that is not 33 bytes"))?;
     let rating = &row["rating"];
     Ok(Some(Host {
         account: account.to_string(),
@@ -106,10 +150,21 @@ pub fn read_host(account: &str, answer: &str) -> Result<Option<Host>> {
         since: number(row, "since")? as u32,
         reviews: number(rating, "reviews")?,
         tenths: number(rating, "tenths")? as u32,
-        bars: rating["bars"].as_array().ok_or_else(|| bad("bars is not a list"))?.iter().map(|v| v.as_u64().map(|n| n as u32).ok_or_else(|| bad("bars is not a list of numbers"))).collect::<Result<_>>()?,
+        bars: rating["bars"]
+            .as_array()
+            .ok_or_else(|| bad("bars is not a list"))?
+            .iter()
+            .map(|v| {
+                v.as_u64()
+                    .map(|n| n as u32)
+                    .ok_or_else(|| bad("bars is not a list of numbers"))
+            })
+            .collect::<Result<_>>()?,
         primary: number(row, "primary")? as u32,
         listed: number(row, "listed")? as u32,
-        producer: row["producer"].as_bool().ok_or_else(|| bad("producer is missing"))?,
+        producer: row["producer"]
+            .as_bool()
+            .ok_or_else(|| bad("producer is missing"))?,
     }))
 }
 
@@ -146,8 +201,16 @@ pub fn read_cap(account: &str, host: &str, answer: &str) -> Result<api::Cap> {
         }
         Ok(value)
     };
-    let month = |name: &str| -> Result<u32> { u32::try_from(number(row, name)?).map_err(|_| bad("a month that is not one")) };
-    Ok(api::Cap { cap: digits("cap")?, lower: digits("capLower")?, lower_from: month("capLowerFrom")?, month: month("month")?, drawn: digits("drawnThisMonth")? })
+    let month = |name: &str| -> Result<u32> {
+        u32::try_from(number(row, name)?).map_err(|_| bad("a month that is not one"))
+    };
+    Ok(api::Cap {
+        cap: digits("cap")?,
+        lower: digits("capLower")?,
+        lower_from: month("capLowerFrom")?,
+        month: month("month")?,
+        drawn: digits("drawnThisMonth")?,
+    })
 }
 
 fn signed_in() -> Result<String> {
@@ -194,7 +257,11 @@ impl ApiHandler for Hosts {
 
 /// An account's number, as an action takes it.
 fn number_of(name: &str) -> Result<u64> {
-    Some(name).filter(|name| is_account(name)).map(psibase_names::account_number_from_str).filter(|n| *n != 0).ok_or_else(|| Error::new(format!("{name:?} is not an account name")))
+    Some(name)
+        .filter(|name| is_account(name))
+        .map(psibase_names::account_number_from_str)
+        .filter(|n| *n != 0)
+        .ok_or_else(|| Error::new(format!("{name:?} is not an account name")))
 }
 
 /// The packed arguments of the service's actions that name one host.
@@ -204,24 +271,50 @@ pub fn host_action(host: &str) -> Result<Vec<u8>> {
 
 /// The packed arguments of the service's `setCap`.
 pub fn cap_action(host: &str, cap: &str) -> Result<Vec<u8>> {
-    let cap: u64 = Some(cap).filter(|c| !c.is_empty() && c.len() <= 20 && c.bytes().all(|b| b.is_ascii_digit())).and_then(|c| c.parse().ok()).ok_or_else(|| Error::new("the cap is digits"))?;
+    let cap: u64 = Some(cap)
+        .filter(|c| !c.is_empty() && c.len() <= 20 && c.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|c| c.parse().ok())
+        .ok_or_else(|| Error::new("the cap is digits"))?;
     Ok(psio::to_pssz(&(number_of(host)?, cap)))
 }
 
 /// The packed arguments of the service's `claim`.
-pub fn claim_action(account: &str, app: &str, period: u32, amount: &str, statement: &[u8]) -> Result<Vec<u8>> {
-    let amount: u64 = Some(amount).filter(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_digit())).and_then(|a| a.parse().ok()).filter(|a| *a > 0).ok_or_else(|| Error::new("the amount is digits, and more than nothing"))?;
-    let statement: [u8; 32] = statement.try_into().map_err(|_| Error::new("the statement's digest is 32 bytes"))?;
+pub fn claim_action(
+    account: &str,
+    app: &str,
+    period: u32,
+    amount: &str,
+    statement: &[u8],
+) -> Result<Vec<u8>> {
+    let amount: u64 = Some(amount)
+        .filter(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|a| a.parse().ok())
+        .filter(|a| *a > 0)
+        .ok_or_else(|| Error::new("the amount is digits, and more than nothing"))?;
+    let statement: [u8; 32] = statement
+        .try_into()
+        .map_err(|_| Error::new("the statement's digest is 32 bytes"))?;
     if !(1..=12).contains(&(period % 100)) || period < 200_001 {
         return Err(Error::new("the month is year * 100 + month"));
     }
-    Ok(psio::to_pssz(&(number_of(account)?, number_of(app)?, period, amount, statement)))
+    Ok(psio::to_pssz(&(
+        number_of(account)?,
+        number_of(app)?,
+        period,
+        amount,
+        statement,
+    )))
 }
 
 /// THE GATE of what changes anything: the Hosts app's own page, signed in.
 fn own_page() -> Result<()> {
-    if host::origin() != host::service() || !envelope::is_view(&host::sender()) || envelope::app_of(&host::sender()) != host::service() {
-        return Err(Error::new("own page only: this is done by the Hosts app's own page"));
+    if host::origin() != host::service()
+        || !envelope::is_view(&host::sender())
+        || envelope::app_of(&host::sender()) != host::service()
+    {
+        return Err(Error::new(
+            "own page only: this is done by the Hosts app's own page",
+        ));
     }
     signed_in().map(|_| ())
 }
@@ -236,9 +329,15 @@ async fn act(method: &str, data: Vec<u8>) -> Result<String> {
 /// The packed arguments of the service's `setMyHosts`.
 pub fn my_hosts_action(hosts: &[String]) -> Result<Vec<u8>> {
     if hosts.len() > api::MAX_MY_HOSTS {
-        return Err(Error::new(format!("a list is at most {} hosts", api::MAX_MY_HOSTS)));
+        return Err(Error::new(format!(
+            "a list is at most {} hosts",
+            api::MAX_MY_HOSTS
+        )));
     }
-    let numbers = hosts.iter().map(|host| number_of(host)).collect::<Result<Vec<u64>>>()?;
+    let numbers = hosts
+        .iter()
+        .map(|host| number_of(host))
+        .collect::<Result<Vec<u64>>>()?;
     if (1..numbers.len()).any(|i| numbers[..i].contains(&numbers[i])) {
         return Err(Error::new("a host is in the list once"));
     }
@@ -292,9 +391,20 @@ impl DepositsHandler for Hosts {
         }
         act("setNotice", psio::to_pssz(&(seconds,))).await
     }
-    async fn claim(&self, account: String, app: String, period: u32, amount: String, statement: Vec<u8>) -> Result<String> {
+    async fn claim(
+        &self,
+        account: String,
+        app: String,
+        period: u32,
+        amount: String,
+        statement: Vec<u8>,
+    ) -> Result<String> {
         own_page()?;
-        act("claim", claim_action(&account, &app, period, &amount, &statement)?).await
+        act(
+            "claim",
+            claim_action(&account, &app, period, &amount, &statement)?,
+        )
+        .await
     }
 }
 

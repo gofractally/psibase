@@ -210,7 +210,11 @@ where
         .schema
         .get(name)
         .unwrap_or_else(|| panic!("{name} is not in the fixture's schema"));
-    assert_eq!(resolved(&ours, &root), resolved(&fixture.schema, theirs), "{name}: schema");
+    assert_eq!(
+        resolved(&ours, &root),
+        resolved(&fixture.schema, theirs),
+        "{name}: schema"
+    );
     same_bytes::<T>(fixture, name);
 }
 
@@ -269,7 +273,10 @@ where
 {
     for vector in fixture.vectors(name) {
         let value = psio::from_pssz::<T>(&vector.pssz).unwrap();
-        let key = vector.key.as_ref().unwrap_or_else(|| panic!("{name} has no key in the fixture"));
+        let key = vector
+            .key
+            .as_ref()
+            .unwrap_or_else(|| panic!("{name} has no key in the fixture"));
         assert_eq!(hex(&psio::to_key(&value)), hex(key), "{name}: key");
         let back = psio::from_key::<T>(key).unwrap();
         assert_eq!(
@@ -309,7 +316,11 @@ where
 {
     for vector in fixture.vectors(name) {
         let value = psio::from_pssz::<T>(&vector.pssz).unwrap();
-        assert_eq!(serde_json::to_string(&value).unwrap(), vector.ijson, "{name}: serde");
+        assert_eq!(
+            serde_json::to_string(&value).unwrap(),
+            vector.ijson,
+            "{name}: serde"
+        );
         let back = serde_json::from_str::<T>(&vector.ijson).unwrap();
         assert_eq!(
             hex(&psio::to_pssz(&back)),
@@ -508,17 +519,33 @@ fn same_interface<I: Interface>(fixture: &Fixture) {
         .unwrap_or_else(|| panic!("{name} is not an interface of the fixture"));
 
     let names = |interface: &schema_ir::Interface| -> BTreeSet<String> {
-        interface.funcs.iter().map(|func| func.name.clone()).collect()
+        interface
+            .funcs
+            .iter()
+            .map(|func| func.name.clone())
+            .collect()
     };
     assert_eq!(names(ours), names(theirs), "{name}: functions");
-    assert_eq!(ours.funcs.len(), theirs.funcs.len(), "{name}: a function is listed twice");
+    assert_eq!(
+        ours.funcs.len(),
+        theirs.funcs.len(),
+        "{name}: a function is listed twice"
+    );
     for theirs in &theirs.funcs {
-        let ours = ours.funcs.iter().find(|func| func.name == theirs.name).unwrap();
+        let ours = ours
+            .funcs
+            .iter()
+            .find(|func| func.name == theirs.name)
+            .unwrap();
         let at = format!("{name}::{}", theirs.name);
         let param_names = |func: &schema_ir::Func| -> Vec<String> {
             func.params.iter().map(|param| param.name.clone()).collect()
         };
-        assert_eq!(param_names(ours), param_names(theirs), "{at}: parameter names");
+        assert_eq!(
+            param_names(ours),
+            param_names(theirs),
+            "{at}: parameter names"
+        );
         for (ours_param, theirs_param) in ours.params.iter().zip(&theirs.params) {
             assert_eq!(
                 resolved(&ours_schema, &ours_param.r#type),
@@ -526,9 +553,17 @@ fn same_interface<I: Interface>(fixture: &Fixture) {
                 "{at}: type of {}",
                 theirs_param.name
             );
-            assert_eq!(ours_param.attributes, theirs_param.attributes, "{at}: {}", theirs_param.name);
+            assert_eq!(
+                ours_param.attributes, theirs_param.attributes,
+                "{at}: {}",
+                theirs_param.name
+            );
         }
-        assert_eq!(ours.result.is_some(), theirs.result.is_some(), "{at}: has a result");
+        assert_eq!(
+            ours.result.is_some(),
+            theirs.result.is_some(),
+            "{at}: has a result"
+        );
         if let (Some(ours_result), Some(theirs_result)) = (&ours.result, &theirs.result) {
             assert_eq!(
                 resolved(&ours_schema, ours_result),
@@ -566,10 +601,18 @@ where
         psio::validate_pssz::<M>(bytes)
             .unwrap_or_else(|e| panic!("{interface}::{method}: {} is rejected: {e:?}", hex(bytes)));
         let args = psio::from_pssz::<M>(bytes).unwrap();
-        assert_eq!(hex(&psio::to_pssz(&args)), hex(bytes), "{interface}::{method}: arguments");
+        assert_eq!(
+            hex(&psio::to_pssz(&args)),
+            hex(bytes),
+            "{interface}::{method}: arguments"
+        );
         // The record is the tuple of its parameters.
         let tuple = psio::from_pssz::<M::Tuple>(bytes).unwrap();
-        assert_eq!(hex(&psio::to_pssz(&tuple)), hex(bytes), "{interface}::{method}: tuple");
+        assert_eq!(
+            hex(&psio::to_pssz(&tuple)),
+            hex(bytes),
+            "{interface}::{method}: tuple"
+        );
     }
     assert!(found, "{interface}::{} has no call in the fixture", M::NAME);
     checked.insert((interface.to_string(), M::NAME.to_string()));
@@ -627,31 +670,49 @@ fn rust_callers_pack_what_cpp_packs() {
     let alice = account!("alice");
     let producer = Producer {
         name: account!("prod1"),
-        auth: Claim { service: account!("verify-k1"), rawData: bytes.clone() },
+        auth: Claim {
+            service: account!("verify-k1"),
+            rawData: bytes.clone(),
+        },
         finality: None,
     };
 
     let start_boot = transact::Wrapper::pack().startBoot(vec![digest, [0; 32]]);
-    assert_eq!(hex(&start_boot.rawData), hex(&call("transact", "startBoot")));
+    assert_eq!(
+        hex(&start_boot.rawData),
+        hex(&call("transact", "startBoot"))
+    );
     assert_eq!(start_boot.method, MethodNumber::from("startBoot"));
     let new_account = accounts::Wrapper::pack().newAccount(
         alice,
         account!("auth-sig"),
         accounts::NewAccountMode::RequireNew,
     );
-    assert_eq!(hex(&new_account.rawData), hex(&call("accounts", "newAccount")));
+    assert_eq!(
+        hex(&new_account.rawData),
+        hex(&call("accounts", "newAccount"))
+    );
     let set_producers = producers::Wrapper::pack().setProducers(vec![producer.clone()]);
-    assert_eq!(hex(&set_producers.rawData), hex(&call("producers", "setProducers")));
+    assert_eq!(
+        hex(&set_producers.rawData),
+        hex(&call("producers", "setProducers"))
+    );
 
     // An empty argument list is one byte.
     assert_eq!(hex(&call("setcode", "init")), "00");
-    assert_eq!(hex(&psibase::services::setcode::Wrapper::pack().init().rawData), "00");
+    assert_eq!(
+        hex(&psibase::services::setcode::Wrapper::pack().init().rawData),
+        "00"
+    );
 
     // The error callback without a reply is the capped list with the
     // optional absent: 4-byte offsets, not the 1-byte list of `(socket)`.
     assert_eq!(hex(&call("x-proxy", "onError")), "0400000007000000");
     assert_eq!(
-        hex(&psio::to_pssz(&x_proxy::psio_actions::args::onError { socket: 7, reply: None })),
+        hex(&psio::to_pssz(&x_proxy::psio_actions::args::onError {
+            socket: 7,
+            reply: None
+        })),
         "0400000007000000"
     );
 
@@ -665,12 +726,18 @@ fn rust_callers_pack_what_cpp_packs() {
         code: bytes.clone(),
     };
     let genesis = Transaction {
-        tapos: Tapos { expiration, refBlockSuffix: 0, flags: 0, refBlockIndex: 0 },
+        tapos: Tapos {
+            expiration,
+            refBlockSuffix: 0,
+            flags: 0,
+            refBlockIndex: 0,
+        },
         actions: vec![Action {
             sender: AccountNumber::default(),
             service: AccountNumber::default(),
             method: MethodNumber::from("boot"),
             rawData: psio::to_pssz(&GenesisActionData {
+                debug: None,
                 memo: String::new(),
                 services: vec![genesis_service],
             }),
@@ -678,7 +745,12 @@ fn rust_callers_pack_what_cpp_packs() {
         claims: vec![],
     };
     let boot = Transaction {
-        tapos: Tapos { expiration, refBlockSuffix: 0x01020304, flags: 0, refBlockIndex: 7 },
+        tapos: Tapos {
+            expiration,
+            refBlockSuffix: 0x01020304,
+            flags: 0,
+            refBlockIndex: 7,
+        },
         actions: vec![
             transact::Wrapper::pack_from(transact::SERVICE).startBoot(vec![digest]),
             producers::Wrapper::pack_from(producers::SERVICE).setProducers(vec![producer.clone()]),
@@ -698,19 +770,42 @@ fn rust_callers_pack_what_cpp_packs() {
             proofs: vec![],
             subjectiveData: None,
         };
-        assert_eq!(hex(&psio::to_pssz(&signed)), hex(&vector.signed), "{name}: bytes");
-        assert_eq!(hex(&sha256(signed.transaction.bytes())), hex(&vector.id), "{name}: id");
+        assert_eq!(
+            hex(&psio::to_pssz(&signed)),
+            hex(&vector.signed),
+            "{name}: bytes"
+        );
+        assert_eq!(
+            hex(&sha256(signed.transaction.bytes())),
+            hex(&vector.id),
+            "{name}: id"
+        );
         // The node's id function (block_id.rs) is the same hash.
-        assert_eq!(hex(&transaction_id(&signed)), hex(&vector.id), "{name}: transaction_id");
-        assert_eq!(hex(&sha256(&psio::to_pssz(&trx))), hex(&vector.id), "{name}: id");
+        assert_eq!(
+            hex(&transaction_id(&signed)),
+            hex(&vector.id),
+            "{name}: transaction_id"
+        );
+        assert_eq!(
+            hex(&sha256(&psio::to_pssz(&trx))),
+            hex(&vector.id),
+            "{name}: id"
+        );
         assert_eq!(psio::to_ijson(&signed), vector.ijson, "{name}: I-JSON");
         let read = psio::from_ijson::<SignedTransaction>(&vector.ijson).unwrap();
-        assert_eq!(hex(&psio::to_pssz(&read)), hex(&vector.signed), "{name}: I-JSON read");
+        assert_eq!(
+            hex(&psio::to_pssz(&read)),
+            hex(&vector.signed),
+            "{name}: I-JSON read"
+        );
         psio::validate_pssz::<SignedTransaction>(&vector.signed).unwrap();
         checked.insert(name.to_string());
     }
     let in_fixture: BTreeSet<String> = f.transactions.iter().map(|(n, _)| n.clone()).collect();
-    assert_eq!(checked, in_fixture, "every transaction of the fixture is checked");
+    assert_eq!(
+        checked, in_fixture,
+        "every transaction of the fixture is checked"
+    );
 }
 
 #[test]
@@ -733,7 +828,9 @@ fn rust_and_cpp_declare_the_same_services() {
                setOwner, newAccount, getOwner, checkOwner);
     // What a boot packs for services implemented in C++, calls of services
     // implemented in Rust, and the two callbacks with a capped argument list.
-    use psibase::services::{accounts, auth_sig, http_server, nft, packages, producers, sites, tokens, transact};
+    use psibase::services::{
+        accounts, auth_sig, http_server, nft, packages, producers, sites, tokens, transact,
+    };
     arguments!(transact: startBoot);
     arguments!(accounts: newAccount);
     arguments!(auth_sig: newAccount);
@@ -762,7 +859,10 @@ fn view_names<W: psibase::ToServiceSchema>() -> std::collections::BTreeMap<Strin
     let schema = W::schema();
     let mut out = std::collections::BTreeMap::new();
     for (name, function) in &schema.actions {
-        let params = schema.types.resolve(&function.params).expect("a known type");
+        let params = schema
+            .types
+            .resolve(&function.params)
+            .expect("a known type");
         let names = match &params.value {
             T::Object(record) => record.members.iter().map(|m| m.name.clone()).collect(),
             T::Struct(record) => record.members.iter().map(|m| m.name.clone()).collect(),
@@ -789,8 +889,10 @@ fn rust_views_name_parameters_as_the_implementation_does() {
     let json: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
 
-    let mut views: std::collections::BTreeMap<&str, std::collections::BTreeMap<String, Vec<String>>> =
-        Default::default();
+    let mut views: std::collections::BTreeMap<
+        &str,
+        std::collections::BTreeMap<String, Vec<String>>,
+    > = Default::default();
     macro_rules! view {
         ($($account:literal => $module:ident),* $(,)?) => {
             $(views.insert($account, view_names::<$module::Wrapper>());)*
@@ -822,10 +924,14 @@ fn rust_views_name_parameters_as_the_implementation_does() {
                 .iter()
                 .map(|p| p.as_str().unwrap().to_string())
                 .collect();
-            let Some(ours) = view.get(method) else { continue };
+            let Some(ours) = view.get(method) else {
+                continue;
+            };
             compared += 1;
             if *ours != theirs {
-                problems.push(format!("{account}::{method}: view {ours:?}, C++ {theirs:?}"));
+                problems.push(format!(
+                    "{account}::{method}: view {ours:?}, C++ {theirs:?}"
+                ));
             }
         }
         for method in view.keys() {

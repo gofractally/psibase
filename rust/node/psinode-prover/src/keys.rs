@@ -170,7 +170,11 @@ impl PrivateKey {
 
     /// The key with this secret number, big-endian. Fails if it is 0 or not
     /// below the group order.
-    pub fn from_secret(key_type: KeyType, secret: &[u8; 32], compressed: bool) -> Result<Self, Error> {
+    pub fn from_secret(
+        key_type: KeyType,
+        secret: &[u8; 32],
+        compressed: bool,
+    ) -> Result<Self, Error> {
         let bad = |_| Error::InvalidKey("the private key is 0 or not below the group order".into());
         let secret = match key_type {
             KeyType::Secp256k1 => {
@@ -356,17 +360,23 @@ impl PrivateKey {
                     _ => return Err(Error::InvalidKey("malformed public key".into())),
                 }
             } else {
-                return Err(Error::InvalidKey("unexpected element in ECPrivateKey".into()));
+                return Err(Error::InvalidKey(
+                    "unexpected element in ECPrivateKey".into(),
+                ));
             }
         }
         let key_type = match (outer, inner) {
             (Some(a), Some(b)) if a != b => {
-                return Err(Error::InvalidKey("the key names two different curves".into()))
+                return Err(Error::InvalidKey(
+                    "the key names two different curves".into(),
+                ))
             }
             (Some(a), _) => a,
             (None, Some(b)) => b,
             // OpenSSL: "missing parameters"
-            (None, None) => return Err(Error::InvalidKey("the key does not name its curve".into())),
+            (None, None) => {
+                return Err(Error::InvalidKey("the key does not name its curve".into()))
+            }
         };
         // OpenSSL reads the number whatever its length; it writes 32 bytes.
         if secret.is_empty() || secret.len() > 32 {
@@ -402,7 +412,9 @@ impl PrivateKey {
     /// (SEC1, what `openssl ecparam -genkey` writes)
     pub fn from_pem(text: &str) -> Result<Self, Error> {
         // `openssl ecparam -genkey` writes an EC PARAMETERS block first.
-        let start = text.find("-----BEGIN PRIVATE KEY-----").or_else(|| text.find("-----BEGIN EC PRIVATE KEY-----"));
+        let start = text
+            .find("-----BEGIN PRIVATE KEY-----")
+            .or_else(|| text.find("-----BEGIN EC PRIVATE KEY-----"));
         let text = match start {
             Some(pos) => &text[pos..],
             None => text,
@@ -458,13 +470,15 @@ impl PrivateKey {
     pub fn sign_prehashed(&self, digest: &[u8; 32]) -> [u8; 64] {
         let mut signature: [u8; 64] = match &self.secret {
             Secret::K1(key) => {
-                let sig: k256::ecdsa::Signature =
-                    key.sign_prehash(digest).expect("ECDSA signing cannot fail for a 32-byte digest");
+                let sig: k256::ecdsa::Signature = key
+                    .sign_prehash(digest)
+                    .expect("ECDSA signing cannot fail for a 32-byte digest");
                 sig.to_bytes().into()
             }
             Secret::R1(key) => {
-                let sig: p256::ecdsa::Signature =
-                    key.sign_prehash(digest).expect("ECDSA signing cannot fail for a 32-byte digest");
+                let sig: p256::ecdsa::Signature = key
+                    .sign_prehash(digest)
+                    .expect("ECDSA signing cannot fail for a 32-byte digest");
                 sig.to_bytes().into()
             }
         };
@@ -503,7 +517,11 @@ impl std::error::Error for VerifyError {}
 /// **This is not how a node verifies.** A node runs the verify service's
 /// wasm (plan 2.5). This function is for tools and tests, and is how the
 /// tests show that signatures made by the C++ node verify here.
-pub fn verify_prehashed(spki: &[u8], digest: &[u8; 32], signature: &[u8]) -> Result<(), VerifyError> {
+pub fn verify_prehashed(
+    spki: &[u8],
+    digest: &[u8; 32],
+    signature: &[u8],
+) -> Result<(), VerifyError> {
     let key_type = psibase::key_type(spki).ok_or(VerifyError::UnsupportedPublicKey)?;
     let point = psibase::ec_point(spki, key_type).ok_or(VerifyError::UnsupportedPublicKey)?;
     let well_formed = match point.len() {
@@ -513,7 +531,9 @@ pub fn verify_prehashed(spki: &[u8], digest: &[u8; 32], signature: &[u8]) -> Res
     if !well_formed {
         return Err(VerifyError::UnsupportedPublicKey);
     }
-    let signature: &[u8; 64] = signature.try_into().map_err(|_| VerifyError::SignatureInvalid)?;
+    let signature: &[u8; 64] = signature
+        .try_into()
+        .map_err(|_| VerifyError::SignatureInvalid)?;
     if !is_low_s(signature, key_type) {
         return Err(VerifyError::SignatureInvalid);
     }
@@ -587,7 +607,10 @@ mod tests {
             };
             assert_eq!(signature[32..], low[..], "{message}: s");
             assert!(is_low_s(&signature, KeyType::Secp256r1));
-            assert_eq!(verify(&key.public_key_der(), message.as_bytes(), &signature), Ok(()));
+            assert_eq!(
+                verify(&key.public_key_der(), message.as_bytes(), &signature),
+                Ok(())
+            );
         }
     }
 
@@ -603,15 +626,24 @@ mod tests {
             signature[..],
             unhex("934b1ea10a4b3c1757e2b0c017d0b6143ce3c9a7e6a4a49860d7a6ab210ee3d82442ce9d2b916064108014783e923ec36b49743e2ffa1c4496f01a512aafd9e5")[..]
         );
-        assert_eq!(verify(&key.public_key_der(), b"Satoshi Nakamoto", &signature), Ok(()));
+        assert_eq!(
+            verify(&key.public_key_der(), b"Satoshi Nakamoto", &signature),
+            Ok(())
+        );
     }
 
     #[test]
     fn half_orders_are_those_of_verifier_hpp() {
         // verifier.hpp, k1HalfOrder and r1HalfOrder: the largest low s
         for (key_type, half) in [
-            (KeyType::Secp256k1, "7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0"),
-            (KeyType::Secp256r1, "7fffffff800000007fffffffffffffffde737d56d38bcf4279dce5617e3192a8"),
+            (
+                KeyType::Secp256k1,
+                "7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0",
+            ),
+            (
+                KeyType::Secp256r1,
+                "7fffffff800000007fffffffffffffffde737d56d38bcf4279dce5617e3192a8",
+            ),
         ] {
             let mut sig = [0u8; 64];
             sig[32..].copy_from_slice(&unhex(half));
@@ -655,7 +687,10 @@ mod tests {
                 assert_eq!(public_key_from_file_contents(&spki).unwrap(), spki);
                 let signature = key.sign(b"data");
                 assert_eq!(verify(&spki, b"data", &signature), Ok(()));
-                assert_eq!(verify(&spki, b"datb", &signature), Err(VerifyError::SignatureInvalid));
+                assert_eq!(
+                    verify(&spki, b"datb", &signature),
+                    Err(VerifyError::SignatureInvalid)
+                );
                 // The other encoding of the same key verifies the same signature.
                 let other = key.with_compressed(!compressed);
                 assert_eq!(verify(&other.public_key_der(), b"data", &signature), Ok(()));
@@ -671,32 +706,57 @@ mod tests {
         // the high-S twin
         let mut high = signature;
         high[32..].copy_from_slice(&negate(&signature[32..], KeyType::Secp256k1));
-        assert_eq!(verify(&spki, b"x", &high), Err(VerifyError::SignatureInvalid));
+        assert_eq!(
+            verify(&spki, b"x", &high),
+            Err(VerifyError::SignatureInvalid)
+        );
         // lengths
-        assert_eq!(verify(&spki, b"x", &signature[..63]), Err(VerifyError::SignatureInvalid));
-        assert_eq!(verify(&spki, b"x", &[0u8; 64]), Err(VerifyError::SignatureInvalid));
+        assert_eq!(
+            verify(&spki, b"x", &signature[..63]),
+            Err(VerifyError::SignatureInvalid)
+        );
+        assert_eq!(
+            verify(&spki, b"x", &[0u8; 64]),
+            Err(VerifyError::SignatureInvalid)
+        );
         // the hybrid encoding of the point
         let mut hybrid = spki.clone();
         let last = *hybrid.last().unwrap();
         hybrid[23] = 6 | (last & 1);
-        assert_eq!(verify(&hybrid, b"x", &signature), Err(VerifyError::UnsupportedPublicKey));
+        assert_eq!(
+            verify(&hybrid, b"x", &signature),
+            Err(VerifyError::UnsupportedPublicKey)
+        );
         // a point that is not on the curve
         let mut off = spki.clone();
         *off.last_mut().unwrap() ^= 1;
-        assert_eq!(verify(&off, b"x", &signature), Err(VerifyError::UnsupportedPublicKey));
+        assert_eq!(
+            verify(&off, b"x", &signature),
+            Err(VerifyError::UnsupportedPublicKey)
+        );
         // trailing bytes, another curve's key for this curve's signature
         let mut long = spki.clone();
         long.push(0);
-        assert_eq!(verify(&long, b"x", &signature), Err(VerifyError::UnsupportedPublicKey));
+        assert_eq!(
+            verify(&long, b"x", &signature),
+            Err(VerifyError::UnsupportedPublicKey)
+        );
         let r1 = PrivateKey::generate(KeyType::Secp256r1);
-        assert_eq!(verify(&r1.public_key_der(), b"x", &signature), Err(VerifyError::SignatureInvalid));
+        assert_eq!(
+            verify(&r1.public_key_der(), b"x", &signature),
+            Err(VerifyError::SignatureInvalid)
+        );
     }
 
     #[test]
     fn keys_do_not_print() {
         let key = PrivateKey::generate(KeyType::Secp256k1);
         let text = format!("{key:?}");
-        let secret: String = key.secret_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        let secret: String = key
+            .secret_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         assert!(!text.to_lowercase().contains(&secret[..8]));
     }
 }

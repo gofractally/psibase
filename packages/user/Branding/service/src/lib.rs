@@ -3,7 +3,16 @@ mod tables {
     use async_graphql::SimpleObject;
 
     #[table(name = "NetworkNameTable")]
-    #[derive(SimpleObject, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        SimpleObject,
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct NetworkName {
         pub name: String,
     }
@@ -17,7 +26,18 @@ mod tables {
     /// times it has been (the event's serial), when, and under which
     /// producers. What `publishName` is judged by.
     #[table(name = "EmittedTable", index = 1)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Emitted {
         pub serial: u32,
         /// The emitting block's time, seconds since 1970.
@@ -38,7 +58,18 @@ mod tables {
     /// name, in the name event: the document is then fetched from
     /// anywhere and checked against it.
     #[table(name = "ProfileTable", index = 2)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Profile {
         pub id: Vec<u8>,
     }
@@ -61,7 +92,18 @@ mod tables {
 /// event this service emits (emitter `branding`, key [`NAME_KEY`]). What
 /// a relay on another chain stores of a channel to this chain: this
 /// chain's own word for itself.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct NameEvent {
     /// A count of these events on this chain, from 1: a higher one is
     /// later. What orders two of them, whatever blocks they are in.
@@ -94,7 +136,26 @@ pub const LOGO_PATH: &str = "network_logo";
 
 /// Whether these bytes begin as a PNG, a JPEG or a WebP image does.
 pub fn is_image(bytes: &[u8]) -> bool {
-    matches!(bytes, [0x89, b'P', b'N', b'G', ..] | [0xff, 0xd8, 0xff, ..] | [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..])
+    matches!(
+        bytes,
+        [0x89, b'P', b'N', b'G', ..]
+            | [0xff, 0xd8, 0xff, ..]
+            | [
+                b'R',
+                b'I',
+                b'F',
+                b'F',
+                _,
+                _,
+                _,
+                _,
+                b'W',
+                b'E',
+                b'B',
+                b'P',
+                ..
+            ]
+    )
 }
 
 /// The key of the name event: the four bytes `name`.
@@ -169,7 +230,13 @@ mod service {
     /// storage is the transaction's payer's, by the content store's rule.
     fn stored(path: &str, content: Vec<u8>) -> ipfs_core::Cid {
         let id = ipfs_core::Cid::of_chunk(&content);
-        ipfs::Wrapper::call().putChunks(vec![ipfs::ChunkIn { hash: id.digest, data: content }], 0);
+        ipfs::Wrapper::call().putChunks(
+            vec![ipfs::ChunkIn {
+                hash: id.digest,
+                data: content,
+            }],
+            0,
+        );
         ipfs::Wrapper::call().setPath(path.to_string(), id.to_string());
         id
     }
@@ -177,7 +244,11 @@ mod service {
     /// The document as the network's profile: checked, stored, recorded,
     /// and emitted with the name.
     fn profile_is(document: Vec<u8>) {
-        assert_eq!(get_sender(), SERVICE, "Only the 'branding' account is authorized to set network branding");
+        assert_eq!(
+            get_sender(),
+            SERVICE,
+            "Only the 'branding' account is authorized to set network branding"
+        );
         if document.is_empty() || document.len() > crate::MAX_PROFILE {
             abort_message("a network's profile is a document of at most 16 KiB");
         }
@@ -186,12 +257,20 @@ mod service {
         }
         let table = ProfileTable::new();
         let id = ipfs_core::Cid::of_chunk(&document).to_bytes().to_vec();
-        if table.get_index_pk().get(&()).is_some_and(|held| held.id == id) {
+        if table
+            .get_index_pk()
+            .get(&())
+            .is_some_and(|held| held.id == id)
+        {
             return;
         }
         stored(crate::PROFILE_PATH, document);
         table.put(&Profile { id }).unwrap();
-        let name = NetworkNameTable::read().get_index_pk().get(&()).unwrap_or_default().name;
+        let name = NetworkNameTable::read()
+            .get_index_pk()
+            .get(&())
+            .unwrap_or_default()
+            .name;
         emit_name(&name);
     }
 
@@ -227,14 +306,22 @@ mod service {
     #[action]
     #[allow(non_snake_case)]
     fn removeProfile() {
-        assert_eq!(get_sender(), SERVICE, "Only the 'branding' account is authorized to set network branding");
+        assert_eq!(
+            get_sender(),
+            SERVICE,
+            "Only the 'branding' account is authorized to set network branding"
+        );
         let table = ProfileTable::new();
         if table.get_index_pk().get(&()).is_none() {
             return;
         }
         ipfs::Wrapper::call().unpin(crate::PROFILE_PATH.to_string());
         table.erase(&());
-        let name = NetworkNameTable::read().get_index_pk().get(&()).unwrap_or_default().name;
+        let name = NetworkNameTable::read()
+            .get_index_pk()
+            .get(&())
+            .unwrap_or_default()
+            .name;
         emit_name(&name);
     }
 
@@ -247,7 +334,11 @@ mod service {
     #[action]
     #[allow(non_snake_case)]
     fn setLogo(content: Vec<u8>) -> String {
-        assert_eq!(get_sender(), SERVICE, "Only the 'branding' account is authorized to set network branding");
+        assert_eq!(
+            get_sender(),
+            SERVICE,
+            "Only the 'branding' account is authorized to set network branding"
+        );
         if content.is_empty() || content.len() > crate::MAX_LOGO {
             abort_message("a network's logo is at most 32 KiB");
         }
@@ -259,7 +350,9 @@ mod service {
 
     fn status() -> StatusRow {
         let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
-        kv_get::<StatusRow, _>(&native, &status_key()).unwrap().unwrap()
+        kv_get::<StatusRow, _>(&native, &status_key())
+            .unwrap()
+            .unwrap()
     }
 
     /// The hash of the consensus now in force: its producers and their
@@ -277,9 +370,29 @@ mod service {
         let serial = table.get_index_pk().get(&()).map_or(0, |row| row.serial) + 1;
         let status = status();
         let time = status.current.time.floor::<psio::time::Seconds>().ticks();
-        let profile = ProfileTable::read().get_index_pk().get(&()).map(|profile| profile.id).unwrap_or_default();
-        services::merkle::Wrapper::call().emit(0, crate::NAME_KEY.to_vec(), psio::to_pssz(&crate::NameEvent { serial, time, name: name.to_string(), profile }), crate::NAME_DAYS);
-        table.put(&Emitted { serial, time, consensus: consensus_now(&status) }).unwrap();
+        let profile = ProfileTable::read()
+            .get_index_pk()
+            .get(&())
+            .map(|profile| profile.id)
+            .unwrap_or_default();
+        services::merkle::Wrapper::call().emit(
+            0,
+            crate::NAME_KEY.to_vec(),
+            psio::to_pssz(&crate::NameEvent {
+                serial,
+                time,
+                name: name.to_string(),
+                profile,
+            }),
+            crate::NAME_DAYS,
+        );
+        table
+            .put(&Emitted {
+                serial,
+                time,
+                consensus: consensus_now(&status),
+            })
+            .unwrap();
     }
 
     /// EMITS THE NETWORK'S NAME AGAIN as a merkle event, so that another
@@ -303,12 +416,17 @@ mod service {
         if let Some(last) = EmittedTable::read().get_index_pk().get(&()) {
             let now = status.current.time.floor::<psio::time::Seconds>().ticks();
             let old = now >= last.time + crate::REPUBLISH_AFTER;
-            let changed = status.consensus.next.is_none() && consensus_now(&status) != last.consensus;
+            let changed =
+                status.consensus.next.is_none() && consensus_now(&status) != last.consensus;
             if !old && !changed {
                 abort_message("the name was emitted less than seven days ago, and the producers have not changed since");
             }
         }
-        let name = NetworkNameTable::read().get_index_pk().get(&()).unwrap_or_default().name;
+        let name = NetworkNameTable::read()
+            .get_index_pk()
+            .get(&())
+            .unwrap_or_default()
+            .name;
         emit_name(&name);
     }
 
@@ -323,7 +441,11 @@ mod service {
         /// (`bafkrei…`): the document is `ipfs.<this network>/ipfs/<id>`.
         /// Null: it has none.
         async fn network_profile(&self) -> Option<String> {
-            ProfileTable::read().get_index_pk().get(&()).and_then(|profile| ipfs_core::Cid::from_bytes(&profile.id)).map(|id| id.to_string())
+            ProfileTable::read()
+                .get_index_pk()
+                .get(&())
+                .and_then(|profile| ipfs_core::Cid::from_bytes(&profile.id))
+                .map(|id| id.to_string())
         }
 
         async fn network_name(&self) -> String {
@@ -341,7 +463,9 @@ mod service {
         /// from the site's rows.
         async fn logo(&self) -> String {
             let path = "/network_logo";
-            match psibase::services::sites::Wrapper::call().getProps(SERVICE, path.to_string().into()) {
+            match psibase::services::sites::Wrapper::call()
+                .getProps(SERVICE, path.to_string().into())
+            {
                 Some(_) => path.to_string(),
                 None => String::new(),
             }

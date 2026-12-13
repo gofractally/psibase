@@ -324,17 +324,43 @@ async fn walk() -> Result<String> {
     let dropped_b = b.flush().await?;
     // ---- THE SWEEP at a real node: the host's list says when each block was stored, by its own clock. A
     // block stored now and named by no root is listed, and is NOT swept: it is under 24 hours old.
-    let stray = b.store.put(b"stored and not named: a writer between its store and its root move").await?;
+    let stray = b
+        .store
+        .put(b"stored and not named: a writer between its store and its root move")
+        .await?;
     let (kept, host_now) = b.store.kept().await?;
     let listed = kept.iter().find(|block| block.cid == stray);
     check(
-        listed.is_some_and(|block| block.stored_ms > 0 && block.stored_ms <= host_now && host_now - block.stored_ms < 600_000 && !block.held && block.readers == 0 && block.read == wire::read::LIST),
+        listed.is_some_and(|block| {
+            block.stored_ms > 0
+                && block.stored_ms <= host_now
+                && host_now - block.stored_ms < 600_000
+                && !block.held
+                && block.readers == 0
+                && block.read == wire::read::LIST
+        }),
         "the host lists the block with the time it was stored",
     )?;
-    check(kept.iter().all(|block| block.stored_ms > 0 && block.stored_ms <= host_now), "every block has its time")?;
+    check(
+        kept.iter()
+            .all(|block| block.stored_ms > 0 && block.stored_ms <= host_now),
+        "every block has its time",
+    )?;
     let swept = b.sweep(&mut seen_b).await?;
-    check(swept == 0 && b.store.kept().await?.0.iter().any(|block| block.cid == stray), "nothing under 24 hours old is swept")?;
-    said.push(format!("the host lists {} blocks with their times; a sweep dropped none (all under 24 hours old)", kept.len()));
+    check(
+        swept == 0
+            && b.store
+                .kept()
+                .await?
+                .0
+                .iter()
+                .any(|block| block.cid == stray),
+        "nothing under 24 hours old is swept",
+    )?;
+    said.push(format!(
+        "the host lists {} blocks with their times; a sweep dropped none (all under 24 hours old)",
+        kept.len()
+    ));
     let room = b.store.room().await?;
     said.push(format!(
         "superseded blocks dropped on the account's signed orders: {dropped_a} + {dropped_b}; the host now keeps {} bytes for the account in this app",

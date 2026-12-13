@@ -4,11 +4,11 @@ use crate::logic;
 use psibase::services::token_types::{Precision, Quantity};
 use psibase::Memo;
 
+use bindings::exports::host::home::view as home;
 use bindings::exports::tokens::plugin as exports;
 use bindings::host::accounts::api as accounts;
 use bindings::sites::plugin::api as sites;
 use bindings::sites::plugin::types::File;
-use bindings::exports::host::home::view as home;
 use exports::authorized::Guest as Authorized;
 use exports::helpers::Guest as Helpers;
 use exports::issuer::Guest as Issuer;
@@ -26,8 +26,8 @@ use psibase_plugin::host::{client, server};
 use psibase_plugin::{trust::*, *};
 use std::collections::BTreeMap;
 use tokens::{Address, Wrapper as Tokens};
-use tokens_core::view::{TokenInfo, View};
 use tokens_core::ledger::Addr;
+use tokens_core::view::{TokenInfo, View};
 use tokens_core::{flag, kind, proxy, token_flag, State};
 
 use logic::{HOME_PAGE_APP, RESOURCE_APP};
@@ -89,7 +89,10 @@ fn fetch_token(id: u32) -> Result<TokenInfo, Error> {
 
 /// An amount the user typed, in the token's smallest unit.
 fn amount_of(token_id: u32, text: &str) -> Result<u64, Error> {
-    Ok(logic::parse_nonzero(text, fetch_token(token_id)?.precision)?)
+    Ok(logic::parse_nonzero(
+        text,
+        fetch_token(token_id)?.precision,
+    )?)
 }
 
 fn account(name: &str) -> Result<AccountNumber, Error> {
@@ -135,7 +138,11 @@ fn token_info(details: logic::TokenDetails) -> types::TokenInfo {
     types::TokenInfo {
         id: details.id,
         precision: details.precision,
-        label: if details.symbol.is_empty() { details.issuer_name.clone() } else { details.symbol.to_ascii_uppercase() },
+        label: if details.symbol.is_empty() {
+            details.issuer_name.clone()
+        } else {
+            details.symbol.to_ascii_uppercase()
+        },
         symbol: details.symbol,
         name: details.name,
         group: details.group,
@@ -221,7 +228,11 @@ fn wallet(live: &logic::Live) -> types::Wallet {
 }
 
 fn live_view(live: &logic::Live, restart: bool) -> types::LiveView {
-    types::LiveView { state: live.to_bytes(), wallet: wallet(live), restart }
+    types::LiveView {
+        state: live.to_bytes(),
+        wallet: wallet(live),
+        restart,
+    }
 }
 
 /// What the senders of these waiting transfers said: ONE query of the
@@ -251,7 +262,10 @@ impl Live for TokensPlugin {
     #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
     fn query(watch: Vec<u32>) -> Result<String, Error> {
         let watch = logic::watch_list(&watch)?;
-        Ok(logic::snapshot_query(accounts::get_current_user().as_deref(), &watch)?)
+        Ok(logic::snapshot_query(
+            accounts::get_current_user().as_deref(),
+            &watch,
+        )?)
     }
 
     // The query was run over the socket; the memos of the transfers that
@@ -317,10 +331,18 @@ impl home::Guest for TokensPlugin {
         // A view is one account's. If somebody else is signed in now,
         // it is not theirs to continue, and they are told nothing of it.
         if current_account()? != view.me {
-            return Ok(home::Applied { state, notices: Vec::new(), restart: true });
+            return Ok(home::Applied {
+                state,
+                notices: Vec::new(),
+                restart: true,
+            });
         }
         let Some(events) = logic::block_events(&view, block, &events) else {
-            return Ok(home::Applied { state, notices: Vec::new(), restart: false });
+            return Ok(home::Applied {
+                state,
+                notices: Vec::new(),
+                restart: false,
+            });
         };
         let mut places = logic::precisions(&view);
         let consistent = view.apply_block(block, &events);
@@ -328,9 +350,17 @@ impl home::Guest for TokensPlugin {
         places.extend(logic::precisions(&view));
         let notices = logic::notices(view.me, &places, &events)
             .into_iter()
-            .map(|notice| home::Notice { title: notice.title, text: notice.text, link: notice.link })
+            .map(|notice| home::Notice {
+                title: notice.title,
+                text: notice.text,
+                link: notice.link,
+            })
             .collect();
-        Ok(home::Applied { state: view.to_bytes(), notices, restart: !consistent })
+        Ok(home::Applied {
+            state: view.to_bytes(),
+            notices,
+            restart: !consistent,
+        })
     }
 
     #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
@@ -352,8 +382,10 @@ impl home::Guest for TokensPlugin {
 /// sending memo of every waiting transfer that ended on the page.
 fn activity_page(me: &str, query: String) -> Result<types::ActivityPage, Error> {
     let raw = logic::history_from_json(&server::post_graphql_get_json(&query)?)?;
-    let precisions: BTreeMap<u32, u8> =
-        fetch_tokens(&raw.token_ids())?.into_iter().map(|(id, info)| (id, info.precision)).collect();
+    let precisions: BTreeMap<u32, u8> = fetch_tokens(&raw.token_ids())?
+        .into_iter()
+        .map(|(id, info)| (id, info.precision))
+        .collect();
     let mut page = raw.page(me, &precisions)?;
     // A waiting transfer that ended on this page and was sent before
     // it: what its sender said is in the sending event, one query for
@@ -396,12 +428,22 @@ fn activity_page(me: &str, query: String) -> Result<types::ActivityPage, Error> 
 
 /// The transfer `tag` that `creditor` sent and `debitor` has not accepted.
 fn waiting(creditor: AccountNumber, debitor: AccountNumber, tag: &str) -> Result<Address, Error> {
-    Ok(Address { trustee: creditor, beneficiary: debitor, kind: kind::PENDING, tag: logic::pending_tag(tag)? })
+    Ok(Address {
+        trustee: creditor,
+        beneficiary: debitor,
+        kind: kind::PENDING,
+        tag: logic::pending_tag(tag)?,
+    })
 }
 
 /// An address a page named, as the actions take it.
 fn address(named: &types::Address) -> Result<Address, Error> {
-    Ok(Address::of(&logic::address(&named.trustee, &named.beneficiary, named.kind, &named.tag)?))
+    Ok(Address::of(&logic::address(
+        &named.trustee,
+        &named.beneficiary,
+        named.kind,
+        &named.tag,
+    )?))
 }
 
 fn me() -> Result<AccountNumber, Error> {
@@ -432,7 +474,9 @@ fn setting_bit(flag: types::TokenFlag) -> u8 {
 /// Where the signed-in user stands with a token, as the node says now.
 fn acceptance_of(token_id: u32) -> Result<logic::Acceptance, Error> {
     let query = logic::acceptance_query(&current_user()?, token_id)?;
-    Ok(logic::acceptance_from_json(&server::post_graphql_get_json(&query)?)?)
+    Ok(logic::acceptance_from_json(
+        &server::post_graphql_get_json(&query)?,
+    )?)
 }
 
 /// From the user's balance into what `custodian` holds for
@@ -445,7 +489,12 @@ fn deposit_into(
     amount: String,
     memo_text: String,
 ) -> Result<(), Error> {
-    let to = Address { trustee: account(custodian)?, beneficiary, kind, tag: String::new() };
+    let to = Address {
+        trustee: account(custodian)?,
+        beneficiary,
+        kind,
+        tag: String::new(),
+    };
     let amount = amount_of(token_id, &amount)?;
     let memo_text = memo(memo_text)?;
     let user = me()?;
@@ -458,13 +507,33 @@ fn deposit_into(
     // deposit states nothing, and gets whatever the row has.)
     if beneficiary == user && user.to_string() != custodian {
         let query = logic::custody_query(&user.to_string(), token_id, custodian, kind)?;
-        if let Some(terms) = logic::custody_from_json(&server::post_graphql_get_json(&query)?)?.terms {
-            Tokens::add_to_tx().transfer(token_id, Address::own(user), to, units(amount), memo_text, vec![], 0, terms);
+        if let Some(terms) =
+            logic::custody_from_json(&server::post_graphql_get_json(&query)?)?.terms
+        {
+            Tokens::add_to_tx().transfer(
+                token_id,
+                Address::own(user),
+                to,
+                units(amount),
+                memo_text,
+                vec![],
+                0,
+                terms,
+            );
             return Ok(());
         }
     }
     // (Nothing stated: 0.)
-    Tokens::add_to_tx().transfer(token_id, Address::own(user), to, units(amount), memo_text, vec![], 0, 0);
+    Tokens::add_to_tx().transfer(
+        token_id,
+        Address::own(user),
+        to,
+        units(amount),
+        memo_text,
+        vec![],
+        0,
+        0,
+    );
     Ok(())
 }
 
@@ -481,7 +550,16 @@ impl Transfer for TokensPlugin {
         let amount = amount_of(token_id, &amount)?;
         let from = Address::own(me()?);
         let flags = if require_ack { flag::WAIT } else { 0 };
-        Tokens::add_to_tx().transfer(token_id, from, Address::own(to), units(amount), memo_text, vec![], flags, 0);
+        Tokens::add_to_tx().transfer(
+            token_id,
+            from,
+            Address::own(to),
+            units(amount),
+            memo_text,
+            vec![],
+            flags,
+            0,
+        );
         Ok(())
     }
 
@@ -490,11 +568,26 @@ impl Transfer for TokensPlugin {
     // the sender taking it back. Each moves all of it, and each is a
     // transfer of its own with the memo of whoever makes it.
     #[psibase_plugin::authorized(High)]
-    fn accept(token_id: u32, creditor: String, tag: String, amount: String, memo_text: String) -> Result<(), Error> {
+    fn accept(
+        token_id: u32,
+        creditor: String,
+        tag: String,
+        amount: String,
+        memo_text: String,
+    ) -> Result<(), Error> {
         let (me, memo_text) = (me()?, memo(memo_text)?);
         let from = waiting(account(&creditor)?, me, &tag)?;
         let amount = amount_of(token_id, &amount)?;
-        Tokens::add_to_tx().transfer(token_id, from, Address::own(me), units(amount), memo_text, vec![], 0, 0);
+        Tokens::add_to_tx().transfer(
+            token_id,
+            from,
+            Address::own(me),
+            units(amount),
+            memo_text,
+            vec![],
+            0,
+            0,
+        );
         Ok(())
     }
 
@@ -505,7 +598,13 @@ impl Transfer for TokensPlugin {
     // transaction fails with the service's reason, and the payment stays
     // where it waits.
     #[psibase_plugin::authorized(High)]
-    fn accept_first(token_id: u32, creditor: String, tag: String, amount: String, memo_text: String) -> Result<(), Error> {
+    fn accept_first(
+        token_id: u32,
+        creditor: String,
+        tag: String,
+        amount: String,
+        memo_text: String,
+    ) -> Result<(), Error> {
         let (me, memo_text) = (me()?, memo(memo_text)?);
         let from = waiting(account(&creditor)?, me, &tag)?;
         // One query for the token (its decimal places) and whether the
@@ -515,25 +614,64 @@ impl Transfer for TokensPlugin {
         if !standing.accepted {
             Tokens::add_to_tx().accept(token_id);
         }
-        Tokens::add_to_tx().transfer(token_id, from, Address::own(me), units(amount), memo_text, vec![], 0, 0);
+        Tokens::add_to_tx().transfer(
+            token_id,
+            from,
+            Address::own(me),
+            units(amount),
+            memo_text,
+            vec![],
+            0,
+            0,
+        );
         Ok(())
     }
 
     #[psibase_plugin::authorized(High)]
-    fn decline(token_id: u32, creditor: String, tag: String, amount: String, memo_text: String) -> Result<(), Error> {
+    fn decline(
+        token_id: u32,
+        creditor: String,
+        tag: String,
+        amount: String,
+        memo_text: String,
+    ) -> Result<(), Error> {
         let (creditor, memo_text) = (account(&creditor)?, memo(memo_text)?);
         let from = waiting(creditor, me()?, &tag)?;
         let amount = amount_of(token_id, &amount)?;
-        Tokens::add_to_tx().transfer(token_id, from, Address::own(creditor), units(amount), memo_text, vec![], 0, 0);
+        Tokens::add_to_tx().transfer(
+            token_id,
+            from,
+            Address::own(creditor),
+            units(amount),
+            memo_text,
+            vec![],
+            0,
+            0,
+        );
         Ok(())
     }
 
     #[psibase_plugin::authorized(High)]
-    fn cancel(token_id: u32, debitor: String, tag: String, amount: String, memo_text: String) -> Result<(), Error> {
+    fn cancel(
+        token_id: u32,
+        debitor: String,
+        tag: String,
+        amount: String,
+        memo_text: String,
+    ) -> Result<(), Error> {
         let (me, memo_text) = (me()?, memo(memo_text)?);
         let from = waiting(me, account(&debitor)?, &tag)?;
         let amount = amount_of(token_id, &amount)?;
-        Tokens::add_to_tx().transfer(token_id, from, Address::own(me), units(amount), memo_text, vec![], 0, 0);
+        Tokens::add_to_tx().transfer(
+            token_id,
+            from,
+            Address::own(me),
+            units(amount),
+            memo_text,
+            vec![],
+            0,
+            0,
+        );
         Ok(())
     }
 
@@ -567,7 +705,13 @@ impl Transfer for TokensPlugin {
     }
 
     #[psibase_plugin::authorized(High)]
-    fn withdraw(token_id: u32, custodian: String, kind: u8, tag: String, amount: String) -> Result<(), Error> {
+    fn withdraw(
+        token_id: u32,
+        custodian: String,
+        kind: u8,
+        tag: String,
+        amount: String,
+    ) -> Result<(), Error> {
         let me = me()?;
         // The escrow as the wallet listed it: its tag is part of which
         // escrow it is, and empty names the one without.
@@ -575,9 +719,23 @@ impl Transfer for TokensPlugin {
             Some(tag) => logic::tag_text(tag),
             None => return Err(ErrorType::Query("not an escrow's tag".into()).into()),
         };
-        let from = Address { trustee: account(&custodian)?, beneficiary: me, kind, tag };
+        let from = Address {
+            trustee: account(&custodian)?,
+            beneficiary: me,
+            kind,
+            tag,
+        };
         let amount = amount_of(token_id, &amount)?;
-        Tokens::add_to_tx().transfer(token_id, from, Address::own(me), units(amount), no_memo(), vec![], 0, 0);
+        Tokens::add_to_tx().transfer(
+            token_id,
+            from,
+            Address::own(me),
+            units(amount),
+            no_memo(),
+            vec![],
+            0,
+            0,
+        );
         Ok(())
     }
 
@@ -646,12 +804,22 @@ impl Transfer for TokensPlugin {
             kept_at_zero: terms.kept_at_zero,
             all_or_nothing: terms.all_or_nothing,
         });
-        let (addr, bits) = logic::escrow_to_set_aside(&me.to_string(), &beneficiary, kind, &tag, terms.as_ref())?;
+        let (addr, bits) =
+            logic::escrow_to_set_aside(&me.to_string(), &beneficiary, kind, &tag, terms.as_ref())?;
         let memo_text = memo(memo_text)?;
         let amount = amount_of(token_id, &amount)?;
         // The user is the escrow's trustee: where this transfer opens the
         // row it opens on the terms stated.
-        Tokens::add_to_tx().transfer(token_id, Address::own(me), Address::of(&addr), units(amount), memo_text, vec![], 0, bits);
+        Tokens::add_to_tx().transfer(
+            token_id,
+            Address::own(me),
+            Address::of(&addr),
+            units(amount),
+            memo_text,
+            vec![],
+            0,
+            bits,
+        );
         Ok(())
     }
 
@@ -668,10 +836,20 @@ impl Transfer for TokensPlugin {
         memo_text: String,
     ) -> Result<(), Error> {
         let me = me()?;
-        let (addr, _) = logic::escrow_to_set_aside(&me.to_string(), &beneficiary, kind, &tag, None)?;
+        let (addr, _) =
+            logic::escrow_to_set_aside(&me.to_string(), &beneficiary, kind, &tag, None)?;
         let memo_text = memo(memo_text)?;
         let amount = amount_of(token_id, &amount)?;
-        Tokens::add_to_tx().transfer(token_id, Address::of(&addr), Address::own(me), units(amount), memo_text, vec![], 0, 0);
+        Tokens::add_to_tx().transfer(
+            token_id,
+            Address::of(&addr),
+            Address::own(me),
+            units(amount),
+            memo_text,
+            vec![],
+            0,
+            0,
+        );
         Ok(())
     }
 }
@@ -722,9 +900,13 @@ impl Issuer for TokensPlugin {
         logic::check_precision(precision)?;
         let max_issued = logic::parse_amount(&max_issued, precision)?;
         let places = Precision::new(precision).map_err(|_| Error::from(ErrorType::BadPrecision))?;
-        let approves = settings.iter().any(|flag| matches!(flag, types::TokenFlag::ApprovesHolders));
+        let approves = settings
+            .iter()
+            .any(|flag| matches!(flag, types::TokenFlag::ApprovesHolders));
         let may_proxy = may_proxy | if approves { proxy::ACCEPT } else { 0 };
-        let bits = settings.into_iter().fold(0u8, |bits, flag| bits | setting_bit(flag));
+        let bits = settings
+            .into_iter()
+            .fold(0u8, |bits, flag| bits | setting_bit(flag));
         Tokens::add_to_tx().createWith(places, units(max_issued), bits, may_proxy);
         Ok(())
     }
@@ -757,18 +939,33 @@ impl Issuer for TokensPlugin {
         holders: Vec<String>,
         record: bool,
     ) -> Result<(), Error> {
-        let rows = rows.iter().map(address).collect::<Result<Vec<_>, Error>>()?;
+        let rows = rows
+            .iter()
+            .map(address)
+            .collect::<Result<Vec<_>, Error>>()?;
         let offers = offers
             .iter()
-            .map(|(trustee, kind)| Ok(tokens::OfferKey { trustee: account(trustee)?, kind: *kind }))
+            .map(|(trustee, kind)| {
+                Ok(tokens::OfferKey {
+                    trustee: account(trustee)?,
+                    kind: *kind,
+                })
+            })
             .collect::<Result<Vec<_>, Error>>()?;
-        let holders = holders.iter().map(|h| account(h)).collect::<Result<Vec<_>, Error>>()?;
+        let holders = holders
+            .iter()
+            .map(|h| account(h))
+            .collect::<Result<Vec<_>, Error>>()?;
         Tokens::add_to_tx().sweep(token_id, rows, offers, holders, record);
         Ok(())
     }
 
     #[psibase_plugin::authorized(High)]
-    fn set_holder(token_id: u32, holder: String, recorded: types::HolderStanding) -> Result<(), Error> {
+    fn set_holder(
+        token_id: u32,
+        holder: String,
+        recorded: types::HolderStanding,
+    ) -> Result<(), Error> {
         let recorded = match recorded {
             types::HolderStanding::None => logic::Standing::None,
             types::HolderStanding::Approved => logic::Standing::Approved,
@@ -790,12 +987,31 @@ impl Issuer for TokensPlugin {
     // the service lets the token's issuer make by its right. To the retired
     // address (which is the issuer's) it is destroyed, as recall did.
     #[psibase_plugin::authorized(High)]
-    fn take(token_id: u32, from: types::Address, amount: String, memo_text: String, destroy: bool) -> Result<(), Error> {
+    fn take(
+        token_id: u32,
+        from: types::Address,
+        amount: String,
+        memo_text: String,
+        destroy: bool,
+    ) -> Result<(), Error> {
         let (me, memo_text) = (me()?, memo(memo_text)?);
         let from = address(&from)?;
         let amount = amount_of(token_id, &amount)?;
-        let to = if destroy { Addr::retired(me.value) } else { Addr::own(me.value) };
-        Tokens::add_to_tx().transfer(token_id, from, Address::of(&to), units(amount), memo_text, vec![], 0, 0);
+        let to = if destroy {
+            Addr::retired(me.value)
+        } else {
+            Addr::own(me.value)
+        };
+        Tokens::add_to_tx().transfer(
+            token_id,
+            from,
+            Address::of(&to),
+            units(amount),
+            memo_text,
+            vec![],
+            0,
+            0,
+        );
         Ok(())
     }
 
@@ -813,7 +1029,11 @@ impl Issuer for TokensPlugin {
         match flag {
             types::TokenFlag::ApprovesHolders => {
                 let now = acceptance_of(token_id)?.info.proxies;
-                let proxies = if enabled { now | proxy::ACCEPT } else { now & !proxy::ACCEPT };
+                let proxies = if enabled {
+                    now | proxy::ACCEPT
+                } else {
+                    now & !proxy::ACCEPT
+                };
                 Tokens::add_to_tx().setProxies(token_id, proxies);
                 return Ok(());
             }
@@ -844,7 +1064,10 @@ impl Issuer for TokensPlugin {
         // user's copy is removed.
         let file = File {
             path: path.clone(),
-            content_type: tokens_core::ledger::IconType::from_u8(kind).unwrap().mime().to_string(),
+            content_type: tokens_core::ledger::IconType::from_u8(kind)
+                .unwrap()
+                .mime()
+                .to_string(),
             content: image,
         };
         sites::upload(&file, 0)?;
@@ -880,9 +1103,21 @@ impl Queries for TokensPlugin {
             }
             named => {
                 let mut found = None;
-                for reading in [Some(named.clone()), logic::other_reading(&named)].into_iter().flatten() {
-                    let logic::TokenName::Issued { issuer, group, name } = reading else { continue };
-                    let json = server::post_graphql_get_json(&logic::token_by_name_query(&issuer, &group, &name))?;
+                for reading in [Some(named.clone()), logic::other_reading(&named)]
+                    .into_iter()
+                    .flatten()
+                {
+                    let logic::TokenName::Issued {
+                        issuer,
+                        group,
+                        name,
+                    } = reading
+                    else {
+                        continue;
+                    };
+                    let json = server::post_graphql_get_json(&logic::token_by_name_query(
+                        &issuer, &group, &name,
+                    ))?;
                     found = logic::token_by_name_from_json(&json)?;
                     if found.is_some() {
                         break;
@@ -902,7 +1137,11 @@ impl Queries for TokensPlugin {
         let json = server::post_graphql_get_json(&query)?;
         let page = logic::issued_page_from_json(&json)?;
         Ok(types::IssuedTokenList {
-            tokens: page.tokens.iter().map(|(id, info)| token_info(logic::token_details(*id, info))).collect(),
+            tokens: page
+                .tokens
+                .iter()
+                .map(|(id, info)| token_info(logic::token_details(*id, info)))
+                .collect(),
             more: page.more,
         })
     }
@@ -936,31 +1175,53 @@ impl Queries for TokensPlugin {
             holders: page
                 .holders
                 .into_iter()
-                .map(|line| types::HolderRow { account: line.account, amount: line.amount, frozen: line.frozen })
+                .map(|line| types::HolderRow {
+                    account: line.account,
+                    amount: line.amount,
+                    frozen: line.frozen,
+                })
                 .collect(),
             next: page.next,
         })
     }
 
     #[psibase_plugin::authorized(High)]
-    fn token_history(token_id: u32, first: u32, after: String) -> Result<types::ActivityPage, Error> {
+    fn token_history(
+        token_id: u32,
+        first: u32,
+        after: String,
+    ) -> Result<types::ActivityPage, Error> {
         let me = current_user()?;
-        activity_page(&me, logic::token_history_query(&me, token_id, first, &after)?)
+        activity_page(
+            &me,
+            logic::token_history_query(&me, token_id, first, &after)?,
+        )
     }
 
     #[psibase_plugin::authorized(High, whitelist = [HOME_PAGE_APP])]
     fn history(token_id: u32, first: u32, after: String) -> Result<types::ActivityPage, Error> {
         let me = current_user()?;
-        activity_page(&me, logic::history_query(&me, token_id, first, &after, false)?)
+        activity_page(
+            &me,
+            logic::history_query(&me, token_id, first, &after, false)?,
+        )
     }
 
     // One address's history is its two accounts' to read: the wallet's own
     // pages only.
     #[psibase_plugin::authorized(High)]
-    fn address_history(token_id: u32, at: types::Address, first: u32, after: String) -> Result<types::ActivityPage, Error> {
+    fn address_history(
+        token_id: u32,
+        at: types::Address,
+        first: u32,
+        after: String,
+    ) -> Result<types::ActivityPage, Error> {
         let me = current_user()?;
         let addr = logic::address(&at.trustee, &at.beneficiary, at.kind, &at.tag)?;
-        activity_page(&me, logic::address_history_query(&me, token_id, &addr, first, &after)?)
+        activity_page(
+            &me,
+            logic::address_history_query(&me, token_id, &addr, first, &after)?,
+        )
     }
 
     #[psibase_plugin::authorized(High)]
@@ -971,8 +1232,17 @@ impl Queries for TokensPlugin {
         after_held: Option<String>,
     ) -> Result<types::AddressPage, Error> {
         let user = current_user()?;
-        let query = logic::addresses_query(&user, token_id, first, after_mine.as_deref(), after_held.as_deref())?;
-        let (view, block) = logic::address_view_from_json(&server::post_graphql_get_json(&query)?, current_account()?)?;
+        let query = logic::addresses_query(
+            &user,
+            token_id,
+            first,
+            after_mine.as_deref(),
+            after_held.as_deref(),
+        )?;
+        let (view, block) = logic::address_view_from_json(
+            &server::post_graphql_get_json(&query)?,
+            current_account()?,
+        )?;
         let precision = fetch_token(token_id)?.precision;
         let memos = sent_memos(&user, &logic::waiting_in(&view));
         let page = logic::address_page(&view, block, precision, &memos);
@@ -1028,8 +1298,14 @@ impl Queries for TokensPlugin {
     #[psibase_plugin::authorized(High)]
     fn address_at(token_id: u32, at: types::Address) -> Result<types::AddressState, Error> {
         let addr = logic::address(&at.trustee, &at.beneficiary, at.kind, &at.tag)?;
-        let found = logic::address_from_json(&server::post_graphql_get_json(&logic::address_query(token_id, &addr))?)?;
-        Ok(types::AddressState { amount: found.amount, exists: found.exists, frozen: found.frozen })
+        let found = logic::address_from_json(&server::post_graphql_get_json(
+            &logic::address_query(token_id, &addr),
+        )?)?;
+        Ok(types::AddressState {
+            amount: found.amount,
+            exists: found.exists,
+            frozen: found.frozen,
+        })
     }
 }
 
@@ -1075,24 +1351,32 @@ impl Helpers for TokensPlugin {
     fn get_user_balance(token_id: u32) -> Result<Option<types::UserBalance>, Error> {
         let user = current_user()?;
         let json = server::post_graphql_get_json(&logic::balance_query(&user, token_id)?)?;
-        Ok(logic::user_balance_from_json(&json)?.map(|line| types::UserBalance {
-            token_id: line.token_id,
-            balance: line.balance,
-            symbol: line.symbol,
-            precision: line.precision,
-            icon_hash: line.icon_hash,
-        }))
+        Ok(
+            logic::user_balance_from_json(&json)?.map(|line| types::UserBalance {
+                token_id: line.token_id,
+                balance: line.balance,
+                symbol: line.symbol,
+                precision: line.precision,
+                icon_hash: line.icon_hash,
+            }),
+        )
     }
 
     // A token's decimal places are public.
     #[psibase_plugin::authorized(None)]
     fn decimal_to_u64(token_id: u32, amount: String) -> Result<u64, Error> {
-        Ok(logic::parse_amount(&amount, fetch_token(token_id)?.precision)?)
+        Ok(logic::parse_amount(
+            &amount,
+            fetch_token(token_id)?.precision,
+        )?)
     }
 
     #[psibase_plugin::authorized(None)]
     fn u64_to_decimal(token_id: u32, amount: u64) -> Result<String, Error> {
-        Ok(tokens_core::decimal::format(amount, fetch_token(token_id)?.precision))
+        Ok(tokens_core::decimal::format(
+            amount,
+            fetch_token(token_id)?.precision,
+        ))
     }
 }
 
@@ -1103,7 +1387,10 @@ impl Helpers for TokensPlugin {
 // and a payment is counted whatever becomes of its transaction.
 fn standing_store(name: &str) -> Bucket {
     Bucket::new(
-        Database { mode: DbMode::NonTransactional, duration: StorageDuration::Persistent },
+        Database {
+            mode: DbMode::NonTransactional,
+            duration: StorageDuration::Persistent,
+        },
         name,
     )
 }
@@ -1166,7 +1453,11 @@ fn refusal(why: Refusal, precision: u8) -> Error {
     .into()
 }
 
-fn standing_permission(permission: &Permission, info: &TokenInfo, now: u64) -> types::StandingPermission {
+fn standing_permission(
+    permission: &Permission,
+    info: &TokenInfo,
+    now: u64,
+) -> types::StandingPermission {
     let text = |amount| tokens_core::decimal::format(amount, info.precision);
     types::StandingPermission {
         app: permission.app.clone(),
@@ -1195,7 +1486,12 @@ fn standing_permission(permission: &Permission, info: &TokenInfo, now: u64) -> t
 impl Standing for TokensPlugin {
     // Nobody is asked: what the user allowed this app is the check.
     #[psibase_plugin::authorized(None)]
-    fn pay(token_id: u32, amount: String, memo_text: String, expected_user: String) -> Result<(), Error> {
+    fn pay(
+        token_id: u32,
+        amount: String,
+        memo_text: String,
+        expected_user: String,
+    ) -> Result<(), Error> {
         let app = client::get_sender();
         let user = current_user()?;
         if !rules::may_ask(&client::get_active_app(), &app, &user, &expected_user) {
@@ -1209,7 +1505,9 @@ impl Standing for TokensPlugin {
         let info = fetch_token(token_id)?;
         let amount = logic::parse_nonzero(&amount, info.precision)?;
         let now = now();
-        permission.check(amount, now).map_err(|why| refusal(why, info.precision))?;
+        permission
+            .check(amount, now)
+            .map_err(|why| refusal(why, info.precision))?;
         let from = Address::own(account(&user)?);
         let to = Address::own(account(&app)?);
         // Counted before it is sent, and for good.
@@ -1228,7 +1526,11 @@ impl Standing for TokensPlugin {
         let Some(permission) = permission_of(&user, &client::get_sender(), token_id) else {
             return Ok(None);
         };
-        Ok(Some(standing_permission(&permission, &fetch_token(token_id)?, now())))
+        Ok(Some(standing_permission(
+            &permission,
+            &fetch_token(token_id)?,
+            now(),
+        )))
     }
 
     #[psibase_plugin::authorized(None)]
@@ -1239,7 +1541,13 @@ impl Standing for TokensPlugin {
 
     // The wallet's own page saves what the user allowed on it.
     #[psibase_plugin::authorized(Max)]
-    fn allow(app: String, token_id: u32, each: String, total: String, days: u32) -> Result<(), Error> {
+    fn allow(
+        app: String,
+        token_id: u32,
+        each: String,
+        total: String,
+        days: u32,
+    ) -> Result<(), Error> {
         let user = current_user()?;
         // The name as the chain writes it, which is how the app is known
         // when it calls.
@@ -1286,7 +1594,9 @@ impl Standing for TokensPlugin {
         Ok(given
             .iter()
             .filter_map(|permission| {
-                tokens.get(&permission.token_id).map(|info| standing_permission(permission, info, now))
+                tokens
+                    .get(&permission.token_id)
+                    .map(|info| standing_permission(permission, info, now))
             })
             .collect())
     }

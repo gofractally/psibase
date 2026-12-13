@@ -6,8 +6,7 @@ pub const CREDENTIAL_SENDER: AccountNumber = account!("cred-sys");
 #[allow(unused_variables, non_snake_case)]
 pub mod service {
     use crate::{
-        services::transact::ServiceMethod,
-        AccountNumber, Claim, MethodNumber, TimePointSec,
+        services::transact::ServiceMethod, AccountNumber, Claim, MethodNumber, TimePointSec,
     };
 
     #[action]

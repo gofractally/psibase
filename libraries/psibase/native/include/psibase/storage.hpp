@@ -197,6 +197,21 @@ namespace psibase::storage
    // It is the same search from another key and finds the same row; a
    // stretch answers nothing by itself.
    //
+   // A search is the search of a range of keys (psitriStorage.cpp,
+   // seekMerged): it looks at nothing outside [lower, upper), and what it
+   // leaves here is the part of that range it found empty, never more:
+   //  - nothing found: [lower, upper);
+   //  - a row k found from the bottom: [lower, k);
+   //  - a row k found from the top: from the key after k up to upper.
+   //
+   // So an end of a stretch is a row, the end of the tree, or a bound some
+   // search was given, and nothing here takes an end for a row: `to` is not
+   // part of its stretch, and the search that goes on from it looks at it;
+   // `from` is part of it, and the search that goes on below it does not.
+   // Stretches made from different ranges may overlap, which those that end
+   // at rows cannot: one that is made takes in every one it overlaps
+   // (insert), since what is empty in two is empty in both together.
+   //
    // What keeps a stretch true is the owner's to call (the session that
    // holds the tree and its changes; one of these for each tree):
    //  - a removal cannot put a row into a stretch: nothing;
@@ -224,11 +239,20 @@ namespace psibase::storage
 
       // A search is remembered once the merged cursor has turned to the tree
       // this often on its way (about three times for a removed row of the
-      // tree, once for a removal of a row that was never in it), and always
-      // when it started from a stretch. At most `capacity` stretches, the
-      // longest unused going first. (Lowered by tests.)
+      // tree), or has stepped over this many removals (which counts those of
+      // rows that were never in the tree, where the tree may not be turned to
+      // at all), and always when it started from a stretch. At most
+      // `capacity` stretches, the longest unused going first. (Lowered by
+      // tests.)
       std::uint32_t remember_after = 32;
       std::uint32_t capacity       = 16;
+      // A search stepped over `removals` of the changes; and how many the
+      // searches given this have stepped over in all since it was made: what
+      // remembering is there to keep small. Not undone by clear() or
+      // rollback(): it is a count of work done. Nothing reads it but tests
+      // and measurements.
+      void          stepped(std::uint32_t removals) noexcept { steppedOver += removals; }
+      std::uint64_t stepped_in_all() const noexcept { return steppedOver; }
       // No end of a stretch is longer than this: the longest key a tree
       // takes (the engine's limit), and the key after it. A stretch keeps its
       // ends until the session ends, and the key a search is asked from has
@@ -239,15 +263,34 @@ namespace psibase::storage
       // For the searches (read_session). A forward search from `key`: true
       // if it is to start from another key, which `key` then is, or, with
       // `nothing`, if there is no row at or after it at all.
+      //
+      // The key it is to start from is the end of a stretch, which is not
+      // part of the stretch and need not be a row: the search starts AT it.
+      // It may be at or past the upper bound of the search, which then has
+      // nothing to find (the caller's test).
       bool forward(std::string& key, bool& nothing);
-      // It found `found` (null: nothing) having been asked for `asked`.
-      void forward_found(std::string_view asked, const std::string_view* found);
+      // A forward search of [asked, upper) (an empty `upper`: to the end of
+      // the tree) found `found` (null: nothing). No row from `asked` up to
+      // the row found; or, with nothing found, up to `upper` and no further.
+      void forward_found(std::string_view        asked,
+                         std::string_view        upper,
+                         const std::string_view* found);
       // A search for the last row before `bound` (`bounded` false: the last
-      // row of all): true if it is to go on below another bound.
+      // row of all): true if it is to go on below another bound, which
+      // `bound` then is (and `bounded` true).
+      //
+      // The bound it is to go on below is the start of a stretch, which is
+      // part of the stretch: the search is for keys before it. It may be at
+      // or before the lower bound of the search (or the empty key), which
+      // then has nothing to find (the caller's test).
       bool backward(std::string& bound, bool& bounded);
-      // It found `found` (null: nothing) having been asked for `asked` (null:
-      // the last row of all).
-      void backward_found(const std::string_view* asked, const std::string_view* found);
+      // A search from the top of [lower, asked) (`asked` null: to the end of
+      // the tree) found `found` (null: nothing). No row after the row found
+      // up to `asked`; or, with nothing found, from `lower` on and no further
+      // down.
+      void backward_found(const std::string_view* asked,
+                          std::string_view        lower,
+                          const std::string_view* found);
 
      private:
       // No row in [from, to), or at and after `from` when there is no `to`
@@ -261,7 +304,8 @@ namespace psibase::storage
       };
       // In key order and apart from each other
       std::vector<stretch> stretches;
-      std::uint64_t        clock = 0;
+      std::uint64_t        clock       = 0;
+      std::uint64_t        steppedOver = 0;
 
       void insert(stretch&&);
    };
@@ -280,13 +324,25 @@ namespace psibase::storage
                                            std::vector<char>*        value,
                                            std::vector<shared_root>* roots = nullptr);
       std::optional<std::vector<char>> get(const shared_root&, std::span<const char>);
+      // The ordered reads. Each is the search of a range of keys from one of
+      // its ends, and looks at nothing outside the range:
+      //  - get_greater_equal(key, match): the first key >= key that agrees
+      //    with key on its first `match` bytes (0: the first key >= key),
+      //    which is the first key from `key` up to the end of that prefix;
+      //  - get_less_than(key, match): the last key < key that agrees with key
+      //    on its first `match` bytes (0: the last key < key), the last key
+      //    from that prefix up to `key`;
+      //  - get_max(prefix): the last key that starts with `prefix`.
+      // A `match` longer than the key finds nothing.
       bool                             get_greater_equal(const shared_root&,
                                                          std::span<const char>,
+                                                         std::size_t match,
                                                          std::vector<char>*,
                                                          std::vector<char>*,
                                                          std::vector<shared_root>* = nullptr);
       bool                             get_less_than(const shared_root&,
                                                      std::span<const char>,
+                                                     std::size_t match,
                                                      std::vector<char>*,
                                                      std::vector<char>*,
                                                      std::vector<shared_root>* = nullptr);
@@ -302,12 +358,14 @@ namespace psibase::storage
       bool get_greater_equal(const shared_root&,
                              const delta&,
                              std::span<const char>,
+                             std::size_t match,
                              std::vector<char>*,
                              std::vector<char>*,
                              walked* = nullptr);
       bool get_less_than(const shared_root&,
                          const delta&,
                          std::span<const char>,
+                         std::size_t match,
                          std::vector<char>*,
                          std::vector<char>*,
                          walked* = nullptr);

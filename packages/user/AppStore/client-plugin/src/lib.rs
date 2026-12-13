@@ -11,7 +11,9 @@ pub use appstore_client_api as api;
 use api::{events, ApiHandler, AppPage, Card, Rating, Review, WorksWith};
 use appstore::Wrapper as Service;
 use psibase::ServiceWrapper;
-use psibase_client_plugin::{apps, envelope, host, kind, Connection, Edge, Error, Notify, Page, PageInfo, Result};
+use psibase_client_plugin::{
+    apps, envelope, host, kind, Connection, Edge, Error, Notify, Page, PageInfo, Result,
+};
 use serde::Deserialize;
 
 struct Store;
@@ -27,14 +29,20 @@ fn own_view_only() -> Result<()> {
 /// An account's name as a caller gave it, or a refusal: nothing else is
 /// ever put into a query's text.
 pub fn account(text: &str) -> Result<String> {
-    psibase::AccountNumber::from_exact(text).map(|a| a.to_string()).map_err(|_| Error::new("that is not an account"))
+    psibase::AccountNumber::from_exact(text)
+        .map(|a| a.to_string())
+        .map_err(|_| Error::new("that is not an account"))
 }
 
 /// A word of a query's text: letters, digits and spaces only, so that
 /// nothing a caller sends can end the text and begin another.
 pub fn word(text: &str, most: usize) -> Result<String> {
     let text = text.trim();
-    if text.len() > most || text.chars().any(|c| c == '"' || c == '\\' || c.is_control()) {
+    if text.len() > most
+        || text
+            .chars()
+            .any(|c| c == '"' || c == '\\' || c.is_control())
+    {
         return Err(Error::new("that cannot be searched for"));
     }
     Ok(text.to_string())
@@ -77,7 +85,13 @@ struct ReviewJson {
 }
 
 fn review(r: ReviewJson) -> Review {
-    Review { account: r.account, name: r.name, stars: r.stars, time: r.time, text: r.text }
+    Review {
+        account: r.account,
+        name: r.name,
+        stars: r.stars,
+        time: r.time,
+        text: r.text,
+    }
 }
 
 /// The text of the query for a page of an app's reviews.
@@ -91,13 +105,22 @@ pub fn reviews_query(app: &str, page: &Page) -> Result<String> {
     if let Some(after) = page.after.as_deref().filter(|c| !c.is_empty()) {
         arguments.push_str(&format!(", after: \"{}\"", account(after)?));
     }
-    Ok(format!("query {{ reviews({arguments}) {{ reviews {{ {REVIEW} }} hasNextPage endCursor }} }}"))
+    Ok(format!(
+        "query {{ reviews({arguments}) {{ reviews {{ {REVIEW} }} hasNextPage endCursor }} }}"
+    ))
 }
 
 /// What a person is told when the store refuses a review, in plain
 /// words: the store's own sentence where it said one of them.
 pub fn refusal(error: &str) -> Option<&'static str> {
-    [appstore::ADD_TO_REVIEW, appstore::NO_REVIEW, "A rating is 1 to 5 stars", "A review is at most 1,000 characters"].into_iter().find(|said| error.contains(said))
+    [
+        appstore::ADD_TO_REVIEW,
+        appstore::NO_REVIEW,
+        "A rating is 1 to 5 stars",
+        "A review is at most 1,000 characters",
+    ]
+    .into_iter()
+    .find(|said| error.contains(said))
 }
 
 #[derive(Deserialize)]
@@ -122,8 +145,16 @@ struct CardJson {
 fn card(c: CardJson) -> Card {
     Card {
         // (`v`: the listed folder's id, so a new listing is a new address.)
-        icon: if c.icon { format!("/listing/{}/icon?v={}", c.account, c.version) } else { String::new() },
-        banner: if c.banner { format!("/listing/{}/banner?v={}", c.account, c.version) } else { String::new() },
+        icon: if c.icon {
+            format!("/listing/{}/icon?v={}", c.account, c.version)
+        } else {
+            String::new()
+        },
+        banner: if c.banner {
+            format!("/listing/{}/banner?v={}", c.account, c.version)
+        } else {
+            String::new()
+        },
         account: c.account,
         name: c.name,
         line: c.line,
@@ -146,10 +177,14 @@ struct Answer<T> {
 
 async fn ask<T: for<'a> Deserialize<'a>>(query: String) -> Result<T> {
     let text = host::query(query).await?;
-    let answer: Answer<T> = serde_json::from_str(&text).map_err(|_| Error::new("the app store's answer could not be read"))?;
+    let answer: Answer<T> = serde_json::from_str(&text)
+        .map_err(|_| Error::new("the app store's answer could not be read"))?;
     match answer.data {
         Some(data) => Ok(data),
-        None => Err(Error::new(format!("the app store refused: {}", answer.errors.unwrap_or_default()))),
+        None => Err(Error::new(format!(
+            "the app store refused: {}",
+            answer.errors.unwrap_or_default()
+        ))),
     }
 }
 
@@ -203,12 +238,23 @@ impl ApiHandler for Store {
             apps: Apps,
         }
         let data: Data = ask(apps_query(&category, &search, &page)?).await?;
-        let edges: Vec<Edge<Card>> = data.apps.edges.into_iter().map(|edge| Edge { cursor: edge.cursor, node: card(edge.node) }).collect();
+        let edges: Vec<Edge<Card>> = data
+            .apps
+            .edges
+            .into_iter()
+            .map(|edge| Edge {
+                cursor: edge.cursor,
+                node: card(edge.node),
+            })
+            .collect();
         Ok(Connection {
             page_info: PageInfo {
                 has_next_page: data.apps.has_next_page,
                 has_previous_page: false,
-                start_cursor: edges.first().map(|edge| edge.cursor.clone()).unwrap_or_default(),
+                start_cursor: edges
+                    .first()
+                    .map(|edge| edge.cursor.clone())
+                    .unwrap_or_default(),
                 end_cursor: data.apps.end_cursor,
             },
             edges,
@@ -270,13 +316,23 @@ impl ApiHandler for Store {
             "query {{ app(account: \"{account}\") {{ card {{ {CARD} }} developerName control {{ kind owner service }} about shots worksWith {{ account name reason }} source terms mine rating {{ reviews average bars }} myReview {{ {REVIEW} }} }} }}"
         ))
         .await?;
-        let Some(page) = data.app else { return Ok(None) };
+        let Some(page) = data.app else {
+            return Ok(None);
+        };
         let version = page.card.version.clone();
         Ok(Some(AppPage {
             developer_name: page.developer_name,
-            control_says: control_says(&page.control.kind, page.control.owner.as_deref().unwrap_or(""), &page.control.service),
+            control_says: control_says(
+                &page.control.kind,
+                page.control.owner.as_deref().unwrap_or(""),
+                &page.control.service,
+            ),
             about: page.about,
-            shots: page.shots.iter().map(|n| format!("/listing/{account}/shot/{n}?v={version}")).collect(),
+            shots: page
+                .shots
+                .iter()
+                .map(|n| format!("/listing/{account}/shot/{n}?v={version}"))
+                .collect(),
             works_with: page
                 .works_with
                 .into_iter()
@@ -294,7 +350,11 @@ impl ApiHandler for Store {
             source: page.source,
             terms: page.terms,
             mine: page.mine,
-            rating: Rating { reviews: page.rating.reviews, average: page.rating.average, bars: page.rating.bars },
+            rating: Rating {
+                reviews: page.rating.reviews,
+                average: page.rating.average,
+                bars: page.rating.bars,
+            },
             my_review: page.my_review.map(review),
             card: card(page.card),
         }))
@@ -338,12 +398,23 @@ impl ApiHandler for Store {
             reviews: Reviews,
         }
         let data: Data = ask(reviews_query(&account, &page)?).await?;
-        let edges: Vec<Edge<Review>> = data.reviews.reviews.into_iter().map(|r| Edge { cursor: r.account.clone(), node: review(r) }).collect();
+        let edges: Vec<Edge<Review>> = data
+            .reviews
+            .reviews
+            .into_iter()
+            .map(|r| Edge {
+                cursor: r.account.clone(),
+                node: review(r),
+            })
+            .collect();
         Ok(Connection {
             page_info: PageInfo {
                 has_next_page: data.reviews.has_next_page,
                 has_previous_page: false,
-                start_cursor: edges.first().map(|edge| edge.cursor.clone()).unwrap_or_default(),
+                start_cursor: edges
+                    .first()
+                    .map(|edge| edge.cursor.clone())
+                    .unwrap_or_default(),
                 end_cursor: data.reviews.end_cursor,
             },
             edges,
@@ -355,7 +426,9 @@ impl ApiHandler for Store {
         own_view_only()?;
         // Refused here, in the store's own words, before anything is signed.
         let text = appstore::review_text_typed(&text);
-        appstore::stars_ok(stars).and_then(|_| appstore::review_text_ok(&text)).map_err(Error::new)?;
+        appstore::stars_ok(stars)
+            .and_then(|_| appstore::review_text_ok(&text))
+            .map_err(Error::new)?;
         let (name, number) = signed_in_for(&account)?;
         let action = Service::pack().review(number, stars, text);
         send(action.method.to_string(), action.rawData.to_vec(), &name).await?;
@@ -377,7 +450,8 @@ fn signed_in_for(app: &str) -> Result<(String, psibase::AccountNumber)> {
         return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
     }
     let name = account(app)?;
-    let number = psibase::AccountNumber::from_exact(&name).map_err(|_| Error::new("that is not an account"))?;
+    let number = psibase::AccountNumber::from_exact(&name)
+        .map_err(|_| Error::new("that is not an account"))?;
     Ok((name, number))
 }
 
@@ -402,13 +476,22 @@ async fn change(app: &str, add: bool) -> Result<String> {
         return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
     }
     let name = account(app)?;
-    let number = psibase::AccountNumber::from_exact(&name).map_err(|_| Error::new("that is not an account"))?;
-    let action = if add { Service::pack().add(number) } else { Service::pack().remove(number) };
+    let number = psibase::AccountNumber::from_exact(&name)
+        .map_err(|_| Error::new("that is not an account"))?;
+    let action = if add {
+        Service::pack().add(number)
+    } else {
+        Service::pack().remove(number)
+    };
     let mut transaction = host::transaction();
     transaction.add(action.method.to_string(), action.rawData.to_vec());
     transaction.submit().await?;
     events::api::Proxy(Notify::views()).changed(name);
-    Ok(if add { "Added to your dock".to_string() } else { "Removed from your dock".to_string() })
+    Ok(if add {
+        "Added to your dock".to_string()
+    } else {
+        "Removed from your dock".to_string()
+    })
 }
 
 psibase_client_plugin::export! {
@@ -425,27 +508,48 @@ mod tests {
 
     #[test]
     fn nothing_a_caller_sends_can_end_the_query_text() {
-        assert!(apps_query("games", "to", &Page::first(24)).unwrap().contains("first: 24, category: \"games\", search: \"to\""));
-        assert!(apps_query("", "", &Page::first(24)).unwrap().contains("apps(first: 24)"));
+        assert!(apps_query("games", "to", &Page::first(24))
+            .unwrap()
+            .contains("first: 24, category: \"games\", search: \"to\""));
+        assert!(apps_query("", "", &Page::first(24))
+            .unwrap()
+            .contains("apps(first: 24)"));
         assert!(apps_query("", "a\") { x } #", &Page::first(24)).is_err());
         assert!(apps_query("ga\\mes", "", &Page::first(24)).is_err());
         assert!(apps_query("", "", &Page::after(24, "todo\") {")).is_err());
-        assert!(apps_query("", "", &Page::after(24, "todo")).unwrap().contains("after: \"todo\""));
+        assert!(apps_query("", "", &Page::after(24, "todo"))
+            .unwrap()
+            .contains("after: \"todo\""));
         assert!(account("To Do").is_err());
         assert_eq!(account("todo").unwrap(), "todo");
     }
 
     #[test]
     fn a_review_is_asked_for_and_refused_in_plain_words() {
-        assert!(reviews_query("todo", &Page::first(20)).unwrap().contains("reviews(app: \"todo\", first: 20)"));
-        assert!(reviews_query("todo", &Page::first(500)).unwrap().contains("first: 20)"));
-        assert!(reviews_query("todo", &Page::after(20, "alice")).unwrap().contains("after: \"alice\""));
+        assert!(reviews_query("todo", &Page::first(20))
+            .unwrap()
+            .contains("reviews(app: \"todo\", first: 20)"));
+        assert!(reviews_query("todo", &Page::first(500))
+            .unwrap()
+            .contains("first: 20)"));
+        assert!(reviews_query("todo", &Page::after(20, "alice"))
+            .unwrap()
+            .contains("after: \"alice\""));
         assert!(reviews_query("todo\") {", &Page::first(20)).is_err());
         assert!(reviews_query("todo", &Page::after(20, "a\") {")).is_err());
-        assert_eq!((average_says(46), average_says(50), average_says(0)), ("4.6".to_string(), "5.0".to_string(), String::new()));
-        // The store's own sentence is what the person reads, whatever is wrapped around it.
-        assert_eq!(refusal("service 'appstore' aborted with message: Add this app to review it"), Some("Add this app to review it"));
-        assert_eq!(refusal("…: You have not reviewed this app"), Some("You have not reviewed this app"));
+        assert_eq!(
+            (average_says(46), average_says(50), average_says(0)),
+            ("4.6".to_string(), "5.0".to_string(), String::new())
+        );
+        // The store's own sentence is what the person reads: the chain's refusal is that sentence alone.
+        assert_eq!(
+            refusal("Add this app to review it"),
+            Some("Add this app to review it")
+        );
+        assert_eq!(
+            refusal("…: You have not reviewed this app"),
+            Some("You have not reviewed this app")
+        );
         assert_eq!(refusal("out of fuel"), None);
     }
 
@@ -453,12 +557,21 @@ mod tests {
     fn how_an_app_is_controlled_is_said_calmly() {
         assert!(control_says("", "", "auth-sig").starts_with("One key controls"));
         assert!(control_says("robot", "", "auth-none").starts_with("No key controls"));
-        assert_eq!(control_says("lock", "", "auth-sig"), "More than one key controls this app's account.");
-        assert_eq!(control_says("other", "root", "auth-delegate"), "The account @root controls this app's account and can change the app.");
+        assert_eq!(
+            control_says("lock", "", "auth-sig"),
+            "More than one key controls this app's account."
+        );
+        assert_eq!(
+            control_says("other", "root", "auth-delegate"),
+            "The account @root controls this app's account and can change the app."
+        );
         assert!(control_says("other", "", "auth-any").contains("auth-any"));
         for kind in ["", "robot", "lock", "other"] {
             let says = control_says(kind, "", "x").to_lowercase();
-            assert!(!says.contains("warning") && !says.contains("danger") && !says.contains('!'), "{says}");
+            assert!(
+                !says.contains("warning") && !says.contains("danger") && !says.contains('!'),
+                "{says}"
+            );
         }
     }
 }

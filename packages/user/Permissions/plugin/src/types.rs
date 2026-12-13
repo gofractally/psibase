@@ -1,7 +1,6 @@
 use crate::bindings::exports::permissions::plugin::admin::{Descriptions, PromptContext};
 use crate::bindings::exports::permissions::plugin::api::TrustLevel;
 
-
 // Persisted permission bytes and WIT discriminants have always used this order.
 // A generator/schema change must fail compilation rather than reinterpret it.
 const _: () = {

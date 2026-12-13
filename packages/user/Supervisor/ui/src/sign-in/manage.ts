@@ -71,7 +71,7 @@ export const runManageStep = async (ctx: PageContext) => {
         headers: { Authorization: `Bearer ${net.token}` },
     })
         .then((r) => r.json())
-        .then((s: { sponsor?: string | null }) => s.sponsor ?? undefined)
+        .then((s: { inviter?: string | null }) => s.inviter ?? undefined)
         .catch(() => undefined);
 
     const partnerName = (partner?: string) =>

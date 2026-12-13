@@ -8,7 +8,11 @@ fn two() -> (World, Peer, Peer, String) {
     let (alice, bob) = (world.member("alice"), world.member("bob"));
     // Each has opened the conversation: neither is a stranger to the other.
     let conv = alice.open_dm("bob");
-    assert_eq!(bob.open_dm("alice"), conv, "both sides derive the same conversation");
+    assert_eq!(
+        bob.open_dm("alice"),
+        conv,
+        "both sides derive the same conversation"
+    );
     (world, alice, bob, conv)
 }
 
@@ -20,22 +24,43 @@ fn a_text_arrives_is_acked_in_one_transaction_and_the_receipts_move_the_senders_
     // Stored at once, while its transaction is on its way.
     let call = alice.send_held(&conv, "hello bob");
     let line = &alice.lines(&conv)[0];
-    assert_eq!((line.text.as_str(), line.state.as_str(), line.mine), ("hello bob", "sending", true));
+    assert_eq!(
+        (line.text.as_str(), line.state.as_str(), line.mine),
+        ("hello bob", "sending", true)
+    );
     let id = alice.release(call).unwrap();
     assert_eq!(id, line.id);
     assert_eq!(id.len(), 32, "an id is 16 bytes in hex");
     assert_eq!(alice.line(&conv, &id).state, "sent");
-    assert_eq!(alice.transactions() - before.0, 1, "a message sent is one transaction");
+    assert_eq!(
+        alice.transactions() - before.0,
+        1,
+        "a message sent is one transaction"
+    );
     assert_eq!(world.chain(|chain| chain.inbox("bob").len()), 1);
 
     // Bob's device hears of it, shows it, and its page acknowledges it and says "delivered" in ONE transaction.
     world.settle(&[&bob]);
     let got = &bob.lines(&conv)[0];
-    assert_eq!((got.text.as_str(), got.from.as_str(), got.mine, got.id.as_str()), ("hello bob", "alice", false, id.as_str()));
+    assert_eq!(
+        (
+            got.text.as_str(),
+            got.from.as_str(),
+            got.mine,
+            got.id.as_str()
+        ),
+        ("hello bob", "alice", false, id.as_str())
+    );
     let line = bob.conv(&conv).unwrap();
-    assert_eq!((line.unread, line.last_text.as_str(), line.request), (1, "hello bob", false));
+    assert_eq!(
+        (line.unread, line.last_text.as_str(), line.request),
+        (1, "hello bob", false)
+    );
     assert_eq!(bob.applied()[before.1..], [vec!["ack", "send"]]);
-    assert!(world.chain(|chain| chain.inbox("bob").is_empty()), "the mail is gone from the chain");
+    assert!(
+        world.chain(|chain| chain.inbox("bob").is_empty()),
+        "the mail is gone from the chain"
+    );
     assert!(bob.heard("sync_wanted") > 0 && bob.heard("changed") > 0);
 
     // Alice's device hears the receipt, and acknowledges that mail: one more of hers.
@@ -46,12 +71,23 @@ fn a_text_arrives_is_acked_in_one_transaction_and_the_receipts_move_the_senders_
     // Bob reads: one transaction; no receipt answers a receipt.
     bob.mark_read(&conv);
     assert_eq!(bob.conv(&conv).unwrap().unread, 0);
-    assert_eq!(bob.applied()[before.1..], [vec!["ack", "send"], vec!["send"]]);
+    assert_eq!(
+        bob.applied()[before.1..],
+        [vec!["ack", "send"], vec!["send"]]
+    );
     world.settle(&[&alice, &bob]);
     assert_eq!(alice.line(&conv, &id).state, "read");
-    assert_eq!(bob.applied().len() - before.1, 2, "nothing answers alice's acknowledgement");
+    assert_eq!(
+        bob.applied().len() - before.1,
+        2,
+        "nothing answers alice's acknowledgement"
+    );
     assert_eq!(alice.applied().len() - before.0, 3);
-    assert!(world.chain(|chain| chain.mails.is_empty() && chain.refused.is_empty()), "{:?}", world.chain(|chain| chain.refused.clone()));
+    assert!(
+        world.chain(|chain| chain.mails.is_empty() && chain.refused.is_empty()),
+        "{:?}",
+        world.chain(|chain| chain.refused.clone())
+    );
     assert_eq!(alice.status().pending + bob.status().pending, 0);
 }
 
@@ -63,7 +99,11 @@ fn a_transaction_the_plugin_starts_by_itself_is_never_asked_of_the_host() {
     assert!(bob.on(|host| host.pump()));
     assert_eq!(bob.texts(&conv), ["one"]);
     assert!(bob.status().pending > 0);
-    assert_eq!(world.chain(|chain| (chain.refused.len(), chain.inbox("bob").len())), (0, 1), "nothing was asked that a host refuses");
+    assert_eq!(
+        world.chain(|chain| (chain.refused.len(), chain.inbox("bob").len())),
+        (0, 1),
+        "nothing was asked that a host refuses"
+    );
     // A command of the page IN THE MOMENT THE MAIL CAME takes the receipt with it and leaves the acknowledgement:
     // a node refuses an `ack` pushed that soon after it told of the mail ("no such mail"), and the message with it.
     bob.send(&conv, "two");
@@ -86,9 +126,16 @@ fn several_mails_that_came_together_cost_the_receiver_one_transaction() {
     let before = bob.transactions();
     world.settle(&[&bob]);
     assert_eq!(bob.texts(&conv), ["one", "two", "three"]);
-    assert_eq!(bob.applied()[before..], [vec!["ack", "send"]], "three mails acknowledged and one receipt for the three");
+    assert_eq!(
+        bob.applied()[before..],
+        [vec!["ack", "send"]],
+        "three mails acknowledged and one receipt for the three"
+    );
     world.settle(&[&alice]);
-    assert!(alice.lines(&conv).iter().all(|line| line.state == "delivered"));
+    assert!(alice
+        .lines(&conv)
+        .iter()
+        .all(|line| line.state == "delivered"));
 }
 
 #[test]
@@ -97,8 +144,13 @@ fn a_receiver_that_was_off_gets_the_message_when_it_starts() {
     let kept = bob.stop();
     alice.send(&conv, "while you were out");
     let bob = Peer::start(&world.chain, "bob", kept);
-    let locked = bob.try_call::<_, Connection>("conversations", (psibase_client_plugin::Page::first(5),)).unwrap_err();
-    assert!(locked.contains("locked"), "locked, nothing is answered: {locked}");
+    let locked = bob
+        .try_call::<_, Connection>("conversations", (psibase_client_plugin::Page::first(5),))
+        .unwrap_err();
+    assert!(
+        locked.contains("locked"),
+        "locked, nothing is answered: {locked}"
+    );
     bob.unlock();
     world.settle(&[&bob, &alice]);
     assert_eq!(bob.texts(&conv), ["while you were out"]);
@@ -121,12 +173,28 @@ fn an_inbox_of_sixty_mails_is_read_in_pages_at_start_and_acknowledged_in_one_tra
     world.settle(&[&bob]);
     let texts = bob.texts(&conv);
     assert_eq!(texts.len(), 60);
-    assert_eq!((texts[0].as_str(), texts[59].as_str()), ("message 0", "message 59"));
-    let pages = world.chain(|chain| chain.queries[before.1..].iter().filter(|(user, query)| user == "bob" && query.contains("inbox(")).map(|(_, query)| query.contains("after:")).collect::<Vec<_>>());
+    assert_eq!(
+        (texts[0].as_str(), texts[59].as_str()),
+        ("message 0", "message 59")
+    );
+    let pages = world.chain(|chain| {
+        chain.queries[before.1..]
+            .iter()
+            .filter(|(user, query)| user == "bob" && query.contains("inbox("))
+            .map(|(_, query)| query.contains("after:"))
+            .collect::<Vec<_>>()
+    });
     assert_eq!(pages, [false, true], "50 and then the 10 after them");
-    assert_eq!(bob.applied()[before.0..], [vec!["ack", "send"]], "60 mails: one `ack` and one receipt");
+    assert_eq!(
+        bob.applied()[before.0..],
+        [vec!["ack", "send"]],
+        "60 mails: one `ack` and one receipt"
+    );
     world.settle(&[&alice]);
-    assert!(alice.lines(&conv).iter().all(|line| line.state == "delivered"));
+    assert!(alice
+        .lines(&conv)
+        .iter()
+        .all(|line| line.state == "delivered"));
     assert_eq!(bob.conv(&conv).unwrap().unread, 60);
 }
 
@@ -137,22 +205,41 @@ fn the_same_mail_again_is_dropped_and_a_changed_body_is_refused_and_both_are_ack
     let body = world.chain(|chain| chain.mails.values().next().unwrap().body.clone());
     world.settle(&[&bob, &alice]);
     // The node (or anybody who saw the transaction) sends the same bytes again, in alice's name.
-    world.chain(|chain| chain.send(account("alice"), vec![account("bob")], body.clone()).unwrap());
+    world.chain(|chain| {
+        chain
+            .send(account("alice"), vec![account("bob")], body.clone())
+            .unwrap()
+    });
     // And with one bit of the sealed part changed.
     for at in [body.len() - 1, body.len() / 2, 40] {
         let mut changed = body.clone();
         changed[at] ^= 1;
-        world.chain(|chain| chain.send(account("alice"), vec![account("bob")], changed).unwrap());
+        world.chain(|chain| {
+            chain
+                .send(account("alice"), vec![account("bob")], changed)
+                .unwrap()
+        });
     }
     // And bytes that are no envelope at all.
-    world.chain(|chain| chain.send(account("alice"), vec![account("bob")], vec![1, 2, 3]).unwrap());
+    world.chain(|chain| {
+        chain
+            .send(account("alice"), vec![account("bob")], vec![1, 2, 3])
+            .unwrap()
+    });
     world.settle(&[&bob, &alice]);
     assert_eq!(bob.texts(&conv), ["only once"]);
     assert_eq!(bob.conv(&conv).unwrap().unread, 1);
-    assert!(world.chain(|chain| chain.mails.is_empty()), "what is refused is acknowledged too: it would come again for ever");
+    assert!(
+        world.chain(|chain| chain.mails.is_empty()),
+        "what is refused is acknowledged too: it would come again for ever"
+    );
     // The same body in a third account's name: its signature is not that account's.
     let carol = world.member("carol");
-    world.chain(|chain| chain.send(account("carol"), vec![account("bob")], body).unwrap());
+    world.chain(|chain| {
+        chain
+            .send(account("carol"), vec![account("bob")], body)
+            .unwrap()
+    });
     world.settle(&[&bob, &carol]);
     assert_eq!(bob.convs().len(), 1);
     assert!(world.chain(|chain| chain.mails.is_empty()));
@@ -168,23 +255,40 @@ fn a_reply_shows_what_it_answers_and_a_reaction_is_put_and_taken_back() {
     world.settle(&[&bob, &alice]);
     let line = alice.line(&conv, &reply);
     assert_eq!(line.reply_to.as_deref(), Some(first.as_str()));
-    assert_eq!(line.reply_preview.as_deref(), Some("shall we meet at noon?"));
+    assert_eq!(
+        line.reply_preview.as_deref(),
+        Some("shall we meet at noon?")
+    );
     for peer in [&alice, &bob] {
         let reactions = peer.line(&conv, &first).reactions;
         assert_eq!(reactions.len(), 1, "{}", peer.user);
-        assert_eq!((reactions[0].emoji.as_str(), &reactions[0].by), ("+1", &vec!["bob".to_string()]));
+        assert_eq!(
+            (reactions[0].emoji.as_str(), &reactions[0].by),
+            ("+1", &vec!["bob".to_string()])
+        );
     }
     alice.react(&conv, &first, "+1", true);
     world.settle(&[&bob, &alice]);
-    assert_eq!(bob.line(&conv, &first).reactions[0].by, ["alice", "bob"], "by name: one order on every device, whichever heard of which first");
+    assert_eq!(
+        bob.line(&conv, &first).reactions[0].by,
+        ["alice", "bob"],
+        "by name: one order on every device, whichever heard of which first"
+    );
     assert_eq!(alice.line(&conv, &first).reactions[0].by, ["alice", "bob"]);
     bob.react(&conv, &first, "+1", false);
     world.settle(&[&bob, &alice]);
     assert_eq!(alice.line(&conv, &first).reactions[0].by, ["alice"]);
     alice.react(&conv, &first, "+1", false);
     world.settle(&[&bob, &alice]);
-    assert!(bob.line(&conv, &first).reactions.is_empty() && alice.line(&conv, &first).reactions.is_empty());
-    assert_eq!(bob.conv(&conv).unwrap().unread, 1, "a reaction is not an unread message");
+    assert!(
+        bob.line(&conv, &first).reactions.is_empty()
+            && alice.line(&conv, &first).reactions.is_empty()
+    );
+    assert_eq!(
+        bob.conv(&conv).unwrap().unread,
+        1,
+        "a reaction is not an unread message"
+    );
 }
 
 #[test]
@@ -198,20 +302,36 @@ fn a_message_deleted_for_me_is_gone_here_only_and_stays_gone() {
     let bob = world.restart(bob);
     assert_eq!(bob.texts(&conv), ["two"]);
     // The same bytes again do not bring it back.
-    assert!(bob.try_done("delete_for_me", (conv.clone(), "00".repeat(16))).is_err());
+    assert!(bob
+        .try_done("delete_for_me", (conv.clone(), "00".repeat(16)))
+        .is_err());
 }
 
 #[test]
 fn what_is_too_large_for_the_mailbox_waits_and_no_transaction_is_made() {
     let (world, alice, bob, conv) = two();
     let before = alice.transactions();
-    let photo = OutAttachment { name: "photo.jpg".to_string(), mime: "image/jpeg".to_string(), bytes: (0..20_000u32).map(|at| (at * 31 % 251) as u8).collect() };
+    let photo = OutAttachment {
+        name: "photo.jpg".to_string(),
+        mime: "image/jpeg".to_string(),
+        bytes: (0..20_000u32).map(|at| (at * 31 % 251) as u8).collect(),
+    };
     let id = alice.send_with(&conv, "look", None, vec![photo.clone()]);
     let line = alice.line(&conv, &id);
     assert_eq!(line.state, "waiting");
     assert!(line.note.contains("direct"), "{}", line.note);
-    assert_eq!((line.attachments.len(), line.attachments[0].size, line.attachments[0].name.as_str()), (1, 20_000, "photo.jpg"));
-    assert_eq!(alice.call::<_, Vec<u8>>("attachment", (conv.clone(), id.clone(), 0u32)), photo.bytes);
+    assert_eq!(
+        (
+            line.attachments.len(),
+            line.attachments[0].size,
+            line.attachments[0].name.as_str()
+        ),
+        (1, 20_000, "photo.jpg")
+    );
+    assert_eq!(
+        alice.call::<_, Vec<u8>>("attachment", (conv.clone(), id.clone(), 0u32)),
+        photo.bytes
+    );
     assert!(alice.conv(&conv).unwrap().waiting);
     assert_eq!(alice.transactions(), before);
     world.settle(&[&bob, &alice]);
@@ -220,11 +340,18 @@ fn what_is_too_large_for_the_mailbox_waits_and_no_transaction_is_made() {
     let alice = world.restart(alice);
     assert_eq!(alice.line(&conv, &id).state, "waiting");
     // A small one goes through the mailbox, bytes and all.
-    let note = OutAttachment { name: "note.txt".to_string(), mime: "text/plain".to_string(), bytes: b"the note".to_vec() };
+    let note = OutAttachment {
+        name: "note.txt".to_string(),
+        mime: "text/plain".to_string(),
+        bytes: b"the note".to_vec(),
+    };
     let small = alice.send_with(&conv, "", None, vec![note]);
     assert_eq!(alice.line(&conv, &small).state, "sent");
     world.settle(&[&bob, &alice]);
-    assert_eq!(bob.call::<_, Vec<u8>>("attachment", (conv.clone(), small.clone(), 0u32)), b"the note");
+    assert_eq!(
+        bob.call::<_, Vec<u8>>("attachment", (conv.clone(), small.clone(), 0u32)),
+        b"the note"
+    );
     assert_eq!(bob.line(&conv, &small).attachments[0].mime, "text/plain");
 }
 
@@ -244,7 +371,8 @@ fn a_transaction_the_chain_refuses_fails_the_message_and_retry_sends_it() {
 }
 
 #[test]
-fn an_acknowledgement_the_chain_refuses_while_the_mail_is_still_there_stays_owed_and_is_made_again() {
+fn an_acknowledgement_the_chain_refuses_while_the_mail_is_still_there_stays_owed_and_is_made_again()
+{
     // (Seen on a node: the acknowledgement pushed in the moment its mail arrived came back not applied; the mail
     // then stayed in the chain's inbox until the device was started again.)
     // (A first message from a stranger: no receipt is owed, so the transaction is the acknowledgement alone.)
@@ -258,8 +386,15 @@ fn an_acknowledgement_the_chain_refuses_while_the_mail_is_still_there_stays_owed
         host.page();
     });
     assert_eq!(bob.texts(&conv), ["hello"]);
-    assert_eq!(world.chain(|chain| chain.inbox("bob")).len(), 1, "the refused acknowledgement left the mail");
-    assert!(bob.status().pending > 0, "the acknowledgement is still owed");
+    assert_eq!(
+        world.chain(|chain| chain.inbox("bob")).len(),
+        1,
+        "the refused acknowledgement left the mail"
+    );
+    assert!(
+        bob.status().pending > 0,
+        "the acknowledgement is still owed"
+    );
     // The view is asked to sync again, and that one is applied: the row goes.
     world.settle(&[&bob, &carol]);
     assert!(world.chain(|chain| chain.inbox("bob")).is_empty());
@@ -270,8 +405,12 @@ fn an_acknowledgement_the_chain_refuses_while_the_mail_is_still_there_stays_owed
 fn a_name_that_is_no_account_cannot_be_written_to() {
     let world = World::new();
     let alice = world.member("alice");
-    let error = alice.try_call::<_, String>("open_dm", ("dave".to_string(),)).unwrap_err();
+    let error = alice
+        .try_call::<_, String>("open_dm", ("dave".to_string(),))
+        .unwrap_err();
     assert_eq!(error, "there is no account named dave");
-    assert!(alice.try_call::<_, String>("open_dm", ("Not A Name".to_string(),)).is_err());
+    assert!(alice
+        .try_call::<_, String>("open_dm", ("Not A Name".to_string(),))
+        .is_err());
     assert!(alice.convs().is_empty());
 }

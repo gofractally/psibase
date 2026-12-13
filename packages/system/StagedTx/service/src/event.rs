@@ -1,6 +1,13 @@
-
-
-#[derive(Debug, Copy, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText)]
+#[derive(
+    Debug,
+    Copy,
+    Clone,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+)]
 pub struct StagedTxEvent {
     pub ty: u8,
 }

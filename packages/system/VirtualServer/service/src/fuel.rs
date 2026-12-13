@@ -16,10 +16,12 @@
 
 use psibase::services::token_types::Quantity;
 use psibase::services::tokens::{
-    self, Address, Wrapper as Tokens, ANYONE_DEPOSITS, BENEFICIARY_WITHDRAWS, KEEP_ZERO, TRUSTEE_WITHDRAWS,
+    self, Address, Wrapper as Tokens, ANYONE_DEPOSITS, BENEFICIARY_WITHDRAWS, KEEP_ZERO,
+    TRUSTEE_WITHDRAWS,
 };
 use psibase::services::virtual_server::{
-    commission_address, fees_address, fuel_address, KIND_COMMISSION, KIND_FEES, KIND_FUEL, KIND_RESERVE,
+    commission_address, fees_address, fuel_address, KIND_COMMISSION, KIND_FEES, KIND_FUEL,
+    KIND_RESERVE,
 };
 use psibase::{AccountNumber, ServiceWrapper};
 
@@ -80,7 +82,16 @@ pub fn pay_commission(token: u32, inviter: AccountNumber, amount: u64) {
     }
     let balance = Address::own(inviter);
     let lands = Tokens::call().canReceive(token, own(), balance.clone()) == tokens::RECEIVE_LANDS;
-    transfer(token, own(), if lands { balance } else { commission_address(inviter) }, liquid);
+    transfer(
+        token,
+        own(),
+        if lands {
+            balance
+        } else {
+            commission_address(inviter)
+        },
+        liquid,
+    );
 }
 
 /// What this service holds for the fee receiver.
@@ -134,5 +145,14 @@ pub fn balance(token: u32, address: Address) -> u64 {
 /// One movement by the token service's one rule: this service's only
 /// entry into it.
 pub fn transfer(token: u32, from: Address, to: Address, amount: u64) {
-    Tokens::call().transfer(token, from, to, Quantity::new(amount), "".into(), Vec::new(), 0, 0);
+    Tokens::call().transfer(
+        token,
+        from,
+        to,
+        Quantity::new(amount),
+        "".into(),
+        Vec::new(),
+        0,
+        0,
+    );
 }

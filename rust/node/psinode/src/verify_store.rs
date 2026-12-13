@@ -47,15 +47,22 @@ const CHAIN_DATABASES: [DbId; 9] = [
 /// `database`: the node's directory.
 pub fn verify_store(database: &Path) -> Result<Verified, String> {
     use psinode_storage::{DatabaseConfig, OpenMode};
-    psinode_storage::verify_store(&database.join("state")).map_err(|e| format!("{}: {e}", database.display()))?;
+    psinode_storage::verify_store(&database.join("state"))
+        .map_err(|e| format!("{}: {e}", database.display()))?;
     let config = DatabaseConfig::with_sizes(32 * 1024 * 1024);
     let shared = SharedDatabase::open(database, &config, OpenMode::ReadOnly)
         .map_err(|e| format!("{}: {e}", database.display()))?;
     let writer = shared.create_writer();
     let mut result = Verified::default();
     let mut states = vec![(None, shared.get_head())];
-    for id in shared.stored_revision_ids(&writer).map_err(|e| e.to_string())? {
-        if let Some(revision) = shared.get_revision(&writer, &id).map_err(|e| e.to_string())? {
+    for id in shared
+        .stored_revision_ids(&writer)
+        .map_err(|e| e.to_string())?
+    {
+        if let Some(revision) = shared
+            .get_revision(&writer, &id)
+            .map_err(|e| e.to_string())?
+        {
             states.push((Some(id), revision));
         }
     }
@@ -79,7 +86,10 @@ pub fn verify_store(database: &Path) -> Result<Verified, String> {
         }
         for which in CHAIN_DATABASES {
             let mut key = Vec::new();
-            while let Some(row) = db.kv_greater_equal_raw(which, &key, 0).map_err(|e| e.to_string())? {
+            while let Some(row) = db
+                .kv_greater_equal_raw(which, &key, 0)
+                .map_err(|e| e.to_string())?
+            {
                 result.rows += 1;
                 result.bytes += (row.key.len() + row.value.len()) as u64;
                 key = row.key;

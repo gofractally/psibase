@@ -4,8 +4,7 @@ pub mod events;
 
 #[psibase::service_tables]
 pub mod tables {
-    use psibase::{
-        abort_message, get_sender, AccountNumber, Memo, ServiceWrapper, Table, };
+    use psibase::{abort_message, get_sender, AccountNumber, Memo, ServiceWrapper, Table};
 
     pub type NID = u32;
 
@@ -20,7 +19,16 @@ pub mod tables {
     /// The movements of its NFTs an issuer asked to be told of. No row:
     /// none.
     #[table(name = "IssuerNotifyTable", index = 6)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct IssuerNotify {
         #[primary_key]
         pub issuer: AccountNumber,
@@ -30,7 +38,10 @@ pub mod tables {
 
     impl IssuerNotify {
         pub fn mask(issuer: AccountNumber) -> u8 {
-            IssuerNotifyTable::read().get_index_pk().get(&issuer).map_or(0, |row| row.mask)
+            IssuerNotifyTable::read()
+                .get_index_pk()
+                .get(&issuer)
+                .map_or(0, |row| row.mask)
         }
 
         pub fn set(issuer: AccountNumber, mask: u8) {
@@ -56,11 +67,20 @@ pub mod tables {
         if get_sender() == nft.issuer || IssuerNotify::mask(nft.issuer) & what == 0 {
             return;
         }
-        psibase::services::nft::issuer::Wrapper::call_to(nft.issuer).nftMoved(nft.id, what, from, to);
+        psibase::services::nft::issuer::Wrapper::call_to(nft.issuer)
+            .nftMoved(nft.id, what, from, to);
     }
 
     #[table(name = "ConfigTable", index = 0)]
-    #[derive(Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct ConfigRow {
         pub next_id: NID,
     }
@@ -96,7 +116,18 @@ pub mod tables {
     }
 
     #[table(name = "NftTable", index = 1)]
-    #[derive(Debug, Clone, PartialEq, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        psio::GraphqlObject,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Nft {
         #[primary_key]
         pub id: NID,
@@ -197,7 +228,10 @@ pub mod tables {
                 super::Wrapper::SERVICE,
                 "Minted".into(),
             );
-            crate::events::emit(&crate::events::Event::Minted { nft: nft.id, issuer: sender.value });
+            crate::events::emit(&crate::events::Event::Minted {
+                nft: nft.id,
+                issuer: sender.value,
+            });
             nft
         }
 
@@ -213,7 +247,10 @@ pub mod tables {
                 super::Wrapper::SERVICE,
                 "Burned".into(),
             );
-            crate::events::emit(&crate::events::Event::Burned { nft: self.id, owner: self.owner.value });
+            crate::events::emit(&crate::events::Event::Burned {
+                nft: self.id,
+                owner: self.owner.value,
+            });
             Burned::add(self.id);
             self.erase();
             tell(self, notify::BURNED, self.owner, AccountNumber::new(0));
@@ -234,7 +271,17 @@ pub mod tables {
     }
 
     #[table(name = "NftHolderTable", index = 2)]
-    #[derive(psio::GraphqlObject, Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        psio::GraphqlObject,
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct NftHolder {
         #[primary_key]
         pub account: AccountNumber,
@@ -242,7 +289,17 @@ pub mod tables {
     }
 
     #[table(name = "CreditTable", index = 3)]
-    #[derive(Debug, Clone, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::GraphqlObject,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     #[allow(non_snake_case)]
     pub struct CreditRecord {
         #[primary_key]
@@ -360,7 +417,12 @@ pub mod tables {
 
             UserPending::remove(self.creditor, self.debitor, self.nftId);
             self.erase();
-            tell(&Nft::get_assert(self.nftId), notify::TAKEN_BACK, self.creditor, self.debitor);
+            tell(
+                &Nft::get_assert(self.nftId),
+                notify::TAKEN_BACK,
+                self.creditor,
+                self.debitor,
+            );
         }
 
         fn save(&self) {
@@ -373,7 +435,17 @@ pub mod tables {
     }
 
     #[table(name = "UserPendingTable", index = 4)]
-    #[derive(Debug, Clone, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::GraphqlObject,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     #[allow(non_snake_case)]
     #[graphql(complex)]
     pub struct UserPending {
@@ -420,7 +492,16 @@ pub mod tables {
     }
 
     #[table(name = "BurnedTable", index = 5)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Burned {
         #[primary_key]
         pub id: NID,
@@ -553,7 +634,9 @@ pub mod service {
     #[action]
     fn getNftHolder(account: AccountNumber) -> NftHolder {
         if get_sender() != account {
-            psibase::abort_message("not authorized: an account's NFT settings are told to the account");
+            psibase::abort_message(
+                "not authorized: an account's NFT settings are told to the account",
+            );
         }
         NftHolder::get_or_new(account)
     }
@@ -654,7 +737,9 @@ pub mod service {
     #[action]
     pub fn getNotify(issuer: AccountNumber) -> u8 {
         if get_sender() != issuer {
-            psibase::abort_message("not authorized: what an issuer is told of is told to the issuer");
+            psibase::abort_message(
+                "not authorized: what an issuer is told of is told to the issuer",
+            );
         }
         IssuerNotify::mask(issuer)
     }

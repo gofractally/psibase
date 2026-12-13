@@ -60,7 +60,11 @@ pub fn replace_file_with(
             // be opened or flushed (some filesystems) does not undo the
             // replacement.
             if let Some(dir) = target.parent() {
-                let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+                let dir = if dir.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    dir
+                };
                 if let Ok(dir) = std::fs::File::open(dir) {
                     let _ = dir.sync_all();
                 }
@@ -79,7 +83,10 @@ mod tests {
     use super::*;
 
     fn dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("psinode-config-atomic-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "psinode-config-atomic-{name}-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -118,13 +125,22 @@ mod tests {
         let error = replace_file_with(&path, b"producer = new\n", |temporary| {
             // The new contents are complete in the temporary file, beside
             // the old file, which nothing has touched.
-            seen = Some((std::fs::read(temporary).unwrap(), std::fs::read(&path).unwrap()));
-            assert_eq!(temporary.parent(), std::fs::canonicalize(&path).unwrap().parent());
+            seen = Some((
+                std::fs::read(temporary).unwrap(),
+                std::fs::read(&path).unwrap(),
+            ));
+            assert_eq!(
+                temporary.parent(),
+                std::fs::canonicalize(&path).unwrap().parent()
+            );
             Err(std::io::Error::other("stopped here"))
         })
         .unwrap_err();
         assert_eq!(error.to_string(), "stopped here");
-        assert_eq!(seen, Some((b"producer = new\n".to_vec(), b"producer = old\n".to_vec())));
+        assert_eq!(
+            seen,
+            Some((b"producer = new\n".to_vec(), b"producer = old\n".to_vec()))
+        );
         assert_eq!(std::fs::read(&path).unwrap(), b"producer = old\n");
         // (and the temporary file is not left for the next start to trip on)
         assert_eq!(names(&dir), ["config"]);
@@ -153,9 +169,18 @@ mod tests {
         let link = dir.join("config");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         replace_file(&link, b"key = secret\nkey = another\n").unwrap();
-        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
-        assert_eq!(std::fs::read(&real).unwrap(), b"key = secret\nkey = another\n");
-        assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            std::fs::read(&real).unwrap(),
+            b"key = secret\nkey = another\n"
+        );
+        assert_eq!(
+            std::fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         assert_eq!(names(&dir), ["config", "real-config"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }

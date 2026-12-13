@@ -173,6 +173,19 @@ export const closed = (desk: Desk, app: string) => {
 };
 
 /**
+ * THE APPS THAT LEFT THE ACCOUNT'S LIST (main.ts `readDock`: the store answered again, and an app that was loaded or
+ * kept open is no longer one the dock may frame: the person removed it in the store, here or on another device, or
+ * this device's copy of the list was stale). Each is returned once, loaded ones first, and nothing of it stays on the
+ * desk: not open, no route. The caller takes its frame away: a page that is loaded would otherwise go on running as
+ * the account, behind a gate that only refuses to load it again (review 3, "a removed app keeps running").
+ */
+export const leftTheList = (desk: Desk, loaded: Iterable<string>, mayShow: (app: string) => boolean): string[] => {
+    const gone = [...new Set([...loaded, ...desk.open, ...Object.keys(desk.routes)])].filter((app) => !mayShow(app));
+    for (const app of gone) closed(desk, app);
+    return gone;
+};
+
+/**
  * THE FAVOURITES THE NETWORK'S PANEL SHOWS, of the apps this network has (`installed`, in the dock's order): the
  * account's own list where it has edited one, less what is no longer installed; EVERY installed app until then, so
  * that a new account finds each app once without looking for it.

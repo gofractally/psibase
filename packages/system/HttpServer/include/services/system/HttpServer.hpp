@@ -13,8 +13,11 @@ namespace SystemService
       // Set when the request came through another app's host
       // (`/proxy/<service>/...`): its reply is filtered when it is sent.
       std::optional<bool> proxied;
+      // Set with it when the browser said the request is a picture being
+      // drawn: what such a reply may be (http_detail::isProxiedPictureOnlyType).
+      std::optional<bool> picture;
    };
-   PSIO_REFLECT(PendingRequestRow, socket, owner, proxied)
+   PSIO_REFLECT(PendingRequestRow, socket, owner, proxied, picture)
    using PendingRequestTable = psibase::Table<PendingRequestRow, &PendingRequestRow::socket>;
    PSIO_REFLECT_TYPENAME(PendingRequestTable)
 

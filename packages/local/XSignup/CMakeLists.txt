@@ -4,7 +4,7 @@
 # into a header here, when the build is configured.
 set(XSIGNUP_UI ${CMAKE_CURRENT_SOURCE_DIR}/ui/src)
 set(XSIGNUP_PAGES "// Generated from packages/local/XSignup/ui/src by CMake.\n#pragma once\n#include <string_view>\nnamespace SignupPages\n{\n")
-foreach(page index.html name.html how.js name.js common.js signup.css)
+foreach(page index.html ready.html how.js ready.js common.js signup.css)
     file(READ ${XSIGNUP_UI}/${page} content)
     if(content MATCHES "\\)__page__\"")
         message(FATAL_ERROR "${page} holds the delimiter its text is written between")

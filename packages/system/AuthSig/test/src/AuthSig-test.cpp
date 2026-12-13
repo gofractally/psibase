@@ -192,7 +192,8 @@ SCENARIO("AuthSig::newAccount does not overwrite an existing account key")
    {
       using AuthSig::KeySpec;
       REQUIRE(attacker.to<AuthSig::AuthSig>()
-                  .newAccount(victim.id, KeySpec::of(bob_keys.first), KeySpec::of(bob_keys.first))
+                  .newAccount(victim.id, KeySpec::of(bob_keys.first), KeySpec::of(bob_keys.first),
+                              std::nullopt)
                   .failed("account already exists"));
 
       REQUIRE(victim.to<AuthSig::AuthSig>().setActive(KeySpec::of(alice_keys.first)).succeeded());
@@ -206,7 +207,7 @@ SCENARIO("AuthSig::newAccount does not overwrite an existing account key")
       using AuthSig::KeySpec;
       REQUIRE(attacker.to<AuthSig::AuthSig>()
                   .newAccount("newuser00"_a, KeySpec::of(bob_keys.first),
-                              KeySpec::of(bob_keys.first))
+                              KeySpec::of(bob_keys.first), std::nullopt)
                   .succeeded());
       auto fresh = t.from("newuser00"_a).with({bob_keys});
       REQUIRE(fresh.to<AuthSig::AuthSig>().setActive(KeySpec::of(bob_keys.first)).succeeded());

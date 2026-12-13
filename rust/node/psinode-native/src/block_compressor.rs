@@ -11,9 +11,9 @@
 
 use crate::block_store_stats as stats;
 use psibase::{BlockNum, Checksum256};
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 /// At most this many blocks wait for the worker or for their row to be
@@ -76,8 +76,12 @@ impl Shared {
         } else {
             self.kept_order.push_back(id);
         }
-        while self.kept_order.len() > MAX_KEPT_BLOCKS || (self.kept_bytes > MAX_KEPT_BYTES && self.kept_order.len() > 1) {
-            let Some(oldest) = self.kept_order.pop_front() else { break };
+        while self.kept_order.len() > MAX_KEPT_BLOCKS
+            || (self.kept_bytes > MAX_KEPT_BYTES && self.kept_order.len() > 1)
+        {
+            let Some(oldest) = self.kept_order.pop_front() else {
+                break;
+            };
             if let Some(row) = self.kept.remove(&oldest) {
                 self.kept_bytes -= row.len();
             }
@@ -109,36 +113,60 @@ impl BlockCompressor {
         let shared = Arc::new(Mutex::new(Shared::default()));
         let pending_blocks = Arc::new(AtomicUsize::new(0));
         let pending_bytes = Arc::new(AtomicUsize::new(0));
-        let (state, blocks, bytes) = (shared.clone(), pending_blocks.clone(), pending_bytes.clone());
-        std::thread::Builder::new().name("block-log".into()).spawn(move || {
-            while let Ok(job) = work.recv() {
-                let started = std::time::Instant::now();
-                // (A row this node made a moment ago: it is a row.)
-                let row = psibase::compress_stored(&job.row).ok().flatten().map(Arc::new);
-                stats::worker(started.elapsed());
-                let mut shared = locked(&state);
-                let store = shared.pending.remove(&job.id).unwrap_or(false);
-                // The row as it is sent from now on: what was made, or the
-                // one it was made from when nothing shrinks.
-                shared.keep(job.id, row.clone().unwrap_or_else(|| job.row.clone()));
-                if store {
-                    // (Counted until the block thread has taken it.)
-                    if results.send(Done { num: job.num, id: job.id, before: job.row.len(), row }).is_err() {
-                        break;
+        let (state, blocks, bytes) = (
+            shared.clone(),
+            pending_blocks.clone(),
+            pending_bytes.clone(),
+        );
+        std::thread::Builder::new()
+            .name("block-log".into())
+            .spawn(move || {
+                while let Ok(job) = work.recv() {
+                    let started = std::time::Instant::now();
+                    // (A row this node made a moment ago: it is a row.)
+                    let row = psibase::compress_stored(&job.row)
+                        .ok()
+                        .flatten()
+                        .map(Arc::new);
+                    stats::worker(started.elapsed());
+                    let mut shared = locked(&state);
+                    let store = shared.pending.remove(&job.id).unwrap_or(false);
+                    // The row as it is sent from now on: what was made, or the
+                    // one it was made from when nothing shrinks.
+                    shared.keep(job.id, row.clone().unwrap_or_else(|| job.row.clone()));
+                    if store {
+                        // (Counted until the block thread has taken it.)
+                        if results
+                            .send(Done {
+                                num: job.num,
+                                id: job.id,
+                                before: job.row.len(),
+                                row,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    } else {
+                        blocks.fetch_sub(1, Ordering::Relaxed);
+                        bytes.fetch_sub(job.row.len(), Ordering::Relaxed);
                     }
-                } else {
-                    blocks.fetch_sub(1, Ordering::Relaxed);
-                    bytes.fetch_sub(job.row.len(), Ordering::Relaxed);
+                    // (Called without the lock: it may wait for the node.)
+                    let waker = shared.waker.clone();
+                    drop(shared);
+                    if let Some(waker) = waker {
+                        waker();
+                    }
                 }
-                // (Called without the lock: it may wait for the node.)
-                let waker = shared.waker.clone();
-                drop(shared);
-                if let Some(waker) = waker {
-                    waker();
-                }
-            }
-        })?;
-        Ok(BlockCompressor { jobs, done, shared, pending_blocks, pending_bytes, rows: true })
+            })?;
+        Ok(BlockCompressor {
+            jobs,
+            done,
+            shared,
+            pending_blocks,
+            pending_bytes,
+            rows: true,
+        })
     }
 
     /// What is called, on the worker's thread, each time a row is done.
@@ -153,7 +181,14 @@ impl BlockCompressor {
             || self.pending_bytes.load(Ordering::Relaxed) + more > MAX_PENDING_BYTES
     }
 
-    fn give(&self, shared: &mut Shared, num: BlockNum, id: Checksum256, row: Arc<Vec<u8>>, store: bool) -> bool {
+    fn give(
+        &self,
+        shared: &mut Shared,
+        num: BlockNum,
+        id: Checksum256,
+        row: Arc<Vec<u8>>,
+        store: bool,
+    ) -> bool {
         self.pending_blocks.fetch_add(1, Ordering::Relaxed);
         self.pending_bytes.fetch_add(row.len(), Ordering::Relaxed);
         shared.pending.insert(id, store);
@@ -186,7 +221,12 @@ impl BlockCompressor {
     /// compresses and never waits: `Pending` until the worker is done.
     /// When too much waits already the answer is `Pending` too, and the
     /// sender asks again at the next row that is done.
-    pub fn want(&self, num: BlockNum, id: Checksum256, row: impl FnOnce() -> Arc<Vec<u8>>) -> Wanted {
+    pub fn want(
+        &self,
+        num: BlockNum,
+        id: Checksum256,
+        row: impl FnOnce() -> Arc<Vec<u8>>,
+    ) -> Wanted {
         let mut shared = locked(&self.shared);
         if let Some(row) = shared.kept.get(&id) {
             return Wanted::Ready(row.clone());
@@ -271,7 +311,9 @@ impl Drop for BlockCompressor {
         // replaced stays as it is, and is looked at again at the next
         // start (`REQUEUE_BLOCKS`).
         let shared = locked(&self.shared);
-        for _ in 0..shared.pending.values().filter(|store| **store).count() + self.done.try_iter().count() {
+        for _ in 0..shared.pending.values().filter(|store| **store).count()
+            + self.done.try_iter().count()
+        {
             stats::dropped(stats::Dropped::Shutdown);
         }
     }
@@ -334,11 +376,17 @@ mod tests {
     use psibase::{Block, SignedTransaction};
 
     fn block(num: u32, term: u32) -> Block {
-        let mut block = Block { proofs: Some(Vec::new()), ..Default::default() };
+        let mut block = Block {
+            proofs: Some(Vec::new()),
+            ..Default::default()
+        };
         block.header.blockNum = num;
         block.header.term = term;
         for _ in 0..30 {
-            block.push(SignedTransaction { subjectiveData: Some(vec![vec![5; 8]]), ..Default::default() });
+            block.push(SignedTransaction {
+                subjectiveData: Some(vec![vec![5; 8]]),
+                ..Default::default()
+            });
         }
         block
     }
@@ -361,7 +409,10 @@ mod tests {
         assert!(result.row.is_some());
         // The block, as it was written: replaced, by the same block.
         assert_eq!(replace(Some(&plain), &result), Replace::Yes);
-        assert_eq!(psibase::from_stored(result.row.as_ref().unwrap()).unwrap(), ours);
+        assert_eq!(
+            psibase::from_stored(result.row.as_ref().unwrap()).unwrap(),
+            ours
+        );
         // Another block at that number (the fork changed).
         let theirs = psibase::to_stored_with(&block(7, 2), None);
         assert_eq!(replace(Some(&theirs), &result), Replace::AnotherBlock);
@@ -370,7 +421,10 @@ mod tests {
         assert_eq!(replace(Some(&[9, 9]), &result), Replace::Missing);
         // Compressed already (a second result for the block, a row a
         // snapshot loaded): left.
-        assert_eq!(replace(Some(&result.row.as_ref().unwrap()[..]), &result), Replace::AlreadyCompressed);
+        assert_eq!(
+            replace(Some(&result.row.as_ref().unwrap()[..]), &result),
+            Replace::AlreadyCompressed
+        );
         // Nothing gained.
         let small = done(&Block::header_only(ours.header.clone()));
         assert!(small.row.is_none());
@@ -378,7 +432,10 @@ mod tests {
 
         assert!(wants_compressing(&plain));
         assert!(!wants_compressing(result.row.as_ref().unwrap()));
-        assert!(!wants_compressing(&psibase::to_stored_with(&Block::header_only(ours.header.clone()), None)));
+        assert!(!wants_compressing(&psibase::to_stored_with(
+            &Block::header_only(ours.header.clone()),
+            None
+        )));
         assert!(!wants_compressing(&[1, 2, 3]));
     }
 
@@ -401,8 +458,16 @@ mod tests {
             }
         }
         assert_eq!(compressor.pending(), 0);
-        assert!(got.iter().enumerate().all(|(i, d)| d.num == i as u32 && d.id == [i as u8; 32]), "in order");
-        assert_eq!(psibase::from_stored(got[0].row.as_ref().unwrap()).unwrap(), ours);
+        assert!(
+            got.iter()
+                .enumerate()
+                .all(|(i, d)| d.num == i as u32 && d.id == [i as u8; 32]),
+            "in order"
+        );
+        assert_eq!(
+            psibase::from_stored(got[0].row.as_ref().unwrap()).unwrap(),
+            ours
+        );
         // Room again.
         assert!(compressor.submit(1000, [200; 32], plain));
     }
@@ -418,11 +483,16 @@ mod tests {
         let id = psibase::block_id(&ours.header);
         let plain = Arc::new(psibase::to_stored_with(&ours, None));
         assert!(compressor.row(&id).is_none());
-        assert!(matches!(compressor.want(7, id, || plain.clone()), Wanted::Pending));
+        assert!(matches!(
+            compressor.want(7, id, || plain.clone()),
+            Wanted::Pending
+        ));
         // Asked again meanwhile: nothing more is given to the worker.
         let again = compressor.want(7, id, || panic!("the worker has it"));
         wakes.recv().unwrap();
-        let Wanted::Ready(row) = compressor.want(7, id, || panic!("it is kept")) else { panic!("done") };
+        let Wanted::Ready(row) = compressor.want(7, id, || panic!("it is kept")) else {
+            panic!("done")
+        };
         assert!(matches!(again, Wanted::Pending) || matches!(again, Wanted::Ready(_)));
         assert_eq!(*row, psibase::to_stored(&ours));
         assert!(Arc::ptr_eq(&row, &compressor.row(&id).unwrap()));
@@ -433,13 +503,19 @@ mod tests {
         // A row in which nothing shrinks is sent as it is, at once.
         let small = Block::header_only(block(8, 1).header);
         let small_row = Arc::new(psibase::to_stored_with(&small, None));
-        let Wanted::Ready(row) = compressor.want(8, psibase::block_id(&small.header), || small_row.clone()) else { panic!("as it is") };
+        let Wanted::Ready(row) =
+            compressor.want(8, psibase::block_id(&small.header), || small_row.clone())
+        else {
+            panic!("as it is")
+        };
         assert!(Arc::ptr_eq(&row, &small_row));
 
         // A row that came from a peer is kept as it came.
         let theirs = Arc::new(psibase::to_stored_with(&block(9, 1), Some(1)));
         compressor.keep([9; 32], theirs.clone());
-        let Wanted::Ready(row) = compressor.want(9, [9; 32], || panic!("it is kept")) else { panic!("kept") };
+        let Wanted::Ready(row) = compressor.want(9, [9; 32], || panic!("it is kept")) else {
+            panic!("kept")
+        };
         assert!(Arc::ptr_eq(&row, &theirs));
 
         // Asked by a sender and then by the block log: one job, and the
@@ -453,6 +529,9 @@ mod tests {
             compressor.submit(10, other_id, other_row.clone());
         }
         wakes.recv().unwrap();
-        assert_eq!(*compressor.row(&other_id).unwrap(), psibase::to_stored(&other));
+        assert_eq!(
+            *compressor.row(&other_id).unwrap(),
+            psibase::to_stored(&other)
+        );
     }
 }

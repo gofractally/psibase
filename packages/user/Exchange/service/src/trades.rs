@@ -33,10 +33,14 @@ pub(crate) fn indexed_ids(
 ) -> Result<Vec<u64>, String> {
     let service = psibase::account!("events+2");
     let event = MethodNumber::from(method);
-    let ready = KvHandle::open_direct(DbId::WriteOnly, &psio::to_key(&(service, 7_u16)), KvMode::Read);
+    let ready = KvHandle::open_direct(
+        DbId::WriteOnly,
+        &psio::to_key(&(service, 7_u16)),
+        KvMode::Read,
+    );
     let key = psio::to_key(&(0_u8, 0_u8, crate::SERVICE, event));
-    let row =
-        psibase::kv_get_bytes(&ready, &key).and_then(|bytes| psio::from_pssz::<ReadyIndex>(&bytes).ok());
+    let row = psibase::kv_get_bytes(&ready, &key)
+        .and_then(|bytes| psio::from_pssz::<ReadyIndex>(&bytes).ok());
     let is_ready = row
         .map(|row| {
             row.db == 0
@@ -48,22 +52,27 @@ pub(crate) fn indexed_ids(
     if !is_ready {
         return Err("Native trade history index is synchronizing".into());
     }
-    let handle = KvHandle::open_direct(DbId::WriteOnly, &psio::to_key(&(service, 1_u16)), KvMode::Read);
-    let prefix = psio::to_key(&(0_u8, crate::SERVICE, event, column, market));
-    let mut cursor = prefix.clone();
-    let mut found = if let Some(id) = before {
-        cursor.extend_from_slice(&id.to_be_bytes());
-        psibase::kv_less_than_bytes(&handle, &cursor, prefix.len() as u32)
-    } else {
-        psibase::kv_max_bytes(&handle, &prefix)
-    };
+    // The handle is the index's rows of this market and nothing else, so a
+    // row's key here is its id and the handle's end is the range's end.
+    let mut rows = psio::to_key(&(service, 1_u16));
+    rows.extend_from_slice(&psio::to_key(&(
+        0_u8,
+        crate::SERVICE,
+        event,
+        column,
+        market,
+    )));
+    let handle = KvHandle::open_direct(DbId::WriteOnly, &rows, KvMode::Read);
+    // The last row below `upper`; with no `before`, the last row of all.
+    let mut upper = before
+        .map(|id| id.to_be_bytes().to_vec())
+        .unwrap_or_default();
     let mut ids = Vec::new();
-    while found.is_some() && ids.len() < (limit + 1) as usize {
-        cursor = psibase::get_key_bytes();
-        if cursor.len() != prefix.len() + 8 || !cursor.starts_with(&prefix) {
+    while let Some((key, _)) = psibase::kv_last(&handle, &[], &upper) {
+        let Ok(id) = <[u8; 8]>::try_from(key.as_slice()) else {
             return Err("Invalid native trade index key".into());
-        }
-        let id = u64::from_be_bytes(cursor[cursor.len() - 8..].try_into().unwrap());
+        };
+        let id = u64::from_be_bytes(id);
         // The native index is descending. Once the exclusive lower bound is
         // reached no older key can belong to this incremental page.
         if after.map(|after| id <= after).unwrap_or(false) {
@@ -73,7 +82,7 @@ pub(crate) fn indexed_ids(
         if ids.len() == (limit + 1) as usize {
             break;
         }
-        found = psibase::kv_less_than_bytes(&handle, &cursor, prefix.len() as u32);
+        upper = key;
     }
     Ok(ids)
 }

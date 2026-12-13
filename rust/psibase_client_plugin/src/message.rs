@@ -135,12 +135,20 @@ impl std::fmt::Display for MessageError {
         match self {
             MessageError::BadEnvelope => write!(f, "not a message envelope"),
             MessageError::WrongApp => write!(f, "an envelope of another app"),
-            MessageError::UnknownType(name) => write!(f, "no message type \"{name}\" in the schema"),
-            MessageError::SealedSentClear(name) => write!(f, "\"{name}\" is a sealed type and was sent clear"),
-            MessageError::ClearClaimsSealed(name) => write!(f, "\"{name}\" is a clear type and claims to be sealed"),
+            MessageError::UnknownType(name) => {
+                write!(f, "no message type \"{name}\" in the schema")
+            }
+            MessageError::SealedSentClear(name) => {
+                write!(f, "\"{name}\" is a sealed type and was sent clear")
+            }
+            MessageError::ClearClaimsSealed(name) => {
+                write!(f, "\"{name}\" is a clear type and claims to be sealed")
+            }
             MessageError::TooLarge(name) => write!(f, "a \"{name}\" over its maximum"),
             MessageError::Malformed(name) => write!(f, "not a \"{name}\""),
-            MessageError::NotACall(name) => write!(f, "\"{name}\" with a call's id where no call goes"),
+            MessageError::NotACall(name) => {
+                write!(f, "\"{name}\" with a call's id where no call goes")
+            }
         }
     }
 }
@@ -159,22 +167,40 @@ pub struct Declared {
 }
 
 #[doc(hidden)]
-pub fn insert<T: psio::pssz::schema_ir::ToPsszSchema>(builder: &mut SchemaBuilder, name: &str) -> Result<(), String> {
-    builder.insert_named::<T>(name).map(|_| ()).map_err(|error| error.to_string())
+pub fn insert<T: psio::pssz::schema_ir::ToPsszSchema>(
+    builder: &mut SchemaBuilder,
+    name: &str,
+) -> Result<(), String> {
+    builder
+        .insert_named::<T>(name)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 #[doc(hidden)]
-pub fn valid<T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszUnpack<psio::pssz::Pssz>>(bytes: &[u8]) -> bool {
+pub fn valid<
+    T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszUnpack<psio::pssz::Pssz>,
+>(
+    bytes: &[u8],
+) -> bool {
     psio::from_pssz::<T>(bytes).is_ok()
 }
 
 #[doc(hidden)]
-pub fn to_body<T: psio::pssz::PsszPack<psio::pssz::Pssz>>(name: &str, value: &T) -> Result<Vec<u8>, MessageError> {
+pub fn to_body<T: psio::pssz::PsszPack<psio::pssz::Pssz>>(
+    name: &str,
+    value: &T,
+) -> Result<Vec<u8>, MessageError> {
     psio::try_to_pssz(value).map_err(|_| MessageError::Malformed(name.to_string()))
 }
 
 #[doc(hidden)]
-pub fn from_body<T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszUnpack<psio::pssz::Pssz>>(name: &str, body: &[u8]) -> Result<T, MessageError> {
+pub fn from_body<
+    T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszUnpack<psio::pssz::Pssz>,
+>(
+    name: &str,
+    body: &[u8],
+) -> Result<T, MessageError> {
     psio::from_pssz::<T>(body).map_err(|_| MessageError::Malformed(name.to_string()))
 }
 
@@ -186,7 +212,8 @@ pub fn entry(name: &str) -> String {
 /// The header of an envelope: everything but what the body says. The
 /// envelope is refused whole when it is not one.
 pub fn open_envelope(bytes: &[u8]) -> Result<MessageEnvelope, MessageError> {
-    let envelope = psio::from_pssz::<MessageEnvelope>(bytes).map_err(|_| MessageError::BadEnvelope)?;
+    let envelope =
+        psio::from_pssz::<MessageEnvelope>(bytes).map_err(|_| MessageError::BadEnvelope)?;
     if envelope.app.is_empty() || envelope.r#type.is_empty() || envelope.version == 0 {
         return Err(MessageError::BadEnvelope);
     }
@@ -195,7 +222,15 @@ pub fn open_envelope(bytes: &[u8]) -> Result<MessageEnvelope, MessageError> {
 
 /// The bytes an envelope adds to a body of its type.
 pub fn overhead(app: &str, name: &str) -> usize {
-    psio::to_pssz(&MessageEnvelope { app: app.into(), r#type: name.into(), version: 1, sealed: false, body: Vec::new(), id: None }).len()
+    psio::to_pssz(&MessageEnvelope {
+        app: app.into(),
+        r#type: name.into(),
+        version: 1,
+        sealed: false,
+        body: Vec::new(),
+        id: None,
+    })
+    .len()
 }
 
 /// An app's message types: made by [`messages!`](crate::messages).
@@ -215,7 +250,9 @@ pub trait Messages: Sized {
 
     /// The type of this name that an envelope may name.
     fn find(name: &str) -> Option<&'static Declared> {
-        Self::declared().iter().find(|declared| declared.inside.is_empty() && declared.name == name)
+        Self::declared()
+            .iter()
+            .find(|declared| declared.inside.is_empty() && declared.name == name)
     }
 
     /// The published schema, from the Rust types.
@@ -227,11 +264,28 @@ pub trait Messages: Sized {
                 if let Err(error) = (declared.insert)(&mut builder, &entry(declared.name)) {
                     panic!("message schema: {}: {error}", declared.name);
                 }
-                MessageType { name: declared.name.into(), sealed: declared.sealed, inside: declared.inside.into(), schema: psio::to_pssz(&builder.finish()) }
+                MessageType {
+                    name: declared.name.into(),
+                    sealed: declared.sealed,
+                    inside: declared.inside.into(),
+                    schema: psio::to_pssz(&builder.finish()),
+                }
             })
             .collect();
-        let calls = Self::calls().iter().map(|(name, request, reply)| MessageCall { name: (*name).into(), request: (*request).into(), reply: (*reply).into() }).collect();
-        let schema = MessageSchema { app: Self::APP.into(), version: Self::VERSION, messages: types, calls };
+        let calls = Self::calls()
+            .iter()
+            .map(|(name, request, reply)| MessageCall {
+                name: (*name).into(),
+                request: (*request).into(),
+                reply: (*reply).into(),
+            })
+            .collect();
+        let schema = MessageSchema {
+            app: Self::APP.into(),
+            version: Self::VERSION,
+            messages: types,
+            calls,
+        };
         if let Err(error) = crate::message_calls::well_formed(&schema) {
             panic!("message schema: {error}");
         }
@@ -257,18 +311,30 @@ pub trait Messages: Sized {
     /// The envelope of a body that is already packed (`name`'s type, which
     /// is checked): the sealed flag is the declaration's.
     fn wrap(name: &str, body: Vec<u8>, id: Option<u64>) -> Result<Vec<u8>, MessageError> {
-        let declared = Self::find(name).ok_or_else(|| MessageError::UnknownType(name.to_string()))?;
+        let declared =
+            Self::find(name).ok_or_else(|| MessageError::UnknownType(name.to_string()))?;
         if body.len() > declared.max {
             return Err(MessageError::TooLarge(name.to_string()));
         }
         if !(declared.valid)(&body) {
             return Err(MessageError::Malformed(name.to_string()));
         }
-        if id.is_some() && !Self::calls().iter().any(|(_, request, reply)| *request == name || *reply == name) {
+        if id.is_some()
+            && !Self::calls()
+                .iter()
+                .any(|(_, request, reply)| *request == name || *reply == name)
+        {
             return Err(MessageError::NotACall(name.to_string()));
         }
-        psio::try_to_pssz(&MessageEnvelope { app: Self::APP.into(), r#type: name.into(), version: Self::VERSION, sealed: declared.sealed, body, id })
-            .map_err(|_| MessageError::BadEnvelope)
+        psio::try_to_pssz(&MessageEnvelope {
+            app: Self::APP.into(),
+            r#type: name.into(),
+            version: Self::VERSION,
+            sealed: declared.sealed,
+            body,
+            id,
+        })
+        .map_err(|_| MessageError::BadEnvelope)
     }
 
     /// Checks an envelope's header against the declarations: this app's, a
@@ -279,7 +345,8 @@ pub trait Messages: Sized {
             return Err(MessageError::WrongApp);
         }
         let name = envelope.r#type.as_str();
-        let declared = Self::find(name).ok_or_else(|| MessageError::UnknownType(name.to_string()))?;
+        let declared =
+            Self::find(name).ok_or_else(|| MessageError::UnknownType(name.to_string()))?;
         if declared.sealed && !envelope.sealed {
             return Err(MessageError::SealedSentClear(name.to_string()));
         }
@@ -289,7 +356,11 @@ pub trait Messages: Sized {
         if envelope.body.len() > declared.max {
             return Err(MessageError::TooLarge(name.to_string()));
         }
-        if envelope.id.is_some() && !Self::calls().iter().any(|(_, request, reply)| *request == name || *reply == name) {
+        if envelope.id.is_some()
+            && !Self::calls()
+                .iter()
+                .any(|(_, request, reply)| *request == name || *reply == name)
+        {
             return Err(MessageError::NotACall(name.to_string()));
         }
         Ok(declared)
@@ -331,12 +402,17 @@ pub struct Described {
     pub json: String,
 }
 
-fn body_json(schema: &MessageSchema, of: &MessageType, body: &[u8]) -> Result<String, MessageError> {
+fn body_json(
+    schema: &MessageSchema,
+    of: &MessageType,
+    body: &[u8],
+) -> Result<String, MessageError> {
     let bad = || MessageError::Malformed(of.name.clone());
     let types = psio::from_pssz::<Schema>(&of.schema).map_err(|_| bad())?;
     let _ = schema;
     let root = types.get(&entry(&of.name)).ok_or_else(bad)?;
-    let (json, _) = psio::pssz_dynamic::json::pssz_to_json::<psio::Json>(&types, root, body).map_err(|_| bad())?;
+    let (json, _) = psio::pssz_dynamic::json::pssz_to_json::<psio::Json>(&types, root, body)
+        .map_err(|_| bad())?;
     Ok(json)
 }
 
@@ -350,7 +426,11 @@ pub fn describe(schema: &MessageSchema, bytes: &[u8]) -> Result<Described, Messa
         return Err(MessageError::WrongApp);
     }
     let name = envelope.r#type.clone();
-    let of = schema.messages.iter().find(|of| of.inside.is_empty() && of.name == name).ok_or_else(|| MessageError::UnknownType(name.clone()))?;
+    let of = schema
+        .messages
+        .iter()
+        .find(|of| of.inside.is_empty() && of.name == name)
+        .ok_or_else(|| MessageError::UnknownType(name.clone()))?;
     if of.sealed && !envelope.sealed {
         return Err(MessageError::SealedSentClear(name));
     }
@@ -358,17 +438,32 @@ pub fn describe(schema: &MessageSchema, bytes: &[u8]) -> Result<Described, Messa
         return Err(MessageError::ClearClaimsSealed(name));
     }
     let json = body_json(schema, of, &envelope.body)?;
-    Ok(Described { app: envelope.app, r#type: envelope.r#type, version: envelope.version, sealed: envelope.sealed, id: envelope.id, json })
+    Ok(Described {
+        app: envelope.app,
+        r#type: envelope.r#type,
+        version: envelope.version,
+        sealed: envelope.sealed,
+        id: envelope.id,
+        json,
+    })
 }
 
 /// The opened content of the sealed type `outer`, as JSON: the first of the
 /// schema's types inside `outer` that `plain` is.
-pub fn describe_inside(schema: &MessageSchema, outer: &str, plain: &[u8]) -> Result<(String, String), MessageError> {
+pub fn describe_inside(
+    schema: &MessageSchema,
+    outer: &str,
+    plain: &[u8],
+) -> Result<(String, String), MessageError> {
     schema
         .messages
         .iter()
         .filter(|of| of.inside == outer)
-        .find_map(|of| body_json(schema, of, plain).ok().map(|json| (of.name.clone(), json)))
+        .find_map(|of| {
+            body_json(schema, of, plain)
+                .ok()
+                .map(|json| (of.name.clone(), json))
+        })
         .ok_or_else(|| MessageError::UnknownType(outer.to_string()))
 }
 

@@ -21,15 +21,33 @@ pub enum Event {
     Burned { nft: u32, owner: Account },
     /// `creditor`, who owns it, offered it to `debitor`. It is still
     /// the creditor's until accepted.
-    Offered { nft: u32, creditor: Account, debitor: Account, memo: String },
+    Offered {
+        nft: u32,
+        creditor: Account,
+        debitor: Account,
+        memo: String,
+    },
     /// `debitor` accepted it and now owns it.
-    Accepted { nft: u32, creditor: Account, debitor: Account, memo: String },
+    Accepted {
+        nft: u32,
+        creditor: Account,
+        debitor: Account,
+        memo: String,
+    },
     /// `creditor` took the offer back.
-    TakenBack { nft: u32, creditor: Account, debitor: Account, memo: String },
+    TakenBack {
+        nft: u32,
+        creditor: Account,
+        debitor: Account,
+        memo: String,
+    },
     /// The account's choice about accepting offers at once: on, off, or
     /// none, which leaves the default (on for an account with no code,
     /// off for a service).
-    AutoAcceptSet { account: Account, setting: Option<bool> },
+    AutoAcceptSet {
+        account: Account,
+        setting: Option<bool>,
+    },
 }
 
 impl Event {
@@ -59,9 +77,15 @@ impl Event {
             Event::Minted { issuer: a, .. }
             | Event::Burned { owner: a, .. }
             | Event::AutoAcceptSet { account: a, .. } => Audience::of(&[*a]),
-            Event::Offered { creditor, debitor, .. }
-            | Event::Accepted { creditor, debitor, .. }
-            | Event::TakenBack { creditor, debitor, .. } => Audience::of(&[*creditor, *debitor]),
+            Event::Offered {
+                creditor, debitor, ..
+            }
+            | Event::Accepted {
+                creditor, debitor, ..
+            }
+            | Event::TakenBack {
+                creditor, debitor, ..
+            } => Audience::of(&[*creditor, *debitor]),
         }
     }
 
@@ -71,9 +95,24 @@ impl Event {
             Event::Minted { nft, issuer: a } | Event::Burned { nft, owner: a } => {
                 w.u32(*nft).u64(*a);
             }
-            Event::Offered { nft, creditor, debitor, memo }
-            | Event::Accepted { nft, creditor, debitor, memo }
-            | Event::TakenBack { nft, creditor, debitor, memo } => {
+            Event::Offered {
+                nft,
+                creditor,
+                debitor,
+                memo,
+            }
+            | Event::Accepted {
+                nft,
+                creditor,
+                debitor,
+                memo,
+            }
+            | Event::TakenBack {
+                nft,
+                creditor,
+                debitor,
+                memo,
+            } => {
                 w.u32(*nft).u64(*creditor).u64(*debitor).str(memo);
             }
             Event::AutoAcceptSet { account, setting } => {
@@ -90,14 +129,35 @@ impl Event {
     pub fn from_data(index: u8, data: &[u8]) -> Option<Event> {
         let mut r = Reader(data);
         let event = match index {
-            0 => Event::Minted { nft: r.u32()?, issuer: r.u64()? },
-            1 => Event::Burned { nft: r.u32()?, owner: r.u64()? },
+            0 => Event::Minted {
+                nft: r.u32()?,
+                issuer: r.u64()?,
+            },
+            1 => Event::Burned {
+                nft: r.u32()?,
+                owner: r.u64()?,
+            },
             2..=4 => {
                 let (nft, creditor, debitor, memo) = (r.u32()?, r.u64()?, r.u64()?, r.str()?);
                 match index {
-                    2 => Event::Offered { nft, creditor, debitor, memo },
-                    3 => Event::Accepted { nft, creditor, debitor, memo },
-                    _ => Event::TakenBack { nft, creditor, debitor, memo },
+                    2 => Event::Offered {
+                        nft,
+                        creditor,
+                        debitor,
+                        memo,
+                    },
+                    3 => Event::Accepted {
+                        nft,
+                        creditor,
+                        debitor,
+                        memo,
+                    },
+                    _ => Event::TakenBack {
+                        nft,
+                        creditor,
+                        debitor,
+                        memo,
+                    },
                 }
             }
             5 => Event::AutoAcceptSet {
@@ -147,11 +207,32 @@ mod tests {
         let all = [
             Event::Minted { nft: 7, issuer: 11 },
             Event::Burned { nft: 7, owner: 11 },
-            Event::Offered { nft: 7, creditor: 11, debitor: 12, memo: "for you".into() },
-            Event::Accepted { nft: 7, creditor: 11, debitor: 12, memo: String::new() },
-            Event::TakenBack { nft: 7, creditor: 11, debitor: 12, memo: "no".into() },
-            Event::AutoAcceptSet { account: 11, setting: None },
-            Event::AutoAcceptSet { account: 11, setting: Some(true) },
+            Event::Offered {
+                nft: 7,
+                creditor: 11,
+                debitor: 12,
+                memo: "for you".into(),
+            },
+            Event::Accepted {
+                nft: 7,
+                creditor: 11,
+                debitor: 12,
+                memo: String::new(),
+            },
+            Event::TakenBack {
+                nft: 7,
+                creditor: 11,
+                debitor: 12,
+                memo: "no".into(),
+            },
+            Event::AutoAcceptSet {
+                account: 11,
+                setting: None,
+            },
+            Event::AutoAcceptSet {
+                account: 11,
+                setting: Some(true),
+            },
         ];
         for event in all {
             let data = event.data();
@@ -197,12 +278,22 @@ impl View {
                     self.owned.remove(nft);
                 }
             }
-            Event::Offered { nft, creditor, debitor, .. } => {
+            Event::Offered {
+                nft,
+                creditor,
+                debitor,
+                ..
+            } => {
                 if *creditor == me || *debitor == me {
                     self.offers.insert(*nft, (*creditor, *debitor));
                 }
             }
-            Event::Accepted { nft, creditor, debitor, .. } => {
+            Event::Accepted {
+                nft,
+                creditor,
+                debitor,
+                ..
+            } => {
                 self.offers.remove(nft);
                 if *creditor == me {
                     self.owned.remove(nft);

@@ -407,10 +407,7 @@ impl Witness {
 mod tests {
     use super::*;
     fn fixture() -> serde_json::Value {
-        serde_json::from_str(include_str!(
-            "../fixtures/relay-fixture.json"
-        ))
-        .unwrap()
+        serde_json::from_str(include_str!("../fixtures/relay-fixture.json")).unwrap()
     }
     #[test]
     fn authenticated_evm_and_beacon_facts() {
@@ -474,14 +471,10 @@ mod mainnet_tests {
     use super::*;
     #[test]
     fn saved_mainnet_fulu_bls_and_execution_roots() {
-        let bootstrap: Witness = serde_json::from_str(include_str!(
-            "../fixtures/mainnet-bootstrap.json"
-        ))
-        .unwrap();
-        let update: Witness = serde_json::from_str(include_str!(
-            "../fixtures/mainnet-finality.json"
-        ))
-        .unwrap();
+        let bootstrap: Witness =
+            serde_json::from_str(include_str!("../fixtures/mainnet-bootstrap.json")).unwrap();
+        let update: Witness =
+            serde_json::from_str(include_str!("../fixtures/mainnet-finality.json")).unwrap();
         let Fact::Bootstrap(b) = bootstrap.check().unwrap() else {
             panic!()
         };

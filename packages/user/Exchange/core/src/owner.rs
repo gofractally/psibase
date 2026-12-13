@@ -40,7 +40,11 @@ impl Orders {
     /// A level as an event or a read gave it. Kept only while an order is
     /// at it.
     pub fn level(&mut self, level: Level) {
-        if self.orders.values().any(|o| o.generation == level.generation) {
+        if self
+            .orders
+            .values()
+            .any(|o| o.generation == level.generation)
+        {
             self.levels.insert(level.generation, level);
         }
     }
@@ -100,11 +104,31 @@ mod tests {
         // The order's event and the level's event of the same action: in
         // either order the level is known once both have come.
         mine.level(level(7, 9000, 9000, 0, true));
-        assert!(mine.levels.is_empty(), "a level nobody of ours is at is not kept");
-        mine.order(1, true, 90, Order { generation: 7, shares: 9000, debt: 0 }, false);
+        assert!(
+            mine.levels.is_empty(),
+            "a level nobody of ours is at is not kept"
+        );
+        mine.order(
+            1,
+            true,
+            90,
+            Order {
+                generation: 7,
+                shares: 9000,
+                debt: 0,
+            },
+            false,
+        );
         assert_eq!(mine.worth(1, true, 90), None);
         mine.level(level(7, 9000, 9000, 0, true));
-        assert_eq!(mine.worth(1, true, 90), Some(Worth { remaining: 9000, proceeds: 0, active: true }));
+        assert_eq!(
+            mine.worth(1, true, 90),
+            Some(Worth {
+                remaining: 9000,
+                proceeds: 0,
+                active: true
+            })
+        );
         // Somebody else joins the level, then a taker fills a third of it.
         mine.level(level(7, 18000, 18000, 0, true));
         mine.level(level(7, 12000, 18000, 66 * Q / 18000 * 1, true));
@@ -112,10 +136,30 @@ mod tests {
         assert_eq!(worth.remaining, 6000);
         assert_eq!(worth.proceeds, 32, "half of 66, rounded down");
         // Settled: the row's debt takes what was paid; nothing is owed.
-        mine.order(1, true, 90, Order { generation: 7, shares: 9000, debt: 32 * Q }, false);
+        mine.order(
+            1,
+            true,
+            90,
+            Order {
+                generation: 7,
+                shares: 9000,
+                debt: 32 * Q,
+            },
+            false,
+        );
         assert_eq!(mine.worth(1, true, 90).unwrap().proceeds, 0);
         // Cancelled: the row is gone and the level is forgotten.
-        mine.order(1, true, 90, Order { generation: 7, shares: 0, debt: 0 }, true);
+        mine.order(
+            1,
+            true,
+            90,
+            Order {
+                generation: 7,
+                shares: 0,
+                debt: 0,
+            },
+            true,
+        );
         assert!(mine.orders.is_empty() && mine.levels.is_empty());
     }
 }

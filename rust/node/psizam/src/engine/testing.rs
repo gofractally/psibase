@@ -16,26 +16,29 @@
 //! | `writeConsole(s)` | appends `s` to the console |
 //! | `abortMessage(s)` | fails with the message `s` |
 //! | `setRetval(d)` | the return value becomes `d` |
-//! | `getResult(dest, off)` | copies the result from `off` into `dest` (as much as fits); returns the result's size |
-//! | `getKey(dest)` | the same for the key (always empty) |
-//! | `getCurrentAction()` | the result becomes the action; returns its size |
+//! | `getResult(dest, destSize, off)` | delivers the result from `off`; returns the result's size |
 //! | `clockTimeGet(id, p)` | writes `0x0123456789abcdef + id` to `*p`; returns 0 |
 //! | `getRandom(dest)` | fills `dest` with `7 * i + 1` |
 //! | `setMaxCpuTime(ns)` | remembers `ns` |
-//! | `kvPut`, `kvGet`, `kvRemove` | one ordered map, whatever the handle; `kvGet` makes the value the result and returns its size, or -1 |
-//! | `call(action, flags)` | see below |
+//! | `kvPut`, `kvGet`, `kvRemove` | one ordered map, whatever the handle; `kvPut` returns the old size or -1 and obeys its flags; `kvGet` delivers the value and returns its size, or -1 |
+//! | `call(target, a, b, args, flags, dest, destSize)` | see below |
 //! | anything else | fails with "`name`: not implemented by the test double" |
+//!
+//! An answer goes to the caller by the destination rule of the host API
+//! (`deliver`): into `(dest, destSize)`, or with `destSize <= 0` through the
+//! calling instance's `psibase_alloc`, charged 4,096 bytes of stack; while
+//! that export runs every host call but `abortMessage` fails.
 //!
 //! `call`: the node's rule for the stack (`NativeFunctions::call`): with less
 //! than 4,096 bytes remaining it fails with "stack overflow"; the callee
-//! starts with the remainder minus 4,096. The action is 24 bytes or more:
-//! byte 0 says whom to call, bytes 8..16 and 16..24 are the two arguments of
-//! `called`. Target 0 is the calling instance itself, re-entered while its
-//! call is suspended in the host function. Target 1 is a second instance of
-//! the same module in a store of its own, created and initialized
-//! (`start(2)`) at the first such call; it has no peer of its own. Afterwards
-//! the callee's return value is the caller's result, and its size is
-//! returned.
+//! starts with the remainder minus 4,096. The first number says whom to
+//! call, the next two are the first two arguments of `called` (the others
+//! are zero; `args` is only checked to be in memory). Target 0 is the
+//! calling instance itself, re-entered while its call is suspended in the
+//! host function. Target 1 is a second instance of the same module in a
+//! store of its own, created and initialized (`start(2)`) at the first such
+//! call; it has no peer of its own. Afterwards the callee's return value is
+//! the caller's result, delivered to the caller, and its size is returned.
 
 use crate::engine::{
     classify, host_imports, CallError, EngineOptions, EntryPoint, FloatProfile, Host, HostContext,
@@ -60,6 +63,9 @@ pub struct Double {
     pub max_cpu_time: u64,
     /// How many times `call` got as far as calling.
     pub calls: u32,
+    /// The instance's `psibase_alloc` is running for a host call's answer:
+    /// any host call it makes but `abortMessage` fails, as on the node.
+    pub in_alloc: bool,
     pub peer: Option<Box<Instance<Double>>>,
     pub peer_factory: Option<PeerFactory>,
 }
@@ -70,19 +76,61 @@ fn unimplemented<R>(name: &str) -> HostResult<R> {
     )))
 }
 
-fn copy_out(
+/// The destination rule (`doc/consensus/host-api.md`, section 1) as the
+/// double applies it: `bytes` into the caller's `dest_size` bytes at
+/// `dest` and `full` returned; or, `dest_size <= 0`, through the calling
+/// instance's `psibase_alloc` and `(full << 32) | ptr` returned.
+fn deliver(
     cx: &mut HostContext<'_, Double>,
-    dest: Span,
-    offset: u32,
-    key: bool,
-) -> HostResult<u32> {
-    let (mut memory, host) = cx.memory_and_host();
-    let source = if key { &host.key } else { &host.result };
-    let size = source.len() as u32;
-    if (offset as usize) < source.len() {
-        memory.copy_to(dest, &source[offset as usize..])?;
+    bytes: &[u8],
+    full: usize,
+    dest: u32,
+    dest_size: i32,
+) -> HostResult<i64> {
+    if dest_size > 0 {
+        let count = bytes.len().min(dest_size as usize);
+        // The whole destination must be the instance's, written or not
+        cx.memory().slice(Span {
+            ptr: dest,
+            len: dest_size as u32,
+        })?;
+        cx.memory().copy_to(
+            Span {
+                ptr: dest,
+                len: count as u32,
+            },
+            &bytes[..count],
+        )?;
+        return Ok(full as i64);
     }
-    Ok(size)
+    if dest != 0 {
+        return Err(HostError::msg("the alloc form takes no destination"));
+    }
+    let cap = if dest_size == 0 {
+        usize::MAX
+    } else {
+        dest_size.unsigned_abs() as usize
+    };
+    let count = bytes.len().min(cap);
+    if count == 0 {
+        return Ok((full as i64) << 32);
+    }
+    cx.host_mut().in_alloc = true;
+    let made = cx.alloc(count as u32);
+    cx.host_mut().in_alloc = false;
+    let ptr = match made {
+        Ok(Some(ptr)) => ptr,
+        Ok(None) => return Err(HostError::msg("stack overflow")),
+        Err(error) => return Err(HostError::msg(format!("psibase_alloc: {error}"))),
+    };
+    cx.memory().copy_to(
+        Span {
+            ptr,
+            len: count as u32,
+        },
+        &bytes[..count],
+    )?;
+    Ok(((full as i64) << 32) | i64::from(ptr))
 }
 
 macro_rules! unimplemented_host_functions {
@@ -95,12 +143,24 @@ macro_rules! unimplemented_host_functions {
 }
 
 impl Host for Double {
-    fn get_result(cx: &mut HostContext<'_, Self>, dest: Span, offset: u32) -> HostResult<u32> {
-        copy_out(cx, dest, offset, false)
+    fn enter(cx: &mut HostContext<'_, Self>, name: &'static str) -> HostResult<()> {
+        if cx.host().in_alloc && name != "abortMessage" {
+            return Err(HostError::msg(format!(
+                "{name} was called while psibase_alloc runs"
+            )));
+        }
+        Ok(())
     }
 
-    fn get_key(cx: &mut HostContext<'_, Self>, dest: Span) -> HostResult<u32> {
-        copy_out(cx, dest, 0, true)
+    fn get_result(
+        cx: &mut HostContext<'_, Self>,
+        dest: u32,
+        dest_size: i32,
+        offset: u32,
+    ) -> HostResult<i64> {
+        let result = cx.host().result.clone();
+        let from = (offset as usize).min(result.len());
+        deliver(cx, &result[from..], result.len(), dest, dest_size)
     }
 
     fn write_console(cx: &mut HostContext<'_, Self>, text: Span) -> HostResult<()> {
@@ -134,31 +194,33 @@ impl Host for Double {
         Ok(())
     }
 
-    fn get_current_action(cx: &mut HostContext<'_, Self>) -> HostResult<u32> {
-        let host = cx.host_mut();
-        host.result = host.action.clone();
-        Ok(host.result.len() as u32)
-    }
-
-    fn call(cx: &mut HostContext<'_, Self>, action: Span, flags: u64) -> HostResult<u32> {
+    /// The double's `call`: `sender` chooses the target (0 this instance,
+    /// 1 the peer), which is entered with `service` and `method` as its
+    /// first two words. The arguments are not placed.
+    fn call(
+        cx: &mut HostContext<'_, Self>,
+        sender: u64,
+        service: u64,
+        method: u64,
+        args: Span,
+        flags: u64,
+        dest: u32,
+        dest_size: i32,
+    ) -> HostResult<i64> {
         let remaining = cx.stack_remaining();
         if remaining < STACK_USAGE_FOR_CALL {
             return Err(HostError::msg("stack overflow"));
         }
         let stack = remaining - STACK_USAGE_FOR_CALL;
-        let data = cx.memory().slice(action)?.to_vec();
-        if data.len() < 24 {
-            return Err(HostError::msg("call: invalid data format"));
-        }
+        cx.memory().slice(args)?;
         if flags != 0 {
             return Err(HostError::msg(format!("Invalid call flags: {flags}")));
         }
-        let word = |at: usize| u64::from_le_bytes(data[at..at + 8].try_into().unwrap());
-        let (a, b) = (word(8), word(16));
+        let (a, b) = (service, method);
         cx.host_mut().calls += 1;
-        match data[0] {
+        match sender {
             0 => {
-                cx.run(stack, |cx| cx.enter(EntryPoint::Called, a, b))?;
+                cx.run(stack, |cx| cx.enter(EntryPoint::Called, &[a, b, 0, 0, 0]))?;
                 let host = cx.host_mut();
                 host.result = host.retval.clone();
             }
@@ -167,7 +229,9 @@ impl Host for Double {
                 let outcome;
                 let peer = match host.peer.take() {
                     Some(mut peer) => {
-                        outcome = peer.run(stack, |peer| peer.enter(EntryPoint::Called, a, b));
+                        outcome = peer.run(stack, |peer| {
+                            peer.enter(EntryPoint::Called, &[a, b, 0, 0, 0])
+                        });
                         peer
                     }
                     None => {
@@ -177,7 +241,7 @@ impl Host for Double {
                         let mut peer = Box::new(factory()?);
                         // A peer that does not initialize is not kept.
                         peer.init(stack, 2)?;
-                        outcome = peer.enter(EntryPoint::Called, a, b);
+                        outcome = peer.enter(EntryPoint::Called, &[a, b, 0, 0, 0]);
                         peer
                     }
                 };
@@ -189,7 +253,8 @@ impl Host for Double {
             }
             _ => return Err(HostError::msg("call: unknown target")),
         }
-        Ok(cx.host().result.len() as u32)
+        let result = cx.host().result.clone();
+        deliver(cx, &result, result.len(), dest, dest_size)
     }
 
     fn set_retval(cx: &mut HostContext<'_, Self>, data: Span) -> HostResult<()> {
@@ -203,11 +268,21 @@ impl Host for Double {
         _handle: u32,
         key: Span,
         value: Span,
-    ) -> HostResult<()> {
+        flags: u32,
+    ) -> HostResult<i64> {
         let (memory, host) = cx.memory_and_host();
-        host.kv
-            .insert(memory.slice(key)?.to_vec(), memory.slice(value)?.to_vec());
-        Ok(())
+        let key = memory.slice(key)?.to_vec();
+        let was = host.kv.get(&key).map_or(-1, |value| value.len() as i64);
+        let write = match flags {
+            0 => true,
+            1 => was < 0,
+            2 => was >= 0,
+            _ => return Err(HostError::msg("kvPut: unknown flags")),
+        };
+        if write {
+            host.kv.insert(key, memory.slice(value)?.to_vec());
+        }
+        Ok(was)
     }
 
     fn kv_remove(cx: &mut HostContext<'_, Self>, _handle: u32, key: Span) -> HostResult<()> {
@@ -216,15 +291,20 @@ impl Host for Double {
         Ok(())
     }
 
-    fn kv_get(cx: &mut HostContext<'_, Self>, _handle: u32, key: Span) -> HostResult<u32> {
+    fn kv_get(
+        cx: &mut HostContext<'_, Self>,
+        _handle: u32,
+        key: Span,
+        dest: u32,
+        dest_size: i32,
+        offset: u32,
+    ) -> HostResult<i64> {
         let (memory, host) = cx.memory_and_host();
-        match host.kv.get(memory.slice(key)?) {
-            Some(value) => {
-                host.result = value.clone();
-                Ok(host.result.len() as u32)
-            }
-            None => Ok(u32::MAX),
-        }
+        let Some(value) = host.kv.get(memory.slice(key)?).cloned() else {
+            return Ok(-1);
+        };
+        let from = (offset as usize).min(value.len());
+        deliver(cx, &value[from..], value.len(), dest, dest_size)
     }
 
     unimplemented_host_functions! {
@@ -232,24 +312,23 @@ impl Host for Double {
         kv_open_at = "kvOpenAt" (handle: u32, prefix: Span, mode: u32) -> u32;
         kv_close = "kvClose" (handle: u32) -> ();
         export_handles = "exportHandles" (data: Span) -> ();
-        import_handles = "importHandles" () -> u32;
-        kv_greater_equal = "kvGreaterEqual" (handle: u32, key: Span, match_key_size: u32) -> u32;
-        kv_less_than = "kvLessThan" (handle: u32, key: Span, match_key_size: u32) -> u32;
-        kv_max = "kvMax" (handle: u32, key: Span) -> u32;
-        kv_get_storage_usage = "kvGetStorageUsage" () -> u32;
+        import_handles = "importHandles" (dest: u32, dest_size: i32) -> i64;
+        kv_remove_range = "kvRemoveRange" (handle: u32, lower: Span, upper: Span, flags: u32, max_rows: u32) -> i64;
+        kv_scan = "kvScan" (handle: u32, lower: Span, upper: Span, flags: u32, dest: u32, dest_size: i32, max_rows: u32, max_value: u32) -> i64;
+        kv_get_storage_usage = "kvGetStorageUsage" (dest: u32, dest_size: i32) -> i64;
         checkout_subjective = "checkoutSubjective" () -> ();
         commit_subjective = "commitSubjective" () -> bool;
         abort_subjective = "abortSubjective" () -> ();
         socket_open = "socketOpen" (args: Span) -> i32;
         socket_send = "socketSend" (fd: i32, message: Span, flags: u32) -> i32;
         socket_set_flags = "socketSetFlags" (fd: i32, mask: u32, value: u32) -> i32;
-        read_file = "readFile" (path: Span) -> u32;
+        read_file = "readFile" (path: Span, dest: u32, dest_size: i32) -> i64;
         emit_event = "emitEvent" (kind: u32, event: Span) -> ();
         file_append = "fileAppend" (name: Span, data: Span) -> i32;
         file_commit = "fileCommit" (pending: Span, name: Span) -> i32;
         file_remove = "fileRemove" (name: Span, pending: u32) -> i32;
-        file_size = "fileSize" (name: Span, pending: u32) -> u32;
-        file_read = "fileRead" (name: Span, offset: u64, length: u32) -> u32;
+        file_size = "fileSize" (name: Span, pending: u32) -> i64;
+        file_read = "fileRead" (name: Span, offset: u64, dest: u32, dest_size: i32) -> i64;
         socket_subscribe = "socketSubscribe" (fd: i32, subscription: Span) -> i32;
         events_region = "eventsRegion" (region: Span) -> u32;
         events_wait = "eventsWait" (region: Span, consumed: u32) -> u32;
@@ -423,7 +502,9 @@ pub fn run_scenario(args: &[String]) -> Result<String, String> {
             "--mode" => {
                 scope = match value {
                     "module" => Scope::Module,
-                    "service" => Scope::Chain,
+                    // (the corpus's host module writes to the console:
+                    // the rule of a debug chain)
+                    "service" => Scope::DebugChain,
                     "local" => Scope::Local,
                     _ => return Err(format!("unknown mode {value}")),
                 }
@@ -635,9 +716,14 @@ pub fn run_scenario(args: &[String]) -> Result<String, String> {
                     "serve" => EntryPoint::Serve,
                     _ => EntryPoint::ProcessTransaction,
                 };
-                instance
-                    .enter(entry, number(1), number(2))
-                    .map(|()| Vec::new())
+                // The script's two numbers first; an entry's other
+                // parameters are zero
+                let args: &[u64] = match entry {
+                    EntryPoint::Start => &[number(1)],
+                    EntryPoint::Called => &[number(1), number(2), 0, 0, 0],
+                    _ => &[0, 0],
+                };
+                instance.enter(entry, args).map(|()| Vec::new())
             }
             "exec" => instance.call_void(parts[0]).map(|()| Vec::new()),
             _ => {

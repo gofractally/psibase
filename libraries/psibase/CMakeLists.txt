@@ -94,6 +94,8 @@ function(add suffix)
 
         add_library(psibase-service-base${suffix})
         target_sources(psibase-service-base${suffix} PRIVATE
+            service/src/arguments.cpp
+            service/src/callInto.cpp
             service/src/intrinsic.cpp
             service/src/Service.cpp
             service/src/Table.cpp
@@ -104,6 +106,7 @@ function(add suffix)
             -Wl,--stack-first
             -Wl,--entry,start
             -Wl,--export=called
+            -Wl,--export=psibase_alloc
             -Wl,-z,stack-size=8192
             -Wl,--no-merge-data-segments
             -nostdlib
@@ -126,6 +129,15 @@ function(add suffix)
             psibase-service-wasi-polyfill${suffix}
             ${LIBCLANG_RT_BUILTINS}
         )
+        # The two copied libraries are named on the link line by -l, which
+        # only orders the build: a service was not linked again when one of
+        # them was made again, so a change to the allocator did not reach
+        # the services of a build directory that existed (seen with
+        # gofractally/psibase#2526: its test went on failing until the
+        # service was linked again).
+        set_property(TARGET psibase-service-simple-malloc${suffix} PROPERTY INTERFACE_LINK_DEPENDS
+            ${CMAKE_CURRENT_BINARY_DIR}/libc-simple-malloc${suffix}.a
+            ${CMAKE_CURRENT_BINARY_DIR}/libc++abi-replacements${suffix}.a)
 
         # Service with full malloc/free
         add_library(psibase-service${suffix} INTERFACE)
@@ -138,6 +150,8 @@ function(add suffix)
             psibase-service-wasi-polyfill${suffix}
             ${LIBCLANG_RT_BUILTINS}
         )
+        set_property(TARGET psibase-service${suffix} PROPERTY INTERFACE_LINK_DEPENDS
+            ${CMAKE_CURRENT_BINARY_DIR}/libc++abi-replacements${suffix}.a)
 
         add_library(exception-stub${suffix})
         target_sources(exception-stub${suffix} PRIVATE service/src/exceptions.cpp)

@@ -27,7 +27,11 @@ pub const MAX_ROWS: usize = 65_536;
 pub type ReadRow<'a> = &'a dyn Fn(DbId, &[u8]) -> Result<Option<Vec<u8>>, String>;
 
 /// [`ReadRow`] on a thread's handle of the database.
-pub fn read_row(shared: &psinode_native::db::SharedDatabase, db: DbId, key: &[u8]) -> Result<Option<Vec<u8>>, String> {
+pub fn read_row(
+    shared: &psinode_native::db::SharedDatabase,
+    db: DbId,
+    key: &[u8],
+) -> Result<Option<Vec<u8>>, String> {
     let at_head = psinode_native::db::Database::new(shared.clone(), shared.get_head());
     let _session = at_head.start_read().map_err(|e| e.to_string())?;
     at_head.kv_get_raw(db, key).map_err(|e| e.to_string())
@@ -103,7 +107,10 @@ fn hex(bytes: &[u8]) -> String {
 pub enum Plan {
     /// The reply as the service gave it, with this status, these headers
     /// set and no body: `304`, `416`.
-    Bare { status: u16, set: Vec<(&'static str, String)> },
+    Bare {
+        status: u16,
+        set: Vec<(&'static str, String)>,
+    },
     /// Status `200` or `206`, these headers set, and the rows.
     Rows {
         status: u16,
@@ -169,7 +176,12 @@ fn names_etag(header: &[u8], etag: &str, list: bool) -> bool {
     let Ok(text) = std::str::from_utf8(header) else {
         return false;
     };
-    let strip = |tag: &str| tag.trim().strip_prefix("W/").unwrap_or(tag.trim()).to_string();
+    let strip = |tag: &str| {
+        tag.trim()
+            .strip_prefix("W/")
+            .unwrap_or(tag.trim())
+            .to_string()
+    };
     if list {
         text.trim() == "*" || text.split(',').any(|tag| strip(tag) == strip(etag))
     } else {
@@ -187,16 +199,28 @@ pub fn plan(req: &Request, reply: &mut HttpReply) -> Result<Option<Plan>, String
     }
     reply.headers.retain(|h| !h.matches(SEND_ROWS_HEADER));
     if reply.status != 200 {
-        return Err(format!("a reply that names rows has status {}, not 200", reply.status));
+        return Err(format!(
+            "a reply that names rows has status {}, not 200",
+            reply.status
+        ));
     }
     let record: HttpRows = psio::from_pssz(&std::mem::take(&mut reply.body))
         .map_err(|e| format!("a reply that names rows: its body is not an HttpRows: {e}"))?;
-    let HttpRows { size, rowSize: row_size, rows } = record;
+    let HttpRows {
+        size,
+        rowSize: row_size,
+        rows,
+    } = record;
     if row_size == 0 || row_size > MAX_ROW_SIZE {
-        return Err(format!("a reply that names rows: rowSize {row_size} is not in 1..={MAX_ROW_SIZE}"));
+        return Err(format!(
+            "a reply that names rows: rowSize {row_size} is not in 1..={MAX_ROW_SIZE}"
+        ));
     }
     if rows.len() > MAX_ROWS {
-        return Err(format!("a reply that names rows: {} rows, more than {MAX_ROWS}", rows.len()));
+        return Err(format!(
+            "a reply that names rows: {} rows, more than {MAX_ROWS}",
+            rows.len()
+        ));
     }
     if size == 0 || size.div_ceil(row_size) != rows.len() as u64 {
         return Err(format!(
@@ -209,7 +233,11 @@ pub fn plan(req: &Request, reply: &mut HttpReply) -> Result<Option<Plan>, String
         dbs.push(match row.db {
             db if db == DbId::Service as u32 => DbId::Service,
             db if db == DbId::WriteOnly as u32 => DbId::WriteOnly,
-            db => return Err(format!("a reply that names rows: database {db} is not service or writeOnly")),
+            db => {
+                return Err(format!(
+                    "a reply that names rows: database {db} is not service or writeOnly"
+                ))
+            }
         });
     }
     let etag = reply
@@ -218,19 +246,23 @@ pub fn plan(req: &Request, reply: &mut HttpReply) -> Result<Option<Plan>, String
         .find(|h| h.matches("ETag"))
         .map(|h| h.value.to_string());
     let conditional = req.method == "GET" || req.method == "HEAD";
-    if let (true, Some(etag), Some(asked)) = (conditional, &etag, req.headers.get("if-none-match")) {
+    if let (true, Some(etag), Some(asked)) = (conditional, &etag, req.headers.get("if-none-match"))
+    {
         if names_etag(asked, etag, true) {
-            return Ok(Some(Plan::Bare { status: 304, set: Vec::new() }));
+            return Ok(Some(Plan::Bare {
+                status: 304,
+                set: Vec::new(),
+            }));
         }
     }
     let mut set = vec![("Accept-Ranges", "bytes".to_string())];
     // A range is answered for a GET, and not when If-Range names another
     // version of the file.
     let ranged = req.method == "GET"
-        && req
-            .headers
-            .get("if-range")
-            .is_none_or(|asked| etag.as_deref().is_some_and(|etag| names_etag(asked, etag, false)));
+        && req.headers.get("if-range").is_none_or(|asked| {
+            etag.as_deref()
+                .is_some_and(|etag| names_etag(asked, etag, false))
+        });
     let range = if ranged {
         match byte_range(req.headers.get("range"), size) {
             Ok(range) => range,
@@ -251,14 +283,23 @@ pub fn plan(req: &Request, reply: &mut HttpReply) -> Result<Option<Plan>, String
     };
     let length = last - first + 1;
     if req.method == "HEAD" {
-        return Ok(Some(Plan::Rows { status, set, length, parts: Vec::new() }));
+        return Ok(Some(Plan::Rows {
+            status,
+            set,
+            length,
+            parts: Vec::new(),
+        }));
     }
     let mut parts = Vec::new();
     let count = rows.len() as u64;
     for (index, (row, db)) in rows.into_iter().zip(dbs).enumerate() {
         let index = index as u64;
         let start = index * row_size;
-        let row_len = if index + 1 == count { size - start } else { row_size };
+        let row_len = if index + 1 == count {
+            size - start
+        } else {
+            row_size
+        };
         let end = start + row_len; // exclusive
         if end <= first || start > last {
             continue;
@@ -271,7 +312,12 @@ pub fn plan(req: &Request, reply: &mut HttpReply) -> Result<Option<Plan>, String
             to: (last + 1).min(end) - start,
         });
     }
-    Ok(Some(Plan::Rows { status, set, length, parts }))
+    Ok(Some(Plan::Rows {
+        status,
+        set,
+        length,
+        parts,
+    }))
 }
 
 /// Puts a plan's status and headers on the response made from the reply.
@@ -293,7 +339,10 @@ pub fn apply(response: &mut Response, status: u16, set: &[(&'static str, String)
         return;
     }
     for (name, _) in set {
-        if !exposed.split(',').any(|token| token.trim().eq_ignore_ascii_case(name)) {
+        if !exposed
+            .split(',')
+            .any(|token| token.trim().eq_ignore_ascii_case(name))
+        {
             if !exposed.is_empty() {
                 exposed.push_str(", ");
             }
@@ -331,22 +380,36 @@ mod tests {
             size: 2 * MIB + 10,
             rowSize: MIB,
             rows: vec![
-                HttpRow { db: DbId::Service as u32, key: vec![1] },
-                HttpRow { db: DbId::WriteOnly as u32, key: vec![2] },
-                HttpRow { db: DbId::Service as u32, key: vec![3] },
+                HttpRow {
+                    db: DbId::Service as u32,
+                    key: vec![1],
+                },
+                HttpRow {
+                    db: DbId::WriteOnly as u32,
+                    key: vec![2],
+                },
+                HttpRow {
+                    db: DbId::Service as u32,
+                    key: vec![3],
+                },
             ],
         };
         HttpReply {
             status: 200,
             contentType: "video/mp4".into(),
             body: psio::to_pssz(&rows),
-            headers: vec![HttpHeader::new("ETag", "\"abc\""), HttpHeader::new(SEND_ROWS_HEADER, "1")],
+            headers: vec![
+                HttpHeader::new("ETag", "\"abc\""),
+                HttpHeader::new(SEND_ROWS_HEADER, "1"),
+            ],
         }
     }
 
     fn planned(method: &str, headers: &[(&str, &str)]) -> Plan {
         let mut reply = reply();
-        let plan = plan(&request(method, headers), &mut reply).unwrap().unwrap();
+        let plan = plan(&request(method, headers), &mut reply)
+            .unwrap()
+            .unwrap();
         assert!(reply.body.is_empty());
         assert!(!reply.headers.iter().any(|h| h.matches(SEND_ROWS_HEADER)));
         plan
@@ -354,10 +417,18 @@ mod tests {
 
     fn spans(plan: &Plan) -> (u16, u64, Vec<(u8, u64, u64, u64)>) {
         match plan {
-            Plan::Rows { status, length, parts, .. } => (
+            Plan::Rows {
+                status,
+                length,
+                parts,
+                ..
+            } => (
                 *status,
                 *length,
-                parts.iter().map(|p| (p.key[0], p.row_len, p.from, p.to)).collect(),
+                parts
+                    .iter()
+                    .map(|p| (p.key[0], p.row_len, p.from, p.to))
+                    .collect(),
             ),
             other => panic!("{other:?}"),
         }
@@ -365,12 +436,18 @@ mod tests {
 
     fn header<'a>(plan: &'a Plan, name: &str) -> Option<&'a str> {
         let (Plan::Rows { set, .. } | Plan::Bare { set, .. }) = plan;
-        set.iter().find(|(n, _)| *n == name).map(|(_, v)| v.as_str())
+        set.iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.as_str())
     }
 
     #[test]
     fn an_ordinary_reply_is_left_alone() {
-        let mut reply = HttpReply { status: 200, body: b"x".to_vec(), ..Default::default() };
+        let mut reply = HttpReply {
+            status: 200,
+            body: b"x".to_vec(),
+            ..Default::default()
+        };
         assert_eq!(plan(&request("GET", &[]), &mut reply), Ok(None));
         assert_eq!(reply.body, b"x");
     }
@@ -380,7 +457,11 @@ mod tests {
         let plan = planned("GET", &[]);
         assert_eq!(
             spans(&plan),
-            (200, 2 * MIB + 10, vec![(1, MIB, 0, MIB), (2, MIB, 0, MIB), (3, 10, 0, 10)])
+            (
+                200,
+                2 * MIB + 10,
+                vec![(1, MIB, 0, MIB), (2, MIB, 0, MIB), (3, 10, 0, 10)]
+            )
         );
         assert_eq!(header(&plan, "Accept-Ranges"), Some("bytes"));
         assert_eq!(header(&plan, "Content-Range"), None);
@@ -399,32 +480,66 @@ mod tests {
         // inside one row
         let plan = planned("GET", &[("Range", "bytes=5-9")]);
         assert_eq!(spans(&plan), (206, 5, vec![(1, MIB, 5, 10)]));
-        assert_eq!(header(&plan, "Content-Range"), Some(format!("bytes 5-9/{size}").as_str()));
+        assert_eq!(
+            header(&plan, "Content-Range"),
+            Some(format!("bytes 5-9/{size}").as_str())
+        );
         // across a row's end
         let plan = planned("GET", &[("Range", &format!("bytes={}-{}", MIB - 1, MIB))]);
-        assert_eq!(spans(&plan), (206, 2, vec![(1, MIB, MIB - 1, MIB), (2, MIB, 0, 1)]));
+        assert_eq!(
+            spans(&plan),
+            (206, 2, vec![(1, MIB, MIB - 1, MIB), (2, MIB, 0, 1)])
+        );
         // from a byte to the end
         let plan = planned("GET", &[("Range", &format!("bytes={}-", 2 * MIB))]);
         assert_eq!(spans(&plan), (206, 10, vec![(3, 10, 0, 10)]));
         // the last n bytes, and more than there are
         let plan = planned("GET", &[("Range", "bytes=-11")]);
-        assert_eq!(spans(&plan), (206, 11, vec![(2, MIB, MIB - 1, MIB), (3, 10, 0, 10)]));
-        assert_eq!(spans(&planned("GET", &[("Range", &format!("bytes=-{}", size + 5))])).1, size);
+        assert_eq!(
+            spans(&plan),
+            (206, 11, vec![(2, MIB, MIB - 1, MIB), (3, 10, 0, 10)])
+        );
+        assert_eq!(
+            spans(&planned(
+                "GET",
+                &[("Range", &format!("bytes=-{}", size + 5))]
+            ))
+            .1,
+            size
+        );
         // an end past the file is the file's end
-        let plan = planned("GET", &[("Range", &format!("bytes={}-{}", 2 * MIB + 9, size + 100))]);
+        let plan = planned(
+            "GET",
+            &[("Range", &format!("bytes={}-{}", 2 * MIB + 9, size + 100))],
+        );
         assert_eq!(spans(&plan), (206, 1, vec![(3, 10, 9, 10)]));
         assert_eq!(
             header(&plan, "Content-Range"),
             Some(format!("bytes {}-{}/{size}", size - 1, size - 1).as_str())
         );
         // the first byte alone
-        assert_eq!(spans(&planned("GET", &[("Range", "bytes=0-0")])), (206, 1, vec![(1, MIB, 0, 1)]));
+        assert_eq!(
+            spans(&planned("GET", &[("Range", "bytes=0-0")])),
+            (206, 1, vec![(1, MIB, 0, 1)])
+        );
     }
 
     #[test]
     fn a_range_that_is_not_answered_is_the_whole_file() {
-        for range in ["bytes=0-1,5-6", "items=0-1", "bytes=9-5", "bytes=a-b", "bytes=", "bytes=-", "bytes=5"] {
-            assert_eq!(spans(&planned("GET", &[("Range", range)])).0, 200, "{range}");
+        for range in [
+            "bytes=0-1,5-6",
+            "items=0-1",
+            "bytes=9-5",
+            "bytes=a-b",
+            "bytes=",
+            "bytes=-",
+            "bytes=5",
+        ] {
+            assert_eq!(
+                spans(&planned("GET", &[("Range", range)])).0,
+                200,
+                "{range}"
+            );
         }
         // not for a POST
         assert_eq!(spans(&planned("POST", &[("Range", "bytes=0-1")])).0, 200);
@@ -433,30 +548,70 @@ mod tests {
     #[test]
     fn a_range_outside_the_file() {
         let size = 2 * MIB + 10;
-        for range in [format!("bytes={size}-"), format!("bytes={}-{}", size + 1, size + 2), "bytes=-0".to_string()] {
+        for range in [
+            format!("bytes={size}-"),
+            format!("bytes={}-{}", size + 1, size + 2),
+            "bytes=-0".to_string(),
+        ] {
             let plan = planned("GET", &[("Range", &range)]);
             assert!(matches!(plan, Plan::Bare { status: 416, .. }), "{range}");
-            assert_eq!(header(&plan, "Content-Range"), Some(format!("bytes */{size}").as_str()));
+            assert_eq!(
+                header(&plan, "Content-Range"),
+                Some(format!("bytes */{size}").as_str())
+            );
         }
     }
 
     #[test]
     fn if_none_match_and_if_range() {
         for asked in ["\"abc\"", "W/\"abc\"", "\"x\", \"abc\"", "*"] {
-            assert!(matches!(planned("GET", &[("If-None-Match", asked)]), Plan::Bare { status: 304, .. }), "{asked}");
+            assert!(
+                matches!(
+                    planned("GET", &[("If-None-Match", asked)]),
+                    Plan::Bare { status: 304, .. }
+                ),
+                "{asked}"
+            );
         }
-        assert_eq!(spans(&planned("GET", &[("If-None-Match", "\"other\"")])).0, 200);
+        assert_eq!(
+            spans(&planned("GET", &[("If-None-Match", "\"other\"")])).0,
+            200
+        );
         // If-Range with this version: the range; with another: the file
-        assert_eq!(spans(&planned("GET", &[("Range", "bytes=0-0"), ("If-Range", "\"abc\"")])).0, 206);
-        assert_eq!(spans(&planned("GET", &[("Range", "bytes=0-0"), ("If-Range", "\"old\"")])).0, 200);
-        assert_eq!(spans(&planned("GET", &[("Range", "bytes=0-0"), ("If-Range", "W/\"abc\"")])).0, 200);
+        assert_eq!(
+            spans(&planned(
+                "GET",
+                &[("Range", "bytes=0-0"), ("If-Range", "\"abc\"")]
+            ))
+            .0,
+            206
+        );
+        assert_eq!(
+            spans(&planned(
+                "GET",
+                &[("Range", "bytes=0-0"), ("If-Range", "\"old\"")]
+            ))
+            .0,
+            200
+        );
+        assert_eq!(
+            spans(&planned(
+                "GET",
+                &[("Range", "bytes=0-0"), ("If-Range", "W/\"abc\"")]
+            ))
+            .0,
+            200
+        );
     }
 
     #[test]
     fn head_has_the_length_and_no_rows() {
         assert_eq!(spans(&planned("HEAD", &[])), (200, 2 * MIB + 10, vec![]));
         // a range is not answered for a HEAD
-        assert_eq!(spans(&planned("HEAD", &[("Range", "bytes=0-0")])), (200, 2 * MIB + 10, vec![]));
+        assert_eq!(
+            spans(&planned("HEAD", &[("Range", "bytes=0-0")])),
+            (200, 2 * MIB + 10, vec![])
+        );
     }
 
     #[test]
@@ -477,8 +632,10 @@ mod tests {
         assert!(refuse(&|rows, _| rows.size = 0).contains("rows for 0 bytes"));
         assert!(refuse(&|rows, _| rows.size = 2 * MIB).contains("3 rows"));
         assert!(refuse(&|rows, _| rows.size = 3 * MIB + 1).contains("3 rows"));
-        assert!(refuse(&|rows, _| rows.rows[1].db = DbId::Subjective as u32).contains("is not service or writeOnly"));
-        assert!(refuse(&|rows, _| rows.rows[1].db = DbId::Native as u32).contains("is not service or writeOnly"));
+        assert!(refuse(&|rows, _| rows.rows[1].db = DbId::Subjective as u32)
+            .contains("is not service or writeOnly"));
+        assert!(refuse(&|rows, _| rows.rows[1].db = DbId::Native as u32)
+            .contains("is not service or writeOnly"));
         assert!(refuse(&|rows, _| {
             rows.rowSize = 1;
             rows.size = MAX_ROWS as u64 + 1;
@@ -489,7 +646,10 @@ mod tests {
 
     #[test]
     fn what_the_node_sets_is_exposed_where_the_reply_exposes() {
-        let set = vec![("Accept-Ranges", "bytes".to_string()), ("Content-Range", "bytes 0-0/9".to_string())];
+        let set = vec![
+            ("Accept-Ranges", "bytes".to_string()),
+            ("Content-Range", "bytes 0-0/9".to_string()),
+        ];
         // no list: none is made
         let mut response = Response::new(200, 11);
         apply(&mut response, 206, &set);
@@ -498,9 +658,14 @@ mod tests {
         assert!(!response.headers.contains("Access-Control-Expose-Headers"));
         // a list: the two are added once, whatever their case there
         let mut response = Response::new(200, 11);
-        response.headers.set("Access-Control-Expose-Headers", "ETag, content-range");
+        response
+            .headers
+            .set("Access-Control-Expose-Headers", "ETag, content-range");
         apply(&mut response, 206, &set);
-        assert_eq!(response.headers.text("Access-Control-Expose-Headers"), "ETag, content-range, Accept-Ranges");
+        assert_eq!(
+            response.headers.text("Access-Control-Expose-Headers"),
+            "ETag, content-range, Accept-Ranges"
+        );
         // everything is exposed already
         let mut response = Response::new(200, 11);
         response.headers.set("Access-Control-Expose-Headers", "*");
@@ -508,9 +673,14 @@ mod tests {
         assert_eq!(response.headers.text("Access-Control-Expose-Headers"), "*");
         // a 304 sets nothing
         let mut response = Response::new(200, 11);
-        response.headers.set("Access-Control-Expose-Headers", "ETag");
+        response
+            .headers
+            .set("Access-Control-Expose-Headers", "ETag");
         apply(&mut response, 304, &[]);
-        assert_eq!(response.headers.text("Access-Control-Expose-Headers"), "ETag");
+        assert_eq!(
+            response.headers.text("Access-Control-Expose-Headers"),
+            "ETag"
+        );
     }
 
     #[test]
@@ -520,11 +690,32 @@ mod tests {
             (DbId::Service, [2]) => Ok(Some(vec![7; 99])),
             _ => Ok(None),
         };
-        let part = |key: u8, from, to| RowPart { db: DbId::Service, key: vec![key], row_len: 100, from, to };
-        let body = RowsBody { length: 0, parts: vec![part(1, 0, 100), part(1, 10, 15), part(2, 0, 100), part(3, 0, 100)], db: None };
+        let part = |key: u8, from, to| RowPart {
+            db: DbId::Service,
+            key: vec![key],
+            row_len: 100,
+            from,
+            to,
+        };
+        let body = RowsBody {
+            length: 0,
+            parts: vec![
+                part(1, 0, 100),
+                part(1, 10, 15),
+                part(2, 0, 100),
+                part(3, 0, 100),
+            ],
+            db: None,
+        };
         assert_eq!(body.read_part(0, &read).unwrap().len(), 100);
         assert_eq!(body.read_part(1, &read).unwrap(), vec![7; 5]);
-        assert!(body.read_part(2, &read).unwrap_err().contains("has 99 bytes, not 100"));
-        assert!(body.read_part(3, &read).unwrap_err().contains("is not in the state"));
+        assert!(body
+            .read_part(2, &read)
+            .unwrap_err()
+            .contains("has 99 bytes, not 100"));
+        assert!(body
+            .read_part(3, &read)
+            .unwrap_err()
+            .contains("is not in the state"));
     }
 }

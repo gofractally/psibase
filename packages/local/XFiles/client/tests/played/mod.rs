@@ -256,14 +256,25 @@ impl Transport for Wire {
                 }
                 ("GET", path) if path == "/blocks" || path.starts_with("/blocks?after=") => {
                     let after = path.strip_prefix("/blocks?after=").unwrap_or("");
-                    let page = if node.page == 0 { wire::LIST_PAGE } else { node.page };
-                    let mut list = wire::BlockList { now_ms: node.now_ms, ..Default::default() };
+                    let page = if node.page == 0 {
+                        wire::LIST_PAGE
+                    } else {
+                        node.page
+                    };
+                    let mut list = wire::BlockList {
+                        now_ms: node.now_ms,
+                        ..Default::default()
+                    };
                     for (id, block) in node.blocks.iter().filter(|(id, _)| id.as_str() > after) {
                         if list.blocks.len() == page {
                             list.more = true;
                             break;
                         }
-                        let (read, readers) = node.shared.get(id).copied().unwrap_or((wire::read::LIST, 0));
+                        let (read, readers) = node
+                            .shared
+                            .get(id)
+                            .copied()
+                            .unwrap_or((wire::read::LIST, 0));
                         list.blocks.push(wire::BlockRef {
                             cid: wire::cid_from_text(id).unwrap(),
                             size: block.len() as u32,

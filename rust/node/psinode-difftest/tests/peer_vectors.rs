@@ -91,13 +91,21 @@ fn frame_vectors(seeds: &[serde_json::Value], out: &mut Vec<J>) {
         if seed["kind"] != "frame" {
             continue;
         }
-        assert_eq!(seed["source"], "captured", "a frame vector is a captured frame");
+        assert_eq!(
+            seed["source"], "captured",
+            "a frame vector is a captured frame"
+        );
         let name = seed["name"].as_str().unwrap().to_string();
         let enveloped = seed["enveloped"].as_bool().unwrap();
         let frame = unhex(seed["frame"].as_str().unwrap());
         let log = seed["log"].as_str().unwrap();
         let decoded = vectors::decode(&frame, enveloped);
-        assert_eq!(decoded.message, seed["message"].as_str().unwrap(), "{}", name);
+        assert_eq!(
+            decoded.message,
+            seed["message"].as_str().unwrap(),
+            "{}",
+            name
+        );
         assert_eq!(decoded.log, log, "{}", name);
         assert_eq!(decoded.encoded, frame, "{}", name);
         let mut entry = vec![
@@ -209,7 +217,10 @@ fn state_signature_vector(seeds: &[serde_json::Value], out: &mut Vec<J>) {
 
 /// The first captured irreversibility proof (`BlockConfirm` in a block's
 /// `auxConsensusData`) for a block whose header was captured too.
-fn bft_proof_vector(blocks: &[Captured], out: &mut Vec<J>) -> (BlockConfirm, BlockHeader, Checksum256) {
+fn bft_proof_vector(
+    blocks: &[Captured],
+    out: &mut Vec<J>,
+) -> (BlockConfirm, BlockHeader, Checksum256) {
     let claims = producer_claims(blocks);
     for carrier in blocks {
         let Some(aux) = &carrier.signed.auxConsensusData else {
@@ -290,7 +301,10 @@ fn bft_proof_vector(blocks: &[Captured], out: &mut Vec<J>) -> (BlockConfirm, Blo
 /// * `bft-proof-aggregate-next`: the captured proof's own commits, one
 ///   signature each, for the producers; one signature for the next
 ///   producers b and e, as during a change to the aggregated form.
-fn bft_proof_aggregate_vectors(captured: &(BlockConfirm, BlockHeader, Checksum256), out: &mut Vec<J>) {
+fn bft_proof_aggregate_vectors(
+    captured: &(BlockConfirm, BlockHeader, Checksum256),
+    out: &mut Vec<J>,
+) {
     use vectors::bls;
     let (proof, header, id) = captured;
     let preimage = aggregate_commit_preimage(id);
@@ -299,8 +313,10 @@ fn bft_proof_aggregate_vectors(captured: &(BlockConfirm, BlockHeader, Checksum25
     // The producers, in ascending order of their account numbers (the
     // value, not the text), and who signed
     let side = |producers: &[(&str, bool)]| -> (AggregateConfirm, J) {
-        let mut names: Vec<(AccountNumber, bool)> =
-            producers.iter().map(|(name, signed)| (name.parse().unwrap(), *signed)).collect();
+        let mut names: Vec<(AccountNumber, bool)> = producers
+            .iter()
+            .map(|(name, signed)| (name.parse().unwrap(), *signed))
+            .collect();
         names.sort();
         let mut sum = Vec::new();
         let mut keys = Vec::new();
@@ -314,7 +330,13 @@ fn bft_proof_aggregate_vectors(captured: &(BlockConfirm, BlockHeader, Checksum25
             }
             list.push(J::Obj(vec![
                 ("producer", J::account(*name)),
-                ("finality", claim(&Claim { service: verifier, rawData: bls::public(&sk).to_vec().into() })),
+                (
+                    "finality",
+                    claim(&Claim {
+                        service: verifier,
+                        rawData: bls::public(&sk).to_vec().into(),
+                    }),
+                ),
                 ("signed", J::Bool(*signed)),
                 ("signature", J::hex(&signature)),
             ]));
@@ -332,22 +354,23 @@ fn bft_proof_aggregate_vectors(captured: &(BlockConfirm, BlockHeader, Checksum25
         ]);
         (confirm, described)
     };
-    let mut vector = |name: &'static str, what: &str, record: BlockConfirm, aggregate: J, next: J| {
-        out.push(J::Obj(vec![
-            ("name", J::str(name)),
-            ("kind", J::str("bft-proof-aggregate")),
-            ("source", J::str(format!("constructed: {}", what))),
-            ("auxConsensusData", J::hex(&psio::to_pssz(&record))),
-            ("header", J::hex(&psio::to_pssz(header))),
-            ("blockNum", J::Num(record.blockNum as u64)),
-            ("blockId", J::hex(id)),
-            ("preimage", J::hex(&preimage)),
-            ("sha256", J::hex(&hash)),
-            ("commits", J::Num(record.commits.len() as u64)),
-            ("aggregate", aggregate),
-            ("nextAggregate", next),
-        ]));
-    };
+    let mut vector =
+        |name: &'static str, what: &str, record: BlockConfirm, aggregate: J, next: J| {
+            out.push(J::Obj(vec![
+                ("name", J::str(name)),
+                ("kind", J::str("bft-proof-aggregate")),
+                ("source", J::str(format!("constructed: {}", what))),
+                ("auxConsensusData", J::hex(&psio::to_pssz(&record))),
+                ("header", J::hex(&psio::to_pssz(header))),
+                ("blockNum", J::Num(record.blockNum as u64)),
+                ("blockId", J::hex(id)),
+                ("preimage", J::hex(&preimage)),
+                ("sha256", J::hex(&hash)),
+                ("commits", J::Num(record.commits.len() as u64)),
+                ("aggregate", aggregate),
+                ("nextAggregate", next),
+            ]));
+        };
     let (aggregate, described) = side(&[("a", true), ("b", false), ("c", true), ("d", true)]);
     vector(
         "bft-proof-aggregate",
@@ -366,15 +389,27 @@ fn bft_proof_aggregate_vectors(captured: &(BlockConfirm, BlockHeader, Checksum25
     // as account numbers (the order the bitmap goes by) is not their order
     // as text.
     let ten = [
-        ("zoe", true), ("b", true), ("alice", false), ("z", true), ("bob-2", true),
-        ("a1", true), ("prod+10", false), ("prod+9", true), ("aa", true), ("y-y", true),
+        ("zoe", true),
+        ("b", true),
+        ("alice", false),
+        ("z", true),
+        ("bob-2", true),
+        ("a1", true),
+        ("prod+10", false),
+        ("prod+9", true),
+        ("aa", true),
+        ("y-y", true),
     ];
     {
-        let mut by_value: Vec<AccountNumber> = ten.iter().map(|(n, _)| n.parse().unwrap()).collect();
+        let mut by_value: Vec<AccountNumber> =
+            ten.iter().map(|(n, _)| n.parse().unwrap()).collect();
         by_value.sort();
         let mut by_text: Vec<String> = ten.iter().map(|(n, _)| n.to_string()).collect();
         by_text.sort();
-        assert_ne!(by_value.iter().map(|a| a.to_string()).collect::<Vec<_>>(), by_text);
+        assert_ne!(
+            by_value.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+            by_text
+        );
     }
     let (aggregate, described) = side(&ten);
     assert_eq!(aggregate.signers.len(), 2);

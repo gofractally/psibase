@@ -1,5 +1,7 @@
 #include <services/test/TestServiceEntry.hpp>
 
+#include <psibase/arguments.hpp>
+
 using namespace psibase;
 using namespace TestService;
 
@@ -35,19 +37,23 @@ extern "C" void start(AccountNumber this_service)
    counter.put(row);
 }
 
-extern "C" void called(AccountNumber this_service, AccountNumber sender)
+// The action is what the entry is given: there is no second place to read
+// it from (the host call that answered it is gone).
+extern "C" void called(AccountNumber sender,
+                       AccountNumber this_service,
+                       MethodNumber  method,
+                       const char*   args,
+                       std::uint32_t argsLen)
 {
+   psibase::EntryArguments given{args, argsLen};
    psibase::internal::receiver = this_service;
-   auto act                    = getCurrentAction();
-   check(psio::validate_strict<payload>(psio::pssz{}, act.rawData).ok(), "invalid payload");
-   auto pl = psio::from_pssz<payload>(psio::trusted{act.rawData});
+   check(psio::validate_strict<payload>(psio::pssz{}, given.bytes()).ok(), "invalid payload");
+   auto pl = psio::from_pssz<payload>(psio::trusted{given.bytes()});
    check(ctors_called == 1, "ctors != 1");
    check(start_called == 1, "start != 1");
    check(this_service == TestServiceEntry::service, "called: this_service = " + this_service.str());
    check(sender == TestServiceEntry::service, "called: sender = " + sender.str());
-   check(act.sender == TestServiceEntry::service, "called: act.sender = " + act.sender.str());
-   check(act.service == TestServiceEntry::service, "called: act.service = " + act.service.str());
-   check(act.method == MethodNumber{"call"}, "called: act.method = " + act.method.str());
+   check(method == MethodNumber{"call"}, "called: method = " + method.str());
    check(pl.memo == "Counting down", "memo: " + pl.memo);
    {
       auto counter = TestServiceEntry{}.open<CallCounterTable>(KvMode::readWrite);
@@ -67,7 +73,7 @@ extern "C" void called(AccountNumber this_service, AccountNumber sender)
       auto r = psio::from_pssz<int>(call({
           .sender  = this_service,
           .service = this_service,
-          .method  = act.method,
+          .method  = method,
           .rawData = psio::to_pssz(payload{
               .number = pl.number - 1,
               .memo   = pl.memo,

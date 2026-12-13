@@ -32,7 +32,9 @@ pub mod words;
 mod service {
     use crate::pages::{self, connection, merged, nothing, slice, taken};
     use crate::words::{figures, told};
-    use favor::{now, routing::decimal, Line, Lines, Preferences, Receipt, Receipts, Requests, RouteKeys};
+    use favor::{
+        now, routing::decimal, Line, Lines, Preferences, Receipt, Receipts, Requests, RouteKeys,
+    };
     use psibase::services::http_server;
     use psibase::*;
     use psio::graphql::Connection;
@@ -204,11 +206,21 @@ mod service {
     #[psio::graphql_object]
     impl Query {
         /// The people you have a tie with, by symbol and then by account.
-        fn people(&self, first: Option<i32>, last: Option<i32>, before: Option<String>, after: Option<String>) -> Page<Tie> {
+        fn people(
+            &self,
+            first: Option<i32>,
+            last: Option<i32>,
+            before: Option<String>,
+            after: Option<String>,
+        ) -> Page<Tie> {
             let you = self.user()?;
             let asked = slice(first, last, &before, &after, pages::person_key)?;
             let full = |key: &(String, u64)| (you, key.0.clone(), AccountNumber::new(key.1));
-            let Some(range) = asked.bounds((you, String::new(), AccountNumber::new(0)), (you, PAST_SYMBOLS.to_string(), AccountNumber::new(u64::MAX)), full) else {
+            let Some(range) = asked.bounds(
+                (you, String::new(), AccountNumber::new(0)),
+                (you, PAST_SYMBOLS.to_string(), AccountNumber::new(u64::MAX)),
+                full,
+            ) else {
                 return Ok(nothing(&asked));
             };
             // A tie is in one of two indexes: the one of the ties in which
@@ -217,34 +229,74 @@ mod service {
             // out of the two, from the cursor on.
             let table = Lines::with_service(favor::SERVICE);
             let (low, high) = (table.get_index_by_low(), table.get_index_by_high());
-            let keyed = |line: Line| ((line.symbol.clone(), if line.low == you { line.high.value } else { line.low.value }), line);
-            let rows = if asked.from_end {
-                merged(low.range(range.clone()).rev().map(keyed), high.range(range).rev().map(keyed), asked.limit, true)
-            } else {
-                merged(low.range(range.clone()).map(keyed), high.range(range).map(keyed), asked.limit, false)
+            let keyed = |line: Line| {
+                (
+                    (
+                        line.symbol.clone(),
+                        if line.low == you {
+                            line.high.value
+                        } else {
+                            line.low.value
+                        },
+                    ),
+                    line,
+                )
             };
-            Ok(connection(rows, &asked, pages::person_cursor, |line| tie_of(&line, you)))
+            let rows = if asked.from_end {
+                merged(
+                    low.range(range.clone()).rev().map(keyed),
+                    high.range(range).rev().map(keyed),
+                    asked.limit,
+                    true,
+                )
+            } else {
+                merged(
+                    low.range(range.clone()).map(keyed),
+                    high.range(range).map(keyed),
+                    asked.limit,
+                    false,
+                )
+            };
+            Ok(connection(rows, &asked, pages::person_cursor, |line| {
+                tie_of(&line, you)
+            }))
         }
 
         /// Your tie with one person in one symbol; none if there is none.
         fn tie(&self, peer: AccountNumber, symbol: String) -> Answer<Option<Tie>> {
             let you = self.user()?;
-            let line = Lines::with_service(favor::SERVICE).get_index_by_pair().get(&favor::pair_key(&symbol, you, peer));
-            Ok(line.filter(|line| line.low == you || line.high == you).map(|line| tie_of(&line, you)))
+            let line = Lines::with_service(favor::SERVICE)
+                .get_index_by_pair()
+                .get(&favor::pair_key(&symbol, you, peer));
+            Ok(line
+                .filter(|line| line.low == you || line.high == you)
+                .map(|line| tie_of(&line, you)))
         }
 
         fn settings(&self) -> Answer<Settings> {
             let you = self.user()?;
             Ok(Settings {
-                request_only: Preferences::with_service(favor::SERVICE).get_index_pk().get(&you).is_some_and(|row| row.request_only),
-                routing_ready: RouteKeys::with_service(favor::SERVICE).get_index_pk().get(&0).is_some(),
+                request_only: Preferences::with_service(favor::SERVICE)
+                    .get_index_pk()
+                    .get(&you)
+                    .is_some_and(|row| row.request_only),
+                routing_ready: RouteKeys::with_service(favor::SERVICE)
+                    .get_index_pk()
+                    .get(&0)
+                    .is_some(),
                 server_time: seconds(now()),
             })
         }
 
         /// What was recorded for you, oldest first: ask for the `last`
         /// ones, and for those `before` them.
-        fn history(&self, first: Option<i32>, last: Option<i32>, before: Option<String>, after: Option<String>) -> Page<Entry> {
+        fn history(
+            &self,
+            first: Option<i32>,
+            last: Option<i32>,
+            before: Option<String>,
+            after: Option<String>,
+        ) -> Page<Entry> {
             let you = self.user()?;
             let asked = slice(first, last, &before, &after, pages::id_key)?;
             let Some(range) = asked.bounds((you, 0), (you, u64::MAX), |id| (you, *id)) else {
@@ -252,29 +304,47 @@ mod service {
             };
             let index = Receipts::with_service(favor::SERVICE).get_index_pk();
             let keyed = |receipt: Receipt| (receipt.id, receipt);
-            let rows = if asked.from_end { taken(index.range(range).rev().map(keyed), asked.limit, true) } else { taken(index.range(range).map(keyed), asked.limit, false) };
+            let rows = if asked.from_end {
+                taken(index.range(range).rev().map(keyed), asked.limit, true)
+            } else {
+                taken(index.range(range).map(keyed), asked.limit, false)
+            };
             Ok(connection(rows, &asked, pages::id_cursor, entry_of))
         }
 
         /// The requests you made, by hash.
-        fn requests(&self, first: Option<i32>, last: Option<i32>, before: Option<String>, after: Option<String>) -> Page<Request> {
+        fn requests(
+            &self,
+            first: Option<i32>,
+            last: Option<i32>,
+            before: Option<String>,
+            after: Option<String>,
+        ) -> Page<Request> {
             let you = self.user()?;
             let asked = slice(first, last, &before, &after, pages::hash_key)?;
             // (A hash is 64 hex digits: "g" is past them all.)
-            let Some(range) = asked.bounds((you, String::new()), (you, "g".to_string()), |hash| (you, hash.clone())) else {
+            let Some(range) = asked.bounds((you, String::new()), (you, "g".to_string()), |hash| {
+                (you, hash.clone())
+            }) else {
                 return Ok(nothing(&asked));
             };
             let index = Requests::with_service(favor::SERVICE).get_index_by_owner();
             let keyed = |request: favor::Request| (request.hash.clone(), request);
-            let rows = if asked.from_end { taken(index.range(range).rev().map(keyed), asked.limit, true) } else { taken(index.range(range).map(keyed), asked.limit, false) };
-            Ok(connection(rows, &asked, pages::hash_cursor, |request| Request {
-                hash: request.hash,
-                symbol: request.symbol,
-                amount: decimal(request.amount),
-                expires_at: seconds(request.expires_at),
-                from: request.payer.map(|payer| payer.to_string()),
-                used: request.consumed,
-                revoked: request.revoked,
+            let rows = if asked.from_end {
+                taken(index.range(range).rev().map(keyed), asked.limit, true)
+            } else {
+                taken(index.range(range).map(keyed), asked.limit, false)
+            };
+            Ok(connection(rows, &asked, pages::hash_cursor, |request| {
+                Request {
+                    hash: request.hash,
+                    symbol: request.symbol,
+                    amount: decimal(request.amount),
+                    expires_at: seconds(request.expires_at),
+                    from: request.payer.map(|payer| payer.to_string()),
+                    used: request.consumed,
+                    revoked: request.revoked,
+                }
             }))
         }
 
@@ -283,14 +353,30 @@ mod service {
         /// people who pass favors on. The search is made here and now;
         /// what it found is sealed into `encodedRoute`, which you sign
         /// into `pay` and which is checked again when it is applied.
-        fn quote(&self, payee: AccountNumber, symbol: String, amount: String, reference: String, requestSecret: Option<String>) -> Answer<Quote> {
+        fn quote(
+            &self,
+            payee: AccountNumber,
+            symbol: String,
+            amount: String,
+            reference: String,
+            requestSecret: Option<String>,
+        ) -> Answer<Quote> {
             let you = self.user()?;
-            let value = favor::routing::units(&amount).map_err(|_| favor::crypto::INVALID.to_string())?;
+            let value =
+                favor::routing::units(&amount).map_err(|_| favor::crypto::INVALID.to_string())?;
             let mut random = [0_u8; 360];
             unsafe {
                 psibase::native_raw::getRandom(random.as_mut_ptr(), random.len());
             }
-            let (context, encoded_route) = favor::quote(you, payee, &symbol, value, &reference, requestSecret.as_deref(), &random)?;
+            let (context, encoded_route) = favor::quote(
+                you,
+                payee,
+                &symbol,
+                value,
+                &reference,
+                requestSecret.as_deref(),
+                &random,
+            )?;
             Ok(Quote {
                 amount: decimal(value),
                 fee: decimal(context.total - value),
@@ -306,15 +392,29 @@ mod service {
 
     #[action]
     #[allow(unused_variables)]
-    fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
-        assert_eq!(get_sender(), http_server::SERVICE, "permission denied: only 'http-server' may call serveSys");
+    fn serveSys(
+        request: HttpRequest,
+        socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
+        assert_eq!(
+            get_sender(),
+            http_server::SERVICE,
+            "permission denied: only 'http-server' may call serveSys"
+        );
 
         // A session of another host, or a request another app's page made
         // through the node, is nobody here.
         let root = http_server::Wrapper::call().rootHost(request.host.clone());
         let root = root.to_string_lossy();
-        let via_another_app = request.headers.iter().any(|header| header.matches("X-Psibase-Via"));
-        let user = (!via_another_app && request.host.eq_ignore_ascii_case(&format!("favor.{root}"))).then_some(user).flatten();
+        let via_another_app = request
+            .headers
+            .iter()
+            .any(|header| header.matches("X-Psibase-Via"));
+        let user = (!via_another_app
+            && request.host.eq_ignore_ascii_case(&format!("favor.{root}")))
+        .then_some(user)
+        .flatten();
 
         // Who is asking is decided once, above. `POST /pql` and
         // `GET /pql-schema` are the queries; anything else is a file of

@@ -35,20 +35,29 @@ pub struct Model {
     pub message: String,
 }
 
-pub const HINT: &str = "Up/Down: your hosts   type a host's account, Enter: look it up   Esc: leave";
+pub const HINT: &str =
+    "Up/Down: your hosts   type a host's account, Enter: look it up   Esc: leave";
 
 /// "4.6 (12 reviews)", or that there are none.
 pub fn rating(host: &Host) -> String {
     match host.reviews {
         0 => "no reviews yet".to_string(),
         1 => format!("{}.{} stars (1 review)", host.tenths / 10, host.tenths % 10),
-        n => format!("{}.{} stars ({n} reviews)", host.tenths / 10, host.tenths % 10),
+        n => format!(
+            "{}.{} stars ({n} reviews)",
+            host.tenths / 10,
+            host.tenths % 10
+        ),
     }
 }
 
 /// One line of a list: the account, its name, its first domain, its rating.
 pub fn row(host: &Host) -> String {
-    let name = if host.name.is_empty() { "(no listing)" } else { host.name.as_str() };
+    let name = if host.name.is_empty() {
+        "(no listing)"
+    } else {
+        host.name.as_str()
+    };
     let domain = host.domains.first().map_or("no domain", String::as_str);
     format!("{:<18} {name}  {domain}  {}", host.account, rating(host))
 }
@@ -56,19 +65,51 @@ pub fn row(host: &Host) -> String {
 /// Everything the registry says of one host, in plain lines. Prices are
 /// in the token's smallest unit, as the chain keeps them.
 pub fn detail(host: &Host) -> Vec<String> {
-    let list = |words: &[String], none: &str| if words.is_empty() { none.to_string() } else { words.join(", ") };
-    let mut lines = vec![format!("{}  {}", host.account, if host.name.is_empty() { "(no listing)" } else { &host.name })];
+    let list = |words: &[String], none: &str| {
+        if words.is_empty() {
+            none.to_string()
+        } else {
+            words.join(", ")
+        }
+    };
+    let mut lines = vec![format!(
+        "{}  {}",
+        host.account,
+        if host.name.is_empty() {
+            "(no listing)"
+        } else {
+            &host.name
+        }
+    )];
     if !host.pitch.is_empty() {
         lines.push(host.pitch.clone());
     }
-    lines.push(format!("Domains it claims: {}", list(&host.domains, "none")));
+    lines.push(format!(
+        "Domains it claims: {}",
+        list(&host.domains, "none")
+    ));
     lines.push(
         if host.key.is_empty() { "It has published no key: it cannot be verified, and nothing is sent to it.".to_string() } else { "It has published the key its nodes sign with: an app verifies the node at a domain against it before sending anything.".to_string() },
     );
-    lines.push(format!("Offers: {}   Countries, as it says: {}", list(&host.services, "nothing said"), list(&host.countries, "none said")));
-    lines.push(format!("Prices: {} for one GB kept thirty days, {} for one GB sent or received", host.storage_price, host.net_price));
-    lines.push(format!("It lets an account run up {} before it must have paid in advance", host.credit_limit));
-    lines.push(format!("{}   first choice of {} accounts, listed by {}", rating(host), host.primary, host.listed));
+    lines.push(format!(
+        "Offers: {}   Countries, as it says: {}",
+        list(&host.services, "nothing said"),
+        list(&host.countries, "none said")
+    ));
+    lines.push(format!(
+        "Prices: {} for one GB kept thirty days, {} for one GB sent or received",
+        host.storage_price, host.net_price
+    ));
+    lines.push(format!(
+        "It lets an account run up {} before it must have paid in advance",
+        host.credit_limit
+    ));
+    lines.push(format!(
+        "{}   first choice of {} accounts, listed by {}",
+        rating(host),
+        host.primary,
+        host.listed
+    ));
     if host.producer {
         lines.push("It is one of the network's block producers now.".to_string());
     }
@@ -83,39 +124,76 @@ pub fn month(period: u32) -> String {
 /// What the account's cap for a host says, in plain lines. Amounts are
 /// in the token's smallest unit, as the chain keeps them.
 pub fn cap_lines(cap: Option<&Cap>) -> Vec<String> {
-    let Some(cap) = cap else { return vec!["Your cap for it could not be read.".to_string()] };
+    let Some(cap) = cap else {
+        return vec!["Your cap for it could not be read.".to_string()];
+    };
     if cap.cap == "0" && cap.lower_from == 0 {
         return vec![
             "You set no cap for it: it can draw nothing of what you pay it in advance, and counts none of it.".to_string(),
             "A cap is the most it may draw in one month. The Hosts page is where you set it.".to_string(),
         ];
     }
-    let mut lines = vec![format!("Your cap for it: it may draw at most {} in one month. In {} it has drawn {}.", cap.cap, month(cap.month), cap.drawn)];
+    let mut lines = vec![format!(
+        "Your cap for it: it may draw at most {} in one month. In {} it has drawn {}.",
+        cap.cap,
+        month(cap.month),
+        cap.drawn
+    )];
     if cap.lower_from != 0 {
-        lines.push(if cap.lower == "0" { format!("From {} it may draw nothing: you took the cap away.", month(cap.lower_from)) } else { format!("From {} the cap is {}: a lower cap holds from the next month.", month(cap.lower_from), cap.lower) });
+        lines.push(if cap.lower == "0" {
+            format!(
+                "From {} it may draw nothing: you took the cap away.",
+                month(cap.lower_from)
+            )
+        } else {
+            format!(
+                "From {} the cap is {}: a lower cap holds from the next month.",
+                month(cap.lower_from),
+                cap.lower
+            )
+        });
     }
     lines
 }
 
 /// The screen, as text.
 pub fn lines(m: &Model) -> Vec<String> {
-    let mut out = vec!["Hosts".to_string(), String::new(), "Your hosts, in your order (the first is your first choice):".to_string()];
+    let mut out = vec![
+        "Hosts".to_string(),
+        String::new(),
+        "Your hosts, in your order (the first is your first choice):".to_string(),
+    ];
     match (&m.failed, &m.mine) {
         (Some(why), _) => out.push(format!("  They could not be read: {why}")),
         (None, None) => out.push("  Reading…".to_string()),
-        (None, Some(mine)) if mine.is_empty() => out.push("  You list no hosts yet. The Hosts page is where you choose them.".to_string()),
+        (None, Some(mine)) if mine.is_empty() => out
+            .push("  You list no hosts yet. The Hosts page is where you choose them.".to_string()),
         (None, Some(mine)) => {
             for (i, host) in mine.iter().enumerate() {
-                out.push(format!("{} {}", if i == m.chosen { ">" } else { " " }, row(host)));
+                out.push(format!(
+                    "{} {}",
+                    if i == m.chosen { ">" } else { " " },
+                    row(host)
+                ));
             }
             out.push("  This list is published: signed-in accounts are told it. One who writes to you while you".to_string());
-            out.push("  are offline tries these hosts in this order, and the network itself after them.".to_string());
+            out.push(
+                "  are offline tries these hosts in this order, and the network itself after them."
+                    .to_string(),
+            );
             if let Some(host) = mine.get(m.chosen) {
                 out.push(String::new());
                 out.extend(detail(host).into_iter().map(|line| format!("  {line}")));
                 // (Only of a registered host: one that left has nothing to draw with.)
-                if !host.storage_price.is_empty() || !host.key.is_empty() || !host.domains.is_empty() {
-                    out.extend(cap_lines(m.caps.get(m.chosen).and_then(Option::as_ref)).into_iter().map(|line| format!("  {line}")));
+                if !host.storage_price.is_empty()
+                    || !host.key.is_empty()
+                    || !host.domains.is_empty()
+                {
+                    out.extend(
+                        cap_lines(m.caps.get(m.chosen).and_then(Option::as_ref))
+                            .into_iter()
+                            .map(|line| format!("  {line}")),
+                    );
                 }
             }
         }
@@ -150,17 +228,29 @@ fn plugin() -> api::api::Proxy<Remote> {
 
 fn redraw() {
     with(|s| {
-        let Some(mut screen) = s.screen.take() else { return };
+        let Some(mut screen) = s.screen.take() else {
+            return;
+        };
         let text: Vec<Line> = lines(&s.model)
             .into_iter()
             .enumerate()
             .map(|(i, line)| match i {
-                0 => Line::styled(line, Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
-                _ if line.starts_with('>') => Line::styled(line, Style::new().add_modifier(Modifier::BOLD)),
+                0 => Line::styled(
+                    line,
+                    Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                ),
+                _ if line.starts_with('>') => {
+                    Line::styled(line, Style::new().add_modifier(Modifier::BOLD))
+                }
                 _ => Line::from(line),
             })
             .collect();
-        screen.draw(|frame| frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), frame.area()));
+        screen.draw(|frame| {
+            frame.render_widget(
+                Paragraph::new(text).wrap(Wrap { trim: false }),
+                frame.area(),
+            )
+        });
         s.screen = Some(screen);
     });
 }
@@ -178,7 +268,11 @@ async fn load() {
         match plugin().host(name.clone()).await {
             Ok(Some(host)) => mine.push(host),
             // In the list and no longer a registered host: said, not left out.
-            Ok(None) => mine.push(Host { account: name, pitch: "This account is no longer a registered host.".into(), ..Host::default() }),
+            Ok(None) => mine.push(Host {
+                account: name,
+                pitch: "This account is no longer a registered host.".into(),
+                ..Host::default()
+            }),
             Err(error) => return with(|s| s.model.failed = Some(error.text().to_string())),
         }
     }
@@ -237,7 +331,14 @@ impl ViewHandler for View {
         match key.code.as_str() {
             "Esc" => term::client().quit(),
             "Up" => with(|s| s.model.chosen = s.model.chosen.saturating_sub(1)),
-            "Down" => with(|s| s.model.chosen = (s.model.chosen + 1).min(s.model.mine.as_ref().map_or(0, |m| m.len().saturating_sub(1)))),
+            "Down" => with(|s| {
+                s.model.chosen = (s.model.chosen + 1).min(
+                    s.model
+                        .mine
+                        .as_ref()
+                        .map_or(0, |m| m.len().saturating_sub(1)),
+                )
+            }),
             "Enter" => look_up().await,
             "Backspace" => with(|s| {
                 s.model.typed.pop();

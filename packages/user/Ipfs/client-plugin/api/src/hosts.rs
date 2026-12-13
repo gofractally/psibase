@@ -9,6 +9,8 @@
 //! made public at the person's cost and keys opened in bulk are asked of
 //! the person by the client, never by the page.
 
-pub use xfiles_client_api::{state, FileKey, Hello, HostFile, Opening, Seen, Statement, TreeRoot, MAX_KEYS};
+pub use xfiles_client_api::{
+    state, FileKey, Hello, HostFile, Opening, Seen, Statement, TreeRoot, MAX_KEYS,
+};
 
 xfiles_client_api::hosts_interface!("ipfs.hosts");

@@ -41,7 +41,11 @@ fn the_constant_is_the_version_of_the_cpp_node() {
         define(&header, "PSIBASE_VERSION_MINOR"),
         define(&header, "PSIBASE_VERSION_PATCH")
     );
-    assert_eq!(options::VERSION, cpp, "psinode-options VERSION against psibase/version.hpp");
+    assert_eq!(
+        options::VERSION,
+        cpp,
+        "psinode-options VERSION against psibase/version.hpp"
+    );
 }
 
 #[test]
@@ -49,9 +53,17 @@ fn the_constant_is_the_version_of_the_cmake_project() {
     let cmake = read("CMakeLists.txt");
     let versions: Vec<&str> = cmake
         .lines()
-        .filter_map(|line| line.trim().strip_prefix("set(PSIBASE_VERSION ")?.strip_suffix(')'))
+        .filter_map(|line| {
+            line.trim()
+                .strip_prefix("set(PSIBASE_VERSION ")?
+                .strip_suffix(')')
+        })
         .collect();
-    assert_eq!(versions.len(), 1, "set(PSIBASE_VERSION ...) in the top-level CMakeLists.txt: {versions:?}");
+    assert_eq!(
+        versions.len(),
+        1,
+        "set(PSIBASE_VERSION ...) in the top-level CMakeLists.txt: {versions:?}"
+    );
     // The packages are versioned `${PSIBASE_VERSION}.0`.
     assert_eq!(
         options::VERSION,

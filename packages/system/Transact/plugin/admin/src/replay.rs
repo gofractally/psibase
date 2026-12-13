@@ -28,9 +28,13 @@ pub fn next_sequence(head_seconds: i64, last_signed: Option<u32>) -> u32 {
 }
 
 /// Whether the node's words say that a sequenced transaction's sequence is
-/// not above its account's last: Accounts' refusal of a trial (HTTP 500,
-/// `txSequenceUsed`), and RTransact's two answers for one that was waiting
+/// not above its account's last: Accounts' refusal of a trial (HTTP 500:
+/// the `text` of the refusal, `txSequenceUsed`, which Transact passes up
+/// as its own), and RTransact's two answers for one that was waiting
 /// (PUSH-LEVELS.md).
+// (Accounts refuses inside Transact's own run of the transaction, so the
+// words reach the pusher as the top-level failure's text only while a
+// callee's text is passed up: the open decision of host-api.md 15.6.)
 pub fn is_sequence_refusal(text: &str) -> bool {
     text.contains("is not above the last of ")
         || text.contains("or another of its account with the same sequence, was applied")
@@ -57,12 +61,24 @@ mod tests {
     fn the_sequence_is_the_heads_time_or_one_above_the_last_signed() {
         assert_eq!(next_sequence(1_800_000_000, None), 1_800_000_000);
         assert_eq!(next_sequence(1_800_000_000, Some(0)), 1_800_000_000);
-        assert_eq!(next_sequence(1_800_000_000, Some(1_799_999_990)), 1_800_000_000);
+        assert_eq!(
+            next_sequence(1_800_000_000, Some(1_799_999_990)),
+            1_800_000_000
+        );
         // A burst within one second of the head runs ahead of it.
-        assert_eq!(next_sequence(1_800_000_000, Some(1_800_000_000)), 1_800_000_001);
-        assert_eq!(next_sequence(1_800_000_000, Some(1_800_000_007)), 1_800_000_008);
+        assert_eq!(
+            next_sequence(1_800_000_000, Some(1_800_000_000)),
+            1_800_000_001
+        );
+        assert_eq!(
+            next_sequence(1_800_000_000, Some(1_800_000_007)),
+            1_800_000_008
+        );
         // Up to what the chain could hold.
-        assert_eq!(next_sequence(1_800_000_000, Some(1_800_003_600)), 1_800_003_601);
+        assert_eq!(
+            next_sequence(1_800_000_000, Some(1_800_003_600)),
+            1_800_003_601
+        );
         // Never 0: the chain accepts no sequence that is not above 0.
         assert_eq!(next_sequence(0, None), 1);
         assert_eq!(next_sequence(-5, None), 1);
@@ -71,14 +87,17 @@ mod tests {
     #[test]
     fn a_memory_the_chain_could_not_hold_is_dropped() {
         // Another chain at this address, whose clock was ahead.
-        assert_eq!(next_sequence(1_800_000_000, Some(1_800_003_601)), 1_800_000_000);
+        assert_eq!(
+            next_sequence(1_800_000_000, Some(1_800_003_601)),
+            1_800_000_000
+        );
         assert_eq!(next_sequence(1_800_000_000, Some(u32::MAX)), 1_800_000_000);
     }
 
     #[test]
     fn the_nodes_three_refusals_for_a_used_sequence_are_known() {
         assert!(is_sequence_refusal(
-            "Http request error: transaction sequence 1800000000 is not above the last of alice, 1800000000: this or a later transaction of the account was applied"
+            "transaction sequence 1800000000 is not above the last of alice, 1800000000: this or a later transaction of the account was applied"
         ));
         assert!(is_sequence_refusal(
             "This transaction, or another of its account with the same sequence, was applied."

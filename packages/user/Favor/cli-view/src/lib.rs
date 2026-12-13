@@ -58,10 +58,27 @@ impl Form {
     }
     fn labels(self) -> &'static [&'static str] {
         match self {
-            Form::Extend => &["Person", "Symbol", "Good will (0 ends it)", "You keep (millionths)", "Pass favors on (y/n)"],
-            Form::Favor => &["Who showed you the favor", "Symbol", "Amount", "Note", "Request secret (if any)"],
+            Form::Extend => &[
+                "Person",
+                "Symbol",
+                "Good will (0 ends it)",
+                "You keep (millionths)",
+                "Pass favors on (y/n)",
+            ],
+            Form::Favor => &[
+                "Who showed you the favor",
+                "Symbol",
+                "Amount",
+                "Note",
+                "Request secret (if any)",
+            ],
             Form::Return => &["Who returned the favor", "Symbol", "Amount"],
-            Form::Request => &["Symbol", "Amount (0: any)", "Good for (days)", "For (account, or empty)"],
+            Form::Request => &[
+                "Symbol",
+                "Amount (0: any)",
+                "Good for (days)",
+                "For (account, or empty)",
+            ],
         }
     }
     fn about(self) -> &'static str {
@@ -138,7 +155,8 @@ const HINT_SETTINGS: &str = "o: requests only, on or off   r: read again   Esc: 
 const HINT_FORM: &str = "type   Tab: next   Enter: go on   Esc: back";
 const HINT_QUOTED: &str = "y: record it   Esc: back";
 
-pub const NO_PEOPLE: &str = "Nobody yet. e extends somebody good will; f records a favor somebody showed you.";
+pub const NO_PEOPLE: &str =
+    "Nobody yet. e extends somebody good will; f records a favor somebody showed you.";
 pub const BALANCE: &str = "Favors should balance out: nothing here is a claim on anybody.";
 
 // ---------------------------------------------------------------- words
@@ -153,18 +171,31 @@ pub fn when(seconds: u32) -> String {
     let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
-    let (day, month) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let (day, month) = (
+        doy - (153 * mp + 2) / 5 + 1,
+        if mp < 10 { mp + 3 } else { mp - 9 },
+    );
     let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
-    format!("{year:04}-{month:02}-{day:02} {:02}:{:02} UTC", rest / 3600, rest % 3600 / 60)
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        rest / 3600,
+        rest % 3600 / 60
+    )
 }
 
 /// What stands between you and a person, in a sentence.
 pub fn standing(tie: &api::Tie) -> String {
     let (peer, symbol) = (&tie.peer, &tie.symbol);
     if tie.shown_to_you != "0" {
-        format!("Favor @{peer} showed you: {} {symbol}. Return the favor when you can.", tie.shown_to_you)
+        format!(
+            "Favor @{peer} showed you: {} {symbol}. Return the favor when you can.",
+            tie.shown_to_you
+        )
     } else if tie.shown_by_you != "0" {
-        format!("Favors you have shown @{peer}: {} {symbol}. @{peer} can return the favor.", tie.shown_by_you)
+        format!(
+            "Favors you have shown @{peer}: {} {symbol}. @{peer} can return the favor.",
+            tie.shown_by_you
+        )
     } else {
         format!("You and @{peer} are even in {symbol}.")
     }
@@ -223,7 +254,9 @@ fn redraw() {
             ui.hint = hint;
             term::client().hint(hint.to_string());
         }
-        let Some(mut screen) = ui.screen.take() else { return };
+        let Some(mut screen) = ui.screen.take() else {
+            return;
+        };
         screen.draw(|frame| {
             let area = frame.area();
             let head = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
@@ -458,10 +491,17 @@ async fn load() -> Result<()> {
     let result = match (people, settings) {
         (Ok(people), Ok(settings)) => with(|ui| {
             // The chosen person stays chosen where they are still there.
-            let chosen = ui.ties.get(ui.selected).map(|tie| (tie.peer.clone(), tie.symbol.clone()));
+            let chosen = ui
+                .ties
+                .get(ui.selected)
+                .map(|tie| (tie.peer.clone(), tie.symbol.clone()));
             ui.more_ties = rest(&people.page_info);
             ui.ties = people.edges.into_iter().map(|edge| edge.node).collect();
-            let found = chosen.and_then(|(peer, symbol)| ui.ties.iter().position(|tie| tie.peer == peer && tie.symbol == symbol));
+            let found = chosen.and_then(|(peer, symbol)| {
+                ui.ties
+                    .iter()
+                    .position(|tie| tie.peer == peer && tie.symbol == symbol)
+            });
             if let (Mode::One(_), Some(row)) = (ui.mode, found) {
                 ui.mode = Mode::One(row);
             }
@@ -490,7 +530,8 @@ async fn load_history(more: bool) {
             // The first of what was just read is shown at the top.
             ui.scroll = ui.entries.len();
             ui.more_entries = rest(&read.page_info);
-            ui.entries.extend(read.edges.into_iter().map(|edge| edge.node));
+            ui.entries
+                .extend(read.edges.into_iter().map(|edge| edge.node));
             ui.loaded = true;
         }),
         Err(error) => say(Err(error)),
@@ -508,7 +549,8 @@ async fn load_requests(more: bool) {
                 ui.requests.clear();
             }
             ui.more_requests = rest(&read.page_info);
-            ui.requests.extend(read.edges.into_iter().map(|edge| edge.node));
+            ui.requests
+                .extend(read.edges.into_iter().map(|edge| edge.node));
             ui.chosen_request = ui.chosen_request.min(ui.requests.len().saturating_sub(1));
             ui.loaded = true;
         }),
@@ -517,7 +559,9 @@ async fn load_requests(more: bool) {
 }
 
 async fn more_people() {
-    let Some(cursor) = with(|ui| ui.more_ties.clone()) else { return };
+    let Some(cursor) = with(|ui| ui.more_ties.clone()) else {
+        return;
+    };
     match plugin().people(Page::after(PAGE, cursor)).await {
         Ok(read) => with(|ui| {
             ui.more_ties = rest(&read.page_info);
@@ -542,12 +586,27 @@ fn open(form: Form, back: Mode) {
             Mode::One(row) => ui.ties.get(row).cloned(),
             _ => None,
         };
-        let symbol = tie.as_ref().map(|tie| tie.symbol.clone()).unwrap_or_else(|| api::INVITE_SYMBOL.to_string());
+        let symbol = tie
+            .as_ref()
+            .map(|tie| tie.symbol.clone())
+            .unwrap_or_else(|| api::INVITE_SYMBOL.to_string());
         let peer = tie.as_ref().map(|tie| tie.peer.clone()).unwrap_or_default();
         ui.fields = match form {
             Form::Extend => match &tie {
-                Some(tie) => vec![peer, symbol, tie.you_extend.clone(), tie.your_fee_ppm.to_string(), if tie.your_forwarding { "y" } else { "n" }.to_string()],
-                None => vec![peer, symbol, String::new(), "0".to_string(), "y".to_string()],
+                Some(tie) => vec![
+                    peer,
+                    symbol,
+                    tie.you_extend.clone(),
+                    tie.your_fee_ppm.to_string(),
+                    if tie.your_forwarding { "y" } else { "n" }.to_string(),
+                ],
+                None => vec![
+                    peer,
+                    symbol,
+                    String::new(),
+                    "0".to_string(),
+                    "y".to_string(),
+                ],
             },
             Form::Favor => vec![peer, symbol, String::new(), String::new(), String::new()],
             Form::Return => vec![peer, symbol, String::new()],
@@ -576,23 +635,39 @@ async fn after(done: Result<api::Done>, then: Mode) {
 
 /// Enter on a form.
 async fn submit(form: Form) {
-    let fields: Vec<String> = with(|ui| ui.fields.iter().map(|field| field.trim().to_string()).collect());
+    let fields: Vec<String> = with(|ui| {
+        ui.fields
+            .iter()
+            .map(|field| field.trim().to_string())
+            .collect()
+    });
     let field = |n: usize| fields.get(n).cloned().unwrap_or_default();
     match form {
         Form::Extend => {
-            let Ok(fee) = field(3).parse::<u32>() else { return refuse("What you keep is a whole number of millionths: 0 keeps nothing, 10000 keeps one in a hundred.") };
+            let Ok(fee) = field(3).parse::<u32>() else {
+                return refuse("What you keep is a whole number of millionths: 0 keeps nothing, 10000 keeps one in a hundred.");
+            };
             let forwarding = match field(4).to_lowercase().as_str() {
                 "y" | "yes" => true,
                 "n" | "no" => false,
                 _ => return refuse("Passing favors on is y or n."),
             };
             say(Ok("Waiting for your approval…".to_string()));
-            after(command().extend(field(0), field(1), field(2), fee, forwarding).await, Mode::People).await;
+            after(
+                command()
+                    .extend(field(0), field(1), field(2), fee, forwarding)
+                    .await,
+                Mode::People,
+            )
+            .await;
         }
         Form::Favor => {
             say(Ok("Looking for a way…".to_string()));
             // No reference: the plugin makes one, and the quote carries it.
-            match plugin().quote(field(0), field(1), field(2), String::new(), field(4)).await {
+            match plugin()
+                .quote(field(0), field(1), field(2), String::new(), field(4))
+                .await
+            {
                 Ok(quote) => {
                     with(|ui| ui.quote = Some((quote, field(3))));
                     to(Mode::Quoted);
@@ -602,21 +677,41 @@ async fn submit(form: Form) {
         }
         Form::Return => {
             say(Ok("Waiting for your approval…".to_string()));
-            after(command().record_return(field(0), field(1), field(2), String::new()).await, Mode::People).await;
+            after(
+                command()
+                    .record_return(field(0), field(1), field(2), String::new())
+                    .await,
+                Mode::People,
+            )
+            .await;
         }
         Form::Request => {
-            let Some(seconds) = field(2).parse::<u32>().ok().filter(|days| (1..=30).contains(days)).map(|days| days * 86400) else {
+            let Some(seconds) = field(2)
+                .parse::<u32>()
+                .ok()
+                .filter(|days| (1..=30).contains(days))
+                .map(|days| days * 86400)
+            else {
                 return refuse("A request is good for 1 to 30 days.");
             };
             say(Ok("Waiting for your approval…".to_string()));
-            match command().create_request(field(0), field(1), seconds, field(3)).await {
+            match command()
+                .create_request(field(0), field(1), seconds, field(3))
+                .await
+            {
                 Ok(made) => {
                     let text = made.done.text.clone();
                     let hash = made.hash.clone();
                     with(|ui| ui.made = Some(made));
                     to(Mode::Requests);
                     load_requests(false).await;
-                    with(|ui| ui.chosen_request = ui.requests.iter().position(|request| request.hash == hash).unwrap_or(0));
+                    with(|ui| {
+                        ui.chosen_request = ui
+                            .requests
+                            .iter()
+                            .position(|request| request.hash == hash)
+                            .unwrap_or(0)
+                    });
                     say(Ok(text));
                 }
                 Err(error) => say(Err(error)),
@@ -627,7 +722,9 @@ async fn submit(form: Form) {
 
 /// `y` on a quote.
 async fn record() {
-    let Some((quote, memo)) = with(|ui| ui.quote.clone()) else { return to(Mode::People) };
+    let Some((quote, memo)) = with(|ui| ui.quote.clone()) else {
+        return to(Mode::People);
+    };
     say(Ok("Waiting for your approval…".to_string()));
     let done = command().record_favor(quote, memo).await;
     if done.is_ok() {
@@ -641,9 +738,20 @@ async fn confirmed(what: Confirm) {
     match what {
         // Ending it keeps what you keep and whether you pass on as they are.
         Confirm::End(peer, symbol) => {
-            let kept = with(|ui| ui.ties.iter().find(|tie| tie.peer == peer && tie.symbol == symbol).map(|tie| (tie.your_fee_ppm, tie.your_forwarding)));
+            let kept = with(|ui| {
+                ui.ties
+                    .iter()
+                    .find(|tie| tie.peer == peer && tie.symbol == symbol)
+                    .map(|tie| (tie.your_fee_ppm, tie.your_forwarding))
+            });
             let (fee, forwarding) = kept.unwrap_or((0, true));
-            after(command().extend(peer, symbol, "0".to_string(), fee, forwarding).await, Mode::People).await;
+            after(
+                command()
+                    .extend(peer, symbol, "0".to_string(), fee, forwarding)
+                    .await,
+                Mode::People,
+            )
+            .await;
         }
         Confirm::Revoke(hash) => match command().revoke_request(hash).await {
             Ok(done) => {
@@ -701,17 +809,26 @@ impl ViewHandler for View {
                 "x" if mode != Mode::People => {
                     if let Mode::One(row) = mode {
                         if let Some(tie) = with(|ui| ui.ties.get(row).cloned()) {
-                            with(|ui| ui.confirm = Some(Confirm::End(tie.peer.clone(), tie.symbol.clone())));
+                            with(|ui| {
+                                ui.confirm =
+                                    Some(Confirm::End(tie.peer.clone(), tie.symbol.clone()))
+                            });
                             say(Ok(format!("End the good will you extend @{} in {}? What is on record between you stays. y: yes", tie.peer, tie.symbol)));
                         }
                     }
                 }
                 "Esc" | "Left" | "Backspace" if mode != Mode::People => to(Mode::People),
                 "Esc" => term::client().quit(),
-                "Up" if mode == Mode::People => with(|ui| ui.selected = ui.selected.saturating_sub(1)),
-                "Down" if mode == Mode::People => with(|ui| ui.selected = (ui.selected + 1).min(ui.ties.len().saturating_sub(1))),
+                "Up" if mode == Mode::People => {
+                    with(|ui| ui.selected = ui.selected.saturating_sub(1))
+                }
+                "Down" if mode == Mode::People => {
+                    with(|ui| ui.selected = (ui.selected + 1).min(ui.ties.len().saturating_sub(1)))
+                }
                 "Enter" if mode == Mode::People => {
-                    if let Some(row) = with(|ui| (ui.selected < ui.ties.len()).then_some(ui.selected)) {
+                    if let Some(row) =
+                        with(|ui| (ui.selected < ui.ties.len()).then_some(ui.selected))
+                    {
                         to(Mode::One(row));
                     }
                 }
@@ -733,7 +850,12 @@ impl ViewHandler for View {
                 // A press on a row chooses it; on the chosen row, shows it.
                 row if mode == Mode::People && row.starts_with("row:") => {
                     let row = row[4..].parse::<usize>().unwrap_or(0);
-                    let again = with(|ui| std::mem::replace(&mut ui.selected, row.min(ui.ties.len().saturating_sub(1))) == row);
+                    let again = with(|ui| {
+                        std::mem::replace(
+                            &mut ui.selected,
+                            row.min(ui.ties.len().saturating_sub(1)),
+                        ) == row
+                    });
                     if again && with(|ui| row < ui.ties.len()) {
                         to(Mode::One(row));
                     }
@@ -743,7 +865,9 @@ impl ViewHandler for View {
             Mode::History => match code {
                 "Esc" | "Left" | "Backspace" => to(Mode::People),
                 "Up" => with(|ui| ui.scroll = ui.scroll.saturating_sub(1)),
-                "Down" => with(|ui| ui.scroll = (ui.scroll + 1).min(ui.entries.len().saturating_sub(1))),
+                "Down" => {
+                    with(|ui| ui.scroll = (ui.scroll + 1).min(ui.entries.len().saturating_sub(1)))
+                }
                 "m" => load_history(true).await,
                 "r" => load_history(false).await,
                 _ => {}
@@ -753,14 +877,20 @@ impl ViewHandler for View {
                 _ if confirm.is_some() => say(Ok("Nothing was changed.".to_string())),
                 "Esc" | "Left" | "Backspace" => to(Mode::People),
                 "Up" => with(|ui| ui.chosen_request = ui.chosen_request.saturating_sub(1)),
-                "Down" => with(|ui| ui.chosen_request = (ui.chosen_request + 1).min(ui.requests.len().saturating_sub(1))),
+                "Down" => with(|ui| {
+                    ui.chosen_request =
+                        (ui.chosen_request + 1).min(ui.requests.len().saturating_sub(1))
+                }),
                 "n" => open(Form::Request, mode),
                 "m" => load_requests(true).await,
                 "r" => load_requests(false).await,
                 "v" => match with(|ui| ui.requests.get(ui.chosen_request).cloned()) {
                     Some(request) if !request.used && !request.revoked => {
                         with(|ui| ui.confirm = Some(Confirm::Revoke(request.hash.clone())));
-                        say(Ok(format!("Revoke request {}? It cannot be used any more. y: yes", &request.hash[..request.hash.len().min(12)])));
+                        say(Ok(format!(
+                            "Revoke request {}? It cannot be used any more. y: yes",
+                            &request.hash[..request.hash.len().min(12)]
+                        )));
                     }
                     Some(_) => refuse("Only a request that can still be used is revoked."),
                     None => {}
@@ -769,13 +899,15 @@ impl ViewHandler for View {
             },
             Mode::Settings => match code {
                 "Esc" | "Left" | "Backspace" => to(Mode::People),
-                "o" => match with(|ui| ui.settings.as_ref().map(|settings| settings.request_only)) {
-                    Some(on) => {
-                        say(Ok("Waiting for your approval…".to_string()));
-                        after(command().set_receiving(!on).await, Mode::Settings).await;
+                "o" => {
+                    match with(|ui| ui.settings.as_ref().map(|settings| settings.request_only)) {
+                        Some(on) => {
+                            say(Ok("Waiting for your approval…".to_string()));
+                            after(command().set_receiving(!on).await, Mode::Settings).await;
+                        }
+                        None => refuse("Not known yet: r reads again."),
                     }
-                    None => refuse("Not known yet: r reads again."),
-                },
+                }
                 "r" => {
                     if load().await.is_ok() {
                         say(Ok(String::new()));
@@ -786,15 +918,25 @@ impl ViewHandler for View {
             Mode::Form(form) => {
                 let last = form.labels().len() - 1;
                 match code {
-                    "Esc" => to(if form == Form::Request { Mode::Requests } else { Mode::People }),
-                    "Tab" | "Down" => with(|ui| ui.focus = if ui.focus == last { 0 } else { ui.focus + 1 }),
-                    "BackTab" | "Up" => with(|ui| ui.focus = if ui.focus == 0 { last } else { ui.focus - 1 }),
+                    "Esc" => to(if form == Form::Request {
+                        Mode::Requests
+                    } else {
+                        Mode::People
+                    }),
+                    "Tab" | "Down" => {
+                        with(|ui| ui.focus = if ui.focus == last { 0 } else { ui.focus + 1 })
+                    }
+                    "BackTab" | "Up" => {
+                        with(|ui| ui.focus = if ui.focus == 0 { last } else { ui.focus - 1 })
+                    }
                     "Enter" => submit(form).await,
                     "Backspace" => with(|ui| {
                         let focus = ui.focus;
                         ui.fields[focus].pop();
                     }),
-                    field if field.starts_with("field:") => with(|ui| ui.focus = field[6..].parse::<usize>().unwrap_or(0).min(last)),
+                    field if field.starts_with("field:") => {
+                        with(|ui| ui.focus = field[6..].parse::<usize>().unwrap_or(0).min(last))
+                    }
                     c if c.chars().count() == 1 && !key.ctrl => with(|ui| {
                         let focus = ui.focus;
                         ui.fields[focus].push_str(c);
@@ -846,10 +988,22 @@ mod tests {
 
     #[test]
     fn what_stands_between_two_people_is_said_in_favor_words() {
-        let mut tie = api::Tie { peer: "bob".into(), symbol: "PSI".into(), shown_to_you: "200".into(), shown_by_you: "0".into(), ..Default::default() };
-        assert_eq!(standing(&tie), "Favor @bob showed you: 200 PSI. Return the favor when you can.");
+        let mut tie = api::Tie {
+            peer: "bob".into(),
+            symbol: "PSI".into(),
+            shown_to_you: "200".into(),
+            shown_by_you: "0".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            standing(&tie),
+            "Favor @bob showed you: 200 PSI. Return the favor when you can."
+        );
         (tie.shown_to_you, tie.shown_by_you) = ("0".into(), "3.5".into());
-        assert_eq!(standing(&tie), "Favors you have shown @bob: 3.5 PSI. @bob can return the favor.");
+        assert_eq!(
+            standing(&tie),
+            "Favors you have shown @bob: 3.5 PSI. @bob can return the favor."
+        );
         tie.shown_by_you = "0".into();
         assert_eq!(standing(&tie), "You and @bob are even in PSI.");
     }

@@ -217,7 +217,6 @@ pub struct Candle {
     pub low_text: String,
 }
 
-
 /// One thing that can be done to a row of the user's own: what its button
 /// says and the ticket that does it. Where `form` is false the draft is
 /// complete: `place(draft)` sends it. Where it is true a figure is asked
@@ -498,7 +497,6 @@ pub struct Estimate {
     /// What the ticket's button says.
     pub action: String,
 }
-
 
 /// One thing a ticket asks for.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]

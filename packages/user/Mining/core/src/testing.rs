@@ -59,13 +59,19 @@ pub fn pool_proof(commitment: &Hash, chain: u32, target: &Target) -> PoolProof {
     let coinbase = coinbase(&script);
     let tx_path = vec![[9u8; 32], [8u8; 32]];
     let root = climb(&sha256d(&coinbase), &tx_path, 0);
-    PoolProof { header: mine(&root, target), coinbase, txPath: tx_path, auxPath: aux_path }
+    PoolProof {
+        header: mine(&root, target),
+        coinbase,
+        txPath: tx_path,
+        auxPath: aux_path,
+    }
 }
-
 
 /// A direct proof of `commitment`.
 pub fn direct_proof(commitment: &Hash, target: &Target) -> DirectProof {
-    DirectProof { header: mine(commitment, target) }
+    DirectProof {
+        header: mine(commitment, target),
+    }
 }
 
 /// What `submitauxblock` is given for a pool's proof (the serialized

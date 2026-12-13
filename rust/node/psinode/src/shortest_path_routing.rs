@@ -127,7 +127,11 @@ impl Node {
     }
 
     /// `multicast(id, msg)`: to every neighbour, after the block.
-    pub(crate) fn multicast_after_block(&mut self, id: &Checksum256, msg: &Message) -> ForkResult<()> {
+    pub(crate) fn multicast_after_block(
+        &mut self,
+        id: &Checksum256,
+        msg: &Message,
+    ) -> ForkResult<()> {
         let peers: Vec<PeerId> = self.routing.neighbor_table.keys().copied().collect();
         for peer in peers {
             self.send_after_block(peer, id, msg)?;
@@ -137,7 +141,12 @@ impl Node {
 
     /// A message about block `blockid` is held until the peer has the
     /// block, and flushed by `on_peer_block`.
-    pub(crate) fn send_after_block(&mut self, peer: PeerId, blockid: &Checksum256, msg: &Message) -> ForkResult<()> {
+    pub(crate) fn send_after_block(
+        &mut self,
+        peer: PeerId,
+        blockid: &Checksum256,
+        msg: &Message,
+    ) -> ForkResult<()> {
         if self.peer_has_block(peer, blockid)? {
             self.async_send(peer, msg);
         } else {
@@ -237,7 +246,8 @@ impl Node {
     pub fn on_producer_change(&mut self) {
         // purge out-dated routes
         let self_ = self.self_;
-        let keep = |node: &Node, producer: ProducerId| node.is_producer(producer) && producer != self_;
+        let keep =
+            |node: &Node, producer: ProducerId| node.is_producer(producer) && producer != self_;
         let removed: Vec<ProducerId> = self
             .routing
             .selected_routes
@@ -390,7 +400,11 @@ impl Node {
         }
     }
 
-    pub(crate) fn recv_route_update(&mut self, peer: PeerId, msg: &RouteUpdateMessage) -> ForkResult<()> {
+    pub(crate) fn recv_route_update(
+        &mut self,
+        peer: PeerId,
+        msg: &RouteUpdateMessage,
+    ) -> ForkResult<()> {
         if msg.producer == self.self_ {
             return Ok(());
         }
@@ -502,7 +516,11 @@ impl Node {
         self.routing.selected_routes.contains_key(&prod)
     }
 
-    pub(crate) fn recv_route_seqno_request(&mut self, peer: PeerId, msg: &RouteSeqnoRequest) -> ForkResult<()> {
+    pub(crate) fn recv_route_seqno_request(
+        &mut self,
+        peer: PeerId,
+        msg: &RouteSeqnoRequest,
+    ) -> ForkResult<()> {
         let response = self.make_update(msg.producer);
         // C++ `response.seqno >= msg.seqno` is `!(response.seqno < msg.seqno)`
         if response.metric != RouteMetric::INFINITE && !response.seqno.less(&msg.seqno) {
@@ -545,7 +563,11 @@ impl Node {
     /// does, several times a second). When the next one is due is
     /// [`Node::next_timer`].
     pub fn poll_timers(&mut self) {
-        if self.routing.seqno_timer.is_some_and(|at| at <= crate::clock::now()) {
+        if self
+            .routing
+            .seqno_timer
+            .is_some_and(|at| at <= crate::clock::now())
+        {
             self.routing.seqno_timer = None;
             self.increment_seqno();
         }
@@ -569,7 +591,9 @@ impl Node {
                 true
             }
             Some(cached) => {
-                if now.duration_since(cached.time) <= SEQNO_CACHE_MAX_AGE && cached.seqno == msg.seqno {
+                if now.duration_since(cached.time) <= SEQNO_CACHE_MAX_AGE
+                    && cached.seqno == msg.seqno
+                {
                     false
                 } else {
                     cached.seqno = msg.seqno;
@@ -607,7 +631,11 @@ impl Node {
     }
 
     /// C++ `recv(peer, RoutingEnvelope&&)`.
-    pub(crate) fn recv_routing_envelope(&mut self, peer: PeerId, msg: RoutingEnvelope) -> ForkResult<()> {
+    pub(crate) fn recv_routing_envelope(
+        &mut self,
+        peer: PeerId,
+        msg: RoutingEnvelope,
+    ) -> ForkResult<()> {
         if msg.destination == self.self_ {
             return self.recv_frame(peer, &msg.data);
         }
@@ -617,7 +645,9 @@ impl Node {
         if msg.data.is_empty() {
             return Ok(());
         }
-        let Some(inner) = psinode_net::decode_native(&msg.data).map_err(|e| other(e.to_string()))? else {
+        let Some(inner) =
+            psinode_net::decode_native(&msg.data).map_err(|e| other(e.to_string()))?
+        else {
             return Ok(());
         };
         // validate_message: `Some(None)`: forward now; `Some(Some(id))`:
@@ -631,17 +661,32 @@ impl Node {
         }
         let verdict = match &inner {
             Message::Confirm(m) => {
-                if self.check_signature_at_head(m).is_ok() { Verdict::Now } else { Verdict::Drop }
+                if self.check_signature_at_head(m).is_ok() {
+                    Verdict::Now
+                } else {
+                    Verdict::Drop
+                }
             }
             Message::RequestVoteRequest(m) => {
-                if self.check_signature_at_head(m).is_ok() { Verdict::Now } else { Verdict::Drop }
+                if self.check_signature_at_head(m).is_ok() {
+                    Verdict::Now
+                } else {
+                    Verdict::Drop
+                }
             }
             Message::RequestVoteResponse(m) => {
-                if self.check_signature_at_head(m).is_ok() { Verdict::Now } else { Verdict::Drop }
+                if self.check_signature_at_head(m).is_ok() {
+                    Verdict::Now
+                } else {
+                    Verdict::Drop
+                }
             }
             Message::Prepare(m) => {
                 let data = m.unpack().map_err(|e| other(e.to_string()))?;
-                if self.check_signature(m, (data.block_id, data.producer)).is_ok() {
+                if self
+                    .check_signature(m, (data.block_id, data.producer))
+                    .is_ok()
+                {
                     Verdict::After(data.block_id)
                 } else {
                     Verdict::Drop
@@ -649,7 +694,10 @@ impl Node {
             }
             Message::Commit(m) => {
                 let data = m.unpack().map_err(|e| other(e.to_string()))?;
-                if self.check_signature(m, (data.block_id, data.producer)).is_ok() {
+                if self
+                    .check_signature(m, (data.block_id, data.producer))
+                    .is_ok()
+                {
                     Verdict::After(data.block_id)
                 } else {
                     Verdict::Drop
@@ -703,7 +751,9 @@ impl Node {
                     // message comes once for every transaction, so for
                     // it one more thing is held: it never goes back to
                     // the peer it came from.
-                    Some(selected) if selected.peer == peer && matches!(inner, Message::WasmProducer(_)) => {
+                    Some(selected)
+                        if selected.peer == peer && matches!(inner, Message::WasmProducer(_)) =>
+                    {
                         self.stats.producer_messages_not_returned += 1;
                         log::debug!(target: "p2p", "[peer {peer}] A producer message for {} is not sent back where it came from", msg.destination);
                     }
@@ -711,7 +761,9 @@ impl Node {
                         self.stats.envelopes_forwarded += 1;
                         let envelope = Message::RoutingEnvelope(msg);
                         match verdict {
-                            Verdict::After(id) => self.send_after_block(selected.peer, &id, &envelope)?,
+                            Verdict::After(id) => {
+                                self.send_after_block(selected.peer, &id, &envelope)?
+                            }
                             _ => self.async_send(selected.peer, &envelope),
                         }
                     }
@@ -759,7 +811,10 @@ mod tests {
     #[test]
     fn metric_saturates() {
         let one = RouteMetric { value: 1 };
-        assert_eq!(RouteMetric { value: 0xfffe }.add(&one), RouteMetric::INFINITE);
+        assert_eq!(
+            RouteMetric { value: 0xfffe }.add(&one),
+            RouteMetric::INFINITE
+        );
         assert_eq!(RouteMetric::INFINITE.add(&one), RouteMetric::INFINITE);
         assert_eq!(RouteMetric { value: 3 }.add(&one), RouteMetric { value: 4 });
     }
@@ -778,7 +833,9 @@ mod tests {
         messages.insert((1, second, vec![b'c']));
         messages.insert((2, first, vec![b'd']));
         messages.insert((2, second, vec![b'e']));
-        let select = |messages: &BTreeSet<(PeerId, Checksum256, Vec<u8>)>, peer: PeerId, block: Checksum256| {
+        let select = |messages: &BTreeSet<(PeerId, Checksum256, Vec<u8>)>,
+                      peer: PeerId,
+                      block: Checksum256| {
             messages
                 .range((peer, block, Vec::new())..)
                 .take_while(|(p, id, _)| *p == peer && *id == block)

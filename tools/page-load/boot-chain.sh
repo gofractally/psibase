@@ -8,8 +8,9 @@
 # psibase.localhost; port
 # 8553) in <chain-dir> (default: a new directory under /tmp), boots DevDefault,
 # installs the sign-up service with its development provider (no identity
-# check, so no stand-in OAuth server is needed), creates the sponsor account,
-# names it as the sponsor whose new accounts are funded, and turns the identity
+# check, so no stand-in OAuth server is needed), creates the account the
+# service invites new accounts as and funds it from the treasury
+# (tools/signup/open-signup.sh), and turns the identity
 # gate on, so a signed-out visit to an app is redirected
 # to the sign-in page as it is on a deployment.
 #
@@ -27,6 +28,7 @@
 # psibase.localhost and *.psibase.localhost that the system trusts). Passkeys
 # need a secure context, hence https.
 set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd -P)
 BUILD=${1:?usage: boot-chain.sh <build-dir> <port> [chain-dir]}
 PORT=${2:?usage: boot-chain.sh <build-dir> <port> [chain-dir]  (there is no default port)}
 DIR=${3:-$(mktemp -d /tmp/pl-chain.XXXXXX)}
@@ -121,16 +123,15 @@ P install $API $SRC --local -y XSignup > "$DIR/signup-install.log" 2>&1 || { ech
 # the request is plain http and the service is named by the Host of the URL.
 A() { curl -sS --unix-socket "$DIR/socket" "$@"; }
 R="--resolve x-signup.$HOST:$PORT:127.0.0.1"
-A -X PUT "http://x-signup.$HOST/config" -H "Content-Type: application/json" \
-    -d '{"open":true,"sponsor":"signupsvc","dev_provider":true,"providers":[]}' -o /dev/null -w "signup config: %{http_code}\n"
-A "http://x-signup.$HOST/sponsor" | python3 -c "import json,sys;open('$DIR/sponsor.pem','w').write(json.load(sys.stdin)['key'])"
-P create $API -k "$DIR/sponsor.pem" signupsvc > "$DIR/sponsor.log" 2>&1 || { echo "sponsor account failed; see $DIR/sponsor.log" >&2; }
-# Billing is on from the boot (the Genesis package): the sponsor is named to the
-# service that funds new accounts, which gives it fuel and lets it have each
-# account it creates funded as it creates it: a full buffer of fuel, and 100 PSI
-# that wait, held by genesis, until the account accepts PSI and claims them.
-echo '[{"sender":"prod","service":"genesis","method":"set_sponsor","data":{"account":"signupsvc","enabled":true}}]' \
-    | P push $API - >> "$DIR/sponsor.log" 2>&1 || { echo "naming the sponsor failed; see $DIR/sponsor.log" >&2; }
+# EVERY NEW ACCOUNT ENTERS BY AN INVITE (gofractally/psibase#2532): the sign-up
+# service makes one for each visitor, as the account `signupsvc`, whose key this
+# node holds. Billing is on from the boot (the Genesis package), and the invite
+# carries what the service is set to give: a full buffer of fuel, and 100 PSI
+# that wait, held by the invite service, until the new account accepts PSI and
+# takes them. The account pays for that out of its own balance, which the
+# treasury fills here.
+bash "$HERE/../signup/open-signup.sh" "$DIR/socket" "$HOST" "$PWD/rust/release/psibase" -a "http://$HOST/" --proxy "unix:$DIR/socket" \
+    > "$DIR/signup-open.log" 2>&1 || { echo "opening sign-up failed; see $DIR/signup-open.log" >&2; }
 A -X PUT "http://x-http.$HOST/identity_gate" -H "Content-Type: application/json" \
     -d '{"required":true}' -o /dev/null -w "identity gate: %{http_code}\n"
 # (Anyone may ask this one: it is asked as a visitor would, through the port.)

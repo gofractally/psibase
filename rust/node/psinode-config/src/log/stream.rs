@@ -206,8 +206,11 @@ impl Queue {
 /// dropped: this reader is slow".
 pub fn dropped_marker(count: u64) -> Record {
     let plural = if count == 1 { "" } else { "s" };
-    Record::new(Level::Warning, format!("{count} log record{plural} dropped: this reader is slow"))
-        .with("Channel", "log")
+    Record::new(
+        Level::Warning,
+        format!("{count} log record{plural} dropped: this reader is slow"),
+    )
+    .with("Channel", "log")
 }
 
 /// A reader with a configuration: what the logger keeps of it
@@ -221,7 +224,12 @@ pub struct Subscriber {
 impl Subscriber {
     pub(crate) fn new(id: u64, config: LogReaderConfig, queue: Arc<Queue>) -> Subscriber {
         queue.set_format(config.format.clone());
-        Subscriber { id, filter: config.filter, format: config.format, queue }
+        Subscriber {
+            id,
+            filter: config.filter,
+            format: config.format,
+            queue,
+        }
     }
 
     /// Formats the record for this reader and queues it, if its filter
@@ -278,7 +286,10 @@ mod tests {
         // The marker is a record in the reader's format (JSON until it
         // says otherwise), where the refused records would have been
         let marker: serde_json::Value = serde_json::from_str(&got[3]).unwrap();
-        assert_eq!(marker["Message"], "7 log records dropped: this reader is slow");
+        assert_eq!(
+            marker["Message"],
+            "7 log records dropped: this reader is slow"
+        );
         assert_eq!(marker["Severity"], "warning");
         assert!(marker["TimeStamp"].is_string());
         assert!(queue.is_empty());
@@ -306,10 +317,16 @@ mod tests {
         let got = take_all(&queue);
         assert_eq!(got.len(), 5);
         assert_eq!(got[0], "s2");
-        assert_eq!(message(&got[1]), "2 log records dropped: this reader is slow");
+        assert_eq!(
+            message(&got[1]),
+            "2 log records dropped: this reader is slow"
+        );
         assert_eq!(got[2], "s5");
         assert_eq!(got[3], "s6");
-        assert_eq!(message(&got[4]), "1 log record dropped: this reader is slow");
+        assert_eq!(
+            message(&got[4]),
+            "1 log record dropped: this reader is slow"
+        );
         assert_eq!(queue.dropped_total(), 10);
         // (not woken for records pushed onto a queue that is being read)
         assert_eq!(wakes.load(Ordering::SeqCst), 2);

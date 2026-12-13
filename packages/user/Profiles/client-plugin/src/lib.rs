@@ -9,7 +9,9 @@ pub use profiles_client_api as api;
 
 use api::{events, ApiHandler, Asking, Granted, Profile};
 use psibase::AccountNumber;
-use psibase_client_plugin::{self as pcp, envelope, host, kind, table, Connection, Error, Notify, Page, Result, Table};
+use psibase_client_plugin::{
+    self as pcp, envelope, host, kind, table, Connection, Error, Notify, Page, Result, Table,
+};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use serde::Deserialize;
 use std::cell::RefCell;
@@ -103,11 +105,17 @@ table!(ProviderMirror as "Provider", transient, String, |row| row.account.clone(
 
 /// The account's preferred provider, from the mirror or from the node.
 async fn read_provider(account: &str) -> Result<String> {
-    let name = AccountNumber::from_exact(account).map_err(|_| Error::new(format!("{account} is not an account")))?.to_string();
+    let name = AccountNumber::from_exact(account)
+        .map_err(|_| Error::new(format!("{account} is not an account")))?
+        .to_string();
     let now = pcp::now_ms();
     let table = Table::<ProviderMirror>::new();
     if let Some(held) = table.get(&name).await? {
-        let fresh = if held.origin.is_empty() && held.account == host::user() { NONE_OF_MINE_FRESH_MS } else { FRESH_MS };
+        let fresh = if held.origin.is_empty() && held.account == host::user() {
+            NONE_OF_MINE_FRESH_MS
+        } else {
+            FRESH_MS
+        };
         if now.saturating_sub(held.read_at) < fresh {
             return Ok(held.origin);
         }
@@ -124,12 +132,20 @@ async fn read_provider(account: &str) -> Result<String> {
     let asked = format!(r#"query {{ provider(account: "{name}") }}"#);
     let read = match host::read(asked.clone()).await {
         Ok(read) => read,
-        Err(_) => pcp::stamp::Stamped { body: host::query(asked).await?.into_bytes(), block: None },
+        Err(_) => pcp::stamp::Stamped {
+            body: host::query(asked).await?.into_bytes(),
+            block: None,
+        },
     };
-    let text = String::from_utf8(read.body).map_err(|_| Error::new("the profiles service's answer is not text"))?;
-    let answer: Answer = serde_json::from_str(&text).map_err(|e| Error::new(format!("the profiles service's answer: {e}")))?;
+    let text = String::from_utf8(read.body)
+        .map_err(|_| Error::new("the profiles service's answer is not text"))?;
+    let answer: Answer = serde_json::from_str(&text)
+        .map_err(|e| Error::new(format!("the profiles service's answer: {e}")))?;
     let Some(data) = answer.data else {
-        return Err(Error::new(format!("the profiles service refused the query: {}", answer.errors.unwrap_or_default())));
+        return Err(Error::new(format!(
+            "the profiles service refused the query: {}",
+            answer.errors.unwrap_or_default()
+        )));
     };
     // (An answer of an earlier block than what is held is dropped, as a profile's is.)
     if let Some(held) = table.get(&name).await? {
@@ -137,15 +153,30 @@ async fn read_provider(account: &str) -> Result<String> {
             return Ok(held.origin);
         }
     }
-    table.put(&ProviderMirror { account: name, origin: data.provider.clone(), read_at: now, block: read.block }).await?;
+    table
+        .put(&ProviderMirror {
+            account: name,
+            origin: data.provider.clone(),
+            read_at: now,
+            block: read.block,
+        })
+        .await?;
     Ok(data.provider)
 }
 
 /// Whether `origin` has the form the service takes (its `valid_provider`
 /// is the judge; this says the plain mistakes before a transaction is made).
 fn provider_form(origin: &str) -> bool {
-    let rest = origin.strip_prefix("https://").or_else(|| origin.strip_prefix("http://"));
-    origin.len() <= 128 && rest.is_some_and(|rest| !rest.is_empty() && !rest.bytes().any(|c| matches!(c, b'/' | b'?' | b'#' | b'@' | b' ') || c.is_ascii_uppercase()))
+    let rest = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"));
+    origin.len() <= 128
+        && rest.is_some_and(|rest| {
+            !rest.is_empty()
+                && !rest.bytes().any(|c| {
+                    matches!(c, b'/' | b'?' | b'#' | b'@' | b' ') || c.is_ascii_uppercase()
+                })
+        })
 }
 
 /// For how long an answer that says the SIGNED-IN USER has NO profile is
@@ -244,7 +275,9 @@ fn signed_in() -> Result<String> {
 
 /// The account's profile, from the mirror or from the node.
 async fn read(account: &str) -> Result<Option<Profile>> {
-    let name = AccountNumber::from_exact(account).map_err(|_| Error::new(format!("{account} is not an account")))?.to_string();
+    let name = AccountNumber::from_exact(account)
+        .map_err(|_| Error::new(format!("{account} is not an account")))?
+        .to_string();
     let now = pcp::now_ms();
     if let Some(held) = Table::<Mirror>::new().get(&name).await? {
         if now.saturating_sub(held.read_at) < fresh_for(&held) {
@@ -274,16 +307,28 @@ async fn read(account: &str) -> Result<Option<Profile>> {
     // (Whether the account has a picture is the service's to say: a new
     // account has none, and the address of a picture that is not there
     // answers "not found" to every page that shows the account.)
-    let asked = format!(r#"query {{ profile(account: "{name}") {{ displayName bio }} avatar(account: "{name}") }}"#);
+    let asked = format!(
+        r#"query {{ profile(account: "{name}") {{ displayName bio }} avatar(account: "{name}") }}"#
+    );
     let read = match host::read(asked.clone()).await {
         Ok(read) => read,
-        Err(_) => pcp::stamp::Stamped { body: host::query(asked).await?.into_bytes(), block: None },
+        Err(_) => pcp::stamp::Stamped {
+            body: host::query(asked).await?.into_bytes(),
+            block: None,
+        },
     };
-    let text = String::from_utf8(read.body).map_err(|_| Error::new("the profiles service's answer is not text"))?;
-    let answer: Answer = serde_json::from_str(&text).map_err(|e| Error::new(format!("the profiles service's answer: {e}")))?;
+    let text = String::from_utf8(read.body)
+        .map_err(|_| Error::new("the profiles service's answer is not text"))?;
+    let answer: Answer = serde_json::from_str(&text)
+        .map_err(|e| Error::new(format!("the profiles service's answer: {e}")))?;
     let data = match (answer.data, answer.errors) {
         (Some(data), _) => data,
-        (None, errors) => return Err(Error::new(format!("the profiles service refused the query: {}", errors.unwrap_or_default()))),
+        (None, errors) => {
+            return Err(Error::new(format!(
+                "the profiles service refused the query: {}",
+                errors.unwrap_or_default()
+            )))
+        }
     };
     let profile = data.profile.map(|row| Profile {
         account: name.clone(),
@@ -301,7 +346,13 @@ async fn read(account: &str) -> Result<Option<Profile>> {
             return Ok(held.found.then_some(held.profile));
         }
     }
-    let mirror = Mirror { account: name, found: profile.is_some(), profile: profile.clone().unwrap_or_default(), read_at: now, block: read.block };
+    let mirror = Mirror {
+        account: name,
+        found: profile.is_some(),
+        profile: profile.clone().unwrap_or_default(),
+        read_at: now,
+        block: read.block,
+    };
     Table::<Mirror>::new().put(&mirror).await?;
     Ok(profile)
 }
@@ -355,7 +406,14 @@ async fn unvouch(app: &str) -> Result<()> {
 }
 
 fn asking(row: Asked) -> Asking {
-    Asking { id: row.id, app: row.app, origin: row.origin, what: row.what, account: row.account, asked_at: row.asked_at }
+    Asking {
+        id: row.id,
+        app: row.app,
+        origin: row.origin,
+        what: row.what,
+        account: row.account,
+        asked_at: row.asked_at,
+    }
 }
 
 /// 16 bytes of the host's randomness (WASI `random_get`, which every host
@@ -377,7 +435,9 @@ fn random_bytes() -> Result<[u8; 16]> {
 fn random_bytes() -> Result<[u8; 16]> {
     use std::io::Read;
     let mut bytes = [0u8; 16];
-    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).map_err(|_| Error::new("no randomness"))?;
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|_| Error::new("no randomness"))?;
     Ok(bytes)
 }
 
@@ -394,8 +454,13 @@ async fn request_of(app: &str, origin: &str, account: &str) -> Result<String> {
     if let Some(id) = STATE.with(|s| s.borrow().asked.get(app).cloned()) {
         return Ok(id);
     }
-    let waiting = Table::<Asked>::new().range(Page::first(pcp::page::MAX_PAGE)).await?;
-    let on_record = waiting.nodes().find(|row| row.app == app).map(|row| row.id.clone());
+    let waiting = Table::<Asked>::new()
+        .range(Page::first(pcp::page::MAX_PAGE))
+        .await?;
+    let on_record = waiting
+        .nodes()
+        .find(|row| row.app == app)
+        .map(|row| row.id.clone());
     // (Nothing is awaited between looking and saying: a call that came
     // meanwhile has said its id, and that is the one.)
     let made = match on_record {
@@ -435,7 +500,11 @@ async fn request_of(app: &str, origin: &str, account: &str) -> Result<String> {
 /// same question). Otherwise the request waits in Profiles and the caller
 /// is told so at once: an app cannot ask until it wears the user down.
 async fn raises(app: &str) -> Result<bool> {
-    let kept = Table::<Raised>::new().get(&app.to_string()).await?.map(|row| row.at).unwrap_or(0);
+    let kept = Table::<Raised>::new()
+        .get(&app.to_string())
+        .await?
+        .map(|row| row.at)
+        .unwrap_or(0);
     let now = pcp::now_ms();
     let (raise, write) = STATE.with(|s| {
         let mut s = s.borrow_mut();
@@ -449,7 +518,12 @@ async fn raises(app: &str) -> Result<bool> {
         }
     });
     if write {
-        Table::<Raised>::new().put(&Raised { app: app.to_string(), at: now }).await?;
+        Table::<Raised>::new()
+            .put(&Raised {
+                app: app.to_string(),
+                at: now,
+            })
+            .await?;
     }
     Ok(raise)
 }
@@ -473,11 +547,22 @@ async fn forget_question(app: &str) -> Result<()> {
 /// once. Nothing waits here. Both answers are kept (`Permission`,
 /// `Declined`) and neither is asked about again.
 async fn allowed(app: &str, origin: &str, account: &str) -> Result<()> {
-    if Table::<Permission>::new().get(&app.to_string()).await?.is_some() {
+    if Table::<Permission>::new()
+        .get(&app.to_string())
+        .await?
+        .is_some()
+    {
         return Ok(());
     }
-    if Table::<Declined>::new().get(&app.to_string()).await?.is_some() {
-        return Err(Error::of(kind::DECLINED, format!("you did not let {app} read profiles")));
+    if Table::<Declined>::new()
+        .get(&app.to_string())
+        .await?
+        .is_some()
+    {
+        return Err(Error::of(
+            kind::DECLINED,
+            format!("you did not let {app} read profiles"),
+        ));
     }
     let id = request_of(app, origin, account).await?;
     let service = host::service();
@@ -486,7 +571,11 @@ async fn allowed(app: &str, origin: &str, account: &str) -> Result<()> {
         // views now): the request is on record either way.
         let _ = host::present("request", id.clone()).await;
     }
-    Err(Error::needs_user(&service, &id, format!("whether {app} may read profiles is yours to decide, in {service}")))
+    Err(Error::needs_user(
+        &service,
+        &id,
+        format!("whether {app} may read profiles is yours to decide, in {service}"),
+    ))
 }
 
 impl ApiHandler for Profiles {
@@ -498,17 +587,30 @@ impl ApiHandler for Profiles {
         if !pcp::card::for_this_caller() {
             return Err(Error::new("a card is for the landing page"));
         }
-        let mut card = pcp::card::Card { title: "Profiles".to_string(), ..Default::default() };
+        let mut card = pcp::card::Card {
+            title: "Profiles".to_string(),
+            ..Default::default()
+        };
         let user = host::user();
         if user.is_empty() {
             card.lines.push("Sign in to say who you are".to_string());
             return Ok(card);
         }
-        card.lines.push(match read(&user).await?.map(|p| p.display_name).filter(|name| !name.is_empty()) {
-            Some(name) => format!("You are {name}"),
-            None => "You have no display name yet".to_string(),
-        });
-        let waiting = Table::<Asked>::new().range(Page::first(pcp::page::MAX_PAGE)).await?.edges.len();
+        card.lines.push(
+            match read(&user)
+                .await?
+                .map(|p| p.display_name)
+                .filter(|name| !name.is_empty())
+            {
+                Some(name) => format!("You are {name}"),
+                None => "You have no display name yet".to_string(),
+            },
+        );
+        let waiting = Table::<Asked>::new()
+            .range(Page::first(pcp::page::MAX_PAGE))
+            .await?
+            .edges
+            .len();
         if waiting > 0 {
             card.notice = format!("{waiting} asking to read profiles: yours to decide");
         }
@@ -532,7 +634,10 @@ impl ApiHandler for Profiles {
 
     async fn profiles(&self, accounts: Vec<String>) -> Result<Vec<Profile>> {
         if accounts.len() > profiles_client_api::MAX_PROFILES {
-            return Err(Error::new(format!("at most {} profiles are read in one call", profiles_client_api::MAX_PROFILES)));
+            return Err(Error::new(format!(
+                "at most {} profiles are read in one call",
+                profiles_client_api::MAX_PROFILES
+            )));
         }
         let sender = host::sender();
         if !own_view() {
@@ -542,7 +647,9 @@ impl ApiHandler for Profiles {
             signed_in()?;
             // One decision for the whole call (and one request on record,
             // named by the first account asked for).
-            let Some(first) = accounts.first() else { return Ok(Vec::new()) };
+            let Some(first) = accounts.first() else {
+                return Ok(Vec::new());
+            };
             allowed(&sender, &host::origin(), first).await?;
         }
         let mut answer = Vec::with_capacity(accounts.len());
@@ -553,7 +660,10 @@ impl ApiHandler for Profiles {
                 Ok(_) => read(&account).await?,
                 Err(_) => None,
             };
-            answer.push(profile.unwrap_or_else(|| Profile { account, ..Profile::default() }));
+            answer.push(profile.unwrap_or_else(|| Profile {
+                account,
+                ..Profile::default()
+            }));
         }
         Ok(answer)
     }
@@ -561,30 +671,56 @@ impl ApiHandler for Profiles {
     async fn my_profile(&self) -> Result<Profile> {
         own_view_only()?;
         let user = signed_in()?;
-        Ok(read(&user).await?.unwrap_or_else(|| Profile { account: user, ..Profile::default() }))
+        Ok(read(&user).await?.unwrap_or_else(|| Profile {
+            account: user,
+            ..Profile::default()
+        }))
     }
 
     async fn set_profile(&self, display_name: String, bio: String) -> Result<String> {
         own_view_only()?;
         let user = signed_in()?;
         if display_name.chars().count() > 50 || bio.chars().count() > 300 {
-            return Err(Error::new("a display name is at most 50 characters, the words about yourself 300"));
+            return Err(Error::new(
+                "a display name is at most 50 characters, the words about yourself 300",
+            ));
         }
         let mut transaction = host::transaction();
         // The service's `setProfile(display_name, bio)`.
-        transaction.add("setProfile", psio::to_pssz(&(display_name.clone(), bio.clone())));
+        transaction.add(
+            "setProfile",
+            psio::to_pssz(&(display_name.clone(), bio.clone())),
+        );
         let applied = transaction.submit().await?;
         // What is held of the user's own profile is what was just set: the
         // transaction is in a published block, and the plugin knows what
         // it said: nothing is read again to learn of it.
         // (Its picture is not changed by this: it is the one held, if any.)
-        let avatar = Table::<Mirror>::new().get(&user).await?.filter(|held| held.found).map(|held| held.profile.avatar).unwrap_or_default();
-        let profile = Profile { account: user.clone(), display_name, bio, avatar };
+        let avatar = Table::<Mirror>::new()
+            .get(&user)
+            .await?
+            .filter(|held| held.found)
+            .map(|held| held.profile.avatar)
+            .unwrap_or_default();
+        let profile = Profile {
+            account: user.clone(),
+            display_name,
+            bio,
+            avatar,
+        };
         // As of the block the transaction was applied in: a read answered
         // at an earlier block never puts the old profile back. (The
         // service emits no event for a profile changing: that is a gap in
         // the SERVICE; another device's change is seen at the next read.)
-        Table::<Mirror>::new().put(&Mirror { account: user.clone(), found: true, profile, read_at: pcp::now_ms(), block: applied.block.clone() }).await?;
+        Table::<Mirror>::new()
+            .put(&Mirror {
+                account: user.clone(),
+                found: true,
+                profile,
+                read_at: pcp::now_ms(),
+                block: applied.block.clone(),
+            })
+            .await?;
         emit().profile_changed();
         Ok(applied.id)
     }
@@ -610,9 +746,24 @@ impl ApiHandler for Profiles {
         // (An account that has made no profile yet has none to hold: the
         // service says a picture only with a profile, so the view sets the
         // profile too.)
-        if let Some(held) = Table::<Mirror>::new().get(&user).await?.filter(|held| held.found) {
-            let profile = Profile { avatar: format!("/avatar/{user}"), ..held.profile };
-            Table::<Mirror>::new().put(&Mirror { account: user.clone(), found: true, profile, read_at: pcp::now_ms(), block: applied.block.clone() }).await?;
+        if let Some(held) = Table::<Mirror>::new()
+            .get(&user)
+            .await?
+            .filter(|held| held.found)
+        {
+            let profile = Profile {
+                avatar: format!("/avatar/{user}"),
+                ..held.profile
+            };
+            Table::<Mirror>::new()
+                .put(&Mirror {
+                    account: user.clone(),
+                    found: true,
+                    profile,
+                    read_at: pcp::now_ms(),
+                    block: applied.block.clone(),
+                })
+                .await?;
         }
         emit().profile_changed();
         Ok(applied.id)
@@ -642,14 +793,28 @@ impl ApiHandler for Profiles {
         transaction.add("setProvider", psio::to_pssz(&(origin.clone(),)));
         let applied = transaction.submit().await?;
         // Held as of the block it was applied in, as the profile is.
-        Table::<ProviderMirror>::new().put(&ProviderMirror { account: user, origin, read_at: pcp::now_ms(), block: applied.block.clone() }).await?;
+        Table::<ProviderMirror>::new()
+            .put(&ProviderMirror {
+                account: user,
+                origin,
+                read_at: pcp::now_ms(),
+                block: applied.block.clone(),
+            })
+            .await?;
         emit().profile_changed();
         Ok(applied.id)
     }
 
     async fn permissions(&self, page: Page) -> Result<Connection<Granted>> {
         own_view_only()?;
-        Ok(Table::<Permission>::new().range(page).await?.map(|row| Granted { app: row.app, what: row.what, since: row.since }))
+        Ok(Table::<Permission>::new()
+            .range(page)
+            .await?
+            .map(|row| Granted {
+                app: row.app,
+                what: row.what,
+                since: row.since,
+            }))
     }
 
     async fn revoke(&self, app: String) -> Result<()> {
@@ -665,13 +830,21 @@ impl ApiHandler for Profiles {
 
     async fn grant(&self, app: String) -> Result<()> {
         own_view_only()?;
-        let app = AccountNumber::from_exact(&app).map_err(|_| Error::new(format!("{app} is not an app's name")))?.to_string();
+        let app = AccountNumber::from_exact(&app)
+            .map_err(|_| Error::new(format!("{app} is not an app's name")))?
+            .to_string();
         let before = Table::<Permission>::new().get(&app).await?;
-        let written = Permission { app: app.clone(), what: api::what::PROFILES.to_string(), since: pcp::now_ms() / 1000 };
+        let written = Permission {
+            app: app.clone(),
+            what: api::what::PROFILES.to_string(),
+            since: pcp::now_ms() / 1000,
+        };
         Table::<Permission>::new().put(&written).await?;
         // A no that was kept is over, and so is a request of it that waited.
         Table::<Declined>::new().erase(&app).await?;
-        let waiting = Table::<Asked>::new().range(Page::first(pcp::page::MAX_PAGE)).await?;
+        let waiting = Table::<Asked>::new()
+            .range(Page::first(pcp::page::MAX_PAGE))
+            .await?;
         let mut dropped = false;
         for row in waiting.nodes().filter(|row| row.app == app) {
             Table::<Asked>::new().erase(&row.id).await?;
@@ -687,7 +860,14 @@ impl ApiHandler for Profiles {
 
     async fn declined(&self, page: Page) -> Result<Connection<Granted>> {
         own_view_only()?;
-        Ok(Table::<Declined>::new().range(page).await?.map(|row| Granted { app: row.app, what: row.what, since: row.since }))
+        Ok(Table::<Declined>::new()
+            .range(page)
+            .await?
+            .map(|row| Granted {
+                app: row.app,
+                what: row.what,
+                since: row.since,
+            }))
     }
 
     async fn ask_again(&self, app: String) -> Result<()> {
@@ -717,7 +897,11 @@ impl ApiHandler for Profiles {
         };
         if allow {
             let before = Table::<Permission>::new().get(&row.app).await?;
-            let written = Permission { app: row.app.clone(), what: row.what.clone(), since: pcp::now_ms() / 1000 };
+            let written = Permission {
+                app: row.app.clone(),
+                what: row.what.clone(),
+                since: pcp::now_ms() / 1000,
+            };
             Table::<Permission>::new().put(&written).await?;
             emit().permission_changed(row.app.clone());
             // A host that refuses: the permission is taken out again and
@@ -728,7 +912,13 @@ impl ApiHandler for Profiles {
         } else {
             // Refused: kept, as a permission is. The app is not asked
             // about again until the user says so in Profiles' own view.
-            Table::<Declined>::new().put(&Declined { app: row.app.clone(), what: row.what.clone(), since: pcp::now_ms() / 1000 }).await?;
+            Table::<Declined>::new()
+                .put(&Declined {
+                    app: row.app.clone(),
+                    what: row.what.clone(),
+                    since: pcp::now_ms() / 1000,
+                })
+                .await?;
             emit().permission_changed(row.app.clone());
         }
         Table::<Asked>::new().erase(&id).await?;

@@ -29,7 +29,9 @@ pub fn b64url(bytes: &[u8]) -> String {
     const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
-        let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (chunk[0] as u32) << 16
+            | (*chunk.get(1).unwrap_or(&0) as u32) << 8
+            | *chunk.get(2).unwrap_or(&0) as u32;
         // (No padding: one byte gives two letters, two give three.)
         for i in 0..=chunk.len() {
             out.push(LETTERS[(n >> (18 - 6 * i) & 63) as usize] as char);
@@ -71,10 +73,18 @@ pub fn made_of(scalar: &[u8; 32], secret: &[u8; 16], iv: &[u8; 12], id: u32) -> 
     let spki = key.public_key().to_public_key_der().ok()?;
     // (The document wipes itself when it is dropped.)
     let pkcs8 = key.to_pkcs8_der().ok()?;
-    let sealed = Aes128Gcm::new_from_slice(secret).ok()?.encrypt(Nonce::from_slice(iv), pkcs8.as_bytes()).ok()?;
+    let sealed = Aes128Gcm::new_from_slice(secret)
+        .ok()?
+        .encrypt(Nonce::from_slice(iv), pkcs8.as_bytes())
+        .ok()?;
     let mut whole = iv.to_vec();
     whole.extend(sealed);
-    Some(Made { id, fingerprint: hex(&Sha256::digest(spki.as_bytes())), sealed: b64url(&whole), secret: b64url(secret) })
+    Some(Made {
+        id,
+        fingerprint: hex(&Sha256::digest(spki.as_bytes())),
+        sealed: b64url(&whole),
+        secret: b64url(secret),
+    })
 }
 
 /// The host's randomness. A view is a plain wasm module, and both of its
@@ -97,7 +107,9 @@ fn random(bytes: &mut [u8]) -> Result<(), String> {
 #[cfg(not(target_arch = "wasm32"))]
 fn random(bytes: &mut [u8]) -> Result<(), String> {
     use std::io::Read;
-    std::fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(bytes)).map_err(|e| format!("no randomness: {e}"))
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(bytes))
+        .map_err(|e| format!("no randomness: {e}"))
 }
 
 /// A new invite's key, sealed with a new secret, and an id nobody has (32 random bits, never 0).
@@ -142,7 +154,10 @@ mod tests {
         assert_eq!(address(36), "10");
         assert_eq!(address(123456789), "21i3v9");
         assert_eq!(address(u32::MAX), "1z141z3");
-        assert_eq!(link_of("https://invite.net.example", 123456789, "abc-DEF_123"), "https://invite.net.example/i/21i3v9#abc-DEF_123");
+        assert_eq!(
+            link_of("https://invite.net.example", 123456789, "abc-DEF_123"),
+            "https://invite.net.example/i/21i3v9#abc-DEF_123"
+        );
     }
 
     #[test]
@@ -156,8 +171,17 @@ mod tests {
     #[test]
     fn two_invites_share_nothing() {
         let (a, b) = (make().unwrap(), make().unwrap());
-        assert!(a.id != 0 && a.id != b.id && a.secret != b.secret && a.sealed != b.sealed && a.fingerprint != b.fingerprint);
+        assert!(
+            a.id != 0
+                && a.id != b.id
+                && a.secret != b.secret
+                && a.sealed != b.sealed
+                && a.fingerprint != b.fingerprint
+        );
         // 16 bytes are 22 letters; 12 of nonce, 138 of key and 16 of tag are 222.
-        assert_eq!((a.secret.len(), a.fingerprint.len(), a.sealed.len()), (22, 64, 222));
+        assert_eq!(
+            (a.secret.len(), a.fingerprint.len(), a.sealed.len()),
+            (22, 64, 222)
+        );
     }
 }

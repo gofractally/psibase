@@ -23,7 +23,11 @@ impl Who {
 
 /// A person: seed [n; 32], account 1000 + n, key version 1.
 pub fn who(n: u8) -> Who {
-    Who { account: 1000 + n as u64, version: 1, id: Identity::from_seed(&[n; 32], CHAIN) }
+    Who {
+        account: 1000 + n as u64,
+        version: 1,
+        id: Identity::from_seed(&[n; 32], CHAIN),
+    }
 }
 
 pub fn rnd(n: u8) -> [u8; 64] {
@@ -39,7 +43,11 @@ pub fn text(conv: Id, id: u8, s: &str) -> Message {
         id: [id; 16],
         conv,
         sent_ms: 1_700_000_000_000 + id as u64,
-        body: Body::Text(Text { text: s.to_string(), reply_to: None, attachments: vec![] }),
+        body: Body::Text(Text {
+            text: s.to_string(),
+            reply_to: None,
+            attachments: vec![],
+        }),
     }
 }
 

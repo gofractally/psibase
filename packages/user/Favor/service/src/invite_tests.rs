@@ -14,11 +14,13 @@ use p256::ecdsa::{signature::hazmat::PrehashSigner, Signature, SigningKey};
 use p256::pkcs8::DecodePrivateKey;
 use psibase::services::accounts::{NewAccountMode, Wrapper as Accounts};
 use psibase::services::auth_sig::{KeySpec, SubjectPublicKeyInfo};
+use psibase::services::credentials::CREDENTIAL_SENDER;
 use psibase::services::invite::{self, InvPayload, Wrapper as Invite};
 use psibase::services::token_types::Quantity;
-use psibase::services::tokens::{self, Address, AddressRow, Wrapper as Tokens, KIND_PENDING, STATE_ACCEPT};
+use psibase::services::tokens::{
+    self, Address, AddressRow, Wrapper as Tokens, KIND_PENDING, STATE_ACCEPT,
+};
 use psibase::services::virtual_server::{fuel_address, Wrapper as VirtualServer};
-use psibase::services::credentials::CREDENTIAL_SENDER;
 use psibase::tester::PRODUCER_ACCOUNT;
 use psibase::*;
 
@@ -46,7 +48,11 @@ impl Key {
         }
     }
     fn spec(&self) -> KeySpec {
-        KeySpec { key: SubjectPublicKeyInfo(self.public.clone()), seq: 0, verifier: None }
+        KeySpec {
+            key: SubjectPublicKeyInfo(self.public.clone()),
+            seq: 0,
+            verifier: None,
+        }
     }
 }
 
@@ -57,7 +63,10 @@ struct World {
     cost: u64,
 }
 
-fn rpc<T: psio::pssz::PsszUnpack<psio::Pssz> + psio::pssz::PsszPack<psio::Pssz>>(chain: &Chain, action: Action) -> T {
+fn rpc<T: psio::pssz::PsszUnpack<psio::Pssz> + psio::pssz::PsszPack<psio::Pssz>>(
+    chain: &Chain,
+    action: Action,
+) -> T {
     let trace = chain.run_action(RunMode::RPC, false, action);
     assert!(trace.error.is_none(), "{:?}", trace.error_text());
     psio::from_pssz::<T>(&trace.action_traces[0].raw_retval).unwrap()
@@ -67,19 +76,38 @@ impl World {
     fn new(chain: Chain) -> World {
         // This service as built from this tree; before billing is on, so
         // that nobody needs fuel for it.
-        chain.deploy_service(Wrapper::SERVICE, include_bytes!(env!("FAVOR_TEST_SERVICE"))).unwrap();
+        chain
+            .deploy_service(Wrapper::SERVICE, include_bytes!(env!("FAVOR_TEST_SERVICE")))
+            .unwrap();
         // Its queries (`favor+1`), registered as the package registers
         // them, and the key quotes are sealed with.
         Accounts::push_from(&chain, Wrapper::SERVICE)
-            .newAccount(FAVOR_QUERIES, account!("auth-any"), NewAccountMode::RequireNew)
+            .newAccount(
+                FAVOR_QUERIES,
+                account!("auth-any"),
+                NewAccountMode::RequireNew,
+            )
             .get()
             .unwrap();
         psibase::services::setcode::Wrapper::push_from(&chain, FAVOR_QUERIES)
-            .setCode(FAVOR_QUERIES, 0, 0, include_bytes!(env!("FAVOR_TEST_QUERY_SERVICE")).to_vec().into())
+            .setCode(
+                FAVOR_QUERIES,
+                0,
+                0,
+                include_bytes!(env!("FAVOR_TEST_QUERY_SERVICE"))
+                    .to_vec()
+                    .into(),
+            )
             .get()
             .unwrap();
-        psibase::services::http_server::Wrapper::push_from(&chain, Wrapper::SERVICE).registerServer(FAVOR_QUERIES).get().unwrap();
-        Wrapper::push(&chain).rotate_key(vec![7; 32].into()).get().unwrap();
+        psibase::services::http_server::Wrapper::push_from(&chain, Wrapper::SERVICE)
+            .registerServer(FAVOR_QUERIES)
+            .get()
+            .unwrap();
+        Wrapper::push(&chain)
+            .rotate_key(vec![7; 32].into())
+            .get()
+            .unwrap();
         // (The invite service's pql door, `invite+2`, is in the InviteService
         // package the chain was made with: nothing of it is deployed here.)
         // The end of a boot: the treasury, fuel, billing on.
@@ -96,8 +124,15 @@ impl World {
             )
             .get()
             .unwrap();
-        assert!(VirtualServer::push_from(&chain, PRODUCER_ACCOUNT).is_billing_enabled().get().unwrap());
-        let token = VirtualServer::push_from(&chain, PRODUCER_ACCOUNT).get_billing_token().get().unwrap().unwrap();
+        assert!(VirtualServer::push_from(&chain, PRODUCER_ACCOUNT)
+            .is_billing_enabled()
+            .get()
+            .unwrap());
+        let token = VirtualServer::push_from(&chain, PRODUCER_ACCOUNT)
+            .get_billing_token()
+            .get()
+            .unwrap()
+            .unwrap();
 
         // The inviter: an account with fuel that holds 1,000 PSI.
         Accounts::push_from(&chain, PRODUCER_ACCOUNT)
@@ -106,63 +141,112 @@ impl World {
             .unwrap();
         let pay = |to: Address, amount: u64| {
             Tokens::push_from(&chain, PRODUCER_ACCOUNT)
-                .transfer(token, Address::own(PRODUCER_ACCOUNT), to, Quantity::new(amount), "".into(), vec![], 0, 0)
+                .transfer(
+                    token,
+                    Address::own(PRODUCER_ACCOUNT),
+                    to,
+                    Quantity::new(amount),
+                    "".into(),
+                    vec![],
+                    0,
+                    0,
+                )
                 .get()
                 .unwrap()
         };
         pay(fuel_address(INVITER, None), 1000 * PSI);
-        Tokens::push_from(&chain, INVITER).accept(token).get().unwrap();
-        Tokens::push_from(&chain, INVITER).setState(token, STATE_ACCEPT).get().unwrap();
+        Tokens::push_from(&chain, INVITER)
+            .accept(token)
+            .get()
+            .unwrap();
+        Tokens::push_from(&chain, INVITER)
+            .setState(token, STATE_ACCEPT)
+            .get()
+            .unwrap();
         pay(Address::own(INVITER), 1000 * PSI);
 
-        Invite::push_from(&chain, INVITER).openDeposits().get().unwrap();
-        let cost = Invite::push_from(&chain, INVITER).getGiftCost().get().unwrap().value;
-        assert!(cost > 0 && cost < 2 * PSI, "what the creating transaction is expected to cost: {cost}");
+        Invite::push_from(&chain, INVITER)
+            .openDeposits()
+            .get()
+            .unwrap();
+        let cost = Invite::push_from(&chain, INVITER)
+            .getGiftCost()
+            .get()
+            .unwrap()
+            .value;
+        assert!(
+            cost > 0 && cost < 2 * PSI,
+            "what the creating transaction is expected to cost: {cost}"
+        );
         println!("giftInvite takes {cost} (1/10000 PSI) beyond the fuel and the gift");
         World { chain, token, cost }
     }
 
     fn balance(&self, account: AccountNumber) -> u64 {
-        rpc::<Quantity>(&self.chain, Tokens::pack_from(account).getBalance(self.token, account)).value
+        rpc::<Quantity>(
+            &self.chain,
+            Tokens::pack_from(account).getBalance(self.token, account),
+        )
+        .value
     }
     /// The account's fuel: what it has and what waits in its fuel escrow.
     fn fuel(&self, account: AccountNumber) -> u64 {
-        let has: psibase::services::virtual_server::Fuel =
-            rpc(&self.chain, VirtualServer::pack_from(account).get_resources(account));
+        let has: psibase::services::virtual_server::Fuel = rpc(
+            &self.chain,
+            VirtualServer::pack_from(account).get_resources(account),
+        );
         has.fuel + has.escrow
     }
     /// The inviter's deposit with the invite service.
     fn deposit(&self) -> u64 {
         let address = Address::held(INVITE, INVITER, invite::KIND_DEPOSIT);
-        rpc::<tokens::Escrow>(&self.chain, Tokens::pack_from(INVITER).getEscrow(self.token, address)).amount.value
+        rpc::<tokens::Escrow>(
+            &self.chain,
+            Tokens::pack_from(INVITER).getEscrow(self.token, address),
+        )
+        .amount
+        .value
     }
     fn accepted(&self, account: AccountNumber) -> bool {
-        rpc::<tokens::Escrow>(&self.chain, Tokens::pack_from(account).getEscrow(self.token, Address::own(account))).exists
+        rpc::<tokens::Escrow>(
+            &self.chain,
+            Tokens::pack_from(account).getEscrow(self.token, Address::own(account)),
+        )
+        .exists
     }
     /// The payments that wait for `account`, sent by the invite service.
     fn waiting(&self, account: AccountNumber) -> Vec<AddressRow> {
         self.chain.select_chain();
-        let handle = KvHandle::new(DbId::Service, &[], KvMode::Read);
-        let mut key = psio::to_key(&(tokens::SERVICE, tokens::ADDRESS_TABLE));
-        key.extend_from_slice(&psio::to_key(&0u8));
-        key.extend_from_slice(&psio::to_key(&(account, self.token, INVITE, KIND_PENDING)));
-        let range = key.len() as u32;
+        let mut range = psio::to_key(&(tokens::SERVICE, tokens::ADDRESS_TABLE));
+        range.extend_from_slice(&psio::to_key(&0u8));
+        range.extend_from_slice(&psio::to_key(&(account, self.token, INVITE, KIND_PENDING)));
+        // The handle is the range: a key is what follows it, and the
+        // handle's end is the range's end.
+        let handle = KvHandle::new(DbId::Service, &range, KvMode::Read);
+        let mut from = Vec::new();
         let mut rows = Vec::new();
-        while let Some(value) = psibase::kv_greater_equal_bytes(&handle, &key, range) {
+        while let Some((key, value)) = psibase::kv_first(&handle, &from, &[]) {
             rows.push(psio::from_pssz::<AddressRow>(&value).unwrap());
-            key = psibase::get_key_bytes();
-            key.push(0);
+            from = key;
+            from.push(0);
         }
         rows
     }
     fn line(&self, a: AccountNumber, b: AccountNumber) -> Option<Line> {
-        self.chain.open::<Line, Lines>().get_index_by_pair().get(&pair_key(INVITE_SYMBOL, a, b))
+        self.chain
+            .open::<Line, Lines>()
+            .get_index_by_pair()
+            .get(&pair_key(INVITE_SYMBOL, a, b))
     }
     /// The PSI balance between the two, in `whose` favor, and the two limits
     /// (`whose`, `peer`'s).
     fn favor(&self, whose: AccountNumber, peer: AccountNumber) -> (i64, u64, u64) {
         let l = self.line(whose, peer).expect("a line between the two");
-        if whose == l.low { (l.balance, l.low_limit, l.high_limit) } else { (-l.balance, l.high_limit, l.low_limit) }
+        if whose == l.low {
+            (l.balance, l.low_limit, l.high_limit)
+        } else {
+            (-l.balance, l.high_limit, l.low_limit)
+        }
     }
 
     /// The inviter puts `amount` into its deposit with the invite service.
@@ -218,7 +302,10 @@ impl World {
             actions,
             claims: keys
                 .iter()
-                .map(|key| Claim { service: psibase::verifier_for(&key.public).unwrap(), rawData: key.public.clone().into() })
+                .map(|key| Claim {
+                    service: psibase::verifier_for(&key.public).unwrap(),
+                    rawData: key.public.clone().into(),
+                })
                 .collect(),
         };
         self.chain.fill_tapos(&mut trx, 2);
@@ -229,7 +316,12 @@ impl World {
             .map(|key| {
                 let signature: Signature = key.secret.sign_prehash(&digest).unwrap();
                 // The verifiers only accept the low-S form.
-                signature.normalize_s().unwrap_or(signature).to_bytes().to_vec().into()
+                signature
+                    .normalize_s()
+                    .unwrap_or(signature)
+                    .to_bytes()
+                    .to_vec()
+                    .into()
             })
             .collect();
         let trace = self.chain.push(&SignedTransaction {
@@ -246,7 +338,10 @@ impl World {
     fn refused(&self, actions: Vec<Action>, keys: &[&Key], expected: &str) {
         let trace = self.push(actions, keys);
         assert!(
-            trace.error_text().as_deref().is_some_and(|e| e.contains(expected)),
+            trace
+                .error_text()
+                .as_deref()
+                .is_some_and(|e| e.contains(expected)),
             "expected {expected:?}; got {:?}",
             trace.error_text()
         );
@@ -262,12 +357,19 @@ impl World {
                 psio::graphql::Post::Query(body) => self.chain.post(
                     INVITE,
                     "/pql",
-                    HttpBody { contentType: "application/octet-stream".into(), body: body.to_vec().into() },
+                    HttpBody {
+                        contentType: "application/octet-stream".into(),
+                        body: body.to_vec().into(),
+                    },
                 ),
             }
             .map_err(|error| error.to_string())?;
             if reply.status != 200 {
-                return Err(format!("status {}: {}", reply.status, String::from_utf8_lossy(&reply.body)));
+                return Err(format!(
+                    "status {}: {}",
+                    reply.status,
+                    String::from_utf8_lossy(&reply.body)
+                ));
             }
             Ok(reply.body.to_vec())
         };
@@ -276,7 +378,12 @@ impl World {
         );
         let handlers = psibase::schema_handlers();
         let answer = psio::graphql::Client::plain_json()
-            .graphql::<String>(&query, &psio::graphql::Variables::new(), Some(&handlers), door)
+            .graphql::<String>(
+                &query,
+                &psio::graphql::Variables::new(),
+                Some(&handlers),
+                door,
+            )
             .unwrap_or_else(|error| panic!("{query}: {error}"));
         let reply: serde_json::Value = serde_json::from_str(&answer).unwrap();
         assert!(reply.get("errors").is_none(), "{reply}");
@@ -303,14 +410,35 @@ fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) ->
     let preview = w.preview(1);
     println!("{preview}");
     assert_eq!(preview["inviter"], "dantheman");
-    assert_eq!((preview["fuel"].as_str(), preview["gift"].as_str()), (Some("100.0000"), Some("100.0000")));
-    assert_eq!((preview["fuelUnits"].as_str(), preview["giftUnits"].as_str()), (Some("1000000"), Some("1000000")));
-    assert_eq!((preview["favor"].as_str(), preview["favorSymbol"].as_str()), (Some("200.00000000"), Some("PSI")));
+    assert_eq!(
+        (preview["fuel"].as_str(), preview["gift"].as_str()),
+        (Some("100.0000"), Some("100.0000"))
+    );
+    assert_eq!(
+        (preview["fuelUnits"].as_str(), preview["giftUnits"].as_str()),
+        (Some("1000000"), Some("1000000"))
+    );
+    assert_eq!(
+        (preview["favor"].as_str(), preview["favorSymbol"].as_str()),
+        (Some("200.00000000"), Some("PSI"))
+    );
     assert_eq!(preview["favorUnits"], FAVOR_200.to_string());
-    assert_eq!((preview["token"].as_u64(), preview["precision"].as_u64()), (Some(w.token as u64), Some(4)));
-    assert_eq!((preview["state"].as_str(), preview["account"].as_str()), (Some("open"), Some("")));
-    assert!(w.preview(999).is_null(), "an id that never was a gift invite");
-    let record = Invite::push_from(&w.chain, INVITER).getGift(1).get()?.unwrap();
+    assert_eq!(
+        (preview["token"].as_u64(), preview["precision"].as_u64()),
+        (Some(w.token as u64), Some(4))
+    );
+    assert_eq!(
+        (preview["state"].as_str(), preview["account"].as_str()),
+        (Some("open"), Some(""))
+    );
+    assert!(
+        w.preview(999).is_null(),
+        "an id that never was a gift invite"
+    );
+    let record = Invite::push_from(&w.chain, INVITER)
+        .getGift(1)
+        .get()?
+        .unwrap();
     assert_eq!(preview["expires"].as_i64(), Some(record.expires.ticks()));
 
     // Nobody but the invite service records an invite's favor here.
@@ -326,9 +454,15 @@ fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) ->
     // the invite's key alone and paid for by the invite's credential.
     let inviter_before = (w.balance(INVITER), w.fuel(INVITER));
     let rows_before = w.rows();
-    let created = w.push(vec![w.new_account_action(newcomer, &owner, &active)], &[&invite_key]);
+    let created = w.push(
+        vec![w.new_account_action(newcomer, &owner, &active)],
+        &[&invite_key],
+    );
     assert!(created.error.is_none(), "{:?}", created.error_text());
-    println!("the creating transaction: {}", w.chain.trace_disk_usage(&created));
+    println!(
+        "the creating transaction: {}",
+        w.chain.trace_disk_usage(&created)
+    );
     // WHAT THAT FIGURE IS MADE OF: every row that is there, gone or another
     // size afterwards, each counted as the node counts it
     // (`psibase::storage_cost`, gofractally/psibase#2509). `Invite::getGiftCost`
@@ -337,28 +471,57 @@ fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) ->
     let cost = |key: &[u8], value: usize| psibase::storage_cost(key.len() as u64, value as u64);
     let (mut added, mut removed) = (0u64, 0u64);
     for ((db, key), value) in &rows_after {
-        let was = rows_before.get(&(*db, key.clone())).map_or(0, |old| cost(key, *old));
+        let was = rows_before
+            .get(&(*db, key.clone()))
+            .map_or(0, |old| cost(key, *old));
         let is = cost(key, *value);
         if is != was {
-            let head: String = key.iter().take(12).map(|byte| format!("{byte:02x}")).collect();
-            println!("  row db {db} key {} ({head}) value {value}: {was} -> {is}", key.len());
+            let head: String = key
+                .iter()
+                .take(12)
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            println!(
+                "  row db {db} key {} ({head}) value {value}: {was} -> {is}",
+                key.len()
+            );
             added += is.saturating_sub(was);
             removed += was.saturating_sub(is);
         }
     }
     for ((db, key), value) in &rows_before {
         if !rows_after.contains_key(&(*db, key.clone())) {
-            println!("  row db {db} key {} value {value}: {} -> gone", key.len(), cost(key, *value));
+            println!(
+                "  row db {db} key {} value {value}: {} -> gone",
+                key.len(),
+                cost(key, *value)
+            );
             removed += cost(key, *value);
         }
     }
     println!("  rows: added {added}, removed {removed}");
-    assert_eq!((w.balance(INVITER), w.fuel(INVITER)), inviter_before, "the inviter paid when it made the invite, not now");
+    assert_eq!(
+        (w.balance(INVITER), w.fuel(INVITER)),
+        inviter_before,
+        "the inviter paid when it made the invite, not now"
+    );
     assert_eq!(w.deposit(), 0, "nothing of the fuel or the gift goes back");
     // The billing service knows who invited the account (the inviter's
     // commission); the inviter itself was invited by nobody.
-    assert_eq!(rpc::<Option<AccountNumber>>(&w.chain, VirtualServer::pack_from(newcomer).get_inviter(newcomer)), Some(INVITER));
-    assert_eq!(rpc::<Option<AccountNumber>>(&w.chain, VirtualServer::pack_from(INVITER).get_inviter(INVITER)), None);
+    assert_eq!(
+        rpc::<Option<AccountNumber>>(
+            &w.chain,
+            VirtualServer::pack_from(newcomer).get_inviter(newcomer)
+        ),
+        Some(INVITER)
+    );
+    assert_eq!(
+        rpc::<Option<AccountNumber>>(
+            &w.chain,
+            VirtualServer::pack_from(INVITER).get_inviter(INVITER)
+        ),
+        None
+    );
 
     // The account has ALL of the fuel, whatever a standard buffer costs.
     assert_eq!(w.fuel(newcomer), FUEL);
@@ -367,16 +530,36 @@ fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) ->
     assert_eq!(w.balance(newcomer), 0);
     let waits = w.waiting(newcomer);
     assert_eq!(waits.len(), 1, "{waits:?}");
-    assert_eq!((waits[0].trustee, waits[0].beneficiary, waits[0].kind, waits[0].amount), (INVITE, newcomer, KIND_PENDING, GIFT));
+    assert_eq!(
+        (
+            waits[0].trustee,
+            waits[0].beneficiary,
+            waits[0].kind,
+            waits[0].amount
+        ),
+        (INVITE, newcomer, KIND_PENDING, GIFT)
+    );
 
     // THE FAVOR: an ordinary line in PSI, the inviter's limit 200, the
     // balance 200 in the inviter's favor, the newcomer's own limit 0.
     assert_eq!(w.favor(INVITER, newcomer), (FAVOR_200 as i64, FAVOR_200, 0));
     let line = w.line(INVITER, newcomer).unwrap();
-    assert_eq!((line.low_fee, line.high_fee, line.low_forward, line.high_forward, line.revision), (0, 0, true, true, 1));
+    assert_eq!(
+        (
+            line.low_fee,
+            line.high_fee,
+            line.low_forward,
+            line.high_forward,
+            line.revision
+        ),
+        (0, 0, true, true, 1)
+    );
 
     let preview = w.preview(1);
-    assert_eq!((preview["state"].as_str(), preview["account"].as_str()), (Some("used"), Some("newcomer")));
+    assert_eq!(
+        (preview["state"].as_str(), preview["account"].as_str()),
+        (Some("used"), Some("newcomer"))
+    );
 
     // A SECOND USE is refused: the invite made its one account.
     let (owner2, active2) = (Key::new(), Key::new());
@@ -385,7 +568,9 @@ fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) ->
         &[&invite_key],
         "Invite cannot be used to create more accounts",
     );
-    assert!(!Accounts::push_from(&w.chain, PRODUCER_ACCOUNT).exists(account!("latecomer")).get()?);
+    assert!(!Accounts::push_from(&w.chain, PRODUCER_ACCOUNT)
+        .exists(account!("latecomer"))
+        .get()?);
 
     // FROM ITS FIRST MINUTE the newcomer acts with its own active key and its
     // own fuel: it accepts PSI, takes the gift, and (its own choice, an
@@ -399,30 +584,76 @@ fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) ->
     let first = w.push(
         vec![
             Tokens::pack_from(newcomer).accept(w.token),
-            Tokens::pack_from(newcomer).transfer(w.token, claim, Address::own(newcomer), Quantity::new(GIFT), "".into(), vec![], 0, 0),
-            Wrapper::pack_from(newcomer).set_line(INVITER, INVITE_SYMBOL.into(), "200".into(), 0, true),
+            Tokens::pack_from(newcomer).transfer(
+                w.token,
+                claim,
+                Address::own(newcomer),
+                Quantity::new(GIFT),
+                "".into(),
+                vec![],
+                0,
+                0,
+            ),
+            Wrapper::pack_from(newcomer).set_line(
+                INVITER,
+                INVITE_SYMBOL.into(),
+                "200".into(),
+                0,
+                true,
+            ),
         ],
         &[&active],
     );
     assert!(first.error.is_none(), "{:?}", first.error_text());
-    assert_eq!(w.balance(newcomer), GIFT, "the gift is the newcomer's to spend");
+    assert_eq!(
+        w.balance(newcomer),
+        GIFT,
+        "the gift is the newcomer's to spend"
+    );
     assert!(w.waiting(newcomer).is_empty());
     let left = w.fuel(newcomer);
-    assert!(left < FUEL && left > FUEL - 5 * PSI, "its own fuel paid for its first transaction: {left}");
-    println!("the newcomer's first transaction (accept, take the gift, set_line) cost {} (1/10000 PSI)", FUEL - left);
+    assert!(
+        left < FUEL && left > FUEL - 5 * PSI,
+        "its own fuel paid for its first transaction: {left}"
+    );
+    println!(
+        "the newcomer's first transaction (accept, take the gift, set_line) cost {} (1/10000 PSI)",
+        FUEL - left
+    );
     // `set_line` set the newcomer's limit and moved nothing.
-    assert_eq!(w.favor(INVITER, newcomer), (FAVOR_200 as i64, FAVOR_200, FAVOR_200));
+    assert_eq!(
+        w.favor(INVITER, newcomer),
+        (FAVOR_200 as i64, FAVOR_200, FAVOR_200)
+    );
     // The gift can be spent.
     let spent = w.push(
-        vec![Tokens::pack_from(newcomer).transfer(w.token, Address::own(newcomer), Address::own(INVITER), Quantity::new(PSI), "".into(), vec![], 0, 0)],
+        vec![Tokens::pack_from(newcomer).transfer(
+            w.token,
+            Address::own(newcomer),
+            Address::own(INVITER),
+            Quantity::new(PSI),
+            "".into(),
+            vec![],
+            0,
+            0,
+        )],
         &[&active],
     );
     assert!(spent.error.is_none(), "{:?}", spent.error_text());
     assert_eq!(w.balance(newcomer), GIFT - PSI);
     // The owner key authorizes too; a key that is neither does not.
-    let by_owner = w.push(vec![Wrapper::pack_from(newcomer).set_receiving(false)], &[&owner]);
+    let by_owner = w.push(
+        vec![Wrapper::pack_from(newcomer).set_receiving(false)],
+        &[&owner],
+    );
     assert!(by_owner.error.is_none(), "{:?}", by_owner.error_text());
-    assert!(w.push(vec![Wrapper::pack_from(newcomer).set_receiving(true)], &[&invite_key]).error.is_some());
+    assert!(w
+        .push(
+            vec![Wrapper::pack_from(newcomer).set_receiving(true)],
+            &[&invite_key]
+        )
+        .error
+        .is_some());
     Ok(())
 }
 
@@ -437,13 +668,20 @@ fn an_inviter_uses_its_own_invite_at_once(chain: Chain) -> Result<(), Error> {
     w.gift_invite(7, &invite_key);
     // (One key as both: `createAccount`, as a caller with a single key sends it.)
     let created = w.push(
-        vec![Invite::pack_from(CREDENTIAL_SENDER).createAccount(second, SubjectPublicKeyInfo(key.public.clone()))],
+        vec![Invite::pack_from(CREDENTIAL_SENDER)
+            .createAccount(second, SubjectPublicKeyInfo(key.public.clone()))],
         &[&invite_key],
     );
     assert!(created.error.is_none(), "{:?}", created.error_text());
     assert_eq!(before - w.balance(INVITER), FUEL + GIFT + w.cost);
     assert_eq!(w.fuel(second), FUEL);
-    assert_eq!(w.waiting(second).iter().map(|row| row.amount).collect::<Vec<_>>(), vec![GIFT]);
+    assert_eq!(
+        w.waiting(second)
+            .iter()
+            .map(|row| row.amount)
+            .collect::<Vec<_>>(),
+        vec![GIFT]
+    );
     assert_eq!(w.favor(INVITER, second), (FAVOR_200 as i64, FAVOR_200, 0));
     assert_eq!(w.preview(7)["state"], "used");
     // The one key is the account's owner key and its active key.
@@ -459,31 +697,71 @@ fn an_inviter_uses_its_own_invite_at_once(chain: Chain) -> Result<(), Error> {
 #[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
 fn an_unused_gift_invite_returns_the_fuel_and_the_gift(chain: Chain) -> Result<(), Error> {
     let w = World::new(chain);
-    let (cancelled_key, expired_key, owner, active) = (Key::new(), Key::new(), Key::new(), Key::new());
+    let (cancelled_key, expired_key, owner, active) =
+        (Key::new(), Key::new(), Key::new(), Key::new());
     let start = w.balance(INVITER);
 
     // CANCELLED by the inviter, and by nobody else.
     w.gift_invite(1, &cancelled_key);
     w.gift_invite(2, &expired_key);
     assert_eq!(start - w.balance(INVITER), 2 * (FUEL + GIFT + w.cost));
-    w.refused(vec![Invite::pack_from(PRODUCER_ACCOUNT).delInvite(1)], &[], "Only the inviter can delete an invite");
-    w.refused(vec![Invite::pack_from(PRODUCER_ACCOUNT).reclaim(1)], &[], "The invite has not expired");
-    assert_eq!(Invite::push_from(&w.chain, INVITER).delInvite(1).get()?.value, FUEL + GIFT);
-    assert_eq!(w.deposit(), FUEL + GIFT, "back in the inviter's deposit, the inviter's to take out");
+    w.refused(
+        vec![Invite::pack_from(PRODUCER_ACCOUNT).delInvite(1)],
+        &[],
+        "Only the inviter can delete an invite",
+    );
+    w.refused(
+        vec![Invite::pack_from(PRODUCER_ACCOUNT).reclaim(1)],
+        &[],
+        "The invite has not expired",
+    );
+    assert_eq!(
+        Invite::push_from(&w.chain, INVITER)
+            .delInvite(1)
+            .get()?
+            .value,
+        FUEL + GIFT
+    );
+    assert_eq!(
+        w.deposit(),
+        FUEL + GIFT,
+        "back in the inviter's deposit, the inviter's to take out"
+    );
     assert_eq!(w.preview(1)["state"], "cancelled");
-    assert!(w.push(vec![w.new_account_action(account!("toolate"), &owner, &active)], &[&cancelled_key]).error.is_some());
+    assert!(w
+        .push(
+            vec![w.new_account_action(account!("toolate"), &owner, &active)],
+            &[&cancelled_key]
+        )
+        .error
+        .is_some());
 
     // EXPIRED after a week: it cannot be used, and a preview says so before
     // anybody has done anything about it.
     assert_eq!(w.preview(2)["state"], "open");
-    w.chain.start_block_after(psibase::MicroSeconds::from_ticks((WEEK + 1) * 1_000_000));
+    w.chain
+        .start_block_after(psibase::MicroSeconds::from_ticks((WEEK + 1) * 1_000_000));
     assert_eq!(w.preview(2)["state"], "expired");
-    w.refused(vec![w.new_account_action(account!("toolate"), &owner, &active)], &[&expired_key], "Credential expired");
+    w.refused(
+        vec![w.new_account_action(account!("toolate"), &owner, &active)],
+        &[&expired_key],
+        "Credential expired",
+    );
     // Anybody sends `reclaim`; what comes back is the inviter's.
-    assert_eq!(Invite::push_from(&w.chain, PRODUCER_ACCOUNT).reclaim(2).get()?.value, FUEL + GIFT);
+    assert_eq!(
+        Invite::push_from(&w.chain, PRODUCER_ACCOUNT)
+            .reclaim(2)
+            .get()?
+            .value,
+        FUEL + GIFT
+    );
     assert_eq!(w.deposit(), 2 * (FUEL + GIFT));
     assert_eq!(w.preview(2)["state"], "expired");
-    w.refused(vec![Invite::pack_from(PRODUCER_ACCOUNT).reclaim(2)], &[], "Invite does not exist");
+    w.refused(
+        vec![Invite::pack_from(PRODUCER_ACCOUNT).reclaim(2)],
+        &[],
+        "Invite does not exist",
+    );
 
     // The inviter takes its deposit out: of each invite it is out what was
     // set aside for the creating transaction, and nothing else.
@@ -500,7 +778,9 @@ fn an_unused_gift_invite_returns_the_fuel_and_the_gift(chain: Chain) -> Result<(
         )
         .get()?;
     assert_eq!(start - w.balance(INVITER), 2 * w.cost);
-    assert!(!Accounts::push_from(&w.chain, PRODUCER_ACCOUNT).exists(account!("toolate")).get()?);
+    assert!(!Accounts::push_from(&w.chain, PRODUCER_ACCOUNT)
+        .exists(account!("toolate"))
+        .get()?);
     assert!(w.line(INVITER, account!("toolate")).is_none());
     Ok(())
 }
@@ -519,14 +799,21 @@ fn an_inviter_makes_and_uses_an_invite_in_one_transaction(chain: Chain) -> Resul
     let trace = w.push(
         vec![
             w.gift_invite_action(9, &invite_key),
-            Invite::pack_from(CREDENTIAL_SENDER).createAccount(third, SubjectPublicKeyInfo(key.public.clone())),
+            Invite::pack_from(CREDENTIAL_SENDER)
+                .createAccount(third, SubjectPublicKeyInfo(key.public.clone())),
         ],
         &[&invite_key],
     );
     assert!(trace.error.is_none(), "{:?}", trace.error_text());
     assert_eq!(w.deposit(), 0);
     assert_eq!(w.fuel(third), FUEL);
-    assert_eq!(w.waiting(third).iter().map(|row| row.amount).collect::<Vec<_>>(), vec![GIFT]);
+    assert_eq!(
+        w.waiting(third)
+            .iter()
+            .map(|row| row.amount)
+            .collect::<Vec<_>>(),
+        vec![GIFT]
+    );
     assert_eq!(w.favor(INVITER, third), (FAVOR_200 as i64, FAVOR_200, 0));
     assert_eq!(w.preview(9)["state"], "used");
     Ok(())
@@ -540,19 +827,34 @@ fn an_ordinary_invite_records_no_favor(chain: Chain) -> Result<(), Error> {
     let w = World::new(chain);
     let plain = account!("plainjoe");
     let (invite_key, key) = (Key::new(), Key::new());
-    let least = Invite::push_from(&w.chain, INVITER).getInvCost(1).get()?.value;
-    let buffer = VirtualServer::push_from(&w.chain, INVITER).std_buffer_cost().get()?.value;
+    let least = Invite::push_from(&w.chain, INVITER)
+        .getInvCost(1)
+        .get()?
+        .value;
+    let buffer = VirtualServer::push_from(&w.chain, INVITER)
+        .std_buffer_cost()
+        .get()?
+        .value;
     // Twice the least: room for the creating transaction, and an excess to see returned.
     let resources = 2 * least;
     w.pay_in(resources);
-    let payload = psio::to_pssz(&InvPayload { fingerprint: psibase::sha256(&invite_key.public).to_vec(), secret: "".to_string() });
-    Invite::push_from(&w.chain, INVITER).createInvite(3, payload, 1, false, Quantity::new(resources)).get()?;
+    let payload = psio::to_pssz(&InvPayload {
+        fingerprint: psibase::sha256(&invite_key.public).to_vec(),
+        secret: "".to_string(),
+    });
+    Invite::push_from(&w.chain, INVITER)
+        .createInvite(3, payload, 1, false, Quantity::new(resources))
+        .get()?;
     assert_eq!(w.deposit(), 0);
-    assert!(Invite::push_from(&w.chain, INVITER).getGift(3).get()?.is_none());
+    assert!(Invite::push_from(&w.chain, INVITER)
+        .getGift(3)
+        .get()?
+        .is_none());
     assert!(w.preview(3).is_null());
 
     let created = w.push(
-        vec![Invite::pack_from(CREDENTIAL_SENDER).createAccount(plain, SubjectPublicKeyInfo(key.public.clone()))],
+        vec![Invite::pack_from(CREDENTIAL_SENDER)
+            .createAccount(plain, SubjectPublicKeyInfo(key.public.clone()))],
         &[&invite_key],
     );
     assert!(created.error.is_none(), "{:?}", created.error_text());
@@ -577,36 +879,198 @@ fn ask(chain: &Chain, method: &str, target: &str, headers: Vec<HttpHeader>) -> H
         .unwrap()
 }
 fn header_of(reply: &HttpReply, name: &str) -> Option<String> {
-    reply.headers.iter().find(|header| header.matches(name)).map(|header| header.value.to_string_lossy().to_string())
+    reply
+        .headers
+        .iter()
+        .find(|header| header.matches(name))
+        .map(|header| header.value.to_string_lossy().to_string())
 }
 /// One query of the invite service's pql door, as text.
 fn pql(chain: &Chain, query: &str) -> serde_json::Value {
     let door = |post: psio::graphql::Post| -> Result<Vec<u8>, String> {
         let reply = match post {
             psio::graphql::Post::Schema => chain.get(INVITE, "/pql-schema"),
-            psio::graphql::Post::Query(body) => {
-                chain.post(INVITE, "/pql", HttpBody { contentType: "application/octet-stream".into(), body: body.to_vec().into() })
-            }
+            psio::graphql::Post::Query(body) => chain.post(
+                INVITE,
+                "/pql",
+                HttpBody {
+                    contentType: "application/octet-stream".into(),
+                    body: body.to_vec().into(),
+                },
+            ),
         }
         .map_err(|error| error.to_string())?;
         if reply.status != 200 {
-            return Err(format!("status {}: {}", reply.status, String::from_utf8_lossy(&reply.body)));
+            return Err(format!(
+                "status {}: {}",
+                reply.status,
+                String::from_utf8_lossy(&reply.body)
+            ));
         }
         Ok(reply.body.to_vec())
     };
     let handlers = psibase::schema_handlers();
     let answer = psio::graphql::Client::plain_json()
-        .graphql::<String>(query, &psio::graphql::Variables::new(), Some(&handlers), door)
+        .graphql::<String>(
+            query,
+            &psio::graphql::Variables::new(),
+            Some(&handlers),
+            door,
+        )
         .unwrap_or_else(|error| panic!("{query}: {error}"));
     let reply: serde_json::Value = serde_json::from_str(&answer).unwrap();
     assert!(reply.get("errors").is_none(), "{reply}");
     reply["data"].clone()
 }
+/// One query of the invite service's pql door as `token`'s account (nobody,
+/// for an empty token): the whole reply, refusals and all.
+fn pql_as(chain: &Chain, query: &str, token: &str) -> serde_json::Value {
+    let door = |post: psio::graphql::Post| -> Result<Vec<u8>, String> {
+        let reply = match post {
+            psio::graphql::Post::Schema => chain.get(INVITE, "/pql-schema"),
+            psio::graphql::Post::Query(body) => chain.post_auth(
+                INVITE,
+                "/pql",
+                HttpBody {
+                    contentType: "application/octet-stream".into(),
+                    body: body.to_vec().into(),
+                },
+                token,
+            ),
+        }
+        .map_err(|error| error.to_string())?;
+        if reply.status != 200 {
+            return Err(format!(
+                "status {}: {}",
+                reply.status,
+                String::from_utf8_lossy(&reply.body)
+            ));
+        }
+        Ok(reply.body.to_vec())
+    };
+    let handlers = psibase::schema_handlers();
+    let answer = psio::graphql::Client::plain_json()
+        .graphql::<String>(
+            query,
+            &psio::graphql::Variables::new(),
+            Some(&handlers),
+            door,
+        )
+        .unwrap_or_else(|error| panic!("{query}: {error}"));
+    serde_json::from_str(&answer).unwrap()
+}
+
+/// THE INVITER IS THE NEW ACCOUNT'S RECOVERY PARTNER, AND ALONE IS TOLD THAT
+/// ITS INVITE WAS USED (gofractally/psibase#2532).
+///
+/// The account an invite makes has the invite's maker as its recovery
+/// partner: not the invite service (which cannot act as one), and nobody
+/// the accepting person could name, for `newAccount` takes no such argument.
+/// When the invite is used the service emits `consumed` (the invite, its
+/// inviter, the new account); the query `consumed` answers it to the
+/// inviter's own session and refuses everybody else.
+#[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
+fn the_inviter_is_the_recovery_partner_and_alone_reads_that_its_invite_was_used(
+    chain: Chain,
+) -> Result<(), Error> {
+    use psibase::services::auth_sig;
+    let w = World::new(chain);
+    let newcomer = account!("newcomer");
+    let (invite_key, owner, active) = (Key::new(), Key::new(), Key::new());
+    w.gift_invite(7, &invite_key);
+
+    let consumed = r#"{ consumed(inviter: "dantheman", last: 10) { edges { node { inviteId inviter account } } } }"#;
+    let inviter_token = w.chain.login(INVITER, INVITE)?;
+    let other_token = w.chain.login(PRODUCER_ACCOUNT, INVITE)?;
+    let edges = |reply: &serde_json::Value| {
+        reply["data"]["consumed"]["edges"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
+    // Nothing yet, for the inviter.
+    let before = pql_as(&w.chain, consumed, &inviter_token);
+    assert!(
+        before.get("errors").is_none() && edges(&before).is_empty(),
+        "{before}"
+    );
+
+    let created = w.push(
+        vec![w.new_account_action(newcomer, &owner, &active)],
+        &[&invite_key],
+    );
+    assert!(created.error.is_none(), "{:?}", created.error_text());
+
+    // THE RECOVERY PARTNER is the invite's maker.
+    let record: Option<auth_sig::AuthRecord> = rpc(
+        &w.chain,
+        auth_sig::Wrapper::pack_from(newcomer).getRecord(newcomer),
+    );
+    assert_eq!(record.expect("an auth-sig account").partner, Some(INVITER));
+    // It acts as one: the newcomer pauses itself with its owner key, and the
+    // inviter ends the pause; a stranger cannot.
+    let paused = w.push(
+        vec![auth_sig::Wrapper::pack_from(newcomer).pause()],
+        &[&owner],
+    );
+    assert!(paused.error.is_none(), "{:?}", paused.error_text());
+    w.refused(
+        vec![auth_sig::Wrapper::pack_from(PRODUCER_ACCOUNT).endPause(newcomer)],
+        &[],
+        "sender is not the recovery partner",
+    );
+    let ended = w.push(
+        vec![auth_sig::Wrapper::pack_from(INVITER).endPause(newcomer)],
+        &[],
+    );
+    assert!(ended.error.is_none(), "{:?}", ended.error_text());
+
+    // THE EVENT, to the inviter: which invite, and the account it made.
+    let told = pql_as(&w.chain, consumed, &inviter_token);
+    assert!(told.get("errors").is_none(), "{told}");
+    let rows = edges(&told);
+    assert_eq!(rows.len(), 1, "{told}");
+    let node = &rows[0]["node"];
+    assert_eq!(
+        (
+            node["inviteId"].as_u64(),
+            node["inviter"].as_str(),
+            node["account"].as_str()
+        ),
+        (Some(7), Some("dantheman"), Some("newcomer"))
+    );
+
+    // NOBODY ELSE is told: another account's session, the new account's own,
+    // and no session at all are refused, and get no row.
+    for (who, token) in [("another account", other_token.as_str()), ("nobody", "")] {
+        let reply = pql_as(&w.chain, consumed, token);
+        assert!(
+            reply["errors"].to_string().contains("permission denied"),
+            "{who}: {reply}"
+        );
+        assert!(edges(&reply).is_empty(), "{who}: {reply}");
+    }
+    // (Another account asking for its OWN invites is answered: it made none.)
+    let own = pql_as(
+        &w.chain,
+        r#"{ consumed(inviter: "prod", last: 10) { edges { node { inviteId } } } }"#,
+        &other_token,
+    );
+    assert!(
+        own.get("errors").is_none() && edges(&own).is_empty(),
+        "{own}"
+    );
+    Ok(())
+}
+
 /// The size a PNG file says it has.
 fn png_size(file: &[u8]) -> (u32, u32) {
     assert_eq!(&file[..8], b"\x89PNG\r\n\x1a\n");
     assert_eq!(&file[12..16], b"IHDR");
-    (u32::from_be_bytes(file[16..20].try_into().unwrap()), u32::from_be_bytes(file[20..24].try_into().unwrap()))
+    (
+        u32::from_be_bytes(file[16..20].try_into().unwrap()),
+        u32::from_be_bytes(file[20..24].try_into().unwrap()),
+    )
 }
 
 /// THE INVITE'S ADDRESS, through the invite service's host: the document a
@@ -622,17 +1086,38 @@ fn an_invite_has_a_page_and_a_picture_at_its_address(chain: Chain) -> Result<(),
     let quote = pql(&w.chain, r#"{ quote(inviter: "dantheman") { billing token precision label cost costUnits deposit depositUnits } }"#)["quote"].clone();
     println!("{quote}");
     assert_eq!(quote["billing"], true);
-    assert_eq!((quote["token"].as_u64(), quote["precision"].as_u64()), (Some(w.token as u64), Some(4)));
+    assert_eq!(
+        (quote["token"].as_u64(), quote["precision"].as_u64()),
+        (Some(w.token as u64), Some(4))
+    );
     assert_eq!(quote["costUnits"], w.cost.to_string());
     assert_eq!(quote["depositUnits"], "0");
     w.pay_in(5 * PSI);
-    let quote = pql(&w.chain, r#"{ quote(inviter: "dantheman") { deposit depositUnits } }"#)["quote"].clone();
-    assert_eq!((quote["deposit"].as_str(), quote["depositUnits"].as_str()), (Some("5.0000"), Some("50000")));
+    let quote = pql(
+        &w.chain,
+        r#"{ quote(inviter: "dantheman") { deposit depositUnits } }"#,
+    )["quote"]
+        .clone();
+    assert_eq!(
+        (quote["deposit"].as_str(), quote["depositUnits"].as_str()),
+        (Some("5.0000"), Some("50000"))
+    );
 
     // The invite, with the key its link's secret opens stored beside it.
     w.pay_in(FUEL + GIFT + w.cost - 5 * PSI);
-    let payload = psio::to_pssz(&InvPayload { fingerprint: psibase::sha256(&invite_key.public).to_vec(), secret: "c2VhbGVk".to_string() });
-    let made = w.push(vec![Invite::pack_from(INVITER).giftInvite(46, payload, Quantity::new(FUEL), Quantity::new(GIFT))], &[]);
+    let payload = psio::to_pssz(&InvPayload {
+        fingerprint: psibase::sha256(&invite_key.public).to_vec(),
+        secret: "c2VhbGVk".to_string(),
+    });
+    let made = w.push(
+        vec![Invite::pack_from(INVITER).giftInvite(
+            46,
+            payload,
+            Quantity::new(FUEL),
+            Quantity::new(GIFT),
+        )],
+        &[],
+    );
     assert!(made.error.is_none(), "{:?}", made.error_text());
 
     // THE DOCUMENT, at `/i/<id in base 36>` (46 is `1a`).
@@ -643,94 +1128,228 @@ fn an_invite_has_a_page_and_a_picture_at_its_address(chain: Chain) -> Result<(),
     let label = pql(&w.chain, "{ giftInvite(id: 46) { label address } }")["giftInvite"].clone();
     assert_eq!(label["address"], "1a");
     let label = label["label"].as_str().unwrap().to_string();
-    assert!(html.contains(r#"<meta property="og:title" content="@dantheman invited you to psibase.io">"#), "{html}");
-    assert!(html.contains(&format!("comes with 100 {label} fuel to get started and 100 {label} as a welcome gift")), "{html}");
+    assert!(
+        html.contains(
+            r#"<meta property="og:title" content="@dantheman invited you to psibase.io">"#
+        ),
+        "{html}"
+    );
+    assert!(
+        html.contains(&format!(
+            "comes with 100 {label} fuel to get started and 100 {label} as a welcome gift"
+        )),
+        "{html}"
+    );
     assert!(html.contains(r#"<meta name="twitter:card" content="summary_large_image">"#));
     assert!(html.contains(r#""secret":"c2VhbGVk""#) && html.contains(r#""state":"open""#));
-    assert_eq!(header_of(&page, "Cache-Control").as_deref(), Some("no-store"));
-    assert!(header_of(&page, "Content-Security-Policy").unwrap().contains("frame-ancestors 'none'"));
+    assert_eq!(
+        header_of(&page, "Cache-Control").as_deref(),
+        Some("no-store")
+    );
+    assert!(header_of(&page, "Content-Security-Policy")
+        .unwrap()
+        .contains("frame-ancestors 'none'"));
     let picture_at = |html: &str| -> String {
-        let start = html.find(r#"<meta property="og:image" content=""#).expect("og:image") + 35;
+        let start = html
+            .find(r#"<meta property="og:image" content=""#)
+            .expect("og:image")
+            + 35;
         let address = &html[start..start + html[start..].find('"').unwrap()];
-        address.strip_prefix("https://invite.psibase.io").expect(address).to_string()
+        address
+            .strip_prefix("https://invite.psibase.io")
+            .expect(address)
+            .to_string()
     };
     let at = picture_at(&html);
     assert!(at.starts_with("/i/1a.png?v="), "{at}");
 
     // THE PICTURE: a PNG of 1200 by 630, kept for good under the address that names its version.
     let picture = ask(&w.chain, "GET", &at, vec![]);
-    assert_eq!((picture.status, picture.contentType.as_str()), (200, "image/png"));
+    assert_eq!(
+        (picture.status, picture.contentType.as_str()),
+        (200, "image/png")
+    );
     assert_eq!(png_size(&picture.body), (1200, 630));
     println!("the picture: {} bytes", picture.body.len());
     assert!(picture.body.len() < 100_000);
-    assert_eq!(header_of(&picture, "Cache-Control").as_deref(), Some("public, max-age=31536000, immutable"));
+    assert_eq!(
+        header_of(&picture, "Cache-Control").as_deref(),
+        Some("public, max-age=31536000, immutable")
+    );
     let etag = header_of(&picture, "ETag").unwrap();
     assert_eq!(etag, format!("\"{}\"", at.split_once("?v=").unwrap().1));
     // Without a version it is asked about each time, and not sent again while it stands.
     let plain = ask(&w.chain, "GET", "/i/1a.png", vec![]);
-    assert_eq!((plain.status, header_of(&plain, "Cache-Control").as_deref(), header_of(&plain, "ETag")), (200, Some("public, no-cache"), Some(etag.clone())));
+    assert_eq!(
+        (
+            plain.status,
+            header_of(&plain, "Cache-Control").as_deref(),
+            header_of(&plain, "ETag")
+        ),
+        (200, Some("public, no-cache"), Some(etag.clone()))
+    );
     assert_eq!(plain.body, picture.body);
-    let again = ask(&w.chain, "GET", "/i/1a.png", vec![HttpHeader::new("If-None-Match", &etag)]);
-    assert_eq!((again.status, again.body.len(), header_of(&again, "ETag")), (304, 0, Some(etag.clone())));
-    let other = ask(&w.chain, "GET", "/i/1a.png", vec![HttpHeader::new("If-None-Match", "\"0000\"")]);
+    let again = ask(
+        &w.chain,
+        "GET",
+        "/i/1a.png",
+        vec![HttpHeader::new("If-None-Match", &etag)],
+    );
+    assert_eq!(
+        (again.status, again.body.len(), header_of(&again, "ETag")),
+        (304, 0, Some(etag.clone()))
+    );
+    let other = ask(
+        &w.chain,
+        "GET",
+        "/i/1a.png",
+        vec![HttpHeader::new("If-None-Match", "\"0000\"")],
+    );
     assert_eq!(other.status, 200);
     // What is no invite's address: a page that says so and no picture.
     let none = ask(&w.chain, "GET", "/i/zz", vec![]);
     let none_html = String::from_utf8(none.body.to_vec()).unwrap();
-    assert!(none.status == 200 && none_html.contains(r#""state":"unknown""#) && !none_html.contains("og:image"), "{none_html}");
+    assert!(
+        none.status == 200
+            && none_html.contains(r#""state":"unknown""#)
+            && !none_html.contains("og:image"),
+        "{none_html}"
+    );
     assert_eq!(ask(&w.chain, "GET", "/i/zz.png", vec![]).status, 404);
 
     // The inviter's list, and a name's standing.
-    let list = pql(&w.chain, r#"{ giftInvites(inviter: "dantheman") { id address state reclaimable } }"#)["giftInvites"].clone();
+    let list = pql(
+        &w.chain,
+        r#"{ giftInvites(inviter: "dantheman") { id address state reclaimable } }"#,
+    )["giftInvites"]
+        .clone();
     assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
-    assert_eq!((list[0]["id"].as_u64(), list[0]["state"].as_str()), (Some(46), Some("open")));
-    let name = |name: &str| pql(&w.chain, &format!(r#"{{ nameCheck(name: "{name}") {{ ok problem taken }} }}"#))["nameCheck"].clone();
+    assert_eq!(
+        (list[0]["id"].as_u64(), list[0]["state"].as_str()),
+        (Some(46), Some("open"))
+    );
+    let name = |name: &str| {
+        pql(
+            &w.chain,
+            &format!(r#"{{ nameCheck(name: "{name}") {{ ok problem taken }} }}"#),
+        )["nameCheck"]
+            .clone()
+    };
     assert_eq!(name("newcomer")["ok"], true);
-    assert_eq!((name("dantheman")["ok"].as_bool(), name("dantheman")["taken"].as_bool()), (Some(false), Some(true)));
-    assert_eq!((name("short")["ok"].as_bool(), name("short")["taken"].as_bool()), (Some(false), Some(false)));
-    assert!(pql(&w.chain, "{ claim(id: 46) { account } }")["claim"].is_null(), "nothing waits before it is used");
+    assert_eq!(
+        (
+            name("dantheman")["ok"].as_bool(),
+            name("dantheman")["taken"].as_bool()
+        ),
+        (Some(false), Some(true))
+    );
+    assert_eq!(
+        (
+            name("short")["ok"].as_bool(),
+            name("short")["taken"].as_bool()
+        ),
+        (Some(false), Some(false))
+    );
+    assert!(
+        pql(&w.chain, "{ claim(id: 46) { account } }")["claim"].is_null(),
+        "nothing waits before it is used"
+    );
 
     // USED: the document and the picture say so, and the key is no longer handed out.
     // (The creating action as the accept page is given it: the bytes this test packs itself.)
     let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
     let creation = pql(&w.chain, &format!(r#"{{ creation(account: "newcomer", owner: "{}", ownerSeq: "0", active: "{}", activeSeq: "0") {{ sender service method data }} }}"#, hex(&owner.public), hex(&active.public)))["creation"].clone();
     let expected = w.new_account_action(newcomer, &owner, &active);
-    assert_eq!((creation["sender"].as_str(), creation["service"].as_str(), creation["method"].as_str()), (Some("cred-sys"), Some("invite"), Some("newAccount")), "{creation}");
+    assert_eq!(
+        (
+            creation["sender"].as_str(),
+            creation["service"].as_str(),
+            creation["method"].as_str()
+        ),
+        (Some("cred-sys"), Some("invite"), Some("newAccount")),
+        "{creation}"
+    );
     assert_eq!(creation["data"], hex(&expected.rawData));
     assert!(pql(&w.chain, r#"{ creation(account: "newcomer", owner: "00", ownerSeq: "0", active: "00", activeSeq: "0") { data } }"#)["creation"].is_null());
     let created = w.push(vec![expected], &[&invite_key]);
     assert!(created.error.is_none(), "{:?}", created.error_text());
     assert_eq!(name("newcomer")["taken"], true);
     let html = String::from_utf8(ask(&w.chain, "GET", "/i/1a", vec![]).body.to_vec()).unwrap();
-    assert!(html.contains(r#""state":"used""#) && html.contains(r#""secret":"""#) && html.contains(r#""account":"newcomer""#), "{html}");
+    assert!(
+        html.contains(r#""state":"used""#)
+            && html.contains(r#""secret":"""#)
+            && html.contains(r#""account":"newcomer""#),
+        "{html}"
+    );
     let used_at = picture_at(&html);
     assert_ne!(used_at, at);
     let used = ask(&w.chain, "GET", &used_at, vec![]);
     assert_eq!((used.status, png_size(&used.body)), (200, (1200, 630)));
     assert_ne!(used.body, picture.body);
     // The picture a cache has under no version is not the picture any more.
-    assert_eq!(ask(&w.chain, "GET", "/i/1a.png", vec![HttpHeader::new("If-None-Match", &etag)]).status, 200);
+    assert_eq!(
+        ask(
+            &w.chain,
+            "GET",
+            "/i/1a.png",
+            vec![HttpHeader::new("If-None-Match", &etag)]
+        )
+        .status,
+        200
+    );
     // The old versioned address gives the picture as it is now, to be asked about again.
     let old = ask(&w.chain, "GET", &at, vec![]);
-    assert_eq!((old.body == used.body, header_of(&old, "Cache-Control").as_deref()), (true, Some("public, no-cache")));
+    assert_eq!(
+        (
+            old.body == used.body,
+            header_of(&old, "Cache-Control").as_deref()
+        ),
+        (true, Some("public, no-cache"))
+    );
 
     // THE NEWCOMER'S FIRST TRANSACTION, as the accept page is told it: it
     // accepts the token and takes the gift that waits, with its own key.
-    let claim = pql(&w.chain, "{ claim(id: 46) { account token amount accept take } }")["claim"].clone();
+    let claim = pql(
+        &w.chain,
+        "{ claim(id: 46) { account token amount accept take } }",
+    )["claim"]
+        .clone();
     println!("{claim}");
-    assert_eq!((claim["account"].as_str(), claim["amount"].as_str(), claim["token"].as_u64()), (Some("newcomer"), Some("100.0000"), Some(w.token as u64)));
+    assert_eq!(
+        (
+            claim["account"].as_str(),
+            claim["amount"].as_str(),
+            claim["token"].as_u64()
+        ),
+        (Some("newcomer"), Some("100.0000"), Some(w.token as u64))
+    );
     let unhex = |text: &serde_json::Value| -> Vec<u8> {
         let text = text.as_str().unwrap();
-        (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap()).collect()
+        (0..text.len() / 2)
+            .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+            .collect()
     };
-    let action = |method: &str, data: Vec<u8>| Action { sender: newcomer, service: tokens::SERVICE, method: MethodNumber::from(method), rawData: data.into() };
-    let first = w.push(vec![action("accept", unhex(&claim["accept"])), action("transfer", unhex(&claim["take"]))], &[&active]);
+    let action = |method: &str, data: Vec<u8>| Action {
+        sender: newcomer,
+        service: tokens::SERVICE,
+        method: MethodNumber::from(method),
+        rawData: data.into(),
+    };
+    let first = w.push(
+        vec![
+            action("accept", unhex(&claim["accept"])),
+            action("transfer", unhex(&claim["take"])),
+        ],
+        &[&active],
+    );
     assert!(first.error.is_none(), "{:?}", first.error_text());
     assert_eq!(w.balance(newcomer), GIFT);
-    assert!(pql(&w.chain, "{ claim(id: 46) { account } }")["claim"].is_null(), "nothing waits once it is taken");
+    assert!(
+        pql(&w.chain, "{ claim(id: 46) { account } }")["claim"].is_null(),
+        "nothing waits once it is taken"
+    );
     Ok(())
 }
-
 
 // ---- After an invite: what Favor's queries tell the two ------------------
 
@@ -748,7 +1367,10 @@ impl World {
     fn session(&self, account: AccountNumber, key: Option<&Key>) -> String {
         static LOGINS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = LOGINS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 500;
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
         let trx = Transaction {
             tapos: Tapos {
                 expiration: TimePointSec::epoch() + Seconds::from_ticks(now + 10 + n as i64),
@@ -756,8 +1378,18 @@ impl World {
                 flags: Tapos::DO_NOT_BROADCAST_FLAG,
                 refBlockIndex: 0,
             },
-            actions: vec![psibase::login_action(account, Wrapper::SERVICE, "psibase.io")],
-            claims: key.iter().map(|key| Claim { service: psibase::verifier_for(&key.public).unwrap(), rawData: key.public.clone().into() }).collect(),
+            actions: vec![psibase::login_action(
+                account,
+                Wrapper::SERVICE,
+                "psibase.io",
+            )],
+            claims: key
+                .iter()
+                .map(|key| Claim {
+                    service: psibase::verifier_for(&key.public).unwrap(),
+                    rawData: key.public.clone().into(),
+                })
+                .collect(),
         };
         let packed = psio::to_pssz(&trx);
         let digest = psibase::sha256(&packed);
@@ -765,15 +1397,36 @@ impl World {
             .iter()
             .map(|key| {
                 let signature: Signature = key.secret.sign_prehash(&digest).unwrap();
-                signature.normalize_s().unwrap_or(signature).to_bytes().to_vec().into()
+                signature
+                    .normalize_s()
+                    .unwrap_or(signature)
+                    .to_bytes()
+                    .to_vec()
+                    .into()
             })
             .collect();
-        let signed = SignedTransaction { transaction: psio::pssz::Nested::unchecked(packed), proofs, subjectiveData: None };
+        let signed = SignedTransaction {
+            transaction: psio::pssz::Nested::unchecked(packed),
+            proofs,
+            subjectiveData: None,
+        };
         let reply = self
             .chain
-            .post(account!("transact"), "/login", HttpBody { contentType: "application/octet-stream".into(), body: psio::to_pssz(&signed).into() })
+            .post(
+                account!("transact"),
+                "/login",
+                HttpBody {
+                    contentType: "application/octet-stream".into(),
+                    body: psio::to_pssz(&signed).into(),
+                },
+            )
             .unwrap();
-        assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
+        assert_eq!(
+            reply.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&reply.body)
+        );
         let reply: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
         reply["access_token"].as_str().expect("a token").to_string()
     }
@@ -783,14 +1436,19 @@ impl World {
 /// makes a gift invite of 200 PSI, somebody makes an account with it, and
 /// Favor's queries tell each of the two what stands between them.
 #[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
-fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(chain: Chain) -> Result<(), Error> {
+fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
+    chain: Chain,
+) -> Result<(), Error> {
     use super::contract_tests::ask_as;
     use serde_json::{json, Value};
     let w = World::new(chain);
     let newcomer = account!("newcomer");
     let (invite_key, owner, active) = (Key::new(), Key::new(), Key::new());
     w.gift_invite(1, &invite_key);
-    let trace = w.push(vec![w.new_account_action(newcomer, &owner, &active)], &[&invite_key]);
+    let trace = w.push(
+        vec![w.new_account_action(newcomer, &owner, &active)],
+        &[&invite_key],
+    );
     assert!(trace.error.is_none(), "{:?}", trace.error_text());
 
     let ask = |login: &str, query: &str| -> Value {
@@ -813,8 +1471,14 @@ fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(chain: Chain
     // (a) BOTH list the other with the five figures, and both histories
     // show the invite's entry, as an invite's.
     let (as_inviter, as_newcomer) = (w.session(INVITER, None), w.session(newcomer, Some(&active)));
-    assert_eq!(ask(&as_newcomer, &people)["people"]["nodes"], json!([tie("dantheman", ["200", "0", "0", "200", "0", "200"])]));
-    assert_eq!(ask(&as_inviter, &people)["people"]["nodes"], json!([tie("newcomer", ["0", "200", "200", "0", "200", "0"])]));
+    assert_eq!(
+        ask(&as_newcomer, &people)["people"]["nodes"],
+        json!([tie("dantheman", ["200", "0", "0", "200", "0", "200"])])
+    );
+    assert_eq!(
+        ask(&as_inviter, &people)["people"]["nodes"],
+        json!([tie("newcomer", ["0", "200", "200", "0", "200", "0"])])
+    );
     assert_eq!(
         ask(&as_newcomer, history)["history"]["nodes"],
         json!([{"kind": "INVITE_SHOWN_TO_YOU", "symbol": "PSI", "peer": "dantheman", "amount": "200", "from": null, "to": "dantheman", "received": "0", "sent": "200", "earned": "0", "memo": INVITE_MEMO}])
@@ -825,41 +1489,124 @@ fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(chain: Chain
     );
     // Nobody, and a third account, are told nothing of it.
     let nobody = ask_as(&w.chain, "", &[], &people);
-    assert!(nobody["data"]["people"].is_null() && nobody["errors"][0]["message"].as_str().is_some_and(|m| m.starts_with("Sign in")), "{nobody}");
-    assert_eq!(ask(&w.session(PRODUCER_ACCOUNT, None), &people)["people"]["nodes"], json!([]));
+    assert!(
+        nobody["data"]["people"].is_null()
+            && nobody["errors"][0]["message"]
+                .as_str()
+                .is_some_and(|m| m.starts_with("Sign in")),
+        "{nobody}"
+    );
+    assert_eq!(
+        ask(&w.session(PRODUCER_ACCOUNT, None), &people)["people"]["nodes"],
+        json!([])
+    );
 
     // (b) The newcomer extends the same good will back, with its own key
     // and its own fuel: both see it at once, and twice as much can flow back.
-    let trace = w.push(vec![Wrapper::pack_from(newcomer).set_line(INVITER, INVITE_SYMBOL.into(), "200".into(), 0, true)], &[&active]);
+    let trace = w.push(
+        vec![Wrapper::pack_from(newcomer).set_line(
+            INVITER,
+            INVITE_SYMBOL.into(),
+            "200".into(),
+            0,
+            true,
+        )],
+        &[&active],
+    );
     assert!(trace.error.is_none(), "{:?}", trace.error_text());
-    assert_eq!(ask(&as_newcomer, &people)["people"]["nodes"], json!([tie("dantheman", ["200", "0", "200", "200", "0", "400"])]));
-    assert_eq!(ask(&as_inviter, &people)["people"]["nodes"], json!([tie("newcomer", ["0", "200", "200", "200", "400", "0"])]));
-    assert_eq!(ask(&as_inviter, "{ tie(peer: \"newcomer\", symbol: \"PSI\") { theyExtend canFlowToYou } }")["tie"], json!({"theyExtend": "200", "canFlowToYou": "400"}));
+    assert_eq!(
+        ask(&as_newcomer, &people)["people"]["nodes"],
+        json!([tie("dantheman", ["200", "0", "200", "200", "0", "400"])])
+    );
+    assert_eq!(
+        ask(&as_inviter, &people)["people"]["nodes"],
+        json!([tie("newcomer", ["0", "200", "200", "200", "400", "0"])])
+    );
+    assert_eq!(
+        ask(
+            &as_inviter,
+            "{ tie(peer: \"newcomer\", symbol: \"PSI\") { theyExtend canFlowToYou } }"
+        )["tie"],
+        json!({"theyExtend": "200", "canFlowToYou": "400"})
+    );
 
     // (c) The inviter can record a favor of 400 flowing back; 401 is refused.
-    let quote = |amount: &str, reference: &str| ask_as(&w.chain, &as_inviter, &[], &format!("{{ quote(payee: \"newcomer\", symbol: \"PSI\", amount: \"{amount}\", reference: \"{reference}\") {{ payee symbol amount fee total reference encodedRoute }} }}"));
+    let quote = |amount: &str, reference: &str| {
+        ask_as(&w.chain, &as_inviter, &[], &format!("{{ quote(payee: \"newcomer\", symbol: \"PSI\", amount: \"{amount}\", reference: \"{reference}\") {{ payee symbol amount fee total reference encodedRoute }} }}"))
+    };
     let refused = quote("401", "one-too-many-1");
-    assert_eq!(refused["errors"][0]["message"], crypto::INVALID, "{refused}");
+    assert_eq!(
+        refused["errors"][0]["message"],
+        crypto::INVALID,
+        "{refused}"
+    );
     assert!(refused["data"]["quote"].is_null());
     let quoted = quote("400", "flows-back-001");
     assert!(quoted.get("errors").is_none(), "{quoted}");
     let q = &quoted["data"]["quote"];
-    assert_eq!((q["fee"].as_str(), q["total"].as_str()), (Some("0"), Some("400")));
+    assert_eq!(
+        (q["fee"].as_str(), q["total"].as_str()),
+        (Some("0"), Some("400"))
+    );
     let pay = |memo: &str| {
-        Wrapper::pack_from(INVITER).pay(newcomer, "PSI".into(), "400".into(), "400".into(), q["encodedRoute"].as_str().unwrap().into(), "flows-back-001".into(), memo.into())
+        Wrapper::pack_from(INVITER).pay(
+            newcomer,
+            "PSI".into(),
+            "400".into(),
+            "400".into(),
+            q["encodedRoute"].as_str().unwrap().into(),
+            "flows-back-001".into(),
+            memo.into(),
+        )
     };
     // (d) The invite's own note is reserved.
-    w.refused(vec![pay(INVITE_MEMO)], &[], "This note is reserved for an invite's favor");
+    w.refused(
+        vec![pay(INVITE_MEMO)],
+        &[],
+        "This note is reserved for an invite's favor",
+    );
     let trace = w.push(vec![pay("thank you for dinner")], &[]);
     assert!(trace.error.is_none(), "{:?}", trace.error_text());
-    assert_eq!(w.favor(newcomer, INVITER), (FAVOR_200 as i64, FAVOR_200, FAVOR_200), "200 now stands in the newcomer's favor");
-    assert_eq!(ask(&as_inviter, &people)["people"]["nodes"], json!([tie("newcomer", ["200", "0", "200", "200", "0", "400"])]));
-    assert_eq!(ask(&as_newcomer, &people)["people"]["nodes"], json!([tie("dantheman", ["0", "200", "200", "200", "400", "0"])]));
+    assert_eq!(
+        w.favor(newcomer, INVITER),
+        (FAVOR_200 as i64, FAVOR_200, FAVOR_200),
+        "200 now stands in the newcomer's favor"
+    );
+    assert_eq!(
+        ask(&as_inviter, &people)["people"]["nodes"],
+        json!([tie("newcomer", ["200", "0", "200", "200", "0", "400"])])
+    );
+    assert_eq!(
+        ask(&as_newcomer, &people)["people"]["nodes"],
+        json!([tie("dantheman", ["0", "200", "200", "200", "400", "0"])])
+    );
     // Both histories: the invite's entry, then the favor that flowed back.
     let kinds = |login: &str| -> Vec<(String, String)> {
-        ask(login, history)["history"]["nodes"].as_array().unwrap().iter().map(|n| (n["kind"].as_str().unwrap().to_string(), n["amount"].as_str().unwrap().to_string())).collect()
+        ask(login, history)["history"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| {
+                (
+                    n["kind"].as_str().unwrap().to_string(),
+                    n["amount"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
     };
-    assert_eq!(kinds(&as_inviter), [("INVITE_SHOWN_BY_YOU".to_string(), "200".to_string()), ("SHOWN_TO_YOU".to_string(), "400".to_string())]);
-    assert_eq!(kinds(&as_newcomer), [("INVITE_SHOWN_TO_YOU".to_string(), "200".to_string()), ("SHOWN_BY_YOU".to_string(), "400".to_string())]);
+    assert_eq!(
+        kinds(&as_inviter),
+        [
+            ("INVITE_SHOWN_BY_YOU".to_string(), "200".to_string()),
+            ("SHOWN_TO_YOU".to_string(), "400".to_string())
+        ]
+    );
+    assert_eq!(
+        kinds(&as_newcomer),
+        [
+            ("INVITE_SHOWN_TO_YOU".to_string(), "200".to_string()),
+            ("SHOWN_BY_YOU".to_string(), "400".to_string())
+        ]
+    );
     Ok(())
 }

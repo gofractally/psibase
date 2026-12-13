@@ -74,20 +74,24 @@ namespace
    }
 }  // namespace
 
-extern "C" void called(AccountNumber thisService, AccountNumber sender)
+extern "C" void called(AccountNumber sender,
+                       AccountNumber thisService,
+                       MethodNumber  method,
+                       const char*   args,
+                       std::uint32_t argsLen)
 {
-   auto act = getCurrentAction();
-   if (act.method == MethodNumber{"verifySys"})
+   psibase::EntryArguments given{args, argsLen};
+   if (method == MethodNumber{"verifySys"})
    {
-      auto data = psio::from_pssz<VerifyArgs>(act.rawData);
+      auto data = psio::from_pssz<VerifyArgs>(given.bytes());
       auto k    = key(bytes(data.claim.rawData));
       auto sig  = signature(bytes(data.proof));
       verify(k, sig, {data.transactionHash.data(), data.transactionHash.size()},
              bytes(VerifyBls::signatureTag));
    }
-   else if (act.method == MethodNumber{"verifyAgg"})
+   else if (method == MethodNumber{"verifyAgg"})
    {
-      auto data = psio::from_pssz<SystemService::VerifyAggArgs>(act.rawData);
+      auto data = psio::from_pssz<SystemService::VerifyAggArgs>(given.bytes());
       check(!data.keys.empty(), "no public keys");
       blst_p1 sum;
       bool    first = true;
@@ -107,9 +111,9 @@ extern "C" void called(AccountNumber thisService, AccountNumber sender)
       auto sig = signature(bytes(data.proof));
       verify(all, sig, {data.hash.data(), data.hash.size()}, bytes(VerifyBls::signatureTag));
    }
-   else if (act.method == MethodNumber{"verifyPop"})
+   else if (method == MethodNumber{"verifyPop"})
    {
-      auto data = psio::from_pssz<SystemService::VerifyPopArgs>(act.rawData);
+      auto data = psio::from_pssz<SystemService::VerifyPopArgs>(given.bytes());
       auto k    = key(bytes(data.key));
       auto sig  = signature(bytes(data.proof));
       auto msg  = VerifyBls::possessionMessage(data.account, data.key);

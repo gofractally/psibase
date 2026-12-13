@@ -22,4 +22,4 @@ world = "impl"
 "host:db" = { path = "../../Host/plugin/db/wit/world.wit" }
 "host:types" = { path = "../../Host/plugin/types/wit/world.wit" }
 "setcode:plugin" = { path = "../../../system/SetCode/plugin/wit/world.wit" }
-"chainmail:plugin" = { path = "../../Chainmail/plugin/wit/world.wit" }
+"host:accounts" = { path = "../../Host/plugin/accounts/wit/world.wit" }

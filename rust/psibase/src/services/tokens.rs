@@ -48,12 +48,22 @@ pub struct Address {
 impl Address {
     /// An account's own balance.
     pub fn own(account: AccountNumber) -> Address {
-        Address { trustee: account, beneficiary: account, kind: KIND_NONE, tag: String::new() }
+        Address {
+            trustee: account,
+            beneficiary: account,
+            kind: KIND_NONE,
+            tag: String::new(),
+        }
     }
 
     /// What `trustee` holds for `beneficiary` under `kind`, with no tag.
     pub fn held(trustee: AccountNumber, beneficiary: AccountNumber, kind: u8) -> Address {
-        Address { trustee, beneficiary, kind, tag: String::new() }
+        Address {
+            trustee,
+            beneficiary,
+            kind,
+            tag: String::new(),
+        }
     }
 }
 
@@ -236,7 +246,16 @@ pub const STATE_REJECT: u8 = 2;
 /// The row of an address, as the service stores it: its `AddressTable`,
 /// table [`ADDRESS_TABLE`], by (beneficiary, token, trustee, kind, tag).
 /// For [`held`] only.
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct AddressRow {
     pub beneficiary: AccountNumber,
     pub trustee: AccountNumber,
@@ -318,7 +337,14 @@ pub mod Service {
     /// `createWith` and `setName` as one action: a token that has its
     /// issuer's name of it from the start.
     #[action]
-    fn createNamed(precision: Precision, max_issued: Quantity, settings: u8, may_proxy: u8, group: String, name: String) -> u32 {
+    fn createNamed(
+        precision: Precision,
+        max_issued: Quantity,
+        settings: u8,
+        may_proxy: u8,
+        group: String,
+        name: String,
+    ) -> u32 {
         unimplemented!()
     }
 
@@ -362,12 +388,30 @@ pub mod Service {
     /// most 80 bytes; `data` at most 256 bytes of pjson. Both are in the
     /// transfer's events and in no row.
     #[action]
-    fn transfer(token_id: u32, from: Address, to: Address, amount: Quantity, memo: Memo, data: Vec<u8>, flags: u8, terms: u8) {
+    fn transfer(
+        token_id: u32,
+        from: Address,
+        to: Address,
+        amount: Quantity,
+        memo: Memo,
+        data: Vec<u8>,
+        flags: u8,
+        terms: u8,
+    ) {
         unimplemented!()
     }
 
     #[action]
-    fn baseTransfer(token_id: u32, from: Address, to: Address, amount: Quantity, memo: Memo, data: Vec<u8>, flags: u8, terms: u8) {
+    fn baseTransfer(
+        token_id: u32,
+        from: Address,
+        to: Address,
+        amount: Quantity,
+        memo: Memo,
+        data: Vec<u8>,
+        flags: u8,
+        terms: u8,
+    ) {
         unimplemented!()
     }
 
@@ -387,7 +431,14 @@ pub mod Service {
     }
 
     #[action]
-    fn issuerEvent(token_id: u32, from: Address, to: Address, amount: Quantity, memo: Memo, data: Vec<u8>) {
+    fn issuerEvent(
+        token_id: u32,
+        from: Address,
+        to: Address,
+        amount: Quantity,
+        memo: Memo,
+        data: Vec<u8>,
+    ) {
         unimplemented!()
     }
 
@@ -407,7 +458,13 @@ pub mod Service {
     }
 
     #[action]
-    fn sweep(token_id: u32, rows: Vec<Address>, offers: Vec<OfferKey>, holders: Vec<AccountNumber>, record: bool) {
+    fn sweep(
+        token_id: u32,
+        rows: Vec<Address>,
+        offers: Vec<OfferKey>,
+        holders: Vec<AccountNumber>,
+        record: bool,
+    ) {
         unimplemented!()
     }
 
@@ -703,7 +760,13 @@ pub mod issuer {
         }
 
         #[action]
-        fn onSetOrder(token_id: u32, sender: AccountNumber, address: Address, on: bool, terms: Option<u8>) -> bool {
+        fn onSetOrder(
+            token_id: u32,
+            sender: AccountNumber,
+            address: Address,
+            on: bool,
+            terms: Option<u8>,
+        ) -> bool {
             unimplemented!()
         }
 

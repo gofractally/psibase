@@ -58,8 +58,16 @@ pub const NATIVE_TABLE_PRIMARY_INDEX: NativeIndex = 0;
 /// producer (8 bytes), every number big-endian as keys are: 15 bytes. The
 /// rows of one checkpoint are together, in the order of the producers'
 /// numbers, and the checkpoints are in order.
-pub fn delta_commit_key(through: BlockNum, producer: AccountNumber) -> (NativeTable, NativeIndex, BlockNum, AccountNumber) {
-    (DELTA_COMMIT_TABLE, NATIVE_TABLE_PRIMARY_INDEX, through, producer)
+pub fn delta_commit_key(
+    through: BlockNum,
+    producer: AccountNumber,
+) -> (NativeTable, NativeIndex, BlockNum, AccountNumber) {
+    (
+        DELTA_COMMIT_TABLE,
+        NATIVE_TABLE_PRIMARY_INDEX,
+        through,
+        producer,
+    )
 }
 
 /// What every key of a commit begins with (3 bytes).
@@ -75,7 +83,19 @@ pub fn delta_attest_key() -> (NativeTable, NativeIndex) {
 /// what a reveal is counted against. Written by the node when it applies
 /// the block, never by a service; removed by the block that reveals a set
 /// at or after `through`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 #[psio(definition_will_not_change)]
 pub struct DeltaCommitRow {
     pub producer: AccountNumber,
@@ -85,7 +105,20 @@ pub struct DeltaCommitRow {
 
 /// Blocks `first` to `last`, each of which left a change of the producers
 /// pending (the state after it has `consensus.next`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 #[psio(definition_will_not_change)]
 pub struct ProducerChangeBlocks {
     pub first: BlockNum,
@@ -103,7 +136,19 @@ pub struct ProducerChangeBlocks {
 /// as the node sets it when it starts the block, is at least
 /// `revealedAt`: so the state of any block names the newest set that is
 /// attested in that block's chain, at most one block late.
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct DeltaAttestRow {
     pub revealed: Option<DeltaSetRef>,
     /// The block whose header revealed `revealed` (0 with none).
@@ -120,15 +165,36 @@ pub fn status_key() -> (NativeTable, NativeIndex) {
     (STATUS_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct StatusRow {
     pub chainId: Checksum256,
     pub current: BlockHeader,
     pub head: Option<BlockInfo>,
     pub consensus: JointConsensus,
+    /// The chain's debug status, the node's copy of the genesis record's
+    /// (`GenesisActionData::debug`). Absent is false. A write that changes
+    /// it is refused.
+    pub debug: Option<bool>,
 }
 
 impl StatusRow {
+    /// Whether this is a debug chain: its services may import
+    /// `writeConsole`.
+    pub fn is_debug(&self) -> bool {
+        self.debug == Some(true)
+    }
+
     pub const DB: DbId = DbId::Native;
 
     pub fn key(&self) -> (NativeTable, NativeIndex) {
@@ -136,7 +202,18 @@ impl StatusRow {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct ConfigRow {
     #[psio(default = 128)]
     pub maxKeySize: u32,
@@ -172,7 +249,19 @@ pub struct ConfigRow {
 /// databases, in billed bytes ([`storage_cost`]): what the native
 /// function `kvGetStorageUsage` returns, as its 32 bytes (four u64, little
 /// endian, in this order). Defined in doc/consensus/storage-billing.md.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 #[psio(definition_will_not_change)]
 pub struct StorageUsage {
     pub objectiveAdded: u64,
@@ -391,7 +480,18 @@ impl WasmConfigRow {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct CodeRow {
     pub codeNum: AccountNumber,
     pub flags: u64,
@@ -427,7 +527,18 @@ impl CodeRow {
 }
 
 /// where code is actually stored, duplicate services are reused
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct CodeByHashRow {
     pub codeHash: Checksum256,
     pub vmType: u8,
@@ -449,7 +560,18 @@ impl CodeByHashRow {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct NotifyRow {
     #[serde(rename = "type")]
     pub type_: u32,
@@ -463,7 +585,18 @@ impl NotifyRow {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct BlockDataRow {
     pub blockId: Checksum256,
     pub auxConsensusData: Option<Vec<u8>>,
@@ -533,7 +666,19 @@ impl ConsensusChangeRow {
 ///   `commits` by a quorum of the outgoing set and `nextCommits` by a
 ///   quorum of the new set.
 /// * `finality`: optional, may be absent. See [`ProducerChangeFinality`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct ProducerChangeRecord {
     pub start: BlockNum,
     pub commit: BlockNum,
@@ -562,7 +707,19 @@ pub struct ProducerChangeRecord {
 ///   quorum of the new set. Of a later block: `commits` by a quorum of the
 ///   new set alone (with `nextCommits` by a quorum of the set a further
 ///   change announced in `headers`, if there is one).
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct ProducerChangeFinality {
     pub blockNum: BlockNum,
     pub headers: Vec<Vec<u8>>,
@@ -587,7 +744,19 @@ pub struct ProducerChangeFinality {
 ///   that block's signature by its producer.
 ///   [`DeltaRevealRecord::BLOCK_CONFIRM`]: the producers are BFT; `proof`
 ///   is the `BlockConfirm` of the last header's block.
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct DeltaRevealRecord {
     pub reveal: BlockNum,
     pub through: BlockNum,
@@ -631,7 +800,18 @@ impl ProducerChangeRecord {
     pub const BLOCK_CONFIRM: u8 = 1;
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct StateChecksum {
     pub serviceRoot: Checksum256,
     pub nativeRoot: Checksum256,
@@ -656,7 +836,18 @@ pub struct StateChecksum {
 /// `serviceRoot` is of `service`, in the order of the threads. Every row
 /// the state holds counts: an erased row of the table of failed events
 /// ([`FailedIndexEventRow::is_erased`]) is state until a block removes it.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 #[psio(definition_will_not_change)]
 pub struct EventsRoots {
     pub events1: Checksum256,
@@ -667,7 +858,12 @@ pub struct EventsRoots {
 impl StateChecksum {
     /// The checksum of a state whose `events` databases are empty.
     pub fn without_events(serviceRoot: Checksum256, nativeRoot: Checksum256) -> StateChecksum {
-        StateChecksum { serviceRoot, nativeRoot, eventsRoots: None, headDelta: None }
+        StateChecksum {
+            serviceRoot,
+            nativeRoot,
+            eventsRoots: None,
+            headDelta: None,
+        }
     }
 
     /// The checksum of a state whose `events` databases have these roots
@@ -683,7 +879,11 @@ impl StateChecksum {
         StateChecksum {
             serviceRoot,
             nativeRoot,
-            eventsRoots: (rows != [0, 0, 0]).then_some(EventsRoots { events1, events2, events3 }),
+            eventsRoots: (rows != [0, 0, 0]).then_some(EventsRoots {
+                events1,
+                events2,
+                events3,
+            }),
             headDelta: None,
         }
     }
@@ -704,20 +904,53 @@ impl StateChecksum {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct StateSignature {
     pub account: AccountNumber,
     pub claim: Claim,
     pub rawData: Vec<u8>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct SnapshotStateItem {
     pub state: StateChecksum,
     pub signatures: Vec<StateSignature>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct SnapshotRow {
     pub id: Checksum256,
     pub state: Option<SnapshotStateItem>,
@@ -820,7 +1053,9 @@ pub struct IPV6Address {
 /// An IP address. Packed, it is the variant; its text, which is its JSON,
 /// is one string: `"127.0.0.1"`, `"::1"` (C++ `psibase::IPAddress`, the
 /// authority; `ip_text.rs` has the printer and the parser).
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::Serde)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::Serde,
+)]
 #[psio(custom = "IPAddress")]
 pub enum IPAddress {
     IPV4Address(IPV4Address),
@@ -909,7 +1144,9 @@ pub struct LocalEndpoint {
 /// its JSON, is one string: `"127.0.0.1:8080"`, `"[::1]:8080"`, and any
 /// other text is the path of a local socket (C++ `psibase::SocketEndpoint`,
 /// the authority).
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::Serde)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::Serde,
+)]
 #[psio(custom = "SocketEndpoint")]
 pub enum SocketEndpoint {
     IPV4Endpoint(IPV4Endpoint),
@@ -956,31 +1193,97 @@ impl std::str::FromStr for SocketEndpoint {
 )]
 pub struct TLSInfo {}
 
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct ProducerMulticastSocketInfo {}
 
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct LogSocketInfo {}
 
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct HttpSocketInfo {
     pub endpoint: Option<SocketEndpoint>,
     pub tls: Option<TLSInfo>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct HttpClientSocketInfo {
     pub endpoint: Option<SocketEndpoint>,
     pub tls: Option<TLSInfo>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct WebSocketInfo {
     pub endpoint: Option<SocketEndpoint>,
     pub tls: Option<TLSInfo>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct P2PSocketInfo {
     pub endpoint: Option<SocketEndpoint>,
     pub tls: Option<TLSInfo>,
@@ -988,7 +1291,17 @@ pub struct P2PSocketInfo {
 
 /// What a socket is. The alternatives and their order are those of the
 /// C++ variant (`psibase/SocketInfo.hpp`).
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub enum SocketInfo {
     ProducerMulticastSocketInfo(ProducerMulticastSocketInfo),
     LogSocketInfo(LogSocketInfo),
@@ -998,7 +1311,18 @@ pub enum SocketInfo {
     P2PSocketInfo(P2PSocketInfo),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct LogMessage {
     #[psio(default = 1)]
     pub severity: u32,
@@ -1015,7 +1339,18 @@ impl LogMessage {
     pub const CRITICAL: u32 = 5;
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct SocketRow {
     pub fd: i32,
     pub info: SocketInfo,
@@ -1340,7 +1675,18 @@ impl WasmConfigRow {
 /// Absent: [`IndexConfigRow::default`] (7, 1,000, no root service). The
 /// node checks the row when it is written, whoever writes it, and reads
 /// it at the start of each block: a change holds from the next block.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 #[psio(definition_will_not_change)]
 pub struct IndexConfigRow {
     /// The most index requests a transaction may make to the index thread
@@ -1547,7 +1893,18 @@ pub fn run_origin_key(run: u64) -> (NativeTable, NativeIndex, u64) {
 }
 
 /// The timer a node wakes a service for (table 19, `nativeSession`).
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct TimerRow {
     pub expiration: MonotonicTimePointUSec,
     pub service: AccountNumber,
@@ -1575,7 +1932,19 @@ pub mod usage_kind {
 }
 
 /// What one identity used (C++ `psibase::UsageCounters`, `usage.hpp`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct UsageCounters {
     pub requests: u64,
     pub bytesIn: u64,
@@ -1594,7 +1963,19 @@ pub struct UsageCounters {
 }
 
 /// Table 20, `nativeSubjective`. Subjective: not part of consensus.
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct UsageRow {
     pub kind: u8,
     pub id: String,
@@ -1620,7 +2001,19 @@ impl UsageRow {
 }
 
 /// Table 21, `nativeSession`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct UsageConfigRow {
     pub maxRecords: u64,
     pub windowSeconds: u64,
@@ -1641,7 +2034,18 @@ impl UsageConfigRow {
 
 /// Table 22, `nativeSession`. Consumed by native code when written; never
 /// stored.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct SocketIdentityRow {
     pub fd: i32,
     pub account: AccountNumber,
@@ -1662,7 +2066,18 @@ impl SocketIdentityRow {
 /// be read back. It is taken only from the code of the local service
 /// `x-run`, for an account that is a valid name, while the `RunRow` of `run`
 /// exists as the writer sees it.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct RunOriginRow {
     pub run: u64,
     pub account: AccountNumber,
@@ -1707,16 +2122,37 @@ pub const FAILED_INDEX_EVENT_REMOVALS_PER_FAILURE: u64 = 2;
 /// database are each under the account of the index service that wrote
 /// them, and no service has account 0.
 pub fn failed_index_event_prefix() -> (AccountNumber, NativeTable, NativeIndex) {
-    (AccountNumber::new(0), FAILED_INDEX_EVENT_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+    (
+        AccountNumber::new(0),
+        FAILED_INDEX_EVENT_TABLE,
+        NATIVE_TABLE_PRIMARY_INDEX,
+    )
 }
 pub fn failed_index_event_key(
     blockNum: BlockNum,
     eventNum: u32,
 ) -> (AccountNumber, NativeTable, NativeIndex, BlockNum, u32) {
-    (AccountNumber::new(0), FAILED_INDEX_EVENT_TABLE, NATIVE_TABLE_PRIMARY_INDEX, blockNum, eventNum)
+    (
+        AccountNumber::new(0),
+        FAILED_INDEX_EVENT_TABLE,
+        NATIVE_TABLE_PRIMARY_INDEX,
+        blockNum,
+        eventNum,
+    )
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct FailedIndexEventRow {
     pub blockNum: BlockNum,
     /// The time of the block: what the row's erasure is counted from.
@@ -1773,7 +2209,11 @@ mod storage_cost_tests {
         // square is small
         for n in 0..100_000u64 {
             let curve = STORAGE_COST_BASE + n * n / STORAGE_COST_DIVISOR;
-            assert_eq!(storage_cost(n, 0), n + curve.min(STORAGE_COST_CAP), "n = {n}");
+            assert_eq!(
+                storage_cost(n, 0),
+                n + curve.min(STORAGE_COST_CAP),
+                "n = {n}"
+            );
         }
         // the break is where the curve reaches the cap
         let curve = |n: u64| STORAGE_COST_BASE + n * n / STORAGE_COST_DIVISOR;

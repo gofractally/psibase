@@ -102,7 +102,15 @@ impl Chain {
 
     /// A key change said to everybody, whatever the table holds: what a node that lies would send.
     pub fn say_keys(&mut self, who: &str, version: u32, enc: Vec<u8>, sign: Vec<u8>) {
-        self.emit(None, Event::KeysChanged(events::KeysChanged { account: account(who), version, enc_key: enc, sign_key: sign }));
+        self.emit(
+            None,
+            Event::KeysChanged(events::KeysChanged {
+                account: account(who),
+                version,
+                enc_key: enc,
+                sign_key: sign,
+            }),
+        );
     }
 
     /// `send`, as the service does it.
@@ -113,7 +121,11 @@ impl Chain {
         if body.is_empty() || body.len() > MAX_BODY {
             return Err("a body is 1 to 16384 bytes".into());
         }
-        if to.iter().enumerate().any(|(at, account)| to[..at].contains(account)) {
+        if to
+            .iter()
+            .enumerate()
+            .any(|(at, account)| to[..at].contains(account))
+        {
             return Err("a recipient is named once".into());
         }
         if !self.keys.contains_key(&from) {
@@ -124,8 +136,22 @@ impl Chain {
         }
         self.last += 1;
         let id = self.last;
-        let inline = if body.len() <= EVENT_INLINE_BODY { body.clone() } else { Vec::new() };
-        self.emit(Some(to.clone()), Event::Mail(events::Mail { id, from, sent: 1, expires: 1 + DEFAULT_TTL, size: body.len() as u32, body: inline }));
+        let inline = if body.len() <= EVENT_INLINE_BODY {
+            body.clone()
+        } else {
+            Vec::new()
+        };
+        self.emit(
+            Some(to.clone()),
+            Event::Mail(events::Mail {
+                id,
+                from,
+                sent: 1,
+                expires: 1 + DEFAULT_TTL,
+                size: body.len() as u32,
+                body: inline,
+            }),
+        );
         self.mails.insert(id, Mail { id, from, to, body });
         Ok(id)
     }
@@ -133,38 +159,64 @@ impl Chain {
     fn act(&mut self, sender: u64, action: &Action) -> Result<(), String> {
         match action.method.as_str() {
             "setKeys" => {
-                let (expect, enc, sign): (u32, Vec<u8>, Vec<u8>) = psio::from_pssz(&action.data).map_err(|e| e.to_string())?;
+                let (expect, enc, sign): (u32, Vec<u8>, Vec<u8>) =
+                    psio::from_pssz(&action.data).map_err(|e| e.to_string())?;
                 let version = self.keys.get(&sender).map_or(0, |row| row.0);
                 if version != expect {
                     return Err("the keys are not at the version expected".into());
                 }
-                self.keys.insert(sender, (version + 1, enc.clone(), sign.clone()));
-                self.emit(None, Event::KeysChanged(events::KeysChanged { account: sender, version: version + 1, enc_key: enc, sign_key: sign }));
+                self.keys
+                    .insert(sender, (version + 1, enc.clone(), sign.clone()));
+                self.emit(
+                    None,
+                    Event::KeysChanged(events::KeysChanged {
+                        account: sender,
+                        version: version + 1,
+                        enc_key: enc,
+                        sign_key: sign,
+                    }),
+                );
                 Ok(())
             }
             "send" => {
-                let (to, ttl, body): (Vec<u64>, u32, Vec<u8>) = psio::from_pssz(&action.data).map_err(|e| e.to_string())?;
-                assert_eq!(ttl, 0, "the plugin leaves the time to the service's default");
+                let (to, ttl, body): (Vec<u64>, u32, Vec<u8>) =
+                    psio::from_pssz(&action.data).map_err(|e| e.to_string())?;
+                assert_eq!(
+                    ttl, 0,
+                    "the plugin leaves the time to the service's default"
+                );
                 self.send(sender, to, body).map(|_| ())
             }
             "ack" => {
-                let (ids,): (Vec<u64>,) = psio::from_pssz(&action.data).map_err(|e| e.to_string())?;
+                let (ids,): (Vec<u64>,) =
+                    psio::from_pssz(&action.data).map_err(|e| e.to_string())?;
                 if ids.is_empty() || ids.len() > MAX_ACK {
                     return Err("1 to 64 mails are acknowledged at a time".into());
                 }
                 for id in &ids {
-                    let Some(mail) = self.mails.get_mut(id) else { return Err("no such mail".into()) };
-                    let Some(at) = mail.to.iter().position(|to| *to == sender) else { return Err("not addressed to you".into()) };
+                    let Some(mail) = self.mails.get_mut(id) else {
+                        return Err("no such mail".into());
+                    };
+                    let Some(at) = mail.to.iter().position(|to| *to == sender) else {
+                        return Err("not addressed to you".into());
+                    };
                     mail.to.remove(at);
                     if mail.to.is_empty() {
                         self.mails.remove(id);
                     }
                 }
-                self.emit(Some(vec![sender]), Event::Acked(events::Acked { account: sender, ids }));
+                self.emit(
+                    Some(vec![sender]),
+                    Event::Acked(events::Acked {
+                        account: sender,
+                        ids,
+                    }),
+                );
                 Ok(())
             }
             "signal" => {
-                let (to, data): (Vec<u64>, Vec<u8>) = psio::from_pssz(&action.data).map_err(|e| e.to_string())?;
+                let (to, data): (Vec<u64>, Vec<u8>) =
+                    psio::from_pssz(&action.data).map_err(|e| e.to_string())?;
                 if to.is_empty() || to.len() > MAX_SIGNAL_READERS {
                     return Err("a signal has 1 to 64 readers".into());
                 }
@@ -174,7 +226,10 @@ impl Chain {
                 if !self.keys.contains_key(&sender) {
                     return Err("sender has no chat key".into());
                 }
-                self.emit(Some(to), Event::Signal(events::Signal { from: sender, data }));
+                self.emit(
+                    Some(to),
+                    Event::Signal(events::Signal { from: sender, data }),
+                );
                 Ok(())
             }
             other => Err(format!("no such action: {other}")),
@@ -191,7 +246,10 @@ impl Chain {
         let before = self.clone();
         for action in actions {
             if let Err(why) = self.act(account(sender), action) {
-                let (mut refused, queries) = (std::mem::take(&mut self.refused), std::mem::take(&mut self.queries));
+                let (mut refused, queries) = (
+                    std::mem::take(&mut self.refused),
+                    std::mem::take(&mut self.queries),
+                );
                 *self = before;
                 refused.push((sender.to_string(), why.clone()));
                 (self.refused, self.queries) = (refused, queries);
@@ -204,12 +262,20 @@ impl Chain {
 
     pub fn inbox(&self, user: &str) -> Vec<u64> {
         let user = account(user);
-        self.mails.values().filter(|mail| mail.to.contains(&user)).map(|mail| mail.id).collect()
+        self.mails
+            .values()
+            .filter(|mail| mail.to.contains(&user))
+            .map(|mail| mail.id)
+            .collect()
     }
 
     /// The transactions `user` signed that were applied: each one's actions.
     pub fn applied_by(&self, user: &str) -> Vec<Vec<String>> {
-        self.applied.iter().filter(|(sender, _)| sender == user).map(|(_, methods)| methods.clone()).collect()
+        self.applied
+            .iter()
+            .filter(|(sender, _)| sender == user)
+            .map(|(_, methods)| methods.clone())
+            .collect()
     }
 
     fn quoted(text: &str, after: &str) -> Option<String> {
@@ -221,8 +287,18 @@ impl Chain {
     pub fn answer(&mut self, user: &str, query: &str) -> String {
         self.queries.push((user.to_string(), query.to_string()));
         let mail_json = |mail: &Mail, body: bool| {
-            let body = if body { format!(",\"body\":\"{}\"", psio::hex::to_hex_lower(&mail.body)) } else { String::new() };
-            format!("{{\"id\":{},\"from\":\"{}\",\"sent\":1,\"expires\":{},\"size\":{}{body}}}", mail.id, name(mail.from), 1 + DEFAULT_TTL, mail.body.len())
+            let body = if body {
+                format!(",\"body\":\"{}\"", psio::hex::to_hex_lower(&mail.body))
+            } else {
+                String::new()
+            };
+            format!(
+                "{{\"id\":{},\"from\":\"{}\",\"sent\":1,\"expires\":{},\"size\":{}{body}}}",
+                mail.id,
+                name(mail.from),
+                1 + DEFAULT_TTL,
+                mail.body.len()
+            )
         };
         if let Some(at) = query.find("keysOf(accounts: [") {
             let list = &query[at + 18..];
@@ -267,17 +343,40 @@ impl Chain {
             if asked != user {
                 return "{\"data\":{\"inbox\":null},\"errors\":[{\"message\":\"permission denied\"}]}".to_string();
             }
-            let after = Self::quoted(query, "after: \"").map_or(0, |cursor| u64::from_str_radix(&cursor, 16).unwrap());
-            let mine: Vec<&Mail> = self.mails.values().filter(|mail| mail.id > after && mail.to.contains(&account(user))).collect();
+            let after = Self::quoted(query, "after: \"")
+                .map_or(0, |cursor| u64::from_str_radix(&cursor, 16).unwrap());
+            let mine: Vec<&Mail> = self
+                .mails
+                .values()
+                .filter(|mail| mail.id > after && mail.to.contains(&account(user)))
+                .collect();
             let page: Vec<&Mail> = mine.iter().copied().take(50).collect();
-            let edges: Vec<String> = page.iter().map(|mail| format!("{{\"node\":{}}}", mail_json(mail, query.contains(" body"))).to_string()).collect();
-            let end = page.last().map_or("null".to_string(), |mail| format!("\"{:016x}\"", mail.id));
+            let edges: Vec<String> = page
+                .iter()
+                .map(|mail| {
+                    format!("{{\"node\":{}}}", mail_json(mail, query.contains(" body"))).to_string()
+                })
+                .collect();
+            let end = page
+                .last()
+                .map_or("null".to_string(), |mail| format!("\"{:016x}\"", mail.id));
             return format!("{{\"data\":{{\"inbox\":{{\"edges\":[{}],\"pageInfo\":{{\"hasNextPage\":{},\"endCursor\":{end}}}}}}}}}", edges.join(","), mine.len() > page.len());
         }
         if query.contains("mail(user: ") {
-            let id: u64 = query[query.find("id: ").unwrap() + 4..].split(')').next().unwrap().parse().unwrap();
-            let found = self.mails.get(&id).filter(|mail| mail.to.contains(&account(user)));
-            return format!("{{\"data\":{{\"mail\":{}}}}}", found.map_or("null".to_string(), |mail| mail_json(mail, true)));
+            let id: u64 = query[query.find("id: ").unwrap() + 4..]
+                .split(')')
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap();
+            let found = self
+                .mails
+                .get(&id)
+                .filter(|mail| mail.to.contains(&account(user)));
+            return format!(
+                "{{\"data\":{{\"mail\":{}}}}}",
+                found.map_or("null".to_string(), |mail| mail_json(mail, true))
+            );
         }
         if query.contains("headBlock") {
             return "{\"data\":{\"headBlock\":1}}".to_string();
@@ -365,12 +464,31 @@ impl Host {
         // A transaction is signed only for a call of the page (`pageThatAsked`, Supervisor/ui/src/host/host.ts).
         if self.serving == 0 {
             let words = "host: no page asked for this transaction".to_string();
-            self.chain.lock().unwrap().refused.push((self.user.clone(), words.clone()));
+            self.chain
+                .lock()
+                .unwrap()
+                .refused
+                .push((self.user.clone(), words.clone()));
             return broker::reply(plugin, request, ERROR, psio::to_pssz(&words));
         }
         match self.chain.lock().unwrap().apply(&self.user, &actions) {
-            Ok(()) => broker::reply(plugin, request, OK, psio::to_pssz(&Applied { id: "00".to_string(), block: None })),
-            Err(why) => broker::reply(plugin, request, ERROR, psio::to_pssz(&format!("chain: service 'chat' aborted with message: {why}"))),
+            Ok(()) => broker::reply(
+                plugin,
+                request,
+                OK,
+                psio::to_pssz(&Applied {
+                    id: "00".to_string(),
+                    block: None,
+                }),
+            ),
+            Err(why) => broker::reply(
+                plugin,
+                request,
+                ERROR,
+                psio::to_pssz(&format!(
+                    "chain: service 'chat' aborted with message: {why}"
+                )),
+            ),
         }
     }
 
@@ -388,7 +506,8 @@ impl Host {
                 }
                 if envelope.to == VIEWS {
                     self.sync_wanted |= envelope.method == "sync_wanted";
-                    self.events.push((envelope.method.clone(), envelope.body.clone()));
+                    self.events
+                        .push((envelope.method.clone(), envelope.body.clone()));
                 }
                 if envelope.in_reply_to.is_some() || envelope.request == 0 {
                     continue;
@@ -430,10 +549,16 @@ impl Host {
                         match envelope.method.as_str() {
                             "app_read" => {
                                 let (path,): (String,) = psio::from_pssz(&envelope.body).unwrap();
-                                broker::reply(plugin, id, OK, psio::to_pssz(&self.files.get(&path).cloned()));
+                                broker::reply(
+                                    plugin,
+                                    id,
+                                    OK,
+                                    psio::to_pssz(&self.files.get(&path).cloned()),
+                                );
                             }
                             "app_write" => {
-                                let (path, bytes): (String, Vec<u8>) = psio::from_pssz(&envelope.body).unwrap();
+                                let (path, bytes): (String, Vec<u8>) =
+                                    psio::from_pssz(&envelope.body).unwrap();
                                 self.files.insert(path, bytes);
                                 broker::reply(plugin, id, OK, Vec::new());
                             }
@@ -443,7 +568,11 @@ impl Host {
                     }
                     _ => {}
                 }
-                assert_eq!(envelope.to, HOST, "the plugin sent a request to {}", envelope.to);
+                assert_eq!(
+                    envelope.to, HOST,
+                    "the plugin sent a request to {}",
+                    envelope.to
+                );
                 let body = match envelope.method.as_str() {
                     "table_get" => {
                         let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
@@ -460,11 +589,27 @@ impl Host {
                     "query" => {
                         let a: args::query = psio::from_pssz(&envelope.body).unwrap();
                         let query = String::from_utf8(a.request.body).unwrap();
-                        psio::to_pssz(&self.chain.lock().unwrap().answer(&self.user, &query).into_bytes())
+                        psio::to_pssz(
+                            &self
+                                .chain
+                                .lock()
+                                .unwrap()
+                                .answer(&self.user, &query)
+                                .into_bytes(),
+                        )
                     }
                     "subscribe" => {
                         self.subscription = Some(id);
-                        broker::reply(plugin, id, NEXT, psio::to_pssz(&Update { block: 1, answer: Some(Vec::new()), events: Vec::new() }));
+                        broker::reply(
+                            plugin,
+                            id,
+                            NEXT,
+                            psio::to_pssz(&Update {
+                                block: 1,
+                                answer: Some(Vec::new()),
+                                events: Vec::new(),
+                            }),
+                        );
                         continue;
                     }
                     "submit" => {
@@ -479,7 +624,8 @@ impl Host {
                     "sleep" => {
                         let a: args::sleep = psio::from_pssz(&envelope.body).unwrap();
                         if a.ms as u64 >= TIMER_MS {
-                            self.sleepers.push((psibase_client_plugin::now_ms() + a.ms as u64, id));
+                            self.sleepers
+                                .push((psibase_client_plugin::now_ms() + a.ms as u64, id));
                             continue;
                         }
                         broker::advance(a.ms as u64);
@@ -500,7 +646,18 @@ impl Host {
         broker::advance(1);
         let request = self.next;
         self.serving = request;
-        rt::deliver(Envelope { instance: rt::instance(), request, from: VIEW.to_string(), origin: Some("chat".to_string()), method: method.to_string(), body, ..Envelope::default() }, plugin);
+        rt::deliver(
+            Envelope {
+                instance: rt::instance(),
+                request,
+                from: VIEW.to_string(),
+                origin: Some("chat".to_string()),
+                method: method.to_string(),
+                body,
+                ..Envelope::default()
+            },
+            plugin,
+        );
         request
     }
 
@@ -531,24 +688,44 @@ impl Host {
     }
 
     /// A request of somebody else (`from` on a chain `origin`'s view started).
-    pub fn raw_from(&mut self, origin: &str, from: &str, method: &str, body: Vec<u8>) -> Result<Vec<u8>, String> {
+    pub fn raw_from(
+        &mut self,
+        origin: &str,
+        from: &str,
+        method: &str,
+        body: Vec<u8>,
+    ) -> Result<Vec<u8>, String> {
         self.next += 1;
         let request = self.next;
-        rt::deliver(Envelope { instance: rt::instance(), request, from: from.to_string(), origin: Some(origin.to_string()), method: method.to_string(), body, ..Envelope::default() }, plugin);
+        rt::deliver(
+            Envelope {
+                instance: rt::instance(),
+                request,
+                from: from.to_string(),
+                origin: Some(origin.to_string()),
+                method: method.to_string(),
+                body,
+                ..Envelope::default()
+            },
+            plugin,
+        );
         self.finish(request)
     }
 
     /// The chain's events since the last delivery that this user may read, to the subscription. Whether any were sent.
     pub fn pump(&mut self) -> bool {
         self.timers();
-        let Some(subscription) = self.subscription else { return false };
+        let Some(subscription) = self.subscription else {
+            return false;
+        };
         let me = account(&self.user);
         let (mut events, mut mails) = (Vec::new(), Vec::new());
         {
             let chain = self.chain.lock().unwrap();
             for (readers, body) in &chain.events[self.sent_events..] {
                 if readers.as_ref().is_none_or(|readers| readers.contains(&me)) {
-                    let is_mail = event_wire::unpack_body(body).is_some_and(|(_, index, _)| index == events::index::MAIL);
+                    let is_mail = event_wire::unpack_body(body)
+                        .is_some_and(|(_, index, _)| index == events::index::MAIL);
                     if is_mail && mails.len() < self.delay_mails {
                         mails.push(body.clone());
                     } else {
@@ -563,7 +740,16 @@ impl Host {
         if events.is_empty() {
             return false;
         }
-        broker::reply(plugin, subscription, NEXT, psio::to_pssz(&Update { block: 2, answer: None, events }));
+        broker::reply(
+            plugin,
+            subscription,
+            NEXT,
+            psio::to_pssz(&Update {
+                block: 2,
+                answer: None,
+                events,
+            }),
+        );
         self.serve(None);
         true
     }
@@ -586,7 +772,12 @@ impl Host {
     /// The timers that are due ring: no page asked for what they do.
     fn timers(&mut self) {
         let now = psibase_client_plugin::now_ms();
-        let due: Vec<u64> = self.sleepers.iter().filter(|(at, _)| *at <= now).map(|(_, id)| *id).collect();
+        let due: Vec<u64> = self
+            .sleepers
+            .iter()
+            .filter(|(at, _)| *at <= now)
+            .map(|(_, id)| *id)
+            .collect();
         if due.is_empty() {
             return;
         }
@@ -636,7 +827,11 @@ impl Peer {
                 host.store
             })
             .unwrap();
-        Peer { user: user.to_string(), jobs, thread: Some(thread) }
+        Peer {
+            user: user.to_string(),
+            jobs,
+            thread: Some(thread),
+        }
     }
 
     /// Runs `job` on the device's thread, with its host.
@@ -647,7 +842,9 @@ impl Peer {
                 let _ = done.send(job(host));
             }))
             .expect("the device is running");
-        result.recv().unwrap_or_else(|_| panic!("{}'s device panicked", self.user))
+        result
+            .recv()
+            .unwrap_or_else(|_| panic!("{}'s device panicked", self.user))
     }
 
     /// The device is switched off: what its host kept on it.
@@ -663,7 +860,10 @@ impl Peer {
         A: psio::pssz::PsszPack<psio::Pssz> + Send + 'static,
         R: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz> + Send + 'static,
     {
-        self.on(move |host| host.raw(method, psio::to_pssz(&arguments)).map(|body| psio::from_pssz::<R>(&body).unwrap_or_else(|e| panic!("{method}: {e}"))))
+        self.on(move |host| {
+            host.raw(method, psio::to_pssz(&arguments))
+                .map(|body| psio::from_pssz::<R>(&body).unwrap_or_else(|e| panic!("{method}: {e}")))
+        })
     }
 
     pub fn call<A, R>(&self, method: &'static str, arguments: A) -> R
@@ -671,7 +871,8 @@ impl Peer {
         A: psio::pssz::PsszPack<psio::Pssz> + Send + 'static,
         R: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz> + Send + 'static,
     {
-        self.try_call(method, arguments).unwrap_or_else(|error| panic!("{}: {method}: {error}", self.user))
+        self.try_call(method, arguments)
+            .unwrap_or_else(|error| panic!("{}: {method}: {error}", self.user))
     }
 
     /// A call of the page that answers nothing.
@@ -685,7 +886,8 @@ impl Peer {
     where
         A: psio::pssz::PsszPack<psio::Pssz> + Send + 'static,
     {
-        self.try_done(method, arguments).unwrap_or_else(|error| panic!("{}: {method}: {error}", self.user))
+        self.try_done(method, arguments)
+            .unwrap_or_else(|error| panic!("{}: {method}: {error}", self.user))
     }
 
     pub fn status(&self) -> Status {
@@ -701,17 +903,40 @@ impl Peer {
         self.call("open_dm", (with.to_string(),))
     }
     pub fn try_send(&self, conv: &str, text: &str) -> Result<String, String> {
-        self.try_call("send_text", (conv.to_string(), text.to_string(), None::<String>, Vec::<OutAttachment>::new()))
+        self.try_call(
+            "send_text",
+            (
+                conv.to_string(),
+                text.to_string(),
+                None::<String>,
+                Vec::<OutAttachment>::new(),
+            ),
+        )
     }
     pub fn send(&self, conv: &str, text: &str) -> String {
-        self.try_send(conv, text).unwrap_or_else(|error| panic!("{}: send_text: {error}", self.user))
+        self.try_send(conv, text)
+            .unwrap_or_else(|error| panic!("{}: send_text: {error}", self.user))
     }
-    pub fn send_with(&self, conv: &str, text: &str, reply_to: Option<String>, attachments: Vec<OutAttachment>) -> String {
-        self.call("send_text", (conv.to_string(), text.to_string(), reply_to, attachments))
+    pub fn send_with(
+        &self,
+        conv: &str,
+        text: &str,
+        reply_to: Option<String>,
+        attachments: Vec<OutAttachment>,
+    ) -> String {
+        self.call(
+            "send_text",
+            (conv.to_string(), text.to_string(), reply_to, attachments),
+        )
     }
     /// `send_text` up to its transaction, which the host holds: the call's number.
     pub fn send_held(&self, conv: &str, text: &str) -> u64 {
-        let body = psio::to_pssz(&(conv.to_string(), text.to_string(), None::<String>, Vec::<OutAttachment>::new()));
+        let body = psio::to_pssz(&(
+            conv.to_string(),
+            text.to_string(),
+            None::<String>,
+            Vec::<OutAttachment>::new(),
+        ));
         self.on(move |host| {
             host.park = true;
             let request = host.begin("send_text", body);
@@ -721,10 +946,16 @@ impl Peer {
     }
     /// The held transaction is signed; what the call answers.
     pub fn release(&self, request: u64) -> Result<String, String> {
-        self.on(move |host| host.release(request).map(|body| psio::from_pssz::<String>(&body).unwrap()))
+        self.on(move |host| {
+            host.release(request)
+                .map(|body| psio::from_pssz::<String>(&body).unwrap())
+        })
     }
     pub fn react(&self, conv: &str, target: &str, emoji: &str, on: bool) {
-        self.done("react", (conv.to_string(), target.to_string(), emoji.to_string(), on))
+        self.done(
+            "react",
+            (conv.to_string(), target.to_string(), emoji.to_string(), on),
+        )
     }
     pub fn heard(&self, event: &'static str) -> usize {
         self.on(move |host| host.heard(event))
@@ -753,7 +984,11 @@ impl Peer {
         self.done("mark_read", (conv.to_string(),))
     }
     pub fn convs(&self) -> Vec<ConvLine> {
-        self.call::<_, Connection<ConvLine>>("conversations", (Page::first(100),)).edges.into_iter().map(|edge| edge.node).collect()
+        self.call::<_, Connection<ConvLine>>("conversations", (Page::first(100),))
+            .edges
+            .into_iter()
+            .map(|edge| edge.node)
+            .collect()
     }
     pub fn conv(&self, conv: &str) -> Option<ConvLine> {
         self.convs().into_iter().find(|line| line.conv == conv)
@@ -762,14 +997,25 @@ impl Peer {
         self.call("conversation", (conv.to_string(),))
     }
     pub fn lines(&self, conv: &str) -> Vec<MessageLine> {
-        self.call::<_, Connection<MessageLine>>("messages", (conv.to_string(), Page::last(100))).edges.into_iter().map(|edge| edge.node).collect()
+        self.call::<_, Connection<MessageLine>>("messages", (conv.to_string(), Page::last(100)))
+            .edges
+            .into_iter()
+            .map(|edge| edge.node)
+            .collect()
     }
     /// The texts of a conversation's text lines, oldest first.
     pub fn texts(&self, conv: &str) -> Vec<String> {
-        self.lines(conv).into_iter().filter(|line| line.kind == "text").map(|line| line.text).collect()
+        self.lines(conv)
+            .into_iter()
+            .filter(|line| line.kind == "text")
+            .map(|line| line.text)
+            .collect()
     }
     pub fn line(&self, conv: &str, id: &str) -> MessageLine {
-        self.lines(conv).into_iter().find(|line| line.id == id).unwrap_or_else(|| panic!("{} has no line {id}", self.user))
+        self.lines(conv)
+            .into_iter()
+            .find(|line| line.id == id)
+            .unwrap_or_else(|| panic!("{} has no line {id}", self.user))
     }
     /// How many transactions of this device's account the chain applied.
     pub fn transactions(&self) -> usize {
@@ -792,7 +1038,9 @@ pub struct World {
 
 impl World {
     pub fn new() -> World {
-        World { chain: Arc::new(Mutex::new(Chain::default())) }
+        World {
+            chain: Arc::new(Mutex::new(Chain::default())),
+        }
     }
 
     /// An account of the network that never opened Chat: it exists, and has no chat key.

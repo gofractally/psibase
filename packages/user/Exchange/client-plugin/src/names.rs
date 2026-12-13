@@ -32,14 +32,18 @@ thread_local! {
 
 /// The wallet's label of `id`, where it was learned.
 pub fn known(id: u32) -> Option<String> {
-    NAMES.with(|n| n.borrow().get(&id).cloned().flatten()).map(|(label, _)| label)
+    NAMES
+        .with(|n| n.borrow().get(&id).cloned().flatten())
+        .map(|(label, _)| label)
 }
 
 /// What the wallet says stands beside the label of `id` on request: the
 /// issuer's name of the token where the label is a symbol. Empty where
 /// the wallet gives none, or was not asked.
 pub fn note(id: u32) -> String {
-    NAMES.with(|n| n.borrow().get(&id).cloned().flatten()).map_or(String::new(), |(_, note)| note)
+    NAMES
+        .with(|n| n.borrow().get(&id).cloned().flatten())
+        .map_or(String::new(), |(_, note)| note)
 }
 
 /// The numbers of the tokens a read's answer carries: every object that
@@ -48,7 +52,10 @@ pub fn tokens_in(data: &Value) -> Vec<u32> {
     fn walk(v: &Value, found: &mut Vec<u32>) {
         match v {
             Value::Object(o) => {
-                if o.contains_key("precision") && o.contains_key("symbol") && o.contains_key("issuer") {
+                if o.contains_key("precision")
+                    && o.contains_key("symbol")
+                    && o.contains_key("issuer")
+                {
                     let id = crate::query::n64(&o.get("id").cloned().unwrap_or(Value::Null)) as u32;
                     if id > 0 && !found.contains(&id) {
                         found.push(id);

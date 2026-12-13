@@ -10,7 +10,17 @@
 pub mod tables {
     /// The folder the pages are served from: one row.
     #[table(name = "DocRootTable", index = 0)]
-    #[derive(Debug, Default, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Default,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct DocRoot {
         pub folder: String,
     }
@@ -36,11 +46,23 @@ pub mod service {
 
     #[action]
     #[allow(unused_variables)]
-    fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
+    fn serveSys(
+        request: HttpRequest,
+        socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
         if request.path() == "/api" {
-            return Some(HttpReply { status: 200, contentType: "text/plain".into(), body: b"the app's own answer".to_vec().into(), headers: Vec::new() });
+            return Some(HttpReply {
+                status: 200,
+                contentType: "text/plain".into(),
+                body: b"the app's own answer".to_vec().into(),
+                headers: Vec::new(),
+            });
         }
-        let folder = DocRootTable::read().get_index_pk().get(&()).map_or("site".to_string(), |row| row.folder);
+        let folder = DocRootTable::read()
+            .get_index_pk()
+            .get(&())
+            .map_or("site".to_string(), |row| row.folder);
         serve_site(&request, &folder)
     }
 }

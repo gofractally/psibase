@@ -21,10 +21,14 @@ pub mod rand;
 pub mod store;
 
 use api::ApiHandler;
-use chat_core::wire::{self, Account, Attachment, Body, Create, Members, Name, PictureRef, React, Text, What};
+use chat_core::wire::{
+    self, Account, Attachment, Body, Create, Members, Name, PictureRef, React, Text, What,
+};
 use chat_core::{conv as ids, Id};
 use engine::{account, changed, hex, id_of, identity, lock, name, state_key, with};
-use psibase_client_plugin::{self as pcp, envelope, host, kind, Connection, Edge, Error, Page, PageInfo, Remote, Result};
+use psibase_client_plugin::{
+    self as pcp, envelope, host, kind, Connection, Edge, Error, Page, PageInfo, Remote, Result,
+};
 use std::collections::BTreeMap;
 use store::{code, ConvRow, Msg, CHUNK};
 
@@ -58,7 +62,11 @@ fn contacts() -> contacts_client_api::api::Proxy<Remote> {
 /// Whether names are looked up in Contacts as the user types. No question is raised.
 async fn lookup_allowed() -> bool {
     if LOOKUP.get() == Lookup::Unknown {
-        LOOKUP.set(if contacts().resolve_allowed().await.unwrap_or(false) { Lookup::Allowed } else { Lookup::No });
+        LOOKUP.set(if contacts().resolve_allowed().await.unwrap_or(false) {
+            Lookup::Allowed
+        } else {
+            Lookup::No
+        });
     }
     LOOKUP.get() == Lookup::Allowed
 }
@@ -70,17 +78,27 @@ async fn lookup_allowed() -> bool {
 /// permission was taken back meanwhile) is nothing found.
 async fn in_contacts(filter: &str, ask: bool) -> Result<Option<String>> {
     if ask {
-        let resolved = contacts_client_api::api::Proxy(Remote::new(contacts_client_api::SERVICE).timeout(0)).resolve(filter.to_string()).await;
-        LOOKUP.set(if resolved.is_ok() { Lookup::Allowed } else { Lookup::No });
+        let resolved =
+            contacts_client_api::api::Proxy(Remote::new(contacts_client_api::SERVICE).timeout(0))
+                .resolve(filter.to_string())
+                .await;
+        LOOKUP.set(if resolved.is_ok() {
+            Lookup::Allowed
+        } else {
+            Lookup::No
+        });
         return resolved;
     }
     if !lookup_allowed().await {
         return Ok(None);
     }
-    Ok(contacts().resolve(filter.to_string()).await.unwrap_or_else(|_| {
-        LOOKUP.set(Lookup::No);
-        None
-    }))
+    Ok(contacts()
+        .resolve(filter.to_string())
+        .await
+        .unwrap_or_else(|_| {
+            LOOKUP.set(Lookup::No);
+            None
+        }))
 }
 
 struct Chat;
@@ -109,13 +127,21 @@ async fn status_now() -> Result<api::Status> {
         published: core.published(),
         mismatch: core.mismatch(),
         key_version: core.chain_row.as_ref().map_or(0, |row| row.0),
-        device: if core.identity.is_some() { hex(&core.device) } else { String::new() },
+        device: if core.identity.is_some() {
+            hex(&core.device)
+        } else {
+            String::new()
+        },
         introducer: direct::introducer().to_string(),
         pending: core.pending(),
     });
     if !status.unlocked && !user.is_empty() {
         // The device's id is kept from the first unlock on.
-        status.device = pcp::Table::<store::Device>::new().get(&user).await?.map(|row| hex(&row.id)).unwrap_or_default();
+        status.device = pcp::Table::<store::Device>::new()
+            .get(&user)
+            .await?
+            .map(|row| hex(&row.id))
+            .unwrap_or_default();
     }
     Ok(status)
 }
@@ -153,9 +179,29 @@ fn message_line(msg: Msg, at_ms: u64, me: Account, request: bool) -> api::Messag
         text: msg.text,
         reply_to: msg.reply_to.map(|id| hex(&id)),
         reply_preview: msg.reply_preview,
-        reactions: msg.reactions.into_iter().map(|r| api::Reaction { emoji: r.emoji, by: r.by.into_iter().map(name).collect() }).collect(),
+        reactions: msg
+            .reactions
+            .into_iter()
+            .map(|r| api::Reaction {
+                emoji: r.emoji,
+                by: r.by.into_iter().map(name).collect(),
+            })
+            .collect(),
         // Nothing of a request's attachments is shown before it is accepted.
-        attachments: if request { Vec::new() } else { msg.attachments.into_iter().enumerate().map(|(index, a)| api::AttachmentLine { index: index as u32, name: a.name, mime: a.mime, size: a.size }).collect() },
+        attachments: if request {
+            Vec::new()
+        } else {
+            msg.attachments
+                .into_iter()
+                .enumerate()
+                .map(|(index, a)| api::AttachmentLine {
+                    index: index as u32,
+                    name: a.name,
+                    mime: a.mime,
+                    size: a.size,
+                })
+                .collect()
+        },
         state: state_word(msg.state).to_string(),
         note: msg.note,
     }
@@ -184,7 +230,9 @@ fn conv_line(core: &engine::Core, row: &ConvRow) -> api::ConvLine {
         request: row.request,
         safety_changed: row.safety,
         online: !row.group && row.peer != core.me && direct::online(row.peer),
-        waiting: core.outbox.values().any(|out| out.conv == row.id && (out.state == code::WAITING || out.state == code::HELD)),
+        waiting: core.outbox.values().any(|out| {
+            out.conv == row.id && (out.state == code::WAITING || out.state == code::HELD)
+        }),
         picture: picture_of(core, row),
     }
 }
@@ -201,10 +249,16 @@ fn picture_of(core: &engine::Core, row: &ConvRow) -> Option<String> {
 /// What a view may give as a group's picture: small, and a picture.
 fn picture_ref(picture: &api::OutPicture) -> Result<PictureRef> {
     if picture.bytes.is_empty() || picture.bytes.len() > wire::MAX_PICTURE_BYTES {
-        return Err(Error::new(format!("a group's picture is 1 to {} bytes: the view makes it small before it is set", wire::MAX_PICTURE_BYTES)));
+        return Err(Error::new(format!(
+            "a group's picture is 1 to {} bytes: the view makes it small before it is set",
+            wire::MAX_PICTURE_BYTES
+        )));
     }
     if !wire::PICTURE_MIMES.contains(&picture.mime.as_str()) {
-        return Err(Error::new(format!("a group's picture is one of {}", wire::PICTURE_MIMES.join(", "))));
+        return Err(Error::new(format!(
+            "a group's picture is one of {}",
+            wire::PICTURE_MIMES.join(", ")
+        )));
     }
     Ok(PictureRef::of(&picture.bytes, &picture.mime))
 }
@@ -213,7 +267,16 @@ fn picture_ref(picture: &api::OutPicture) -> Result<PictureRef> {
 fn page_of<T>(all: Vec<(String, T)>, page: &Page) -> Result<Connection<T>> {
     let (size, forward) = page.size()?;
     let total = all.len();
-    let at = |cursor: &Option<String>| cursor.as_ref().map(|cursor| all.iter().position(|(c, _)| c == cursor).ok_or_else(|| Error::new("not a cursor of this list"))).transpose();
+    let at = |cursor: &Option<String>| {
+        cursor
+            .as_ref()
+            .map(|cursor| {
+                all.iter()
+                    .position(|(c, _)| c == cursor)
+                    .ok_or_else(|| Error::new("not a cursor of this list"))
+            })
+            .transpose()
+    };
     let (start, end) = if forward {
         let start = at(&page.after)?.map_or(0, |at| at + 1);
         (start, (start + size).min(total))
@@ -221,19 +284,36 @@ fn page_of<T>(all: Vec<(String, T)>, page: &Page) -> Result<Connection<T>> {
         let end = at(&page.before)?.unwrap_or(total);
         (end.saturating_sub(size), end)
     };
-    let edges: Vec<Edge<T>> = all.into_iter().skip(start).take(end - start).map(|(cursor, node)| Edge { node, cursor }).collect();
+    let edges: Vec<Edge<T>> = all
+        .into_iter()
+        .skip(start)
+        .take(end - start)
+        .map(|(cursor, node)| Edge { node, cursor })
+        .collect();
     let page_info = PageInfo {
         has_next_page: end < total,
         has_previous_page: start > 0,
-        start_cursor: edges.first().map(|edge| edge.cursor.clone()).unwrap_or_default(),
-        end_cursor: edges.last().map(|edge| edge.cursor.clone()).unwrap_or_default(),
+        start_cursor: edges
+            .first()
+            .map(|edge| edge.cursor.clone())
+            .unwrap_or_default(),
+        end_cursor: edges
+            .last()
+            .map(|edge| edge.cursor.clone())
+            .unwrap_or_default(),
     };
-    Ok(Connection { edges, page_info, block: 0 })
+    Ok(Connection {
+        edges,
+        page_info,
+        block: 0,
+    })
 }
 
 fn conv_row(conv: &str) -> Result<(Id, ConvRow)> {
     let id = id_of(conv)?;
-    with(|core| core.convs.get(&id).cloned()).map(|row| (id, row)).ok_or_else(|| Error::new("no such conversation"))
+    with(|core| core.convs.get(&id).cloned())
+        .map(|row| (id, row))
+        .ok_or_else(|| Error::new("no such conversation"))
 }
 
 /// A conversation something can be sent to: who it goes to, the user
@@ -246,10 +326,23 @@ fn recipients(id: &Id, row: &ConvRow) -> Result<Vec<Account>> {
     }
     with(|core| {
         if !row.group {
-            return Ok(if row.peer == core.me { Vec::new() } else { vec![row.peer] });
+            return Ok(if row.peer == core.me {
+                Vec::new()
+            } else {
+                vec![row.peer]
+            });
         }
-        let group = core.groups.get(id).filter(|group| group.is_member(core.me)).ok_or_else(|| Error::new("you are not a member of this group any more"))?;
-        Ok(group.members().iter().copied().filter(|account| *account != core.me).collect())
+        let group = core
+            .groups
+            .get(id)
+            .filter(|group| group.is_member(core.me))
+            .ok_or_else(|| Error::new("you are not a member of this group any more"))?;
+        Ok(group
+            .members()
+            .iter()
+            .copied()
+            .filter(|account| *account != core.me)
+            .collect())
     })
 }
 
@@ -280,7 +373,11 @@ async fn profiles(accounts: &[String], first: bool) -> BTreeMap<String, (String,
     let mut ask = Vec::new();
     let refused = with(|core| {
         for account in accounts {
-            match core.names.get(account).filter(|held| now.saturating_sub(held.2) < NAME_FRESH_MS) {
+            match core
+                .names
+                .get(account)
+                .filter(|held| now.saturating_sub(held.2) < NAME_FRESH_MS)
+            {
                 Some(held) => {
                     known.insert(account.clone(), (held.0.clone(), held.1.clone()));
                 }
@@ -293,11 +390,17 @@ async fn profiles(accounts: &[String], first: bool) -> BTreeMap<String, (String,
     if ask.is_empty() || refused || !(first || PROFILES_ANSWERED.get()) {
         return known;
     }
-    match profiles_client_api::api::Proxy(Remote::new(profiles_client_api::SERVICE)).profiles(ask).await {
+    match profiles_client_api::api::Proxy(Remote::new(profiles_client_api::SERVICE))
+        .profiles(ask)
+        .await
+    {
         Ok(read) => with(|core| {
             PROFILES_ANSWERED.set(true);
             for profile in read {
-                core.names.insert(profile.account.clone(), (profile.display_name.clone(), profile.avatar.clone(), now));
+                core.names.insert(
+                    profile.account.clone(),
+                    (profile.display_name.clone(), profile.avatar.clone(), now),
+                );
                 known.insert(profile.account, (profile.display_name, profile.avatar));
             }
         }),
@@ -312,10 +415,15 @@ async fn people_of(filter: String, ask: bool) -> Result<Vec<api::Person>> {
     identity()?;
     let filter = filter.trim().to_lowercase();
     if filter.chars().count() > api::MAX_FILTER {
-        return Err(Error::new(format!("at most {} characters", api::MAX_FILTER)));
+        return Err(Error::new(format!(
+            "at most {} characters",
+            api::MAX_FILTER
+        )));
     }
     // The user's own account ("Notes to self"), first.
-    let own = filter.is_empty() || user.contains(&filter) || api::NOTES_TITLE.to_lowercase().starts_with(&filter);
+    let own = filter.is_empty()
+        || user.contains(&filter)
+        || api::NOTES_TITLE.to_lowercase().starts_with(&filter);
     // The accounts of the user's own conversations (never of a request): (account, the nickname it was found by).
     let mut found: Vec<(String, String)> = with(|core| {
         let mut all: Vec<Account> = Vec::new();
@@ -327,7 +435,12 @@ async fn people_of(filter: String, ask: bool) -> Result<Vec<api::Person>> {
         }
         all.sort_unstable();
         all.dedup();
-        all.into_iter().filter(|account| *account != core.me).map(name).filter(|name| name.contains(&filter)).map(|name| (name, String::new())).collect()
+        all.into_iter()
+            .filter(|account| *account != core.me)
+            .map(name)
+            .filter(|name| name.contains(&filter))
+            .map(|name| (name, String::new()))
+            .collect()
     });
     found.truncate(api::MAX_PEOPLE - 3);
     // THE NAME THAT WAS TYPED, if it can be an account's: the chain says below what it is.
@@ -339,17 +452,26 @@ async fn people_of(filter: String, ask: bool) -> Result<Vec<api::Person>> {
         // one of the user's nicknames): only where Chat is allowed to ask
         // already, or the user pressed for it (`in_contacts`). Typing
         // never raises Contacts' question.
-        let resolved = in_contacts(&filter, ask).await?.filter(|candidate| *candidate != user && account(candidate).is_ok());
+        let resolved = in_contacts(&filter, ask)
+            .await?
+            .filter(|candidate| *candidate != user && account(candidate).is_ok());
         if let Some(candidate) = resolved {
             stands_for = true;
-            let nickname = if candidate != filter { filter.clone() } else { String::new() };
+            let nickname = if candidate != filter {
+                filter.clone()
+            } else {
+                String::new()
+            };
             match found.iter_mut().find(|held| held.0 == candidate) {
                 Some(held) if held.1.is_empty() => held.1 = nickname,
                 Some(_) => {}
                 None => found.push((candidate, nickname)),
             }
         }
-        if let Some(typed) = typed.as_ref().filter(|typed| !found.iter().any(|held| held.0 == **typed)) {
+        if let Some(typed) = typed
+            .as_ref()
+            .filter(|typed| !found.iter().any(|held| held.0 == **typed))
+        {
             found.push((typed.clone(), String::new()));
         }
     }
@@ -358,7 +480,10 @@ async fn people_of(filter: String, ask: bool) -> Result<Vec<api::Person>> {
     // that was typed is answered as "no such account" (and not where it is
     // a nickname of the user's contacts); anything else that is none is
     // left out.
-    let numbers: Vec<Account> = found.iter().filter_map(|held| account(&held.0).ok()).collect();
+    let numbers: Vec<Account> = found
+        .iter()
+        .filter_map(|held| account(&held.0).ok())
+        .collect();
     let known = engine::chain_accounts(&numbers).await?;
     let mut listed: Vec<(String, String, &'static str, bool)> = Vec::new();
     if own {
@@ -368,19 +493,36 @@ async fn people_of(filter: String, ask: bool) -> Result<Vec<api::Person>> {
         let state = match (known.keys.is_some(), known.exists) {
             (true, _) => api::person::READY,
             (false, true) => api::person::NO_KEY,
-            (false, false) if Some(&candidate) == typed.as_ref() && !stands_for => api::person::NO_ACCOUNT,
+            (false, false) if Some(&candidate) == typed.as_ref() && !stands_for => {
+                api::person::NO_ACCOUNT
+            }
             (false, false) => continue,
         };
         listed.push((candidate, nickname, state, false));
     }
-    let names: Vec<String> = listed.iter().filter(|held| held.2 != api::person::NO_ACCOUNT).map(|held| held.0.clone()).collect();
+    let names: Vec<String> = listed
+        .iter()
+        .filter(|held| held.2 != api::person::NO_ACCOUNT)
+        .map(|held| held.0.clone())
+        .collect();
     // (Profiles' question is raised for the people the account talks to, never for its own line alone.)
-    let said = profiles(&names, filter.is_empty() && listed.iter().any(|held| !held.3)).await;
+    let said = profiles(
+        &names,
+        filter.is_empty() && listed.iter().any(|held| !held.3),
+    )
+    .await;
     Ok(listed
         .into_iter()
         .map(|(account, nickname, state, me)| {
             let (name, avatar) = said.get(&account).cloned().unwrap_or_default();
-            api::Person { account, nickname, name, avatar, state: state.to_string(), me }
+            api::Person {
+                account,
+                nickname,
+                name,
+                avatar,
+                state: state.to_string(),
+                me,
+            }
         })
         .collect())
 }
@@ -411,16 +553,28 @@ impl ApiHandler for Chat {
         if !pcp::card::for_this_caller() {
             return Err(Error::new("a card is for the landing page"));
         }
-        let mut card = pcp::card::Card { title: "Chat".to_string(), ..Default::default() };
+        let mut card = pcp::card::Card {
+            title: "Chat".to_string(),
+            ..Default::default()
+        };
         if host::user().is_empty() {
             card.lines.push("Sign in to send messages".to_string());
             return Ok(card);
         }
         let (unlocked, unread, requests) = with(|core| {
-            (core.identity.is_some(), core.convs.values().filter(|row| !row.request).map(|row| row.unread).sum::<u32>(), core.convs.values().filter(|row| row.request).count())
+            (
+                core.identity.is_some(),
+                core.convs
+                    .values()
+                    .filter(|row| !row.request)
+                    .map(|row| row.unread)
+                    .sum::<u32>(),
+                core.convs.values().filter(|row| row.request).count(),
+            )
         });
         if !unlocked {
-            card.lines.push("Open Chat to read your messages".to_string());
+            card.lines
+                .push("Open Chat to read your messages".to_string());
             return Ok(card);
         }
         card.lines.push(match unread {
@@ -445,12 +599,16 @@ impl ApiHandler for Chat {
 
     async fn make_seed_needed(&self) -> Result<bool> {
         let user = me()?;
-        Ok(engine::chain_keys(&[account(&user)?]).await?.remove(0).is_none())
+        Ok(engine::chain_keys(&[account(&user)?])
+            .await?
+            .remove(0)
+            .is_none())
     }
 
     async fn unlock(&self, seed: Vec<u8>) -> Result<api::Status> {
         me()?;
-        let seed = <[u8; api::SEED_LEN]>::try_from(seed).map_err(|_| Error::new("a chat seed is 32 bytes"))?;
+        let seed = <[u8; api::SEED_LEN]>::try_from(seed)
+            .map_err(|_| Error::new("a chat seed is 32 bytes"))?;
         engine::unlock(seed).await?;
         // The inbox is read behind this answer; what it owes the chain waits for `sync`.
         pcp::spawn(engine::catch_up());
@@ -473,7 +631,10 @@ impl ApiHandler for Chat {
             let expect = with(|core| core.chain_row.as_ref().map_or(0, |row| row.0));
             let keys = identity.public();
             let mut transaction = host::transaction();
-            transaction.add("setKeys", carrier::set_keys_args(expect, &keys.enc, &keys.sign));
+            transaction.add(
+                "setKeys",
+                carrier::set_keys_args(expect, &keys.enc, &keys.sign),
+            );
             transaction.submit().await?;
             with(|core| core.transactions += 1);
             let _guard = lock().await;
@@ -488,16 +649,23 @@ impl ApiHandler for Chat {
 
     async fn settings_read(&self) -> Result<Option<Vec<u8>>> {
         me()?;
-        ipfs_client_api::apps::api::Proxy(Remote::new(ipfs_client_api::SERVICE)).app_read(api::SEED_FILE.to_string()).await
+        ipfs_client_api::apps::api::Proxy(Remote::new(ipfs_client_api::SERVICE))
+            .app_read(api::SEED_FILE.to_string())
+            .await
     }
 
     async fn settings_write(&self, bytes: Vec<u8>) -> Result<()> {
         me()?;
         if bytes.is_empty() || bytes.len() > api::MAX_SEED_FILE {
-            return Err(Error::new(format!("the sealed seed is at most {} bytes", api::MAX_SEED_FILE)));
+            return Err(Error::new(format!(
+                "the sealed seed is at most {} bytes",
+                api::MAX_SEED_FILE
+            )));
         }
         // (Files asks the user, once, whether Chat may keep files for the account: no time of the plugin's.)
-        ipfs_client_api::apps::api::Proxy(Remote::new(ipfs_client_api::SERVICE).timeout(0)).app_write(api::SEED_FILE.to_string(), bytes).await
+        ipfs_client_api::apps::api::Proxy(Remote::new(ipfs_client_api::SERVICE).timeout(0))
+            .app_write(api::SEED_FILE.to_string(), bytes)
+            .await
     }
 
     async fn sync(&self) -> Result<u32> {
@@ -513,7 +681,9 @@ impl ApiHandler for Chat {
         let all = with(|core| {
             let mut rows: Vec<&ConvRow> = core.convs.values().collect();
             rows.sort_by(|a, b| b.last_at_ms.cmp(&a.last_at_ms).then(a.id.cmp(&b.id)));
-            rows.into_iter().map(|row| (hex(&row.id), conv_line(core, row))).collect::<Vec<_>>()
+            rows.into_iter()
+                .map(|row| (hex(&row.id), conv_line(core, row)))
+                .collect::<Vec<_>>()
         });
         page_of(all, &page)
     }
@@ -525,14 +695,20 @@ impl ApiHandler for Chat {
         // THE CONVERSATION IS OPENED: what waits in it for the other account's first chat key is looked at again.
         if engine::holds(&id) {
             if let Err(error) = engine::recheck_held().await {
-                pcp::log(&format!("chat: what is held was not looked at again: {error}"));
+                pcp::log(&format!(
+                    "chat: what is held was not looked at again: {error}"
+                ));
             }
         }
         let picture = with(|core| picture_of(core, &row));
         let user = with(|core| core.me);
         // THE CONVERSATION IS OPENED: a direct channel to the people in it is wanted (through the dock's
         // introducer only: opening a conversation never costs a transaction).
-        let others = if row.request { Vec::new() } else { recipients(&id, &row).unwrap_or_default() };
+        let others = if row.request {
+            Vec::new()
+        } else {
+            recipients(&id, &row).unwrap_or_default()
+        };
         if let Err(error) = direct::want(&others, false).await {
             pcp::log(&format!("chat: no introduction was sent: {error}"));
         }
@@ -540,11 +716,24 @@ impl ApiHandler for Chat {
         let (members, admin, draft, title) = with(|core| {
             let group = core.groups.get(&id).filter(|_| row.group);
             let members: Vec<String> = match group {
-                Some(group) => group.members().iter().map(|account| name(*account)).collect(),
+                Some(group) => group
+                    .members()
+                    .iter()
+                    .map(|account| name(*account))
+                    .collect(),
                 None => vec![name(row.peer)],
             };
-            let draft = core.state.as_ref().and_then(|state| state.get(&state_key("draft", &id))).map(|text| String::from_utf8_lossy(text).into_owned());
-            (members, group.and_then(|group| group.admin()).map(name), draft.unwrap_or_default(), title_of(core.me, &row))
+            let draft = core
+                .state
+                .as_ref()
+                .and_then(|state| state.get(&state_key("draft", &id)))
+                .map(|text| String::from_utf8_lossy(text).into_owned());
+            (
+                members,
+                group.and_then(|group| group.admin()).map(name),
+                draft.unwrap_or_default(),
+                title_of(core.me, &row),
+            )
         });
         // (Opening a conversation raises no question of Profiles: the members have their names once it answered the list's read.)
         let said = profiles(&members, false).await;
@@ -557,8 +746,15 @@ impl ApiHandler for Chat {
                 .into_iter()
                 .map(|account| {
                     let (name, avatar) = said.get(&account).cloned().unwrap_or_default();
-                    let online = engine::account(&account).is_ok_and(|number| number != user && direct::online(number));
-                    api::Member { account, name, nickname: String::new(), avatar, online }
+                    let online = engine::account(&account)
+                        .is_ok_and(|number| number != user && direct::online(number));
+                    api::Member {
+                        account,
+                        name,
+                        nickname: String::new(),
+                        avatar,
+                        online,
+                    }
                 })
                 .collect(),
             request: row.request,
@@ -577,7 +773,18 @@ impl ApiHandler for Chat {
         let (size, forward) = page.size()?;
         let (size, total) = (size as u32, row.count);
         // A cursor is a message's number in the conversation.
-        let at = |cursor: &Option<String>| cursor.as_ref().map(|cursor| cursor.parse::<u32>().ok().filter(|seq| *seq < total).ok_or_else(|| Error::new("not a cursor of this list"))).transpose();
+        let at = |cursor: &Option<String>| {
+            cursor
+                .as_ref()
+                .map(|cursor| {
+                    cursor
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|seq| *seq < total)
+                        .ok_or_else(|| Error::new("not a cursor of this list"))
+                })
+                .transpose()
+        };
         let (start, end) = if forward {
             let start = at(&page.after)?.map_or(0, |seq| seq + 1);
             (start, start.saturating_add(size).min(total))
@@ -590,20 +797,43 @@ impl ApiHandler for Chat {
         let mut chunk = (u32::MAX, store::ChunkRow::default());
         for seq in start..end {
             if chunk.0 != seq / CHUNK {
-                chunk = (seq / CHUNK, engine::read_chunk(&identity, &id, seq / CHUNK).await?);
+                chunk = (
+                    seq / CHUNK,
+                    engine::read_chunk(&identity, &id, seq / CHUNK).await?,
+                );
             }
             // (What was deleted for me keeps its number and is not a line.)
-            if let Some(msg) = chunk.1.messages.get((seq % CHUNK) as usize).filter(|msg| !msg.deleted) {
-                edges.push(Edge { node: message_line(msg.clone(), engine::time_of(&id, msg), user, row.request), cursor: seq.to_string() });
+            if let Some(msg) = chunk
+                .1
+                .messages
+                .get((seq % CHUNK) as usize)
+                .filter(|msg| !msg.deleted)
+            {
+                edges.push(Edge {
+                    node: message_line(msg.clone(), engine::time_of(&id, msg), user, row.request),
+                    cursor: seq.to_string(),
+                });
             }
         }
         let page_info = PageInfo {
             has_next_page: end < total,
             has_previous_page: start > 0,
-            start_cursor: if start < end { start.to_string() } else { String::new() },
-            end_cursor: if start < end { (end - 1).to_string() } else { String::new() },
+            start_cursor: if start < end {
+                start.to_string()
+            } else {
+                String::new()
+            },
+            end_cursor: if start < end {
+                (end - 1).to_string()
+            } else {
+                String::new()
+            },
         };
-        Ok(Connection { edges, page_info, block: 0 })
+        Ok(Connection {
+            edges,
+            page_info,
+            block: 0,
+        })
     }
 
     async fn attachment(&self, conv: String, id: String, index: u32) -> Result<Vec<u8>> {
@@ -614,26 +844,48 @@ impl ApiHandler for Chat {
             return Err(Error::new("accept the request to open what it carries"));
         }
         let id = id_of(&id)?;
-        store::get::<store::Attach>(&identity, &store::key_attach(&conv, &id, index)).await?.ok_or_else(|| Error::new("no such attachment"))
+        store::get::<store::Attach>(&identity, &store::key_attach(&conv, &id, index))
+            .await?
+            .ok_or_else(|| Error::new("no such attachment"))
     }
 
     // ---- writing ----
 
-    async fn send_text(&self, conv: String, text: String, reply_to: Option<String>, attachments: Vec<api::OutAttachment>) -> Result<String> {
+    async fn send_text(
+        &self,
+        conv: String,
+        text: String,
+        reply_to: Option<String>,
+        attachments: Vec<api::OutAttachment>,
+    ) -> Result<String> {
         me()?;
         let identity = identity()?;
         if text.len() > wire::MAX_TEXT {
-            return Err(Error::new(format!("a message is at most {} bytes", wire::MAX_TEXT)));
+            return Err(Error::new(format!(
+                "a message is at most {} bytes",
+                wire::MAX_TEXT
+            )));
         }
         if text.is_empty() && attachments.is_empty() {
             return Err(Error::new("nothing to send"));
         }
         if attachments.len() > wire::MAX_ATTACHMENTS {
-            return Err(Error::new(format!("a message carries at most {} attachments", wire::MAX_ATTACHMENTS)));
+            return Err(Error::new(format!(
+                "a message carries at most {} attachments",
+                wire::MAX_ATTACHMENTS
+            )));
         }
         for attachment in &attachments {
-            if attachment.bytes.len() > wire::MAX_ATTACHMENT_BYTES || attachment.name.len() > wire::MAX_ATTACHMENT_NAME || attachment.mime.len() > wire::MAX_MIME {
-                return Err(Error::new(format!("an attachment is at most {} bytes, its name {} and its type {}", wire::MAX_ATTACHMENT_BYTES, wire::MAX_ATTACHMENT_NAME, wire::MAX_MIME)));
+            if attachment.bytes.len() > wire::MAX_ATTACHMENT_BYTES
+                || attachment.name.len() > wire::MAX_ATTACHMENT_NAME
+                || attachment.mime.len() > wire::MAX_MIME
+            {
+                return Err(Error::new(format!(
+                    "an attachment is at most {} bytes, its name {} and its type {}",
+                    wire::MAX_ATTACHMENT_BYTES,
+                    wire::MAX_ATTACHMENT_NAME,
+                    wire::MAX_MIME
+                )));
             }
         }
         let reply_to = reply_to.map(|id| id_of(&id)).transpose()?;
@@ -643,13 +895,32 @@ impl ApiHandler for Chat {
             let to = recipients(&conv, &row)?;
             let to_all = to.clone();
             let reply_preview = match &reply_to {
-                Some(target) => engine::find(&identity, &conv, target).await?.filter(|msg| !msg.deleted).map(|msg| engine::preview(&msg.text)),
+                Some(target) => engine::find(&identity, &conv, target)
+                    .await?
+                    .filter(|msg| !msg.deleted)
+                    .map(|msg| engine::preview(&msg.text)),
                 None => None,
             };
-            let body = Body::Text(Text { text: text.clone(), reply_to, attachments: attachments.iter().map(|a| Attachment { name: a.name.clone(), mime: a.mime.clone(), bytes: a.bytes.clone() }).collect() });
-            let (id, state, note, sent_ms) = engine::send_body(&identity, &conv, body, to.clone(), true).await?;
+            let body = Body::Text(Text {
+                text: text.clone(),
+                reply_to,
+                attachments: attachments
+                    .iter()
+                    .map(|a| Attachment {
+                        name: a.name.clone(),
+                        mime: a.mime.clone(),
+                        bytes: a.bytes.clone(),
+                    })
+                    .collect(),
+            });
+            let (id, state, note, sent_ms) =
+                engine::send_body(&identity, &conv, body, to.clone(), true).await?;
             // A note to oneself has no other reader: it is read. (In a group of the user alone it is `sent`.)
-            let state = if to.is_empty() && !row.group { code::READ } else { state };
+            let state = if to.is_empty() && !row.group {
+                code::READ
+            } else {
+                state
+            };
             let line = Msg {
                 id,
                 from: with(|core| core.me),
@@ -659,7 +930,14 @@ impl ApiHandler for Chat {
                 text,
                 reply_to,
                 reply_preview,
-                attachments: attachments.iter().map(|a| store::AttMeta { name: a.name.clone(), mime: a.mime.clone(), size: a.bytes.len() as u32 }).collect(),
+                attachments: attachments
+                    .iter()
+                    .map(|a| store::AttMeta {
+                        name: a.name.clone(),
+                        mime: a.mime.clone(),
+                        size: a.bytes.len() as u32,
+                    })
+                    .collect(),
                 state,
                 note,
                 to,
@@ -690,7 +968,10 @@ impl ApiHandler for Chat {
         me()?;
         let identity = identity()?;
         if emoji.is_empty() || emoji.len() > wire::MAX_EMOJI {
-            return Err(Error::new(format!("a reaction is 1 to {} bytes", wire::MAX_EMOJI)));
+            return Err(Error::new(format!(
+                "a reaction is 1 to {} bytes",
+                wire::MAX_EMOJI
+            )));
         }
         let target = id_of(&target)?;
         {
@@ -700,7 +981,18 @@ impl ApiHandler for Chat {
             if engine::loc(&identity, &conv, &target).await?.is_none() {
                 return Err(Error::new("no such message"));
             }
-            engine::send_body(&identity, &conv, Body::React(React { target, emoji: emoji.clone(), on }), to, false).await?;
+            engine::send_body(
+                &identity,
+                &conv,
+                Body::React(React {
+                    target,
+                    emoji: emoji.clone(),
+                    on,
+                }),
+                to,
+                false,
+            )
+            .await?;
             if engine::react_mine(&identity, &conv, &target, &emoji, on).await? {
                 changed(&conv);
             }
@@ -735,14 +1027,23 @@ impl ApiHandler for Chat {
             // The messages of others since the mark: their senders are owed a read receipt (the newest 256).
             let mut read: BTreeMap<Account, Vec<Id>> = BTreeMap::new();
             let mut seen: Vec<Id> = Vec::new();
-            let from = row.read.max(row.count.saturating_sub(wire::MAX_RECEIPT_IDS as u32));
+            let from = row
+                .read
+                .max(row.count.saturating_sub(wire::MAX_RECEIPT_IDS as u32));
             let mut chunk = (u32::MAX, store::ChunkRow::default());
             for seq in from..row.count {
                 if chunk.0 != seq / CHUNK {
-                    chunk = (seq / CHUNK, engine::read_chunk(&identity, &conv, seq / CHUNK).await?);
+                    chunk = (
+                        seq / CHUNK,
+                        engine::read_chunk(&identity, &conv, seq / CHUNK).await?,
+                    );
                 }
                 // (What was read already, here or on another device of mine, is not read again: its time holds.)
-                if let Some(msg) = chunk.1.messages.get((seq % CHUNK) as usize).filter(|msg| msg.from != user && !msg.deleted && (msg.kind == code::TEXT || msg.kind == code::MISSED)) {
+                if let Some(msg) = chunk.1.messages.get((seq % CHUNK) as usize).filter(|msg| {
+                    msg.from != user
+                        && !msg.deleted
+                        && (msg.kind == code::TEXT || msg.kind == code::MISSED)
+                }) {
                     if with(|core| core.flag(&engine::seen_key(&conv, &msg.id))) {
                         continue;
                     }
@@ -788,7 +1089,10 @@ impl ApiHandler for Chat {
         me()?;
         let identity = identity()?;
         if text.len() > wire::MAX_TEXT {
-            return Err(Error::new(format!("a message is at most {} bytes", wire::MAX_TEXT)));
+            return Err(Error::new(format!(
+                "a message is at most {} bytes",
+                wire::MAX_TEXT
+            )));
         }
         let _guard = lock().await;
         let (conv, _) = conv_row(&conv)?;
@@ -796,7 +1100,13 @@ impl ApiHandler for Chat {
         if text.is_empty() && !with(|core| core.flag(&key)) {
             return Ok(());
         }
-        engine::set_state(&identity, &key, (!text.is_empty()).then_some(text.as_bytes())).await.map(|_| ())
+        engine::set_state(
+            &identity,
+            &key,
+            (!text.is_empty()).then_some(text.as_bytes()),
+        )
+        .await
+        .map(|_| ())
     }
 
     async fn retry(&self, conv: String, id: String) -> Result<()> {
@@ -806,12 +1116,24 @@ impl ApiHandler for Chat {
         {
             let _guard = lock().await;
             let (conv, _) = conv_row(&conv)?;
-            let Some(mut out) = with(|core| core.outbox.get(&id).filter(|out| out.conv == conv && (out.state == code::FAILED || out.state == code::HELD_FAILED)).cloned()) else {
+            let Some(mut out) = with(|core| {
+                core.outbox
+                    .get(&id)
+                    .filter(|out| {
+                        out.conv == conv
+                            && (out.state == code::FAILED || out.state == code::HELD_FAILED)
+                    })
+                    .cloned()
+            }) else {
                 return Err(Error::new("that message did not fail"));
             };
             // One that was never sealed (its recipient had no chat key in 30 days) is held again, from now.
             let held = out.state == code::HELD_FAILED;
-            let note = if held { engine::held_note(&out.to) } else { String::new() };
+            let note = if held {
+                engine::held_note(&out.to)
+            } else {
+                String::new()
+            };
             out.state = if held { code::HELD } else { code::SENDING };
             if held {
                 out.at_ms = pcp::now_ms();
@@ -849,7 +1171,11 @@ impl ApiHandler for Chat {
         if with(|core| core.flag(&state_key("block", &conv))) {
             engine::set_state(&identity, &state_key("block", &conv), None).await?;
         }
-        let was_request = with(|core| core.convs.get_mut(&conv).map(|row| std::mem::replace(&mut row.request, false))) == Some(true);
+        let was_request = with(|core| {
+            core.convs
+                .get_mut(&conv)
+                .map(|row| std::mem::replace(&mut row.request, false))
+        }) == Some(true);
         // (Said as state, so it is no request on another device of the user's either, whichever line reaches it first.)
         if peer != user && !with(|core| core.flag(&state_key("accept", &conv))) {
             engine::set_state(&identity, &state_key("accept", &conv), Some(&[1])).await?;
@@ -861,15 +1187,26 @@ impl ApiHandler for Chat {
         Ok(hex(&conv))
     }
 
-    async fn create_group(&self, name: String, members: Vec<String>, picture: Option<api::OutPicture>) -> Result<String> {
+    async fn create_group(
+        &self,
+        name: String,
+        members: Vec<String>,
+        picture: Option<api::OutPicture>,
+    ) -> Result<String> {
         me()?;
         let identity = identity()?;
         if name.is_empty() || name.len() > wire::MAX_GROUP_NAME {
-            return Err(Error::new(format!("a group's name is 1 to {} bytes", wire::MAX_GROUP_NAME)));
+            return Err(Error::new(format!(
+                "a group's name is 1 to {} bytes",
+                wire::MAX_GROUP_NAME
+            )));
         }
         // (No other member: a group of the user alone, which people are added to later.)
         if members.len() + 1 > wire::MAX_MEMBERS {
-            return Err(Error::new(format!("a group has at most {} members, you included", wire::MAX_MEMBERS)));
+            return Err(Error::new(format!(
+                "a group has at most {} members, you included",
+                wire::MAX_MEMBERS
+            )));
         }
         let members = accounts(&members)?;
         let named = picture.as_ref().map(picture_ref).transpose()?;
@@ -877,7 +1214,16 @@ impl ApiHandler for Chat {
             let _guard = lock().await;
             let salt = rand::bytes::<16>()?;
             let conv = ids::group(with(|core| core.me), &salt);
-            engine::author(&identity, &conv, What::Create(Create { name, members, salt })).await?;
+            engine::author(
+                &identity,
+                &conv,
+                What::Create(Create {
+                    name,
+                    members,
+                    salt,
+                }),
+            )
+            .await?;
             // Its picture: the second operation of its log, in the same transaction.
             if let (Some(named), Some(picture)) = (named, picture) {
                 engine::keep_picture(&identity, &conv, &named, &picture.bytes).await?;
@@ -915,7 +1261,11 @@ impl ApiHandler for Chat {
         me()?;
         identity()?;
         let id = id_of(&conv)?;
-        if with(|core| core.groups.get(&id).is_some_and(|group| group.picture().is_none())) {
+        if with(|core| {
+            core.groups
+                .get(&id)
+                .is_some_and(|group| group.picture().is_none())
+        }) {
             return Ok(());
         }
         group_op(conv, What::Picture(PictureRef::none())).await
@@ -929,22 +1279,46 @@ impl ApiHandler for Chat {
             return Err(Error::new("accept the request to see its picture"));
         }
         let none = || Error::new("this group has no picture on this device");
-        let named = with(|core| core.picture(&conv)).filter(|_| row.group).ok_or_else(none)?;
-        let held = engine::picture_bytes(&identity, &conv, &named.hash).await?.filter(|held| named.names(&held.bytes)).ok_or_else(none)?;
-        Ok(api::Picture { hash: hex(&named.hash), mime: held.mime, bytes: held.bytes })
+        let named = with(|core| core.picture(&conv))
+            .filter(|_| row.group)
+            .ok_or_else(none)?;
+        let held = engine::picture_bytes(&identity, &conv, &named.hash)
+            .await?
+            .filter(|held| named.names(&held.bytes))
+            .ok_or_else(none)?;
+        Ok(api::Picture {
+            hash: hex(&named.hash),
+            mime: held.mime,
+            bytes: held.bytes,
+        })
     }
 
     async fn add_members(&self, conv: String, members: Vec<String>) -> Result<()> {
-        group_op(conv, What::Add(Members { members: accounts(&members)? })).await
+        group_op(
+            conv,
+            What::Add(Members {
+                members: accounts(&members)?,
+            }),
+        )
+        .await
     }
 
     async fn remove_members(&self, conv: String, members: Vec<String>) -> Result<()> {
-        group_op(conv, What::Remove(Members { members: accounts(&members)? })).await
+        group_op(
+            conv,
+            What::Remove(Members {
+                members: accounts(&members)?,
+            }),
+        )
+        .await
     }
 
     async fn rename_group(&self, conv: String, name: String) -> Result<()> {
         if name.is_empty() || name.len() > wire::MAX_GROUP_NAME {
-            return Err(Error::new(format!("a group's name is 1 to {} bytes", wire::MAX_GROUP_NAME)));
+            return Err(Error::new(format!(
+                "a group's name is 1 to {} bytes",
+                wire::MAX_GROUP_NAME
+            )));
         }
         group_op(conv, What::Rename(Name { name })).await
     }
@@ -993,7 +1367,12 @@ impl ApiHandler for Chat {
         }
         with(|core| core.convs.get_mut(&conv).map(|row| row.safety = false));
         engine::save_conv(&identity, &conv).await?;
-        engine::set_state(&identity, &state_key("safety", &conv), Some(&pcp::now_ms().to_le_bytes())).await?;
+        engine::set_state(
+            &identity,
+            &state_key("safety", &conv),
+            Some(&pcp::now_ms().to_le_bytes()),
+        )
+        .await?;
         changed(&conv);
         Ok(())
     }
@@ -1025,7 +1404,10 @@ impl ApiHandler for Chat {
     async fn rtc_local(&self, cid: String, sdp: String) -> Result<()> {
         me()?;
         if sdp.len() > wire::MAX_SDP {
-            return Err(Error::new(format!("a description is at most {} bytes", wire::MAX_SDP)));
+            return Err(Error::new(format!(
+                "a description is at most {} bytes",
+                wire::MAX_SDP
+            )));
         }
         direct::rtc_local(&cid, sdp).await
     }
@@ -1036,7 +1418,10 @@ impl ApiHandler for Chat {
     async fn rtc_frame(&self, cid: String, bytes: Vec<u8>) -> Result<()> {
         me()?;
         if bytes.len() > wire::MAX_FRAME {
-            return Err(Error::new(format!("a frame is at most {} bytes", wire::MAX_FRAME)));
+            return Err(Error::new(format!(
+                "a frame is at most {} bytes",
+                wire::MAX_FRAME
+            )));
         }
         direct::rtc_frame(&cid, bytes).await
     }
@@ -1054,12 +1439,16 @@ impl ApiHandler for Chat {
     }
     async fn knocks(&self) -> Result<Vec<String>> {
         me()?;
-        Ok(with(|core| core.knocks.iter().map(|from| engine::name(*from)).collect()))
+        Ok(with(|core| {
+            core.knocks.iter().map(|from| engine::name(*from)).collect()
+        }))
     }
     async fn knocks_out(&self) -> Result<Vec<api::PeerOut>> {
         me()?;
         // (Locked: nothing is held, so there is nobody to knock at.)
-        let Ok(identity) = identity() else { return Ok(Vec::new()) };
+        let Ok(identity) = identity() else {
+            return Ok(Vec::new());
+        };
         let _guard = lock().await;
         engine::knocks_out(&identity).await
     }
@@ -1076,9 +1465,19 @@ impl ApiHandler for Chat {
     async fn presence(&self, accounts: Vec<api::Presence>) -> Result<()> {
         me()?;
         if accounts.len() > api::MAX_PRESENCE {
-            return Err(Error::new(format!("at most {} accounts at a time", api::MAX_PRESENCE)));
+            return Err(Error::new(format!(
+                "at most {} accounts at a time",
+                api::MAX_PRESENCE
+            )));
         }
-        let said = accounts.iter().filter_map(|said| account(&said.account).ok().map(|number| (number, said.online))).collect();
+        let said = accounts
+            .iter()
+            .filter_map(|said| {
+                account(&said.account)
+                    .ok()
+                    .map(|number| (number, said.online))
+            })
+            .collect();
         direct::presence(said).await
     }
     async fn channels(&self) -> Result<Vec<api::Channel>> {
@@ -1100,7 +1499,15 @@ impl ApiHandler for Chat {
     async fn call_hangup(&self, _call: String) -> Result<()> {
         not_built()
     }
-    async fn call_sdp(&self, _call: String, _cid: String, _kind: String, _sdp: String, _fp_local: Vec<u8>, _fp_remote: Vec<u8>) -> Result<()> {
+    async fn call_sdp(
+        &self,
+        _call: String,
+        _cid: String,
+        _kind: String,
+        _sdp: String,
+        _fp_local: Vec<u8>,
+        _fp_remote: Vec<u8>,
+    ) -> Result<()> {
         not_built()
     }
 }
@@ -1144,13 +1551,27 @@ mod tests {
     #[test]
     fn a_page_of_a_list_in_memory_is_cut_by_its_cursors() {
         let all = || (0..5).map(|n| (format!("c{n}"), n)).collect::<Vec<_>>();
-        let nodes = |page: Connection<i32>| page.edges.into_iter().map(|edge| edge.node).collect::<Vec<_>>();
+        let nodes = |page: Connection<i32>| {
+            page.edges
+                .into_iter()
+                .map(|edge| edge.node)
+                .collect::<Vec<_>>()
+        };
         let first = page_of(all(), &Page::first(2)).unwrap();
         assert!(first.page_info.has_next_page && !first.page_info.has_previous_page);
-        assert_eq!((first.page_info.end_cursor.clone(), nodes(first)), ("c1".to_string(), vec![0, 1]));
-        assert_eq!(nodes(page_of(all(), &Page::after(10, "c1")).unwrap()), [2, 3, 4]);
+        assert_eq!(
+            (first.page_info.end_cursor.clone(), nodes(first)),
+            ("c1".to_string(), vec![0, 1])
+        );
+        assert_eq!(
+            nodes(page_of(all(), &Page::after(10, "c1")).unwrap()),
+            [2, 3, 4]
+        );
         assert_eq!(nodes(page_of(all(), &Page::last(2)).unwrap()), [3, 4]);
-        assert_eq!(nodes(page_of(all(), &Page::before(2, "c3")).unwrap()), [1, 2]);
+        assert_eq!(
+            nodes(page_of(all(), &Page::before(2, "c3")).unwrap()),
+            [1, 2]
+        );
         assert!(page_of(all(), &Page::after(2, "nope")).is_err());
     }
 }

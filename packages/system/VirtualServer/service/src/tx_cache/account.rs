@@ -47,15 +47,23 @@ thread_local! {
 }
 
 fn blank(account: AccountNumber) -> DiskAccountRow {
-    DiskAccountRow { account, ..Default::default() }
+    DiskAccountRow {
+        account,
+        ..Default::default()
+    }
 }
 
 fn with<R>(account: AccountNumber, f: impl FnOnce(&mut Cached) -> R) -> R {
     ROWS.with_borrow_mut(|rows| {
         let cached = rows.entry(account).or_insert_with(|| {
             // ONE GET of this service's own table.
-            let stored = crate::db::read::<DiskAccountTable, _>().get_index_pk().get(&account);
-            Cached { row: stored.clone().unwrap_or_else(|| blank(account)), stored }
+            let stored = crate::db::read::<DiskAccountTable, _>()
+                .get_index_pk()
+                .get(&account);
+            Cached {
+                row: stored.clone().unwrap_or_else(|| blank(account)),
+                stored,
+            }
         });
         f(cached)
     })

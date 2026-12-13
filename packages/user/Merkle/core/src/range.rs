@@ -47,7 +47,11 @@ pub fn range_root_key(checkpoint: u32) -> Vec<u8> {
 
 /// The range-root leaf of a checkpoint.
 pub fn range_root_leaf(checkpoint: u32, range_root: &Checksum256) -> Leaf {
-    Leaf { emitter: MERKLE, key: range_root_key(checkpoint), value: range_root.to_vec() }
+    Leaf {
+        emitter: MERKLE,
+        key: range_root_key(checkpoint),
+        value: range_root.to_vec(),
+    }
 }
 
 /// The hash of that leaf, as it lies in the checkpoint block's tree.
@@ -95,14 +99,30 @@ pub fn range_fold(leaf: Checksum256, index: u64, siblings: &[Checksum256]) -> Op
     }
     let mut hash = leaf;
     for (level, sibling) in siblings.iter().enumerate() {
-        hash = if index >> level & 1 == 1 { Merkle::combine(sibling, &hash) } else { Merkle::combine(&hash, sibling) };
+        hash = if index >> level & 1 == 1 {
+            Merkle::combine(sibling, &hash)
+        } else {
+            Merkle::combine(&hash, sibling)
+        };
     }
     Some(hash)
 }
 
 /// THE RANGE TREE AS IT GROWS, one leaf a block: what the merkle service
 /// keeps between blocks. At most log2(P) hashes.
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct Growing {
     /// Leaves taken so far.
     pub count: u32,
@@ -143,7 +163,11 @@ impl Growing {
         let mut zero = vec![[0u8; 32]];
         while self.count < target {
             let room = (target - self.count).ilog2();
-            let level = if self.count == 0 { room } else { room.min(self.count.trailing_zeros()) };
+            let level = if self.count == 0 {
+                room
+            } else {
+                room.min(self.count.trailing_zeros())
+            };
             while zero.len() <= level as usize {
                 let last = zero[zero.len() - 1];
                 zero.push(Merkle::combine(&last, &last));
@@ -171,7 +195,15 @@ mod tests {
     /// The leaves of the range that ends before `checkpoint`: `with` are
     /// the blocks that have a merkle event.
     fn leaves(checkpoint: u32, length: u32, with: &[u32]) -> Vec<Checksum256> {
-        (checkpoint - length..checkpoint).map(|block| if with.contains(&block) { event_root(block) } else { [0u8; 32] }).collect()
+        (checkpoint - length..checkpoint)
+            .map(|block| {
+                if with.contains(&block) {
+                    event_root(block)
+                } else {
+                    [0u8; 32]
+                }
+            })
+            .collect()
     }
 
     /// The tree as the service grows it, a block at a time and skipping
@@ -179,7 +211,14 @@ mod tests {
     #[test]
     fn the_growing_tree_is_the_full_tree() {
         for length in [2u32, 4, 8, 128, 1024] {
-            for with in [vec![], vec![0], vec![length - 1], vec![0, length - 1], vec![1, 2, length / 2], (0..length).collect::<Vec<_>>()] {
+            for with in [
+                vec![],
+                vec![0],
+                vec![length - 1],
+                vec![0, length - 1],
+                vec![1, 2, length / 2],
+                (0..length).collect::<Vec<_>>(),
+            ] {
                 let checkpoint = length * 3;
                 let with: Vec<u32> = with.iter().map(|i| checkpoint - length + i).collect();
                 let all = leaves(checkpoint, length, &with);
@@ -193,7 +232,11 @@ mod tests {
                 growing.pad_to(length);
                 assert_eq!(growing.count, length);
                 assert_eq!(growing.stack.len(), 1);
-                assert_eq!(growing.root(), range_root(&all), "length {length}, events in {with:?}");
+                assert_eq!(
+                    growing.root(),
+                    range_root(&all),
+                    "length {length}, events in {with:?}"
+                );
             }
         }
     }
@@ -209,22 +252,41 @@ mod tests {
             assert_eq!(path.len(), 7);
             assert_eq!(range_fold(all[place], place as u64, &path), Some(root));
             if all[place] != [0u8; 32] {
-                assert_ne!(range_fold(all[place], (place as u64 + 1) % 128, &path), Some(root));
+                assert_ne!(
+                    range_fold(all[place], (place as u64 + 1) % 128, &path),
+                    Some(root)
+                );
             }
             assert_eq!(range_fold(all[place], 128, &path), None, "no such place");
-            assert_ne!(range_fold(all[place], place as u64, &path[..6]), Some(root), "a shorter path");
+            assert_ne!(
+                range_fold(all[place], place as u64, &path[..6]),
+                Some(root),
+                "a shorter path"
+            );
         }
         assert_eq!(range_path(&all, 128), None);
     }
 
     #[test]
     fn range_lengths_and_checkpoints() {
-        for (length, good) in [(0u32, false), (1, false), (2, true), (3, false), (128, true), (65536, true), (131072, false)] {
+        for (length, good) in [
+            (0u32, false),
+            (1, false),
+            (2, true),
+            (3, false),
+            (128, true),
+            (65536, true),
+            (131072, false),
+        ] {
             assert_eq!(is_range_length(length), good, "{length}");
         }
         assert_eq!(checkpoint_after(0, 128), 128);
         assert_eq!(checkpoint_after(127, 128), 128);
-        assert_eq!(checkpoint_after(128, 128), 256, "a checkpoint block is the first block of the next range");
+        assert_eq!(
+            checkpoint_after(128, 128),
+            256,
+            "a checkpoint block is the first block of the next range"
+        );
         assert_eq!(checkpoint_after(u32::MAX, 2), 1 << 32);
     }
 
@@ -264,17 +326,42 @@ mod tests {
         if std::env::var_os("MERKLE_WRITE_VECTORS").is_some() {
             std::fs::write(file, &text).unwrap();
         }
-        assert_eq!(std::fs::read_to_string(file).unwrap_or_default(), text, "vectors/ranges.json is not what this code computes (MERKLE_WRITE_VECTORS=1 writes it)");
+        assert_eq!(
+            std::fs::read_to_string(file).unwrap_or_default(),
+            text,
+            "vectors/ranges.json is not what this code computes (MERKLE_WRITE_VECTORS=1 writes it)"
+        );
         // Read back and checked as another implementation would.
         let read: serde_json::Value = serde_json::from_str(&text).unwrap();
         for range in read["ranges"].as_array().unwrap() {
-            let unhex32 = |v: &serde_json::Value| -> Checksum256 { crate::unhex(v.as_str().unwrap()).unwrap().try_into().unwrap() };
-            let (length, checkpoint) = (range["length"].as_u64().unwrap() as u32, range["checkpoint"].as_u64().unwrap() as u32);
+            let unhex32 = |v: &serde_json::Value| -> Checksum256 {
+                crate::unhex(v.as_str().unwrap())
+                    .unwrap()
+                    .try_into()
+                    .unwrap()
+            };
+            let (length, checkpoint) = (
+                range["length"].as_u64().unwrap() as u32,
+                range["checkpoint"].as_u64().unwrap() as u32,
+            );
             let block = range["path"]["block"].as_u64().unwrap() as u32;
-            let leaf = range["eventRoots"].as_array().unwrap().iter().find(|e| e["block"] == block).map_or([0u8; 32], |e| unhex32(&e["root"]));
-            let siblings: Vec<Checksum256> = range["path"]["siblings"].as_array().unwrap().iter().map(unhex32).collect();
+            let leaf = range["eventRoots"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["block"] == block)
+                .map_or([0u8; 32], |e| unhex32(&e["root"]));
+            let siblings: Vec<Checksum256> = range["path"]["siblings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(unhex32)
+                .collect();
             assert_eq!(siblings.len() as u32, length.ilog2());
-            assert_eq!(range_fold(leaf, (block - (checkpoint - length)) as u64, &siblings), Some(unhex32(&range["rangeRoot"])));
+            assert_eq!(
+                range_fold(leaf, (block - (checkpoint - length)) as u64, &siblings),
+                Some(unhex32(&range["rangeRoot"]))
+            );
         }
     }
 }

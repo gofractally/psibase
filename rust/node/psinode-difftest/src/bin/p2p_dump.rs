@@ -90,7 +90,9 @@ fn main() -> Result<()> {
                         entry.0 += 1;
                         entry.1 += record.payload.len() as u64;
                     } else if let Some(e) = record.elided() {
-                        let entry = counts.entry(format!("elided type {}", e.type_)).or_default();
+                        let entry = counts
+                            .entry(format!("elided type {}", e.type_))
+                            .or_default();
                         entry.0 += 1;
                         entry.1 += e.size as u64;
                     }
@@ -170,7 +172,12 @@ fn main() -> Result<()> {
                 let mut file = file;
                 file.write_all(&bytes)?;
             }
-            println!("{}: {} records, {} bytes", args[2], records.len(), std::fs::metadata(&args[2])?.len());
+            println!(
+                "{}: {} records, {} bytes",
+                args[2],
+                records.len(),
+                std::fs::metadata(&args[2])?.len()
+            );
         }
         _ => usage(),
     }

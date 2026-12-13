@@ -95,7 +95,17 @@ impl Refusal {
 
 /// THE PROOF, in its two forms (psi.md "A proof", "A direct proof"). One
 /// encoding, one check ([`check`]), one action.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub enum Proof {
     /// A pool's: the commitment is in the coinbase of the block the
     /// header is of.
@@ -105,7 +115,18 @@ pub enum Proof {
     Direct(DirectProof),
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct PoolProof {
     /// 80 bytes.
     #[psio(max = 80)]
@@ -123,7 +144,18 @@ pub struct PoolProof {
     pub auxPath: Vec<Hash>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct DirectProof {
     /// 80 bytes.
     #[psio(max = 80)]
@@ -185,7 +217,11 @@ pub fn slot(nonce: u32, chain_number: u32, height: u32) -> u32 {
 pub fn climb(leaf: &Hash, path: &[Hash], mut index: u32) -> Hash {
     let mut hash = *leaf;
     for sibling in path {
-        hash = if index & 1 == 1 { node(sibling, &hash) } else { node(&hash, sibling) };
+        hash = if index & 1 == 1 {
+            node(sibling, &hash)
+        } else {
+            node(&hash, sibling)
+        };
         index >>= 1;
     }
     hash
@@ -230,7 +266,11 @@ pub struct AuxTag {
 /// second mark anywhere in the script (as Namecoin searches: from one
 /// byte after the first), or fewer than 40 bytes after it.
 pub fn aux_tag(script: &[u8]) -> Result<AuxTag, Refusal> {
-    let mut marks = script.windows(4).enumerate().filter(|(_, w)| *w == MAGIC).map(|(at, _)| at);
+    let mut marks = script
+        .windows(4)
+        .enumerate()
+        .filter(|(_, w)| *w == MAGIC)
+        .map(|(at, _)| at);
     let (Some(at), None) = (marks.next(), marks.next()) else {
         return Err(Refusal::Magic);
     };
@@ -240,7 +280,11 @@ pub fn aux_tag(script: &[u8]) -> Result<AuxTag, Refusal> {
     let mut root = [0u8; 32];
     root.copy_from_slice(&tag[..32]);
     root.reverse();
-    Ok(AuxTag { root, size: u32::from_le_bytes([tag[32], tag[33], tag[34], tag[35]]), nonce: u32::from_le_bytes([tag[36], tag[37], tag[38], tag[39]]) })
+    Ok(AuxTag {
+        root,
+        size: u32::from_le_bytes([tag[32], tag[33], tag[34], tag[35]]),
+        nonce: u32::from_le_bytes([tag[36], tag[37], tag[38], tag[39]]),
+    })
 }
 
 /// Whether a hash, as the hash function gives it (a number, least
@@ -269,7 +313,12 @@ pub fn meets(hash: &Hash, target: &Target) -> bool {
 ///   [`slot`] its place;
 /// * both at once: a root that is `sha256` of 72 bytes and also the
 ///   double hash of a coinbase or of a node needs a collision.
-pub fn check(proof: &Proof, commitment: &Hash, chain_number: u32, target: &Target) -> Result<Hash, Refusal> {
+pub fn check(
+    proof: &Proof,
+    commitment: &Hash,
+    chain_number: u32,
+    target: &Target,
+) -> Result<Hash, Refusal> {
     let header = proof.header();
     if header.len() != HEADER_LEN {
         return Err(Refusal::HeaderLength);
@@ -282,7 +331,10 @@ pub fn check(proof: &Proof, commitment: &Hash, chain_number: u32, target: &Targe
             }
         }
         Proof::Pool(pool) => {
-            if pool.coinbase.is_empty() || pool.coinbase.len() > MAX_COINBASE || pool.coinbase.len() == 64 {
+            if pool.coinbase.is_empty()
+                || pool.coinbase.len() > MAX_COINBASE
+                || pool.coinbase.len() == 64
+            {
                 return Err(Refusal::CoinbaseLength);
             }
             if pool.txPath.len() > MAX_TX_PATH || pool.auxPath.len() > MAX_AUX_PATH {
@@ -293,7 +345,12 @@ pub fn check(proof: &Proof, commitment: &Hash, chain_number: u32, target: &Targe
             if tag.size != 1u32 << height {
                 return Err(Refusal::TreeSize);
             }
-            if climb(commitment, &pool.auxPath, slot(tag.nonce, chain_number, height)) != tag.root {
+            if climb(
+                commitment,
+                &pool.auxPath,
+                slot(tag.nonce, chain_number, height),
+            ) != tag.root
+            {
                 return Err(Refusal::AuxRoot);
             }
             if climb(&sha256d(&pool.coinbase), &pool.txPath, 0)[..] != *root {
@@ -373,7 +430,11 @@ pub struct Rules {
 
 impl Rules {
     pub fn valid(&self) -> bool {
-        self.window_blocks > 0 && self.proof_blocks > 0 && self.freshness > 0 && self.freshness <= self.window_blocks && self.easiest != [0u8; 32]
+        self.window_blocks > 0
+            && self.proof_blocks > 0
+            && self.freshness > 0
+            && self.freshness <= self.window_blocks
+            && self.easiest != [0u8; 32]
     }
     pub fn window_of(&self, block: u32) -> u32 {
         block / self.window_blocks
@@ -439,7 +500,11 @@ pub fn next_target(rules: &Rules, prev: &Target, closed: Option<&Known>) -> Targ
         up
     } else {
         // window_blocks / (count * proof_blocks): both below 2^64.
-        mul_div(&closed.target, u64::from(rules.window_blocks), u64::from(closed.count) * u64::from(rules.proof_blocks))
+        mul_div(
+            &closed.target,
+            u64::from(rules.window_blocks),
+            u64::from(closed.count) * u64::from(rules.proof_blocks),
+        )
     };
     let down = mul_div(prev, 1, 4);
     let mut next = wanted.clamp(down, up).min(rules.easiest);
@@ -460,7 +525,10 @@ pub fn next_target(rules: &Rules, prev: &Target, closed: Option<&Known>) -> Targ
 pub fn roll(rules: &Rules, before: Option<Known>, at: Known, steps: u32) -> (Known, Known) {
     let (mut before, mut at) = (before, at);
     for done in 0..steps {
-        let next = Known { target: next_target(rules, &at.target, before.as_ref()), count: 0 };
+        let next = Known {
+            target: next_target(rules, &at.target, before.as_ref()),
+            count: 0,
+        };
         let settled = done >= 2 && at.target == rules.easiest && next.target == rules.easiest;
         before = Some(at);
         at = next;
@@ -550,7 +618,10 @@ fn wide_div(n: &Wide, d: &Wide) -> Option<Wide> {
 /// blocks a second.
 pub fn hash_rate(target: &Target, proofs: u32, window_blocks: u32) -> Target {
     let numerator: Wide = [0, 0, 0, 0, u64::from(proofs)];
-    match wide_div(&numerator, &wide_mul(&above(target), u128::from(window_blocks))) {
+    match wide_div(
+        &numerator,
+        &wide_mul(&above(target), u128::from(window_blocks)),
+    ) {
         Some([a, b, c, d, 0]) => target_of([a, b, c, d]),
         _ => MAX_TARGET,
     }
@@ -576,10 +647,21 @@ pub const BLOCK_SECONDS: u64 = 1;
 ///
 /// `u64::MAX` if it does not fit (more than eighteen billion times
 /// bitcoin's).
-pub fn hash_share(target: &Target, proofs: u32, window_blocks: u32, bitcoin_target: &Target) -> u64 {
+pub fn hash_share(
+    target: &Target,
+    proofs: u32,
+    window_blocks: u32,
+    bitcoin_target: &Target,
+) -> u64 {
     // proofs * 600 * 10^9 is below 2^72; a bitcoin target is below 2^224.
-    let numerator = wide_mul(&above(bitcoin_target), u128::from(proofs) * u128::from(BITCOIN_BLOCK_SECONDS) * 1_000_000_000);
-    let divisor = wide_mul(&above(target), u128::from(window_blocks) * u128::from(BLOCK_SECONDS));
+    let numerator = wide_mul(
+        &above(bitcoin_target),
+        u128::from(proofs) * u128::from(BITCOIN_BLOCK_SECONDS) * 1_000_000_000,
+    );
+    let divisor = wide_mul(
+        &above(target),
+        u128::from(window_blocks) * u128::from(BLOCK_SECONDS),
+    );
     match wide_div(&numerator, &divisor) {
         Some([share, 0, 0, 0, 0]) => share,
         _ => u64::MAX,
@@ -602,7 +684,10 @@ pub fn compact(target: &Target) -> u32 {
         mantissa = [0, mantissa[0], mantissa[1]];
         size += 1;
     }
-    (size as u32) << 24 | u32::from(mantissa[0]) << 16 | u32::from(mantissa[1]) << 8 | u32::from(mantissa[2])
+    (size as u32) << 24
+        | u32::from(mantissa[0]) << 16
+        | u32::from(mantissa[1]) << 8
+        | u32::from(mantissa[2])
 }
 
 /// The target a compact form stands for (sizes 3 to 32 with a positive
@@ -622,7 +707,9 @@ pub fn expand(bits: u32) -> Target {
 /// How many hashes one proof takes on average at a target: `2^256 /
 /// (target + 1)`, as a float for display.
 pub fn expected_hashes(target: &Target) -> f64 {
-    let value = target.iter().fold(0f64, |acc, b| acc * 256.0 + f64::from(*b));
+    let value = target
+        .iter()
+        .fold(0f64, |acc, b| acc * 256.0 + f64::from(*b));
     2f64.powi(256) / (value + 1.0)
 }
 
@@ -634,7 +721,10 @@ pub fn unhex(text: &str) -> Option<Vec<u8>> {
     if text.len() % 2 != 0 || !text.is_ascii() {
         return None;
     }
-    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect()
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
+        .collect()
 }
 
 pub fn unhex32(text: &str) -> Option<Hash> {
@@ -686,7 +776,9 @@ impl<'a> Reader<'a> {
         if n > most as u64 {
             return None;
         }
-        (0..n).map(|_| self.take(32).map(|h| h.try_into().unwrap())).collect()
+        (0..n)
+            .map(|_| self.take(32).map(|h| h.try_into().unwrap()))
+            .collect()
     }
 }
 
@@ -736,11 +828,22 @@ impl AuxPow {
         let aux_path = r.hashes(MAX_AUX_PATH)?;
         let chain_index = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
         let header: [u8; 80] = r.take(80)?.try_into().ok()?;
-        (r.at == bytes.len()).then_some(AuxPow { coinbase, tx_path, aux_path, chain_index, header })
+        (r.at == bytes.len()).then_some(AuxPow {
+            coinbase,
+            tx_path,
+            aux_path,
+            chain_index,
+            header,
+        })
     }
 
     pub fn into_proof(self) -> Proof {
-        Proof::Pool(PoolProof { header: self.header.to_vec(), coinbase: self.coinbase, txPath: self.tx_path, auxPath: self.aux_path })
+        Proof::Pool(PoolProof {
+            header: self.header.to_vec(),
+            coinbase: self.coinbase,
+            txPath: self.tx_path,
+            auxPath: self.aux_path,
+        })
     }
 }
 
@@ -751,7 +854,15 @@ impl AuxPow {
 /// `findAt`: its `RelayTable` and `HeaderTable` rows, mirrored by hand.
 pub mod btcrelay {
     /// The relay's state (its `RelayTable` row).
-    #[derive(Clone, Debug, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Clone,
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Relay {
         pub network: String,
         pub checkpoint: String,
@@ -766,7 +877,15 @@ pub mod btcrelay {
     }
 
     /// A header the relay holds (its `HeaderTable` row).
-    #[derive(Clone, Debug, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Clone,
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct HeaderRow {
         pub id: String,
         pub parent: String,

@@ -61,7 +61,9 @@ mod service {
             // stop that: the page shows "my" list only because it asks for
             // it, and a stranger does not have to use the page.
             if self.user != Some(owner) {
-                return Err(async_graphql::Error::new("this list is private: only its owner may read it"));
+                return Err(async_graphql::Error::new(
+                    "this list is private: only its owner may read it",
+                ));
             }
 
             // A list is always returned in pages (a "connection"), never
@@ -73,20 +75,27 @@ mod service {
                 (None, None) => (Some(MAX_PAGE), None),
                 (first, last) => (page(first), page(last)),
             };
-            TableQuery::subindex::<u32>(ItemTable::with_service(todo_service::SERVICE).get_index_pk(), &owner)
-                .first(first)
-                .last(last)
-                .before(before)
-                .after(after)
-                .query()
-                .await
+            TableQuery::subindex::<u32>(
+                ItemTable::with_service(todo_service::SERVICE).get_index_pk(),
+                &owner,
+            )
+            .first(first)
+            .last(last)
+            .before(before)
+            .after(after)
+            .query()
+            .await
         }
     }
 
     /// The one action of a query service: the node calls it for every HTTP
     /// request to the app's host.
     #[action]
-    fn serveSys(request: HttpRequest, _socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
+    fn serveSys(
+        request: HttpRequest,
+        _socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
         // Only the node's HTTP service may call this. Otherwise any account
         // could send this action in a transaction and put whatever it
         // liked in `user`.
@@ -98,7 +107,10 @@ mod service {
         // is this app's host only if the request came to it directly.
         // A request passed on from another app's page carries that app's
         // visitor: it is answered as nobody.
-        let passed_on = request.headers.iter().any(|header| header.matches("X-Psibase-Via"));
+        let passed_on = request
+            .headers
+            .iter()
+            .any(|header| header.matches("X-Psibase-Via"));
         let user = if passed_on { None } else { user };
 
         // A request this service has no answer for is a request for a page:

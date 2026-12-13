@@ -1193,7 +1193,10 @@ pub mod service {
             .get_index_pk()
             .get(&(account, me))
             .map(|row| row.at(month).cap);
-        Some(hosts::deposits::counted(hosts::deposits::relied_on(balance, notice, claimed), cap))
+        Some(hosts::deposits::counted(
+            hosts::deposits::relied_on(balance, notice, claimed),
+            cap,
+        ))
     }
 
     /// WHAT BOUNDS WHAT AN ACCOUNT CAN USE HERE (and so what its public
@@ -2612,7 +2615,10 @@ pub mod service {
             Some(digest) => Excluded((who.account, who.app, Checksum256::from(digest))),
         };
         let upper = Included((who.account, who.app, Checksum256::from([0xffu8; 32])));
-        let mut list = wire::BlockList { now_ms: now, ..Default::default() };
+        let mut list = wire::BlockList {
+            now_ms: now,
+            ..Default::default()
+        };
         for pin in PinTable::read().get_index_pk().range((lower, upper)) {
             if list.blocks.len() == wire::LIST_PAGE {
                 list.more = true;

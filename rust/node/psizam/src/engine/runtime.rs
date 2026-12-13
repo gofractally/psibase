@@ -24,24 +24,36 @@ use wasmtime::{
 pub use wasmtime::CompileCancel;
 
 /// The exports a service is entered through (`wt::entry_point`). Each has a
-/// fixed signature, which a module that exports it must match exactly or it
-/// is not compiled: `start (i64)`, `called (i64, i64)`, `serve ()`,
-/// `processTransaction ()`, none returning a value.
+/// fixed signature (`doc/consensus/host-api.json`, `exports`), which a
+/// module that exports it must match exactly or it is not compiled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub enum EntryPoint {
     /// `start(thisService)`: once, when the instance is created.
     Start = 0,
-    /// `called(receiver, sender)`: an action. The service fetches the action
-    /// with `getCurrentAction` and answers with `setRetval`.
+    /// `called(sender, service, method, argsPtr, argsLen)`: an action, its
+    /// arguments where `psibase_alloc` placed them. The service answers
+    /// with `setRetval`.
     Called = 1,
-    /// `serve()`: an HTTP request or a callback of a node-local service.
+    /// `serve(argsPtr, argsLen)`: an HTTP request or a callback of a
+    /// node-local service.
     Serve = 2,
-    /// `processTransaction()`: the transaction service's entry.
+    /// `processTransaction(argsPtr, argsLen)`: the transaction service's
+    /// entry.
     ProcessTransaction = 3,
+    /// `recv(argsPtr, argsLen)`: a message of a socket, for x-http.
+    Recv = 4,
+    /// `close(argsPtr, argsLen)`: a socket that closed, for x-http.
+    Close = 5,
+    /// `psibase_alloc(size) -> ptr`: room in the instance's memory for
+    /// bytes the node places (an entry's arguments, the answer of a host
+    /// call in the alloc form).
+    Alloc = 6,
 }
 
-const ENTRY_COUNT: usize = 4;
+const ENTRY_COUNT: usize = 7;
+/// The most parameters an entry point takes.
+const ENTRY_PARAMS: usize = 5;
 
 impl EntryPoint {
     pub const ALL: [EntryPoint; ENTRY_COUNT] = [
@@ -49,15 +61,41 @@ impl EntryPoint {
         EntryPoint::Called,
         EntryPoint::Serve,
         EntryPoint::ProcessTransaction,
+        EntryPoint::Recv,
+        EntryPoint::Close,
+        EntryPoint::Alloc,
     ];
 
     pub fn name(self) -> &'static str {
-        ["start", "called", "serve", "processTransaction"][self as usize]
+        [
+            "start",
+            "called",
+            "serve",
+            "processTransaction",
+            "recv",
+            "close",
+            "psibase_alloc",
+        ][self as usize]
     }
 
-    /// The number of `i64` parameters.
-    fn params(self) -> usize {
-        [1, 2, 0, 0][self as usize]
+    /// The parameters: `true` an `i64`, `false` an `i32`.
+    fn params(self) -> &'static [bool] {
+        const BYTES: &[bool] = &[false, false];
+        [
+            &[true][..],
+            &[true, true, true, false, false][..],
+            BYTES,
+            BYTES,
+            BYTES,
+            BYTES,
+            &[false][..],
+        ][self as usize]
+    }
+
+    /// Whether it returns an `i32` (only `psibase_alloc`); the others
+    /// return nothing.
+    fn returns(self) -> bool {
+        self == EntryPoint::Alloc
     }
 }
 
@@ -75,9 +113,22 @@ fn entries_of(module: &wasmtime::Module) -> Result<Entries, String> {
         };
         let matches = match &ty {
             ExternType::Func(f) => {
-                f.results().len() == 0
-                    && f.params().len() == entry.params()
-                    && f.params().all(|param| matches!(param, ValType::I64))
+                let wide = |ty: &ValType| match ty {
+                    ValType::I64 => Some(true),
+                    ValType::I32 => Some(false),
+                    _ => None,
+                };
+                let params: Vec<Option<bool>> = f.params().map(|ty| wide(&ty)).collect();
+                let results: Vec<Option<bool>> = f.results().map(|ty| wide(&ty)).collect();
+                let want: Vec<Option<bool>> =
+                    entry.params().iter().map(|wide| Some(*wide)).collect();
+                params == want
+                    && results
+                        == if entry.returns() {
+                            vec![Some(false)]
+                        } else {
+                            vec![]
+                        }
             }
             _ => false,
         };
@@ -517,12 +568,14 @@ fn finish<T: 'static>(
     }
 }
 
+/// Enters through an entry point with `args`, one for each of its
+/// parameters (an `i32` parameter takes the low half). Returns what the
+/// entry returns: `psibase_alloc`'s pointer, 0 for the others.
 fn enter_in<T: 'static>(
     mut cx: StoreContextMut<'_, StoreData<T>>,
     entry: EntryPoint,
-    a: u64,
-    b: u64,
-) -> Result<(), CallError> {
+    args: &[u64],
+) -> Result<u32, CallError> {
     let index = entry as usize;
     let missing = || CallError::NoExport(format!("no callable export named {}", entry.name()));
     let func = match cx.data().entry_funcs[index] {
@@ -537,22 +590,42 @@ fn enter_in<T: 'static>(
             func
         }
     };
+    let params = entry.params();
+    if args.len() != params.len() {
+        return Err(CallError::NoExport(format!(
+            "export {} does not take the given arguments",
+            entry.name()
+        )));
+    }
     let native_stack = cx.data().native_stack;
     cx.data_mut().failure_backtrace.clear();
-    // The arguments go straight into the two slots the call reads; an entry
-    // point returns nothing.
-    let mut values = [ValRaw::i64(a as i64), ValRaw::i64(b as i64)];
+    // The arguments go straight into the slots the call reads; the one
+    // result, if any, comes back in the first.
+    let mut values = [ValRaw::i64(0); ENTRY_PARAMS];
+    for ((slot, arg), wide) in values.iter_mut().zip(args).zip(params) {
+        *slot = if *wide {
+            ValRaw::i64(*arg as i64)
+        } else {
+            ValRaw::i32(*arg as u32 as i32)
+        };
+    }
     let outcome = on_native_stack(native_stack, || {
         // SAFETY: `entries_of` checked this export against exactly this
-        // signature, which reads no more than two i64 slots and writes none.
+        // signature, which reads its parameters from the first slots and
+        // writes at most one result to the first.
         unsafe {
             func.call_unchecked(
                 &mut cx,
-                std::ptr::slice_from_raw_parts_mut(values.as_mut_ptr(), 2),
+                std::ptr::slice_from_raw_parts_mut(values.as_mut_ptr(), ENTRY_PARAMS),
             )
         }
     });
-    finish(cx, outcome)
+    let returned = if entry.returns() {
+        values[0].get_i32() as u32
+    } else {
+        0
+    };
+    finish(cx, outcome).map(|()| returned)
 }
 
 /// Calls `func` with `values`, which holds the arguments from index 0 and
@@ -728,7 +801,10 @@ impl<T: 'static> Instance<T> {
     pub fn init(&mut self, stack: u32, service: u64) -> Result<(), CallError> {
         self.set_stack_remaining(stack);
         self.run_start()?;
-        self.enter(EntryPoint::Start, service, 0)?;
+        // `start` is optional: a module without it is initialised
+        if self.has_entry(EntryPoint::Start) {
+            self.enter(EntryPoint::Start, &[service])?;
+        }
         self.initialized = true;
         Ok(())
     }
@@ -763,10 +839,20 @@ impl<T: 'static> Instance<T> {
         self.store.data().entries[entry as usize].is_some()
     }
 
-    /// Enters the instance through an entry point: `a` is `start`'s
-    /// argument, `a` and `b` are `called`'s, the others take none.
-    pub fn enter(&mut self, entry: EntryPoint, a: u64, b: u64) -> Result<(), CallError> {
-        enter_in(self.store.as_context_mut(), entry, a, b)
+    /// Enters the instance through an entry point, with one argument for
+    /// each of its parameters.
+    pub fn enter(&mut self, entry: EntryPoint, args: &[u64]) -> Result<(), CallError> {
+        enter_in(self.store.as_context_mut(), entry, args).map(|_| ())
+    }
+
+    /// Calls the instance's `psibase_alloc(size)`: where the instance
+    /// made room. The pointer is the instance's word, not checked here.
+    pub fn alloc(&mut self, size: u32) -> Result<u32, CallError> {
+        enter_in(
+            self.store.as_context_mut(),
+            EntryPoint::Alloc,
+            &[u64::from(size)],
+        )
     }
 
     /// Calls an export that takes nothing and returns nothing, by name
@@ -1060,8 +1146,51 @@ impl<'a, T: 'static> HostContext<'a, T> {
     }
 
     /// Re-enters the calling instance through an entry point.
-    pub fn enter(&mut self, entry: EntryPoint, a: u64, b: u64) -> Result<(), CallError> {
-        enter_in(self.caller.as_context_mut(), entry, a, b)
+    pub fn enter(&mut self, entry: EntryPoint, args: &[u64]) -> Result<(), CallError> {
+        enter_in(self.caller.as_context_mut(), entry, args).map(|_| ())
+    }
+
+    /// Whether the calling instance's module exports the entry point.
+    pub fn has_entry(&self, entry: EntryPoint) -> bool {
+        self.caller.data().entries[entry as usize].is_some()
+    }
+
+    /// Calls the calling instance's `psibase_alloc(size)` on the stack
+    /// budget that is set now: for the arguments of an entry into the
+    /// instance, whose one charge covers it.
+    pub fn alloc_on_this_stack(&mut self, size: u32) -> Result<u32, CallError> {
+        let outcome = enter_in(
+            self.caller.as_context_mut(),
+            EntryPoint::Alloc,
+            &[u64::from(size)],
+        );
+        self.memory = None;
+        outcome
+    }
+
+    /// Calls the calling instance's `psibase_alloc(size)` from inside a
+    /// host call, for the bytes that call is about to write: the export
+    /// runs with what the caller has left of its stack less
+    /// [`STACK_USAGE_FOR_CALL`](crate::engine::STACK_USAGE_FOR_CALL),
+    /// which is restored when it returns. `Ok(None)`: less than that is
+    /// left. The pointer is the instance's word: the caller checks the
+    /// range against the memory, which it must look up again
+    /// ([`forget_memory`](Self::forget_memory) is done here).
+    pub fn alloc(&mut self, size: u32) -> Result<Option<u32>, CallError> {
+        let remaining = self.stack_remaining();
+        let Some(stack) = remaining.checked_sub(crate::engine::STACK_USAGE_FOR_CALL) else {
+            return Ok(None);
+        };
+        self.set_stack_remaining(stack);
+        let outcome = enter_in(
+            self.caller.as_context_mut(),
+            EntryPoint::Alloc,
+            &[u64::from(size)],
+        );
+        self.set_stack_remaining(remaining);
+        // The export may have grown the memory
+        self.memory = None;
+        outcome.map(Some)
     }
 
     /// Re-enters the calling instance through a `() -> ()` export.

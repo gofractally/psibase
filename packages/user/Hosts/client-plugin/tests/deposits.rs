@@ -3,7 +3,9 @@
 //! that is not a name, an amount or a digest goes in.
 
 use hosts_client_plugin::__dispatcher as plugin;
-use hosts_client_plugin::{cap_action, cap_query, claim_action, host_action, my_hosts_action, read_cap, review_action};
+use hosts_client_plugin::{
+    cap_action, cap_query, claim_action, host_action, my_hosts_action, read_cap, review_action,
+};
 use psibase::AccountNumber;
 use psibase_client_plugin::envelope::{Envelope, HOST, OK};
 use psibase_client_plugin::host::api::args;
@@ -12,49 +14,127 @@ use psibase_client_plugin::rt::{self, testing as broker};
 #[test]
 fn the_plugin_packs_what_the_service_unpacks() {
     let account = |name: &str| name.parse::<AccountNumber>().unwrap();
-    let notice: hosts::action_structs::giveNotice = psio::from_pssz(&host_action("hostb").unwrap()).unwrap();
+    let notice: hosts::action_structs::giveNotice =
+        psio::from_pssz(&host_action("hostb").unwrap()).unwrap();
     assert_eq!(notice.host, account("hostb"));
     let digest = [7u8; 32];
-    let claim: hosts::action_structs::claim = psio::from_pssz(&claim_action("alice", "ipfs", 202612, "25000", &digest).unwrap()).unwrap();
-    assert_eq!((claim.account, claim.app, claim.period, claim.amount, claim.statement), (account("alice"), account("ipfs"), 202612, 25000, digest));
-    assert_eq!(psio::to_pssz(&hosts::action_structs::setNotice { seconds: 600 }), psio::to_pssz(&(600u32,)));
-    for (who, app, period, amount, statement) in [("Alice", "ipfs", 202612, "1", &digest[..]), ("alice", "", 202612, "1", &digest[..]), ("alice", "ipfs", 202613, "1", &digest[..]), ("alice", "ipfs", 202612, "0", &digest[..]), ("alice", "ipfs", 202612, "-5", &digest[..]), ("alice", "ipfs", 202612, "1", &digest[..31])] {
-        assert!(claim_action(who, app, period, amount, statement).is_err(), "{who} {app} {period} {amount}");
+    let claim: hosts::action_structs::claim =
+        psio::from_pssz(&claim_action("alice", "ipfs", 202612, "25000", &digest).unwrap()).unwrap();
+    assert_eq!(
+        (
+            claim.account,
+            claim.app,
+            claim.period,
+            claim.amount,
+            claim.statement
+        ),
+        (account("alice"), account("ipfs"), 202612, 25000, digest)
+    );
+    assert_eq!(
+        psio::to_pssz(&hosts::action_structs::setNotice { seconds: 600 }),
+        psio::to_pssz(&(600u32,))
+    );
+    for (who, app, period, amount, statement) in [
+        ("Alice", "ipfs", 202612, "1", &digest[..]),
+        ("alice", "", 202612, "1", &digest[..]),
+        ("alice", "ipfs", 202613, "1", &digest[..]),
+        ("alice", "ipfs", 202612, "0", &digest[..]),
+        ("alice", "ipfs", 202612, "-5", &digest[..]),
+        ("alice", "ipfs", 202612, "1", &digest[..31]),
+    ] {
+        assert!(
+            claim_action(who, app, period, amount, statement).is_err(),
+            "{who} {app} {period} {amount}"
+        );
     }
     assert!(host_action("not a name").is_err());
     // The cap: digits, nothing or more; the service unpacks what is packed.
-    let cap: hosts::action_structs::setCap = psio::from_pssz(&cap_action("hostb", "12500").unwrap()).unwrap();
+    let cap: hosts::action_structs::setCap =
+        psio::from_pssz(&cap_action("hostb", "12500").unwrap()).unwrap();
     assert_eq!((cap.host, cap.cap), (account("hostb"), 12_500));
-    assert_eq!(psio::from_pssz::<hosts::action_structs::setCap>(&cap_action("hostb", "0").unwrap()).unwrap().cap, 0);
-    for (host, cap) in [("Host B", "1"), ("hostb", ""), ("hostb", "-1"), ("hostb", "1.5"), ("hostb", "99999999999999999999999"), ("hostb", "1e3")] {
+    assert_eq!(
+        psio::from_pssz::<hosts::action_structs::setCap>(&cap_action("hostb", "0").unwrap())
+            .unwrap()
+            .cap,
+        0
+    );
+    for (host, cap) in [
+        ("Host B", "1"),
+        ("hostb", ""),
+        ("hostb", "-1"),
+        ("hostb", "1.5"),
+        ("hostb", "99999999999999999999999"),
+        ("hostb", "1e3"),
+    ] {
         assert!(cap_action(host, cap).is_err(), "{host} {cap}");
     }
     // Reading it: only names go into the query, and an answer about somebody else is an error.
-    assert!(cap_query("alice", "hostb").unwrap().contains(r#"deposit(account: "alice", host: "hostb")"#));
+    assert!(cap_query("alice", "hostb")
+        .unwrap()
+        .contains(r#"deposit(account: "alice", host: "hostb")"#));
     assert!(cap_query("alice", "a\"b").is_err() && cap_query("", "hostb").is_err());
     let answer = r#"{"data":{"deposit":{"account":"alice","host":"hostb","cap":"5000","capLower":"2000","capLowerFrom":202701,"month":202612,"drawnThisMonth":"300"}}}"#;
     let read = read_cap("alice", "hostb", answer).unwrap();
-    assert_eq!((read.cap.as_str(), read.lower.as_str(), read.lower_from, read.month, read.drawn.as_str()), ("5000", "2000", 202701, 202612, "300"));
-    assert!(read_cap("alice", "hosta", answer).is_err() && read_cap("bob", "hostb", answer).is_err());
+    assert_eq!(
+        (
+            read.cap.as_str(),
+            read.lower.as_str(),
+            read.lower_from,
+            read.month,
+            read.drawn.as_str()
+        ),
+        ("5000", "2000", 202701, 202612, "300")
+    );
+    assert!(
+        read_cap("alice", "hosta", answer).is_err() && read_cap("bob", "hostb", answer).is_err()
+    );
     assert!(read_cap("alice", "hostb", &answer.replace("\"5000\"", "\"lots\"")).is_err());
     // The account's own list and its review.
-    let list: hosts::action_structs::setMyHosts = psio::from_pssz(&my_hosts_action(&["hostb".to_string(), "hosta".to_string()]).unwrap()).unwrap();
+    let list: hosts::action_structs::setMyHosts =
+        psio::from_pssz(&my_hosts_action(&["hostb".to_string(), "hosta".to_string()]).unwrap())
+            .unwrap();
     assert_eq!(list.hosts, vec![account("hostb"), account("hosta")]);
     assert!(my_hosts_action(&["hosta".to_string(), "hosta".to_string()]).is_err());
     assert!(my_hosts_action(&(0..6).map(|i| format!("host{i}")).collect::<Vec<_>>()).is_err());
-    let review: hosts::action_structs::review = psio::from_pssz(&review_action("hostb", 4, "steady").unwrap()).unwrap();
-    assert_eq!((review.host, review.stars, review.text.as_str()), (account("hostb"), 4, "steady"));
+    let review: hosts::action_structs::review =
+        psio::from_pssz(&review_action("hostb", 4, "steady").unwrap()).unwrap();
+    assert_eq!(
+        (review.host, review.stars, review.text.as_str()),
+        (account("hostb"), 4, "steady")
+    );
     assert!(review_action("hostb", 0, "").is_err() && review_action("hostb", 6, "").is_err());
 }
 
 /// Delivers a call and serves the host's part: a submitted transaction is
 /// recorded and answered.
-fn call(from: &str, origin: &str, request: u64, method: &str, body: Vec<u8>, submitted: &mut Vec<(String, Vec<u8>)>) -> Result<Vec<u8>, String> {
-    rt::deliver(Envelope { instance: rt::instance(), request, from: from.to_string(), origin: Some(origin.to_string()), method: method.to_string(), body, ..Envelope::default() }, plugin);
+fn call(
+    from: &str,
+    origin: &str,
+    request: u64,
+    method: &str,
+    body: Vec<u8>,
+    submitted: &mut Vec<(String, Vec<u8>)>,
+) -> Result<Vec<u8>, String> {
+    rt::deliver(
+        Envelope {
+            instance: rt::instance(),
+            request,
+            from: from.to_string(),
+            origin: Some(origin.to_string()),
+            method: method.to_string(),
+            body,
+            ..Envelope::default()
+        },
+        plugin,
+    );
     for _ in 0..100 {
         for envelope in broker::sent() {
             if envelope.in_reply_to == Some(request) {
-                return if envelope.method == OK { Ok(envelope.body) } else { Err(String::from_utf8_lossy(&envelope.body).to_string()) };
+                return if envelope.method == OK {
+                    Ok(envelope.body)
+                } else {
+                    Err(String::from_utf8_lossy(&envelope.body).to_string())
+                };
             }
             if envelope.in_reply_to.is_some() || envelope.request == 0 {
                 continue;
@@ -62,8 +142,20 @@ fn call(from: &str, origin: &str, request: u64, method: &str, body: Vec<u8>, sub
             match (envelope.to.as_str(), envelope.method.as_str()) {
                 (HOST, "submit") => {
                     let a: args::submit = psio::from_pssz(&envelope.body).unwrap();
-                    submitted.extend(a.actions.iter().map(|action| (action.method.clone(), action.data.clone())));
-                    broker::reply(plugin, envelope.request, OK, psio::to_pssz(&psibase_client_plugin::host::Applied { id: "tx1".into(), ..Default::default() }));
+                    submitted.extend(
+                        a.actions
+                            .iter()
+                            .map(|action| (action.method.clone(), action.data.clone())),
+                    );
+                    broker::reply(
+                        plugin,
+                        envelope.request,
+                        OK,
+                        psio::to_pssz(&psibase_client_plugin::host::Applied {
+                            id: "tx1".into(),
+                            ..Default::default()
+                        }),
+                    );
                 }
                 (HOST, "subscribe") => {}
                 (to, method) => panic!("the plugin asked {to} for {method}"),
@@ -76,33 +168,184 @@ fn call(from: &str, origin: &str, request: u64, method: &str, body: Vec<u8>, sub
 #[test]
 fn only_the_hosts_apps_own_page_changes_a_deposit() {
     broker::reset();
-    broker::login(plugin, "alice", "hosts", "0707070707070707070707070707070707070707070707070707070707070707");
+    broker::login(
+        plugin,
+        "alice",
+        "hosts",
+        "0707070707070707070707070707070707070707070707070707070707070707",
+    );
     let mut submitted = Vec::new();
     let host = psio::to_pssz(&("hostb".to_string(),));
-    for (from, origin) in [("ipfs/view", "ipfs"), ("ipfs", "ipfs"), ("ipfs", "hosts"), ("hosts", "hosts")] {
-        assert!(call(from, origin, 5, "set_cap", psio::to_pssz(&("hostb".to_string(), "100".to_string())), &mut submitted).unwrap_err().contains("own page only"));
+    for (from, origin) in [
+        ("ipfs/view", "ipfs"),
+        ("ipfs", "ipfs"),
+        ("ipfs", "hosts"),
+        ("hosts", "hosts"),
+    ] {
+        assert!(call(
+            from,
+            origin,
+            5,
+            "set_cap",
+            psio::to_pssz(&("hostb".to_string(), "100".to_string())),
+            &mut submitted
+        )
+        .unwrap_err()
+        .contains("own page only"));
         for method in ["give_notice", "cancel_notice", "take_back"] {
-            assert!(call(from, origin, 5, method, host.clone(), &mut submitted).unwrap_err().contains("own page only"), "{method} by {from} from {origin}");
+            assert!(
+                call(from, origin, 5, method, host.clone(), &mut submitted)
+                    .unwrap_err()
+                    .contains("own page only"),
+                "{method} by {from} from {origin}"
+            );
         }
-        assert!(call(from, origin, 5, "set_notice", psio::to_pssz(&(0u32,)), &mut submitted).is_err());
-        assert!(call(from, origin, 5, "claim", psio::to_pssz(&("alice".to_string(), "ipfs".to_string(), 202612u32, "1".to_string(), vec![7u8; 32])), &mut submitted).is_err());
-        assert!(call(from, origin, 5, "set_my_hosts", psio::to_pssz(&(vec!["hostb".to_string()],)), &mut submitted).is_err());
-        assert!(call(from, origin, 5, "post_review", psio::to_pssz(&("hostb".to_string(), 5u8, "good".to_string())), &mut submitted).is_err());
+        assert!(call(
+            from,
+            origin,
+            5,
+            "set_notice",
+            psio::to_pssz(&(0u32,)),
+            &mut submitted
+        )
+        .is_err());
+        assert!(call(
+            from,
+            origin,
+            5,
+            "claim",
+            psio::to_pssz(&(
+                "alice".to_string(),
+                "ipfs".to_string(),
+                202612u32,
+                "1".to_string(),
+                vec![7u8; 32]
+            )),
+            &mut submitted
+        )
+        .is_err());
+        assert!(call(
+            from,
+            origin,
+            5,
+            "set_my_hosts",
+            psio::to_pssz(&(vec!["hostb".to_string()],)),
+            &mut submitted
+        )
+        .is_err());
+        assert!(call(
+            from,
+            origin,
+            5,
+            "post_review",
+            psio::to_pssz(&("hostb".to_string(), 5u8, "good".to_string())),
+            &mut submitted
+        )
+        .is_err());
     }
-    assert!(submitted.is_empty(), "nothing was submitted for anybody else");
+    assert!(
+        submitted.is_empty(),
+        "nothing was submitted for anybody else"
+    );
     // Its own page: one action each, as the service names them.
-    let id: String = psio::from_pssz(&call("hosts/view", "hosts", 6, "give_notice", host.clone(), &mut submitted).unwrap()).unwrap();
+    let id: String = psio::from_pssz(
+        &call(
+            "hosts/view",
+            "hosts",
+            6,
+            "give_notice",
+            host.clone(),
+            &mut submitted,
+        )
+        .unwrap(),
+    )
+    .unwrap();
     assert_eq!(id, "tx1");
-    call("hosts/view", "hosts", 7, "take_back", host.clone(), &mut submitted).unwrap();
-    call("hosts/view", "hosts", 8, "claim", psio::to_pssz(&("alice".to_string(), "ipfs".to_string(), 202612u32, "25000".to_string(), vec![7u8; 32])), &mut submitted).unwrap();
-    assert!(call("hosts/view", "hosts", 9, "set_notice", psio::to_pssz(&(91u32 * 86_400,)), &mut submitted).is_err());
-    call("hosts/view", "hosts", 10, "set_my_hosts", psio::to_pssz(&(vec!["hostb".to_string()],)), &mut submitted).unwrap();
+    call(
+        "hosts/view",
+        "hosts",
+        7,
+        "take_back",
+        host.clone(),
+        &mut submitted,
+    )
+    .unwrap();
+    call(
+        "hosts/view",
+        "hosts",
+        8,
+        "claim",
+        psio::to_pssz(&(
+            "alice".to_string(),
+            "ipfs".to_string(),
+            202612u32,
+            "25000".to_string(),
+            vec![7u8; 32],
+        )),
+        &mut submitted,
+    )
+    .unwrap();
+    assert!(call(
+        "hosts/view",
+        "hosts",
+        9,
+        "set_notice",
+        psio::to_pssz(&(91u32 * 86_400,)),
+        &mut submitted
+    )
+    .is_err());
+    call(
+        "hosts/view",
+        "hosts",
+        10,
+        "set_my_hosts",
+        psio::to_pssz(&(vec!["hostb".to_string()],)),
+        &mut submitted,
+    )
+    .unwrap();
     // What is gone is not a call: there is nothing to show or hide of a published list.
-    for (method, body) in [("show_hosts", psio::to_pssz(&(vec!["hostb".to_string()],))), ("hide_inbox", psio::to_pssz(&(true,))), ("set_inbox", psio::to_pssz(&("hostb".to_string(),))), ("inbox_of", psio::to_pssz(&("alice".to_string(),)))] {
-        assert!(call("hosts/view", "hosts", 13, method, body, &mut submitted).is_err(), "{method}");
+    for (method, body) in [
+        ("show_hosts", psio::to_pssz(&(vec!["hostb".to_string()],))),
+        ("hide_inbox", psio::to_pssz(&(true,))),
+        ("set_inbox", psio::to_pssz(&("hostb".to_string(),))),
+        ("inbox_of", psio::to_pssz(&("alice".to_string(),))),
+    ] {
+        assert!(
+            call("hosts/view", "hosts", 13, method, body, &mut submitted).is_err(),
+            "{method}"
+        );
     }
-    call("hosts/view", "hosts", 11, "post_review", psio::to_pssz(&("hostb".to_string(), 5u8, "good".to_string())), &mut submitted).unwrap();
-    call("hosts/view", "hosts", 12, "remove_review", host.clone(), &mut submitted).unwrap();
-    assert_eq!(submitted.iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(), ["giveNotice", "takeBack", "claim", "setMyHosts", "review", "removeReview"]);
+    call(
+        "hosts/view",
+        "hosts",
+        11,
+        "post_review",
+        psio::to_pssz(&("hostb".to_string(), 5u8, "good".to_string())),
+        &mut submitted,
+    )
+    .unwrap();
+    call(
+        "hosts/view",
+        "hosts",
+        12,
+        "remove_review",
+        host.clone(),
+        &mut submitted,
+    )
+    .unwrap();
+    assert_eq!(
+        submitted
+            .iter()
+            .map(|(method, _)| method.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "giveNotice",
+            "takeBack",
+            "claim",
+            "setMyHosts",
+            "review",
+            "removeReview"
+        ]
+    );
     assert_eq!(submitted[0].1, host_action("hostb").unwrap());
 }

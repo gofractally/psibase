@@ -8,8 +8,8 @@
 
 use crate::blocknet::ProducerState;
 use crate::node::Node;
-use psinode_native::fork_db::{ConsensusAlgorithm, ForkResult};
 use psibase::AccountNumber;
+use psinode_native::fork_db::{ConsensusAlgorithm, ForkResult};
 use psinode_net::{LeaveMessage, Message, PeerId};
 use std::time::Duration;
 
@@ -35,7 +35,10 @@ impl Node {
     /// are gone moves to a term by itself and keeps it; a term is never
     /// lowered, so it signs nothing until the others' next view change
     /// (https://github.com/gofractally/psibase/issues/2479).
-    pub(crate) fn leave_reaches_a_quorum(&self, leaving: AccountNumber) -> Result<(), (usize, usize)> {
+    pub(crate) fn leave_reaches_a_quorum(
+        &self,
+        leaving: AccountNumber,
+    ) -> Result<(), (usize, usize)> {
         for set in self.active_producers.iter().flatten() {
             if set.algorithm != ConsensusAlgorithm::Bft {
                 continue;
@@ -43,7 +46,9 @@ impl Node {
             let connected = set
                 .active_producers
                 .keys()
-                .filter(|name| **name != leaving && (**name == self.self_ || self.is_reachable(**name)))
+                .filter(|name| {
+                    **name != leaving && (**name == self.self_ || self.is_reachable(**name))
+                })
                 .count();
             let quorum = set.size() * 2 / 3 + 1;
             if connected < quorum {
@@ -86,7 +91,9 @@ impl Node {
                     self.multicast_producers_after_block(&id, &Message::Leave(signed))?;
                     sent = true;
                 }
-                Err(e) => log::warn!(target: "consensus", "Failed to say that this producer is leaving: {e}"),
+                Err(e) => {
+                    log::warn!(target: "consensus", "Failed to say that this producer is leaving: {e}")
+                }
             }
         }
         if sent {
