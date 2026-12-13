@@ -14,6 +14,7 @@
 #include <services/system/RTransact.hpp>
 #include <services/system/GraphqlProxy.hpp>
 #include <services/system/Transact.hpp>
+#include <services/user/Sites.hpp>
 
 static constexpr bool enable_print = false;
 
@@ -679,13 +680,56 @@ namespace SystemService
 
       // Step 4 for a page load that nothing answered: the "Nothing here
       // yet" page, with status 404. It is a file of the shared library
-      // (`common-api`'s site), which `sites` read from its own rows while
-      // the library was kept there; it is asked of the file store now.
-      // Nothing: not a page load, no file store, or no such page.
-      std::optional<HttpReply> notFoundPage(auto&& ipfs, const HttpRequest& req)
+      // (`common-api`'s site). `sites` sent it out of its own rows while
+      // the library was kept there, and decided WHEN (Sites.cpp,
+      // getDefaultPage). The file is asked of the file store now; when it
+      // is shown is what `sites` decided, kept exactly:
+      //   - only for a GET or HEAD whose client weighs text/html ABOVE
+      //     text/plain (a subresource, fetch() or a CLI sends */* or
+      //     nothing and gets the plain 404);
+      //   - never for `/common/...` on any host (those are asked as
+      //     `common-api`), and never on `sites`' own host;
+      //   - never for an account that has an `/index.html` or a proxy in
+      //     `sites` (while `sites` exists): it has a site, and a path of
+      //     it that names nothing is the plain 404;
+      //   - sent with `Vary: Accept, Accept-Encoding` and no ETag: what is
+      //     at this address depends on what the client accepts.
+      // An account with a `site` folder in Files never gets here: the
+      // file store answered (its own 404 for a path that names nothing).
+      std::optional<HttpReply> notFoundPage(auto&&             ipfs,
+                                            auto&&             sites,
+                                            AccountNumber      account,
+                                            const HttpRequest& req)
       {
-         if (!isNavigation(req))
+         if (req.method != "GET" && req.method != "HEAD")
             return std::nullopt;
+         if (acceptWeight(req.headers, "text", "html") <= acceptWeight(req.headers, "text", "plain"))
+            return std::nullopt;
+         if (account == HttpServer::commonApiService || account == SystemService::Sites::service)
+            return std::nullopt;
+         // What `sites` knows of the account is asked of `sites` (its
+         // tables are its own): an index page, its own or its proxy's, by
+         // the action; a proxy by its query (no action tells it).
+         if (sites.isValidPath(account, "/index.html"))
+            return std::nullopt;
+         {
+            std::string query = "{getConfig(account:\"" + account.str() + "\"){proxy}}";
+            HttpRequest configQuery;
+            // `sites` answers its query on its own host.
+            auto own                = account.str() + ".";
+            configQuery.host        = SystemService::Sites::service.str() + "." +
+                                      (req.host.starts_with(own) ? req.host.substr(own.size()) : req.host);
+            configQuery.method      = "POST";
+            configQuery.target      = "/graphql";
+            configQuery.contentType = "application/graphql";
+            configQuery.body        = std::vector<char>(query.begin(), query.end());
+            auto config = sites.serveSys(configQuery, std::optional<std::int32_t>{});
+            // Anything but "no proxy" said plainly: no page.
+            if (!config || config->status != HttpStatus::ok ||
+                std::string_view{config->body.data(), config->body.size()}.find(
+                    "\"proxy\":\"\"") == std::string_view::npos)
+               return std::nullopt;
+         }
          auto code = Native::tables(KvMode::read).open<CodeTable>().get(IpfsSiteInterface::service);
          if (!code || code->codeHash == Checksum256{})
             return std::nullopt;
@@ -701,6 +745,9 @@ namespace SystemService
          if (!page || page->status != HttpStatus::ok)
             return std::nullopt;
          page->status = HttpStatus::notFound;
+         std::erase_if(page->headers, [](const auto& header)
+                       { return header.matches("etag") || header.matches("vary"); });
+         page->headers.push_back({"Vary", "Accept, Accept-Encoding"});
          return page;
       }
 
@@ -1422,7 +1469,8 @@ namespace SystemService
                           {.status = HttpStatus::ok,
                            .headers = http_detail::defaultPreflightHeaders()});
          }
-         else if (auto page = notFoundPage(recurse().to<IpfsSiteInterface>(IpfsSiteInterface::service), req))
+         else if (auto page = notFoundPage(recurse().to<IpfsSiteInterface>(IpfsSiteInterface::service),
+                                           recurse().to<SystemService::Sites>(SystemService::Sites::service), service, req))
          {
             sendReplyImpl(server, sock, std::move(*page), proxied);
          }

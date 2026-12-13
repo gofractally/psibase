@@ -672,7 +672,7 @@ fn a_signed_out_page_load_is_sent_to_the_entering_page_when_the_vaults_pages_are
 /// gets where nothing answers is a file of it. No other account's folder is ever served under `/common/`.
 #[psibase::test_case(packages("Ipfs", "IpfsSiteTest"))]
 fn the_shared_library_is_served_on_every_host_from_common_apis_folder_and_from_no_other(chain: psibase::Chain) -> Result<(), psibase::Error> {
-    let (alice, _) = people(&chain);
+    let (alice, bob) = people(&chain);
     // A test chain is booted without the pages of its packages: the library's folder is stored here, as the
     // package `CommonApi` carries it (`site/common-api/...`, the policy of its one page in `_csp-paths`).
     publish(
@@ -695,17 +695,44 @@ fn the_shared_library_is_served_on_every_host_from_common_apis_folder_and_from_n
         assert_eq!(body(&reply), "library()", "{host}");
         assert_eq!(header(&reply, "Access-Control-Allow-Origin"), "*", "{host}");
         assert_eq!(get(&chain, host, "/common/x.js").status, 404, "{host}");
-        // Files only: no document for a path of the library that names nothing.
-        assert_eq!(page(&chain, host, "/common/zz/route").status, 404, "{host}");
+        // Files only: no document for a path of the library that names nothing. And NOT the "Nothing here yet" page
+        // either, on any host: that page says "this account has no page", and would run the library's script under
+        // its own policy on the host asked (the vault's, the supervisor's).
+        let reply = page(&chain, host, "/common/zz/route");
+        assert_eq!(reply.status, 404, "{host}");
+        assert!(!body(&reply).contains("Nothing here yet"), "{host}: {}", body(&reply));
     }
     // The settings of the library's folder are not served.
     assert_eq!(get(&chain, "alice", "/_csp-paths").status, 404);
-    // A page load that nothing answers: the library's "Nothing here yet" page, 404, with that page's own policy.
+    // A PAGE LOAD THAT NOTHING ANSWERS: the library's "Nothing here yet" page, 404, with that page's own policy. WHEN
+    // it is shown is what `sites` decided while the page was its own row (Sites.cpp, getDefaultPage), kept exactly.
     let reply = page(&chain, "bob", "/");
-    assert_eq!((reply.status, reply.contentType.as_str()), (404, "text/html"));
-    assert_eq!(body(&reply), "<p>Nothing here yet</p>");
+    assert_eq!((reply.status, reply.contentType.as_str(), body(&reply).as_str()), (404, "text/html", "<p>Nothing here yet</p>"));
     assert!(header(&reply, "Content-Security-Policy").contains("frame-src 'none'"), "{}", header(&reply, "Content-Security-Policy"));
-    // Not a page load: this service's plain 404.
-    assert_eq!(get(&chain, "bob", "/").status, 404);
+    // What is at this address depends on what the client accepts: said, and no tag to keep it by.
+    assert_eq!((header(&reply, "Vary").as_str(), header(&reply, "ETag").as_str()), ("Accept, Accept-Encoding", ""));
+    // An account that does not exist gets it too.
+    assert_eq!(body(&page(&chain, "nosuchacct", "/a/route")), "<p>Nothing here yet</p>");
+    // Only a client that weighs text/html ABOVE text/plain: a subresource, fetch() and a CLI get the plain 404.
+    let plain = |reply: HttpReply, why: &str| {
+        assert_eq!(reply.status, 404, "{why}");
+        assert!(body(&reply).contains("was not found"), "{why}: {}", body(&reply));
+    };
+    for accept in ["TEXT/HTML", "text/html;q=0.9, text/plain;q=0.5"] {
+        assert_eq!(body(&ask(&chain, "bob", "GET", "/", &[("Accept", accept)])), "<p>Nothing here yet</p>", "{accept}");
+    }
+    for accept in ["*/*", "text/*", "text/html;q=0", "text/html, text/plain", "text/css,*/*;q=0.1"] {
+        plain(ask(&chain, "bob", "GET", "/", &[("Accept", accept)]), accept);
+    }
+    plain(get(&chain, "bob", "/"), "no Accept");
+    // Never on the host of `sites`, nor for an account that has an index.html or a proxy in `sites`: it has a site
+    // there, and a path of it that names nothing is the plain 404. (The proxy case is test_sites.py's.)
+    plain(page(&chain, "sites", "/zz"), "the host of sites");
+    psibase::services::sites::Wrapper::push_from(&chain, bob)
+        .storeSys("/index.html".to_string().into(), "text/html".into(), None, b"<p>bob in sites</p>".to_vec())
+        .get()?;
+    chain.finish_block();
+    assert_eq!(body(&page(&chain, "bob", "/")), "<p>bob in sites</p>");
+    plain(page(&chain, "bob", "/missing"), "an account with an index in sites");
     Ok(())
 }
