@@ -305,7 +305,7 @@ fn a_site_goes_from_one_tree_to_another_in_one_write_and_every_reply_says_which_
 }
 
 #[psibase::test_case(packages("Ipfs", "IpfsSiteTest"))]
-fn an_apps_own_server_answers_first_and_serves_its_pages_from_the_folder_it_names(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn an_apps_own_server_answers_first_and_where_it_has_no_answer_the_files_of_its_site_folder_are_served(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let app = account!("site-app");
     let files = Wrapper::push_from(&chain, app);
     let v1: Vec<(&str, &[u8])> = vec![("index.html", b"<p>app one</p>"), ("api", b"a file named api"), ("js/app.js", b"one()")];
@@ -336,12 +336,44 @@ fn an_apps_own_server_answers_first_and_serves_its_pages_from_the_folder_it_name
     assert_eq!((body(&reply).as_str(), header(&reply, VERSION)), ("two()", id2.to_string()));
     assert_eq!(body(&get(&chain, "site-app", "/api")), "the app's own answer");
 
-    // An app with a server gets no `site` folder behind its back: where its server names a folder that is not there, nothing is served, though `site` is full.
+    // WHERE THE REGISTERED SERVER HAS NO ANSWER, THE FILES OF THE ACCOUNT'S `site` FOLDER ARE ASKED (HttpServer.cpp,
+    // siteFallbackApplies): FILES ONLY. Here the server names a folder that is not there, so it answers nothing but `/api`.
+    let v3: Vec<(&str, &[u8])> = vec![("index.html", b"<p>app three</p>"), ("js/app.js", b"three()"), ("plugin.wasm", b"\0asm three"), ("docs/index.html", b"<p>docs</p>"), ("common/x.js", b"never()"), ("_spa", b""), ("_csp", b"default-src 'self' three.example")];
+    let id3 = publish(&chain, app, "/site", &v3);
     site_app::Wrapper::push_from(&chain, app).setFolder("nowhere".into()).get()?;
     chain.finish_block();
-    let reply = get(&chain, "site-app", "/");
-    assert_eq!((reply.status, header(&reply, VERSION).as_str()), (404, ""));
-    assert_eq!(get(&chain, "site-app", "/js/app.js").status, 404);
+    // What the server answers is the server's, with the server's headers: none of the folder's.
+    let reply = get(&chain, "site-app", "/api");
+    assert_eq!((reply.status, body(&reply).as_str(), header(&reply, VERSION).as_str(), header(&reply, "Content-Security-Policy").as_str()), (200, "the app's own answer", "", ""));
+    // A file the folder names is that file, with the FOLDER'S headers (its `_csp`, its version, its tag).
+    for (target, text, kind) in [("/js/app.js", "three()", "text/javascript"), ("/plugin.wasm", "\0asm three", "application/wasm"), ("/", "<p>app three</p>", "text/html"), ("/index.html", "<p>app three</p>", "text/html"), ("/docs/", "<p>docs</p>", "text/html")] {
+        let reply = page(&chain, "site-app", target);
+        assert_eq!((reply.status, body(&reply).as_str(), reply.contentType.as_str()), (200, text, kind), "{target}");
+        assert_eq!(header(&reply, VERSION), id3.to_string(), "{target}");
+        assert_eq!(header(&reply, "Content-Security-Policy"), "default-src 'self' three.example", "{target}");
+        assert_eq!(header(&reply, "Cache-Control"), "no-cache", "{target}");
+    }
+    // NO DOCUMENT FOR A PATH THAT NAMES NOTHING, though the folder says `_spa`: a query the server does not know, a
+    // route, a missing file are 404, as a page load too, and never the folder's index.html with 200.
+    for target in ["/graphql", "/some/route", "/pql-schema", "/missing.json", "/js/missing.js"] {
+        for reply in [get(&chain, "site-app", target), page(&chain, "site-app", target)] {
+            assert_eq!(reply.status, 404, "{target}");
+            assert!(!body(&reply).contains("app three"), "{target}: {}", body(&reply));
+        }
+    }
+    // The settings are not pages; and only GET and HEAD reach the folder.
+    assert_eq!(get(&chain, "site-app", "/_csp").status, 404);
+    assert_eq!(ask(&chain, "site-app", "POST", "/js/app.js", &[]).status, 404);
+    // `/common/...` is never a file of a site, on this path either.
+    let reply = get(&chain, "site-app", "/common/x.js");
+    assert_ne!(body(&reply), "never()");
+    assert_eq!(reply.status, 404);
+    // The same folder for an account with NO server is a site: there `_spa` routes (unchanged).
+    let (plain, _) = people(&chain);
+    Wrapper::push_from(&chain, plain).setPath("/site".into(), id3.to_string()).get()?;
+    chain.finish_block();
+    let reply = page(&chain, "alice", "/some/route");
+    assert_eq!((reply.status, body(&reply).as_str()), (200, "<p>app three</p>"));
     assert_eq!(chain.get(IPFS, "/@site-app/site/index.html")?.status, 200, "the files are there");
     Ok(())
 }
