@@ -194,6 +194,18 @@ The bytes it frees go to the pool: of the 636 bytes that the stranger's eight de
 of the account that had paid for them, that account accrued 6 from the pool and 38 went to the stranger. Under current billing `cleanup` is not a bounty for the public; it
 is a way for those who paid to take their bytes back. A public bounty needs the settlement to credit the deleter.
 
+## Where it was run
+
+- Throwaway nodes only for the cases of the rule (refused with rows, accepted when empty, a dropped table back
+  over its rows with its own or an evolved type): node :8480 (29 of 29, upgraded from the build proposed before
+  this one) and node :8482 (16 of 16), which is A CHAIN BOOTED FROM THE VERY BUILD THE SCRATCH CHAIN :8380 RAN (the
+  seven-table one, with a real row in its registry) and then upgraded.
+- On the scratch chain :8380 itself (real accounts, 2026-12-12): this Packages was installed over the seven-table
+  build and accepted; Chat's registry entry had been emptied by its `cleanup` before, so nothing was left under
+  the old table 6; Chat's recorded schema reads as before (tables 1 to 8). THE CASES ABOVE WERE NOT REPEATED
+  THERE, by decision: it would put a test service (RetireTest) and its accounts on that chain, and the node booted
+  from its build shows the same upgrade.
+
 ## Proposal (not built): typed gradual migration
 
 For a change of row type or indexes of a table that has rows, which stays refused. It needs nothing new from
