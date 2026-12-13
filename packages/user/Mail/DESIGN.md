@@ -222,6 +222,15 @@ of another origin none, and the dock has no way to show one for an app yet (aske
 and a count on the app's icon, said by the app through `dock`). No push from a server: nothing here runs while
 no page of the network is open.
 
+THE TERMINAL VIEW (`cli-view`, the site's `/cli/cli.wasm`) holds no logic: every key is a call to the same plugin
+the page uses. Proven live in clpsi on the scratch chain (`e2e/terminal.mjs`, 8 steps): an account signs a
+terminal in through the browser (the Vault's cli-login page hands over its signing key and key roots), the
+terminal's vault answers the plugin's `app_secret`/decap/sign as the browser's does, and in the view the list
+shows mail sent from a browser, Enter reads it (Markdown as plain words), `r` and Ctrl+S answer it, the browser
+shows the answer; a star, a search with an operator, the folders. A terminal signed in from a key file has no key
+roots and is told so (clpsi's own words). clpsi's list of apps names only what `apps.txt` names: mail is not in
+it (an outside-package line, listed for the owner); `clpsi open mail` works without it.
+
 ## Reused from Chat, and what should become a shared crate
 
 Depends on `chat-core` unchanged for: `state` (the map and its merge), `recon` (summaries, have/want), `parts`
