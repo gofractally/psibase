@@ -20,8 +20,8 @@
 //!    (a pssz record), sealed to the account and opened by its vault. The
 //!    host stores it as one block it cannot read.
 //!
-//! 6. `publish_body`: the record that marks blocks public, as bytes to
-//!    post (no key is used). `host_statement`: a host's signed statement
+//! 6. `permit_body`: the record that says who may read files, as bytes
+//!    to post (no key is used). `host_statement`: a host's signed statement
 //!    of a month, checked against the host's key on chain.
 //!
 //! WHO MAY CALL: THE FILES APP'S OWN PAGE, AND NOBODY ELSE. Another app's
@@ -157,6 +157,12 @@ pub struct Statement {
     pub block: u32,
     pub charge: u64,
     pub root_sequence: u64,
+    /// What the host lets an account run up before it must have paid.
+    pub grace: u64,
+    /// What the account had paid in advance and not used; None: the host reads no deposits.
+    pub balance: Option<u64>,
+    /// The node's administrator carries this account: never refused for what it used.
+    pub unlimited: bool,
 }
 
 /// The most keys one `seal_keys` or `open_keys` handles.
@@ -204,11 +210,15 @@ interface! {
         /// The files of a tree block. None: it is not this account's tree
         /// (not a box of its key in this app, or not a tree).
         fn tree_open(block: Vec<u8>) -> Option<Vec<HostFile>>;
-        /// The bytes to `POST …/v1/publish`: these blocks of the
-        /// account's (content ids, binary; at most 1,000) become readable
-        /// by anyone, or the account's own again. NOTHING IS SIGNED: the
-        /// host takes it on the session. An id that is not one is an error.
-        fn publish_body(cids: Vec<Vec<u8>>, public: bool) -> Vec<u8>;
+        /// The bytes to `POST …/v1/permission`: WHO MAY READ these files
+        /// of the account's (content ids, binary; at most 1,000; a file
+        /// by its top block): `read` 1 anyone, with no sign-in, AND THE
+        /// ACCOUNT PAYS FOR THEIR READS; 2 anyone signed in at the host
+        /// (the reader pays); 3 the accounts in `readers` and the owner
+        /// (at most 64; none: the owner alone). NOTHING IS SIGNED: the
+        /// host takes it on the session. An id or a name that is not one
+        /// is an error.
+        fn permit_body(cids: Vec<Vec<u8>>, read: u8, readers: Vec<String>) -> Vec<u8>;
         /// A HOST'S SIGNED STATEMENT of what this account used in a month
         /// (`…/v1/statement`, the bytes as they came), CHECKED: about this
         /// account in this app at the host verified for `domain`, signed

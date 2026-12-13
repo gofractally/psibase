@@ -284,15 +284,24 @@ impl ApiHandler for Hosts {
         Ok(Some(tree.files.into_iter().map(|f| HostFile { path: f.path, size: f.size, cid: f.cid, sealed_key: f.sealed_key, parts: f.parts, time_ms: f.time_ms }).collect()))
     }
 
-    async fn publish_body(&self, cids: Vec<Vec<u8>>, public: bool) -> Result<Vec<u8>> {
+    async fn permit_body(&self, cids: Vec<Vec<u8>>, read: u8, readers: Vec<String>) -> Result<Vec<u8>> {
         own_page()?;
         if cids.len() > wire::LIST_PAGE {
-            return Err(Error::new("at most 1,000 blocks at a time"));
+            return Err(Error::new("at most 1,000 files at a time"));
         }
         if cids.iter().any(|cid| wire::cid_parts(cid).is_none()) {
             return Err(Error::new("not a content id"));
         }
-        Ok(psio::to_pssz(&wire::Publish { cids, public }))
+        if !wire::read::known(read) {
+            return Err(Error::new("who may read is 1 (anyone), 2 (anyone signed in) or 3 (a list)"));
+        }
+        if readers.len() > wire::read::MAX_READERS || (read != wire::read::LIST && !readers.is_empty()) {
+            return Err(Error::new("a list is at most 64 accounts, and only the list level has one"));
+        }
+        if readers.iter().any(|reader| roots::number_of(reader).is_none()) {
+            return Err(Error::new("not an account"));
+        }
+        Ok(psio::to_pssz(&wire::Permit { cids, read, readers }))
     }
 
     async fn host_statement(&self, domain: String, body: Vec<u8>) -> Result<Statement> {
@@ -324,6 +333,9 @@ impl ApiHandler for Hosts {
             block: s.block,
             charge: s.charge,
             root_sequence: s.root_sequence,
+            grace: s.grace.unwrap_or(0),
+            balance: s.balance,
+            unlimited: s.unlimited == Some(true),
         })
     }
 }

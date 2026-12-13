@@ -209,7 +209,7 @@ fn every_call() -> Vec<(&'static str, Vec<u8>)> {
         ("open_keys", psio::to_pssz(&(vec![vec![1u8; 80]],))),
         ("tree_seal", psio::to_pssz(&(Vec::<HostFile>::new(),))),
         ("tree_open", psio::to_pssz(&(vec![1u8; 80],))),
-        ("publish_body", psio::to_pssz(&(vec![wire::cid_bytes(0x55, &[6; 32])], true))),
+        ("permit_body", psio::to_pssz(&(vec![wire::cid_bytes(0x55, &[6; 32])], 1u8, Vec::<String>::new()))),
         ("host_statement", psio::to_pssz(&(DOMAIN.to_string(), vec![1u8; 8]))),
     ]
 }
@@ -461,11 +461,15 @@ fn a_statement_is_shown_only_as_the_verified_hosts_signed_word_about_this_accoun
     }
     // A host that was not verified in this run has no word to show.
     assert!(world.view("host_statement", psio::to_pssz(&("other.example".to_string(), made(&A, "alice", |_| {})))).unwrap_err().contains("not been verified"));
-    // The record that marks blocks public is made here, and nothing is signed for it or for a statement.
+    // The record that says who may read files is made here, and nothing is signed for it or for a statement.
     let cid = wire::cid_bytes(0x55, &[6; 32]);
-    let body: Vec<u8> = psio::from_pssz(&world.view("publish_body", psio::to_pssz(&(vec![cid.clone()], true))).unwrap()).unwrap();
-    assert_eq!(psio::from_pssz::<wire::Publish>(&body).unwrap(), wire::Publish { cids: vec![cid], public: true });
-    assert!(world.view("publish_body", psio::to_pssz(&(vec![vec![1u8, 2, 3]], true))).unwrap_err().contains("not a content id"));
+    let permit = |world: &mut World, cids: Vec<Vec<u8>>, read: u8, readers: &[&str]| world.view("permit_body", psio::to_pssz(&(cids, read, readers.iter().map(|r| r.to_string()).collect::<Vec<_>>())));
+    let body: Vec<u8> = psio::from_pssz(&permit(&mut world, vec![cid.clone()], wire::read::LIST, &["bob"]).unwrap()).unwrap();
+    assert_eq!(psio::from_pssz::<wire::Permit>(&body).unwrap(), wire::Permit { cids: vec![cid.clone()], read: wire::read::LIST, readers: vec!["bob".into()] });
+    assert!(permit(&mut world, vec![vec![1u8, 2, 3]], wire::read::PUBLIC, &[]).unwrap_err().contains("not a content id"));
+    assert!(permit(&mut world, vec![cid.clone()], 0, &[]).unwrap_err().contains("who may read"));
+    assert!(permit(&mut world, vec![cid.clone()], wire::read::PUBLIC, &["bob"]).unwrap_err().contains("only the list level"));
+    assert!(permit(&mut world, vec![cid.clone()], wire::read::LIST, &["Not A Name"]).unwrap_err().contains("not an account"));
     assert_eq!(world.signed.len(), signed_before);
 }
 
