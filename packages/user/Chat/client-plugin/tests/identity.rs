@@ -87,7 +87,8 @@ fn only_the_apps_own_view_is_answered_and_what_is_not_built_says_so() {
     // The landing page gets the card, and nothing else.
     let card = alice.on(|host| host.raw_from("www", "www", "card", psio::to_pssz(&()))).unwrap();
     assert_eq!(psio::from_pssz::<psibase_client_plugin::card::Card>(&card).unwrap().title, "Chat");
-    for (method, body) in [("typing", psio::to_pssz(&(String::new(), true))), ("rtc_closed", psio::to_pssz(&(String::new(),))), ("call_start", psio::to_pssz(&(String::new(), true))), ("intro_state", psio::to_pssz(&(true,)))] {
+    // (Calls come with the next stage; the direct carrier is built: tests/direct.rs.)
+    for (method, body) in [("call_start", psio::to_pssz(&(String::new(), true))), ("call_hangup", psio::to_pssz(&(String::new(),)))] {
         assert_eq!(alice.on(move |host| host.raw(method, body)).unwrap_err(), "not built yet", "{method}");
     }
 }

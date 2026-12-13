@@ -52,7 +52,9 @@ pub const HELD_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 pub const MAX_PICTURE_BYTES: usize = 8 * 1024;
 /// What a group's picture may be (chat-core `wire::PICTURE_MIMES`).
 pub const PICTURE_MIMES: [&str; 3] = ["image/webp", "image/jpeg", "image/png"];
-/// What every method of the carriers and of calls answers today.
+/// The most accounts one `presence` tells of.
+pub const MAX_PRESENCE: usize = 64;
+/// What every method of calls answers today.
 pub const NOT_BUILT: &str = "not built yet";
 
 /// `MessageLine::kind`
@@ -119,7 +121,10 @@ pub struct Status {
     pub key_version: u32,
     /// This device's id; empty before the first `unlock`.
     pub device: String,
-    /// `provider`, `chain` or `none`: how introductions travel. `none` today.
+    /// How introductions travel: `provider` (the dock's introducer: no
+    /// transaction), `chain` (the page is not in the dock: the chain's
+    /// signal, a transaction each, THE FALLBACK), or `none` (the page has
+    /// not said yet).
     pub introducer: String,
     /// Work that waits for a transaction (mails to acknowledge, receipts
     /// and messages to send): not 0 means `sync` has something to do.
@@ -143,7 +148,9 @@ pub struct ConvLine {
     /// From somebody the user has not accepted: shown under Requests.
     pub request: bool,
     pub safety_changed: bool,
-    /// Always false today (presence comes with the direct carrier).
+    /// The other account of a conversation of two is here: a verified
+    /// direct channel to one of its devices is open, or the page said so
+    /// lately (`presence`). Always false for a group.
     pub online: bool,
     /// A message of the user's is `waiting`: for its recipient's first
     /// chat key, or for a direct channel.
@@ -182,6 +189,31 @@ pub struct ConvInfo {
     pub left: bool,
     /// As `ConvLine::picture`.
     pub picture: Option<String>,
+    /// EVERY other member has a verified direct channel to this device
+    /// now: what is written goes over it, with no transaction. False
+    /// where there is nobody else.
+    pub direct: bool,
+}
+
+/// A connection to another device, for a view that tells of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Channel {
+    /// 8 bytes, 16 hex digits.
+    pub cid: String,
+    pub account: String,
+    pub device: String,
+    /// Another device of the user's own account.
+    pub own: bool,
+    /// The far side proved it is that account's device, on this very
+    /// connection (`hello`/`proof` over its DTLS fingerprints).
+    pub verified: bool,
+    /// How it was introduced: `provider` or `chain`.
+    pub via: String,
+    /// Bytes of introductions this device sent and received for it.
+    pub intro_out: u32,
+    pub intro_in: u32,
+    /// When it was verified (ms); 0: not yet.
+    pub verified_ms: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -331,7 +363,14 @@ interface! {
         fn send_text(conv: String, text: String, reply_to: Option<String>, attachments: Vec<OutAttachment>) -> String;
         fn react(conv: String, target: String, emoji: String, on: bool);
         fn delete_for_me(conv: String, id: String);
+        /// Everything in `conv` is read, now. WHEN each message was first
+        /// read is kept for all of the account's devices (the state entry
+        /// `seen/<conv>/<message>`), and THE EARLIEST TIME HOLDS: reading it
+        /// again, here or on another device, changes nothing.
         fn mark_read(conv: String);
+        /// When a message of somebody else was first read, on any device
+        /// of the account (ms); 0: it was not.
+        fn seen_at(conv: String, id: String) -> u64;
         fn set_draft(conv: String, text: String);
         /// Tries a `failed` message again (one that waited 30 days for a
         /// chat key waits again).
@@ -398,12 +437,14 @@ interface! {
         /// `declined`, or `needs-user` where the question was put off).
         fn people_in_contacts(filter: String) -> Vec<Person>;
 
-        // ---- declared, not built: every one answers `NOT_BUILT` ----
+        // ---- the introducer and the direct carrier (the page reports, the plugin decides) ----
         /// THE PEER INTRODUCER (`dock.peer`), which only the page reaches:
         /// what arrived there for this app, from `instance` of `from`
         /// (the node's words). An envelope of Chat's message schema; one
         /// that is not, or of a type that does not ride that carrier, is
-        /// dropped.
+        /// dropped. A knock, a welcome, or an INTRODUCTION (`intro`:
+        /// sealed and signed; acted on only from the user's own account
+        /// or one the user knows, after its signature verified).
         fn peer_in(from: String, instance: String, bytes: Vec<u8>);
         /// The accounts that knocked: "X wants to write to you" and nothing
         /// else (a knock has no content). Kept until this plugin stops.
@@ -414,15 +455,31 @@ interface! {
         fn knocks_out() -> Vec<PeerOut>;
         /// The node took the knock for `to`: it is not sent again.
         fn knock_sent(to: String);
+        /// The user is (not) writing in `conv`: said over the verified
+        /// channels of its other members, to nobody else.
         fn typing(conv: String, on: bool);
+        /// Whether the introducer can be reached: true in the dock with
+        /// somebody signed in; false at the page's own address, where
+        /// introductions fall back to the chain's signal. Said once by a
+        /// page as it starts: connections of a page before it are dropped.
+        fn intro_state(up: bool);
+        /// Who of these accounts is here (`dock.peer.isPresent`, which only
+        /// a contact is answered). Those that are, are said hello to.
+        fn presence(accounts: Vec<Presence>);
+        /// The offer or answer the page made for `cid` (ICE gathered).
         fn rtc_local(cid: String, sdp: String);
+        /// The data channel of `cid` is open; the SHA-256 DTLS fingerprints
+        /// (32 bytes each) of this side's and the other side's certificate,
+        /// read from the descriptions actually applied.
         fn rtc_open(cid: String, fp_local: Vec<u8>, fp_remote: Vec<u8>);
+        /// One frame that came over the channel of `cid`.
         fn rtc_frame(cid: String, bytes: Vec<u8>);
         fn rtc_closed(cid: String);
         fn rtc_failed(cid: String);
-        fn intro_state(up: bool);
-        fn intro_frame(bytes: Vec<u8>);
-        fn presence(accounts: Vec<Presence>);
+        /// The connections to other devices, as they are now.
+        fn channels() -> Vec<Channel>;
+
+        // ---- declared, not built (calls): every one answers `NOT_BUILT` ----
         fn call_start(conv: String, video: bool) -> String;
         fn call_accept(call: String);
         fn call_decline(call: String);
@@ -460,14 +517,19 @@ pub mod events {
             /// What `knocks_out()` answers changed.
             fn knock_wanted();
 
-            // ---- declared for the carriers and calls; not emitted yet ----
+            /// `account` is (not) writing in `conv`: it said so over a verified channel.
             fn typing(conv: String, account: String, on: bool);
+            /// Make an offer to that device (`rtc_local` with it).
             fn rtc_offer(cid: String, account: String, device: String);
+            /// Take this offer and make an answer (`rtc_local` with it).
             fn rtc_answer(cid: String, account: String, device: String, sdp: String);
+            /// Take this answer.
             fn rtc_accept(cid: String, sdp: String);
+            /// One frame (at most 16 KiB) for the channel of `cid`.
             fn rtc_send(cid: String, bytes: Vec<u8>);
             fn rtc_close(cid: String);
-            fn intro_send(to: Vec<String>, provider: String, bytes: Vec<u8>);
+
+            // ---- declared for calls; not emitted yet ----
             fn call(call: String, conv: String, from: String, video: bool, state: String, reason: String, verified: bool, peers: Vec<CallPeer>);
             fn call_sdp(call: String, cid: String, kind: String, sdp: String);
         }

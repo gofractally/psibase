@@ -2,25 +2,28 @@
 //!
 //! Everything above this file makes a packed `Sealed`, keeps it in the
 //! outbox ([`crate::store::OutRow`], the table `Outbox`) and asks here
-//! which carrier takes it. Whatever carried it, the outcome comes back
-//! through ONE function, [`crate::engine::carried`], which moves the
-//! message's state (`sending` -> `sent` -> `delivered`, or `failed`) and
-//! takes it out of the outbox.
+//! which carrier takes it. What became of it comes back to the engine:
+//! from the mailbox through [`crate::engine::carried`] (`sending` ->
+//! `sent`, or `failed`), from a channel through `engine::acked` (an
+//! account has it: `delivered` when all have) and `engine::unacked`.
 //!
-//! TODAY THERE IS ONE CARRIER, the chain's mailbox ([`Route::Mailbox`]):
-//! `chat::send(to, ttl 0, body)`, one action per 32 recipients, added to the
-//! transaction `engine::flush` builds. A `Sealed` over the mailbox's 16 KiB
-//! has no carrier and waits ([`Route::Wait`]).
+//! TWO CARRIERS, and [`route`] is the policy, the only place that chooses:
 //!
-//! WHERE THE DIRECT CARRIER GOES. [`route`] is the policy, and the only
-//! place that chooses. "Direct first, mailbox if no `Ack` within 10 s" is:
-//! a new `Route::Direct { .. }` returned here for a recipient with a
-//! verified channel, sent by the engine as `rtc_send` frames; its `Ack`
-//! reported with `engine::carried(id, Carried::Delivered(account))`; and,
-//! with no `Ack` in time, the row put back to `code::SENDING` so that the
-//! next `flush` mails it (the receiver drops the second copy by its id).
-//! A message in [`Route::Wait`] is offered again by `engine::offer_waiting`
-//! when a channel opens.
+//! - THE DIRECT CHANNELS ([`Route::Direct`], `crate::direct`): where EVERY
+//!   account the message goes to has a verified channel to at least one of
+//!   its devices, the envelope goes over those channels as frames (parts
+//!   above 16 KiB, up to 256 KiB), with no transaction. Each account's
+//!   `Ack` moves the line (`engine::acked`); an account that did not
+//!   acknowledge within ten seconds, or whose channel closed, is sent the
+//!   SAME envelope by the mailbox (`engine::unacked`; the receiver drops the
+//!   second copy by its id). (A group goes direct only when all of its
+//!   other members are connected: a message is never split between the
+//!   two carriers when it is first sent.)
+//! - THE CHAIN'S MAILBOX ([`Route::Mailbox`]): `chat::send(to, ttl 0,
+//!   body)`, one action per 32 recipients, added to the transaction
+//!   `engine::flush` builds. A `Sealed` over the mailbox's 16 KiB waits
+//!   ([`Route::Wait`]) and is offered again by `engine::offer_waiting`
+//!   when a channel is verified.
 
 use crate::store::OutRow;
 use chat_core::wire::Account;
@@ -31,23 +34,27 @@ use chat_wire::limits::{MAX_BODY, MAX_RECIPIENTS};
 pub enum Route {
     /// The chain's mailbox.
     Mailbox,
+    /// The verified direct channels of its recipients.
+    Direct,
     /// None can: it waits, and this is why, for the user.
     Wait(String),
 }
 
-/// What became of a message a carrier took.
+/// What became of a message the mailbox took. (A direct channel's `Ack` is `engine::acked`.)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Carried {
     /// It is on its way (the chain has it).
     Sent,
-    /// This account's device has stored it (a direct channel's `Ack`).
-    Delivered(Account),
     /// The carrier refused it: why.
     Failed(String),
 }
 
 /// The policy.
-pub fn route(out: &OutRow) -> Route {
+/// `direct`: every account it goes to has a verified channel now.
+pub fn route(out: &OutRow, direct: bool) -> Route {
+    if direct && out.bytes.len() <= chat_core::wire::MAX_SEALED + 64 {
+        return Route::Direct;
+    }
     if out.bytes.len() > MAX_BODY {
         return Route::Wait(format!(
             "waits for a direct connection: {} bytes is more than the mailbox's {MAX_BODY}",
@@ -77,4 +84,9 @@ pub fn ack_args(ids: &[u64]) -> Vec<u8> {
 /// `setKeys(expectVersion, encKey, signKey)`
 pub fn set_keys_args(expect: u32, enc: &[u8], sign: &[u8]) -> Vec<u8> {
     psio::to_pssz(&(expect, enc.to_vec(), sign.to_vec()))
+}
+
+/// `signal(to, data)`: the fallback introducer, one event to one account's connected pages.
+pub fn signal_args(to: Account, data: &[u8]) -> Vec<u8> {
+    psio::to_pssz(&(vec![to], data.to_vec()))
 }

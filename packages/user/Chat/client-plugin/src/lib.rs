@@ -5,14 +5,18 @@
 //! - [`answers`]: the one module of query text and answer parsing.
 //! - [`store`]: the sealed tables on the device.
 //! - [`engine`]: memory, the receive and send pipelines, the work owed the chain.
-//! - [`carrier`]: which carrier takes a sealed message (today: the chain's mailbox).
+//! - [`carrier`]: which carrier takes a sealed message: the direct channels, or the chain's mailbox.
+//! - [`direct`]: the direct carrier: introductions, the verified data channels, what goes over them.
+//! - [`own`]: what two devices of one account hold, so that each asks the other for what it lacks.
 //! - Here: the interface's methods. Only this app's own view is answered, but for `card`.
 
 pub use chat_client_api as api;
 
 pub mod answers;
 pub mod carrier;
+pub mod direct;
 pub mod engine;
+pub mod own;
 pub mod rand;
 pub mod store;
 
@@ -106,7 +110,7 @@ async fn status_now() -> Result<api::Status> {
         mismatch: core.mismatch(),
         key_version: core.chain_row.as_ref().map_or(0, |row| row.0),
         device: if core.identity.is_some() { hex(&core.device) } else { String::new() },
-        introducer: "none".to_string(),
+        introducer: direct::introducer().to_string(),
         pending: core.pending(),
     });
     if !status.unlocked && !user.is_empty() {
@@ -178,7 +182,7 @@ fn conv_line(core: &engine::Core, row: &ConvRow) -> api::ConvLine {
         unread: row.unread,
         request: row.request,
         safety_changed: row.safety,
-        online: false,
+        online: !row.group && row.peer != core.me && direct::online(row.peer),
         waiting: core.outbox.values().any(|out| out.conv == row.id && (out.state == code::WAITING || out.state == code::HELD)),
         picture: picture_of(core, row),
     }
@@ -451,6 +455,8 @@ impl ApiHandler for Chat {
         pcp::spawn(engine::catch_up());
         engine::status_changed();
         changed(&[0; 16]);
+        // (The account's other open devices are said hello to, if the page has said the introducer is up.)
+        direct::announce().await?;
         status_now().await
     }
 
@@ -475,6 +481,7 @@ impl ApiHandler for Chat {
         engine::status_changed();
         // What waited for a key (receipts, messages) goes now.
         engine::flush().await?;
+        direct::announce().await?;
         status_now().await
     }
 
@@ -521,6 +528,14 @@ impl ApiHandler for Chat {
             }
         }
         let picture = with(|core| picture_of(core, &row));
+        let user = with(|core| core.me);
+        // THE CONVERSATION IS OPENED: a direct channel to the people in it is wanted (through the dock's
+        // introducer only: opening a conversation never costs a transaction).
+        let others = if row.request { Vec::new() } else { recipients(&id, &row).unwrap_or_default() };
+        if let Err(error) = direct::want(&others, false).await {
+            pcp::log(&format!("chat: no introduction was sent: {error}"));
+        }
+        let is_direct = direct::routable(&others);
         let (members, admin, draft, title) = with(|core| {
             let group = core.groups.get(&id).filter(|_| row.group);
             let members: Vec<String> = match group {
@@ -541,7 +556,8 @@ impl ApiHandler for Chat {
                 .into_iter()
                 .map(|account| {
                     let (name, avatar) = said.get(&account).cloned().unwrap_or_default();
-                    api::Member { account, name, nickname: String::new(), avatar, online: false }
+                    let online = engine::account(&account).is_ok_and(|number| number != user && direct::online(number));
+                    api::Member { account, name, nickname: String::new(), avatar, online }
                 })
                 .collect(),
             request: row.request,
@@ -549,6 +565,7 @@ impl ApiHandler for Chat {
             draft,
             left: row.left,
             picture,
+            direct: is_direct,
         })
     }
 
@@ -619,10 +636,11 @@ impl ApiHandler for Chat {
             }
         }
         let reply_to = reply_to.map(|id| id_of(&id)).transpose()?;
-        let id = {
+        let (id, others) = {
             let _guard = lock().await;
             let (conv, row) = conv_row(&conv)?;
             let to = recipients(&conv, &row)?;
+            let to_all = to.clone();
             let reply_preview = match &reply_to {
                 Some(target) => engine::find(&identity, &conv, target).await?.filter(|msg| !msg.deleted).map(|msg| engine::preview(&msg.text)),
                 None => None,
@@ -652,8 +670,13 @@ impl ApiHandler for Chat {
                 engine::set_state(&identity, &state_key("draft", &conv), None).await?;
             }
             changed(&conv);
-            id
+            (id, to_all)
         };
+        // A direct channel to them is wanted for what comes next (where the introducer is the chain's
+        // signal, the hello rides in this message's transaction).
+        if let Err(error) = direct::want(&others, true).await {
+            pcp::log(&format!("chat: no introduction was sent: {error}"));
+        }
         // The line's state says what became of it: a refusal is not this call's failure.
         if let Err(error) = engine::flush().await {
             pcp::log(&format!("chat: not sent: {error}"));
@@ -689,26 +712,11 @@ impl ApiHandler for Chat {
         let identity = identity()?;
         let id = id_of(&id)?;
         let _guard = lock().await;
-        let (conv, row) = conv_row(&conv)?;
-        let Some(msg) = engine::find(&identity, &conv, &id).await? else { return Err(Error::new("no such message")) };
-        for index in 0..msg.attachments.len() {
-            store::erase::<store::Attach>(&identity, &store::key_attach(&conv, &id, index as u32)).await?;
+        let (conv, _) = conv_row(&conv)?;
+        if !engine::erase_message(&identity, &conv, &id).await? {
+            return Err(Error::new("no such message"));
         }
-        // Nothing of it stays on this device but its place and that it was seen.
-        engine::update(&identity, &conv, &id, |msg| {
-            *msg = Msg { id: msg.id, from: msg.from, sent_ms: msg.sent_ms, kind: msg.kind, state: msg.state, deleted: true, ..Msg::default() };
-            true
-        })
-        .await?;
-        store::put::<store::Env>(&identity, &store::key_env(msg.from, &id), &[]).await?;
-        if with(|core| core.outbox.remove(&id).is_some()) {
-            store::erase::<store::Outbox>(&identity, &id).await?;
-        }
-        engine::set_state(&identity, &format!("del/{}/{}", hex(&conv), hex(&id)), Some(&[1])).await?;
-        if engine::loc(&identity, &conv, &id).await? == Some(row.count.saturating_sub(1)) {
-            with(|core| core.convs.get_mut(&conv).map(|row| row.last_text.clear()));
-            engine::save_conv(&identity, &conv).await?;
-        }
+        engine::set_state(&identity, &engine::del_key(&conv, &id), Some(&[1])).await?;
         changed(&conv);
         Ok(())
     }
@@ -725,15 +733,28 @@ impl ApiHandler for Chat {
             let user = with(|core| core.me);
             // The messages of others since the mark: their senders are owed a read receipt (the newest 256).
             let mut read: BTreeMap<Account, Vec<Id>> = BTreeMap::new();
+            let mut seen: Vec<Id> = Vec::new();
             let from = row.read.max(row.count.saturating_sub(wire::MAX_RECEIPT_IDS as u32));
             let mut chunk = (u32::MAX, store::ChunkRow::default());
             for seq in from..row.count {
                 if chunk.0 != seq / CHUNK {
                     chunk = (seq / CHUNK, engine::read_chunk(&identity, &conv, seq / CHUNK).await?);
                 }
-                if let Some(msg) = chunk.1.messages.get((seq % CHUNK) as usize).filter(|msg| msg.from != user && !msg.deleted && msg.kind == code::TEXT) {
-                    read.entry(msg.from).or_default().push(msg.id);
+                // (What was read already, here or on another device of mine, is not read again: its time holds.)
+                if let Some(msg) = chunk.1.messages.get((seq % CHUNK) as usize).filter(|msg| msg.from != user && !msg.deleted && (msg.kind == code::TEXT || msg.kind == code::MISSED)) {
+                    if with(|core| core.flag(&engine::seen_key(&conv, &msg.id))) {
+                        continue;
+                    }
+                    seen.push(msg.id);
+                    if msg.kind == code::TEXT {
+                        read.entry(msg.from).or_default().push(msg.id);
+                    }
                 }
+            }
+            // WHEN EACH WAS READ, for every device of the account: the earliest time holds.
+            let now = pcp::now_ms().to_le_bytes();
+            for id in &seen {
+                engine::set_state(&identity, &engine::seen_key(&conv, id), Some(&now)).await?;
             }
             // Never for a conversation that is still a request.
             if !row.request {
@@ -748,12 +769,18 @@ impl ApiHandler for Chat {
                 }
             });
             engine::save_conv(&identity, &conv).await?;
-            engine::set_state(&identity, &state_key("read", &conv), Some(&row.count.to_le_bytes())).await?;
             changed(&conv);
         }
         // (A mail that came this moment: its acknowledgement and the receipts go in ONE transaction, a moment later.)
         engine::settle().await;
         engine::flush().await.map(|_| ())
+    }
+
+    async fn seen_at(&self, conv: String, id: String) -> Result<u64> {
+        me()?;
+        identity()?;
+        let key = engine::seen_key(&id_of(&conv)?, &id_of(&id)?);
+        Ok(with(|core| core.state.as_ref().and_then(|state| state.seen(&key))).unwrap_or(0))
     }
 
     async fn set_draft(&self, conv: String, text: String) -> Result<()> {
@@ -946,23 +973,7 @@ impl ApiHandler for Chat {
         }
         // Everything of it on this device goes; what comes for it later is dropped.
         engine::set_state(&identity, &state_key("block", &conv), Some(&[1])).await?;
-        for n in 0..row.count.div_ceil(CHUNK) {
-            for msg in engine::read_chunk(&identity, &conv, n).await?.messages {
-                for index in 0..msg.attachments.len() {
-                    store::erase::<store::Attach>(&identity, &store::key_attach(&conv, &msg.id, index as u32)).await?;
-                }
-                store::erase::<store::Loc>(&identity, &store::key_loc(&conv, &msg.id)).await?;
-                store::put::<store::Env>(&identity, &store::key_env(msg.from, &msg.id), &[]).await?;
-            }
-            store::erase::<store::Chunk>(&identity, &store::key_chunk(&conv, n)).await?;
-        }
-        engine::forget_pictures(&identity, &conv).await?;
-        with(|core| {
-            core.convs.remove(&conv);
-            core.due.retain(|due| due.conv != conv);
-        });
-        engine::save_due(&identity).await?;
-        engine::save_conv(&identity, &conv).await?;
+        engine::forget_conv(&identity, &conv).await?;
         changed(&conv);
         Ok(())
     }
@@ -998,25 +1009,39 @@ impl ApiHandler for Chat {
         people_of(filter, true).await
     }
 
-    // ---- declared, not built: the direct carrier, introductions, calls ----
+    // ---- the direct carrier ----
 
-    async fn typing(&self, _conv: String, _on: bool) -> Result<()> {
-        not_built()
+    async fn typing(&self, conv: String, on: bool) -> Result<()> {
+        me()?;
+        identity()?;
+        direct::typing(&id_of(&conv)?, on);
+        Ok(())
     }
-    async fn rtc_local(&self, _cid: String, _sdp: String) -> Result<()> {
-        not_built()
+    async fn rtc_local(&self, cid: String, sdp: String) -> Result<()> {
+        me()?;
+        if sdp.len() > wire::MAX_SDP {
+            return Err(Error::new(format!("a description is at most {} bytes", wire::MAX_SDP)));
+        }
+        direct::rtc_local(&cid, sdp).await
     }
-    async fn rtc_open(&self, _cid: String, _fp_local: Vec<u8>, _fp_remote: Vec<u8>) -> Result<()> {
-        not_built()
+    async fn rtc_open(&self, cid: String, fp_local: Vec<u8>, fp_remote: Vec<u8>) -> Result<()> {
+        me()?;
+        direct::rtc_open(&cid, fp_local, fp_remote).await
     }
-    async fn rtc_frame(&self, _cid: String, _bytes: Vec<u8>) -> Result<()> {
-        not_built()
+    async fn rtc_frame(&self, cid: String, bytes: Vec<u8>) -> Result<()> {
+        me()?;
+        if bytes.len() > wire::MAX_FRAME {
+            return Err(Error::new(format!("a frame is at most {} bytes", wire::MAX_FRAME)));
+        }
+        direct::rtc_frame(&cid, bytes).await
     }
-    async fn rtc_closed(&self, _cid: String) -> Result<()> {
-        not_built()
+    async fn rtc_closed(&self, cid: String) -> Result<()> {
+        me()?;
+        direct::rtc_closed(&cid).await
     }
-    async fn rtc_failed(&self, _cid: String) -> Result<()> {
-        not_built()
+    async fn rtc_failed(&self, cid: String) -> Result<()> {
+        me()?;
+        direct::rtc_closed(&cid).await
     }
     async fn peer_in(&self, from: String, instance: String, bytes: Vec<u8>) -> Result<()> {
         let user = me()?;
@@ -1039,15 +1064,25 @@ impl ApiHandler for Chat {
         let _guard = lock().await;
         engine::knock_sent(&identity, account(&to)?).await
     }
-    async fn intro_state(&self, _up: bool) -> Result<()> {
-        not_built()
+    async fn intro_state(&self, up: bool) -> Result<()> {
+        me()?;
+        direct::intro_state(up).await
     }
-    async fn intro_frame(&self, _bytes: Vec<u8>) -> Result<()> {
-        not_built()
+    async fn presence(&self, accounts: Vec<api::Presence>) -> Result<()> {
+        me()?;
+        if accounts.len() > api::MAX_PRESENCE {
+            return Err(Error::new(format!("at most {} accounts at a time", api::MAX_PRESENCE)));
+        }
+        let said = accounts.iter().filter_map(|said| account(&said.account).ok().map(|number| (number, said.online))).collect();
+        direct::presence(said).await
     }
-    async fn presence(&self, _accounts: Vec<api::Presence>) -> Result<()> {
-        not_built()
+    async fn channels(&self) -> Result<Vec<api::Channel>> {
+        me()?;
+        Ok(direct::channels())
     }
+
+    // ---- declared, not built: calls ----
+
     async fn call_start(&self, _conv: String, _video: bool) -> Result<String> {
         not_built()
     }

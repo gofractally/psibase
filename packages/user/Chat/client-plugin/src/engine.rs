@@ -15,6 +15,7 @@
 
 use crate::answers::{self, KeyRow, Known};
 use crate::carrier::{self, Carried, Route};
+use crate::direct;
 use crate::rand;
 use crate::store::{self, code, AttMeta, ChunkRow, ConvRow, DueRow, DueRows, HeldRow, Msg, OpRow, OutRow, PicRow, PinRow, Reacted, StateRow, CHUNK};
 use chat_client_api::{self as api, events};
@@ -107,6 +108,10 @@ pub struct Core {
     pub knocks: BTreeSet<Account>,
     /// The knocks made and not yet said to be sent: what each signed.
     knocking: BTreeMap<Account, wire::KnockSigned>,
+    /// THE CHAIN-SIGNAL FALLBACK of the introducer: introductions that
+    /// wait for a transaction (`chat::signal`), each for one account, as
+    /// one or more events' data.
+    pub signals: Vec<(Account, Vec<Vec<u8>>)>,
 }
 
 thread_local! {
@@ -147,7 +152,7 @@ impl Core {
         self.pins.get(&account).and_then(|all| all.iter().find(|pin| pin.version == version).copied())
     }
     pub fn pending(&self) -> u32 {
-        (self.acks.len() + self.due.len() + self.outbox.values().filter(|out| out.state == code::SENDING).count()) as u32
+        (self.acks.len() + self.due.len() + self.signals.len() + self.outbox.values().filter(|out| out.state == code::SENDING).count()) as u32
     }
     /// Whether a first message from `peer` is shown as a conversation and
     /// not as a request: the user opened or accepted the conversation of
@@ -200,7 +205,7 @@ pub fn identity() -> Result<Rc<Identity>> {
     with(|core| core.identity.clone()).ok_or_else(|| Error::new("locked: the chat seed has not been opened on this device yet"))
 }
 
-fn emit() -> events::api::Proxy<Notify> {
+pub(crate) fn emit() -> events::api::Proxy<Notify> {
     events::api::Proxy(Notify::views())
 }
 
@@ -212,7 +217,7 @@ pub fn status_changed() {
     emit().status();
 }
 
-fn want_sync() {
+pub(crate) fn want_sync() {
     with(|core| core.note_pending());
     emit().sync_wanted();
 }
@@ -328,7 +333,7 @@ pub async fn take_key(identity: &Identity, account: Account, version: u32, enc: 
     Ok(outcome)
 }
 
-async fn take_row(identity: &Identity, account: Account, row: &KeyRow) -> Result<Pinned> {
+pub(crate) async fn take_row(identity: &Identity, account: Account, row: &KeyRow) -> Result<Pinned> {
     take_key(identity, account, row.version, &row.enc_key, &row.sign_key).await
 }
 
@@ -514,7 +519,153 @@ pub async fn set_state(identity: &Identity, key: &str, value: Option<&[u8]>) -> 
         }
     })
     .ok_or_else(|| Error::new("that does not fit the state kept on this device"))?;
+    // (This device's other open devices are told at once.)
+    direct::push_state(std::slice::from_ref(&entry));
     store::put::<store::State>(identity, key.as_bytes(), &store::pack(&StateRow { entry })).await
+}
+
+/// The key of the state entry that says when a message was first read, on
+/// any of the account's devices: `seen/<conv>/<message>`, the time as 8
+/// bytes. THE EARLIEST HOLDS (`chat_core::state`).
+pub fn seen_key(conv: &Id, id: &Id) -> String {
+    format!("{}{}/{}", chat_core::state::SEEN, hex(conv), hex(id))
+}
+
+/// The key of the state entry that says a message was deleted for me.
+pub fn del_key(conv: &Id, id: &Id) -> String {
+    format!("del/{}/{}", hex(conv), hex(id))
+}
+
+/// The conversation a state entry is about (the 32 hex digits after its
+/// first `/`); zero: none. Which reconciliation space it is in.
+pub fn conv_of_key(key: &str) -> Id {
+    key.split('/').nth(1).filter(|part| part.len() == 32).and_then(|part| id_of(part).ok()).unwrap_or([0; 16])
+}
+
+/// How many of the newest messages of a conversation are looked at to count the unread ones again.
+const UNREAD_WINDOW: u32 = 512;
+
+/// A conversation's unread count, counted again from what was read on any
+/// device: the messages of others (among the newest [`UNREAD_WINDOW`])
+/// that have no `seen/` entry.
+async fn recount_unread(identity: &Identity, conv: &Id) -> Result<()> {
+    let Some((count, me)) = with(|core| core.convs.get(conv).map(|row| (row.count, core.me))) else { return Ok(()) };
+    let mut unread = 0;
+    let mut chunk = (u32::MAX, ChunkRow::default());
+    for seq in count.saturating_sub(UNREAD_WINDOW)..count {
+        if chunk.0 != seq / CHUNK {
+            chunk = (seq / CHUNK, read_chunk(identity, conv, seq / CHUNK).await?);
+        }
+        if let Some(msg) = chunk.1.messages.get((seq % CHUNK) as usize) {
+            let counts = msg.from != me && !msg.deleted && (msg.kind == code::TEXT || msg.kind == code::MISSED);
+            if counts && !with(|core| core.flag(&seen_key(conv, &msg.id))) {
+                unread += 1;
+            }
+        }
+    }
+    let moved = with(|core| core.convs.get_mut(conv).is_some_and(|row| std::mem::replace(&mut row.unread, unread) != unread));
+    if moved {
+        save_conv(identity, conv).await?;
+    }
+    Ok(())
+}
+
+/// STATE ENTRIES FROM ANOTHER DEVICE OF THE ACCOUNT (a verified channel
+/// between two devices that hold the same keys): merged into the map, kept,
+/// and what each means is done here too: a message deleted there is deleted
+/// here, a request accepted there is accepted here, a conversation declined
+/// there goes here, what was read there is read here. Under the lock.
+pub async fn merge_state(identity: &Identity, entries: &[wire::Entry]) -> Result<()> {
+    let changed_entries = with(|core| core.state.as_mut().map(|state| state.merge(entries))).unwrap_or_default();
+    let mut touched: BTreeSet<Id> = BTreeSet::new();
+    let mut recount: BTreeSet<Id> = BTreeSet::new();
+    for entry in changed_entries {
+        store::put::<store::State>(identity, entry.key.as_bytes(), &store::pack(&StateRow { entry: entry.clone() })).await?;
+        let conv = conv_of_key(&entry.key);
+        let what = entry.key.split('/').next().unwrap_or_default();
+        match what {
+            "del" if !entry.deleted => {
+                if let Some(id) = entry.key.split('/').nth(2).and_then(|part| id_of(part).ok()) {
+                    erase_message(identity, &conv, &id).await?;
+                    recount.insert(conv);
+                }
+            }
+            "accept" if !entry.deleted => {
+                if with(|core| core.convs.get_mut(&conv).map(|row| std::mem::replace(&mut row.request, false))) == Some(true) {
+                    save_conv(identity, &conv).await?;
+                }
+            }
+            "block" if !entry.deleted => forget_conv(identity, &conv).await?,
+            "safety" if !entry.deleted => {
+                if with(|core| core.convs.get_mut(&conv).map(|row| std::mem::replace(&mut row.safety, false))) == Some(true) {
+                    save_conv(identity, &conv).await?;
+                }
+            }
+            "seen" => {
+                recount.insert(conv);
+            }
+            _ => {}
+        }
+        touched.insert(conv);
+    }
+    for conv in &recount {
+        recount_unread(identity, conv).await?;
+    }
+    for conv in touched {
+        changed(&conv);
+    }
+    Ok(())
+}
+
+/// Nothing of a message stays on this device but its place and that it
+/// was seen (it was deleted for me, here or on another device of mine).
+/// Whether it was here.
+pub async fn erase_message(identity: &Identity, conv: &Id, id: &Id) -> Result<bool> {
+    let Some(msg) = find(identity, conv, id).await? else { return Ok(false) };
+    if msg.deleted {
+        return Ok(true);
+    }
+    for index in 0..msg.attachments.len() {
+        store::erase::<store::Attach>(identity, &store::key_attach(conv, id, index as u32)).await?;
+    }
+    update(identity, conv, id, |msg| {
+        *msg = Msg { id: msg.id, from: msg.from, sent_ms: msg.sent_ms, kind: msg.kind, state: msg.state, deleted: true, ..Msg::default() };
+        true
+    })
+    .await?;
+    store::put::<store::Env>(identity, &store::key_env(msg.from, id), &[]).await?;
+    if with(|core| core.outbox.remove(id).is_some()) {
+        store::erase::<store::Outbox>(identity, id).await?;
+    }
+    let count = with(|core| core.convs.get(conv).map_or(0, |row| row.count));
+    if loc(identity, conv, id).await? == Some(count.saturating_sub(1)) {
+        with(|core| core.convs.get_mut(conv).map(|row| row.last_text.clear()));
+        save_conv(identity, conv).await?;
+    }
+    Ok(true)
+}
+
+/// Everything of a conversation on this device goes (its request was
+/// declined, here or on another device of mine).
+pub async fn forget_conv(identity: &Identity, conv: &Id) -> Result<()> {
+    let Some(row) = with(|core| core.convs.get(conv).cloned()) else { return Ok(()) };
+    for n in 0..row.count.div_ceil(CHUNK) {
+        for msg in read_chunk(identity, conv, n).await?.messages {
+            for index in 0..msg.attachments.len() {
+                store::erase::<store::Attach>(identity, &store::key_attach(conv, &msg.id, index as u32)).await?;
+            }
+            store::erase::<store::Loc>(identity, &store::key_loc(conv, &msg.id)).await?;
+            store::put::<store::Env>(identity, &store::key_env(msg.from, &msg.id), &[]).await?;
+        }
+        store::erase::<store::Chunk>(identity, &store::key_chunk(conv, n)).await?;
+    }
+    forget_pictures(identity, conv).await?;
+    with(|core| {
+        core.convs.remove(conv);
+        core.due.retain(|due| due.conv != *conv);
+    });
+    save_due(identity).await?;
+    save_conv(identity, conv).await
 }
 
 pub async fn save_due(identity: &Identity) -> Result<()> {
@@ -525,6 +676,15 @@ pub async fn save_due(identity: &Identity) -> Result<()> {
 /// Notes receipts owed to `to` for messages of `conv`.
 pub async fn owe(identity: &Identity, conv: &Id, to: Account, delivered: &[Id], read: &[Id]) -> Result<()> {
     if delivered.is_empty() && read.is_empty() {
+        return Ok(());
+    }
+    // WHERE A VERIFIED CHANNEL TO THAT ACCOUNT IS OPEN the receipt goes over it, now, with no transaction
+    // (as any message does: acknowledged on the channel, or mailed if it is not within ten seconds).
+    if direct::routable(&[to]) && with(|core| core.my_version()) != 0 {
+        for (delivered, read) in delivered.chunks(wire::MAX_RECEIPT_IDS).map(|ids| (ids, &[][..])).chain(read.chunks(wire::MAX_RECEIPT_IDS).map(|ids| (&[][..], ids))) {
+            let body = Body::Receipt(wire::Receipt { delivered: delivered.to_vec(), read: read.to_vec() });
+            send_body(identity, conv, body, vec![to], false).await?;
+        }
         return Ok(());
     }
     with(|core| {
@@ -587,6 +747,9 @@ impl Lookup for Look<'_> {
     }
 }
 
+/// Why an envelope this device has already is dropped.
+pub const COPY: &str = "a copy";
+
 /// What became of an envelope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Placed {
@@ -600,6 +763,21 @@ pub enum Placed {
 /// One mail of the chain's mailbox: placed, and then acknowledged (so that
 /// the chain's row goes) whatever became of it. Only a failure of the
 /// device's store or of the node leaves it in the mailbox, for another try.
+/// Where an envelope came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// The chain's mailbox: it is acknowledged there, and a `delivered` receipt is owed.
+    Mailbox,
+    /// A verified channel to a device of this other account: only mail
+    /// that account itself sealed is taken; the channel's `Ack` says
+    /// delivered, so no receipt is owed for that.
+    Peer(Account),
+    /// A verified channel to another device of the user's own account:
+    /// what that device sent or received. Nothing is owed to anybody for
+    /// it, and it is not passed on to the user's other devices again.
+    Own,
+}
+
 pub async fn process(mail: Option<u64>, bytes: &[u8]) {
     let Ok(identity) = identity() else { return };
     let guard = lock().await;
@@ -630,7 +808,7 @@ fn version_of_my_slot(core: &Core, sealed: &Sealed) -> u32 {
     sealed.slots.iter().find(|slot| slot.to == core.me).map_or(core.my_version(), |slot| slot.version)
 }
 
-fn rules(identity: &Identity, sealed: &Sealed) -> Received {
+pub(crate) fn rules(identity: &Identity, sealed: &Sealed) -> Received {
     with(|core| {
         let look = Look { core, from: sealed.from, from_version: sealed.from_version };
         receive(identity, core.me, version_of_my_slot(core, sealed), sealed, &look)
@@ -645,6 +823,19 @@ fn rules(identity: &Identity, sealed: &Sealed) -> Received {
 /// packed `Sealed`, which is what the mailbox carried before the schema,
 /// is not an envelope and is dropped (and acknowledged) like any other.
 pub async fn place(identity: &Identity, bytes: &[u8], carrier: Carrier) -> Result<Placed> {
+    Ok(place_from(identity, bytes, carrier, Source::Mailbox).await?.0)
+}
+
+/// [`place`], saying where the envelope came from. Also the id of the
+/// message it holds, where its sender's signature verified and it opened
+/// (what a channel's `Ack` names).
+pub async fn place_from(identity: &Identity, bytes: &[u8], carrier: Carrier, source: Source) -> Result<(Placed, Option<Id>)> {
+    let mut id = None;
+    let placed = place_inner(identity, bytes, carrier, source, &mut id).await?;
+    Ok((placed, id))
+}
+
+async fn place_inner(identity: &Identity, bytes: &[u8], carrier: Carrier, source: Source, accepted: &mut Option<Id>) -> Result<Placed> {
     let sealed = match schema::open(carrier, bytes) {
         Ok((ChatWire::Mail(sealed), _)) => sealed,
         Ok(_) => return Ok(Placed::Dropped("not mail")),
@@ -657,6 +848,9 @@ pub async fn place(identity: &Identity, bytes: &[u8], carrier: Carrier) -> Resul
     }
     let from = sealed.from;
     let me = with(|core| core.me);
+    if matches!(source, Source::Peer(account) if account != from) {
+        return Ok(Placed::Dropped("over a channel, mail that the account at its other end did not seal"));
+    }
     if with(|core| core.pin(from).is_none()) {
         // First use: the chain's row is pinned.
         match chain_keys(&[from]).await?.remove(0) {
@@ -670,7 +864,7 @@ pub async fn place(identity: &Identity, bytes: &[u8], carrier: Carrier) -> Resul
     let message = loop {
         match rules(identity, &sealed) {
             Received::Accepted(message) => break message,
-            Received::Duplicate => return Ok(Placed::Dropped("a copy")),
+            Received::Duplicate => return Ok(Placed::Dropped(COPY)),
             Received::Rejected(Reject::Open(OpenError::WrongKeyVersion)) if again => {
                 // Not the version pinned: the sender's row is read again.
                 again = false;
@@ -707,14 +901,23 @@ pub async fn place(identity: &Identity, bytes: &[u8], carrier: Carrier) -> Resul
         }
     };
 
+    *accepted = Some(message.id);
     let env = store::key_env(from, &message.id);
     if store::get::<store::Env>(identity, &env).await?.is_some() {
-        return Ok(Placed::Dropped("a copy"));
+        return Ok(Placed::Dropped(COPY));
     }
     let conv = message.conv;
     if with(|core| core.flag(&state_key("block", &conv))) {
         store::put::<store::Env>(identity, &env, &[]).await?;
         return Ok(Placed::Dropped("its conversation was declined"));
+    }
+    if with(|core| core.flag(&del_key(&conv, &message.id))) {
+        store::put::<store::Env>(identity, &env, &[]).await?;
+        return Ok(Placed::Dropped("it was deleted on another device of this account"));
+    }
+    // THE USER'S OTHER OPEN DEVICES get what this one takes (not what one of them brought).
+    if source != Source::Own && !matches!(message.body, Body::Intro(_) | Body::Own(_)) {
+        direct::push_own(bytes);
     }
     // The other account of a conversation of two.
     let peer = if from == me { sealed.slots.iter().map(|slot| slot.to).find(|to| conv::dm(me, *to) == conv) } else { Some(from) };
@@ -725,7 +928,9 @@ pub async fn place(identity: &Identity, bytes: &[u8], carrier: Carrier) -> Resul
                 let Some(peer) = peer else { return Ok(Placed::Dropped("it is of no conversation here")) };
                 ensure_dm(identity, peer, from == me).await?;
             }
-            incoming_text(identity, from, &message, text).await?;
+            // (A copy of what another device of mine sent: who it went to, from its signed slots.)
+            let to: Vec<Account> = if from == me { sealed.slots.iter().map(|slot| slot.to).filter(|to| *to != me).collect() } else { Vec::new() };
+            incoming_text(identity, from, &message, text, source, to).await?;
             true
         }
         Body::Missed(missed) => {
@@ -735,7 +940,8 @@ pub async fn place(identity: &Identity, bytes: &[u8], carrier: Carrier) -> Resul
             }
             let note = if missed.video { "video" } else { "voice" }.to_string();
             let line = Msg { id: message.id, from, sent_ms: message.sent_ms, kind: code::MISSED, state: code::SENT, note, ..Msg::default() };
-            append(identity, &conv, line, &[], from != me).await?;
+            let unread = from != me && !with(|core| core.flag(&seen_key(&conv, &message.id)));
+            append(identity, &conv, line, &[], unread).await?;
             changed(&conv);
             true
         }
@@ -835,7 +1041,7 @@ pub async fn forget_pictures(identity: &Identity, conv: &Id) -> Result<()> {
     Ok(())
 }
 
-async fn incoming_text(identity: &Identity, from: Account, message: &Message, text: &wire::Text) -> Result<()> {
+async fn incoming_text(identity: &Identity, from: Account, message: &Message, text: &wire::Text, source: Source, to: Vec<Account>) -> Result<()> {
     let conv = message.conv;
     if loc(identity, &conv, &message.id).await?.is_some() {
         return Ok(());
@@ -856,12 +1062,16 @@ async fn incoming_text(identity: &Identity, from: Account, message: &Message, te
         attachments: text.attachments.iter().map(|a| AttMeta { name: a.name.clone(), mime: a.mime.clone(), size: a.bytes.len() as u32 }).collect(),
         // (A note to myself that another device of mine wrote: there is nobody else to read it.)
         state: if conv == conv::dm(me, me) { code::READ } else { code::SENT },
+        to,
         ..Msg::default()
     };
     let bytes: Vec<Vec<u8>> = text.attachments.iter().map(|a| a.bytes.clone()).collect();
-    append(identity, &conv, line, &bytes, from != me).await?;
-    // A receipt is never sent for a conversation that is still a request.
-    if from != me && !with(|core| core.convs.get(&conv).is_none_or(|row| row.request)) {
+    // (Read already, on another device of mine, before it came here: not unread.)
+    let unread = from != me && !with(|core| core.flag(&seen_key(&conv, &message.id)));
+    append(identity, &conv, line, &bytes, unread).await?;
+    // A receipt is never sent for a conversation that is still a request. NOR FOR WHAT A CHANNEL BROUGHT: the
+    // channel's own `Ack` says it is stored here, and what another device of mine brought it has answered for.
+    if source == Source::Mailbox && from != me && !with(|core| core.convs.get(&conv).is_none_or(|row| row.request)) {
         owe(identity, &conv, from, &[message.id], &[]).await?;
     }
     changed(&conv);
@@ -1162,7 +1372,7 @@ fn retry_held<'a>(identity: &'a Identity) -> Pin<Box<dyn Future<Output = Result<
 
 /// `message`, sealed to the pinned keys of `to` and to the user's own
 /// (the slot of its other devices), packed.
-fn seal_packed(identity: &Identity, to: &[Account], message: &Message) -> Result<Vec<u8>> {
+pub(crate) fn seal_packed(identity: &Identity, to: &[Account], message: &Message) -> Result<Vec<u8>> {
     let (me, version) = with(|core| (core.me, core.my_version()));
     let too_large = || Error::new("that is too large to send: a message and its attachments are at most 256 KiB");
     let mut recipients: Vec<PinnedKey> = with(|core| to.iter().filter(|account| **account != me).filter_map(|account| core.pin(*account)).collect());
@@ -1285,7 +1495,7 @@ pub async fn peer_in(me: Account, from: Account, instance: &str, bytes: &[u8]) -
                 want_sync();
             }
         }
-        // Introductions come with the direct carrier.
+        ChatWire::Intro(sealed) => direct::intro_in(from, instance, sealed, bytes.len(), false).await?,
         _ => {}
     }
     Ok(())
@@ -1321,6 +1531,7 @@ pub async fn send_body(identity: &Identity, conv: &Id, body: Body, to: Vec<Accou
     if to.is_empty() {
         let bytes = seal_packed(identity, &[], &message)?;
         store::put::<store::Env>(identity, &store::key_env(me, &message.id), &bytes).await?;
+        direct::push_own(&bytes);
         return Ok((message.id, code::SENT, String::new()));
     }
     let keyless = pin_missing(identity, &to).await?;
@@ -1336,18 +1547,35 @@ pub async fn send_body(identity: &Identity, conv: &Id, body: Body, to: Vec<Accou
     }
     let bytes = seal_packed(identity, &to, &message)?;
     let mut out = OutRow { id: message.id, conv: *conv, to, bytes, state: code::SENDING, shown, at_ms: message.sent_ms };
-    let note = match carrier::route(&out) {
-        Route::Mailbox => String::new(),
-        Route::Wait(why) => {
-            out.state = code::WAITING;
-            why
-        }
-    };
+    let (state, note) = routed(&mut out);
     store::put::<store::Env>(identity, &store::key_env(me, &out.id), &out.bytes).await?;
     store::put::<store::Outbox>(identity, &out.id, &store::pack(&out)).await?;
-    let (id, state) = (out.id, out.state);
+    direct::push_own(&out.bytes);
+    let id = out.id;
     with(|core| core.outbox.insert(id, out));
     Ok((id, state, note))
+}
+
+/// Asks the policy which carrier takes `out` now and does what it says:
+/// the row's state (`SENDING` for the mailbox, `DIRECT` once its frames
+/// are on their way over the verified channels of its recipients,
+/// `WAITING` where nothing takes it), and its LINE's state and note.
+fn routed(out: &mut OutRow) -> (u8, String) {
+    match carrier::route(out, direct::routable(&out.to)) {
+        Route::Mailbox => {
+            out.state = code::SENDING;
+            (code::SENDING, String::new())
+        }
+        Route::Direct => {
+            out.state = code::DIRECT;
+            direct::carry(out);
+            (code::SENDING, String::new())
+        }
+        Route::Wait(why) => {
+            out.state = code::WAITING;
+            (code::WAITING, why)
+        }
+    }
 }
 
 // ------------------------------------------- held for a key that is not there
@@ -1414,18 +1642,13 @@ pub async fn release_held(identity: &Identity) -> Result<bool> {
             }
         };
         let mut row = OutRow { bytes, state: code::SENDING, ..out };
-        let note = match carrier::route(&row) {
-            Route::Mailbox => String::new(),
-            Route::Wait(why) => {
-                row.state = code::WAITING;
-                why
-            }
-        };
+        let (state, note) = routed(&mut row);
         store::put::<store::Env>(identity, &store::key_env(me, &row.id), &row.bytes).await?;
         store::put::<store::Outbox>(identity, &row.id, &store::pack(&row)).await?;
-        let (id, conv, state, shown) = (row.id, row.conv, row.state, row.shown);
+        direct::push_own(&row.bytes);
+        let (id, conv, shown) = (row.id, row.conv, row.shown);
+        ready |= row.state == code::SENDING;
         with(|core| core.outbox.insert(id, row));
-        ready |= state == code::SENDING;
         if shown
             && update(identity, &conv, &id, |msg| {
                 msg.state = state;
@@ -1479,7 +1702,6 @@ pub async fn carried(id: Id, how: Carried) -> Result<()> {
     }) else {
         return Ok(());
     };
-    let me = with(|core| core.me);
     let moved = match how {
         Carried::Sent => {
             with(|core| core.outbox.remove(&id));
@@ -1494,11 +1716,6 @@ pub async fn carried(id: Id, how: Carried) -> Result<()> {
                     rises
                 })
                 .await?
-        }
-        Carried::Delivered(account) => {
-            with(|core| core.outbox.remove(&id));
-            store::erase::<store::Outbox>(&identity, &id).await?;
-            out.shown && update(&identity, &out.conv, &id, |msg| receipt_in(msg, me, account, false)).await?
         }
         Carried::Failed(why) => {
             let failed = OutRow { state: code::FAILED, ..out.clone() };
@@ -1519,17 +1736,105 @@ pub async fn carried(id: Id, how: Carried) -> Result<()> {
     Ok(())
 }
 
-/// Offers what waits for a carrier again (a direct channel opened). Today
-/// the answer is the same: only the mailbox exists.
-pub async fn offer_waiting() -> Result<()> {
-    let Ok(identity) = identity() else { return Ok(()) };
-    let _guard = lock().await;
+/// Offers what waits for a carrier again (a direct channel was verified):
+/// what is `WAITING` and can go over the channels now, goes. Under the lock.
+pub async fn offer_waiting(identity: &Identity) -> Result<()> {
     let waiting: Vec<OutRow> = with(|core| core.outbox.values().filter(|out| out.state == code::WAITING).cloned().collect());
     for mut out in waiting {
-        if carrier::route(&out) == Route::Mailbox {
-            out.state = code::SENDING;
-            store::put::<store::Outbox>(&identity, &out.id, &store::pack(&out)).await?;
-            with(|core| core.outbox.insert(out.id, out));
+        let (state, note) = routed(&mut out);
+        if out.state == code::WAITING {
+            continue;
+        }
+        store::put::<store::Outbox>(identity, &out.id, &store::pack(&out)).await?;
+        let (id, conv, shown, mailbox) = (out.id, out.conv, out.shown, out.state == code::SENDING);
+        with(|core| core.outbox.insert(id, out));
+        if shown
+            && update(identity, &conv, &id, |msg| {
+                msg.state = state;
+                msg.note = note;
+                true
+            })
+            .await?
+        {
+            changed(&conv);
+        }
+        if mailbox {
+            want_sync();
+        }
+    }
+    Ok(())
+}
+
+/// A DEVICE OF `account` SAID OVER A VERIFIED CHANNEL THAT IT STORED the
+/// message `id` (`Ack`): the account has it. Its line moves to delivered
+/// when every account it went to has it, and the message leaves the outbox
+/// when nobody is left to carry it to. Under the lock.
+pub async fn acked(identity: &Identity, id: &Id, account: Account) -> Result<()> {
+    let Some(mut out) = with(|core| core.outbox.get(id).filter(|out| out.to.contains(&account) && out.state != code::HELD && out.state != code::HELD_FAILED).cloned()) else { return Ok(()) };
+    out.to.retain(|to| *to != account);
+    let me = with(|core| core.me);
+    if out.to.is_empty() {
+        with(|core| {
+            core.outbox.remove(id);
+            core.flying.remove(id);
+        });
+        store::erase::<store::Outbox>(identity, id).await?;
+    } else {
+        store::put::<store::Outbox>(identity, id, &store::pack(&out)).await?;
+        with(|core| core.outbox.insert(*id, out.clone()));
+    }
+    if out.shown && update(identity, &out.conv, id, |msg| receipt_in(msg, me, account, false)).await? {
+        changed(&out.conv);
+    }
+    Ok(())
+}
+
+/// A message that went over a channel was not acknowledged in time, or its
+/// channel closed: the SAME envelope goes by the mailbox to whoever did not
+/// acknowledge it (a receiver that has it drops the second copy by its id);
+/// one too large for the mailbox waits for a channel again. Under the lock.
+pub async fn unacked(identity: &Identity, id: &Id) -> Result<()> {
+    let Some(mut out) = with(|core| core.outbox.get(id).filter(|out| out.state == code::DIRECT).cloned()) else { return Ok(()) };
+    let (state, note) = match carrier::route(&out, false) {
+        Route::Wait(why) => (code::WAITING, why),
+        _ => (code::SENDING, String::new()),
+    };
+    out.state = state;
+    store::put::<store::Outbox>(identity, id, &store::pack(&out)).await?;
+    let (conv, shown) = (out.conv, out.shown);
+    with(|core| core.outbox.insert(*id, out));
+    if state == code::WAITING
+        && shown
+        && update(identity, &conv, id, |msg| {
+            msg.state = code::WAITING;
+            msg.note = note;
+            true
+        })
+        .await?
+    {
+        changed(&conv);
+    }
+    if state == code::SENDING {
+        want_sync();
+    }
+    Ok(())
+}
+
+/// The receipts that waited for a transaction and are owed to `account`
+/// go over its channel instead, now that there is one. Under the lock.
+pub async fn receipts_over(identity: &Identity, account: Account) -> Result<()> {
+    let mine: Vec<DueRow> = with(|core| {
+        let (mine, rest): (Vec<DueRow>, Vec<DueRow>) = std::mem::take(&mut core.due).into_iter().partition(|row| row.to == account);
+        core.due = rest;
+        mine
+    });
+    if mine.is_empty() {
+        return Ok(());
+    }
+    save_due(identity).await?;
+    for row in mine {
+        if with(|core| core.convs.get(&row.conv).is_some_and(|conv| !conv.request)) {
+            owe(identity, &row.conv, row.to, &row.delivered, &row.read).await?;
         }
     }
     Ok(())
@@ -1538,6 +1843,8 @@ pub async fn offer_waiting() -> Result<()> {
 // -------------------------------------------------- the work owed the chain
 
 enum Item {
+    /// An introduction by the chain's signal (the labelled fallback).
+    Signal(Account, Vec<Vec<u8>>),
     Ack(Vec<u64>),
     Receipt(DueRow, Vec<u8>),
     Message(Id),
@@ -1545,6 +1852,7 @@ enum Item {
 
 fn actions(item: &Item) -> Vec<(&'static str, Vec<u8>)> {
     match item {
+        Item::Signal(to, parts) => parts.iter().map(|data| ("signal", carrier::signal_args(*to, data))).collect(),
         Item::Ack(ids) => vec![("ack", carrier::ack_args(ids))],
         Item::Receipt(due, body) => vec![("send", carrier::send_args(&[due.to], body))],
         Item::Message(id) => with(|core| core.outbox.get(id).map(carrier::mailbox)).unwrap_or_default(),
@@ -1585,6 +1893,9 @@ async fn take_work(identity: &Identity) -> Result<Vec<Item>> {
     let mut sends = 0;
     let mut bytes = 0;
     if version != 0 {
+        for (to, parts) in with(|core| std::mem::take(&mut core.signals)) {
+            items.push(Item::Signal(to, parts));
+        }
         // A receipt for each account that is owed some, sealed now.
         let due: Vec<DueRow> = with(|core| {
             let n = core.due.len().min(MAX_SENDS / 2);
@@ -1681,8 +1992,8 @@ async fn refused(identity: &Identity, item: Item, why: &Error) -> Result<u32> {
                 emit().sync_wanted();
             }
         }
-        // A receipt is not owed twice.
-        Item::Receipt(..) => {}
+        // A receipt is not owed twice; an introduction that was refused is over.
+        Item::Receipt(..) | Item::Signal(..) => {}
         Item::Message(id) => carried(id, Carried::Failed(why.text().to_string())).await?,
     }
     let _ = identity;
@@ -1757,6 +2068,8 @@ async fn put_back(identity: &Identity, items: Vec<Item>, why: &Error) -> Result<
     for item in items {
         match item {
             Item::Ack(ids) => with(|core| core.acks.extend(ids)),
+            // (An introduction is of the moment: it is not tried again.)
+            Item::Signal(..) => {}
             Item::Receipt(due, _) => owe(identity, &due.conv, due.to, &due.delivered, &due.read).await?,
             Item::Message(id) => carried(id, Carried::Failed(why.text().to_string())).await?,
         }
@@ -1902,6 +2215,7 @@ pub async fn unlock(seed: [u8; 32]) -> Result<()> {
         None => Vec::new(),
     };
 
+    direct::forget();
     with(|core| {
         let (epoch, started) = (core.epoch + 1, core.started);
         *core = Core { user, me, identity: Some(identity.clone()), epoch, started, device, pins, groups, pictures, convs, state: Some(state), held: held.into(), outbox, due, ..Core::default() };
@@ -2004,7 +2318,8 @@ pub async fn on_event(body: &[u8]) -> Result<()> {
             // Another device of the account acknowledged them.
             with(|core| core.acks.retain(|id| !acked.ids.contains(id)));
         }
-        // Signals carry introductions: with the direct carrier.
+        // THE FALLBACK INTRODUCER: an introduction (or a part of one) as a signalling event.
+        Some(Event::Signal(signal)) => direct::signal_in(signal.from, &signal.data).await?,
         _ => {}
     }
     Ok(())
