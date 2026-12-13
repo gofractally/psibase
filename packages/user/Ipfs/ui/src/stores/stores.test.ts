@@ -1,0 +1,320 @@
+import { beforeEach, describe, expect, it } from "vitest";
+
+import { FakeHost, FakeKeys } from "../test/fake-host";
+import { CHUNK, fileCid } from "./cid";
+import { DeviceStore, MemoryDir } from "./device-store";
+import { HostStore, SEALED_PART } from "./host-store";
+import { NotAllowed, Seam } from "./seam";
+import { NameTaken, Transfers, alsoAt, freeName, memoryJournal, readBack } from "./transfer";
+import { StoreState, collect, pieces } from "./types";
+
+const ROOT = "psinet.example";
+const A = "psiber.psinet.example"; // a host of this network: asked directly
+const B = "nordhost.example"; // an outside host: Home makes the request
+
+const bytesOf = (size: number, seed = 1): Uint8Array => {
+    const out = new Uint8Array(size);
+    for (let i = 0; i < size; i++) out[i] = Math.imul(i + seed, 2654435761) >>> 24;
+    return out;
+};
+
+type World = ReturnType<typeof world>;
+const world = () => {
+    let clock = 1_800_000_000_000;
+    const now = () => clock;
+    const a = new FakeHost(A, "psiber", "key-a", now);
+    const b = new FakeHost(B, "nordhost", "key-b", now);
+    const keys = new FakeKeys();
+    keys.now = now;
+    keys.registry.set(A, { account: "psiber", key: "key-a" });
+    keys.registry.set(B, { account: "nordhost", key: "key-b" });
+    const approved = new Set<string>();
+    const seam = new Seam({
+        root: ROOT,
+        direct: (domain, request) => (domain === A ? a.transport(domain, request) : Promise.reject(new Error(`no host at ${domain}`))),
+        viaHome: async (domain, request) => {
+            if (!approved.has(domain)) throw new NotAllowed(domain, "not-approved", `Files may not contact ${domain}`);
+            return b.transport(domain, request);
+        },
+        registered: async (domain) => keys.registry.has(domain),
+    });
+    const device = new DeviceStore(new MemoryDir(), now);
+    const hostA = new HostStore(A, seam, keys, now);
+    const hostB = new HostStore(B, seam, keys, now);
+    const journal = memoryJournal();
+    const transfers = new Transfers(() => [device, hostA, hostB], journal);
+    return { a, b, keys, seam, approved, device, hostA, hostB, journal, transfers, tick: (ms: number) => (clock += ms) };
+};
+
+let w: World;
+beforeEach(() => {
+    w = world();
+});
+
+describe("a host", () => {
+    it("is verified before anything is sent, and keeps a file as sealed parts it cannot read", async () => {
+        const file = bytesOf(2 * CHUNK + 5000);
+        const info = await w.hostA.put("video/holiday.mov", file.length, pieces(file, 300_000));
+        expect(info).toMatchObject({ path: "video/holiday.mov", size: file.length, sealed: true, cid: await fileCid(file) });
+        // The first three requests: the question, the statement, then the account's own root.
+        expect(w.a.requests.slice(0, 3)).toEqual(["POST /challenge", "POST /session", "GET /root"]);
+        expect(w.hostA.account).toBe("psiber");
+        // Three parts (each a block of at most 1 MiB once sealed) and the list of files: four blocks.
+        expect(w.a.blocks.size).toBe(Math.ceil(file.length / SEALED_PART) + 1);
+        expect([...w.a.blocks.values()].every((b) => b.length <= CHUNK)).toBe(true);
+        // The host holds nothing it can read: no run of the file's bytes is in any block.
+        const probe = file.subarray(1000, 1032).join(",");
+        expect([...w.a.blocks.values()].some((b) => b.join(",").includes(probe))).toBe(false);
+        // It reads back as the file, and the list survives a new session on another "device".
+        expect(await collect(w.hostA.get("video/holiday.mov"))).toEqual(file);
+        const again = new HostStore(A, w.seam, w.keys);
+        expect(await again.list()).toEqual([info]);
+        expect((await readBack(again, "video/holiday.mov")).cid).toBe(info.cid);
+        expect(await again.root()).toBe(await w.hostA.root());
+        const stats = await w.hostA.stats();
+        expect(stats).toMatchObject({ files: 1, quota: 1 << 30, price: "8000" });
+        expect(stats.bytes).toBe(w.a.used);
+    });
+
+    it("can keep a file unsealed when the person says so, and says which is which", async () => {
+        const file = bytesOf(5000);
+        await w.hostA.put("press-kit.zip", file.length, pieces(file), { sealed: false });
+        await w.hostA.put("passport.pdf", file.length, pieces(file));
+        expect((await w.hostA.list()).map((f) => [f.path, f.sealed])).toEqual([
+            ["passport.pdf", true],
+            ["press-kit.zip", false],
+        ]);
+        // The same bytes, sealed and not: the same file by its id.
+        const [sealed, open] = await w.hostA.list();
+        expect(sealed.cid).toBe(open.cid);
+    });
+
+    it("gets nothing when the node at its domain is not the account the chain names, or holds another key", async () => {
+        const file = bytesOf(100);
+        w.a.account = "mallory"; // the node names another account
+        await expect(w.hostA.put("a", 100, pieces(file))).rejects.toMatchObject({ state: "not-verified" });
+        w.a.account = "psiber";
+        w.a.key = "key-of-somebody-between";
+        await expect(w.hostA.put("a", 100, pieces(file))).rejects.toMatchObject({ state: "not-verified" });
+        // Only questions left the page: no statement, no token, no part.
+        expect(w.a.requests.every((r) => r === "POST /challenge")).toBe(true);
+        expect(w.keys.signed).toEqual([]);
+        // A name the registry does not list is not even asked.
+        const stranger = new HostStore("mallory.psinet.example", w.seam, w.keys);
+        await expect(stranger.list()).rejects.toMatchObject({ reason: "not-a-host" });
+    });
+
+    it("is verified again for each new session", async () => {
+        const file = bytesOf(100);
+        await w.hostA.put("a", 100, pieces(file));
+        const before = w.a.requests.filter((r) => r === "POST /challenge").length;
+        w.tick(31 * 60 * 1000);
+        expect(await collect(w.hostA.get("a"))).toEqual(file);
+        expect(w.a.requests.filter((r) => r === "POST /challenge").length).toBe(before + 1);
+        // And if the key on chain no longer matches then: nothing more is sent.
+        w.tick(31 * 60 * 1000);
+        w.a.key = "another";
+        await expect(collect(w.hostA.get("a"))).rejects.toMatchObject({ state: "not-verified" });
+    });
+
+    it("says in a word when it is catching up, when the account has no key roots, when it is full", async () => {
+        const file = bytesOf(100);
+        w.a.state = "catching-up";
+        await expect(w.hostA.list()).rejects.toMatchObject({ state: "catching-up" });
+        w.a.state = "";
+        w.keys.rooted = false;
+        const rootless = await w.hostA.list().catch((e) => e);
+        expect(rootless).toBeInstanceOf(StoreState);
+        expect(rootless.state).toBe("no-roots");
+        w.keys.rooted = true;
+        w.a.quota = 50;
+        await expect(w.hostA.put("a", 100, pieces(file))).rejects.toMatchObject({ state: "over-quota" });
+        expect(w.a.blocks.size).toBe(0);
+    });
+
+    it("keeps nothing of a put that did not finish, and frees what a replaced or deleted file held", async () => {
+        const file = bytesOf(3 * CHUNK);
+        const cut = (async function* () {
+            yield file.subarray(0, 2 * CHUNK);
+            throw new Error("the connection went");
+        })();
+        await expect(w.hostA.put("big", file.length, cut)).rejects.toThrow("the connection went");
+        expect(w.a.blocks.size).toBe(0);
+        expect(await w.hostA.list()).toEqual([]);
+        // The content id the caller expects is held to.
+        await expect(w.hostA.put("big", 100, pieces(bytesOf(100)), { expect: "bafkreiaaaa" })).rejects.toThrow("is not the file");
+        expect(w.a.blocks.size).toBe(0);
+        await w.hostA.put("big", file.length, pieces(file));
+        const first = w.a.blocks.size;
+        await w.hostA.put("big", 10, pieces(bytesOf(10)));
+        expect(w.a.blocks.size).toBe(2); // one part, one list
+        expect(first).toBeGreaterThan(2);
+        await w.hostA.delete("big");
+        expect(w.a.blocks.size).toBe(1); // the (empty) list
+        expect(await w.hostA.list()).toEqual([]);
+    });
+
+    it("does not hand out a part the host changed, nor take a root the host did not sign with its key", async () => {
+        const file = bytesOf(5000);
+        await w.hostA.put("a", file.length, pieces(file));
+        const fresh = () => new HostStore(A, w.seam, w.keys);
+        // A part swapped for other bytes under the same name.
+        const list = await w.hostA.root();
+        for (const [id] of w.a.blocks) if (id !== list) w.a.blocks.set(id, bytesOf(5016, 9));
+        await expect(collect(fresh().get("a"))).rejects.toThrow("not the part that was asked for");
+        // A root countersigned by another key.
+        w.a.root!.countersigned = "somebody-else";
+        await expect(fresh().list()).rejects.toMatchObject({ state: "not-verified" });
+    });
+
+    it("notices that the files changed on another device, and the second try works", async () => {
+        const other = new HostStore(A, w.seam, w.keys);
+        await w.hostA.put("a", 10, pieces(bytesOf(10)));
+        await other.list();
+        await w.hostA.put("b", 10, pieces(bytesOf(10, 2)));
+        await expect(other.put("c", 10, pieces(bytesOf(10, 3)))).rejects.toMatchObject({ state: "changed" });
+        await other.put("c", 10, pieces(bytesOf(10, 3)));
+        expect((await new HostStore(A, w.seam, w.keys).list()).map((f) => f.path)).toEqual(["a", "b", "c"]);
+    });
+});
+
+describe("this device", () => {
+    it("keeps files, reads them back checked, and counts what it holds", async () => {
+        const file = bytesOf(CHUNK + 7);
+        const info = await w.device.put("notes/a.bin", file.length, pieces(file, 1000));
+        expect(info).toMatchObject({ size: file.length, sealed: false, cid: await fileCid(file) });
+        expect(await collect(w.device.get("notes/a.bin"))).toEqual(file);
+        expect(await w.device.stat("nothing")).toBeNull();
+        await w.device.put("empty", 0, pieces(new Uint8Array()));
+        expect((await w.device.list()).map((f) => f.path)).toEqual(["empty", "notes/a.bin"]);
+        expect(await w.device.stats()).toMatchObject({ bytes: file.length, files: 2 });
+        await expect(w.device.put("../x", 1, pieces(bytesOf(1)))).rejects.toThrow("not a path");
+        await expect(w.device.put("short", 10, pieces(bytesOf(4)))).rejects.toThrow("4 bytes came, not 10");
+        await w.device.delete("notes/a.bin");
+        expect(await w.device.stat("notes/a.bin")).toBeNull();
+    });
+    it("does not hand out a file the device damaged", async () => {
+        const dir = new MemoryDir();
+        const device = new DeviceStore(dir);
+        await device.put("a", 100, pieces(bytesOf(100)));
+        for (const [name, bytes] of dir.files) if (name !== "index.json") bytes[5] ^= 1;
+        await expect(collect(device.get("a"))).rejects.toThrow("damaged");
+    });
+});
+
+describe("copying and moving", () => {
+    const file = bytesOf(CHUNK + 4321);
+
+    it("copies device to host sealed, host to device, and both ends are the same file by its id", async () => {
+        await w.device.put("holiday.mov", file.length, pieces(file));
+        const up = await w.transfers.copy(w.device, "holiday.mov", w.hostA);
+        expect(up).toMatchObject({ phase: "done", cid: await fileCid(file) });
+        expect((await w.hostA.stat("holiday.mov"))?.sealed).toBe(true);
+        await w.device.delete("holiday.mov");
+        const down = await w.transfers.copy(w.hostA, "holiday.mov", w.device);
+        expect(down.cid).toBe(up.cid);
+        expect(await collect(w.device.get("holiday.mov"))).toEqual(file);
+        // "also kept at": the same content id elsewhere.
+        const lists = [
+            { store: w.device, files: await w.device.list() },
+            { store: w.hostA, files: await w.hostA.list() },
+        ];
+        expect(alsoAt(lists, w.hostA.id, up.cid)).toEqual(["local"]);
+        expect(alsoAt(lists, w.device.id, up.cid)).toEqual([A]);
+        expect(alsoAt(lists, w.device.id, "bafkother")).toEqual([]);
+    });
+
+    it("moves host to host: copy, read back whole, and only then delete where it was", async () => {
+        w.approved.add(B);
+        await w.hostA.put("holiday.mov", file.length, pieces(file));
+        const moved = await w.transfers.move(w.hostA, "holiday.mov", w.hostB);
+        expect(moved.phase).toBe("done");
+        expect(await w.hostA.stat("holiday.mov")).toBeNull();
+        expect(await collect(w.hostB.get("holiday.mov"))).toEqual(file);
+        // The outside host was reached only through Home; the host of this network only directly.
+        expect(new Set(w.seam.sent.filter((s) => s.domain === B).map((s) => s.how))).toEqual(new Set(["home"]));
+        expect(new Set(w.seam.sent.filter((s) => s.domain === A).map((s) => s.how))).toEqual(new Set(["direct"]));
+        // A's parts are gone: only its (empty) list is left.
+        expect(w.a.blocks.size).toBe(1);
+    });
+
+    it("does not reach an outside host the person has not approved, and deletes nothing", async () => {
+        await w.hostA.put("holiday.mov", file.length, pieces(file));
+        const refused = await w.transfers.move(w.hostA, "holiday.mov", w.hostB).catch((e) => e);
+        expect(refused).toBeInstanceOf(NotAllowed);
+        expect(refused.reason).toBe("not-approved");
+        expect(w.b.requests).toEqual([]);
+        expect(await w.hostA.stat("holiday.mov")).not.toBeNull();
+    });
+
+    it("deletes nothing when what arrived does not read back as the file", async () => {
+        w.approved.add(B);
+        await w.hostA.put("holiday.mov", file.length, pieces(file));
+        // B stores what it is given, then loses a part before it is read back.
+        const real = w.b.transport;
+        let armed = false;
+        w.b.transport = async (domain, request) => {
+            if (armed && request.method === "GET" && request.path.startsWith("/block/") && w.b.blocks.get(request.path.slice(7))!.length > 100000) return { status: 404, state: "", body: new Uint8Array() };
+            return real(domain, request);
+        };
+        const job = await w.transfers.copy(w.hostA, "holiday.mov", w.hostB);
+        armed = true;
+        const moving = { ...job, kind: "move" as const, phase: "verifying" };
+        await expect(w.transfers.run(moving)).rejects.toThrow();
+        expect(await w.hostA.stat("holiday.mov")).not.toBeNull();
+        expect(w.journal.jobs.find((j) => j.id === job.id)?.phase).toBe("verifying");
+    });
+
+    it("picks a cut-off move up where it was: no second copy of what was verified, and the delete that was due", async () => {
+        await w.device.put("a.bin", file.length, pieces(file));
+        // Cut off while copying: the host goes away after the first part.
+        const real = w.a.transport;
+        let parts = 0;
+        w.a.transport = async (domain, request) => {
+            if (request.method === "POST" && request.path.startsWith("/block/") && ++parts === 2) throw new Error("offline");
+            return real(domain, request);
+        };
+        await expect(w.transfers.move(w.device, "a.bin", w.hostA)).rejects.toThrow("offline");
+        expect(w.transfers.pending().map((j) => [j.phase, j.error])).toEqual([["copying", "offline"]]);
+        expect(await w.device.stat("a.bin")).not.toBeNull();
+        // The page comes back (a new Transfers over the same journal) and continues.
+        w.a.transport = real;
+        const later = new Transfers(() => [w.device, w.hostA, w.hostB], w.journal);
+        const done = await later.resume();
+        expect(done.map((j) => j.phase)).toEqual(["done"]);
+        expect(await w.device.stat("a.bin")).toBeNull();
+        expect(await collect(w.hostA.get("a.bin"))).toEqual(file);
+        // Nothing of the cut-off try is left at the host: the file's parts and the list.
+        expect(w.a.blocks.size).toBe(Math.ceil(file.length / SEALED_PART) + 1);
+        // Cut off after the copy was verified: only the delete is done, nothing is sent again.
+        await w.hostA.put("b.bin", 100, pieces(bytesOf(100)));
+        await w.device.put("b.bin", 100, pieces(bytesOf(100)));
+        w.journal.save([{ id: "x", kind: "move", from: "device", to: `host:${A}`, path: "b.bin", toPath: "b.bin", phase: "deleting", size: 100, cid: await fileCid(bytesOf(100)), sealed: true, error: "" }]);
+        const posts = w.a.requests.filter((r) => r.startsWith("POST /block")).length;
+        await later.resume();
+        expect(w.a.requests.filter((r) => r.startsWith("POST /block")).length).toBe(posts);
+        expect(await w.device.stat("b.bin")).toBeNull();
+        later.tidy();
+        expect(w.journal.jobs).toEqual([]);
+    });
+
+    it("asks about a name that is taken by another file, and knows the same file when it sees it", async () => {
+        await w.device.put("a.txt", 100, pieces(bytesOf(100)));
+        await w.hostA.put("a.txt", 100, pieces(bytesOf(100, 7)));
+        const taken = await w.transfers.copy(w.device, "a.txt", w.hostA).catch((e) => e);
+        expect(taken).toBeInstanceOf(NameTaken);
+        expect((await w.transfers.copy(w.device, "a.txt", w.hostA, "a.txt", "skip")).phase).toBe("skipped");
+        const both = await w.transfers.copy(w.device, "a.txt", w.hostA, "a.txt", "keep-both");
+        expect(both.toPath).toBe("a (2).txt");
+        expect(await freeName(w.hostA, "a.txt")).toBe("a (3).txt");
+        expect(await freeName(w.hostA, "folder/none")).toBe("folder/none (2)");
+        await w.transfers.copy(w.device, "a.txt", w.hostA, "a.txt", "replace");
+        expect((await w.hostA.stat("a.txt"))?.cid).toBe(await fileCid(bytesOf(100)));
+        // The same file is already there: nothing is sent, and a move just verifies and deletes.
+        const posts = w.a.requests.filter((r) => r.startsWith("POST /block")).length;
+        expect((await w.transfers.copy(w.device, "a.txt", w.hostA)).phase).toBe("done");
+        expect((await w.transfers.move(w.device, "a.txt", w.hostA)).phase).toBe("done");
+        expect(w.a.requests.filter((r) => r.startsWith("POST /block")).length).toBe(posts);
+        expect(await w.device.stat("a.txt")).toBeNull();
+    });
+});

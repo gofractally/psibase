@@ -1,0 +1,180 @@
+// A host and the client plugin's hosts module, played for the tests of the
+// store library. THE CRYPTOGRAPHY IS NOT HERE (the plugin's own tests and
+// x-files' hold that): a "signature" is a word, a "sealed" key is the key
+// with a mark. What is real is everything the page's code decides: which
+// requests leave and to whom, the parts and their ids, the list of files,
+// the sequence of roots, what is cleaned up, what is refused.
+import { cidFromText, cidText, rawCid } from "../stores/cid";
+import type { HostFile, HostKeys, Opening, Seen } from "../stores/host-store";
+import type { HostAnswer, HostRequest, Transport } from "../stores/seam";
+
+const enc = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+const dec = <T>(bytes: Uint8Array) => JSON.parse(new TextDecoder().decode(bytes)) as T;
+const hex = (bytes: Uint8Array) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+const unhex = (text: string) => Uint8Array.from(text.match(/../g) ?? [], (h) => parseInt(h, 16));
+const words = (status: number, message: string, state = ""): HostAnswer => ({ status, state, body: new TextEncoder().encode(message) });
+
+type RootRecord = { account: string; host: string; domain: string; root: string; sequence: number; bytes: number; files: number };
+
+export class FakeHost {
+    blocks = new Map<string, Uint8Array>();
+    root: { record: RootRecord; countersigned: string } | null = null;
+    tokens = new Map<string, number>();
+    quota = 1 << 30;
+    /** "": it answers. Else its `X-Files-State`. */
+    state = "";
+    /** The account it says it is, and the key it "signs" with. */
+    constructor(
+        readonly domain: string,
+        public account: string,
+        public key: string,
+        public now: () => number = () => Date.now(),
+    ) {}
+    requests: string[] = [];
+    private next = 1;
+
+    get used() {
+        return [...this.blocks.values()].reduce((sum, b) => sum + b.length, 0);
+    }
+
+    transport: Transport = async (domain: string, request: HostRequest): Promise<HostAnswer> => {
+        if (domain !== this.domain) throw new Error(`nothing answers at ${domain}`);
+        this.requests.push(`${request.method} ${request.path}`);
+        if (request.path === "/ping") return words(200, "");
+        if (this.state && ["/challenge", "/session", "/root"].includes(request.path) && request.method === "POST") return words(503, "this host is catching up with the network", this.state);
+        if (request.path === "/challenge") {
+            const asked = dec<{ nonce: string }>(request.body!);
+            return { status: 200, state: "", body: enc({ account: this.account, domain: this.domain, nonce: asked.nonce, hostNonce: `h${this.next++}`, signedBy: this.key }) };
+        }
+        if (request.path === "/session") {
+            const statement = dec<{ host: string; domain: string; account: string; expires: number; signedBy: string }>(request.body!);
+            if (statement.host !== this.account || statement.domain !== this.domain) return words(403, "this statement is for another host");
+            if (statement.account === "rootless") return words(403, "this account has published no key roots: it cannot use a host yet");
+            const token = `aa${(this.next++).toString(16).padStart(6, "0")}`;
+            this.tokens.set(token, statement.expires);
+            return { status: 200, state: "", body: enc({ token: token.toUpperCase(), expires_ms: statement.expires }) };
+        }
+        const expires = this.tokens.get(request.token ?? "");
+        if (!expires || expires <= this.now()) return words(401, "sign in to this host");
+        const block = /^\/(block|delete)\/(.+)$/.exec(request.path);
+        if (block) {
+            const cid = cidFromText(block[2]);
+            if (!cid) return words(400, "not a content id");
+            if (block[1] === "delete") return this.blocks.delete(block[2]) ? words(200, "") : words(404, "");
+            if (request.method === "GET") {
+                const have = this.blocks.get(block[2]);
+                return have ? { status: 200, state: "", body: have } : words(404, "");
+            }
+            if (cidText(await rawCid(request.body!)) !== block[2]) return words(400, "the bytes are not the id's");
+            if (this.blocks.has(block[2])) return words(200, "");
+            if (this.used + request.body!.length > this.quota) return words(507, "over the quota this host gives an account");
+            this.blocks.set(block[2], request.body!.slice());
+            return words(201, "");
+        }
+        if (request.path === "/root" && request.method === "GET") return this.root ? { status: 200, state: "", body: enc(this.root) } : words(404, "");
+        if (request.path === "/root") {
+            const update = dec<{ record: RootRecord }>(request.body!);
+            if (update.record.sequence !== (this.root?.record.sequence ?? 0) + 1) return words(409, "not the next update: read the root again");
+            if (update.record.root && !this.blocks.has(update.record.root)) return words(400, "the root is not stored");
+            this.root = { record: update.record, countersigned: this.key };
+            return { status: 200, state: "", body: enc(this.root) };
+        }
+        if (request.path === "/stats")
+            return { status: 200, state: "", body: enc({ bytes: String(this.used), blocks: this.blocks.size, files: this.root?.record.files ?? 0, storage_price: "8000", net_price: "200", cpu_price: "4", credit_limit: "20000", bytes_in: 0, bytes_out: 0, requests: this.requests.length, quota: String(this.quota) }) };
+        return words(404, "");
+    };
+}
+
+/** The registry (the chain's word) and the person's keys, as the plugin has them. */
+export class FakeKeys implements HostKeys {
+    /** domain -> the account and key the chain has for it. */
+    registry = new Map<string, { account: string; key: string }>();
+    user = "alice";
+    rooted = true;
+    private asked = new Map<string, string>();
+    private verified = new Map<string, { account: string; key: string }>();
+    private next = 1;
+    signed: string[] = [];
+    now: () => number = () => Date.now();
+
+    async hello(domain: string) {
+        const nonce = `n${this.next++}`;
+        this.asked.set(domain, nonce);
+        return enc({ nonce, domain });
+    }
+    async open(domain: string, answer: Uint8Array): Promise<Opening> {
+        const nonce = this.asked.get(domain);
+        this.asked.delete(domain);
+        const said = dec<{ account: string; domain: string; nonce: string; hostNonce: string; signedBy: string }>(answer);
+        const row = this.registry.get(domain);
+        const no = (why: string): Opening => ({ state: "not-verified", why, host: "", body: new Uint8Array(), expires: 0 });
+        if (!nonce || said.nonce !== nonce) return no("the node did not answer this question");
+        if (!row || row.account !== said.account) return no(`the Hosts registry does not list ${domain} for ${said.account}`);
+        if (said.signedBy !== row.key) return no("the node at this domain does not hold the key this host published");
+        if (!this.rooted) return { state: "no-roots", why: "this account has published no key roots", host: row.account, body: new Uint8Array(), expires: 0 };
+        this.verified.set(domain, row);
+        this.signed.push(`session ${row.account} ${domain}`);
+        const expires = this.now() + 30 * 60 * 1000;
+        return { state: "ok", why: "", host: row.account, body: enc({ host: row.account, domain, account: this.user, expires, signedBy: this.user }), expires };
+    }
+    private at(domain: string) {
+        const at = this.verified.get(domain);
+        if (!at) throw new Error("this host has not been verified in this session");
+        return at;
+    }
+    private check(domain: string, ack: Uint8Array): { record: RootRecord; countersigned: string } | string {
+        const at = this.at(domain);
+        const got = dec<{ record: RootRecord; countersigned: string }>(ack);
+        if (got.record.account !== this.user || got.record.host !== at.account || got.record.domain !== domain) return "the host answered with another account's root";
+        if (got.countersigned !== at.key) return "the host's signature of the root is not by the key it published";
+        return got;
+    }
+    async root(domain: string, last: Uint8Array, root: Uint8Array, bytes: number, files: number) {
+        const at = this.at(domain);
+        let sequence = 1;
+        if (last.length) {
+            const got = this.check(domain, last);
+            if (typeof got === "string") throw new Error(got);
+            sequence = got.record.sequence + 1;
+        }
+        this.signed.push(`root ${sequence} ${domain}`);
+        return enc({ record: { account: this.user, host: at.account, domain, root: root.length ? cidText(root) : "", sequence, bytes, files } satisfies RootRecord });
+    }
+    async seen(domain: string, sent: Uint8Array, ack: Uint8Array): Promise<Seen> {
+        const got = this.check(domain, ack);
+        const no = (why: string): Seen => ({ state: "not-verified", why, root: new Uint8Array(), sequence: 0, bytes: 0, files: 0, hostBytes: 0 });
+        if (typeof got === "string") return no(got);
+        if (sent.length && JSON.stringify(dec<{ record: RootRecord }>(sent).record) !== JSON.stringify(got.record)) return no("the host answered for another update");
+        return { state: "ok", why: "", root: got.record.root ? cidFromText(got.record.root)! : new Uint8Array(), sequence: got.record.sequence, bytes: got.record.bytes, files: got.record.files, hostBytes: 0 };
+    }
+    async sealKeys(count: number) {
+        if (!this.rooted) return null;
+        return Array.from({ length: count }, () => {
+            const key = crypto.getRandomValues(new Uint8Array(32));
+            return { key, sealed: enc({ for: this.user, key: hex(key) }) };
+        });
+    }
+    async openKeys(sealed: Uint8Array[]) {
+        return sealed.map((box) => {
+            try {
+                const got = dec<{ for: string; key: string }>(box);
+                return got.for === this.user ? unhex(got.key) : new Uint8Array();
+            } catch {
+                return new Uint8Array();
+            }
+        });
+    }
+    async treeSeal(files: HostFile[]) {
+        if (!this.rooted) return null;
+        return enc({ tree: this.user, files: files.map((f) => ({ ...f, sealedKey: hex(f.sealedKey), parts: f.parts.map(hex) })) });
+    }
+    async treeOpen(block: Uint8Array) {
+        try {
+            const got = dec<{ tree: string; files: (Omit<HostFile, "sealedKey" | "parts"> & { sealedKey: string; parts: string[] })[] }>(block);
+            if (got.tree !== this.user) return null;
+            return got.files.map((f) => ({ ...f, sealedKey: unhex(f.sealedKey), parts: f.parts.map(unhex) }));
+        } catch {
+            return null;
+        }
+    }
+}
