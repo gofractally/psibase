@@ -755,6 +755,8 @@ mod service {
         /// key sees when the host left it.
         fn keys(&self, host: String) -> Answer<Vec<KeyNode>> {
             let at = account_of(&host)?;
+            // (`hex(key)`: the reader's own JSON of a BLOB column comes out null where it should be hex,
+            // gofractally/psibase#2537. When that is mended, select `key` and drop the `hex`.)
             let json = psibase::services::r_events::Wrapper::call().sqlQuery(
                 format!(
                     "SELECT hex(key) AS key, time FROM \"history.hosts.keySet\" \
