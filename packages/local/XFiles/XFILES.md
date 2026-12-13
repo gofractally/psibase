@@ -54,6 +54,12 @@ nothing is sent to it.
 `GET` and `POST` only; bodies and answers at most 1 MiB; no redirect; no
 cookie is read or set. `OPTIONS` is answered for any path.
 
+Every record below is answered as pssz (`application/octet-stream`). To
+`Accept: application/json` the same record is answered as psio writes it in
+JSON (bytes as hex): for a page that only shows it (a session's token, a
+list of blocks, the numbers). Whatever is **signed** (`ChallengeAnswer`,
+`RootAck`) is checked from the pssz bytes, by the client plugin.
+
 ### Open to anyone
 
 | | body → answer |
@@ -194,9 +200,14 @@ version lists several.
 - The content key is sealed to the account's own **encryption key in the app**
   (`psibase_app_keys::seal_to`, context `x-files.FileKey.v1`). Only the vault
   of the account can open it (`app_decap`).
-- The tree is one manifest (names, sizes, each file's parts, its sealed key,
-  and the content id of the file's **plain** bytes under `unixfs-v1-2025`),
-  itself sealed the same way. The root is the manifest's first block.
+- The tree is one record (`xfiles_wire::Tree`, pssz: each file's path, size,
+  parts, sealed key, and the content id of the file's **plain** bytes under
+  `unixfs-v1-2025`), sealed whole to the account's encryption key in the app
+  (`seal_to`, context `x-files.Tree.v1`) and stored as **one block**; that
+  block's content id is the account's root. One block is at most 1 MiB, so
+  v1 holds some thousands of files per host (a 36-byte id for each MiB of
+  each file, plus about 200 bytes a file): past that the client says so. A
+  tree of several blocks is not built.
 - "Public" for a file at a host means stored unsealed: the host can read it.
   It is still served only to its owner in v1 (no public door).
 

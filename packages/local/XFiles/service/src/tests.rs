@@ -147,6 +147,11 @@ fn who_this_node_is(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
     assert!(ping.headers.iter().any(|h| h.matches("Cache-Control") && h.value.to_str() == Ok("no-store")));
     assert!(ping.headers.iter().any(|h| h.matches("Access-Control-Allow-Origin")));
 
+    // The same record as JSON, for a page that only shows it.
+    let json = chain.http(&HttpRequest { host: AT.into(), method: "GET".into(), target: "/whoami".to_string().into(), contentType: String::new(), headers: vec![HttpHeader::new("Accept", "application/json")], body: Vec::new().into() }).unwrap();
+    let shown: serde_json::Value = serde_json::from_slice(&json.body).unwrap();
+    assert_eq!((json.contentType.as_str(), shown["account"].as_str(), shown["domains"][0].as_str(), shown["key"].as_str().map(str::to_lowercase)), ("application/json", Some("hosta"), Some(DOMAIN), Some(wire::hex(&key))), "{}", says(&json));
+
     challenge(&chain, &key, 1);
     // It answers only for the domain the request came to, and only for a domain its account registered.
     let other = ask(&chain, AT, "POST", "/challenge", psio::to_pssz(&wire::Challenge { nonce: vec![1; 32], domain: "other.example".into() }), &[]);

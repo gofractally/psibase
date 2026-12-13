@@ -32,6 +32,8 @@ pub mod context {
     pub const ROOT: &[u8] = b"x-files.Root.v1";
     /// A file's content key, sealed to the account's own key in the app.
     pub const FILE_KEY: &[u8] = b"x-files.FileKey.v1";
+    /// An account's tree at a host (`Tree`), sealed to the account itself.
+    pub const TREE: &[u8] = b"x-files.Tree.v1";
 }
 
 /// The most a session may last.
@@ -54,6 +56,60 @@ pub mod state {
     pub const NOT_SET_UP: &str = "not-set-up";
     pub const NO_CHAIN: &str = "no-chain";
 }
+/// A file of an account's tree at a host. THE CLIENT'S RECORD: the host
+/// holds it sealed and never reads it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct TreeFile {
+    /// `folder/name`: no leading `/`, no empty name, no `.` or `..`.
+    pub path: String,
+    /// The file's own bytes.
+    pub size: u64,
+    /// The content id of the file's PLAIN bytes (`unixfs-v1-2025`, text):
+    /// what says two copies are the same file, wherever they are kept.
+    pub cid: String,
+    /// The file's content key sealed to the account (`context::FILE_KEY`);
+    /// empty: the file is stored unsealed and the host can read it.
+    pub sealed_key: Vec<u8>,
+    /// The content ids (binary) of the blocks stored at the host, in order.
+    pub parts: Vec<Vec<u8>>,
+    /// When it was put here (milliseconds).
+    pub time_ms: u64,
+}
+
+/// An account's tree at a host: every file it keeps there. Sealed to the
+/// account under `context::TREE`, it is ONE block (at most `MAX_BLOCK`
+/// sealed), and that block's content id is the account's root.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Tree {
+    pub version: u32,
+    /// In the order of their paths, each path once.
+    pub files: Vec<TreeFile>,
+}
+
+/// Why `tree` is not one, in words; `None`: it is.
+pub fn tree_fault(tree: &Tree) -> Option<&'static str> {
+    if tree.version != VERSION {
+        return Some("a tree of a version this code does not know");
+    }
+    let mut last: Option<&str> = None;
+    for file in &tree.files {
+        if file.path.is_empty() || file.path.len() > 1024 || file.path.split('/').any(|name| name.is_empty() || name == "." || name == "..") {
+            return Some("a path that is not one");
+        }
+        if last.is_some_and(|last| last >= file.path.as_str()) {
+            return Some("the files are not in the order of their paths, each once");
+        }
+        last = Some(&file.path);
+        if file.parts.iter().any(|part| cid_parts(part).is_none()) {
+            return Some("a part that is not a content id");
+        }
+        if file.parts.is_empty() != (file.size == 0) {
+            return Some("a file's parts do not match its size");
+        }
+    }
+    None
+}
+
 /// The most blocks one page of a listing names.
 pub const LIST_PAGE: usize = 1000;
 

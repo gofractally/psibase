@@ -241,7 +241,18 @@ pub mod service {
         Some(HttpReply { status, contentType: "text/plain".into(), body: message.as_bytes().to_vec().into(), headers: cors() })
     }
 
-    fn packed<T: psio::pssz::PsszPack<psio::pssz::Pssz>>(value: &T) -> Option<HttpReply> {
+    thread_local! {
+        /// The request being answered asked for `application/json`.
+        static AS_JSON: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    }
+
+    /// A record: pssz, or (to `Accept: application/json`) the same record
+    /// as psio writes it in JSON, for a page that only shows it. What is
+    /// SIGNED is checked from the pssz bytes.
+    fn packed<T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::json::JsonText>(value: &T) -> Option<HttpReply> {
+        if AS_JSON.with(|j| j.get()) {
+            return Some(HttpReply { status: 200, contentType: "application/json".into(), body: psio::to_ijson(value).into_bytes().into(), headers: cors() });
+        }
         Some(HttpReply { status: 200, contentType: "application/octet-stream".into(), body: psio::to_pssz(value).into(), headers: cors() })
     }
 
@@ -724,6 +735,7 @@ pub mod service {
         if request.method == "OPTIONS" {
             return Some(HttpReply { status: 200, contentType: String::new(), body: Vec::new().into(), headers: cors() });
         }
+        AS_JSON.with(|j| j.set(request.get_header("accept").is_some_and(|accept| accept.contains("application/json"))));
         let path = request.path().to_string();
         let now = now_ms();
         match path.as_str() {
