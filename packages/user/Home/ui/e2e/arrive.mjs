@@ -436,7 +436,7 @@ try {
         const crossed = (await dock()).store.apps.includes(third);
         console.log(`note the store's "changed" ${crossed ? "reached" : "did NOT reach"} the first tab by itself`);
         // (Whether or not it did: the list is read again now, as `changed` does.)
-        await page.evaluate(() => window.__home.readDock());
+        await page.evaluate(() => window.__home.readDock?.());
         d = await dock();
         hold(d.store.apps.includes(third) && !d.store.apps.includes(other), `the first tab's list now has ${third} and not ${other}`, d.store.apps);
         hold(d.active === "appstore" && d.carried?.app === other && d.carried.path === "/keep?z=9" && (await visible(page.locator("#carried"))), `the place for ${other} is still kept and nothing opened: adding ANOTHER app is not the person's word for this one`, d);
