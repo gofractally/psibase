@@ -72,7 +72,21 @@ const PAST_IT = /^Wrong transaction during boot\b/;
 
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export const bootRun = (plan: BootPlan, sender: BootSender, onView: (view: BootView) => void = () => undefined) => {
+/**
+ * The node's refusal of a first block while its producer has not yet taken
+ * the name the page set a moment before (rust/node/psinode/src/producer.rs,
+ * `push_boot`). Nothing was booted: the first block is sent again by itself,
+ * `NAME_TRIES` times a second apart, and then it is a failure like any other.
+ */
+const NO_NAME = "no producer name set";
+const NAME_TRIES = 5;
+
+export const bootRun = (
+    plan: BootPlan,
+    sender: BootSender,
+    onView: (view: BootView) => void = () => undefined,
+    { wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)) }: { wait?: (ms: number) => Promise<void> } = {},
+) => {
     const labels = [FIRST_LABEL, ...plan.labels];
     /** -1: the first block; n: `plan.transactions[n]`; past the last: all applied. */
     let at = -1;
@@ -117,6 +131,7 @@ export const bootRun = (plan: BootPlan, sender: BootSender, onView: (view: BootV
         try {
             phase = "running";
             failure = undefined;
+            let nameTries = 0;
             while (at < plan.transactions.length) {
                 show();
                 let trace: TransactionTrace;
@@ -128,6 +143,11 @@ export const bootRun = (plan: BootPlan, sender: BootSender, onView: (view: BootV
                     // and the browser then gives no status: the one honest
                     // sentence, and the browser's own words under it.
                     return fail(NOT_TAKEN, [NOT_TAKEN, said(e)]);
+                }
+                if (at < 0 && trace.error === NO_NAME && nameTries < NAME_TRIES) {
+                    nameTries += 1;
+                    await wait(1000);
+                    continue;
                 }
                 if (trace.error) {
                     // Sent again, and the chain says it is past it: it was applied the first time.
