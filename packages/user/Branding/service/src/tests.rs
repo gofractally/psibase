@@ -28,30 +28,223 @@ mod tests {
         Ok(())
     }
 
+    // ---- the network's logo (gofractally/psibase#2524) ----
+    //
+    // The logo is ONE FILE OF THIS ACCOUNT'S OWN FILES in the file store
+    // (`/network_logo`), written by this service's own action for the
+    // `branding` account and by nobody else. This service answers
+    // `/network_logo`, the address every page uses (through its own host:
+    // `/proxy/branding/network_logo`), by reading that file, and only where
+    // its bytes are a PNG, JPEG or WebP image of at most 32 KiB. Nothing of
+    // it is in `sites`.
+
+    const HOST: &str = "branding.psibase.io";
+    /// A PNG by its first bytes (nothing here or in the service decodes one).
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR and the rest";
+    const JPEG: &[u8] = b"\xff\xd8\xff\xe0\0\x10JFIF and the rest";
+    const WEBP: &[u8] = b"RIFF\x24\0\0\0WEBPVP8 and the rest";
+    const GIF: &[u8] = b"GIF89a\x01\0\x01\0 and the rest";
+    const SVG: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>";
+    const HTML: &[u8] = b"<!doctype html><html><body><script>document.title='ran'</script></body></html>";
+
+    fn header(reply: &HttpReply, name: &str) -> String {
+        reply.headers.iter().find(|h| h.matches(name)).map(|h| h.value.to_string_lossy().to_string()).unwrap_or_default()
+    }
+
+    fn asked(chain: &psibase::Chain, method: &str, target: &str, headers: Vec<HttpHeader>) -> HttpReply {
+        chain.http(&HttpRequest { host: HOST.into(), method: method.into(), target: target.into(), contentType: "".into(), body: Vec::new().into(), headers }).unwrap()
+    }
+
+    fn logo_of(chain: &psibase::Chain) -> HttpReply {
+        asked(chain, "GET", "/network_logo", vec![])
+    }
+
+    /// What the query says of the logo: its path (`logo`) and its content id (`logoId`).
+    fn says(chain: &psibase::Chain) -> (serde_json::Value, serde_json::Value) {
+        let reply: serde_json::Value = chain.graphql(Wrapper::SERVICE, "{ logo logoId }").unwrap();
+        (reply["data"]["logo"].clone(), reply["data"]["logoId"].clone())
+    }
+
+    fn next_block(chain: &psibase::Chain) {
+        chain.finish_block();
+        chain.start_block();
+    }
+
+    /// Why `setLogo(bytes)` by `who` was refused; "": it was not.
+    fn set_logo(chain: &psibase::Chain, who: AccountNumber, bytes: &[u8]) -> String {
+        let refused = Wrapper::push_from(chain, who).setLogo(bytes.to_vec()).get().err().map(|e| e.to_string()).unwrap_or_default();
+        next_block(chain);
+        refused
+    }
+
+    /// The bytes stored as one chunk by the `branding` account itself, and
+    /// their content id: what the account can do in the file store with no
+    /// help from this service.
+    fn stored_by_hand(chain: &psibase::Chain, bytes: &[u8]) -> String {
+        let hash = ipfs_core::sha256(bytes);
+        ipfs::Wrapper::push_from(chain, Wrapper::SERVICE).putChunks(vec![ipfs::ChunkIn { hash, data: bytes.to_vec() }], ipfs_core::OBJECTIVE).get().unwrap();
+        ipfs_core::Cid::raw(hash).to_string()
+    }
+
+    /// WHO MAY SET THE NAME AND THE LOGO: the account `branding`, and no
+    /// other. (Unchanged: it is what the service has always asked.)
+    #[psibase::test_case(packages("Branding"))]
+    fn only_the_branding_account_sets_the_name_and_the_logo(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        chain.new_account(account!("alice"))?;
+        let alice = account!("alice");
+        let only = "Only the 'branding' account is authorized to set network branding";
+        assert!(Wrapper::push_from(&chain, alice).setNetworkName("renamed1".to_string()).get().unwrap_err().to_string().contains(only));
+        assert!(set_logo(&chain, alice, PNG).contains(only));
+        assert!(Wrapper::push_from(&chain, alice).removeLogo().get().unwrap_err().to_string().contains(only));
+        assert_eq!(says(&chain), (serde_json::json!(""), serde_json::Value::Null));
+        // The account itself: with a logo set, another account still cannot take it out.
+        assert_eq!(set_logo(&chain, Wrapper::SERVICE, PNG), "");
+        assert!(Wrapper::push_from(&chain, alice).removeLogo().get().unwrap_err().to_string().contains(only));
+        next_block(&chain);
+        assert_eq!(says(&chain).0, "/network_logo");
+        let name: serde_json::Value = chain.graphql(Wrapper::SERVICE, "{ networkName }").unwrap();
+        assert_eq!(name["data"]["networkName"], "psibase");
+        Ok(())
+    }
+
     /// WHETHER THE NETWORK HAS A LOGO IS ANSWERED AS DATA: a page asks
     /// `logo` before it asks for the logo's file, which answers "not
     /// found" on a network without one (an error in every page's console
     /// on every load, seen 2026-12-10). Empty: none; otherwise its path
-    /// on this service's site.
+    /// on this service's host. THE LOGO IS A FILE OF THIS ACCOUNT'S FILES
+    /// in the file store, served here as an image and as nothing else.
     #[psibase::test_case(packages("Branding"))]
-    fn whether_the_network_has_a_logo_is_answered_as_data(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    fn the_logo_is_a_file_of_this_accounts_own_files(chain: psibase::Chain) -> Result<(), psibase::Error> {
         use psibase::services::sites::Wrapper as Sites;
-        let logo = |chain: &psibase::Chain| chain.graphql::<serde_json::Value>(Wrapper::SERVICE, "{ networkName logo }").unwrap()["data"]["logo"].clone();
-        let served = |chain: &psibase::Chain| chain.get(Wrapper::SERVICE, "/network_logo").map(|reply| reply.status).unwrap_or(0);
-        assert_eq!(logo(&chain), "");
-        assert_eq!(served(&chain), 404);
-        // (As the plugin's `set_logo` stores it: a file of this account's site.)
-        let png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
-        Sites::push_from(&chain, Wrapper::SERVICE).storeSys("/network_logo".to_string().into(), "image/png".into(), None, png).get()?;
-        chain.finish_block();
-        chain.start_block();
-        assert_eq!(logo(&chain), "/network_logo");
-        assert_eq!(served(&chain), 200);
-        Sites::push_from(&chain, Wrapper::SERVICE).remove("/network_logo".to_string().into()).get()?;
-        chain.finish_block();
-        chain.start_block();
-        assert_eq!(logo(&chain), "");
+        assert_eq!(says(&chain), (serde_json::json!(""), serde_json::Value::Null));
+        assert_eq!(logo_of(&chain).status, 404);
+
+        assert_eq!(set_logo(&chain, Wrapper::SERVICE, PNG), "");
+        let id = ipfs_core::Cid::raw(ipfs_core::sha256(PNG)).to_string();
+        assert_eq!(says(&chain), (serde_json::json!("/network_logo"), serde_json::json!(id)));
+
+        // Served at the one address pages use, as an image and as nothing
+        // else: the reply is made here, whole.
+        let reply = logo_of(&chain);
+        assert_eq!((reply.status, reply.contentType.as_str(), &reply.body[..]), (200, "image/png", PNG));
+        assert_eq!(header(&reply, "X-Content-Type-Options"), "nosniff");
+        assert_eq!(header(&reply, "Content-Security-Policy"), "sandbox; default-src 'none'");
+        assert_eq!(header(&reply, "Cache-Control"), "no-cache");
+        let tag = header(&reply, "ETag");
+        assert_eq!(tag, format!("\"{id}\""));
+        for never in ["Set-Cookie", "Location", "Access-Control-Allow-Origin", "Content-Encoding", "Content-Disposition"] {
+            assert!(!reply.headers.iter().any(|h| h.matches(never)), "{never} is sent with the logo");
+        }
+        // As pages ask for it, with the id as a version; a browser that has it is told so; HEAD has no bytes.
+        assert_eq!(asked(&chain, "GET", &format!("/network_logo?v={id}"), vec![]).status, 200);
+        let kept = asked(&chain, "GET", "/network_logo", vec![HttpHeader::new("If-None-Match", &tag)]);
+        assert_eq!((kept.status, kept.body.len()), (304, 0));
+        let head = asked(&chain, "HEAD", "/network_logo", vec![]);
+        assert_eq!((head.status, head.contentType.as_str(), head.body.len()), (200, "image/png", 0));
+        assert_eq!(asked(&chain, "POST", "/network_logo", vec![]).status, 404);
+
+        // It is a file of this account's files in the file store, and nothing of it is in `sites`.
+        let at = chain.http(&HttpRequest { host: "ipfs.psibase.io".into(), method: "GET".into(), target: "/@branding/network_logo".into(), contentType: "".into(), body: Vec::new().into(), headers: vec![] }).unwrap();
+        assert_eq!((at.status, &at.body[..]), (200, PNG));
+        assert!(Sites::push(&chain).getProps(Wrapper::SERVICE, "/network_logo".to_string().into()).get().ok().flatten().is_none(), "sites holds a row for the logo");
+
+        // Another image in its place: served as what its bytes say, under its own id.
+        assert_eq!(set_logo(&chain, Wrapper::SERVICE, JPEG), "");
+        let reply = logo_of(&chain);
+        assert_eq!((reply.status, reply.contentType.as_str(), &reply.body[..]), (200, "image/jpeg", JPEG));
+        assert_ne!(header(&reply, "ETag"), tag);
+        assert_eq!(asked(&chain, "GET", "/network_logo", vec![HttpHeader::new("If-None-Match", &tag)]).status, 200);
+        assert_eq!(set_logo(&chain, Wrapper::SERVICE, WEBP), "");
+        assert_eq!(logo_of(&chain).contentType, "image/webp");
+
+        // Removed: none, as data and at the address. Removed again: nothing to do.
+        Wrapper::push_from(&chain, Wrapper::SERVICE).removeLogo().get()?;
+        next_block(&chain);
+        assert_eq!(says(&chain), (serde_json::json!(""), serde_json::Value::Null));
+        assert_eq!(logo_of(&chain).status, 404);
+        Wrapper::push_from(&chain, Wrapper::SERVICE).removeLogo().get()?;
         Ok(())
+    }
+
+    /// ONLY AN IMAGE IS STORED OR SERVED AS THE LOGO. The logo is shown on
+    /// every page of every app, the trusted ones among them, and through
+    /// each app's own host: what is not a PNG, JPEG or WebP image by its
+    /// first bytes (an SVG, a page, a GIF, text), or is larger than 32 KiB,
+    /// is refused by `setLogo` in plain words; and where the `branding`
+    /// account puts such a thing at the logo's path by hand, in the file
+    /// store, the address says "not found" and the query says there is no
+    /// logo.
+    #[psibase::test_case(packages("Branding"))]
+    fn only_an_image_is_stored_or_served_as_the_logo(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        let branding = Wrapper::SERVICE;
+        let large = [PNG, &vec![0u8; crate::MAX_LOGO][..]].concat();
+        for (what, bytes) in [("an SVG", SVG), ("a page", HTML), ("a GIF", GIF), ("text", &b"hello"[..]), ("four bytes of a PNG", &b"\x89PNG"[..])] {
+            assert!(set_logo(&chain, branding, bytes).contains("a network's logo is a PNG, JPEG or WebP image"), "{what}");
+        }
+        assert!(set_logo(&chain, branding, &large).contains("a network's logo is at most 32 KiB"));
+        assert!(set_logo(&chain, branding, b"").contains("a network's logo is a PNG, JPEG or WebP image"));
+        assert_eq!((says(&chain).0, logo_of(&chain).status), (serde_json::json!(""), 404));
+
+        // By hand, at the logo's path: each is "no logo".
+        let no_logo = |chain: &psibase::Chain, what: &str| {
+            let reply = logo_of(chain);
+            assert_eq!(reply.status, 404, "{what} is served as the logo");
+            assert!(!reply.contentType.starts_with("image/") && !reply.contentType.contains("html"), "{what}: {}", reply.contentType);
+            assert_eq!(header(&reply, "X-Content-Type-Options"), "nosniff", "{what}");
+            assert_eq!(says(chain), (serde_json::json!(""), serde_json::Value::Null), "{what}");
+        };
+        for (what, bytes) in [("a page", HTML), ("an SVG", SVG), ("a GIF", GIF), ("an image of more than 32 KiB", &large[..])] {
+            let id = stored_by_hand(&chain, bytes);
+            ipfs::Wrapper::push_from(&chain, branding).setPath("/network_logo".into(), id).get()?;
+            next_block(&chain);
+            no_logo(&chain, what);
+        }
+        // An image the account says is stored compressed (`network_logo.br`: the entry `network_logo`).
+        let id = stored_by_hand(&chain, PNG);
+        ipfs::Wrapper::push_from(&chain, branding).setPath("/network_logo.br".into(), id).get()?;
+        next_block(&chain);
+        no_logo(&chain, "a file stored compressed");
+        // A folder of that name, with a page in it.
+        ipfs::Wrapper::push_from(&chain, branding).unpin("/network_logo".into()).get()?;
+        ipfs::Wrapper::push_from(&chain, branding).mkdir("/network_logo".into()).get()?;
+        let page = stored_by_hand(&chain, HTML);
+        ipfs::Wrapper::push_from(&chain, branding).setPath("/network_logo/index.html".into(), page).get()?;
+        next_block(&chain);
+        no_logo(&chain, "a folder");
+        for target in ["/network_logo/", "/network_logo/index.html"] {
+            let reply = asked(&chain, "GET", target, vec![]);
+            assert!(reply.status != 200 || !reply.contentType.contains("html") || !String::from_utf8_lossy(&reply.body).contains("document.title"), "{target} answers with the page");
+        }
+        // The action puts an image where the folder was.
+        assert_eq!(set_logo(&chain, branding, PNG), "");
+        assert_eq!((logo_of(&chain).status, logo_of(&chain).contentType.as_str()), (200, "image/png"));
+        Ok(())
+    }
+
+    /// NOTHING OF THIS PACKAGE IS IN `sites`: the plugin (`/plugin.wasm`,
+    /// the package's one site file) is in the folder `site` of this
+    /// account's files in the file store, and is served from there.
+    #[psibase::test_case(packages("Branding"))]
+    fn the_plugin_is_served_from_the_file_store(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        use psibase::services::sites::Wrapper as Sites;
+        for path in ["/plugin.wasm", "/network_logo", "/index.html"] {
+            assert!(Sites::push(&chain).getProps(Wrapper::SERVICE, path.to_string().into()).get().ok().flatten().is_none(), "sites holds {path} for branding");
+        }
+        let reply = asked(&chain, "GET", "/plugin.wasm", vec![]);
+        assert_eq!((reply.status, reply.contentType.as_str()), (200, "application/wasm"));
+        assert!(reply.body.starts_with(b"\0asm"));
+        let at = chain.http(&HttpRequest { host: "ipfs.psibase.io".into(), method: "GET".into(), target: "/@branding/site/plugin.wasm".into(), contentType: "".into(), body: Vec::new().into(), headers: vec![] }).unwrap();
+        assert_eq!(at.status, 200);
+        Ok(())
+    }
+
+    /// The plugin asks nothing of `sites`: it adds this service's own
+    /// actions and no other service's.
+    #[test]
+    fn the_plugin_imports_nothing_of_sites() {
+        for (file, text) in [("impl.wit", include_str!("../../plugin/wit/impl.wit")), ("Cargo.toml", include_str!("../../plugin/Cargo.toml")), ("lib.rs", include_str!("../../plugin/src/lib.rs"))] {
+            assert!(!text.contains("sites:plugin") && !text.contains("sites::plugin"), "the plugin's {file} names the sites plugin");
+        }
     }
 
     fn publish(chain: &psibase::Chain) -> Result<(), psibase::Error> {
@@ -167,7 +360,7 @@ mod tests {
 
         // THE LOGO: a PNG, JPEG or WebP image of at most 32 KiB, stored, its
         // id answered; nothing is emitted for it. The document names it.
-        let image = [&[0x89u8, b'P', b'N', b'G'][..], b" a small picture"].concat();
+        let image = [PNG, b" a small picture"].concat();
         let logo = |who: AccountNumber, image: &[u8]| Wrapper::push_from(&chain, who).setLogo(image.to_vec()).get();
         assert!(logo(account!("alice"), &image).unwrap_err().to_string().contains("Only the 'branding' account"));
         assert!(logo(Wrapper::SERVICE, b"<svg/>").unwrap_err().to_string().contains("a PNG, JPEG or WebP image"));
