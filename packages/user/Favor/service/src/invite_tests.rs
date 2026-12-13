@@ -1133,7 +1133,7 @@ fn the_inviter_is_the_recovery_partner_and_alone_reads_that_its_invite_was_used(
 /// account is told nothing it did not say. Whether an invite made a named
 /// account (`made`) is answered to that account and to the inviter: the
 /// cases after this one.
-#[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
+#[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn which_account_an_invite_made_is_told_to_its_inviter_alone(chain: Chain) -> Result<(), Error> {
     let w = World::new(chain);
     let newcomer = account!("newcomer");
@@ -1373,7 +1373,7 @@ impl Made {
 /// Fault caught: `made` has no gate at all (it answers the record's word to
 /// whoever asks), so a bystander with no session learns the account by
 /// trying names.
-#[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
+#[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn made_is_false_with_no_session_for_a_true_pair(chain: Chain) -> Result<(), Error> {
     let m = Made::new(chain);
     assert_eq!(m.reply(7, "newcomer", "", None), m.nobody("", None));
@@ -1381,7 +1381,7 @@ fn made_is_false_with_no_session_for_a_true_pair(chain: Chain) -> Result<(), Err
 }
 
 /// Fault caught: the gate asks only that SOMEBODY is signed in, not who.
-#[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
+#[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn made_is_false_for_another_signed_in_account(chain: Chain) -> Result<(), Error> {
     let m = Made::new(chain);
     assert_eq!(
@@ -1395,7 +1395,7 @@ fn made_is_false_for_another_signed_in_account(chain: Chain) -> Result<(), Error
 
 /// Fault caught: the gate admits the inviter alone (as the other gated
 /// queries do), so a new account's welcome is never told it was invited.
-#[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
+#[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn made_is_true_for_the_named_account_itself(chain: Chain) -> Result<(), Error> {
     let m = Made::new(chain);
     assert_eq!(
@@ -1415,7 +1415,7 @@ fn made_is_true_for_the_named_account_itself(chain: Chain) -> Result<(), Error> 
 
 /// Fault caught: the gate admits the named account alone, so the inviter,
 /// who is told the account everywhere else, is told `false` here.
-#[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
+#[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn made_is_true_for_the_inviter(chain: Chain) -> Result<(), Error> {
     let m = Made::new(chain);
     assert_eq!(
@@ -1431,7 +1431,7 @@ fn made_is_true_for_the_inviter(chain: Chain) -> Result<(), Error> {
 
 /// Fault caught: the session of a request the node passes on from another
 /// app's host (`/proxy/invite/...`) is taken for the invite service's own.
-#[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
+#[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn made_is_false_for_a_request_passed_on_from_another_app(chain: Chain) -> Result<(), Error> {
     let m = Made::new(chain);
     let via = Some(account!("tokens"));
