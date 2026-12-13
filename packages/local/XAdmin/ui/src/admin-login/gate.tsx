@@ -85,6 +85,7 @@ import {
     setAdminSignedIn,
 } from "../lib/admin-fetch";
 import { oneAtATime } from "../lib/admin-watch";
+import { checkNewBuild, setNewBuildLocked } from "../lib/new-build-page";
 import { EnrollScreen, NotArmedScreen, Screen, SignInScreen } from "./screens";
 
 const node = adminLogin();
@@ -194,6 +195,17 @@ export const AdminLoginGate = ({ children }: { children: ReactNode }) => {
     const screen = gateScreen(state, vault);
     const shown =
         asked.status === "known" && (screen === "admin" || screen === "open");
+    // Whether the node serves another build of this page now
+    // (src/lib/new-build.ts) is asked whenever what is shown changes: a
+    // node started again is silence, then a sign-in screen. On a sign-in
+    // screen the page reloads at once; on the pages, only with nothing typed.
+    const showing = asked.status === "asking" ? "asking" : shown ? "pages" : asked.status === "unreachable" ? "unreachable" : "screen";
+    useEffect(() => {
+        if (showing === "asking") return;
+        setNewBuildLocked(showing !== "pages");
+        checkNewBuild();
+    }, [showing]);
+
     /** (A node without the sign-in's routes has no vault to watch.) */
     const watched = shown && !!state;
 

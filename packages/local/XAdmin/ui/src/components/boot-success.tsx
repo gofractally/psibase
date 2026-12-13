@@ -13,7 +13,8 @@ import {
     CardTitle,
 } from "@shared/shadcn/ui/card";
 
-export const BootSuccess = () => {
+/** `installed`: the packages of the boot, every one of them installed (a boot is all of them or not finished: src/lib/boot-run.ts). */
+export const BootSuccess = ({ installed = [] }: { installed?: string[] }) => {
     const navigate = useNavigate();
 
     const onClickDashboard = () => {
@@ -35,6 +36,14 @@ export const BootSuccess = () => {
                     <CardDescription>
                         The chain has been booted successfully
                     </CardDescription>
+                    {installed.length > 0 && (
+                        <CardDescription data-testid="boot-installed">
+                            Installed, all {installed.length} packages:{" "}
+                            {installed.join(", ")}. None failed and none
+                            was skipped. More can be installed from the
+                            Packages page.
+                        </CardDescription>
+                    )}
                 </CardHeader>
                 <CardFooter className="flex flex-col items-center gap-2">
                     <Button asChild variant="link">
