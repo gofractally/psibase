@@ -218,7 +218,13 @@ class TcpAdmin(Admin):
 DEV_CA = os.environ.get('PSIBASE_CA') or os.path.expanduser('~/.psibase-dev-ca')
 TLS = ['--tls-cert', os.path.join(DEV_CA, 'psibase.localhost.pem'),
        '--tls-key', os.path.join(DEV_CA, 'psibase.localhost.key')]
-NO_DEV_SECRET = {'PSINODE_DEV_VAULT_SECRET': None}
+def no_test_mode(cluster, name, **kw):
+    '''A node that is NOT a test node: started without --insecure-test-mode,
+    so its vault is what a passkey makes of it (none, until one does).'''
+    a = cluster.make_node(name, start=False, **kw)
+    a.insecure_test_mode = False
+    a.start()
+    return a
 RESET_REFUSED = ("--admin-reset-passkey would leave the node's vault with no passkey that opens it: "
                  "its keys and secrets would be lost. Sign in with a passkey that unlocks the vault "
                  "and add the new one from there.")
@@ -338,7 +344,7 @@ class TestAdminLogin(unittest.TestCase):
         # has no development secret, and its passkey never presents an
         # unlock secret, so the vault stays `none` (and every host but
         # x-admin's answers 503: the node has no key).
-        (a,) = cluster.complete('a', env=dict(NO_DEV_SECRET, **{VARIABLE: PASSWORD}))
+        a = no_test_mode(cluster, 'a', env={VARIABLE: PASSWORD})
         admin = Admin(a)
         passkey = Passkey()
 
@@ -443,7 +449,7 @@ class TestAdminLogin(unittest.TestCase):
         # the next sign-in. x-admin enrols ONE passkey, so approving and
         # removing between two passkeys is tested on the service
         # (t-XAdmin-test). No development secret here: the real unlock.
-        (a,) = cluster.complete('a', env=dict(NO_DEV_SECRET, **{VARIABLE: PASSWORD}))
+        a = no_test_mode(cluster, 'a', env={VARIABLE: PASSWORD})
         admin = Admin(a)
         first = Passkey(bytes([0x51]) * 32)
 
@@ -458,7 +464,9 @@ class TestAdminLogin(unittest.TestCase):
         self.assertEqual(reply.status_code, 200, reply.text)
         session = dict(REMOTE, **session_of(reply))
         view = admin.vault(session)
+        # (`claimable`: the account a boot left to be claimed; none, on a node with no vault yet.)
         self.assertEqual(view, {'state': 'none', 'development': False, 'admins': [], 'keys': [], 'secrets': [],
+                                'claimable': None,
                                 'thisCredential': {'id': first.id.hex(), 'status': 'unknown'},
                                 'canUnlock': True, 'why': None})
 
@@ -568,7 +576,7 @@ class TestAdminLogin(unittest.TestCase):
         # A passkey that gives its secret when it is made: the enrolment
         # itself makes and unlocks the vault (one touch), and the node
         # opens its other hosts.
-        (a,) = cluster.complete('a', env=dict(NO_DEV_SECRET, **{VARIABLE: PASSWORD}))
+        a = no_test_mode(cluster, 'a', env={VARIABLE: PASSWORD})
         admin = Admin(a)
         passkey = Passkey(bytes([0x54]) * 32)
         self.assertEqual(a.get('/peers', service='x-peers').status_code, 503)
@@ -767,6 +775,43 @@ class TestAdminLogin(unittest.TestCase):
         self.assertEqual(sock.get('/config').status_code, 200)
 
     @testutil.psinode_test
+    def test_start_in_insecure_test_mode(self, cluster):
+        # A test node (--insecure-test-mode: its vault says `development`)
+        # starts on a TCP listener with no admin passkey and no one-time
+        # password: the node refuses that option on any listener beyond
+        # this machine and on any public host name. The option enrols
+        # nothing and makes nobody an admin: with no passkey
+        # and no password in the environment the node is not administered
+        # by passkey, so the loopback rule is what it was before there
+        # were passkeys (see test_loopback_is_not_an_admin_when_a_passkey_is
+        # for a node that is).
+        need_tls(self)
+        port = free_port()
+        a = cluster.make_node('a', listen=[tls_listener(port)], env={VARIABLE: None}, start=False, extra_args=TLS)
+        a.start()
+        state = Admin(a).state()
+        # (The fault: the option taken for an enrolment, or for the password.)
+        self.assertEqual((state['enrolled'], state['armed'], state['signedIn']), (False, False, False))
+        self.assertNotIn('no admin passkey', log_of(a))
+        vault = Admin(a).get('/vault').json()
+        self.assertEqual((vault['state'], vault['development']), ('unlocked', True))
+        self.assertEqual(TcpAdmin(a, port).state()['enrolled'], False)
+        a.shutdown()
+
+        # Without the option the same node, as it is now, is refused as
+        # ever. (The fault: the check skipped always, or for any node that
+        # has a vault.)
+        before = len(log_of(a))
+        a.insecure_test_mode = False
+        with self.assertRaises(Exception):
+            a.start()
+        self.assertIsNotNone(a.child.poll())
+        self.assertGreater(a.child.returncode, 0)
+        text = log_of(a)[before:]
+        self.assertIn('no admin passkey', text)
+        self.assertIn(VARIABLE + ' is not set', text)
+
+    @testutil.psinode_test
     def test_start_rule(self, cluster):
         # A node that listens on a TCP address starts only with a passkey
         # or with a one-time password that can enrol one. Otherwise it
@@ -775,8 +820,9 @@ class TestAdminLogin(unittest.TestCase):
         # vault was never made.)
         need_tls(self)
         port = free_port()
-        a = cluster.make_node('a', listen=[tls_listener(port)], env=dict(NO_DEV_SECRET, **{VARIABLE: None}),
+        a = cluster.make_node('a', listen=[tls_listener(port)], env={VARIABLE: None},
                               start=False, extra_args=TLS)
+        a.insecure_test_mode = False
         admin = Admin(a)
 
         def start(password, extra_args=[]):
