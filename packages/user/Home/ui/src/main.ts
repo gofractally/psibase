@@ -59,7 +59,7 @@ import "./dock.css";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
-import { HOST_WAIT_MS, MAX_HOST_ANSWER, devPorts, hostFetchInit, hostRequest, hostUrl, isHostDomain, isOutsideDomain, mayContact, withApproval, withoutApproval } from "./hosts-core";
+import { HOST_WAIT_MS, MAX_HOST_ANSWER, devPorts, hostFetchInit, hostRequest, hostUrl, isHostDomain, isOutsideDomain, mayContact, wholeSize, withApproval, withoutApproval } from "./hosts-core";
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
 import { brand } from "./brand";
 import { pwa } from "./pwa";
@@ -1941,7 +1941,7 @@ const drawBar = () => {
 // A domain of this network is never asked about here: an app reaches those
 // itself.
 
-type HostAsked = { id?: unknown; op?: unknown; domain?: unknown; ask?: unknown; method?: unknown; path?: unknown; token?: unknown; json?: unknown; body?: unknown };
+type HostAsked = { id?: unknown; op?: unknown; domain?: unknown; ask?: unknown; method?: unknown; path?: unknown; token?: unknown; json?: unknown; body?: unknown; range?: unknown };
 /** What an app asked and the person has not answered yet. */
 let hostWanted: { app: string; id: number; domain: string } | undefined;
 /** How many requests the dock is making now, app by app, and the most it makes at once for one. */
@@ -2006,7 +2006,7 @@ const askHost = (app: string, m: HostAsked) => {
                 body.set(part, at);
                 at += part.byteLength;
             }
-            tell(app, { type: "host-answer", id, status: answer.status, state: answer.headers.get("X-Files-State") ?? "", body: body.buffer });
+            tell(app, { type: "host-answer", id, status: answer.status, state: answer.headers.get("X-Files-State") ?? "", body: body.buffer, ...(request.range ? { size: wholeSize(answer.headers.get("Content-Range")) } : {}) });
         } catch {
             refuse("failed", `no answer from ${request.domain}`);
         } finally {

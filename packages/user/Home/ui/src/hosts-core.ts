@@ -73,15 +73,31 @@ export const cleanApproved = (value: unknown, isApp: (name: string) => boolean):
 };
 
 /** One request an app asks the dock to make. */
-export type HostRequest = { domain: string; method: "GET" | "POST"; path: string; token?: string; json: boolean; body?: ArrayBuffer };
+export type HostRequest = { domain: string; method: "GET" | "POST"; path: string; token?: string; json: boolean; body?: ArrayBuffer; range?: string };
+
+/**
+ * A part the dock asks for: `bytes=<first>-<last>`, in order and no longer than one answer may be; or
+ * `bytes=<first>-` (to where the host ends its answer: the answer is read to the same bound and no further).
+ */
+export const isHostRange = (range: unknown): range is string => {
+    const m = typeof range === "string" ? /^bytes=(\d{1,15})-(\d{1,15})?$/.exec(range) : null;
+    return !!m && (m[2] === undefined || (Number(m[2]) >= Number(m[1]) && Number(m[2]) - Number(m[1]) < MAX_HOST_ANSWER));
+};
+
+/** How long the whole is, from a part's `Content-Range` (`bytes a-b/<size>`); undefined: the host did not say. */
+export const wholeSize = (contentRange: string | null): number | undefined => {
+    const m = /^bytes \d+-\d+\/(\d{1,15})$/.exec(contentRange ?? "");
+    return m ? Number(m[1]) : undefined;
+};
 
 /**
  * What an app asked, as a request the dock would make; or, in words, why it
  * is not one. Only `GET` and `POST`; a path of the host's own (it begins
  * with one `/`, has no `\`, no control character, and is not an address);
- * a token of hex digits; a body of bytes within the bound.
+ * a token of hex digits; a body of bytes within the bound; a part
+ * (`range`) only of a `GET`, and no longer than one answer.
  */
-export const hostRequest = (m: { domain?: unknown; method?: unknown; path?: unknown; token?: unknown; json?: unknown; body?: unknown }, where: { host: string }): HostRequest | string => {
+export const hostRequest = (m: { domain?: unknown; method?: unknown; path?: unknown; token?: unknown; json?: unknown; body?: unknown; range?: unknown }, where: { host: string }): HostRequest | string => {
     if (!isOutsideDomain(m.domain, where)) return "not a domain outside this network";
     if (m.method !== "GET" && m.method !== "POST") return "only GET and POST";
     if (typeof m.path !== "string" || m.path.length > 512 || !/^\/[A-Za-z0-9._~\-/?=&%]*$/.test(m.path) || m.path.startsWith("//")) return "not a path";
@@ -89,7 +105,8 @@ export const hostRequest = (m: { domain?: unknown; method?: unknown; path?: unkn
     if (m.body !== undefined && !(m.body instanceof ArrayBuffer)) return "a body is bytes";
     if (m.body && m.body.byteLength > MAX_HOST_BODY) return "a body is at most one block";
     if (m.body && m.method === "GET") return "a GET has no body";
-    return { domain: m.domain, method: m.method, path: m.path, ...(typeof m.token === "string" ? { token: m.token } : {}), json: m.json === true, ...(m.body ? { body: m.body } : {}) };
+    if (m.range !== undefined && (m.method !== "GET" || !isHostRange(m.range))) return "a part is asked of a GET, as bytes=first-last, at most one block";
+    return { domain: m.domain, method: m.method, path: m.path, ...(typeof m.token === "string" ? { token: m.token } : {}), json: m.json === true, ...(m.body ? { body: m.body } : {}), ...(typeof m.range === "string" ? { range: m.range } : {}) };
 };
 
 /**
@@ -121,6 +138,7 @@ export const hostFetchInit = (request: HostRequest, signal?: AbortSignal): Reque
         ...(request.token ? { Authorization: `Bearer ${request.token}` } : {}),
         ...(request.json ? { Accept: "application/json" } : {}),
         ...(request.body ? { "Content-Type": "application/octet-stream" } : {}),
+        ...(request.range ? { Range: request.range } : {}),
     },
     ...(request.body ? { body: request.body } : {}),
     credentials: "omit",

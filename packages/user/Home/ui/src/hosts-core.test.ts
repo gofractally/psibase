@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { MAX_HOSTS, MAX_HOST_BODY, cleanApproved, devPorts, hostFetchInit, hostRequest, hostUrl, isOutsideDomain, mayContact, underRoot, withApproval, withoutApproval } from "./hosts-core";
+import { MAX_HOSTS, MAX_HOST_BODY, cleanApproved, devPorts, hostFetchInit, hostRequest, hostUrl, isOutsideDomain, mayContact, underRoot, wholeSize, withApproval, withoutApproval } from "./hosts-core";
 
 const here = { protocol: "https:", host: "home.psinet.example" };
 const isApp = (name: string) => /^[a-z][a-z0-9-]{0,17}$/.test(name);
@@ -78,5 +78,14 @@ describe("a host outside the network", () => {
         expect(init).toMatchObject({ method: "POST", credentials: "omit", redirect: "error", cache: "no-store", referrerPolicy: "no-referrer" });
         expect(init.headers).toEqual({ Authorization: `Bearer ${"ab".repeat(32)}`, Accept: "application/json", "Content-Type": "application/octet-stream" });
         expect(hostFetchInit({ domain: "nordhost.example", method: "GET", path: "/ping", json: false }).headers).toEqual({});
+        // A PART of a file: of a GET only, in order, at most one block; sent as Range, and the whole's size read back.
+        const part = hostRequest({ domain: "nordhost.example", method: "GET", path: "/v1/read/alice/ipfs/bafkreiabc", range: "bytes=1048576-2097151" }, here) as Exclude<ReturnType<typeof hostRequest>, string>;
+        expect(part.range).toBe("bytes=1048576-2097151");
+        expect(hostFetchInit(part).headers).toEqual({ Range: "bytes=1048576-2097151" });
+        expect(typeof hostRequest({ domain: "nordhost.example", method: "GET", path: "/ping", range: "bytes=1048576-" }, here)).toBe("object");
+        for (const range of ["bytes=5-4", "bytes=0-9999999", "bytes=-5", "bytes=0-1,5-6", "items=0-1", 5])
+            expect(typeof hostRequest({ domain: "nordhost.example", method: "GET", path: "/ping", range }, here)).toBe("string");
+        expect(typeof hostRequest({ domain: "nordhost.example", method: "POST", path: "/ping", range: "bytes=0-1" }, here)).toBe("string");
+        expect([wholeSize("bytes 0-9/3146505"), wholeSize("bytes 0-9/*"), wholeSize(null)]).toEqual([3146505, undefined, undefined]);
     });
 });
