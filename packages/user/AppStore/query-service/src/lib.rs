@@ -263,23 +263,35 @@ mod service {
         }
     }
 
-    /// The block in which `account` last emitted the store's history event
-    /// `event` (`added` or `shown`: each carries the account in its column
-    /// `account`, which the package indexes); 0 if it never did. One row is
-    /// come to: the newest by the index. Its block is the node's own record
-    /// of blocks (the newest `blockStart` at or before the event), as
-    /// Exchange reads the block of a trade.
-    fn last_block_of(event: &str, account: AccountNumber) -> u32 {
+    /// The block of the newest of the store's history events `event`: of
+    /// `account`'s own (`added`, `shown`: each carries the account in its
+    /// column `account`, which the package indexes), or, with no account,
+    /// of them all (`preAddedSet`, of which there is one for each change
+    /// of the network's list). 0: there is none. One row is come to: the
+    /// newest. Its block is the node's own record of blocks (the newest
+    /// `blockStart` at or before the event), as Exchange reads the block
+    /// of a trade.
+    fn last_block_of(event: &str, account: Option<AccountNumber>) -> u32 {
+        let of = if account.is_some() {
+            "WHERE account = ? "
+        } else {
+            ""
+        };
         let sql = format!(
             "SELECT r.id AS id, b.blockNum AS block FROM \
-             (SELECT ROWID AS id FROM \"history.appstore.{event}\" WHERE account = ? \
+             (SELECT ROWID AS id FROM \"history.appstore.{event}\" {of}\
              ORDER BY ROWID DESC LIMIT 1) r \
              LEFT JOIN \"history.transact.blockStart\" b ON b.ROWID=(\
              SELECT ROWID FROM \"history.transact.blockStart\" \
              WHERE ROWID<=r.id ORDER BY ROWID DESC LIMIT 1)"
         );
-        let json = psibase::services::r_events::Wrapper::call()
-            .sqlQuery(sql, vec![account.to_string().into()]);
+        let json = psibase::services::r_events::Wrapper::call().sqlQuery(
+            sql,
+            account
+                .iter()
+                .map(|account| account.to_string().into())
+                .collect(),
+        );
         let rows: serde_json::Value = serde_json::from_slice(&json).unwrap_or_default();
         let number = |value: &serde_json::Value| {
             value
@@ -421,27 +433,29 @@ mod service {
             })
         }
 
-        /// The number of the block in which `account` last changed which
-        /// apps it has: added one, removed one, hid a pre-added one or took
-        /// it back. 0: it never did (or the node keeps no events that far
-        /// back). PUBLIC, of any account, with or without a session: a
-        /// page that kept an account's list (`myApps`, `dock`) asks this
-        /// one number to know whether what it kept is still so, before it
-        /// has a session to ask for the list with
+        /// The number of the block in which the list `account` sees
+        /// (`myApps`, `dock`) last changed: by its own act (it added an
+        /// app, removed one, hid a pre-added one or took it back), or
+        /// because the apps everybody has were set anew (`setPreAdded`),
+        /// whichever is later. 0: neither ever happened (or the node keeps
+        /// no events that far back). PUBLIC, of any account, with or
+        /// without a session: a page that kept an account's list asks this
+        /// one number to know whether what it kept is still so
         /// (gofractally/psibase#2315).
         ///
         /// A BLOCK NUMBER AND NOT A HASH OF THE LIST: the list is the
         /// account's own, and a hash of a small set lets anybody test a
         /// guess of what is in it. The number says only when.
         ///
-        /// NO ROW IS KEPT FOR IT: it is read from the events `add` and
-        /// `remove` emit already (`added`, `shown`), by the index over
-        /// their account. A change of the network's pre-added list
-        /// (`setPreAdded`) is not an account's change and does not move it.
+        /// NO ROW IS KEPT FOR IT: it is read from the events the changes
+        /// emit already (`added` and `shown`, by the index over their
+        /// account; `preAddedSet`, the newest).
         fn myAppsStamp(&self, account: String) -> Answer<u32> {
             let account = AccountNumber::from_exact(&account)
                 .map_err(|_| "that is not an account".to_string())?;
-            Ok(last_block_of("added", account).max(last_block_of("shown", account)))
+            Ok(last_block_of("added", Some(account))
+                .max(last_block_of("shown", Some(account)))
+                .max(last_block_of("preAddedSet", None)))
         }
 
         /// The apps of the account that asks: the pre-added ones it did

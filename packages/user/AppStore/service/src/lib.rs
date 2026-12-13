@@ -706,9 +706,17 @@ pub mod service {
                 "an app is named once",
             );
         }
-        PreAddedTable::new()
-            .put(&PreAdded { apps: apps.clone() })
-            .unwrap();
+        // The same apps in the same order are no change: nothing is
+        // written and nothing said, so no account's `myAppsStamp` moves.
+        let table = PreAddedTable::new();
+        if table
+            .get_index_pk()
+            .get(&())
+            .is_some_and(|row| row.apps == apps)
+        {
+            return;
+        }
+        table.put(&PreAdded { apps: apps.clone() }).unwrap();
         Wrapper::emit()
             .history()
             .preAddedSet(Audience::public(), apps);
