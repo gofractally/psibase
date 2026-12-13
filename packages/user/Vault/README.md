@@ -332,6 +332,114 @@ test kit can exercise); (c) a visit to the vault's page for each batch. In a
 browser that shares storage (Chromium: the only one any walk of this tree
 runs in) the frame works on the vault's own storage and all of it works.
 
+### When the partition actually occurs (for the owner's choice of (a), (b), (c); nothing of them is built)
+
+How much the paragraph above matters depends on WHEN a browser keeps this
+origin's storage apart, and the tree's evidence and the browsers' stated
+rules do not say the same thing. Both, with what each rests on:
+
+- **What the tree records as seen.** On Safari itself (26.3.1,
+  gofractally/psibase#2376; cited in `Supervisor/ui/src/host/frame.ts`,
+  `tables.ts`, `vouches.ts`, `storage-keys.ts`, `remote.ts`): a frame of one
+  origin of the network under ANOTHER APP'S page had its own localStorage,
+  IndexedDB, Web Locks, BroadcastChannel and SharedWorker; cookies were one
+  for all apps' pages. The test kit is written to that: the vault's switch
+  (`ui/src/place.ts`) and `FRAMES_PARTITIONED=1` (`e2e/partitioned.mjs`)
+  key a frame's storage by its TOP-LEVEL ORIGIN, so `vault.<root>` under
+  `notes-x.<root>` is apart from `vault.<root>` under `home.<root>`.
+  `Home/ui/e2e/home.mjs` calls that "Safari's rule, and Firefox's"; no
+  Firefox run is recorded anywhere in the tree. The tree does NOT record
+  the host names of the Safari check.
+- **What the browsers say their rule is** (their documentation; NOT
+  measured in this tree): Safari, Firefox (Total Cookie Protection) and
+  Chromium (115 and later) partition a frame's storage by the top-level
+  SITE (scheme and registrable domain), and only for a frame that is
+  cross-site. `vault.example.com` under `chat.example.com` is same-site:
+  by that rule it is NOT partitioned, in any of the three.
+
+The two fit together only if the Safari check ran where every host is a
+site of its own. That is the case on a development network named
+`*.localhost`, if Safari takes `a.x.localhost` and `b.x.localhost` for two
+sites (cookies being one there agrees with it: a cross-site frame in
+Safari gets no cookies at all, so the frames seen were not cross-site for
+cookies). If so, the partition seen is an artifact of test host names and
+a deployed network on one registrable domain has none of it. That is an
+inference, not a measurement, and it is the question that decides the
+matter: ONE CHECK ON SAFARI AND ONE ON FIREFOX, ON A NETWORK UNDER A REAL
+DOMAIN (open `notes-x` in the dock; "vault-apart" on reading the inbox
+means partitioned).
+
+Where the partition occurs under either reading:
+
+- **An app on a domain of its own** (`chat.example.org` framing
+  `vault.<root>`): cross-site, partitioned in Safari, Firefox and Chromium.
+  The dock (`home.<root>`) framing such an app is not affected; the app's
+  own address is.
+- **A network whose root is a public suffix entry** (a hosting domain where
+  each subdomain is a customer's site): every `*.<root>` host is its own
+  site, so every browser partitions, Chromium included.
+- **Development names** (`*.localhost`), in Safari at least, by the tree's
+  record. In Chromium they are one site: every walk of this tree, and
+  `KeyNotes/e2e/key-roots.mjs` on `*.psikeys.localhost`, runs unpartitioned
+  unless the switch is set.
+
+Not partition, and often taken for it: Safari deletes script-written
+storage of a site the person has not interacted with for 7 days
+(`Supervisor/ui/src/device-storage.ts`). The vault then opens again from
+the passkey (V = P); nothing sealed to a key root is lost by it.
+
+### Key roots in a terminal (KEYS-DESIGN step 11)
+
+A terminal has no passkey to make the roots from. Signing a terminal in
+through the browser (`ui/src/cli-login`) therefore hands it, in the SAME
+sealed record as the account's signing key and after the same passkey
+prompt, the account's two ROOT PRIVATE KEYS (`cli-login/terminal-roots.ts`:
+each a private key and a chain code, from the P this passkey makes; the
+page has just checked that the passkey is the account's). The page says so
+before the passkey is asked for.
+
+- **In transit**: HPKE (RFC 9180, DHKEM(P-256, HKDF-SHA256), HKDF-SHA256,
+  AES-128-GCM, as the record always was), sealed to the terminal's one-time
+  key, bound to that sign-in's nonce, posted to `127.0.0.1` (or pasted).
+- **At rest**: clpsi's vault process (`rust/clpsi/src/vaultd.rs`) keeps
+  them in `~/.clpsi/keys/<account>.roots`, mode 0600: PBKDF2-HMAC-SHA256
+  (200,000 rounds) and AES-256-GCM under the passphrase the account's key
+  is under, the account's name authenticated. The file names the two
+  PUBLIC roots in the clear.
+- **In use**: only `vault.wasm` (`rust/psibase_vault/src/roots.rs`, no
+  imports) has them unlocked. It answers a box's secret or a signature
+  under ONE app's key; the app is the broker's stamp
+  (`psibase_broker::Broker::app_keys`), never a plugin's word. There is no
+  method that gives a root or an app's private key out, and `export` does
+  not open the roots' file.
+
+**What the terminal ends up holding**: the account's signing (active) key,
+and the two root private keys with their chain codes: the account's key in
+EVERY app on this network, present and future, for as long as these roots
+are the account's. Not the owner key, not the passkey's secret, not P.
+
+**What a stolen key file gives.** `<account>.roots` alone: the two public
+roots (which the chain publishes anyway) and an offline guess at the
+passphrase, 200,000 PBKDF2 rounds a guess. With the passphrase (or where
+clpsi made and keeps the passphrase itself: with the user's login, which
+holds both): everything ever sealed to the account's key in any app can be
+opened, what will be sealed to it can be, and the account's app signatures
+can be forged. REPLACING THE ACCOUNT'S SIGNING KEY DOES NOT UNDO THIS: the
+roots come from the passkey, not from the signing key, and publishing the
+same passkey's roots again gives the same keys. Taking it back needs roots
+that are NOT these (another passkey for the account, or a root derivation
+with a counter, which the suite does not have) and every peer re-sealing:
+neither is built. The roots' file goes where the account's key goes: where
+signing out takes the key out of the terminal's vault (a key under a
+passphrase clpsi made itself), the roots' file is deleted; where the key
+stays (a passphrase the user gave), the roots stay with it; a change of
+passphrase rewraps both.
+
+**Tests.** `rust/psibase_vault/tests/roots.rs` (5), `rust/clpsi/src/appkeys.rs`
+(2), `ui/src/cli-login/terminal-roots.test.ts` (3), and end to end
+`KeyNotes/e2e/key-roots-terminal.mjs` (12 steps: the note sealed in the
+browser read in the terminal, and back).
+
 **Tests.** `src/key-roots.test.ts` (BIP32 vectors 1 to 4; the properties;
 what it costs; the shared vectors), `src/key-roots-ops.test.ts` (two
 devices; another app; another label; another passkey; a locked vault; who
