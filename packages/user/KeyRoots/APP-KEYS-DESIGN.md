@@ -504,7 +504,9 @@ not kept beside this, and nothing here builds on it or adds `init` to it.
   617) -> `Invite/ui/src/accept.ts` `create` (303) -> the invite query service's
   `creation(account, owner, ownerSeq, active, activeSeq)` (query-service/src/lib.rs:455) -> one action,
   `invite::newAccount(newAccount, owner, active)`, sent by the credential sender and signed with the invite's key
-  -> `Invite.cpp:397` -> `auth-sig::newAccount` (the invite service is the sender, so the recovery partner).
+  -> `Invite.cpp:397` -> `auth-sig::newAccount` (the invite service is the SENDER of that call. The account's
+  recovery partner is THE INVITER, not the invite service: `newAccount` is being given the partner explicitly, by
+  the peer, in the same edit that adds `init`. Nothing of `key-roots` reads the partner).
   CHANGE: `creation` and `invite::newAccount` gain `init` and pass it on.
   `invite::createAccount(name, key)` (one key, no passkey behind it) is left as it is.
 
