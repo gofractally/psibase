@@ -23,6 +23,8 @@
 // Nothing here reads `window`: the page gives its `fetch` and its origin
 // (src/lib/admin-fetch.ts), a test gives its own.
 
+import { failedResponse } from "../../../../../user/CommonApi/common/packages/common-lib/src/refusal.ts";
+
 type Headers = Record<string, string>;
 export type RequestOptions = Omit<RequestInit, "headers"> & {
     headers?: Headers;
@@ -103,7 +105,7 @@ export interface AdminRequestsOptions {
     signedIn: () => boolean;
     /** The time in ms. */
     now?: () => number;
-    /** The error for a token the node refused to give, from the node's own words. */
+    /** The error for a token the node refused to give, from the node's own words (of a refusal, its plain words: common-lib refusal.ts). */
     failure?: (said: string) => Error;
 }
 
@@ -124,7 +126,7 @@ export const adminRequests = ({
             headers: { "Content-Type": "application/json" },
             body: "{}",
         });
-        if (!reply.ok) throw failure(await reply.text());
+        if (!reply.ok) throw failure((await failedResponse(reply)).words);
         const said = (await reply.json()) as Record<string, unknown>;
         const value = text(said.token);
         const expires = seconds(said.expires);
@@ -141,7 +143,7 @@ export const adminRequests = ({
             headers: { Accept: "application/json" },
         });
         if (reply.status === 503) return undefined;
-        if (!reply.ok) throw failure(await reply.text());
+        if (!reply.ok) throw failure((await failedResponse(reply)).words);
         const said = (await reply.json()) as Record<string, unknown>;
         const value = text(said.access_token);
         if (value === undefined)
