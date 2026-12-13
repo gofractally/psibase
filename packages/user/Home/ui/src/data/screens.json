@@ -1,8 +1,77 @@
 {
     "screens": [
         {
-            "id": "connections",
-            "title": "Settings › Connections: a section of the account's panel",
+            "id": "menu",
+            "title": "The account's drop-down: short again, one Settings entry",
+            "path": "/#menu",
+            "scenarios": [
+                "typical"
+            ],
+            "light": "all"
+        },
+        {
+            "id": "settings",
+            "title": "Settings, a full frame (wide: General open; narrow: the list of sections)",
+            "path": "/#settings",
+            "scenarios": [
+                "typical"
+            ],
+            "light": "all"
+        },
+        {
+            "id": "settings-general",
+            "title": "Settings › General",
+            "path": "/#settings/general",
+            "scenarios": [
+                "typical"
+            ],
+            "light": "all"
+        },
+        {
+            "id": "settings-apps",
+            "title": "Settings › Apps: what each app may do",
+            "path": "/#settings/apps",
+            "scenarios": [
+                "typical",
+                "none"
+            ],
+            "light": "all"
+        },
+        {
+            "id": "settings-limits",
+            "title": "Settings › Fuel limits (mock)",
+            "path": "/#settings/limits",
+            "scenarios": [
+                "typical",
+                "none",
+                "budget-reached",
+                "all-reached"
+            ],
+            "light": "all"
+        },
+        {
+            "id": "settings-limits-open",
+            "title": "Settings › Fuel limits, one app opened, as Raise the limit does (mock)",
+            "path": "/#settings/limits?app=chat",
+            "scenarios": [
+                "typical",
+                "budget-reached"
+            ],
+            "light": "all"
+        },
+        {
+            "id": "settings-keys",
+            "title": "Settings › Published keys",
+            "path": "/#settings/keys",
+            "scenarios": [
+                "typical",
+                "none"
+            ],
+            "light": "all"
+        },
+        {
+            "id": "settings-connections",
+            "title": "Settings › Connections",
             "path": "/#settings/connections",
             "scenarios": [
                 "typical",
@@ -16,12 +85,17 @@
             ]
         },
         {
-            "id": "settings",
-            "title": "Where it is reached from: Settings, under the account",
-            "path": "/#settings",
+            "id": "quota-bar",
+            "title": "Fuel: the quota bar under the app in front (mock)",
+            "path": "/@chat/room/42#quota",
             "scenarios": [
-                "typical"
-            ]
+                "no-quota",
+                "low",
+                "half",
+                "near",
+                "reached"
+            ],
+            "light": "all"
         },
         {
             "id": "arrive",
@@ -91,28 +165,6 @@
                 "over-left",
                 "ask-above",
                 "all-reached"
-            ]
-        },
-        {
-            "id": "limits",
-            "title": "Fuel: Settings › Fuel limits (mock)",
-            "path": "/#settings/limits",
-            "light": "all",
-            "scenarios": [
-                "typical",
-                "none",
-                "budget-reached",
-                "all-reached"
-            ]
-        },
-        {
-            "id": "limits-open",
-            "title": "Fuel: one app's limit opened, as Raise the limit does (mock)",
-            "path": "/#settings/limits?app=chat",
-            "light": "all",
-            "scenarios": [
-                "typical",
-                "budget-reached"
             ]
         },
         {

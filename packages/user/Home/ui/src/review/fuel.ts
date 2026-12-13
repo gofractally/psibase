@@ -8,7 +8,9 @@
 //   2. `againBar`:    an app reached its limit: a quiet bar, three presses, never a blocking surprise;
 //   3. `limitsPanel`: Settings > Fuel limits, a section of the account's panel;
 //   4. `fuelPage`:    how the bar's fuel line shows transactions, as stills and live.
-// The limits are one of Home's settings: `spend: { all, ask_above, apps }`. An app that has not been approved yet is
+// The limits are one of Home's settings: `spend: { all, ask_above, default, apps }`. What the dock says of a transaction
+// is its own fixed sentences with the facts filled in (the app, the service, the action's name, the estimate):
+// never an app's or a schema's prose. An app that has not been approved yet is
 // ASKED ABOUT (its first transaction); after that it has its entry, or the default. Everything shown comes
 // through src/data.
 import { type Fuel, type Pending, type Spend, type SpendAll, type SpendLimit, data } from "@/data";
@@ -90,7 +92,7 @@ export const firstSheet = async (stage: HTMLElement, asked: Pending, pulse: () =
     const back = sheet(
         h("div", { class: "by" }, "Psinet asks · not the app"),
         h("h2", {}, `${who} wants to send its first transaction`),
-        h("ul", { class: "tx-does" }, ...asked.tx.actions.map((action) => h("li", {}, action.words, " ", h("code", {}, `${action.service}.${action.method}`)))),
+        h("ul", { class: "tx-does" }, ...asked.tx.actions.map((action) => h("li", {}, "It calls ", h("code", {}, action.method), " of the service ", h("code", {}, `@${action.service}`), action.service === asked.app ? ", its own." : ", which is not its own."))),
         asked.tx.publishesKey && h("p", { class: "dimmed" }, `It also publishes ${asked.name}'s key for this account: one small extra action, this once.`),
         h(
             "p",
@@ -120,6 +122,7 @@ export const againBar = async (stage: HTMLElement, asked: Pending, go: Go, pulse
     const [spend, estimate, every] = await Promise.all([data.spend(asked.app), data.estimate(asked.tx), data.spendAll()]);
     const limit = spend.limit;
     if (!limit) return;
+    // (The app in front has a limit: the quota bar under it is drawn by review.ts, and stays.)
     const who = appName(asked);
     const period = periodName(limit.per);
     const left = Math.max(0, Number(limit.budget) - Number(spend.spent));
@@ -170,7 +173,7 @@ export const limitsPanel = async (panel: HTMLElement, opened: string | null, go:
     };
     const draw = () => {
         const row = (spend: Spend) => {
-            const asks = !!spend.limit && !(Number(spend.limit.budget) > 0);
+            const asks = spend.limit?.ask === true;
             const limit = asks ? null : spend.limit;
             const reached = !!limit && Number(spend.spent) >= Number(limit.budget);
             const line = limit ? `${spend.spent} of ${limit.budget} PSI this ${periodName(limit.per)}${spend.periodEnds ? ` · ends in ${until(spend.periodEnds)}` : ""}${limit.rate ? ` · ${limit.rate} a minute` : ""}` : "Always ask: every transaction is shown to you first";
@@ -192,7 +195,7 @@ export const limitsPanel = async (panel: HTMLElement, opened: string | null, go:
                     "div",
                     { class: "relay-acts" },
                     h("button", { class: "link", type: "button", onclick: () => save(null) }, "Reset to default"),
-                    h("button", { class: "link", type: "button", disabled: asks, onclick: () => save({ budget: "0", per: (limit ?? proposed).per }) }, "Always ask"),
+                    h("button", { class: "link", type: "button", disabled: asks, onclick: () => save({ ...(spend.limit ?? proposed), ask: true }) }, "Always ask"),
                     h("button", { class: "link strong", type: "button", onclick: () => save(fields.read()) }, "Save"),
                 ),
             );
@@ -205,7 +208,7 @@ export const limitsPanel = async (panel: HTMLElement, opened: string | null, go:
         put(
             panel,
             head,
-            h("p", { class: "said" }, "What each app may use of your fuel without asking. Past its limit an app waits and you are asked: no app can use more than you set here."),
+            h("p", { class: "said" }, "What each app may use of your fuel without asking. Past its limit an app waits and you are asked: no app can use more than you set here. While an app with a limit is in front, a thin bar under its name in the bar at the top shows how much of it is used."),
             h("div", { class: "head" }, h("span", {}, "All apps together")),
             h("p", { class: `said${allReached ? " relay-bad" : ""}` }, `${allReached ? "Limit reached. " : ""}${every.spent} of ${every.limit.budget} PSI this ${periodName(every.limit.per)}${every.periodEnds ? ` · ends in ${until(every.periodEnds)}` : ""}`, h("span", { class: `fuel${allReached ? " low" : ""}` }, h("i", { style: `width:${Math.min(100, pct(Number(every.spent), Number(every.limit.budget)))}%` }))),
             h("div", { class: "limit-fields" }, h("label", {}, h("span", {}, "Budget"), h("span", { class: "with-unit" }, allBudget, h("i", {}, "PSI")), allPer), h("label", {}, h("span", {}, "Ask above"), h("span", { class: "with-unit" }, above, h("i", {}, "PSI in one transaction")))),

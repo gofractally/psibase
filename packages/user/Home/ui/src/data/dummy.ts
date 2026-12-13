@@ -6,7 +6,7 @@
 // person's already) · unknown-app (the store has no such app) · signed-out · slow · error.
 import { act, answer, is, wait } from "../../../../../shared-ui/lib/dummy";
 
-import type { Data, Fuel, HostRelay, Pending, Relays, Sent, Session, Spend, SpendAll, SpendLimit, StoreApp, TestVerdict } from "./api";
+import type { Data, Fuel, Grants, HostRelay, KeyRow, Pending, Relays, Sent, Session, Spend, SpendAll, SpendLimit, StoreApp, TestVerdict } from "./api";
 
 let relays: Relays = {
     servers: is("none")
@@ -29,16 +29,26 @@ const TESTS: Record<string, TestVerdict> = {
 // budget) · estimate-unavailable · low-fuel (the budget is more than the fuel held) · bundled-key. Asking again:
 // budget-reached · rate-reached · over-left · ask-above (one transaction estimated above 0.1 PSI) · all-reached (all
 // apps together used their 5 PSI). The limits panel: typical · none (every app is asked about) ·
-// budget-reached. The fuel line: typical (idle) · one · burst · draining · limit · large.
+// budget-reached · all-reached. The quota bar under the app in front: no-quota · low · half · near · reached. The fuel line: typical (idle) · one · burst · draining · limit · large.
 const HOUR = 3600000;
 const again = is("budget-reached", "rate-reached", "over-left", "ask-above", "all-reached");
 let proposed: SpendLimit = { budget: "1", per: 86400, rate: 10 };
 let all: SpendAll["limit"] = { budget: "5", per: 86400 };
 let askAbove = "0.1";
 /** The apps whose first transaction the person has answered, and the entries of those that have one. */
-const approved = new Set(is("none") ? [] : ["mail", "forum", "psitube", ...(again || location.hash.startsWith("#settings") ? ["chat"] : [])]);
-const limits: Record<string, SpendLimit> = is("none") ? {} : { mail: { budget: "0.20", per: 86400 }, forum: { budget: "2.00", per: 604800, rate: 30 }, psitube: { budget: "0", per: 86400 } };
-const used: Record<string, string> = { chat: is("budget-reached") ? "1.00" : is("over-left") ? "0.95" : "0.31", mail: "0.02", forum: "1.10", psitube: "0.00" };
+const quota = is("no-quota", "low", "half", "near", "reached");
+const approved = new Set(is("none") ? [] : ["mail", "forum", "psitube", ...(again || quota || location.hash.startsWith("#settings") ? ["chat"] : [])]);
+const limits: Record<string, SpendLimit> = is("none") ? {} : { mail: { budget: "0.20", per: 86400 }, forum: { budget: "2.00", per: 604800, rate: 30 }, psitube: { budget: "1", per: 86400, ask: true }, ...(is("no-quota") ? { chat: { budget: "1", per: 86400, ask: true } } : {}) };
+const used: Record<string, string> = { chat: is("budget-reached", "reached") ? "1.00" : is("over-left") ? "0.95" : is("near") ? "0.93" : is("half") ? "0.50" : is("low") ? "0.08" : "0.31", mail: "0.02", forum: "1.10", psitube: "0.00" };
+let grants: Grants = is("none")
+    ? { reach: [], ring: [], media: [], hosts: [] }
+    : {
+          reach: [{ app: "chat", name: "Chat", on: true }, { app: "mail", name: "Mail", on: false }],
+          ring: [{ app: "chat", name: "Chat", on: false }, { app: "mail", name: "Mail", on: false }],
+          media: [{ app: "chat", name: "Chat", on: true }],
+          hosts: [{ app: "psitube", name: "PsiTube", domain: "nordhost.example" }, { app: "ipfs", name: "Files", domain: "kumo.example" }],
+      };
+let keyRows: KeyRow[] = is("none") ? [] : [{ app: "chat", state: "published" }, { app: "mail", state: "removed" }, { app: "forum", state: "other" }];
 const NAMES: Record<string, string> = { chat: "Chat", mail: "Mail", forum: "Forum", psitube: "PsiTube" };
 const spendOf = (name: string): Spend => {
     const limit = approved.has(name) ? (limits[name] ?? proposed) : null;
@@ -49,7 +59,7 @@ let waiting: Pending | null = {
     app: "chat",
     name: "Chat",
     reason: is("budget-reached") ? "budget" : is("rate-reached") ? "rate" : is("over-left") ? "over-left" : is("ask-above") ? "ask-above" : is("all-reached") ? "all" : "first",
-    tx: { app: "chat", actions: [{ service: "chat", method: "post", words: "Post a message in the room “Friday dinner”." }], ...(is("bundled-key") ? { publishesKey: true } : {}) },
+    tx: { app: "chat", actions: [{ service: "chat", method: "post" }], ...(is("bundled-key") ? { publishesKey: true } : {}) },
 };
 let held = is("low-fuel") ? 0.31 : is("draining", "limit") ? 3.2 : 8.75;
 const fuelNow = (): Fuel => ({ held: held.toFixed(2), capacity: "12.00", low: held < 1 });
@@ -97,6 +107,24 @@ export const data: Data = {
         await act("The app was not installed: the network did not answer.");
         const found = APPS.find((a) => a.account === name);
         if (found) found.installed = true;
+    },
+    grants: () => answer(() => grants, { sure: true }),
+    setGrant: async (kind, name, on) => {
+        await wait(120);
+        grants = { ...grants, [kind]: grants[kind].map((row) => (row.app === name ? { ...row, on } : row)) };
+    },
+    removeHost: async (name, domain) => {
+        await wait(120);
+        grants = { ...grants, hosts: grants.hosts.filter((row) => row.app !== name || row.domain !== domain) };
+    },
+    publishedKeys: () => answer(() => keyRows.map((row) => ({ ...row })), { sure: true }),
+    removeKey: async (name) => {
+        await act("The key was not removed: the network did not answer.");
+        keyRows = keyRows.map((row) => (row.app === name ? { ...row, state: "removed" as const } : row));
+    },
+    publishAgain: async (name) => {
+        await wait(150);
+        keyRows = keyRows.filter((row) => row.app !== name);
     },
     fuel: () => Promise.resolve(fuelNow()),
     spend: (name) => answer(() => spendOf(name), { sure: true }),

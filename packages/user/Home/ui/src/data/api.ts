@@ -41,7 +41,7 @@ export type TestVerdict = { ok: boolean | null; words: string };
 
 // WHAT AN APP MAY SPEND OF THE PERSON'S FUEL. ALL OF THIS IS A PROPOSAL (owner, issue 2531), drawn before it is built.
 // The limits are one of Home's settings:
-//     spend: { all: { budget: "5", per: 86400 }, ask_above: "0.1", apps: Record<app, { budget, per }> }
+//     spend: { all: { budget, per }, ask_above, default: { budget, per, rate? }, apps: Record<app, { budget, per, rate?, ask? }> }
 // AN APP THAT HAS NOT BEEN APPROVED YET IS ASKED ABOUT (its first transaction). After that, an app with no entry
 // has the default (1 PSI each 24 h). A single transaction estimated above `ask_above` asks whatever the budget;
 // all apps together are held to `all`. "Spent" is counted per (account, app) from the fuel each transaction
@@ -56,8 +56,10 @@ export type SpendLimit = {
     budget: Psi;
     /** The period, in seconds (3600, 86400, 604800 are offered). */
     per: number;
-    /** PROPOSED BEYOND THE SETTING'S SHAPE (the owner asked for a rate limit; the shape has budget and per): at most this many transactions a minute. Left out: no rate limit. There is no per-transaction maximum. */
+    /** At most this many transactions a minute. Left out: no rate limit. There is no per-transaction maximum. */
     rate?: number;
+    /** "Always ask": every transaction of the app is shown to the person first, whatever the budget. Only in an app's entry. */
+    ask?: boolean;
 };
 
 /** One app's limit and what it has used on this device. */
@@ -67,7 +69,7 @@ export type Spend = {
     name: string;
     /** The person has answered this app's first transaction. false: its next transaction is asked about. */
     approved: boolean;
-    /** Its entry, or the default where it has none. A budget of "0" is "Always ask". null: not approved yet. */
+    /** Its entry, or the default where it has none. null: not approved yet. */
     limit: SpendLimit | null;
     /** Fuel really used by the app's transactions in the period under way, on this device. */
     spent: Psi;
@@ -77,8 +79,8 @@ export type Spend = {
     lastMinute: number;
 };
 
-/** A transaction an app wants sent. `words`: each action in plain words (whose words these are is an open question: the service's own schema, or the dock's rendering of it). */
-export type Tx = { app: string; actions: { service: string; method: string; words: string }[]; /** It also publishes the app's key for this account: one extra action, the first time. */ publishesKey?: boolean };
+/** A transaction an app wants sent. What the dock says of it is the dock's own fixed sentences with these facts filled in: never an app's or a schema's prose. */
+export type Tx = { app: string; actions: { service: string; method: string }[]; /** It also publishes the app's key for this account: one extra action, the first time. */ publishesKey?: boolean };
 
 /** The server's estimate of what a test run of the transaction used. null: it could not estimate (the run failed, or the node does not offer it). */
 export type Estimate = { fuel: Psi | null };
@@ -99,6 +101,22 @@ export type Fuel = { held: Psi; capacity: Psi; low: boolean };
 
 /** A transaction that went through Home. `large`: it really used more than `ask_above` (the proposed threshold for a notice: the same figure that makes a transaction ask). */
 export type Sent = { app: string; name: string; fuel: Psi; at: number; large: boolean };
+
+// THE GRANTS AND THE PUBLISHED KEYS, as Home's Settings holds them today (claude/chat main.ts `reachRows`, `ringRows`,
+// `mediaRows`; main.ts `hostRows`; claude/app-keys main.ts `keyRowsList`). In the dock they are read from Home's own
+// settings and the key service; here they are hooks so that the Settings frame can be drawn.
+
+export type GrantRow = { app: string; name: string; on: boolean };
+export type Grants = {
+    /** May reach the person while it is closed; may ring; may use the camera and microphone. */
+    reach: GrantRow[];
+    ring: GrantRow[];
+    media: GrantRow[];
+    /** The hosts outside the network an app may contact. */
+    hosts: { app: string; name: string; domain: string }[];
+};
+/** A key the account has published in an app. "removed": the person removed it and the app may not publish it again from this device; "other": the published key is not one this device made. */
+export type KeyRow = { app: string; state: "published" | "removed" | "other" };
 
 export type Session = {
     /** The signed-in account; null: nobody. */
@@ -134,6 +152,15 @@ export interface Data {
     /** Adds the app to the signed-in account's dock. */
     install(account: string): Promise<void>;
 
+    grants(): Promise<Grants>;
+    setGrant(kind: "reach" | "ring" | "media", app: string, on: boolean): Promise<void>;
+    removeHost(app: string, domain: string): Promise<void>;
+    publishedKeys(): Promise<KeyRow[]>;
+    /** Removes the account's key in the app: one transaction. */
+    removeKey(app: string): Promise<void>;
+    /** Lets the app publish the key again from this device; nothing is sent now. */
+    publishAgain(app: string): Promise<void>;
+
     // FUEL LIMITS (all proposed).
     fuel(): Promise<Fuel>;
     /** One app's limit and use. */
@@ -145,7 +172,7 @@ export interface Data {
     /** All apps together, and the size of one transaction that always asks. */
     spendAll(): Promise<SpendAll>;
     setSpendAll(limit: { budget: Psi; per: number }, askAbove: Psi): Promise<void>;
-    /** What an app has where it has no entry: 1 PSI each 24 h. PROPOSED BEYOND THE SETTING'S SHAPE that it can be changed (the shape has no place for it). */
+    /** `spend.default`: what an app has where it has no entry (1 PSI each 24 h until changed). */
     spendDefault(): Promise<SpendLimit>;
     setSpendDefault(limit: SpendLimit): Promise<void>;
     /** Asks the server what a test run of this transaction uses. Nothing is sent or charged. */
