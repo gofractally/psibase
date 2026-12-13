@@ -31,7 +31,7 @@
 /* WHAT ELSE A PERSON MAY MEET (how.ts, `notes`): under the steps, or under "Already installed". Each is a line of its
    own with a rule at its side; none is a step, so none is numbered. */
 .x .x-notes { margin: 0 0 10px; padding: 0; list-style: none; }
-.x .x-notes li { margin: 6px 0 0; padding: 0 0 0 10px; border-left: 2px solid var(--line); color: var(--dim); font-size: 14px; line-height: 1.4; }
+.x .x-notes li { margin: 6px 0 0; padding: 0 0 0 10px; border-left: 2px solid var(--line); color: var(--text); font-size: 14px; line-height: 1.4; }
 .x .x-notes li::before { content: none; }
 .x .x-done + .x-notes { margin: 10px 0 0; }
 .x[data-way="open"] .x-done { align-items: flex-start; }
