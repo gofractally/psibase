@@ -34,6 +34,8 @@ export interface TransactionTrace {
     actionTraces: ActionTrace[];
     /** Why the transaction is not in a block, in words for a person. */
     error?: string;
+    /** As the node sends it: null when there is no error, 0 a service's abort, otherwise the node's cause code. */
+    cause?: number | null;
     /** Set for a transaction the node refused: it sends no trace of one. */
     refused?: FailedStep;
 }
