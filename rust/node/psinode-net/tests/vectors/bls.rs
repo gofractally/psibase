@@ -44,7 +44,12 @@ pub fn possession_message(account: psibase::AccountNumber, key: &[u8]) -> Vec<u8
 /// A key's proof of possession for one account: its signature of
 /// `possession_message`, under the tag of proofs.
 pub fn possession(sk: &SecretKey, account: psibase::AccountNumber) -> [u8; SIGNATURE_SIZE] {
-    sk.sign(&possession_message(account, &public(sk)), POSSESSION_TAG, &[]).compress()
+    sk.sign(
+        &possession_message(account, &public(sk)),
+        POSSESSION_TAG,
+        &[],
+    )
+    .compress()
 }
 
 /// The IETF scheme's own PopProve: over the key alone, for no account. Not
@@ -55,10 +60,15 @@ pub fn possession_of_no_account(sk: &SecretKey) -> [u8; SIGNATURE_SIZE] {
 
 /// The sum of signatures
 pub fn aggregate(signatures: &[[u8; SIGNATURE_SIZE]]) -> [u8; SIGNATURE_SIZE] {
-    let parsed: Vec<Signature> =
-        signatures.iter().map(|s| Signature::uncompress(s).unwrap()).collect();
+    let parsed: Vec<Signature> = signatures
+        .iter()
+        .map(|s| Signature::uncompress(s).unwrap())
+        .collect();
     let refs: Vec<&Signature> = parsed.iter().collect();
-    AggregateSignature::aggregate(&refs, true).unwrap().to_signature().compress()
+    AggregateSignature::aggregate(&refs, true)
+        .unwrap()
+        .to_signature()
+        .compress()
 }
 
 fn key(bytes: &[u8]) -> Option<PublicKey> {
@@ -94,7 +104,11 @@ pub fn verify_aggregate(keys: &[Vec<u8>], hash: &[u8], proof: &[u8]) -> bool {
     if keys.is_empty() {
         return false;
     }
-    let Some(pks) = keys.iter().map(|k| key(k)).collect::<Option<Vec<PublicKey>>>() else {
+    let Some(pks) = keys
+        .iter()
+        .map(|k| key(k))
+        .collect::<Option<Vec<PublicKey>>>()
+    else {
         return false;
     };
     let refs: Vec<&PublicKey> = pks.iter().collect();
@@ -116,8 +130,14 @@ pub fn verify_possession(account: psibase::AccountNumber, key_: &[u8], proof: &[
     let (Some(pk), Some(sig)) = (key(key_), signature(proof)) else {
         return false;
     };
-    sig.verify(false, &possession_message(account, key_), POSSESSION_TAG, &[], &pk, false)
-        == BLST_ERROR::BLST_SUCCESS
+    sig.verify(
+        false,
+        &possession_message(account, key_),
+        POSSESSION_TAG,
+        &[],
+        &pk,
+        false,
+    ) == BLST_ERROR::BLST_SUCCESS
 }
 
 /// The bitmap of an aggregated proof (C++ `AggregateConfirm::signers`):
@@ -140,7 +160,9 @@ pub fn signers(bitmap: &[u8], count: usize) -> Option<Vec<bool>> {
     if bitmap.len() != count.div_ceil(8) {
         return None;
     }
-    let result: Vec<bool> = (0..count).map(|i| bitmap[i / 8] & (1 << (i % 8)) != 0).collect();
+    let result: Vec<bool> = (0..count)
+        .map(|i| bitmap[i / 8] & (1 << (i % 8)) != 0)
+        .collect();
     (self::bitmap(&result) == bitmap).then_some(result)
 }
 
@@ -156,7 +178,10 @@ pub fn negated<const N: usize>(mut point: [u8; N]) -> [u8; N] {
 pub fn key_difference(a: &[u8; KEY_SIZE], b: &[u8; KEY_SIZE]) -> [u8; KEY_SIZE] {
     let a = PublicKey::uncompress(a).unwrap();
     let b = PublicKey::uncompress(&negated(*b)).unwrap();
-    AggregatePublicKey::aggregate(&[&a, &b], false).unwrap().to_public_key().compress()
+    AggregatePublicKey::aggregate(&[&a, &b], false)
+        .unwrap()
+        .to_public_key()
+        .compress()
 }
 
 /// A point on the curve of G1 that is not in the subgroup, compressed

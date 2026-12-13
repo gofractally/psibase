@@ -71,7 +71,13 @@ fn vserver() -> virtual_server::Actions<ServiceCaller> {
 
 /// Calls an action as it is, and aborts with it if it does
 pub fn call_action(action: &Action) -> Vec<u8> {
-    call_or_abort(action.sender, action.service, action.method, &action.rawData, 0)
+    call_or_abort(
+        action.sender,
+        action.service,
+        action.method,
+        &action.rawData,
+        0,
+    )
 }
 
 /// A time in microseconds since the epoch
@@ -112,10 +118,14 @@ pub fn block_summary() -> &'static BlockSummary {
         if let Some(summary) = &SUMMARY {
             return summary;
         }
-        let mut summary = BlockSummaryTable::read()
-            .get_index_pk()
-            .get(&())
-            .unwrap_or(BlockSummary { blockSuffixes: [0; 256], blockNum: 0 });
+        let mut summary =
+            BlockSummaryTable::read()
+                .get_index_pk()
+                .get(&())
+                .unwrap_or(BlockSummary {
+                    blockSuffixes: [0; 256],
+                    blockNum: 0,
+                });
         // In startBlock and in a query this update has not been done yet;
         // elsewhere it is safe to repeat.
         let stat = optional_status();
@@ -138,7 +148,10 @@ pub fn block_summary() -> &'static BlockSummary {
 
 /// Tapos information for the head block
 pub fn head_tapos() -> (u8, u32) {
-    match optional_status().as_ref().and_then(|stat| stat.head.as_ref()) {
+    match optional_status()
+        .as_ref()
+        .and_then(|stat| stat.head.as_ref())
+    {
         Some(head) => {
             let index = (head.header.blockNum & 0x7f) as u8;
             (index, block_summary().blockSuffixes[index as usize])
@@ -158,7 +171,9 @@ static mut RES_MONITORING: Option<bool> = None;
 pub fn res_monitoring_enabled() -> bool {
     unsafe {
         if RES_MONITORING.is_none() {
-            let config = ResMonitoringConfigTable::read_write().get_index_pk().get(&());
+            let config = ResMonitoringConfigTable::read_write()
+                .get_index_pk()
+                .get(&());
             RES_MONITORING = Some(config.is_some_and(|config| config.enabled));
         }
         RES_MONITORING.unwrap()
@@ -199,8 +214,12 @@ pub fn res_monitoring_set(enable: bool) {
 // The user's is the window less the system's, told root action by root
 // action. Everything after the window is the system's.
 
-const ZERO: StorageUsage =
-    StorageUsage { objectiveAdded: 0, objectiveRemoved: 0, writeOnlyAdded: 0, writeOnlyRemoved: 0 };
+const ZERO: StorageUsage = StorageUsage {
+    objectiveAdded: 0,
+    objectiveRemoved: 0,
+    writeOnlyAdded: 0,
+    writeOnlyRemoved: 0,
+};
 
 fn since(now: StorageUsage, earlier: StorageUsage) -> StorageUsage {
     StorageUsage {
@@ -264,7 +283,10 @@ fn close_root_action() -> StorageUsage {
             add(&mut WINDOW.system, since(now, WINDOW.section_start));
             WINDOW.section_start = now;
         }
-        let user = since(since(now, WINDOW.action_start), since(WINDOW.system, WINDOW.action_system));
+        let user = since(
+            since(now, WINDOW.action_start),
+            since(WINDOW.system, WINDOW.action_system),
+        );
         WINDOW.action_start = now;
         WINDOW.action_system = WINDOW.system;
         user
@@ -286,7 +308,10 @@ pub fn end_system_storage() {
         check(WINDOW.sections > 0, "no system write is active");
         WINDOW.sections -= 1;
         if WINDOW.sections == 0 && WINDOW.open {
-            add(&mut WINDOW.system, since(kv_get_storage_usage(), WINDOW.section_start));
+            add(
+                &mut WINDOW.system,
+                since(kv_get_storage_usage(), WINDOW.section_start),
+            );
         }
     }
 }
@@ -354,21 +379,38 @@ pub fn in_transaction() -> bool {
 // times. An entry stays when its count returns to 0.
 static mut RUN_AS: BTreeMap<(u64, u64, u64, u64), u32> = BTreeMap::new();
 
-pub fn run_as_matches(sender: AccountNumber, requester: AccountNumber, service: AccountNumber, method: MethodNumber) -> bool {
+pub fn run_as_matches(
+    sender: AccountNumber,
+    requester: AccountNumber,
+    service: AccountNumber,
+    method: MethodNumber,
+) -> bool {
     unsafe {
         RUN_AS
             .range((sender.value, requester.value, 0, 0)..)
             .take_while(|(key, _)| key.0 == sender.value && key.1 == requester.value)
             .any(|(key, count)| {
-                *count != 0 && (key.2 == 0 || key.2 == service.value) && (key.3 == 0 || key.3 == method.value)
+                *count != 0
+                    && (key.2 == 0 || key.2 == service.value)
+                    && (key.3 == 0 || key.3 == method.value)
             })
     }
 }
 
-pub fn run_as_count(sender: AccountNumber, authorized: AccountNumber, allowed: &ServiceMethod, by: i32) {
+pub fn run_as_count(
+    sender: AccountNumber,
+    authorized: AccountNumber,
+    allowed: &ServiceMethod,
+    by: i32,
+) {
     unsafe {
         let count = RUN_AS
-            .entry((sender.value, authorized.value, allowed.service.value, allowed.method.value))
+            .entry((
+                sender.value,
+                authorized.value,
+                allowed.service.value,
+                allowed.method.value,
+            ))
             .or_insert(0);
         *count = count.wrapping_add(by as u32);
     }
@@ -403,18 +445,28 @@ fn id_text(id: &Checksum256) -> String {
 /// (the accounts service, with the write), and that a transaction which
 /// is not sequenced was not applied before (`record_applied`).
 pub fn check_tapos(id: &Checksum256, tapos: &Tapos, speculative: bool, start_block: bool) -> bool {
-    let status_table = if speculative { TransactStatusTable::read() } else { TransactStatusTable::read_write() };
+    let status_table = if speculative {
+        TransactStatusTable::read()
+    } else {
+        TransactStatusTable::read_write()
+    };
     let summary_table = BlockSummaryTable::read();
 
     let stat = status();
     let now = micros(stat.current.time);
     let expiration = tapos.expiration.since_epoch().ticks();
 
-    check(tapos.flags & !Tapos::VALID_FLAGS == 0, "unsupported flags on transaction");
+    check(
+        tapos.flags & !Tapos::VALID_FLAGS == 0,
+        "unsupported flags on transaction",
+    );
     let sequenced = tapos.flags & Tapos::SEQUENCED_FLAG != 0;
     // Not sequenced: `expiration` is a time, and it has not passed.
     if !sequenced {
-        check(now < seconds_as_micros(expiration), "transaction has expired");
+        check(
+            now < seconds_as_micros(expiration),
+            "transaction has expired",
+        );
     }
     let mut transact_status = status_table.get_index_pk().get(&());
 
@@ -424,7 +476,8 @@ pub fn check_tapos(id: &Checksum256, tapos: &Tapos, speculative: bool, start_blo
         summary_table.get_index_pk().get(&())
     };
 
-    let too_early = seconds_as_micros(expiration) > now.wrapping_add(seconds_as_micros(HASH_WINDOW_SECONDS));
+    let too_early =
+        seconds_as_micros(expiration) > now.wrapping_add(seconds_as_micros(HASH_WINDOW_SECONDS));
     if start_block {
         // The node's own transaction: flags 0, a time one second ahead, no
         // reference block.
@@ -435,28 +488,49 @@ pub fn check_tapos(id: &Checksum256, tapos: &Tapos, speculative: bool, start_blo
                 summary.blockNum.wrapping_add(1) >= stat.current.blockNum,
                 "startBlock was not run in the previous block",
             );
-            check(summary.blockNum.wrapping_add(1) == stat.current.blockNum, "startBlock has already been run");
+            check(
+                summary.blockNum.wrapping_add(1) == stat.current.blockNum,
+                "startBlock has already been run",
+            );
         }
-        check(tapos.refBlockIndex == 0 && tapos.refBlockSuffix == 0, "tapos must be zero for startBlock");
+        check(
+            tapos.refBlockIndex == 0 && tapos.refBlockSuffix == 0,
+            "tapos must be zero for startBlock",
+        );
         return false;
     }
     match &summary {
         None => check(stat.head.is_none(), "startBlock has not been run"),
-        Some(summary) => check(summary.blockNum == stat.current.blockNum, "startBlock has not been run"),
+        Some(summary) => check(
+            summary.blockNum == stat.current.blockNum,
+            "startBlock has not been run",
+        ),
     }
     // BOOT: the transactions of the first block, which has no block before
     // it, and those the boot named for the blocks after it. There is no
     // block for them to name. They are not sequenced, and their expiration
     // is not held to the hash window.
-    let boot_listed = transact_status.as_ref().is_some_and(|status| status.bootTransactions.is_some());
+    let boot_listed = transact_status
+        .as_ref()
+        .is_some_and(|status| status.bootTransactions.is_some());
     let boot = boot_listed || summary.is_none();
     if sequenced {
-        check(!boot, "a sequenced transaction must name a reference block: there is none during boot");
+        check(
+            !boot,
+            "a sequenced transaction must name a reference block: there is none during boot",
+        );
         // The long form names one block in 8,192 and would give a lifetime
         // of days: not for a sequenced transaction.
-        check(tapos.refBlockIndex & 0x80 == 0, "a sequenced transaction must name one of the last 128 blocks");
+        check(
+            tapos.refBlockIndex & 0x80 == 0,
+            "a sequenced transaction must name one of the last 128 blocks",
+        );
         check(expiration > 0, "transaction sequence must be above 0");
-        if expiration > now.div_euclid(1_000_000).wrapping_add(MAX_SEQUENCE_AHEAD as i64) {
+        if expiration
+            > now
+                .div_euclid(1_000_000)
+                .wrapping_add(MAX_SEQUENCE_AHEAD as i64)
+        {
             abort_message(&format!(
                 "transaction sequence is more than {} above the block's time in seconds",
                 MAX_SEQUENCE_AHEAD
@@ -475,7 +549,10 @@ pub fn check_tapos(id: &Checksum256, tapos: &Tapos, speculative: bool, start_blo
             !boot_transactions.is_empty(),
             "fatal error: All boot transactions have been pushed, but finishBoot was not run.",
         );
-        check(tapos.refBlockIndex == 0 && tapos.refBlockSuffix == 0, NO_BLOCK);
+        check(
+            tapos.refBlockIndex == 0 && tapos.refBlockSuffix == 0,
+            NO_BLOCK,
+        );
         if !speculative {
             if *id != boot_transactions[0] {
                 abort_message(&format!(
@@ -490,7 +567,9 @@ pub fn check_tapos(id: &Checksum256, tapos: &Tapos, speculative: bool, start_blo
             abort_message(&format!("Wrong transaction during boot {}", id_text(id)));
         }
     } else if let Some(summary) = &summary {
-        let Some(head) = &stat.head else { abort_message(NO_BLOCK) };
+        let Some(head) = &stat.head else {
+            abort_message(NO_BLOCK)
+        };
         let head_num = head.header.blockNum;
         // The index names a block that exists: the first block is number
         // 2, so index i is in use once block 2 + ((i - 2) mod 128) is the
@@ -501,18 +580,27 @@ pub fn check_tapos(id: &Checksum256, tapos: &Tapos, speculative: bool, start_blo
         } else {
             check(index <= head_num.wrapping_sub(2), NO_BLOCK);
         }
-        check(tapos.refBlockSuffix == summary.blockSuffixes[tapos.refBlockIndex as usize], NO_BLOCK);
+        check(
+            tapos.refBlockSuffix == summary.blockSuffixes[tapos.refBlockIndex as usize],
+            NO_BLOCK,
+        );
 
         // A sequenced transaction lives as long as its reference block is
         // recent.
-        if sequenced && (head_num.wrapping_sub(tapos.refBlockIndex as u32) & 0x7f) > SEQUENCED_LIFETIME_BLOCKS {
+        if sequenced
+            && (head_num.wrapping_sub(tapos.refBlockIndex as u32) & 0x7f)
+                > SEQUENCED_LIFETIME_BLOCKS
+        {
             abort_message(&format!(
                 "transaction's reference block is more than {} blocks old",
                 SEQUENCED_LIFETIME_BLOCKS
             ));
         }
     } else {
-        check(tapos.refBlockIndex == 0 && tapos.refBlockSuffix == 0, NO_BLOCK);
+        check(
+            tapos.refBlockIndex == 0 && tapos.refBlockSuffix == 0,
+            NO_BLOCK,
+        );
     }
     // (No status row: no check of authority.)
     transact_status.is_some_and(|status| status.enforceAuth)
@@ -531,21 +619,35 @@ fn record_applied(id: &Checksum256, tapos: &Tapos) {
     let index = table.get_index_pk();
     let now = micros(status().current.time);
     for _ in 0..MAX_EXPIRED_REMOVED {
-        let Some(oldest) = index.iter().next() else { break };
+        let Some(oldest) = index.iter().next() else {
+            break;
+        };
         if seconds_as_micros(oldest.expiration as i64) > now {
             break;
         }
         table.remove(&oldest);
     }
-    let row = AppliedTrx { expiration: seconds as u32, id: u64::from_be_bytes(id[..8].try_into().unwrap()) };
-    check(index.get(&(row.expiration, row.id)).is_none(), "duplicate transaction");
+    let row = AppliedTrx {
+        expiration: seconds as u32,
+        id: u64::from_be_bytes(id[..8].try_into().unwrap()),
+    };
+    check(
+        index.get(&(row.expiration, row.id)).is_none(),
+        "duplicate transaction",
+    );
     table.put(&row).unwrap();
 }
 
 /// `known_auth_service`: the sender's, if the caller has it already (the
 /// sender of the first action of a sequenced transaction: the call that
 /// checks its sequence returns it).
-pub fn check_auth(act: &Action, claims: &[Claim], first: bool, read_only: bool, known_auth_service: Option<AccountNumber>) {
+pub fn check_auth(
+    act: &Action,
+    claims: &[Claim],
+    first: bool,
+    read_only: bool,
+    known_auth_service: Option<AccountNumber>,
+) {
     let auth_service = known_auth_service.unwrap_or_else(|| accounts().getAuthOf(act.sender));
     let mut flags = 0;
     if first && !read_only {
@@ -565,10 +667,16 @@ pub fn check_auth(act: &Action, claims: &[Claim], first: bool, read_only: bool, 
     if !AuthWrapper::call_to(auth_service).checkAuthSys(
         flags,
         act.sender,
-        ServiceMethod { service: act.service, method: act.method },
+        ServiceMethod {
+            service: act.service,
+            method: act.method,
+        },
         claims.to_vec(),
     ) {
-        abort_message(&format!("Authorization for {} -> {}::{} failed", act.sender, act.service, act.method));
+        abort_message(&format!(
+            "Authorization for {} -> {}::{} failed",
+            act.sender, act.service, act.method
+        ));
     }
 }
 
@@ -579,7 +687,9 @@ pub fn check_auth(act: &Action, claims: &[Claim], first: bool, read_only: bool, 
 fn save_event_merkle_root(indexer: AccountNumber) {
     let root = events::Wrapper::call_to(indexer).saveMerkle();
     let native = native(KvMode::ReadWrite);
-    let mut status = kv_get::<StatusRow, _>(&native, &status_key()).unwrap().unwrap();
+    let mut status = kv_get::<StatusRow, _>(&native, &status_key())
+        .unwrap()
+        .unwrap();
     status.current.eventMerkleRoot = root;
     kv_put(&native, &status_key(), &status);
 }
@@ -637,7 +747,13 @@ pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
     for (index, act) in trx.actions.iter().enumerate() {
         if enforce_auth {
             let first = index == 0;
-            check_auth(act, claims, first, false, if first { first_auth_service } else { None });
+            check_auth(
+                act,
+                claims,
+                first,
+                false,
+                if first { first_auth_service } else { None },
+            );
 
             // Anything that could be billed should be done after first
             // auth, because first auth may set a billable subaccount on

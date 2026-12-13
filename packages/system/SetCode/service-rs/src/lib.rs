@@ -8,7 +8,16 @@ pub mod tables {
     use psibase::*;
 
     #[table(name = "CodeRefCountTable", index = 0)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct CodeRefCountRow {
         pub codeHash: Checksum256,
         pub vmType: u8,
@@ -24,7 +33,16 @@ pub mod tables {
     }
 
     #[table(name = "StagedCodeTable", index = 1)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct StagedCodeRow {
         pub from: AccountNumber,
         pub service: AccountNumber,
@@ -41,7 +59,17 @@ pub mod tables {
     }
 
     #[table(name = "VerifySequenceTable", index = 2)]
-    #[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct VerifySequenceRow {
         pub seq: u64,
     }
@@ -51,7 +79,16 @@ pub mod tables {
     }
 
     #[table(name = "DefaultVmVersionTable", index = 3)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct DefaultVmVersionRow {
         pub vmVersion: u8,
     }
@@ -119,30 +156,63 @@ pub mod service {
     }
 
     fn new_code_row(service: AccountNumber) -> CodeRow {
-        CodeRow { codeNum: service, flags: 0, codeHash: NO_CODE, vmType: 0, vmVersion: 0 }
+        CodeRow {
+            codeNum: service,
+            flags: 0,
+            codeHash: NO_CODE,
+            vmType: 0,
+            vmVersion: 0,
+        }
     }
 
-    fn put_code(native: &KvHandle, code_hash: Checksum256, vm_type: u8, vm_version: u8, code: Vec<u8>) {
+    fn put_code(
+        native: &KvHandle,
+        code_hash: Checksum256,
+        vm_type: u8,
+        vm_version: u8,
+        code: Vec<u8>,
+    ) {
         kv_put(
             native,
             &code_by_hash_key(&code_hash, vm_type, vm_version),
-            &CodeByHashRow { codeHash: code_hash, vmType: vm_type, vmVersion: vm_version, code },
+            &CodeByHashRow {
+                codeHash: code_hash,
+                vmType: vm_type,
+                vmVersion: vm_version,
+                code,
+            },
         );
     }
 
     // Whether the code was already there
-    fn increment_ref_count(refs: &CodeRefCountTable, code_hash: Checksum256, vm_type: u8, vm_version: u8) -> bool {
+    fn increment_ref_count(
+        refs: &CodeRefCountTable,
+        code_hash: Checksum256,
+        vm_type: u8,
+        vm_version: u8,
+    ) -> bool {
         let mut count = refs
             .get_index_pk()
             .get(&(code_hash, vm_type, vm_version))
-            .unwrap_or(CodeRefCountRow { codeHash: code_hash, vmType: vm_type, vmVersion: vm_version, numRefs: 0 });
+            .unwrap_or(CodeRefCountRow {
+                codeHash: code_hash,
+                vmType: vm_type,
+                vmVersion: vm_version,
+                numRefs: 0,
+            });
         count.numRefs = count.numRefs.wrapping_add(1);
         check(count.numRefs != 0, "Integer overflow");
         refs.put(&count).unwrap();
         count.numRefs > 1
     }
 
-    fn decrement_ref_count(refs: &CodeRefCountTable, native: &KvHandle, code_hash: Checksum256, vm_type: u8, vm_version: u8) {
+    fn decrement_ref_count(
+        refs: &CodeRefCountTable,
+        native: &KvHandle,
+        code_hash: Checksum256,
+        vm_type: u8,
+        vm_version: u8,
+    ) {
         let Some(mut count) = refs.get_index_pk().get(&(code_hash, vm_type, vm_version)) else {
             abort_message("Missing reference count")
         };
@@ -157,8 +227,14 @@ pub mod service {
 
     fn increment_verify_seq(flags: u64) {
         if flags & CodeRow::IS_VERIFY != 0 {
-            let status = kv_get::<StatusRow, _>(&native(KvMode::Read), &status_key()).unwrap().unwrap();
-            if status.consensus.next.is_some_and(|next| next.blockNum != status.current.blockNum) {
+            let status = kv_get::<StatusRow, _>(&native(KvMode::Read), &status_key())
+                .unwrap()
+                .unwrap();
+            if status
+                .consensus
+                .next
+                .is_some_and(|next| next.blockNum != status.current.blockNum)
+            {
                 abort_message("Cannot update verify services while a consensus update is pending");
             }
             let table = VerifySequenceTable::read_write();
@@ -178,7 +254,10 @@ pub mod service {
                 .get(&())
                 .map_or(DEFAULT_VM_VERSION, |row| row.vmVersion);
         }
-        check(requested <= VM_VERSION_PERFORMANCE, "unsupported type or version");
+        check(
+            requested <= VM_VERSION_PERFORMANCE,
+            "unsupported type or version",
+        );
         requested
     }
 
@@ -189,9 +268,17 @@ pub mod service {
 
     #[action]
     fn setDefaultVmVersion(vmVersion: u8) {
-        check(get_sender() == get_service(), "only setcode may set the default version");
-        check(vmVersion <= VM_VERSION_PERFORMANCE, "unsupported type or version");
-        DefaultVmVersionTable::read_write().put(&DefaultVmVersionRow { vmVersion }).unwrap();
+        check(
+            get_sender() == get_service(),
+            "only setcode may set the default version",
+        );
+        check(
+            vmVersion <= VM_VERSION_PERFORMANCE,
+            "unsupported type or version",
+        );
+        DefaultVmVersionTable::read_write()
+            .put(&DefaultVmVersionRow { vmVersion })
+            .unwrap();
     }
 
     #[action]
@@ -213,7 +300,8 @@ pub mod service {
         loop {
             let found = kv_scan(&native, &from, &upper, flags, 64, 0);
             for key in &found.keys.0 {
-                let row: CodeRow = psio::from_pssz(&kv_get_bytes(&native, &key.0).unwrap()).unwrap();
+                let row: CodeRow =
+                    psio::from_pssz(&kv_get_bytes(&native, &key.0).unwrap()).unwrap();
                 increment_ref_count(&refs, row.codeHash, row.vmType, row.vmVersion);
             }
             match found.keys.0.last() {
@@ -262,8 +350,9 @@ pub mod service {
             return;
         }
         let native = native(KvMode::Read);
-        let installed =
-            |service: AccountNumber| code_row(&native, service).is_some_and(|code| code.codeHash != NO_CODE);
+        let installed = |service: AccountNumber| {
+            code_row(&native, service).is_some_and(|code| code.codeHash != NO_CODE)
+        };
         if !installed(account!("merkle"))
             || !installed(account!("events"))
             || !events_is_the_chains()
@@ -297,7 +386,12 @@ pub mod service {
     }
 
     // Uses up the consent for exactly this code, if there is one.
-    fn take_code_auth(service: AccountNumber, code_hash: Checksum256, vm_type: u8, vm_version: u8) -> bool {
+    fn take_code_auth(
+        service: AccountNumber,
+        code_hash: Checksum256,
+        vm_type: u8,
+        vm_version: u8,
+    ) -> bool {
         let wanted = (service, code_hash, vm_type, vm_version);
         match authorized_code().iter().position(|auth| *auth == wanted) {
             Some(at) => {
@@ -315,15 +409,27 @@ pub mod service {
             sender == service || (service.is_subaccount() && sender == service.base()),
             "only the account itself, or the primary account of a sub-account, may authorise its code",
         );
-        check(codeHash != NO_CODE, "authCode names the hash of the code to be set");
-        authorized_code().push((service, codeHash, vmType, resolve_version(vmType, vmVersion)));
+        check(
+            codeHash != NO_CODE,
+            "authCode names the hash of the code to be set",
+        );
+        authorized_code().push((
+            service,
+            codeHash,
+            vmType,
+            resolve_version(vmType, vmVersion),
+        ));
     }
 
     #[action]
     fn setCode(service: AccountNumber, vmType: u8, vmVersion: u8, code: Vec<u8>) {
         let refs = CodeRefCountTable::read_write();
         let native = native(KvMode::ReadWrite);
-        let code_hash = if code.is_empty() { NO_CODE } else { sha256(&code) };
+        let code_hash = if code.is_empty() {
+            NO_CODE
+        } else {
+            sha256(&code)
+        };
         let vm_version = resolve_version(vmType, vmVersion);
         // The account itself, or anyone the account gave its consent to for
         // exactly this code under exactly this VM type and version
@@ -337,13 +443,22 @@ pub mod service {
 
         let mut account = code_row(&native, service).unwrap_or_else(|| new_code_row(service));
 
-        if vmType == account.vmType && vm_version == account.vmVersion && code_hash == account.codeHash {
+        if vmType == account.vmType
+            && vm_version == account.vmVersion
+            && code_hash == account.codeHash
+        {
             return;
         }
 
         // decrement old reference count
         if account.codeHash != NO_CODE {
-            decrement_ref_count(&refs, &native, account.codeHash, account.vmType, account.vmVersion);
+            decrement_ref_count(
+                &refs,
+                &native,
+                account.codeHash,
+                account.vmType,
+                account.vmVersion,
+            );
         }
 
         increment_verify_seq(account.flags);
@@ -374,14 +489,27 @@ pub mod service {
         let vm_version = resolve_version(vmType, vmVersion);
         let code_hash = sha256(&code);
 
-        let row = StagedCodeRow { from: sender, service, id, codeHash: code_hash, vmType, vmVersion: vm_version };
+        let row = StagedCodeRow {
+            from: sender,
+            service,
+            id,
+            codeHash: code_hash,
+            vmType,
+            vmVersion: vm_version,
+        };
         check(
             staged.get_index_pk().get(&(sender, id, service)).is_none(),
             "staged code id must be unique",
         );
 
         if !increment_ref_count(&refs, code_hash, vmType, vm_version) {
-            put_code(&native(KvMode::ReadWrite), code_hash, vmType, vm_version, code);
+            put_code(
+                &native(KvMode::ReadWrite),
+                code_hash,
+                vmType,
+                vm_version,
+                code,
+            );
         }
         staged.put(&row).unwrap();
     }
@@ -396,12 +524,24 @@ pub mod service {
             abort_message("staged code does not exist")
         };
 
-        decrement_ref_count(&refs, &native(KvMode::ReadWrite), row.codeHash, row.vmType, row.vmVersion);
+        decrement_ref_count(
+            &refs,
+            &native(KvMode::ReadWrite),
+            row.codeHash,
+            row.vmType,
+            row.vmVersion,
+        );
         staged.remove(&row);
     }
 
     #[action]
-    fn setCodeStaged(from: AccountNumber, id: u64, vmType: u8, vmVersion: u8, codeHash: Checksum256) {
+    fn setCodeStaged(
+        from: AccountNumber,
+        id: u64,
+        vmType: u8,
+        vmVersion: u8,
+        codeHash: Checksum256,
+    ) {
         let service = get_sender();
         let refs = CodeRefCountTable::read_write();
         let staged_table = StagedCodeTable::read_write();
@@ -426,13 +566,22 @@ pub mod service {
 
         let mut account = code_row(&native, service).unwrap_or_else(|| new_code_row(service));
 
-        if vmType == account.vmType && vm_version == account.vmVersion && codeHash == account.codeHash {
+        if vmType == account.vmType
+            && vm_version == account.vmVersion
+            && codeHash == account.codeHash
+        {
             return;
         }
 
         // decrement old reference count
         if account.codeHash != NO_CODE {
-            decrement_ref_count(&refs, &native, account.codeHash, account.vmType, account.vmVersion);
+            decrement_ref_count(
+                &refs,
+                &native,
+                account.codeHash,
+                account.vmType,
+                account.vmVersion,
+            );
         }
 
         increment_verify_seq(account.flags);
@@ -462,6 +611,9 @@ pub mod service {
 
     #[action]
     fn verifySeq() -> u64 {
-        VerifySequenceTable::read().get_index_pk().get(&()).map_or(0, |row| row.seq)
+        VerifySequenceTable::read()
+            .get_index_pk()
+            .get(&())
+            .map_or(0, |row| row.seq)
     }
 }

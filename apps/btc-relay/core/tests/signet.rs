@@ -36,7 +36,9 @@ fn policy(network: &str, kind: Network) -> Policy {
     Policy {
         network: network.into(),
         xpubs: (1..=3)
-            .map(|i| Xpub::from_priv(&secp, &Xpriv::new_master(kind, &[i; 32]).unwrap()).to_string())
+            .map(|i| {
+                Xpub::from_priv(&secp, &Xpriv::new_master(kind, &[i; 32]).unwrap()).to_string()
+            })
             .collect(),
         fee_rate: 2,
         max_fee_rate: 100,
@@ -55,7 +57,10 @@ fn policy(network: &str, kind: Network) -> Policy {
 fn signet_retarget_matches_real_headers() {
     let rows = rows();
     let headers = parsed(&rows);
-    assert_eq!((rows[0].0, rows[1].0, rows[12].0), (330_624, 332_629, BOUNDARY));
+    assert_eq!(
+        (rows[0].0, rows[1].0, rows[12].0),
+        (330_624, 332_629, BOUNDARY)
+    );
     let epoch_start = headers[0].time;
     let parent = headers[11];
     let times: Vec<_> = headers[1..12].iter().map(|h| h.time).collect();
@@ -76,14 +81,26 @@ fn signet_retarget_matches_real_headers() {
     )
     .is_err());
     // Off the boundary the target may not change.
-    assert!(
-        validate_next_header(next, BOUNDARY + 1, &parent, &times, epoch_start, "signet", NOW)
-            .is_err()
-    );
-    assert!(
-        validate_next_header(next, BOUNDARY, &parent, &times[..10], epoch_start, "signet", NOW)
-            .is_err()
-    );
+    assert!(validate_next_header(
+        next,
+        BOUNDARY + 1,
+        &parent,
+        &times,
+        epoch_start,
+        "signet",
+        NOW
+    )
+    .is_err());
+    assert!(validate_next_header(
+        next,
+        BOUNDARY,
+        &parent,
+        &times[..10],
+        epoch_start,
+        "signet",
+        NOW
+    )
+    .is_err());
     // More than two hours ahead of the chain clock.
     assert!(validate_next_header(
         next,
@@ -115,7 +132,10 @@ fn signet_headers_follow_one_another_as_the_relay_caches_them() {
         }
         parent = h;
     }
-    assert_eq!(parent.block_hash().to_string(), headers.last().unwrap().block_hash().to_string());
+    assert_eq!(
+        parent.block_hash().to_string(),
+        headers.last().unwrap().block_hash().to_string()
+    );
     // A header that skips its parent is refused.
     let times: Vec<_> = headers[1..12].iter().map(|h| h.time).collect();
     assert!(validate_next_header(
@@ -187,9 +207,15 @@ fn signet_custody_addresses_and_destinations() {
     p.validate().unwrap();
     assert!(p.xpubs.iter().all(|k| k.starts_with("tpub")));
     let address = custody_address(&p, 0, 7).unwrap();
-    assert!(address.starts_with("tb1q") && address.len() == 62, "{address}");
+    assert!(
+        address.starts_with("tb1q") && address.len() == 62,
+        "{address}"
+    );
     // Asserted with the same literal in ui/test/bitcoin.test.mjs: the browser derives it independently.
-    assert_eq!(address, "tb1qwcmue3lw5fxdgkhtmq3erqycpcn4slt4apd9fjry9ly3scjcha8q5nlgxe");
+    assert_eq!(
+        address,
+        "tb1qwcmue3lw5fxdgkhtmq3erqycpcn4slt4apd9fjry9ly3scjcha8q5nlgxe"
+    );
     // Same keys, same script: only the address encoding differs from regtest.
     let regtest = policy("regtest", Network::Regtest);
     assert_eq!(

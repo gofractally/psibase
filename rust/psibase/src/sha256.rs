@@ -46,6 +46,9 @@ mod speed {
                 started.elapsed().as_secs_f64() * 1e6
             })
             .fold(f64::MAX, f64::min);
-        println!("psibase::sha256, {LEN} bytes: {us:.0} us, {:.0} MB/s", LEN as f64 / us);
+        println!(
+            "psibase::sha256, {LEN} bytes: {us:.0} us, {:.0} MB/s",
+            LEN as f64 / us
+        );
     }
 }

@@ -47,7 +47,11 @@ enum Mode {
     /// `seen`: a network not sent to before, as it was just shown to the
     /// person (its address and what this network has of it): Enter again
     /// sends to it.
-    Send { fields: [String; 4], focus: usize, seen: Option<api::ChainSeen> },
+    Send {
+        fields: [String; 4],
+        focus: usize,
+        seen: Option<api::ChainSeen>,
+    },
     /// Screen 2: which transfer is selected.
     Sent(usize),
     /// The first screen: which row is selected, of what was received and
@@ -57,7 +61,11 @@ enum Mode {
     Link(String),
     /// The same screen, typing the provider of a chain (its id): the
     /// root host of a network that runs it.
-    Provider { chain: String, root: String, back: usize },
+    Provider {
+        chain: String,
+        root: String,
+        back: usize,
+    },
     /// Screen 4: which wrapped token is selected.
     Holdings(usize),
 }
@@ -95,24 +103,50 @@ fn with<R>(f: impl FnOnce(&mut Ui) -> R) -> R {
 /// the way). None: this client has no such request (the browser's
 /// terminal), or could not be asked.
 async fn carried(network: &str, seq: Option<u64>, link: &str) -> Option<String> {
-    let body = link.split(['?', '&']).find_map(|part| part.strip_prefix("body=")).unwrap_or_default().to_string();
-    let answer = Remote::new(pcp::envelope::HOST).timeout(0).call_raw("carry", psio::to_pssz(&(network.to_string(), seq?, body))).await.ok()?;
+    let body = link
+        .split(['?', '&'])
+        .find_map(|part| part.strip_prefix("body="))
+        .unwrap_or_default()
+        .to_string();
+    let answer = Remote::new(pcp::envelope::HOST)
+        .timeout(0)
+        .call_raw("carry", psio::to_pssz(&(network.to_string(), seq?, body)))
+        .await
+        .ok()?;
     // (`Carried { arrived: bool, text: String }`, read as its two members.)
-    psio::from_pssz::<(bool, String)>(&answer).ok().map(|(_, text)| text).filter(|text| !text.is_empty())
+    psio::from_pssz::<(bool, String)>(&answer)
+        .ok()
+        .map(|(_, text)| text)
+        .filter(|text| !text.is_empty())
 }
 
 /// The bridge's page on this network, as a person opens it: `network` is
 /// the node's host as the client names it.
 fn page_of(network: &str, query: &str) -> String {
     match network.is_empty() {
-        true => format!("the bridge's page{}", if query.is_empty() { String::new() } else { format!(" (/{query})") }),
+        true => format!(
+            "the bridge's page{}",
+            if query.is_empty() {
+                String::new()
+            } else {
+                format!(" (/{query})")
+            }
+        ),
         false => format!("https://bridge.{network}/{query}"),
     }
 }
 
 /// A value as an address carries it.
 fn query_value(text: &str) -> String {
-    text.bytes().map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'~') { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+    text.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'~') {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
 }
 
 fn plugin() -> api::api::Proxy<Remote> {
@@ -120,11 +154,14 @@ fn plugin() -> api::api::Proxy<Remote> {
     api::api::Proxy(Remote::to(host::service()).timeout(0))
 }
 
-const MENU_HINT: &str = "w arrived and waiting   s send   o sent   h other networks' tokens   Esc leave";
+const MENU_HINT: &str =
+    "w arrived and waiting   s send   o sent   h other networks' tokens   Esc leave";
 const SEND_HINT: &str = "Tab the next field   Enter send   Esc back";
-const SENT_HINT: &str = "↑↓ a transfer   t take back one that was not received   r read again   Esc back";
+const SENT_HINT: &str =
+    "↑↓ a transfer   t take back one that was not received   r read again   Esc back";
 const WAITING_HINT: &str = "Enter take or receive   l open a link   p address   v cancel   f forget   r read again   Esc back";
-const PROVIDER_HINT: &str = "type that network's address (example.org:8443)   Enter keep   Esc cancel";
+const PROVIDER_HINT: &str =
+    "type that network's address (example.org:8443)   Enter keep   Esc cancel";
 const LINK_HINT: &str = "paste the link the sender gave you   Enter open   Esc cancel";
 const HOLDINGS_HINT: &str = "↑↓ a token   b send it back   r read again   Esc back";
 
@@ -148,7 +185,11 @@ fn enter(mode: Mode) {
 fn new_form() -> Mode {
     let mut fields: [String; 4] = Default::default();
     fields[DAYS] = api::DEFAULT_DAYS.to_string();
-    Mode::Send { fields, focus: TOKEN, seen: None }
+    Mode::Send {
+        fields,
+        focus: TOKEN,
+        seen: None,
+    }
 }
 
 /// A chain's id, short enough for a row.
@@ -168,8 +209,16 @@ pub fn day_of(seconds: i64) -> String {
     let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
-    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
-    format!("{:04}-{:02}-{:02}", yoe + era * 400 + i64::from(m <= 2), m, d)
+    let (d, m) = (
+        doy - (153 * mp + 2) / 5 + 1,
+        if mp < 10 { mp + 3 } else { mp - 9 },
+    );
+    format!(
+        "{:04}-{:02}-{:02}",
+        yoe + era * 400 + i64::from(m <= 2),
+        m,
+        d
+    )
 }
 
 /// ANOTHER CHAIN, AS IT IS SHOWN: never by its id alone. The name it has
@@ -181,13 +230,24 @@ pub fn day_of(seconds: i64) -> String {
 pub fn chain_words(seen: Option<&api::ChainSeen>, id: &str) -> String {
     let none = api::ChainSeen::default();
     let seen = seen.unwrap_or(&none);
-    let provider = if seen.provider.is_empty() { "address not known".to_string() } else { seen.provider.clone() };
+    let provider = if seen.provider.is_empty() {
+        "address not known".to_string()
+    } else {
+        seen.provider.clone()
+    };
     if seen.name.is_empty() {
         return format!("name not confirmed yet · {provider}");
     }
-    let name = format!("calls itself {}, as of {}", seen.name, day_of(seen.name_time));
+    let name = format!(
+        "calls itself {}, as of {}",
+        seen.name,
+        day_of(seen.name_time)
+    );
     match seen.same_name {
-        true => format!("{provider} · id {} · {name} (another network here uses the same name)", short(id)),
+        true => format!(
+            "{provider} · id {} · {name} (another network here uses the same name)",
+            short(id)
+        ),
         false => format!("{name} · {provider}"),
     }
 }
@@ -219,11 +279,18 @@ fn waiting_state(row: &api::Waiting) -> String {
         state::RECEIVED => "Received.".to_string(),
         state::READY => "Ready: Enter receives it.".to_string(),
         state::WAITING => "Sent only a moment ago: it can be received shortly.".to_string(),
-        state::EXPIRED => "Expired, not received. v voids it; its sender then takes it back.".to_string(),
-        state::VOIDED => "Cancelled: it was not received in time. Its sender takes it back.".to_string(),
+        state::EXPIRED => {
+            "Expired, not received. v voids it; its sender then takes it back.".to_string()
+        }
+        state::VOIDED => {
+            "Cancelled: it was not received in time. Its sender takes it back.".to_string()
+        }
         state::LOST => "Expired, and the time to void it has passed.".to_string(),
         state::NOT_SENT => "That network knows no such transfer.".to_string(),
-        state::NOT_RECEIVED => "Not received here yet. p enters that network's address, to see more and to receive it.".to_string(),
+        state::NOT_RECEIVED => {
+            "Not received here yet. p enters that network's address, to see more and to receive it."
+                .to_string()
+        }
         _ => format!("Not known: {}", row.problem),
     }
 }
@@ -232,7 +299,8 @@ fn waiting_state(row: &api::Waiting) -> String {
 /// row. None: the link did not say, or it is not a transfer but that
 /// chain's word about one; then [`waiting_about`] says which, below the row.
 fn waiting_what(row: &api::Waiting) -> Option<String> {
-    (row.has_body && !row.receiver.is_empty()).then(|| format!("{} {} for {}", row.amount, row.token_name, row.receiver))
+    (row.has_body && !row.receiver.is_empty())
+        .then(|| format!("{} {} for {}", row.amount, row.token_name, row.receiver))
 }
 
 fn waiting_about(row: &api::Waiting) -> Option<&'static str> {
@@ -259,13 +327,24 @@ fn before_links(ui: &Ui) -> usize {
 /// without what comes before the `?`.
 pub fn link_parts(link: &str) -> Option<(String, u64, String)> {
     let query = link.trim().rsplit('?').next()?.split('#').next()?;
-    let part = |name: &str| query.split('&').find_map(|pair| pair.strip_prefix(name).and_then(|rest| rest.strip_prefix('=')));
-    Some((part("from")?.to_string(), part("n")?.parse().ok()?, part("body").unwrap_or_default().to_string()))
+    let part = |name: &str| {
+        query.split('&').find_map(|pair| {
+            pair.strip_prefix(name)
+                .and_then(|rest| rest.strip_prefix('='))
+        })
+    };
+    Some((
+        part("from")?.to_string(),
+        part("n")?.parse().ok()?,
+        part("body").unwrap_or_default().to_string(),
+    ))
 }
 
 fn redraw() {
     with(|ui| {
-        let Some(mut screen) = ui.screen.take() else { return };
+        let Some(mut screen) = ui.screen.take() else {
+            return;
+        };
         screen.draw(|frame| {
             let head = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
             let dim = Style::new().fg(Color::DarkGray);
@@ -487,7 +566,9 @@ fn say(result: Result<String>) {
         }
         Err(error) => {
             ui.message = match error.kind() {
-                kind::NOT_SIGNED_IN => "Sign in to send, and to receive what waits for you.".to_string(),
+                kind::NOT_SIGNED_IN => {
+                    "Sign in to send, and to receive what waits for you.".to_string()
+                }
                 _ => error.text().to_string(),
             };
             ui.failed = true;
@@ -519,7 +600,9 @@ async fn load() -> Result<()> {
                 ui.loaded = true;
                 ui.holdings = holdings;
                 ui.signed_in = own.is_some();
-                let (sent, waiting, deposits, chains) = own.map(|(s, w, d, c)| (s.edges, w.edges, d, c)).unwrap_or((Vec::new(), Vec::new(), Vec::new(), Vec::new()));
+                let (sent, waiting, deposits, chains) = own
+                    .map(|(s, w, d, c)| (s.edges, w.edges, d, c))
+                    .unwrap_or((Vec::new(), Vec::new(), Vec::new(), Vec::new()));
                 ui.chains = chains;
                 ui.sent = sent.into_iter().map(|e| e.node).collect();
                 ui.waiting = waiting.into_iter().map(|e| e.node).collect();
@@ -529,9 +612,13 @@ async fn load() -> Result<()> {
                 }
                 let rows = ui.waiting.len() + ui.shown.iter().count() + before_links(ui);
                 match &mut ui.mode {
-                    Mode::Sent(selected) => *selected = (*selected).min(ui.sent.len().saturating_sub(1)),
+                    Mode::Sent(selected) => {
+                        *selected = (*selected).min(ui.sent.len().saturating_sub(1))
+                    }
                     Mode::Waiting(selected) => *selected = (*selected).min(rows.saturating_sub(1)),
-                    Mode::Holdings(selected) => *selected = (*selected).min(ui.holdings.wrapped.len().saturating_sub(1)),
+                    Mode::Holdings(selected) => {
+                        *selected = (*selected).min(ui.holdings.wrapped.len().saturating_sub(1))
+                    }
                     _ => {}
                 }
             });
@@ -630,73 +717,155 @@ impl ViewHandler for View {
                     }
                 }
             },
-            Mode::Send { mut fields, mut focus, seen } => match code {
+            Mode::Send {
+                mut fields,
+                mut focus,
+                seen,
+            } => match code {
                 "Esc" => enter(Mode::Menu),
                 "Tab" | "Down" => {
                     focus = (focus + 1) % fields.len();
-                    with(|ui| ui.mode = Mode::Send { fields, focus, seen });
+                    with(|ui| {
+                        ui.mode = Mode::Send {
+                            fields,
+                            focus,
+                            seen,
+                        }
+                    });
                 }
                 "BackTab" | "Up" => {
                     focus = (focus + fields.len() - 1) % fields.len();
-                    with(|ui| ui.mode = Mode::Send { fields, focus, seen });
+                    with(|ui| {
+                        ui.mode = Mode::Send {
+                            fields,
+                            focus,
+                            seen,
+                        }
+                    });
                 }
                 "Enter" => {
                     let days = fields[DAYS].trim();
-                    let Ok(days) = (if days.is_empty() { Ok(api::DEFAULT_DAYS) } else { days.parse::<u16>() }) else {
-                        say(Err(pcp::Error::new("a transfer is given 1 to 22 days to arrive")));
+                    let Ok(days) = (if days.is_empty() {
+                        Ok(api::DEFAULT_DAYS)
+                    } else {
+                        days.parse::<u16>()
+                    }) else {
+                        say(Err(pcp::Error::new(
+                            "a transfer is given 1 to 22 days to arrive",
+                        )));
                         return Ok(());
                     };
-                    let network = fields[TO].split_once('@').map(|(_, network)| network.trim().to_lowercase()).unwrap_or_default();
+                    let network = fields[TO]
+                        .split_once('@')
+                        .map(|(_, network)| network.trim().to_lowercase())
+                        .unwrap_or_default();
                     // A NETWORK JUST SHOWN to the person, and Enter again: it is kept, and sent to.
                     if let Some(seen) = seen.as_ref().filter(|seen| seen.provider == network) {
-                        if let Err(error) = plugin().use_provider(seen.provider.clone(), seen.chain.clone()).await {
+                        if let Err(error) = plugin()
+                            .use_provider(seen.provider.clone(), seen.chain.clone())
+                            .await
+                        {
                             say(Err(error));
                             return Ok(());
                         }
                     }
                     say(Ok("Sending…".to_string()));
-                    let sent = plugin().send_to(fields[TOKEN].clone(), fields[AMOUNT].clone(), fields[TO].clone(), days, Default::default()).await;
+                    let sent = plugin()
+                        .send_to(
+                            fields[TOKEN].clone(),
+                            fields[AMOUNT].clone(),
+                            fields[TO].clone(),
+                            days,
+                            Default::default(),
+                        )
+                        .await;
                     match sent {
                         Ok(receipt) => {
                             // It is on its way: shown there, selected.
                             reload().await;
-                            let at = with(|ui| ui.sent.iter().rposition(|row| Some(row.seq) == receipt.seq).unwrap_or(0));
+                            let at = with(|ui| {
+                                ui.sent
+                                    .iter()
+                                    .rposition(|row| Some(row.seq) == receipt.seq)
+                                    .unwrap_or(0)
+                            });
                             enter(Mode::Sent(at));
-                            let sent_words = format!("Sent {} {} to {}.", fields[AMOUNT].trim(), fields[TOKEN].trim().to_uppercase(), fields[TO].trim());
+                            let sent_words = format!(
+                                "Sent {} {} to {}.",
+                                fields[AMOUNT].trim(),
+                                fields[TOKEN].trim().to_uppercase(),
+                                fields[TO].trim()
+                            );
                             say(Ok(format!("{sent_words} Finishing it on {network}…")));
                             // THE CLIENT FINISHES IT ON THE OTHER NETWORK, where it can (the terminal client, as the
                             // person's account there): what it says is shown. A client that cannot (the browser's
                             // terminal: one network a page) is told where it is finished: on the bridge's page.
                             let then = match carried(&network, receipt.seq, &receipt.link).await {
                                 Some(said) => said,
-                                None => format!("It is on its way. Finish it on the bridge's page: {}", page_of(&term::ask_client().identity().await.map(|who| who.network).unwrap_or_default(), "")),
+                                None => format!(
+                                    "It is on its way. Finish it on the bridge's page: {}",
+                                    page_of(
+                                        &term::ask_client()
+                                            .identity()
+                                            .await
+                                            .map(|who| who.network)
+                                            .unwrap_or_default(),
+                                        ""
+                                    )
+                                ),
                             };
                             say(Ok(format!("{sent_words} {then}")));
                         }
                         // NOT SENT TO BEFORE: the network is shown first (its address, and the name it has confirmed
                         // here); nothing is sent until the person presses Enter again.
-                        Err(error) if error.text().starts_with(&format!("{}: ", api::NOT_MET)) => match plugin().meet(network.clone()).await {
-                            Ok(shown) => {
-                                say(Ok(format!("You have not sent to {network} before. {}. Check the name, then press Enter again to send.", chain_words(Some(&shown), &shown.chain))));
-                                with(|ui| ui.mode = Mode::Send { fields, focus, seen: Some(shown) });
+                        Err(error) if error.text().starts_with(&format!("{}: ", api::NOT_MET)) => {
+                            match plugin().meet(network.clone()).await {
+                                Ok(shown) => {
+                                    say(Ok(format!("You have not sent to {network} before. {}. Check the name, then press Enter again to send.", chain_words(Some(&shown), &shown.chain))));
+                                    with(|ui| {
+                                        ui.mode = Mode::Send {
+                                            fields,
+                                            focus,
+                                            seen: Some(shown),
+                                        }
+                                    });
+                                }
+                                // THIS CLIENT CANNOT ASK THAT NETWORK ITSELF (a browser page may contact no host the
+                                // person has not listed): the bridge's page can, through that network's own window. The
+                                // form goes there filled; one press sends.
+                                Err(error)
+                                    if error.kind() == kind::NOT_ALLOWED
+                                        || error.text().starts_with("not-allowed: ") =>
+                                {
+                                    let here = term::ask_client()
+                                        .identity()
+                                        .await
+                                        .map(|who| who.network)
+                                        .unwrap_or_default();
+                                    let filled = format!(
+                                        "?to={}&token={}&amount={}",
+                                        query_value(fields[TO].trim()),
+                                        query_value(fields[TOKEN].trim()),
+                                        query_value(fields[AMOUNT].trim())
+                                    );
+                                    say(Ok(format!("You have not sent to {network} before. Send it from the bridge's page, which can show you that network first: {}", page_of(&here, &filled))));
+                                }
+                                Err(error) => say(Err(error)),
                             }
-                            // THIS CLIENT CANNOT ASK THAT NETWORK ITSELF (a browser page may contact no host the
-                            // person has not listed): the bridge's page can, through that network's own window. The
-                            // form goes there filled; one press sends.
-                            Err(error) if error.kind() == kind::NOT_ALLOWED || error.text().starts_with("not-allowed: ") => {
-                                let here = term::ask_client().identity().await.map(|who| who.network).unwrap_or_default();
-                                let filled = format!("?to={}&token={}&amount={}", query_value(fields[TO].trim()), query_value(fields[TOKEN].trim()), query_value(fields[AMOUNT].trim()));
-                                say(Ok(format!("You have not sent to {network} before. Send it from the bridge's page, which can show you that network first: {}", page_of(&here, &filled))));
-                            }
-                            Err(error) => say(Err(error)),
-                        },
+                        }
                         Err(error) => say(Err(error)),
                     }
                 }
                 _ => {
                     if typed(&mut fields[focus], &key) {
                         // (Another address typed: what was shown is no longer what Enter would send to.)
-                        with(|ui| ui.mode = Mode::Send { fields, focus, seen: if focus == TO { None } else { seen } });
+                        with(|ui| {
+                            ui.mode = Mode::Send {
+                                fields,
+                                focus,
+                                seen: if focus == TO { None } else { seen },
+                            }
+                        });
                     }
                 }
             },
@@ -720,9 +889,16 @@ impl ViewHandler for View {
                 }
             },
             Mode::Waiting(selected) => {
-                let (transfers, deposits) = with(|ui| (waiting_rows(ui).into_iter().cloned().collect::<Vec<_>>(), ui.deposits.clone()));
+                let (transfers, deposits) = with(|ui| {
+                    (
+                        waiting_rows(ui).into_iter().cloned().collect::<Vec<_>>(),
+                        ui.deposits.clone(),
+                    )
+                });
                 let first_link = deposits.len();
-                let link = selected.checked_sub(first_link).and_then(|at| transfers.get(at));
+                let link = selected
+                    .checked_sub(first_link)
+                    .and_then(|at| transfers.get(at));
                 match code {
                     "Esc" | "q" => enter(Mode::Menu),
                     "r" => reload().await,
@@ -733,7 +909,11 @@ impl ViewHandler for View {
                             match plugin().provider(row.from_chain.clone()).await {
                                 Ok(root) => {
                                     say(Ok(String::new()));
-                                    enter(Mode::Provider { chain: row.from_chain.clone(), root, back: selected });
+                                    enter(Mode::Provider {
+                                        chain: row.from_chain.clone(),
+                                        root,
+                                        back: selected,
+                                    });
                                 }
                                 Err(error) => say(Err(error)),
                             }
@@ -741,10 +921,15 @@ impl ViewHandler for View {
                     }
                     "f" => {
                         if let Some(row) = link {
-                            if with(|ui| ui.shown.take().is_some_and(|shown| shown.seq == row.seq && shown.from_chain == row.from_chain)) {
+                            if with(|ui| {
+                                ui.shown.take().is_some_and(|shown| {
+                                    shown.seq == row.seq && shown.from_chain == row.from_chain
+                                })
+                            }) {
                                 say(Ok(String::new()));
                             } else {
-                                let result = plugin().forget_link(row.from_chain.clone(), row.seq).await;
+                                let result =
+                                    plugin().forget_link(row.from_chain.clone(), row.seq).await;
                                 say(result.map(|_| format!("Transfer number {} is no longer shown here. It can still be received by its link.", row.seq)));
                                 reload().await;
                             }
@@ -768,7 +953,9 @@ impl ViewHandler for View {
                             // ONE press: the plugin sends both transactions.
                             // (The body is the one kept with the link.)
                             say(Ok("Receiving…".to_string()));
-                            let received = plugin().receive(row.from_chain.clone(), row.seq, String::new()).await;
+                            let received = plugin()
+                                .receive(row.from_chain.clone(), row.seq, String::new())
+                                .await;
                             reload().await;
                             say(received.map(|received| received.text));
                         }
@@ -791,7 +978,10 @@ impl ViewHandler for View {
                     };
                     // Kept for the signed-in account; shown to anybody.
                     let opened = match plugin().add_link(chain.clone(), seq, body.clone()).await {
-                        Err(error) if error.kind() == kind::NOT_SIGNED_IN => plugin().transfer(chain, seq, body).await.map(|shown| (shown, false)),
+                        Err(error) if error.kind() == kind::NOT_SIGNED_IN => plugin()
+                            .transfer(chain, seq, body)
+                            .await
+                            .map(|shown| (shown, false)),
                         other => other.map(|kept| (kept, true)),
                     };
                     match opened {
@@ -799,12 +989,21 @@ impl ViewHandler for View {
                             enter(Mode::Waiting(0));
                             if kept {
                                 reload().await;
-                                let at = with(|ui| ui.waiting.iter().position(|row| row.seq == transfer.seq && row.from_chain == transfer.from_chain).unwrap_or(0));
+                                let at = with(|ui| {
+                                    ui.waiting
+                                        .iter()
+                                        .position(|row| {
+                                            row.seq == transfer.seq
+                                                && row.from_chain == transfer.from_chain
+                                        })
+                                        .unwrap_or(0)
+                                });
                                 with(|ui| ui.mode = Mode::Waiting(before_links(ui) + at));
                                 say(Ok(String::new()));
                             } else {
                                 with(|ui| ui.shown = Some(transfer));
-                                say(Ok("Sign in to keep it in this list, and to receive it.".to_string()));
+                                say(Ok("Sign in to keep it in this list, and to receive it."
+                                    .to_string()));
                             }
                         }
                         Err(error) => say(Err(error)),
@@ -816,7 +1015,11 @@ impl ViewHandler for View {
                     }
                 }
             },
-            Mode::Provider { chain, mut root, back } => match code {
+            Mode::Provider {
+                chain,
+                mut root,
+                back,
+            } => match code {
                 // (Back on the transfer it was opened from.)
                 "Esc" => enter(Mode::Waiting(back)),
                 "Enter" => {
@@ -842,13 +1045,26 @@ impl ViewHandler for View {
                 "b" => {
                     // A wrapped token goes only home: the form says where.
                     if let Some(wrapped) = with(|ui| ui.holdings.wrapped.get(selected).cloned()) {
-                        let Mode::Send { mut fields, .. } = new_form() else { return Ok(()) };
+                        let Mode::Send { mut fields, .. } = new_form() else {
+                            return Ok(());
+                        };
                         fields[TOKEN] = wrapped.token.to_string();
                         // (Where its home network is, if this device has sent there: the receiver's name goes before the @.)
-                        let home = plugin().used_providers().await.unwrap_or_default().into_iter().find(|used| used.chain == wrapped.home_chain);
-                        fields[TO] = home.map(|used| format!("@{}", used.provider)).unwrap_or_default();
+                        let home = plugin()
+                            .used_providers()
+                            .await
+                            .unwrap_or_default()
+                            .into_iter()
+                            .find(|used| used.chain == wrapped.home_chain);
+                        fields[TO] = home
+                            .map(|used| format!("@{}", used.provider))
+                            .unwrap_or_default();
                         say(Ok(String::new()));
-                        enter(Mode::Send { fields, focus: AMOUNT, seen: None });
+                        enter(Mode::Send {
+                            fields,
+                            focus: AMOUNT,
+                            seen: None,
+                        });
                     }
                 }
                 _ => {

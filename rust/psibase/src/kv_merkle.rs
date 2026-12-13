@@ -219,7 +219,12 @@ mod tests {
         let expected = naive(&list, 0);
         let actual =
             kv_merkle_root(rows.iter().map(|(k, v)| (k.as_slice(), v.as_slice()))).unwrap();
-        assert_eq!(actual, expected, "keys {:x?}", rows.keys().collect::<Vec<_>>());
+        assert_eq!(
+            actual,
+            expected,
+            "keys {:x?}",
+            rows.keys().collect::<Vec<_>>()
+        );
         actual
     }
 

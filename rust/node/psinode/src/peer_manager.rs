@@ -170,7 +170,11 @@ impl PeerManager {
 
     /// C++ `disconnect_all(restart)`.
     pub fn disconnect_all(&mut self, node: &mut Node, restart: bool) {
-        let code = if restart { CloseCode::Restart } else { CloseCode::Shutdown };
+        let code = if restart {
+            CloseCode::Restart
+        } else {
+            CloseCode::Shutdown
+        };
         for (id, connection) in std::mem::take(&mut self.connections) {
             self.stats.disconnected += 1;
             node.disconnect(id);
@@ -191,7 +195,8 @@ impl PeerManager {
                     log::debug!(target: "p2p", "[peer {id}] Received message: {}", message.to_log_string());
                 }
                 // (`InitMessage` is checked by the node's dispatch.)
-                node.production.recv_usage = self.connections.get(&id).and_then(|c| c.usage_record());
+                node.production.recv_usage =
+                    self.connections.get(&id).and_then(|c| c.usage_record());
                 let result = node.recv(id, message);
                 node.production.recv_usage = None;
                 result

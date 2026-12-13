@@ -57,7 +57,9 @@ pub fn group(text: &str) -> String {
         Some(rest) => ("-", rest),
         None => ("", text),
     };
-    let (whole, fraction) = rest.split_once('.').map_or((rest, None), |(w, f)| (w, Some(f)));
+    let (whole, fraction) = rest
+        .split_once('.')
+        .map_or((rest, None), |(w, f)| (w, Some(f)));
     let mut grouped = String::new();
     for (i, digit) in whole.chars().enumerate() {
         if i > 0 && (whole.len() - i) % 3 == 0 {
@@ -74,7 +76,11 @@ pub fn group(text: &str) -> String {
 /// An amount of the smallest unit written with the token's decimals.
 pub fn decimal(units: i128, decimals: u32) -> String {
     let sign = if units < 0 { "-" } else { "" };
-    let digits = format!("{:0>width$}", units.unsigned_abs(), width = decimals as usize + 1);
+    let digits = format!(
+        "{:0>width$}",
+        units.unsigned_abs(),
+        width = decimals as usize + 1
+    );
     let (whole, fraction) = digits.split_at(digits.len() - decimals as usize);
     match decimals {
         0 => format!("{sign}{whole}"),
@@ -112,7 +118,10 @@ impl Token {
     }
     pub fn of(data: &Value) -> Token {
         let token = &data["billingToken"];
-        Token { decimals: number(&token["precision"]) as u32, symbol: token["symbol"].as_str().unwrap_or("").to_uppercase() }
+        Token {
+            decimals: number(&token["precision"]) as u32,
+            symbol: token["symbol"].as_str().unwrap_or("").to_uppercase(),
+        }
     }
 }
 
@@ -121,12 +130,25 @@ impl Token {
 pub fn bytes_of(typed: &str) -> Option<u64> {
     let text = typed.trim();
     let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
-    if (whole.is_empty() && fraction.is_empty()) || fraction.len() > 6 || !whole.chars().chain(fraction.chars()).all(|c| c.is_ascii_digit()) {
+    if (whole.is_empty() && fraction.is_empty())
+        || fraction.len() > 6
+        || !whole
+            .chars()
+            .chain(fraction.chars())
+            .all(|c| c.is_ascii_digit())
+    {
         return None;
     }
-    let whole: u64 = if whole.is_empty() { 0 } else { whole.parse().ok()? };
+    let whole: u64 = if whole.is_empty() {
+        0
+    } else {
+        whole.parse().ok()?
+    };
     let fraction: u64 = format!("{fraction:0<6}").parse().ok()?;
-    whole.checked_mul(MB)?.checked_add(fraction).filter(|bytes| *bytes > 0)
+    whole
+        .checked_mul(MB)?
+        .checked_add(fraction)
+        .filter(|bytes| *bytes > 0)
 }
 
 /// Parts per million as a percentage: 100,000 is "10%", 125,000 "12.5%".
@@ -155,7 +177,10 @@ pub fn blocks_as_time(blocks: u64) -> String {
 
 /// A whole number, written as one or as text.
 pub fn number(value: &Value) -> u64 {
-    value.as_u64().or_else(|| value.as_str().and_then(|text| text.parse().ok())).unwrap_or(0)
+    value
+        .as_u64()
+        .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+        .unwrap_or(0)
 }
 
 /// A decimal of the billing token ("12.3400", "-0.5", or a whole number)
@@ -172,17 +197,28 @@ pub fn units(value: &Value, decimals: u32) -> Result<i128> {
         None => (false, text.as_str()),
     };
     let (whole, fraction) = rest.split_once('.').unwrap_or((rest, ""));
-    if whole.is_empty() || !whole.chars().chain(fraction.chars()).all(|c| c.is_ascii_digit()) {
+    if whole.is_empty()
+        || !whole
+            .chars()
+            .chain(fraction.chars())
+            .all(|c| c.is_ascii_digit())
+    {
         return Err(not());
     }
-    let fraction: String = fraction.chars().chain(std::iter::repeat('0')).take(decimals as usize).collect();
+    let fraction: String = fraction
+        .chars()
+        .chain(std::iter::repeat('0'))
+        .take(decimals as usize)
+        .collect();
     let value: i128 = format!("{whole}{fraction}").parse().map_err(|_| not())?;
     Ok(if negative { -value } else { value })
 }
 
 fn present<'a>(data: &'a Value, field: &str) -> Result<&'a Value> {
     match &data[field] {
-        Value::Null => Err(Error::new(format!("the resource service did not answer `{field}`"))),
+        Value::Null => Err(Error::new(format!(
+            "the resource service did not answer `{field}`"
+        ))),
         value => Ok(value),
     }
 }
@@ -251,7 +287,12 @@ pub struct Overview {
 /// is `unit` of them and costs `price`: with two more decimals than the
 /// token has, since one unit can cost less than the token's smallest.
 fn rate(price: u64, unit: u64, per: u64, token: &Token, of: &str) -> String {
-    let written = group(&rate_decimal(price as u128 * 100, unit, per, token.decimals));
+    let written = group(&rate_decimal(
+        price as u128 * 100,
+        unit,
+        per,
+        token.decimals,
+    ));
     match token.symbol.is_empty() {
         true => format!("{written} / {of}"),
         false => format!("{written} {} / {of}", token.symbol),
@@ -310,11 +351,20 @@ pub struct Figures {
 
 /// The overview of `figures`. The use of CPU and network is not among a
 /// block's figures: what was last read is kept.
-pub fn overview_from(figures: &Figures, scale: &Scale, cpu_usage_pct: &str, net_usage_pct: &str) -> Overview {
+pub fn overview_from(
+    figures: &Figures,
+    scale: &Scale,
+    cpu_usage_pct: &str,
+    net_usage_pct: &str,
+) -> Overview {
     let token = &scale.token;
     let f = figures;
     let in_use = f.used.saturating_sub(f.unpaid);
-    let left = f.capacity.saturating_sub(f.used).saturating_sub(f.reserved).saturating_sub(f.pool);
+    let left = f
+        .capacity
+        .saturating_sub(f.used)
+        .saturating_sub(f.reserved)
+        .saturating_sub(f.pool);
     Overview {
         billing: true,
         symbol: token.symbol.clone(),
@@ -322,8 +372,18 @@ pub fn overview_from(figures: &Figures, scale: &Scale, cpu_usage_pct: &str, net_
         cpu_usage_pct: cpu_usage_pct.to_string(),
         net_text: rate(f.net_price, scale.net_unit, KB, token, "kB"),
         net_usage_pct: net_usage_pct.to_string(),
-        cpu: rate_decimal(f.cpu_price as u128 * 100, scale.cpu_unit, MS, token.decimals),
-        net: rate_decimal(f.net_price as u128 * 100, scale.net_unit, KB, token.decimals),
+        cpu: rate_decimal(
+            f.cpu_price as u128 * 100,
+            scale.cpu_unit,
+            MS,
+            token.decimals,
+        ),
+        net: rate_decimal(
+            f.net_price as u128 * 100,
+            scale.net_unit,
+            KB,
+            token.decimals,
+        ),
         capacity: f.capacity,
         in_use,
         reserved: f.reserved,
@@ -336,7 +396,12 @@ pub fn overview_from(figures: &Figures, scale: &Scale, cpu_usage_pct: &str, net_
         system_text: disk(f.unpaid),
         pool_text: disk(f.pool),
         left_text: disk(left),
-        allocated_pct: if f.capacity == 0 { 0 } else { ((f.used as u128 + f.reserved as u128 + f.pool as u128) * 100 / f.capacity as u128).min(100) as u32 },
+        allocated_pct: if f.capacity == 0 {
+            0
+        } else {
+            ((f.used as u128 + f.reserved as u128 + f.pool as u128) * 100 / f.capacity as u128)
+                .min(100) as u32
+        },
         spot: decimal(f.spot, token.decimals),
         spot_text: token.per(f.spot, "MB"),
         surge: decimal(f.surge, token.decimals),
@@ -352,7 +417,11 @@ pub fn overview_from(figures: &Figures, scale: &Scale, cpu_usage_pct: &str, net_
 
 pub fn overview_of(data: &Value) -> Result<(Overview, Scale)> {
     let token = Token::of(data);
-    let (net, cpu, state) = (present(data, "networkPricing")?, present(data, "cpuPricing")?, present(data, "diskState")?);
+    let (net, cpu, state) = (
+        present(data, "networkPricing")?,
+        present(data, "cpuPricing")?,
+        present(data, "diskState")?,
+    );
     let text = |value: &Value| match value {
         Value::String(text) => text.clone(),
         Value::Null => String::new(),
@@ -372,8 +441,21 @@ pub fn overview_of(data: &Value) -> Result<(Overview, Scale)> {
         cpu_price: number(&cpu["pricePerUnit"]),
         net_price: number(&net["pricePerUnit"]),
     };
-    let scale = Scale { token, cpu_unit: number(&cpu["billableUnit"]), net_unit: number(&net["billableUnit"]), index_window: blocks_as_time(number(&state["indexWindowBlocks"])) };
-    Ok((overview_from(&figures, &scale, &text(&cpu["avgUsagePct"]), &text(&net["avgUsagePct"])), scale))
+    let scale = Scale {
+        token,
+        cpu_unit: number(&cpu["billableUnit"]),
+        net_unit: number(&net["billableUnit"]),
+        index_window: blocks_as_time(number(&state["indexWindowBlocks"])),
+    };
+    Ok((
+        overview_from(
+            &figures,
+            &scale,
+            &text(&cpu["avgUsagePct"]),
+            &text(&net["avgUsagePct"]),
+        ),
+        scale,
+    ))
 }
 
 /// The network's figures as the service says them once a block, to
@@ -460,14 +542,28 @@ pub fn bars_query(days: u32) -> String {
 /// The bars of the answer, oldest first (the service answers newest first).
 pub fn bars_of(data: &Value) -> Result<Vec<Bar>> {
     let token = Token::of(data);
-    let (cpu_unit, net_unit) = (number(&data["cpuPricing"]["billableUnit"]), number(&data["networkPricing"]["billableUnit"]));
-    let edges = present(data, "candles")?["edges"].as_array().ok_or_else(|| Error::new("the resource service's bars are not a list"))?;
+    let (cpu_unit, net_unit) = (
+        number(&data["cpuPricing"]["billableUnit"]),
+        number(&data["networkPricing"]["billableUnit"]),
+    );
+    let edges = present(data, "candles")?["edges"]
+        .as_array()
+        .ok_or_else(|| Error::new("the resource service's bars are not a list"))?;
     let mut bars = edges
         .iter()
         .map(|edge| {
             let row = &edge["node"];
-            let price = |field: &str| Ok::<_, Error>(decimal(units(&row[field], token.decimals)?, token.decimals));
-            let of = |field: &str, unit: u64, per: u64| Ok::<_, Error>(rate_decimal(units(&row[field], token.decimals)?.max(0) as u128 * 100, unit, per, token.decimals));
+            let price = |field: &str| {
+                Ok::<_, Error>(decimal(units(&row[field], token.decimals)?, token.decimals))
+            };
+            let of = |field: &str, unit: u64, per: u64| {
+                Ok::<_, Error>(rate_decimal(
+                    units(&row[field], token.decimals)?.max(0) as u128 * 100,
+                    unit,
+                    per,
+                    token.decimals,
+                ))
+            };
             let (used, unpaid) = (number(&row["used"]), number(&row["unpaid"]));
             Ok(Bar {
                 time: number(&row["time"]) as u32,
@@ -558,7 +654,11 @@ pub fn holding_query(account: &str) -> String {
 
 pub fn holding_of(account: &str, data: &Value) -> Result<Holding> {
     let token = Token::of(data);
-    let (row, state, params) = (present(data, "diskAccount")?, present(data, "diskState")?, present(data, "diskParams")?);
+    let (row, state, params) = (
+        present(data, "diskAccount")?,
+        present(data, "diskState")?,
+        present(data, "diskParams")?,
+    );
     let (reserved, in_use) = (number(&row["reserved"]), number(&row["paid"]));
     let spot = units(&state["spotPrice"], token.decimals)?;
     let give_back = units(&row["giveBackValue"], token.decimals)?;
@@ -574,12 +674,24 @@ pub fn holding_of(account: &str, data: &Value) -> Result<Holding> {
         in_use_text: disk(in_use),
         waiting,
         waiting_text: disk(waiting),
-        avg_cost_text: if held { token.per(units(&row["avgCost"], token.decimals)?, "MB") } else { String::new() },
+        avg_cost_text: if held {
+            token.per(units(&row["avgCost"], token.decimals)?, "MB")
+        } else {
+            String::new()
+        },
         give_back_text: token.amount(give_back),
-        give_back_per_mb_text: if held { token.per(give_back * MB as i128 / reserved as i128, "MB") } else { String::new() },
+        give_back_per_mb_text: if held {
+            token.per(give_back * MB as i128 / reserved as i128, "MB")
+        } else {
+            String::new()
+        },
         give_back_fee_pct: percent(number(&params["giveBackFeePpm"])),
         cost_in_use_text: token.amount(cost_in_use),
-        cost_in_use_per_mb_text: if in_use > 0 { token.per(cost_in_use * MB as i128 / in_use as i128, "MB") } else { String::new() },
+        cost_in_use_per_mb_text: if in_use > 0 {
+            token.per(cost_in_use * MB as i128 / in_use as i128, "MB")
+        } else {
+            String::new()
+        },
         spot_text: token.per(spot, "MB"),
         surge_on: surge_ppm > 0,
         surge_pct: percent(surge_ppm),
@@ -634,7 +746,12 @@ pub const ESTIMATE: &str = "An estimate: the price is the curve's when your tran
 pub fn quote_query(bytes: u64, account: &str) -> String {
     let (who, own) = match account.is_empty() {
         true => (String::new(), String::new()),
-        false => (format!(r#", account: "{account}""#), format!(r#" diskAccount(account: "{account}") {{ reserved costBasis }} diskParams {{ giveBackFeePpm }}"#)),
+        false => (
+            format!(r#", account: "{account}""#),
+            format!(
+                r#" diskAccount(account: "{account}") {{ reserved costBasis }} diskParams {{ giveBackFeePpm }}"#
+            ),
+        ),
     };
     format!("query {{ billingToken {{ precision symbol }} diskQuote(bytes: {bytes}{who}) {{ reserve {{ curve networkSurge accountSurge total }} giveBackBytes giveBack giveBackFee }}{own} }}")
 }
@@ -662,7 +779,13 @@ pub fn quote_of(bytes: u64, data: &Value) -> Result<Quote> {
     let give_back_bytes = number(&quote["giveBackBytes"]);
     let back_text = match &data["diskAccount"] {
         Value::Null => String::new(),
-        own => token.amount(back_after(bytes, curve, number(&own["reserved"]), units(&own["costBasis"], token.decimals)?, number(&data["diskParams"]["giveBackFeePpm"]))),
+        own => token.amount(back_after(
+            bytes,
+            curve,
+            number(&own["reserved"]),
+            units(&own["costBasis"], token.decimals)?,
+            number(&data["diskParams"]["giveBackFeePpm"]),
+        )),
     };
     Ok(Quote {
         bytes,
@@ -716,7 +839,14 @@ pub struct Record {
 impl Record {
     /// Whether the transaction moved the account's disk at all.
     pub fn moved(&self) -> bool {
-        self.from_reserve + self.from_market + self.bought + self.sold + self.freed + self.pooled + self.redeemed > 0
+        self.from_reserve
+            + self.from_market
+            + self.bought
+            + self.sold
+            + self.freed
+            + self.pooled
+            + self.redeemed
+            > 0
     }
     /// Whether it wrote and removed billed bytes and left the account's
     /// disk as it was: as many removed as written.
@@ -778,12 +908,25 @@ pub fn history_query(account: &str, count: u32, before: &str) -> String {
 /// A time as the service writes it: seconds since 1970, as a number or as
 /// text, or an RFC 3339 date in UTC.
 pub fn seconds_of(value: &Value) -> u64 {
-    if let Some(seconds) = value.as_u64().or_else(|| value.as_str().and_then(|text| text.parse().ok())) {
+    if let Some(seconds) = value
+        .as_u64()
+        .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+    {
         return seconds;
     }
     let Some(text) = value.as_str() else { return 0 };
-    let field = |from: usize, to: usize| text.get(from..to).and_then(|part| part.parse::<i64>().ok());
-    let (Some(y), Some(m), Some(d), Some(h), Some(min), Some(s)) = (field(0, 4), field(5, 7), field(8, 10), field(11, 13), field(14, 16), field(17, 19)) else { return 0 };
+    let field =
+        |from: usize, to: usize| text.get(from..to).and_then(|part| part.parse::<i64>().ok());
+    let (Some(y), Some(m), Some(d), Some(h), Some(min), Some(s)) = (
+        field(0, 4),
+        field(5, 7),
+        field(8, 10),
+        field(11, 13),
+        field(14, 16),
+        field(17, 19),
+    ) else {
+        return 0;
+    };
     // Days from the civil date (Howard Hinnant's algorithm).
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
@@ -800,7 +943,11 @@ pub fn seconds_of(value: &Value) -> u64 {
 pub fn sentence(r: &Record, token: &Token) -> String {
     // It removed as many billed bytes as it wrote: the account's disk is as it was.
     if r.same() {
-        return format!("Wrote {}, removed {}: no change to your disk", small(r.added), small(r.removed));
+        return format!(
+            "Wrote {}, removed {}: no change to your disk",
+            small(r.added),
+            small(r.removed)
+        );
     }
     let mut did = Vec::new();
     if r.added > 0 {
@@ -826,11 +973,19 @@ pub fn sentence(r: &Record, token: &Token) -> String {
         came.push(format!("{} returned to your reserved disk", small(r.freed)));
     }
     if r.redeemed > 0 {
-        came.push(format!("{} of your share of freed disk became reserved", small(r.redeemed)));
+        came.push(format!(
+            "{} of your share of freed disk became reserved",
+            small(r.redeemed)
+        ));
     }
     match r.cost {
         0 => {}
-        cost if cost > 0 && (r.curve > 0 || r.surge > 0) => came.push(format!("{} (curve {} + surge {})", token.amount(cost), token.amount(r.curve), token.amount(r.surge))),
+        cost if cost > 0 && (r.curve > 0 || r.surge > 0) => came.push(format!(
+            "{} (curve {} + surge {})",
+            token.amount(cost),
+            token.amount(r.curve),
+            token.amount(r.surge)
+        )),
         cost if cost > 0 => came.push(token.amount(cost)),
         cost => came.push(format!("{} paid into your fuel", token.amount(-cost))),
     }
@@ -843,7 +998,11 @@ pub fn sentence(r: &Record, token: &Token) -> String {
     }
     if r.pooled > 0 {
         let were = if r.pooled == 1 { "was" } else { "were" };
-        said = format!("{said}{}{} {were} not yours: shared among accounts that paid for disk", if said.is_empty() { "" } else { ". " }, small(r.pooled));
+        said = format!(
+            "{said}{}{} {were} not yours: shared among accounts that paid for disk",
+            if said.is_empty() { "" } else { ". " },
+            small(r.pooled)
+        );
     }
     // (A sentence starts with a capital.)
     let mut letters = said.chars();
@@ -875,7 +1034,9 @@ pub fn move_of(r: &Record, token: &Token) -> Move {
             action.push(part.1);
         }
     }
-    let grew = r.bought as i128 + r.freed as i128 + r.redeemed as i128 - r.sold as i128 - r.from_reserve as i128;
+    let grew = r.bought as i128 + r.freed as i128 + r.redeemed as i128
+        - r.sold as i128
+        - r.from_reserve as i128;
     let disk_text = match grew {
         0 => match r.from_market + r.pooled {
             0 => String::new(),
@@ -886,13 +1047,33 @@ pub fn move_of(r: &Record, token: &Token) -> Move {
     Move {
         block: r.block,
         time: r.time,
-        kinds: if r.same() { "same".to_string() } else { parts.iter().map(|part| part.0).collect::<Vec<_>>().join(" ") },
-        action: if r.same() { "No change".to_string() } else { action.join(", ") },
+        kinds: if r.same() {
+            "same".to_string()
+        } else {
+            parts
+                .iter()
+                .map(|part| part.0)
+                .collect::<Vec<_>>()
+                .join(" ")
+        },
+        action: if r.same() {
+            "No change".to_string()
+        } else {
+            action.join(", ")
+        },
         disk_text,
-        tokens_text: if r.cost == 0 { String::new() } else { token.signed(-r.cost) },
+        tokens_text: if r.cost == 0 {
+            String::new()
+        } else {
+            token.signed(-r.cost)
+        },
         reserved_text: disk(r.reserved),
         in_use_text: disk(r.paid),
-        avg_cost_text: if r.reserved == 0 { String::new() } else { token.per(r.cost_basis * MB as i128 / r.reserved as i128, "MB") },
+        avg_cost_text: if r.reserved == 0 {
+            String::new()
+        } else {
+            token.per(r.cost_basis * MB as i128 / r.reserved as i128, "MB")
+        },
         detail: sentence(r, token),
         reserved: r.reserved,
         in_use: r.paid,
@@ -928,13 +1109,28 @@ pub fn history_of(data: &Value) -> Result<History> {
     let history = present(data, "diskHistory")?;
     let mut rows = history["edges"]
         .as_array()
-        .map(|edges| edges.iter().map(|edge| Ok(move_of(&record_of(&edge["node"], &token)?, &token))).collect::<Result<Vec<_>>>())
+        .map(|edges| {
+            edges
+                .iter()
+                .map(|edge| Ok(move_of(&record_of(&edge["node"], &token)?, &token)))
+                .collect::<Result<Vec<_>>>()
+        })
         .transpose()?
         .unwrap_or_default();
     // The service answers oldest first; a view lists the newest first.
     rows.reverse();
-    let cursor = history["pageInfo"]["startCursor"].as_str().map(str::to_string).or_else(|| history["edges"][0]["cursor"].as_str().map(str::to_string)).unwrap_or_default();
-    Ok(History { more: history["pageInfo"]["hasPreviousPage"].as_bool().unwrap_or(false), cursor, rows })
+    let cursor = history["pageInfo"]["startCursor"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| history["edges"][0]["cursor"].as_str().map(str::to_string))
+        .unwrap_or_default();
+    Ok(History {
+        more: history["pageInfo"]["hasPreviousPage"]
+            .as_bool()
+            .unwrap_or(false),
+        cursor,
+        rows,
+    })
 }
 
 /// The account's disk at the end of one bar, in bytes.
@@ -957,9 +1153,17 @@ pub fn own_bars(moves: &[Move], times: &[u32], interval: u32, exhausted: bool) -
         .filter_map(|time| {
             let end = *time as u64 + interval as u64;
             match moves.iter().find(|m| m.time < end) {
-                Some(m) => Some(OwnBar { time: *time, in_use: m.in_use, reserved: m.reserved }),
+                Some(m) => Some(OwnBar {
+                    time: *time,
+                    in_use: m.in_use,
+                    reserved: m.reserved,
+                }),
                 // Nothing older exists: the account held nothing then.
-                None if exhausted => Some(OwnBar { time: *time, in_use: 0, reserved: 0 }),
+                None if exhausted => Some(OwnBar {
+                    time: *time,
+                    in_use: 0,
+                    reserved: 0,
+                }),
                 None => None,
             }
         })
@@ -998,11 +1202,23 @@ pub fn live_of(r: &Record, fuel: u64, fee_ppm: u64, token: &Token) -> Live {
         in_use: r.paid,
         reserved_text: disk(r.reserved),
         in_use_text: disk(r.paid),
-        avg_cost_text: if r.reserved > 0 { token.per(r.cost_basis * MB as i128 / r.reserved as i128, "MB") } else { String::new() },
+        avg_cost_text: if r.reserved > 0 {
+            token.per(r.cost_basis * MB as i128 / r.reserved as i128, "MB")
+        } else {
+            String::new()
+        },
         cost_in_use_text: token.amount(r.cost_in_use),
-        cost_in_use_per_mb_text: if r.paid > 0 { token.per(r.cost_in_use * MB as i128 / r.paid as i128, "MB") } else { String::new() },
+        cost_in_use_per_mb_text: if r.paid > 0 {
+            token.per(r.cost_in_use * MB as i128 / r.paid as i128, "MB")
+        } else {
+            String::new()
+        },
         give_back_text: token.amount(give_back),
-        give_back_per_mb_text: if r.reserved > 0 { token.per(give_back * MB as i128 / r.reserved as i128, "MB") } else { String::new() },
+        give_back_per_mb_text: if r.reserved > 0 {
+            token.per(give_back * MB as i128 / r.reserved as i128, "MB")
+        } else {
+            String::new()
+        },
         fuel_text: decimal(fuel as i128, token.decimals),
     }
 }
@@ -1021,17 +1237,32 @@ pub const PARAMS_QUERY: &str = "query { billingToken { precision symbol } getBil
 
 pub fn params_of(data: &Value) -> Vec<Param> {
     let mut out = Vec::new();
-    let mut say = |name: &str, value: String| out.push(Param { name: name.to_string(), value });
+    let mut say = |name: &str, value: String| {
+        out.push(Param {
+            name: name.to_string(),
+            value,
+        })
+    };
     let seconds = |value: &Value| format!("{} s", group(&number(value).to_string()));
     let trimmed = |value: &Value| {
         let text = value.as_str().unwrap_or("0");
-        let text = if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.') } else { text };
+        let text = if text.contains('.') {
+            text.trim_end_matches('0').trim_end_matches('.')
+        } else {
+            text
+        };
         format!("{text}%")
     };
     let vars = &data["getNetworkVariables"];
     if !vars.is_null() {
-        say("Replay factor", number(&vars["blockReplayFactor"]).to_string());
-        say("System CPU per block", format!("{} ms", number(&vars["perBlockSysCpuNs"]) / 1_000_000));
+        say(
+            "Replay factor",
+            number(&vars["blockReplayFactor"]).to_string(),
+        );
+        say(
+            "System CPU per block",
+            format!("{} ms", number(&vars["perBlockSysCpuNs"]) / 1_000_000),
+        );
         say("Objective storage", disk(number(&vars["objStorageBytes"])));
     }
     for (name, field) in [("CPU", "cpuPricing"), ("Network", "networkPricing")] {
@@ -1039,33 +1270,87 @@ pub fn params_of(data: &Value) -> Vec<Param> {
         if pricing.is_null() {
             continue;
         }
-        say(&format!("{name}: idle and congested thresholds"), format!("{} · {}", trimmed(&pricing["thresholds"]["idlePct"]), trimmed(&pricing["thresholds"]["congestedPct"])));
-        say(&format!("{name}: doubling and halving time"), format!("{} · {}", seconds(&pricing["doublingTimeSec"]), seconds(&pricing["halvingTimeSec"])));
+        say(
+            &format!("{name}: idle and congested thresholds"),
+            format!(
+                "{} · {}",
+                trimmed(&pricing["thresholds"]["idlePct"]),
+                trimmed(&pricing["thresholds"]["congestedPct"])
+            ),
+        );
+        say(
+            &format!("{name}: doubling and halving time"),
+            format!(
+                "{} · {}",
+                seconds(&pricing["doublingTimeSec"]),
+                seconds(&pricing["halvingTimeSec"])
+            ),
+        );
     }
     let disk_params = &data["diskParams"];
     if !disk_params.is_null() {
         let n = |field: &str| number(&disk_params[field]);
         say("Disk: fee on giving back", percent(n("giveBackFeePpm")));
-        say("Disk surge: target growth", format!("{} a day", disk(n("surgeTargetRate").saturating_mul(86_400))));
-        say("Disk surge: growth averaged over", blocks_as_time(n("surgeBlocksAvg")));
-        say("Disk surge: falls below and rises above", format!("{} · {} of target", percent(n("surgeIdlePpm")), percent(n("surgeCongestedPpm"))));
-        say("Disk surge: doubling and halving time", format!("{} · {}", seconds(&disk_params["surgeDoublingSec"]), seconds(&disk_params["surgeHalvingSec"])));
+        say(
+            "Disk surge: target growth",
+            format!(
+                "{} a day",
+                disk(n("surgeTargetRate").saturating_mul(86_400))
+            ),
+        );
+        say(
+            "Disk surge: growth averaged over",
+            blocks_as_time(n("surgeBlocksAvg")),
+        );
+        say(
+            "Disk surge: falls below and rises above",
+            format!(
+                "{} · {} of target",
+                percent(n("surgeIdlePpm")),
+                percent(n("surgeCongestedPpm"))
+            ),
+        );
+        say(
+            "Disk surge: doubling and halving time",
+            format!(
+                "{} · {}",
+                seconds(&disk_params["surgeDoublingSec"]),
+                seconds(&disk_params["surgeHalvingSec"])
+            ),
+        );
         say("Disk surge: account allowance", disk(n("acctAllowance")));
-        say("Disk surge: an account's use fades over", blocks_as_time(n("acctWindowBlocks")));
+        say(
+            "Disk surge: an account's use fades over",
+            blocks_as_time(n("acctWindowBlocks")),
+        );
         say("Disk surge: account factor", percent(n("acctFactorPpm")));
-        say("Disk index: averaged over", blocks_as_time(n("indexWindowBlocks")));
+        say(
+            "Disk index: averaged over",
+            blocks_as_time(n("indexWindowBlocks")),
+        );
     }
     let billing = &data["getBillingConfig"];
     if !billing.is_null() {
-        say("Billing: a kept record of a transaction", Token::of(data).amount(number(&billing["historyPrice"]) as i128));
-        say("Billing: discount for an account sent no billing event", percent(number(&billing["quietDiscountPpm"])));
+        say(
+            "Billing: a kept record of a transaction",
+            Token::of(data).amount(number(&billing["historyPrice"]) as i128),
+        );
+        say(
+            "Billing: discount for an account sent no billing event",
+            percent(number(&billing["quietDiscountPpm"])),
+        );
     }
     let cost = &data["storageCost"];
     if !cost.is_null() {
         // The curve of gofractally/psibase#2509, in its own numbers.
         say(
             "Row cost: a row of n bytes",
-            format!("n + {} + n²/{} bytes, at most n + {}", number(&cost["base"]), number(&cost["divisor"]), number(&cost["cap"])),
+            format!(
+                "n + {} + n²/{} bytes, at most n + {}",
+                number(&cost["base"]),
+                number(&cost["divisor"]),
+                number(&cost["cap"])
+            ),
         );
     }
     out
@@ -1101,14 +1386,27 @@ mod tests {
         assert_eq!(bytes_of(" 0.5 "), Some(500_000));
         assert_eq!(bytes_of(".25"), Some(250_000));
         assert_eq!(bytes_of("1.000001"), Some(1_000_001));
-        for not in ["", ".", "0", "0.0", "-4", "1.0000001", "12 MB", "1e3", "99999999999999999999"] {
+        for not in [
+            "",
+            ".",
+            "0",
+            "0.0",
+            "-4",
+            "1.0000001",
+            "12 MB",
+            "1e3",
+            "99999999999999999999",
+        ] {
             assert_eq!(bytes_of(not), None, "{not}");
         }
     }
 
     #[test]
     fn an_amount_is_grouped_and_carries_the_tokens_symbol() {
-        let token = Token { decimals: 4, symbol: "PSI".to_string() };
+        let token = Token {
+            decimals: 4,
+            symbol: "PSI".to_string(),
+        };
         assert_eq!(token.amount(10_767_300), "1,076.7300 PSI");
         assert_eq!(token.amount(153), "0.0153 PSI");
         assert_eq!(token.signed(7_532_200), "+753.2200 PSI");
@@ -1150,18 +1448,35 @@ mod tests {
         assert!(o.billing);
         assert_eq!(o.cpu_text, "8.1000 PSI / ms");
         assert_eq!(o.net_text, "0.9000 PSI / kB");
-        assert_eq!((o.in_use_text.as_str(), o.reserved_text.as_str(), o.system_text.as_str(), o.capacity_text.as_str()), ("8.8 GB", "1.5 GB", "1.1 GB", "19.0 GB"));
+        assert_eq!(
+            (
+                o.in_use_text.as_str(),
+                o.reserved_text.as_str(),
+                o.system_text.as_str(),
+                o.capacity_text.as_str()
+            ),
+            ("8.8 GB", "1.5 GB", "1.1 GB", "19.0 GB")
+        );
         assert_eq!(o.allocated_pct, 60);
-        assert_eq!((o.spot.as_str(), o.spot_text.as_str()), ("16.8200", "16.8200 PSI / MB"));
+        assert_eq!(
+            (o.spot.as_str(), o.spot_text.as_str()),
+            ("16.8200", "16.8200 PSI / MB")
+        );
         assert!(!o.surge_on);
-        assert_eq!((o.index_text.as_str(), o.index_window.as_str(), o.block), ("16.4400 PSI / MB", "1 day", 1234));
+        assert_eq!(
+            (o.index_text.as_str(), o.index_window.as_str(), o.block),
+            ("16.4400 PSI / MB", "1 day", 1234)
+        );
         // A surge in progress.
         let mut surging = data.clone();
         surging["diskState"]["surgeFee"] = json!("2.1025");
         surging["diskState"]["surgePpm"] = json!(125_000);
         let o = overview_of(&surging).unwrap().0;
         assert!(o.surge_on);
-        assert_eq!((o.surge_text.as_str(), o.surge_pct.as_str()), ("2.1025 PSI / MB", "12.5%"));
+        assert_eq!(
+            (o.surge_text.as_str(), o.surge_pct.as_str()),
+            ("2.1025 PSI / MB", "12.5%")
+        );
         // Freed disk waiting in the pool is allocated too.
         let mut pooled = data.clone();
         pooled["diskState"]["poolBytes"] = json!(950_000_000u64);
@@ -1169,7 +1484,8 @@ mod tests {
         assert_eq!((o.pool_text.as_str(), o.allocated_pct), ("950.0 MB", 65));
         // A price under the token's smallest unit still says something.
         let mut cheap = data.clone();
-        cheap["cpuPricing"] = json!({ "billableUnit": 100_000_000u64, "pricePerUnit": 5, "avgUsagePct": "0" });
+        cheap["cpuPricing"] =
+            json!({ "billableUnit": 100_000_000u64, "pricePerUnit": 5, "avgUsagePct": "0" });
         assert_eq!(overview_of(&cheap).unwrap().0.cpu_text, "0.000005 PSI / ms");
         // A service that does not answer the disk's state is not read as zeros.
         let mut none = data.clone();
@@ -1189,17 +1505,55 @@ mod tests {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&1235u32.to_le_bytes());
         bytes.extend_from_slice(&1_796_385_600u32.to_le_bytes());
-        for figure in [170_000u64, 21_250, 125_000, 9_900_000_000, 1_500_000_000, 950_000_000, 1_100_000_000, 19_000_000_000, 164_500, 82_000, 72] {
+        for figure in [
+            170_000u64,
+            21_250,
+            125_000,
+            9_900_000_000,
+            1_500_000_000,
+            950_000_000,
+            1_100_000_000,
+            19_000_000_000,
+            164_500,
+            82_000,
+            72,
+        ] {
             bytes.extend_from_slice(&figure.to_le_bytes());
         }
         assert_eq!(bytes.len(), 96);
         let figures = summary(&bytes).unwrap();
         let now = overview_from(&figures, &scale, &read.cpu_usage_pct, &read.net_usage_pct);
-        assert_eq!((now.block, now.spot_text.as_str(), now.surge_text.as_str(), now.surge_pct.as_str()), (1235, "17.0000 PSI / MB", "2.1250 PSI / MB", "12.5%"));
+        assert_eq!(
+            (
+                now.block,
+                now.spot_text.as_str(),
+                now.surge_text.as_str(),
+                now.surge_pct.as_str()
+            ),
+            (1235, "17.0000 PSI / MB", "2.1250 PSI / MB", "12.5%")
+        );
         assert!(now.surge_on);
-        assert_eq!((now.cpu_text.as_str(), now.net_text.as_str(), now.cpu_usage_pct.as_str()), ("8.2000 PSI / ms", "0.9000 PSI / kB", "42.0000"));
-        assert_eq!((now.in_use_text.as_str(), now.pool_text.as_str(), now.left_text.as_str(), now.allocated_pct), ("8.8 GB", "950.0 MB", "6.7 GB", 65));
-        assert_eq!((now.index_text.as_str(), now.index_window.as_str()), ("16.4500 PSI / MB", "1 day"));
+        assert_eq!(
+            (
+                now.cpu_text.as_str(),
+                now.net_text.as_str(),
+                now.cpu_usage_pct.as_str()
+            ),
+            ("8.2000 PSI / ms", "0.9000 PSI / kB", "42.0000")
+        );
+        assert_eq!(
+            (
+                now.in_use_text.as_str(),
+                now.pool_text.as_str(),
+                now.left_text.as_str(),
+                now.allocated_pct
+            ),
+            ("8.8 GB", "950.0 MB", "6.7 GB", 65)
+        );
+        assert_eq!(
+            (now.index_text.as_str(), now.index_window.as_str()),
+            ("16.4500 PSI / MB", "1 day")
+        );
         // Anything of another size is not one.
         assert_eq!(summary(&bytes[..95]), None);
         assert_eq!(summary(&[]), None);
@@ -1207,7 +1561,10 @@ mod tests {
 
     #[test]
     fn a_range_is_read_as_the_services_bars_in_one_query() {
-        assert_eq!((range_of(7), range_of(30), range_of(90), range_of(365)), ((7_200, 84), (28_800, 90), (86_400, 90), (345_600, 92)));
+        assert_eq!(
+            (range_of(7), range_of(30), range_of(90), range_of(365)),
+            ((7_200, 84), (28_800, 90), (86_400, 90), (345_600, 92))
+        );
         assert!(bars_query(7).contains("candles(interval: 7200, first: 84)"));
         assert!(bars_query(365).contains("candles(interval: 345600, first: 92)"));
         let bar = |time: u32, complete: bool, close: &str| {
@@ -1221,11 +1578,39 @@ mod tests {
             "candles": { "edges": [bar(1_796_428_800, false, "16.82"), bar(1_796_342_400, true, "16.50")] } });
         let bars = bars_of(&data).unwrap();
         // Oldest first for a chart; the open one last.
-        assert_eq!(bars.iter().map(|b| (b.time, b.complete, b.spot_close.as_str())).collect::<Vec<_>>(), [(1_796_342_400, true, "16.5000"), (1_796_428_800, false, "16.8200")]);
+        assert_eq!(
+            bars.iter()
+                .map(|b| (b.time, b.complete, b.spot_close.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (1_796_342_400, true, "16.5000"),
+                (1_796_428_800, false, "16.8200")
+            ]
+        );
         let b = &bars[1];
-        assert_eq!((b.surge_high.as_str(), b.index.as_str()), ("0.7500", "16.4400"));
-        assert_eq!((b.cpu_open.as_str(), b.cpu_close.as_str(), b.net_open.as_str(), b.net_close.as_str()), ("4.3800", "8.1000", "0.9500", "0.9000"));
-        assert_eq!((b.in_use, b.system, b.reserved, b.pool, b.capacity), (8_800_000_000, 1_100_000_000, 1_500_000_000, 950_000_000, 19_000_000_000));
+        assert_eq!(
+            (b.surge_high.as_str(), b.index.as_str()),
+            ("0.7500", "16.4400")
+        );
+        assert_eq!(
+            (
+                b.cpu_open.as_str(),
+                b.cpu_close.as_str(),
+                b.net_open.as_str(),
+                b.net_close.as_str()
+            ),
+            ("4.3800", "8.1000", "0.9500", "0.9000")
+        );
+        assert_eq!(
+            (b.in_use, b.system, b.reserved, b.pool, b.capacity),
+            (
+                8_800_000_000,
+                1_100_000_000,
+                1_500_000_000,
+                950_000_000,
+                19_000_000_000
+            )
+        );
         // A node with no bars yet: none, not an error.
         let none = json!({ "billingToken": psi(), "cpuPricing": { "billableUnit": 1 }, "networkPricing": { "billableUnit": 1 }, "candles": { "edges": [] } });
         assert!(bars_of(&none).unwrap().is_empty());
@@ -1240,17 +1625,32 @@ mod tests {
         let h = holding_of("alice", &data).unwrap();
         assert!(h.history_on);
         assert_eq!(h.history_price_text, "0.0100 PSI");
-        assert_eq!((h.reserved_text.as_str(), h.in_use_text.as_str()), ("109.8 MB", "277.9 MB"));
-        assert_eq!((h.waiting, h.waiting_text.as_str()), (12_000_000, "12.0 MB"));
+        assert_eq!(
+            (h.reserved_text.as_str(), h.in_use_text.as_str()),
+            ("109.8 MB", "277.9 MB")
+        );
+        assert_eq!(
+            (h.waiting, h.waiting_text.as_str()),
+            (12_000_000, "12.0 MB")
+        );
         assert_eq!(h.avg_cost_text, "8.3700 PSI / MB");
         // Not 109.8 MB at 16.82.
         assert_eq!(h.give_back_text, "827.1234 PSI");
         assert_eq!(h.give_back_per_mb_text, "7.5330 PSI / MB");
         assert_eq!(h.give_back_fee_pct, "10%");
         // What the 277.9 MB in use cost: what a megabyte of it returns to the reservation at when freed.
-        assert_eq!((h.cost_in_use_text.as_str(), h.cost_in_use_per_mb_text.as_str()), ("2,378.8240 PSI", "8.5600 PSI / MB"));
+        assert_eq!(
+            (
+                h.cost_in_use_text.as_str(),
+                h.cost_in_use_per_mb_text.as_str()
+            ),
+            ("2,378.8240 PSI", "8.5600 PSI / MB")
+        );
         assert!(!h.surge_on);
-        assert_eq!((h.taken_text.as_str(), h.allowance_text.as_str()), ("1.2 MB", "4.2 MB"));
+        assert_eq!(
+            (h.taken_text.as_str(), h.allowance_text.as_str()),
+            ("1.2 MB", "4.2 MB")
+        );
         // An account with none.
         let mut none = data.clone();
         none["diskAccount"] = json!({ "reserved": 0, "paid": 0, "redeemable": 0, "costBasis": "0", "costInUse": "0", "avgCost": "0", "taken": 0, "allowance": 4_194_304, "surgePpm": 250_000, "giveBackValue": "0" });
@@ -1259,14 +1659,23 @@ mod tests {
         let h = holding_of("bob", &none).unwrap();
         assert!(!h.history_on);
         assert_eq!(h.history_price_text, "");
-        assert_eq!((h.avg_cost_text.as_str(), h.give_back_per_mb_text.as_str(), h.give_back_text.as_str(), h.cost_in_use_per_mb_text.as_str()), ("", "", "0.0000 PSI", ""));
+        assert_eq!(
+            (
+                h.avg_cost_text.as_str(),
+                h.give_back_per_mb_text.as_str(),
+                h.give_back_text.as_str(),
+                h.cost_in_use_per_mb_text.as_str()
+            ),
+            ("", "", "0.0000 PSI", "")
+        );
         assert!(h.surge_on);
         assert_eq!(h.surge_pct, "25%");
     }
 
     #[test]
     fn a_quote_keeps_the_surge_apart_from_the_curves_price() {
-        assert!(quote_query(64 * MB, "alice").contains(r#"diskQuote(bytes: 64000000, account: "alice")"#));
+        assert!(quote_query(64 * MB, "alice")
+            .contains(r#"diskQuote(bytes: 64000000, account: "alice")"#));
         assert!(quote_query(64 * MB, "").contains("diskQuote(bytes: 64000000)"));
         assert!(!quote_query(64 * MB, "").contains("diskAccount"));
         let data = json!({ "billingToken": psi(),
@@ -1275,9 +1684,27 @@ mod tests {
             "diskAccount": { "reserved": 109_800_000, "costBasis": "919.0260" }, "diskParams": { "giveBackFeePpm": 100_000 } });
         let q = quote_of(64 * MB, &data).unwrap();
         assert_eq!(q.disk_text, "64.0 MB");
-        assert_eq!((q.curve_text.as_str(), q.network_surge_text.as_str(), q.account_surge_text.as_str()), ("1,076.7300 PSI", "134.5913 PSI", "10.0000 PSI"));
-        assert_eq!((q.total_text.as_str(), q.total.as_str()), ("1,221.3213 PSI", "12213213"));
-        assert_eq!((q.give_back_bytes, q.give_back_text.as_str(), q.give_back_fee_text.as_str(), q.give_back.as_str()), (64_000_000, "482.1120 PSI", "53.5680 PSI", "4821120"));
+        assert_eq!(
+            (
+                q.curve_text.as_str(),
+                q.network_surge_text.as_str(),
+                q.account_surge_text.as_str()
+            ),
+            ("1,076.7300 PSI", "134.5913 PSI", "10.0000 PSI")
+        );
+        assert_eq!(
+            (q.total_text.as_str(), q.total.as_str()),
+            ("1,221.3213 PSI", "12213213")
+        );
+        assert_eq!(
+            (
+                q.give_back_bytes,
+                q.give_back_text.as_str(),
+                q.give_back_fee_text.as_str(),
+                q.give_back.as_str()
+            ),
+            (64_000_000, "482.1120 PSI", "53.5680 PSI", "4821120")
+        );
         // 64 of 173.8 MB whose basis is 919.0260 + 1076.7300, less a tenth: no surge in it.
         assert_eq!(q.back_text, "661.4244 PSI");
         assert!(q.estimate.starts_with("An estimate"));
@@ -1300,7 +1727,16 @@ mod tests {
 
     /// A kept record: (from reserve, from market, bought, sold, freed, pooled, redeemed), then tokens, then the disk after.
     /// What its writes added and removed is what those say: stored is what was used, removed what was freed and pooled.
-    fn node(moved: [u64; 7], curve: &str, surge: &str, cost: &str, reserved: u64, paid: u64, basis: &str, time: u64) -> Value {
+    fn node(
+        moved: [u64; 7],
+        curve: &str,
+        surge: &str,
+        cost: &str,
+        reserved: u64,
+        paid: u64,
+        basis: &str,
+        time: u64,
+    ) -> Value {
         json!({ "cursor": format!("c{time}"), "node": { "block": time / 10, "time": time, "diskAdded": moved[0] + moved[1], "diskRemoved": moved[4] + moved[5],
             "diskFromReserve": moved[0], "diskFromMarket": moved[1], "diskBought": moved[2], "diskSold": moved[3], "diskFreed": moved[4], "diskPooled": moved[5], "diskRedeemed": moved[6],
             "diskCurve": curve, "diskSurge": surge, "diskCost": cost, "reserved": reserved, "paid": paid, "costBasis": basis, "costInUse": "0" } })
@@ -1322,12 +1758,28 @@ mod tests {
         let h = history_of(&data).unwrap();
         assert!(h.more);
         assert_eq!(h.cursor, "c1");
-        let said: Vec<_> = h.rows.iter().map(|m| (m.action.as_str(), m.disk_text.as_str(), m.tokens_text.as_str(), m.kinds.as_str())).collect();
+        let said: Vec<_> = h
+            .rows
+            .iter()
+            .map(|m| {
+                (
+                    m.action.as_str(),
+                    m.disk_text.as_str(),
+                    m.tokens_text.as_str(),
+                    m.kinds.as_str(),
+                )
+            })
+            .collect();
         assert_eq!(
             said,
             [
                 ("Use, Free", "+2.0 MB", "", "useReserved free"),
-                ("To the pool, From the pool", "+12.0 MB", "", "pooled redeemed"),
+                (
+                    "To the pool, From the pool",
+                    "+12.0 MB",
+                    "",
+                    "pooled redeemed"
+                ),
                 ("Use", "5.0 MB", "-75.0000 PSI", "useMarket"),
                 ("Give back", "-100.0 MB", "+753.2200 PSI", "giveBack"),
                 ("Free", "+40.0 MB", "", "free"),
@@ -1336,14 +1788,36 @@ mod tests {
             ]
         );
         let reserve = &h.rows[6];
-        assert_eq!((reserve.reserved_text.as_str(), reserve.in_use_text.as_str(), reserve.avg_cost_text.as_str()), ("256.0 MB", "0.0 MB", "8.5624 PSI / MB"));
+        assert_eq!(
+            (
+                reserve.reserved_text.as_str(),
+                reserve.in_use_text.as_str(),
+                reserve.avg_cost_text.as_str()
+            ),
+            ("256.0 MB", "0.0 MB", "8.5624 PSI / MB")
+        );
         // The surge is said apart from the curve's price.
-        assert_eq!(reserve.detail, "Reserved 256.0 MB: 2,203.9900 PSI (curve 2,191.9900 PSI + surge 12.0000 PSI)");
-        assert_eq!(h.rows[5].detail, "Stored 22.8 MB: 22.8 MB from your reserved disk");
+        assert_eq!(
+            reserve.detail,
+            "Reserved 256.0 MB: 2,203.9900 PSI (curve 2,191.9900 PSI + surge 12.0000 PSI)"
+        );
+        assert_eq!(
+            h.rows[5].detail,
+            "Stored 22.8 MB: 22.8 MB from your reserved disk"
+        );
         // A free: no tokens, and no price of the day.
-        assert_eq!(h.rows[4].detail, "Removed 40.0 MB: 40.0 MB returned to your reserved disk");
-        assert_eq!(h.rows[3].detail, "Gave back 100.0 MB: 753.2200 PSI paid into your fuel");
-        assert_eq!(h.rows[2].detail, "Stored 5.0 MB: 5.0 MB bought, 75.0000 PSI (curve 74.0000 PSI + surge 1.0000 PSI)");
+        assert_eq!(
+            h.rows[4].detail,
+            "Removed 40.0 MB: 40.0 MB returned to your reserved disk"
+        );
+        assert_eq!(
+            h.rows[3].detail,
+            "Gave back 100.0 MB: 753.2200 PSI paid into your fuel"
+        );
+        assert_eq!(
+            h.rows[2].detail,
+            "Stored 5.0 MB: 5.0 MB bought, 75.0000 PSI (curve 74.0000 PSI + surge 1.0000 PSI)"
+        );
         assert_eq!(h.rows[2].avg_cost_text, "");
         // Two things in one transaction: each is said.
         assert_eq!(h.rows[0].detail, "Stored 1.0 MB, removed 3.0 MB: 1.0 MB from your reserved disk, 3.0 MB returned to your reserved disk");
@@ -1355,56 +1829,208 @@ mod tests {
 
     #[test]
     fn a_row_of_small_writes_says_the_sum_it_is() {
-        let token = Token { decimals: 4, symbol: "PSI".to_string() };
+        let token = Token {
+            decimals: 4,
+            symbol: "PSI".to_string(),
+        };
         // The net of what was stored and removed is what was bought, or what returned.
-        let bought = Record { added: 1_870, removed: 256, from_market: 1_614, curve: 2_023, cost: 2_023, ..Record::default() };
+        let bought = Record {
+            added: 1_870,
+            removed: 256,
+            from_market: 1_614,
+            curve: 2_023,
+            cost: 2_023,
+            ..Record::default()
+        };
         assert_eq!(sentence(&bought, &token), "Stored 1,870 B, removed 256 B: 1,614 B bought, 0.2023 PSI (curve 0.2023 PSI + surge 0.0000 PSI)");
-        let returned = Record { added: 1_024, removed: 1_614, freed: 590, ..Record::default() };
-        assert_eq!(sentence(&returned, &token), "Stored 1,024 B, removed 1,614 B: 590 B returned to your reserved disk");
-        let shared = Record { removed: 846, freed: 590, pooled: 256, ..Record::default() };
+        let returned = Record {
+            added: 1_024,
+            removed: 1_614,
+            freed: 590,
+            ..Record::default()
+        };
+        assert_eq!(
+            sentence(&returned, &token),
+            "Stored 1,024 B, removed 1,614 B: 590 B returned to your reserved disk"
+        );
+        let shared = Record {
+            removed: 846,
+            freed: 590,
+            pooled: 256,
+            ..Record::default()
+        };
         assert_eq!(sentence(&shared, &token), "Removed 846 B: 590 B returned to your reserved disk. 256 B were not yours: shared among accounts that paid for disk");
-        assert_eq!(sentence(&Record { removed: 256, pooled: 256, ..Record::default() }, &token), "Removed 256 B. 256 B were not yours: shared among accounts that paid for disk");
+        assert_eq!(
+            sentence(
+                &Record {
+                    removed: 256,
+                    pooled: 256,
+                    ..Record::default()
+                },
+                &token
+            ),
+            "Removed 256 B. 256 B were not yours: shared among accounts that paid for disk"
+        );
         // As many billed bytes removed as written: a row, and it says nothing changed.
-        let same = Record { added: 1_024, removed: 1_024, reserved: 2 * MB, paid: 512, cost_basis: 2_505_306, ..Record::default() };
+        let same = Record {
+            added: 1_024,
+            removed: 1_024,
+            reserved: 2 * MB,
+            paid: 512,
+            cost_basis: 2_505_306,
+            ..Record::default()
+        };
         assert!(same.same() && !same.moved());
-        assert_eq!(sentence(&same, &token), "Wrote 1,024 B, removed 1,024 B: no change to your disk");
+        assert_eq!(
+            sentence(&same, &token),
+            "Wrote 1,024 B, removed 1,024 B: no change to your disk"
+        );
         let row = move_of(&same, &token);
-        assert_eq!((row.kinds.as_str(), row.action.as_str(), row.disk_text.as_str(), row.tokens_text.as_str(), row.reserved_text.as_str()), ("same", "No change", "", "", "2.0 MB"));
+        assert_eq!(
+            (
+                row.kinds.as_str(),
+                row.action.as_str(),
+                row.disk_text.as_str(),
+                row.tokens_text.as_str(),
+                row.reserved_text.as_str()
+            ),
+            ("same", "No change", "", "", "2.0 MB")
+        );
         // A transaction that touched no disk at all is no row's.
-        assert_eq!(move_of(&Record { reserved: 2 * MB, ..Record::default() }, &token).kinds, "");
+        assert_eq!(
+            move_of(
+                &Record {
+                    reserved: 2 * MB,
+                    ..Record::default()
+                },
+                &token
+            )
+            .kinds,
+            ""
+        );
         // A tenth of a megabyte and more is said in megabytes.
-        assert_eq!((small(99_999), small(100_000), small(0)), ("99,999 B".to_string(), "0.1 MB".to_string(), "0 B".to_string()));
+        assert_eq!(
+            (small(99_999), small(100_000), small(0)),
+            (
+                "99,999 B".to_string(),
+                "0.1 MB".to_string(),
+                "0 B".to_string()
+            )
+        );
         assert_eq!(sentence(&Record::default(), &token), "");
     }
 
     #[test]
     fn an_accounts_disk_over_the_bars_is_its_records_carried_forward() {
-        let at = |time: u64, in_use: u64, reserved: u64| Move { time, in_use, reserved, ..Move::default() };
+        let at = |time: u64, in_use: u64, reserved: u64| Move {
+            time,
+            in_use,
+            reserved,
+            ..Move::default()
+        };
         // Newest first; two in the bar that starts at 800, of which the later is the bar's end.
-        let moves = [at(950, 30, 70), at(870, 20, 80), at(810, 10, 90), at(320, 0, 100)];
+        let moves = [
+            at(950, 30, 70),
+            at(870, 20, 80),
+            at(810, 10, 90),
+            at(320, 0, 100),
+        ];
         let times = [600, 700, 800, 900, 1000];
         let own = own_bars(&moves, &times, 100, false);
-        assert_eq!(own, [(600, 0, 100), (700, 0, 100), (800, 20, 80), (900, 30, 70), (1000, 30, 70)].map(|(time, in_use, reserved)| OwnBar { time, in_use, reserved }));
+        assert_eq!(
+            own,
+            [
+                (600, 0, 100),
+                (700, 0, 100),
+                (800, 20, 80),
+                (900, 30, 70),
+                (1000, 30, 70)
+            ]
+            .map(|(time, in_use, reserved)| OwnBar {
+                time,
+                in_use,
+                reserved
+            })
+        );
         // Nothing older was read and there is more: the bars before the oldest record are not known.
-        assert_eq!(own_bars(&moves[..3], &times, 100, false).first().map(|b| b.time), Some(800));
+        assert_eq!(
+            own_bars(&moves[..3], &times, 100, false)
+                .first()
+                .map(|b| b.time),
+            Some(800)
+        );
         // Nothing older exists: it held nothing before.
-        assert_eq!(own_bars(&moves[..3], &times, 100, true)[0], OwnBar { time: 600, in_use: 0, reserved: 0 });
+        assert_eq!(
+            own_bars(&moves[..3], &times, 100, true)[0],
+            OwnBar {
+                time: 600,
+                in_use: 0,
+                reserved: 0
+            }
+        );
         assert!(own_bars(&[], &times, 100, false).is_empty());
     }
 
     #[test]
     fn a_billing_event_gives_the_figures_a_view_shows_without_a_query() {
-        let token = Token { decimals: 4, symbol: "PSI".to_string() };
-        let record = Record { block: 77, time: 1_796_385_600, bought: 2 * MB, curve: 2_505_306, surge: 0, cost: 2_505_306, reserved: 2 * MB, paid: 512, cost_basis: 2_505_306, cost_in_use: 642, ..Record::default() };
+        let token = Token {
+            decimals: 4,
+            symbol: "PSI".to_string(),
+        };
+        let record = Record {
+            block: 77,
+            time: 1_796_385_600,
+            bought: 2 * MB,
+            curve: 2_505_306,
+            surge: 0,
+            cost: 2_505_306,
+            reserved: 2 * MB,
+            paid: 512,
+            cost_basis: 2_505_306,
+            cost_in_use: 642,
+            ..Record::default()
+        };
         assert!(record.moved());
         let live = live_of(&record, 997_606_795, 100_000, &token);
-        assert_eq!((live.row.action.as_str(), live.row.disk_text.as_str(), live.row.tokens_text.as_str()), ("Reserve", "+2.0 MB", "-250.5306 PSI"));
-        assert_eq!((live.reserved_text.as_str(), live.in_use_text.as_str(), live.avg_cost_text.as_str()), ("2.0 MB", "0.000512 MB", "125.2653 PSI / MB"));
-        assert_eq!((live.cost_in_use_text.as_str(), live.cost_in_use_per_mb_text.as_str()), ("0.0642 PSI", "125.3906 PSI / MB"));
+        assert_eq!(
+            (
+                live.row.action.as_str(),
+                live.row.disk_text.as_str(),
+                live.row.tokens_text.as_str()
+            ),
+            ("Reserve", "+2.0 MB", "-250.5306 PSI")
+        );
+        assert_eq!(
+            (
+                live.reserved_text.as_str(),
+                live.in_use_text.as_str(),
+                live.avg_cost_text.as_str()
+            ),
+            ("2.0 MB", "0.000512 MB", "125.2653 PSI / MB")
+        );
+        assert_eq!(
+            (
+                live.cost_in_use_text.as_str(),
+                live.cost_in_use_per_mb_text.as_str()
+            ),
+            ("0.0642 PSI", "125.3906 PSI / MB")
+        );
         // The cost basis less a tenth: what giving it back pays, as far as the event says.
-        assert_eq!((live.give_back_text.as_str(), live.give_back_per_mb_text.as_str(), live.fuel_text.as_str()), ("225.4775 PSI", "112.7387 PSI / MB", "99760.6795"));
+        assert_eq!(
+            (
+                live.give_back_text.as_str(),
+                live.give_back_per_mb_text.as_str(),
+                live.fuel_text.as_str()
+            ),
+            ("225.4775 PSI", "112.7387 PSI / MB", "99760.6795")
+        );
         // A transaction that only spent fuel moved no disk.
-        let plain = Record { reserved: 2 * MB, paid: 512, cost_basis: 2_505_306, ..Record::default() };
+        let plain = Record {
+            reserved: 2 * MB,
+            paid: 512,
+            cost_basis: 2_505_306,
+            ..Record::default()
+        };
         assert!(!plain.moved());
         assert_eq!(live_of(&plain, 1, 100_000, &token).row.kinds, "");
     }
@@ -1427,10 +2053,22 @@ mod tests {
             "diskParams": { "giveBackFeePpm": 100_000, "surgeTargetRate": 1024, "surgeBlocksAvg": 60, "surgeIdlePpm": 500_000, "surgeCongestedPpm": 1_000_000,
                 "surgeDoublingSec": 14_400, "surgeHalvingSec": 3_600, "acctWindowBlocks": 3_600, "acctAllowance": 4_194_304, "acctFactorPpm": 1_000_000, "indexWindowBlocks": 86_400 } });
         let params = params_of(&data);
-        let value = |name: &str| params.iter().find(|p| p.name == name).map(|p| p.value.as_str()).unwrap_or("(none)");
+        let value = |name: &str| {
+            params
+                .iter()
+                .find(|p| p.name == name)
+                .map(|p| p.value.as_str())
+                .unwrap_or("(none)")
+        };
         assert_eq!(value("Replay factor"), "5");
-        assert_eq!(value("Billing: a kept record of a transaction"), "0.0100 PSI");
-        assert_eq!(value("Billing: discount for an account sent no billing event"), "5%");
+        assert_eq!(
+            value("Billing: a kept record of a transaction"),
+            "0.0100 PSI"
+        );
+        assert_eq!(
+            value("Billing: discount for an account sent no billing event"),
+            "5%"
+        );
         assert_eq!(value("System CPU per block"), "20 ms");
         assert_eq!(value("Objective storage"), "19.0 GB");
         assert_eq!(value("CPU: idle and congested thresholds"), "45% · 55%");
@@ -1440,6 +2078,9 @@ mod tests {
         assert_eq!(value("Disk surge: target growth"), "88.5 MB a day");
         assert_eq!(value("Disk surge: account allowance"), "4.2 MB");
         assert_eq!(value("Disk index: averaged over"), "1 day");
-        assert_eq!(value("Row cost: a row of n bytes"), "n + 12 + n²/256 bytes, at most n + 136");
+        assert_eq!(
+            value("Row cost: a row of n bytes"),
+            "n + 12 + n²/256 bytes, at most n + 136"
+        );
     }
 }

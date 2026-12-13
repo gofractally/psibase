@@ -168,7 +168,10 @@ impl Default for ThreadsConfig {
 impl ThreadsConfig {
     /// The node's options (`psinode_options::options::thread_options` and
     /// `service-threads`).
-    pub fn of(options: &psinode_options::options::Options, local: Option<LocalConfig>) -> ThreadsConfig {
+    pub fn of(
+        options: &psinode_options::options::Options,
+        local: Option<LocalConfig>,
+    ) -> ThreadsConfig {
         let t = &options.rust.threads;
         ThreadsConfig {
             service_threads: options.service_threads.clamp(1, 60) as usize,
@@ -345,11 +348,17 @@ pub const TIME_FLOOR_US: u64 = 62;
 /// `counter += n`, by the thread that owns the block.
 #[inline]
 pub(crate) fn bump(counter: &AtomicU64, n: u64) {
-    counter.store(counter.load(Ordering::Relaxed).wrapping_add(n), Ordering::Relaxed);
+    counter.store(
+        counter.load(Ordering::Relaxed).wrapping_add(n),
+        Ordering::Relaxed,
+    );
 }
 #[inline]
 pub(crate) fn drop_one(counter: &AtomicU64) {
-    counter.store(counter.load(Ordering::Relaxed).wrapping_sub(1), Ordering::Relaxed);
+    counter.store(
+        counter.load(Ordering::Relaxed).wrapping_sub(1),
+        Ordering::Relaxed,
+    );
 }
 
 impl ThreadStats {
@@ -497,7 +506,11 @@ impl ThreadsStatus {
             .iter()
             .map(|t| t.stats.json("service", t.index, cut(&t.budget)))
             .collect();
-        threads.extend(self.workers.iter().map(|w| w.stats.json("worker", w.index, cut(&w.budget))));
+        threads.extend(
+            self.workers
+                .iter()
+                .map(|w| w.stats.json("worker", w.index, cut(&w.budget))),
+        );
         if let Some(run) = self.run.get() {
             threads.extend(run.iter().map(|r| r.stats.json("run", r.index, r.cut())));
         }
@@ -526,7 +539,10 @@ pub enum Ran {
     /// produced one. `restart`: nothing of the run left the thread and the
     /// limit was the thread's, not the request's: it may run again where
     /// long queries run. Otherwise the timeout is the request's answer.
-    TimedOut { produced: Option<Response>, restart: bool },
+    TimedOut {
+        produced: Option<Response>,
+        restart: bool,
+    },
     /// The run met a module no thread has loaded, on a thread that does
     /// not load modules, before anything of it left the thread. It runs
     /// again on a query worker, which loads the module for every thread.
@@ -655,7 +671,10 @@ impl LocalExec {
         wake: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Result<LocalExec, String> {
         let database = config.database.attach().map_err(|e| e.to_string())?;
-        let artifacts = config.artifacts.as_ref().map(psizam::engine::ArtifactCache::in_directory);
+        let artifacts = config
+            .artifacts
+            .as_ref()
+            .map(psizam::engine::ArtifactCache::in_directory);
         let cache = if loads_modules {
             WasmCache::new(config.cache_size, artifacts)
         } else {
@@ -665,8 +684,9 @@ impl LocalExec {
         let system = Rc::new(SystemContext::new(database, cache));
         *system.usage.borrow_mut() = usage;
         if let Some(node) = &config.trial_indexing {
-            *system.index_threads.borrow_mut() =
-                Some(Rc::new(psinode_native::index_threads::IndexThreads::for_trials(node.clone())));
+            *system.index_threads.borrow_mut() = Some(Rc::new(
+                psinode_native::index_threads::IndexThreads::for_trials(node.clone()),
+            ));
         }
         let budget = clock.register();
         *system.thread_budget.borrow_mut() = Some(budget.clone());
@@ -703,7 +723,8 @@ impl LocalExec {
         // run is finished here.
         let run_limits = Rc::new(RunLimits::default());
         node.system.shared_database.set_run_guard(Some(Rc::new({
-            let (run_limits, budget, system) = (run_limits.clone(), budget.clone(), node.system.clone());
+            let (run_limits, budget, system) =
+                (run_limits.clone(), budget.clone(), node.system.clone());
             let defers = !loads_modules;
             move || {
                 if run_limits.refused.get() {
@@ -803,24 +824,40 @@ impl LocalExec {
             if elsewhere {
                 Ran::Elsewhere
             } else {
-                Ran::TimedOut { produced: None, restart: true }
+                Ran::TimedOut {
+                    produced: None,
+                    restart: true,
+                }
             }
         } else {
             match (slot.take(), cut_off) {
                 (Some(Outcome::Response(response)), false) => Ran::Reply(response),
-                (Some(Outcome::Response(response)), true) => Ran::TimedOut { produced: Some(response), restart: false },
+                (Some(Outcome::Response(response)), true) => Ran::TimedOut {
+                    produced: Some(response),
+                    restart: false,
+                },
                 // (A request that asks for a WebSocket is the node
                 // thread's before it runs: `is_node_request`.)
                 (Some(Outcome::Upgrade { .. }), _) => Ran::Reply(
-                    HttpReplyBuilder::detached(self.node.config.limits.clone(), &req_for_error, peer_secure)
-                        .error(500, "a WebSocket was accepted on a thread that keeps none"),
+                    HttpReplyBuilder::detached(
+                        self.node.config.limits.clone(),
+                        &req_for_error,
+                        peer_secure,
+                    )
+                    .error(500, "a WebSocket was accepted on a thread that keeps none"),
                 ),
-                (None, true) => Ran::TimedOut { produced: None, restart: false },
+                (None, true) => Ran::TimedOut {
+                    produced: None,
+                    restart: false,
+                },
                 (None, false) => match socket.filter(|socket| self.node.sockets.holds(socket)) {
                     // The service kept the socket: every thread's services
                     // may name it and read its row from here.
                     Some(socket) => match db.commit_run().and_then(|()| {
-                        self.node.sockets.keep(&self.node.writer, &socket).map_err(|e| psinode_native::db::Error::Message(e.to_string()))
+                        self.node
+                            .sockets
+                            .keep(&self.node.writer, &socket)
+                            .map_err(|e| psinode_native::db::Error::Message(e.to_string()))
                     }) {
                         Ok(()) => {
                             self.kept.set(self.kept.get() + 1);
@@ -831,16 +868,24 @@ impl LocalExec {
                             self.logs.borrow_mut().push((Level::Error, message.clone()));
                             self.node.sockets.drop_socket(&socket);
                             Ran::Reply(
-                                HttpReplyBuilder::detached(self.node.config.limits.clone(), &req_for_error, peer_secure)
-                                    .error(500, &message),
+                                HttpReplyBuilder::detached(
+                                    self.node.config.limits.clone(),
+                                    &req_for_error,
+                                    peer_secure,
+                                )
+                                .error(500, &message),
                             )
                         }
                     },
                     // (It cannot be: a socket that closes unanswered is
                     // answered by the node.)
                     None => Ran::Reply(
-                        HttpReplyBuilder::detached(self.node.config.limits.clone(), &req_for_error, peer_secure)
-                            .error(500, "the request was not answered"),
+                        HttpReplyBuilder::detached(
+                            self.node.config.limits.clone(),
+                            &req_for_error,
+                            peer_secure,
+                        )
+                        .error(500, "the request was not answered"),
                     ),
                 },
             }
@@ -856,7 +901,9 @@ impl LocalExec {
         // stopped there is nobody to tell.
         let flags = self.node.take_thread_flags();
         if flags != 0 {
-            let _ = self.to_node.post(Box::new(move |node| node.apply_thread_flags(flags)));
+            let _ = self
+                .to_node
+                .post(Box::new(move |node| node.apply_thread_flags(flags)));
         }
         // Usage metering: the time of every run is charged where it ran
         // (`handle_request`); the request itself and its bytes are counted
@@ -895,7 +942,9 @@ impl LocalExec {
         }
         let flags = self.node.take_thread_flags();
         if flags != 0 {
-            let _ = self.to_node.post(Box::new(move |node| node.apply_thread_flags(flags)));
+            let _ = self
+                .to_node
+                .post(Box::new(move |node| node.apply_thread_flags(flags)));
         }
         self.finish_logs(true);
         done
@@ -949,14 +998,24 @@ impl LocalExec {
     pub fn mirror(&self, stats: &ThreadStats) {
         let s = self.node.system.shared_database.subjective_stats();
         stats.sections.store(s.sections, Ordering::Relaxed);
-        stats.locked_sections.store(s.locked_sections, Ordering::Relaxed);
-        stats.published_sections.store(s.published_sections, Ordering::Relaxed);
-        stats.direct_writes.store(s.direct_writes, Ordering::Relaxed);
+        stats
+            .locked_sections
+            .store(s.locked_sections, Ordering::Relaxed);
+        stats
+            .published_sections
+            .store(s.published_sections, Ordering::Relaxed);
+        stats
+            .direct_writes
+            .store(s.direct_writes, Ordering::Relaxed);
         stats.effects.store(self.effects.get(), Ordering::Relaxed);
         stats.pushes.store(self.pushes.get(), Ordering::Relaxed);
         stats.kept.store(self.kept.get(), Ordering::Relaxed);
-        stats.foreign.store(self.node.foreign_done.get(), Ordering::Relaxed);
-        stats.foreign_stale.store(self.node.foreign_stale.get(), Ordering::Relaxed);
+        stats
+            .foreign
+            .store(self.node.foreign_done.get(), Ordering::Relaxed);
+        stats
+            .foreign_stale
+            .store(self.node.foreign_stale.get(), Ordering::Relaxed);
     }
 
     /// The thread is going to be idle: it stops holding the head and the
@@ -997,7 +1056,9 @@ pub fn budget_hint(req: &Request) -> Option<Duration> {
 /// an upgrade (a WebSocket lives on the node thread), and a target that is
 /// not a path.
 pub fn is_node_request(req: &Request) -> bool {
-    !req.target.starts_with(b"/") || req.target.starts_with(b"/native/") || req.headers.contains("upgrade")
+    !req.target.starts_with(b"/")
+        || req.target.starts_with(b"/native/")
+        || req.headers.contains("upgrade")
 }
 
 /// The limit of a query that is not run inline: `http-timeout` if the node
@@ -1013,12 +1074,21 @@ pub fn worker_limit(limits: &Limits, hint: Option<Duration>) -> Option<Duration>
 
 /// The reply to a query that was cut off at its limit: what the failed run
 /// produced, or the same failure in the node's words.
-pub fn timeout_reply(limits: &Arc<Limits>, req: &Request, peer: &Peer, produced: Option<Response>) -> Response {
+pub fn timeout_reply(
+    limits: &Arc<Limits>,
+    req: &Request,
+    peer: &Peer,
+    produced: Option<Response>,
+) -> Response {
     produced.unwrap_or_else(|| {
         // The refusal, as for any run of `serve` that failed
         let body = crate::handle_request::serve_refusal(&psinode_native::Error::Timeout, false);
-        HttpReplyBuilder::detached(limits.clone(), req, peer.secure)
-            .error_with(500, &body, false, "application/json")
+        HttpReplyBuilder::detached(limits.clone(), req, peer.secure).error_with(
+            500,
+            &body,
+            false,
+            "application/json",
+        )
     })
 }
 
@@ -1105,7 +1175,10 @@ pub fn worker(args: WorkerArgs) {
             Some(exec)
         }
         Err(e) => {
-            (args.local.logger)(Level::Error, &format!("query worker {}: {e}", args.shared.index));
+            (args.local.logger)(
+                Level::Error,
+                &format!("query worker {}: {e}", args.shared.index),
+            );
             None
         }
     };
@@ -1145,7 +1218,12 @@ pub fn worker(args: WorkerArgs) {
                 continue;
             };
             any = true;
-            let WorkItem { token, req, peer, limit } = item;
+            let WorkItem {
+                token,
+                req,
+                peer,
+                limit,
+            } = item;
             let (ran, req) = match &exec {
                 Some(exec) => {
                     let req = Rc::new(req);
@@ -1159,19 +1237,31 @@ pub fn worker(args: WorkerArgs) {
                         Ran::Pending(slot) => {
                             // Answered later: the answer goes to the
                             // connection's thread from here then.
-                            let (port, stop, peer) = (port.clone(), args.stop.clone(), peer.clone());
+                            let (port, stop, peer) =
+                                (port.clone(), args.stop.clone(), peer.clone());
                             slot.on_reply(Box::new(move |outcome| {
                                 let ran = match outcome {
                                     Some(Outcome::Response(response)) => RanSend::Reply(response),
                                     _ => RanSend::Closed,
                                 };
-                                give_back(&port, WorkDone { token, ran, req: None, peer }, &stop);
+                                give_back(
+                                    &port,
+                                    WorkDone {
+                                        token,
+                                        ran,
+                                        req: None,
+                                        peer,
+                                    },
+                                    &stop,
+                                );
                             }));
                             continue;
                         }
                         // (A worker loads modules, and its limit is the
                         // request's: neither can be.)
-                        Ran::Elsewhere | Ran::TimedOut { restart: true, .. } => RanSend::TimedOut(None),
+                        Ran::Elsewhere | Ran::TimedOut { restart: true, .. } => {
+                            RanSend::TimedOut(None)
+                        }
                         Ran::TimedOut { produced, .. } => {
                             bump(&stats.timeouts, 1);
                             RanSend::TimedOut(produced)
@@ -1184,7 +1274,16 @@ pub fn worker(args: WorkerArgs) {
                 }
                 None => (RanSend::Failed, req),
             };
-            if !give_back(port, WorkDone { token, ran, req: Some(req), peer }, &args.stop) {
+            if !give_back(
+                port,
+                WorkDone {
+                    token,
+                    ran,
+                    req: Some(req),
+                    peer,
+                },
+                &args.stop,
+            ) {
                 return;
             }
         }

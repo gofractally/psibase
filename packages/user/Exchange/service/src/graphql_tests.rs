@@ -36,17 +36,31 @@ fn graphql_funds_are_the_trading_balance_and_only_their_owners(chain: Chain) -> 
         .limit(f.market, true, 90, 90_000)
         .get()?;
     withdraw(&chain, alice, f.quote, 10_000)?;
-    let reply = ask(&chain, Some(&token), &format!("{{funds(user:\"alice\",tokenIds:[{}]){{held}}}}", f.quote));
-    assert_eq!(reply["data"]["funds"][0]["held"], (1_000_000_000_u64 - 100_000).to_string());
+    let reply = ask(
+        &chain,
+        Some(&token),
+        &format!("{{funds(user:\"alice\",tokenIds:[{}]){{held}}}}", f.quote),
+    );
+    assert_eq!(
+        reply["data"]["funds"][0]["held"],
+        (1_000_000_000_u64 - 100_000).to_string()
+    );
     // A token she never held: nothing, not an error; no token at all: a
     // call each, so at most 16.
-    let reply = ask(&chain, Some(&token), "{funds(user:\"alice\",tokenIds:[]){held}}");
+    let reply = ask(
+        &chain,
+        Some(&token),
+        "{funds(user:\"alice\",tokenIds:[]){held}}",
+    );
     assert_eq!(reply["data"]["funds"], json!([]));
     let many: Vec<String> = (1..=17).map(|n| n.to_string()).collect();
     assert!(refused(&ask(
         &chain,
         Some(&token),
-        &format!("{{funds(user:\"alice\",tokenIds:[{}]){{held}}}}", many.join(","))
+        &format!(
+            "{{funds(user:\"alice\",tokenIds:[{}]){{held}}}}",
+            many.join(",")
+        )
     )));
     // Nobody else's: not another account's, not with no session, not on
     // another host that serves the same query service.
@@ -68,7 +82,10 @@ fn graphql_funds_are_the_trading_balance_and_only_their_owners(chain: Chain) -> 
         None,
         &format!("{{token(id:{}){{id precision symbol}} offered:tokenOffered(id:{}) none:token(id:9999){{id}} no:tokenOffered(id:9999)}}", f.base, f.base),
     );
-    assert_eq!(reply["data"]["token"], json!({"id":f.base,"precision":4,"symbol":""}));
+    assert_eq!(
+        reply["data"]["token"],
+        json!({"id":f.base,"precision":4,"symbol":""})
+    );
     assert_eq!(reply["data"]["offered"], true);
     assert!(reply["data"]["none"].is_null());
     assert_eq!(reply["data"]["no"], false);
@@ -88,7 +105,9 @@ fn graphql_funds_are_the_trading_balance_and_only_their_owners(chain: Chain) -> 
 }
 
 #[psibase::test_case(packages("Exchange"))]
-fn graphql_market_says_when_the_ledger_is_short_of_a_books_funds(chain: Chain) -> Result<(), Error> {
+fn graphql_market_says_when_the_ledger_is_short_of_a_books_funds(
+    chain: Chain,
+) -> Result<(), Error> {
     let f = setup_tokens(&chain, false, false)?;
     recall(&chain, f.quote, book_of(f.market), 1)?;
     let reply = ask(
@@ -96,7 +115,10 @@ fn graphql_market_says_when_the_ledger_is_short_of_a_books_funds(chain: Chain) -
         None,
         &format!("{{market(id:{}){{baseFunded quoteFunded}}}}", f.market),
     );
-    assert_eq!(reply["data"]["market"], json!({"baseFunded":true,"quoteFunded":false}));
+    assert_eq!(
+        reply["data"]["market"],
+        json!({"baseFunded":true,"quoteFunded":false})
+    );
     Ok(())
 }
 
@@ -131,10 +153,15 @@ fn graphql_claims_page_through_orders_loans_and_stops_with_what_each_would_pay(
     assert!(!refused(&all), "{all}");
     let edges = all["data"]["claims"]["edges"].as_array().unwrap();
     assert_eq!(
-        edges.iter().map(|e| e["node"]["action"].as_str().unwrap()).collect::<Vec<_>>(),
+        edges
+            .iter()
+            .map(|e| e["node"]["action"].as_str().unwrap())
+            .collect::<Vec<_>>(),
         ["settle", "settle", "claim", "claimstop"]
     );
-    assert!(edges.iter().all(|e| e["node"]["baseAmount"] == "0" && e["node"]["quoteAmount"] == "0"));
+    assert!(edges
+        .iter()
+        .all(|e| e["node"]["baseAmount"] == "0" && e["node"]["quoteAmount"] == "0"));
     assert_eq!(all["data"]["claims"]["pageInfo"]["hasNextPage"], false);
     // A sale fills the bid, triggers the stop and liquidates the cohort.
     Wrapper::push_from(&chain, trader)
@@ -152,7 +179,12 @@ fn graphql_claims_page_through_orders_loans_and_stops_with_what_each_would_pay(
         if reply["data"]["claims"]["pageInfo"]["hasNextPage"] != true {
             break;
         }
-        after = Some(reply["data"]["claims"]["pageInfo"]["endCursor"].as_str().unwrap().to_string());
+        after = Some(
+            reply["data"]["claims"]["pageInfo"]["endCursor"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        );
         assert!(rows.len() < 10);
     }
     assert_eq!(rows.len(), 4);
@@ -168,31 +200,69 @@ fn graphql_claims_page_through_orders_loans_and_stops_with_what_each_would_pay(
     let own = own["data"]["orders"]["edges"].as_array().unwrap().clone();
     assert_eq!(own.len(), 2);
     for edge in &own {
-        let figure = |field: &str| edge["node"][field].as_str().unwrap().parse::<u128>().unwrap();
+        let figure = |field: &str| {
+            edge["node"][field]
+                .as_str()
+                .unwrap()
+                .parse::<u128>()
+                .unwrap()
+        };
         assert_eq!(
-            exchange_core::claims::proceeds(figure("shares") as u64, figure("levelIndex"), figure("debt")).map(u128::from),
+            exchange_core::claims::proceeds(
+                figure("shares") as u64,
+                figure("levelIndex"),
+                figure("debt")
+            )
+            .map(u128::from),
             Some(figure("proceeds"))
         );
         assert_eq!(
-            exchange_core::claims::remaining(figure("shares") as u64, figure("levelOutgoing") as u64, figure("levelShares") as u64) as u128,
+            exchange_core::claims::remaining(
+                figure("shares") as u64,
+                figure("levelOutgoing") as u64,
+                figure("levelShares") as u64
+            ) as u128,
             figure("remaining")
         );
     }
-    assert!(own.iter().any(|e| e["node"]["bid"] == true && e["node"]["proceeds"] != "0"));
+    assert!(own
+        .iter()
+        .any(|e| e["node"]["bid"] == true && e["node"]["proceeds"] != "0"));
     // What each says is what its action then pays, in the token it names.
-    let bid = rows.iter().find(|r| r["action"] == "settle" && r["side"] == true).unwrap();
+    let bid = rows
+        .iter()
+        .find(|r| r["action"] == "settle" && r["side"] == true)
+        .unwrap();
     assert!(amount(bid, "baseAmount") > 0 && amount(bid, "quoteAmount") == 0);
-    assert_eq!(a.settle(f.market, true, 90).get()?, amount(bid, "baseAmount"));
-    let ask_row = rows.iter().find(|r| r["action"] == "settle" && r["side"] == false).unwrap();
-    assert_eq!((amount(ask_row, "baseAmount"), amount(ask_row, "quoteAmount")), (0, 0));
+    assert_eq!(
+        a.settle(f.market, true, 90).get()?,
+        amount(bid, "baseAmount")
+    );
+    let ask_row = rows
+        .iter()
+        .find(|r| r["action"] == "settle" && r["side"] == false)
+        .unwrap();
+    assert_eq!(
+        (
+            amount(ask_row, "baseAmount"),
+            amount(ask_row, "quoteAmount")
+        ),
+        (0, 0)
+    );
     let loan = rows.iter().find(|r| r["action"] == "claim").unwrap();
     assert_eq!(loan["price"], "80");
-    assert_eq!(a.claim(f.market, true, 80).get()?, amount(loan, "quoteAmount"));
+    assert_eq!(
+        a.claim(f.market, true, 80).get()?,
+        amount(loan, "quoteAmount")
+    );
     let stopped = rows.iter().find(|r| r["action"] == "claimstop").unwrap();
     assert_eq!(stopped["generation"], stop.to_string());
     assert_eq!(
         a.claimstop(stop).get()?,
-        (amount(stopped, "baseAmount"), amount(stopped, "quoteAmount"))
+        (
+            amount(stopped, "baseAmount"),
+            amount(stopped, "quoteAmount")
+        )
     );
     // Claimed: the loan's and the stop's rows are gone; the orders stay.
     let left = page(10, None);
@@ -207,7 +277,11 @@ fn graphql_claims_page_through_orders_loans_and_stops_with_what_each_would_pay(
     ] {
         assert!(refused(&ask(&chain, Some(&token), query)), "{query}");
     }
-    assert!(refused(&ask(&chain, None, "{claims(user:\"alice\",first:1){edges{cursor}}}")));
+    assert!(refused(&ask(
+        &chain,
+        None,
+        "{claims(user:\"alice\",first:1){edges{cursor}}}"
+    )));
     audit(&chain);
     Ok(())
 }

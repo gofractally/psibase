@@ -75,8 +75,13 @@ fn stress(quarantine: bool, readers: usize, run_for: Duration) {
 
     let handles: Vec<_> = (0..readers)
         .map(|index| {
-            let (cell, stop, start, loads, changes) =
-                (cell.clone(), stop.clone(), start.clone(), loads.clone(), changes.clone());
+            let (cell, stop, start, loads, changes) = (
+                cell.clone(),
+                stop.clone(),
+                start.clone(),
+                loads.clone(),
+                changes.clone(),
+            );
             std::thread::spawn(move || {
                 let mut reader = Reader::new(&cell).expect("a slot");
                 start.wait();
@@ -90,7 +95,10 @@ fn stress(quarantine: bool, readers: usize, run_for: Duration) {
                     if index % 3 == 0 || reader.changed() {
                         let (value, version) = reader.load();
                         assert_eq!(value.version, version);
-                        assert_eq!(value.check, version.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0x5555);
+                        assert_eq!(
+                            value.check,
+                            version.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0x5555
+                        );
                         assert!(version >= last, "version went back: {last} then {version}");
                         if version != last {
                             my_changes += 1;
@@ -136,7 +144,11 @@ fn stress(quarantine: bool, readers: usize, run_for: Duration) {
     assert!(greatest <= version);
     assert!(loads.load(SeqCst) > 0);
     // The readers are gone: nothing protects a replaced value.
-    assert_eq!(cell.collect(), 0, "replaced values are still held with no reader left");
+    assert_eq!(
+        cell.collect(),
+        0,
+        "replaced values are still held with no reader left"
+    );
     // Everything but the current value has been dropped, each once.
     assert_eq!(drops.count.load(SeqCst) as u64, version - 1);
     assert!(
@@ -217,7 +229,9 @@ fn a_held_value_is_kept_and_only_that_one() {
 #[test]
 fn a_cell_has_a_bounded_number_of_readers_and_gives_slots_back() {
     let cell = Arc::new(Published::new(0u32));
-    let mut readers: Vec<_> = (0..MAX_READERS).map(|_| Reader::new(&cell).unwrap()).collect();
+    let mut readers: Vec<_> = (0..MAX_READERS)
+        .map(|_| Reader::new(&cell).unwrap())
+        .collect();
     assert!(Reader::new(&cell).is_none());
     readers.pop();
     let again = Reader::new(&cell);

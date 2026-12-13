@@ -40,7 +40,9 @@ pub struct Card {
 /// FNV-1a over the name's UTF-16 units: the hash the apps' own identicon
 /// is made from (`packages/user/Forum/ui/src/lib/format.ts`).
 pub fn identicon_hash(account: &str) -> u32 {
-    account.encode_utf16().fold(2166136261u32, |h, unit| (h ^ unit as u32).wrapping_mul(16777619))
+    account.encode_utf16().fold(2166136261u32, |h, unit| {
+        (h ^ unit as u32).wrapping_mul(16777619)
+    })
 }
 
 /// The identicon of an account, as the apps draw it: a hue (degrees) and
@@ -113,18 +115,30 @@ fn ascent() -> u32 {
 /// The glyph of a character; one the atlas does not have is drawn as `?`.
 fn glyph(ch: char) -> Glyph {
     let count = atlas_u16(0) as usize;
-    let code = if (' '..='~').contains(&ch) { ch as u8 } else { b'?' };
+    let code = if (' '..='~').contains(&ch) {
+        ch as u8
+    } else {
+        b'?'
+    };
     let index = (0..count).find(|i| ATLAS[6 + i * 10] == code).unwrap_or(0);
     let at = 6 + index * 10;
     let (width, height) = (ATLAS[at + 4] as u32, ATLAS[at + 5] as u32);
-    let mut from = 6 + count * 10 + u32::from_le_bytes(ATLAS[at + 6..at + 10].try_into().unwrap()) as usize;
+    let mut from =
+        6 + count * 10 + u32::from_le_bytes(ATLAS[at + 6..at + 10].try_into().unwrap()) as usize;
     let mut coverage = Vec::with_capacity((width * height) as usize);
     while coverage.len() < (width * height) as usize {
         let run = ATLAS[from];
         from += 1;
         coverage.extend(std::iter::repeat(run & 15).take((run >> 4) as usize + 1));
     }
-    Glyph { advance: ATLAS[at + 1] as u32, left: ATLAS[at + 2] as i8 as i32, top: ATLAS[at + 3] as u32, width, height, coverage }
+    Glyph {
+        advance: ATLAS[at + 1] as u32,
+        left: ATLAS[at + 2] as i8 as i32,
+        top: ATLAS[at + 3] as u32,
+        width,
+        height,
+        coverage,
+    }
 }
 
 /// How wide `text` is at `px`.
@@ -182,7 +196,9 @@ const OVER: Theme = Theme {
 };
 
 fn mix(under: [u8; 3], over: [u8; 3], step: usize) -> [u8; 3] {
-    let part = |i: usize| ((under[i] as usize * (STEPS - step) + over[i] as usize * step + STEPS / 2) / STEPS) as u8;
+    let part = |i: usize| {
+        ((under[i] as usize * (STEPS - step) + over[i] as usize * step + STEPS / 2) / STEPS) as u8
+    };
     [part(0), part(1), part(2)]
 }
 
@@ -191,10 +207,20 @@ fn palette(theme: &Theme, ident_fill: [u8; 3]) -> Vec<[u8; 3]> {
     for band in 0..BANDS {
         // The middle of the band, in thousandths of the way out.
         let t = (band * 1000 + 500) / BANDS;
-        let (from, to, part) = if t < 450 { (theme.stops[0], theme.stops[1], t * 1000 / 450) } else { (theme.stops[1], theme.stops[2], (t - 450) * 1000 / 550) };
-        let channel = |i: usize| ((from[i] as usize * (1000 - part) + to[i] as usize * part + 500) / 1000) as u8;
+        let (from, to, part) = if t < 450 {
+            (theme.stops[0], theme.stops[1], t * 1000 / 450)
+        } else {
+            (theme.stops[1], theme.stops[2], (t - 450) * 1000 / 550)
+        };
+        let channel = |i: usize| {
+            ((from[i] as usize * (1000 - part) + to[i] as usize * part + 500) / 1000) as u8
+        };
         colours[band] = [channel(0), channel(1), channel(2)];
-        for (ink, colour) in [(Ink::White, theme.white), (Ink::Name, theme.name), (Ink::Chip, theme.chip)] {
+        for (ink, colour) in [
+            (Ink::White, theme.white),
+            (Ink::Name, theme.name),
+            (Ink::Chip, theme.chip),
+        ] {
             for step in 1..=STEPS {
                 colours[over(band, ink, step)] = mix(colours[band], colour, step);
             }
@@ -241,16 +267,25 @@ impl Canvas {
         let (w, h) = (WIDTH as u64, HEIGHT as u64);
         let mut bands = Vec::with_capacity((w * h) as usize);
         // Thresholds of the squared distance, the reach being 1 << 12.
-        let edge: Vec<u64> = (1..=BANDS as u64).map(|b| (b * 4096 / BANDS as u64).pow(2)).collect();
+        let edge: Vec<u64> = (1..=BANDS as u64)
+            .map(|b| (b * 4096 / BANDS as u64).pow(2))
+            .collect();
         for y in 0..h {
             let dy = y * 4096 * 10 / (h * 14);
             for x in 0..w {
                 let dx = x * 4096 * 10 / (w * 12);
                 let d2 = dx * dx + dy * dy;
-                bands.push(edge.iter().position(|limit| d2 < *limit).unwrap_or(BANDS - 1) as u8);
+                bands.push(
+                    edge.iter()
+                        .position(|limit| d2 < *limit)
+                        .unwrap_or(BANDS - 1) as u8,
+                );
             }
         }
-        Canvas { pixels: bands.clone(), bands }
+        Canvas {
+            pixels: bands.clone(),
+            bands,
+        }
     }
 
     /// Lays `ink` at `step` of coverage (0 to 3) on a pixel, over what is there.
@@ -272,7 +307,9 @@ impl Canvas {
             now.max(OVER_MARK + step - 1)
         } else if now < BANDS {
             over(band, ink, step)
-        } else if (over(band, ink, 1)..=over(band, ink, STEPS)).contains(&now) && now % BANDS == band % BANDS {
+        } else if (over(band, ink, 1)..=over(band, ink, STEPS)).contains(&now)
+            && now % BANDS == band % BANDS
+        {
             // The same ink already: glyphs that touch keep the fuller of the two.
             now.max(over(band, ink, step))
         } else {
@@ -289,13 +326,25 @@ impl Canvas {
         for ch in text.chars() {
             let glyph = glyph(ch);
             if glyph.width > 0 {
-                let (gx, gy) = (((pen >> 8) as i32) + glyph.left * px as i32 / ATLAS_PX as i32, top + (glyph.top * px / ATLAS_PX) as i32);
-                let (w, h) = ((glyph.width * px).div_ceil(ATLAS_PX), (glyph.height * px).div_ceil(ATLAS_PX));
+                let (gx, gy) = (
+                    ((pen >> 8) as i32) + glyph.left * px as i32 / ATLAS_PX as i32,
+                    top + (glyph.top * px / ATLAS_PX) as i32,
+                );
+                let (w, h) = (
+                    (glyph.width * px).div_ceil(ATLAS_PX),
+                    (glyph.height * px).div_ceil(ATLAS_PX),
+                );
                 for dy in 0..h {
                     // The source rows and columns this pixel covers.
-                    let (y0, y1) = (dy * ATLAS_PX / px, (((dy + 1) * ATLAS_PX).div_ceil(px)).min(glyph.height));
+                    let (y0, y1) = (
+                        dy * ATLAS_PX / px,
+                        (((dy + 1) * ATLAS_PX).div_ceil(px)).min(glyph.height),
+                    );
                     for dx in 0..w {
-                        let (x0, x1) = (dx * ATLAS_PX / px, (((dx + 1) * ATLAS_PX).div_ceil(px)).min(glyph.width));
+                        let (x0, x1) = (
+                            dx * ATLAS_PX / px,
+                            (((dx + 1) * ATLAS_PX).div_ceil(px)).min(glyph.width),
+                        );
                         let (mut sum, mut count) = (0u32, 0u32);
                         for sy in y0..y1.max(y0 + 1).min(glyph.height) {
                             for sx in x0..x1.max(x0 + 1).min(glyph.width) {
@@ -321,8 +370,20 @@ impl Canvas {
             return 0;
         }
         // The centre of the corner's circle nearest to the pixel, if the pixel is in a corner.
-        let cx = if x < left + radius { left + radius } else if x >= left + width - radius { left + width - radius - 1 } else { x };
-        let cy = if y < top + radius { top + radius } else if y >= top + height - radius { top + height - radius - 1 } else { y };
+        let cx = if x < left + radius {
+            left + radius
+        } else if x >= left + width - radius {
+            left + width - radius - 1
+        } else {
+            x
+        };
+        let cy = if y < top + radius {
+            top + radius
+        } else if y >= top + height - radius {
+            top + height - radius - 1
+        } else {
+            y
+        };
         if cx == x || cy == y {
             return STEPS;
         }
@@ -377,7 +438,11 @@ pub fn over_words(state: &str) -> Option<&'static str> {
 pub fn draw(card: &Card) -> (Vec<[u8; 3]>, Vec<u8>) {
     let open = card.state == "open";
     let (hue, cells) = identicon(&card.inviter);
-    let fill = if open { identicon_colour(hue) } else { hsl(hue, 0, 62) };
+    let fill = if open {
+        identicon_colour(hue)
+    } else {
+        hsl(hue, 0, 62)
+    };
     let colours = palette(if open { &OPEN } else { &OVER }, fill);
     let mut canvas = Canvas::new();
 
@@ -387,9 +452,20 @@ pub fn draw(card: &Card) -> (Vec<[u8; 3]>, Vec<u8>) {
     while text_width(&network, 46) as i32 > WIDTH as i32 - 2 * MARGIN - 80 {
         network.pop();
     }
-    let initial: String = network.chars().find(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).unwrap_or('P').to_string();
+    let initial: String = network
+        .chars()
+        .find(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .unwrap_or('P')
+        .to_string();
     canvas.block(MARGIN, 66, 60, 14, MARK);
-    canvas.text(MARGIN + (60 - text_width(&initial, 40) as i32) / 2, 66 + 44, &initial, 40, Ink::White);
+    canvas.text(
+        MARGIN + (60 - text_width(&initial, 40) as i32) / 2,
+        66 + 44,
+        &initial,
+        40,
+        Ink::White,
+    );
     canvas.text(MARGIN + 80, 66 + 46, &network, 46, Ink::White);
 
     // The inviter: the identicon the apps show for the account, and its name.
@@ -401,7 +477,10 @@ pub fn draw(card: &Card) -> (Vec<[u8; 3]>, Vec<u8>) {
     for (row, line) in cells.iter().enumerate() {
         for (column, filled) in line.iter().enumerate() {
             if *filled {
-                let (left, top) = (face_left + inset + (column as i32 + 1) * cell, face_top + inset + (row as i32 + 1) * cell);
+                let (left, top) = (
+                    face_left + inset + (column as i32 + 1) * cell,
+                    face_top + inset + (row as i32 + 1) * cell,
+                );
                 for y in top..top + cell {
                     for x in left..left + cell {
                         canvas.pixels[y as usize * WIDTH as usize + x as usize] = IDENT_FILL as u8;
@@ -414,14 +493,26 @@ pub fn draw(card: &Card) -> (Vec<[u8; 3]>, Vec<u8>) {
     let room = WIDTH as i32 - MARGIN - text_left;
     let name = format!("@{}", card.inviter);
     // As large as fits beside the identicon.
-    let size = (ATLAS_PX * room as u32 / text_width(&name, ATLAS_PX).max(1)).min(ATLAS_PX).max(24);
+    let size = (ATLAS_PX * room as u32 / text_width(&name, ATLAS_PX).max(1))
+        .min(ATLAS_PX)
+        .max(24);
     canvas.text(text_left, face_top + 74, &name, size, Ink::Name);
-    canvas.text(text_left, face_top + 74 + 84, "invited you", ATLAS_PX, Ink::White);
+    canvas.text(
+        text_left,
+        face_top + 74 + 84,
+        "invited you",
+        ATLAS_PX,
+        Ink::White,
+    );
 
     // What comes with it, or what became of it.
     let chips: Vec<String> = match over_words(&card.state) {
         Some(words) => vec![words.to_string()],
-        None => [(&card.fuel, "fuel"), (&card.gift, "gift")].iter().filter(|(amount, _)| !amount.is_empty()).map(|(amount, what)| format!("{amount} {what}")).collect(),
+        None => [(&card.fuel, "fuel"), (&card.gift, "gift")]
+            .iter()
+            .filter(|(amount, _)| !amount.is_empty())
+            .map(|(amount, what)| format!("{amount} {what}"))
+            .collect(),
     };
     let (mut left, top, height, size) = (MARGIN, 478, 68, 34);
     for words in chips {
@@ -448,7 +539,13 @@ mod tests {
     use crate::png::read;
 
     fn card(state: &str) -> Card {
-        Card { network: "psibase".into(), inviter: "dantheman".into(), fuel: "100 PSI".into(), gift: "100 PSI".into(), state: state.into() }
+        Card {
+            network: "psibase".into(),
+            inviter: "dantheman".into(),
+            fuel: "100 PSI".into(),
+            gift: "100 PSI".into(),
+            state: state.into(),
+        }
     }
 
     /// The identicon is the apps' own: these values are what
@@ -459,13 +556,19 @@ mod tests {
         assert_eq!(identicon_hash("dantheman"), IDENT_DANTHEMAN.0);
         let (hue, cells) = identicon("dantheman");
         assert_eq!(hue, IDENT_DANTHEMAN.1);
-        let drawn: Vec<String> = cells.iter().map(|row| row.iter().map(|c| if *c { '#' } else { '.' }).collect()).collect();
+        let drawn: Vec<String> = cells
+            .iter()
+            .map(|row| row.iter().map(|c| if *c { '#' } else { '.' }).collect())
+            .collect();
         assert_eq!(drawn, IDENT_DANTHEMAN.2);
         assert_eq!(identicon("alice").0, IDENT_ALICE_HUE);
         // Mirrored left to right, whatever the name.
         for name in ["a", "satstack", "x-y-z", "zzzzzzzzzz"] {
             let (_, cells) = identicon(name);
-            assert!(cells.iter().all(|row| row[0] == row[4] && row[1] == row[3]), "{name}");
+            assert!(
+                cells.iter().all(|row| row[0] == row[4] && row[1] == row[3]),
+                "{name}"
+            );
         }
     }
     include!("identicon_expected.rs");
@@ -486,31 +589,56 @@ mod tests {
         let picture = read::decode(&file);
         assert_eq!((picture.width, picture.height), (1200, 630));
         assert!(picture.palette.len() <= 256);
-        println!("the open picture: {} bytes, {} colours", file.len(), picture.palette.len());
+        println!(
+            "the open picture: {} bytes, {} colours",
+            file.len(),
+            picture.palette.len()
+        );
         // Small enough to send as it is: a tenth of one byte a pixel.
         assert!(file.len() < 1200 * 630 / 10, "{} bytes", file.len());
 
         // The corner the gradient spreads from, and the far corner.
         assert_eq!(picture.at(0, 0), picture.palette[0]);
         let (near, far) = (picture.at(2, 2), picture.at(1197, 627));
-        assert!(near[2] > 190 && near[0] < 90, "the near corner is the network's violet: {near:?}");
-        assert!(far.iter().all(|c| *c < 40), "the far corner is nearly black: {far:?}");
+        assert!(
+            near[2] > 190 && near[0] < 90,
+            "the near corner is the network's violet: {near:?}"
+        );
+        assert!(
+            far.iter().all(|c| *c < 40),
+            "the far corner is nearly black: {far:?}"
+        );
         // The network's mark.
         assert_eq!(picture.at(MARGIN as u32 + 6, 66 + 30), [0x5b, 0x6c, 0xff]);
         // The identicon: its ground at its edge, and a filled cell in the account's colour.
         let (hue, cells) = identicon("dantheman");
         assert_eq!(picture.at(MARGIN as u32 + 84, 226 + 4), [0x27, 0x27, 0x2a]);
         let cell = 168 / 7;
-        let (row, column) = (0..5).flat_map(|r| (0..5).map(move |c| (r, c))).find(|(r, c)| cells[*r][*c]).unwrap();
-        let (x, y) = (MARGIN as u32 + (column as u32 + 1) * cell + cell / 2, 226 + (row as u32 + 1) * cell + cell / 2);
+        let (row, column) = (0..5)
+            .flat_map(|r| (0..5).map(move |c| (r, c)))
+            .find(|(r, c)| cells[*r][*c])
+            .unwrap();
+        let (x, y) = (
+            MARGIN as u32 + (column as u32 + 1) * cell + cell / 2,
+            226 + (row as u32 + 1) * cell + cell / 2,
+        );
         assert_eq!(picture.at(x, y), identicon_colour(hue));
-        let (row, column) = (0..5).flat_map(|r| (0..5).map(move |c| (r, c))).find(|(r, c)| !cells[*r][*c]).unwrap();
-        let (x, y) = (MARGIN as u32 + (column as u32 + 1) * cell + cell / 2, 226 + (row as u32 + 1) * cell + cell / 2);
+        let (row, column) = (0..5)
+            .flat_map(|r| (0..5).map(move |c| (r, c)))
+            .find(|(r, c)| !cells[*r][*c])
+            .unwrap();
+        let (x, y) = (
+            MARGIN as u32 + (column as u32 + 1) * cell + cell / 2,
+            226 + (row as u32 + 1) * cell + cell / 2,
+        );
         assert_eq!(picture.at(x, y), [0x27, 0x27, 0x2a]);
         // The inviter's name is lettered in its own colour, "invited you" in white, somewhere on their lines.
         let on_line = |y: u32, colour: [u8; 3]| (300..1100).any(|x| picture.at(x, y) == colour);
         assert!(on_line(226 + 50, [0xc9, 0xe2, 0x65]), "the name");
-        assert!(on_line(226 + 74 + 84 - 30, [0xff, 0xff, 0xff]), "invited you");
+        assert!(
+            on_line(226 + 74 + 84 - 30, [0xff, 0xff, 0xff]),
+            "invited you"
+        );
         // Two chips: their fill left of their lettering, and white lettering in them.
         assert_eq!(picture.at(MARGIN as u32 + 12, 478 + 34), [0x3a, 0x3f, 0x7a]);
         let second = MARGIN as u32 + text_width("100 PSI fuel", 34) + 56 + 18;
@@ -527,15 +655,24 @@ mod tests {
             let over = read::decode(&png(&card(state)));
             // No colour: every entry of the palette is grey, or close to it.
             let near = over.at(2, 2);
-            assert!(near.iter().max().unwrap() - near.iter().min().unwrap() < 16, "{state}: {near:?}");
+            assert!(
+                near.iter().max().unwrap() - near.iter().min().unwrap() < 16,
+                "{state}: {near:?}"
+            );
             assert_ne!(over.at(2, 2), open.at(2, 2));
             let (hue, _) = identicon("dantheman");
-            assert!(!over.palette.contains(&identicon_colour(hue)), "{state}: the identicon has lost its colour");
+            assert!(
+                !over.palette.contains(&identicon_colour(hue)),
+                "{state}: the identicon has lost its colour"
+            );
             assert!(!over.palette.contains(&[0xc9, 0xe2, 0x65]), "{state}");
             // One chip, which says what became of it; where the second chip was there is background.
             assert_eq!(over.at(MARGIN as u32 + 12, 478 + 34), [0x4a, 0x4d, 0x57]);
             let end = MARGIN as u32 + text_width(over_words(state).unwrap(), 34) + 56;
-            assert!(over.pixels[((478 + 34) * 1200 + end + 30) as usize] < BANDS as u8, "{state}");
+            assert!(
+                over.pixels[((478 + 34) * 1200 + end + 30) as usize] < BANDS as u8,
+                "{state}"
+            );
             assert_ne!(over.pixels, open.pixels);
         }
         // Each state's picture is its own.
@@ -562,7 +699,10 @@ mod tests {
         let picture = read::decode(&png(&long));
         assert_eq!((picture.width, picture.height), (1200, 630));
         for y in 0..630 {
-            assert!(picture.pixels[(y * 1200 + 1199) as usize] < BANDS as u8, "the right edge is background at row {y}");
+            assert!(
+                picture.pixels[(y * 1200 + 1199) as usize] < BANDS as u8,
+                "the right edge is background at row {y}"
+            );
         }
         // Characters the atlas does not have are drawn as a question mark, not left out and not a failure.
         let mut odd = card("open");
@@ -576,7 +716,9 @@ mod tests {
     #[test]
     #[ignore]
     fn pictures_to_look_at() {
-        let Ok(out) = std::env::var("INVITE_CARD_OUT") else { return };
+        let Ok(out) = std::env::var("INVITE_CARD_OUT") else {
+            return;
+        };
         for state in ["open", "used", "expired", "cancelled"] {
             let started = std::time::Instant::now();
             let file = png(&card(state));
@@ -588,7 +730,11 @@ mod tests {
     #[test]
     fn lettering_is_measured_as_it_is_drawn() {
         assert_eq!(text_width("", 72), 0);
-        assert!(text_width("invited you", 72) > 300 && text_width("invited you", 72) < 520, "{}", text_width("invited you", 72));
-        assert_eq!(text_width("mm", 36) , text_width("mm", 72) / 2);
+        assert!(
+            text_width("invited you", 72) > 300 && text_width("invited you", 72) < 520,
+            "{}",
+            text_width("invited you", 72)
+        );
+        assert_eq!(text_width("mm", 36), text_width("mm", 72) / 2);
     }
 }

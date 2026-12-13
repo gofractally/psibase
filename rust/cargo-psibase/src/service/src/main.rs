@@ -23,7 +23,10 @@ mod psibase_tester_polyfill {
 
     #[no_mangle]
     pub unsafe extern "C" fn writeConsole(message: *const u8, len: u32) {
-        print!("{}", std::str::from_utf8(std::slice::from_raw_parts(message, len as usize)).unwrap());
+        print!(
+            "{}",
+            std::str::from_utf8(std::slice::from_raw_parts(message, len as usize)).unwrap()
+        );
     }
 
     #[no_mangle]
@@ -32,17 +35,32 @@ mod psibase_tester_polyfill {
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn kvOpen(db: DbId, key: *const u8, key_len: u32, mode: KvMode) -> KvHandle {
+    pub unsafe extern "C" fn kvOpen(
+        db: DbId,
+        key: *const u8,
+        key_len: u32,
+        mode: KvMode,
+    ) -> KvHandle {
         tester::polyfill::kvOpen(db, key, key_len, mode)
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn psibase_proxy_kv_open(db: DbId, key: *const u8, key_len: u32, mode: KvMode) -> KvHandle {
+    pub unsafe extern "C" fn psibase_proxy_kv_open(
+        db: DbId,
+        key: *const u8,
+        key_len: u32,
+        mode: KvMode,
+    ) -> KvHandle {
         tester::polyfill::kvOpen(db, key, key_len, mode)
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn kvOpenAt(db: KvHandle, key: *const u8, key_len: u32, mode: KvMode) -> KvHandle {
+    pub unsafe extern "C" fn kvOpenAt(
+        db: KvHandle,
+        key: *const u8,
+        key_len: u32,
+        mode: KvMode,
+    ) -> KvHandle {
         tester::polyfill::kvOpenAt(db, key, key_len, mode)
     }
 
@@ -52,7 +70,14 @@ mod psibase_tester_polyfill {
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn kvGet(db: KvHandle, key: *const u8, key_len: u32, dest: *mut u8, dest_size: i32, offset: u32) -> i64 {
+    pub unsafe extern "C" fn kvGet(
+        db: KvHandle,
+        key: *const u8,
+        key_len: u32,
+        dest: *mut u8,
+        dest_size: i32,
+        offset: u32,
+    ) -> i64 {
         tester::polyfill::kvGet(db, key, key_len, dest, dest_size, offset)
     }
 
@@ -69,7 +94,9 @@ mod psibase_tester_polyfill {
         max_rows: u32,
         max_value: u32,
     ) -> i64 {
-        tester::polyfill::kvScan(db, lower, lower_len, upper, upper_len, flags, dest, dest_size, max_rows, max_value)
+        tester::polyfill::kvScan(
+            db, lower, lower_len, upper, upper_len, flags, dest, dest_size, max_rows, max_value,
+        )
     }
 
     #[no_mangle]
@@ -86,7 +113,14 @@ mod psibase_tester_polyfill {
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn kvPut(db: KvHandle, key: *const u8, key_len: u32, value: *const u8, value_len: u32, flags: u32) -> i64 {
+    pub unsafe extern "C" fn kvPut(
+        db: KvHandle,
+        key: *const u8,
+        key_len: u32,
+        value: *const u8,
+        value_len: u32,
+        flags: u32,
+    ) -> i64 {
         tester::polyfill::kvPut(db, key, key_len, value, value_len, flags)
     }
 

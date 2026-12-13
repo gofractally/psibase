@@ -190,6 +190,8 @@ mod tests {
         }
         let one = format!("5.{}1", "0".repeat(255));
         assert!(matches!(read(&one, 0), Err(TokensError::PrecisionOverflow)));
-        assert!(one.parse::<crate::services::token_types::Decimal>().is_err());
+        assert!(one
+            .parse::<crate::services::token_types::Decimal>()
+            .is_err());
     }
 }

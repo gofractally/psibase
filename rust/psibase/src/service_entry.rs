@@ -4,7 +4,9 @@
 
 // (`account!` names the crate)
 use crate as psibase;
-use crate::{AccountNumber, Action, Checksum256, Claim, MethodNumber, SignedTransaction, Transaction};
+use crate::{
+    AccountNumber, Action, Checksum256, Claim, MethodNumber, SignedTransaction, Transaction,
+};
 
 /// C++ `transactionServiceNum`.
 pub const TRANSACTION_SERVICE: AccountNumber = crate::services::transact::SERVICE;
@@ -19,13 +21,31 @@ pub const RUN_SERVICE: AccountNumber = psibase::account!("x-run");
 
 /// The argument of `transact`'s `processTransaction` export: the packed
 /// transaction, as it is carried in the block.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+)]
 pub struct ProcessTransactionArgs {
     pub transaction: psio::pssz::Nested<Transaction>,
 }
 
 /// The arguments of a verify service's `verifySys`.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+)]
 pub struct VerifyArgs {
     pub transactionHash: Checksum256,
     pub claim: Claim,
@@ -95,6 +115,9 @@ mod tests {
             proof: vec![4, 5],
         };
         assert_eq!(action.rawData, psio::to_pssz(&args));
-        assert_eq!(psio::from_pssz::<VerifyArgs>(&action.rawData).unwrap(), args);
+        assert_eq!(
+            psio::from_pssz::<VerifyArgs>(&action.rawData).unwrap(),
+            args
+        );
     }
 }

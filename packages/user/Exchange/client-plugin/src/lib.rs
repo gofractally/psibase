@@ -30,9 +30,14 @@ pub mod own;
 pub mod query;
 pub mod ticket;
 
-use api::{events, ApiHandler, Candle, Draft, Estimate, Funds, Level, Loan, Market, Order, Receipt, Settled, Share, Stop, Summary, Token, Trade, WalletBalance};
+use api::{
+    events, ApiHandler, Candle, Draft, Estimate, Funds, Level, Loan, Market, Order, Receipt,
+    Settled, Share, Stop, Summary, Token, Trade, WalletBalance,
+};
 use psibase_client_plugin::page::{Edge, PageInfo};
-use psibase_client_plugin::{self as pcp, host, kind, stamp, table, Batch, Connection, Error, Notify, Page, Result, Table};
+use psibase_client_plugin::{
+    self as pcp, host, kind, stamp, table, Batch, Connection, Error, Notify, Page, Result, Table,
+};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use query::Reach;
 use serde_json::Value;
@@ -60,7 +65,10 @@ pub struct BookLevel {
     pub outgoing: u64,
     pub active: bool,
 }
-table!(BookLevel, transient, (u8, u32), |row| (row.bid as u8, row.at));
+table!(BookLevel, transient, (u8, u32), |row| (
+    row.bid as u8,
+    row.at
+));
 
 /// How far a side of the opened market's book was read.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -184,18 +192,24 @@ pub(crate) async fn read(text: String) -> Result<(Value, Option<stamp::Stamp>)> 
     // After an event or an own transaction of block N, a read is of at
     // least N (the client asks again while the node answers below it).
     let floor = STATE.with(|s| s.borrow().floor);
-    let asked = if floor > 0 { host::read_at(text.clone(), floor).await } else { host::read(text.clone()).await };
+    let asked = if floor > 0 {
+        host::read_at(text.clone(), floor).await
+    } else {
+        host::read(text.clone()).await
+    };
     let answer = match asked {
         Ok(answer) => answer,
-        Err(error) if error.is_unknown_method() || error.kind() == kind::HOST => {
-            stamp::Stamped { body: host::query(text).await?.into_bytes(), block: None }
-        }
+        Err(error) if error.is_unknown_method() || error.kind() == kind::HOST => stamp::Stamped {
+            body: host::query(text).await?.into_bytes(),
+            block: None,
+        },
         Err(error) => return Err(error),
     };
     if let Some(block) = &answer.block {
         heard(block.number, false);
     }
-    let body = String::from_utf8(answer.body).map_err(|_| Error::new("the exchange's answer is not text"))?;
+    let body = String::from_utf8(answer.body)
+        .map_err(|_| Error::new("the exchange's answer is not text"))?;
     let data = query::data(&body).map_err(failed)?;
     // How each token in the answer is called is the wallet's word: asked
     // here, once a token, before anything is made of the answer.
@@ -219,12 +233,26 @@ pub(crate) async fn keep(market: Market, block: &Option<stamp::Stamp>) -> Result
         // not have it.
         let mut market = market;
         if market.spread.is_empty() && held.market.block == market.block {
-            logic::set_spread(&mut market, held.market.spread.clone(), held.market.spread_percent.clone());
+            logic::set_spread(
+                &mut market,
+                held.market.spread.clone(),
+                held.market.spread_percent.clone(),
+            );
         }
-        table.put(&Held { market: market.clone(), stamp: block.clone() }).await?;
+        table
+            .put(&Held {
+                market: market.clone(),
+                stamp: block.clone(),
+            })
+            .await?;
         return Ok(market);
     }
-    table.put(&Held { market: market.clone(), stamp: block.clone() }).await?;
+    table
+        .put(&Held {
+            market: market.clone(),
+            stamp: block.clone(),
+        })
+        .await?;
     Ok(market)
 }
 
@@ -234,13 +262,16 @@ pub(crate) async fn market_of(id: u64) -> Result<Market> {
         return Ok(held.market);
     }
     let (data, block) = read(query::markets_by_id(&[id])).await?;
-    let market = query::market_of(&data[format!("m{id}")], number(&block)).ok_or_else(|| Error::new(format!("there is no market {id}")))?;
+    let market = query::market_of(&data[format!("m{id}")], number(&block))
+        .ok_or_else(|| Error::new(format!("there is no market {id}")))?;
     keep(market, &block).await
 }
 
 /// The details of the markets some rows name, with one read for those
 /// not held.
-async fn markets_of(ids: impl Iterator<Item = u64>) -> Result<std::collections::BTreeMap<u64, Market>> {
+async fn markets_of(
+    ids: impl Iterator<Item = u64>,
+) -> Result<std::collections::BTreeMap<u64, Market>> {
     let mut found = std::collections::BTreeMap::new();
     let mut missing = Vec::new();
     for id in ids {
@@ -276,7 +307,18 @@ pub(crate) async fn levels(bid: bool) -> Result<Vec<logic::RawLevel>> {
         let found = Table::<BookLevel>::new().range(page).await?;
         let more = found.page_info.has_next_page;
         after = Some(found.page_info.end_cursor.clone());
-        rows.extend(found.edges.into_iter().map(|e| e.node).filter(|l| l.bid == bid).map(|l| logic::RawLevel { price: l.price, outgoing: l.outgoing, active: l.active }));
+        rows.extend(
+            found
+                .edges
+                .into_iter()
+                .map(|e| e.node)
+                .filter(|l| l.bid == bid)
+                .map(|l| logic::RawLevel {
+                    price: l.price,
+                    outgoing: l.outgoing,
+                    active: l.active,
+                }),
+        );
         if !more {
             return Ok(rows);
         }
@@ -284,25 +326,43 @@ pub(crate) async fn levels(bid: bool) -> Result<Vec<logic::RawLevel>> {
 }
 
 /// Writes one side's rows after what is held of it (`from` 0: in place of it).
-async fn put_side(market: u64, bid: bool, from: u32, connection: &Value, block: &Option<stamp::Stamp>) -> Result<()> {
+async fn put_side(
+    market: u64,
+    bid: bool,
+    from: u32,
+    connection: &Value,
+    block: &Option<stamp::Stamp>,
+) -> Result<()> {
     let rows = query::rows(connection);
     let mut batch = Batch::new();
     if from == 0 {
-        let held = Table::<BookSide>::new().get(&(bid as u8)).await?.map_or(0, |s| s.rows);
+        let held = Table::<BookSide>::new()
+            .get(&(bid as u8))
+            .await?
+            .map_or(0, |s| s.rows);
         for at in rows.rows.len() as u32..held {
             batch = batch.erase::<BookLevel>(&(bid as u8, at));
         }
     }
     for (i, (_, node)) in rows.rows.iter().enumerate() {
         let level = query::level_of(node);
-        batch = batch.put(&BookLevel { bid, at: from + i as u32, price: level.price, outgoing: level.outgoing, active: level.active });
+        batch = batch.put(&BookLevel {
+            bid,
+            at: from + i as u32,
+            price: level.price,
+            outgoing: level.outgoing,
+            active: level.active,
+        });
     }
     batch = batch.put(&BookSide {
         bid,
         market,
         rows: from + rows.rows.len() as u32,
         more: rows.more,
-        end: rows.rows.last().map_or(String::new(), |(cursor, _)| cursor.to_string()),
+        end: rows
+            .rows
+            .last()
+            .map_or(String::new(), |(cursor, _)| cursor.to_string()),
         stamp: block.clone(),
     });
     batch.commit().await?;
@@ -312,7 +372,11 @@ async fn put_side(market: u64, bid: bool, from: u32, connection: &Value, block: 
 /// What `open`'s query answered, into the tables: the market and the
 /// first rows of both sides of its book, unless what is held of this
 /// market is of a later block.
-pub(crate) async fn take_open(id: u64, data: &Value, block: &Option<stamp::Stamp>) -> Result<(Market, bool)> {
+pub(crate) async fn take_open(
+    id: u64,
+    data: &Value,
+    block: &Option<stamp::Stamp>,
+) -> Result<(Market, bool)> {
     let Some(market) = query::market_of(&data["market"], number(block)) else {
         return Err(Error::new(format!("there is no market {id}")));
     };
@@ -326,7 +390,14 @@ pub(crate) async fn take_open(id: u64, data: &Value, block: &Option<stamp::Stamp
     }
     put_side(id, true, 0, &data["bids"], block).await?;
     put_side(id, false, 0, &data["asks"], block).await?;
-    let best = |side: &Value| query::rows(side).rows.iter().map(|(_, node)| query::level_of(node)).find(|l| l.active && l.outgoing > 0).map(|l| l.price);
+    let best = |side: &Value| {
+        query::rows(side)
+            .rows
+            .iter()
+            .map(|(_, node)| query::level_of(node))
+            .find(|l| l.active && l.outgoing > 0)
+            .map(|l| l.price)
+    };
     let mut market = market;
     let (spread, percent) = logic::spread(best(&data["bids"]), best(&data["asks"]), &market);
     logic::set_spread(&mut market, spread, percent);
@@ -375,17 +446,34 @@ async fn opened(id: u64, data: &Value, block: &Option<stamp::Stamp>) -> Result<M
 
 /// A page of rows that are held in order, forward only: the cursor of a
 /// row is `cursor(row)`.
-fn forward<T: Clone>(rows: &[T], page: &Page, more_beyond: bool, cursor: impl Fn(&T) -> String) -> Result<Connection<T>> {
+fn forward<T: Clone>(
+    rows: &[T],
+    page: &Page,
+    more_beyond: bool,
+    cursor: impl Fn(&T) -> String,
+) -> Result<Connection<T>> {
     let (size, from_front) = page.size()?;
     if !from_front || page.before.is_some() {
-        return Err(Error::new("this list is read from its start: give `first` (and `after`)"));
+        return Err(Error::new(
+            "this list is read from its start: give `first` (and `after`)",
+        ));
     }
     let start = match page.after.as_deref().filter(|c| !c.is_empty()) {
-        Some(after) => rows.iter().position(|row| cursor(row) == after).map(|at| at + 1).ok_or_else(|| Error::new("not a cursor of this list"))?,
+        Some(after) => rows
+            .iter()
+            .position(|row| cursor(row) == after)
+            .map(|at| at + 1)
+            .ok_or_else(|| Error::new("not a cursor of this list"))?,
         None => 0,
     };
     let taken: Vec<&T> = rows[start..].iter().take(size).collect();
-    let edges: Vec<Edge<T>> = taken.iter().map(|row| Edge { node: (*row).clone(), cursor: cursor(row) }).collect();
+    let edges: Vec<Edge<T>> = taken
+        .iter()
+        .map(|row| Edge {
+            node: (*row).clone(),
+            cursor: cursor(row),
+        })
+        .collect();
     Ok(Connection {
         page_info: PageInfo {
             has_next_page: start + edges.len() < rows.len() || more_beyond,
@@ -402,22 +490,44 @@ fn forward<T: Clone>(rows: &[T], page: &Page, more_beyond: bool, cursor: impl Fn
 fn reach(page: &Page) -> Result<(u32, Option<String>)> {
     let (size, from_front) = page.size()?;
     if !from_front || page.before.is_some() {
-        return Err(Error::new("this list is read from its start: give `first` (and `after`)"));
+        return Err(Error::new(
+            "this list is read from its start: give `first` (and `after`)",
+        ));
     }
     Ok((size as u32, page.after.clone().filter(|c| !c.is_empty())))
 }
 
 /// A page of a list the node pages, as a connection of what `node` makes
 /// of each row.
-fn connection_of<T>(connection: &Value, block: u32, had_after: bool, mut node: impl FnMut(&Value) -> Option<T>) -> Connection<T> {
+fn connection_of<T>(
+    connection: &Value,
+    block: u32,
+    had_after: bool,
+    mut node: impl FnMut(&Value) -> Option<T>,
+) -> Connection<T> {
     let rows = query::rows(connection);
-    let edges: Vec<Edge<T>> = rows.rows.iter().filter_map(|(cursor, value)| Some(Edge { node: node(value)?, cursor: cursor.to_string() })).collect();
+    let edges: Vec<Edge<T>> = rows
+        .rows
+        .iter()
+        .filter_map(|(cursor, value)| {
+            Some(Edge {
+                node: node(value)?,
+                cursor: cursor.to_string(),
+            })
+        })
+        .collect();
     Connection {
         page_info: PageInfo {
             has_next_page: rows.more,
             has_previous_page: rows.more_before || had_after,
-            start_cursor: rows.rows.first().map_or(String::new(), |(c, _)| c.to_string()),
-            end_cursor: rows.rows.last().map_or(String::new(), |(c, _)| c.to_string()),
+            start_cursor: rows
+                .rows
+                .first()
+                .map_or(String::new(), |(c, _)| c.to_string()),
+            end_cursor: rows
+                .rows
+                .last()
+                .map_or(String::new(), |(c, _)| c.to_string()),
         },
         edges,
         block,
@@ -427,7 +537,10 @@ fn connection_of<T>(connection: &Value, block: u32, had_after: bool, mut node: i
 pub(crate) fn signed_in() -> Result<String> {
     let user = host::user();
     if user.is_empty() {
-        return Err(Error::of(kind::NOT_SIGNED_IN, "sign in to see what is yours"));
+        return Err(Error::of(
+            kind::NOT_SIGNED_IN,
+            "sign in to see what is yours",
+        ));
     }
     Ok(user)
 }
@@ -435,7 +548,9 @@ pub(crate) fn signed_in() -> Result<String> {
 /// The user's own lists are for this app's own view.
 pub(crate) fn own_view() -> Result<String> {
     if !own_caller() {
-        return Err(Error::new("a user's positions are shown by the exchange's own view"));
+        return Err(Error::new(
+            "a user's positions are shown by the exchange's own view",
+        ));
     }
     signed_in()
 }
@@ -511,11 +626,21 @@ async fn held_list<T: Clone>(
         (found, o.as_of)
     });
     let Some(found) = found else { return Ok(None) };
-    let found: Vec<(String, T)> = found.into_iter().filter(|(_, row)| market == 0 || market_of_row(row) == market).collect();
+    let found: Vec<(String, T)> = found
+        .into_iter()
+        .filter(|(_, row)| market == 0 || market_of_row(row) == market)
+        .collect();
     let page = forward(&found, page, false, |row| row.0.clone())?;
     Ok(Some(Connection {
         page_info: page.page_info,
-        edges: page.edges.into_iter().map(|e| Edge { node: e.node.1, cursor: e.cursor }).collect(),
+        edges: page
+            .edges
+            .into_iter()
+            .map(|e| Edge {
+                node: e.node.1,
+                cursor: e.cursor,
+            })
+            .collect(),
         block,
     }))
 }
@@ -530,7 +655,9 @@ pub(crate) async fn token_of(id: u32) -> Result<Option<Token>> {
         return Ok(Some(token));
     }
     let (data, _) = read(query::token(id)).await?;
-    let token = data["token"].is_object().then(|| query::token_of(&data["token"]));
+    let token = data["token"]
+        .is_object()
+        .then(|| query::token_of(&data["token"]));
     if let Some(token) = &token {
         TOKENS.with(|t| t.borrow_mut().insert(id, token.clone()));
     }
@@ -563,28 +690,57 @@ fn named(draft: &Draft) -> std::result::Result<Draft, String> {
 }
 
 async fn gather(draft: &Draft) -> Result<Gathered> {
-    let market = if draft.market > 0 { Some(market_of(draft.market).await?) } else { None };
+    let market = if draft.market > 0 {
+        Some(market_of(draft.market).await?)
+    } else {
+        None
+    };
     let (mut token, mut other) = (None, None);
     match draft.kind.as_str() {
         "create_market" => {
-            token = if draft.token > 0 { token_of(draft.token).await? } else { None };
-            other = if draft.other > 0 { token_of(draft.other).await? } else { None };
+            token = if draft.token > 0 {
+                token_of(draft.token).await?
+            } else {
+                None
+            };
+            other = if draft.other > 0 {
+                token_of(draft.other).await?
+            } else {
+                None
+            };
         }
-        "deposit" | "withdraw" => token = if draft.token > 0 { token_of(draft.token).await? } else { None },
+        "deposit" | "withdraw" => {
+            token = if draft.token > 0 {
+                token_of(draft.token).await?
+            } else {
+                None
+            }
+        }
         _ => {}
     }
     // The balance a ticket spends from, where somebody is signed in: what
     // is held of it, or one read (it is then kept by events).
-    let spent = ticket::spends(draft, market.as_ref()).cloned().or(if draft.kind == "withdraw" { token.clone() } else { None });
+    let spent = ticket::spends(draft, market.as_ref())
+        .cloned()
+        .or(if draft.kind == "withdraw" {
+            token.clone()
+        } else {
+            None
+        });
     // A ticket of a token whose terms the user has not accepted is not
     // read any further: it is the terms' link.
     let gate = act::gate(&draft.kind, market.as_ref(), token.as_ref(), other.as_ref()).await;
-    let held_back = gate.as_ref().is_some_and(|g| matches!(g.seen, grant::Seen::NotAccepted | grant::Seen::Rejected));
+    let held_back = gate
+        .as_ref()
+        .is_some_and(|g| matches!(g.seen, grant::Seen::NotAccepted | grant::Seen::Rejected));
     let mut available = None;
     if let (Some(spent), Ok(_), false) = (&spent, own_view(), held_back) {
         available = match Table::<Balance>::new().get(&spent.id).await? {
             Some(held) => Some(held.held as u128),
-            None => act::funds(vec![spent.id]).await.ok().and_then(|found| found.first().map(|f| f.held as u128)),
+            None => act::funds(vec![spent.id])
+                .await
+                .ok()
+                .and_then(|found| found.first().map(|f| f.held as u128)),
         };
     }
     // Whether the user already has a stop there changes the minimum: it is
@@ -595,19 +751,42 @@ async fn gather(draft: &Draft) -> Result<Gathered> {
     // where the user's stops are, one answer at a time).
     let joins_a_stop = match (&market, draft.kind.as_str()) {
         (Some(m), "stop") if own_caller() => {
-            let trigger = if draft.ticks > 0 { Some(draft.ticks) } else { ticket::price_ticks(&draft.price, m).ok() };
-            trigger.is_some_and(|trigger| own::OWN.with(|o| o.borrow().joins_a_stop(m.id, !draft.side, trigger)))
+            let trigger = if draft.ticks > 0 {
+                Some(draft.ticks)
+            } else {
+                ticket::price_ticks(&draft.price, m).ok()
+            };
+            trigger.is_some_and(|trigger| {
+                own::OWN.with(|o| o.borrow().joins_a_stop(m.id, !draft.side, trigger))
+            })
         }
         _ => false,
     };
     // What the wallet holds of the token a deposit takes or an order
     // spends, where the user lets the exchange read it: for this app's own
     // view, on the device (`grant`).
-    let wallet = match (own_view(), if draft.kind == "deposit" { token.as_ref() } else { spent.as_ref() }) {
-        (Ok(_), Some(of)) if !held_back && draft.kind != "withdraw" => grant::balance(of.id).await.map(u128::from),
+    let wallet = match (
+        own_view(),
+        if draft.kind == "deposit" {
+            token.as_ref()
+        } else {
+            spent.as_ref()
+        },
+    ) {
+        (Ok(_), Some(of)) if !held_back && draft.kind != "withdraw" => {
+            grant::balance(of.id).await.map(u128::from)
+        }
         _ => None,
     };
-    Ok(Gathered { market, token, other, available, joins_a_stop, gate, wallet })
+    Ok(Gathered {
+        market,
+        token,
+        other,
+        available,
+        joins_a_stop,
+        gate,
+        wallet,
+    })
 }
 
 /// A page of markets as the node gave it, for this app's own view: the
@@ -630,8 +809,18 @@ async fn yours_first(mut page: Connection<Market>) -> Connection<Market> {
     let mut markets: Vec<Market> = page.edges.iter().map(|e| e.node.clone()).collect();
     grant::mark(&mut markets, &|token| trading.contains(&token)).await;
     // (Each row keeps its own cursor: a row is still found by its market.)
-    let cursors: std::collections::BTreeMap<u64, String> = page.edges.iter().map(|e| (e.node.id, e.cursor.clone())).collect();
-    page.edges = markets.into_iter().map(|node| pcp::Edge { cursor: cursors.get(&node.id).cloned().unwrap_or_default(), node }).collect();
+    let cursors: std::collections::BTreeMap<u64, String> = page
+        .edges
+        .iter()
+        .map(|e| (e.node.id, e.cursor.clone()))
+        .collect();
+    page.edges = markets
+        .into_iter()
+        .map(|node| pcp::Edge {
+            cursor: cursors.get(&node.id).cloned().unwrap_or_default(),
+            node,
+        })
+        .collect();
     page
 }
 
@@ -651,15 +840,42 @@ impl Gathered {
 
 /// One of the user's own lists: a page from the node, each row with its
 /// market's details.
-async fn own_list<T>(list: &str, market: u64, page: &Page, row: impl Fn(&Market, &Value) -> T) -> Result<Connection<T>> {
+async fn own_list<T>(
+    list: &str,
+    market: u64,
+    page: &Page,
+    row: impl Fn(&Market, &Value) -> T,
+) -> Result<Connection<T>> {
     let user = own_view()?;
     let (first, after) = reach(page)?;
-    let text = query::own(list, &user, market, &Reach { first, after: after.as_deref() }).map_err(failed)?;
+    let text = query::own(
+        list,
+        &user,
+        market,
+        &Reach {
+            first,
+            after: after.as_deref(),
+        },
+    )
+    .map_err(failed)?;
     let (data, block) = read(text).await?;
-    let markets = markets_of(query::rows(&data[list]).rows.iter().map(|(_, node)| query::num(&node["market"]) as u64)).await?;
-    Ok(connection_of(&data[list], number(&block), after.is_some(), |node| {
-        markets.get(&(query::num(&node["market"]) as u64)).map(|market| row(market, node))
-    }))
+    let markets = markets_of(
+        query::rows(&data[list])
+            .rows
+            .iter()
+            .map(|(_, node)| query::num(&node["market"]) as u64),
+    )
+    .await?;
+    Ok(connection_of(
+        &data[list],
+        number(&block),
+        after.is_some(),
+        |node| {
+            markets
+                .get(&(query::num(&node["market"]) as u64))
+                .map(|market| row(market, node))
+        },
+    ))
 }
 
 impl ApiHandler for Exchange {
@@ -691,14 +907,21 @@ impl ApiHandler for Exchange {
             return Err(Error::new("a card is for the landing page"));
         }
         // From what is held: no request to the node for a card.
-        let mut card = pcp::card::Card { title: "Exchange".to_string(), ..Default::default() };
+        let mut card = pcp::card::Card {
+            title: "Exchange".to_string(),
+            ..Default::default()
+        };
         let market = STATE.with(|s| s.borrow().market);
         match Table::<Held>::new().get(&market).await? {
             Some(held) if market != 0 => {
-                card.lines.push(format!("{}  {}", held.market.pair, held.market.price));
-                card.lines.push(format!("as of block {}", held.market.block));
+                card.lines
+                    .push(format!("{}  {}", held.market.pair, held.market.price));
+                card.lines
+                    .push(format!("as of block {}", held.market.block));
             }
-            _ => card.lines.push("Order books, a relay and margin".to_string()),
+            _ => card
+                .lines
+                .push("Order books, a relay and margin".to_string()),
         }
         Ok(card)
     }
@@ -710,13 +933,29 @@ impl ApiHandler for Exchange {
         });
         // Who is signed in is said to this app's own view, and to no other
         // app that calls this plugin.
-        let user = if own_caller() { host::user() } else { String::new() };
-        Ok(Summary { user, market, block, live: STATE.with(|s| s.borrow().live) })
+        let user = if own_caller() {
+            host::user()
+        } else {
+            String::new()
+        };
+        Ok(Summary {
+            user,
+            market,
+            block,
+            live: STATE.with(|s| s.borrow().live),
+        })
     }
 
     async fn markets(&self, page: Page) -> Result<Connection<Market>> {
         let (first, after) = reach(&page)?;
-        let (data, block) = read(query::markets(&Reach { first, after: after.as_deref() }).map_err(failed)?).await?;
+        let (data, block) = read(
+            query::markets(&Reach {
+                first,
+                after: after.as_deref(),
+            })
+            .map_err(failed)?,
+        )
+        .await?;
         let mut found = Vec::new();
         for (_, node) in query::rows(&data["markets"]).rows {
             if let Some(market) = query::market_of(node, number(&block)) {
@@ -724,13 +963,21 @@ impl ApiHandler for Exchange {
             }
         }
         let mut found = found.into_iter();
-        Ok(yours_first(connection_of(&data["markets"], number(&block), after.is_some(), |_| found.next())).await)
+        Ok(yours_first(connection_of(
+            &data["markets"],
+            number(&block),
+            after.is_some(),
+            |_| found.next(),
+        ))
+        .await)
     }
 
     async fn enter(&self, market: u64, page: Page) -> Result<api::Entered> {
         let (first, after) = reach(&page)?;
         if after.is_some() {
-            return Err(Error::new("a view enters at the list's start: give `first` only"));
+            return Err(Error::new(
+                "a view enters at the list's start: give `first` only",
+            ));
         }
         // Markets are numbered from 1 as they are made, and listed by
         // number: where there is any market, the first is 1.
@@ -743,8 +990,18 @@ impl ApiHandler for Exchange {
             }
         }
         let mut found = found.into_iter();
-        let markets = yours_first(connection_of(&data["markets"], number(&block), false, |_| found.next())).await;
-        let opened = if data["market"].is_object() { Some(opened(wanted, &data, &block).await?) } else { None };
+        let markets = yours_first(connection_of(
+            &data["markets"],
+            number(&block),
+            false,
+            |_| found.next(),
+        ))
+        .await;
+        let opened = if data["market"].is_object() {
+            Some(opened(wanted, &data, &block).await?)
+        } else {
+            None
+        };
         Ok(api::Entered { markets, opened })
     }
 
@@ -768,53 +1025,100 @@ impl ApiHandler for Exchange {
 
     async fn book(&self, market: u64, bid: bool, page: Page) -> Result<Connection<Level>> {
         if STATE.with(|s| s.borrow().market) != market || market == 0 {
-            return Err(Error::new("open the market first: the plugin holds one market's book"));
+            return Err(Error::new(
+                "open the market first: the plugin holds one market's book",
+            ));
         }
         let details = market_of(market).await?;
         let (size, _) = page.size()?;
         // What the page needs past what is held is read from the node,
         // one query a call.
-        let side = Table::<BookSide>::new().get(&(bid as u8)).await?.unwrap_or_default();
+        let side = Table::<BookSide>::new()
+            .get(&(bid as u8))
+            .await?
+            .unwrap_or_default();
         let mut held = logic::depth(&levels(bid).await?, &details, bid);
         let cursor = |level: &Level| level.price_ticks.to_string();
         let start = match page.after.as_deref().filter(|c| !c.is_empty()) {
-            Some(after) => held.iter().position(|level| cursor(level) == after).map(|at| at + 1),
+            Some(after) => held
+                .iter()
+                .position(|level| cursor(level) == after)
+                .map(|at| at + 1),
             None => Some(0),
         };
         if side.more && start.map_or(true, |start| start + size > held.len()) {
-            let text = query::book(market, bid, &Reach { first: BOOK_ROWS, after: Some(&side.end) }).map_err(failed)?;
+            let text = query::book(
+                market,
+                bid,
+                &Reach {
+                    first: BOOK_ROWS,
+                    after: Some(&side.end),
+                },
+            )
+            .map_err(failed)?;
             let (data, block) = read(text).await?;
             // The same side of the same market, still: another task may
             // have opened another one while this waited.
-            let now = Table::<BookSide>::new().get(&(bid as u8)).await?.unwrap_or_default();
+            let now = Table::<BookSide>::new()
+                .get(&(bid as u8))
+                .await?
+                .unwrap_or_default();
             if now == side {
                 // Rows read at a later block continue the list where it
                 // was: the side is as of its first page until read again.
-                put_side(market, bid, side.rows, &data["book"], &side.stamp.clone().or(block)).await?;
+                put_side(
+                    market,
+                    bid,
+                    side.rows,
+                    &data["book"],
+                    &side.stamp.clone().or(block),
+                )
+                .await?;
                 held = logic::depth(&levels(bid).await?, &details, bid);
                 emit().book_changed(market);
             }
         }
-        let more = Table::<BookSide>::new().get(&(bid as u8)).await?.is_some_and(|s| s.more);
-        let block = Table::<BookSide>::new().get(&(bid as u8)).await?.map_or(0, |s| number(&s.stamp));
+        let more = Table::<BookSide>::new()
+            .get(&(bid as u8))
+            .await?
+            .is_some_and(|s| s.more);
+        let block = Table::<BookSide>::new()
+            .get(&(bid as u8))
+            .await?
+            .map_or(0, |s| number(&s.stamp));
         Ok(forward(&held, &page, more, cursor)?.at_block(block))
     }
 
     async fn trades(&self, market: u64, page: Page) -> Result<Connection<Trade>> {
         let details = market_of(market).await?;
         let (first, after) = reach(&page)?;
-        let (data, block) = read(query::trades(market, &Reach { first, after: after.as_deref() }).map_err(failed)?).await?;
-        Ok(connection_of(&data["trades"], number(&block), after.is_some(), |node| {
-            Some(logic::trade(
-                query::num(&node["eventId"]) as u64,
-                node["sellBase"] == true,
-                query::num(&node["baseAmount"]),
-                query::num(&node["quoteAmount"]),
-                node["time"].as_str().unwrap_or(""),
-                node["kind"].as_str().unwrap_or(""),
-                &details,
-            ))
-        }))
+        let (data, block) = read(
+            query::trades(
+                market,
+                &Reach {
+                    first,
+                    after: after.as_deref(),
+                },
+            )
+            .map_err(failed)?,
+        )
+        .await?;
+        Ok(connection_of(
+            &data["trades"],
+            number(&block),
+            after.is_some(),
+            |node| {
+                Some(logic::trade(
+                    query::num(&node["eventId"]) as u64,
+                    node["sellBase"] == true,
+                    query::num(&node["baseAmount"]),
+                    query::num(&node["quoteAmount"]),
+                    node["time"].as_str().unwrap_or(""),
+                    node["kind"].as_str().unwrap_or(""),
+                    &details,
+                ))
+            },
+        ))
     }
 
     async fn candles(&self, market: u64, interval: u32, page: Page) -> Result<Connection<Candle>> {
@@ -825,17 +1129,46 @@ impl ApiHandler for Exchange {
         // `before`. The node's list runs the other way (newest first).
         let (size, from_front) = page.size()?;
         if from_front || page.after.is_some() {
-            return Err(Error::new("bars are read from the newest: give `last` (and `before`)"));
+            return Err(Error::new(
+                "bars are read from the newest: give `last` (and `before`)",
+            ));
         }
         let details = market_of(market).await?;
         let before = page.before.clone().filter(|c| !c.is_empty());
-        let text = query::candles(market, interval, &Reach { first: size as u32, after: before.as_deref() }).map_err(failed)?;
+        let text = query::candles(
+            market,
+            interval,
+            &Reach {
+                first: size as u32,
+                after: before.as_deref(),
+            },
+        )
+        .map_err(failed)?;
         let (data, block) = read(text).await?;
         let rows = query::rows(&data["candles"]);
-        let bars = logic::candles(rows.rows.iter().map(|(_, node)| query::candle_of(node)).collect(), interval, &details).map_err(failed)?;
+        let bars = logic::candles(
+            rows.rows
+                .iter()
+                .map(|(_, node)| query::candle_of(node))
+                .collect(),
+            interval,
+            &details,
+        )
+        .map_err(failed)?;
         // A bar's cursor is the node's for it: found again by its time.
-        let cursor_of = |time: u64| rows.rows.iter().find(|(_, node)| query::num(&node["time"]) as u64 == time).map_or(String::new(), |(c, _)| c.to_string());
-        let edges: Vec<Edge<Candle>> = bars.into_iter().map(|bar| Edge { cursor: cursor_of(bar.time), node: bar }).collect();
+        let cursor_of = |time: u64| {
+            rows.rows
+                .iter()
+                .find(|(_, node)| query::num(&node["time"]) as u64 == time)
+                .map_or(String::new(), |(c, _)| c.to_string())
+        };
+        let edges: Vec<Edge<Candle>> = bars
+            .into_iter()
+            .map(|bar| Edge {
+                cursor: cursor_of(bar.time),
+                node: bar,
+            })
+            .collect();
         Ok(Connection {
             page_info: PageInfo {
                 has_next_page: before.is_some(),
@@ -853,7 +1186,15 @@ impl ApiHandler for Exchange {
     }
 
     async fn orders(&self, market: u64, page: Page) -> Result<Connection<Order>> {
-        if let Some(held) = held_list(0, market, &page, |own, markets| own.order_rows(markets), |row| row.market).await? {
+        if let Some(held) = held_list(
+            0,
+            market,
+            &page,
+            |own, markets| own.order_rows(markets),
+            |row| row.market,
+        )
+        .await?
+        {
             return Ok(held);
         }
         own_list("orders", market, &page, |market, node| {
@@ -871,7 +1212,15 @@ impl ApiHandler for Exchange {
     }
 
     async fn stops(&self, page: Page) -> Result<Connection<Stop>> {
-        if let Some(held) = held_list(1, 0, &page, |own, markets| Some(own.stop_rows(markets)), |row| row.market).await? {
+        if let Some(held) = held_list(
+            1,
+            0,
+            &page,
+            |own, markets| Some(own.stop_rows(markets)),
+            |row| row.market,
+        )
+        .await?
+        {
             return Ok(held);
         }
         own_list("stops", 0, &page, |market, node| {
@@ -890,7 +1239,15 @@ impl ApiHandler for Exchange {
     }
 
     async fn loans(&self, market: u64, page: Page) -> Result<Connection<Loan>> {
-        if let Some(held) = held_list(2, market, &page, |own, markets| Some(own.loan_rows(markets)), |row| row.market).await? {
+        if let Some(held) = held_list(
+            2,
+            market,
+            &page,
+            |own, markets| Some(own.loan_rows(markets)),
+            |row| row.market,
+        )
+        .await?
+        {
             return Ok(held);
         }
         own_list("loans", market, &page, |market, node| {
@@ -909,17 +1266,43 @@ impl ApiHandler for Exchange {
     }
 
     async fn lending(&self, market: u64, page: Page) -> Result<Connection<Share>> {
-        if let Some(held) = held_list(3, market, &page, |own, markets| Some(own.lender_rows(markets)), |row| row.market).await? {
+        if let Some(held) = held_list(
+            3,
+            market,
+            &page,
+            |own, markets| Some(own.lender_rows(markets)),
+            |row| row.market,
+        )
+        .await?
+        {
             return Ok(held);
         }
-        own_list("lenders", market, &page, |market, node| logic::lending(market, node["base"] == true, query::num(&node["shares"]) as u64)).await
+        own_list("lenders", market, &page, |market, node| {
+            logic::lending(
+                market,
+                node["base"] == true,
+                query::num(&node["shares"]) as u64,
+            )
+        })
+        .await
     }
 
     async fn liquidity(&self, market: u64, page: Page) -> Result<Connection<Share>> {
-        if let Some(held) = held_list(4, market, &page, |own, markets| Some(own.liquidity_rows(markets)), |row| row.market).await? {
+        if let Some(held) = held_list(
+            4,
+            market,
+            &page,
+            |own, markets| Some(own.liquidity_rows(markets)),
+            |row| row.market,
+        )
+        .await?
+        {
             return Ok(held);
         }
-        own_list("liquidity", market, &page, |market, node| logic::liquidity(market, query::num(&node["shares"]) as u64)).await
+        own_list("liquidity", market, &page, |market, node| {
+            logic::liquidity(market, query::num(&node["shares"]) as u64)
+        })
+        .await
     }
 
     async fn funds(&self, tokens: Vec<u32>) -> Result<Vec<Funds>> {
@@ -944,23 +1327,73 @@ impl ApiHandler for Exchange {
     async fn withdraw(&self, token: u32, amount: u64, memo: String) -> Result<Receipt> {
         act::withdraw(token, amount, memo).await
     }
-    async fn create_market(&self, base: u32, quote: u32, base_amount: u64, quote_amount: u64, base_lot: u64, quote_tick: u64) -> Result<Receipt> {
-        act::one("create", psio::to_pssz(&(base, quote, base_amount, quote_amount, base_lot, quote_tick))).await
+    async fn create_market(
+        &self,
+        base: u32,
+        quote: u32,
+        base_amount: u64,
+        quote_amount: u64,
+        base_lot: u64,
+        quote_tick: u64,
+    ) -> Result<Receipt> {
+        act::one(
+            "create",
+            psio::to_pssz(&(base, quote, base_amount, quote_amount, base_lot, quote_tick)),
+        )
+        .await
     }
-    async fn trade(&self, market: u64, sell_base: bool, amount: u64, min_output: u64, max_events: u32) -> Result<Receipt> {
-        act::in_market(market_of(market).await.ok().as_ref(), "trade", psio::to_pssz(&(market, sell_base, amount, min_output, max_events))).await
+    async fn trade(
+        &self,
+        market: u64,
+        sell_base: bool,
+        amount: u64,
+        min_output: u64,
+        max_events: u32,
+    ) -> Result<Receipt> {
+        act::in_market(
+            market_of(market).await.ok().as_ref(),
+            "trade",
+            psio::to_pssz(&(market, sell_base, amount, min_output, max_events)),
+        )
+        .await
     }
     async fn limit(&self, market: u64, bid: bool, price: u64, amount: u64) -> Result<Receipt> {
-        act::in_market(market_of(market).await.ok().as_ref(), "limit", psio::to_pssz(&(market, bid, price, amount))).await
+        act::in_market(
+            market_of(market).await.ok().as_ref(),
+            "limit",
+            psio::to_pssz(&(market, bid, price, amount)),
+        )
+        .await
     }
     async fn cancel(&self, market: u64, bid: bool, price: u64) -> Result<Receipt> {
-        act::in_market(market_of(market).await.ok().as_ref(), "cancel", psio::to_pssz(&(market, bid, price))).await
+        act::in_market(
+            market_of(market).await.ok().as_ref(),
+            "cancel",
+            psio::to_pssz(&(market, bid, price)),
+        )
+        .await
     }
     async fn settle(&self, market: u64, bid: bool, price: u64) -> Result<Receipt> {
-        act::in_market(market_of(market).await.ok().as_ref(), "settle", psio::to_pssz(&(market, bid, price))).await
+        act::in_market(
+            market_of(market).await.ok().as_ref(),
+            "settle",
+            psio::to_pssz(&(market, bid, price)),
+        )
+        .await
     }
-    async fn stop(&self, market: u64, sell_base: bool, trigger: u64, amount: u64) -> Result<Receipt> {
-        act::in_market(market_of(market).await.ok().as_ref(), "stop", psio::to_pssz(&(market, sell_base, trigger, amount))).await
+    async fn stop(
+        &self,
+        market: u64,
+        sell_base: bool,
+        trigger: u64,
+        amount: u64,
+    ) -> Result<Receipt> {
+        act::in_market(
+            market_of(market).await.ok().as_ref(),
+            "stop",
+            psio::to_pssz(&(market, sell_base, trigger, amount)),
+        )
+        .await
     }
     async fn cancel_stop(&self, generation: u64) -> Result<Receipt> {
         act::one("cancelstop", psio::to_pssz(&(generation,))).await
@@ -969,39 +1402,95 @@ impl ApiHandler for Exchange {
         act::one("claimstop", psio::to_pssz(&(generation,))).await
     }
     async fn borrow(&self, market: u64, long: bool, price: u64, units: u64) -> Result<Receipt> {
-        act::in_market(market_of(market).await.ok().as_ref(), "borrow", psio::to_pssz(&(market, long, price, units))).await
+        act::in_market(
+            market_of(market).await.ok().as_ref(),
+            "borrow",
+            psio::to_pssz(&(market, long, price, units)),
+        )
+        .await
     }
     async fn repay(&self, market: u64, long: bool, price: u64, units: u64) -> Result<Receipt> {
-        act::in_market(market_of(market).await.ok().as_ref(), "repay", psio::to_pssz(&(market, long, price, units))).await
+        act::in_market(
+            market_of(market).await.ok().as_ref(),
+            "repay",
+            psio::to_pssz(&(market, long, price, units)),
+        )
+        .await
     }
     async fn claim(&self, market: u64, long: bool, price: u64) -> Result<Receipt> {
-        act::in_market(market_of(market).await.ok().as_ref(), "claim", psio::to_pssz(&(market, long, price))).await
+        act::in_market(
+            market_of(market).await.ok().as_ref(),
+            "claim",
+            psio::to_pssz(&(market, long, price)),
+        )
+        .await
     }
     async fn lend(&self, market: u64, base: bool, amount: u64) -> Result<Receipt> {
-        act::in_market(market_of(market).await.ok().as_ref(), "lend", psio::to_pssz(&(market, base, amount))).await
+        act::in_market(
+            market_of(market).await.ok().as_ref(),
+            "lend",
+            psio::to_pssz(&(market, base, amount)),
+        )
+        .await
     }
     async fn unlend(&self, market: u64, base: bool, shares: u64) -> Result<Receipt> {
-        act::in_market(market_of(market).await.ok().as_ref(), "unlend", psio::to_pssz(&(market, base, shares))).await
+        act::in_market(
+            market_of(market).await.ok().as_ref(),
+            "unlend",
+            psio::to_pssz(&(market, base, shares)),
+        )
+        .await
     }
     async fn add_liquidity(&self, market: u64, shares: u64) -> Result<Receipt> {
-        act::in_market(market_of(market).await.ok().as_ref(), "addliq", psio::to_pssz(&(market, shares))).await
+        act::in_market(
+            market_of(market).await.ok().as_ref(),
+            "addliq",
+            psio::to_pssz(&(market, shares)),
+        )
+        .await
     }
     async fn remove_liquidity(&self, market: u64, shares: u64) -> Result<Receipt> {
-        act::in_market(market_of(market).await.ok().as_ref(), "remliq", psio::to_pssz(&(market, shares))).await
+        act::in_market(
+            market_of(market).await.ok().as_ref(),
+            "remliq",
+            psio::to_pssz(&(market, shares)),
+        )
+        .await
     }
     async fn liquidate(&self, market: u64, max_events: u32) -> Result<Receipt> {
-        act::in_market(market_of(market).await.ok().as_ref(), "liquidate", psio::to_pssz(&(market, max_events))).await
+        act::in_market(
+            market_of(market).await.ok().as_ref(),
+            "liquidate",
+            psio::to_pssz(&(market, max_events)),
+        )
+        .await
     }
     async fn renew(&self, market: u64) -> Result<Receipt> {
-        act::in_market(market_of(market).await.ok().as_ref(), "renew", psio::to_pssz(&(market,))).await
+        act::in_market(
+            market_of(market).await.ok().as_ref(),
+            "renew",
+            psio::to_pssz(&(market,)),
+        )
+        .await
     }
     async fn process(&self, market: u64) -> Result<Receipt> {
-        act::in_market(market_of(market).await.ok().as_ref(), "process", psio::to_pssz(&(market,))).await
+        act::in_market(
+            market_of(market).await.ok().as_ref(),
+            "process",
+            psio::to_pssz(&(market,)),
+        )
+        .await
     }
     async fn estimate(&self, draft: Draft) -> Result<Estimate> {
         let draft = match named(&draft) {
             Ok(draft) => draft,
-            Err(problem) => return Ok(Estimate { problem, action: ticket::action(&draft, None), ..Estimate::default() }),
+            Err(problem) => {
+                return Ok(Estimate {
+                    problem,
+                    action: ticket::action(&draft, None),
+                    ..Estimate::default()
+                })
+            }
         };
         let gathered = gather(&draft).await?;
         Ok(ticket::estimate(&draft, &gathered.context()))
@@ -1012,9 +1501,15 @@ impl ApiHandler for Exchange {
         let gathered = gather(&draft).await?;
         let plan = ticket::plan(&draft, &gathered.context()).map_err(Error::new)?;
         let mut receipt = match plan.send {
-            ticket::Send::Action(method, args) => act::in_market(gathered.market.as_ref(), method, args).await,
-            ticket::Send::Deposit { token, units } => act::deposit(token, units, String::new()).await,
-            ticket::Send::Withdraw { token, units } => act::withdraw(token, units, String::new()).await,
+            ticket::Send::Action(method, args) => {
+                act::in_market(gathered.market.as_ref(), method, args).await
+            }
+            ticket::Send::Deposit { token, units } => {
+                act::deposit(token, units, String::new()).await
+            }
+            ticket::Send::Withdraw { token, units } => {
+                act::withdraw(token, units, String::new()).await
+            }
         }?;
         // The receipt names what the ticket's button said.
         receipt.text = logic::receipt_text(&plan.action, receipt.block) + &receipt.note;
@@ -1026,16 +1521,49 @@ impl ApiHandler for Exchange {
         let draft = named(&draft).unwrap_or(draft);
         // A ticket of no market, or of a market or token there is not: its
         // layout all the same (the estimate says what is wrong).
-        let market = if draft.market > 0 { market_of(draft.market).await.ok() } else { None };
+        let market = if draft.market > 0 {
+            market_of(draft.market).await.ok()
+        } else {
+            None
+        };
         let (mut token, mut other) = (None, None);
-        if matches!(draft.kind.as_str(), "create_market" | "deposit" | "withdraw") {
+        if matches!(
+            draft.kind.as_str(),
+            "create_market" | "deposit" | "withdraw"
+        ) {
             let (base, quote) = match (&market, draft.kind.as_str()) {
-                (Some(m), "create_market") => (if draft.token > 0 { draft.token } else { m.base.id }, if draft.other > 0 { draft.other } else { m.quote.id }),
-                (Some(m), _) => (if draft.token > 0 { draft.token } else { m.quote.id }, 0),
+                (Some(m), "create_market") => (
+                    if draft.token > 0 {
+                        draft.token
+                    } else {
+                        m.base.id
+                    },
+                    if draft.other > 0 {
+                        draft.other
+                    } else {
+                        m.quote.id
+                    },
+                ),
+                (Some(m), _) => (
+                    if draft.token > 0 {
+                        draft.token
+                    } else {
+                        m.quote.id
+                    },
+                    0,
+                ),
                 (None, _) => (draft.token, draft.other),
             };
-            token = if base > 0 { token_of(base).await.ok().flatten() } else { None };
-            other = if quote > 0 { token_of(quote).await.ok().flatten() } else { None };
+            token = if base > 0 {
+                token_of(base).await.ok().flatten()
+            } else {
+                None
+            };
+            other = if quote > 0 {
+                token_of(quote).await.ok().flatten()
+            } else {
+                None
+            };
         }
         let gate = act::gate(&draft.kind, market.as_ref(), token.as_ref(), other.as_ref()).await;
         let wallet = match (own_view(), draft.kind.as_str(), &token) {
@@ -1051,14 +1579,20 @@ impl ApiHandler for Exchange {
             ..Default::default()
         };
         // Whether somebody is signed in is said to this app's own view only.
-        Ok(ticket::form(&draft, &context, !own_caller() || !host::user().is_empty()))
+        Ok(ticket::form(
+            &draft,
+            &context,
+            !own_caller() || !host::user().is_empty(),
+        ))
     }
     async fn market_typed(&self, market: String) -> Result<Market> {
         market_of(logic::typed_number(&market, "market", u64::MAX).map_err(Error::new)?).await
     }
     async fn token_typed(&self, id: String) -> Result<Token> {
         let id = logic::typed_number(&id, "token", u32::MAX as u64).map_err(Error::new)? as u32;
-        token_of(id).await?.ok_or_else(|| Error::new(format!("There is no token with the number {id}.")))
+        token_of(id)
+            .await?
+            .ok_or_else(|| Error::new(format!("There is no token with the number {id}.")))
     }
     async fn settle_all(&self, cursor: String) -> Result<Settled> {
         act::settle_all(cursor).await
@@ -1067,14 +1601,31 @@ impl ApiHandler for Exchange {
         own_view()?;
         let details = market_of(market).await?;
         let page = || Page::first(pcp::page::MAX_PAGE);
-        let (orders, stops, loans) = (self.orders(market, page()).await?, self.stops(page()).await?, self.loans(market, page()).await?);
-        let more = orders.page_info.has_next_page || stops.page_info.has_next_page || loans.page_info.has_next_page;
+        let (orders, stops, loans) = (
+            self.orders(market, page()).await?,
+            self.stops(page()).await?,
+            self.loans(market, page()).await?,
+        );
+        let more = orders.page_info.has_next_page
+            || stops.page_info.has_next_page
+            || loans.page_info.has_next_page;
         let rows = orders
             .edges
             .iter()
             .map(|e| (e.node.reserved_token, e.node.reserved))
-            .chain(stops.edges.iter().filter(|e| e.node.market == market).map(|e| (e.node.reserved_token, e.node.reserved)))
-            .chain(loans.edges.iter().map(|e| (e.node.reserved_token, e.node.reserved)));
+            .chain(
+                stops
+                    .edges
+                    .iter()
+                    .filter(|e| e.node.market == market)
+                    .map(|e| (e.node.reserved_token, e.node.reserved)),
+            )
+            .chain(
+                loans
+                    .edges
+                    .iter()
+                    .map(|e| (e.node.reserved_token, e.node.reserved)),
+            );
         Ok(logic::reserved(&details, rows, more))
     }
     async fn offered(&self, token: u32) -> Result<bool> {
@@ -1086,8 +1637,13 @@ impl ApiHandler for Exchange {
     }
     async fn offer(&self, token: u32) -> Result<Receipt> {
         let mut receipt = act::one("offer", psio::to_pssz(&(token,))).await?;
-        let symbol = token_of(token).await.ok().flatten().map_or("this token".to_string(), |t| t.symbol);
-        receipt.text = logic::receipt_text(&format!("Have the exchange hold {symbol}"), receipt.block);
+        let symbol = token_of(token)
+            .await
+            .ok()
+            .flatten()
+            .map_or("this token".to_string(), |t| t.symbol);
+        receipt.text =
+            logic::receipt_text(&format!("Have the exchange hold {symbol}"), receipt.block);
         act::sent(&receipt.text, &receipt.id).await;
         Ok(receipt)
     }
@@ -1098,12 +1654,33 @@ impl ApiHandler for Exchange {
     async fn history(&self, market: u64, page: Page) -> Result<Connection<api::HistoryRow>> {
         let user = own_view()?;
         let (first, after) = reach(&page)?;
-        let text = query::history(&user, market, &Reach { first, after: after.as_deref() }).map_err(failed)?;
+        let text = query::history(
+            &user,
+            market,
+            &Reach {
+                first,
+                after: after.as_deref(),
+            },
+        )
+        .map_err(failed)?;
         let (data, block) = read(text).await?;
-        let markets = markets_of(query::rows(&data["history"]).rows.iter().map(|(_, node)| query::num(&node["market"]) as u64)).await?;
-        Ok(connection_of(&data["history"], number(&block), after.is_some(), |node| {
-            markets.get(&(query::num(&node["market"]) as u64)).map(|market| logic::history_row(market, &query::activity_of(node)))
-        }))
+        let markets = markets_of(
+            query::rows(&data["history"])
+                .rows
+                .iter()
+                .map(|(_, node)| query::num(&node["market"]) as u64),
+        )
+        .await?;
+        Ok(connection_of(
+            &data["history"],
+            number(&block),
+            after.is_some(),
+            |node| {
+                markets
+                    .get(&(query::num(&node["market"]) as u64))
+                    .map(|market| logic::history_row(market, &query::activity_of(node)))
+            },
+        ))
     }
 
     async fn account_kinds(&self) -> Result<Vec<api::AccountKind>> {
@@ -1113,13 +1690,27 @@ impl ApiHandler for Exchange {
     async fn liveness(&self) -> Result<api::Liveness> {
         Ok(STATE.with(|s| {
             let s = s.borrow();
-            let quiet_ms = if s.heard_ms == 0 { 0 } else { pcp::now_ms().saturating_sub(s.heard_ms) };
+            let quiet_ms = if s.heard_ms == 0 {
+                0
+            } else {
+                pcp::now_ms().saturating_sub(s.heard_ms)
+            };
             api::Liveness {
                 head: s.head,
                 block: s.applied,
                 quiet_ms,
-                heard: if s.heard_ms == 0 { String::new() } else { logic::clock_of_ms(s.heard_ms) },
-                state: logic::liveness_state(s.market != 0 && !host::user().is_empty(), s.head, s.applied, quiet_ms).to_string(),
+                heard: if s.heard_ms == 0 {
+                    String::new()
+                } else {
+                    logic::clock_of_ms(s.heard_ms)
+                },
+                state: logic::liveness_state(
+                    s.market != 0 && !host::user().is_empty(),
+                    s.head,
+                    s.applied,
+                    quiet_ms,
+                )
+                .to_string(),
                 live: s.live,
                 stall_ms: logic::STALL_MS,
                 behind_blocks: logic::BEHIND_BLOCKS,

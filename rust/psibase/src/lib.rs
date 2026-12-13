@@ -1,8 +1,8 @@
 mod account_number;
-pub mod app_folder;
-pub mod app_profile;
 mod action_template;
 mod actions;
+pub mod app_folder;
+pub mod app_profile;
 mod auth;
 mod block;
 mod block_id;
@@ -13,14 +13,21 @@ pub mod cli;
 mod crypto;
 mod db;
 mod depgraph;
+/// The format of the Files app (`ipfs`): content ids, file trees, folders.
+/// THE SAME SOURCE FILE as the crate `ipfs-core` (`packages/user/Ipfs/core`),
+/// taken by path and not as a dependency: a package's site is chunked and
+/// named here exactly as the store does it (`site_files.rs`), and every
+/// workspace that builds this crate keeps its lock file as it is.
+#[path = "../../../packages/user/Ipfs/core/src/lib.rs"]
+pub mod files_format;
 mod flags;
 mod graph_ql;
 mod history_event;
-mod index_event;
 mod http;
+pub mod image_content_type;
+mod index_event;
 mod ip_text;
 mod kv_merkle;
-pub mod image_content_type;
 #[cfg(not(target_family = "wasm"))]
 mod local_socket;
 pub mod memo;
@@ -39,16 +46,9 @@ pub mod semver;
 mod serve_http;
 mod service;
 mod service_entry;
-mod site_files;
-/// The format of the Files app (`ipfs`): content ids, file trees, folders.
-/// THE SAME SOURCE FILE as the crate `ipfs-core` (`packages/user/Ipfs/core`),
-/// taken by path and not as a dependency: a package's site is chunked and
-/// named here exactly as the store does it (`site_files.rs`), and every
-/// workspace that builds this crate keeps its lock file as it is.
-#[path = "../../../packages/user/Ipfs/core/src/lib.rs"]
-pub mod files_format;
 pub mod services;
 mod sha256;
+mod site_files;
 pub mod snapshot;
 mod table;
 pub mod tester;
@@ -59,8 +59,8 @@ mod trace;
 mod transaction_builder;
 mod trust;
 mod verifier;
-mod wif;
 mod web_services;
+mod wif;
 
 pub use account_number::*;
 pub use action_template::*;
@@ -69,7 +69,6 @@ pub use auth::*;
 pub use block::*;
 pub use block_id::*;
 pub use block_store::*;
-pub use scan_result::*;
 pub use boot::*;
 pub use crypto::*;
 pub use db::*;
@@ -77,8 +76,8 @@ pub use depgraph::*;
 pub use flags::*;
 pub use graph_ql::*;
 pub use history_event::*;
-pub use index_event::*;
 pub use http::*;
+pub use index_event::*;
 pub use kv_merkle::*;
 #[cfg(not(target_family = "wasm"))]
 pub use local_socket::*;
@@ -91,15 +90,16 @@ pub use package::*;
 pub use paste;
 #[cfg(not(target_family = "wasm"))]
 pub use rpc::*;
+pub use scan_result::*;
 pub use schema::*;
 pub use semver::*;
 pub use serve_http::*;
 pub use service::*;
 pub use service_entry::*;
+pub use sha256::*;
 #[cfg(not(target_family = "wasm"))]
 pub use site_files::{files_stored, files_tiers};
 pub use site_files::{remove_site_action, SitePlan, UploadSize, SITE_TIER};
-pub use sha256::*;
 pub use table::*;
 pub use tester::*;
 pub use time::*;
@@ -107,14 +107,13 @@ pub use to_key::*;
 pub use trace::*;
 pub use transaction_builder::*;
 pub use verifier::*;
-pub use wif::*;
 pub use web_services::*;
-
+pub use wif::*;
 
 // For what the service macro generates into crates that do not name `psio`
 // in their manifest (`#[psio::interface(crate = "psibase::psio")]`).
-pub use psio;
 pub use psibase_macros::*;
+pub use psio;
 
 // Re-export these to simplify use of the `trust` macro
 pub use indoc;

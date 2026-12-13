@@ -47,7 +47,8 @@ impl Prover for VerifyProver {
             Rc::new(SignedTransaction::default()),
             DbMode::verify(),
         );
-        let result = tc.exec_verify_proof(&psibase::sha256(data), claim.clone(), self.proof.clone());
+        let result =
+            tc.exec_verify_proof(&psibase::sha256(data), claim.clone(), self.proof.clone());
         if result.is_err() {
             tc.set_failed();
         }

@@ -127,7 +127,12 @@ impl StartFailure {
     pub const LONGEST_WAIT: Duration = Duration::from_secs(60);
 
     /// Counts a failed attempt. Whether it is to be logged.
-    pub fn note(failure: &mut Option<StartFailure>, error: String, now: std::time::Instant, wall: SystemTime) -> bool {
+    pub fn note(
+        failure: &mut Option<StartFailure>,
+        error: String,
+        now: std::time::Instant,
+        wall: SystemTime,
+    ) -> bool {
         match failure {
             None => {
                 *failure = Some(StartFailure {
@@ -332,7 +337,10 @@ impl Unrouted {
         if peers == 0 || overdue.is_empty() {
             return None;
         }
-        if self.logged.is_some_and(|last| now.duration_since(last) < UNROUTED_LOG_INTERVAL) {
+        if self
+            .logged
+            .is_some_and(|last| now.duration_since(last) < UNROUTED_LOG_INTERVAL)
+        {
             return None;
         }
         self.logged = Some(now);
@@ -383,14 +391,20 @@ impl Node {
             outbox: self.production.producer_outbox.clone(),
         });
         sockets
-            .set(self.chain.writer(), psibase::SocketRow::PRODUCER_MULTICAST, &socket)
+            .set(
+                self.chain.writer(),
+                psibase::SocketRow::PRODUCER_MULTICAST,
+                &socket,
+            )
             .map_err(|e| e.to_string())
     }
 
     /// C++ `blocknet::set_producer_id`.
     pub fn set_producer_id(&mut self, prod: AccountNumber) -> ForkResult<()> {
         if self.embedded_follower && prod != AccountNumber::default() {
-            return Err(psinode_native::fork_db::ForkError::Other(psinode_native::Error::msg(EMBEDDED_FOLLOWER)));
+            return Err(psinode_native::fork_db::ForkError::Other(
+                psinode_native::Error::msg(EMBEDDED_FOLLOWER),
+            ));
         }
         if self.self_ != prod {
             self.self_ = prod;
@@ -458,7 +472,10 @@ impl Node {
 
     /// C++ `sign_message`: the message with this node's signature over
     /// `[type] ‖ pssz(message)`, by the key of the message's `signer`.
-    pub(crate) fn sign_message<T: NeedsSignature>(&self, msg: &T) -> Result<SignedMessage<T>, psinode_native::Error> {
+    pub(crate) fn sign_message<T: NeedsSignature>(
+        &self,
+        msg: &T,
+    ) -> Result<SignedMessage<T>, psinode_native::Error> {
         if self.embedded_follower {
             return Err(psinode_native::Error::msg(EMBEDDED_FOLLOWER));
         }
@@ -497,8 +514,18 @@ impl Node {
         }
         let now = crate::clock::now();
         let peers = self.peers.len();
-        let names = |producers: &[AccountNumber]| producers.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ");
-        match self.production.unrouted.note(&routed, &unrouted, peers, now) {
+        let names = |producers: &[AccountNumber]| {
+            producers
+                .iter()
+                .map(|p| p.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        match self
+            .production
+            .unrouted
+            .note(&routed, &unrouted, peers, now)
+        {
             Some((overdue, messages)) => log::warn!(target: "consensus",
                 "A service's message for the producers did not go to {} of them: this node has had no route to {} for {} s or longer ({} such messages since this was last said)",
                 overdue.len(), names(&overdue), UNROUTED_WARN_AFTER.as_secs(), messages),
@@ -511,7 +538,11 @@ impl Node {
 
     /// C++ `multicast_producers(id, msg)`: the same, each held until the
     /// next hop has the block.
-    pub(crate) fn multicast_producers_after_block(&mut self, id: &Checksum256, msg: &Message) -> ForkResult<()> {
+    pub(crate) fn multicast_producers_after_block(
+        &mut self,
+        id: &Checksum256,
+        msg: &Message,
+    ) -> ForkResult<()> {
         let routes: Vec<(AccountNumber, PeerId)> = self
             .routing
             .selected_routes
@@ -531,7 +562,12 @@ impl Node {
 
     /// C++ `sendto(producer, id, msg)`. (Nothing in the C++ calls it either.)
     #[allow(dead_code)]
-    pub(crate) fn sendto_after_block(&mut self, producer: AccountNumber, id: &Checksum256, msg: &Message) -> ForkResult<()> {
+    pub(crate) fn sendto_after_block(
+        &mut self,
+        producer: AccountNumber,
+        id: &Checksum256,
+        msg: &Message,
+    ) -> ForkResult<()> {
         match self.routing.selected_routes.get(&producer).map(|s| s.peer) {
             Some(peer) => {
                 let envelope = Message::RoutingEnvelope(RoutingEnvelope {
@@ -589,7 +625,12 @@ impl Node {
                 return Ok(());
             }
             let now = crate::clock::now();
-            if StartFailure::note(&mut self.production.start_failure, e.to_string(), now, crate::clock::system_now()) {
+            if StartFailure::note(
+                &mut self.production.start_failure,
+                e.to_string(),
+                now,
+                crate::clock::system_now(),
+            ) {
                 let failure = self.production.start_failure.as_ref().expect("noted");
                 if failure.attempts == 1 {
                     log::error!(target: "consensus", "Failed to start a block: {e}. No block is made; the node tries again at each block time");
@@ -729,7 +770,10 @@ impl Node {
     /// block. `Ok`: the trace the HTTP endpoint answers with (its `error`
     /// says why the chain was not booted); `Err`: an exception of the C++
     /// (the endpoint answers 500 with the text).
-    pub fn push_boot(&mut self, transactions: Vec<SignedTransaction>) -> Result<TransactionTrace, String> {
+    pub fn push_boot(
+        &mut self,
+        transactions: Vec<SignedTransaction>,
+    ) -> Result<TransactionTrace, String> {
         let mut trace = empty_trace();
         if self.self_ == AccountNumber::default() {
             trace.error = Some("no producer name set".to_string().into());
@@ -767,7 +811,11 @@ impl Node {
                 // Proofs execute as of the state at the beginning of a block.
                 // That state is empty, so there are no proof services installed.
                 self.chain.abort_block();
-                trace.error = Some("Transactions in boot block may not have proofs".to_string().into());
+                trace.error = Some(
+                    "Transactions in boot block may not have proofs"
+                        .to_string()
+                        .into(),
+                );
                 trace.cause = Some(12);
                 return Ok(trace);
             }
@@ -903,7 +951,9 @@ impl Node {
                 }
                 match self.chain.push_transaction(trx) {
                     Ok(Some(deferred)) => {
-                        self.production.deferred_ids.insert(transaction_id(&deferred));
+                        self.production
+                            .deferred_ids
+                            .insert(transaction_id(&deferred));
                         self.production.deferred_transactions.push(deferred);
                     }
                     Ok(None) => {}
@@ -1033,7 +1083,9 @@ impl Node {
                 };
                 match self.sign_message(&msg) {
                     Ok(signed) => self.multicast_producer_message(&Message::WasmProducer(signed)),
-                    Err(e) => log::warn!(target: "consensus", "Failed to send to the producers: {e}"),
+                    Err(e) => {
+                        log::warn!(target: "consensus", "Failed to send to the producers: {e}")
+                    }
                 }
             }
         }
@@ -1058,7 +1110,11 @@ impl Node {
             sender: AccountNumber::default(),
             service: psibase::services::x_http::SERVICE,
             method: psibase::MethodNumber::default(),
-            rawData: psio::to_pssz(&(psibase::SocketRow::PRODUCER_MULTICAST, msg.data.clone(), 0u32)),
+            rawData: psio::to_pssz(&(
+                psibase::SocketRow::PRODUCER_MULTICAST,
+                msg.data.clone(),
+                0u32,
+            )),
         };
         // TODO (C++): This can run concurrently
         let usage_start = std::time::Instant::now();
@@ -1076,7 +1132,10 @@ impl Node {
             result
         })();
         if let Some(usage) = &usage {
-            usage.add_time(psinode_native::usage::UsageField::RequestNs, usage_start.elapsed());
+            usage.add_time(
+                psinode_native::usage::UsageField::RequestNs,
+                usage_start.elapsed(),
+            );
         }
         // The record carries the trace, if anything will read the record
         // (C++ `BOOST_LOG_SCOPED_LOGGER_TAG(bc.trxLogger, "Trace", ...)`).
@@ -1084,9 +1143,14 @@ impl Node {
             true => psinode_config::log::Level::Debug,
             false => psinode_config::log::Level::Warning,
         };
-        let _trace = trace.filter(|_| crate::logging::wants("transaction", severity)).map(|trace| {
-            psinode_config::log::scope::scoped("Trace", psinode_config::log::Value::Trace(std::sync::Arc::new(trace)))
-        });
+        let _trace = trace
+            .filter(|_| crate::logging::wants("transaction", severity))
+            .map(|trace| {
+                psinode_config::log::scope::scoped(
+                    "Trace",
+                    psinode_config::log::Value::Trace(std::sync::Arc::new(trace)),
+                )
+            });
         match result {
             Ok(()) => log::debug!(target: "transaction", "x-http::recv succeeded"),
             Err(e) => log::warn!(target: "transaction", "x-http::recv failed: {e}"),
@@ -1118,7 +1182,9 @@ impl Node {
             }
         };
         take(self.production.block_timer.map(|at| {
-            let wait = at.duration_since(crate::clock::system_now()).unwrap_or(Duration::ZERO);
+            let wait = at
+                .duration_since(crate::clock::system_now())
+                .unwrap_or(Duration::ZERO);
             crate::clock::now() + wait
         }));
         take(self.cft.election_timer.deadline());
@@ -1139,16 +1205,27 @@ impl Node {
     /// Runs every timer that is due.
     pub fn on_deadline(&mut self) -> ForkResult<()> {
         self.receive_idle_on_deadline();
-        if self.chain.untaken_retry_at().is_some_and(|at| at <= crate::clock::now()) {
+        if self
+            .chain
+            .untaken_retry_at()
+            .is_some_and(|at| at <= crate::clock::now())
+        {
             // (Whatever the call did, the time that has passed is not
             // asked for again: the next attempt is a wait away.)
             // (with blocks whose signatures are not settled: those first,
             // and what their headers ask for)
-            let result = if self.catch_up_unsettled.is_empty() { self.switch_fork() } else { self.execute_what_waits() };
+            let result = if self.catch_up_unsettled.is_empty() {
+                self.switch_fork()
+            } else {
+                self.execute_what_waits()
+            };
             self.chain.untaken_retry_done();
             result?;
         }
-        if self.catch_up_deadline().is_some_and(|at| at <= crate::clock::now()) {
+        if self
+            .catch_up_deadline()
+            .is_some_and(|at| at <= crate::clock::now())
+        {
             self.execute_what_waits()?;
         }
         if self
@@ -1233,7 +1310,11 @@ impl crate::node::Node {
     }
 
     pub fn embedded_follower_became_producer(&self) -> bool {
-        self.embedded_follower && matches!(self.state, ProducerState::Leader | ProducerState::Follower | ProducerState::Candidate)
+        self.embedded_follower
+            && matches!(
+                self.state,
+                ProducerState::Leader | ProducerState::Follower | ProducerState::Candidate
+            )
     }
 }
 
@@ -1273,7 +1354,10 @@ fn member_of<'a>(
 /// names the member that is missing or is not of its type; a member the
 /// request does not have is passed over); 404 for a request whose key
 /// this node does not hold.
-pub fn prove_key_answer(prover: &dyn psinode_prover::Prover, body: &[u8]) -> Result<Vec<u8>, (u16, String)> {
+pub fn prove_key_answer(
+    prover: &dyn psinode_prover::Prover,
+    body: &[u8],
+) -> Result<Vec<u8>, (u16, String)> {
     let bad = |e: String| (400u16, e);
     let text = std::str::from_utf8(body).map_err(|e| bad(format!("the body is not JSON: {e}")))?;
     let value: serde_json::Value =
@@ -1348,7 +1432,10 @@ pub fn prove_candidate_key(
 /// produces: `push_boot`, `GET` and `POST /native/admin/keys`, and
 /// `POST /native/admin/keys/prove`. (The PKCS #11
 /// endpoints stay those of a node without a module.)
-pub fn install_native_endpoints(http: &mut psinode_http::handle_request::HttpConfig, hooks: &HubHooks) {
+pub fn install_native_endpoints(
+    http: &mut psinode_http::handle_request::HttpConfig,
+    hooks: &HubHooks,
+) {
     if hooks.follower_only {
         // An embedded follower: reading the (empty) key list is all there is.
         let prover = hooks.prover.clone();
@@ -1375,7 +1462,10 @@ pub fn install_native_endpoints(http: &mut psinode_http::handle_request::HttpCon
         let (reply, answer) = std::sync::mpsc::channel();
         let unavailable = || Err("the node is not available".to_string());
         if events
-            .send(crate::http::HubEvent::PushBoot { transactions, reply })
+            .send(crate::http::HubEvent::PushBoot {
+                transactions,
+                reply,
+            })
             .is_err()
         {
             return unavailable();
@@ -1405,7 +1495,10 @@ pub fn install_native_endpoints(http: &mut psinode_http::handle_request::HttpCon
         let text = std::str::from_utf8(&json).map_err(|e| e.to_string())?;
         let key: NewKeyRequest = psio::from_ijson(text).map_err(|e| e.to_string())?;
         if psibase::verified_key_type(key.service).is_none() {
-            return Err(format!("Not implemented for native signing: {}", key.service));
+            return Err(format!(
+                "Not implemented for native signing: {}",
+                key.service
+            ));
         }
         if key.device.as_ref().is_some_and(|d| !d.is_empty()) {
             // (C++: `getPKCS11Slot(*key.device)`; this node loads no module.)
@@ -1476,7 +1569,10 @@ mod unrouted_tests {
         assert_eq!(unrouted.note(&[], &[b, c], 0, at(8_000)), None);
         assert_eq!(unrouted.note(&[], &[b, c], 0, at(16_000)), None);
         // With a peer, and both without a route for that long: a warning.
-        assert_eq!(unrouted.note(&[], &[b, c], 1, at(17_000)), Some((vec![b, c], 4)));
+        assert_eq!(
+            unrouted.note(&[], &[b, c], 1, at(17_000)),
+            Some((vec![b, c], 4))
+        );
     }
 
     /// Only the producers that have had no route for the period are named,
@@ -1489,10 +1585,16 @@ mod unrouted_tests {
         let mut unrouted = Unrouted::default();
         assert_eq!(unrouted.note(&[c], &[b], 2, at(0)), None);
         assert_eq!(unrouted.note(&[], &[b, c], 2, at(6_000)), None);
-        assert_eq!(unrouted.note(&[], &[b, c], 2, at(11_000)), Some((vec![b], 3)));
+        assert_eq!(
+            unrouted.note(&[], &[b, c], 2, at(11_000)),
+            Some((vec![b], 3))
+        );
         // No message for a long time: what is known of b and c is old.
         assert_eq!(unrouted.note(&[], &[b, c], 2, at(60_000)), None);
         assert_eq!(unrouted.note(&[], &[b, c], 2, at(69_000)), None);
-        assert_eq!(unrouted.note(&[], &[b, c], 2, at(70_000)), Some((vec![b, c], 3)));
+        assert_eq!(
+            unrouted.note(&[], &[b, c], 2, at(70_000)),
+            Some((vec![b, c], 3))
+        );
     }
 }

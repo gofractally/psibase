@@ -1,7 +1,6 @@
 #[psibase::service_tables]
 mod tables {
 
-
     #[table(name = "SubjectiveTable", index = 0, db = "Subjective")]
     #[derive(psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct SubjectiveRow {

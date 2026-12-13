@@ -90,7 +90,9 @@ pub fn valid_app(name: &str) -> bool {
         && bytes[0].is_ascii_lowercase()
         && bytes[bytes.len() - 1] != b'-'
         && !name.contains("--")
-        && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
         && !name.starts_with("x-")
 }
 
@@ -102,10 +104,37 @@ mod tests {
     /// (`a_module_is_started_only_under_an_accounts_name`): the same answers.
     #[test]
     fn a_name_an_app_can_have_is_what_the_broker_takes_for_one() {
-        for name in ["a/view", "tokens/view", "", "a/b", "Tokens", "tokens ", "-a", "a-", "1a", "a.b", "abcdefghijk", "abcdefghijklmnopqr", "a--b", "a+1", "x-events", "x-admin", "x-"] {
+        for name in [
+            "a/view",
+            "tokens/view",
+            "",
+            "a/b",
+            "Tokens",
+            "tokens ",
+            "-a",
+            "a-",
+            "1a",
+            "a.b",
+            "abcdefghijk",
+            "abcdefghijklmnopqr",
+            "a--b",
+            "a+1",
+            "x-events",
+            "x-admin",
+            "x-",
+        ] {
             assert!(!valid_app(name), "{name:?}");
         }
-        for name in ["a", "tokens", "auth-sig", "x", "xa-b", "abcdefghij", "common-api", "a-b-c"] {
+        for name in [
+            "a",
+            "tokens",
+            "auth-sig",
+            "x",
+            "xa-b",
+            "abcdefghij",
+            "common-api",
+            "a-b-c",
+        ] {
             assert!(valid_app(name), "{name:?}");
         }
     }

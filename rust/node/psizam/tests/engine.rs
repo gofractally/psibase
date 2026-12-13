@@ -172,7 +172,10 @@ fn the_host_function_table_is_the_admission_table() {
     let call = imports.iter().find(|i| i.name == "call").unwrap();
     assert_eq!(
         (call.params, call.results),
-        (&[0x7e, 0x7e, 0x7e, 0x7f, 0x7f, 0x7e, 0x7f, 0x7f][..], &[0x7e][..])
+        (
+            &[0x7e, 0x7e, 0x7e, 0x7f, 0x7f, 0x7e, 0x7f, 0x7f][..],
+            &[0x7e][..]
+        )
     );
     let file_read = imports.iter().find(|i| i.name == "fileRead").unwrap();
     assert_eq!(file_read.params, &[0x7f, 0x7f, 0x7e, 0x7f, 0x7f]);
@@ -714,7 +717,9 @@ fn a_host_error_arrives_with_its_type_through_nested_calls() {
     instance.init(1 << 20, 1).unwrap();
 
     // Directly: operation 4 aborts.
-    let error = instance.enter(EntryPoint::Called, &[4, 0, 0, 0, 0]).unwrap_err();
+    let error = instance
+        .enter(EntryPoint::Called, &[4, 0, 0, 0, 0])
+        .unwrap_err();
     let CallError::Host(host) = error else {
         panic!("not a host error: {error:?}");
     };
@@ -725,7 +730,9 @@ fn a_host_error_arrives_with_its_type_through_nested_calls() {
 
     // Through a nested call: operation 9 calls `call`, which re-enters with
     // operation 4. Wasm, host, wasm, host; the same error comes out.
-    let error = instance.enter(EntryPoint::Called, &[9, 1, 0, 0, 0]).unwrap_err();
+    let error = instance
+        .enter(EntryPoint::Called, &[9, 1, 0, 0, 0])
+        .unwrap_err();
     let CallError::Host(host) = error else {
         panic!("not a host error: {error:?}");
     };
@@ -737,7 +744,9 @@ fn a_host_error_arrives_with_its_type_through_nested_calls() {
     assert!(instance.host().deepest_in_wasm_call);
 
     // Another type, from a function that only fails.
-    let error = instance.enter(EntryPoint::Called, &[1, 0, 0, 0, 0]).unwrap_err();
+    let error = instance
+        .enter(EntryPoint::Called, &[1, 0, 0, 0, 0])
+        .unwrap_err();
     let CallError::Host(host) = error else {
         panic!("not a host error: {error:?}");
     };
@@ -745,7 +754,9 @@ fn a_host_error_arrives_with_its_type_through_nested_calls() {
 
     // A trap below a host function is still a trap at the top: operation 19
     // is `unreachable`; nothing wraps it.
-    let error = instance.enter(EntryPoint::Called, &[19, 0, 0, 0, 0]).unwrap_err();
+    let error = instance
+        .enter(EntryPoint::Called, &[19, 0, 0, 0, 0])
+        .unwrap_err();
     assert_eq!(error.trap_kind(), Some(TrapKind::Unreachable));
     assert!(!psizam::engine::in_wasm_call());
 }
@@ -835,7 +846,10 @@ fn compiling_can_be_cancelled_and_the_costs_must_fit() {
 #[ignore]
 fn measure_a_new_instance_from_the_pool() {
     const ROUNDS: u32 = 5000;
-    for (name, pages, touched) in [("a few bytes touched", 1u32, 64u32), ("1 MiB touched", 17, 1 << 20)] {
+    for (name, pages, touched) in [
+        ("a few bytes touched", 1u32, 64u32),
+        ("1 MiB touched", 17, 1 << 20),
+    ] {
         let wasm = wat::parse_str(format!(
             r#"
 (module
@@ -852,9 +866,15 @@ fn measure_a_new_instance_from_the_pool() {
         ))
         .unwrap();
         let costs = costs(&wasm);
-        let runtime =
-            Runtime::<()>::new(EngineOptions::pooled(FloatProfile::Performance, false, 4), &[]).unwrap();
-        let module = runtime.engine().compile_metered(&wasm, &costs, None).unwrap();
+        let runtime = Runtime::<()>::new(
+            EngineOptions::pooled(FloatProfile::Performance, false, 4),
+            &[],
+        )
+        .unwrap();
+        let module = runtime
+            .engine()
+            .compile_metered(&wasm, &costs, None)
+            .unwrap();
         let cycle = |touch: bool| {
             let began = Instant::now();
             for _ in 0..ROUNDS {

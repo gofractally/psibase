@@ -137,12 +137,24 @@ pub mod service {
         // `next_back` takes the last one, so this reads ONE row however long
         // the list is. Never read a whole table to count it: the time an
         // action takes must not grow with the data.
-        let last = table.get_index_pk().range((owner, 0)..=(owner, u32::MAX)).next_back();
+        let last = table
+            .get_index_pk()
+            .range((owner, 0)..=(owner, u32::MAX))
+            .next_back();
         let id = last.map_or(1, |item| item.id + 1);
 
-        table.put(&Item { owner, id, text, done: false }).unwrap();
+        table
+            .put(&Item {
+                owner,
+                id,
+                text,
+                done: false,
+            })
+            .unwrap();
 
-        Wrapper::emit().history().added(Audience::of(&[owner]), owner, id);
+        Wrapper::emit()
+            .history()
+            .added(Audience::of(&[owner]), owner, id);
         id
     }
 
@@ -156,7 +168,9 @@ pub mod service {
         item.done = true;
         table.put(&item).unwrap();
 
-        Wrapper::emit().history().finished(Audience::of(&[item.owner]), item.owner, id);
+        Wrapper::emit()
+            .history()
+            .finished(Audience::of(&[item.owner]), item.owner, id);
     }
 
     /// Removes one of the sender's items.
@@ -172,7 +186,9 @@ pub mod service {
         let item = my_item(&table, id);
         table.erase(&(item.owner, id));
 
-        Wrapper::emit().history().removed(Audience::of(&[item.owner]), item.owner, id);
+        Wrapper::emit()
+            .history()
+            .removed(Audience::of(&[item.owner]), item.owner, id);
     }
 
     // EVENTS. An event is a note that something happened. It is not state:

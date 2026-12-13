@@ -27,7 +27,12 @@ struct Host {
 impl Host {
     fn start() -> Host {
         broker::reset();
-        let mut host = Host { store: Store::default(), has_profile: false, submitted: Vec::new(), next: 10 };
+        let mut host = Host {
+            store: Store::default(),
+            has_profile: false,
+            submitted: Vec::new(),
+            next: 10,
+        };
         broker::login(plugin, "alice", "profiles", "c0ffee");
         host.serve(None);
         host
@@ -58,13 +63,29 @@ impl Host {
                         psio::to_pssz(&self.store.apply(&a.writes))
                     }
                     "read" => {
-                        let answer = if self.has_profile { r#"{"data":{"profile":{"displayName":"Alice","bio":""},"avatar":""}}"# } else { r#"{"data":{"profile":null,"avatar":""}}"# };
-                        psio::to_pssz(&Stamped { body: answer.as_bytes().to_vec(), block: Some(Stamp { number: 40, id: "ab".repeat(32) }) })
+                        let answer = if self.has_profile {
+                            r#"{"data":{"profile":{"displayName":"Alice","bio":""},"avatar":""}}"#
+                        } else {
+                            r#"{"data":{"profile":null,"avatar":""}}"#
+                        };
+                        psio::to_pssz(&Stamped {
+                            body: answer.as_bytes().to_vec(),
+                            block: Some(Stamp {
+                                number: 40,
+                                id: "ab".repeat(32),
+                            }),
+                        })
                     }
                     "submit" => {
                         let a: args::submit = psio::from_pssz(&envelope.body).unwrap();
                         self.submitted.push(a.actions);
-                        psio::to_pssz(&Applied { id: "cd".repeat(32), block: Some(Stamp { number: 41, id: "ef".repeat(32) }) })
+                        psio::to_pssz(&Applied {
+                            id: "cd".repeat(32),
+                            block: Some(Stamp {
+                                number: 41,
+                                id: "ef".repeat(32),
+                            }),
+                        })
                     }
                     other => panic!("the plugin asked the host for {other}"),
                 };
@@ -78,13 +99,24 @@ impl Host {
     fn view(&mut self, method: &str, body: Vec<u8>) -> Envelope {
         self.next += 1;
         let request = self.next;
-        let envelope = Envelope { instance: rt::instance(), request, from: VIEW.to_string(), origin: Some("profiles".to_string()), method: method.to_string(), body, ..Envelope::default() };
+        let envelope = Envelope {
+            instance: rt::instance(),
+            request,
+            from: VIEW.to_string(),
+            origin: Some("profiles".to_string()),
+            method: method.to_string(),
+            body,
+            ..Envelope::default()
+        };
         rt::deliver(envelope, plugin);
         self.serve(Some(request)).expect("an answer")
     }
 
     fn set_picture(&mut self, image: &str, content_type: &str) -> Envelope {
-        self.view("set_picture", psio::to_pssz(&(image.to_string(), content_type.to_string())))
+        self.view(
+            "set_picture",
+            psio::to_pssz(&(image.to_string(), content_type.to_string())),
+        )
     }
 
     fn mine(&mut self) -> Profile {
@@ -106,17 +138,28 @@ fn a_picture_is_one_transaction_of_upload_avatar_with_its_bytes() {
     assert_eq!(host.submitted[0].len(), 1);
     assert_eq!(host.submitted[0][0].method, "uploadAvatar");
     // (PNG is 0 in the service's list of picture kinds.)
-    assert_eq!(host.submitted[0][0].data, psio::to_pssz(&(b"hello".to_vec(), 0u8)));
+    assert_eq!(
+        host.submitted[0][0].data,
+        psio::to_pssz(&(b"hello".to_vec(), 0u8))
+    );
     // Unpadded base64, and a JPEG (1).
     let reply = host.set_picture("aGVsbG8", "image/jpeg");
     assert_eq!(reply.method, OK);
-    assert_eq!(host.submitted[1][0].data, psio::to_pssz(&(b"hello".to_vec(), 1u8)));
+    assert_eq!(
+        host.submitted[1][0].data,
+        psio::to_pssz(&(b"hello".to_vec(), 1u8))
+    );
 }
 
 #[test]
 fn what_is_not_a_picture_or_is_too_large_is_refused_and_nothing_is_sent() {
     let mut host = Host::start();
-    for (image, content_type) in [("aGVsbG8=", "text/html"), ("aGVsbG8=", "image/svg+xml"), ("not base64!", "image/png"), ("", "image/png")] {
+    for (image, content_type) in [
+        ("aGVsbG8=", "text/html"),
+        ("aGVsbG8=", "image/svg+xml"),
+        ("not base64!", "image/png"),
+        ("", "image/png"),
+    ] {
         let reply = host.set_picture(image, content_type);
         assert_eq!(reply.method, ERROR, "{image:?} as {content_type}");
     }

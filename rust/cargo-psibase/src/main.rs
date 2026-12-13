@@ -58,7 +58,9 @@ fn rustc_minor_version() -> Option<u32> {
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let output = std::process::Command::new(rustc).arg("-vV").output().ok()?;
     let text = String::from_utf8(output.stdout).ok()?;
-    let release = text.lines().find_map(|line| line.strip_prefix("release: "))?;
+    let release = text
+        .lines()
+        .find_map(|line| line.strip_prefix("release: "))?;
     let mut parts = release.split('.');
     if parts.next()? != "1" {
         return None;
@@ -255,9 +257,12 @@ fn lock_checksums(lock: &str) -> HashMap<(String, String, String), String> {
         .flatten()
     {
         let field = |name: &str| package.get(name).and_then(|value| value.as_str());
-        if let (Some(name), Some(version), Some(source), Some(checksum)) =
-            (field("name"), field("version"), field("source"), field("checksum"))
-        {
+        if let (Some(name), Some(version), Some(source), Some(checksum)) = (
+            field("name"),
+            field("version"),
+            field("source"),
+            field("checksum"),
+        ) {
             checksums.insert(
                 (name.to_string(), version.to_string(), source.to_string()),
                 checksum.to_string(),
@@ -314,14 +319,21 @@ fn note_build_script(script: &cargo_metadata::BuildScript) {
 /// What `settle_notices` does with the notices, by whether the strict
 /// variable is set: said as warnings and the run goes on, or said as
 /// errors and the run is to fail.
-fn notices_outcome(notices: &std::collections::BTreeSet<String>, strict: bool) -> Result<(), String> {
+fn notices_outcome(
+    notices: &std::collections::BTreeSet<String>,
+    strict: bool,
+) -> Result<(), String> {
     if strict && !notices.is_empty() {
         return Err(format!(
             "{} is set and the build uses {} that cargo-psibase could not make reproducible \
              (above). A crate cargo found up to date counts as one that was compiled: remove \
              the cause and build it again",
             rustc_wrapper::STRICT,
-            if notices.len() == 1 { "a crate" } else { "crates" },
+            if notices.len() == 1 {
+                "a crate"
+            } else {
+                "crates"
+            },
         ));
     }
     Ok(())
@@ -376,8 +388,15 @@ const SERVICE_POLYFILL: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/service_wasi_polyfill.wasm"));
 
 // (the exports of doc/consensus/host-api.json)
-const SERVICE_EXPORTS: &[&str] =
-    &["psibase_alloc", "start", "called", "serve", "processTransaction", "recv", "close"];
+const SERVICE_EXPORTS: &[&str] = &[
+    "psibase_alloc",
+    "start",
+    "called",
+    "serve",
+    "processTransaction",
+    "recv",
+    "close",
+];
 const TESTER_EXPORTS: &[&str] = &["_start"];
 
 /// Build, test, and deploy psibase services
@@ -1093,7 +1112,12 @@ async fn build_service_impl(
         // inherit a shared CARGO_TARGET_DIR: parallel services could overwrite
         // another wrapper after normalization and before schema execution.
         .arg("--target-dir")
-        .arg(manifest.parent().expect("wrapper manifest directory").join("target"))
+        .arg(
+            manifest
+                .parent()
+                .expect("wrapper manifest directory")
+                .join("target"),
+        )
         .arg("--message-format=json-diagnostic-rendered-ansi")
         .arg("--color=always")
         .arg(target)
@@ -1113,8 +1137,7 @@ async fn build_service_impl(
     let stdout = tokio::io::BufReader::new(command.stdout.take().unwrap()).lines();
     let stderr = tokio::io::BufReader::new(command.stderr.take().unwrap()).lines();
     let status = command.wait();
-    let (status, files, said) =
-        tokio::join!(status, get_wasm_files(stdout), collect_lines(stderr));
+    let (status, files, said) = tokio::join!(status, get_wasm_files(stdout), collect_lines(stderr));
 
     let status = status?;
     if !status.success() {
@@ -1261,10 +1284,15 @@ fn service_made_from_path(service: &Path) -> PathBuf {
 
 fn file_sha256(path: &Path) -> Result<String, Error> {
     use sha2::Digest;
-    let mut file = File::open(path).with_context(|| format!("Failed to read {}", path.display()))?;
+    let mut file =
+        File::open(path).with_context(|| format!("Failed to read {}", path.display()))?;
     let mut hasher = sha2::Sha256::new();
     std::io::copy(&mut file, &mut hasher)?;
-    Ok(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
 
 #[derive(Clone)]
@@ -1704,7 +1732,10 @@ async fn main2(jclient: jobserver::FromEnv) -> Result<(), Error> {
             .as_deref()
             .unwrap_or(metadata.target_directory.as_std_path()),
     );
-    NOTICES.lock().unwrap().extend(inputs.notices.iter().cloned());
+    NOTICES
+        .lock()
+        .unwrap()
+        .extend(inputs.notices.iter().cloned());
     let _ = PACKAGE_TABLE_INPUTS.set(inputs);
 
     match &args.command {
@@ -1792,7 +1823,10 @@ mod tests {
             polyfill_build::build_polyfill(&cargo, &source, &work, &out).unwrap();
             built.push(read(&out).unwrap());
         }
-        assert!(built[0] == built[1], "the polyfill differs between two directories");
+        assert!(
+            built[0] == built[1],
+            "the polyfill differs between two directories"
+        );
         assert!(
             built[0] == SERVICE_POLYFILL,
             "the polyfill built here ({} bytes) is not the one embedded when cargo-psibase was \
@@ -1870,7 +1904,10 @@ rustflags = ["-C", "target-cpu=bleeding-edge"]
         let target = top.path().join("no/such/target");
         let inputs = package_table_inputs(&metadata, &target);
         assert!(inputs.packages.len() > 1);
-        assert!(!top.path().join("no").exists(), "noting the packages wrote something");
+        assert!(
+            !top.path().join("no").exists(),
+            "noting the packages wrote something"
+        );
 
         // A build asks: the table is written, with this package in it.
         let table = inputs.write().unwrap();
@@ -1878,7 +1915,10 @@ rustflags = ["-C", "target-cpu=bleeding-edge"]
         let text = fs::read_to_string(&table).unwrap();
         assert!(text.contains(&format!(
             "\t{}\n",
-            Path::new(env!("CARGO_MANIFEST_DIR")).canonicalize().unwrap().display()
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .canonicalize()
+                .unwrap()
+                .display()
         )));
 
         // Where it cannot be written the build that asked is told why.
@@ -1886,7 +1926,10 @@ rustflags = ["-C", "target-cpu=bleeding-edge"]
         fs::write(&blocked, "").unwrap();
         let inputs = package_table_inputs(&metadata, &blocked.join("target"));
         let error = format!("{:?}", inputs.write().unwrap_err());
-        assert!(error.contains("table of packages") && error.contains("a-file"), "{error}");
+        assert!(
+            error.contains("table of packages") && error.contains("a-file"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1943,7 +1986,11 @@ checksum = "abcdef01"
         // commit), of a source elsewhere, or of a path package.
         assert!(notice(Some("registry+file:///home/alice/mirror"), Some("9c8d")).is_none());
         assert!(notice(Some("git+file:///home/alice/dep#0123"), None).is_none());
-        assert!(notice(Some("registry+https://github.com/rust-lang/crates.io-index"), None).is_none());
+        assert!(notice(
+            Some("registry+https://github.com/rust-lang/crates.io-index"),
+            None
+        )
+        .is_none());
         assert!(notice(None, None).is_none());
     }
 
@@ -1967,7 +2014,10 @@ checksum = "abcdef01"
     #[test]
     fn a_wrong_number_of_modules_is_an_error_not_a_panic() {
         let one = [PathBuf::from("/t/service.wasm")];
-        assert_eq!(the_one_module(&one, "the service").unwrap(), Path::new("/t/service.wasm"));
+        assert_eq!(
+            the_one_module(&one, "the service").unwrap(),
+            Path::new("/t/service.wasm")
+        );
         let none = the_one_module(&[], "the service").unwrap_err().to_string();
         assert!(none.contains("0 modules for the service"), "{none}");
         let two = [PathBuf::from("/t/a.wasm"), PathBuf::from("/t/b.wasm")];

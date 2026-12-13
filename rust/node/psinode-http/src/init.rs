@@ -63,7 +63,9 @@ impl Socket for TempSocket {
             self.okay.set(true);
             Ok(())
         } else if reply.contentType.starts_with("text/") {
-            Err(Error::msg(String::from_utf8_lossy(&reply.body).into_owned()))
+            Err(Error::msg(
+                String::from_utf8_lossy(&reply.body).into_owned(),
+            ))
         } else {
             Err(Error::msg(format!(
                 "{}::serve returned {}",
@@ -107,7 +109,9 @@ fn guess_mime_type(filename: &str) -> Result<&'static str> {
             return Ok(mime);
         }
     }
-    Err(Error::msg(format!("Cannot determine Mime-Type for {filename}")))
+    Err(Error::msg(format!(
+        "Cannot determine Mime-Type for {filename}"
+    )))
 }
 
 /// One entry of the package index (`index.json`), as far as it is used.
@@ -140,7 +144,8 @@ fn account_with_separator(name: &str) -> Result<AccountNumber> {
 
 impl Package {
     fn read(path: &Path) -> Result<Package> {
-        let bytes = std::fs::read(path).map_err(|e| Error::msg(format!("{}: {e}", path.display())))?;
+        let bytes =
+            std::fs::read(path).map_err(|e| Error::msg(format!("{}: {e}", path.display())))?;
         let sha256 = psibase::sha256(&bytes);
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).map_err(text)?;
         let mut meta = None;
@@ -180,8 +185,8 @@ impl Package {
         let Some(meta) = meta else {
             return Err(Error::msg("Service does not contain meta.json"));
         };
-        let meta: psibase::Meta = psio::from_ijson(read(meta)?)
-            .map_err(|e| Error::msg(format!("meta.json: {e}")))?;
+        let meta: psibase::Meta =
+            psio::from_ijson(read(meta)?).map_err(|e| Error::msg(format!("meta.json: {e}")))?;
         let mut services = Vec::new();
         for (account, index) in service_files {
             if !meta.accounts.contains(&account) {
@@ -342,7 +347,9 @@ fn load_local_packages(
 ) -> Result<()> {
     let bc = &tc.block_context;
     let writer = bc.writer.clone().expect("a write context");
-    let x_packages = "x-packages".parse::<AccountNumber>().expect("a valid account name");
+    let x_packages = "x-packages"
+        .parse::<AccountNumber>()
+        .expect("a valid account name");
     let mut requests: Vec<HttpRequest> = Vec::new();
     let mut servers: Vec<HttpRequest> = Vec::new();
 
@@ -362,7 +369,8 @@ fn load_local_packages(
             // of a node-local service may import the host functions of
             // local services.
             tc.admit_code(&code_hash, code, 0, true)?;
-            bc.db.kv_put(DbId::NativeSubjective, &code_row.key(), &code_row)?;
+            bc.db
+                .kv_put(DbId::NativeSubjective, &code_row.key(), &code_row)?;
             let code_by_hash = CodeByHashRow {
                 codeHash: code_hash,
                 vmType: 0,
@@ -491,7 +499,11 @@ fn load_local_packages(
 
 /// C++ `initialize_database`: installs the packages of `template` if the
 /// database has no node-local service.
-pub fn initialize_database(node: &Rc<Node>, packages_dir: &Path, template: &str) -> std::result::Result<(), String> {
+pub fn initialize_database(
+    node: &Rc<Node>,
+    packages_dir: &Path,
+    template: &str,
+) -> std::result::Result<(), String> {
     let system = &node.system;
     let result = (|| -> Result<()> {
         let bc = BlockContext::new(
@@ -514,7 +526,9 @@ pub fn initialize_database(node: &Rc<Node>, packages_dir: &Path, template: &str)
         // modules of the node-local services.
         let key = psio::to_key(&psibase::code_prefix());
         let installed = |db: &psinode_native::db::Database| -> Result<bool> {
-            Ok(db.kv_greater_equal_raw(DbId::NativeSubjective, &key, key.len())?.is_some())
+            Ok(db
+                .kv_greater_equal_raw(DbId::NativeSubjective, &key, key.len())?
+                .is_some())
         };
         let packages = if installed(&bc.db)? {
             None

@@ -23,7 +23,9 @@ const LOGGER: &str = "[logger.stderr]\ntype   = console\nfilter = Severity >= in
 const ENROL_PASSWORD: &str = "rust-node-test-enrol-password";
 
 fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../psinode-http/tests/data/tls").join(name)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../psinode-http/tests/data/tls")
+        .join(name)
 }
 
 /// An installation in a new directory: the binary in `bin`, the packages
@@ -41,7 +43,10 @@ fn install(name: &str) -> Option<(tempfile::TempDir, PathBuf)> {
         eprintln!("SKIPPED: {what}");
         return None;
     };
-    let dir = tempfile::Builder::new().prefix("psinode-rs-tls-t").tempdir_in("/tmp").unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("psinode-rs-tls-t")
+        .tempdir_in("/tmp")
+        .unwrap();
     let prefix = dir.path().join("prefix");
     std::fs::create_dir_all(prefix.join("bin")).unwrap();
     std::fs::create_dir_all(prefix.join("share/psibase")).unwrap();
@@ -81,7 +86,10 @@ fn finish(mut child: Child, limit: Duration) -> (Option<i32>, String) {
         std::thread::sleep(Duration::from_millis(10));
     }
     let out = child.wait_with_output().unwrap();
-    (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
 }
 
 /// A key file that is not there, a key that is not the certificate's, and
@@ -97,32 +105,60 @@ fn a_node_that_cannot_use_its_tls_files_does_not_start() {
     let other = fixture("other-key.pem");
     let cases: [(&[&str], &str); 4] = [
         (
-            &["-l", "https://127.0.0.1:0", "--tls-cert", cert, "--tls-key", "nosuch.pem"],
+            &[
+                "-l",
+                "https://127.0.0.1:0",
+                "--tls-cert",
+                cert,
+                "--tls-key",
+                "nosuch.pem",
+            ],
             "[error]: use_private_key_file: ",
         ),
         // (C++: `tls-key` not set is the file "")
-        (&["-l", "https://127.0.0.1:0", "--tls-cert", cert], "[error]: use_private_key_file: "),
         (
-            &["-l", "https://127.0.0.1:0", "--tls-cert", cert, "--tls-key", other.to_str().unwrap()],
+            &["-l", "https://127.0.0.1:0", "--tls-cert", cert],
+            "[error]: use_private_key_file: ",
+        ),
+        (
+            &[
+                "-l",
+                "https://127.0.0.1:0",
+                "--tls-cert",
+                cert,
+                "--tls-key",
+                other.to_str().unwrap(),
+            ],
             "[error]: use_private_key_file: ",
         ),
         // As the C++: the files are loaded whether or not anything
         // listens with them.
-        (&["--tls-cert", "nosuch.pem", "--tls-key", "nosuch.pem"], "[error]: use_certificate_chain_file: "),
+        (
+            &["--tls-cert", "nosuch.pem", "--tls-key", "nosuch.pem"],
+            "[error]: use_certificate_chain_file: ",
+        ),
     ];
     for (args, expected) in cases {
         let (code, log) = finish(node(dir.path(), &binary, args), Duration::from_secs(120));
         assert_eq!(code, Some(1), "{args:?}\n{log}");
         assert!(log.contains(expected), "{args:?}\n{log}");
         assert!(!log.contains("Listening on"), "{args:?}\n{log}");
-        assert!(!log.contains("not implemented in psinode-rs yet: tls"), "{args:?}\n{log}");
+        assert!(
+            !log.contains("not implemented in psinode-rs yet: tls"),
+            "{args:?}\n{log}"
+        );
     }
     // Here the C++ node listens and fails every handshake; this one says
     // what is missing.
-    let (code, log) = finish(node(dir.path(), &binary, &["-l", "https://127.0.0.1:0"]), Duration::from_secs(120));
+    let (code, log) = finish(
+        node(dir.path(), &binary, &["-l", "https://127.0.0.1:0"]),
+        Duration::from_secs(120),
+    );
     assert_eq!(code, Some(1), "{log}");
     assert!(
-        log.contains("[error]: listen = https://127.0.0.1:0 needs a certificate: set tls-cert and tls-key"),
+        log.contains(
+            "[error]: listen = https://127.0.0.1:0 needs a certificate: set tls-cert and tls-key"
+        ),
         "{log}"
     );
 }
@@ -162,7 +198,10 @@ fn a_node_serves_over_tls() {
         log
     });
     let stop = |child: &mut Child| {
-        let _ = Command::new("kill").arg("-TERM").arg(child.id().to_string()).status();
+        let _ = Command::new("kill")
+            .arg("-TERM")
+            .arg(child.id().to_string())
+            .status();
         let started = Instant::now();
         loop {
             if let Some(status) = child.try_wait().unwrap() {
@@ -187,15 +226,18 @@ fn a_node_serves_over_tls() {
     for cert in CertificateDer::pem_file_iter(fixture("ca.pem")).unwrap() {
         roots.add(cert.unwrap()).unwrap();
     }
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
     let name = ServerName::try_from("x-admin.psibase.localhost").unwrap();
     let conn = rustls::ClientConnection::new(Arc::new(config), name).unwrap();
     let sock = std::net::TcpStream::connect(&addr).unwrap();
-    sock.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    sock.set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
     let mut stream = rustls::StreamOwned::new(conn, sock);
     let answer = stream
         .write_all(b"GET /native/admin/status HTTP/1.1\r\nHost: x-admin.psibase.localhost\r\nConnection: close\r\n\r\n")
@@ -213,10 +255,17 @@ fn a_node_serves_over_tls() {
     // (401, its answer); an older one does (200). Either was served by the
     // node's services over TLS.
     assert!(
-        answer.starts_with("HTTP/1.1 200 OK\r\n") || answer.starts_with("HTTP/1.1 401 Unauthorized\r\n"),
+        answer.starts_with("HTTP/1.1 200 OK\r\n")
+            || answer.starts_with("HTTP/1.1 401 Unauthorized\r\n"),
         "{answer}\n{log}"
     );
     assert_eq!(code, Some(0), "{log}");
-    assert!(!log.contains("not implemented in psinode-rs yet: tls"), "{log}");
-    assert!(!log.contains("not implemented in psinode-rs yet: listen"), "{log}");
+    assert!(
+        !log.contains("not implemented in psinode-rs yet: tls"),
+        "{log}"
+    );
+    assert!(
+        !log.contains("not implemented in psinode-rs yet: listen"),
+        "{log}"
+    );
 }

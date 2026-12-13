@@ -8,8 +8,8 @@
 #![allow(non_snake_case)]
 
 use psibase::{
-    block_id, AccountNumber, BlockHeader, BlockNum, Checksum256, Claim, SignedBlock,
-    StateChecksum, StateSignature, TermNum,
+    block_id, AccountNumber, BlockHeader, BlockNum, Checksum256, Claim, SignedBlock, StateChecksum,
+    StateSignature, TermNum,
 };
 use psio::pssz::Nested;
 
@@ -175,7 +175,10 @@ pub fn signature_preimage<T: NetMessage>(msg: &T) -> Vec<u8> {
 pub struct ProducerMessage {
     pub producer: ProducerId,
 }
-net_message!(ProducerMessage, 2, |self| format!("producer: {}", self.producer));
+net_message!(ProducerMessage, 2, |self| format!(
+    "producer: {}",
+    self.producer
+));
 
 // ---------------------------------------------------------------------------
 // shortest_path_routing.hpp
@@ -321,7 +324,10 @@ pub struct BlockMessage {
     /// re-encoding of the transactions.
     pub block: Nested<SignedBlock>,
 }
-net_message!(BlockMessage, 34, |self| block_to_string("block", &self.block));
+net_message!(BlockMessage, 34, |self| block_to_string(
+    "block",
+    &self.block
+));
 
 /// A signed block with its sections as parts, each as it is or deflated
 /// (doc/consensus/block-sections.md, section 12). Sent in place of
@@ -336,16 +342,24 @@ pub struct BlockPartsMessage {
     /// `SignedBlock::auxConsensusData`
     pub auxConsensusData: Option<Vec<u8>>,
 }
-net_message!(BlockPartsMessage, 47, |self| match psibase::stored_header(&self.block) {
-    Ok(header) => format!(
-        "block parts: num={} id={} bytes={}{}",
-        header.blockNum,
-        checksum_to_string(&psibase::block_id(&header)),
-        self.block.len(),
-        if self.auxConsensusData.is_some() { " auxConsensusData" } else { "" }
-    ),
-    Err(e) => format!("block parts: undecodable: {}", e),
-});
+net_message!(
+    BlockPartsMessage,
+    47,
+    |self| match psibase::stored_header(&self.block) {
+        Ok(header) => format!(
+            "block parts: num={} id={} bytes={}{}",
+            header.blockNum,
+            checksum_to_string(&psibase::block_id(&header)),
+            self.block.len(),
+            if self.auxConsensusData.is_some() {
+                " auxConsensusData"
+            } else {
+                ""
+            }
+        ),
+        Err(e) => format!("block parts: undecodable: {}", e),
+    }
+);
 
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
 pub struct StateChecksumMessage {

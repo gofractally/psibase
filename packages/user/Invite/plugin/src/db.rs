@@ -5,7 +5,6 @@ use psibase_plugin::host::store::*;
 use crate::bindings::base64::plugin as base64;
 use crate::types::CurrentDetailsResponse;
 
-
 pub struct InviteTokensTable {}
 impl InviteTokensTable {
     // The details of imported invite tokens

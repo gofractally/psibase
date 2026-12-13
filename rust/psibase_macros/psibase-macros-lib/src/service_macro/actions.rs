@@ -174,7 +174,12 @@ fn is_psio_annotation(attr: &syn::Attribute) -> bool {
 /// and result. The annotations are taken off the action itself: they
 /// belong to the interface.
 pub fn psio_interface_fn(f: &mut ItemFn) -> proc_macro2::TokenStream {
-    let annotations: Vec<_> = f.attrs.iter().filter(|attr| is_psio_annotation(attr)).cloned().collect();
+    let annotations: Vec<_> = f
+        .attrs
+        .iter()
+        .filter(|attr| is_psio_annotation(attr))
+        .cloned()
+        .collect();
     f.attrs.retain(|attr| !is_psio_annotation(attr));
     let name = &f.sig.ident;
     let docs = f

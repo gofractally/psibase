@@ -112,7 +112,11 @@ impl Bucket {
             let of_last = read(&self.last, field.offset, field.size);
             let values: [u64; 3] = match field.rule {
                 Rule::Time => [start; 3],
-                Rule::Stat => [self.min[i], self.max[i], (self.sum[i] / self.count as u128) as u64],
+                Rule::Stat => [
+                    self.min[i],
+                    self.max[i],
+                    (self.sum[i] / self.count as u128) as u64,
+                ],
                 Rule::FirstLast => [of_first, of_last, of_last],
                 Rule::Flags => [self.and & 0xffff, self.or, self.or],
                 Rule::Last => [of_last; 3],
@@ -256,12 +260,19 @@ mod tests {
     fn bucket_of(answer: &[u8], i: usize) -> (u32, Record, Record, Record) {
         let at = RANGE_HEADER_SIZE + i * BUCKET_SIZE;
         let record = |n: usize| {
-            let bytes: [u8; RECORD_SIZE] =
-                answer[at + 8 + n * RECORD_SIZE..at + 8 + (n + 1) * RECORD_SIZE].try_into().unwrap();
+            let bytes: [u8; RECORD_SIZE] = answer
+                [at + 8 + n * RECORD_SIZE..at + 8 + (n + 1) * RECORD_SIZE]
+                .try_into()
+                .unwrap();
             Record::decode(&bytes)
         };
         assert_eq!(answer[at + 4..at + 8], [0; 4]);
-        (u32::from_le_bytes(answer[at..at + 4].try_into().unwrap()), record(0), record(1), record(2))
+        (
+            u32::from_le_bytes(answer[at..at + 4].try_into().unwrap()),
+            record(0),
+            record(1),
+            record(2),
+        )
     }
     fn from_list(list: &[Record], plan: &RangePlan) -> Vec<u8> {
         reduce::<()>(plan, |first, last, each| {
@@ -280,21 +291,67 @@ mod tests {
         assert_eq!(plan(1, 10, 0, 100), Err("points must be 1 to 2000"));
         assert_eq!(plan(1, 10, 2001, 100), Err("points must be 1 to 2000"));
         // one bucket
-        assert_eq!(plan(100, 160, 1, 1000), Ok(RangePlan { start: 100, length: 60, buckets: 1 }));
+        assert_eq!(
+            plan(100, 160, 1, 1000),
+            Ok(RangePlan {
+                start: 100,
+                length: 60,
+                buckets: 1
+            })
+        );
         // more points than seconds: one second each
-        assert_eq!(plan(100, 110, 2000, 1000), Ok(RangePlan { start: 100, length: 1, buckets: 10 }));
+        assert_eq!(
+            plan(100, 110, 2000, 1000),
+            Ok(RangePlan {
+                start: 100,
+                length: 1,
+                buckets: 10
+            })
+        );
         // ceil(100 / 7) = 15, ceil(100 / 15) = 7; the last bucket reaches 5 seconds past `to`
-        assert_eq!(plan(0, 100, 7, 1000), Ok(RangePlan { start: 0, length: 15, buckets: 7 }));
+        assert_eq!(
+            plan(0, 100, 7, 1000),
+            Ok(RangePlan {
+                start: 0,
+                length: 15,
+                buckets: 7
+            })
+        );
         // ceil(10 / 4) = 3, ceil(10 / 3) = 4
-        assert_eq!(plan(0, 10, 4, 1000), Ok(RangePlan { start: 0, length: 3, buckets: 4 }));
+        assert_eq!(
+            plan(0, 10, 4, 1000),
+            Ok(RangePlan {
+                start: 0,
+                length: 3,
+                buckets: 4
+            })
+        );
         // fewer buckets than points: ceil(10 / 6) = 2, ceil(10 / 2) = 5
-        assert_eq!(plan(0, 10, 6, 1000), Ok(RangePlan { start: 0, length: 2, buckets: 5 }));
+        assert_eq!(
+            plan(0, 10, 6, 1000),
+            Ok(RangePlan {
+                start: 0,
+                length: 2,
+                buckets: 5
+            })
+        );
         // wider than the ring: the last `capacity` seconds
-        assert_eq!(plan(0, 5000, 10, 1000), Ok(RangePlan { start: 4000, length: 100, buckets: 10 }));
+        assert_eq!(
+            plan(0, 5000, 10, 1000),
+            Ok(RangePlan {
+                start: 4000,
+                length: 100,
+                buckets: 10
+            })
+        );
         // a week at 2000 points
         assert_eq!(
             plan(1_000_000, 1_604_800, 2000, 604_800),
-            Ok(RangePlan { start: 1_000_000, length: 303, buckets: 1997 })
+            Ok(RangePlan {
+                start: 1_000_000,
+                length: 303,
+                buckets: 1997
+            })
         );
     }
 
@@ -303,7 +360,11 @@ mod tests {
         let record = |time: u64, n: u32| Record {
             time,
             seq: 100 + n,
-            flags: if n == 0 { flags::FIRST | flags::NO_IO } else { flags::NO_IO | flags::CLOCK_BACK << (n & 1) },
+            flags: if n == 0 {
+                flags::FIRST | flags::NO_IO
+            } else {
+                flags::NO_IO | flags::CLOCK_BACK << (n & 1)
+            },
             head_block: 50 + n,
             head_block_time: 7000 + n,
             irreversible_block: 48 + n,
@@ -323,7 +384,14 @@ mod tests {
         // seconds 1001, 1002, 1004 in one bucket of 5 from 1000; nothing in the second bucket
         let list = [record(1001, 0), record(1002, 1), record(1004, 2)];
         let plan = plan(1000, 1010, 2, 1000).unwrap();
-        assert_eq!(plan, RangePlan { start: 1000, length: 5, buckets: 2 });
+        assert_eq!(
+            plan,
+            RangePlan {
+                start: 1000,
+                length: 5,
+                buckets: 2
+            }
+        );
         let answer = from_list(&list, &plan);
         assert_eq!(answer.len(), 16 + 2 * BUCKET_SIZE);
         assert_eq!(answer[0..8], 1000u64.to_le_bytes());
@@ -337,28 +405,71 @@ mod tests {
             assert!(is_valid(&r.encode()));
             assert_eq!(r.check, check_of(&r.encode()), "the check is recomputed");
             // last in all three
-            assert_eq!((r.limit_kind, r.cannot_grow, r.compactor, r.prior_shutdown), (2, 0, 0, 253));
+            assert_eq!(
+                (r.limit_kind, r.cannot_grow, r.compactor, r.prior_shutdown),
+                (2, 0, 0, 253)
+            );
             assert_eq!(r.store_size, 1 << 40);
         }
         // first, last, last
         assert_eq!((min.seq, max.seq, mean.seq), (100, 102, 102));
-        assert_eq!((min.head_block, max.head_block, mean.head_block), (50, 52, 52));
-        assert_eq!((min.head_block_time, max.head_block_time, mean.head_block_time), (7000, 7002, 7002));
-        assert_eq!((min.irreversible_block, max.irreversible_block, mean.irreversible_block), (48, 50, 50));
+        assert_eq!(
+            (min.head_block, max.head_block, mean.head_block),
+            (50, 52, 52)
+        );
+        assert_eq!(
+            (
+                min.head_block_time,
+                max.head_block_time,
+                mean.head_block_time
+            ),
+            (7000, 7002, 7002)
+        );
+        assert_eq!(
+            (
+                min.irreversible_block,
+                max.irreversible_block,
+                mean.irreversible_block
+            ),
+            (48, 50, 50)
+        );
         // (the first record's worst block number, though its time was the maximum)
-        assert_eq!((min.worst_block_number, max.worst_block_number, mean.worst_block_number), (50, 52, 52));
+        assert_eq!(
+            (
+                min.worst_block_number,
+                max.worst_block_number,
+                mean.worst_block_number
+            ),
+            (50, 52, 52)
+        );
         // AND, OR, OR
         assert_eq!(min.flags, flags::NO_IO);
-        assert_eq!(max.flags, flags::FIRST | flags::NO_IO | flags::CLOCK_BACK | flags::NO_CHAIN);
+        assert_eq!(
+            max.flags,
+            flags::FIRST | flags::NO_IO | flags::CLOCK_BACK | flags::NO_CHAIN
+        );
         assert_eq!(mean.flags, max.flags);
         // minimum, maximum, mean rounded down
-        assert_eq!((min.blocks_applied, max.blocks_applied, mean.blocks_applied), (0, 2, 1));
-        assert_eq!((min.worst_block_us, max.worst_block_us, mean.worst_block_us), (10, 30, 20));
-        assert_eq!((min.peers, max.peers, mean.peers), (1, 3, 2));
-        assert_eq!((min.op_txn_upsert, max.op_txn_upsert, mean.op_txn_upsert), (1, 11, 6)); // 18 / 3
-        // sums do not overflow 64 bits
         assert_eq!(
-            (min.memory_database, max.memory_database, mean.memory_database),
+            (min.blocks_applied, max.blocks_applied, mean.blocks_applied),
+            (0, 2, 1)
+        );
+        assert_eq!(
+            (min.worst_block_us, max.worst_block_us, mean.worst_block_us),
+            (10, 30, 20)
+        );
+        assert_eq!((min.peers, max.peers, mean.peers), (1, 3, 2));
+        assert_eq!(
+            (min.op_txn_upsert, max.op_txn_upsert, mean.op_txn_upsert),
+            (1, 11, 6)
+        ); // 18 / 3
+           // sums do not overflow 64 bits
+        assert_eq!(
+            (
+                min.memory_database,
+                max.memory_database,
+                mean.memory_database
+            ),
             (u64::MAX - 2, u64::MAX, u64::MAX - 1)
         );
         // 1, 6, 11 would be 6; here 0 + 1 + 2 = 3 over 3
@@ -366,7 +477,10 @@ mod tests {
 
         let (count, min, max, mean) = bucket_of(&answer, 1);
         assert_eq!(count, 0);
-        assert!([min, max, mean].iter().all(|r| *r == Record::default()), "three zero records");
+        assert!(
+            [min, max, mean].iter().all(|r| *r == Record::default()),
+            "three zero records"
+        );
         assert!(answer[16 + BUCKET_SIZE..].iter().all(|b| *b == 0));
     }
 
@@ -381,10 +495,20 @@ mod tests {
             .collect();
         // 500..507 at 3 points: length 3, buckets 3; the last covers 506..509, past `to`
         let plan = plan(500, 507, 3, 1000).unwrap();
-        assert_eq!(plan, RangePlan { start: 500, length: 3, buckets: 3 });
+        assert_eq!(
+            plan,
+            RangePlan {
+                start: 500,
+                length: 3,
+                buckets: 3
+            }
+        );
         let answer = from_list(&list, &plan);
         let (count, min, max, mean) = bucket_of(&answer, 0);
-        assert_eq!((count, min.requests, max.requests, mean.requests), (3, 1, 2, 1)); // 5 / 3
+        assert_eq!(
+            (count, min.requests, max.requests, mean.requests),
+            (3, 1, 2, 1)
+        ); // 5 / 3
         let (count, _, max, mean) = bucket_of(&answer, 2);
         assert_eq!((count, max.requests, mean.requests), (3, 9, 9));
         assert_eq!(mean.time, 506);
@@ -393,7 +517,11 @@ mod tests {
     #[test]
     fn frames_are_encoded_as_the_format_says() {
         use frame::Segment;
-        let r = Record { time: 9, ..Record::default() }.encode();
+        let r = Record {
+            time: 9,
+            ..Record::default()
+        }
+        .encode();
         let one = frame::record(&r);
         assert_eq!((one.len(), one[0]), (385, 1));
         assert_eq!(one[1..], r);
@@ -405,13 +533,29 @@ mod tests {
 
         let segments = [
             // read-only, 6400 bytes freed, 90.9 seconds old
-            Segment { flags: 1, freed: 6400, vage_ms: 1_000_000 - 90_900 },
+            Segment {
+                flags: 1,
+                freed: 6400,
+                vage_ms: 1_000_000 - 90_900,
+            },
             // every flag bit above the six is dropped; 63 freed bytes round down to 0; no stamp
-            Segment { flags: 0xffff_ffc4, freed: 63, vage_ms: 0 },
+            Segment {
+                flags: 0xffff_ffc4,
+                freed: 63,
+                vage_ms: 0,
+            },
             // the most a segment can have freed (32 MiB) fits the 26 bits; a stamp ahead of the clock
-            Segment { flags: 16, freed: 32 << 20, vage_ms: 1_000_001 },
+            Segment {
+                flags: 16,
+                freed: 32 << 20,
+                vage_ms: 1_000_001,
+            },
             // older than the field can say
-            Segment { flags: 8 | 1, freed: 64, vage_ms: 1 },
+            Segment {
+                flags: 8 | 1,
+                freed: 64,
+                vage_ms: 1,
+            },
         ];
         let now_ms = 1_000_000;
         assert_eq!(frame::segment_word(&segments[0]), 1 | 100 << 6);

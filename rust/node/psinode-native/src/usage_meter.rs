@@ -24,11 +24,12 @@
 use crate::db::{Database, SharedDatabase, SubjectiveWrite, Writer};
 use crate::error::{check, Error, Result};
 use crate::usage::{
-    add, forwarded_for, from_array, is_trusted_usage_proxy_endpoint, is_zero, sub, to_array, usage_units, IpPrefix,
-    UsageField, UsageIdentity, UsageKind, UsageRetention, NUM_USAGE_FIELDS,
+    add, forwarded_for, from_array, is_trusted_usage_proxy_endpoint, is_zero, sub, to_array,
+    usage_units, IpPrefix, UsageField, UsageIdentity, UsageKind, UsageRetention, NUM_USAGE_FIELDS,
 };
 use psibase::{
-    AccountNumber, DbId, RunOriginRow, SocketEndpoint, SocketIdentityRow, UsageConfigRow, UsageCounters, UsageRow,
+    AccountNumber, DbId, RunOriginRow, SocketEndpoint, SocketIdentityRow, UsageConfigRow,
+    UsageCounters, UsageRow,
 };
 use psio::pssz::Pssz;
 use std::collections::{BTreeMap, HashMap};
@@ -68,7 +69,11 @@ pub fn check_socket_identity_writer(writer: AccountNumber, writer_is_local: bool
 ///
 /// The form of the row is checked with metering on or off; whom it names
 /// only with metering on, as in the C++.
-pub fn apply_socket_identity(bc: &crate::block_context::BlockContext, key: &[u8], value: &[u8]) -> Result<()> {
+pub fn apply_socket_identity(
+    bc: &crate::block_context::BlockContext,
+    key: &[u8],
+    value: &[u8],
+) -> Result<()> {
     check(
         strict::<SocketIdentityRow>(value),
         "SocketIdentityRow has invalid format",
@@ -105,18 +110,28 @@ pub fn apply_socket_identity(bc: &crate::block_context::BlockContext, key: &[u8]
             Named::Host(host) => UsageIdentity::host(host),
             Named::Visitor(id) => UsageIdentity::visitor(id),
         };
-        check(identity.is_valid(), "SocketIdentityRow does not name an account")?;
+        check(
+            identity.is_valid(),
+            "SocketIdentityRow does not name an account",
+        )?;
     }
     check(
         row.visitor.is_empty() || (!has_account && is_visitor_id(&row.visitor)),
         "SocketIdentityRow does not name a visitor",
     )?;
-    let Some(socket) = bc.system_context.sockets().and_then(|sockets| sockets.get(row.fd)) else {
+    let Some(socket) = bc
+        .system_context
+        .sockets()
+        .and_then(|sockets| sockets.get(row.fd))
+    else {
         return Ok(());
     };
     let previous = socket.base().usage();
     // A peer connection stays a peer's, whoever the peer logged in as
-    if previous.as_ref().is_some_and(|previous| previous.identity.kind == UsageKind::Peer) {
+    if previous
+        .as_ref()
+        .is_some_and(|previous| previous.identity.kind == UsageKind::Peer)
+    {
         return Ok(());
     }
     if record.is_none() {
@@ -156,7 +171,10 @@ pub fn apply_socket_identity(bc: &crate::block_context::BlockContext, key: &[u8]
 
 /// C++ `isValid(UsageIdentity::visitor(id))`, without making the identity.
 fn is_visitor_id(id: &str) -> bool {
-    id.len() == 32 && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
 /// Whom a `SocketIdentityRow` names.
@@ -223,7 +241,8 @@ impl UsageCache {
                     if self.accounts.len() >= Self::CAPACITY {
                         self.accounts.clear();
                     }
-                    self.accounts.insert((identity.kind, account.value), record.clone());
+                    self.accounts
+                        .insert((identity.kind, account.value), record.clone());
                 }
                 Named::Visitor(id) => {
                     if self.visitors.len() >= Self::CAPACITY {
@@ -237,13 +256,21 @@ impl UsageCache {
     }
 
     fn combined_key(previous: &UsageHandle, record: Option<&UsageHandle>) -> (usize, usize) {
-        (Arc::as_ptr(previous) as usize, record.map_or(0, |record| Arc::as_ptr(record) as usize))
+        (
+            Arc::as_ptr(previous) as usize,
+            record.map_or(0, |record| Arc::as_ptr(record) as usize),
+        )
     }
 
     /// The record made before for this connection's record, this host's
     /// (or visitor's) and this visitor id, if every record it counts
     /// against is still listed by the meter.
-    fn combined(&self, previous: &UsageHandle, record: Option<&UsageHandle>, visitor: &str) -> Option<UsageHandle> {
+    fn combined(
+        &self,
+        previous: &UsageHandle,
+        record: Option<&UsageHandle>,
+        visitor: &str,
+    ) -> Option<UsageHandle> {
         self.combined
             .get(&Self::combined_key(previous, record))?
             .iter()
@@ -258,7 +285,8 @@ impl UsageCache {
         visitor: &str,
         combined: Option<&UsageHandle>,
     ) {
-        let Some(combined) = combined.filter(|combined| combined.combined() && combined.also.iter().all(Self::usable))
+        let Some(combined) = combined
+            .filter(|combined| combined.combined() && combined.also.iter().all(Self::usable))
         else {
             return;
         };
@@ -266,7 +294,10 @@ impl UsageCache {
             self.combined.clear();
             self.combined_count = 0;
         }
-        let entries = self.combined.entry(Self::combined_key(previous, record)).or_default();
+        let entries = self
+            .combined
+            .entry(Self::combined_key(previous, record))
+            .or_default();
         entries.retain(|(id, _)| id != visitor);
         entries.push((visitor.to_string(), combined.clone()));
         self.combined_count += 1;
@@ -348,11 +379,15 @@ pub fn apply_run_origin(
     // An account: a number that is the number of a name, and that name
     let identity = UsageIdentity::account(row.account);
     check(
-        identity.is_valid() && identity.id.parse::<AccountNumber>().unwrap_or_default() == row.account,
+        identity.is_valid()
+            && identity.id.parse::<AccountNumber>().unwrap_or_default() == row.account,
         "RunOriginRow does not name an account",
     )?;
     if db
-        .kv_get_raw(DbId::NativeSubjective, &psio::to_key(&psibase::run_key(row.run)))?
+        .kv_get_raw(
+            DbId::NativeSubjective,
+            &psio::to_key(&psibase::run_key(row.run)),
+        )?
         .is_none()
     {
         return Err(Error::msg("RunOriginRow names a run that does not exist"));
@@ -377,7 +412,9 @@ const BASE_KINDS: [UsageKind; 6] = [
 ];
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// What the meter keeps of a record (C++: "owned by the meter
@@ -422,7 +459,12 @@ impl UsageRecord {
             counters: Default::default(),
             detached: AtomicBool::new(false),
             also: Vec::new(),
-            state: Mutex::new(RecordState { first_seen: seen, last_seen: seen, dirty: true, ..Default::default() }),
+            state: Mutex::new(RecordState {
+                first_seen: seen,
+                last_seen: seen,
+                dirty: true,
+                ..Default::default()
+            }),
         }
     }
 
@@ -535,7 +577,10 @@ pub struct FlushResult {
 
 /// The identity of a stored row, if its kind is one.
 pub fn row_identity(row: &UsageRow) -> Option<UsageIdentity> {
-    Some(UsageIdentity { kind: UsageKind::from_u8(row.kind)?, id: row.id.clone() })
+    Some(UsageIdentity {
+        kind: UsageKind::from_u8(row.kind)?,
+        id: row.id.clone(),
+    })
 }
 
 /// C++ `usageKey`.
@@ -576,11 +621,17 @@ impl UsageMeter {
 
     pub fn new(settings: UsageSettings) -> UsageMeter {
         UsageMeter::with_clock(settings, || {
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
         })
     }
     /// With a clock of the caller's (tests).
-    pub fn with_clock(settings: UsageSettings, clock: impl Fn() -> u64 + Send + Sync + 'static) -> UsageMeter {
+    pub fn with_clock(
+        settings: UsageSettings,
+        clock: impl Fn() -> u64 + Send + Sync + 'static,
+    ) -> UsageMeter {
         UsageMeter {
             settings,
             clock: Box::new(clock),
@@ -599,7 +650,12 @@ impl UsageMeter {
         &self.settings
     }
 
-    fn aggregate_locked(&self, records: &mut Records, aggregate_kind: UsageKind, of: UsageKind) -> UsageHandle {
+    fn aggregate_locked(
+        &self,
+        records: &mut Records,
+        aggregate_kind: UsageKind,
+        of: UsageKind,
+    ) -> UsageHandle {
         let identity = UsageIdentity::aggregate(aggregate_kind, of);
         if let Some(record) = records.map.get(&identity) {
             return record.clone();
@@ -649,7 +705,11 @@ impl UsageMeter {
 
     /// `find`, keeping `cached` if it is still the live record of
     /// `identity`.
-    pub fn find_cached(&self, identity: &UsageIdentity, cached: Option<&UsageHandle>) -> Option<UsageHandle> {
+    pub fn find_cached(
+        &self,
+        identity: &UsageIdentity,
+        cached: Option<&UsageHandle>,
+    ) -> Option<UsageHandle> {
         if let Some(cached) = cached {
             if !cached.detached() && !cached.combined() && cached.identity == *identity {
                 return Some(cached.clone());
@@ -664,7 +724,11 @@ impl UsageMeter {
     /// to both and to nothing else. It is not one of the meter's records:
     /// it is never listed, flushed or evicted, and lives as long as it is
     /// held. Its `identity` is that of `first`.
-    pub fn together(&self, first: Option<&UsageHandle>, second: Option<&UsageHandle>) -> Option<UsageHandle> {
+    pub fn together(
+        &self,
+        first: Option<&UsageHandle>,
+        second: Option<&UsageHandle>,
+    ) -> Option<UsageHandle> {
         let (Some(first), Some(second)) = (first, second) else {
             return first.cloned();
         };
@@ -733,7 +797,9 @@ impl UsageMeter {
             keepUntil: if record.identity.kind.is_aggregate() {
                 0
             } else {
-                state.last_seen.saturating_add(self.settings.retention.seconds(total))
+                state
+                    .last_seen
+                    .saturating_add(self.settings.retention.seconds(total))
             },
             total: total.clone(),
             window: state.window,
@@ -743,7 +809,13 @@ impl UsageMeter {
     }
 
     /// The caller holds the flush mutex (`detached` is what it guards).
-    fn detach(&self, record: &UsageHandle, into: UsageKind, changes: &mut Changes, detached: &mut Vec<UsageHandle>) {
+    fn detach(
+        &self,
+        record: &UsageHandle,
+        into: UsageKind,
+        changes: &mut Changes,
+        detached: &mut Vec<UsageHandle>,
+    ) {
         let target = {
             let mut records = locked(&self.records);
             match records.map.get(&record.identity) {
@@ -818,8 +890,11 @@ impl UsageMeter {
             let mut state = locked(&record.state);
             let delta = sub(&snap, &state.flushed);
             if state.window != window {
-                state.previous =
-                    if window == state.window.wrapping_add(1) { state.current.clone() } else { UsageCounters::default() };
+                state.previous = if window == state.window.wrapping_add(1) {
+                    state.current.clone()
+                } else {
+                    UsageCounters::default()
+                };
                 state.current = UsageCounters::default();
                 state.window = window;
             }
@@ -846,7 +921,9 @@ impl UsageMeter {
             let (keep_until, units, unused) = {
                 let state = locked(&record.state);
                 (
-                    state.last_seen.saturating_add(self.settings.retention.seconds(&state.flushed)),
+                    state
+                        .last_seen
+                        .saturating_add(self.settings.retention.seconds(&state.flushed)),
                     usage_units(&state.flushed),
                     // A record that counted nothing and that nobody holds
                     // any more (the map and `all` do) is not kept: the
@@ -858,11 +935,13 @@ impl UsageMeter {
             if unused || keep_until <= now {
                 self.detach(record, UsageKind::Expired, &mut changes, &mut detached);
             } else {
-                live.entry(record.identity.kind).or_default().push(Candidate {
-                    keep_until,
-                    units,
-                    record: record.clone(),
-                });
+                live.entry(record.identity.kind)
+                    .or_default()
+                    .push(Candidate {
+                        keep_until,
+                        units,
+                        record: record.clone(),
+                    });
             }
         }
 
@@ -875,11 +954,20 @@ impl UsageMeter {
             }
             let keep = self.settings.max_records - (self.settings.max_records / 8).max(1);
             candidates.sort_by(|a, b| {
-                (a.keep_until, a.units, &a.record.identity).cmp(&(b.keep_until, b.units, &b.record.identity))
+                (a.keep_until, a.units, &a.record.identity).cmp(&(
+                    b.keep_until,
+                    b.units,
+                    &b.record.identity,
+                ))
             });
             let evict = candidates.len().saturating_sub(keep);
             for candidate in &candidates[..evict] {
-                self.detach(&candidate.record, UsageKind::Overflow, &mut changes, &mut detached);
+                self.detach(
+                    &candidate.record,
+                    UsageKind::Overflow,
+                    &mut changes,
+                    &mut detached,
+                );
             }
         }
         drop(live);
@@ -889,7 +977,9 @@ impl UsageMeter {
             if state.dirty {
                 // Nothing is written for a record until it has counted something
                 if !is_zero(&state.flushed) {
-                    changes.rows.push(self.to_row(&record, &state, &state.flushed));
+                    changes
+                        .rows
+                        .push(self.to_row(&record, &state, &state.flushed));
                 }
                 state.dirty = false;
             }
@@ -927,8 +1017,14 @@ impl UsageMeter {
     }
 
     pub fn totals(&self) -> Vec<KindTotal> {
-        let mut result: Vec<KindTotal> =
-            BASE_KINDS.iter().map(|kind| KindTotal { kind: *kind, records: 0, total: UsageCounters::default() }).collect();
+        let mut result: Vec<KindTotal> = BASE_KINDS
+            .iter()
+            .map(|kind| KindTotal {
+                kind: *kind,
+                records: 0,
+                total: UsageCounters::default(),
+            })
+            .collect();
         for row in self.rows() {
             let Some(mut kind) = UsageKind::from_u8(row.kind) else {
                 continue;
@@ -967,12 +1063,18 @@ impl UsageMeter {
             let mut records = locked(&self.records);
             let prefix = psio::to_key(&psibase::usage_prefix());
             db.kv_scan_subjective(writer, UsageRow::DB, &prefix, |key, value| {
-                let row = strict::<UsageRow>(value).then(|| psio::from_pssz_trusted::<UsageRow>(value));
+                let row =
+                    strict::<UsageRow>(value).then(|| psio::from_pssz_trusted::<UsageRow>(value));
                 let identity = row.as_ref().and_then(row_identity).filter(|identity| {
-                    identity.is_valid() && usage_key(identity) == key && !records.map.contains_key(identity)
+                    identity.is_valid()
+                        && usage_key(identity) == key
+                        && !records.map.contains_key(identity)
                 });
                 let (Some(row), Some(identity)) = (row, identity) else {
-                    invalid.push(SubjectiveWrite { key: key.to_vec(), value: None });
+                    invalid.push(SubjectiveWrite {
+                        key: key.to_vec(),
+                        value: None,
+                    });
                     return;
                 };
                 let record = UsageRecord::new(identity.clone(), 0);
@@ -1010,9 +1112,19 @@ impl UsageMeter {
             retentionBase: self.settings.retention.base,
             retentionPerUnit: self.settings.retention.per_unit,
             retentionMax: self.settings.retention.max,
-            trustedProxies: self.settings.trusted_proxies.iter().map(|prefix| prefix.text().into()).collect(),
+            trustedProxies: self
+                .settings
+                .trusted_proxies
+                .iter()
+                .map(|prefix| prefix.text().into())
+                .collect(),
         };
-        db.kv_put_subjective(writer, UsageConfigRow::DB, &psio::to_key(&row.key()), &psio::to_pssz(&row))
+        db.kv_put_subjective(
+            writer,
+            UsageConfigRow::DB,
+            &psio::to_key(&row.key()),
+            &psio::to_pssz(&row),
+        )
     }
 
     /// The first half of a flush: gathers what changed and serializes it.
@@ -1029,10 +1141,16 @@ impl UsageMeter {
             // within one flush has both, and its new row must be the one
             // that stays.
             for identity in &changes.removed {
-                pending.push(SubjectiveWrite { key: usage_key(identity), value: None });
+                pending.push(SubjectiveWrite {
+                    key: usage_key(identity),
+                    value: None,
+                });
             }
             for row in &changes.rows {
-                pending.push(SubjectiveWrite { key: psio::to_key(&row.key()), value: Some(psio::to_pssz(row)) });
+                pending.push(SubjectiveWrite {
+                    key: psio::to_key(&row.key()),
+                    value: Some(psio::to_pssz(row)),
+                });
             }
             time = Some(start.elapsed());
         }
@@ -1042,13 +1160,20 @@ impl UsageMeter {
     /// The second half: writes at most `max_rows` of the prepared rows, in
     /// batches of [`Self::BATCH_ROWS`] (one acquisition of the subjective
     /// write lock each), and says how many are left.
-    pub fn write_flush(&self, db: &SharedDatabase, writer: &Writer, max_rows: usize) -> crate::db::Result<FlushResult> {
+    pub fn write_flush(
+        &self,
+        db: &SharedDatabase,
+        writer: &Writer,
+        max_rows: usize,
+    ) -> crate::db::Result<FlushResult> {
         let mut result = FlushResult::default();
         let mut pending = locked(&self.pending);
         let mut pos = 0;
         let mut failed = None;
         while pos < pending.len() && result.written < max_rows {
-            let n = Self::BATCH_ROWS.min(pending.len() - pos).min(max_rows - result.written);
+            let n = Self::BATCH_ROWS
+                .min(pending.len() - pos)
+                .min(max_rows - result.written);
             let start = Instant::now();
             if let Err(e) = db.kv_write_subjective(writer, UsageRow::DB, &pending[pos..pos + n]) {
                 failed = Some(e);
@@ -1107,43 +1232,61 @@ impl UsageConnection {
     /// First: whether the request's forwarding headers are to be passed to
     /// `record`. `endpoint()` is called once per connection and returns the
     /// transport peer.
-    pub fn trusted(&mut self, meter: &UsageMeter, endpoint: impl FnOnce() -> Option<SocketEndpoint>) -> bool {
+    pub fn trusted(
+        &mut self,
+        meter: &UsageMeter,
+        endpoint: impl FnOnce() -> Option<SocketEndpoint>,
+    ) -> bool {
         if !self.resolved {
             self.endpoint = endpoint();
-            self.trusted = self
-                .endpoint
-                .as_ref()
-                .is_some_and(|endpoint| is_trusted_usage_proxy_endpoint(endpoint, &meter.settings().trusted_proxies));
+            self.trusted = self.endpoint.as_ref().is_some_and(|endpoint| {
+                is_trusted_usage_proxy_endpoint(endpoint, &meter.settings().trusted_proxies)
+            });
             self.resolved = true;
         }
         self.trusted
     }
 
     fn usable(handle: &Option<UsageHandle>) -> bool {
-        handle.as_ref().is_some_and(|handle| !handle.detached() && !handle.identity.kind.is_aggregate())
+        handle
+            .as_ref()
+            .is_some_and(|handle| !handle.detached() && !handle.identity.kind.is_aggregate())
     }
 
     /// Then: the record this request is charged to (`None` if metering is
     /// off). `forwarded` are the request's Forwarded and X-Forwarded-For
     /// headers in order (name, value), empty if the peer is not trusted or
     /// sent none.
-    pub fn record(&mut self, meter: &UsageMeter, forwarded: &[(&str, &[u8])]) -> Option<&UsageHandle> {
+    pub fn record(
+        &mut self,
+        meter: &UsageMeter,
+        forwarded: &[(&str, &[u8])],
+    ) -> Option<&UsageHandle> {
         if !meter.enabled() {
             return None;
         }
         let proxies = &meter.settings().trusted_proxies;
         if forwarded.is_empty() {
             if !Self::usable(&self.direct) {
-                self.direct = meter
-                    .find_cached(&UsageIdentity::resolve(self.endpoint.as_ref(), &[], proxies), self.direct.as_ref());
+                self.direct = meter.find_cached(
+                    &UsageIdentity::resolve(self.endpoint.as_ref(), &[], proxies),
+                    self.direct.as_ref(),
+                );
             }
             return self.direct.as_ref();
         }
         let same = Self::usable(&self.forwarded)
             && self.forwarded_key.len() == forwarded.len()
-            && self.forwarded_key.iter().zip(forwarded).all(|(kept, now)| kept.1 == now.1 && kept.0 == now.0);
+            && self
+                .forwarded_key
+                .iter()
+                .zip(forwarded)
+                .all(|(kept, now)| kept.1 == now.1 && kept.0 == now.0);
         if !same {
-            self.forwarded_key = forwarded.iter().map(|(name, value)| (name.to_string(), value.to_vec())).collect();
+            self.forwarded_key = forwarded
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_vec()))
+                .collect();
             let listed = forwarded_for(forwarded.iter().copied());
             self.forwarded = meter.find_cached(
                 &UsageIdentity::resolve(self.endpoint.as_ref(), &listed, proxies),
@@ -1168,21 +1311,92 @@ pub fn write_om_usage(totals: &[KindTotal], out: &mut String) {
         }
         let _ = writeln!(out, "# HELP {name} {help}");
     }
-    descriptor(out, "psinode_usage_identities", "gauge", "", "Identities with a usage record");
+    descriptor(
+        out,
+        "psinode_usage_identities",
+        "gauge",
+        "",
+        "Identities with a usage record",
+    );
     for item in totals {
-        let _ = writeln!(out, "psinode_usage_identities{{kind=\"{}\"}} {}", item.kind.name(), item.records);
+        let _ = writeln!(
+            out,
+            "psinode_usage_identities{{kind=\"{}\"}} {}",
+            item.kind.name(),
+            item.records
+        );
     }
     let counters: [(&str, &str, &str, UsageField, bool); 10] = [
-        ("psinode_usage_requests", "", "HTTP requests", UsageField::Requests, false),
-        ("psinode_usage_received_bytes", "bytes", "Bytes received", UsageField::BytesIn, false),
-        ("psinode_usage_sent_bytes", "bytes", "Bytes sent", UsageField::BytesOut, false),
-        ("psinode_usage_received_messages", "", "Websocket messages received", UsageField::MessagesIn, false),
-        ("psinode_usage_sent_messages", "", "Websocket messages sent", UsageField::MessagesOut, false),
-        ("psinode_usage_request_seconds", "seconds", "Wall clock of handling requests", UsageField::RequestNs, true),
-        ("psinode_usage_pushed_transactions", "", "Trial runs started", UsageField::TrxPushed, false),
-        ("psinode_usage_trial_seconds", "seconds", "Wall clock of trial runs", UsageField::TrialNs, true),
-        ("psinode_usage_compile_seconds", "seconds", "Compile time started by trial runs", UsageField::CompileNs, true),
-        ("psinode_usage_verify_seconds", "seconds", "Wall clock of signature checks", UsageField::VerifyNs, true),
+        (
+            "psinode_usage_requests",
+            "",
+            "HTTP requests",
+            UsageField::Requests,
+            false,
+        ),
+        (
+            "psinode_usage_received_bytes",
+            "bytes",
+            "Bytes received",
+            UsageField::BytesIn,
+            false,
+        ),
+        (
+            "psinode_usage_sent_bytes",
+            "bytes",
+            "Bytes sent",
+            UsageField::BytesOut,
+            false,
+        ),
+        (
+            "psinode_usage_received_messages",
+            "",
+            "Websocket messages received",
+            UsageField::MessagesIn,
+            false,
+        ),
+        (
+            "psinode_usage_sent_messages",
+            "",
+            "Websocket messages sent",
+            UsageField::MessagesOut,
+            false,
+        ),
+        (
+            "psinode_usage_request_seconds",
+            "seconds",
+            "Wall clock of handling requests",
+            UsageField::RequestNs,
+            true,
+        ),
+        (
+            "psinode_usage_pushed_transactions",
+            "",
+            "Trial runs started",
+            UsageField::TrxPushed,
+            false,
+        ),
+        (
+            "psinode_usage_trial_seconds",
+            "seconds",
+            "Wall clock of trial runs",
+            UsageField::TrialNs,
+            true,
+        ),
+        (
+            "psinode_usage_compile_seconds",
+            "seconds",
+            "Compile time started by trial runs",
+            UsageField::CompileNs,
+            true,
+        ),
+        (
+            "psinode_usage_verify_seconds",
+            "seconds",
+            "Wall clock of signature checks",
+            UsageField::VerifyNs,
+            true,
+        ),
     ];
     for (name, unit, help, field, time) in counters {
         descriptor(out, name, "counter", unit, help);

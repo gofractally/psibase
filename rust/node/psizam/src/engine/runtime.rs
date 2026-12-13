@@ -67,7 +67,15 @@ impl EntryPoint {
     ];
 
     pub fn name(self) -> &'static str {
-        ["start", "called", "serve", "processTransaction", "recv", "close", "psibase_alloc"][self as usize]
+        [
+            "start",
+            "called",
+            "serve",
+            "processTransaction",
+            "recv",
+            "close",
+            "psibase_alloc",
+        ][self as usize]
     }
 
     /// The parameters: `true` an `i64`, `false` an `i32`.
@@ -112,9 +120,15 @@ fn entries_of(module: &wasmtime::Module) -> Result<Entries, String> {
                 };
                 let params: Vec<Option<bool>> = f.params().map(|ty| wide(&ty)).collect();
                 let results: Vec<Option<bool>> = f.results().map(|ty| wide(&ty)).collect();
-                let want: Vec<Option<bool>> = entry.params().iter().map(|wide| Some(*wide)).collect();
+                let want: Vec<Option<bool>> =
+                    entry.params().iter().map(|wide| Some(*wide)).collect();
                 params == want
-                    && results == if entry.returns() { vec![Some(false)] } else { vec![] }
+                    && results
+                        == if entry.returns() {
+                            vec![Some(false)]
+                        } else {
+                            vec![]
+                        }
             }
             _ => false,
         };
@@ -589,7 +603,11 @@ fn enter_in<T: 'static>(
     // result, if any, comes back in the first.
     let mut values = [ValRaw::i64(0); ENTRY_PARAMS];
     for ((slot, arg), wide) in values.iter_mut().zip(args).zip(params) {
-        *slot = if *wide { ValRaw::i64(*arg as i64) } else { ValRaw::i32(*arg as u32 as i32) };
+        *slot = if *wide {
+            ValRaw::i64(*arg as i64)
+        } else {
+            ValRaw::i32(*arg as u32 as i32)
+        };
     }
     let outcome = on_native_stack(native_stack, || {
         // SAFETY: `entries_of` checked this export against exactly this
@@ -602,7 +620,11 @@ fn enter_in<T: 'static>(
             )
         }
     });
-    let returned = if entry.returns() { values[0].get_i32() as u32 } else { 0 };
+    let returned = if entry.returns() {
+        values[0].get_i32() as u32
+    } else {
+        0
+    };
     finish(cx, outcome).map(|()| returned)
 }
 
@@ -826,7 +848,11 @@ impl<T: 'static> Instance<T> {
     /// Calls the instance's `psibase_alloc(size)`: where the instance
     /// made room. The pointer is the instance's word, not checked here.
     pub fn alloc(&mut self, size: u32) -> Result<u32, CallError> {
-        enter_in(self.store.as_context_mut(), EntryPoint::Alloc, &[u64::from(size)])
+        enter_in(
+            self.store.as_context_mut(),
+            EntryPoint::Alloc,
+            &[u64::from(size)],
+        )
     }
 
     /// Calls an export that takes nothing and returns nothing, by name
@@ -1133,7 +1159,11 @@ impl<'a, T: 'static> HostContext<'a, T> {
     /// budget that is set now: for the arguments of an entry into the
     /// instance, whose one charge covers it.
     pub fn alloc_on_this_stack(&mut self, size: u32) -> Result<u32, CallError> {
-        let outcome = enter_in(self.caller.as_context_mut(), EntryPoint::Alloc, &[u64::from(size)]);
+        let outcome = enter_in(
+            self.caller.as_context_mut(),
+            EntryPoint::Alloc,
+            &[u64::from(size)],
+        );
         self.memory = None;
         outcome
     }
@@ -1152,7 +1182,11 @@ impl<'a, T: 'static> HostContext<'a, T> {
             return Ok(None);
         };
         self.set_stack_remaining(stack);
-        let outcome = enter_in(self.caller.as_context_mut(), EntryPoint::Alloc, &[u64::from(size)]);
+        let outcome = enter_in(
+            self.caller.as_context_mut(),
+            EntryPoint::Alloc,
+            &[u64::from(size)],
+        );
         self.set_stack_remaining(remaining);
         // The export may have grown the memory
         self.memory = None;

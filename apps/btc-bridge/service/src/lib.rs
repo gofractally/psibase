@@ -85,8 +85,13 @@ fn audit(c: &Config) {
         c.escrow,
         "Native withdrawal escrow changed"
     );
-    let t = Tokens::call().getToken(c.token).expect("Bitcoin bridge token");
-    assert!(t.issued - t.retired <= c.liability, "Unbacked native token supply");
+    let t = Tokens::call()
+        .getToken(c.token)
+        .expect("Bitcoin bridge token");
+    assert!(
+        t.issued - t.retired <= c.liability,
+        "Unbacked native token supply"
+    );
 }
 /// Pays `amount` out of the bridge's own balance into what it holds for
 /// `owner`: it lands whatever `owner` has said about the token, and is
@@ -172,9 +177,13 @@ fn retire(r: &Withdrawal, reason: &str) {
     // An event, like an action, carries at most twelve arguments: what history is asked by
     // (id, owner) is at the top, the request itself is one record. Its `status` is the state it
     // was in when it was retired.
-    Wrapper::emit()
-        .history()
-        .withdrawalRetired(r.id, r.owner, reason.to_string(), now(), r.clone());
+    Wrapper::emit().history().withdrawalRetired(
+        r.id,
+        r.owner,
+        reason.to_string(),
+        now(),
+        r.clone(),
+    );
     RequestTable::read_write().remove(r);
 }
 /// A deposit's receipt is history: nothing objective reads it (the processed output in
@@ -393,7 +402,11 @@ pub mod service {
     fn setTestMins(min_deposit: u64, min_withdrawal: u64) {
         assert_eq!(get_sender(), Wrapper::SERVICE, "Bridge policy authority");
         let mut c = config();
-        let p = must(btc::with_test_minimums(&policy(&c), min_deposit, min_withdrawal));
+        let p = must(btc::with_test_minimums(
+            &policy(&c),
+            min_deposit,
+            min_withdrawal,
+        ));
         c.policy = serde_json::to_string(&p).unwrap();
         ConfigTable::read_write().put(&c).unwrap();
     }
@@ -528,22 +541,22 @@ pub mod service {
             "First valid Bitcoin deposit proof bounty",
         );
         emit_deposit(&Deposit {
-                id,
-                txid,
-                vout,
-                owner: binding.owner,
-                address_index: binding.index,
-                value,
-                credited: net,
-                fee: value - net,
-                bounty,
-                publisher: Some(publisher),
-                fee_bps: fees.fee_bps,
-                publisher_bps: fees.publisher_bps,
-                height: h.height,
-                block: block.clone(),
-                credited_at: now(),
-                legacy: false,
+            id,
+            txid,
+            vout,
+            owner: binding.owner,
+            address_index: binding.index,
+            value,
+            credited: net,
+            fee: value - net,
+            bounty,
+            publisher: Some(publisher),
+            fee_bps: fees.fee_bps,
+            publisher_bps: fees.publisher_bps,
+            height: h.height,
+            block: block.clone(),
+            credited_at: now(),
+            legacy: false,
         });
         btcrelay::Wrapper::call().protect(block);
         save(&c);
@@ -577,7 +590,13 @@ pub mod service {
             .take(256)
             .map(|u| u.input())
             .collect();
-        if let Err(refusal) = must(btc::admit_withdrawal(&p, &candidates, &script, amount, max_fee)) {
+        if let Err(refusal) = must(btc::admit_withdrawal(
+            &p,
+            &candidates,
+            &script,
+            amount,
+            max_fee,
+        )) {
             abort_message(&refusal.to_string());
         }
         let locked = plus(plus(amount, max_fee), p.service_fee);
@@ -644,7 +663,11 @@ pub mod service {
     /// initialized before it emitted events calls this once, under its own authority.
     #[action]
     fn indexEvents() {
-        assert_eq!(get_sender(), Wrapper::SERVICE, "Bridge administration authority");
+        assert_eq!(
+            get_sender(),
+            Wrapper::SERVICE,
+            "Bridge administration authority"
+        );
         index_events();
     }
     #[event(history)]
@@ -985,7 +1008,7 @@ pub mod service {
             );
             let locked = plus(plus(w.amount, w.max_fee), w.service_fee);
             c.escrow -= locked;
-                let burn = plus(w.amount, *fee);
+            let burn = plus(w.amount, *fee);
             Tokens::call().burn(
                 c.token,
                 burn.into(),
@@ -1072,7 +1095,10 @@ pub mod service {
         let Some(c) = ConfigTable::read().get_index_pk().get(&()) else {
             return 0;
         };
-        Tokens::call().getEscrow(c.token, held_for(account)).amount.value
+        Tokens::call()
+            .getEscrow(c.token, held_for(account))
+            .amount
+            .value
     }
 }
 

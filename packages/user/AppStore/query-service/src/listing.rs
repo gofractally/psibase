@@ -41,7 +41,11 @@ pub const ABOUT: &str = "appstore/listing.md";
 pub const ICON: &str = "appstore/img/icon.svg";
 pub const BANNER: &str = "appstore/img/banner.svg";
 /// A screenshot `n`: `appstore/img/screenshot-<n>.webp`, `.png` or `.jpg`.
-pub const SHOT_KINDS: &[(&str, &str)] = &[("webp", "image/webp"), ("png", "image/png"), ("jpg", "image/jpeg")];
+pub const SHOT_KINDS: &[(&str, &str)] = &[
+    ("webp", "image/webp"),
+    ("png", "image/png"),
+    ("jpg", "image/jpeg"),
+];
 pub fn shot_name(n: u32, ending: &str) -> String {
     format!("appstore/img/screenshot-{n}.{ending}")
 }
@@ -53,20 +57,26 @@ fn resolve(app: AccountNumber, folder: &str, path: &str) -> Option<r_ipfs::Resol
 /// Whether the row is true (`appstore::listing_true`): the account has a
 /// site, and the folder it listed is still where it was and what it was.
 pub fn is_true(row: &Listing) -> bool {
-    let id = |folder: &str| resolve(row.app, folder, "").filter(|found| found.kind == "folder").map(|found| found.handle);
+    let id = |folder: &str| {
+        resolve(row.app, folder, "")
+            .filter(|found| found.kind == "folder")
+            .map(|found| found.handle)
+    };
     appstore::listing_true(row, id("site").as_deref(), id(&row.folder).as_deref())
 }
 
 /// Whether the listed folder is still where it was and what it was: only
 /// then are its files the listing's.
 fn folder_holds(row: &Listing) -> bool {
-    resolve(row.app, &row.folder, "").is_some_and(|folder| folder.kind == "folder" && folder.handle == row.folder_id)
+    resolve(row.app, &row.folder, "")
+        .is_some_and(|folder| folder.kind == "folder" && folder.handle == row.folder_id)
 }
 
 /// The file `name` of the listed folder, if it is a file of one chunk of
 /// at most `most` stored bytes.
 fn file(row: &Listing, name: &str, most: u64) -> Option<r_ipfs::Resolved> {
-    resolve(row.app, &row.folder, name).filter(|found| found.kind == "file" && found.single_chunk && found.size <= most)
+    resolve(row.app, &row.folder, name)
+        .filter(|found| found.kind == "file" && found.single_chunk && found.size <= most)
 }
 
 /// The stored bytes of such a file, as the file store answers them.
@@ -79,7 +89,9 @@ fn stored(row: &Listing, name: &str, request: &HttpRequest) -> Option<HttpReply>
         body: Vec::new().into(),
         headers: vec![HttpHeader::new("Accept-Encoding", "br")],
     };
-    r_ipfs::Wrapper::call().serveSite(row.app, row.folder.clone(), ask).filter(|reply| reply.status == 200)
+    r_ipfs::Wrapper::call()
+        .serveSite(row.app, row.folder.clone(), ask)
+        .filter(|reply| reply.status == 200)
 }
 
 /// The text of such a file: decompressed if it was stored compressed, and
@@ -89,9 +101,20 @@ fn text(row: &Listing, name: &str, most: u64) -> Option<String> {
         return None;
     }
     let found = file(row, name, most)?;
-    let get = HttpRequest { host: String::new(), method: "GET".into(), target: "/".into(), contentType: String::new(), body: Vec::new().into(), headers: Vec::new() };
+    let get = HttpRequest {
+        host: String::new(),
+        method: "GET".into(),
+        target: "/".into(),
+        contentType: String::new(),
+        body: Vec::new().into(),
+        headers: Vec::new(),
+    };
     let bytes: Vec<u8> = stored(row, name, &get)?.body.into();
-    let bytes = if found.encoding == "br" { ipfs_core::compress::decompress(&bytes, most as usize)? } else { bytes };
+    let bytes = if found.encoding == "br" {
+        ipfs_core::compress::decompress(&bytes, most as usize)?
+    } else {
+        bytes
+    };
     String::from_utf8(bytes).ok()
 }
 
@@ -117,7 +140,29 @@ pub fn svg_ok(text: &str) -> bool {
         return false;
     }
     const REFUSED: &[&str] = &[
-        "<script", "<image", "<foreignobject", "<iframe", "<style", "<text", "<tspan", "<font", "<use", "<a ", "<a>", "<animate", "<set", "<!doctype", "<!entity", "<?", "href", "data:", "javascript:", "@import", "http:", "https:", "//",
+        "<script",
+        "<image",
+        "<foreignobject",
+        "<iframe",
+        "<style",
+        "<text",
+        "<tspan",
+        "<font",
+        "<use",
+        "<a ",
+        "<a>",
+        "<animate",
+        "<set",
+        "<!doctype",
+        "<!entity",
+        "<?",
+        "href",
+        "data:",
+        "javascript:",
+        "@import",
+        "http:",
+        "https:",
+        "//",
     ];
     // (The one address an SVG must name is its own namespace.)
     let scanned = lower.replace("xmlns=\"http://www.w3.org/2000/svg\"", "");
@@ -125,10 +170,15 @@ pub fn svg_ok(text: &str) -> bool {
         return false;
     }
     // An attribute that begins with "on" is a handler.
-    if scanned.split(|c: char| c.is_whitespace()).any(|word| word.starts_with("on") && word.contains('=')) {
+    if scanned
+        .split(|c: char| c.is_whitespace())
+        .any(|word| word.starts_with("on") && word.contains('='))
+    {
         return false;
     }
-    scanned.match_indices("url(").all(|(at, _)| scanned[at + 4..].trim_start().starts_with('#'))
+    scanned
+        .match_indices("url(")
+        .all(|(at, _)| scanned[at + 4..].trim_start().starts_with('#'))
 }
 
 /// The listing's SVG `name`, if there is one within `most` bytes that
@@ -146,7 +196,10 @@ pub fn banner(row: &Listing) -> Option<String> {
 }
 
 fn shot(row: &Listing, n: u32) -> Option<(String, &'static str)> {
-    SHOT_KINDS.iter().map(|(ending, kind)| (shot_name(n, ending), *kind)).find(|(name, _)| file(row, name, MAX_SHOT).is_some())
+    SHOT_KINDS
+        .iter()
+        .map(|(ending, kind)| (shot_name(n, ending), *kind))
+        .find(|(name, _)| file(row, name, MAX_SHOT).is_some())
 }
 
 /// The numbers of the screenshots there are: 1, 2, … up to the first
@@ -155,7 +208,9 @@ pub fn shots(row: &Listing) -> Vec<u32> {
     if !folder_holds(row) {
         return Vec::new();
     }
-    (1..=MAX_SHOTS).take_while(|n| shot(row, *n).is_some()).collect()
+    (1..=MAX_SHOTS)
+        .take_while(|n| shot(row, *n).is_some())
+        .collect()
 }
 
 /// What the page takes of the folder's `app.json`.
@@ -167,11 +222,18 @@ pub struct Manifest {
 
 /// A link as the store gives it out: https, an ordinary address, bounded.
 pub fn link(value: Option<&serde_json::Value>) -> String {
-    let Some(text) = value.and_then(|v| v.as_str()) else { return String::new() };
+    let Some(text) = value.and_then(|v| v.as_str()) else {
+        return String::new();
+    };
     let ok = text.len() <= MAX_LINK
         && text.strip_prefix("https://").is_some_and(|rest| {
             let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-            !host.is_empty() && !host.contains('@') && host.contains('.') && host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b':')
+            !host.is_empty()
+                && !host.contains('@')
+                && host.contains('.')
+                && host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b':')
         })
         && text.bytes().all(|b| b.is_ascii_graphic());
     if ok {
@@ -183,18 +245,31 @@ pub fn link(value: Option<&serde_json::Value>) -> String {
 
 /// The link to the source code of a `profile.json`.
 pub fn source_of(text: &str) -> String {
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(text) else { return String::new() };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(text) else {
+        return String::new();
+    };
     link(json.get("links").and_then(|l| l.get("source")))
 }
 
 /// The dependencies of an `app.json`.
 pub fn dependencies_of(text: &str) -> Vec<(AccountNumber, String)> {
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(text) else { return Vec::new() };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Vec::new();
+    };
     let mut dependencies = Vec::new();
     if let Some(map) = json.get("dependencies").and_then(|d| d.as_object()) {
         for (account, value) in map.iter().take(MAX_DEPENDENCIES) {
-            let Ok(account) = AccountNumber::from_exact(account) else { continue };
-            let reason: String = value.get("reason").and_then(|r| r.as_str()).unwrap_or("").chars().filter(|c| !c.is_control()).take(MAX_REASON).collect();
+            let Ok(account) = AccountNumber::from_exact(account) else {
+                continue;
+            };
+            let reason: String = value
+                .get("reason")
+                .and_then(|r| r.as_str())
+                .unwrap_or("")
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(MAX_REASON)
+                .collect();
             dependencies.push((account, reason));
         }
     }
@@ -202,14 +277,33 @@ pub fn dependencies_of(text: &str) -> Vec<(AccountNumber, String)> {
 }
 
 pub fn manifest(row: &Listing) -> Manifest {
-    let source = text(row, PROFILE, MAX_MANIFEST).map(|text| source_of(&text)).unwrap_or_default();
-    let dependencies = MANIFESTS.iter().find_map(|name| text(row, name, MAX_MANIFEST)).map(|text| dependencies_of(&text)).unwrap_or_default();
-    Manifest { source, dependencies }
+    let source = text(row, PROFILE, MAX_MANIFEST)
+        .map(|text| source_of(&text))
+        .unwrap_or_default();
+    let dependencies = MANIFESTS
+        .iter()
+        .find_map(|name| text(row, name, MAX_MANIFEST))
+        .map(|text| dependencies_of(&text))
+        .unwrap_or_default();
+    Manifest {
+        source,
+        dependencies,
+    }
 }
 
 /// The account's own name for itself, from its Profile; "" for none.
 pub fn display_name(account: AccountNumber) -> String {
-    profiles::Wrapper::call().getProfile(account).map(|profile| profile.display_name.chars().filter(|c| !c.is_control()).take(60).collect()).unwrap_or_default()
+    profiles::Wrapper::call()
+        .getProfile(account)
+        .map(|profile| {
+            profile
+                .display_name
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(60)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// How an app's account is controlled, as the chain has it.
@@ -240,16 +334,30 @@ pub fn control(account: AccountNumber) -> Control {
         ("robot", None)
     } else if service == auth_sig::Wrapper::SERVICE {
         match auth_sig::Wrapper::call().getRecord(account) {
-            Some(record) if record.owner.key == record.active.key && record.owner.verifier == record.active.verifier => ("", None),
+            Some(record)
+                if record.owner.key == record.active.key
+                    && record.owner.verifier == record.active.verifier =>
+            {
+                ("", None)
+            }
             Some(_) => ("lock", None),
             None => ("other", None),
         }
     } else if service == auth_delegate::Wrapper::SERVICE {
-        ("other", auth_delegate::Wrapper::call().getOwner(account).map(|owner| owner.to_string()))
+        (
+            "other",
+            auth_delegate::Wrapper::call()
+                .getOwner(account)
+                .map(|owner| owner.to_string()),
+        )
     } else {
         ("other", None)
     };
-    Control { kind: kind.to_string(), owner, service: service.to_string() }
+    Control {
+        kind: kind.to_string(),
+        owner,
+        service: service.to_string(),
+    }
 }
 
 fn auth_none() -> AccountNumber {
@@ -257,7 +365,15 @@ fn auth_none() -> AccountNumber {
 }
 
 fn not_found() -> HttpReply {
-    HttpReply { status: 404, contentType: "text/plain".into(), body: b"Not found".to_vec().into(), headers: vec![HttpHeader::new("Cache-Control", "no-cache"), HttpHeader::new("X-Content-Type-Options", "nosniff")] }
+    HttpReply {
+        status: 404,
+        contentType: "text/plain".into(),
+        body: b"Not found".to_vec().into(),
+        headers: vec![
+            HttpHeader::new("Cache-Control", "no-cache"),
+            HttpHeader::new("X-Content-Type-Options", "nosniff"),
+        ],
+    }
 }
 
 /// `GET /listing/<app>/icon` and `/listing/<app>/shot/<n>`. None: not an
@@ -270,9 +386,19 @@ pub fn serve(request: &HttpRequest) -> Option<HttpReply> {
         return Some(not_found());
     }
     let mut parts = rest.split('/');
-    let (Some(app), Some(what), n, None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return Some(not_found()) };
-    let Ok(app) = AccountNumber::from_exact(app) else { return Some(not_found()) };
-    let Some(row) = appstore::tables::ListingTable::with_service(appstore::Wrapper::SERVICE).get_index_pk().get(&app) else { return Some(not_found()) };
+    let (Some(app), Some(what), n, None) = (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Some(not_found());
+    };
+    let Ok(app) = AccountNumber::from_exact(app) else {
+        return Some(not_found());
+    };
+    let Some(row) = appstore::tables::ListingTable::with_service(appstore::Wrapper::SERVICE)
+        .get_index_pk()
+        .get(&app)
+    else {
+        return Some(not_found());
+    };
     if !is_true(&row) || !folder_holds(&row) {
         return Some(not_found());
     }
@@ -282,40 +408,84 @@ pub fn serve(request: &HttpRequest) -> Option<HttpReply> {
         vec![
             HttpHeader::new("ETag", tag),
             HttpHeader::new("Cache-Control", "no-cache"),
-            HttpHeader::new("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'"),
+            HttpHeader::new(
+                "Content-Security-Policy",
+                "sandbox; default-src 'none'; style-src 'unsafe-inline'",
+            ),
             HttpHeader::new("X-Content-Type-Options", "nosniff"),
         ]
     };
-    let unchanged = |tag: &str| request.get_header("if-none-match").is_some_and(|value| value.split(',').any(|t| t.trim().trim_start_matches("W/") == tag));
+    let unchanged = |tag: &str| {
+        request.get_header("if-none-match").is_some_and(|value| {
+            value
+                .split(',')
+                .any(|t| t.trim().trim_start_matches("W/") == tag)
+        })
+    };
     let name = match (what, n) {
         // An SVG is read, held to the rules, and sent as it is.
         ("icon", None) | ("banner", None) => {
-            let (name, found) = if what == "icon" { (ICON, icon(&row)) } else { (BANNER, banner(&row)) };
-            let (Some(text), Some(at)) = (found, resolve(app, &row.folder, name)) else { return Some(not_found()) };
+            let (name, found) = if what == "icon" {
+                (ICON, icon(&row))
+            } else {
+                (BANNER, banner(&row))
+            };
+            let (Some(text), Some(at)) = (found, resolve(app, &row.folder, name)) else {
+                return Some(not_found());
+            };
             let tag = format!("\"{}\"", at.handle);
             if unchanged(&tag) {
-                return Some(HttpReply { status: 304, contentType: String::new(), body: Vec::new().into(), headers: headers(&tag) });
+                return Some(HttpReply {
+                    status: 304,
+                    contentType: String::new(),
+                    body: Vec::new().into(),
+                    headers: headers(&tag),
+                });
             }
-            return Some(HttpReply { status: 200, contentType: "image/svg+xml".into(), body: text.into_bytes().into(), headers: headers(&tag) });
+            return Some(HttpReply {
+                status: 200,
+                contentType: "image/svg+xml".into(),
+                body: text.into_bytes().into(),
+                headers: headers(&tag),
+            });
         }
-        ("shot", Some(n)) => match n.parse::<u32>().ok().filter(|number| number.to_string() == n && shots(&row).contains(number)).and_then(|n| shot(&row, n)) {
+        ("shot", Some(n)) => match n
+            .parse::<u32>()
+            .ok()
+            .filter(|number| number.to_string() == n && shots(&row).contains(number))
+            .and_then(|n| shot(&row, n))
+        {
             Some(found) => found,
             None => return Some(not_found()),
         },
         _ => return Some(not_found()),
     };
     let (name, kind) = name;
-    let Some(found) = resolve(app, &row.folder, &name) else { return Some(not_found()) };
+    let Some(found) = resolve(app, &row.folder, &name) else {
+        return Some(not_found());
+    };
     let tag = format!("\"{}\"", found.handle);
     // (A screenshot is a compressed picture already: one stored compressed again is not served.)
     if found.encoding != "" {
         return Some(not_found());
     }
     if unchanged(&tag) {
-        return Some(HttpReply { status: 304, contentType: String::new(), body: Vec::new().into(), headers: headers(&tag) });
+        return Some(HttpReply {
+            status: 304,
+            contentType: String::new(),
+            body: Vec::new().into(),
+            headers: headers(&tag),
+        });
     }
-    let Some(reply) = stored(&row, &name, request) else { return Some(not_found()) };
-    Some(HttpReply { status: 200, contentType: kind.into(), body: reply.body, headers: headers(&tag) })
+    let Some(reply) = stored(&row, &name, request) else {
+        return Some(not_found());
+    };
+    Some(HttpReply {
+        status: 200,
+        contentType: kind.into(),
+        body: reply.body,
+        headers: headers(&tag),
+    })
 }
 
 #[cfg(test)]
@@ -354,9 +524,26 @@ mod tests {
     #[test]
     fn a_link_is_https_to_an_ordinary_host_or_it_is_nothing() {
         let l = |text: &str| link(Some(&serde_json::Value::String(text.to_string())));
-        assert_eq!(l("https://github.com/gofractally/psibase"), "https://github.com/gofractally/psibase");
-        assert_eq!(l("https://example.org/terms?x=1#a"), "https://example.org/terms?x=1#a");
-        for bad in ["http://example.org", "javascript:alert(1)", "https://", "https://user@evil.example/", "https://evil.example\\@good.example", "data:text/html,x", "https://exa mple.org", "//example.org", "https://localhost", " https://example.org"] {
+        assert_eq!(
+            l("https://github.com/gofractally/psibase"),
+            "https://github.com/gofractally/psibase"
+        );
+        assert_eq!(
+            l("https://example.org/terms?x=1#a"),
+            "https://example.org/terms?x=1#a"
+        );
+        for bad in [
+            "http://example.org",
+            "javascript:alert(1)",
+            "https://",
+            "https://user@evil.example/",
+            "https://evil.example\\@good.example",
+            "data:text/html,x",
+            "https://exa mple.org",
+            "//example.org",
+            "https://localhost",
+            " https://example.org",
+        ] {
             assert_eq!(l(bad), "", "{bad}");
         }
         assert_eq!(l(&format!("https://example.org/{}", "a".repeat(200))), "");
@@ -366,15 +553,40 @@ mod tests {
 
     #[test]
     fn what_is_taken_of_the_two_json_files_is_bounded_and_unknown_members_are_passed_over() {
-        assert_eq!(source_of(r#"{"name":"x","links":{"source":"https://example.org/src","other":"https://x.example"},"mystery":[1,2]}"#), "https://example.org/src");
-        assert_eq!(source_of(r#"{"links":{"source":"http://example.org/src"}}"#), "");
+        assert_eq!(
+            source_of(
+                r#"{"name":"x","links":{"source":"https://example.org/src","other":"https://x.example"},"mystery":[1,2]}"#
+            ),
+            "https://example.org/src"
+        );
+        assert_eq!(
+            source_of(r#"{"links":{"source":"http://example.org/src"}}"#),
+            ""
+        );
         assert_eq!(source_of("not json"), "");
-        let deps = dependencies_of(r#"{"dependencies":{"tokens":{"reason":"it moves\ntokens"},"NOT AN ACCOUNT":{},"ipfs":{}},"mystery":[1,2]}"#);
-        let mut names: Vec<(String, String)> = deps.iter().map(|(a, r)| (a.to_string(), r.clone())).collect();
+        let deps = dependencies_of(
+            r#"{"dependencies":{"tokens":{"reason":"it moves\ntokens"},"NOT AN ACCOUNT":{},"ipfs":{}},"mystery":[1,2]}"#,
+        );
+        let mut names: Vec<(String, String)> = deps
+            .iter()
+            .map(|(a, r)| (a.to_string(), r.clone()))
+            .collect();
         names.sort();
-        assert_eq!(names, vec![("ipfs".to_string(), String::new()), ("tokens".to_string(), "it movestokens".to_string())]);
+        assert_eq!(
+            names,
+            vec![
+                ("ipfs".to_string(), String::new()),
+                ("tokens".to_string(), "it movestokens".to_string())
+            ]
+        );
         assert!(dependencies_of("not json").is_empty());
-        let many: String = (0..40).map(|i| format!("\"a{i}\":{{}}")).collect::<Vec<_>>().join(",");
-        assert_eq!(dependencies_of(&format!("{{\"dependencies\":{{{many}}}}}")).len(), MAX_DEPENDENCIES);
+        let many: String = (0..40)
+            .map(|i| format!("\"a{i}\":{{}}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert_eq!(
+            dependencies_of(&format!("{{\"dependencies\":{{{many}}}}}")).len(),
+            MAX_DEPENDENCIES
+        );
     }
 }

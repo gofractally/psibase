@@ -70,7 +70,9 @@ impl J {
             J::Str(s) => s.clone().into(),
             J::Arr(a) => serde_json::Value::Array(a.iter().map(J::to_value).collect()),
             J::Obj(o) => serde_json::Value::Object(
-                o.iter().map(|(k, v)| (k.to_string(), v.to_value())).collect(),
+                o.iter()
+                    .map(|(k, v)| (k.to_string(), v.to_value()))
+                    .collect(),
             ),
         }
     }
@@ -149,7 +151,10 @@ fn block(block: &psio::pssz::Nested<SignedBlock>) -> J {
         ("producer", J::account(header.producer)),
         ("term", J::Num(header.term as u64)),
         ("commitNum", J::Num(header.commitNum as u64)),
-        ("transactions", J::Num(signed.block.transactions.len() as u64)),
+        (
+            "transactions",
+            J::Num(signed.block.transactions.len() as u64),
+        ),
         ("signature", J::hex(&signed.signature)),
         (
             "auxConsensusData",
@@ -234,7 +239,10 @@ fn native_fields(message: &Message) -> (J, Option<Signed>) {
             J::Obj(vec![
                 ("block", J::hex(&m.block)),
                 ("signature", J::hex(&m.signature)),
-                ("auxConsensusData", m.auxConsensusData.as_ref().map_or(J::Null, |d| J::hex(d))),
+                (
+                    "auxConsensusData",
+                    m.auxConsensusData.as_ref().map_or(J::Null, |d| J::hex(d)),
+                ),
             ]),
             None,
         ),
@@ -345,7 +353,13 @@ fn native_fields(message: &Message) -> (J, Option<Signed>) {
             ]),
             None,
         ),
-        Message::DeltaReveal(m) => (J::Obj(vec![("through", J::Num(m.through as u64)), ("id", J::hex(&m.id))]), None),
+        Message::DeltaReveal(m) => (
+            J::Obj(vec![
+                ("through", J::Num(m.through as u64)),
+                ("id", J::hex(&m.id)),
+            ]),
+            None,
+        ),
         Message::StateChecksum(m) => (
             J::Obj(vec![
                 ("blockId", J::hex(&m.blockId)),
@@ -407,7 +421,12 @@ fn service_fields(message: &ServiceMessage) -> J {
         ]),
         ServiceMessage::Hostnames(m) => J::Obj(vec![(
             "hosts",
-            J::Arr(m.hosts.iter().map(|h| J::str(h.to_str().unwrap())).collect()),
+            J::Arr(
+                m.hosts
+                    .iter()
+                    .map(|h| J::str(h.to_str().unwrap()))
+                    .collect(),
+            ),
         )]),
         ServiceMessage::CheckDuplicates(_) => J::Obj(vec![]),
     }
@@ -496,5 +515,9 @@ pub fn verify_k1(claim: &Claim, data: &[u8], signature: &[u8]) -> Option<bool> {
     };
     let digest: Checksum256 = sha256(data);
     let message = secp256k1::Message::from_slice(&digest).unwrap();
-    Some(secp256k1::SECP256K1.verify_ecdsa(&message, &sig, &key).is_ok())
+    Some(
+        secp256k1::SECP256K1
+            .verify_ecdsa(&message, &sig, &key)
+            .is_ok(),
+    )
 }

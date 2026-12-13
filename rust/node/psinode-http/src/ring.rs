@@ -96,8 +96,9 @@ unsafe impl<T: Send> Send for Consumer<T> {}
 /// a power of two).
 pub fn ring<T: Send>(capacity: usize) -> (Producer<T>, Consumer<T>) {
     let capacity = capacity.max(1).next_power_of_two();
-    let slots: Box<[UnsafeCell<MaybeUninit<T>>]> =
-        (0..capacity).map(|_| UnsafeCell::new(MaybeUninit::uninit())).collect();
+    let slots: Box<[UnsafeCell<MaybeUninit<T>>]> = (0..capacity)
+        .map(|_| UnsafeCell::new(MaybeUninit::uninit()))
+        .collect();
     let shared = Arc::new(Shared {
         head: Line(AtomicUsize::new(0)),
         tail: Line(AtomicUsize::new(0)),
@@ -173,7 +174,8 @@ impl<T: Send> Consumer<T> {
         // producer's write of this slot happened before and is visible, and
         // the producer does not touch the slot again until `head` is stored
         // below. The value is moved out exactly once: `head` advances.
-        let value = unsafe { (*self.shared.slots[head & self.shared.mask].get()).assume_init_read() };
+        let value =
+            unsafe { (*self.shared.slots[head & self.shared.mask].get()).assume_init_read() };
         let next = head.wrapping_add(1);
         self.head.set(next);
         self.shared.head.0.store(next, Ordering::Release);

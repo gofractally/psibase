@@ -90,14 +90,27 @@ fn deliver(
     if dest_size > 0 {
         let count = bytes.len().min(dest_size as usize);
         // The whole destination must be the instance's, written or not
-        cx.memory().slice(Span { ptr: dest, len: dest_size as u32 })?;
-        cx.memory().copy_to(Span { ptr: dest, len: count as u32 }, &bytes[..count])?;
+        cx.memory().slice(Span {
+            ptr: dest,
+            len: dest_size as u32,
+        })?;
+        cx.memory().copy_to(
+            Span {
+                ptr: dest,
+                len: count as u32,
+            },
+            &bytes[..count],
+        )?;
         return Ok(full as i64);
     }
     if dest != 0 {
         return Err(HostError::msg("the alloc form takes no destination"));
     }
-    let cap = if dest_size == 0 { usize::MAX } else { dest_size.unsigned_abs() as usize };
+    let cap = if dest_size == 0 {
+        usize::MAX
+    } else {
+        dest_size.unsigned_abs() as usize
+    };
     let count = bytes.len().min(cap);
     if count == 0 {
         return Ok((full as i64) << 32);
@@ -110,7 +123,13 @@ fn deliver(
         Ok(None) => return Err(HostError::msg("stack overflow")),
         Err(error) => return Err(HostError::msg(format!("psibase_alloc: {error}"))),
     };
-    cx.memory().copy_to(Span { ptr, len: count as u32 }, &bytes[..count])?;
+    cx.memory().copy_to(
+        Span {
+            ptr,
+            len: count as u32,
+        },
+        &bytes[..count],
+    )?;
     Ok(((full as i64) << 32) | i64::from(ptr))
 }
 
@@ -126,12 +145,19 @@ macro_rules! unimplemented_host_functions {
 impl Host for Double {
     fn enter(cx: &mut HostContext<'_, Self>, name: &'static str) -> HostResult<()> {
         if cx.host().in_alloc && name != "abortMessage" {
-            return Err(HostError::msg(format!("{name} was called while psibase_alloc runs")));
+            return Err(HostError::msg(format!(
+                "{name} was called while psibase_alloc runs"
+            )));
         }
         Ok(())
     }
 
-    fn get_result(cx: &mut HostContext<'_, Self>, dest: u32, dest_size: i32, offset: u32) -> HostResult<i64> {
+    fn get_result(
+        cx: &mut HostContext<'_, Self>,
+        dest: u32,
+        dest_size: i32,
+        offset: u32,
+    ) -> HostResult<i64> {
         let result = cx.host().result.clone();
         let from = (offset as usize).min(result.len());
         deliver(cx, &result[from..], result.len(), dest, dest_size)
@@ -203,7 +229,9 @@ impl Host for Double {
                 let outcome;
                 let peer = match host.peer.take() {
                     Some(mut peer) => {
-                        outcome = peer.run(stack, |peer| peer.enter(EntryPoint::Called, &[a, b, 0, 0, 0]));
+                        outcome = peer.run(stack, |peer| {
+                            peer.enter(EntryPoint::Called, &[a, b, 0, 0, 0])
+                        });
                         peer
                     }
                     None => {

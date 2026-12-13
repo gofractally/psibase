@@ -111,10 +111,17 @@ impl Folder {
 /// `cspRootDomain`).
 fn root_domain(request: &HttpRequest) -> String {
     let root = request.host.split_once('.').map_or("", |(_, root)| root);
-    let root = root.rsplit_once(':').filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit())).map_or(root, |(host, _)| host);
+    let root = root
+        .rsplit_once(':')
+        .filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(root, |(host, _)| host);
     let port = request
         .get_header("host")
-        .and_then(|host| host.rfind(':').filter(|at| !host[*at..].contains(']')).map(|at| &host[at..]))
+        .and_then(|host| {
+            host.rfind(':')
+                .filter(|at| !host[*at..].contains(']'))
+                .map(|at| &host[at..])
+        })
         .unwrap_or("");
     format!("{root}{port}")
 }
@@ -124,17 +131,23 @@ fn root_domain(request: &HttpRequest) -> String {
 /// header's value).
 fn own_policy(site: &Folder) -> Option<String> {
     // (Stored as it is: a policy that was stored compressed is not one. The uploaders never compress it.)
-    let entry = site.file(CSP_FILE).filter(|entry| entry.cid.is_raw() && entry.tsize <= MAX_CSP && entry.encoding == core::PLAIN)?;
-    let bytes = read::chunk_bytes(&entry.cid.digest).unwrap_or_else(|| read::fault(&entry.cid, "its chunk"));
+    let entry = site.file(CSP_FILE).filter(|entry| {
+        entry.cid.is_raw() && entry.tsize <= MAX_CSP && entry.encoding == core::PLAIN
+    })?;
+    let bytes = read::chunk_bytes(&entry.cid.digest)
+        .unwrap_or_else(|| read::fault(&entry.cid, "its chunk"));
     let text = String::from_utf8(bytes).ok()?;
     let text = text.trim();
-    (!text.is_empty() && text.chars().all(|c| c == ' ' || c.is_ascii_graphic())).then(|| text.to_string())
+    (!text.is_empty() && text.chars().all(|c| c == ' ' || c.is_ascii_graphic()))
+        .then(|| text.to_string())
 }
 
 /// Whether If-None-Match names this content (`*`, or a list with its tag
 /// in it; a weak tag counts).
 fn names_tag(request: &HttpRequest, id: &str) -> bool {
-    let Some(value) = request.get_header("if-none-match") else { return false };
+    let Some(value) = request.get_header("if-none-match") else {
+        return false;
+    };
     value.split(',').any(|tag| {
         let tag = tag.trim();
         let tag = tag.strip_prefix("W/").unwrap_or(tag);
@@ -149,7 +162,10 @@ fn cross_origin() -> Vec<HttpHeader> {
         HttpHeader::new("Access-Control-Allow-Origin", "*"),
         HttpHeader::new("Access-Control-Allow-Methods", "GET, OPTIONS, HEAD"),
         HttpHeader::new("Access-Control-Allow-Headers", "*"),
-        HttpHeader::new("Access-Control-Expose-Headers", &format!("ETag, {VERSION_HEADER}")),
+        HttpHeader::new(
+            "Access-Control-Expose-Headers",
+            &format!("ETag, {VERSION_HEADER}"),
+        ),
     ]
 }
 
@@ -175,7 +191,9 @@ pub fn has_hashed_name(path: &str) -> bool {
         return false;
     }
     let name = path.rsplit('/').next().unwrap_or("");
-    let Some((stem, _)) = name.rsplit_once('.') else { return false };
+    let Some((stem, _)) = name.rsplit_once('.') else {
+        return false;
+    };
     let stem = stem.as_bytes();
     if stem.len() < 10 {
         return false;
@@ -185,7 +203,11 @@ pub fn has_hashed_name(path: &str) -> bool {
         return false;
     }
     let hash = &stem[stem.len() - 8..];
-    hash.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-') && hash.iter().any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
+    hash.iter()
+        .all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-')
+        && hash
+            .iter()
+            .any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
 }
 
 /// Whether the address of a request names the content it is answered with,
@@ -193,7 +215,12 @@ pub fn has_hashed_name(path: &str) -> bool {
 /// id>` (its ETag), or a hashed name, for the file stored under that very
 /// name (never for the page sent in place of a path that names nothing).
 fn names_content(query: Option<&str>, path: &str, id: &str, own_name: bool) -> bool {
-    let versioned = query.is_some_and(|query| query.split('&').any(|part| part.strip_prefix("v=").is_some_and(|v| v.eq_ignore_ascii_case(id))));
+    let versioned = query.is_some_and(|query| {
+        query.split('&').any(|part| {
+            part.strip_prefix("v=")
+                .is_some_and(|v| v.eq_ignore_ascii_case(id))
+        })
+    });
     versioned || (own_name && has_hashed_name(path))
 }
 
@@ -212,14 +239,20 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
         return None;
     }
     let target = request.target.to_str().ok()?;
-    let (raw_path, query) = target.split_once('?').map_or((target, None), |(path, query)| (path, Some(query)));
+    let (raw_path, query) = target
+        .split_once('?')
+        .map_or((target, None), |(path, query)| (path, Some(query)));
     let path = request.path();
     let names = core::split_path(&path).ok()?;
 
     // The folder: the account's top row, then one row for each name of `folder`.
     let mut at = store::root_of(IPFS, account)?;
     for name in core::split_path(folder).ok()? {
-        at = Folder::open(&at).get(name).filter(|entry| entry.kind == FOLDER)?.cid.digest;
+        at = Folder::open(&at)
+            .get(name)
+            .filter(|entry| entry.kind == FOLDER)?
+            .cid
+            .digest;
     }
     let version = Cid::node(at).to_string();
     let top = Folder::open(&at);
@@ -231,9 +264,15 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
     // folder's own top, so no page can answer for one of them. The site's
     // index page and its settings (`_spa`, `_csp`) are those of `site/`.
     let app = top.file(core::APP_MANIFEST).is_some();
-    let reserved = app && names.first().is_some_and(|name| core::APP_RESERVED.contains(name));
+    let reserved = app
+        && names
+            .first()
+            .is_some_and(|name| core::APP_RESERVED.contains(name));
     let pages = if app {
-        match top.get(core::APP_PAGES).filter(|entry| entry.kind == FOLDER) {
+        match top
+            .get(core::APP_PAGES)
+            .filter(|entry| entry.kind == FOLDER)
+        {
             Some(entry) => Folder::open(&entry.cid.digest),
             // (No pages: an app of code alone. Nothing is under `site/`.)
             None => Folder(Vec::new()),
@@ -272,7 +311,11 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
         missing = true;
     }
 
-    let policy = || own_policy(site).unwrap_or_else(|| DEFAULT_CSP.to_string()).replace("{{root}}", &root_domain(request));
+    let policy = || {
+        own_policy(site)
+            .unwrap_or_else(|| DEFAULT_CSP.to_string())
+            .replace("{{root}}", &root_domain(request))
+    };
     let common = |headers: &mut Vec<HttpHeader>| {
         headers.push(HttpHeader::new("Content-Security-Policy", &policy()));
         headers.push(HttpHeader::new("X-Content-Type-Options", "nosniff"));
@@ -291,13 +334,21 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
             // A folder, or the site itself: its index page, at the address that ends in '/'.
             folder_entry => {
                 if !raw_path.ends_with('/') {
-                    let mut headers = vec![HttpHeader::new("Location", &match query {
-                        Some(query) => format!("{raw_path}/?{query}"),
-                        None => format!("{raw_path}/"),
-                    })];
+                    let mut headers = vec![HttpHeader::new(
+                        "Location",
+                        &match query {
+                            Some(query) => format!("{raw_path}/?{query}"),
+                            None => format!("{raw_path}/"),
+                        },
+                    )];
                     headers.push(HttpHeader::new("Cache-Control", "no-cache"));
                     common(&mut headers);
-                    return Some(HttpReply { status: 302, contentType: "text/html".into(), body: Vec::new().into(), headers });
+                    return Some(HttpReply {
+                        status: 302,
+                        contentType: "text/html".into(),
+                        body: Vec::new().into(),
+                        headers,
+                    });
                 }
                 let page = match folder_entry {
                     Some(entry) => Folder::open(&entry.cid.digest).file(INDEX),
@@ -309,7 +360,8 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
         }
     }
     // Single-page mode: a path that is not a file's name is the app's to route.
-    if file.is_none() && spa && !reserved && names.last().map_or(true, |name| !has_extension(name)) {
+    if file.is_none() && spa && !reserved && names.last().map_or(true, |name| !has_extension(name))
+    {
         file = index.clone().map(|entry| (entry, INDEX));
     }
 
@@ -328,7 +380,12 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
         let mut headers = vec![HttpHeader::new("Cache-Control", "no-cache")];
         headers.extend(cross_origin());
         common(&mut headers);
-        return Some(HttpReply { status: 404, contentType: "text/plain".into(), body: b"Not found".to_vec().into(), headers });
+        return Some(HttpReply {
+            status: 404,
+            contentType: "text/plain".into(),
+            body: b"Not found".to_vec().into(),
+            headers,
+        });
     };
 
     // As `sites` answers a site's file: any origin may read it.
@@ -340,7 +397,14 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
         // `assets`, or `?v=<id>`), it is kept and not asked about again:
         // a page's scripts and styles then cost no request at all the
         // second time, only the page that names them does.
-        HttpHeader::new("Cache-Control", if names_content(query, &path, &entry.cid.to_string(), own_name) { KEEP_FOREVER } else { REVALIDATE }),
+        HttpHeader::new(
+            "Cache-Control",
+            if names_content(query, &path, &entry.cid.to_string(), own_name) {
+                KEEP_FOREVER
+            } else {
+                REVALIDATE
+            },
+        ),
     ];
     headers.extend(cross_origin());
     common(&mut headers);
@@ -349,10 +413,17 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
     // version as on every reply of the site.
     crate::encoded(&mut headers, entry.encoding);
     if names_tag(request, &entry.cid.to_string()) {
-        return Some(HttpReply { status: 304, contentType: String::new(), body: Vec::new().into(), headers });
+        return Some(HttpReply {
+            status: 304,
+            contentType: String::new(),
+            body: Vec::new().into(),
+            headers,
+        });
     }
     if let Some(mut refused) = crate::not_acceptable(request, &entry.cid, entry.encoding) {
-        refused.headers.push(HttpHeader::new(VERSION_HEADER, &version));
+        refused
+            .headers
+            .push(HttpHeader::new(VERSION_HEADER, &version));
         return Some(refused);
     }
     if !entry.cid.is_raw() {
@@ -360,15 +431,32 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
         // order, and the node sends them as the body (to GET; to HEAD it
         // sends the length they come to). Its type and headers are those
         // of any file of the site.
-        return Some(match read::file_rows(&entry.cid).unwrap_or_else(|| read::fault(&entry.cid, "its top node")) {
-            Ok(rows) => crate::rows_reply(core::content_type_of(name), headers, &rows),
-            Err(chunks) => {
-                let mut reply = crate::too_many_rows_reply(&entry.cid, chunks);
-                reply.headers = vec![HttpHeader::new("Cache-Control", "no-store"), HttpHeader::new("X-Content-Type-Options", "nosniff"), HttpHeader::new(VERSION_HEADER, &version)];
-                reply
-            }
-        });
+        return Some(
+            match read::file_rows(&entry.cid)
+                .unwrap_or_else(|| read::fault(&entry.cid, "its top node"))
+            {
+                Ok(rows) => crate::rows_reply(core::content_type_of(name), headers, &rows),
+                Err(chunks) => {
+                    let mut reply = crate::too_many_rows_reply(&entry.cid, chunks);
+                    reply.headers = vec![
+                        HttpHeader::new("Cache-Control", "no-store"),
+                        HttpHeader::new("X-Content-Type-Options", "nosniff"),
+                        HttpHeader::new(VERSION_HEADER, &version),
+                    ];
+                    reply
+                }
+            },
+        );
     }
-    let body = if request.method == "HEAD" { Vec::new() } else { read::chunk_bytes(&entry.cid.digest).unwrap_or_else(|| read::fault(&entry.cid, "its chunk")) };
-    Some(HttpReply { status: 200, contentType: core::content_type_of(name).into(), body: body.into(), headers })
+    let body = if request.method == "HEAD" {
+        Vec::new()
+    } else {
+        read::chunk_bytes(&entry.cid.digest).unwrap_or_else(|| read::fault(&entry.cid, "its chunk"))
+    };
+    Some(HttpReply {
+        status: 200,
+        contentType: core::content_type_of(name).into(),
+        body: body.into(),
+        headers,
+    })
 }

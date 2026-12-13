@@ -123,7 +123,9 @@ impl RateLimitPricing {
             halving_time_sec,
             billable_unit,
         };
-        crate::db::write::<RateLimitPricingTable, _>().put(&row).unwrap();
+        crate::db::write::<RateLimitPricingTable, _>()
+            .put(&row)
+            .unwrap();
     }
 
     /// Writes the row back. The row was read by the caller (`get`,
@@ -140,7 +142,9 @@ impl RateLimitPricing {
     /// `consume` and `new_block` call `diff-adj` in that span, as `update`
     /// did between its own read and write: `diff-adj` does not call back.
     fn save(&self) {
-        crate::db::write::<RateLimitPricingTable, _>().put(self).unwrap();
+        crate::db::write::<RateLimitPricingTable, _>()
+            .put(self)
+            .unwrap();
     }
 
     pub fn get_assert(resource: ResourceType) -> Self {
@@ -149,7 +153,9 @@ impl RateLimitPricing {
 
     pub fn get(resource: ResourceType) -> Option<Self> {
         let id = resource.as_id();
-        crate::db::read::<RateLimitPricingTable, _>().get_index_pk().get(&id)
+        crate::db::read::<RateLimitPricingTable, _>()
+            .get_index_pk()
+            .get(&id)
     }
 
     fn resource(&self) -> ResourceType {

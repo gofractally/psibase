@@ -24,7 +24,11 @@ fn parse(source: &'static str) -> impl Iterator<Item = App> {
         }
         let mut parts = line.splitn(3, '|').map(str::trim);
         let (account, name) = (parts.next()?, parts.next()?);
-        (!account.is_empty() && !name.is_empty()).then(|| App { account, name, about: parts.next().unwrap_or("") })
+        (!account.is_empty() && !name.is_empty()).then(|| App {
+            account,
+            name,
+            about: parts.next().unwrap_or(""),
+        })
     })
 }
 
@@ -71,12 +75,40 @@ mod tests {
         let apps: Vec<App> = all().collect();
         assert!(apps.len() >= 10);
         for app in &apps {
-            assert!(app.account.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'), "{}", app.account);
-            assert!(!app.name.is_empty() && !app.about.is_empty() && !app.about.contains('|'), "{}", app.account);
-            assert_eq!(apps.iter().filter(|other| other.account == app.account).count(), 1, "{}", app.account);
-            assert_eq!(apps.iter().filter(|other| other.name == app.name).count(), 1, "{}", app.name);
+            assert!(
+                app.account
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+                "{}",
+                app.account
+            );
+            assert!(
+                !app.name.is_empty() && !app.about.is_empty() && !app.about.contains('|'),
+                "{}",
+                app.account
+            );
+            assert_eq!(
+                apps.iter()
+                    .filter(|other| other.account == app.account)
+                    .count(),
+                1,
+                "{}",
+                app.account
+            );
+            assert_eq!(
+                apps.iter().filter(|other| other.name == app.name).count(),
+                1,
+                "{}",
+                app.name
+            );
         }
         // Written the same number of times as read: no line was dropped for its form.
-        assert_eq!(apps.len(), SOURCE.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).count());
+        assert_eq!(
+            apps.len(),
+            SOURCE
+                .lines()
+                .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+                .count()
+        );
     }
 }

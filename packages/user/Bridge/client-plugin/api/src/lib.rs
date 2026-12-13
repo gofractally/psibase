@@ -55,7 +55,9 @@ pub const MAX_LINKS: usize = 100;
 /// How far a transfer is ([`Progress::state`], [`Waiting::state`]): the
 /// relay app's words for what a chain can tell, and this app's own.
 pub mod state {
-    pub use relay_client_api::state::{EXPIRED, LOST, NOT_RECEIVED, NOT_SENT, READY, RECEIVED, SENT, VOIDED, WAITING};
+    pub use relay_client_api::state::{
+        EXPIRED, LOST, NOT_RECEIVED, NOT_SENT, READY, RECEIVED, SENT, VOIDED, WAITING,
+    };
     /// A transfer sent from here was voided where it was for, and this
     /// chain has been told: its sender can take it back.
     pub const CAN_TAKE_BACK: &str = "can-take-back";

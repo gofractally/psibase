@@ -38,7 +38,16 @@ pub mod tables {
     use psibase::AccountNumber;
 
     #[table(name = "ModeTable", index = 0)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Mode {
         pub mode: u8,
         /// Another issuer's token, and an account that holds it.
@@ -66,7 +75,10 @@ pub mod service {
     use psibase::*;
 
     fn only_me() {
-        check(get_sender() == get_service(), "only this service's own account");
+        check(
+            get_sender() == get_service(),
+            "only this service's own account",
+        );
     }
 
     /// Creates a token that proxies transfers (and may proxy set-up and
@@ -89,13 +101,23 @@ pub mod service {
     #[action]
     fn setMode(mode: u8, other: u32, victim: AccountNumber) {
         only_me();
-        ModeTable::read_write().put(&Mode { mode, other, victim, asked: 0 }).unwrap();
+        ModeTable::read_write()
+            .put(&Mode {
+                mode,
+                other,
+                victim,
+                asked: 0,
+            })
+            .unwrap();
     }
 
     /// How many times the handler has been entered since `setMode`.
     #[action]
     fn asked() -> u32 {
-        ModeTable::read().get_index_pk().get(&()).map_or(0, |m| m.asked)
+        ModeTable::read()
+            .get_index_pk()
+            .get(&())
+            .map_or(0, |m| m.asked)
     }
 
     /// One attempt on ANOTHER issuer's token `other`, of which `victim`
@@ -110,19 +132,48 @@ pub mod service {
         let me = get_service();
         let theirs = Address::own(victim);
         match kind {
-            0 => tokens.baseTransfer(other, theirs, Address::own(me), Quantity::new(1), "".into(), Vec::new(), 0, 0),
-            1 => tokens.issuerEvent(other, theirs, Address::own(me), Quantity::new(1), "".into(), Vec::new()),
+            0 => tokens.baseTransfer(
+                other,
+                theirs,
+                Address::own(me),
+                Quantity::new(1),
+                "".into(),
+                Vec::new(),
+                0,
+                0,
+            ),
+            1 => tokens.issuerEvent(
+                other,
+                theirs,
+                Address::own(me),
+                Quantity::new(1),
+                "".into(),
+                Vec::new(),
+            ),
             2 => tokens.freeze(other, theirs, true),
             3 => tokens.setProxies(other, tokens::PROXY_TRANSFER),
             4 => tokens.cancel(other, 0),
             5 => tokens.sweep(other, vec![theirs], Vec::new(), Vec::new(), false),
             6 => tokens.baseSetOrder(other, theirs, true, None),
-            7 => tokens.baseSetOffer(other, tokens::KIND_FIRST_FREE, Some(tokens::TRUSTEE_WITHDRAWS)),
+            7 => tokens.baseSetOffer(
+                other,
+                tokens::KIND_FIRST_FREE,
+                Some(tokens::TRUSTEE_WITHDRAWS),
+            ),
             8 => {
                 tokens.baseGetEscrow(other, theirs);
             }
             // The ordinary transfer, as a stranger to the address.
-            9 => tokens.transfer(other, theirs, Address::own(me), Quantity::new(1), "".into(), Vec::new(), 0, 0),
+            9 => tokens.transfer(
+                other,
+                theirs,
+                Address::own(me),
+                Quantity::new(1),
+                "".into(),
+                Vec::new(),
+                0,
+                0,
+            ),
             _ => abort_message("ti-hostile: no such attack"),
         }
     }
@@ -140,7 +191,10 @@ pub mod service {
         flags: u8,
         terms: u8,
     ) -> bool {
-        check(get_sender() == TOKENS, "only the token service asks an issuer");
+        check(
+            get_sender() == TOKENS,
+            "only the token service asks an issuer",
+        );
         let table = ModeTable::read_write();
         let mut mode = table.get_index_pk().get(&()).unwrap_or(Mode {
             mode: 0,
@@ -153,7 +207,16 @@ pub mod service {
         let tokens = Tokens::call();
         let me = get_service();
         match mode.mode {
-            1 => tokens.baseTransfer(token_id, from, Address::own(me), amount, "taken".into(), Vec::new(), 0, 0),
+            1 => tokens.baseTransfer(
+                token_id,
+                from,
+                Address::own(me),
+                amount,
+                "taken".into(),
+                Vec::new(),
+                0,
+                0,
+            ),
             7 => tokens.baseTransfer(
                 token_id,
                 from,
@@ -171,10 +234,26 @@ pub mod service {
             // deep: a packed trace nests about four levels for each call,
             // and the packing stops at 64.)
             3 if mode.asked >= 4 => abort_message("ti-hostile: deep enough"),
-            3 | 9 => tokens.transfer(token_id, Address::own(me), to, Quantity::new(1), "again".into(), Vec::new(), 0, 0),
-            8 if mode.asked <= 2 => {
-                tokens.transfer(token_id, Address::own(me), to, Quantity::new(1), "again".into(), Vec::new(), 0, 0)
-            }
+            3 | 9 => tokens.transfer(
+                token_id,
+                Address::own(me),
+                to,
+                Quantity::new(1),
+                "again".into(),
+                Vec::new(),
+                0,
+                0,
+            ),
+            8 if mode.asked <= 2 => tokens.transfer(
+                token_id,
+                Address::own(me),
+                to,
+                Quantity::new(1),
+                "again".into(),
+                Vec::new(),
+                0,
+                0,
+            ),
             4 => tokens.setProxies(token_id, 0),
             5 => return true,
             6 => abort_message("ti-hostile: refused"),

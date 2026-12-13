@@ -319,7 +319,15 @@ mod tests {
             config.macos_use_mach_ports(false);
         }
         let engine = with_signals_blocked(|| Engine::new(&config)).unwrap();
-        let runtime = Runtime::<()>::with_engine(EngineHandle { engine, options, pool: None }, &[]).unwrap();
+        let runtime = Runtime::<()>::with_engine(
+            EngineHandle {
+                engine,
+                options,
+                pool: None,
+            },
+            &[],
+        )
+        .unwrap();
         let wasm = wat::parse_str(
             r#"(module
                  (memory (export "memory") 1)
@@ -329,14 +337,23 @@ mod tests {
                  (func (export "divides") (param i32) (result i32) (i32.div_u (i32.const 1) (local.get 0))))"#,
         )
         .unwrap();
-        let costs = crate::admission::admit_with(&wasm, &crate::admission::VmOptions::default(), 0, crate::admission::Scope::Module)
-            .unwrap()
-            .costs;
-        let module = runtime.engine().compile_metered(&wasm, &costs, None).unwrap();
+        let costs = crate::admission::admit_with(
+            &wasm,
+            &crate::admission::VmOptions::default(),
+            0,
+            crate::admission::Scope::Module,
+        )
+        .unwrap()
+        .costs;
+        let module = runtime
+            .engine()
+            .compile_metered(&wasm, &costs, None)
+            .unwrap();
         let limits = InstanceLimits::of(&crate::admission::VmOptions::default());
         let mut instance = runtime.instantiate(&module, (), limits).unwrap();
         instance.init_without_start(1 << 20).unwrap();
-        let each = |began: std::time::Instant| began.elapsed().as_secs_f64() * 1e6 / f64::from(ROUNDS);
+        let each =
+            |began: std::time::Instant| began.elapsed().as_secs_f64() * 1e6 / f64::from(ROUNDS);
         for _ in 0..1000 {
             instance.call_void("returns").unwrap();
             instance.call_void("traps").unwrap_err();
@@ -371,7 +388,15 @@ mod tests {
         let options = EngineOptions::pooled(FloatProfile::Performance, false, 4);
         let options = if metered { options.metered() } else { options };
         let engine = with_signals_blocked(|| Engine::new(&engine_config(&options))).unwrap();
-        let runtime = Runtime::<()>::with_engine(EngineHandle { engine, options, pool: None }, &[]).unwrap();
+        let runtime = Runtime::<()>::with_engine(
+            EngineHandle {
+                engine,
+                options,
+                pool: None,
+            },
+            &[],
+        )
+        .unwrap();
         let wasm = wat::parse_str(
             r#"(module
                  (memory (export "memory") 16)
@@ -390,10 +415,18 @@ mod tests {
                    (i32.const 0)))"#,
         )
         .unwrap();
-        let costs = crate::admission::admit_with(&wasm, &crate::admission::VmOptions::default(), 0, crate::admission::Scope::Module)
-            .unwrap()
-            .costs;
-        let module = runtime.engine().compile_metered(&wasm, &costs, None).unwrap();
+        let costs = crate::admission::admit_with(
+            &wasm,
+            &crate::admission::VmOptions::default(),
+            0,
+            crate::admission::Scope::Module,
+        )
+        .unwrap()
+        .costs;
+        let module = runtime
+            .engine()
+            .compile_metered(&wasm, &costs, None)
+            .unwrap();
         let limits = InstanceLimits::of(&crate::admission::VmOptions::default());
         let mut instance = runtime.instantiate(&module, (), limits).unwrap();
         instance.init_without_start(1 << 20).unwrap();
@@ -408,11 +441,12 @@ mod tests {
     fn gas_is_a_count_of_operators() {
         use crate::engine::Value::I32;
         let mut instance = gas_instance(true);
-        let mut used = |instance: &mut crate::engine::runtime::Instance<()>, export: &str, n: i32| {
-            instance.set_fuel(1 << 40);
-            instance.call_dynamic(export, &[I32(n)]).unwrap();
-            (1u64 << 40) - instance.fuel().unwrap()
-        };
+        let mut used =
+            |instance: &mut crate::engine::runtime::Instance<()>, export: &str, n: i32| {
+                instance.set_fuel(1 << 40);
+                instance.call_dynamic(export, &[I32(n)]).unwrap();
+                (1u64 << 40) - instance.fuel().unwrap()
+            };
         let small = used(&mut instance, "work", 1000);
         let large = used(&mut instance, "work", 2000);
         assert_eq!(used(&mut instance, "work", 1000), small);
@@ -445,7 +479,10 @@ mod tests {
             .collect();
         assert_eq!(short, again);
         // A bulk operation is charged by its size: a gas for each byte
-        assert_eq!(used(&mut instance, "fill", 1 << 20) - used(&mut instance, "fill", 16), (1 << 20) - 16);
+        assert_eq!(
+            used(&mut instance, "fill", 1 << 20) - used(&mut instance, "fill", 16),
+            (1 << 20) - 16
+        );
 
         let mut plain = gas_instance(false);
         assert_eq!(plain.fuel(), None);
@@ -657,22 +694,47 @@ mod tests {
         ];
         let options = EngineOptions::pooled(FloatProfile::Performance, false, 4).metered();
         let engine = with_signals_blocked(|| Engine::new(&engine_config(&options))).unwrap();
-        let runtime = Runtime::<()>::with_engine(EngineHandle { engine, options, pool: None }, &[]).unwrap();
+        let runtime = Runtime::<()>::with_engine(
+            EngineHandle {
+                engine,
+                options,
+                pool: None,
+            },
+            &[],
+        )
+        .unwrap();
         let mut lines = Vec::new();
         let mut ending = 0;
         for (name, text, export, argument) in modules {
             let wasm = wat::parse_str(text).unwrap();
-            let costs = crate::admission::admit_with(&wasm, &crate::admission::VmOptions::default(), 0, crate::admission::Scope::Module)
-                .unwrap()
-                .costs;
-            let module = runtime.engine().compile_metered(&wasm, &costs, None).unwrap();
+            let costs = crate::admission::admit_with(
+                &wasm,
+                &crate::admission::VmOptions::default(),
+                0,
+                crate::admission::Scope::Module,
+            )
+            .unwrap()
+            .costs;
+            let module = runtime
+                .engine()
+                .compile_metered(&wasm, &costs, None)
+                .unwrap();
             let mut run = |gas: u64| -> Option<u64> {
                 // (a new instance each time: a call that failed leaves
                 // its memory as it was)
-                let mut instance = runtime.instantiate(&module, (), InstanceLimits::of(&crate::admission::VmOptions::default())).unwrap();
+                let mut instance = runtime
+                    .instantiate(
+                        &module,
+                        (),
+                        InstanceLimits::of(&crate::admission::VmOptions::default()),
+                    )
+                    .unwrap();
                 instance.init_without_start(1 << 20).unwrap();
                 instance.set_fuel(gas);
-                instance.call_dynamic(export, &[I32(argument)]).ok().map(|_| instance.fuel().unwrap())
+                instance
+                    .call_dynamic(export, &[I32(argument)])
+                    .ok()
+                    .map(|_| instance.fuel().unwrap())
             };
             let hex: String = wasm.iter().map(|byte| format!("{byte:02x}")).collect();
             let Some(left) = run(1 << 40) else {
@@ -680,7 +742,9 @@ mod tests {
                 assert!(name.starts_with("trap-"), "{name}");
                 for gas in [0u64, 1, 2, 3, 4, 5, 6, 7, 8, 16, 1000, 5000, 1_000_000] {
                     assert_eq!(run(gas), None, "{name} {gas}");
-                    lines.push(format!("{name}\t{hex}\t{export}\t{argument}\t{gas}\tfails\t"));
+                    lines.push(format!(
+                        "{name}\t{hex}\t{export}\t{argument}\t{gas}\tfails\t"
+                    ));
                 }
                 continue;
             };
@@ -697,7 +761,9 @@ mod tests {
             given.dedup();
             for gas in given {
                 let line = match run(gas) {
-                    Some(left) => format!("{name}\t{hex}\t{export}\t{argument}\t{gas}\tends\t{left}"),
+                    Some(left) => {
+                        format!("{name}\t{hex}\t{export}\t{argument}\t{gas}\tends\t{left}")
+                    }
                     None => format!("{name}\t{hex}\t{export}\t{argument}\t{gas}\tfails\t"),
                 };
                 // The same again
@@ -741,12 +807,26 @@ mod tests {
         ];
         for (name, text) in stack_modules {
             let wasm = wat::parse_str(text).unwrap();
-            let costs = crate::admission::admit_with(&wasm, &crate::admission::VmOptions::default(), 0, crate::admission::Scope::Module)
-                .unwrap()
-                .costs;
-            let module = runtime.engine().compile_metered(&wasm, &costs, None).unwrap();
+            let costs = crate::admission::admit_with(
+                &wasm,
+                &crate::admission::VmOptions::default(),
+                0,
+                crate::admission::Scope::Module,
+            )
+            .unwrap()
+            .costs;
+            let module = runtime
+                .engine()
+                .compile_metered(&wasm, &costs, None)
+                .unwrap();
             let mut run = |depth: i32| -> Result<u64, String> {
-                let mut instance = runtime.instantiate(&module, (), InstanceLimits::of(&crate::admission::VmOptions::default())).unwrap();
+                let mut instance = runtime
+                    .instantiate(
+                        &module,
+                        (),
+                        InstanceLimits::of(&crate::admission::VmOptions::default()),
+                    )
+                    .unwrap();
                 instance.init_without_start(1 << 20).unwrap();
                 instance.set_fuel(1 << 40);
                 match instance.call_dynamic("run", &[I32(depth)]) {
@@ -766,29 +846,49 @@ mod tests {
                     fails = middle;
                 }
             }
-            for depth in [1, 100, ends - 2, ends - 1, ends, ends + 1, ends + 2, ends + 1000, 10_000_000] {
+            for depth in [
+                1,
+                100,
+                ends - 2,
+                ends - 1,
+                ends,
+                ends + 1,
+                ends + 2,
+                ends + 1000,
+                10_000_000,
+            ] {
                 lines.push(match run(depth) {
                     Ok(left) => {
                         assert!(depth <= ends, "{name} {depth}");
                         format!("{name}\t{hex}\trun\t{depth}\t{}\tends\t{left}", 1u64 << 40)
                     }
                     Err(error) => {
-                        assert!(depth > ends && error.contains("stack overflow"), "{name} {depth}: {error}");
+                        assert!(
+                            depth > ends && error.contains("stack overflow"),
+                            "{name} {depth}: {error}"
+                        );
                         format!("{name}\t{hex}\trun\t{depth}\t{}\tfails\t", 1u64 << 40)
                     }
                 });
             }
         }
         let text = lines.join("\n") + "\n";
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/engine-data/gas-vectors.txt");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/engine-data/gas-vectors.txt");
         if std::env::var_os("PSIZAM_WRITE_GAS_VECTORS").is_some() {
             std::fs::write(&path, &text).unwrap();
         }
         let recorded = std::fs::read_to_string(&path).expect("tests/engine-data/gas-vectors.txt");
-        assert!(recorded == text, "the engine's gas is not what the vectors say");
+        assert!(
+            recorded == text,
+            "the engine's gas is not what the vectors say"
+        );
         // Some call ends with less than it uses, and some fails within
         // 24 of it: the vectors do pin the edge
-        let ends_short = lines.iter().filter(|line| line.contains("\tends\t0")).count();
+        let ends_short = lines
+            .iter()
+            .filter(|line| line.contains("\tends\t0"))
+            .count();
         assert!(ends_short > ending, "{ends_short}");
     }
 

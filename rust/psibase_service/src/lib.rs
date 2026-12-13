@@ -86,9 +86,11 @@ unsafe fn open_through_service(db: DbId, prefix: &[u8], mode: KvMode) -> native_
         DbId::Service | DbId::WriteOnly | DbId::BlockLog | DbId::Native => KvHandle::import_raw(
             services::db::Wrapper::call().open(db, prefix.to_vec().into(), mode as u8),
         ),
-        _ => KvHandle::import_raw(
-            services::x_db::Wrapper::call().open(db, prefix.to_vec().into(), mode as u8),
-        ),
+        _ => KvHandle::import_raw(services::x_db::Wrapper::call().open(
+            db,
+            prefix.to_vec().into(),
+            mode as u8,
+        )),
     }
 }
 
@@ -116,7 +118,8 @@ pub unsafe fn psibase_proxy_kv_open_impl(
             } else {
                 let mut found: Option<native_raw::KvHandle> = None;
                 {
-                    let kept = &*(core::ptr::addr_of!(KEPT) as *const [KeptHandle; MAX_KEPT_HANDLES]);
+                    let kept =
+                        &*(core::ptr::addr_of!(KEPT) as *const [KeptHandle; MAX_KEPT_HANDLES]);
                     let mut i = 0;
                     while i < KEPT_COUNT {
                         let e = kept.get_unchecked(i);

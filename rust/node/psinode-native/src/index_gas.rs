@@ -116,11 +116,18 @@ mod tests {
             .map(|function| function.name)
             .collect();
         for name in &names {
-            assert!(RULES.iter().any(|(known, _)| known == name), "{name} has no rule");
+            assert!(
+                RULES.iter().any(|(known, _)| known == name),
+                "{name} has no rule"
+            );
         }
         for (known, _) in RULES {
             assert!(names.contains(known), "{known} is not a host function");
-            assert_eq!(RULES.iter().filter(|(other, _)| other == known).count(), 1, "{known}");
+            assert_eq!(
+                RULES.iter().filter(|(other, _)| other == known).count(),
+                1,
+                "{known}"
+            );
         }
     }
 }

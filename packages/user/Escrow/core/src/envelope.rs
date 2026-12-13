@@ -80,8 +80,16 @@ pub fn unpack(data: &[u8]) -> Option<Envelope> {
 /// of its two addresses is the escrow's own, under a ticket's tag. The
 /// escrow sends no other transfers. Anything else, whatever its data
 /// says, is not a step.
-pub fn step_of(escrow: Account, by: Account, from: &Addr, to: &Addr, data: &[u8]) -> Option<Envelope> {
-    let own = |a: &Addr| a.trustee == escrow && (a.kind == KIND_HELD || a.kind == KIND_RELEASED) && a.tag != 0;
+pub fn step_of(
+    escrow: Account,
+    by: Account,
+    from: &Addr,
+    to: &Addr,
+    data: &[u8],
+) -> Option<Envelope> {
+    let own = |a: &Addr| {
+        a.trustee == escrow && (a.kind == KIND_HELD || a.kind == KIND_RELEASED) && a.tag != 0
+    };
     if by != escrow || !(own(from) || own(to)) {
         return None;
     }

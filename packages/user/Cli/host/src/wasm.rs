@@ -61,7 +61,10 @@ impl ViewIo for Page {
         if trapped != 0 {
             return Err("the module trapped".to_string());
         }
-        Ok(sent.iter().filter_map(|bytes| psio::from_pssz::<Envelope>(bytes).ok()).collect())
+        Ok(sent
+            .iter()
+            .filter_map(|bytes| psio::from_pssz::<Envelope>(bytes).ok())
+            .collect())
     }
 }
 
@@ -109,7 +112,10 @@ fn unhex(text: &str) -> Result<Vec<u8>, String> {
     if text.len() % 2 != 0 {
         return Err("not hex".to_string());
     }
-    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).map_err(|_| "not hex".to_string())).collect()
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).map_err(|_| "not hex".to_string()))
+        .collect()
 }
 
 #[no_mangle]
@@ -132,7 +138,12 @@ pub unsafe extern "C" fn input(ptr: *const u8, len: usize) -> u64 {
     let text = String::from_utf8_lossy(std::slice::from_raw_parts(ptr, len)).into_owned();
     let event: In = match psio::from_json(&text) {
         Ok(event) => event,
-        Err(error) => return give(&Out { log: vec![format!("not an input: {error}")], ..Out::default() }),
+        Err(error) => {
+            return give(&Out {
+                log: vec![format!("not an input: {error}")],
+                ..Out::default()
+            })
+        }
     };
     let io = &mut Page;
     STATE.with(|state| {
@@ -142,16 +153,33 @@ pub unsafe extern "C" fn input(ptr: *const u8, len: usize) -> u64 {
                 let text = info.to_string();
                 unsafe { log(text.as_ptr(), text.len()) };
             }));
-            let mut shell = Shell::new(&event.user, &event.network, &event.chain, event.accounts.clone(), event.apps.clone(), (event.cols, event.rows));
+            let mut shell = Shell::new(
+                &event.user,
+                &event.network,
+                &event.chain,
+                event.accounts.clone(),
+                event.apps.clone(),
+                (event.cols, event.rows),
+            );
             shell.first(io, Some(event.app.as_str()).filter(|app| !app.is_empty()));
             *state = Some((shell, None));
         }
         let Some((shell, shown)) = state.as_mut() else {
-            return give(&Out { log: vec!["not started".to_string()], ..Out::default() });
+            return give(&Out {
+                log: vec!["not started".to_string()],
+                ..Out::default()
+            });
         };
         match event.t.as_str() {
             "start" => {}
-            "key" => shell.key(io, Key { code: event.code, ctrl: event.ctrl, alt: event.alt }),
+            "key" => shell.key(
+                io,
+                Key {
+                    code: event.code,
+                    ctrl: event.ctrl,
+                    alt: event.alt,
+                },
+            ),
             "mouse" => shell.mouse(io, &event.kind, event.x, event.y),
             "resize" => shell.resize(io, (event.cols, event.rows)),
             "loaded" => match unhex(&event.text) {
@@ -170,14 +198,24 @@ pub unsafe extern "C" fn input(ptr: *const u8, len: usize) -> u64 {
             }
             "picked" => shell.question_done(event.id),
             "file" => {
-                let result = if event.ok { unhex(&event.text) } else { Err(event.text) };
+                let result = if event.ok {
+                    unhex(&event.text)
+                } else {
+                    Err(event.text)
+                };
                 shell.file(io, event.id, result);
             }
-            other => shell.log.push(format!("an input of no known kind: {other}")),
+            other => shell
+                .log
+                .push(format!("an input of no known kind: {other}")),
         }
         let grid = shell.grid();
         let ansi = paint(&grid, shown.as_ref());
         *shown = Some(grid);
-        give(&Out { ansi, cmds: shell.take_cmds(), log: std::mem::take(&mut shell.log) })
+        give(&Out {
+            ansi,
+            cmds: shell.take_cmds(),
+            log: std::mem::take(&mut shell.log),
+        })
     })
 }

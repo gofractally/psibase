@@ -32,7 +32,14 @@ struct Host {
 impl Host {
     fn start() -> Host {
         broker::reset();
-        let mut host = Host { store: Store::default(), profiles: Vec::new(), pictures: Vec::new(), block: 40, reads: Vec::new(), next: 10 };
+        let mut host = Host {
+            store: Store::default(),
+            profiles: Vec::new(),
+            pictures: Vec::new(),
+            block: 40,
+            reads: Vec::new(),
+            next: 10,
+        };
         broker::login(plugin, "alice", "profiles", "c0ffee");
         host.serve(None);
         host
@@ -69,15 +76,33 @@ impl Host {
                     "read" => {
                         let a: args::read = psio::from_pssz(&envelope.body).unwrap();
                         let query = String::from_utf8(a.request.body.clone()).unwrap();
-                        let found = self.profiles.iter().find(|(account, _, _)| query.contains(&format!("\"{account}\"")));
+                        let found = self
+                            .profiles
+                            .iter()
+                            .find(|(account, _, _)| query.contains(&format!("\"{account}\"")));
                         // (As the service answers `avatar(account)`: the picture's path, or empty for none.)
-                        let avatar = self.pictures.iter().find(|account| query.contains(&format!("avatar(account: \"{account}\")"))).map(|account| format!("/avatar/{account}")).unwrap_or_default();
+                        let avatar = self
+                            .pictures
+                            .iter()
+                            .find(|account| {
+                                query.contains(&format!("avatar(account: \"{account}\")"))
+                            })
+                            .map(|account| format!("/avatar/{account}"))
+                            .unwrap_or_default();
                         let answer = match found {
-                            Some((_, name, bio)) => format!(r#"{{"data":{{"profile":{{"displayName":"{name}","bio":"{bio}"}},"avatar":"{avatar}"}}}}"#),
+                            Some((_, name, bio)) => format!(
+                                r#"{{"data":{{"profile":{{"displayName":"{name}","bio":"{bio}"}},"avatar":"{avatar}"}}}}"#
+                            ),
                             None => format!(r#"{{"data":{{"profile":null,"avatar":"{avatar}"}}}}"#),
                         };
                         self.reads.push(query);
-                        psio::to_pssz(&Stamped { body: answer.into_bytes(), block: Some(Stamp { number: self.block, id: "ab".repeat(32) }) })
+                        psio::to_pssz(&Stamped {
+                            body: answer.into_bytes(),
+                            block: Some(Stamp {
+                                number: self.block,
+                                id: "ab".repeat(32),
+                            }),
+                        })
                     }
                     other => panic!("the plugin asked the host for {other}"),
                 };
@@ -117,7 +142,8 @@ impl Host {
     /// The node has this profile from now on (saved elsewhere: the plugin is not told).
     fn node_has(&mut self, account: &str, name: &str, bio: &str) {
         self.profiles.retain(|(a, _, _)| a != account);
-        self.profiles.push((account.to_string(), name.to_string(), bio.to_string()));
+        self.profiles
+            .push((account.to_string(), name.to_string(), bio.to_string()));
         self.block += 1;
     }
 }
@@ -138,12 +164,23 @@ fn that_the_user_has_no_profile_is_held_for_two_seconds_and_then_asked_again() {
     host.node_has("alice", "Alice of the Host", "written elsewhere");
     broker::advance(200);
     let now = host.mine();
-    assert_eq!(host.reads.len(), 2, "after two seconds the node is asked again");
-    assert_eq!((now.display_name.as_str(), now.bio.as_str()), ("Alice of the Host", "written elsewhere"));
+    assert_eq!(
+        host.reads.len(),
+        2,
+        "after two seconds the node is asked again"
+    );
+    assert_eq!(
+        (now.display_name.as_str(), now.bio.as_str()),
+        ("Alice of the Host", "written elsewhere")
+    );
     // What is there is held as long as before.
     broker::advance(59_000);
     assert_eq!(host.mine().display_name, "Alice of the Host");
-    assert_eq!(host.reads.len(), 2, "a profile that is there is held for a minute");
+    assert_eq!(
+        host.reads.len(),
+        2,
+        "a profile that is there is held for a minute"
+    );
     broker::advance(1_100);
     host.mine();
     assert_eq!(host.reads.len(), 3);
@@ -166,10 +203,17 @@ fn that_another_account_has_no_profile_is_held_for_a_minute_as_before() {
     assert_eq!(host.of("bob"), None);
     broker::advance(30_000);
     host.node_has("bob", "Bob", "");
-    assert_eq!(host.of("bob"), None, "held: another account's missing profile is not asked for again every two seconds");
+    assert_eq!(
+        host.of("bob"),
+        None,
+        "held: another account's missing profile is not asked for again every two seconds"
+    );
     assert_eq!(host.reads.len(), 1);
     broker::advance(30_100);
-    assert_eq!(host.of("bob").map(|p| p.display_name), Some("Bob".to_string()));
+    assert_eq!(
+        host.of("bob").map(|p| p.display_name),
+        Some("Bob".to_string())
+    );
     assert_eq!(host.reads.len(), 2);
 }
 
@@ -186,8 +230,16 @@ fn a_profile_names_a_picture_only_when_the_service_says_the_account_has_one() {
     host.node_has("bob", "Bob", "");
     host.pictures.push("bob".to_string());
     assert_eq!(host.mine().avatar, "", "no picture: nothing to ask for");
-    assert_eq!(host.of("bob").map(|p| p.avatar), Some("/avatar/bob".to_string()));
+    assert_eq!(
+        host.of("bob").map(|p| p.avatar),
+        Some("/avatar/bob".to_string())
+    );
     // The one query asks for both, of the same account.
-    assert!(host.reads[0].contains(r#"profile(account: "alice")"#) && host.reads[0].contains(r#"avatar(account: "alice")"#), "{}", host.reads[0]);
+    assert!(
+        host.reads[0].contains(r#"profile(account: "alice")"#)
+            && host.reads[0].contains(r#"avatar(account: "alice")"#),
+        "{}",
+        host.reads[0]
+    );
     assert_eq!(host.reads.len(), 2);
 }

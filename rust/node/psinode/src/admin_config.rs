@@ -56,7 +56,11 @@ pub const DOCUMENT_OPTIONS: [&str; 8] = [
 /// Beyond the C++ (which takes these and then fails): a negative
 /// `http_timeout`, and more `service_threads` than the store has sessions
 /// for with `query_threads` query threads.
-pub fn validate(document: &str, root: &Path, query_threads: usize) -> Result<CombinedConfig, String> {
+pub fn validate(
+    document: &str,
+    root: &Path,
+    query_threads: usize,
+) -> Result<CombinedConfig, String> {
     let config = CombinedConfig::parse(document, root)?;
     if let Some(us) = config.host.http_timeout.micros() {
         if us < 0 {
@@ -65,8 +69,11 @@ pub fn validate(document: &str, root: &Path, query_threads: usize) -> Result<Com
             ));
         }
     }
-    let threads = usize::try_from(config.host.service_threads).unwrap_or(usize::MAX).clamp(1, 1 << 20);
-    psinode_http::threads::check_slots(threads, query_threads).map_err(|e| format!("host config: {e}"))?;
+    let threads = usize::try_from(config.host.service_threads)
+        .unwrap_or(usize::MAX)
+        .clamp(1, 1 << 20);
+    psinode_http::threads::check_slots(threads, query_threads)
+        .map_err(|e| format!("host config: {e}"))?;
     Ok(config)
 }
 
@@ -95,7 +102,8 @@ pub fn validate(document: &str, root: &Path, query_threads: usize) -> Result<Com
 pub fn refuse_over_http(running: &LoggersConfig, new: &LoggersConfig) -> Result<(), String> {
     use psinode_config::log::config::Backend;
     use psinode_http::handle_request::HOST_CONFIG_REFUSED;
-    const WHERE: &str = "it can be set in the node's config file or on its command line only, not through x-admin";
+    const WHERE: &str =
+        "it can be set in the node's config file or on its command line only, not through x-admin";
     for (name, sink) in &new.sinks {
         let old = running.sinks.get(name).map(|sink| &sink.backend);
         match (&sink.backend, old) {
@@ -151,7 +159,9 @@ pub fn with_running_commands(document: &str, running: &LoggersConfig) -> String 
         let Some(mut logger) = loggers.find(name).cloned() else {
             continue;
         };
-        if logger.find("type").and_then(JsonValue::as_str) == Some("pipe") && logger.find("command").is_none() {
+        if logger.find("type").and_then(JsonValue::as_str) == Some("pipe")
+            && logger.find("command").is_none()
+        {
             logger.set("command", pipe.command.as_str());
             loggers.set(name.as_str(), logger);
             changed = true;
@@ -349,7 +359,8 @@ impl AdminConfig {
         if rewritten == existing {
             return Ok(());
         }
-        replace_file(&self.config_path, &rewritten).map_err(|e| format!("{}: {e}", self.config_path.display()))
+        replace_file(&self.config_path, &rewritten)
+            .map_err(|e| format!("{}: {e}", self.config_path.display()))
     }
 
     /// [`AdminConfig::validate_row`] as the one function every thread that
@@ -379,18 +390,23 @@ impl AdminConfig {
     /// [`take_restart`] waits for it. (The hook is called on the HTTP
     /// thread, `psinode-rs-http`, which has the peers' WebSockets and must
     /// not wait for a file or a logger either.)
-    pub fn install(self: std::sync::Arc<Self>, http: &mut psinode_http::handle_request::HttpConfig) {
+    pub fn install(
+        self: std::sync::Arc<Self>,
+        http: &mut psinode_http::handle_request::HttpConfig,
+    ) {
         let this = self;
         http.validate_host_config = Some(this.validator());
         let (documents, queue) = std::sync::mpsc::channel::<String>();
         let worker = {
             let this = this.clone();
-            std::thread::Builder::new().name("psinode-rs-config".into()).spawn(move || {
-                for document in queue {
-                    this.apply(&document);
-                    applying(-1);
-                }
-            })
+            std::thread::Builder::new()
+                .name("psinode-rs-config".into())
+                .spawn(move || {
+                    for document in queue {
+                        this.apply(&document);
+                        applying(-1);
+                    }
+                })
         };
         http.on_host_config = Some(Box::new(move |_, row| {
             applying(1);
@@ -459,10 +475,15 @@ impl ShutdownArgs {
         };
         Some(ShutdownArgs {
             restart,
-            soft: json.find("soft").and_then(JsonValue::as_bool).unwrap_or(false),
-            deadline: json
-                .find("deadline")
-                .and_then(|v| v.as_number().and_then(|n| n.as_i64()).or_else(|| v.as_str()?.parse().ok())),
+            soft: json
+                .find("soft")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false),
+            deadline: json.find("deadline").and_then(|v| {
+                v.as_number()
+                    .and_then(|n| n.as_i64())
+                    .or_else(|| v.as_str()?.parse().ok())
+            }),
         })
     }
 }
@@ -545,11 +566,18 @@ pub fn restart_arguments(command_line: &[ParsedOption], restart: &Restart) -> Ve
 #[cfg(unix)]
 pub fn exec_restart(program: &std::ffi::OsStr, database: &str, args: &[String]) -> std::io::Error {
     use std::os::unix::process::CommandExt;
-    std::process::Command::new(program).arg(database).args(args).exec()
+    std::process::Command::new(program)
+        .arg(database)
+        .args(args)
+        .exec()
 }
 
 #[cfg(not(unix))]
-pub fn exec_restart(_program: &std::ffi::OsStr, _database: &str, _args: &[String]) -> std::io::Error {
+pub fn exec_restart(
+    _program: &std::ffi::OsStr,
+    _database: &str,
+    _args: &[String],
+) -> std::io::Error {
     std::io::Error::other("restart is not implemented on this platform")
 }
 
@@ -557,7 +585,13 @@ pub fn exec_restart(_program: &std::ffi::OsStr, _database: &str, _args: &[String
 fn file_keys(config_path: &Path) -> Vec<String> {
     let contents = std::fs::read(config_path).unwrap_or_default();
     psinode_config::config_file::parse_config_file(&contents, &["key"], &CONFIG_OPTIONS, "config")
-        .map(|options| options.into_iter().filter(|o| o.key == "key").map(|o| o.value).collect())
+        .map(|options| {
+            options
+                .into_iter()
+                .filter(|o| o.key == "key")
+                .map(|o| o.value)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -598,7 +632,9 @@ fn applying(change: isize) {
 /// applied, at most `limit`.
 pub fn wait_applied(limit: std::time::Duration) {
     let guard = lock(&APPLYING.0);
-    let _ = APPLYING.1.wait_timeout_while(guard, limit, |pending| *pending > 0);
+    let _ = APPLYING
+        .1
+        .wait_timeout_while(guard, limit, |pending| *pending > 0);
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -611,7 +647,10 @@ mod tests {
     use psinode_options::options::{ExtraConfigField, ServiceConfig, Timeout};
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("psinode-rs-admin-config-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "psinode-rs-admin-config-{name}-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -694,7 +733,11 @@ mod tests {
         ];
         let applied = admin.apply(&document(
             &new,
-            &[("p2p", &["on"]), ("host", &["psibase.localhost"]), ("peer", &[])],
+            &[
+                ("p2p", &["on"]),
+                ("host", &["psibase.localhost"]),
+                ("peer", &[]),
+            ],
         ));
         assert_eq!(applied.file, Some(Ok(())));
         // (the loggers are the same: not touched)
@@ -723,17 +766,33 @@ mod tests {
              format = {Message}\n"
         );
         // Nothing else in the directory (the temporary file is gone).
-        let names: Vec<_> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let names: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
         assert_eq!(names, ["config"]);
 
         // The same document again: the file is not written at all.
-        let before = std::fs::metadata(root.join("config")).unwrap().modified().unwrap();
+        let before = std::fs::metadata(root.join("config"))
+            .unwrap()
+            .modified()
+            .unwrap();
         let again = admin.apply(&document(
             &new,
-            &[("p2p", &["on"]), ("host", &["psibase.localhost"]), ("peer", &[])],
+            &[
+                ("p2p", &["on"]),
+                ("host", &["psibase.localhost"]),
+                ("peer", &[]),
+            ],
         ));
         assert_eq!((again.file, again.at_restart), (Some(Ok(())), vec![]));
-        assert_eq!(std::fs::metadata(root.join("config")).unwrap().modified().unwrap(), before);
+        assert_eq!(
+            std::fs::metadata(root.join("config"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            before
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -746,11 +805,22 @@ mod tests {
         let admin = AdminConfig::for_directory(&root, host(&root, &STDERR), 2);
         let mut new = host(&root, &[]);
         new.producer = psibase::AccountNumber::new(0);
-        admin.apply(&document(&new, &[("p2p", &["off"]), ("host", &["psibase.localhost"]), ("peer", &[])]));
+        admin.apply(&document(
+            &new,
+            &[
+                ("p2p", &["off"]),
+                ("host", &["psibase.localhost"]),
+                ("peer", &[]),
+            ],
+        ));
         let written = std::fs::read_to_string(root.join("config")).unwrap();
         assert!(written.contains("\n# producer = prod\n"), "{written}");
         assert!(!written.contains("[logger.stderr]"), "{written}");
-        assert!(written.contains("\nusage-window = 1800\n") && written.contains("\nno-such-option = kept # with its comment\n"), "{written}");
+        assert!(
+            written.contains("\nusage-window = 1800\n")
+                && written.contains("\nno-such-option = kept # with its comment\n"),
+            "{written}"
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -785,7 +855,13 @@ mod tests {
         assert!(validate(&document(&good, &[]), &root, 2).is_ok());
         // The C++ reading: not a document, a member missing, a logger that
         // is not one.
-        for text in ["", "[]", "{}", "{\"host\":{}}", "{\"host\":{},\"service\":{\"config\":{}}}"] {
+        for text in [
+            "",
+            "[]",
+            "{}",
+            "{\"host\":{}}",
+            "{\"host\":{},\"service\":{\"config\":{}}}",
+        ] {
             assert!(validate(text, &root, 2).is_err(), "{text}");
         }
         let bad_logger = document(&good, &[]).replace("Severity >= info", "Severity >= loud");
@@ -816,17 +892,26 @@ mod tests {
         assert_eq!(ShutdownArgs::parse("{}"), Some(ShutdownArgs::default()));
         assert_eq!(
             ShutdownArgs::parse("{\"restart\":null,\"soft\":false,\"deadline\":12}"),
-            Some(ShutdownArgs { restart: None, soft: false, deadline: Some(12) })
+            Some(ShutdownArgs {
+                restart: None,
+                soft: false,
+                deadline: Some(12)
+            })
         );
         assert_eq!(
-            ShutdownArgs::parse("{\"restart\":[\"--host\",\"h\"],\"soft\":true,\"deadline\":\"9007199254740993\"}"),
+            ShutdownArgs::parse(
+                "{\"restart\":[\"--host\",\"h\"],\"soft\":true,\"deadline\":\"9007199254740993\"}"
+            ),
             Some(ShutdownArgs {
                 restart: Some(vec!["--host".into(), "h".into()]),
                 soft: true,
                 deadline: Some(9007199254740993)
             })
         );
-        assert_eq!(ShutdownArgs::parse("{\"restart\":[]}").unwrap().restart, Some(vec![]));
+        assert_eq!(
+            ShutdownArgs::parse("{\"restart\":[]}").unwrap().restart,
+            Some(vec![])
+        );
         for text in ["", "[]", "1", "{\"restart\":true}", "{\"restart\":[1]}"] {
             assert_eq!(ShutdownArgs::parse(text), None, "{text}");
         }
@@ -845,7 +930,11 @@ mod tests {
             option("key", &["-k", "5K..."], false),
             option("listen", &["--listen=8080"], false),
             option("database-sync", &["--database-sync", "full"], false),
-            option("skip-consensus-record-wait", &["--skip-consensus-record-wait"], false),
+            option(
+                "skip-consensus-record-wait",
+                &["--skip-consensus-record-wait"],
+                false,
+            ),
             option("host", &["--host", "psibase.localhost"], true),
             option("admin-reset-passkey", &["--admin-reset-passkey"], true),
             option("status-interval", &["--status-interval=5"], false),
@@ -863,19 +952,46 @@ mod tests {
         // the service's arguments, then the service's arguments as x-admin
         // gave them back (it leaves the passkey reset out).
         assert_eq!(
-            restart_arguments(&command_line, &restart(false, false, &["--host", "psibase.localhost"])),
-            ["-p", "prod", "-k", "5K...", "--listen=8080", "--database-sync", "full", "--status-interval=5", "--host", "psibase.localhost"]
+            restart_arguments(
+                &command_line,
+                &restart(false, false, &["--host", "psibase.localhost"])
+            ),
+            [
+                "-p",
+                "prod",
+                "-k",
+                "5K...",
+                "--listen=8080",
+                "--database-sync",
+                "full",
+                "--status-interval=5",
+                "--host",
+                "psibase.localhost"
+            ]
         );
         // A key was added: the file has every key.
         assert_eq!(
             restart_arguments(&command_line, &restart(false, true, &[])),
-            ["-p", "prod", "--listen=8080", "--database-sync", "full", "--status-interval=5"]
+            [
+                "-p",
+                "prod",
+                "--listen=8080",
+                "--database-sync",
+                "full",
+                "--status-interval=5"
+            ]
         );
         // The configuration was changed: the file has the document's
         // options; the others stay on the command line.
         assert_eq!(
             restart_arguments(&command_line, &restart(true, false, &[])),
-            ["-k", "5K...", "--database-sync", "full", "--status-interval=5"]
+            [
+                "-k",
+                "5K...",
+                "--database-sync",
+                "full",
+                "--status-interval=5"
+            ]
         );
     }
 
@@ -884,7 +1000,11 @@ mod tests {
         let root = scratch("keys");
         let path = root.join("config");
         assert_eq!(file_keys(&path), Vec::<String>::new());
-        std::fs::write(&path, "key = a\n# key = b\nproducer = p\nkey = \"c d\"\n[logger.x]\nkey = no\n").unwrap();
+        std::fs::write(
+            &path,
+            "key = a\n# key = b\nproducer = p\nkey = \"c d\"\n[logger.x]\nkey = no\n",
+        )
+        .unwrap();
         assert_eq!(file_keys(&path), ["a", "c d"]);
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -929,7 +1049,10 @@ mod tests {
     }
 
     fn row(document: String) -> Vec<u8> {
-        psio::to_pssz(&psibase::HostConfigRow { hostVersion: "test".into(), config: document })
+        psio::to_pssz(&psibase::HostConfigRow {
+            hostVersion: "test".into(),
+            config: document,
+        })
     }
 
     #[test]
@@ -942,7 +1065,10 @@ mod tests {
         let touch = format!("touch {}", marker.display());
         let refused = |what: &str, document: String, words: &[&str]| {
             let e = admin.validate_row(&row(document.clone())).expect_err(what);
-            assert!(e.starts_with(psinode_http::handle_request::HOST_CONFIG_REFUSED), "{what}: {e}");
+            assert!(
+                e.starts_with(psinode_http::handle_request::HOST_CONFIG_REFUSED),
+                "{what}: {e}"
+            );
             for word in words {
                 assert!(e.contains(word), "{what}: {e}");
             }
@@ -953,35 +1079,66 @@ mod tests {
         refused(
             "a new pipe logger",
             with_loggers(&running, |l| {
-                l.set("evil", logger(&[("type", "pipe"), ("format", "x"), ("command", &touch)]));
+                l.set(
+                    "evil",
+                    logger(&[("type", "pipe"), ("format", "x"), ("command", &touch)]),
+                );
             }),
             &["\"evil\"", "pipe", "config file"],
         );
         refused(
             "the command of a running pipe logger changed",
             with_loggers(&running, |l| {
-                l.set("sink", logger(&[("type", "pipe"), ("format", "{Message}"), ("command", &touch)]));
+                l.set(
+                    "sink",
+                    logger(&[
+                        ("type", "pipe"),
+                        ("format", "{Message}"),
+                        ("command", &touch),
+                    ]),
+                );
             }),
             &["\"sink\"", "pipe", "config file"],
         );
         refused(
             "a console logger turned into a pipe",
             with_loggers(&running, |l| {
-                l.set("stderr", logger(&[("type", "pipe"), ("format", "{Message}"), ("command", &touch)]));
+                l.set(
+                    "stderr",
+                    logger(&[
+                        ("type", "pipe"),
+                        ("format", "{Message}"),
+                        ("command", &touch),
+                    ]),
+                );
             }),
             &["\"stderr\"", "pipe"],
         );
         refused(
             "a new file logger",
             with_loggers(&running, |l| {
-                l.set("drop", logger(&[("type", "file"), ("format", "x"), ("filename", "/tmp/anywhere.log")]));
+                l.set(
+                    "drop",
+                    logger(&[
+                        ("type", "file"),
+                        ("format", "x"),
+                        ("filename", "/tmp/anywhere.log"),
+                    ]),
+                );
             }),
             &["\"drop\"", "file", "config file"],
         );
         refused(
             "a new local logger",
             with_loggers(&running, |l| {
-                l.set("sock", logger(&[("type", "local"), ("format", "x"), ("path", "/tmp/any.sock")]));
+                l.set(
+                    "sock",
+                    logger(&[
+                        ("type", "local"),
+                        ("format", "x"),
+                        ("path", "/tmp/any.sock"),
+                    ]),
+                );
             }),
             &["\"sock\"", "local", "config file"],
         );
@@ -1007,7 +1164,10 @@ mod tests {
         }
         std::thread::sleep(std::time::Duration::from_millis(300));
         assert!(!marker.exists(), "a refused command ran");
-        assert_eq!(std::fs::read_to_string(root.join("config")).unwrap(), "service-threads = 4\n");
+        assert_eq!(
+            std::fs::read_to_string(root.join("config")).unwrap(),
+            "service-threads = 4\n"
+        );
 
         // What is taken: the document as the node gives it out (a pipe
         // logger has no command there: the running one's stands), other
@@ -1028,7 +1188,14 @@ mod tests {
             file.set("rotationSize", "1048576");
             file.set("flush", false);
             l.set("file", file);
-            l.set("stderr", logger(&[("type", "console"), ("filter", "Severity >= debug"), ("format", "{Message}")]));
+            l.set(
+                "stderr",
+                logger(&[
+                    ("type", "console"),
+                    ("filter", "Severity >= debug"),
+                    ("format", "{Message}"),
+                ]),
+            );
         });
         admin.validate_row(&row(rotation.clone())).unwrap();
         let applied = admin.apply(&rotation);
@@ -1044,7 +1211,10 @@ mod tests {
         admin.validate_row(&row(removed.clone())).unwrap();
         admin.apply(&removed);
         let written = std::fs::read_to_string(root.join("config")).unwrap();
-        assert!(!written.contains("[logger.sink]") && !written.contains("[logger.file]"), "{written}");
+        assert!(
+            !written.contains("[logger.sink]") && !written.contains("[logger.file]"),
+            "{written}"
+        );
         assert!(!written.contains("[logger.syslog]"), "{written}");
         // Once removed it is the operator's to bring back.
         assert!(admin.validate_row(&row(as_given)).is_err());

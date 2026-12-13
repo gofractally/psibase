@@ -44,7 +44,10 @@ fn install() -> Option<(tempfile::TempDir, PathBuf)> {
         eprintln!("SKIPPED: {what}");
         return None;
     };
-    let dir = tempfile::Builder::new().prefix("psinode-rs-adm").tempdir_in("/tmp").unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("psinode-rs-adm")
+        .tempdir_in("/tmp")
+        .unwrap();
     let prefix = dir.path().join("prefix");
     std::fs::create_dir_all(prefix.join("bin")).unwrap();
     std::fs::create_dir_all(prefix.join("share/psibase")).unwrap();
@@ -65,13 +68,26 @@ struct Running {
 /// Starts a node on the database `db` (each case has its own) with these
 /// listeners, this password (`None`: the variable is not set) and these
 /// further arguments.
-fn start(dir: &Path, binary: &Path, db: &str, listen: &[&str], password: Option<&str>, args: &[&str]) -> Running {
+fn start(
+    dir: &Path,
+    binary: &Path,
+    db: &str,
+    listen: &[&str],
+    password: Option<&str>,
+    args: &[&str],
+) -> Running {
     let mut command = Command::new(binary);
-    command.current_dir(dir).arg(db).args(["--host", "psibase.localhost"]);
+    command
+        .current_dir(dir)
+        .arg(db)
+        .args(["--host", "psibase.localhost"]);
     for l in listen {
         command.args(["-l", l]);
     }
-    command.args(args).env_remove("PSINODE_RS_PRINT_CONFIG").env_remove(VARIABLE);
+    command
+        .args(args)
+        .env_remove("PSINODE_RS_PRINT_CONFIG")
+        .env_remove(VARIABLE);
     if let Some(password) = password {
         command.env(VARIABLE, password);
     }
@@ -105,7 +121,10 @@ impl Running {
         let mut found = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(300);
         while found.len() < listeners {
-            match self.lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            match self
+                .lines
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
                 Ok(line) => {
                     if let Some(addr) = line.split("Listening on ").nth(1) {
                         found.push(addr.to_string());
@@ -127,7 +146,10 @@ impl Running {
     /// asked to stop (SIGTERM, by its PID).
     fn end(mut self, stop: bool) -> (Option<i32>, String) {
         if stop {
-            let _ = Command::new("kill").arg("-TERM").arg(self.child.id().to_string()).status();
+            let _ = Command::new("kill")
+                .arg("-TERM")
+                .arg(self.child.id().to_string())
+                .status();
         }
         let started = Instant::now();
         let code = loop {
@@ -152,7 +174,11 @@ impl Running {
 /// `GET target` on the admin host over a connection: the status code and
 /// the body.
 fn get(mut stream: impl Read + Write, target: &str) -> (u16, String) {
-    write!(stream, "GET {target} HTTP/1.1\r\nHost: {ADMIN_HOST}\r\nConnection: close\r\n\r\n").unwrap();
+    write!(
+        stream,
+        "GET {target} HTTP/1.1\r\nHost: {ADMIN_HOST}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
     let mut answer = String::new();
     let _ = stream.read_to_string(&mut answer);
     let status = answer
@@ -160,19 +186,26 @@ fn get(mut stream: impl Read + Write, target: &str) -> (u16, String) {
         .and_then(|rest| rest.get(..3))
         .and_then(|code| code.parse().ok())
         .unwrap_or_else(|| panic!("not an HTTP answer: {answer:?}"));
-    let body = answer.split_once("\r\n\r\n").map(|(_, body)| body.to_string()).unwrap_or_default();
+    let body = answer
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body.to_string())
+        .unwrap_or_default();
     (status, body)
 }
 
 fn over_socket(path: &Path, target: &str) -> (u16, String) {
     let stream = std::os::unix::net::UnixStream::connect(path).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
     get(stream, target)
 }
 
 fn over_tcp(addr: &str, target: &str) -> (u16, String) {
     let stream = std::net::TcpStream::connect(addr).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
     get(stream, target)
 }
 
@@ -180,7 +213,10 @@ fn over_tcp(addr: &str, target: &str) -> (u16, String) {
 fn tcp_of(listeners: &[String]) -> String {
     listeners
         .iter()
-        .find_map(|l| l.strip_prefix("Tcp(").map(|a| a.trim_end_matches(')').to_string()))
+        .find_map(|l| {
+            l.strip_prefix("Tcp(")
+                .map(|a| a.trim_end_matches(')').to_string())
+        })
         .unwrap_or_else(|| panic!("no TCP listener in {listeners:?}"))
 }
 
@@ -223,36 +259,77 @@ fn the_admin_rules_of_x_admin_decide_how_the_node_starts() {
     // option it does not know. Either way the answer is the service's:
     // the node had opened its database and run the services when it came
     // (its own refusal of an unknown option comes before both).
-    let mut node = start(&dir, &binary, "b", &["b/sock"], None, &["--admin-reset-passkey"]);
+    let mut node = start(
+        &dir,
+        &binary,
+        "b",
+        &["b/sock"],
+        None,
+        &["--admin-reset-passkey"],
+    );
     let listening = node.listening(1);
     let (code, log) = node.end(listening.is_some());
     if rules {
         assert!(listening.is_some(), "{log}");
         assert_eq!(code, Some(0), "{log}");
-        assert!(log.contains("The admin passkey and every admin session were forgotten (--admin-reset-passkey)"), "{log}");
+        assert!(
+            log.contains(
+                "The admin passkey and every admin session were forgotten (--admin-reset-passkey)"
+            ),
+            "{log}"
+        );
     } else {
         assert!(listening.is_none(), "{log}");
         assert_eq!(code, Some(1), "{log}");
         let last = log.lines().last().unwrap();
-        assert_eq!(last, format!("{ABORTED}Unknown option: --admin-reset-passkey"), "{log}");
+        assert_eq!(
+            last,
+            format!("{ABORTED}Unknown option: --admin-reset-passkey"),
+            "{log}"
+        );
         assert!(log.contains("[info]: Loading XAdmin\n"), "{log}");
     }
     // An option nobody knows: the node's own check, before the database
-    let mut node = start(&dir, &binary, "b2", &["b2/sock"], None, &["--admin-reset-passkeys"]);
+    let mut node = start(
+        &dir,
+        &binary,
+        "b2",
+        &["b2/sock"],
+        None,
+        &["--admin-reset-passkeys"],
+    );
     assert!(node.listening(1).is_none(), "{}", node.log);
     let (code, log) = node.end(false);
     assert_eq!(code, Some(1), "{log}");
-    assert_eq!(log.lines().last().unwrap(), format!("{ABORTED}Unknown option: --admin-reset-passkeys"), "{log}");
-    assert!(!log.contains("Loading XAdmin") && !dir.join("b2/state").exists(), "{log}");
+    assert_eq!(
+        log.lines().last().unwrap(),
+        format!("{ABORTED}Unknown option: --admin-reset-passkeys"),
+        "{log}"
+    );
+    assert!(
+        !log.contains("Loading XAdmin") && !dir.join("b2/state").exists(),
+        "{log}"
+    );
 
     // A TCP listener, no passkey, no password: the node ends with
     // x-admin's help and status 1 and has not listened. (An old x-admin
     // has no such rule: the node starts.)
     for (db, password, why) in [
         ("c", None, format!("{VARIABLE} is not set.")),
-        ("d", Some("short"), format!("{VARIABLE} is too short: it is shorter than 16 characters.")),
+        (
+            "d",
+            Some("short"),
+            format!("{VARIABLE} is too short: it is shorter than 16 characters."),
+        ),
     ] {
-        let mut node = start(&dir, &binary, db, &[tcp, &format!("{db}/sock")], password, &[]);
+        let mut node = start(
+            &dir,
+            &binary,
+            db,
+            &[tcp, &format!("{db}/sock")],
+            password,
+            &[],
+        );
         let listening = node.listening(2);
         let (code, log) = node.end(listening.is_some());
         if !rules {
@@ -267,9 +344,13 @@ fn the_admin_rules_of_x_admin_decide_how_the_node_starts() {
         // The help is one message; the console logger writes it on one
         // line (a line break of a message is a space there, in both nodes)
         let last = log.lines().last().unwrap();
-        let help = last.strip_prefix(ABORTED).unwrap_or_else(|| panic!("{log}"));
+        let help = last
+            .strip_prefix(ABORTED)
+            .unwrap_or_else(|| panic!("{log}"));
         assert!(
-            help.starts_with(&format!("This node has no admin passkey and cannot enrol one: {why} ")),
+            help.starts_with(&format!(
+                "This node has no admin passkey and cannot enrol one: {why} "
+            )),
             "{log}"
         );
         for part in [
@@ -294,7 +375,14 @@ fn the_admin_rules_of_x_admin_decide_how_the_node_starts() {
         if !rules && !args.is_empty() {
             continue;
         }
-        let mut node = start(&dir, &binary, db, &[tcp, &format!("{db}/sock")], Some(PASSWORD), args);
+        let mut node = start(
+            &dir,
+            &binary,
+            db,
+            &[tcp, &format!("{db}/sock")],
+            Some(PASSWORD),
+            args,
+        );
         let Some(listeners) = node.listening(2) else {
             let (_, log) = node.end(false);
             panic!("the node did not start:\n{log}");
@@ -309,9 +397,16 @@ fn the_admin_rules_of_x_admin_decide_how_the_node_starts() {
         assert_eq!(by_socket.0, 200, "{log}");
         if rules {
             assert_eq!(state.0, 200, "{log}");
-            assert!(state.1.contains(r#""enrolled":false,"armed":true"#), "{}\n{log}", state.1);
+            assert!(
+                state.1.contains(r#""enrolled":false,"armed":true"#),
+                "{}\n{log}",
+                state.1
+            );
             assert_eq!(by_tcp, (401, "Not authorized".to_string()), "{log}");
-            assert!(log.contains("Admin passkey enrolment is armed: the one-time password in"), "{log}");
+            assert!(
+                log.contains("Admin passkey enrolment is armed: the one-time password in"),
+                "{log}"
+            );
         } else {
             assert_eq!(by_tcp.0, 200, "{log}");
         }

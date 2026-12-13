@@ -4,7 +4,16 @@
 //! its own.
 
 /// A chunk as it is put: its bytes, and the hash they must have.
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct ChunkIn {
     pub hash: crate::Checksum256,
     pub data: Vec<u8>,
@@ -12,7 +21,16 @@ pub struct ChunkIn {
 
 /// An entry of a folder as it is put: a name, and the content id (in
 /// text) of the stored file or folder it names.
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct EntryIn {
     pub name: String,
     pub id: String,
@@ -21,7 +39,16 @@ pub struct EntryIn {
 /// One code file of an app folder, as `deploy` takes it: the file `name`
 /// of the folder is the code of the sender (`sub` 0) or of its numbered
 /// sub-account `sub`.
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct CodeFile {
     pub sub: u8,
     pub name: String,

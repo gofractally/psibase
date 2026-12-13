@@ -87,7 +87,10 @@ pub enum Operand {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Filter {
     /// The record has the attribute (or, negated, does not)
-    Exists { name: String, negate: bool },
+    Exists {
+        name: String,
+        negate: bool,
+    },
     /// The attribute has the type it is registered with and compares so.
     /// False when it is missing, before `negate`.
     Compare {
@@ -199,7 +202,12 @@ impl Filter {
                 };
                 has.map(|has| has != *negate)
             }
-            Filter::Compare { name, op, operand, negate } => {
+            Filter::Compare {
+                name,
+                op,
+                operand,
+                negate,
+            } => {
                 let found = match (name.as_str(), operand) {
                     ("Message", _) => Some(false),
                     ("Severity", Operand::Level(b)) => Some(op.test(severity.cmp(b))),
@@ -264,7 +272,11 @@ pub fn cast_unsigned(text: &[u8], bits: u32) -> Result<u64, LogError> {
     if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
         return err(BAD_CAST);
     }
-    let max: u128 = if bits == 64 { u64::MAX as u128 } else { (1u128 << bits) - 1 };
+    let max: u128 = if bits == 64 {
+        u64::MAX as u128
+    } else {
+        (1u128 << bits) - 1
+    };
     let mut value: u128 = 0;
     for &d in digits {
         value = value * 10 + (d - b'0') as u128;
@@ -272,7 +284,11 @@ pub fn cast_unsigned(text: &[u8], bits: u32) -> Result<u64, LogError> {
             return err(BAD_CAST);
         }
     }
-    let value = if negative { (max + 1 - value) & max } else { value };
+    let value = if negative {
+        (max + 1 - value) & max
+    } else {
+        value
+    };
     Ok(value as u64)
 }
 
@@ -343,7 +359,9 @@ fn make_operand(name: &str, kind: Kind, op: &[u8], value: &[u8]) -> Result<Opera
         Kind::Unsigned => Operand::Unsigned(cast_unsigned(value, 32)? as u32),
         Kind::U64 => Operand::U64(cast_unsigned(value, 64)?),
         // TODO in the C++: interpret units
-        Kind::Micros => Operand::Micros(cast_signed(value, i64::MIN as i128, i64::MAX as i128)? as i64),
+        Kind::Micros => {
+            Operand::Micros(cast_signed(value, i64::MIN as i128, i64::MAX as i128)? as i64)
+        }
         Kind::ProcessId => Operand::ProcessId(cast_unsigned(value, 64)?),
         Kind::BlockHeader | Kind::Trace => return unsupported(),
     })
@@ -640,7 +658,10 @@ mod tests {
         assert!(m("PeerId = 3"));
         assert!(m("PeerId >= -1"));
         assert!(m("ResponseStatus >= 400"));
-        assert!(m("ResponseStatus < -1"), "lexical_cast<unsigned>(\"-1\") is the largest value");
+        assert!(
+            m("ResponseStatus < -1"),
+            "lexical_cast<unsigned>(\"-1\") is the largest value"
+        );
         // A time has colons, which end an unquoted value: it has to be quoted.
         assert!(m("TimeStamp >= \"2025-12-02T08:49:00Z\""));
         assert!(!m("TimeStamp > \"2025-12-02T08:49:00Z\""));
@@ -686,7 +707,10 @@ mod tests {
         assert!(m("not (Channel = p2p and Severity = debug)"));
         assert!(!m("not (Channel = p2p and Severity = warning)"));
         assert!(m("not not Channel = p2p"));
-        assert!(m("not Channel = x and Channel = p2p"), "not applies to one test");
+        assert!(
+            m("not Channel = x and Channel = p2p"),
+            "not applies to one test"
+        );
         assert!(m("not(Channel = x)"));
         assert!(m("(Severity >= info)and(Channel = p2p)"));
         assert!(m("  Severity\t>=   info  "));
@@ -710,8 +734,14 @@ mod tests {
         assert_eq!(e("Severity >= \"info x\""), BAD_CAST);
         assert_eq!(e("Severity >= \"\""), BAD_CAST);
         assert_eq!(e("TimeStamp > yesterday"), "invalid timestamp value");
-        assert_eq!(e("TimeStamp > \"2025-12-02T08:49:00.5Z\""), "invalid timestamp value");
-        assert_eq!(e("TimeStamp > 2025-12-02T08:49:00Z"), "invalid timestamp value");
+        assert_eq!(
+            e("TimeStamp > \"2025-12-02T08:49:00.5Z\""),
+            "invalid timestamp value"
+        );
+        assert_eq!(
+            e("TimeStamp > 2025-12-02T08:49:00Z"),
+            "invalid timestamp value"
+        );
         assert_eq!(e("BlockId = 00"), "Invalid value for BlockId");
         assert_eq!(e("Service < transact"), "Service does not support <");
         assert_eq!(e("Service = UPPER"), "Invalid account");

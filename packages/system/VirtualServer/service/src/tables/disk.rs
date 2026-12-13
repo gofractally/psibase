@@ -28,10 +28,10 @@ use crate::resource_type::ResourceType;
 use crate::tables::capacity_limit_pricing::mul_div;
 use crate::tables::rate_limit_pricing::time_to_rate_ppm;
 use crate::tables::tables::*;
+use crate::tx_cache::account;
 use crate::tx_cache::balance_cache;
 use psibase::services::diff_adjust::Wrapper as DiffAdjust;
 use psibase::services::nft::Wrapper as Nft;
-use crate::tx_cache::account;
 use psibase::services::virtual_server::{DiskAccount, DiskIndex, DiskParams, SURGE_FLOOR};
 use psibase::{abort_message, AccountNumber, ServiceWrapper, StorageUsage, Table};
 use std::cell::Cell;
@@ -197,7 +197,13 @@ impl DiskAccountRow {
     /// (`tx_cache::account`: read once); nothing: it has none.
     pub fn get(account: AccountNumber) -> Option<Self> {
         let row = account::get(account);
-        (account::stored(account) || row != DiskAccountRow { account, ..Default::default() }).then_some(row)
+        (account::stored(account)
+            || row
+                != DiskAccountRow {
+                    account,
+                    ..Default::default()
+                })
+        .then_some(row)
     }
 
     /// The account's average of bytes taken, brought up to `block`.
@@ -208,7 +214,8 @@ impl DiskAccountRow {
     /// The pool bytes accrued to the account, brought up to the pool's
     /// figure as it is.
     pub fn accrued_at(&self, pool: &DiskPool) -> u64 {
-        self.accrued.saturating_add(accrues(self.paid, pool.figure.wrapping_sub(self.reading)))
+        self.accrued
+            .saturating_add(accrues(self.paid, pool.figure.wrapping_sub(self.reading)))
     }
 
     /// Brings `accrued` up to the pool's figure. To be done before the
@@ -235,7 +242,9 @@ impl DiskPool {
     /// The pool, from the capacity pricing row it is kept in: one read
     /// of that row.
     pub fn get() -> Self {
-        CapacityPricing::get(ResourceType::Disk).map(|pricing| pricing.pool).unwrap_or_default()
+        CapacityPricing::get(ResourceType::Disk)
+            .map(|pricing| pricing.pool)
+            .unwrap_or_default()
     }
 
     /// Divides `bytes` (already among the pool's) among accounts whose
@@ -291,7 +300,12 @@ impl DiskSurge {
         pricing.surge = row;
         pricing.put();
         crate::db::write::<IndexPointsTable, _>()
-            .put(&IndexPoints { points: vec![IndexPoint { block, cumulative: 0 }] })
+            .put(&IndexPoints {
+                points: vec![IndexPoint {
+                    block,
+                    cumulative: 0,
+                }],
+            })
             .unwrap();
     }
 
@@ -306,7 +320,12 @@ impl DiskSurge {
             return;
         };
         crate::db::write::<IndexPointsTable, _>()
-            .put(&IndexPoints { points: vec![IndexPoint { block: row.block, cumulative: row.cumulative }] })
+            .put(&IndexPoints {
+                points: vec![IndexPoint {
+                    block: row.block,
+                    cumulative: row.cumulative,
+                }],
+            })
             .unwrap();
     }
 
@@ -340,12 +359,17 @@ impl DiskSurge {
         let ppm = if row.target_rate == 0 {
             0
         } else {
-            mul_div(row.avg_taken as u128, PPM, row.target_rate as u128).min(u32::MAX as u128) as u32
+            mul_div(row.avg_taken as u128, PPM, row.target_rate as u128).min(u32::MAX as u128)
+                as u32
         };
-        row.multiplier = DiffAdjust::call().increment(row.diff_adjust_id, ppm).max(SURGE_FLOOR);
+        row.multiplier = DiffAdjust::call()
+            .increment(row.diff_adjust_id, ppm)
+            .max(SURGE_FLOOR);
         row.taken = 0;
         let blocks = block.saturating_sub(row.block).max(1);
-        row.cumulative = row.cumulative.wrapping_add((spot as u64).wrapping_mul(blocks as u64));
+        row.cumulative = row
+            .cumulative
+            .wrapping_add((spot as u64).wrapping_mul(blocks as u64));
         row.block = block;
         let points = row.keep_index_point();
         row.index_of(&points, spot)
@@ -359,11 +383,17 @@ impl DiskSurge {
         let table = crate::db::write::<IndexPointsTable, _>();
         let mut row = table.get_index_pk().get(&()).unwrap_or_default();
         let step = (self.index_window_blocks / INDEX_POINTS).max(1);
-        let due = row.points.last().is_none_or(|last| self.block.saturating_sub(last.block) >= step);
+        let due = row
+            .points
+            .last()
+            .is_none_or(|last| self.block.saturating_sub(last.block) >= step);
         if !due {
             return row;
         }
-        row.points.push(IndexPoint { block: self.block, cumulative: self.cumulative });
+        row.points.push(IndexPoint {
+            block: self.block,
+            cumulative: self.cumulative,
+        });
         let far = self.block.saturating_sub(self.index_window_blocks);
         while row.points.len() > 1 && row.points[1].block <= far {
             row.points.remove(0);
@@ -377,7 +407,10 @@ impl DiskSurge {
     /// an index, younger than the window: from its first point, over the
     /// blocks there are; with no block yet: the spot price).
     pub fn index(&self, spot: u64) -> DiskIndex {
-        let points = crate::db::read::<IndexPointsTable, _>().get_index_pk().get(&()).unwrap_or_default();
+        let points = crate::db::read::<IndexPointsTable, _>()
+            .get_index_pk()
+            .get(&())
+            .unwrap_or_default();
         self.index_of(&points, spot)
     }
 
@@ -431,16 +464,34 @@ pub fn check_params(params: &DiskParams) {
             abort_message(message);
         }
     };
-    check(params.give_back_fee_ppm <= ppm, "give_back_fee_ppm is in parts per million: 0 to 1000000");
-    check(params.surge_blocks_avg > 0, "surge_blocks_avg must be greater than 0");
+    check(
+        params.give_back_fee_ppm <= ppm,
+        "give_back_fee_ppm is in parts per million: 0 to 1000000",
+    );
+    check(
+        params.surge_blocks_avg > 0,
+        "surge_blocks_avg must be greater than 0",
+    );
     check(
         params.surge_idle_ppm < params.surge_congested_ppm,
         "surge_idle_ppm must be less than surge_congested_ppm",
     );
-    check(params.surge_doubling_sec > 0, "surge_doubling_sec must be greater than 0");
-    check(params.surge_halving_sec > 0, "surge_halving_sec must be greater than 0");
-    check(params.acct_window_blocks > 0, "acct_window_blocks must be greater than 0");
-    check(params.index_window_blocks > 0, "index_window_blocks must be greater than 0");
+    check(
+        params.surge_doubling_sec > 0,
+        "surge_doubling_sec must be greater than 0",
+    );
+    check(
+        params.surge_halving_sec > 0,
+        "surge_halving_sec must be greater than 0",
+    );
+    check(
+        params.acct_window_blocks > 0,
+        "acct_window_blocks must be greater than 0",
+    );
+    check(
+        params.index_window_blocks > 0,
+        "index_window_blocks must be greater than 0",
+    );
 }
 
 pub fn set_params(params: &DiskParams) {
@@ -450,7 +501,11 @@ pub fn set_params(params: &DiskParams) {
     pricing.surge.set_params(params);
     pricing.put();
     let surge = &pricing.surge;
-    DiffAdjust::call().set_targets(surge.diff_adjust_id, params.surge_idle_ppm, params.surge_congested_ppm);
+    DiffAdjust::call().set_targets(
+        surge.diff_adjust_id,
+        params.surge_idle_ppm,
+        params.surge_congested_ppm,
+    );
     DiffAdjust::call().set_ppm(
         surge.diff_adjust_id,
         time_to_rate_ppm(params.surge_doubling_sec),
@@ -506,7 +561,12 @@ pub struct Disk {
 
 impl Disk {
     pub fn open(pricing: CapacityPricing, in_action: bool) -> Self {
-        Disk { pricing_before: pricing.clone(), pricing, account: None, in_action }
+        Disk {
+            pricing_before: pricing.clone(),
+            pricing,
+            account: None,
+            in_action,
+        }
     }
 
     fn surge(&mut self) -> &mut DiskSurge {
@@ -593,7 +653,11 @@ impl Disk {
     }
 
     fn account(&mut self, account: AccountNumber) -> &mut DiskAccountRow {
-        if self.account.as_ref().is_none_or(|row| row.account != account) {
+        if self
+            .account
+            .as_ref()
+            .is_none_or(|row| row.account != account)
+        {
             // (One account per `Disk`: the payer, or the sender of
             // `buy_disk` / `sell_disk`.)
             assert!(self.account.is_none(), "one disk account at a time");
@@ -607,11 +671,19 @@ impl Disk {
     pub fn price(&mut self, account: AccountNumber, bytes: u64) -> Price {
         let curve = self.pricing.cost_of(bytes);
         let surge = self.surge().clone();
-        let average = self.account(account).taken_at(surge.block, surge.acct_window_blocks);
+        let average = self
+            .account(account)
+            .taken_at(surge.block, surge.acct_window_blocks);
         Price {
             curve,
             network_surge: network_surge(curve, surge.multiplier),
-            account_surge: account_surge(curve, bytes, average, surge.acct_allowance, surge.acct_factor_ppm),
+            account_surge: account_surge(
+                curve,
+                bytes,
+                average,
+                surge.acct_allowance,
+                surge.acct_factor_ppm,
+            ),
         }
     }
 

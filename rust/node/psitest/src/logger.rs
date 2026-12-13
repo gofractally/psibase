@@ -71,7 +71,8 @@ pub fn configure(filter: &str) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
     let core = Logger::new();
-    core.reload(&config, std::path::Path::new(".")).map_err(|e| e.to_string())?;
+    core.reload(&config, std::path::Path::new("."))
+        .map_err(|e| e.to_string())?;
     CORE.with(|c| *c.borrow_mut() = Some(core));
     if log::set_logger(&BRIDGE).is_ok() {
         log::set_max_level(log::LevelFilter::Debug);

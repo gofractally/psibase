@@ -32,7 +32,9 @@ use crate::error::{check, Error, Result};
 use crate::system_context::SystemContext;
 use crate::transaction_context::TransactionContext;
 use psibase as nt;
-use psibase::{AccountNumber, Action, BlockNum, BlockTime, Checksum256, DbId, MethodNumber, SignedTransaction};
+use psibase::{
+    AccountNumber, Action, BlockNum, BlockTime, Checksum256, DbId, MethodNumber, SignedTransaction,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::mem::MaybeUninit;
@@ -58,18 +60,32 @@ pub const MAX_INDEX_KEY: usize = 64;
 /// arguments; the value's is held to its limit for a tombstone too.
 /// `tests/data/index-refusal-vectors.txt` has both parts for a second
 /// implementation.
-pub fn check_index_request(thread: u32, gas: u64, key_len: u32, value_len: u32, flags: u32) -> crate::error::Result<()> {
+pub fn check_index_request(
+    thread: u32,
+    gas: u64,
+    key_len: u32,
+    value_len: u32,
+    flags: u32,
+) -> crate::error::Result<()> {
     use crate::error::{check, Error};
     check(flags <= 1, "unknown index request flags")?;
     check(thread < DbId::NUM_INDEX_THREADS, "no such index thread")?;
     // (`events0` is the history index's until `x-index` takes index
     // requests: INDEX-THREADS.md)
     check(thread != 0, "index thread 0 takes no index requests")?;
-    check(key_len as usize <= MAX_INDEX_KEY, "index request key too long")?;
-    check(value_len as usize <= crate::native_functions::MAX_UI_EVENT_SIZE, "index request value too large")?;
+    check(
+        key_len as usize <= MAX_INDEX_KEY,
+        "index request key too long",
+    )?;
+    check(
+        value_len as usize <= crate::native_functions::MAX_UI_EVENT_SIZE,
+        "index request value too large",
+    )?;
     // The work of a service that cannot fail is bounded by the number
     // of its events and by their size: the same on every node.
-    if thread == psibase::IndexConfigRow::CANNOT_FAIL_INDEX_THREAD && value_len > psibase::IndexConfigRow::MAX_CANNOT_FAIL_EVENT_VALUE {
+    if thread == psibase::IndexConfigRow::CANNOT_FAIL_INDEX_THREAD
+        && value_len > psibase::IndexConfigRow::MAX_CANNOT_FAIL_EVENT_VALUE
+    {
         return Err(Error::msg(format!(
             "index request value exceeds MAX_CANNOT_FAIL_EVENT_VALUE ({}): the value of an index request to the services that cannot fail",
             psibase::IndexConfigRow::MAX_CANNOT_FAIL_EVENT_VALUE
@@ -154,7 +170,9 @@ impl<T> Drop for LogShared<T> {
             if !segment.is_null() {
                 // SAFETY: allocated in `LogWriter::push` as a boxed slice
                 // of SEGMENT slots.
-                drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(segment, SEGMENT)) });
+                drop(unsafe {
+                    Box::from_raw(std::ptr::slice_from_raw_parts_mut(segment, SEGMENT))
+                });
             }
         }
     }
@@ -172,7 +190,9 @@ pub struct LogReader<T> {
 }
 impl<T> Clone for LogReader<T> {
     fn clone(&self) -> Self {
-        LogReader { shared: self.shared.clone() }
+        LogReader {
+            shared: self.shared.clone(),
+        }
     }
 }
 
@@ -190,13 +210,21 @@ pub enum Wait {
 /// A new, empty log.
 pub fn event_log<T: Send + Sync>() -> (LogWriter<T>, LogReader<T>) {
     let shared = Arc::new(LogShared {
-        spine: (0..SEGMENTS).map(|_| AtomicPtr::new(std::ptr::null_mut())).collect(),
+        spine: (0..SEGMENTS)
+            .map(|_| AtomicPtr::new(std::ptr::null_mut()))
+            .collect(),
         mark: AtomicUsize::new(0),
         closed: AtomicBool::new(false),
         abandoned: AtomicBool::new(false),
         reader: OnceLock::new(),
     });
-    (LogWriter { shared: shared.clone(), len: 0 }, LogReader { shared })
+    (
+        LogWriter {
+            shared: shared.clone(),
+            len: 0,
+        },
+        LogReader { shared },
+    )
 }
 
 impl<T> LogWriter<T> {
@@ -210,7 +238,8 @@ impl<T> LogWriter<T> {
         }
         let entry = &self.shared.spine[index / SEGMENT];
         if entry.load(Ordering::Relaxed).is_null() {
-            let segment: Box<[MaybeUninit<T>]> = (0..SEGMENT).map(|_| MaybeUninit::uninit()).collect();
+            let segment: Box<[MaybeUninit<T>]> =
+                (0..SEGMENT).map(|_| MaybeUninit::uninit()).collect();
             entry.store(Box::into_raw(segment).cast(), Ordering::Release);
         }
         // SAFETY: above the mark; only this writer touches it.
@@ -229,7 +258,10 @@ impl<T> LogWriter<T> {
     }
     /// Forgets the records from `len` on. They must not be published.
     pub fn truncate(&mut self, len: usize) {
-        assert!(len >= self.published(), "a published record is never taken back");
+        assert!(
+            len >= self.published(),
+            "a published record is never taken back"
+        );
         while self.len > len {
             self.len -= 1;
             // SAFETY: written by `push`, above the mark.
@@ -326,7 +358,9 @@ pub struct FailedBits {
 }
 impl Default for FailedBits {
     fn default() -> Self {
-        FailedBits { words: (0..FAILED_WORDS).map(|_| AtomicU64::new(0)).collect() }
+        FailedBits {
+            words: (0..FAILED_WORDS).map(|_| AtomicU64::new(0)).collect(),
+        }
     }
 }
 impl FailedBits {
@@ -366,7 +400,11 @@ pub fn pack_words(words: &[u64]) -> Vec<u8> {
         out.push(tag);
         out.extend(bytes.iter().filter(|byte| **byte != 0));
         if tag == 0 {
-            let run = words[i..].iter().take(255).take_while(|word| **word == 0).count();
+            let run = words[i..]
+                .iter()
+                .take(255)
+                .take_while(|word| **word == 0)
+                .count();
             out.push(run as u8);
             i += run;
         } else if tag == 0xff {
@@ -448,15 +486,25 @@ fn turned(words: &[u64], count: u32) -> Vec<u64> {
 /// ([`RECORD_BITS_ARE_INDEXED`]). So a set of failures has one record.
 pub fn pack_record(count: u32, bits: &FailedBits) -> Option<Vec<u8>> {
     debug_assert!(count > 0 && count <= MAX_BLOCK_INDEX_EVENTS);
-    let words: Vec<u64> = (0..count.div_ceil(64) as usize).map(|i| bits.word(i)).collect();
+    let words: Vec<u64> = (0..count.div_ceil(64) as usize)
+        .map(|i| bits.word(i))
+        .collect();
     let failed: u32 = words.iter().map(|word| word.count_ones()).sum();
     if failed == 0 {
         return None;
     }
     let indexed = failed > count - failed;
-    let mut out = vec![if indexed { RECORD_BITS_ARE_INDEXED } else { RECORD_BITS_ARE_FAILED }];
+    let mut out = vec![if indexed {
+        RECORD_BITS_ARE_INDEXED
+    } else {
+        RECORD_BITS_ARE_FAILED
+    }];
     out.extend((count as u16).to_le_bytes());
-    out.extend(pack_words(&if indexed { turned(&words, count) } else { words }));
+    out.extend(pack_words(&if indexed {
+        turned(&words, count)
+    } else {
+        words
+    }));
     Some(out)
 }
 
@@ -488,7 +536,14 @@ pub fn unpack_record(record: &[u8]) -> Result<(u32, Vec<u64>)> {
     if failed == 0 || indexed != (failed > count - failed) {
         return Err(refuse());
     }
-    Ok((count, if indexed { turned(&words, count) } else { words }))
+    Ok((
+        count,
+        if indexed {
+            turned(&words, count)
+        } else {
+            words
+        },
+    ))
 }
 
 // ── What goes to an index thread ────────────────────────────────────────────
@@ -561,7 +616,14 @@ pub struct Sample {
 pub fn event_key(request: &IndexRequest) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (request.emitter.value, request.service.value, request.gas, &request.key, &request.value).hash(&mut hasher);
+    (
+        request.emitter.value,
+        request.service.value,
+        request.gas,
+        &request.key,
+        &request.value,
+    )
+        .hash(&mut hasher);
     hasher.finish()
 }
 
@@ -582,7 +644,11 @@ impl Estimates {
     /// The most it remembers; then it forgets all and begins again.
     pub const MOST: usize = 1 << 17;
     pub fn get(&self, key: u64) -> Option<Trial> {
-        self.trials.lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied()
+        self.trials
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .copied()
     }
     pub fn len(&self) -> usize {
         self.trials.lock().unwrap_or_else(|e| e.into_inner()).len()
@@ -646,14 +712,21 @@ impl ServiceStats {
         if self.events == 0 {
             return 0.0;
         }
-        (self.ns_squares / self.events as f64 - self.mean_ns().powi(2)).max(0.0).sqrt()
+        (self.ns_squares / self.events as f64 - self.mean_ns().powi(2))
+            .max(0.0)
+            .sqrt()
     }
     /// The mean and the standard deviation of (gas in the block / gas in
     /// the trial run).
     pub fn gas_ratio(&self) -> Option<(f64, f64)> {
         (self.compared != 0).then(|| {
             let mean = self.ratio / self.compared as f64;
-            (mean, (self.ratio_squares / self.compared as f64 - mean * mean).max(0.0).sqrt())
+            (
+                mean,
+                (self.ratio_squares / self.compared as f64 - mean * mean)
+                    .max(0.0)
+                    .sqrt(),
+            )
         })
     }
 }
@@ -741,8 +814,17 @@ pub struct PartitionResult {
 }
 
 enum Job {
-    Requests { thread: usize, shared: Arc<BlockShared>, log: LogReader<IndexRequest>, done: mpsc::Sender<PartitionResult> },
-    History { shared: Arc<BlockShared>, log: LogReader<HistoryRecord>, done: mpsc::Sender<PartitionResult> },
+    Requests {
+        thread: usize,
+        shared: Arc<BlockShared>,
+        log: LogReader<IndexRequest>,
+        done: mpsc::Sender<PartitionResult>,
+    },
+    History {
+        shared: Arc<BlockShared>,
+        log: LogReader<HistoryRecord>,
+        done: mpsc::Sender<PartitionResult>,
+    },
 }
 
 /// Makes the system context of an index thread, on that thread. The
@@ -816,7 +898,11 @@ fn log_failed(
 /// does with each kind.
 pub fn is_node_failure(error: &Error) -> bool {
     match error {
-        Error::StorageFull(_) | Error::Storage(_) | Error::Engine(_) | Error::Timeout | Error::Deferred(_) => true,
+        Error::StorageFull(_)
+        | Error::Storage(_)
+        | Error::Engine(_)
+        | Error::Timeout
+        | Error::Deferred(_) => true,
         Error::Other(_) => false,
     }
 }
@@ -836,19 +922,27 @@ pub fn thread_failure(thread: usize, error: Error) -> Error {
     match error {
         Error::StorageFull(_) => Error::StorageFull(text),
         Error::Storage(_) => Error::Storage(text),
-        Error::Engine(_) | Error::Timeout | Error::Deferred(_) | Error::Other(_) => Error::Engine(text),
+        Error::Engine(_) | Error::Timeout | Error::Deferred(_) | Error::Other(_) => {
+            Error::Engine(text)
+        }
     }
 }
 
 /// The first row of the table of failed events of `db`, if it is erased
 /// for a block of time `now`: its key. The table is in block order, so an
 /// erased row is always before every row that is not.
-fn first_erased(database: &crate::db::Database, db: DbId, now: BlockTime) -> Result<Option<Vec<u8>>> {
+fn first_erased(
+    database: &crate::db::Database,
+    db: DbId,
+    now: BlockTime,
+) -> Result<Option<Vec<u8>>> {
     let prefix = psio::to_key(&nt::failed_index_event_prefix());
-    Ok(database.kv_greater_equal_raw(db, &prefix, prefix.len())?.and_then(|found| {
-        let row: nt::FailedIndexEventRow = psio::from_pssz(&found.value).ok()?;
-        row.is_erased(now).then_some(found.key)
-    }))
+    Ok(database
+        .kv_greater_equal_raw(db, &prefix, prefix.len())?
+        .and_then(|found| {
+            let row: nt::FailedIndexEventRow = psio::from_pssz(&found.value).ok()?;
+            row.is_erased(now).then_some(found.key)
+        }))
 }
 
 /// Whether the block of time `now` has rows to remove from the table of
@@ -856,7 +950,12 @@ fn first_erased(database: &crate::db::Database, db: DbId, now: BlockTime) -> Res
 /// (`database`: the block's own, on the chain thread). Such a block is
 /// the thread's work even when it has no event for it.
 pub fn has_erased(database: &crate::db::Database, thread: usize, now: BlockTime) -> Result<bool> {
-    Ok(first_erased(database, DbId::events(thread as u32).expect("an index thread"), now)?.is_some())
+    Ok(first_erased(
+        database,
+        DbId::events(thread as u32).expect("an index thread"),
+        now,
+    )?
+    .is_some())
 }
 
 /// The block's removals from the table of failed events of `db`
@@ -868,11 +967,18 @@ pub fn has_erased(database: &crate::db::Database, thread: usize, now: BlockTime)
 /// more for each row the block added to this table (`added`). What is
 /// left over waits for a later block; no read returns an erased row in
 /// the meantime. Whether it wrote.
-fn remove_erased(block: &BlockContext, writer: &crate::db::WriterPtr, db: DbId, now: BlockTime, added: u64) -> Result<bool> {
+fn remove_erased(
+    block: &BlockContext,
+    writer: &crate::db::WriterPtr,
+    db: DbId,
+    now: BlockTime,
+    added: u64,
+) -> Result<bool> {
     if first_erased(&block.db, db, now)?.is_none() {
         return Ok(false);
     }
-    let limit = nt::FAILED_INDEX_EVENT_REMOVALS + nt::FAILED_INDEX_EVENT_REMOVALS_PER_FAILURE * added;
+    let limit =
+        nt::FAILED_INDEX_EVENT_REMOVALS + nt::FAILED_INDEX_EVENT_REMOVALS_PER_FAILURE * added;
     let session = block.db.start_write(writer.clone())?;
     for _ in 0..limit {
         match first_erased(&block.db, db, now)? {
@@ -896,9 +1002,17 @@ struct Partition {
 
 impl Partition {
     fn new() -> Partition {
-        Partition { contexts: [None, None], port: Rc::default(), said: false }
+        Partition {
+            contexts: [None, None],
+            port: Rc::default(),
+            said: false,
+        }
     }
-    fn context(&mut self, make: &dyn Fn(bool) -> Result<SystemContext>, metered: bool) -> Result<Rc<SystemContext>> {
+    fn context(
+        &mut self,
+        make: &dyn Fn(bool) -> Result<SystemContext>,
+        metered: bool,
+    ) -> Result<Rc<SystemContext>> {
         if let Some(context) = &self.contexts[usize::from(metered)] {
             return Ok(context.clone());
         }
@@ -948,7 +1062,8 @@ impl Partition {
             }
             let context = self.context(make, thread != CANNOT_FAIL_THREAD)?;
             let writer = context.shared_database.create_writer();
-            let block = BlockContext::new(&context, shared.base.for_thread(), writer.clone(), true)?;
+            let block =
+                BlockContext::new(&context, shared.base.for_thread(), writer.clone(), true)?;
             // The time a read is made at: it decides which rows of the
             // table of failed events are erased.
             block.current.borrow_mut().header.time = shared.time;
@@ -960,7 +1075,9 @@ impl Partition {
             // Every write to the thread's database that is kept is also a
             // record for the block's state delta (a failed event's are
             // cut with its session).
-            block.db.set_write_log(log_sender.take().expect("set once"))?;
+            block
+                .db
+                .set_write_log(log_sender.take().expect("set once"))?;
             let mut wrote = false;
             // Rows this block added to the table of failed events here
             let mut rows_added = 0u64;
@@ -1013,7 +1130,8 @@ impl Partition {
                             tc
                         }
                     };
-                    let (made_before, started_before) = (tc.instantiate_time.get(), tc.start_time.get());
+                    let (made_before, started_before) =
+                        (tc.instantiate_time.get(), tc.start_time.get());
                     let event_began = Instant::now();
                     // The event's gas: what its emitter stated, the same
                     // on every node. A service that cannot fail has none.
@@ -1043,10 +1161,14 @@ impl Partition {
                             block.db.fail_next_put.set(true);
                         }
                         if shared.store_full_at == Some(request.event_num) {
-                            return Err(Error::StorageFull("the store has no room (as a test asked)".into()));
+                            return Err(Error::StorageFull(
+                                "the store has no room (as a test asked)".into(),
+                            ));
                         }
                         if shared.engine_fails_at == Some(request.event_num) {
-                            return Err(Error::Engine("the engine failed (as a test asked)".into()));
+                            return Err(Error::Engine(
+                                "the engine failed (as a test asked)".into(),
+                            ));
                         }
                         tc.exec_again(gas, action)?;
                         let closing = Instant::now();
@@ -1123,7 +1245,14 @@ impl Partition {
                                     ));
                                 }
                                 let logging = Instant::now();
-                                log_failed(&block, &writer, db, shared.block_num, shared.time, request)?;
+                                log_failed(
+                                    &block,
+                                    &writer,
+                                    db,
+                                    shared.block_num,
+                                    shared.time,
+                                    request,
+                                )?;
                                 out.parts.row += logging.elapsed();
                                 rows_added += 1;
                                 wrote = true;
@@ -1165,7 +1294,10 @@ impl Partition {
                         sender: AccountNumber::default(),
                         service,
                         method: psibase::end_block_method(),
-                        rawData: psio::to_pssz(&psibase::EndBlockArgs { blockNum: shared.block_num, blockTime: shared.time }),
+                        rawData: psio::to_pssz(&psibase::EndBlockArgs {
+                            blockNum: shared.block_num,
+                            blockTime: shared.time,
+                        }),
                     };
                     tc.exec_again(u64::MAX, action)?;
                     session.commit()?;
@@ -1218,7 +1350,13 @@ impl Partition {
     ) -> PartitionResult {
         let began = Instant::now();
         let result = self.context(make, false).and_then(|context| {
-            crate::event_indexer::index_stream(&context, &self.port, shared.block_num, shared.base.for_thread(), log.clone())
+            crate::event_indexer::index_stream(
+                &context,
+                &self.port,
+                shared.block_num,
+                shared.base.for_thread(),
+                log.clone(),
+            )
         });
         let revision = match result {
             Ok(revision) => revision,
@@ -1257,7 +1395,12 @@ impl Partition {
 
     fn run(&mut self, make: &dyn Fn(bool) -> Result<SystemContext>, job: Job) {
         match job {
-            Job::Requests { thread, shared, log, done } => {
+            Job::Requests {
+                thread,
+                shared,
+                log,
+                done,
+            } => {
                 let _ = done.send(self.run_requests(make, thread, &shared, &log));
             }
             Job::History { shared, log, done } => {
@@ -1337,7 +1480,11 @@ impl IndexPerf {
     /// Times in nanoseconds unless the name says otherwise.
     pub fn json(&self, trials: usize) -> String {
         fn number(value: f64) -> String {
-            if value.is_finite() { format!("{value:.3}") } else { "null".to_string() }
+            if value.is_finite() {
+                format!("{value:.3}")
+            } else {
+                "null".to_string()
+            }
         }
         let services: Vec<String> = self
             .services
@@ -1503,7 +1650,12 @@ impl IndexThreads {
     /// time for a gas (with nothing measured: the stated gas at
     /// [`DEFAULT_NS_PER_GAS`]). Local.
     pub fn estimate_ns(&self, request: &IndexRequest) -> u64 {
-        let stats = self.reputation.borrow().get(&request.service).copied().unwrap_or_default();
+        let stats = self
+            .reputation
+            .borrow()
+            .get(&request.service)
+            .copied()
+            .unwrap_or_default();
         let ceiling = request.gas as f64 * stats.ns_per_gas().unwrap_or(DEFAULT_NS_PER_GAS);
         let expected = match self.estimates.get(event_key(request)) {
             Some(trial) => trial.ns as f64 + stats.deviation_ns(),
@@ -1549,14 +1701,20 @@ impl IndexThreads {
         for thread in 1..NUM_INDEX_THREADS {
             let (mut writer, reader) = event_log();
             for (_, request) in requests.iter().filter(|(to, _)| *to == thread) {
-                check(writer.push(request.clone()), "the trial run's event log is full")?;
+                check(
+                    writer.push(request.clone()),
+                    "the trial run's event log is full",
+                )?;
             }
             if writer.len() == 0 {
                 continue;
             }
             writer.publish();
             writer.close();
-            let result = self.trial.borrow_mut().run_requests(make, thread, &shared, &reader);
+            let result = self
+                .trial
+                .borrow_mut()
+                .run_requests(make, thread, &shared, &reader);
             if let Some(failure) = result.node_failure {
                 return Err(failure);
             }
@@ -1568,7 +1726,13 @@ impl IndexThreads {
             samples.extend(result.samples);
         }
         for sample in &samples {
-            self.estimates.put(sample.key, Trial { gas_used: sample.gas_used, ns: sample.ns });
+            self.estimates.put(
+                sample.key,
+                Trial {
+                    gas_used: sample.gas_used,
+                    ns: sample.ns,
+                },
+            );
         }
         Ok(samples)
     }
@@ -1597,8 +1761,16 @@ impl IndexThreads {
                         partition.run(&*factory, job);
                     }
                 })
-                .map_err(|e| thread_failure(thread, Error::msg(format!("the thread was not started: {e}"))))?;
-            workers[thread] = Some(Worker { jobs, handle: Some(handle) });
+                .map_err(|e| {
+                    thread_failure(
+                        thread,
+                        Error::msg(format!("the thread was not started: {e}")),
+                    )
+                })?;
+            workers[thread] = Some(Worker {
+                jobs,
+                handle: Some(handle),
+            });
         }
         workers[thread]
             .as_ref()
@@ -1620,7 +1792,11 @@ struct Stream<T> {
 impl<T: Send + Sync> Stream<T> {
     fn new() -> Stream<T> {
         let (writer, reader) = event_log();
-        Stream { writer, reader, result: None }
+        Stream {
+            writer,
+            reader,
+            result: None,
+        }
     }
 }
 
@@ -1717,7 +1893,10 @@ impl BlockIndex {
     /// used comes back.
     pub fn backlog_ns(&mut self, thread: usize) -> u64 {
         let done = self.shared.progress[thread].load(Ordering::Acquire);
-        while self.admitted[thread].front().is_some_and(|(event, _)| *event < done) {
+        while self.admitted[thread]
+            .front()
+            .is_some_and(|(event, _)| *event < done)
+        {
             let (_, allowed) = self.admitted[thread].pop_front().expect("a front");
             self.backlog_ns[thread] -= allowed;
         }
@@ -1730,7 +1909,9 @@ impl BlockIndex {
     }
     pub fn mark(&self) -> IndexMark {
         IndexMark {
-            requests: std::array::from_fn(|i| self.requests[i].as_ref().map_or(0, |s| s.writer.len())),
+            requests: std::array::from_fn(|i| {
+                self.requests[i].as_ref().map_or(0, |s| s.writer.len())
+            }),
             history: self.history.as_ref().map_or(0, |s| s.writer.len()),
             admissions: self.admissions,
         }
@@ -1749,7 +1930,9 @@ impl BlockIndex {
         // admitted)
         for thread in 0..NUM_INDEX_THREADS {
             while self.admissions[thread] > mark.admissions[thread] {
-                let (_, allowed) = self.admitted[thread].pop_back().expect("admitted since the mark");
+                let (_, allowed) = self.admitted[thread]
+                    .pop_back()
+                    .expect("admitted since the mark");
                 self.backlog_ns[thread] -= allowed;
                 self.admissions[thread] -= 1;
             }
@@ -1768,7 +1951,8 @@ impl BlockIndex {
     /// it is in the block. The thread of the services that cannot fail
     /// is limited by the number of its events instead.
     pub fn emit(&mut self, thread: usize, request: IndexRequest, from_queue: bool) -> Result<()> {
-        if let (true, Some(deadline)) = (from_queue && thread != CANNOT_FAIL_THREAD, self.deadline) {
+        if let (true, Some(deadline)) = (from_queue && thread != CANNOT_FAIL_THREAD, self.deadline)
+        {
             let allowed = self.threads.estimate_ns(&request);
             let left = deadline
                 .saturating_duration_since(Instant::now())
@@ -1819,7 +2003,12 @@ impl BlockIndex {
                 let (done, result) = mpsc::channel();
                 self.threads.send(
                     thread,
-                    Job::Requests { thread, shared: self.shared.clone(), log: stream.reader.clone(), done },
+                    Job::Requests {
+                        thread,
+                        shared: self.shared.clone(),
+                        log: stream.reader.clone(),
+                        done,
+                    },
                 )?;
                 stream.result = Some(result);
             }
@@ -1833,7 +2022,14 @@ impl BlockIndex {
                     // block's failure)
                     if self
                         .threads
-                        .send(0, Job::History { shared: self.shared.clone(), log: stream.reader.clone(), done })
+                        .send(
+                            0,
+                            Job::History {
+                                shared: self.shared.clone(),
+                                log: stream.reader.clone(),
+                                done,
+                            },
+                        )
                         .is_ok()
                     {
                         stream.result = Some(result);
@@ -1875,23 +2071,32 @@ impl BlockIndex {
                 None if stream.writer.published() != 0 || works[thread] => {
                     match &self.threads.spawn {
                         // On this thread, now
-                        Spawn::Inline(make) => results.push(self.threads.inline.borrow_mut().run_requests(
-                            &**make,
-                            thread,
-                            &self.shared,
-                            &stream.reader,
-                        )),
+                        Spawn::Inline(make) => {
+                            results.push(self.threads.inline.borrow_mut().run_requests(
+                                &**make,
+                                thread,
+                                &self.shared,
+                                &stream.reader,
+                            ))
+                        }
                         // (the thread had no event of the block: it is
                         // given the block now, for its end)
                         Spawn::Threads(_) if stream.writer.published() == 0 => {
                             let (done, result) = mpsc::channel();
                             self.threads.send(
                                 thread,
-                                Job::Requests { thread, shared: self.shared.clone(), log: stream.reader.clone(), done },
+                                Job::Requests {
+                                    thread,
+                                    shared: self.shared.clone(),
+                                    log: stream.reader.clone(),
+                                    done,
+                                },
                             )?;
                             waiting.push((thread, result));
                         }
-                        Spawn::Threads(_) => return Err(Error::msg("an index thread was never given its block")),
+                        Spawn::Threads(_) => {
+                            return Err(Error::msg("an index thread was never given its block"))
+                        }
                     }
                 }
                 None => {}
@@ -1905,11 +2110,9 @@ impl BlockIndex {
         }
         let had_work = !waiting.is_empty() || !results.is_empty();
         for (thread, result) in waiting {
-            results.push(
-                result
-                    .recv()
-                    .map_err(|_| thread_failure(thread, Error::msg("the thread ended without its result")))?,
-            );
+            results.push(result.recv().map_err(|_| {
+                thread_failure(thread, Error::msg("the thread ended without its result"))
+            })?);
         }
         let waited = began.elapsed();
 
@@ -1934,14 +2137,20 @@ impl BlockIndex {
             for sample in &result.samples {
                 let trial = self.threads.estimates.get(sample.key);
                 let mut reputation = self.threads.reputation.borrow_mut();
-                reputation.entry(sample.service).or_default().add(sample, trial);
+                reputation
+                    .entry(sample.service)
+                    .or_default()
+                    .add(sample, trial);
                 active.entry(sample.service).or_default().add(sample, trial);
             }
             stats.gas_used = stats.gas_used.saturating_add(result.gas_used);
             stats.max_queued = stats.max_queued.max(result.queued);
             stats.max_queued_events = stats.max_queued_events.max(result.queued_events);
             stats.transaction_ns += result.transaction.as_nanos() as u64;
-            if self.shared.root_service.is_some() && result.thread == CANNOT_FAIL_THREAD && !(history && result.thread == 0) {
+            if self.shared.root_service.is_some()
+                && result.thread == CANNOT_FAIL_THREAD
+                && !(history && result.thread == 0)
+            {
                 stats.end_blocks += 1;
                 stats.end_block_ns += result.end_block.as_nanos() as u64;
             }
@@ -1973,10 +2182,21 @@ impl BlockIndex {
         self.threads.stats.set(stats);
         self.threads.publish_perf();
         for (service, block) in &active {
-            let all = self.threads.reputation.borrow().get(service).copied().unwrap_or_default();
-            let ratio = all.gas_ratio().map_or("no trial run".to_string(), |(mean, deviation)| {
-                format!("gas against the trial run {mean:.2} (deviation {deviation:.2}, {} events)", all.compared)
-            });
+            let all = self
+                .threads
+                .reputation
+                .borrow()
+                .get(service)
+                .copied()
+                .unwrap_or_default();
+            let ratio = all
+                .gas_ratio()
+                .map_or("no trial run".to_string(), |(mean, deviation)| {
+                    format!(
+                        "gas against the trial run {mean:.2} (deviation {deviation:.2}, {} events)",
+                        all.compared
+                    )
+                });
             log::info!(target: "psinode",
                 "Block {}: index service {service}: {} events ({} failed), {} gas, {} us; so far {:.3} ns a gas, {:.1} us an event (deviation {:.1} us), {ratio}",
                 self.shared.block_num, block.events, block.failed, block.gas_used, block.ns / 1000,
@@ -1984,7 +2204,10 @@ impl BlockIndex {
         }
         // On a chain with a root service the header always has a root:
         // zero when the service reported none in the block.
-        joined.root = self.shared.root_service.map(|_| joined.root.unwrap_or([0u8; 32]));
+        joined.root = self
+            .shared
+            .root_service
+            .map(|_| joined.root.unwrap_or([0u8; 32]));
         if count != 0 && self.shared.producing {
             // Every thread's mark is at the block's last event: the bits
             // are final.
@@ -2067,7 +2290,8 @@ mod tests {
     /// packed bits.
     #[test]
     fn the_record_has_these_sizes() {
-        let size = |count: u32, set: &[u32]| pack_record(count, &bits(set)).map(|record| record.len());
+        let size =
+            |count: u32, set: &[u32]| pack_record(count, &bits(set)).map(|record| record.len());
         // No failure: no record
         assert_eq!(size(800, &[]), None);
         assert_eq!(size(65_535, &[]), None);
@@ -2084,7 +2308,10 @@ mod tests {
         assert_eq!(size(500, &all_but(500, 250)), Some(9));
         assert_eq!(size(65_535, &all_but(65_535, 40_000)), Some(15));
         // All failed
-        assert_eq!(pack_record(500, &bits(&all_but(500, 500))).unwrap(), [1, 0xf4, 0x01, 0, 7]);
+        assert_eq!(
+            pack_record(500, &bits(&all_but(500, 500))).unwrap(),
+            [1, 0xf4, 0x01, 0, 7]
+        );
         // Every other event: about 8.2 KB, the most a record can be
         let every_other: Vec<u32> = (0..65_535).step_by(2).collect();
         let worst = size(65_535, &every_other).unwrap();
@@ -2109,13 +2336,21 @@ mod tests {
         ] {
             let failed = bits(&set);
             let record = pack_record(count, &failed).unwrap();
-            assert_eq!(record[0] == RECORD_BITS_ARE_INDEXED, 2 * set.len() > count as usize, "{count}");
+            assert_eq!(
+                record[0] == RECORD_BITS_ARE_INDEXED,
+                2 * set.len() > count as usize,
+                "{count}"
+            );
             let (got, words) = unpack_record(&record).unwrap();
             assert_eq!(got, count);
             let expanded = FailedBits::default();
             expanded.load(&words);
             for event in 0..count {
-                assert_eq!(expanded.test(event), set.contains(&event), "{count} {event}");
+                assert_eq!(
+                    expanded.test(event),
+                    set.contains(&event),
+                    "{count} {event}"
+                );
             }
         }
     }
@@ -2138,7 +2373,10 @@ mod tests {
         // The other meaning than the one with fewer bits: 2 of 3 failed
         // is written as the one that was indexed
         assert!(unpack_record(&[0, 3, 0, 0x01, 0b0110]).is_err());
-        assert_eq!(unpack_record(&[1, 3, 0, 0x01, 0b0001]).unwrap(), (3, vec![0b0110]));
+        assert_eq!(
+            unpack_record(&[1, 3, 0, 0x01, 0b0001]).unwrap(),
+            (3, vec![0b0110])
+        );
         assert!(unpack_record(&[1, 3, 0, 0x01, 0b0110]).is_err());
         // As many failed as not: a set bit is a failed event
         assert!(unpack_record(&[0, 2, 0, 0x01, 0b01]).is_ok());
@@ -2154,9 +2392,19 @@ mod tests {
         // A full word followed by a full word must be counted with it
         // (256 events, the first 128 failed)
         let full = |more: u8| [0xff].into_iter().chain([0xff; 8]).chain([more]);
-        let two_full: Vec<u8> = [0u8, 0, 1].into_iter().chain(full(1)).chain([0xff; 8]).chain([0, 1]).collect();
+        let two_full: Vec<u8> = [0u8, 0, 1]
+            .into_iter()
+            .chain(full(1))
+            .chain([0xff; 8])
+            .chain([0, 1])
+            .collect();
         assert!(unpack_record(&two_full).is_ok());
-        let split: Vec<u8> = [0u8, 0, 1].into_iter().chain(full(0)).chain(full(0)).chain([0, 1]).collect();
+        let split: Vec<u8> = [0u8, 0, 1]
+            .into_iter()
+            .chain(full(0))
+            .chain(full(0))
+            .chain([0, 1])
+            .collect();
         assert!(unpack_record(&split).is_err());
     }
 }

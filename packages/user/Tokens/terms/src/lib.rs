@@ -37,8 +37,8 @@
 //! what the page does not use taken out.
 
 use psibase::services::tokens::{
-    TokenRow, PROXY_ACCEPT, PROXY_READ, PROXY_SET_UP, PROXY_TRANSFER, TOKEN_ISSUER_SEES_ALL, TOKEN_UNCANCELLABLE,
-    TOKEN_UNFREEZABLE, TOKEN_UNRECALLABLE,
+    TokenRow, PROXY_ACCEPT, PROXY_READ, PROXY_SET_UP, PROXY_TRANSFER, TOKEN_ISSUER_SEES_ALL,
+    TOKEN_UNCANCELLABLE, TOKEN_UNFREEZABLE, TOKEN_UNRECALLABLE,
 };
 use psibase::{AccountNumber, HttpHeader, HttpReply, HttpRequest, ServiceWrapper};
 
@@ -66,7 +66,8 @@ const STYLE: &str = include_str!("../assets/terms.css");
 
 /// What every page of this convention says of a token whose issuer may
 /// route any of its actions to its own contract (the wallet's words).
-pub const RUN_BY_ISSUER: &str = "this token is run by its issuer's contract; the network guarantees only its interface";
+pub const RUN_BY_ISSUER: &str =
+    "this token is run by its issuer's contract; the network guarantees only its interface";
 
 // ---------------------------------------------------------------------
 // The address
@@ -101,7 +102,11 @@ pub fn token_name(name: &str) -> Option<TokenName> {
     }
     let name = name.to_ascii_lowercase();
     // A symbol is an account's name that begins with a letter.
-    if !name.starts_with(|c: char| c.is_ascii_lowercase()) || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+    if !name.starts_with(|c: char| c.is_ascii_lowercase())
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
         return None;
     }
     let symbol = AccountNumber::from_exact(&name).ok()?;
@@ -170,7 +175,11 @@ pub fn rights(token: &TokenRow) -> Vec<Right> {
     let sees_all = has(TOKEN_ISSUER_SEES_ALL);
     let open_to_all = token.may_proxy & PROXY_ACCEPT == 0;
     let approves_holders = token.proxies & PROXY_ACCEPT != 0;
-    let right = |key, held, text: &str| Right { key, held, text: text.to_string() };
+    let right = |key, held, text: &str| Right {
+        key,
+        held,
+        text: text.to_string(),
+    };
     vec![
         Right {
             key: "proxies",
@@ -243,7 +252,11 @@ pub fn rights(token: &TokenRow) -> Vec<Right> {
 pub fn amount(units: u64, precision: u8) -> String {
     let digits = units.to_string();
     let places = precision as usize;
-    let digits = if digits.len() <= places { format!("{}{digits}", "0".repeat(places + 1 - digits.len())) } else { digits };
+    let digits = if digits.len() <= places {
+        format!("{}{digits}", "0".repeat(places + 1 - digits.len()))
+    } else {
+        digits
+    };
     let (whole, part) = digits.split_at(digits.len() - places);
     let mut grouped = String::new();
     for (at, digit) in whole.chars().enumerate() {
@@ -265,7 +278,11 @@ pub fn amount(units: u64, precision: u8) -> String {
 /// "alice.GOLD"; "alice.#7" while its issuer has not named it). `named`:
 /// the group and the name its issuer gave it (`tokens.getName`).
 pub fn display_name(token: &TokenRow, named: Option<&(String, String)>) -> String {
-    let symbol = if token.symbol.value != 0 { token.symbol.to_string() } else { String::new() };
+    let symbol = if token.symbol.value != 0 {
+        token.symbol.to_string()
+    } else {
+        String::new()
+    };
     let name = named.and_then(|(group, name)| tokens_core::name::TokenName::parse(group, name));
     tokens_core::name::label(&symbol, &token.issuer.to_string(), name.as_ref(), token.id)
 }
@@ -274,9 +291,15 @@ pub fn display_name(token: &TokenRow, named: Option<&(String, String)>) -> Strin
 pub fn supply(token: &TokenRow) -> Vec<(&'static str, String)> {
     let p = token.precision;
     vec![
-        ("In circulation", amount(token.issued.saturating_sub(token.retired), p)),
+        (
+            "In circulation",
+            amount(token.issued.saturating_sub(token.retired), p),
+        ),
         ("Ever minted", amount(token.issued, p)),
-        ("Destroyed (burned, or taken by the issuer)", amount(token.retired, p)),
+        (
+            "Destroyed (burned, or taken by the issuer)",
+            amount(token.retired, p),
+        ),
         ("Most that can ever be minted", amount(token.max_issued, p)),
         ("Decimal places", p.to_string()),
     ]
@@ -322,7 +345,11 @@ pub fn paragraphs(text: &str) -> String {
 }
 
 fn document(title: &str, body_attributes: &str, main: &str, script: bool) -> String {
-    let script = if script { format!("<script type=\"module\" src=\"{SCRIPT_PATH}\"></script>") } else { String::new() };
+    let script = if script {
+        format!("<script type=\"module\" src=\"{SCRIPT_PATH}\"></script>")
+    } else {
+        String::new()
+    };
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
@@ -335,12 +362,20 @@ fn document(title: &str, body_attributes: &str, main: &str, script: bool) -> Str
 
 /// The terms page of `token`, which is `issuer`'s. `text`: the issuer's
 /// own, if its site has one. `root`: the network's host, with its port.
-pub fn terms_page(token: &TokenRow, named: Option<&(String, String)>, text: Option<&str>, root: &str) -> String {
+pub fn terms_page(
+    token: &TokenRow,
+    named: Option<&(String, String)>,
+    text: Option<&str>,
+    root: &str,
+) -> String {
     let name = display_name(token, named);
     let issuer = token.issuer.to_string();
     let mut main = String::new();
     main.push_str("<p class=\"eyebrow\">Token terms</p>");
-    main.push_str(&format!("<h1 data-testid=\"terms-title\">{}</h1>", escape(&name)));
+    main.push_str(&format!(
+        "<h1 data-testid=\"terms-title\">{}</h1>",
+        escape(&name)
+    ));
     main.push_str(&format!(
         "<p data-testid=\"terms-issuer\">Token #{}, issued by <b>{}</b>, the account that created it. \
          A token's issuer never changes. Accepting a token is agreeing to its issuer's terms: \
@@ -362,11 +397,17 @@ pub fn terms_page(token: &TokenRow, named: Option<&(String, String)>, text: Opti
 
     main.push_str("<h2>Supply</h2><dl data-testid=\"terms-supply\">");
     for (label, value) in supply(token) {
-        main.push_str(&format!("<div><dt>{}</dt><dd>{}</dd></div>", escape(label), escape(&value)));
+        main.push_str(&format!(
+            "<div><dt>{}</dt><dd>{}</dd></div>",
+            escape(label),
+            escape(&value)
+        ));
     }
     main.push_str("</dl>");
     if token.issued >= token.max_issued {
-        main.push_str("<p data-testid=\"terms-all-minted\">All that can ever be minted has been minted.</p>");
+        main.push_str(
+            "<p data-testid=\"terms-all-minted\">All that can ever be minted has been minted.</p>",
+        );
     }
 
     main.push_str("<h2>From the issuer</h2>");
@@ -410,12 +451,23 @@ pub fn terms_page(token: &TokenRow, named: Option<&(String, String)>, text: Opti
         token.cancelled != 0,
         token.proxies & PROXY_ACCEPT != 0,
     );
-    document(&format!("{name} terms · {issuer}"), &attributes, &main, true)
+    document(
+        &format!("{name} terms · {issuer}"),
+        &attributes,
+        &main,
+        true,
+    )
 }
 
 /// The answer to a terms address that names a token of another issuer:
 /// which issuer, and the token's terms address there.
-pub fn other_issuer_page(token: &TokenRow, named: Option<&(String, String)>, asked: AccountNumber, name: &str, root: &str) -> String {
+pub fn other_issuer_page(
+    token: &TokenRow,
+    named: Option<&(String, String)>,
+    asked: AccountNumber,
+    name: &str,
+    root: &str,
+) -> String {
     let address = terms_address(root, token.issuer, name);
     let main = format!(
         "<p class=\"eyebrow\">Token terms</p><h1 data-testid=\"terms-title\">Not this issuer's token</h1>\
@@ -467,13 +519,18 @@ pub struct OnChain;
 
 impl Chain for OnChain {
     fn root_host(&self, host: &str) -> String {
-        psibase::services::http_server::Wrapper::call().rootHost(host.to_string()).to_string_lossy().into_owned()
+        psibase::services::http_server::Wrapper::call()
+            .rootHost(host.to_string())
+            .to_string_lossy()
+            .into_owned()
     }
     fn token(&self, id: u32) -> Option<TokenRow> {
         psibase::services::tokens::Wrapper::call().getToken(id)
     }
     fn token_name(&self, id: u32) -> Option<(String, String)> {
-        psibase::services::tokens::Wrapper::call().getName(id).map(|n| (n.group, n.name))
+        psibase::services::tokens::Wrapper::call()
+            .getName(id)
+            .map(|n| (n.group, n.name))
     }
     fn token_of(&self, symbol: AccountNumber) -> Option<u32> {
         use psibase::services::{accounts, symbol as symbols};
@@ -489,7 +546,11 @@ impl Chain for OnChain {
         if !file.contentType.starts_with("text/plain") {
             return None;
         }
-        let data = sites::Wrapper::call().getData(site, path.to_string().into(), file.contentEncoding.is_some());
+        let data = sites::Wrapper::call().getData(
+            site,
+            path.to_string().into(),
+            file.contentEncoding.is_some(),
+        );
         Some(String::from_utf8_lossy(&data).into_owned())
     }
 }
@@ -514,7 +575,9 @@ fn port_of(request: &HttpRequest) -> String {
         .get_header("host")
         .and_then(|host| host.rsplit_once(':'))
         .map(|(_, port)| port)
-        .filter(|port| !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()))
+        .filter(|port| {
+            !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit())
+        })
         .map(|port| format!(":{port}"))
         .unwrap_or_default()
 }
@@ -526,7 +589,10 @@ fn file(content_type: &str, body: &str) -> HttpReply {
         body: body.as_bytes().to_vec().into(),
         // Checked with the node each time: after an upgrade a page never
         // meets an older script.
-        headers: vec![HttpHeader::new("Cache-Control", "no-cache"), HttpHeader::new("X-Content-Type-Options", "nosniff")],
+        headers: vec![
+            HttpHeader::new("Cache-Control", "no-cache"),
+            HttpHeader::new("X-Content-Type-Options", "nosniff"),
+        ],
     }
 }
 
@@ -591,10 +657,20 @@ pub fn answer(chain: &impl Chain, request: &HttpRequest) -> Option<HttpReply> {
             TokenName::Number(id) => id.to_string(),
             TokenName::Symbol(symbol) => symbol.to_string(),
         };
-        return Some(html(404, other_issuer_page(&token, named.as_ref(), issuer, &asked, &root), &root));
+        return Some(html(
+            404,
+            other_issuer_page(&token, named.as_ref(), issuer, &asked, &root),
+            &root,
+        ));
     }
-    let text = chain.site_text(issuer, &text_path(token.id)).or_else(|| chain.site_text(issuer, TEXT_PATH));
-    Some(html(200, terms_page(&token, named.as_ref(), text.as_deref(), &root), &root))
+    let text = chain
+        .site_text(issuer, &text_path(token.id))
+        .or_else(|| chain.site_text(issuer, TEXT_PATH));
+    Some(html(
+        200,
+        terms_page(&token, named.as_ref(), text.as_deref(), &root),
+        &root,
+    ))
 }
 
 /// What an issuer's `serveSys` answers with: the terms pages of the

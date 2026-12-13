@@ -17,12 +17,18 @@ fn a_key_answers_for_every_verifier_allowed_for_it() {
     // its own claim
     assert_eq!(prover.prove(b"x", &claim).unwrap().len(), 64);
     // the same key registered under the other verifier of its curve
-    let other = Claim { service: psibase::VERIFY_BR1, rawData: claim.rawData.clone() };
+    let other = Claim {
+        service: psibase::VERIFY_BR1,
+        rawData: claim.rawData.clone(),
+    };
     let signature = prover.prove(b"x", &other).unwrap();
     assert_eq!(verify(&claim.rawData, b"x", &signature), Ok(()));
     assert!(prover.remove(&other));
     // not for a service that does not verify this kind of key
-    let wrong = Claim { service: psibase::VERIFY_K1, rawData: claim.rawData.clone() };
+    let wrong = Claim {
+        service: psibase::VERIFY_K1,
+        rawData: claim.rawData.clone(),
+    };
     assert!(prover.prove(b"x", &wrong).unwrap().is_empty());
     assert!(!prover.remove(&wrong));
     // not for another key
@@ -34,7 +40,10 @@ fn a_key_answers_for_every_verifier_allowed_for_it() {
 fn the_service_must_verify_the_key() {
     let k1 = || PrivateKey::generate(KeyType::Secp256k1);
     assert_eq!(
-        SoftwareProver::with_key(psibase::VERIFY_R1, k1()).err().unwrap().to_string(),
+        SoftwareProver::with_key(psibase::VERIFY_R1, k1())
+            .err()
+            .unwrap()
+            .to_string(),
         "verify-r1 does not verify this kind of key"
     );
     assert_eq!(
@@ -95,12 +104,19 @@ fn checked_and_fixed_provers() {
     let checked = CheckedProver::new(compound.clone());
     assert_eq!(checked.prove(b"x", &a.claim()).unwrap().len(), 64);
     // A claim with no service needs no proof.
-    let none = Claim { service: AccountNumber::new(0), rawData: vec![] };
+    let none = Claim {
+        service: AccountNumber::new(0),
+        rawData: vec![],
+    };
     assert!(checked.prove(b"x", &none).unwrap().is_empty());
     // No key: the text of the C++ exception, with the claim as JSON
     let stranger = software(psibase::VERIFY_K1, KeyType::Secp256k1).claim();
     let error = checked.prove(b"x", &stranger).err().unwrap().to_string();
-    let hex: String = stranger.rawData.iter().map(|b| format!("{b:02X}")).collect();
+    let hex: String = stranger
+        .rawData
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect();
     assert_eq!(
         error,
         format!(r#"No key found for {{"service":"verify-k1","rawData":"{hex}"}}"#)
@@ -135,22 +151,42 @@ fn verify_prover() {
     // accepted, and a proof of any bytes is refused.
     struct Never;
     impl ProofVerifier for Never {
-        fn exec_verify_proof(&self, _: &psibase::Checksum256, _: &Claim, _: &[u8]) -> Result<(), Error> {
+        fn exec_verify_proof(
+            &self,
+            _: &psibase::Checksum256,
+            _: &Claim,
+            _: &[u8],
+        ) -> Result<(), Error> {
             panic!("the verify service must not run for a claim with no service")
         }
     }
-    let none = Claim { service: AccountNumber::new(0), rawData: vec![] };
-    assert!(VerifyProver::new(Never, Vec::new()).prove(b"block", &none).unwrap().is_empty());
+    let none = Claim {
+        service: AccountNumber::new(0),
+        rawData: vec![],
+    };
+    assert!(VerifyProver::new(Never, Vec::new())
+        .prove(b"block", &none)
+        .unwrap()
+        .is_empty());
     for bytes in [vec![7u8], vec![0u8], proof.clone()] {
         assert_eq!(
-            VerifyProver::new(Never, bytes).prove(b"block", &none).err().unwrap().to_string(),
+            VerifyProver::new(Never, bytes)
+                .prove(b"block", &none)
+                .err()
+                .unwrap()
+                .to_string(),
             psibase::NO_SERVICE_PROOF
         );
     }
     // The verifier is given sha256(data).
     struct Expect(psibase::Checksum256);
     impl ProofVerifier for Expect {
-        fn exec_verify_proof(&self, hash: &psibase::Checksum256, _: &Claim, _: &[u8]) -> Result<(), Error> {
+        fn exec_verify_proof(
+            &self,
+            hash: &psibase::Checksum256,
+            _: &Claim,
+            _: &[u8],
+        ) -> Result<(), Error> {
             assert_eq!(*hash, self.0);
             Ok(())
         }

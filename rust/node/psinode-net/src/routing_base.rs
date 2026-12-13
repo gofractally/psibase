@@ -57,7 +57,12 @@ pub struct RoutingBase {
 
 impl RoutingBase {
     pub fn new(peers: PeerManager, events: PeerEvents) -> RoutingBase {
-        RoutingBase { peers, events, proofs: true, compressed: true }
+        RoutingBase {
+            peers,
+            events,
+            proofs: true,
+            compressed: true,
+        }
     }
 
     /// This node takes and has blocks without their proofs sections

@@ -140,7 +140,10 @@ fn cost_of_a_market_order_across_levels(chain: Chain) -> Result<(), Error> {
             // in (what the taker spent) and once out (what it received):
             // the makers' proceeds stay in the book until they settle.
             assert_eq!(c.transfers, 2, "one take and one give");
-            assert!(c.escrow_reads <= 2, "each of the book's tokens is checked once");
+            assert!(
+                c.escrow_reads <= 2,
+                "each of the book's tokens is checked once"
+            );
             if repeat == 0 {
                 println!(
                     "EXCHANGE_CALLS {}",
@@ -189,7 +192,11 @@ fn cost_of_the_worst_stop_cascade(chain: Chain) -> Result<(), Error> {
         let outcome = result.get()?;
         assert_eq!(*expected.get_or_insert(outcome), outcome);
         assert_eq!(
-            sample.open::<_, StopBookTable>().get_index_pk().iter().count(),
+            sample
+                .open::<_, StopBookTable>()
+                .get_index_pk()
+                .iter()
+                .count(),
             0
         );
         report(
@@ -232,7 +239,11 @@ fn cost_of_a_hundred_small_trades(chain: Chain) -> Result<(), Error> {
             total.events += c.events;
             total.event_bytes += c.event_bytes;
         }
-        report("hundred_small_trades", json!({"trades":100,"repeat":repeat}), &total);
+        report(
+            "hundred_small_trades",
+            json!({"trades":100,"repeat":repeat}),
+            &total,
+        );
         audit(&sample);
     }
     Ok(())

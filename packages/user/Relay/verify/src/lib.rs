@@ -21,7 +21,10 @@
 pub mod service {
     use psibase::services::verify_k1;
     use psibase::*;
-    use relay_core::{check_block, check_block_events, check_checkpoint, check_descent, check_events, ClaimProof, RelayClaim, RelayProof, VERIFY_RELAY};
+    use relay_core::{
+        check_block, check_block_events, check_checkpoint, check_descent, check_events, ClaimProof,
+        RelayClaim, RelayProof, VERIFY_RELAY,
+    };
 
     /// Fails unless `proof` proves `claim`. `transactionHash` is not
     /// used: what a relay claim says does not depend on the transaction
@@ -32,7 +35,11 @@ pub mod service {
         if claim.service != VERIFY_RELAY {
             abort_message("the claim is not one of relay's");
         }
-        let Ok(ClaimProof { claim: relay_claim, proof }) = psio::from_pssz::<ClaimProof>(&proof) else {
+        let Ok(ClaimProof {
+            claim: relay_claim,
+            proof,
+        }) = psio::from_pssz::<ClaimProof>(&proof)
+        else {
             abort_message("the claim proof is not one of relay's");
         };
         // The claim proven must be the claim made: the transaction's
@@ -42,16 +49,25 @@ pub mod service {
         }
         match (relay_claim, proof) {
             (RelayClaim::Checkpoint(claim), RelayProof::Checkpoint(proof)) => {
-                let checks = check_checkpoint(&claim, &proof).unwrap_or_else(|why| abort_message(why));
+                let checks =
+                    check_checkpoint(&claim, &proof).unwrap_or_else(|why| abort_message(why));
                 // Each fails the transaction if the signature is not the key's.
                 for check in checks {
-                    verify_k1::Wrapper::call_to(check.claim.service).verifySys(check.hash, check.claim, check.signature);
+                    verify_k1::Wrapper::call_to(check.claim.service).verifySys(
+                        check.hash,
+                        check.claim,
+                        check.signature,
+                    );
                 }
             }
             (RelayClaim::Block(claim), RelayProof::Block(proof)) => {
                 let checks = check_block(&claim, &proof).unwrap_or_else(|why| abort_message(why));
                 for check in checks {
-                    verify_k1::Wrapper::call_to(check.claim.service).verifySys(check.hash, check.claim, check.signature);
+                    verify_k1::Wrapper::call_to(check.claim.service).verifySys(
+                        check.hash,
+                        check.claim,
+                        check.signature,
+                    );
                 }
             }
             (RelayClaim::BlockEvents(claim), RelayProof::Events(proof)) => {
@@ -63,7 +79,11 @@ pub mod service {
             (RelayClaim::Descent(claim), RelayProof::Descent(proof)) => {
                 let checks = check_descent(&claim, &proof).unwrap_or_else(|why| abort_message(why));
                 for check in checks {
-                    verify_k1::Wrapper::call_to(check.claim.service).verifySys(check.hash, check.claim, check.signature);
+                    verify_k1::Wrapper::call_to(check.claim.service).verifySys(
+                        check.hash,
+                        check.claim,
+                        check.signature,
+                    );
                 }
             }
             _ => abort_message("the claim proof is not of the claim's kind"),

@@ -59,5 +59,6 @@ pub const CHANGED: &str = "card_changed";
 
 pub fn for_this_caller() -> bool {
     let sender = crate::host::sender();
-    sender == LANDING || (crate::envelope::is_view(&sender) && crate::host::origin() == crate::host::service())
+    sender == LANDING
+        || (crate::envelope::is_view(&sender) && crate::host::origin() == crate::host::service())
 }

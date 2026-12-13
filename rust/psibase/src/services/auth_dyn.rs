@@ -1,7 +1,6 @@
 pub mod policy {
     use async_graphql::SimpleObject;
 
-
     use crate::AccountNumber;
 
     #[derive(

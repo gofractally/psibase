@@ -5,7 +5,16 @@ pub mod tables {
     use psibase::*;
 
     #[table(name = "InitTable", index = 0)]
-    #[derive(Debug, Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct InitRow {
         /// Bytes already in db at boot (`Native` + `Service`),
         pub used_bytes: u64,
@@ -31,7 +40,10 @@ pub mod tables {
             if IS_INIT.with(|is| is.get()) {
                 return true;
             }
-            let is_init = crate::db::read::<InitTable, _>().get_index_pk().get(&()).is_some();
+            let is_init = crate::db::read::<InitTable, _>()
+                .get_index_pk()
+                .get(&())
+                .is_some();
             IS_INIT.with(|is| is.set(is_init));
             is_init
         }
@@ -49,7 +61,17 @@ pub mod tables {
     }
 
     #[table(name = "BillingConfigTable", index = 1)]
-    #[derive(Debug, SimpleObject, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        SimpleObject,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     #[serde(rename_all = "camelCase")]
     #[graphql(complex)]
     pub struct BillingConfig {
@@ -86,7 +108,17 @@ pub mod tables {
     /// The specs of the virtual server and the specs required by each node
     /// and are used to configure the network specs.
     #[table(name = "ServerSpecsTable", index = 2)]
-    #[derive(Debug, SimpleObject, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        SimpleObject,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct ServerSpecs {
         /// Amount of bandwidth capacity per second per server
         pub net_bps: u64,
@@ -98,7 +130,7 @@ pub mod tables {
         fn pk(&self) {}
     }
     pub const MIN_SERVER_SPECS: ServerSpecs = ServerSpecs {
-        net_bps: 1_000_000_000,        // 1 Gbps
+        net_bps: 1_000_000_000,           // 1 Gbps
         storage_bytes: 1_000_000_000_000, // 1 TB
     };
     impl Default for ServerSpecs {
@@ -108,7 +140,17 @@ pub mod tables {
     }
 
     #[table(name = "NetworkVariablesTable", index = 3)]
-    #[derive(Debug, SimpleObject, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        SimpleObject,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     /// Variables that are used to derive the specs of the network from the server specs.
     pub struct NetworkVariables {
         /// How much faster a node replays blocks compared to the live network
@@ -129,7 +171,7 @@ pub mod tables {
         fn default() -> Self {
             NetworkVariables {
                 block_replay_factor: 5,
-                per_block_sys_cpu_ns: 20_000_000,   // 20ms
+                per_block_sys_cpu_ns: 20_000_000,    // 20ms
                 obj_storage_bytes: 500_000_000_000,  // 500 GB
                 subj_storage_bytes: 500_000_000_000, // 500 GB
             }
@@ -171,7 +213,17 @@ pub mod tables {
     /// Settings related to the automatic management of an account resource buffer.
     /// If an account has not configured these settings, a default configuration will be used.
     #[table(name = "UserSettingsTable", index = 5)]
-    #[derive(Debug, SimpleObject, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        SimpleObject,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct UserSettings {
         #[primary_key]
         pub user: AccountNumber,
@@ -186,7 +238,16 @@ pub mod tables {
     }
 
     /// Parameters related to the automatic management of an account resource buffer.
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct BufferConfig {
         /// A threshold (specified in integer percentage values) at or below which the client should
         /// attempt to automatically refill the account's resource buffer. A threshold of 0 means
@@ -202,7 +263,17 @@ pub mod tables {
     /// A rate-limited resource is one that has a max capacity per unit time and uses
     /// a "difficulty adjustment" algorithm to adjust price based on congestion.
     #[table(name = "RateLimitPricingTable", index = 6)]
-    #[derive(Debug, SimpleObject, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        SimpleObject,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     #[graphql(complex)]
     pub struct RateLimitPricing {
         #[primary_key]
@@ -297,7 +368,17 @@ pub mod tables {
 
     /// A producer that accepts payment for resources through a node-local app.
     #[table(name = "ResourceProviderTable", index = 8)]
-    #[derive(Debug, SimpleObject, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        SimpleObject,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     #[serde(rename_all = "camelCase")]
     #[graphql(complex)]
     pub struct ResourceProvider {
@@ -316,7 +397,16 @@ pub mod tables {
     /// it (`pay_fees`). One row per account that is, or has been, the fee
     /// receiver: what was collected for one is never another's.
     #[table(name = "FeesOwedTable", index = 9)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct FeesOwed {
         #[primary_key]
         pub receiver: AccountNumber,
@@ -330,7 +420,18 @@ pub mod tables {
     /// (`psibase::services::virtual_server::res_sub_tag`); it goes when
     /// the figure reaches zero.
     #[table(name = "CreditTable", index = 10)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Credit {
         pub account: AccountNumber,
         /// The reserve's tag.
@@ -358,7 +459,19 @@ pub mod tables {
     /// fuel escrow was last taken whole (a refill). What is paid for the
     /// account since waits in the escrow until the next refill.
     #[table(name = "DiskAccountTable", index = 11)]
-    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct DiskAccountRow {
         #[primary_key]
         pub account: AccountNumber,
@@ -412,7 +525,19 @@ pub mod tables {
     /// is made, among all accounts in proportion to their bytes paid for.
     /// The bytes stay allocated: the curve is not touched. Kept in the
     /// capacity pricing row (`CapacityPricing::pool`).
-    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct DiskPool {
         /// Bytes held (B): accrued to accounts and not yet redeemed, or
         /// not yet divided. Bytes only: an account that redeems is
@@ -432,7 +557,19 @@ pub mod tables {
     /// (gofractally/psibase#2445). Kept in the capacity pricing row
     /// (`CapacityPricing::surge`), which is written when bytes are taken
     /// from or returned to the market and once a block.
-    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct DiskSurge {
         /// The block being built
         pub block: u32,
@@ -464,7 +601,20 @@ pub mod tables {
     }
 
     /// A point of the index's running sum.
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        Copy,
+        Default,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct IndexPoint {
         pub block: u32,
         pub cumulative: u64,
@@ -474,7 +624,19 @@ pub mod tables {
     /// first: one is added every sixteenth of the window, and those older
     /// than the window go. Written only then.
     #[table(name = "IndexPointsTable", index = 12)]
-    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct IndexPoints {
         pub points: Vec<IndexPoint>,
     }
@@ -490,7 +652,19 @@ pub mod tables {
     /// write; when a bucket closes its bar is emitted as a history event
     /// and the next one starts. Nothing older is kept in objective state.
     #[table(name = "CurrentCandleTable", index = 13)]
-    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct CurrentCandles {
         pub candles: Vec<psibase::services::virtual_server::Candle>,
     }
@@ -501,9 +675,9 @@ pub mod tables {
 }
 
 mod billing_config;
-pub(crate) mod credit;
 pub(crate) mod candles;
 pub(crate) mod capacity_limit_pricing;
+pub(crate) mod credit;
 pub(crate) mod disk;
 mod network_specs;
 mod network_variables;

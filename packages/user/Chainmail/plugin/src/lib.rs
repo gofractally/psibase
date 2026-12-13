@@ -13,8 +13,8 @@ use bindings::exports::chainmail::plugin::{
     api::{Error, Guest as Api},
     queries::{Guest as Query, Message},
 };
-use bindings::host::http::api as CommonServer;
 use bindings::host::accounts as HostAccounts;
+use bindings::host::http::api as CommonServer;
 use bindings::transact::plugin::api as Transact;
 use chrono::DateTime;
 use errors::ErrorType;
@@ -51,10 +51,7 @@ fn get_unix_time_from_iso8601_str(dt_str: String) -> Result<i64, Error> {
 
 impl Api for ChainmailPlugin {
     fn send(receiver: String, subject: String, body: String) -> Result<(), Error> {
-        assert_authorized_with_whitelist(
-            FunctionName::send,
-            vec![receiver.clone()],
-        )?;
+        assert_authorized_with_whitelist(FunctionName::send, vec![receiver.clone()])?;
 
         Transact::add_action_to_transaction(
             "send",
@@ -68,10 +65,7 @@ impl Api for ChainmailPlugin {
     }
 
     fn archive(msg_id: u64) -> Result<(), Error> {
-        assert_authorized_with_whitelist(
-            FunctionName::archive,
-            vec!["workshop".into()],
-        )?;
+        assert_authorized_with_whitelist(FunctionName::archive, vec!["workshop".into()])?;
 
         Transact::add_action_to_transaction(
             "archive",
@@ -81,10 +75,7 @@ impl Api for ChainmailPlugin {
     }
 
     fn save(msg_id: u64) -> Result<(), Error> {
-        assert_authorized_with_whitelist(
-            FunctionName::save,
-            vec!["workshop".into()],
-        )?;
+        assert_authorized_with_whitelist(FunctionName::save, vec!["workshop".into()])?;
 
         let msg = get_msg_by_id(msg_id)?;
 

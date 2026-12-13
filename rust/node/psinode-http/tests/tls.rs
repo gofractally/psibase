@@ -21,29 +21,44 @@ type Tls = rustls::StreamOwned<rustls::ClientConnection, TcpStream>;
 
 fn tcp(node: &TestNode) -> TcpStream {
     let stream = TcpStream::connect(node.tls.unwrap()).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
-    stream.set_write_timeout(Some(Duration::from_secs(30))).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
     stream
 }
 
 /// A client that trusts the fixture CA and nothing else, and asks for
 /// `name`.
-fn client(versions: &[&'static rustls::SupportedProtocolVersion], alpn: &[&str], name: &str) -> rustls::ClientConnection {
+fn client(
+    versions: &[&'static rustls::SupportedProtocolVersion],
+    alpn: &[&str],
+    name: &str,
+) -> rustls::ClientConnection {
     let mut roots = rustls::RootCertStore::empty();
     for cert in CertificateDer::pem_file_iter(tls_fixture("ca.pem")).unwrap() {
         roots.add(cert.unwrap()).unwrap();
     }
-    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_protocol_versions(versions)
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_protocol_versions(versions)
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
     config.alpn_protocols = alpn.iter().map(|p| p.as_bytes().to_vec()).collect();
-    rustls::ClientConnection::new(Arc::new(config), ServerName::try_from(name.to_string()).unwrap()).unwrap()
+    rustls::ClientConnection::new(
+        Arc::new(config),
+        ServerName::try_from(name.to_string()).unwrap(),
+    )
+    .unwrap()
 }
 
 fn connect(node: &TestNode, name: &str) -> Tls {
-    let mut stream = rustls::StreamOwned::new(client(&[&rustls::version::TLS13], &[], name), tcp(node));
+    let mut stream =
+        rustls::StreamOwned::new(client(&[&rustls::version::TLS13], &[], name), tcp(node));
     // The handshake, so that a failure is seen here.
     while stream.conn.is_handshaking() {
         stream.conn.complete_io(&mut stream.sock).unwrap();
@@ -76,17 +91,31 @@ fn a_request_over_tls_is_served_and_marked_secure() {
     };
     let port = node.tls.unwrap().port();
 
-    let reply = request(&node, ROOT, &format!("GET / HTTP/1.1\r\nHost: {ROOT}:{port}\r\n\r\n"));
+    let reply = request(
+        &node,
+        ROOT,
+        &format!("GET / HTTP/1.1\r\nHost: {ROOT}:{port}\r\n\r\n"),
+    );
     assert_eq!(reply.status, 302, "{}", reply.text());
-    assert_eq!(reply.header("location"), Some(format!("https://x-admin.{ROOT}:{port}/").as_str()));
-    assert_eq!(reply.header("strict-transport-security"), None, "a localhost name: {reply:?}");
+    assert_eq!(
+        reply.header("location"),
+        Some(format!("https://x-admin.{ROOT}:{port}/").as_str())
+    );
+    assert_eq!(
+        reply.header("strict-transport-security"),
+        None,
+        "a localhost name: {reply:?}"
+    );
 
     // The same host on the unix socket: not TLS, and the service says so.
     let plain = node
         .exchange(format!("GET / HTTP/1.1\r\nHost: {ROOT}:{port}\r\n\r\n").as_bytes())
         .unwrap();
     assert_eq!(plain.status, 302, "{}", plain.text());
-    assert_eq!(plain.header("location"), Some(format!("http://x-admin.{ROOT}:{port}/").as_str()));
+    assert_eq!(
+        plain.header("location"),
+        Some(format!("http://x-admin.{ROOT}:{port}/").as_str())
+    );
 
     // Another name of the certificate, which is no localhost name.
     let reply = request(
@@ -109,7 +138,10 @@ fn a_request_over_tls_is_served_and_marked_secure() {
     let mut stream = connect(&node, ROOT);
     for _ in 0..3 {
         stream
-            .write_all(format!("GET /native/admin/status HTTP/1.1\r\nHost: x-admin.{ROOT}\r\n\r\n").as_bytes())
+            .write_all(
+                format!("GET /native/admin/status HTTP/1.1\r\nHost: x-admin.{ROOT}\r\n\r\n")
+                    .as_bytes(),
+            )
             .unwrap();
         assert_eq!(read_reply(&mut stream).unwrap().status, 200);
     }
@@ -119,7 +151,13 @@ fn a_request_over_tls_is_served_and_marked_secure() {
 /// protocol named (a browser that offers `h2` speaks HTTP/1.1).
 #[test]
 fn the_listener_speaks_tls_1_3_and_names_no_protocol() {
-    let Some(node) = TestNode::start("tls-versions", Setup { tls: true, ..Setup::default() }) else {
+    let Some(node) = TestNode::start(
+        "tls-versions",
+        Setup {
+            tls: true,
+            ..Setup::default()
+        },
+    ) else {
         return;
     };
     let mut stream = rustls::StreamOwned::new(
@@ -127,14 +165,22 @@ fn the_listener_speaks_tls_1_3_and_names_no_protocol() {
         tcp(&node),
     );
     stream
-        .write_all(format!("GET /native/admin/status HTTP/1.1\r\nHost: x-admin.{ROOT}\r\n\r\n").as_bytes())
+        .write_all(
+            format!("GET /native/admin/status HTTP/1.1\r\nHost: x-admin.{ROOT}\r\n\r\n").as_bytes(),
+        )
         .unwrap();
     assert_eq!(read_reply(&mut stream).unwrap().status, 200);
-    assert_eq!(stream.conn.protocol_version(), Some(rustls::ProtocolVersion::TLSv1_3));
+    assert_eq!(
+        stream.conn.protocol_version(),
+        Some(rustls::ProtocolVersion::TLSv1_3)
+    );
     assert_eq!(stream.conn.alpn_protocol(), None);
 
     // A name the certificate does not have: the client refuses it.
-    let mut wrong = rustls::StreamOwned::new(client(&[&rustls::version::TLS13], &[], "other.example"), tcp(&node));
+    let mut wrong = rustls::StreamOwned::new(
+        client(&[&rustls::version::TLS13], &[], "other.example"),
+        tcp(&node),
+    );
     let mut failed = false;
     while wrong.conn.is_handshaking() {
         if wrong.conn.complete_io(&mut wrong.sock).is_err() {
@@ -162,7 +208,9 @@ fn a_client_that_does_not_speak_tls_is_dropped_without_a_reply() {
     };
     let dropped = |what: &str, bytes: &[u8]| {
         let mut stream = tcp(&node);
-        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
         let _ = stream.write_all(bytes);
         let mut answer = Vec::new();
         // Ends with the connection: end of stream, or a reset.
@@ -183,10 +231,14 @@ fn a_client_that_does_not_speak_tls_is_dropped_without_a_reply() {
     dropped("garbage", &[0xffu8; 300]);
     let start = std::time::Instant::now();
     dropped("silence", b"");
-    assert!(start.elapsed() < Duration::from_secs(8), "the handshake has the idle time, 1 s");
+    assert!(
+        start.elapsed() < Duration::from_secs(8),
+        "the handshake has the idle time, 1 s"
+    );
     drop(tcp(&node));
     // TLS 1.2 only: refused by the handshake.
-    let mut old = rustls::StreamOwned::new(client(&[&rustls::version::TLS12], &[], ROOT), tcp(&node));
+    let mut old =
+        rustls::StreamOwned::new(client(&[&rustls::version::TLS12], &[], ROOT), tcp(&node));
     let mut failed = false;
     while old.conn.is_handshaking() {
         if old.conn.complete_io(&mut old.sock).is_err() {
@@ -212,7 +264,13 @@ fn a_client_that_does_not_speak_tls_is_dropped_without_a_reply() {
 /// is a TLS one (`WebSocketInfo::tls`, taken from the request's socket).
 #[test]
 fn a_websocket_over_tls_is_echoed_and_marked_secure() {
-    let Some(node) = echo_node("tls-ws", Setup { tls: true, ..Setup::default() }) else {
+    let Some(node) = echo_node(
+        "tls-ws",
+        Setup {
+            tls: true,
+            ..Setup::default()
+        },
+    ) else {
         return;
     };
     let mut stream = connect(&node, &format!("x-echo.{ROOT}"));
@@ -228,13 +286,23 @@ fn a_websocket_over_tls_is_echoed_and_marked_secure() {
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
-        assert_eq!(stream.read(&mut byte).unwrap(), 1, "the handshake reply ended early");
+        assert_eq!(
+            stream.read(&mut byte).unwrap(),
+            1,
+            "the handshake reply ended early"
+        );
         head.push(byte[0]);
     }
     let head = String::from_utf8(head).unwrap();
-    assert!(head.starts_with("HTTP/1.1 101 Switching Protocols\r\n"), "{head}");
+    assert!(
+        head.starts_with("HTTP/1.1 101 Switching Protocols\r\n"),
+        "{head}"
+    );
     // RFC 6455's own example: the accept value of that key.
-    assert!(head.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"), "{head}");
+    assert!(
+        head.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"),
+        "{head}"
+    );
 
     for message in ["lorem", "ipsum", ""] {
         // A masked text frame, and its echo: an unmasked text frame.
@@ -284,13 +352,23 @@ fn a_certificate_or_key_that_cannot_be_used_is_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let (cert, key) = (tls_fixture("cert.pem"), tls_fixture("key.pem"));
     assert!(Acceptor::from_pem_files(&cert, &key).is_ok());
-    let error = |cert: &std::path::Path, key: &std::path::Path| Acceptor::from_pem_files(cert, key).err().unwrap();
+    let error = |cert: &std::path::Path, key: &std::path::Path| {
+        Acceptor::from_pem_files(cert, key).err().unwrap()
+    };
 
     let missing = dir.path().join("nosuch.pem");
     let e = error(&cert, &missing);
-    assert!(e.starts_with("use_private_key_file: ") && e.contains("nosuch.pem") && e.contains("No such file"), "{e}");
+    assert!(
+        e.starts_with("use_private_key_file: ")
+            && e.contains("nosuch.pem")
+            && e.contains("No such file"),
+        "{e}"
+    );
     let e = error(&missing, &key);
-    assert!(e.starts_with("use_certificate_chain_file: ") && e.contains("No such file"), "{e}");
+    assert!(
+        e.starts_with("use_certificate_chain_file: ") && e.contains("No such file"),
+        "{e}"
+    );
     // C++: `tls-key` not set is the file "".
     let e = error(&cert, std::path::Path::new(""));
     assert!(e.starts_with("use_private_key_file: "), "{e}");

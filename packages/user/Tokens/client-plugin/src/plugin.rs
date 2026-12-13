@@ -3,19 +3,22 @@
 
 use crate::api::{self, ApiHandler, Receipt};
 use crate::logic;
-use crate::show::{self, Said};
-use crate::ticket;
 use crate::logic::List;
 use crate::pages::At;
+use crate::show::{self, Said};
 use crate::standing::{Permission, Refusal};
-use crate::state::{self, Approved, Asked, Balance, HeldRow, Issued, PaymentAsked, Place, Reader, RequestRow, StandingRow, StandingTo, SubName, Token, Waiting};
-use psibase_client_plugin::{envelope, Remote};
-use std::future::Future;
+use crate::state::{
+    self, Approved, Asked, Balance, HeldRow, Issued, PaymentAsked, Place, Reader, RequestRow,
+    StandingRow, StandingTo, SubName, Token, Waiting,
+};
+use crate::ticket;
 use psibase::services::token_types::Quantity;
 use psibase::{AccountNumber, Memo, ServiceWrapper};
 use psibase_client_plugin::page::page_of;
+use psibase_client_plugin::{envelope, Remote};
 use psibase_client_plugin::{host, Batch, Connection, Error, Page, Result, Table};
 use std::collections::BTreeMap;
+use std::future::Future;
 use tokens::{Address, Wrapper as Service};
 use tokens_core::kind;
 
@@ -34,11 +37,24 @@ pub struct Tokens;
 /// follow (a page of the user's rows none of which is of the kind asked for),
 /// and whoever shows it asks again. Never a loop of queries here: that
 /// would be a read of a whole list in one call.
-async fn beyond(lists: &[List], mut at: At, size: usize) -> Result<(logic::WalletData, bool, String, u32)> {
+async fn beyond(
+    lists: &[List],
+    mut at: At,
+    size: usize,
+) -> Result<(logic::WalletData, bool, String, u32)> {
     let (user, me) = (host::user(), state::me()?);
-    let nothing = || Ok((logic::WalletData::default(), false, String::new(), state::block()));
+    let nothing = || {
+        Ok((
+            logic::WalletData::default(),
+            false,
+            String::new(),
+            state::block(),
+        ))
+    };
     let list = loop {
-        let Some(&list) = lists.get(at.list) else { return nothing() };
+        let Some(&list) = lists.get(at.list) else {
+            return nothing();
+        };
         if !at.cursor.is_empty() {
             break list;
         }
@@ -48,7 +64,12 @@ async fn beyond(lists: &[List], mut at: At, size: usize) -> Result<(logic::Walle
                 break list;
             }
             // Held whole: the next list, and nothing is asked.
-            None => at = At { list: at.list + 1, cursor: String::new() },
+            None => {
+                at = At {
+                    list: at.list + 1,
+                    cursor: String::new(),
+                }
+            }
         }
     };
     // Read with the block the answer is of: the reply's own stamp (not the
@@ -56,17 +77,32 @@ async fn beyond(lists: &[List], mut at: At, size: usize) -> Result<(logic::Walle
     // the client gives no stamp).
     let query = logic::list_page_query(&user, list, size as u32, &at.cursor)?;
     let (answer, stamp) = match host::read(query.clone()).await {
-        Ok(read) => (String::from_utf8(read.body).map_err(|_| Error::new("the wallet's answer is not text"))?, read.block),
+        Ok(read) => (
+            String::from_utf8(read.body)
+                .map_err(|_| Error::new("the wallet's answer is not text"))?,
+            read.block,
+        ),
         Err(_) => (host::query(query).await?, None),
     };
     let (page, written) = logic::list_page_from_json(&answer, me)?;
     let block = stamp.map_or(written, |stamp| stamp.number);
     let (more, next) = match logic::held_through(&page, list) {
-        Some(cursor) => (true, At { list: at.list, cursor }),
+        Some(cursor) => (
+            true,
+            At {
+                list: at.list,
+                cursor,
+            },
+        ),
         // This list is at its end: more only if a later one goes on.
         None => (
-            lists[at.list + 1..].iter().any(|later| state::held_through(*later).is_some()),
-            At { list: at.list + 1, cursor: String::new() },
+            lists[at.list + 1..]
+                .iter()
+                .any(|later| state::held_through(*later).is_some()),
+            At {
+                list: at.list + 1,
+                cursor: String::new(),
+            },
         ),
     };
     // (What the senders of a page's waiting transfers said, in one query.)
@@ -76,9 +112,19 @@ async fn beyond(lists: &[List], mut at: At, size: usize) -> Result<(logic::Walle
 
 /// A page read from the node as a connection. Every row's cursor is the
 /// page's end: after any of them comes the page after this one.
-fn node_page<T>(nodes: impl Iterator<Item = T>, more: bool, end: String, block: u32) -> Connection<T> {
+fn node_page<T>(
+    nodes: impl Iterator<Item = T>,
+    more: bool,
+    end: String,
+    block: u32,
+) -> Connection<T> {
     Connection {
-        edges: nodes.map(|node| psibase_client_plugin::page::Edge { node, cursor: end.clone() }).collect(),
+        edges: nodes
+            .map(|node| psibase_client_plugin::page::Edge {
+                node,
+                cursor: end.clone(),
+            })
+            .collect(),
         page_info: psibase_client_plugin::page::PageInfo {
             has_next_page: more,
             has_previous_page: true,
@@ -93,12 +139,18 @@ fn node_page<T>(nodes: impl Iterator<Item = T>, more: bool, end: String, block: 
 /// list is read forward only.
 fn at_node(page: &Page) -> Result<Option<(At, usize)>> {
     if page.before.as_deref().and_then(At::parse).is_some() {
-        return Err(Error::new("past the first rows a list is read forward: `first` and `after`"));
+        return Err(Error::new(
+            "past the first rows a list is read forward: `first` and `after`",
+        ));
     }
-    let Some(at) = page.after.as_deref().and_then(At::parse) else { return Ok(None) };
+    let Some(at) = page.after.as_deref().and_then(At::parse) else {
+        return Ok(None);
+    };
     let (size, forward) = page.size()?;
     if !forward {
-        return Err(Error::new("past the first rows a list is read forward: `first` and `after`"));
+        return Err(Error::new(
+            "past the first rows a list is read forward: `first` and `after`",
+        ));
     }
     Ok(Some((at, size.max(1))))
 }
@@ -114,10 +166,18 @@ fn goes_on<T>(mut rows: Connection<T>, page: &Page, more: bool, at: String) -> C
 }
 
 fn infos(wallet: &logic::WalletData) -> BTreeMap<u32, api::TokenInfo> {
-    wallet.tokens.iter().map(|t| (t.id, state::token_info(t))).collect()
+    wallet
+        .tokens
+        .iter()
+        .map(|t| (t.id, state::token_info(t)))
+        .collect()
 }
 
-fn pending_transfer(w: Waiting, tokens: &BTreeMap<u32, api::TokenInfo>, user: &str) -> api::PendingTransfer {
+fn pending_transfer(
+    w: Waiting,
+    tokens: &BTreeMap<u32, api::TokenInfo>,
+    user: &str,
+) -> api::PendingTransfer {
     api::PendingTransfer {
         token: label(tokens, w.token_id),
         token_id: w.token_id,
@@ -152,15 +212,21 @@ async fn token(id: u32) -> Result<Option<api::TokenInfo>> {
         return Ok(Some(row.info));
     }
     let answer = host::query(logic::token_query(id)).await?;
-    Ok(logic::token_from_json(&answer)?.map(|(id, info)| state::token_info(&logic::token_details(id, &info))))
+    Ok(logic::token_from_json(&answer)?
+        .map(|(id, info)| state::token_info(&logic::token_details(id, &info))))
 }
 
 async fn known_token(id: u32) -> Result<api::TokenInfo> {
-    token(id).await?.ok_or_else(|| Error::from(crate::errors::ErrorType::TokenNotFound(id)))
+    token(id)
+        .await?
+        .ok_or_else(|| Error::from(crate::errors::ErrorType::TokenNotFound(id)))
 }
 
 fn label(tokens: &BTreeMap<u32, api::TokenInfo>, id: u32) -> String {
-    tokens.get(&id).map(|t| t.label()).unwrap_or_else(|| show::unknown_token(id))
+    tokens
+        .get(&id)
+        .map(|t| t.label())
+        .unwrap_or_else(|| show::unknown_token(id))
 }
 
 /// The details of the tokens a page mentions.
@@ -190,7 +256,9 @@ fn signed_in() -> Result<AccountNumber> {
 fn own_view_only() -> Result<()> {
     let (origin, service) = (host::origin(), host::service());
     if origin != service {
-        return Err(Error::new(format!("{origin} may not give the wallet's commands")));
+        return Err(Error::new(format!(
+            "{origin} may not give the wallet's commands"
+        )));
     }
     Ok(())
 }
@@ -223,7 +291,15 @@ async fn commands(did: Said, what: String, actions: Vec<psibase::Action>) -> Res
 
 /// What a command will have done, in words, with the accounts it names.
 fn done(text: String, names: &[&str]) -> Said {
-    Said { text, names: names.iter().filter(|n| !n.is_empty()).map(|n| n.to_string()).collect(), send: false }
+    Said {
+        text,
+        names: names
+            .iter()
+            .filter(|n| !n.is_empty())
+            .map(|n| n.to_string())
+            .collect(),
+        send: false,
+    }
 }
 
 /// What became of a submitted command: recorded in its request, and the
@@ -241,11 +317,24 @@ fn done(text: String, names: &[&str]) -> Said {
 /// `receipt`: an `Err` leaves by `?` before it. The unknown outcome is
 /// said in the command's own words (`show::not_known_text`), as a failure
 /// of that kind; the host's reason goes to the log.
-async fn finished(request: api::Request, outcome: Result<host::Applied>, did: Option<Said>) -> Result<Receipt> {
+async fn finished(
+    request: api::Request,
+    outcome: Result<host::Applied>,
+    did: Option<Said>,
+) -> Result<Receipt> {
     let outcome = match (outcome, &did) {
-        (Err(error), Some(said)) if error.kind() == psibase_client_plugin::kind::UNKNOWN_OUTCOME => {
-            psibase_client_plugin::log(&format!("request {}: no word of its outcome: {}", request.id, error.text()));
-            Err(Error::of(psibase_client_plugin::kind::UNKNOWN_OUTCOME, show::not_known_text(&said.text, said.send)))
+        (Err(error), Some(said))
+            if error.kind() == psibase_client_plugin::kind::UNKNOWN_OUTCOME =>
+        {
+            psibase_client_plugin::log(&format!(
+                "request {}: no word of its outcome: {}",
+                request.id,
+                error.text()
+            ));
+            Err(Error::of(
+                psibase_client_plugin::kind::UNKNOWN_OUTCOME,
+                show::not_known_text(&said.text, said.send),
+            ))
         }
         (outcome, _) => outcome,
     };
@@ -265,14 +354,20 @@ fn receipt(request: u64, applied: host::Applied, done: Option<Said>) -> Receipt 
         request,
         block,
         transaction: applied.id,
-        text: done.as_ref().map(|said| show::receipt_text(&said.text, block)),
+        text: done
+            .as_ref()
+            .map(|said| show::receipt_text(&said.text, block)),
         names: done.map(|said| said.names),
     }
 }
 
 /// A receipt of what needs no transaction: its words alone.
 fn said(text: String, names: &[&str]) -> Receipt {
-    Receipt { text: Some(text), names: Some(names.iter().map(|n| n.to_string()).collect()), ..Receipt::default() }
+    Receipt {
+        text: Some(text),
+        names: Some(names.iter().map(|n| n.to_string()).collect()),
+        ..Receipt::default()
+    }
 }
 
 /// An amount as typed, more than zero, in the smallest unit; or THE
@@ -283,12 +378,16 @@ fn units_of(text: &str, precision: u8) -> Result<u64> {
 
 /// The same where zero is an amount (a limit, a conversion).
 fn typed_units(text: &str, precision: u8) -> Result<u64> {
-    show::to_units(text, precision).ok_or_else(|| Error::new(show::not_an_amount(text, Some(precision))))
+    show::to_units(text, precision)
+        .ok_or_else(|| Error::new(show::not_an_amount(text, Some(precision))))
 }
 
 /// An amount with its token, as it is shown: "1,204.5000 PSI".
 fn amt(units: u64, token: &api::TokenInfo) -> String {
-    show::amount_text(&show::from_units(units, token.precision), &show::name_of(token))
+    show::amount_text(
+        &show::from_units(units, token.precision),
+        &show::name_of(token),
+    )
 }
 
 /// One command that other apps' plugins add to: recorded as a request; one
@@ -311,12 +410,18 @@ where
 /// As [`add`], with the wallet's word that the user allowed the action: see
 /// `SharedTransaction::add_allowed`. Called only where an approval was just
 /// used up or a standing permission was just counted.
-async fn add_allowed(tx: &host::SharedTransaction, action: psibase::Action, how: host::Allowed) -> Result<()> {
-    tx.add_allowed(action.method.to_string(), action.rawData.to_vec(), how).await
+async fn add_allowed(
+    tx: &host::SharedTransaction,
+    action: psibase::Action,
+    how: host::Allowed,
+) -> Result<()> {
+    tx.add_allowed(action.method.to_string(), action.rawData.to_vec(), how)
+        .await
 }
 
 async fn add(tx: &host::SharedTransaction, action: psibase::Action) -> Result<()> {
-    tx.add(action.method.to_string(), action.rawData.to_vec()).await
+    tx.add(action.method.to_string(), action.rawData.to_vec())
+        .await
 }
 
 fn symbol() -> symbol_client_api::api::Proxy<Remote> {
@@ -343,14 +448,17 @@ thread_local! {
 /// sub-accounts: held by the user for the user, of the wallet's two types,
 /// with a tag.
 fn is_sub(row: &HeldRow, me: &str) -> bool {
-    row.custodian == me && !row.tag.is_empty() && matches!(row.kind, api::sub_account::KEPT | api::sub_account::PASSING)
+    row.custodian == me
+        && !row.tag.is_empty()
+        && matches!(row.kind, api::sub_account::KEPT | api::sub_account::PASSING)
 }
 
 /// A sub-account's tag: THE NAME ITSELF, its bytes padded with zeros to
 /// 16 (`api::tag_of_name`), as 32 hex digits. No hash: the name is read
 /// back from the ledger. A name that does not fit is refused in words.
 pub fn sub_tag(name: &str) -> Result<(String, String)> {
-    let tag = api::tag_of_name(name).map_err(|why| Error::new(format!("a sub-account's name: {why}")))?;
+    let tag =
+        api::tag_of_name(name).map_err(|why| Error::new(format!("a sub-account's name: {why}")))?;
     Ok((name.to_string(), tag))
 }
 
@@ -406,10 +514,13 @@ async fn sub_kind(me: AccountNumber, token: u32, tag: &str) -> Result<Option<u8>
         let query = format!(
             r#"query {{ address(tokenId: {token}, trustee: "{owner}", beneficiary: "{owner}", kind: {kind}, tag: "{tag}") {{ amount }} }}"#
         );
-        let answer: serde_json::Value =
-            serde_json::from_str(&host::query(query).await?).map_err(|e| Error::new(format!("the wallet's service: {e}")))?;
+        let answer: serde_json::Value = serde_json::from_str(&host::query(query).await?)
+            .map_err(|e| Error::new(format!("the wallet's service: {e}")))?;
         if let Some(error) = answer["errors"].get(0) {
-            return Err(Error::new(format!("the wallet's service refused the query: {}", error["message"].as_str().unwrap_or("?"))));
+            return Err(Error::new(format!(
+                "the wallet's service refused the query: {}",
+                error["message"].as_str().unwrap_or("?")
+            )));
         }
         if !answer["data"]["address"].is_null() {
             return Ok(Some(kind));
@@ -442,16 +553,35 @@ async fn sub_address(me: AccountNumber, token: u32, name: &str) -> Result<(Strin
         }
     }
     let Some((kind, tag)) = found else {
-        return Err(Error::new(format!("you have no sub-account called {name}: make it first")));
+        return Err(Error::new(format!(
+            "you have no sub-account called {name}: make it first"
+        )));
     };
-    Ok((name, Address { trustee: me, beneficiary: me, kind, tag }))
+    Ok((
+        name,
+        Address {
+            trustee: me,
+            beneficiary: me,
+            kind,
+            tag,
+        },
+    ))
 }
 
 fn same_request(row: &Asked, request: &Asked) -> bool {
     row.app == request.app
         && row.what == request.what
-        && (row.token_id, row.each.as_str(), row.total.as_str(), row.days)
-            == (request.token_id, request.each.as_str(), request.total.as_str(), request.days)
+        && (
+            row.token_id,
+            row.each.as_str(),
+            row.total.as_str(),
+            row.days,
+        ) == (
+            request.token_id,
+            request.each.as_str(),
+            request.total.as_str(),
+            request.days,
+        )
 }
 
 /// 16 bytes of the host's randomness. A module built for WASI has it from
@@ -475,7 +605,9 @@ fn random_bytes() -> Result<[u8; 16]> {
 fn random_bytes() -> Result<[u8; 16]> {
     use std::io::Read;
     let mut bytes = [0u8; 16];
-    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).map_err(|_| Error::new("no randomness"))?;
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|_| Error::new("no randomness"))?;
     Ok(bytes)
 }
 
@@ -501,11 +633,18 @@ fn new_id() -> Result<String> {
 async fn to_the_user(mut request: Asked, about: &str) -> Error {
     let table = Table::<Asked>::new();
     let recorded = async {
-        let rows = table.range(Page::first(psibase_client_plugin::page::MAX_PAGE)).await?;
+        let rows = table
+            .range(Page::first(psibase_client_plugin::page::MAX_PAGE))
+            .await?;
         let mut id = None;
         let (user, now) = (host::user(), now_seconds());
-        for row in rows.nodes().filter(|row| row.app == request.app && row.what == request.what && asked_of_me(row, &user)) {
-            if same_request(row, &request) && row.status == api::decision::WAITING && !past(row, now) {
+        for row in rows.nodes().filter(|row| {
+            row.app == request.app && row.what == request.what && asked_of_me(row, &user)
+        }) {
+            if same_request(row, &request)
+                && row.status == api::decision::WAITING
+                && !past(row, now)
+            {
                 id = Some(row.id.clone());
             } else {
                 table.erase(&row.id).await?;
@@ -544,17 +683,29 @@ async fn shown_to_the_user(id: &str, app: &str, about: &str) -> Error {
     let service = host::service();
     // (Read by a person ON THE ASKING APP'S PAGE, above one button that
     // takes them to the wallet: who needs their word, who wants what.)
-    Error::needs_user(&service, id, format!("Wallet needs your OK: @{app} wants {about}."))
+    Error::needs_user(
+        &service,
+        id,
+        format!("Wallet needs your OK: @{app} wants {about}."),
+    )
 }
 
 fn asking(row: Asked, tokens: &BTreeMap<u32, api::TokenInfo>) -> api::Asking {
     // Once a permission was given, the limits are the ones the user set.
     let limits = match (row.given.clone(), row.what.as_str()) {
         (Some(given), api::what::PERMISSION) => given,
-        _ => api::Limits { each: row.each.clone(), total: row.total.clone(), days: row.days },
+        _ => api::Limits {
+            each: row.each.clone(),
+            total: row.total.clone(),
+            days: row.days,
+        },
     };
     api::Asking {
-        token: if row.what != api::what::BALANCES { label(tokens, row.token_id) } else { String::new() },
+        token: if row.what != api::what::BALANCES {
+            label(tokens, row.token_id)
+        } else {
+            String::new()
+        },
         amount: row.payment.as_ref().map(|payment| payment.amount.clone()),
         id: row.id,
         app: row.app,
@@ -620,8 +771,11 @@ async fn found(id: &str) -> Result<Asked> {
     if user.is_empty() {
         return Err(no_request());
     }
-    let Some(row) = Table::<Asked>::new().get(&id.to_string()).await? else { return Err(no_request()) };
-    if row.user.as_deref() != Some(user.as_str()) && !(row.user.is_none() && row.payment.is_none()) {
+    let Some(row) = Table::<Asked>::new().get(&id.to_string()).await? else {
+        return Err(no_request());
+    };
+    if row.user.as_deref() != Some(user.as_str()) && !(row.user.is_none() && row.payment.is_none())
+    {
         return Err(no_request());
     }
     if row.payment.is_some() && past(&row, now_seconds()) {
@@ -641,7 +795,10 @@ async fn found(id: &str) -> Result<Asked> {
 async fn to_decide(id: &str) -> Result<Asked> {
     let row = found(id).await?;
     if row.status != api::decision::WAITING {
-        return Err(Error::of(api::decide_failure::DECIDED, "that request was decided already"));
+        return Err(Error::of(
+            api::decide_failure::DECIDED,
+            "that request was decided already",
+        ));
     }
     Ok(row)
 }
@@ -651,7 +808,10 @@ fn approved_key(row: &Asked) -> (String, String, String, String) {
         row.user.clone().unwrap_or_default(),
         row.origin.clone(),
         row.app.clone(),
-        row.payment.as_ref().map(|payment| payment.to.key()).unwrap_or_default(),
+        row.payment
+            .as_ref()
+            .map(|payment| payment.to.key())
+            .unwrap_or_default(),
     )
 }
 
@@ -662,7 +822,13 @@ async fn with_first_approval(batch: Batch, row: &Asked) -> Result<Batch> {
     if Table::<Approved>::new().get(&key).await?.is_some() {
         return Ok(batch);
     }
-    Ok(batch.put(&Approved { user: key.0, asker: key.1, sender: key.2, to: key.3, first: now_seconds() }))
+    Ok(batch.put(&Approved {
+        user: key.0,
+        asker: key.1,
+        sender: key.2,
+        to: key.3,
+        first: now_seconds(),
+    }))
 }
 
 /// Writes a request's decision down (kept until the app that asked has
@@ -671,7 +837,12 @@ async fn with_first_approval(batch: Batch, row: &Asked) -> Result<Batch> {
 /// go back to where the user was (a client that returns by itself; where
 /// there is none the view goes to what this answers).
 async fn decided(mut row: Asked, allow: bool) -> Result<api::Back> {
-    row.status = if allow { api::decision::ALLOWED } else { api::decision::DECLINED }.to_string();
+    row.status = if allow {
+        api::decision::ALLOWED
+    } else {
+        api::decision::DECLINED
+    }
+    .to_string();
     let mut batch = Batch::new().put(&row);
     if allow {
         batch = with_first_approval(batch, &row).await?;
@@ -685,10 +856,21 @@ async fn decided(mut row: Asked, allow: bool) -> Result<api::Back> {
     // page there; in the dock and in a terminal nobody navigates. The view
     // is then given no address: it does nothing after a decision. (A host
     // that does not take it: the view is given the path, as before.)
-    let back = row.payment.map(|payment| payment.back).or(row.back).unwrap_or_default();
+    let back = row
+        .payment
+        .map(|payment| payment.back)
+        .or(row.back)
+        .unwrap_or_default();
     if !back.is_empty() {
-        let asker = if row.origin.is_empty() { row.app.clone() } else { row.origin.clone() };
-        if host::dismiss_to(row.id.clone(), asker, back.clone()).await.is_ok() {
+        let asker = if row.origin.is_empty() {
+            row.app.clone()
+        } else {
+            row.origin.clone()
+        };
+        if host::dismiss_to(row.id.clone(), asker, back.clone())
+            .await
+            .is_ok()
+        {
             return Ok(api::Back::default());
         }
     }
@@ -698,7 +880,11 @@ async fn decided(mut row: Asked, allow: bool) -> Result<api::Back> {
 /// Where to return is a path on the asker's own origin, whatever origin
 /// that is: it cannot name another.
 fn back_on_the_askers_origin(back: &str, asker: &str) -> Result<()> {
-    let on_it = back.is_empty() || (back.starts_with('/') && !back.starts_with("//") && back.len() <= api::MAX_BACK && !back.chars().any(|c| c.is_control() || c == '\\'));
+    let on_it = back.is_empty()
+        || (back.starts_with('/')
+            && !back.starts_with("//")
+            && back.len() <= api::MAX_BACK
+            && !back.chars().any(|c| c.is_control() || c == '\\'));
     match on_it {
         true => Ok(()),
         false => Err(Error::new(format!("where to return is a path on {asker}'s own pages (it begins with one /), at most {} characters", api::MAX_BACK))),
@@ -727,7 +913,9 @@ fn chain_address(place: &Place) -> Result<Address> {
 /// An address an app gave, as the chain writes it: both accounts are
 /// account names, the tag nothing or 32 hex digits.
 fn place_of(address: &api::Address) -> Result<Place> {
-    let tag = logic::tag_value(&address.tag).map(logic::tag_text).ok_or_else(|| Error::new("an address's tag is nothing or 32 hex digits"))?;
+    let tag = logic::tag_value(&address.tag)
+        .map(logic::tag_text)
+        .ok_or_else(|| Error::new("an address's tag is nothing or 32 hex digits"))?;
     Ok(Place {
         trustee: logic::account(&address.trustee)?.to_string(),
         beneficiary: logic::account(&address.beneficiary)?.to_string(),
@@ -740,8 +928,17 @@ fn place_of(address: &api::Address) -> Result<Place> {
 /// them and as the Permissions list shows them (the token's places).
 async fn given_limits(token: u32, each: &str, total: &str, days: u32) -> Result<api::Limits> {
     let info = known_token(token).await?;
-    let text = |amount: &str| Ok::<_, Error>(tokens_core::decimal::format(logic::parse_amount(amount, info.precision)?, info.precision));
-    Ok(api::Limits { each: text(each)?, total: text(total)?, days })
+    let text = |amount: &str| {
+        Ok::<_, Error>(tokens_core::decimal::format(
+            logic::parse_amount(amount, info.precision)?,
+            info.precision,
+        ))
+    };
+    Ok(api::Limits {
+        each: text(each)?,
+        total: text(total)?,
+        days,
+    })
 }
 
 /// A request as the wallet's own view is given it.
@@ -752,7 +949,11 @@ async fn requested(row: Asked) -> Result<api::Requested> {
         api::decision::DECLINED => api::request_state::DECLINED,
         _ => api::request_state::PENDING,
     };
-    let limits = (row.what == api::what::PERMISSION).then(|| api::Limits { each: row.each.clone(), total: row.total.clone(), days: row.days });
+    let limits = (row.what == api::what::PERMISSION).then(|| api::Limits {
+        each: row.each.clone(),
+        total: row.total.clone(),
+        days: row.days,
+    });
     let payment = row.payment.clone().unwrap_or_default();
     // While it waits: what the asker proposed. Once decided: what the
     // user GAVE, which is nothing for an approval of one payment and for
@@ -768,7 +969,11 @@ async fn requested(row: Asked) -> Result<api::Requested> {
         user: row.user.unwrap_or_else(host::user),
         what: row.what,
         token: row.token_id,
-        units: if row.payment.is_some() { payment.units.to_string() } else { String::new() },
+        units: if row.payment.is_some() {
+            payment.units.to_string()
+        } else {
+            String::new()
+        },
         amount: payment.amount,
         from: place_address(&payment.from),
         to: place_address(&payment.to),
@@ -780,7 +985,11 @@ async fn requested(row: Asked) -> Result<api::Requested> {
         first_time: first.is_none(),
         first_approved: first.map(|approved| approved.first),
         // Only once decided: before, the view has no address at all.
-        back: (state != api::request_state::PENDING).then_some(if row.payment.is_some() { payment.back } else { row.back.unwrap_or_default() }),
+        back: (state != api::request_state::PENDING).then_some(if row.payment.is_some() {
+            payment.back
+        } else {
+            row.back.unwrap_or_default()
+        }),
     })
 }
 
@@ -794,24 +1003,56 @@ enum Kept {
 }
 
 async fn kept_permission(app: &str, token: u32, to: &Place) -> Result<Option<(Permission, Kept)>> {
-    let own = Place { trustee: app.to_string(), beneficiary: app.to_string(), kind: 0, tag: String::new() };
+    let own = Place {
+        trustee: app.to_string(),
+        beneficiary: app.to_string(),
+        kind: 0,
+        tag: String::new(),
+    };
     if *to == own {
-        let Some(row) = Table::<StandingRow>::new().get(&(app.to_string(), token)).await? else { return Ok(None) };
-        return Ok(psio::from_pssz::<Permission>(&row.permission).ok().map(|permission| (permission, Kept::Own(row))));
+        let Some(row) = Table::<StandingRow>::new()
+            .get(&(app.to_string(), token))
+            .await?
+        else {
+            return Ok(None);
+        };
+        return Ok(psio::from_pssz::<Permission>(&row.permission)
+            .ok()
+            .map(|permission| (permission, Kept::Own(row))));
     }
-    let Some(row) = Table::<StandingTo>::new().get(&(app.to_string(), token, to.key())).await? else { return Ok(None) };
-    Ok(psio::from_pssz::<Permission>(&row.permission).ok().map(|permission| (permission, Kept::To(row))))
+    let Some(row) = Table::<StandingTo>::new()
+        .get(&(app.to_string(), token, to.key()))
+        .await?
+    else {
+        return Ok(None);
+    };
+    Ok(psio::from_pssz::<Permission>(&row.permission)
+        .ok()
+        .map(|permission| (permission, Kept::To(row))))
 }
 
 /// Gives (or changes) the permission for payments of `token` by `app` to
 /// `to`. As `give_permission`, which it is for the app's own balance.
-async fn give_payment_permission(app: &str, token: u32, to: &Place, each: &str, total: &str, days: u32) -> Result<()> {
+async fn give_payment_permission(
+    app: &str,
+    token: u32,
+    to: &Place,
+    each: &str,
+    total: &str,
+    days: u32,
+) -> Result<()> {
     use crate::errors::ErrorType;
     let app = logic::account(app)?.to_string();
     if app == host::service() {
         return Err(ErrorType::StandingForSelf.into());
     }
-    if (to.trustee.as_str(), to.beneficiary.as_str(), to.kind, to.tag.as_str()) == (app.as_str(), app.as_str(), 0, "") {
+    if (
+        to.trustee.as_str(),
+        to.beneficiary.as_str(),
+        to.kind,
+        to.tag.as_str(),
+    ) == (app.as_str(), app.as_str(), 0, "")
+    {
         return give_permission(&app, token, each, total, days).await;
     }
     let info = known_token(token).await?;
@@ -821,17 +1062,27 @@ async fn give_payment_permission(app: &str, token: u32, to: &Place, each: &str, 
     let table = Table::<StandingTo>::new();
     let key = (app.clone(), token, to.key());
     let before = table.get(&key).await?;
-    let permission = match before.as_ref().and_then(|row| psio::from_pssz::<Permission>(&row.permission).ok()) {
+    let permission = match before
+        .as_ref()
+        .and_then(|row| psio::from_pssz::<Permission>(&row.permission).ok())
+    {
         Some(had) => had.with_limits(each, total, days, now),
         None => {
-            if table.range(Page::first(100)).await?.edges.len() >= crate::standing::MAX_PERMISSIONS {
+            if table.range(Page::first(100)).await?.edges.len() >= crate::standing::MAX_PERMISSIONS
+            {
                 return Err(ErrorType::TooManyStanding.into());
             }
             Permission::new(&app, token, each, total, days, now)
         }
     }
     .map_err(|why| refusal(why, info.precision))?;
-    let written = StandingTo { app: app.clone(), token_id: token, to: to.key(), place: to.clone(), permission: psio::to_pssz(&permission) };
+    let written = StandingTo {
+        app: app.clone(),
+        token_id: token,
+        to: to.key(),
+        place: to.clone(),
+        permission: psio::to_pssz(&permission),
+    };
     table.put(&written).await?;
     state::permission_changed(&app, token);
     // The host is told, as for any standing permission (`give_permission`).
@@ -887,10 +1138,18 @@ async fn permission_of(app: &str, token: u32) -> Result<Option<Permission>> {
 }
 
 fn standing_row(permission: &Permission) -> StandingRow {
-    StandingRow { app: permission.app.clone(), token_id: permission.token_id, permission: psio::to_pssz(permission) }
+    StandingRow {
+        app: permission.app.clone(),
+        token_id: permission.token_id,
+        permission: psio::to_pssz(permission),
+    }
 }
 
-fn standing_permission(permission: &Permission, info: &api::TokenInfo, now: u64) -> api::StandingPermission {
+fn standing_permission(
+    permission: &Permission,
+    info: &api::TokenInfo,
+    now: u64,
+) -> api::StandingPermission {
     let text = |amount| tokens_core::decimal::format(amount, info.precision);
     api::StandingPermission {
         app: permission.app.clone(),
@@ -906,7 +1165,11 @@ fn standing_permission(permission: &Permission, info: &api::TokenInfo, now: u64)
             .recent
             .iter()
             .rev()
-            .map(|paid| api::StandingPayment { at: paid.at, amount: text(paid.amount), memo: paid.memo.clone() })
+            .map(|paid| api::StandingPayment {
+                at: paid.at,
+                amount: text(paid.amount),
+                memo: paid.memo.clone(),
+            })
             .collect(),
         to: None,
     }
@@ -928,7 +1191,13 @@ async fn give_permission(app: &str, token: u32, each: &str, total: &str, days: u
     let permission = match permission_of(&app, token).await? {
         Some(had) => had.with_limits(each, total, days, now),
         None => {
-            if Table::<StandingRow>::new().range(Page::first(100)).await?.edges.len() >= crate::standing::MAX_PERMISSIONS {
+            if Table::<StandingRow>::new()
+                .range(Page::first(100))
+                .await?
+                .edges
+                .len()
+                >= crate::standing::MAX_PERMISSIONS
+            {
                 return Err(ErrorType::TooManyStanding.into());
             }
             Permission::new(&app, token, each, total, days, now)
@@ -966,7 +1235,12 @@ async fn give_permission(app: &str, token: u32, each: &str, total: &str, days: u
 }
 
 fn is_own(place: &Place, account: &str) -> bool {
-    (place.trustee.as_str(), place.beneficiary.as_str(), place.kind, place.tag.as_str()) == (account, account, 0, "")
+    (
+        place.trustee.as_str(),
+        place.beneficiary.as_str(),
+        place.kind,
+        place.tag.as_str(),
+    ) == (account, account, 0, "")
 }
 
 /// After a permission of `app` was removed: if none remains for that app,
@@ -985,12 +1259,16 @@ async fn unvouch_if_none_remains(app: &str) -> Result<()> {
     // ALONE sorts after every smaller app's rows and before every row of
     // this app: the first row after it is this app's, if it has one.
     let after = psibase_client_plugin::page::cursor_of(&psio::to_key(&app.to_string()));
-    let next = Table::<StandingRow>::new().range(Page::after(1, after.clone())).await?;
+    let next = Table::<StandingRow>::new()
+        .range(Page::after(1, after.clone()))
+        .await?;
     if next.nodes().any(|row| row.app == app) {
         return Ok(());
     }
     // (Nor one for a destination: the same key rule, the same one read.)
-    let next = Table::<StandingTo>::new().range(Page::after(1, after)).await?;
+    let next = Table::<StandingTo>::new()
+        .range(Page::after(1, after))
+        .await?;
     if next.nodes().any(|row| row.app == app) {
         return Ok(());
     }
@@ -1006,20 +1284,45 @@ async fn unvouch_if_none_remains(app: &str) -> Result<()> {
 }
 
 /// The transfer `tag` that `creditor` sent to `debitor` and that waits.
-async fn waiting_transfer(token: u32, creditor: &str, debitor: &str, tag: &str) -> Result<(Address, Waiting)> {
+async fn waiting_transfer(
+    token: u32,
+    creditor: &str,
+    debitor: &str,
+    tag: &str,
+) -> Result<(Address, Waiting)> {
     let tag = logic::pending_tag(tag)?;
     let (creditor, debitor) = (logic::account(creditor)?, logic::account(debitor)?);
-    let key = (token, creditor.to_string(), debitor.to_string(), tag.clone());
-    let row = Table::<Waiting>::new()
-        .get(&key)
-        .await?
-        .ok_or_else(|| Error::new("no such transfer is waiting (it may have been accepted or taken back)"))?;
-    Ok((Address { trustee: creditor, beneficiary: debitor, kind: kind::PENDING, tag }, row))
+    let key = (
+        token,
+        creditor.to_string(),
+        debitor.to_string(),
+        tag.clone(),
+    );
+    let row = Table::<Waiting>::new().get(&key).await?.ok_or_else(|| {
+        Error::new("no such transfer is waiting (it may have been accepted or taken back)")
+    })?;
+    Ok((
+        Address {
+            trustee: creditor,
+            beneficiary: debitor,
+            kind: kind::PENDING,
+            tag,
+        },
+        row,
+    ))
 }
 
 /// Moves all of a waiting transfer to `to`'s balance: a transfer of its
 /// own, with the memo of whoever makes it.
-async fn settle(what: &str, token: u32, creditor: &str, debitor: &str, tag: &str, to: AccountNumber, memo_text: &str) -> Result<Receipt> {
+async fn settle(
+    what: &str,
+    token: u32,
+    creditor: &str,
+    debitor: &str,
+    tag: &str,
+    to: AccountNumber,
+    memo_text: &str,
+) -> Result<Receipt> {
     own_view_only()?;
     signed_in()?;
     state::ready().await?;
@@ -1034,13 +1337,39 @@ async fn settle(what: &str, token: u32, creditor: &str, debitor: &str, tag: &str
     if what == "accept" && !acceptance_of(token).await?.accepted {
         actions.push(Service::pack().accept(token));
     }
-    actions.push(Service::pack().transfer(token, from, Address::own(to), Quantity::new(amount), memo(memo_text)?, vec![], 0, 0));
+    actions.push(Service::pack().transfer(
+        token,
+        from,
+        Address::own(to),
+        Quantity::new(amount),
+        memo(memo_text)?,
+        vec![],
+        0,
+        0,
+    ));
     let did = match what {
-        "accept" => done(format!("Accepted {} from @{creditor}", amt(amount, &info)), &[creditor]),
-        "decline" => done(format!("Declined; {} was sent back to @{creditor}", amt(amount, &info)), &[creditor]),
-        _ => done(format!("Cancelled; {} is back in your balance", amt(amount, &info)), &[]),
+        "accept" => done(
+            format!("Accepted {} from @{creditor}", amt(amount, &info)),
+            &[creditor],
+        ),
+        "decline" => done(
+            format!(
+                "Declined; {} was sent back to @{creditor}",
+                amt(amount, &info)
+            ),
+            &[creditor],
+        ),
+        _ => done(
+            format!("Cancelled; {} is back in your balance", amt(amount, &info)),
+            &[],
+        ),
     };
-    commands(did, format!("{what} {} {}", row.amount, info.label()), actions).await
+    commands(
+        did,
+        format!("{what} {} {}", row.amount, info.label()),
+        actions,
+    )
+    .await
 }
 
 /// The app whose plugin is calling, where the signed-in user has let it
@@ -1066,17 +1395,38 @@ type Places = BTreeMap<String, ((u8, u8), (String, String))>;
 /// A page of the user's history, newest first, with the tokens it
 /// mentions and each row's places (by cursor). `fuel_use`: with what the
 /// user's own fuel was used for.
-async fn history_page(token: u32, page: Page, fuel_use: bool, of: Option<&api::Address>) -> Result<(Connection<api::Activity>, BTreeMap<u32, api::TokenInfo>, Places)> {
+async fn history_page(
+    token: u32,
+    page: Page,
+    fuel_use: bool,
+    of: Option<&api::Address>,
+) -> Result<(
+    Connection<api::Activity>,
+    BTreeMap<u32, api::TokenInfo>,
+    Places,
+)> {
     history_page_of(token, page, fuel_use, of, false).await
 }
 
 /// `whole_token`: the token's WHOLE history, for its issuer where the
 /// token lets its issuer see all (the service refuses anybody else).
-async fn history_page_of(token: u32, page: Page, fuel_use: bool, of: Option<&api::Address>, whole_token: bool) -> Result<(Connection<api::Activity>, BTreeMap<u32, api::TokenInfo>, Places)> {
+async fn history_page_of(
+    token: u32,
+    page: Page,
+    fuel_use: bool,
+    of: Option<&api::Address>,
+    whole_token: bool,
+) -> Result<(
+    Connection<api::Activity>,
+    BTreeMap<u32, api::TokenInfo>,
+    Places,
+)> {
     {
         let (size, forward) = page.size()?;
         if !forward {
-            return Err(Error::new("history is read from the newest back: `first` and `after`"));
+            return Err(Error::new(
+                "history is read from the newest back: `first` and `after`",
+            ));
         }
         let user = host::user();
         if user.is_empty() {
@@ -1088,12 +1438,19 @@ async fn history_page_of(token: u32, page: Page, fuel_use: bool, of: Option<&api
         // them is left out, the fuel's own included.)
         let mut query = match whole_token {
             true => logic::token_history_query(&user, token, size as u32, &after)?,
-            false => logic::history_query(&user, token, size as u32, &after, fuel_use || of.is_some())?,
+            false => {
+                logic::history_query(&user, token, size as u32, &after, fuel_use || of.is_some())?
+            }
         };
         if let Some(address) = of {
             // Each part is what it should be before it is written into a query.
-            let (trustee, beneficiary) = (logic::account(&address.trustee)?, logic::account(&address.beneficiary)?);
-            let tag = logic::tag_value(&address.tag).map(logic::tag_text).ok_or_else(|| Error::new("not an escrow's tag"))?;
+            let (trustee, beneficiary) = (
+                logic::account(&address.trustee)?,
+                logic::account(&address.beneficiary)?,
+            );
+            let tag = logic::tag_value(&address.tag)
+                .map(logic::tag_text)
+                .ok_or_else(|| Error::new("not an escrow's tag"))?;
             query = query.replacen(
                 "history(",
                 &format!("history(trustee: \"{trustee}\", beneficiary: \"{beneficiary}\", kind: {}, tag: \"{tag}\", ", address.kind),
@@ -1111,14 +1468,22 @@ async fn history_page_of(token: u32, page: Page, fuel_use: bool, of: Option<&api
         // its answer by hand.
         let wanted = state::block();
         let (answer, stamp) = match host::read_at(query.clone(), wanted).await {
-            Ok(read) => (String::from_utf8(read.body).map_err(|_| Error::new("the wallet's answer is not text"))?, read.block),
+            Ok(read) => (
+                String::from_utf8(read.body)
+                    .map_err(|_| Error::new("the wallet's answer is not text"))?,
+                read.block,
+            ),
             // (A client without that service: the plain read.)
             Err(_) => (host::query(query).await?, None),
         };
         // Each row's types and tags, by its cursor (`logic` reads the rest).
         let mut places = Places::new();
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&answer) {
-            let root = if whole_token { "tokenHistory" } else { "history" };
+            let root = if whole_token {
+                "tokenHistory"
+            } else {
+                "history"
+            };
             for edge in json["data"][root]["edges"].as_array().into_iter().flatten() {
                 let cursor = match &edge["cursor"] {
                     serde_json::Value::String(text) => text.clone(),
@@ -1127,15 +1492,24 @@ async fn history_page_of(token: u32, page: Page, fuel_use: bool, of: Option<&api
                 let node = &edge["node"];
                 let tag = |name: &str| {
                     let text = node[name].as_str().unwrap_or_default();
-                    logic::tag_value(text).map(logic::tag_text).unwrap_or_else(|| text.to_string())
+                    logic::tag_value(text)
+                        .map(logic::tag_text)
+                        .unwrap_or_else(|| text.to_string())
                 };
                 let kind = |name: &str| node[name].as_u64().unwrap_or(0) as u8;
-                places.insert(cursor, ((kind("fromKind"), kind("toKind")), (tag("fromTag"), tag("toTag"))));
+                places.insert(
+                    cursor,
+                    (
+                        (kind("fromKind"), kind("toKind")),
+                        (tag("fromTag"), tag("toTag")),
+                    ),
+                );
             }
         }
         let raw = logic::history_from_json(&answer)?;
         let tokens = tokens_of(raw.token_ids().into_iter()).await?;
-        let precisions: BTreeMap<u32, u8> = tokens.iter().map(|(id, t)| (*id, t.precision)).collect();
+        let precisions: BTreeMap<u32, u8> =
+            tokens.iter().map(|(id, t)| (*id, t.precision)).collect();
         let mut data = raw.page(&user, &precisions)?;
         // A waiting transfer that ended on this page and was sent before
         // it: what its sender said, one query for all of them.
@@ -1191,7 +1565,11 @@ async fn history_page_of(token: u32, page: Page, fuel_use: bool, of: Option<&api
 async fn context(draft: &api::Draft) -> Result<ticket::Context> {
     use api::draft as kind;
     let user = host::user();
-    let mut ctx = ticket::Context { user: user.clone(), state: api::state::ASK.to_string(), ..Default::default() };
+    let mut ctx = ticket::Context {
+        user: user.clone(),
+        state: api::state::ASK.to_string(),
+        ..Default::default()
+    };
     if user.is_empty() {
         return Ok(ctx);
     }
@@ -1200,20 +1578,27 @@ async fn context(draft: &api::Draft) -> Result<ticket::Context> {
     for balance in &shown.balances {
         if !show::is_zero(&balance.amount) {
             if let Some(details) = shown.tokens.iter().find(|t| t.id == balance.token_id) {
-                ctx.spendable.push((state::token_info(details), balance.amount.clone()));
+                ctx.spendable
+                    .push((state::token_info(details), balance.amount.clone()));
             }
         }
     }
     // The token the draft names; a send that names none is of the one
     // token the user holds, if it is exactly one (and the tables hold
     // every balance: otherwise "one" is only one that was heard of).
-    let asked = if shown.more_balances { ticket::token_asked(draft) } else { ticket::token_chosen(draft, &ctx.spendable) };
+    let asked = if shown.more_balances {
+        ticket::token_asked(draft)
+    } else {
+        ticket::token_chosen(draft, &ctx.spendable)
+    };
     if show::is_token_name(&asked) {
         ctx.token = Tokens.find_token(asked).await?;
     }
     // What the tables say refuses nothing unless it has its basis.
     ctx.basis = state::basis();
-    let Some(token) = ctx.token.clone() else { return Ok(ctx) };
+    let Some(token) = ctx.token.clone() else {
+        return Ok(ctx);
+    };
     if let Some(balance) = shown.balances.iter().find(|b| b.token_id == token.id) {
         ctx.balance = Some(balance.amount.clone());
         ctx.state = state::state_name(balance.state).to_string();
@@ -1222,33 +1607,66 @@ async fn context(draft: &api::Draft) -> Result<ticket::Context> {
         ctx.balance = Some(show::from_units(0, token.precision));
     }
     let keeper = draft.account.trim();
-    let own_account = |tag: &str| shown.held_for_me.iter().find(|h| h.token_id == token.id && h.custodian == user && h.tag == tag).map(|h| h.amount.clone());
+    let own_account = |tag: &str| {
+        shown
+            .held_for_me
+            .iter()
+            .find(|h| h.token_id == token.id && h.custodian == user && h.tag == tag)
+            .map(|h| h.amount.clone())
+    };
     match draft.kind.as_str() {
         // What can still be minted, where the tables follow the token (so
         // that the figure is as of their block, which is the basis).
         kind::MINT => {
-            ctx.mintable = shown.tokens.iter().find(|t| t.id == token.id).map(state::token_info).and_then(|t| {
-                let (most, issued) = (show::to_units(&t.max_issued, t.precision)?, show::to_units(&t.issued, t.precision)?);
-                Some(show::from_units(most.saturating_sub(issued), t.precision))
-            });
+            ctx.mintable = shown
+                .tokens
+                .iter()
+                .find(|t| t.id == token.id)
+                .map(state::token_info)
+                .and_then(|t| {
+                    let (most, issued) = (
+                        show::to_units(&t.max_issued, t.precision)?,
+                        show::to_units(&t.issued, t.precision)?,
+                    );
+                    Some(show::from_units(most.saturating_sub(issued), t.precision))
+                });
         }
-        kind::DEPOSIT | kind::WITHDRAW if draft.tag.is_empty() && show::is_account(keeper) && keeper != user => {
+        kind::DEPOSIT | kind::WITHDRAW
+            if draft.tag.is_empty() && show::is_account(keeper) && keeper != user =>
+        {
             if let Some(kind) = ticket::keeper_type(&draft.type_text) {
-                ctx.custody = Some(Tokens.custody(token.id, keeper.to_string(), kind).await.map_err(|e| e.text().to_string()));
+                ctx.custody = Some(
+                    Tokens
+                        .custody(token.id, keeper.to_string(), kind)
+                        .await
+                        .map_err(|e| e.text().to_string()),
+                );
             }
         }
         kind::BUY_SYMBOL if draft.second.trim().is_empty() && !draft.option.trim().is_empty() => {
-            ctx.price = Some(Tokens.symbol_price(draft.option.trim().to_string()).await.map_err(|e| e.text().to_string()));
+            ctx.price = Some(
+                Tokens
+                    .symbol_price(draft.option.trim().to_string())
+                    .await
+                    .map_err(|e| e.text().to_string()),
+            );
         }
         kind::MOVE if !draft.from.trustee.is_empty() && !draft.from.is_own() => {
             ctx.from_amount = shown
                 .held_for_me
                 .iter()
-                .find(|h| h.token_id == token.id && h.custodian == draft.from.trustee && h.kind == draft.from.kind && h.tag == draft.from.tag)
+                .find(|h| {
+                    h.token_id == token.id
+                        && h.custodian == draft.from.trustee
+                        && h.kind == draft.from.kind
+                        && h.tag == draft.from.tag
+                })
                 .map(|h| h.amount.clone());
         }
         kind::MOVE | kind::TAKE_OUT if !draft.name.is_empty() && draft.name != "-" => {
-            ctx.from_amount = api::tag_of_name(&draft.name).ok().and_then(|tag| own_account(&tag));
+            ctx.from_amount = api::tag_of_name(&draft.name)
+                .ok()
+                .and_then(|tag| own_account(&tag));
         }
         _ => {}
     }
@@ -1265,7 +1683,8 @@ fn own_place(address: &api::Address) -> String {
     if address.is_own() {
         "your balance".to_string()
     } else {
-        api::name_of_tag(&address.tag).unwrap_or_else(|| format!("the account with the tag {}", address.tag))
+        api::name_of_tag(&address.tag)
+            .unwrap_or_else(|| format!("the account with the tag {}", address.tag))
     }
 }
 
@@ -1293,13 +1712,35 @@ fn account_key(me: &str, token: u32, address: &api::Address) -> Vec<u8> {
 /// for them, so that nothing of theirs is anywhere but on the list. (A
 /// record that exists only to refuse a token is not one of them.)
 fn listed(shown: &logic::WalletData, me: &str) -> std::collections::BTreeSet<u32> {
-    let mut ids: std::collections::BTreeSet<u32> =
-        shown.balances.iter().filter(|b| !show::is_zero(&b.amount) || b.state == tokens_core::State::Accept).map(|b| b.token_id).collect();
-    ids.extend(shown.pending.iter().filter(|p| p.debitor == me).map(|p| p.token_id));
-    ids.extend(shown.held_for_me.iter().filter(|h| !show::is_zero(&h.amount) || h.custodian == me).map(|h| h.token_id));
+    let mut ids: std::collections::BTreeSet<u32> = shown
+        .balances
+        .iter()
+        .filter(|b| !show::is_zero(&b.amount) || b.state == tokens_core::State::Accept)
+        .map(|b| b.token_id)
+        .collect();
+    ids.extend(
+        shown
+            .pending
+            .iter()
+            .filter(|p| p.debitor == me)
+            .map(|p| p.token_id),
+    );
+    ids.extend(
+        shown
+            .held_for_me
+            .iter()
+            .filter(|h| !show::is_zero(&h.amount) || h.custodian == me)
+            .map(|h| h.token_id),
+    );
     // And what the user holds for others (what they sent that waits,
     // what they keep in trust): it is in the token's third figure.
-    ids.extend(shown.balances.iter().filter(|b| !show::is_zero(&b.held_for_others)).map(|b| b.token_id));
+    ids.extend(
+        shown
+            .balances
+            .iter()
+            .filter(|b| !show::is_zero(&b.held_for_others))
+            .map(|b| b.token_id),
+    );
     ids
 }
 
@@ -1313,7 +1754,11 @@ impl Tokens {
         }
         state::ready().await?;
         let shown = state::shown().unwrap_or_default();
-        let mut tokens: BTreeMap<u32, api::TokenInfo> = shown.tokens.iter().map(|t| (t.id, state::token_info(t))).collect();
+        let mut tokens: BTreeMap<u32, api::TokenInfo> = shown
+            .tokens
+            .iter()
+            .map(|t| (t.id, state::token_info(t)))
+            .collect();
         let mut ids = listed(&shown, &me);
         if only != 0 {
             ids = [only].into_iter().collect();
@@ -1331,7 +1776,14 @@ impl Tokens {
             };
             let balance = shown.balances.iter().find(|b| b.token_id == id);
             let zero = show::from_units(0, info.precision);
-            let waits = show::sum(shown.pending.iter().filter(|p| p.token_id == id && p.debitor == me).map(|p| p.amount.as_str()), info.precision);
+            let waits = show::sum(
+                shown
+                    .pending
+                    .iter()
+                    .filter(|p| p.token_id == id && p.debitor == me)
+                    .map(|p| p.amount.as_str()),
+                info.precision,
+            );
             let own = api::Address::own(me.clone());
             let row = show::account_row(show::AccountFacts {
                 me: &me,
@@ -1385,34 +1837,81 @@ impl Tokens {
     }
 
     /// Between two of the user's own accounts, each given as an address.
-    async fn move_between(&self, token: u32, from: api::Address, to: api::Address, amount: String) -> Result<Receipt> {
+    async fn move_between(
+        &self,
+        token: u32,
+        from: api::Address,
+        to: api::Address,
+        amount: String,
+    ) -> Result<Receipt> {
         let me = signed_in()?;
         let user = me.to_string();
         if from.beneficiary != user || to.beneficiary != user {
-            return Err(Error::new("Both accounts must be yours: to pay somebody, send."));
+            return Err(Error::new(
+                "Both accounts must be yours: to pay somebody, send.",
+            ));
         }
         // What a keeper holds: that keeper's deposit, or withdrawal.
         if to.trustee != user {
             if !from.is_own() || !to.tag.is_empty() {
-                return Err(Error::new("Into a keeper's account you deposit from your balance."));
+                return Err(Error::new(
+                    "Into a keeper's account you deposit from your balance.",
+                ));
             }
-            return self.deposit(token, to.trustee, to.kind, amount, String::new()).await;
+            return self
+                .deposit(token, to.trustee, to.kind, amount, String::new())
+                .await;
         }
         if from.trustee != user {
             if !to.is_own() {
-                return Err(Error::new("What a keeper holds for you comes back into your balance."));
+                return Err(Error::new(
+                    "What a keeper holds for you comes back into your balance.",
+                ));
             }
-            return self.withdraw(token, from.trustee, from.kind, from.tag, amount).await;
+            return self
+                .withdraw(token, from.trustee, from.kind, from.tag, amount)
+                .await;
         }
         if from == to {
             return Err(Error::new("From an account to itself is no movement."));
         }
         let info = known_token(token).await?;
         let units = units_of(&amount, info.precision)?;
-        let (source, target) = (chain_address(&place_of(&from)?)?, chain_address(&place_of(&to)?)?);
-        let action = Service::pack().transfer(token, source, target, Quantity::new(units), Memo::empty(), vec![], 0, 0);
-        let did = done(format!("Moved {} from {} to {}", amt(units, &info), own_place(&from), own_place(&to)), &[]);
-        command(did, format!("{} to {}: {} {}", own_place(&from), own_place(&to), amount.trim(), info.label()), action).await
+        let (source, target) = (
+            chain_address(&place_of(&from)?)?,
+            chain_address(&place_of(&to)?)?,
+        );
+        let action = Service::pack().transfer(
+            token,
+            source,
+            target,
+            Quantity::new(units),
+            Memo::empty(),
+            vec![],
+            0,
+            0,
+        );
+        let did = done(
+            format!(
+                "Moved {} from {} to {}",
+                amt(units, &info),
+                own_place(&from),
+                own_place(&to)
+            ),
+            &[],
+        );
+        command(
+            did,
+            format!(
+                "{} to {}: {} {}",
+                own_place(&from),
+                own_place(&to),
+                amount.trim(),
+                info.label()
+            ),
+            action,
+        )
+        .await
     }
 }
 
@@ -1427,14 +1926,35 @@ async fn issued_list(page: Page) -> Result<Connection<api::TokenInfo>> {
         // number, which is this connection's cursor.
         if let Some((at, size)) = at_node(&page)? {
             let (rows, more) = state::issued_page(size, &at.cursor).await?;
-            let end = At { list: 0, cursor: rows.last().map(|o| o.token_id.to_string()).unwrap_or(at.cursor) }.text();
-            return Ok(node_page(rows.into_iter().map(token), more, end, state::block()));
+            let end = At {
+                list: 0,
+                cursor: rows
+                    .last()
+                    .map(|o| o.token_id.to_string())
+                    .unwrap_or(at.cursor),
+            }
+            .text();
+            return Ok(node_page(
+                rows.into_iter().map(token),
+                more,
+                end,
+                state::block(),
+            ));
         }
         let rows = Table::<Issued>::new().range(page.clone()).await?;
         let last = rows.nodes().last().map(|o| o.token_id.to_string());
         let rows = rows.map(token).at_block(state::block());
         Ok(match last {
-            Some(last) => goes_on(rows, &page, state::issued_more(), At { list: 0, cursor: last }.text()),
+            Some(last) => goes_on(
+                rows,
+                &page,
+                state::issued_more(),
+                At {
+                    list: 0,
+                    cursor: last,
+                }
+                .text(),
+            ),
             None => rows,
         })
     }
@@ -1468,7 +1988,10 @@ impl ApiHandler for Tokens {
         if !card::for_this_caller() {
             return Err(Error::new("a card is for the landing page; another app asks for balances with balances_of_user"));
         }
-        let mut card = Card { title: "Wallet".to_string(), ..Card::default() };
+        let mut card = Card {
+            title: "Wallet".to_string(),
+            ..Card::default()
+        };
         if host::user().is_empty() {
             card.lines.push("Sign in to see what you hold".to_string());
             return Ok(card);
@@ -1477,7 +2000,11 @@ impl ApiHandler for Tokens {
         let rows = Table::<Balance>::new().range(Page::first(2)).await?;
         let tokens = tokens_of(rows.nodes().map(|b| b.token_id)).await?;
         for balance in rows.nodes() {
-            card.lines.push(format!("{} {}", balance.amount, label(&tokens, balance.token_id)));
+            card.lines.push(format!(
+                "{} {}",
+                balance.amount,
+                label(&tokens, balance.token_id)
+            ));
         }
         if card.lines.is_empty() {
             card.lines.push("You hold no tokens yet".to_string());
@@ -1499,7 +2026,10 @@ impl ApiHandler for Tokens {
             let info = tokens
                 .get(&balance.token_id)
                 .cloned()
-                .unwrap_or_else(|| api::TokenInfo { id: balance.token_id, ..api::TokenInfo::default() });
+                .unwrap_or_else(|| api::TokenInfo {
+                    id: balance.token_id,
+                    ..api::TokenInfo::default()
+                });
             state::balance_line(balance, info)
         };
         if let Some((at, size)) = at_node(&page)? {
@@ -1509,13 +2039,33 @@ impl ApiHandler for Tokens {
             // line for every token it mentions; a balance is one whose own
             // row is there (it holds something, or its arrival is set, or
             // it is frozen).
-            let has_row = |l: &&logic::BalanceLine| !show::is_zero(&l.amount) || l.state != tokens_core::State::Ask || l.frozen;
-            return Ok(node_page(wallet.balances.iter().filter(has_row).map(|l| line(&state::balance_of(l), &tokens)), more, end, block));
+            let has_row = |l: &&logic::BalanceLine| {
+                !show::is_zero(&l.amount) || l.state != tokens_core::State::Ask || l.frozen
+            };
+            return Ok(node_page(
+                wallet
+                    .balances
+                    .iter()
+                    .filter(has_row)
+                    .map(|l| line(&state::balance_of(l), &tokens)),
+                more,
+                end,
+                block,
+            ));
         }
         let rows = Table::<Balance>::new().range(page.clone()).await?;
         let tokens = tokens_of(rows.nodes().map(|b| b.token_id)).await?;
         let rows = rows.map(|balance| line(&balance, &tokens)).at_block(block);
-        Ok(goes_on(rows, &page, state::more_of(List::Mine), At { list: 0, cursor: String::new() }.text()))
+        Ok(goes_on(
+            rows,
+            &page,
+            state::more_of(List::Mine),
+            At {
+                list: 0,
+                cursor: String::new(),
+            }
+            .text(),
+        ))
     }
 
     async fn waiting(&self, page: Page) -> Result<Connection<api::PendingTransfer>> {
@@ -1527,12 +2077,31 @@ impl ApiHandler for Tokens {
         if let Some((at, size)) = at_node(&page)? {
             let (wallet, more, end, block) = beyond(&LISTS, at, size).await?;
             let tokens = infos(&wallet);
-            return Ok(node_page(wallet.pending.iter().map(|l| pending_transfer(state::waiting_of(l), &tokens, &user)), more, end, block));
+            return Ok(node_page(
+                wallet
+                    .pending
+                    .iter()
+                    .map(|l| pending_transfer(state::waiting_of(l), &tokens, &user)),
+                more,
+                end,
+                block,
+            ));
         }
         let rows = Table::<Waiting>::new().range(page.clone()).await?;
         let tokens = tokens_of(rows.nodes().map(|w| w.token_id)).await?;
-        let rows = rows.map(|w| pending_transfer(w, &tokens, &user)).at_block(block);
-        Ok(goes_on(rows, &page, LISTS.iter().any(|list| state::more_of(*list)), At { list: 0, cursor: String::new() }.text()))
+        let rows = rows
+            .map(|w| pending_transfer(w, &tokens, &user))
+            .at_block(block);
+        Ok(goes_on(
+            rows,
+            &page,
+            LISTS.iter().any(|list| state::more_of(*list)),
+            At {
+                list: 0,
+                cursor: String::new(),
+            }
+            .text(),
+        ))
     }
 
     async fn held_for_me(&self, page: Page) -> Result<Connection<api::Held>> {
@@ -1542,12 +2111,29 @@ impl ApiHandler for Tokens {
         if let Some((at, size)) = at_node(&page)? {
             let (wallet, more, end, block) = beyond(&LISTS, at, size).await?;
             let tokens = infos(&wallet);
-            return Ok(node_page(wallet.held_for_me.iter().map(|l| held(state::held_of(l), &tokens)), more, end, block));
+            return Ok(node_page(
+                wallet
+                    .held_for_me
+                    .iter()
+                    .map(|l| held(state::held_of(l), &tokens)),
+                more,
+                end,
+                block,
+            ));
         }
         let rows = Table::<HeldRow>::new().range(page.clone()).await?;
         let tokens = tokens_of(rows.nodes().map(|h| h.token_id)).await?;
         let rows = rows.map(|h| held(h, &tokens)).at_block(block);
-        Ok(goes_on(rows, &page, state::more_of(List::Mine), At { list: 0, cursor: String::new() }.text()))
+        Ok(goes_on(
+            rows,
+            &page,
+            state::more_of(List::Mine),
+            At {
+                list: 0,
+                cursor: String::new(),
+            }
+            .text(),
+        ))
     }
 
     async fn token(&self, id: u32) -> Result<Option<api::TokenInfo>> {
@@ -1556,16 +2142,18 @@ impl ApiHandler for Tokens {
 
     async fn token_stats(&self, id: u32) -> Result<Option<api::TokenStats>> {
         let answer = host::query(logic::token_stats_query(id)).await?;
-        Ok(logic::token_stats_from_json(&answer)?.map(|s| api::TokenStats {
-            transfers: s.transfers,
-            volume: s.volume,
-            custody_moves: s.custody_moves,
-            custody_volume: s.custody_volume,
-            holders: s.holders,
-            issued: s.issued,
-            retired: s.retired,
-            day: s.day,
-        }))
+        Ok(
+            logic::token_stats_from_json(&answer)?.map(|s| api::TokenStats {
+                transfers: s.transfers,
+                volume: s.volume,
+                custody_moves: s.custody_moves,
+                custody_volume: s.custody_volume,
+                holders: s.holders,
+                issued: s.issued,
+                retired: s.retired,
+                day: s.day,
+            }),
+        )
     }
 
     async fn find_token(&self, name: String) -> Result<Option<api::TokenInfo>> {
@@ -1579,9 +2167,20 @@ impl ApiHandler for Tokens {
             named => {
                 // (The issuer's name of it; `a.b.NAME` is tried as a's
                 // token b/NAME and then as the account a.b's NAME.)
-                for reading in [Some(named.clone()), logic::other_reading(&named)].into_iter().flatten() {
-                    let logic::TokenName::Issued { issuer, group, name } = reading else { continue };
-                    let answer = host::query(logic::token_by_name_query(&issuer, &group, &name)).await?;
+                for reading in [Some(named.clone()), logic::other_reading(&named)]
+                    .into_iter()
+                    .flatten()
+                {
+                    let logic::TokenName::Issued {
+                        issuer,
+                        group,
+                        name,
+                    } = reading
+                    else {
+                        continue;
+                    };
+                    let answer =
+                        host::query(logic::token_by_name_query(&issuer, &group, &name)).await?;
                     if let Some((id, info)) = logic::token_by_name_from_json(&answer)? {
                         return Ok(Some(state::token_info(&logic::token_details(id, &info))));
                     }
@@ -1627,7 +2226,12 @@ impl ApiHandler for Tokens {
         Ok(history_page_of(token, page, false, None, true).await?.0)
     }
 
-    async fn address_history(&self, token: u32, address: api::Address, page: Page) -> Result<Connection<api::Activity>> {
+    async fn address_history(
+        &self,
+        token: u32,
+        address: api::Address,
+        page: Page,
+    ) -> Result<Connection<api::Activity>> {
         own_view_only()?;
         if token == 0 {
             return Err(Error::new("an address's history is of one token"));
@@ -1637,9 +2241,19 @@ impl ApiHandler for Tokens {
 
     async fn address_at(&self, token: u32, address: api::Address) -> Result<api::AddressState> {
         own_view_only()?;
-        let addr = logic::address(&address.trustee, &address.beneficiary, address.kind, &address.tag)?;
-        let found = logic::address_from_json(&host::query(logic::address_query(token, &addr)).await?)?;
-        Ok(api::AddressState { amount: found.amount, exists: found.exists, frozen: found.frozen })
+        let addr = logic::address(
+            &address.trustee,
+            &address.beneficiary,
+            address.kind,
+            &address.tag,
+        )?;
+        let found =
+            logic::address_from_json(&host::query(logic::address_query(token, &addr)).await?)?;
+        Ok(api::AddressState {
+            amount: found.amount,
+            exists: found.exists,
+            frozen: found.frozen,
+        })
     }
 
     async fn holders(&self, token: u32, first: u32, after: String) -> Result<api::HolderPage> {
@@ -1648,7 +2262,15 @@ impl ApiHandler for Tokens {
         let query = logic::holders_query(&me.to_string(), token, first, &after)?;
         let page = logic::holders_from_json(&host::query(query).await?)?;
         Ok(api::HolderPage {
-            holders: page.holders.into_iter().map(|line| api::HolderRow { account: line.account, amount: line.amount, frozen: line.frozen }).collect(),
+            holders: page
+                .holders
+                .into_iter()
+                .map(|line| api::HolderRow {
+                    account: line.account,
+                    amount: line.amount,
+                    frozen: line.frozen,
+                })
+                .collect(),
             next: page.next,
         })
     }
@@ -1659,7 +2281,13 @@ impl ApiHandler for Tokens {
         Ok(standing_name(logic::holder_from_json(&json)?).to_string())
     }
 
-    async fn activity(&self, token: u32, address: Option<api::Address>, fuel_use: bool, page: Page) -> Result<Connection<api::ActivityRow>> {
+    async fn activity(
+        &self,
+        token: u32,
+        address: Option<api::Address>,
+        fuel_use: bool,
+        page: Page,
+    ) -> Result<Connection<api::ActivityRow>> {
         own_view_only()?;
         let user = host::user();
         // One account's, of one token: the service reads it from its index
@@ -1670,14 +2298,20 @@ impl ApiHandler for Tokens {
         // the rows that touch the account are kept, so that a page may be
         // short or empty with more to follow.
         let indexed = match (&address, token) {
-            (Some(address), 1..) => history_page(token, page.clone(), fuel_use, Some(address)).await.ok(),
+            (Some(address), 1..) => history_page(token, page.clone(), fuel_use, Some(address))
+                .await
+                .ok(),
             _ => None,
         };
         let (rows, tokens, places) = match indexed {
             Some(found) => found,
             None => history_page(token, page, fuel_use, None).await?,
         };
-        let mut out = Connection { edges: Vec::new(), page_info: rows.page_info, block: rows.block };
+        let mut out = Connection {
+            edges: Vec::new(),
+            page_info: rows.page_info,
+            block: rows.block,
+        };
         for edge in rows.edges {
             // One account's: the rows of this page that touch it (the
             // node has no index by address yet), so a page may be short.
@@ -1687,8 +2321,17 @@ impl ApiHandler for Tokens {
                     continue;
                 }
             }
-            let info = tokens.get(&edge.node.token_id).cloned().unwrap_or_else(|| api::TokenInfo { id: edge.node.token_id, ..Default::default() });
-            out.edges.push(psibase_client_plugin::Edge { cursor: edge.cursor, node: show::activity_row(edge.node, &info, &user) });
+            let info = tokens
+                .get(&edge.node.token_id)
+                .cloned()
+                .unwrap_or_else(|| api::TokenInfo {
+                    id: edge.node.token_id,
+                    ..Default::default()
+                });
+            out.edges.push(psibase_client_plugin::Edge {
+                cursor: edge.cursor,
+                node: show::activity_row(edge.node, &info, &user),
+            });
         }
         Ok(out)
     }
@@ -1702,22 +2345,45 @@ impl ApiHandler for Tokens {
         // Answered once there is something to say (as `summary`).
         let _ = state::ready().await;
         let Some(shown) = state::shown() else {
-            return Ok(api::Home { user, liveness: state::liveness(), ..Default::default() });
+            return Ok(api::Home {
+                user,
+                liveness: state::liveness(),
+                ..Default::default()
+            });
         };
         let tokens = listed(&shown, &user);
-        let incoming: Vec<&logic::PendingLine> = shown.pending.iter().filter(|p| p.debitor == user).collect();
+        let incoming: Vec<&logic::PendingLine> =
+            shown.pending.iter().filter(|p| p.debitor == user).collect();
         // The newest transfer that needs a decision.
         let name = incoming.last().map(|newest| {
-            shown.tokens.iter().find(|t| t.id == newest.token_id).map_or_else(|| show::unknown_token(newest.token_id), show::name_of_details)
+            shown
+                .tokens
+                .iter()
+                .find(|t| t.id == newest.token_id)
+                .map_or_else(
+                    || show::unknown_token(newest.token_id),
+                    show::name_of_details,
+                )
         });
-        let newest = incoming.last().zip(name.as_ref()).map(|(newest, name)| show::Newest {
-            creditor: &newest.creditor,
-            amount: &newest.amount,
-            token: newest.token_id,
-            token_name: name,
-            memo: &newest.memo,
-        });
-        Ok(show::home(&user, tokens.len(), shown.more_balances, incoming.len(), shown.more_pending, newest, state::liveness()))
+        let newest = incoming
+            .last()
+            .zip(name.as_ref())
+            .map(|(newest, name)| show::Newest {
+                creditor: &newest.creditor,
+                amount: &newest.amount,
+                token: newest.token_id,
+                token_name: name,
+                memo: &newest.memo,
+            });
+        Ok(show::home(
+            &user,
+            tokens.len(),
+            shown.more_balances,
+            incoming.len(),
+            shown.more_pending,
+            newest,
+            state::liveness(),
+        ))
     }
 
     async fn accounts(&self, token: u32, page: Page) -> Result<Connection<api::AccountRow>> {
@@ -1726,7 +2392,12 @@ impl ApiHandler for Tokens {
         Ok(page_of(&rows, &page, |_, row| row.clone())?.at_block(state::block()))
     }
 
-    async fn groups(&self, token: u32, fuel: Option<api::FuelSaid>, rows: u32) -> Result<api::Groups> {
+    async fn groups(
+        &self,
+        token: u32,
+        fuel: Option<api::FuelSaid>,
+        rows: u32,
+    ) -> Result<api::Groups> {
         own_view_only()?;
         signed_in()?;
         let (user, me) = (host::user(), state::me()?);
@@ -1740,7 +2411,13 @@ impl ApiHandler for Tokens {
         let (mut after_mine, mut after_held) = (Some(String::new()), Some(String::new()));
         let (mut lines, mut block, mut read) = (Vec::new(), 0, 0);
         while (after_mine.is_some() || after_held.is_some()) && read < want {
-            let query = logic::addresses_query(&user, token, GROUP_PAGE, after_mine.as_deref(), after_held.as_deref())?;
+            let query = logic::addresses_query(
+                &user,
+                token,
+                GROUP_PAGE,
+                after_mine.as_deref(),
+                after_held.as_deref(),
+            )?;
             let (view, at) = logic::address_view_from_json(&host::query(query).await?, me)?;
             let memos = state::sent_memos(&user, &logic::waiting_in(&view)).await;
             let page = logic::address_page(&view, at, info.precision, &memos);
@@ -1753,11 +2430,22 @@ impl ApiHandler for Tokens {
         }
         let mut group_lines = Vec::with_capacity(lines.len());
         for line in lines {
-            let address = api::Address { trustee: line.trustee, beneficiary: line.beneficiary, kind: line.kind, tag: line.tag, name: String::new() };
+            let address = api::Address {
+                trustee: line.trustee,
+                beneficiary: line.beneficiary,
+                kind: line.kind,
+                tag: line.tag,
+                name: String::new(),
+            };
             // A sub-account an older wallet made: the name this device was told.
-            let own_sub = address.trustee == user && address.beneficiary == user && !address.tag.is_empty();
+            let own_sub =
+                address.trustee == user && address.beneficiary == user && !address.tag.is_empty();
             let told_name = match own_sub && api::name_of_tag(&address.tag).is_none() {
-                true => Table::<SubName>::new().get(&address.tag).await?.map(|named| named.name).unwrap_or_default(),
+                true => Table::<SubName>::new()
+                    .get(&address.tag)
+                    .await?
+                    .map(|named| named.name)
+                    .unwrap_or_default(),
                 false => String::new(),
             };
             group_lines.push(show::GroupLine {
@@ -1793,7 +2481,9 @@ impl ApiHandler for Tokens {
             true => {
                 let at = logic::address(&user, &user, kind::NONE, "")?;
                 Some(match host::query(logic::address_query(token, &at)).await {
-                    Ok(answer) => logic::address_from_json(&answer).map(|found| found.amount).map_err(|e| e.to_string()),
+                    Ok(answer) => logic::address_from_json(&answer)
+                        .map(|found| found.amount)
+                        .map_err(|e| e.to_string()),
                     Err(error) => Err(error.text().to_string()),
                 })
             }
@@ -1814,7 +2504,11 @@ impl ApiHandler for Tokens {
         Ok(groups)
     }
 
-    async fn figures(&self, fuel: Option<api::FuelSaid>, page: Page) -> Result<Connection<api::TokenFigures>> {
+    async fn figures(
+        &self,
+        fuel: Option<api::FuelSaid>,
+        page: Page,
+    ) -> Result<Connection<api::TokenFigures>> {
         own_view_only()?;
         let me = host::user();
         // (Keyed by the token's number, in its order.)
@@ -1824,7 +2518,11 @@ impl ApiHandler for Tokens {
         }
         state::ready().await?;
         let shown = state::shown().unwrap_or_default();
-        let mut tokens: BTreeMap<u32, api::TokenInfo> = shown.tokens.iter().map(|t| (t.id, state::token_info(t))).collect();
+        let mut tokens: BTreeMap<u32, api::TokenInfo> = shown
+            .tokens
+            .iter()
+            .map(|t| (t.id, state::token_info(t)))
+            .collect();
         let by_token = state::rows_by_token();
         for id in listed(&shown, &me) {
             let info = match tokens.get(&id) {
@@ -1838,27 +2536,55 @@ impl ApiHandler for Tokens {
                 },
             };
             let held: &[(api::Address, String)] = by_token.get(&id).map_or(&[], Vec::as_slice);
-            let accepted = shown.balances.iter().any(|b| b.token_id == id && b.accepted);
-            rows.insert(id.to_be_bytes().to_vec(), show::token_figures(&me, &info, held.iter().map(|(address, amount)| (address, amount.as_str())), accepted, fuel.as_ref()));
+            let accepted = shown
+                .balances
+                .iter()
+                .any(|b| b.token_id == id && b.accepted);
+            rows.insert(
+                id.to_be_bytes().to_vec(),
+                show::token_figures(
+                    &me,
+                    &info,
+                    held.iter()
+                        .map(|(address, amount)| (address, amount.as_str())),
+                    accepted,
+                    fuel.as_ref(),
+                ),
+            );
         }
         Ok(page_of(&rows, &page, |_, row| row.clone())?.at_block(state::block()))
     }
 
-    async fn waiting_rows(&self, page: Page, from_now_on: bool) -> Result<Connection<api::WaitingRow>> {
+    async fn waiting_rows(
+        &self,
+        page: Page,
+        from_now_on: bool,
+    ) -> Result<Connection<api::WaitingRow>> {
         own_view_only()?;
         let rows = self.waiting(page).await?;
         let shown = state::shown().unwrap_or_default();
         let tokens = tokens_of(rows.nodes().map(|t| t.token_id)).await?;
         Ok(rows.map(|transfer| {
-            let name = tokens.get(&transfer.token_id).map_or_else(|| show::unknown_token(transfer.token_id), show::name_of);
+            let name = tokens
+                .get(&transfer.token_id)
+                .map_or_else(|| show::unknown_token(transfer.token_id), show::name_of);
             // Accepting a token for the first time is agreeing to its
             // terms. The ledger keeps no record of a first time: said for
             // a token the user holds none of and has said nothing about.
-            let first = match shown.balances.iter().find(|b| b.token_id == transfer.token_id) {
-                Some(balance) => balance.state == tokens_core::State::Ask && show::is_zero(&balance.amount),
+            let first = match shown
+                .balances
+                .iter()
+                .find(|b| b.token_id == transfer.token_id)
+            {
+                Some(balance) => {
+                    balance.state == tokens_core::State::Ask && show::is_zero(&balance.amount)
+                }
                 None => true,
             };
-            api::WaitingRow { shown: show::waiting_shown(&transfer, &name, first, from_now_on), transfer }
+            api::WaitingRow {
+                shown: show::waiting_shown(&transfer, &name, first, from_now_on),
+                transfer,
+            }
         }))
     }
 
@@ -1873,7 +2599,9 @@ impl ApiHandler for Tokens {
         own_view_only()?;
         // A price is confirmed by whoever saw it: never bought unseen.
         if draft.kind == kind::BUY_SYMBOL && draft.second.trim().is_empty() {
-            return Err(Error::new("Say the most you will pay: the form shows the price to confirm."));
+            return Err(Error::new(
+                "Say the most you will pay: the form shows the price to confirm.",
+            ));
         }
         let form = self.form(draft).await?;
         if let Some(why) = ticket::refusal(&form) {
@@ -1883,10 +2611,13 @@ impl ApiHandler for Tokens {
         // with the token's places.
         let d = form.draft;
         let account = d.account.trim().to_string();
-        let keeper_type = || ticket::keeper_type(&d.type_text).ok_or_else(|| Error::new(ticket::NOT_A_TYPE));
+        let keeper_type =
+            || ticket::keeper_type(&d.type_text).ok_or_else(|| Error::new(ticket::NOT_A_TYPE));
         let token_name = match d.token {
             0 => String::new(),
-            id => token(id).await?.map_or_else(|| show::unknown_token(id), |t| show::name_of(&t)),
+            id => token(id)
+                .await?
+                .map_or_else(|| show::unknown_token(id), |t| show::name_of(&t)),
         };
         match d.kind.as_str() {
             kind::SEND => self.send(d.token, account, d.amount, d.memo, d.require_ack).await,
@@ -1988,7 +2719,10 @@ impl ApiHandler for Tokens {
     }
 
     async fn link(&self, route: String, query: String, root: String) -> Result<api::Linked> {
-        Ok(show::asked_as(show::link(&route, &query, &root), &host::user()))
+        Ok(show::asked_as(
+            show::link(&route, &query, &root),
+            &host::user(),
+        ))
     }
 
     async fn link_to(&self, draft: api::Draft) -> Result<String> {
@@ -2013,12 +2747,20 @@ impl ApiHandler for Tokens {
             let info = tokens
                 .get(&row.token_id)
                 .cloned()
-                .unwrap_or_else(|| api::TokenInfo { id: row.token_id, ..api::TokenInfo::default() });
+                .unwrap_or_else(|| api::TokenInfo {
+                    id: row.token_id,
+                    ..api::TokenInfo::default()
+                });
             match psio::from_pssz::<Permission>(&row.permission) {
                 Ok(permission) => standing_permission(&permission, &info, now),
                 // One that cannot be read allows nothing; it is listed so
                 // that it can be taken back.
-                Err(_) => api::StandingPermission { app: row.app, token_id: row.token_id, token: info.label(), ..Default::default() },
+                Err(_) => api::StandingPermission {
+                    app: row.app,
+                    token_id: row.token_id,
+                    token: info.label(),
+                    ..Default::default()
+                },
             }
         }))
     }
@@ -2028,23 +2770,41 @@ impl ApiHandler for Tokens {
         // Profiles owns this; its plugin decides whether the wallet may
         // read it (and asks the user, once). The failure, if it says no,
         // is the view's to take: it keeps its kind.
-        let profile = profiles_client_api::api::Proxy(Remote::new(profiles_client_api::SERVICE)).profile(account).await?;
-        Ok(profile.map(|p| api::Person { account: p.account, display_name: p.display_name, avatar: p.avatar }))
+        let profile = profiles_client_api::api::Proxy(Remote::new(profiles_client_api::SERVICE))
+            .profile(account)
+            .await?;
+        Ok(profile.map(|p| api::Person {
+            account: p.account,
+            display_name: p.display_name,
+            avatar: p.avatar,
+        }))
     }
 
     async fn symbols(&self, page: Page) -> Result<Connection<api::HeldSymbol>> {
         own_view_only()?;
-        Ok(symbol().free_symbols(page).await?.map(|held| api::HeldSymbol { symbol: held.symbol, offered: held.offered }))
+        Ok(symbol()
+            .free_symbols(page)
+            .await?
+            .map(|held| api::HeldSymbol {
+                symbol: held.symbol,
+                offered: held.offered,
+            }))
     }
 
     async fn symbol_price(&self, name: String) -> Result<api::Price> {
         let quote = symbol().quote(name).await?;
-        let units: u64 = quote.price.parse().map_err(|_| Error::new("the symbol service gave a price that is not a number"))?;
+        let units: u64 = quote
+            .price
+            .parse()
+            .map_err(|_| Error::new("the symbol service gave a price that is not a number"))?;
         let (token, price) = if quote.token_id == 0 {
             (String::new(), String::new())
         } else {
             let info = known_token(quote.token_id).await?;
-            (info.label(), tokens_core::decimal::format(units, info.precision))
+            (
+                info.label(),
+                tokens_core::decimal::format(units, info.precision),
+            )
         };
         Ok(api::Price {
             symbol: quote.symbol,
@@ -2057,12 +2817,22 @@ impl ApiHandler for Tokens {
     }
 
     async fn requests(&self, page: Page) -> Result<Connection<api::Request>> {
-        Ok(Table::<RequestRow>::new().range(page).await?.map(|row| row.request))
+        Ok(Table::<RequestRow>::new()
+            .range(page)
+            .await?
+            .map(|row| row.request))
     }
 
     // ---- commands ----
 
-    async fn send(&self, token: u32, to: String, amount: String, memo_text: String, require_ack: bool) -> Result<Receipt> {
+    async fn send(
+        &self,
+        token: u32,
+        to: String,
+        amount: String,
+        memo_text: String,
+        require_ack: bool,
+    ) -> Result<Receipt> {
         own_view_only()?;
         let me = signed_in()?;
         let (to, memo) = (logic::account(&to)?, memo(&memo_text)?);
@@ -2075,54 +2845,161 @@ impl ApiHandler for Tokens {
             Quantity::new(units),
             memo,
             vec![],
-            if require_ack { tokens_core::flag::WAIT } else { 0 },
+            if require_ack {
+                tokens_core::flag::WAIT
+            } else {
+                0
+            },
             0,
         );
-        let did = done(format!("Sent {} to @{to}", amt(units, &info)), &[&to.to_string()]).of_a_send();
-        command(did, format!("send {} {} to {to}", amount.trim(), info.label()), action).await
+        let did = done(
+            format!("Sent {} to @{to}", amt(units, &info)),
+            &[&to.to_string()],
+        )
+        .of_a_send();
+        command(
+            did,
+            format!("send {} {} to {to}", amount.trim(), info.label()),
+            action,
+        )
+        .await
     }
 
     // Accepting is the receiver moving the waiting transfer into its own
     // balance; declining is the receiver sending it back; cancelling is
     // the sender taking it back. Each moves all of it.
-    async fn accept(&self, token: u32, creditor: String, tag: String, memo_text: String) -> Result<Receipt> {
+    async fn accept(
+        &self,
+        token: u32,
+        creditor: String,
+        tag: String,
+        memo_text: String,
+    ) -> Result<Receipt> {
         let me = signed_in()?;
-        settle("accept", token, &creditor, &me.to_string(), &tag, me, &memo_text).await
+        settle(
+            "accept",
+            token,
+            &creditor,
+            &me.to_string(),
+            &tag,
+            me,
+            &memo_text,
+        )
+        .await
     }
 
-    async fn decline(&self, token: u32, creditor: String, tag: String, memo_text: String) -> Result<Receipt> {
+    async fn decline(
+        &self,
+        token: u32,
+        creditor: String,
+        tag: String,
+        memo_text: String,
+    ) -> Result<Receipt> {
         let me = signed_in()?;
         let back = logic::account(&creditor)?;
-        settle("decline", token, &creditor, &me.to_string(), &tag, back, &memo_text).await
+        settle(
+            "decline",
+            token,
+            &creditor,
+            &me.to_string(),
+            &tag,
+            back,
+            &memo_text,
+        )
+        .await
     }
 
-    async fn cancel(&self, token: u32, debitor: String, tag: String, memo_text: String) -> Result<Receipt> {
+    async fn cancel(
+        &self,
+        token: u32,
+        debitor: String,
+        tag: String,
+        memo_text: String,
+    ) -> Result<Receipt> {
         let me = signed_in()?;
-        settle("take back", token, &me.to_string(), &debitor, &tag, me, &memo_text).await
+        settle(
+            "take back",
+            token,
+            &me.to_string(),
+            &debitor,
+            &tag,
+            me,
+            &memo_text,
+        )
+        .await
     }
 
-    async fn withdraw(&self, token: u32, custodian: String, kind: u8, tag: String, amount: String) -> Result<Receipt> {
+    async fn withdraw(
+        &self,
+        token: u32,
+        custodian: String,
+        kind: u8,
+        tag: String,
+        amount: String,
+    ) -> Result<Receipt> {
         own_view_only()?;
         let me = signed_in()?;
         // The escrow as the wallet listed it: its tag is part of which
         // escrow it is, and empty names the one without.
-        let tag = logic::tag_value(&tag).map(logic::tag_text).ok_or_else(|| Error::new("not an escrow's tag"))?;
+        let tag = logic::tag_value(&tag)
+            .map(logic::tag_text)
+            .ok_or_else(|| Error::new("not an escrow's tag"))?;
         let info = known_token(token).await?;
         let units = units_of(&amount, info.precision)?;
-        let from = Address { trustee: logic::account(&custodian)?, beneficiary: me, kind, tag };
-        let action =
-            Service::pack().transfer(token, from, Address::own(me), Quantity::new(units), Memo::empty(), vec![], 0, 0);
-        let did = done(format!("It is in your balance, {} from @{custodian}", amt(units, &info)), &[&custodian]);
-        command(did, format!("withdraw {} {} from {custodian}", amount.trim(), info.label()), action).await
+        let from = Address {
+            trustee: logic::account(&custodian)?,
+            beneficiary: me,
+            kind,
+            tag,
+        };
+        let action = Service::pack().transfer(
+            token,
+            from,
+            Address::own(me),
+            Quantity::new(units),
+            Memo::empty(),
+            vec![],
+            0,
+            0,
+        );
+        let did = done(
+            format!(
+                "It is in your balance, {} from @{custodian}",
+                amt(units, &info)
+            ),
+            &[&custodian],
+        );
+        command(
+            did,
+            format!(
+                "withdraw {} {} from {custodian}",
+                amount.trim(),
+                info.label()
+            ),
+            action,
+        )
+        .await
     }
 
-    async fn deposit(&self, token: u32, custodian: String, kind: u8, amount: String, memo_text: String) -> Result<Receipt> {
+    async fn deposit(
+        &self,
+        token: u32,
+        custodian: String,
+        kind: u8,
+        amount: String,
+        memo_text: String,
+    ) -> Result<Receipt> {
         own_view_only()?;
         let me = signed_in()?;
         let memo = memo(&memo_text)?;
         let info = known_token(token).await?;
         let units = units_of(&amount, info.precision)?;
-        let to = Address { trustee: logic::account(&custodian)?, beneficiary: me, kind, tag: String::new() };
+        let to = Address {
+            trustee: logic::account(&custodian)?,
+            beneficiary: me,
+            kind,
+            tag: String::new(),
+        };
         // THE DEPOSIT STATES THE TERMS IT EXPECTS: the escrow's terms as
         // read now (the row's, else the custodian's offer), which are
         // what the view shows before a deposit. The service refuses the
@@ -2133,12 +3010,36 @@ impl ApiHandler for Tokens {
         if me.to_string() != custodian {
             let query = logic::custody_query(&host::user(), token, &custodian, kind)?;
             if let Ok(answer) = host::query(query).await {
-                terms = logic::custody_from_json(&answer).ok().and_then(|found| found.terms).unwrap_or(0);
+                terms = logic::custody_from_json(&answer)
+                    .ok()
+                    .and_then(|found| found.terms)
+                    .unwrap_or(0);
             }
         }
-        let action = Service::pack().transfer(token, Address::own(me), to, Quantity::new(units), memo, vec![], 0, terms);
-        let did = done(format!("Deposited {} with @{custodian}", amt(units, &info)), &[&custodian]);
-        command(did, format!("deposit {} {} with {custodian}", amount.trim(), info.label()), action).await
+        let action = Service::pack().transfer(
+            token,
+            Address::own(me),
+            to,
+            Quantity::new(units),
+            memo,
+            vec![],
+            0,
+            terms,
+        );
+        let did = done(
+            format!("Deposited {} with @{custodian}", amt(units, &info)),
+            &[&custodian],
+        );
+        command(
+            did,
+            format!(
+                "deposit {} {} with {custodian}",
+                amount.trim(),
+                info.label()
+            ),
+            action,
+        )
+        .await
     }
 
     // ---- sub-accounts ----
@@ -2154,23 +3055,55 @@ impl ApiHandler for Tokens {
         // the node, as `held_for_me`), with the others left out: a page
         // may be shorter than asked, or empty, with more to follow, and
         // says so truthfully. Nothing is scanned.
-        let (edges, page_info, block, tokens): (Vec<(String, HeldRow)>, _, u32, BTreeMap<u32, api::TokenInfo>) = match at_node(&page)? {
+        let (edges, page_info, block, tokens): (
+            Vec<(String, HeldRow)>,
+            _,
+            u32,
+            BTreeMap<u32, api::TokenInfo>,
+        ) = match at_node(&page)? {
             Some((at, size)) => {
                 let (wallet, more, end, block) = beyond(&[List::Mine], at, size).await?;
                 let tokens = infos(&wallet);
-                let rows: Vec<(String, HeldRow)> = wallet.held_for_me.iter().map(|l| (end.clone(), state::held_of(l))).collect();
-                let info = psibase_client_plugin::page::PageInfo { has_next_page: more, has_previous_page: true, start_cursor: end.clone(), end_cursor: end };
+                let rows: Vec<(String, HeldRow)> = wallet
+                    .held_for_me
+                    .iter()
+                    .map(|l| (end.clone(), state::held_of(l)))
+                    .collect();
+                let info = psibase_client_plugin::page::PageInfo {
+                    has_next_page: more,
+                    has_previous_page: true,
+                    start_cursor: end.clone(),
+                    end_cursor: end,
+                };
                 (rows, info, block, tokens)
             }
             None => {
                 let rows = Table::<HeldRow>::new().range(page.clone()).await?;
                 let tokens = tokens_of(rows.nodes().map(|h| h.token_id)).await?;
-                let rows = goes_on(rows, &page, state::more_of(List::Mine), At { list: 0, cursor: String::new() }.text());
+                let rows = goes_on(
+                    rows,
+                    &page,
+                    state::more_of(List::Mine),
+                    At {
+                        list: 0,
+                        cursor: String::new(),
+                    }
+                    .text(),
+                );
                 let info = rows.page_info.clone();
-                (rows.edges.into_iter().map(|e| (e.cursor, e.node)).collect(), info, state::block(), tokens)
+                (
+                    rows.edges.into_iter().map(|e| (e.cursor, e.node)).collect(),
+                    info,
+                    state::block(),
+                    tokens,
+                )
             }
         };
-        let mut out = Connection { edges: Vec::new(), page_info, block };
+        let mut out = Connection {
+            edges: Vec::new(),
+            page_info,
+            block,
+        };
         for (cursor, h) in edges {
             if !is_sub(&h, &me) {
                 continue;
@@ -2197,7 +3130,9 @@ impl ApiHandler for Tokens {
         let (user, me) = (host::user(), state::me()?);
         let (size, forward) = page.size()?;
         if !forward || page.before.is_some() {
-            return Err(Error::new("a token's sub-accounts are read forward: `first` and `after`"));
+            return Err(Error::new(
+                "a token's sub-accounts are read forward: `first` and `after`",
+            ));
         }
         // The service's list of what is held for the user, within one
         // token and one trustee (the user): its rows are the user's own
@@ -2205,7 +3140,11 @@ impl ApiHandler for Tokens {
         let after = page.after.clone().unwrap_or_default();
         let query = logic::mine_within_query(&user, token, &user, size.max(1) as u32, &after)?;
         let (answer, stamp) = match host::read(query.clone()).await {
-            Ok(read) => (String::from_utf8(read.body).map_err(|_| Error::new("the wallet's answer is not text"))?, read.block),
+            Ok(read) => (
+                String::from_utf8(read.body)
+                    .map_err(|_| Error::new("the wallet's answer is not text"))?,
+                read.block,
+            ),
             Err(_) => (host::query(query).await?, None),
         };
         let (view, written) = logic::list_page_from_json(&answer, me)?;
@@ -2232,10 +3171,21 @@ impl ApiHandler for Tokens {
                 keep_when_empty: h.kind == api::sub_account::KEPT,
             });
         }
-        Ok(node_page(edges.into_iter(), end.is_some(), end.unwrap_or_default(), block))
+        Ok(node_page(
+            edges.into_iter(),
+            end.is_some(),
+            end.unwrap_or_default(),
+            block,
+        ))
     }
 
-    async fn create_sub_account(&self, token: u32, name: String, amount: String, keep_when_empty: bool) -> Result<Receipt> {
+    async fn create_sub_account(
+        &self,
+        token: u32,
+        name: String,
+        amount: String,
+        keep_when_empty: bool,
+    ) -> Result<Receipt> {
         own_view_only()?;
         let me = signed_in()?;
         let (name, tag) = sub_tag(&name)?;
@@ -2250,16 +3200,45 @@ impl ApiHandler for Tokens {
         // empty; set again each time: it is the same offer), then the
         // first deposit, which opens it with those terms.
         let offer = Service::pack().setOffer(token, kind, Some(terms));
-        let to = Address { trustee: me, beneficiary: me, kind, tag: tag.clone() };
-        let transfer = Service::pack().transfer(token, Address::own(me), to, Quantity::new(units), Memo::empty(), vec![], 0, 0);
-        let request = state::request_asked(format!("sub-account {name}: {} {}", amount.trim(), info.label())).await?;
+        let to = Address {
+            trustee: me,
+            beneficiary: me,
+            kind,
+            tag: tag.clone(),
+        };
+        let transfer = Service::pack().transfer(
+            token,
+            Address::own(me),
+            to,
+            Quantity::new(units),
+            Memo::empty(),
+            vec![],
+            0,
+            0,
+        );
+        let request = state::request_asked(format!(
+            "sub-account {name}: {} {}",
+            amount.trim(),
+            info.label()
+        ))
+        .await?;
         let mut transaction = host::transaction();
         transaction.add(offer.method.to_string(), offer.rawData.to_vec());
         transaction.add(transfer.method.to_string(), transfer.rawData.to_vec());
         let outcome = transaction.submit().await;
-        let did = Said::plain(format!("The sub-account {name} holds {}{}", amt(units, &info), if keep_when_empty { " (kept when empty)" } else { "" }));
+        let did = Said::plain(format!(
+            "The sub-account {name} holds {}{}",
+            amt(units, &info),
+            if keep_when_empty {
+                " (kept when empty)"
+            } else {
+                ""
+            }
+        ));
         let receipt = finished(request, outcome, Some(did)).await?;
-        Table::<SubName>::new().put(&SubName { tag, name, kind }).await?;
+        Table::<SubName>::new()
+            .put(&SubName { tag, name, kind })
+            .await?;
         Ok(receipt)
     }
 
@@ -2269,9 +3248,23 @@ impl ApiHandler for Tokens {
         let info = known_token(token).await?;
         let units = units_of(&amount, info.precision)?;
         let (name, to) = sub_address(me, token, &name).await?;
-        let action = Service::pack().transfer(token, Address::own(me), to, Quantity::new(units), Memo::empty(), vec![], 0, 0);
+        let action = Service::pack().transfer(
+            token,
+            Address::own(me),
+            to,
+            Quantity::new(units),
+            Memo::empty(),
+            vec![],
+            0,
+            0,
+        );
         let did = done(format!("Put {} into {name}", amt(units, &info)), &[]);
-        command(did, format!("into {name}: {} {}", amount.trim(), info.label()), action).await
+        command(
+            did,
+            format!("into {name}: {} {}", amount.trim(), info.label()),
+            action,
+        )
+        .await
     }
 
     async fn sub_withdraw(&self, token: u32, name: String, amount: String) -> Result<Receipt> {
@@ -2280,12 +3273,32 @@ impl ApiHandler for Tokens {
         let info = known_token(token).await?;
         let units = units_of(&amount, info.precision)?;
         let (name, from) = sub_address(me, token, &name).await?;
-        let action = Service::pack().transfer(token, from, Address::own(me), Quantity::new(units), Memo::empty(), vec![], 0, 0);
+        let action = Service::pack().transfer(
+            token,
+            from,
+            Address::own(me),
+            Quantity::new(units),
+            Memo::empty(),
+            vec![],
+            0,
+            0,
+        );
         let did = done(format!("Took {} out of {name}", amt(units, &info)), &[]);
-        command(did, format!("out of {name}: {} {}", amount.trim(), info.label()), action).await
+        command(
+            did,
+            format!("out of {name}: {} {}", amount.trim(), info.label()),
+            action,
+        )
+        .await
     }
 
-    async fn sub_move(&self, token: u32, from: String, to: String, amount: String) -> Result<Receipt> {
+    async fn sub_move(
+        &self,
+        token: u32,
+        from: String,
+        to: String,
+        amount: String,
+    ) -> Result<Receipt> {
         own_view_only()?;
         let me = signed_in()?;
         let info = known_token(token).await?;
@@ -2295,9 +3308,30 @@ impl ApiHandler for Tokens {
         if from == to {
             return Err(Error::new("from a sub-account to itself is no movement"));
         }
-        let action = Service::pack().transfer(token, from, to, Quantity::new(units), Memo::empty(), vec![], 0, 0);
-        let did = done(format!("Moved {} from {from_name} to {to_name}", amt(units, &info)), &[]);
-        command(did, format!("{from_name} to {to_name}: {} {}", amount.trim(), info.label()), action).await
+        let action = Service::pack().transfer(
+            token,
+            from,
+            to,
+            Quantity::new(units),
+            Memo::empty(),
+            vec![],
+            0,
+            0,
+        );
+        let did = done(
+            format!("Moved {} from {from_name} to {to_name}", amt(units, &info)),
+            &[],
+        );
+        command(
+            did,
+            format!(
+                "{from_name} to {to_name}: {} {}",
+                amount.trim(),
+                info.label()
+            ),
+            action,
+        )
+        .await
     }
 
     async fn name_sub_account(&self, token: u32, name: String) -> Result<bool> {
@@ -2311,8 +3345,16 @@ impl ApiHandler for Tokens {
             return Ok(true);
         }
         let old = legacy_sub_tag(&name);
-        let Some(kind) = sub_kind(me, token, &old).await? else { return Ok(false) };
-        Table::<SubName>::new().put(&SubName { tag: old, name, kind }).await?;
+        let Some(kind) = sub_kind(me, token, &old).await? else {
+            return Ok(false);
+        };
+        Table::<SubName>::new()
+            .put(&SubName {
+                tag: old,
+                name,
+                kind,
+            })
+            .await?;
         Ok(true)
     }
 
@@ -2320,15 +3362,35 @@ impl ApiHandler for Tokens {
         own_view_only()?;
         signed_in()?;
         if kind < tokens_core::kind::FIRST_FREE {
-            return Err(Error::new("a type of your own is 16 or more: the types below are the service's"));
+            return Err(Error::new(
+                "a type of your own is 16 or more: the types below are the service's",
+            ));
         }
         let info = known_token(token).await?;
         let action = Service::pack().setOffer(token, kind, terms);
-        let did = done(format!("What you offer for type {kind} of {} is set", show::name_of(&info)), &[]);
-        command(did, format!("offer for type {kind} of {}", info.label()), action).await
+        let did = done(
+            format!(
+                "What you offer for type {kind} of {} is set",
+                show::name_of(&info)
+            ),
+            &[],
+        );
+        command(
+            did,
+            format!("offer for type {kind} of {}", info.label()),
+            action,
+        )
+        .await
     }
 
-    async fn transfer(&self, token: u32, from: api::Address, to: api::Address, amount: String, memo_text: String) -> Result<Receipt> {
+    async fn transfer(
+        &self,
+        token: u32,
+        from: api::Address,
+        to: api::Address,
+        amount: String,
+        memo_text: String,
+    ) -> Result<Receipt> {
         own_view_only()?;
         signed_in()?;
         let memo = memo(&memo_text)?;
@@ -2338,15 +3400,48 @@ impl ApiHandler for Tokens {
         );
         let info = known_token(token).await?;
         let units = units_of(&amount, info.precision)?;
-        let action = Service::pack().transfer(token, Address::of(&source), Address::of(&target), Quantity::new(units), memo, vec![], 0, 0);
-        let did = done(format!("Moved {} from {} to {}", amt(units, &info), from.words(), to.words()), &[]);
-        command(did, format!("{} to {}: {} {}", from.words(), to.words(), amount.trim(), info.label()), action).await
+        let action = Service::pack().transfer(
+            token,
+            Address::of(&source),
+            Address::of(&target),
+            Quantity::new(units),
+            memo,
+            vec![],
+            0,
+            0,
+        );
+        let did = done(
+            format!(
+                "Moved {} from {} to {}",
+                amt(units, &info),
+                from.words(),
+                to.words()
+            ),
+            &[],
+        );
+        command(
+            did,
+            format!(
+                "{} to {}: {} {}",
+                from.words(),
+                to.words(),
+                amount.trim(),
+                info.label()
+            ),
+            action,
+        )
+        .await
     }
 
     async fn set_order(&self, token: u32, address: api::Address, on: bool) -> Result<Receipt> {
         own_view_only()?;
         signed_in()?;
-        let at = logic::address(&address.trustee, &address.beneficiary, address.kind, &address.tag)?;
+        let at = logic::address(
+            &address.trustee,
+            &address.beneficiary,
+            address.kind,
+            &address.tag,
+        )?;
         let info = known_token(token).await?;
         let action = Service::pack().setOrder(token, Address::of(&at), on, None);
         let did = done(
@@ -2356,10 +3451,28 @@ impl ApiHandler for Tokens {
             },
             &[],
         );
-        command(did, format!("{} a standing order: {} of {}", if on { "place" } else { "withdraw" }, address.words(), info.label()), action).await
+        command(
+            did,
+            format!(
+                "{} a standing order: {} of {}",
+                if on { "place" } else { "withdraw" },
+                address.words(),
+                info.label()
+            ),
+            action,
+        )
+        .await
     }
 
-    async fn set_up_escrow(&self, token: u32, beneficiary: String, kind: u8, tag: String, terms: api::EscrowTerms, order: bool) -> Result<Receipt> {
+    async fn set_up_escrow(
+        &self,
+        token: u32,
+        beneficiary: String,
+        kind: u8,
+        tag: String,
+        terms: api::EscrowTerms,
+        order: bool,
+    ) -> Result<Receipt> {
         own_view_only()?;
         let me = signed_in()?.to_string();
         let terms = logic::TermsData {
@@ -2374,7 +3487,11 @@ impl ApiHandler for Tokens {
         // One transaction: the trustee's own act opens the row, with its
         // standing order; where no order is wanted it is withdrawn again.
         let open = Service::pack().setOrder(token, Address::of(&addr), true, Some(bits));
-        let request = state::request_asked(format!("set up an escrow for {beneficiary}: kind {kind} of {}", info.label())).await?;
+        let request = state::request_asked(format!(
+            "set up an escrow for {beneficiary}: kind {kind} of {}",
+            info.label()
+        ))
+        .await?;
         let mut transaction = host::transaction();
         transaction.add(open.method.to_string(), open.rawData.to_vec());
         if !order {
@@ -2382,7 +3499,17 @@ impl ApiHandler for Tokens {
             transaction.add(withdraw.method.to_string(), withdraw.rawData.to_vec());
         }
         let outcome = transaction.submit().await;
-        let did = done(format!("The escrow for @{beneficiary} is set up{}", if order { ", with your standing order" } else { "" }), &[&beneficiary]);
+        let did = done(
+            format!(
+                "The escrow for @{beneficiary} is set up{}",
+                if order {
+                    ", with your standing order"
+                } else {
+                    ""
+                }
+            ),
+            &[&beneficiary],
+        );
         finished(request, outcome, Some(did)).await
     }
 
@@ -2396,7 +3523,11 @@ impl ApiHandler for Tokens {
         // Read with the block the answer is of (the reply's own stamp): the
         // session's floor holds for it, so it has the user's last deposit.
         let (answer, stamp) = match host::read(query.clone()).await {
-            Ok(read) => (String::from_utf8(read.body).map_err(|_| Error::new("the wallet's answer is not text"))?, read.block),
+            Ok(read) => (
+                String::from_utf8(read.body)
+                    .map_err(|_| Error::new("the wallet's answer is not text"))?,
+                read.block,
+            ),
             Err(_) => (host::query(query).await?, None),
         };
         let found = logic::custody_from_json(&answer)?;
@@ -2419,7 +3550,12 @@ impl ApiHandler for Tokens {
         let units = units_of(&amount, info.precision)?;
         let action = Service::pack().burn(token, Quantity::new(units), memo);
         let did = done(format!("Burned {}", amt(units, &info)), &[]);
-        command(did, format!("burn {} {}", amount.trim(), info.label()), action).await
+        command(
+            did,
+            format!("burn {} {}", amount.trim(), info.label()),
+            action,
+        )
+        .await
     }
 
     async fn accept_token(&self, token: u32) -> Result<Receipt> {
@@ -2427,7 +3563,13 @@ impl ApiHandler for Tokens {
         signed_in()?;
         let info = known_token(token).await?;
         let action = Service::pack().accept(token);
-        let did = done(format!("You accepted {}: you hold a balance of it from now on", show::name_of(&info)), &[]);
+        let did = done(
+            format!(
+                "You accepted {}: you hold a balance of it from now on",
+                show::name_of(&info)
+            ),
+            &[],
+        );
         command(did, format!("accept {}", info.label()), action).await
     }
 
@@ -2444,9 +3586,17 @@ impl ApiHandler for Tokens {
         let action = Service::pack().setState(token, value as u8);
         let did = done(
             match state.as_str() {
-                api::state::ACCEPT => format!("Saved, what people send you of {} goes straight into your balance", show::name_of(&info)),
-                api::state::REJECT => format!("Saved, nobody can send you {}", show::name_of(&info)),
-                _ => format!("Saved, what people send you of {} waits until you accept or decline it", show::name_of(&info)),
+                api::state::ACCEPT => format!(
+                    "Saved, what people send you of {} goes straight into your balance",
+                    show::name_of(&info)
+                ),
+                api::state::REJECT => {
+                    format!("Saved, nobody can send you {}", show::name_of(&info))
+                }
+                _ => format!(
+                    "Saved, what people send you of {} waits until you accept or decline it",
+                    show::name_of(&info)
+                ),
             },
             &[],
         );
@@ -2473,9 +3623,33 @@ impl ApiHandler for Tokens {
             kind,
             tag: String::new(),
         };
-        let action = Service::pack().transfer(token, Address::own(me), to, Quantity::new(units), memo, vec![], 0, 0);
-        let did = done(format!("Deposited {} with @{custodian} for @{beneficiary}", amt(units, &info)), &[&custodian, &beneficiary]);
-        command(did, format!("deposit {} {} with {custodian} for {beneficiary}", amount.trim(), info.label()), action).await
+        let action = Service::pack().transfer(
+            token,
+            Address::own(me),
+            to,
+            Quantity::new(units),
+            memo,
+            vec![],
+            0,
+            0,
+        );
+        let did = done(
+            format!(
+                "Deposited {} with @{custodian} for @{beneficiary}",
+                amt(units, &info)
+            ),
+            &[&custodian, &beneficiary],
+        );
+        command(
+            did,
+            format!(
+                "deposit {} {} with {custodian} for {beneficiary}",
+                amount.trim(),
+                info.label()
+            ),
+            action,
+        )
+        .await
     }
 
     // ---- the issuer's ----
@@ -2484,7 +3658,12 @@ impl ApiHandler for Tokens {
         self.create_with(precision, max_issued, false).await
     }
 
-    async fn create_with(&self, precision: u8, max_issued: String, issuer_sees_all: bool) -> Result<Receipt> {
+    async fn create_with(
+        &self,
+        precision: u8,
+        max_issued: String,
+        issuer_sees_all: bool,
+    ) -> Result<Receipt> {
         own_view_only()?;
         signed_in()?;
         logic::check_precision(precision)?;
@@ -2494,22 +3673,50 @@ impl ApiHandler for Tokens {
         // Whether the issuer may read every balance and transfer of the
         // token is given when it is created, or never.
         let action = match issuer_sees_all {
-            true => Service::pack().createWith(places, Quantity::new(units), tokens_core::token_flag::ISSUER_SEES_ALL, 0),
+            true => Service::pack().createWith(
+                places,
+                Quantity::new(units),
+                tokens_core::token_flag::ISSUER_SEES_ALL,
+                0,
+            ),
             false => Service::pack().create(places, Quantity::new(units)),
         };
-        let sees = if issuer_sees_all { "; you can see every balance and transfer of it" } else { "" };
+        let sees = if issuer_sees_all {
+            "; you can see every balance and transfer of it"
+        } else {
+            ""
+        };
         let did = done(
-            format!("Token created with {precision} decimals, at most {}{sees}", show::grouped(&show::from_units(units, precision))),
+            format!(
+                "Token created with {precision} decimals, at most {}{sees}",
+                show::grouped(&show::from_units(units, precision))
+            ),
             &[],
         );
-        let receipt = command(did, format!("create a token: {precision} decimals, at most {}", max_issued.trim()), action).await;
+        let receipt = command(
+            did,
+            format!(
+                "create a token: {precision} decimals, at most {}",
+                max_issued.trim()
+            ),
+            action,
+        )
+        .await;
         receipt
     }
 
-    async fn create_named(&self, name: String, precision: u8, max_issued: String, issuer_sees_all: bool, may_proxy: u8) -> Result<Receipt> {
+    async fn create_named(
+        &self,
+        name: String,
+        precision: u8,
+        max_issued: String,
+        issuer_sees_all: bool,
+        may_proxy: u8,
+    ) -> Result<Receipt> {
         own_view_only()?;
         let me = signed_in()?;
-        let name = show::issuer_token_name(&name).ok_or_else(|| Error::new(show::NOT_A_TOKEN_NAME))?;
+        let name =
+            show::issuer_token_name(&name).ok_or_else(|| Error::new(show::NOT_A_TOKEN_NAME))?;
         logic::check_precision(precision)?;
         if may_proxy & !15 != 0 {
             return Err(Error::new("what a token may route to its issuer is some of: transfers, who may hold it, set-up, balances"));
@@ -2519,28 +3726,65 @@ impl ApiHandler for Tokens {
             .map_err(|_| Error::from(crate::errors::ErrorType::BadPrecision))?;
         // (A token that may be proxied lets its issuer see all: the
         // service takes no other combination.)
-        let settings = if issuer_sees_all || may_proxy != 0 { tokens_core::token_flag::ISSUER_SEES_ALL } else { 0 };
-        let action = Service::pack().createNamed(places, Quantity::new(units), settings, may_proxy, String::new(), name.clone());
+        let settings = if issuer_sees_all || may_proxy != 0 {
+            tokens_core::token_flag::ISSUER_SEES_ALL
+        } else {
+            0
+        };
+        let action = Service::pack().createNamed(
+            places,
+            Quantity::new(units),
+            settings,
+            may_proxy,
+            String::new(),
+            name.clone(),
+        );
         let called = format!("{me}.{name}");
-        let sees = if settings != 0 { "; you can see every balance and transfer of it" } else { "" };
+        let sees = if settings != 0 {
+            "; you can see every balance and transfer of it"
+        } else {
+            ""
+        };
         let did = done(
-            format!("{called} created with {precision} decimals, at most {}{sees}", show::grouped(&show::from_units(units, precision))),
+            format!(
+                "{called} created with {precision} decimals, at most {}{sees}",
+                show::grouped(&show::from_units(units, precision))
+            ),
             &[],
         );
-        command(did, format!("create the token {called}: {precision} decimals, at most {}", max_issued.trim()), action).await
+        command(
+            did,
+            format!(
+                "create the token {called}: {precision} decimals, at most {}",
+                max_issued.trim()
+            ),
+            action,
+        )
+        .await
     }
 
     async fn set_issuer_name(&self, token: u32, name: String) -> Result<Receipt> {
         own_view_only()?;
         let me = signed_in()?;
         let info = known_token(token).await?;
-        let name = show::issuer_token_name(&name).ok_or_else(|| Error::new(show::NOT_A_TOKEN_NAME))?;
+        let name =
+            show::issuer_token_name(&name).ok_or_else(|| Error::new(show::NOT_A_TOKEN_NAME))?;
         let called = format!("{me}.{name}");
         let did = done(format!("{} is now called {called}", info.issuer_name), &[]);
-        command(did, format!("name {} {called}, for good", info.label()), Service::pack().setName(token, String::new(), name)).await
+        command(
+            did,
+            format!("name {} {called}, for good", info.label()),
+            Service::pack().setName(token, String::new(), name),
+        )
+        .await
     }
 
-    async fn create_proxied(&self, precision: u8, max_issued: String, may_proxy: u8) -> Result<Receipt> {
+    async fn create_proxied(
+        &self,
+        precision: u8,
+        max_issued: String,
+        may_proxy: u8,
+    ) -> Result<Receipt> {
         own_view_only()?;
         signed_in()?;
         logic::check_precision(precision)?;
@@ -2553,8 +3797,12 @@ impl ApiHandler for Tokens {
         // A token that may be proxied lets its issuer see all, and keeps
         // the issuer's rights to take, to freeze and to cancel: the
         // service takes no other combination.
-        let action =
-            Service::pack().createWith(places, Quantity::new(units), tokens_core::token_flag::ISSUER_SEES_ALL, may_proxy);
+        let action = Service::pack().createWith(
+            places,
+            Quantity::new(units),
+            tokens_core::token_flag::ISSUER_SEES_ALL,
+            may_proxy,
+        );
         let did = done(
             format!(
                 "Token created with {precision} decimals, at most {}; its issuer's contract may come to run: {}",
@@ -2563,10 +3811,24 @@ impl ApiHandler for Tokens {
             ),
             &[],
         );
-        command(did, format!("create a token run by its issuer's contract: {precision} decimals, at most {}", max_issued.trim()), action).await
+        command(
+            did,
+            format!(
+                "create a token run by its issuer's contract: {precision} decimals, at most {}",
+                max_issued.trim()
+            ),
+            action,
+        )
+        .await
     }
 
-    async fn sweep(&self, token: u32, rows: Vec<api::Address>, holders: Vec<String>, record: bool) -> Result<Receipt> {
+    async fn sweep(
+        &self,
+        token: u32,
+        rows: Vec<api::Address>,
+        holders: Vec<String>,
+        record: bool,
+    ) -> Result<Receipt> {
         own_view_only()?;
         signed_in()?;
         let count = rows.len() + holders.len() + usize::from(record);
@@ -2575,16 +3837,33 @@ impl ApiHandler for Tokens {
         }
         let mut at = Vec::with_capacity(rows.len());
         for row in &rows {
-            at.push(Address::of(&logic::address(&row.trustee, &row.beneficiary, row.kind, &row.tag)?));
+            at.push(Address::of(&logic::address(
+                &row.trustee,
+                &row.beneficiary,
+                row.kind,
+                &row.tag,
+            )?));
         }
         let mut accounts = Vec::with_capacity(holders.len());
         for holder in &holders {
             accounts.push(logic::account(holder)?);
         }
         let action = Service::pack().sweep(token, at, vec![], accounts, record);
-        let what = if record { "and the token itself" } else { "of a cancelled token" };
-        let did = done(format!("Removed {} things {what}", count - usize::from(record)), &[]);
-        command(did, format!("remove {count} things of cancelled token #{token}"), action).await
+        let what = if record {
+            "and the token itself"
+        } else {
+            "of a cancelled token"
+        };
+        let did = done(
+            format!("Removed {} things {what}", count - usize::from(record)),
+            &[],
+        );
+        command(
+            did,
+            format!("remove {count} things of cancelled token #{token}"),
+            action,
+        )
+        .await
     }
 
     async fn set_proxies(&self, token: u32, proxies: u8) -> Result<Receipt> {
@@ -2593,10 +3872,23 @@ impl ApiHandler for Tokens {
         let info = known_token(token).await?;
         let action = Service::pack().setProxies(token, proxies);
         let did = done(
-            format!("Saved, {} asks its issuer's contract about: {}", show::name_of(&info), api::proxy::words(proxies)),
+            format!(
+                "Saved, {} asks its issuer's contract about: {}",
+                show::name_of(&info),
+                api::proxy::words(proxies)
+            ),
             &[],
         );
-        command(did, format!("route {} of {} to its issuer", api::proxy::words(proxies), info.label()), action).await
+        command(
+            did,
+            format!(
+                "route {} of {} to its issuer",
+                api::proxy::words(proxies),
+                info.label()
+            ),
+            action,
+        )
+        .await
     }
 
     async fn give_up_proxy(&self, token: u32, groups: u8) -> Result<Receipt> {
@@ -2612,7 +3904,16 @@ impl ApiHandler for Tokens {
             ),
             &[],
         );
-        command(did, format!("give up routing {} of {}", api::proxy::words(groups), info.label()), action).await
+        command(
+            did,
+            format!(
+                "give up routing {} of {}",
+                api::proxy::words(groups),
+                info.label()
+            ),
+            action,
+        )
+        .await
     }
 
     async fn cancel_token(&self, token: u32, days: u8) -> Result<Receipt> {
@@ -2630,7 +3931,15 @@ impl ApiHandler for Tokens {
             ),
             &[],
         );
-        command(did, format!("cancel {} for good; its holders lose their balances", info.label()), action).await
+        command(
+            did,
+            format!(
+                "cancel {} for good; its holders lose their balances",
+                info.label()
+            ),
+            action,
+        )
+        .await
     }
 
     async fn set_holder(&self, token: u32, account: String, standing: String) -> Result<Receipt> {
@@ -2641,7 +3950,11 @@ impl ApiHandler for Tokens {
             api::standing::NONE => logic::Standing::None,
             api::standing::APPROVED => logic::Standing::Approved,
             api::standing::REJECTED => logic::Standing::Rejected,
-            _ => return Err(Error::new("what an issuer records for an account is: none, approved, rejected")),
+            _ => {
+                return Err(Error::new(
+                    "what an issuer records for an account is: none, approved, rejected",
+                ))
+            }
         };
         let info = known_token(token).await?;
         let action = Service::pack().setHolder(token, holder, recorded.number());
@@ -2650,11 +3963,18 @@ impl ApiHandler for Tokens {
             match recorded {
                 logic::Standing::Approved => format!("Approved: @{holder} may accept {name}"),
                 logic::Standing::Rejected => format!("Rejected: @{holder} may not accept {name}"),
-                logic::Standing::None => format!("Nothing is recorded for @{holder} and {name} any more"),
+                logic::Standing::None => {
+                    format!("Nothing is recorded for @{holder} and {name} any more")
+                }
             },
             &[&holder.to_string()],
         );
-        command(did, format!("record {standing} for {holder} on {}", info.label()), action).await
+        command(
+            did,
+            format!("record {standing} for {holder} on {}", info.label()),
+            action,
+        )
+        .await
     }
 
     async fn mint(&self, token: u32, amount: String, memo_text: String) -> Result<Receipt> {
@@ -2664,25 +3984,57 @@ impl ApiHandler for Tokens {
         let info = known_token(token).await?;
         let units = units_of(&amount, info.precision)?;
         let action = Service::pack().mint(token, Quantity::new(units), memo);
-        let did = done(format!("Minted {} into your balance", amt(units, &info)), &[]);
-        let receipt = command(did, format!("mint {} {}", amount.trim(), info.label()), action).await;
+        let did = done(
+            format!("Minted {} into your balance", amt(units, &info)),
+            &[],
+        );
+        let receipt = command(
+            did,
+            format!("mint {} {}", amount.trim(), info.label()),
+            action,
+        )
+        .await;
         receipt
     }
 
     // What was "recall": an ordinary transfer out of the address, which
     // the service lets the token's issuer make by its right. To the
     // retired address (the issuer's) it is destroyed, as recall did.
-    async fn take(&self, token: u32, from: api::Address, amount: String, memo_text: String, destroy: bool) -> Result<Receipt> {
+    async fn take(
+        &self,
+        token: u32,
+        from: api::Address,
+        amount: String,
+        memo_text: String,
+        destroy: bool,
+    ) -> Result<Receipt> {
         own_view_only()?;
         let me = signed_in()?;
         let memo = memo(&memo_text)?;
         let source = logic::address(&from.trustee, &from.beneficiary, from.kind, &from.tag)?;
         let info = known_token(token).await?;
         let units = units_of(&amount, info.precision)?;
-        let to = if destroy { tokens_core::ledger::Addr::retired(me.value) } else { tokens_core::ledger::Addr::own(me.value) };
-        let action = Service::pack().transfer(token, Address::of(&source), Address::of(&to), Quantity::new(units), memo, vec![], 0, 0);
+        let to = if destroy {
+            tokens_core::ledger::Addr::retired(me.value)
+        } else {
+            tokens_core::ledger::Addr::own(me.value)
+        };
+        let action = Service::pack().transfer(
+            token,
+            Address::of(&source),
+            Address::of(&to),
+            Quantity::new(units),
+            memo,
+            vec![],
+            0,
+            0,
+        );
         let place = show::issuers_place(&from);
-        let names: Vec<&str> = if from.trustee == from.beneficiary { vec![&from.trustee] } else { vec![&from.trustee, &from.beneficiary] };
+        let names: Vec<&str> = if from.trustee == from.beneficiary {
+            vec![&from.trustee]
+        } else {
+            vec![&from.trustee, &from.beneficiary]
+        };
         let did = done(
             match destroy {
                 true => format!("Took and destroyed {} from {place}", amt(units, &info)),
@@ -2690,26 +4042,60 @@ impl ApiHandler for Tokens {
             },
             &names,
         );
-        command(did, format!("take {} {} from {}", amount.trim(), info.label(), from.words()), action).await
+        command(
+            did,
+            format!(
+                "take {} {} from {}",
+                amount.trim(),
+                info.label(),
+                from.words()
+            ),
+            action,
+        )
+        .await
     }
 
     async fn freeze(&self, token: u32, address: api::Address, frozen: bool) -> Result<Receipt> {
         own_view_only()?;
         signed_in()?;
-        let at = logic::address(&address.trustee, &address.beneficiary, address.kind, &address.tag)?;
+        let at = logic::address(
+            &address.trustee,
+            &address.beneficiary,
+            address.kind,
+            &address.tag,
+        )?;
         let info = known_token(token).await?;
         let action = Service::pack().freeze(token, Address::of(&at), frozen);
         let place = show::issuers_place(&address);
-        let names: Vec<&str> =
-            if address.trustee == address.beneficiary { vec![&address.trustee] } else { vec![&address.trustee, &address.beneficiary] };
+        let names: Vec<&str> = if address.trustee == address.beneficiary {
+            vec![&address.trustee]
+        } else {
+            vec![&address.trustee, &address.beneficiary]
+        };
         let did = done(
             match frozen {
-                true => format!("Frozen: nothing of {} goes into or out of {place}", show::name_of(&info)),
-                false => format!("Unfrozen: {place} takes and gives {} again", show::name_of(&info)),
+                true => format!(
+                    "Frozen: nothing of {} goes into or out of {place}",
+                    show::name_of(&info)
+                ),
+                false => format!(
+                    "Unfrozen: {place} takes and gives {} again",
+                    show::name_of(&info)
+                ),
             },
             &names,
         );
-        command(did, format!("{} {} of {}", if frozen { "freeze" } else { "unfreeze" }, address.words(), info.label()), action).await
+        command(
+            did,
+            format!(
+                "{} {} of {}",
+                if frozen { "freeze" } else { "unfreeze" },
+                address.words(),
+                info.label()
+            ),
+            action,
+        )
+        .await
     }
 
     async fn set_flag(&self, token: u32, flag: String, enabled: bool) -> Result<Receipt> {
@@ -2733,8 +4119,11 @@ impl ApiHandler for Tokens {
         let info = known_token(token).await?;
         let action = match index {
             2 => {
-                let proxies =
-                    if enabled { info.proxies | api::proxy::ACCEPT } else { info.proxies & !api::proxy::ACCEPT };
+                let proxies = if enabled {
+                    info.proxies | api::proxy::ACCEPT
+                } else {
+                    info.proxies & !api::proxy::ACCEPT
+                };
                 Service::pack().setProxies(token, proxies)
             }
             3 if enabled => Service::pack().giveUpProxy(token, api::proxy::ACCEPT),
@@ -2755,7 +4144,16 @@ impl ApiHandler for Tokens {
             (_, false) => "is no longer open to all",
         };
         let did = done(format!("Saved, {} {said}", show::name_of(&info)), &[]);
-        let receipt = command(did, format!("{} {flag} on {}", if enabled { "set" } else { "clear" }, info.label()), action).await;
+        let receipt = command(
+            did,
+            format!(
+                "{} {flag} on {}",
+                if enabled { "set" } else { "clear" },
+                info.label()
+            ),
+            action,
+        )
+        .await;
         receipt
     }
 
@@ -2765,7 +4163,10 @@ impl ApiHandler for Tokens {
         let info = known_token(token).await?;
         let kind = logic::check_icon(&image, &mime)?;
         let hash = psibase::sha256(&image);
-        let content_type = tokens_core::ledger::IconType::from_u8(kind).unwrap().mime().to_string();
+        let content_type = tokens_core::ledger::IconType::from_u8(kind)
+            .unwrap()
+            .mime()
+            .to_string();
         // The wallet's own corner of the user's site (the sites plugin
         // lets an app store there and nowhere else).
         let path = format!("/.{}/icon-{}", host::service(), logic::to_hex(&hash));
@@ -2774,13 +4175,26 @@ impl ApiHandler for Tokens {
         // from then on keeps it stored itself), and the user's copy is
         // removed. The first and the last are the sites service's.
         let sites = || sites_client_api::api::Proxy(Remote::new(sites_client_api::SERVICE));
-        let did = done(format!("Icon set for {} ({} bytes)", show::name_of(&info), image.len()), &[]);
-        let receipt = command_across(did, format!("set the icon of {}", info.label()), |tx| async move {
-            sites().store(tx.handle(), path.clone(), content_type, image).await?;
-            add(&tx, Service::pack().setIcon(token, hash, kind)).await?;
-            sites().remove(tx.handle(), path).await?;
-            Ok(tx)
-        })
+        let did = done(
+            format!(
+                "Icon set for {} ({} bytes)",
+                show::name_of(&info),
+                image.len()
+            ),
+            &[],
+        );
+        let receipt = command_across(
+            did,
+            format!("set the icon of {}", info.label()),
+            |tx| async move {
+                sites()
+                    .store(tx.handle(), path.clone(), content_type, image)
+                    .await?;
+                add(&tx, Service::pack().setIcon(token, hash, kind)).await?;
+                sites().remove(tx.handle(), path).await?;
+                Ok(tx)
+            },
+        )
         .await;
         receipt
     }
@@ -2790,7 +4204,12 @@ impl ApiHandler for Tokens {
         signed_in()?;
         let info = known_token(token).await?;
         let did = done(format!("Icon removed from {}", show::name_of(&info)), &[]);
-        let receipt = command(did, format!("remove the icon of {}", info.label()), Service::pack().removeIcon(token)).await;
+        let receipt = command(
+            did,
+            format!("remove the icon of {}", info.label()),
+            Service::pack().removeIcon(token),
+        )
+        .await;
         receipt
     }
 
@@ -2803,11 +4222,17 @@ impl ApiHandler for Tokens {
             return Err(Error::new(format!("{} is taken", quote.symbol)));
         }
         if !quote.on_sale || !quote.open || quote.token_id == 0 {
-            return Err(Error::new(format!("symbols of {} letters are not for sale now", quote.symbol.len())));
+            return Err(Error::new(format!(
+                "symbols of {} letters are not for sale now",
+                quote.symbol.len()
+            )));
         }
         let sold_for = known_token(quote.token_id).await?;
         let max = units_of(&max_price, sold_for.precision)?;
-        let price: u64 = quote.price.parse().map_err(|_| Error::new("the symbol service gave a price that is not a number"))?;
+        let price: u64 = quote
+            .price
+            .parse()
+            .map_err(|_| Error::new("the symbol service gave a price that is not a number"))?;
         if price > max {
             return Err(Error::new(format!(
                 "{} costs {} {} now, more than the {} you allowed",
@@ -2821,7 +4246,12 @@ impl ApiHandler for Tokens {
         // for the user (this service's action), then the purchase (the
         // symbol service's, added by its plugin). Both or neither.
         let custodian = logic::account(symbol_client_api::SERVICE)?;
-        let escrow = Address { trustee: custodian, beneficiary: me, kind: symbol_client_api::PAYMENT, tag: String::new() };
+        let escrow = Address {
+            trustee: custodian,
+            beneficiary: me,
+            kind: symbol_client_api::PAYMENT,
+            tag: String::new(),
+        };
         let pay = Service::pack().transfer(
             quote.token_id,
             Address::own(me),
@@ -2832,12 +4262,23 @@ impl ApiHandler for Tokens {
             0,
             0,
         );
-        let what = format!("buy the symbol {} for {}, for at most {} {}", quote.symbol, info.label(), max_price.trim(), sold_for.label());
+        let what = format!(
+            "buy the symbol {} for {}, for at most {} {}",
+            quote.symbol,
+            info.label(),
+            max_price.trim(),
+            sold_for.label()
+        );
         let symbol_name = quote.symbol.clone();
-        let did = done(format!("{} is on {}", symbol_name.to_uppercase(), info.issuer_name), &[]);
+        let did = done(
+            format!("{} is on {}", symbol_name.to_uppercase(), info.issuer_name),
+            &[],
+        );
         let receipt = command_across(did, what, |tx| async move {
             add(&tx, pay).await?;
-            symbol().buy_for(tx.handle(), token, symbol_name, max.to_string()).await?;
+            symbol()
+                .buy_for(tx.handle(), token, symbol_name, max.to_string())
+                .await?;
             Ok(tx)
         })
         .await;
@@ -2848,11 +4289,22 @@ impl ApiHandler for Tokens {
         own_view_only()?;
         signed_in()?;
         let info = known_token(token).await?;
-        let did = done(format!("The token has its symbol, {} is now {}", info.issuer_name, symbol_name.trim().to_uppercase()), &[]);
-        let receipt = command_across(did, format!("put the symbol {} on {}", symbol_name.trim(), info.label()), |tx| async move {
-            symbol().assign(tx.handle(), token, symbol_name).await?;
-            Ok(tx)
-        })
+        let did = done(
+            format!(
+                "The token has its symbol, {} is now {}",
+                info.issuer_name,
+                symbol_name.trim().to_uppercase()
+            ),
+            &[],
+        );
+        let receipt = command_across(
+            did,
+            format!("put the symbol {} on {}", symbol_name.trim(), info.label()),
+            |tx| async move {
+                symbol().assign(tx.handle(), token, symbol_name).await?;
+                Ok(tx)
+            },
+        )
         .await;
         receipt
     }
@@ -2861,11 +4313,18 @@ impl ApiHandler for Tokens {
         own_view_only()?;
         signed_in()?;
         let info = known_token(token).await?;
-        let did = done(format!("The symbol is off {}; you hold it again", info.issuer_name), &[]);
-        let receipt = command_across(did, format!("take the symbol off {}", info.label()), |tx| async move {
-            symbol().unassign(tx.handle(), token).await?;
-            Ok(tx)
-        })
+        let did = done(
+            format!("The symbol is off {}; you hold it again", info.issuer_name),
+            &[],
+        );
+        let receipt = command_across(
+            did,
+            format!("take the symbol off {}", info.label()),
+            |tx| async move {
+                symbol().unassign(tx.handle(), token).await?;
+                Ok(tx)
+            },
+        )
         .await;
         receipt
     }
@@ -2878,7 +4337,14 @@ impl ApiHandler for Tokens {
         state::watch(token, on).await
     }
 
-    async fn allow(&self, app: String, token: u32, each: String, total: String, days: u32) -> Result<()> {
+    async fn allow(
+        &self,
+        app: String,
+        token: u32,
+        each: String,
+        total: String,
+        days: u32,
+    ) -> Result<()> {
         own_view_only()?;
         signed_in()?;
         give_permission(&app, token, &each, &total, days).await
@@ -2888,7 +4354,9 @@ impl ApiHandler for Tokens {
         own_view_only()?;
         // Taken back on purpose: the app may ask again, also in this session.
         REFUSED.with(|r| r.borrow_mut().remove(&(app.clone(), token)));
-        Table::<StandingRow>::new().erase(&(app.clone(), token)).await?;
+        Table::<StandingRow>::new()
+            .erase(&(app.clone(), token))
+            .await?;
         state::permission_changed(&app, token);
         unvouch_if_none_remains(&app).await
     }
@@ -2907,11 +4375,27 @@ impl ApiHandler for Tokens {
         }
         // Decided: the answer stands until the user has the wallet forget
         // it. An app that was refused is not put before the user again.
-        if let Some(reader) = Table::<Reader>::new().get(&(host::user(), app.clone())).await? {
-            return Ok(if reader.allowed { api::read::GRANTED } else { api::read::REFUSED }.to_string());
+        if let Some(reader) = Table::<Reader>::new()
+            .get(&(host::user(), app.clone()))
+            .await?
+        {
+            return Ok(if reader.allowed {
+                api::read::GRANTED
+            } else {
+                api::read::REFUSED
+            }
+            .to_string());
         }
-        let request = Asked { app: app.clone(), what: api::what::BALANCES.to_string(), ..Asked::default() };
-        Err(to_the_user(request, "to read, on this device: your balances; which tokens you have accepted or rejected").await)
+        let request = Asked {
+            app: app.clone(),
+            what: api::what::BALANCES.to_string(),
+            ..Asked::default()
+        };
+        Err(to_the_user(
+            request,
+            "to read, on this device: your balances; which tokens you have accepted or rejected",
+        )
+        .await)
     }
 
     async fn acceptance(&self, token: u32) -> Result<String> {
@@ -2931,7 +4415,12 @@ impl ApiHandler for Tokens {
         Ok(rows
             .map(|balance| api::AcceptanceOf {
                 token_id: balance.token_id,
-                state: if balance.state == api::state::REJECT { api::accepted::REJECTED } else { api::accepted::ACCEPTED }.to_string(),
+                state: if balance.state == api::state::REJECT {
+                    api::accepted::REJECTED
+                } else {
+                    api::accepted::ACCEPTED
+                }
+                .to_string(),
             })
             .at_block(block))
     }
@@ -2944,12 +4433,17 @@ impl ApiHandler for Tokens {
         // record for it, by its key.
         let text = match Table::<Balance>::new().get(&token).await? {
             Some(balance) => balance.amount,
-            None => match logic::user_balance_from_json(&host::query(logic::balance_query(&host::user(), token)?).await?)? {
+            None => match logic::user_balance_from_json(
+                &host::query(logic::balance_query(&host::user(), token)?).await?,
+            )? {
                 Some(line) => line.balance,
                 None => "0".to_string(),
             },
         };
-        Ok(api::OneBalance { units: logic::parse_amount(&text, info.precision)?, text })
+        Ok(api::OneBalance {
+            units: logic::parse_amount(&text, info.precision)?,
+            text,
+        })
     }
 
     async fn sources_of_user(&self, token: u32) -> Result<Vec<api::Source>> {
@@ -2959,19 +4453,36 @@ impl ApiHandler for Tokens {
         let user = host::user();
         let own = match Table::<Balance>::new().get(&token).await? {
             Some(balance) => balance.amount,
-            None => match logic::user_balance_from_json(&host::query(logic::balance_query(&user, token)?).await?)? {
+            None => match logic::user_balance_from_json(
+                &host::query(logic::balance_query(&user, token)?).await?,
+            )? {
                 Some(line) => line.balance,
                 None => "0".to_string(),
             },
         };
-        let mut sources = vec![api::Source { what: api::source::BALANCE.to_string(), units: logic::parse_amount(&own, info.precision)?, amount: own, ..Default::default() }];
+        let mut sources = vec![api::Source {
+            what: api::source::BALANCE.to_string(),
+            units: logic::parse_amount(&own, info.precision)?,
+            amount: own,
+            ..Default::default()
+        }];
         // What is held for the user of this token, as the wallet's tables
         // have it: the user's own sub-accounts first, then others'.
-        let mut held: Vec<HeldRow> = Table::<HeldRow>::new().range(Page::first(psibase_client_plugin::page::MAX_PAGE)).await?.nodes().filter(|row| row.token_id == token && row.withdrawable && !row.frozen).cloned().collect();
+        let mut held: Vec<HeldRow> = Table::<HeldRow>::new()
+            .range(Page::first(psibase_client_plugin::page::MAX_PAGE))
+            .await?
+            .nodes()
+            .filter(|row| row.token_id == token && row.withdrawable && !row.frozen)
+            .cloned()
+            .collect();
         // NOT what ANOTHER app holds for the user (an app's escrow, type
         // 16 or more): `request_payment` refuses the calling app that
         // source, so it is not offered as one.
-        held.retain(|row| row.custodian == user || row.custodian == app || row.kind < tokens_core::kind::FIRST_FREE);
+        held.retain(|row| {
+            row.custodian == user
+                || row.custodian == app
+                || row.kind < tokens_core::kind::FIRST_FREE
+        });
         held.sort_by_key(|row| !is_sub(row, &user));
         for row in held {
             let units = logic::parse_amount(&row.amount, info.precision)?;
@@ -2979,10 +4490,25 @@ impl ApiHandler for Tokens {
                 continue;
             }
             let sub = is_sub(&row, &user);
-            let name = if sub { sub_name(&row.tag).await?.0 } else { String::new() };
+            let name = if sub {
+                sub_name(&row.tag).await?.0
+            } else {
+                String::new()
+            };
             sources.push(api::Source {
-                what: if sub { api::source::SUB_ACCOUNT } else { api::source::HOLDING }.to_string(),
-                from: api::Address { trustee: row.custodian, beneficiary: user.clone(), kind: row.kind, tag: row.tag, name: name.clone() },
+                what: if sub {
+                    api::source::SUB_ACCOUNT
+                } else {
+                    api::source::HOLDING
+                }
+                .to_string(),
+                from: api::Address {
+                    trustee: row.custodian,
+                    beneficiary: user.clone(),
+                    kind: row.kind,
+                    tag: row.tag,
+                    name: name.clone(),
+                },
                 name,
                 amount: row.amount,
                 units,
@@ -3002,12 +4528,23 @@ impl ApiHandler for Tokens {
         Ok(rows
             .map(|balance| {
                 let info = tokens.get(&balance.token_id).cloned().unwrap_or_default();
-                api::UserBalance { token_id: balance.token_id, symbol: info.symbol, precision: info.precision, balance: balance.amount }
+                api::UserBalance {
+                    token_id: balance.token_id,
+                    symbol: info.symbol,
+                    precision: info.precision,
+                    balance: balance.amount,
+                }
             })
             .at_block(block))
     }
 
-    async fn pay(&self, token: u32, amount: String, memo_text: String, expected_user: String) -> Result<Receipt> {
+    async fn pay(
+        &self,
+        token: u32,
+        amount: String,
+        memo_text: String,
+        expected_user: String,
+    ) -> Result<Receipt> {
         use crate::errors::ErrorType;
         let app = calling_app()?;
         let me = signed_in()?;
@@ -3024,14 +4561,19 @@ impl ApiHandler for Tokens {
         let info = known_token(token).await?;
         let units = units_of(&amount, info.precision)?;
         let now = now_seconds();
-        permission.check(units, now).map_err(|why| refusal(why, info.precision))?;
+        permission
+            .check(units, now)
+            .map_err(|why| refusal(why, info.precision))?;
         // Counted before it is sent, and for good: a count that came back
         // when a transaction failed could be kept low by an app that ends
         // at the right moment. Conditional on what was read: two payments
         // at once cannot both count from the same total.
         let before = standing_row(&permission);
         permission.record(units, &memo_text, now);
-        if !Table::<StandingRow>::new().put_if(&standing_row(&permission), Some(&before)).await? {
+        if !Table::<StandingRow>::new()
+            .put_if(&standing_row(&permission), Some(&before))
+            .await?
+        {
             return Err(Error::new("another payment was being counted: ask again"));
         }
         state::permission_changed(&app, token);
@@ -3045,7 +4587,11 @@ impl ApiHandler for Tokens {
             0,
             0,
         );
-        let what = format!("pay {} {} to {app} (standing permission)", amount.trim(), info.label());
+        let what = format!(
+            "pay {} {} to {app} (standing permission)",
+            amount.trim(),
+            info.label()
+        );
         let request = state::request_asked(what.clone()).await?;
         let mut transaction = host::transaction();
         transaction.add(action.method.to_string(), action.rawData.to_vec());
@@ -3057,25 +4603,47 @@ impl ApiHandler for Tokens {
     async fn my_permission(&self, token: u32) -> Result<Option<api::StandingPermission>> {
         // What the calling app is told is its own permission, nobody else's.
         let app = calling_app()?;
-        let Some(permission) = permission_of(&app, token).await? else { return Ok(None) };
-        Ok(Some(standing_permission(&permission, &known_token(token).await?, now_seconds())))
+        let Some(permission) = permission_of(&app, token).await? else {
+            return Ok(None);
+        };
+        Ok(Some(standing_permission(
+            &permission,
+            &known_token(token).await?,
+            now_seconds(),
+        )))
     }
 
     async fn give_up(&self, token: u32) -> Result<()> {
         let app = calling_app()?;
-        Table::<StandingRow>::new().erase(&(app.clone(), token)).await?;
+        Table::<StandingRow>::new()
+            .erase(&(app.clone(), token))
+            .await?;
         // And those it has for a destination, of this token: its rows
         // follow the key of the app alone (see `unvouch_if_none_remains`).
         let after = psibase_client_plugin::page::cursor_of(&psio::to_key(&app));
-        let rows = Table::<StandingTo>::new().range(Page::after(psibase_client_plugin::page::MAX_PAGE, after)).await?;
-        for row in rows.nodes().take_while(|row| row.app == app).filter(|row| row.token_id == token) {
-            Table::<StandingTo>::new().erase(&(row.app.clone(), row.token_id, row.to.clone())).await?;
+        let rows = Table::<StandingTo>::new()
+            .range(Page::after(psibase_client_plugin::page::MAX_PAGE, after))
+            .await?;
+        for row in rows
+            .nodes()
+            .take_while(|row| row.app == app)
+            .filter(|row| row.token_id == token)
+        {
+            Table::<StandingTo>::new()
+                .erase(&(row.app.clone(), row.token_id, row.to.clone()))
+                .await?;
         }
         state::permission_changed(&app, token);
         unvouch_if_none_remains(&app).await
     }
 
-    async fn request_permission(&self, token: u32, each: String, total: String, days: u32) -> Result<bool> {
+    async fn request_permission(
+        &self,
+        token: u32,
+        each: String,
+        total: String,
+        days: u32,
+    ) -> Result<bool> {
         let app = calling_app()?;
         signed_in()?;
         // Only the app the user is in asks: not a plugin it called.
@@ -3085,8 +4653,12 @@ impl ApiHandler for Tokens {
         let info = known_token(token).await?;
         // Checked before the user is asked: a question is never put for
         // limits that could not be given.
-        let (each_units, total_units) = (typed_units(&each, info.precision)?, typed_units(&total, info.precision)?);
-        Permission::new(&app, token, each_units, total_units, days, now_seconds()).map_err(|why| refusal(why, info.precision))?;
+        let (each_units, total_units) = (
+            typed_units(&each, info.precision)?,
+            typed_units(&total, info.precision)?,
+        );
+        Permission::new(&app, token, each_units, total_units, days, now_seconds())
+            .map_err(|why| refusal(why, info.precision))?;
         // In this session the user said no to this app for this token:
         // it is not brought up again until the wallet is started anew.
         if REFUSED.with(|r| r.borrow().contains(&(app.clone(), token))) {
@@ -3104,12 +4676,17 @@ impl ApiHandler for Tokens {
         // Decided since it was asked (in the view that was presented, or
         // in another run of the program): the app hears it, once. An
         // allowed permission was given when the user decided.
-        let waiting = Table::<Asked>::new().range(Page::first(psibase_client_plugin::page::MAX_PAGE)).await?;
+        let waiting = Table::<Asked>::new()
+            .range(Page::first(psibase_client_plugin::page::MAX_PAGE))
+            .await?;
         let user = host::user();
         let heard = |row: &&Asked| {
             same_request(row, &request)
                 && asked_of_me(row, &user)
-                && matches!(row.status.as_str(), api::decision::ALLOWED | api::decision::DECLINED)
+                && matches!(
+                    row.status.as_str(),
+                    api::decision::ALLOWED | api::decision::DECLINED
+                )
         };
         if let Some(row) = waiting.nodes().find(heard) {
             Table::<Asked>::new().erase(&row.id).await?;
@@ -3132,7 +4709,12 @@ impl ApiHandler for Tokens {
         for edge in rows.edges.iter_mut() {
             edge.node = current(edge.node.clone()).await?;
         }
-        let tokens = tokens_of(rows.nodes().filter(|row| row.what != api::what::BALANCES).map(|row| row.token_id)).await?;
+        let tokens = tokens_of(
+            rows.nodes()
+                .filter(|row| row.what != api::what::BALANCES)
+                .map(|row| row.token_id),
+        )
+        .await?;
         Ok(rows.map(|row| asking(row, &tokens)))
     }
 
@@ -3147,7 +4729,13 @@ impl ApiHandler for Tokens {
             // done with (and, allowed, noted as a first approval) in the
             // same write.
             let user = row.user.clone().unwrap_or_else(host::user);
-            let mut batch = Batch::new().put(&Reader { user, app: row.app.clone(), allowed: allow }).erase::<Asked>(&id);
+            let mut batch = Batch::new()
+                .put(&Reader {
+                    user,
+                    app: row.app.clone(),
+                    allowed: allow,
+                })
+                .erase::<Asked>(&id);
             if allow {
                 batch = with_first_approval(batch, &row).await?;
             }
@@ -3168,9 +4756,19 @@ impl ApiHandler for Tokens {
         decided(row, allow).await
     }
 
-    async fn decide_standing(&self, id: String, each: String, total: String, days: u32) -> Result<api::Back> {
+    async fn decide_standing(
+        &self,
+        id: String,
+        each: String,
+        total: String,
+        days: u32,
+    ) -> Result<api::Back> {
         let row = to_decide(&id).await?;
-        if let Some(payment) = row.payment.clone().filter(|_| row.what == api::what::PAYMENT) {
+        if let Some(payment) = row
+            .payment
+            .clone()
+            .filter(|_| row.what == api::what::PAYMENT)
+        {
             // A standing permission is given to the app the user is in,
             // not to a plugin that app called on the way.
             if row.origin != row.app {
@@ -3184,9 +4782,17 @@ impl ApiHandler for Tokens {
             }
             // The limits are the user's, whatever was asked (within the
             // wallet's own for any permission). Refused limits decide nothing.
-            give_payment_permission(&row.app, row.token_id, &payment.to, &each, &total, days).await?;
+            give_payment_permission(&row.app, row.token_id, &payment.to, &each, &total, days)
+                .await?;
             let given = given_limits(row.token_id, &each, &total, days).await?;
-            return decided(Asked { given: Some(given), ..row }, true).await;
+            return decided(
+                Asked {
+                    given: Some(given),
+                    ..row
+                },
+                true,
+            )
+            .await;
         }
         if row.what != api::what::PERMISSION {
             return Err(Error::new("that request is not for a standing permission"));
@@ -3198,7 +4804,14 @@ impl ApiHandler for Tokens {
         // (The wallet's own limits for any permission are checked here.)
         give_permission(&row.app, row.token_id, &each, &total, days).await?;
         let given = given_limits(row.token_id, &each, &total, days).await?;
-        decided(Asked { given: Some(given), ..row }, true).await
+        decided(
+            Asked {
+                given: Some(given),
+                ..row
+            },
+            true,
+        )
+        .await
     }
 
     async fn payment_permissions(&self, page: Page) -> Result<Connection<api::StandingPermission>> {
@@ -3210,12 +4823,20 @@ impl ApiHandler for Tokens {
             let info = tokens
                 .get(&row.token_id)
                 .cloned()
-                .unwrap_or_else(|| api::TokenInfo { id: row.token_id, ..api::TokenInfo::default() });
+                .unwrap_or_else(|| api::TokenInfo {
+                    id: row.token_id,
+                    ..api::TokenInfo::default()
+                });
             let mut shown = match psio::from_pssz::<Permission>(&row.permission) {
                 Ok(permission) => standing_permission(&permission, &info, now),
                 // One that cannot be read allows nothing; it is listed so
                 // that it can be taken back.
-                Err(_) => api::StandingPermission { app: row.app, token_id: row.token_id, token: info.label(), ..Default::default() },
+                Err(_) => api::StandingPermission {
+                    app: row.app,
+                    token_id: row.token_id,
+                    token: info.label(),
+                    ..Default::default()
+                },
             };
             shown.to = Some(place_address(&row.place));
             shown
@@ -3224,7 +4845,9 @@ impl ApiHandler for Tokens {
 
     async fn revoke_payment(&self, app: String, token: u32, to: api::Address) -> Result<()> {
         own_view_only()?;
-        Table::<StandingTo>::new().erase(&(app.clone(), token, place_of(&to)?.key())).await?;
+        Table::<StandingTo>::new()
+            .erase(&(app.clone(), token, place_of(&to)?.key()))
+            .await?;
         state::permission_changed(&app, token);
         unvouch_if_none_remains(&app).await
     }
@@ -3249,7 +4872,16 @@ impl ApiHandler for Tokens {
         let units = units_of(&amount, info.precision)?;
         // The user's own balance where the app names no source; otherwise
         // an address whose beneficiary is the user: only the user's tokens.
-        let from = if from == api::Address::default() { Place { trustee: user.clone(), beneficiary: user.clone(), kind: 0, tag: String::new() } } else { place_of(&from)? };
+        let from = if from == api::Address::default() {
+            Place {
+                trustee: user.clone(),
+                beneficiary: user.clone(),
+                kind: 0,
+                tag: String::new(),
+            }
+        } else {
+            place_of(&from)?
+        };
         if from.beneficiary != user {
             return Err(Error::new("a payment is of the user's own tokens: its source is the user's balance, or what somebody holds for the user"));
         }
@@ -3281,8 +4913,12 @@ impl ApiHandler for Tokens {
             if asker != sender {
                 return Err(crate::errors::ErrorType::NotAsShown.into());
             }
-            let (each, total) = (typed_units(&limits.each, info.precision)?, typed_units(&limits.total, info.precision)?);
-            Permission::new(&sender, token, each, total, limits.days, now).map_err(|why| refusal(why, info.precision))?;
+            let (each, total) = (
+                typed_units(&limits.each, info.precision)?,
+                typed_units(&limits.total, info.precision)?,
+            );
+            Permission::new(&sender, token, each, total, limits.days, now)
+                .map_err(|why| refusal(why, info.precision))?;
         }
         let asked = PaymentAsked {
             amount: tokens_core::decimal::format(units, info.precision),
@@ -3293,16 +4929,40 @@ impl ApiHandler for Tokens {
             standing,
             back,
         };
-        let pay = Service::pack().transfer(token, chain_address(&from)?, chain_address(&to)?, Quantity::new(units), memo, vec![], 0, 0);
+        let pay = Service::pack().transfer(
+            token,
+            chain_address(&from)?,
+            chain_address(&to)?,
+            Quantity::new(units),
+            memo,
+            vec![],
+            0,
+            0,
+        );
 
         // 1. This very request, decided since it was asked: an approval
         //    covers exactly what was recorded, once.
         let table = Table::<Asked>::new();
-        let rows = table.range(Page::first(psibase_client_plugin::page::MAX_PAGE)).await?;
+        let rows = table
+            .range(Page::first(psibase_client_plugin::page::MAX_PAGE))
+            .await?;
         let (mut waiting_id, mut waiting) = (None, 0);
-        for row in rows.nodes().filter(|row| row.app == sender && row.user.as_deref() == Some(user.as_str())) {
-            let Some(recorded) = row.payment.as_ref().filter(|_| row.what == api::what::PAYMENT) else { continue };
-            let live = !past(row, now) && matches!(row.status.as_str(), api::decision::WAITING | api::decision::ALLOWED | api::decision::DECLINED);
+        for row in rows
+            .nodes()
+            .filter(|row| row.app == sender && row.user.as_deref() == Some(user.as_str()))
+        {
+            let Some(recorded) = row
+                .payment
+                .as_ref()
+                .filter(|_| row.what == api::what::PAYMENT)
+            else {
+                continue;
+            };
+            let live = !past(row, now)
+                && matches!(
+                    row.status.as_str(),
+                    api::decision::WAITING | api::decision::ALLOWED | api::decision::DECLINED
+                );
             if !live {
                 // Run out, or withdrawn: it leaves the table.
                 table.erase(&row.id).await?;
@@ -3312,7 +4972,13 @@ impl ApiHandler for Tokens {
             // (Where to return is not part of what is paid.)
             let same = row.origin == asker
                 && row.token_id == token
-                && PaymentAsked { back: String::new(), ..recorded.clone() } == PaymentAsked { back: String::new(), ..asked.clone() };
+                && PaymentAsked {
+                    back: String::new(),
+                    ..recorded.clone()
+                } == PaymentAsked {
+                    back: String::new(),
+                    ..asked.clone()
+                };
             match (same, row.status.as_str()) {
                 (true, api::decision::ALLOWED) => {
                     // Used up BEFORE the action is added, and only by the
@@ -3345,10 +5011,19 @@ impl ApiHandler for Tokens {
                     // Counted before it is added, and for good (`pay`).
                     permission.record(units, &memo_text, now);
                     let counted = match &kept {
-                        Kept::Own(before) => Table::<StandingRow>::new().put_if(&standing_row(&permission), Some(before)).await?,
+                        Kept::Own(before) => {
+                            Table::<StandingRow>::new()
+                                .put_if(&standing_row(&permission), Some(before))
+                                .await?
+                        }
                         Kept::To(before) => {
-                            let next = StandingTo { permission: psio::to_pssz(&permission), ..before.clone() };
-                            Table::<StandingTo>::new().put_if(&next, Some(before)).await?
+                            let next = StandingTo {
+                                permission: psio::to_pssz(&permission),
+                                ..before.clone()
+                            };
+                            Table::<StandingTo>::new()
+                                .put_if(&next, Some(before))
+                                .await?
                         }
                     };
                     if !counted {
@@ -3404,12 +5079,27 @@ impl ApiHandler for Tokens {
             Some(row) if row.app == app && asked_of_me(&row, &host::user()) => current(row).await?,
             // Another app's, another account's, or nothing: one answer,
             // which says nothing of what is there.
-            _ => return Err(Error::of(kind::NOT_THE_ASKER, "only the app that asked withdraws a request, and this is not one of yours")),
+            _ => {
+                return Err(Error::of(
+                    kind::NOT_THE_ASKER,
+                    "only the app that asked withdraws a request, and this is not one of yours",
+                ))
+            }
         };
         match row.status.as_str() {
             api::decision::WAITING => {}
-            api::decision::EXPIRED => return Err(Error::of(kind::EXPIRED, "that request was not decided in time")),
-            _ => return Err(Error::of(kind::DECIDED, "that request is not waiting any more")),
+            api::decision::EXPIRED => {
+                return Err(Error::of(
+                    kind::EXPIRED,
+                    "that request was not decided in time",
+                ))
+            }
+            _ => {
+                return Err(Error::of(
+                    kind::DECIDED,
+                    "that request is not waiting any more",
+                ))
+            }
         }
         let mut row = row;
         row.status = api::decision::OVERTAKEN.to_string();
@@ -3424,7 +5114,10 @@ impl ApiHandler for Tokens {
         let user = host::user();
         let mut rows = Table::<Reader>::new().range(page).await?;
         rows.edges.retain(|edge| edge.node.user == user);
-        Ok(rows.map(|row| api::BalanceReader { app: row.app, allowed: row.allowed }))
+        Ok(rows.map(|row| api::BalanceReader {
+            app: row.app,
+            allowed: row.allowed,
+        }))
     }
 
     async fn forget_reader(&self, app: String) -> Result<()> {
@@ -3439,23 +5132,39 @@ impl ApiHandler for Tokens {
     }
 
     async fn to_decimal(&self, token: u32, units: u64) -> Result<String> {
-        Ok(tokens_core::decimal::format(units, known_token(token).await?.precision))
+        Ok(tokens_core::decimal::format(
+            units,
+            known_token(token).await?.precision,
+        ))
     }
 
-    async fn refuel(&self, tx: u64, token: u32, at_most_units: String, memo_text: String) -> Result<String> {
+    async fn refuel(
+        &self,
+        tx: u64,
+        token: u32,
+        at_most_units: String,
+        memo_text: String,
+    ) -> Result<String> {
         let app = calling_app()?;
         if app != logic::RESOURCE_APP {
-            return Err(Error::new("fuel is refilled by the network's resource app only"));
+            return Err(Error::new(
+                "fuel is refilled by the network's resource app only",
+            ));
         }
         let me = signed_in()?;
-        let at_most: u64 = at_most_units.trim().parse().map_err(|_| Error::new("an amount in the smallest unit is digits"))?;
+        let at_most: u64 = at_most_units
+            .trim()
+            .parse()
+            .map_err(|_| Error::new("an amount in the smallest unit is digits"))?;
         let info = known_token(token).await?;
         // What the user has of it: from the tables if the token is there,
         // otherwise its one record, by its key.
         state::ready().await?;
         let have = match Table::<Balance>::new().get(&token).await? {
             Some(balance) => logic::parse_amount(&balance.amount, info.precision)?,
-            None => match logic::user_balance_from_json(&host::query(logic::balance_query(&host::user(), token)?).await?)? {
+            None => match logic::user_balance_from_json(
+                &host::query(logic::balance_query(&host::user(), token)?).await?,
+            )? {
                 Some(line) => logic::parse_amount(&line.balance, info.precision)?,
                 None => 0,
             },
@@ -3465,8 +5174,22 @@ impl ApiHandler for Tokens {
             return Ok("0".to_string());
         }
         // The billing service's escrow for the user, of its own fuel kind.
-        let to = Address { trustee: logic::account(&app)?, beneficiary: me, kind: logic::FUEL_KIND, tag: String::new() };
-        let action = Service::pack().transfer(token, Address::own(me), to, Quantity::new(units), memo(&memo_text)?, vec![], 0, 0);
+        let to = Address {
+            trustee: logic::account(&app)?,
+            beneficiary: me,
+            kind: logic::FUEL_KIND,
+            tag: String::new(),
+        };
+        let action = Service::pack().transfer(
+            token,
+            Address::own(me),
+            to,
+            Quantity::new(units),
+            memo(&memo_text)?,
+            vec![],
+            0,
+            0,
+        );
         add(&host::join_transaction(tx), action).await?;
         Ok(units.to_string())
     }
@@ -3474,12 +5197,15 @@ impl ApiHandler for Tokens {
     async fn first_fuel(&self, token: u32) -> Result<String> {
         let app = calling_app()?;
         if app != logic::RESOURCE_APP {
-            return Err(Error::new("an account's first fuel is told to the network's resource app only"));
+            return Err(Error::new(
+                "an account's first fuel is told to the network's resource app only",
+            ));
         }
         signed_in()?;
         let user = host::user();
         let answer = host::query(logic::first_fuel_query(&user, token)?).await?;
-        Ok(logic::first_fuel_from_json(&answer, &user, token)?.map_or(String::new(), |units| units.to_string()))
+        Ok(logic::first_fuel_from_json(&answer, &user, token)?
+            .map_or(String::new(), |units| units.to_string()))
     }
 
     async fn accept_into(&self, tx: u64, token: u32, back: String) -> Result<String> {
@@ -3502,16 +5228,25 @@ impl ApiHandler for Tokens {
         }
         // This very request, decided since it was asked: used once.
         let table = Table::<Asked>::new();
-        let rows = table.range(Page::first(psibase_client_plugin::page::MAX_PAGE)).await?;
+        let rows = table
+            .range(Page::first(psibase_client_plugin::page::MAX_PAGE))
+            .await?;
         let (mut waiting_id, mut waiting) = (None, 0);
-        for row in rows.nodes().filter(|row| row.app == sender && row.user.as_deref() == Some(user.as_str())) {
+        for row in rows
+            .nodes()
+            .filter(|row| row.app == sender && row.user.as_deref() == Some(user.as_str()))
+        {
             if row.what != api::what::ACCEPT {
                 if row.status == api::decision::WAITING && !past(row, now) {
                     waiting += 1;
                 }
                 continue;
             }
-            let live = !past(row, now) && matches!(row.status.as_str(), api::decision::WAITING | api::decision::ALLOWED | api::decision::DECLINED);
+            let live = !past(row, now)
+                && matches!(
+                    row.status.as_str(),
+                    api::decision::WAITING | api::decision::ALLOWED | api::decision::DECLINED
+                );
             if !live {
                 table.erase(&row.id).await?;
                 state::decisions_changed();
@@ -3523,7 +5258,12 @@ impl ApiHandler for Tokens {
                     if table.erase_if(&row.id, row).await? {
                         state::decisions_changed();
                         // THE WALLET'S WORD: the user approved exactly this on the wallet's own page.
-                        add_allowed(&host::join_transaction(tx), Service::pack().accept(token), host::Allowed::Once).await?;
+                        add_allowed(
+                            &host::join_transaction(tx),
+                            Service::pack().accept(token),
+                            host::Allowed::Once,
+                        )
+                        .await?;
                         return Ok(api::accepting::ADDED.to_string());
                     }
                 }

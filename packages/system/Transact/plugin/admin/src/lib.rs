@@ -93,7 +93,10 @@ impl From<Failure> for AdminTypes::TxError {
                 let (service, plugin) = psibase::component_name!().split_once(':').unwrap();
                 AdminTypes::TxError {
                     code: refusal::REFUSED_PUSH,
-                    producer: HostTypes::PluginId { service: service.to_string(), plugin: plugin.to_string() },
+                    producer: HostTypes::PluginId {
+                        service: service.to_string(),
+                        plugin: plugin.to_string(),
+                    },
                     message: refused.words(),
                     refusal: Some(AdminTypes::Refusal {
                         cause: match refused.cause {
@@ -195,7 +198,9 @@ fn finish() -> Result<(), Failure> {
             _ => Failure::Refused(refused),
         };
         let unread = |why: String| {
-            TransactionError(format!("The node refused the transaction, and its answer could not be read: {why}"))
+            TransactionError(format!(
+                "The node refused the transaction, and its answer could not be read: {why}"
+            ))
         };
         let failure = match signed_tx.publish() {
             // REFUSED WITH NOTHING KEPT is the node's status 500, which
@@ -213,7 +218,9 @@ fn finish() -> Result<(), Failure> {
             // reason to trap the plugin.
             Ok(BodyTypes::Json(t)) => {
                 let mut reply = from_str::<PushReply>(&t).map_err(|e| {
-                    TransactionError(format!("The reply to the transaction could not be read: {e}"))
+                    TransactionError(format!(
+                        "The reply to the transaction could not be read: {e}"
+                    ))
                 })?;
                 // A FAILED TRIAL is status 200 and a reply holding the
                 // same object as `refusal`: read by the same reader.

@@ -11,12 +11,17 @@
 
 mod common;
 use common::Scratch;
-use psibase::{IPAddress, IPV4Address, IPV6Address, SocketEndpoint, UsageConfigRow, UsageCounters, UsageRow};
+use psibase::{
+    IPAddress, IPV4Address, IPV6Address, SocketEndpoint, UsageConfigRow, UsageCounters, UsageRow,
+};
 use psinode_native::db::SharedDatabase;
 use psinode_native::usage::{
-    add, forwarded_for, is_zero, usage_units, IpPrefix, UsageField, UsageIdentity, UsageKind, UsageRetention,
+    add, forwarded_for, is_zero, usage_units, IpPrefix, UsageField, UsageIdentity, UsageKind,
+    UsageRetention,
 };
-use psinode_native::usage_meter::{row_identity, usage_key, Changes, UsageConnection, UsageMeter, UsageSettings};
+use psinode_native::usage_meter::{
+    row_identity, usage_key, Changes, UsageConnection, UsageMeter, UsageSettings,
+};
 use psinode_storage::{DatabaseConfig, OpenMode};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -29,8 +34,12 @@ fn ip(text: &str) -> IPAddress {
 fn tcp(address: &str) -> SocketEndpoint {
     let port = 4000;
     match ip(address) {
-        IPAddress::IPV4Address(address) => SocketEndpoint::IPV4Endpoint(psibase::IPV4Endpoint { address, port }),
-        IPAddress::IPV6Address(address) => SocketEndpoint::IPV6Endpoint(psibase::IPV6Endpoint { address, port }),
+        IPAddress::IPV4Address(address) => {
+            SocketEndpoint::IPV4Endpoint(psibase::IPV4Endpoint { address, port })
+        }
+        IPAddress::IPV6Address(address) => {
+            SocketEndpoint::IPV6Endpoint(psibase::IPV6Endpoint { address, port })
+        }
     }
 }
 fn unix(path: &str) -> SocketEndpoint {
@@ -40,7 +49,9 @@ fn id(text: &str) -> UsageIdentity {
     UsageIdentity::parse(text).unwrap_or_else(|| panic!("{text}"))
 }
 fn v4(a: u8, b: u8, c: u8, d: u8) -> IPAddress {
-    IPAddress::IPV4Address(IPV4Address { bytes: [a, b, c, d] })
+    IPAddress::IPV4Address(IPV4Address {
+        bytes: [a, b, c, d],
+    })
 }
 
 /// A meter with a clock the test moves.
@@ -52,7 +63,10 @@ impl TestMeter {
     fn new(settings: UsageSettings) -> TestMeter {
         let now = Arc::new(AtomicU64::new(1_000_000));
         let clock = now.clone();
-        TestMeter { now, meter: UsageMeter::with_clock(settings, move || clock.load(Ordering::Relaxed)) }
+        TestMeter {
+            now,
+            meter: UsageMeter::with_clock(settings, move || clock.load(Ordering::Relaxed)),
+        }
     }
     fn now(&self) -> u64 {
         self.now.load(Ordering::Relaxed)
@@ -103,38 +117,95 @@ fn sum<'a>(rows: impl IntoIterator<Item = &'a UsageRow>) -> UsageCounters {
 
 #[test]
 fn usage_identity_addresses() {
-    assert_eq!(UsageIdentity::address(&ip("203.0.113.7")).to_string(), "ip:203.0.113.7");
+    assert_eq!(
+        UsageIdentity::address(&ip("203.0.113.7")).to_string(),
+        "ip:203.0.113.7"
+    );
     // IPv6 is counted by /64
-    assert_eq!(UsageIdentity::address(&ip("2001:db8:1:2:3:4:5:6")), UsageIdentity::address(&ip("2001:db8:1:2::1")));
-    assert_eq!(UsageIdentity::address(&ip("2001:db8:1:2:3:4:5:6")).to_string(), "ip:2001:db8:1:2::/64");
-    assert_ne!(UsageIdentity::address(&ip("2001:db8:1:3::1")), UsageIdentity::address(&ip("2001:db8:1:2::1")));
+    assert_eq!(
+        UsageIdentity::address(&ip("2001:db8:1:2:3:4:5:6")),
+        UsageIdentity::address(&ip("2001:db8:1:2::1"))
+    );
+    assert_eq!(
+        UsageIdentity::address(&ip("2001:db8:1:2:3:4:5:6")).to_string(),
+        "ip:2001:db8:1:2::/64"
+    );
+    assert_ne!(
+        UsageIdentity::address(&ip("2001:db8:1:3::1")),
+        UsageIdentity::address(&ip("2001:db8:1:2::1"))
+    );
     // IPv4-mapped IPv6 is the IPv4 address
-    assert_eq!(UsageIdentity::address(&ip("::ffff:203.0.113.7")), UsageIdentity::address(&ip("203.0.113.7")));
+    assert_eq!(
+        UsageIdentity::address(&ip("::ffff:203.0.113.7")),
+        UsageIdentity::address(&ip("203.0.113.7"))
+    );
     // The zone is dropped
-    let IPAddress::IPV6Address(plain) = ip("fe80::1") else { panic!() };
-    let zoned = IPAddress::IPV6Address(IPV6Address { bytes: plain.bytes, zone: 7 });
-    assert_eq!(UsageIdentity::address(&zoned), UsageIdentity::address(&ip("fe80::2")));
+    let IPAddress::IPV6Address(plain) = ip("fe80::1") else {
+        panic!()
+    };
+    let zoned = IPAddress::IPV6Address(IPV6Address {
+        bytes: plain.bytes,
+        zone: 7,
+    });
+    assert_eq!(
+        UsageIdentity::address(&zoned),
+        UsageIdentity::address(&ip("fe80::2"))
+    );
 }
 
 #[test]
 fn usage_identity_text_form_is_validated() {
     for good in [
-        "local:unix", "local:loopback", "local:node", "local:unknown", "ip:203.0.113.7", "ip:2001:db8:1:2::/64",
-        "account:alice", "account:x-admin", "peer:203.0.113.9", "peer:loopback", "peer:unix", "overflow:ip",
+        "local:unix",
+        "local:loopback",
+        "local:node",
+        "local:unknown",
+        "ip:203.0.113.7",
+        "ip:2001:db8:1:2::/64",
+        "account:alice",
+        "account:x-admin",
+        "peer:203.0.113.9",
+        "peer:loopback",
+        "peer:unix",
+        "overflow:ip",
         "expired:account",
     ] {
-        assert_eq!(UsageIdentity::parse(good).map(|i| i.to_string()).as_deref(), Some(good), "{good}");
+        assert_eq!(
+            UsageIdentity::parse(good).map(|i| i.to_string()).as_deref(),
+            Some(good),
+            "{good}"
+        );
     }
     let too_long = format!("account:{}", "a".repeat(200));
     for bad in [
-        "", "ip", "ip:", ":alice", "bogus:alice", "local:root", "ip:999.1.1.1", "ip:203.0.113.007",
-        "ip:2001:db8:1:2::1", "ip:2001:db8:1:2:3::/64", "ip:2001:db8::/48", "ip:::ffff:1.2.3.4/64", "account:Alice",
-        "account:alice bob", "account:", "guest:abc", "overflow:overflow", "overflow:nothing", "ip:203.0.113.7\n",
+        "",
+        "ip",
+        "ip:",
+        ":alice",
+        "bogus:alice",
+        "local:root",
+        "ip:999.1.1.1",
+        "ip:203.0.113.007",
+        "ip:2001:db8:1:2::1",
+        "ip:2001:db8:1:2:3::/64",
+        "ip:2001:db8::/48",
+        "ip:::ffff:1.2.3.4/64",
+        "account:Alice",
+        "account:alice bob",
+        "account:",
+        "guest:abc",
+        "overflow:overflow",
+        "overflow:nothing",
+        "ip:203.0.113.7\n",
         too_long.as_str(),
     ] {
         assert!(UsageIdentity::parse(bad).is_none(), "{bad:?}");
     }
-    assert!(!UsageIdentity { kind: UsageKind::Account, id: "a\0b".into() }.is_valid());
+    assert!(!UsageIdentity {
+        kind: UsageKind::Account,
+        id: "a\0b".into()
+    }
+    .is_valid());
     // (Not in the C++ case: the kinds added since, by their rules there.)
     assert!(id("host:tokens").is_valid());
     assert!(id("visitor:0123456789abcdef0123456789abcdef").is_valid());
@@ -146,47 +217,115 @@ fn usage_identity_text_form_is_validated() {
 fn usage_identity_forwarding_headers_only_from_trusted_proxies() {
     let none: Vec<IpPrefix> = Vec::new();
     let proxies = vec![IpPrefix::parse("10.0.0.0/8").unwrap()];
-    let resolve = |endpoint: Option<SocketEndpoint>, forwarded: &[Option<&str>], proxies: &[IpPrefix]| {
-        let forwarded: Vec<Option<IPAddress>> = forwarded.iter().map(|entry| entry.map(ip)).collect();
-        UsageIdentity::resolve(endpoint.as_ref(), &forwarded, proxies).to_string()
-    };
+    let resolve =
+        |endpoint: Option<SocketEndpoint>, forwarded: &[Option<&str>], proxies: &[IpPrefix]| {
+            let forwarded: Vec<Option<IPAddress>> =
+                forwarded.iter().map(|entry| entry.map(ip)).collect();
+            UsageIdentity::resolve(endpoint.as_ref(), &forwarded, proxies).to_string()
+        };
     // No endpoint: nobody we can name
     assert_eq!(resolve(None, &[], &none), "local:unknown");
     // Local transports without headers
-    assert_eq!(resolve(Some(unix("/run/psinode.sock")), &[], &none), "local:unix");
-    assert_eq!(resolve(Some(tcp("127.0.0.1")), &[], &none), "local:loopback");
+    assert_eq!(
+        resolve(Some(unix("/run/psinode.sock")), &[], &none),
+        "local:unix"
+    );
+    assert_eq!(
+        resolve(Some(tcp("127.0.0.1")), &[], &none),
+        "local:loopback"
+    );
     assert_eq!(resolve(Some(tcp("::1")), &[], &none), "local:loopback");
     // A direct client
-    assert_eq!(resolve(Some(tcp("203.0.113.7")), &[], &none), "ip:203.0.113.7");
+    assert_eq!(
+        resolve(Some(tcp("203.0.113.7")), &[], &none),
+        "ip:203.0.113.7"
+    );
 
     // A direct client cannot name itself: its headers are ignored
-    assert_eq!(resolve(Some(tcp("203.0.113.7")), &[Some("198.51.100.1")], &none), "ip:203.0.113.7");
-    assert_eq!(resolve(Some(tcp("203.0.113.7")), &[Some("127.0.0.1")], &proxies), "ip:203.0.113.7");
+    assert_eq!(
+        resolve(Some(tcp("203.0.113.7")), &[Some("198.51.100.1")], &none),
+        "ip:203.0.113.7"
+    );
+    assert_eq!(
+        resolve(Some(tcp("203.0.113.7")), &[Some("127.0.0.1")], &proxies),
+        "ip:203.0.113.7"
+    );
 
     // Behind a local reverse proxy
-    assert_eq!(resolve(Some(tcp("127.0.0.1")), &[Some("198.51.100.1")], &none), "ip:198.51.100.1");
-    assert_eq!(resolve(Some(unix("sock")), &[Some("198.51.100.1")], &none), "ip:198.51.100.1");
+    assert_eq!(
+        resolve(Some(tcp("127.0.0.1")), &[Some("198.51.100.1")], &none),
+        "ip:198.51.100.1"
+    );
+    assert_eq!(
+        resolve(Some(unix("sock")), &[Some("198.51.100.1")], &none),
+        "ip:198.51.100.1"
+    );
     // The right-most address that is not itself a trusted proxy: what the
     // client wrote to the left of it is not believed.
-    assert_eq!(resolve(Some(tcp("127.0.0.1")), &[Some("1.1.1.1"), Some("198.51.100.1")], &none), "ip:198.51.100.1");
+    assert_eq!(
+        resolve(
+            Some(tcp("127.0.0.1")),
+            &[Some("1.1.1.1"), Some("198.51.100.1")],
+            &none
+        ),
+        "ip:198.51.100.1"
+    );
     let three = [Some("1.1.1.1"), Some("198.51.100.1"), Some("10.1.2.3")];
-    assert_eq!(resolve(Some(tcp("127.0.0.1")), &three, &proxies), "ip:198.51.100.1");
+    assert_eq!(
+        resolve(Some(tcp("127.0.0.1")), &three, &proxies),
+        "ip:198.51.100.1"
+    );
     // An unconfigured intermediate is the nearest party we cannot vouch for
-    assert_eq!(resolve(Some(tcp("127.0.0.1")), &three, &none), "ip:10.1.2.3");
+    assert_eq!(
+        resolve(Some(tcp("127.0.0.1")), &three, &none),
+        "ip:10.1.2.3"
+    );
     // A configured proxy that is not local
-    assert_eq!(resolve(Some(tcp("10.1.2.3")), &[Some("198.51.100.1")], &proxies), "ip:198.51.100.1");
-    assert_eq!(resolve(Some(tcp("10.1.2.3")), &[Some("198.51.100.1")], &none), "ip:10.1.2.3");
+    assert_eq!(
+        resolve(Some(tcp("10.1.2.3")), &[Some("198.51.100.1")], &proxies),
+        "ip:198.51.100.1"
+    );
+    assert_eq!(
+        resolve(Some(tcp("10.1.2.3")), &[Some("198.51.100.1")], &none),
+        "ip:10.1.2.3"
+    );
     // Every hop trusted: the transport peer
-    assert_eq!(resolve(Some(tcp("127.0.0.1")), &[Some("10.1.2.3"), Some("127.0.0.1")], &proxies), "local:loopback");
-    assert_eq!(resolve(Some(tcp("10.1.2.3")), &[Some("10.9.9.9")], &proxies), "ip:10.1.2.3");
+    assert_eq!(
+        resolve(
+            Some(tcp("127.0.0.1")),
+            &[Some("10.1.2.3"), Some("127.0.0.1")],
+            &proxies
+        ),
+        "local:loopback"
+    );
+    assert_eq!(
+        resolve(Some(tcp("10.1.2.3")), &[Some("10.9.9.9")], &proxies),
+        "ip:10.1.2.3"
+    );
     // An entry that is not an address ends the walk at the proxy
-    assert_eq!(resolve(Some(tcp("127.0.0.1")), &[Some("198.51.100.1"), None], &none), "local:loopback");
+    assert_eq!(
+        resolve(Some(tcp("127.0.0.1")), &[Some("198.51.100.1"), None], &none),
+        "local:loopback"
+    );
     // IPv6 clients behind a proxy are counted by /64
-    assert_eq!(resolve(Some(tcp("127.0.0.1")), &[Some("2001:db8:1:2:3:4:5:6")], &none), "ip:2001:db8:1:2::/64");
+    assert_eq!(
+        resolve(
+            Some(tcp("127.0.0.1")),
+            &[Some("2001:db8:1:2:3:4:5:6")],
+            &none
+        ),
+        "ip:2001:db8:1:2::/64"
+    );
 
     // Peer connections are named by the address of the connection
-    assert_eq!(UsageIdentity::peer(Some(&tcp("203.0.113.9"))), id("peer:203.0.113.9"));
-    assert_eq!(UsageIdentity::peer(Some(&tcp("127.0.0.1"))), id("peer:loopback"));
+    assert_eq!(
+        UsageIdentity::peer(Some(&tcp("203.0.113.9"))),
+        id("peer:203.0.113.9")
+    );
+    assert_eq!(
+        UsageIdentity::peer(Some(&tcp("127.0.0.1"))),
+        id("peer:loopback")
+    );
     assert_eq!(UsageIdentity::peer(Some(&unix("x"))), id("peer:unix"));
     assert_eq!(UsageIdentity::peer(None).to_string(), "peer:unknown");
 }
@@ -197,21 +336,37 @@ fn usage_identity_forwarding_headers_only_from_trusted_proxies() {
 #[test]
 fn forwarding_headers_and_prefixes_are_read_as_the_cpp_reads_them() {
     let list = |headers: &[(&str, &str)]| -> Vec<Option<String>> {
-        forwarded_for(headers.iter().map(|(name, value)| (*name, value.as_bytes())))
-            .into_iter()
-            .map(|entry| entry.map(|address| address.to_string()))
-            .collect()
+        forwarded_for(
+            headers
+                .iter()
+                .map(|(name, value)| (*name, value.as_bytes())),
+        )
+        .into_iter()
+        .map(|entry| entry.map(|address| address.to_string()))
+        .collect()
     };
     let some = |text: &str| Some(text.to_string());
-    assert_eq!(list(&[("X-Forwarded-For", "198.51.100.7")]), [some("198.51.100.7")]);
-    assert_eq!(list(&[("x-forwarded-for", "1.1.1.1, 2001:db8::1 ,unknown")]), [some("1.1.1.1"), some("2001:db8::1"), None]);
+    assert_eq!(
+        list(&[("X-Forwarded-For", "198.51.100.7")]),
+        [some("198.51.100.7")]
+    );
+    assert_eq!(
+        list(&[("x-forwarded-for", "1.1.1.1, 2001:db8::1 ,unknown")]),
+        [some("1.1.1.1"), some("2001:db8::1"), None]
+    );
     // Forwarded first, whatever the order of the headers
     assert_eq!(
-        list(&[("X-Forwarded-For", "198.51.100.7"), ("Forwarded", "for=203.0.113.9;proto=https")]),
+        list(&[
+            ("X-Forwarded-For", "198.51.100.7"),
+            ("Forwarded", "for=203.0.113.9;proto=https")
+        ]),
         [some("203.0.113.9"), some("198.51.100.7")]
     );
     assert_eq!(
-        list(&[("Forwarded", "For=\"[2001:db8::1]:4711\", for=\"192.0.2.43:80\", for=_hidden, by=1.2.3.4")]),
+        list(&[(
+            "Forwarded",
+            "For=\"[2001:db8::1]:4711\", for=\"192.0.2.43:80\", for=_hidden, by=1.2.3.4"
+        )]),
         [some("2001:db8::1"), some("192.0.2.43"), None, None]
     );
     // An address with a port has a colon, which no token has: unquoted, the
@@ -221,12 +376,19 @@ fn forwarding_headers_and_prefixes_are_read_as_the_cpp_reads_them() {
     assert_eq!(list(&[("Forwarded", "for=1.2.3.4;for=1.2.3.5")]), [None]);
     assert_eq!(list(&[("Forwarded", "for=1.2.3.4;proto=a b")]), [None]);
     assert_eq!(list(&[("Forwarded", "for=\"1.2.3.4:99999\"")]), [None]);
-    assert_eq!(list(&[("Forwarded", "for=\"1.2.3.4:_x\"")]), [some("1.2.3.4")]);
+    assert_eq!(
+        list(&[("Forwarded", "for=\"1.2.3.4:_x\"")]),
+        [some("1.2.3.4")]
+    );
     // A comma inside a quoted string does not split
-    assert_eq!(list(&[("Forwarded", "for=1.2.3.4;host=\"a,b\"")]), [some("1.2.3.4")]);
+    assert_eq!(
+        list(&[("Forwarded", "for=1.2.3.4;host=\"a,b\"")]),
+        [some("1.2.3.4")]
+    );
     assert_eq!(list(&[("Accept", "x")]), Vec::<Option<String>>::new());
 
-    let contains = |prefix: &str, address: &str| IpPrefix::parse(prefix).unwrap().contains(&ip(address));
+    let contains =
+        |prefix: &str, address: &str| IpPrefix::parse(prefix).unwrap().contains(&ip(address));
     assert!(contains("10.0.0.0/8", "10.200.1.1"));
     assert!(!contains("10.0.0.0/8", "11.0.0.1"));
     assert!(contains("172.16.0.0/12", "172.20.1.1"));
@@ -246,7 +408,13 @@ fn forwarding_headers_and_prefixes_are_read_as_the_cpp_reads_them() {
     assert!(!contains("fd12:3456::1/10", "fe00::1"));
     assert_eq!(IpPrefix::parse("10.0.0.0/8").unwrap().text(), "10.0.0.0/8");
     assert_eq!(IpPrefix::parse("::1").unwrap().text(), "::1/128");
-    for bad in ["10.0.0.0/33", "10.0.0.0/", "10.0.0.0/+8", "localhost", "::1/129"] {
+    for bad in [
+        "10.0.0.0/33",
+        "10.0.0.0/",
+        "10.0.0.0/+8",
+        "localhost",
+        "::1/129",
+    ] {
         assert!(IpPrefix::parse(bad).is_none(), "{bad}");
     }
 }
@@ -255,13 +423,27 @@ fn forwarding_headers_and_prefixes_are_read_as_the_cpp_reads_them() {
 fn usage_retention_grows_with_use_between_a_floor_and_a_cap() {
     let r = UsageRetention::default();
     assert_eq!(r.seconds(&UsageCounters::default()), r.base);
-    let one = UsageCounters { requests: 1, requestNs: 2_500_000, bytesIn: 300, ..Default::default() };
+    let one = UsageCounters {
+        requests: 1,
+        requestNs: 2_500_000,
+        bytesIn: 300,
+        ..Default::default()
+    };
     assert_eq!(usage_units(&one), 3);
     assert_eq!(r.seconds(&one), r.base + 3 * r.per_unit);
-    let heavy = UsageCounters { bytesOut: 65536 * 1000, trxPushed: 50, trialNs: 400_000_000, ..one.clone() };
+    let heavy = UsageCounters {
+        bytesOut: 65536 * 1000,
+        trxPushed: 50,
+        trialNs: 400_000_000,
+        ..one.clone()
+    };
     assert_eq!(usage_units(&heavy), 3 + 1000 + 50 + 400);
     assert!(r.seconds(&heavy) > r.seconds(&one));
-    let huge = UsageCounters { requests: u64::MAX, bytesIn: u64::MAX, ..Default::default() };
+    let huge = UsageCounters {
+        requests: u64::MAX,
+        bytesIn: u64::MAX,
+        ..Default::default()
+    };
     assert_eq!(r.seconds(&huge), r.max);
 }
 
@@ -272,11 +454,27 @@ fn usage_meter_attribution() {
     let addr = t.find("ip:203.0.113.7");
     assert!(!Arc::ptr_eq(&alice, &addr));
     assert!(Arc::ptr_eq(&t.find("account:alice"), &alice));
-    assert!(Arc::ptr_eq(&t.meter.find_cached(&id("account:alice"), Some(&alice)).unwrap(), &alice));
-    assert!(Arc::ptr_eq(&t.meter.find_cached(&id("ip:203.0.113.7"), Some(&alice)).unwrap(), &addr));
+    assert!(Arc::ptr_eq(
+        &t.meter
+            .find_cached(&id("account:alice"), Some(&alice))
+            .unwrap(),
+        &alice
+    ));
+    assert!(Arc::ptr_eq(
+        &t.meter
+            .find_cached(&id("ip:203.0.113.7"), Some(&alice))
+            .unwrap(),
+        &addr
+    ));
     // An identity that is not valid is not used as a key
-    let invalid = UsageIdentity { kind: UsageKind::Account, id: "Not A Name".into() };
-    assert_eq!(t.meter.find(&invalid).unwrap().identity, id("local:unknown"));
+    let invalid = UsageIdentity {
+        kind: UsageKind::Account,
+        id: "Not A Name".into(),
+    };
+    assert_eq!(
+        t.meter.find(&invalid).unwrap().identity,
+        id("local:unknown")
+    );
 
     alice.add(UsageField::Requests, 2);
     alice.add(UsageField::BytesIn, 100);
@@ -293,7 +491,10 @@ fn usage_meter_attribution() {
     assert_eq!(a.current, a.total);
     assert_eq!(a.firstSeen, t.now());
     assert_eq!(a.lastSeen, t.now());
-    assert_eq!(a.keepUntil, t.now() + t.meter.settings().retention.seconds(&a.total));
+    assert_eq!(
+        a.keepUntil,
+        t.now() + t.meter.settings().retention.seconds(&a.total)
+    );
     assert_eq!(stored.get("ip:203.0.113.7").total.requests, 1);
 
     // Nothing changed: nothing is written
@@ -318,7 +519,10 @@ fn usage_meter_attribution() {
     assert_eq!(t.meter.totals()[1].records, 1);
 
     // Off: no handles at all
-    let disabled = UsageMeter::new(UsageSettings { enabled: false, ..Default::default() });
+    let disabled = UsageMeter::new(UsageSettings {
+        enabled: false,
+        ..Default::default()
+    });
     assert!(disabled.find(&id("account:alice")).is_none());
     assert!(disabled.node().is_none());
     assert!(disabled.run_origin(1).is_none());
@@ -339,10 +543,21 @@ fn usage_meter_a_request_with_no_session_is_counted_against_its_address_and_its_
     assert_eq!(both.identity, id("ip:203.0.113.7"));
     // It is not one of the meter's records
     assert!(Arc::ptr_eq(&t.find("ip:203.0.113.7"), &addr));
-    assert!(Arc::ptr_eq(&t.meter.find_cached(&id("ip:203.0.113.7"), Some(&both)).unwrap(), &addr));
+    assert!(Arc::ptr_eq(
+        &t.meter
+            .find_cached(&id("ip:203.0.113.7"), Some(&both))
+            .unwrap(),
+        &addr
+    ));
     // Nothing to combine: the record itself
-    assert!(Arc::ptr_eq(&t.meter.together(Some(&addr), None).unwrap(), &addr));
-    assert!(Arc::ptr_eq(&t.meter.together(Some(&addr), Some(&addr)).unwrap(), &addr));
+    assert!(Arc::ptr_eq(
+        &t.meter.together(Some(&addr), None).unwrap(),
+        &addr
+    ));
+    assert!(Arc::ptr_eq(
+        &t.meter.together(Some(&addr), Some(&addr)).unwrap(),
+        &addr
+    ));
     assert!(t.meter.together(None, Some(&addr)).is_none());
 
     both.add(UsageField::Requests, 3);
@@ -350,7 +565,10 @@ fn usage_meter_a_request_with_no_session_is_counted_against_its_address_and_its_
     addr.add(UsageField::Requests, 1);
     // Combined again, each record is still counted once
     let other = t.find("host:symbol");
-    t.meter.together(Some(&both), Some(&other)).unwrap().add(UsageField::Requests, 10);
+    t.meter
+        .together(Some(&both), Some(&other))
+        .unwrap()
+        .add(UsageField::Requests, 10);
 
     let mut stored = Stored::default();
     stored.apply(t.meter.collect());
@@ -360,12 +578,17 @@ fn usage_meter_a_request_with_no_session_is_counted_against_its_address_and_its_
     assert_eq!(stored.get("host:tokens").total.bytesIn, 70);
     assert_eq!(stored.get("host:symbol").total.requests, 10);
     // The account of the same name is another identity, and was not charged
-    assert!(stored.find("account:tokens").is_none_or(|row| row.total.requests == 0));
+    assert!(stored
+        .find("account:tokens")
+        .is_none_or(|row| row.total.requests == 0));
 }
 
 #[test]
 fn usage_meter_recent_windows() {
-    let t = TestMeter::new(UsageSettings { window_seconds: 100, ..Default::default() });
+    let t = TestMeter::new(UsageSettings {
+        window_seconds: 100,
+        ..Default::default()
+    });
     t.set(1000);
     let alice = t.find("account:alice");
     let mut stored = Stored::default();
@@ -403,7 +626,11 @@ fn usage_meter_recent_windows() {
 #[test]
 fn usage_meter_small_visitors_are_dropped_first_heavier_ones_kept_longer() {
     let t = TestMeter::new(UsageSettings {
-        retention: UsageRetention { base: 100, per_unit: 10, max: 1000 },
+        retention: UsageRetention {
+            base: 100,
+            per_unit: 10,
+            max: 1000,
+        },
         ..Default::default()
     });
     let mut stored = Stored::default();
@@ -461,7 +688,10 @@ fn usage_meter_small_visitors_are_dropped_first_heavier_ones_kept_longer() {
 
 #[test]
 fn usage_meter_the_table_is_bounded_and_eviction_keeps_totals_exact() {
-    let t = TestMeter::new(UsageSettings { max_records: 16, ..Default::default() });
+    let t = TestMeter::new(UsageSettings {
+        max_records: 16,
+        ..Default::default()
+    });
     let mut stored = Stored::default();
     let charged = std::cell::Cell::new(0u64);
     let charge = |who: &UsageIdentity, requests: u64| {
@@ -492,7 +722,12 @@ fn usage_meter_the_table_is_bounded_and_eviction_keeps_totals_exact() {
     assert_eq!(t.meter.totals()[1].records, 14);
     assert!(stored.find("ip:203.0.113.7").is_some());
     assert_eq!(stored.get("overflow:ip").total.requests, 3);
-    assert!(Arc::ptr_eq(&heavy, &t.meter.find_cached(&id("ip:203.0.113.7"), Some(&heavy)).unwrap()));
+    assert!(Arc::ptr_eq(
+        &heavy,
+        &t.meter
+            .find_cached(&id("ip:203.0.113.7"), Some(&heavy))
+            .unwrap()
+    ));
 
     // The flood continues for many flushes: never more than the bound, the
     // heavy consumer stays, and every request is still in the totals.
@@ -503,20 +738,32 @@ fn usage_meter_the_table_is_bounded_and_eviction_keeps_totals_exact() {
         }
         charge(&id("ip:203.0.113.7"), 10);
         stored.apply(t.meter.collect());
-        let ips = stored.rows.keys().filter(|identity| identity.kind == UsageKind::Ip).count();
+        let ips = stored
+            .rows
+            .keys()
+            .filter(|identity| identity.kind == UsageKind::Ip)
+            .count();
         assert!(ips <= 16);
         assert_eq!(stored.total().requests, charged.get());
     }
     assert_eq!(stored.get("ip:203.0.113.7").total.requests, 100_500);
     assert_eq!(stored.get("account:alice").total.requests, 3);
     assert_eq!(sum(&t.meter.rows()).requests, charged.get());
-    let by_kind: u64 = t.meter.totals().iter().map(|kind| kind.total.requests).sum();
+    let by_kind: u64 = t
+        .meter
+        .totals()
+        .iter()
+        .map(|kind| kind.total.requests)
+        .sum();
     assert_eq!(by_kind, charged.get());
 }
 
 #[test]
 fn usage_meter_counts_added_to_an_evicted_record_are_not_lost() {
-    let t = TestMeter::new(UsageSettings { max_records: 8, ..Default::default() });
+    let t = TestMeter::new(UsageSettings {
+        max_records: 8,
+        ..Default::default()
+    });
     let mut stored = Stored::default();
     // A connection keeps its handle
     let held = t.find("ip:198.51.100.1");
@@ -524,7 +771,10 @@ fn usage_meter_counts_added_to_an_evicted_record_are_not_lost() {
     stored.apply(t.meter.collect());
     t.advance(5);
     for n in 2..10 {
-        t.meter.find(&UsageIdentity::address(&v4(198, 51, 100, n))).unwrap().add(UsageField::BytesIn, 1000);
+        t.meter
+            .find(&UsageIdentity::address(&v4(198, 51, 100, n)))
+            .unwrap()
+            .add(UsageField::BytesIn, 1000);
     }
     stored.apply(t.meter.collect());
     assert!(held.detached());
@@ -536,7 +786,10 @@ fn usage_meter_counts_added_to_an_evicted_record_are_not_lost() {
     stored.apply(t.meter.collect());
     assert_eq!(stored.total().bytesIn, 8015);
     // Whoever can look the identity up again gets a live record
-    let again = t.meter.find_cached(&id("ip:198.51.100.1"), Some(&held)).unwrap();
+    let again = t
+        .meter
+        .find_cached(&id("ip:198.51.100.1"), Some(&held))
+        .unwrap();
     assert!(!Arc::ptr_eq(&again, &held));
     held.add(UsageField::BytesIn, 1);
     drop(held);
@@ -552,7 +805,7 @@ fn usage_meter_run_origins() {
     t.meter.set_run_origin(7, Some(&alice));
     assert!(Arc::ptr_eq(&t.meter.run_origin(7).unwrap(), &alice));
     assert!(Arc::ptr_eq(&t.meter.run_origin(7).unwrap(), &alice)); // a run may execute more than once
-    // A run nobody remembers (posted before a restart)
+                                                                   // A run nobody remembers (posted before a restart)
     assert_eq!(t.meter.run_origin(8).unwrap().identity, id("local:unknown"));
     t.meter.clear_run_origin(7);
     assert_eq!(t.meter.run_origin(7).unwrap().identity, id("local:unknown"));
@@ -575,7 +828,10 @@ fn usage_meter_concurrent_charges() {
                     for i in 0..20000u32 {
                         let who = UsageIdentity::address(&v4(10, 0, 0, (i % 8) as u8));
                         meter.find(&who).unwrap().add(UsageField::Requests, 1);
-                        meter.find(&id("account:alice")).unwrap().add(UsageField::BytesOut, n + 1);
+                        meter
+                            .find(&id("account:alice"))
+                            .unwrap()
+                            .add(UsageField::BytesOut, n + 1);
                     }
                 })
             })
@@ -603,7 +859,11 @@ fn usage_meter_flush_restart_reload() {
     let scratch = Scratch::new("usage-reload");
     let path = scratch.join("db");
     let settings = UsageSettings {
-        retention: UsageRetention { base: 100, per_unit: 10, max: 1000 },
+        retention: UsageRetention {
+            base: 100,
+            per_unit: 10,
+            max: 1000,
+        },
         trusted_proxies: vec![IpPrefix::parse("10.0.0.0/8").unwrap()],
         ..Default::default()
     };
@@ -613,60 +873,104 @@ fn usage_meter_flush_restart_reload() {
         UsageMeter::with_clock(settings.clone(), move || clock.load(Ordering::Relaxed))
     };
     let stored_row = |shared: &SharedDatabase, text: &str| {
-        shared.kv_get_subjective(&shared.create_writer(), UsageRow::DB, &usage_key(&id(text))).unwrap()
+        shared
+            .kv_get_subjective(&shared.create_writer(), UsageRow::DB, &usage_key(&id(text)))
+            .unwrap()
     };
     let before;
     {
-        let shared = SharedDatabase::open(&path, &DatabaseConfig::with_sizes(1 << 27), OpenMode::CreateNew).unwrap();
+        let shared = SharedDatabase::open(
+            &path,
+            &DatabaseConfig::with_sizes(1 << 27),
+            OpenMode::CreateNew,
+        )
+        .unwrap();
         let writer = shared.create_writer();
         let meter = meter_at(&now);
         meter.load(&shared, &writer).unwrap();
         meter.publish_settings(&shared, &writer).unwrap();
         let config = shared
-            .kv_get_subjective(&writer, UsageConfigRow::DB, &psio::to_key(&psibase::usage_config_key()))
+            .kv_get_subjective(
+                &writer,
+                UsageConfigRow::DB,
+                &psio::to_key(&psibase::usage_config_key()),
+            )
             .unwrap()
             .expect("the settings are published");
         let config: UsageConfigRow = psio::from_pssz(&config).unwrap();
         assert_eq!(config.retentionBase, 100);
         assert_eq!(config.maxRecords, 4096);
-        assert_eq!(config.trustedProxies, vec![psio::pssz::RawString::from("10.0.0.0/8")]);
+        assert_eq!(
+            config.trustedProxies,
+            vec![psio::pssz::RawString::from("10.0.0.0/8")]
+        );
 
-        meter.find(&id("account:alice")).unwrap().add(UsageField::Requests, 5);
-        meter.find(&id("account:alice")).unwrap().add(UsageField::TrialNs, 123456789);
-        meter.find(&id("ip:203.0.113.7")).unwrap().add(UsageField::BytesIn, 77);
-        meter.find(&id("ip:203.0.113.8")).unwrap().add(UsageField::Requests, 1);
+        meter
+            .find(&id("account:alice"))
+            .unwrap()
+            .add(UsageField::Requests, 5);
+        meter
+            .find(&id("account:alice"))
+            .unwrap()
+            .add(UsageField::TrialNs, 123456789);
+        meter
+            .find(&id("ip:203.0.113.7"))
+            .unwrap()
+            .add(UsageField::BytesIn, 77);
+        meter
+            .find(&id("ip:203.0.113.8"))
+            .unwrap()
+            .add(UsageField::Requests, 1);
         for n in 0..300u32 {
             // more than one write batch
-            meter.find(&UsageIdentity::address(&v4(10, 1, (n >> 8) as u8, n as u8))).unwrap().add(UsageField::Requests, 1);
+            meter
+                .find(&UsageIdentity::address(&v4(10, 1, (n >> 8) as u8, n as u8)))
+                .unwrap()
+                .add(UsageField::Requests, 1);
         }
         let first = meter.flush(&shared, &writer).unwrap();
         assert_eq!(first.written, 303);
         assert_eq!(first.batches, 3);
         assert_eq!(first.remaining, 0);
         now.fetch_add(115, Ordering::Relaxed); // the one-request visitors expire (110 s); alice does not
-        meter.find(&id("account:alice")).unwrap().add(UsageField::Requests, 1);
+        meter
+            .find(&id("account:alice"))
+            .unwrap()
+            .add(UsageField::Requests, 1);
         meter.flush(&shared, &writer).unwrap();
         before = sum(&meter.rows());
         assert_eq!(before.requests, 307);
 
         // The stored row is what a reader gets
-        let row: UsageRow = psio::from_pssz(&stored_row(&shared, "account:alice").unwrap()).unwrap();
+        let row: UsageRow =
+            psio::from_pssz(&stored_row(&shared, "account:alice").unwrap()).unwrap();
         assert_eq!(row_identity(&row), Some(id("account:alice")));
         assert_eq!(row.total.requests, 6);
         assert_eq!(row.total.trialNs, 123456789);
         assert!(stored_row(&shared, "ip:203.0.113.8").is_none());
         // Something counted and never flushed is lost with the process: at
         // most one flush interval.
-        meter.find(&id("account:alice")).unwrap().add(UsageField::Requests, 1000);
+        meter
+            .find(&id("account:alice"))
+            .unwrap()
+            .add(UsageField::Requests, 1000);
     }
     {
-        let shared = SharedDatabase::open(&path, &DatabaseConfig::with_sizes(1 << 27), OpenMode::ReadWrite).unwrap();
+        let shared = SharedDatabase::open(
+            &path,
+            &DatabaseConfig::with_sizes(1 << 27),
+            OpenMode::ReadWrite,
+        )
+        .unwrap();
         let writer = shared.create_writer();
         let meter = meter_at(&now);
         meter.load(&shared, &writer).unwrap();
         assert_eq!(sum(&meter.rows()), before);
-        let rows: BTreeMap<UsageIdentity, UsageRow> =
-            meter.rows().into_iter().map(|row| (row_identity(&row).unwrap(), row)).collect();
+        let rows: BTreeMap<UsageIdentity, UsageRow> = meter
+            .rows()
+            .into_iter()
+            .map(|row| (row_identity(&row).unwrap(), row))
+            .collect();
         assert_eq!(rows.len(), 2); // alice and expired:ip
         assert_eq!(rows[&id("account:alice")].total.requests, 6);
         assert_eq!(rows[&id("account:alice")].firstSeen, 5000);
@@ -677,20 +981,38 @@ fn usage_meter_flush_restart_reload() {
         // Counting continues on the loaded record, and nothing is rewritten
         // until something changes.
         assert!(meter.collect().rows.is_empty());
-        meter.find(&id("account:alice")).unwrap().add(UsageField::Requests, 4);
+        meter
+            .find(&id("account:alice"))
+            .unwrap()
+            .add(UsageField::Requests, 4);
         // The two halves, a batch at a time
         assert_eq!(meter.prepare_flush().0, 1);
         assert_eq!(meter.prepare_flush(), (1, None));
-        assert_eq!(meter.write_flush(&shared, &writer, UsageMeter::BATCH_ROWS).unwrap().remaining, 0);
-        let row: UsageRow = psio::from_pssz(&stored_row(&shared, "account:alice").unwrap()).unwrap();
+        assert_eq!(
+            meter
+                .write_flush(&shared, &writer, UsageMeter::BATCH_ROWS)
+                .unwrap()
+                .remaining,
+            0
+        );
+        let row: UsageRow =
+            psio::from_pssz(&stored_row(&shared, "account:alice").unwrap()).unwrap();
         assert_eq!(row.total.requests, 10);
 
         // A row that is not a valid record is removed at load, not trusted
-        let key = usage_key(&UsageIdentity { kind: UsageKind::Ip, id: "not-an-address".into() });
-        shared.kv_put_subjective(&writer, UsageRow::DB, &key, b"junk").unwrap();
+        let key = usage_key(&UsageIdentity {
+            kind: UsageKind::Ip,
+            id: "not-an-address".into(),
+        });
+        shared
+            .kv_put_subjective(&writer, UsageRow::DB, &key, b"junk")
+            .unwrap();
         let again = meter_at(&now);
         again.load(&shared, &writer).unwrap();
-        assert!(shared.kv_get_subjective(&writer, UsageRow::DB, &key).unwrap().is_none());
+        assert!(shared
+            .kv_get_subjective(&writer, UsageRow::DB, &key)
+            .unwrap()
+            .is_none());
         assert_eq!(sum(&again.rows()).requests, before.requests + 4);
     }
 }
@@ -703,7 +1025,9 @@ fn usage_connection_the_identity_is_resolved_once_and_follows_the_forwarding_hea
         lookups.set(lookups.get() + 1);
         Some(tcp("127.0.0.1"))
     };
-    let who = |record: Option<&psinode_native::usage_meter::UsageHandle>| record.unwrap().identity.to_string();
+    let who = |record: Option<&psinode_native::usage_meter::UsageHandle>| {
+        record.unwrap().identity.to_string()
+    };
     let mut proxied = UsageConnection::default();
     assert!(proxied.trusted(&t.meter, loopback));
     assert_eq!(who(proxied.record(&t.meter, &[])), "local:loopback");
@@ -720,7 +1044,10 @@ fn usage_connection_the_identity_is_resolved_once_and_follows_the_forwarding_hea
     let other: [(&str, &[u8]); 1] = [("X-Forwarded-For", b"198.51.100.8")];
     assert_eq!(who(proxied.record(&t.meter, &other)), "ip:198.51.100.8");
     assert!(Arc::ptr_eq(proxied.record(&t.meter, &one).unwrap(), &first));
-    let two: [(&str, &[u8]); 2] = [("Forwarded", b"for=203.0.113.9"), ("X-Forwarded-For", b"198.51.100.7")];
+    let two: [(&str, &[u8]); 2] = [
+        ("Forwarded", b"for=203.0.113.9"),
+        ("X-Forwarded-For", b"198.51.100.7"),
+    ];
     assert_eq!(who(proxied.record(&t.meter, &two)), "ip:198.51.100.7");
     // No headers: the proxy itself again
     assert_eq!(who(proxied.record(&t.meter, &[])), "local:loopback");
@@ -743,7 +1070,10 @@ fn usage_connection_the_identity_is_resolved_once_and_follows_the_forwarding_hea
     assert_eq!(again.identity, id("ip:203.0.113.7"));
 
     // Off: nothing
-    let disabled = UsageMeter::new(UsageSettings { enabled: false, ..Default::default() });
+    let disabled = UsageMeter::new(UsageSettings {
+        enabled: false,
+        ..Default::default()
+    });
     let mut none = UsageConnection::default();
     none.trusted(&disabled, loopback);
     assert!(none.record(&disabled, &one).is_none());

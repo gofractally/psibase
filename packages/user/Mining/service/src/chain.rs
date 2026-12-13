@@ -16,16 +16,28 @@ pub struct Now {
 
 pub fn now() -> Now {
     let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
-    let status = kv_get::<StatusRow, _>(&native, &status_key()).unwrap().unwrap();
+    let status = kv_get::<StatusRow, _>(&native, &status_key())
+        .unwrap()
+        .unwrap();
     let (head, before_head) = match &status.head {
         Some(head) => (head.blockId, head.header.previous),
         None => ([0u8; 32], [0u8; 32]),
     };
-    Now { chain_id: status.chainId, block: status.current.blockNum, head, before_head }
+    Now {
+        chain_id: status.chainId,
+        block: status.current.blockNum,
+        head,
+        before_head,
+    }
 }
 
 pub fn rules(state: &State) -> Rules {
-    Rules { window_blocks: state.windowBlocks, freshness: state.freshness, proof_blocks: state.proofBlocks, easiest: state.easiest }
+    Rules {
+        window_blocks: state.windowBlocks,
+        freshness: state.freshness,
+        proof_blocks: state.proofBlocks,
+        easiest: state.easiest,
+    }
 }
 
 /// THE ONE CHECK THAT A BLOCK ID IS A BLOCK OF THIS CHAIN (psi.md
@@ -62,7 +74,10 @@ pub fn recent_block(now: &Now, id: &Hash) -> Option<u32> {
 }
 
 fn noted() -> Noted {
-    NotedTable::read().get_index_pk().get(&()).unwrap_or_default()
+    NotedTable::read()
+        .get_index_pk()
+        .get(&())
+        .unwrap_or_default()
 }
 
 /// Adds the head's id to the ids a proof may commit to, if the newest
@@ -76,7 +91,11 @@ pub fn note(now: &Now, rules: &Rules) {
         return;
     }
     let mut list = noted();
-    if list.ids.last().is_some_and(|newest| head < block_num(newest) + rules.note_step()) {
+    if list
+        .ids
+        .last()
+        .is_some_and(|newest| head < block_num(newest) + rules.note_step())
+    {
         return;
     }
     list.ids.retain(|id| rules.fresh(block_num(id), now.block));
@@ -87,15 +106,29 @@ pub fn note(now: &Now, rules: &Rules) {
 /// The newest block a proof may commit to now and be taken for the whole
 /// of what is left of its freshness: the newest noted one that is fresh;
 /// and whether another should be noted.
-pub fn newest_noted(service: psibase::AccountNumber, now: &Now, rules: &Rules) -> (Option<Hash>, bool) {
-    let list = NotedTable::with_service(service).get_index_pk().get(&()).unwrap_or_default();
-    let newest = list.ids.last().copied().filter(|id| rules.fresh(block_num(id), now.block));
+pub fn newest_noted(
+    service: psibase::AccountNumber,
+    now: &Now,
+    rules: &Rules,
+) -> (Option<Hash>, bool) {
+    let list = NotedTable::with_service(service)
+        .get_index_pk()
+        .get(&())
+        .unwrap_or_default();
+    let newest = list
+        .ids
+        .last()
+        .copied()
+        .filter(|id| rules.fresh(block_num(id), now.block));
     let due = newest.is_none_or(|id| now.block.saturating_sub(block_num(&id)) > rules.note_due());
     (newest, due)
 }
 
 fn known(row: &Window) -> Known {
-    Known { target: row.target, count: row.count }
+    Known {
+        target: row.target,
+        count: row.count,
+    }
 }
 
 /// The service's tables: its own, or as another service reads them.
@@ -107,15 +140,27 @@ pub struct Rows {
 
 impl Rows {
     pub fn own() -> Rows {
-        Rows { state: StateTable::new(), windows: WindowTable::new(), proofs: ProofTable::new() }
+        Rows {
+            state: StateTable::new(),
+            windows: WindowTable::new(),
+            proofs: ProofTable::new(),
+        }
     }
     /// The service's own, to read only: for the actions that write nothing
     /// and may be called where nothing can be written (a query).
     pub fn read() -> Rows {
-        Rows { state: StateTable::read(), windows: WindowTable::read(), proofs: ProofTable::read() }
+        Rows {
+            state: StateTable::read(),
+            windows: WindowTable::read(),
+            proofs: ProofTable::read(),
+        }
     }
     pub fn of(service: psibase::AccountNumber) -> Rows {
-        Rows { state: StateTable::with_service(service), windows: WindowTable::with_service(service), proofs: ProofTable::with_service(service) }
+        Rows {
+            state: StateTable::with_service(service),
+            windows: WindowTable::with_service(service),
+            proofs: ProofTable::with_service(service),
+        }
     }
 }
 
@@ -156,8 +201,19 @@ pub fn advance(mut state: State, rules: &Rules, block: u32) -> State {
     let rows = Rows::own();
     let (previous, newest) = targets(&rows, &state, rules, block);
     let open = |window: u32, target| {
-        rows.windows.put(&Window { window, target, token: state.token, pot: state.pot, count: 0, paid: 0 }).unwrap();
-        crate::Wrapper::emit().history().opened(window, target, state.token, state.pot);
+        rows.windows
+            .put(&Window {
+                window,
+                target,
+                token: state.token,
+                pot: state.pot,
+                count: 0,
+                paid: 0,
+            })
+            .unwrap();
+        crate::Wrapper::emit()
+            .history()
+            .opened(window, target, state.token, state.pot);
     };
     if current - last > 1 {
         open(current - 1, previous.unwrap().target);
@@ -166,7 +222,12 @@ pub fn advance(mut state: State, rules: &Rules, block: u32) -> State {
     let bound = current.saturating_sub(state.keep);
     let mut reached = bound;
     // (Taken out of the index before any is removed.)
-    let old: Vec<Window> = rows.windows.get_index_pk().range(state.pruned..bound).take(PRUNE_STEP + 1).collect();
+    let old: Vec<Window> = rows
+        .windows
+        .get_index_pk()
+        .range(state.pruned..bound)
+        .take(PRUNE_STEP + 1)
+        .collect();
     for (seen, row) in old.iter().enumerate() {
         if seen == PRUNE_STEP {
             reached = row.window;
@@ -183,7 +244,17 @@ pub fn advance(mut state: State, rules: &Rules, block: u32) -> State {
 }
 
 /// What `hashRate` answers.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct Rate {
     /// Hashes per block of this chain, rounded down: a 256-bit number,
     /// most significant byte first.
@@ -212,17 +283,36 @@ pub fn hash_rate(rows: &Rows, state: &State, block: u32, window: u32) -> Option<
         None => {
             let get = |w: u32| rows.windows.get_index_pk().get(&w).as_ref().map(known);
             let target = match (window.checked_sub(state.window), get(state.window)) {
-                (Some(steps), Some(at)) if steps > 0 => roll(&rules, state.window.checked_sub(1).and_then(get), at, steps).1.target,
+                (Some(steps), Some(at)) if steps > 0 => {
+                    roll(&rules, state.window.checked_sub(1).and_then(get), at, steps)
+                        .1
+                        .target
+                }
                 _ => [0u8; 32],
             };
             (target, 0)
         }
     };
-    Some(Rate { hashesPerBlock: mining_core::hash_rate(&target, proofs, state.windowBlocks), target, proofs, closed: rules.closed(window, block) })
+    Some(Rate {
+        hashesPerBlock: mining_core::hash_rate(&target, proofs, state.windowBlocks),
+        target,
+        proofs,
+        closed: rules.closed(window, block),
+    })
 }
 
 /// What `hashShare` answers.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct Share {
     /// This chain's hash rate for the window over bitcoin's, in parts per
     /// billion, rounded down.

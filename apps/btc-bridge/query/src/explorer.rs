@@ -108,7 +108,9 @@ fn event_page(mut rows: Vec<Value>, limit: usize, show: impl Fn(&Value) -> Value
     let next = if more {
         rows.last().map(|row| {
             let id = &row["rowid"];
-            id.as_str().map(str::to_string).unwrap_or_else(|| id.to_string())
+            id.as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| id.to_string())
         })
     } else {
         None
@@ -193,9 +195,7 @@ fn batch_detail(id: u32) -> Result<Value, String> {
         .collect();
     let requests: Vec<_> = links
         .iter()
-        .filter_map(|l| {
-            signing::Wrapper::call().findRequest(l.request)
-        })
+        .filter_map(|l| signing::Wrapper::call().findRequest(l.request))
         .collect();
     let providers:Vec<_>=CustodyKeyTable::read().get_index_pk().iter().map(|key| {
         let signer_links:Vec<_>=links.iter().filter(|l|l.signer==key.signer).collect();
@@ -299,16 +299,27 @@ pub fn serve(path: &str, query: &str) -> Option<HttpReply> {
                 } else {
                     None
                 };
-                let rows:Vec<_>=rows.into_iter().take(limit).map(|u| {
-                    let address=if u.branch==0 {AddressTable::read().get_index_pk().get(&u.index)}else{None};
-                    json!({"utxo":u,"address":address})
-                }).collect();
+                let rows: Vec<_> = rows
+                    .into_iter()
+                    .take(limit)
+                    .map(|u| {
+                        let address = if u.branch == 0 {
+                            AddressTable::read().get_index_pk().get(&u.index)
+                        } else {
+                            None
+                        };
+                        json!({"utxo":u,"address":address})
+                    })
+                    .collect();
                 Ok(json!({"rows":rows,"next":next}))
             }
             // A deposit's receipt is an event; `null` if this node no longer has it.
             "/explorer/deposit" => Ok(events(
                 "depositCredited",
-                Some(("id", key_cursor(q.get("outpoint").ok_or("Missing outpoint")?)?)),
+                Some((
+                    "id",
+                    key_cursor(q.get("outpoint").ok_or("Missing outpoint")?)?,
+                )),
                 None,
                 1,
             )?

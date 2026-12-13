@@ -106,13 +106,23 @@ fn names_nobody(events: &[Sent]) {
     }
 }
 
-fn own_order(chain: &Chain, owner: AccountNumber, market: u64, bid: bool, price: u64) -> (u64, u64) {
+fn own_order(
+    chain: &Chain,
+    owner: AccountNumber,
+    market: u64,
+    bid: bool,
+    price: u64,
+) -> (u64, u64) {
     let p = chain
         .open::<_, MakerTable>()
         .get_index_pk()
         .get(&(owner, market, bid, price))
         .unwrap();
-    let g = chain.open::<_, PoolTable>().get_index_pk().get(&p.generation).unwrap();
+    let g = chain
+        .open::<_, PoolTable>()
+        .get_index_pk()
+        .get(&p.generation)
+        .unwrap();
     (
         (p.shares as u128 * g.outgoing as u128 / g.shares as u128) as u64,
         ((p.shares as u128 * g.index.get() - p.debt.get()) / Q) as u64,
@@ -130,11 +140,19 @@ fn an_actions_events_go_once_to_whom_they_concern_and_an_owner_follows_its_order
     let made = sent(&chain);
     assert_eq!(
         names(&made),
-        ["marketCreated", "positionChanged", "fundsMoved", "marketChanged", "activity"]
+        [
+            "marketCreated",
+            "positionChanged",
+            "fundsMoved",
+            "marketChanged",
+            "activity"
+        ]
     );
     names_nobody(&made);
     assert_eq!(made[1].readers, Some(vec![account!("lp")]));
-    let Event::FundsMoved(funds) = &made[2].event else { unreachable!() };
+    let Event::FundsMoved(funds) = &made[2].event else {
+        unreachable!()
+    };
     assert_eq!(funds.moves.len(), 2);
     assert!(funds.moves.iter().all(|m| m.added == 0 && m.taken > 0));
 
@@ -160,15 +178,32 @@ fn an_actions_events_go_once_to_whom_they_concern_and_an_owner_follows_its_order
         .limit(f.market, true, 90, 900_007)
         .get()?;
     let posted = sent(&chain);
-    assert_eq!(names(&posted), ["positionChanged", "fundsMoved", "levelsChanged", "activity"]);
+    assert_eq!(
+        names(&posted),
+        ["positionChanged", "fundsMoved", "levelsChanged", "activity"]
+    );
     assert_eq!(posted[0].readers, Some(vec![alice]));
     assert_eq!(posted[1].readers, Some(vec![alice]));
     assert_eq!(posted[2].readers, None);
-    let Event::PositionChanged(row) = &posted[0].event else { unreachable!() };
-    assert_eq!((row.kind, row.market, row.side, row.key, row.gone), (position::ORDER, f.market, true, 90, false));
-    let Event::FundsMoved(funds) = &posted[1].event else { unreachable!() };
+    let Event::PositionChanged(row) = &posted[0].event else {
+        unreachable!()
+    };
+    assert_eq!(
+        (row.kind, row.market, row.side, row.key, row.gone),
+        (position::ORDER, f.market, true, 90, false)
+    );
+    let Event::FundsMoved(funds) = &posted[1].event else {
+        unreachable!()
+    };
     assert_eq!(funds.moves.len(), 1);
-    assert_eq!((funds.moves[0].token, funds.moves[0].taken, funds.moves[0].added), (f.quote, 900_007, 0));
+    assert_eq!(
+        (
+            funds.moves[0].token,
+            funds.moves[0].taken,
+            funds.moves[0].added
+        ),
+        (f.quote, 900_007, 0)
+    );
     names_nobody(&posted);
     follow(&posted, &mut hers, &mut his);
 
@@ -185,21 +220,42 @@ fn an_actions_events_go_once_to_whom_they_concern_and_an_owner_follows_its_order
         .trade(f.market, true, 60_000, 0, 64)
         .get()?;
     let filled = sent(&chain);
-    assert_eq!(names(&filled), ["fundsMoved", "traded", "levelsChanged", "marketChanged", "activity"]);
+    assert_eq!(
+        names(&filled),
+        [
+            "fundsMoved",
+            "traded",
+            "levelsChanged",
+            "marketChanged",
+            "activity"
+        ]
+    );
     assert_eq!(filled[0].readers, Some(vec![trader]));
-    let Event::FundsMoved(funds) = &filled[0].event else { unreachable!() };
+    let Event::FundsMoved(funds) = &filled[0].event else {
+        unreachable!()
+    };
     let mut moves = funds.moves.clone();
     moves.sort_by_key(|m| m.token);
     let mut expected = vec![(f.base, 0, used), (f.quote, got, 0)];
     expected.sort();
     assert_eq!(
-        moves.iter().map(|m| (m.token, m.added, m.taken)).collect::<Vec<_>>(),
+        moves
+            .iter()
+            .map(|m| (m.token, m.added, m.taken))
+            .collect::<Vec<_>>(),
         expected
     );
-    let Event::Traded(t) = &filled[1].event else { unreachable!() };
-    assert_eq!((t.market, t.sell_base, t.input, t.output), (f.market, true, used, got));
+    let Event::Traded(t) = &filled[1].event else {
+        unreachable!()
+    };
+    assert_eq!(
+        (t.market, t.sell_base, t.input, t.output),
+        (f.market, true, used, got)
+    );
     assert!(t.time > 0);
-    let Event::LevelsChanged(l) = &filled[2].event else { unreachable!() };
+    let Event::LevelsChanged(l) = &filled[2].event else {
+        unreachable!()
+    };
     assert_eq!(l.levels.len(), 1);
     names_nobody(&filled);
     follow(&filled, &mut hers, &mut his);
@@ -207,8 +263,13 @@ fn an_actions_events_go_once_to_whom_they_concern_and_an_owner_follows_its_order
     // What each maker's picture says is what the tables say: the figures
     // the service would pay, computed by the one shared crate.
     for (orders, owner) in [(&hers, alice), (&his, bob)] {
-        let worth = orders.worth(f.market, true, 90).expect("the level is known");
-        assert_eq!((worth.remaining, worth.proceeds), own_order(&chain, owner, f.market, true, 90));
+        let worth = orders
+            .worth(f.market, true, 90)
+            .expect("the level is known");
+        assert_eq!(
+            (worth.remaining, worth.proceeds),
+            own_order(&chain, owner, f.market, true, 90)
+        );
         assert!(worth.proceeds > 0 && worth.active);
     }
 
@@ -219,7 +280,10 @@ fn an_actions_events_go_once_to_whom_they_concern_and_an_owner_follows_its_order
         .get()?;
     assert_eq!(paid, told.proceeds);
     let settled = sent(&chain);
-    assert_eq!(names(&settled), ["positionChanged", "fundsMoved", "activity"]);
+    assert_eq!(
+        names(&settled),
+        ["positionChanged", "fundsMoved", "activity"]
+    );
     follow(&settled, &mut hers, &mut his);
     assert_eq!(hers.worth(f.market, true, 90).unwrap().proceeds, 0);
     let told = his.worth(f.market, true, 90).unwrap();
@@ -228,14 +292,22 @@ fn an_actions_events_go_once_to_whom_they_concern_and_an_owner_follows_its_order
         .get()?;
     assert_eq!((refund, paid), (told.remaining, told.proceeds));
     let cancelled = sent(&chain);
-    assert_eq!(names(&cancelled), ["positionChanged", "fundsMoved", "levelsChanged", "activity"]);
-    let Event::PositionChanged(row) = &cancelled[0].event else { unreachable!() };
+    assert_eq!(
+        names(&cancelled),
+        ["positionChanged", "fundsMoved", "levelsChanged", "activity"]
+    );
+    let Event::PositionChanged(row) = &cancelled[0].event else {
+        unreachable!()
+    };
     assert!(row.gone);
     follow(&cancelled, &mut hers, &mut his);
     assert!(his.orders.is_empty() && his.levels.is_empty());
     // Her picture followed his leaving the level she is still at.
     let worth = hers.worth(f.market, true, 90).unwrap();
-    assert_eq!((worth.remaining, worth.proceeds), own_order(&chain, alice, f.market, true, 90));
+    assert_eq!(
+        (worth.remaining, worth.proceeds),
+        own_order(&chain, alice, f.market, true, 90)
+    );
 
     // A refused action leaves no event.
     assert!(Wrapper::push_from(&chain, trader)
@@ -267,7 +339,15 @@ fn a_market_order_tells_each_level_once_in_records_of_at_most_thirty_six(
     let events = sent(&chain);
     assert_eq!(
         names(&events),
-        ["fundsMoved", "traded", "levelsChanged", "levelsChanged", "levelsChanged", "marketChanged", "activity"]
+        [
+            "fundsMoved",
+            "traded",
+            "levelsChanged",
+            "levelsChanged",
+            "levelsChanged",
+            "marketChanged",
+            "activity"
+        ]
     );
     let mut seen = std::collections::BTreeSet::new();
     for s in &events {
@@ -296,18 +376,34 @@ fn loans_stops_lending_and_liquidity_tell_their_owner_and_claims_match_the_share
         .lend(f.market, false, 100_000_000)
         .get()?;
     let lent = sent(&chain);
-    assert_eq!(names(&lent), ["positionChanged", "fundsMoved", "marketChanged", "activity"]);
-    let Event::PositionChanged(p) = &lent[0].event else { unreachable!() };
-    assert_eq!((p.kind, p.side, p.a), (position::LENDER, false, 100_000_000));
+    assert_eq!(
+        names(&lent),
+        ["positionChanged", "fundsMoved", "marketChanged", "activity"]
+    );
+    let Event::PositionChanged(p) = &lent[0].event else {
+        unreachable!()
+    };
+    assert_eq!(
+        (p.kind, p.side, p.a),
+        (position::LENDER, false, 100_000_000)
+    );
     assert_eq!(lent[0].readers, Some(vec![lender]));
 
     Wrapper::push_from(&chain, alice)
         .borrow(f.market, true, 80, 107)
         .get()?;
     let borrowed = sent(&chain);
-    assert_eq!(names(&borrowed), ["positionChanged", "fundsMoved", "marketChanged", "activity"]);
-    let Event::PositionChanged(loan) = &borrowed[0].event else { unreachable!() };
-    assert_eq!((loan.kind, loan.side, loan.key, loan.a), (position::LOAN, true, 80, 107));
+    assert_eq!(
+        names(&borrowed),
+        ["positionChanged", "fundsMoved", "marketChanged", "activity"]
+    );
+    let Event::PositionChanged(loan) = &borrowed[0].event else {
+        unreachable!()
+    };
+    assert_eq!(
+        (loan.kind, loan.side, loan.key, loan.a),
+        (position::LOAN, true, 80, 107)
+    );
 
     let stop = Wrapper::push_from(&chain, alice)
         .stop(f.market, true, 95, 10_003)
@@ -316,8 +412,13 @@ fn loans_stops_lending_and_liquidity_tell_their_owner_and_claims_match_the_share
     // Arming a stop tells its owner and nobody else: nothing public.
     assert_eq!(names(&armed), ["positionChanged", "fundsMoved", "activity"]);
     assert!(armed.iter().all(|s| s.readers == Some(vec![alice])));
-    let Event::PositionChanged(p) = &armed[0].event else { unreachable!() };
-    assert_eq!((p.kind, p.key, p.a, p.side), (position::STOP, stop, 10_003, true));
+    let Event::PositionChanged(p) = &armed[0].event else {
+        unreachable!()
+    };
+    assert_eq!(
+        (p.kind, p.key, p.a, p.side),
+        (position::STOP, stop, 10_003, true)
+    );
 
     // A sale that triggers the stop and liquidates the cohort.
     Wrapper::push_from(&chain, trader)
@@ -325,8 +426,17 @@ fn loans_stops_lending_and_liquidity_tell_their_owner_and_claims_match_the_share
         .get()?;
     let cascade = sent(&chain);
     names_nobody(&cascade);
-    assert_eq!(names(&cascade).iter().filter(|n| **n == "marketChanged").count(), 1);
-    assert!(!names(&cascade).contains(&"positionChanged"), "nobody's row was written");
+    assert_eq!(
+        names(&cascade)
+            .iter()
+            .filter(|n| **n == "marketChanged")
+            .count(),
+        1
+    );
+    assert!(
+        !names(&cascade).contains(&"positionChanged"),
+        "nobody's row was written"
+    );
     let batch = cascade
         .iter()
         .find_map(|s| match &s.event {
@@ -364,7 +474,10 @@ fn loans_stops_lending_and_liquidity_tell_their_owner_and_claims_match_the_share
     );
     let claimed = sent(&chain);
     assert_eq!(
-        names(&claimed).iter().filter(|n| **n == "positionChanged").count(),
+        names(&claimed)
+            .iter()
+            .filter(|n| **n == "positionChanged")
+            .count(),
         2
     );
     assert!(claimed.iter().all(|s| match &s.event {

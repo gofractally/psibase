@@ -54,7 +54,10 @@ fn chain(name: &str) -> Chain {
             if failing2.borrow().contains(&id) {
                 Err(psinode_native::Error::msg("the test says this block fails"))
             } else {
-                Ok(prev.revision.clone().expect("the block before was executed"))
+                Ok(prev
+                    .revision
+                    .clone()
+                    .expect("the block before was executed"))
             }
         }),
     )
@@ -103,7 +106,14 @@ impl Chain {
         self.db.insert_block(block.clone()).unwrap()
     }
     /// Inserts a run of blocks on `previous`: numbers `from..from + count`.
-    fn extend(&mut self, previous: Checksum256, from: u32, count: u32, term: u32, salt: u64) -> Vec<Checksum256> {
+    fn extend(
+        &mut self,
+        previous: Checksum256,
+        from: u32,
+        count: u32,
+        term: u32,
+        salt: u64,
+    ) -> Vec<Checksum256> {
         let mut ids = Vec::new();
         let mut prev = previous;
         for num in from..from + count {
@@ -138,7 +148,10 @@ fn a_new_chain() {
     assert_eq!(c.db.get_head().blockNum, 1);
     assert_eq!(c.db.commit_index(), 1);
     assert_eq!(c.db.get_block_id(1).unwrap(), GENESIS);
-    assert!(c.db.in_best_chain(&Xid { id: GENESIS, num: 1 }));
+    assert!(c.db.in_best_chain(&Xid {
+        id: GENESIS,
+        num: 1
+    }));
     // An empty chain's producers: nobody.
     let (producers, next) = c.db.get_producers();
     assert_eq!(producers.size(), 0);
@@ -200,7 +213,11 @@ fn the_head_is_the_greatest_block_by_term_then_number_then_id() {
     c.db.set_term(2);
     assert_eq!(c.switch(), Some(id_of(&t2)));
     assert_eq!(c.db.get_head().blockNum, 2);
-    assert_eq!(c.db.get_block_id(3).unwrap(), GENESIS, "nothing at 3 on the new best chain");
+    assert_eq!(
+        c.db.get_block_id(3).unwrap(),
+        GENESIS,
+        "nothing at 3 on the new best chain"
+    );
     // No block was executed twice: at most one execution per block made.
     let accepted = c.accepted.borrow().clone();
     assert!(accepted.len() <= 7 && accepted.len() >= 6, "{accepted:?}");
@@ -226,7 +243,13 @@ fn a_block_that_fails_takes_its_descendants_with_it() {
     // prefix 2' of the bad fork).
     assert_eq!(c.head(), good[1]);
     assert_eq!(c.db.last_rejected.as_ref().map(|r| r.0), Some(id_of(&b3)));
-    assert!(c.db.last_rejected.as_ref().unwrap().1.contains("this block fails"));
+    assert!(c
+        .db
+        .last_rejected
+        .as_ref()
+        .unwrap()
+        .1
+        .contains("this block fails"));
     assert!(c.db.get_state(&id_of(&b3)).unwrap().invalid);
     assert!(c.db.get_state(&id_of(&b4)).unwrap().invalid);
     assert!(c.db.get_state(&id_of(&b5)).unwrap().invalid);
@@ -288,7 +311,10 @@ fn commit_is_clamped_and_confines_fork_choice() {
         assert!(c.db.get_state(id).is_none());
         assert!(c.db.get(id).unwrap().is_none());
     }
-    assert!(c.db.get_state(&a[5]).is_some(), "the irreversible block stays");
+    assert!(
+        c.db.get_state(&a[5]).is_some(),
+        "the irreversible block stays"
+    );
     assert_eq!(c.db.num_blocks(), 1);
     // The chain goes on.
     let more = c.extend(a[5], 8, 2, 1, 1);
@@ -322,7 +348,8 @@ fn a_committed_subtree_root_makes_a_shorter_fork_the_head() {
     assert_eq!(c.switch(), Some(a[4]));
     let b = c.extend(GENESIS, 2, 2, 1, 2); // 2', 3'
     assert_eq!(c.switch(), None);
-    c.db.set_subtree(&b[1], "committed by a quorum of producers").unwrap();
+    c.db.set_subtree(&b[1], "committed by a quorum of producers")
+        .unwrap();
     assert_eq!(c.switch(), Some(b[1]));
     assert_eq!(c.db.get_head().blockNum, 3);
     assert!(c.db.in_best_chain(&Xid { id: b[0], num: 2 }));
@@ -335,9 +362,8 @@ fn a_committed_subtree_root_makes_a_shorter_fork_the_head() {
     // conflicting forks confirmed.
     assert_eq!(c.db.commit(3), Ok(true));
     assert_eq!(
-        c.db.set_subtree(&a[1], "test").and_then(|()| {
-            c.db.async_switch_fork(&mut |_, _| Ok(())).map(|_| ())
-        }),
+        c.db.set_subtree(&a[1], "test")
+            .and_then(|()| { c.db.async_switch_fork(&mut |_, _| Ok(())).map(|_| ()) }),
         Err(ForkError::ConsensusFailure)
     );
 }
@@ -360,7 +386,13 @@ fn ancestors() {
     // A block above the head: its ancestor at the head's height.
     let far = c.extend(a[3], 6, 3, 1, 1);
     assert_eq!(c.db.get_common_ancestor(&x(&far[2])).unwrap(), x(&a[3]));
-    assert!(c.db.get_common_ancestor(&Xid { id: [7u8; 32], num: 3 }).is_err());
+    assert!(c
+        .db
+        .get_common_ancestor(&Xid {
+            id: [7u8; 32],
+            num: 3
+        })
+        .is_err());
     assert_eq!(c.db.get_prev_id(&a[1]).unwrap(), a[0]);
     assert_eq!(c.db.get_ancestor(a[3], 3).unwrap(), a[0]);
     assert!(c.db.get_prev_id(&[7u8; 32]).is_err());
@@ -380,10 +412,7 @@ fn commit_from_the_accept_callback_is_clamped_to_the_old_head() {
         let b = block(&prev, num, 1, num, 1); // commitNum = its own number
         prev = id_of(&b);
         c.insert(&b);
-        c.db
-            .async_switch_fork(&mut |db, state| {
-                db.commit(state.info.header.commitNum).map(|_| ())
-            })
+        c.db.async_switch_fork(&mut |db, state| db.commit(state.info.header.commitNum).map(|_| ()))
             .unwrap();
         commits.push(c.db.commit_index());
         assert_eq!(c.db.get_head().blockNum, num);
@@ -403,13 +432,18 @@ fn a_node_that_trusts_the_producers_does_not_verify_transaction_proofs() {
 
     let c = chain("trusts-producers");
     let system_context = c.db.system_context().clone();
-    let revision = c
-        .db
-        .get_head_state()
-        .revision
-        .clone()
-        .expect("the state before genesis");
-    let bc = BlockContext::new(&system_context, revision.clone(), c.db.writer().clone(), false).unwrap();
+    let revision =
+        c.db.get_head_state()
+            .revision
+            .clone()
+            .expect("the state before genesis");
+    let bc = BlockContext::new(
+        &system_context,
+        revision.clone(),
+        c.db.writer().clone(),
+        false,
+    )
+    .unwrap();
     let signed = |claims: usize, proofs: usize| SignedTransaction {
         transaction: psio::pssz::Nested::new(&Transaction {
             claims: vec![
@@ -427,15 +461,24 @@ fn a_node_that_trusts_the_producers_does_not_verify_transaction_proofs() {
         subjectiveData: None,
     };
     let block_of = |trx: SignedTransaction| {
-        let mut block = Block { proofs: Some(Vec::new()), ..Default::default() };
+        let mut block = Block {
+            proofs: Some(Vec::new()),
+            ..Default::default()
+        };
         block.push(trx);
         block
     };
-    let validate = |block: &Block| validate_transaction_signatures(&system_context, &bc, block, &revision);
+    let validate =
+        |block: &Block| validate_transaction_signatures(&system_context, &bc, block, &revision);
 
     let refuses_a_missing_proof = || {
         let error = validate(&block_of(signed(1, 0))).err().expect("refused");
-        assert!(error.to_string().contains("proofs and claims must have same size"), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("proofs and claims must have same size"),
+            "{error}"
+        );
     };
     // A full node: the proof is verified, and cannot be.
     assert!(system_context.verifies_transaction_proofs());
@@ -459,7 +502,10 @@ fn a_node_that_trusts_the_producers_does_not_verify_transaction_proofs() {
     // Sections of different lengths are no block, for either node.
     let mut short = block_of(signed(0, 0));
     short.subjectiveData.clear();
-    assert_eq!(validate(&short).unwrap_err().to_string(), "block sections differ in length");
+    assert_eq!(
+        validate(&short).unwrap_err().to_string(),
+        "block sections differ in length"
+    );
 }
 
 /// A node verifies the proofs of received blocks unless it was started to
@@ -474,7 +520,10 @@ fn a_node_verifies_transaction_proofs_unless_it_was_started_not_to() {
     for (name, source) in [
         ("fork_db.rs", include_str!("../src/fork_db.rs")),
         ("block_context.rs", include_str!("../src/block_context.rs")),
-        ("transaction_context.rs", include_str!("../src/transaction_context.rs")),
+        (
+            "transaction_context.rs",
+            include_str!("../src/transaction_context.rs"),
+        ),
     ] {
         assert!(!source.contains(setter), "{name} calls the setter");
     }
@@ -506,7 +555,12 @@ impl psinode_native::socket::Socket for Waiting {
     fn can_auto_close(&self) -> bool {
         true
     }
-    fn send(self: Rc<Self>, _writer: &psinode_native::db::Writer, _data: &[u8], _flags: u32) -> psinode_native::Result<()> {
+    fn send(
+        self: Rc<Self>,
+        _writer: &psinode_native::db::Writer,
+        _data: &[u8],
+        _flags: u32,
+    ) -> psinode_native::Result<()> {
         Ok(())
     }
     fn info(&self) -> psibase::SocketInfo {
@@ -546,13 +600,18 @@ fn a_reply_from_a_block_that_does_not_become_the_head_is_lost() {
     let scratch = Scratch::new("fork-db-lost-reply");
     let config = DatabaseConfig::with_sizes(1 << 26);
     let shared = SharedDatabase::open(scratch.path(), &config, OpenMode::CreateNew).unwrap();
-    let system_context = Rc::new(SystemContext::new(shared.clone(), WasmCache::new(4, None).unwrap()));
+    let system_context = Rc::new(SystemContext::new(
+        shared.clone(),
+        WasmCache::new(4, None).unwrap(),
+    ));
     let sockets = Sockets::new(shared.clone()).unwrap();
     *system_context.sockets.borrow_mut() = Some(sockets.clone());
     let router = SocketRouter::new();
     sockets.attach_router(router.clone());
     let (post, inbox) = mpsc::channel::<Foreign>();
-    router.register(1, Box::new(move |op| post.send(op).is_ok())).unwrap();
+    router
+        .register(1, Box::new(move |op| post.send(op).is_ok()))
+        .unwrap();
 
     // Three requests wait, each on a socket of the thread that serves HTTP.
     let share = shared.share();
@@ -572,7 +631,8 @@ fn a_reply_from_a_block_that_does_not_become_the_head_is_lost() {
                 let socket: Rc<dyn Socket> = socket.clone();
                 theirs.add(&writer, &socket, None, None).unwrap();
             }
-            said.send(waiting.iter().map(|s| s.base().id.get()).collect()).unwrap();
+            said.send(waiting.iter().map(|s| s.base().id.get()).collect())
+                .unwrap();
             steps.recv().unwrap();
             for socket in &waiting {
                 theirs.remove_socket(&writer, &**socket).unwrap();
@@ -595,13 +655,21 @@ fn a_reply_from_a_block_that_does_not_become_the_head_is_lost() {
             let id = psibase::block_id(&block.block.header);
             if let Some((fd, text)) = answers.borrow().get(&id) {
                 sockets.hold_for_block(block.block.header.blockNum, id);
-                assert_eq!(sockets.send(&writer, *fd, text.as_bytes(), 0, None).unwrap(), 0);
+                assert_eq!(
+                    sockets
+                        .send(&writer, *fd, text.as_bytes(), 0, None)
+                        .unwrap(),
+                    0
+                );
                 sockets.end_block_hold();
             }
             if failing.borrow().contains(&id) {
                 Err(psinode_native::Error::msg("the test says this block fails"))
             } else {
-                Ok(prev.revision.clone().expect("the block before was executed"))
+                Ok(prev
+                    .revision
+                    .clone()
+                    .expect("the block before was executed"))
             }
         })
     })
@@ -619,25 +687,30 @@ fn a_reply_from_a_block_that_does_not_become_the_head_is_lost() {
     // What had reached the sockets when each block was accepted: that is
     // after its execution and before it is published as the head.
     let before_publication: Rc<RefCell<Vec<(u32, usize)>>> = Rc::default();
-    let switch = |db: &mut ForkDb, inbox: &mpsc::Receiver<Foreign>, seen: &mut Vec<(i32, Vec<u8>)>| {
-        let before_publication = before_publication.clone();
-        let head = db
-            .async_switch_fork(&mut |_, state| {
-                seen.extend(sent(inbox));
-                before_publication.borrow_mut().push((state.block_num(), seen.len()));
-                Ok(())
-            })
-            .unwrap()
-            .map(|info| info.blockId);
-        seen.extend(sent(inbox));
-        head
-    };
+    let switch =
+        |db: &mut ForkDb, inbox: &mpsc::Receiver<Foreign>, seen: &mut Vec<(i32, Vec<u8>)>| {
+            let before_publication = before_publication.clone();
+            let head = db
+                .async_switch_fork(&mut |_, state| {
+                    seen.extend(sent(inbox));
+                    before_publication
+                        .borrow_mut()
+                        .push((state.block_num(), seen.len()));
+                    Ok(())
+                })
+                .unwrap()
+                .map(|info| info.blockId);
+            seen.extend(sent(inbox));
+            head
+        };
     let mut seen: Vec<(i32, Vec<u8>)> = Vec::new();
 
     // Block 2 answers the first request. The answer is not sent while the
     // block is executed, and is sent when the block is the head.
     let b2 = block(&GENESIS, 2, 1, 0, 1);
-    answers.borrow_mut().insert(id_of(&b2), (fds[0], "in block 2"));
+    answers
+        .borrow_mut()
+        .insert(id_of(&b2), (fds[0], "in block 2"));
     db.insert_block(b2.clone()).unwrap();
     assert_eq!(switch(&mut db, &inbox, &mut seen), Some(id_of(&b2)));
     assert_eq!(*before_publication.borrow(), vec![(2, 0)]);
@@ -648,7 +721,9 @@ fn a_reply_from_a_block_that_does_not_become_the_head_is_lost() {
     // the head. Nothing is said yet: the head is still below it, and the
     // request goes on waiting.
     let lost3 = block(&id_of(&b2), 3, 1, 0, 2);
-    answers.borrow_mut().insert(id_of(&lost3), (fds[1], "in the block 3 that failed"));
+    answers
+        .borrow_mut()
+        .insert(id_of(&lost3), (fds[1], "in the block 3 that failed"));
     failing.borrow_mut().insert(id_of(&lost3));
     db.insert_block(lost3.clone()).unwrap();
     switch(&mut db, &inbox, &mut seen);
@@ -661,7 +736,9 @@ fn a_reply_from_a_block_that_does_not_become_the_head_is_lost() {
     // second request is told `lost`, in place of the answer that named a
     // block this node does not have; the third is sent its own.
     let b3 = block(&id_of(&b2), 3, 1, 0, 3);
-    answers.borrow_mut().insert(id_of(&b3), (fds[2], "in block 3"));
+    answers
+        .borrow_mut()
+        .insert(id_of(&b3), (fds[2], "in block 3"));
     db.insert_block(b3.clone()).unwrap();
     assert_eq!(switch(&mut db, &inbox, &mut seen), Some(id_of(&b3)));
     assert_eq!(before_publication.borrow().last(), Some(&(3, 1)));
@@ -676,7 +753,9 @@ fn a_reply_from_a_block_that_does_not_become_the_head_is_lost() {
     assert_eq!(reply.contentType, "application/json");
     let body: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
     assert_eq!(body["outcome"], "lost");
-    assert!(body["error"].as_str().is_some_and(|words| !words.is_empty()));
+    assert!(body["error"]
+        .as_str()
+        .is_some_and(|words| !words.is_empty()));
     assert_eq!(body.as_object().unwrap().len(), 2);
 
     // Later heads say nothing more to anybody.

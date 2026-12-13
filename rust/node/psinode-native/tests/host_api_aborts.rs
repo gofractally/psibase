@@ -169,7 +169,11 @@ impl Chain {
             debug: None,
             memo: String::new(),
             services: vec![
-                service(psibase::TRANSACTION_SERVICE, CodeRow::IS_PRIVILEGED, TRANSACT_WAT),
+                service(
+                    psibase::TRANSACTION_SERVICE,
+                    CodeRow::IS_PRIVILEGED,
+                    TRANSACT_WAT,
+                ),
                 service(a, 0, &mid_wat(b, leaf)),
                 service(b, 0, &mid_wat(a, leaf)),
                 service(leaf, 0, LEAF_WAT),
@@ -216,7 +220,10 @@ impl Chain {
             },
         );
         tc.set_failed();
-        result.expect_err("an aborting run never succeeds").what().to_string()
+        result
+            .expect_err("an aborting run never succeeds")
+            .what()
+            .to_string()
     }
 }
 

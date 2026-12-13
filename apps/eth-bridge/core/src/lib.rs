@@ -178,10 +178,7 @@ pub fn calldata(nonce: u64, payments: &[Payment], signatures: &[String]) -> Resu
 mod tests {
     use super::*;
     fn fixture() -> serde_json::Value {
-        serde_json::from_str(include_str!(
-            "../fixtures/vault-fixture.json"
-        ))
-        .unwrap()
+        serde_json::from_str(include_str!("../fixtures/vault-fixture.json")).unwrap()
     }
     #[test]
     fn ethereum_eip712_signatures_and_calldata_match_independent_ethers() {

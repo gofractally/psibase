@@ -11,7 +11,9 @@ fn policy(network: &str, kind: Network) -> Policy {
     Policy {
         network: network.into(),
         xpubs: (1..=3)
-            .map(|i| Xpub::from_priv(&secp, &Xpriv::new_master(kind, &[i; 32]).unwrap()).to_string())
+            .map(|i| {
+                Xpub::from_priv(&secp, &Xpriv::new_master(kind, &[i; 32]).unwrap()).to_string()
+            })
             .collect(),
         fee_rate: 2,
         max_fee_rate: 100,
@@ -69,7 +71,12 @@ fn the_guard_is_retired_only_a_margin_after_the_window_closed() {
         let f = at(tip);
         assert!(!(window_open(f, h) && guard_retirable(f, h)));
     }
-    assert_eq!((h..h + 2000).filter(|tip| !window_open(at(*tip), h) && !guard_retirable(at(*tip), h)).count(), 144);
+    assert_eq!(
+        (h..h + 2000)
+            .filter(|tip| !window_open(at(*tip), h) && !guard_retirable(at(*tip), h))
+            .count(),
+        144
+    );
 }
 
 #[test]
@@ -78,12 +85,20 @@ fn closing_is_final_across_reorganizations_and_changes_of_x() {
     // The tip reached h + X, then a reorganization took it back by the relay's bound.
     let mut f = 0;
     assert!(!open_under(&mut f, h + X, X, h));
-    assert!(!open_under(&mut f, h + X - 128, X, h), "a fallen tip does not reopen the block");
+    assert!(
+        !open_under(&mut f, h + X - 128, X, h),
+        "a fallen tip does not reopen the block"
+    );
     // The frontier never falls, whatever tips follow.
     let mut frontier = 0;
     let mut highest = 20_000u32;
     for round in 0..3000u32 {
-        let tip = if round % 37 == 36 { highest - round % 129 } else { highest += round % 4; highest };
+        let tip = if round % 37 == 36 {
+            highest - round % 129
+        } else {
+            highest += round % 4;
+            highest
+        };
         let next = advance_frontier(frontier, tip, X);
         assert!(next >= frontier);
         frontier = next;
@@ -94,7 +109,10 @@ fn closing_is_final_across_reorganizations_and_changes_of_x() {
     let mut f = 0;
     assert!(!open_under(&mut f, h + 288 + 144, 288, h));
     assert!(guard_retirable(f, h));
-    assert!(!open_under(&mut f, h + 288 + 145, 5000, h), "lengthening X reopens nothing");
+    assert!(
+        !open_under(&mut f, h + 288 + 145, 5000, h),
+        "lengthening X reopens nothing"
+    );
     assert!(guard_retirable(f, h));
     // The bare formula would have reopened it; the stored frontier is why it does not.
     assert!(window_open(advance_frontier(0, h + 288 + 145, 5000), h));
@@ -122,18 +140,43 @@ fn the_policy_field_its_bounds_and_who_may_change_it() {
     let signet = policy("signet", Network::Signet);
     signet.validate().unwrap();
     // Bounds: the largest confirmation depth the relay allows plus the margin, to about a year.
-    for (blocks, ok) in [(287, false), (288, true), (1000, true), (52_560, true), (52_561, false), (0, false)] {
-        assert_eq!(Policy { report_blocks: blocks, ..signet.clone() }.validate().is_ok(), ok, "{blocks}");
+    for (blocks, ok) in [
+        (287, false),
+        (288, true),
+        (1000, true),
+        (52_560, true),
+        (52_561, false),
+        (0, false),
+    ] {
+        assert_eq!(
+            Policy {
+                report_blocks: blocks,
+                ..signet.clone()
+            }
+            .validate()
+            .is_ok(),
+            ok,
+            "{blocks}"
+        );
         assert_eq!(with_report_blocks(&signet, blocks).is_ok(), ok, "{blocks}");
     }
     // Test networks: shortened or lengthened. Only this field changes.
     let shorter = with_report_blocks(&signet, 288).unwrap();
-    assert_eq!(Policy { report_blocks: 1000, ..shorter.clone() }, signet);
+    assert_eq!(
+        Policy {
+            report_blocks: 1000,
+            ..shorter.clone()
+        },
+        signet
+    );
     with_report_blocks(&shorter, 2000).unwrap();
     with_report_blocks(&policy("regtest", Network::Regtest), 288).unwrap();
     // Mainnet: lengthened, never shortened.
     let mainnet = policy("bitcoin", Network::Bitcoin);
-    assert_eq!(with_report_blocks(&mainnet, 2016).unwrap().report_blocks, 2016);
+    assert_eq!(
+        with_report_blocks(&mainnet, 2016).unwrap().report_blocks,
+        2016
+    );
     with_report_blocks(&mainnet, 1000).unwrap();
     assert_eq!(
         with_report_blocks(&mainnet, 999).unwrap_err(),
@@ -156,9 +199,29 @@ fn a_stored_policy_and_its_id_are_unchanged_by_the_new_field() {
     use bitcoin::hashes::{sha256, Hash};
     assert_eq!(p.id(), sha256::Hash::hash(json.as_bytes()).to_string());
     // A plan made before the upgrade still verifies after it.
-    let input = Input { txid: "01".repeat(32), vout: 0, value: 100_000, branch: 0, index: 1, height: 100 };
-    let script = hex::encode(bitcoin::ScriptBuf::new_p2wpkh(&bitcoin::WPubkeyHash::from_byte_array([9; 20])).as_bytes());
-    let plan = build_plan(&stored, 1, &[input], &[Payment { id: 1, script, amount: 5000, max_fee: 1000 }]).unwrap();
+    let input = Input {
+        txid: "01".repeat(32),
+        vout: 0,
+        value: 100_000,
+        branch: 0,
+        index: 1,
+        height: 100,
+    };
+    let script = hex::encode(
+        bitcoin::ScriptBuf::new_p2wpkh(&bitcoin::WPubkeyHash::from_byte_array([9; 20])).as_bytes(),
+    );
+    let plan = build_plan(
+        &stored,
+        1,
+        &[input],
+        &[Payment {
+            id: 1,
+            script,
+            amount: 5000,
+            max_fee: 1000,
+        }],
+    )
+    .unwrap();
     assert_eq!(plan.policy_id, p.id());
     check_plan(&p, &plan).unwrap();
     // Only another window is written, and then the id differs for batches made afterwards.
@@ -168,5 +231,7 @@ fn a_stored_policy_and_its_id_are_unchanged_by_the_new_field() {
     assert_ne!(other.id(), p.id());
     assert_eq!(serde_json::from_str::<Policy>(&json).unwrap(), other);
     // Unknown fields are still refused.
-    assert!(serde_json::from_str::<Policy>(&json.replace("report_blocks", "report_block")).is_err());
+    assert!(
+        serde_json::from_str::<Policy>(&json.replace("report_blocks", "report_block")).is_err()
+    );
 }

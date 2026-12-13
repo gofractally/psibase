@@ -94,7 +94,10 @@ pub fn is_defined(number: u32) -> bool {
 /// any other (doc/consensus/state-deltas.md, section 14). `events0` here
 /// is the history index, each node's own, and is in no delta.
 pub fn is_covered(db: DbId) -> bool {
-    matches!(db, DbId::Service | DbId::Native | DbId::Events1 | DbId::Events2 | DbId::Events3)
+    matches!(
+        db,
+        DbId::Service | DbId::Native | DbId::Events1 | DbId::Events2 | DbId::Events3
+    )
 }
 
 pub(crate) const NO_ROW: &str = "a database record with no row after it";
@@ -182,7 +185,12 @@ impl Writer {
         out.push(VERSION);
         out.extend_from_slice(&first_block.to_le_bytes());
         out.extend_from_slice(&last_block.to_le_bytes());
-        Writer { out, database: None, last_key: None, counts: [0; 3] }
+        Writer {
+            out,
+            database: None,
+            last_key: None,
+            counts: [0; 3],
+        }
     }
 
     fn row(&mut self, database: u32, key: &[u8]) {
@@ -194,7 +202,10 @@ impl Writer {
                 );
             }
             current => {
-                assert!(current.is_none_or(|c| c < database), "the databases are in ascending order");
+                assert!(
+                    current.is_none_or(|c| c < database),
+                    "the databases are in ascending order"
+                );
                 self.out.push(TAG_DATABASE);
                 self.out.extend_from_slice(&database.to_le_bytes());
                 self.database = Some(database);
@@ -288,10 +299,22 @@ impl Writer {
 /// One record of a delta, as it is read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Record<'a> {
-    Put { database: u32, key: &'a [u8], value: &'a [u8] },
-    Remove { database: u32, key: &'a [u8] },
+    Put {
+        database: u32,
+        key: &'a [u8],
+        value: &'a [u8],
+    },
+    Remove {
+        database: u32,
+        key: &'a [u8],
+    },
     /// `runs`: the bytes after the value's length ([`apply_part`]).
-    Part { database: u32, key: &'a [u8], len: usize, runs: &'a [u8] },
+    Part {
+        database: u32,
+        key: &'a [u8],
+        len: usize,
+        runs: &'a [u8],
+    },
 }
 
 /// Why bytes are not a delta.
@@ -323,7 +346,9 @@ impl<'a> Input<'a> {
         Ok(self.take(1)?[0])
     }
     pub(crate) fn u32(&mut self) -> Result<u32, Malformed> {
-        Ok(u32::from_le_bytes(self.take(4)?.try_into().expect("four bytes")))
+        Ok(u32::from_le_bytes(
+            self.take(4)?.try_into().expect("four bytes"),
+        ))
     }
     pub(crate) fn varuint(&mut self) -> Result<u64, Malformed> {
         let mut v = 0u64;
@@ -367,16 +392,27 @@ pub(crate) fn read_runs<'a>(
     while at < len {
         let zeros = input.length()?;
         if zeros == 0 && !first {
-            return Err(Malformed("only the first run of a part record may begin with no zero bytes"));
+            return Err(Malformed(
+                "only the first run of a part record may begin with no zero bytes",
+            ));
         }
         first = false;
-        at = at.checked_add(zeros).filter(|at| *at <= len).ok_or(Malformed("the runs of a part record pass the end of the value"))?;
+        at = at
+            .checked_add(zeros)
+            .filter(|at| *at <= len)
+            .ok_or(Malformed(
+                "the runs of a part record pass the end of the value",
+            ))?;
         let count = input.length()?;
         if count == 0 && at != len {
-            return Err(Malformed("only the last run of a part record may have no literal bytes"));
+            return Err(Malformed(
+                "only the last run of a part record may have no literal bytes",
+            ));
         }
         if count > len - at {
-            return Err(Malformed("the runs of a part record pass the end of the value"));
+            return Err(Malformed(
+                "the runs of a part record pass the end of the value",
+            ));
         }
         literal(at, input.take(count)?);
         at += count;
@@ -412,7 +448,15 @@ impl<'a> Reader<'a> {
         if first_block > last_block {
             return Err(Malformed("the range ends before it begins"));
         }
-        Ok(Reader { input, first_block, last_block, database: None, last_key: None, no_row: false, done: false })
+        Ok(Reader {
+            input,
+            first_block,
+            last_block,
+            database: None,
+            last_key: None,
+            no_row: false,
+            done: false,
+        })
     }
 
     fn row_key(&mut self) -> Result<(u32, &'a [u8]), Malformed> {
@@ -422,7 +466,9 @@ impl<'a> Reader<'a> {
         let len = self.input.length()?;
         let key = self.input.take(len)?;
         if self.last_key.is_some_and(|last| last >= key) {
-            return Err(Malformed("the rows of a database are not in ascending order of their keys"));
+            return Err(Malformed(
+                "the rows of a database are not in ascending order of their keys",
+            ));
         }
         self.last_key = Some(key);
         self.no_row = false;
@@ -465,7 +511,11 @@ impl<'a> Reader<'a> {
                     let (database, key) = self.row_key()?;
                     let len = self.input.length()?;
                     let value = self.input.take(len)?;
-                    return Ok(Some(Record::Put { database, key, value }));
+                    return Ok(Some(Record::Put {
+                        database,
+                        key,
+                        value,
+                    }));
                 }
                 TAG_REMOVE => {
                     let (database, key) = self.row_key()?;
@@ -477,7 +527,12 @@ impl<'a> Reader<'a> {
                     let from = self.input.at;
                     read_runs(&mut self.input, len, |_, _| {})?;
                     let runs = &self.input.bytes[from..self.input.at];
-                    return Ok(Some(Record::Part { database, key, len, runs }));
+                    return Ok(Some(Record::Part {
+                        database,
+                        key,
+                        len,
+                        runs,
+                    }));
                 }
                 _ => return Err(Malformed("a record of a kind this node does not read")),
             }
@@ -490,7 +545,9 @@ impl<'a> Reader<'a> {
 /// exclusive-ored in at their places.
 pub fn apply_part(before: &[u8], len: usize, runs: &[u8]) -> Result<Vec<u8>, Malformed> {
     if before.len() != len {
-        return Err(Malformed("a part record of a row whose value has another length"));
+        return Err(Malformed(
+            "a part record of a row whose value has another length",
+        ));
     }
     let mut value = before.to_vec();
     let mut input = Input { bytes: runs, at: 0 };
@@ -521,14 +578,20 @@ pub fn chunks_of(bytes: &[u8]) -> Vec<(Checksum256, u32)> {
     if bytes.is_empty() {
         return vec![(psibase::sha256(&[]), 0)];
     }
-    bytes.chunks(CHUNK).map(|c| (psibase::sha256(c), c.len() as u32)).collect()
+    bytes
+        .chunks(CHUNK)
+        .map(|c| (psibase::sha256(c), c.len() as u32))
+        .collect()
 }
 
 /// What names a delta of these canonical bytes: the sha256 of the root of
 /// their IPFS file, and their length. A delta of 1 MiB or less is one
 /// block, and its id is the sha256 of its bytes.
 pub fn reference(bytes: &[u8]) -> StateDeltaRef {
-    StateDeltaRef { id: files_format::build_tree(&chunks_of(bytes)).0.digest, size: bytes.len() as u64 }
+    StateDeltaRef {
+        id: files_format::build_tree(&chunks_of(bytes)).0.digest,
+        size: bytes.len() as u64,
+    }
 }
 
 /// The content id of a delta as IPFS tools write it (CIDv1, base32 lower
@@ -550,12 +613,16 @@ mod tests {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
     fn unhex(text: &str) -> Vec<u8> {
-        (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap()).collect()
+        (0..text.len() / 2)
+            .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+            .collect()
     }
 
     /// The inputs of `packages/user/Ipfs/vectors/vectors.json`.
     fn pattern(size: usize) -> Vec<u8> {
-        (0..size).map(|i| ((i as u32).wrapping_mul(0x9e37_79b1) >> 24) as u8).collect()
+        (0..size)
+            .map(|i| ((i as u32).wrapping_mul(0x9e37_79b1) >> 24) as u8)
+            .collect()
     }
 
     /// The file's id is the content id kubo and ipfs-unixfs-importer
@@ -576,7 +643,11 @@ mod tests {
             }
             let bytes = pattern(size);
             let reference = reference(&bytes);
-            assert_eq!(cid_text(&reference), case["cid"].as_str().unwrap(), "{size} bytes");
+            assert_eq!(
+                cid_text(&reference),
+                case["cid"].as_str().unwrap(),
+                "{size} bytes"
+            );
             assert_eq!(reference.size, size as u64);
             if case["chunks"].as_u64().unwrap() == 1 {
                 assert_eq!(hex(&reference.id), case["sha256"].as_str().unwrap());
@@ -603,8 +674,14 @@ mod tests {
         // the last byte
         assert_eq!(runs_of(&[0, 0, 0, 0, 1], &[0, 0, 0, 0, 3]), [4, 1, 2]);
         // a gap of two zero bytes stays in the literal run, one of three ends it
-        assert_eq!(runs_of(&[0; 6], &[1, 0, 0, 1, 0, 0]), [0, 4, 1, 0, 0, 1, 2, 0]);
-        assert_eq!(runs_of(&[0; 6], &[1, 0, 0, 0, 1, 0]), [0, 1, 1, 3, 1, 1, 1, 0]);
+        assert_eq!(
+            runs_of(&[0; 6], &[1, 0, 0, 1, 0, 0]),
+            [0, 4, 1, 0, 0, 1, 2, 0]
+        );
+        assert_eq!(
+            runs_of(&[0; 6], &[1, 0, 0, 0, 1, 0]),
+            [0, 1, 1, 3, 1, 1, 1, 0]
+        );
         // a count of 128 or more takes two bytes
         let mut after = vec![0u8; 300];
         after[299] = 9;
@@ -615,7 +692,14 @@ mod tests {
     fn a_part_record_is_used_only_when_it_is_shorter_than_the_put() {
         let delta = |before: Option<&[u8]>, after: Option<&[u8]>| {
             let mut writer = Writer::new(5, 5);
-            writer.change(0, &Change { key: b"k", before, after });
+            writer.change(
+                0,
+                &Change {
+                    key: b"k",
+                    before,
+                    after,
+                },
+            );
             let counts = writer.counts;
             (writer.finish()[13..].to_vec(), counts)
         };
@@ -658,7 +742,10 @@ mod tests {
     #[test]
     fn an_empty_delta() {
         let bytes = Writer::new(7, 7).finish();
-        assert_eq!(bytes, [b'P', b'S', b'S', b'D', 1, 7, 0, 0, 0, 7, 0, 0, 0, 0]);
+        assert_eq!(
+            bytes,
+            [b'P', b'S', b'S', b'D', 1, 7, 0, 0, 0, 7, 0, 0, 0, 0]
+        );
         let mut reader = Reader::new(&bytes).unwrap();
         assert_eq!((reader.first_block, reader.last_block), (7, 7));
         assert_eq!(reader.next(), Ok(None));
@@ -669,16 +756,44 @@ mod tests {
     #[should_panic(expected = "ascending order of their keys")]
     fn the_writer_refuses_keys_out_of_order() {
         let mut writer = Writer::new(2, 2);
-        writer.change(0, &Change { key: b"b", before: None, after: None });
-        writer.change(0, &Change { key: b"a", before: None, after: None });
+        writer.change(
+            0,
+            &Change {
+                key: b"b",
+                before: None,
+                after: None,
+            },
+        );
+        writer.change(
+            0,
+            &Change {
+                key: b"a",
+                before: None,
+                after: None,
+            },
+        );
     }
 
     #[test]
     #[should_panic(expected = "databases are in ascending order")]
     fn the_writer_refuses_databases_out_of_order() {
         let mut writer = Writer::new(2, 2);
-        writer.change(2, &Change { key: b"b", before: None, after: None });
-        writer.change(0, &Change { key: b"a", before: None, after: None });
+        writer.change(
+            2,
+            &Change {
+                key: b"b",
+                before: None,
+                after: None,
+            },
+        );
+        writer.change(
+            0,
+            &Change {
+                key: b"a",
+                before: None,
+                after: None,
+            },
+        );
     }
 
     #[test]
@@ -696,24 +811,82 @@ mod tests {
         assert_eq!(read_all(&with(&[0])), Ok(0));
         assert!(read_all(&with(&[])).is_err(), "no end");
         assert!(read_all(&with(&[0, 0])).is_err(), "bytes after the end");
-        assert!(read_all(&with(&[2, 1, b'k', 0, 0])).is_err(), "a row before a database");
-        assert_eq!(read_all(&with(&[1, 0, 0, 0, 0, 2, 1, b'a', 0, 3, 1, b'b', 0])), Ok(2));
-        assert!(read_all(&with(&[1, 0, 0, 0, 0, 2, 1, b'b', 0, 3, 1, b'a', 0])).is_err(), "keys out of order");
-        assert!(read_all(&with(&[1, 0, 0, 0, 0, 2, 1, b'a', 0, 3, 1, b'a', 0])).is_err(), "a key twice");
-        assert!(read_all(&with(&[1, 2, 0, 0, 0, 1, 0, 0, 0, 0, 0])).is_err(), "databases out of order");
-        assert!(read_all(&with(&[1, 0, 0, 0, 0, 2, 0x81, 0, 0])).is_err(), "a length not in its shortest form");
-        assert!(read_all(&with(&[1, 0, 0, 0, 0, 4, 1, b'a', 3, 2, 0, 0])).is_err(), "runs that stop short");
-        assert!(read_all(&with(&[1, 0, 0, 0, 0, 4, 1, b'a', 3, 1, 3, 1, 1, 1, 0])).is_err(), "runs that pass the end");
-        assert!(read_all(&with(&[1, 0, 0, 0, 0, 9, 0])).is_err(), "an unknown record");
-        assert!(read_all(&with(&[1, 0, 0, 0, 0, 0])).is_err(), "a database record with no row");
-        assert!(read_all(&with(&[1, 0, 0, 0, 0, 1, 2, 0, 0, 0, 2, 1, b'a', 0, 0])).is_err(), "a database record with no row");
-        assert!(read_all(&with(&[1, 6, 0, 0, 0, 2, 1, b'a', 0, 0])).is_err(), "a database number that is not defined");
-        assert_eq!(read_all(&with(&[1, 0, 0, 0, 0, 2, 1, b'a', 0, 1, 1, 0, 0, 0, 2, 1, b'a', 0, 1, 5, 0, 0, 0, 3, 1, b'a', 0])), Ok(3));
-        assert_eq!((number_of(DbId::Native), number_of(DbId::Service), number_of(DbId::WriteOnly), number_of(DbId::BlockLog)), (Some(0), Some(1), Some(2), None));
-        assert_eq!([DbId::Events1, DbId::Events2, DbId::Events3].map(number_of), [Some(3), Some(4), Some(5)]);
+        assert!(
+            read_all(&with(&[2, 1, b'k', 0, 0])).is_err(),
+            "a row before a database"
+        );
+        assert_eq!(
+            read_all(&with(&[1, 0, 0, 0, 0, 2, 1, b'a', 0, 3, 1, b'b', 0])),
+            Ok(2)
+        );
+        assert!(
+            read_all(&with(&[1, 0, 0, 0, 0, 2, 1, b'b', 0, 3, 1, b'a', 0])).is_err(),
+            "keys out of order"
+        );
+        assert!(
+            read_all(&with(&[1, 0, 0, 0, 0, 2, 1, b'a', 0, 3, 1, b'a', 0])).is_err(),
+            "a key twice"
+        );
+        assert!(
+            read_all(&with(&[1, 2, 0, 0, 0, 1, 0, 0, 0, 0, 0])).is_err(),
+            "databases out of order"
+        );
+        assert!(
+            read_all(&with(&[1, 0, 0, 0, 0, 2, 0x81, 0, 0])).is_err(),
+            "a length not in its shortest form"
+        );
+        assert!(
+            read_all(&with(&[1, 0, 0, 0, 0, 4, 1, b'a', 3, 2, 0, 0])).is_err(),
+            "runs that stop short"
+        );
+        assert!(
+            read_all(&with(&[1, 0, 0, 0, 0, 4, 1, b'a', 3, 1, 3, 1, 1, 1, 0])).is_err(),
+            "runs that pass the end"
+        );
+        assert!(
+            read_all(&with(&[1, 0, 0, 0, 0, 9, 0])).is_err(),
+            "an unknown record"
+        );
+        assert!(
+            read_all(&with(&[1, 0, 0, 0, 0, 0])).is_err(),
+            "a database record with no row"
+        );
+        assert!(
+            read_all(&with(&[1, 0, 0, 0, 0, 1, 2, 0, 0, 0, 2, 1, b'a', 0, 0])).is_err(),
+            "a database record with no row"
+        );
+        assert!(
+            read_all(&with(&[1, 6, 0, 0, 0, 2, 1, b'a', 0, 0])).is_err(),
+            "a database number that is not defined"
+        );
+        assert_eq!(
+            read_all(&with(&[
+                1, 0, 0, 0, 0, 2, 1, b'a', 0, 1, 1, 0, 0, 0, 2, 1, b'a', 0, 1, 5, 0, 0, 0, 3, 1,
+                b'a', 0
+            ])),
+            Ok(3)
+        );
+        assert_eq!(
+            (
+                number_of(DbId::Native),
+                number_of(DbId::Service),
+                number_of(DbId::WriteOnly),
+                number_of(DbId::BlockLog)
+            ),
+            (Some(0), Some(1), Some(2), None)
+        );
+        assert_eq!(
+            [DbId::Events1, DbId::Events2, DbId::Events3].map(number_of),
+            [Some(3), Some(4), Some(5)]
+        );
         // The node's record databases (96 to 99, LIGHT-RECORDS.md) are
         // in no delta, and no number of the form is theirs.
-        for db in [DbId::BlockConfirm, DbId::ProducerChange, DbId::FirstBlock, DbId::DeltaReveal] {
+        for db in [
+            DbId::BlockConfirm,
+            DbId::ProducerChange,
+            DbId::FirstBlock,
+            DbId::DeltaReveal,
+        ] {
             assert_eq!(number_of(db), None);
             assert!(!is_covered(db));
             assert!(!is_defined(db as u32) && database_of(db as u32).is_none());
@@ -722,13 +895,22 @@ mod tests {
         // proofs: a delta from a peer cannot name them (no number of the
         // form is theirs, and a reader refuses a number that is not
         // defined, 65 with the rest).
-        for db in [DbId::NativeSubjective, DbId::Subjective, DbId::BlockLog, DbId::BlockProof, DbId::PrevAuthServices] {
+        for db in [
+            DbId::NativeSubjective,
+            DbId::Subjective,
+            DbId::BlockLog,
+            DbId::BlockProof,
+            DbId::PrevAuthServices,
+        ] {
             assert_eq!(number_of(db), None);
             assert!(!is_covered(db));
             assert!((0..=LAST_DATABASE).all(|n| database_of(n) != Some(db)));
         }
         assert!(!is_defined(DbId::NativeSubjective as u32));
-        assert!(read_all(&with(&[1, 65, 0, 0, 0, 2, 1, b'a', 0, 0])).is_err(), "the node's own database");
+        assert!(
+            read_all(&with(&[1, 65, 0, 0, 0, 2, 1, b'a', 0, 0])).is_err(),
+            "the node's own database"
+        );
         for n in 0..8 {
             assert_eq!(is_defined(n), n <= 5);
             assert_eq!(database_of(n).and_then(number_of), (n <= 5).then_some(n));
@@ -749,12 +931,19 @@ mod tests {
     /// from the cases below.
     #[test]
     fn the_vectors() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../doc/consensus/vectors/state-deltas.json");
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../doc/consensus/vectors/state-deltas.json"
+        );
         if std::env::var_os("PSIBASE_WRITE_STATE_DELTA_VECTORS").is_some() {
             std::fs::write(path, make_vectors()).unwrap();
         }
         let text = std::fs::read_to_string(path).expect("doc/consensus/vectors/state-deltas.json");
-        assert_eq!(text, make_vectors(), "the file is what the cases below make");
+        assert_eq!(
+            text,
+            make_vectors(),
+            "the file is what the cases below make"
+        );
         let file: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(file["magic"].as_str().unwrap(), hex(&MAGIC));
         let cases = file["vectors"].as_array().unwrap();
@@ -770,7 +959,14 @@ mod tests {
                 let key = unhex(change["key"].as_str().unwrap());
                 let before = change["before"].as_str().map(unhex);
                 let after = change["after"].as_str().map(unhex);
-                writer.change(database, &Change { key: &key, before: before.as_deref(), after: after.as_deref() });
+                writer.change(
+                    database,
+                    &Change {
+                        key: &key,
+                        before: before.as_deref(),
+                        after: after.as_deref(),
+                    },
+                );
                 if let Some(before) = before {
                     state.insert((database, key), before);
                 }
@@ -780,12 +976,20 @@ mod tests {
             let reference = reference(&bytes);
             assert_eq!(hex(&reference.id), case["id"].as_str().unwrap(), "{name}");
             assert_eq!(reference.size, case["size"].as_u64().unwrap(), "{name}");
-            assert_eq!(cid_text(&reference), case["cid"].as_str().unwrap(), "{name}");
+            assert_eq!(
+                cid_text(&reference),
+                case["cid"].as_str().unwrap(),
+                "{name}"
+            );
             let mut reader = Reader::new(&bytes).unwrap();
             let mut kinds = Vec::new();
             while let Some(record) = reader.next().unwrap() {
                 match record {
-                    Record::Put { database, key, value } => {
+                    Record::Put {
+                        database,
+                        key,
+                        value,
+                    } => {
                         kinds.push("put");
                         state.insert((database, key.to_vec()), value.to_vec());
                     }
@@ -793,19 +997,35 @@ mod tests {
                         kinds.push("remove");
                         state.remove(&(database, key.to_vec()));
                     }
-                    Record::Part { database, key, len, runs } => {
+                    Record::Part {
+                        database,
+                        key,
+                        len,
+                        runs,
+                    } => {
                         kinds.push("part");
-                        let row = state.get_mut(&(database, key.to_vec())).expect("a part of a row that is there");
+                        let row = state
+                            .get_mut(&(database, key.to_vec()))
+                            .expect("a part of a row that is there");
                         *row = apply_part(row, len, runs).unwrap();
                     }
                 }
             }
-            let expected: Vec<&str> = case["records"].as_array().unwrap().iter().map(|k| k.as_str().unwrap()).collect();
+            let expected: Vec<&str> = case["records"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|k| k.as_str().unwrap())
+                .collect();
             assert_eq!(kinds, expected, "{name}");
             for change in case["changes"].as_array().unwrap() {
                 let database = change["database"].as_u64().unwrap() as u32;
                 let key = unhex(change["key"].as_str().unwrap());
-                assert_eq!(state.get(&(database, key)).cloned(), change["after"].as_str().map(unhex), "{name}");
+                assert_eq!(
+                    state.get(&(database, key)).cloned(),
+                    change["after"].as_str().map(unhex),
+                    "{name}"
+                );
             }
         }
         // Deltas a node refuses to apply (`state_deltas::apply`; the test
@@ -823,7 +1043,9 @@ mod tests {
             let mut not_covered = 0;
             while let Some(record) = reader.next().unwrap() {
                 let database = match record {
-                    Record::Put { database, .. } | Record::Remove { database, .. } | Record::Part { database, .. } => database,
+                    Record::Put { database, .. }
+                    | Record::Remove { database, .. }
+                    | Record::Part { database, .. } => database,
                 };
                 assert!(is_defined(database), "{name}");
                 if !database_of(database).is_some_and(is_covered) {
@@ -845,7 +1067,12 @@ mod tests {
 
     fn make_vectors() -> String {
         let row = |database: u32, key: &[u8], before: Option<&[u8]>, after: Option<&[u8]>| -> Row {
-            (database, key.to_vec(), before.map(<[u8]>::to_vec), after.map(<[u8]>::to_vec))
+            (
+                database,
+                key.to_vec(),
+                before.map(<[u8]>::to_vec),
+                after.map(<[u8]>::to_vec),
+            )
         };
         let balance_before = [0x40, 0x42, 0x0f, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8];
         let mut balance_after = balance_before;
@@ -859,16 +1086,71 @@ mod tests {
         big_after[2999] ^= 0x80;
         let cases: Vec<(&str, u32, Vec<Row>)> = vec![
             ("empty", 2, vec![]),
-            ("put: a row that was not there", 3, vec![row(SERVICE, b"key", None, Some(b"value"))]),
-            ("remove: a row that was there", 4, vec![row(SERVICE, b"key", Some(b"value"), None)]),
-            ("remove: a row made and removed in the block", 5, vec![row(SERVICE, b"key", None, None)]),
-            ("part: one byte of sixteen", 6, vec![row(SERVICE, b"balance", Some(&balance_before), Some(&balance_after))]),
-            ("part: a row written with the value it had", 7, vec![row(NATIVE, b"same", Some(&balance_before), Some(&balance_before))]),
-            ("put: every byte changed, the part would be longer", 8, vec![row(SERVICE, b"k", Some(&[1, 2, 3, 4]), Some(&[0xfe, 0xfd, 0xfc, 0xfb]))]),
-            ("put: the part would be as long as the put", 9, vec![row(SERVICE, b"k", Some(&[1, 2]), Some(&[1, 2]))]),
-            ("put: the length changed", 10, vec![row(SERVICE, b"k", Some(&[0; 20]), Some(&[0; 21]))]),
-            ("put: an empty value over an empty value", 11, vec![row(SERVICE, b"k", Some(&[]), Some(&[]))]),
-            ("part: gaps of two and of three zero bytes, counts of two bytes", 12, vec![row(SERVICE, b"big", Some(&big_before), Some(&big_after))]),
+            (
+                "put: a row that was not there",
+                3,
+                vec![row(SERVICE, b"key", None, Some(b"value"))],
+            ),
+            (
+                "remove: a row that was there",
+                4,
+                vec![row(SERVICE, b"key", Some(b"value"), None)],
+            ),
+            (
+                "remove: a row made and removed in the block",
+                5,
+                vec![row(SERVICE, b"key", None, None)],
+            ),
+            (
+                "part: one byte of sixteen",
+                6,
+                vec![row(
+                    SERVICE,
+                    b"balance",
+                    Some(&balance_before),
+                    Some(&balance_after),
+                )],
+            ),
+            (
+                "part: a row written with the value it had",
+                7,
+                vec![row(
+                    NATIVE,
+                    b"same",
+                    Some(&balance_before),
+                    Some(&balance_before),
+                )],
+            ),
+            (
+                "put: every byte changed, the part would be longer",
+                8,
+                vec![row(
+                    SERVICE,
+                    b"k",
+                    Some(&[1, 2, 3, 4]),
+                    Some(&[0xfe, 0xfd, 0xfc, 0xfb]),
+                )],
+            ),
+            (
+                "put: the part would be as long as the put",
+                9,
+                vec![row(SERVICE, b"k", Some(&[1, 2]), Some(&[1, 2]))],
+            ),
+            (
+                "put: the length changed",
+                10,
+                vec![row(SERVICE, b"k", Some(&[0; 20]), Some(&[0; 21]))],
+            ),
+            (
+                "put: an empty value over an empty value",
+                11,
+                vec![row(SERVICE, b"k", Some(&[]), Some(&[]))],
+            ),
+            (
+                "part: gaps of two and of three zero bytes, counts of two bytes",
+                12,
+                vec![row(SERVICE, b"big", Some(&big_before), Some(&big_after))],
+            ),
             (
                 "order: native (0) before service (1), keys as unsigned bytes, the empty key first",
                 13,
@@ -878,7 +1160,12 @@ mod tests {
                     row(SERVICE, &[0], None, Some(b"zero")),
                     row(SERVICE, &[0, 0], Some(b"x"), None),
                     row(SERVICE, &[0x7f], None, Some(b"")),
-                    row(SERVICE, &[0x80], Some(&balance_before), Some(&balance_after)),
+                    row(
+                        SERVICE,
+                        &[0x80],
+                        Some(&balance_before),
+                        Some(&balance_after),
+                    ),
                     row(SERVICE, &[0xff, 0xff], None, Some(b"last")),
                 ],
             ),
@@ -890,11 +1177,21 @@ mod tests {
         out.push_str(&format!("  \"version\": {VERSION},\n"));
         out.push_str("  \"note\": \"bytes are lower-case hex; database is the number in the delta: 0 native, 1 service, 2 to 5 events0 to events3; a row with before null was not there before the block, with after null it was removed; changes are in the order of the delta. refusedWhenApplied: deltas whose form is right (a reader reads them to the end; a merge takes them as any other) and that a node refuses to apply to its state, at the first record of database 2: events0 is each node's own history index and no part of the chain's state (section 14)\",\n");
         out.push_str("  \"vectors\": [\n");
-        let opt = |v: &Option<Vec<u8>>| v.as_ref().map_or("null".to_string(), |v| format!("\"{}\"", hex(v)));
+        let opt = |v: &Option<Vec<u8>>| {
+            v.as_ref()
+                .map_or("null".to_string(), |v| format!("\"{}\"", hex(v)))
+        };
         for (i, (name, block, rows)) in cases.iter().enumerate() {
             let mut writer = Writer::new(*block, *block);
             for (database, key, before, after) in rows {
-                writer.change(*database, &Change { key, before: before.as_deref(), after: after.as_deref() });
+                writer.change(
+                    *database,
+                    &Change {
+                        key,
+                        before: before.as_deref(),
+                        after: after.as_deref(),
+                    },
+                );
             }
             let bytes = writer.finish();
             let mut reader = Reader::new(&bytes).unwrap();
@@ -920,33 +1217,69 @@ mod tests {
                     opt(after)
                 ));
             }
-            out.push_str(if rows.is_empty() { "],\n" } else { "\n      ],\n" });
+            out.push_str(if rows.is_empty() {
+                "],\n"
+            } else {
+                "\n      ],\n"
+            });
             out.push_str(&format!("      \"records\": [{}],\n", kinds.join(", ")));
             out.push_str(&format!("      \"delta\": \"{}\",\n", hex(&bytes)));
             out.push_str(&format!("      \"size\": {},\n", reference.size));
             out.push_str(&format!("      \"id\": \"{}\",\n", hex(&reference.id)));
             out.push_str(&format!("      \"cid\": \"{}\"\n", cid_text(&reference)));
-            out.push_str(if i + 1 == cases.len() { "    }\n" } else { "    },\n" });
+            out.push_str(if i + 1 == cases.len() {
+                "    }\n"
+            } else {
+                "    },\n"
+            });
         }
         out.push_str("  ],\n");
         // Deltas whose form is right and that a node refuses to apply:
         // database 2 (`events0`) is defined by the form and is no part of
         // the chain's state (section 14, rule 1).
         let refused: Vec<(&str, u32, Vec<Row>)> = vec![
-            ("refused when applied: a put to events0 (2)", 20, vec![row(EVENTS0, b"e", None, Some(b"event"))]),
-            ("refused when applied: a remove from events0 (2)", 21, vec![row(EVENTS0, b"e", Some(b"event"), None)]),
-            ("refused when applied: a part of a row of events0 (2)", 22, vec![row(EVENTS0, b"e", Some(&balance_before), Some(&balance_after))]),
+            (
+                "refused when applied: a put to events0 (2)",
+                20,
+                vec![row(EVENTS0, b"e", None, Some(b"event"))],
+            ),
+            (
+                "refused when applied: a remove from events0 (2)",
+                21,
+                vec![row(EVENTS0, b"e", Some(b"event"), None)],
+            ),
+            (
+                "refused when applied: a part of a row of events0 (2)",
+                22,
+                vec![row(
+                    EVENTS0,
+                    b"e",
+                    Some(&balance_before),
+                    Some(&balance_after),
+                )],
+            ),
             (
                 "refused when applied: service (1), then events0 (2), then events1 (3)",
                 23,
-                vec![row(SERVICE, b"k", None, Some(b"v")), row(EVENTS0, b"e", None, Some(b"event")), row(EVENTS0 + 1, b"x", None, Some(b"y"))],
+                vec![
+                    row(SERVICE, b"k", None, Some(b"v")),
+                    row(EVENTS0, b"e", None, Some(b"event")),
+                    row(EVENTS0 + 1, b"x", None, Some(b"y")),
+                ],
             ),
         ];
         out.push_str("  \"refusedWhenApplied\": [\n");
         for (i, (name, block, rows)) in refused.iter().enumerate() {
             let mut writer = Writer::new(*block, *block);
             for (database, key, before, after) in rows {
-                writer.change(*database, &Change { key, before: before.as_deref(), after: after.as_deref() });
+                writer.change(
+                    *database,
+                    &Change {
+                        key,
+                        before: before.as_deref(),
+                        after: after.as_deref(),
+                    },
+                );
             }
             let bytes = writer.finish();
             let reference = reference(&bytes);
@@ -968,7 +1301,11 @@ mod tests {
             out.push_str(&format!("      \"size\": {},\n", reference.size));
             out.push_str(&format!("      \"id\": \"{}\",\n", hex(&reference.id)));
             out.push_str("      \"applied\": \"refused\"\n");
-            out.push_str(if i + 1 == refused.len() { "    }\n" } else { "    },\n" });
+            out.push_str(if i + 1 == refused.len() {
+                "    }\n"
+            } else {
+                "    },\n"
+            });
         }
         out.push_str("  ]\n}\n");
         out

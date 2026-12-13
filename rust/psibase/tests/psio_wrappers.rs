@@ -220,11 +220,17 @@ fn bytes_are_hex_in_a_psio_record() {
         bytes: Vec<u8>,
         digest: Checksum256,
     }
-    let value = Holder { bytes: vec![0x00, 0x01, 0xff], digest: [0xab; 32] };
+    let value = Holder {
+        bytes: vec![0x00, 0x01, 0xff],
+        digest: [0xab; 32],
+    };
     let text = format!(r#"{{"bytes":"0001FF","digest":"{}"}}"#, "AB".repeat(32));
     assert_eq!(psio::to_ijson(&value), text);
     assert_eq!(serde_json::to_string(&value).unwrap(), text);
-    assert_eq!(serde_json::from_str::<Holder>(&text.to_lowercase()).unwrap(), value);
+    assert_eq!(
+        serde_json::from_str::<Holder>(&text.to_lowercase()).unwrap(),
+        value
+    );
     assert!(serde_json::from_str::<Holder>(r#"{"bytes":[0,1],"digest":"00"}"#).is_err());
     assert_eq!(psio::to_pssz(&value.digest), vec![0xab; 32]);
     assert_eq!(psio::to_key(&value.digest), vec![0xab; 32]);

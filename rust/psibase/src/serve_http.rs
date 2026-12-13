@@ -117,8 +117,16 @@ pub fn serve_pack_action<Wrapper: WithActionStruct>(request: &HttpRequest) -> Op
         }
     }
 
-    if request.method == "POST" && request.target.to_string_lossy().starts_with("/pack_action/") {
-        Wrapper::with_action_struct(&request.target.to_string_lossy()[13..], PackAction(&request.body))
+    if request.method == "POST"
+        && request
+            .target
+            .to_string_lossy()
+            .starts_with("/pack_action/")
+    {
+        Wrapper::with_action_struct(
+            &request.target.to_string_lossy()[13..],
+            PackAction(&request.body),
+        )
     } else {
         None
     }
@@ -216,7 +224,10 @@ pub fn serve_graphql<Query: async_graphql::ObjectType + 'static>(
 /// same for both doors. This applies `psio::graphql::Limits::default()`
 /// (query size, depth, response size); the text door has none of its own.
 /// Until that is settled, turn this on for a service deliberately.
-pub fn serve_pql<Query: psio::graphql::Object>(request: &HttpRequest, root: &Query) -> Option<HttpReply> {
+pub fn serve_pql<Query: psio::graphql::Object>(
+    request: &HttpRequest,
+    root: &Query,
+) -> Option<HttpReply> {
     let target = request.target.to_string_lossy();
     let base = target.split_once('?').map_or(&*target, |(base, _)| base);
     let reply = |status: u16, body: Vec<u8>| HttpReply {
@@ -235,7 +246,9 @@ pub fn serve_pql<Query: psio::graphql::Object>(request: &HttpRequest, root: &Que
             Err(error) => HttpReply {
                 status: 500,
                 contentType: "text/plain".into(),
-                body: format!("the schema cannot be written: {error}").into_bytes().into(),
+                body: format!("the schema cannot be written: {error}")
+                    .into_bytes()
+                    .into(),
                 headers: allow_cors_with_origin("*"),
             },
         }),

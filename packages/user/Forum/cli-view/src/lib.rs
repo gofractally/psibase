@@ -25,11 +25,20 @@ pub enum Place {
     /// The user's communities and the invitations that wait.
     Mine,
     /// A community's front page and its topics (of one category, or 0: all).
-    Community { category: u8 },
-    Topic { id: u32 },
-    Likes { topic: u32, post: u16 },
+    Community {
+        category: u8,
+    },
+    Topic {
+        id: u32,
+    },
+    Likes {
+        topic: u32,
+        post: u16,
+    },
     Members,
-    Member { account: String },
+    Member {
+        account: String,
+    },
     Notes,
     Review,
     Log,
@@ -218,7 +227,9 @@ impl Forum {
                 }
             }
             Ask::More if self.info.has_next_page => Page::after(size, self.info.end_cursor.clone()),
-            Ask::Earlier if self.info.has_previous_page => Page::before(size, self.info.start_cursor.clone()),
+            Ask::Earlier if self.info.has_previous_page => {
+                Page::before(size, self.info.start_cursor.clone())
+            }
             Ask::More | Ask::Earlier => return None,
         };
         self.loading = true;
@@ -351,7 +362,10 @@ async fn after(plan: &Plan) {
                 let mut unknown: Vec<String> = Vec::new();
                 for post in posts {
                     let account = &post.author.account;
-                    if !account.is_empty() && !w.names.contains_key(account) && !unknown.contains(account) {
+                    if !account.is_empty()
+                        && !w.names.contains_key(account)
+                        && !unknown.contains(account)
+                    {
                         unknown.push(account.clone());
                     }
                 }
@@ -359,13 +373,21 @@ async fn after(plan: &Plan) {
                 if rise {
                     w.marked = highest;
                 }
-                (w.here.as_ref().map_or(0, |h| h.community.id), rise.then_some(highest), unknown)
+                (
+                    w.here.as_ref().map_or(0, |h| h.community.id),
+                    rise.then_some(highest),
+                    unknown,
+                )
             });
             if let Some(highest) = highest {
                 let _ = plugin().mark_read(community, *id, highest).await;
             }
             for account in unknown {
-                let name = plugin().person(account.clone()).await.map(|p| p.display_name).unwrap_or_default();
+                let name = plugin()
+                    .person(account.clone())
+                    .await
+                    .map(|p| p.display_name)
+                    .unwrap_or_default();
                 with(|w| w.names.insert(account, name));
             }
         }
@@ -379,7 +401,9 @@ async fn after(plan: &Plan) {
 
 async fn load(mut ask: Ask) {
     loop {
-        let Some(plan) = with(|w| w.plan(ask)) else { return };
+        let Some(plan) = with(|w| w.plan(ask)) else {
+            return;
+        };
         let result = fetch(&plan).await;
         let current = with(|w| {
             if w.gen != plan.gen {
@@ -474,9 +498,25 @@ async fn open_selected() {
             Row::Note(n) => (Place::Topic { id: n.topic }, none),
             Row::Flag(f) => (Place::Topic { id: f.topic }, none),
             Row::Log(l) if l.topic != 0 => (Place::Topic { id: l.topic }, none),
-            Row::Member(m) => (Place::Member { account: m.account.clone() }, none),
-            Row::Liker(m) if !m.account.is_empty() => (Place::Member { account: m.account.clone() }, none),
-            Row::Post(p) if p.likes > 0 => (Place::Likes { topic: w.topic.as_ref()?.id, post: p.number }, none),
+            Row::Member(m) => (
+                Place::Member {
+                    account: m.account.clone(),
+                },
+                none,
+            ),
+            Row::Liker(m) if !m.account.is_empty() => (
+                Place::Member {
+                    account: m.account.clone(),
+                },
+                none,
+            ),
+            Row::Post(p) if p.likes > 0 => (
+                Place::Likes {
+                    topic: w.topic.as_ref()?.id,
+                    post: p.number,
+                },
+                none,
+            ),
             _ => return None,
         })
     });
@@ -545,7 +585,9 @@ fn text_of(typed: &str) -> String {
 }
 
 fn number<T: std::str::FromStr>(word: &str, what: &str) -> Result<T> {
-    word.trim_start_matches('#').parse().map_err(|_| Error::new(format!("{word} is not {what}")))
+    word.trim_start_matches('#')
+        .parse()
+        .map_err(|_| Error::new(format!("{word} is not {what}")))
 }
 
 impl Forum {
@@ -597,7 +639,11 @@ impl Forum {
             return Ok(id);
         }
         let categories = self.here.iter().flat_map(|h| h.categories.iter());
-        categories.into_iter().find(|c| c.name.eq_ignore_ascii_case(word)).map(|c| c.id).ok_or_else(|| Error::new(format!("there is no category {word} here")))
+        categories
+            .into_iter()
+            .find(|c| c.name.eq_ignore_ascii_case(word))
+            .map(|c| c.id)
+            .ok_or_else(|| Error::new(format!("there is no category {word} here")))
     }
 }
 
@@ -609,7 +655,9 @@ async fn command(cmd: &str, rest: &str, words: &[&str]) -> Result<Option<String>
     let topic = || with(|w| w.open_topic().cloned());
     let post = |word: Option<&&str>| with(|w| w.post(word));
     let inside = || with(|w| w.inside());
-    let done = |what: &str, id: String| -> Result<Option<String>> { Ok(Some(format!("{what}  ·  {}", tx(id)))) };
+    let done = |what: &str, id: String| -> Result<Option<String>> {
+        Ok(Some(format!("{what}  ·  {}", tx(id))))
+    };
     match (cmd, words) {
         // ---- reading ----
         ("dir" | "directory", _) => go(Place::Directory, "").await,
@@ -627,7 +675,15 @@ async fn command(cmd: &str, rest: &str, words: &[&str]) -> Result<Option<String>
             };
             go(Place::Community { category }, &slug).await
         }
-        ("topic", [id]) => go(Place::Topic { id: number(id, "a topic's number")? }, &inside()?).await,
+        ("topic", [id]) => {
+            go(
+                Place::Topic {
+                    id: number(id, "a topic's number")?,
+                },
+                &inside()?,
+            )
+            .await
+        }
         ("topic", _) => return Err(usage("topic <id>")),
         ("latest" | "end", _) => {
             topic()?;
@@ -641,7 +697,15 @@ async fn command(cmd: &str, rest: &str, words: &[&str]) -> Result<Option<String>
             go(Place::Likes { topic, post }, "").await
         }
         ("members", _) => go(Place::Members, &inside()?).await,
-        ("member", [account]) => go(Place::Member { account: account_of(account) }, &inside()?).await,
+        ("member", [account]) => {
+            go(
+                Place::Member {
+                    account: account_of(account),
+                },
+                &inside()?,
+            )
+            .await
+        }
         ("member", _) => return Err(usage("member <account>")),
         ("notes" | "notifications", _) => go(Place::Notes, &inside()?).await,
         ("review", _) => go(Place::Review, &inside()?).await,
@@ -658,20 +722,46 @@ async fn command(cmd: &str, rest: &str, words: &[&str]) -> Result<Option<String>
             let flags = said.iter().take_while(|word| policy.contains(word)).count();
             let name = said[flags..].join(" ");
             if name.is_empty() {
-                return Err(usage("create <address> [members-only] [invite-only] [members-invite] <name>"));
+                return Err(usage(
+                    "create <address> [members-only] [invite-only] [members-invite] <name>",
+                ));
             }
             let has = |flag: &str| said[..flags].contains(&flag);
-            let glyph = name.chars().next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default();
-            let meta = api::Meta { name, glyph, hue: 210, description: String::new() };
-            let id = p.create_community(slug.to_string(), meta, has(policy[0]), has(policy[1]), has(policy[2])).await?;
+            let glyph = name
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().collect::<String>())
+                .unwrap_or_default();
+            let meta = api::Meta {
+                name,
+                glyph,
+                hue: 210,
+                description: String::new(),
+            };
+            let id = p
+                .create_community(
+                    slug.to_string(),
+                    meta,
+                    has(policy[0]),
+                    has(policy[1]),
+                    has(policy[2]),
+                )
+                .await?;
             say(Ok(format!("Created /{slug}  ·  {}", tx(id))));
             go(Place::Community { category: 0 }, slug).await;
         }
         ("set", [field, _, ..]) => {
             let value = rest[field.len()..].trim().to_string();
-            let Some(now) = with(|w| w.here.as_ref().map(|h| h.community.clone())) else { return Err(Error::new("open a community first: open <community>")) };
+            let Some(now) = with(|w| w.here.as_ref().map(|h| h.community.clone())) else {
+                return Err(Error::new("open a community first: open <community>"));
+            };
             // What the community says of itself now, with the one thing changed.
-            let mut meta = api::Meta { name: now.name, glyph: now.glyph, hue: now.hue, description: now.description };
+            let mut meta = api::Meta {
+                name: now.name,
+                glyph: now.glyph,
+                hue: now.hue,
+                description: now.description,
+            };
             match *field {
                 "name" => meta.name = value,
                 "glyph" => meta.glyph = value,
@@ -682,35 +772,99 @@ async fn command(cmd: &str, rest: &str, words: &[&str]) -> Result<Option<String>
             return done("Saved", p.set_meta(now.id, meta).await?);
         }
         ("set", _) => return Err(usage("set name|glyph|hue|description <value>")),
-        ("access", [read @ ("public" | "members-only"), join @ ("open" | "invite-only"), invite @ ..]) => {
-            let members_invite = match invite {
-                [] | ["staff-invite"] => false,
-                ["members-invite"] => true,
-                _ => return Err(usage("access public|members-only open|invite-only [members-invite|staff-invite]")),
-            };
-            return done("Saved", p.set_policy(community()?, *read == "members-only", *join == "invite-only", members_invite).await?);
+        (
+            "access",
+            [read @ ("public" | "members-only"), join @ ("open" | "invite-only"), invite @ ..],
+        ) => {
+            let members_invite =
+                match invite {
+                    [] | ["staff-invite"] => false,
+                    ["members-invite"] => true,
+                    _ => return Err(usage(
+                        "access public|members-only open|invite-only [members-invite|staff-invite]",
+                    )),
+                };
+            return done(
+                "Saved",
+                p.set_policy(
+                    community()?,
+                    *read == "members-only",
+                    *join == "invite-only",
+                    members_invite,
+                )
+                .await?,
+            );
         }
-        ("access", _) => return Err(usage("access public|members-only open|invite-only [members-invite|staff-invite]")),
+        ("access", _) => {
+            return Err(usage(
+                "access public|members-only open|invite-only [members-invite|staff-invite]",
+            ))
+        }
         ("category", [id, hue, who @ ("all" | "staff"), _, ..]) => {
             let said = words[3..].join(" ");
             let (name, description) = said.split_once('|').unwrap_or((&said, ""));
-            let (id, hue) = (number(id, "a category's number (1 to 32)")?, number(hue, "a hue (0 to 359)")?);
-            return done("Saved", p.set_category(community()?, id, name.trim().to_string(), description.trim().to_string(), hue, *who == "staff").await?);
+            let (id, hue) = (
+                number(id, "a category's number (1 to 32)")?,
+                number(hue, "a hue (0 to 359)")?,
+            );
+            return done(
+                "Saved",
+                p.set_category(
+                    community()?,
+                    id,
+                    name.trim().to_string(),
+                    description.trim().to_string(),
+                    hue,
+                    *who == "staff",
+                )
+                .await?,
+            );
         }
-        ("category", _) => return Err(usage("category <1-32> <hue> all|staff <name> [| description]")),
-        ("rmcategory", [id]) => return done("Removed", p.remove_category(community()?, number(id, "a category's number")?).await?),
-        ("transfer", [to]) => return done("Handed on", p.transfer_ownership(community()?, account_of(to)).await?),
+        ("category", _) => {
+            return Err(usage(
+                "category <1-32> <hue> all|staff <name> [| description]",
+            ))
+        }
+        ("rmcategory", [id]) => {
+            return done(
+                "Removed",
+                p.remove_category(community()?, number(id, "a category's number")?)
+                    .await?,
+            )
+        }
+        ("transfer", [to]) => {
+            return done(
+                "Handed on",
+                p.transfer_ownership(community()?, account_of(to)).await?,
+            )
+        }
 
         // ---- joining ----
         ("join", []) => return done("Joined", p.join(community()?).await?),
-        ("join", [secret]) => return done("Joined", p.join_with_link(community()?, secret.to_string()).await?),
+        ("join", [secret]) => {
+            return done(
+                "Joined",
+                p.join_with_link(community()?, secret.to_string()).await?,
+            )
+        }
         ("leave", []) => return done("Left", p.leave(community()?).await?),
-        ("invite", [account]) => return done("Invited", p.invite(community()?, account_of(account)).await?),
+        ("invite", [account]) => {
+            return done(
+                "Invited",
+                p.invite(community()?, account_of(account)).await?,
+            )
+        }
         ("accept", []) => return done("Joined", p.accept_invite(community()?).await?),
         ("decline", []) => return done("Declined", p.decline_invite(community()?).await?),
         ("link", [uses, days]) => {
             // The command's answer is the link's secret: shown once, kept nowhere.
-            let secret = p.create_invite_link(community()?, number(uses, "a number of uses")?, number(days, "a number of days")?).await?;
+            let secret = p
+                .create_invite_link(
+                    community()?,
+                    number(uses, "a number of uses")?,
+                    number(days, "a number of days")?,
+                )
+                .await?;
             let slug = with(|w| w.slug.clone());
             return Ok(Some(format!("The link: /c/{slug}/join#{secret}   (here: join {secret})   It is shown this once.")));
         }
@@ -724,20 +878,56 @@ async fn command(cmd: &str, rest: &str, words: &[&str]) -> Result<Option<String>
                 "admin" => 2,
                 _ => return Err(usage("role <account> member|moderator|admin")),
             };
-            return done("Saved", p.set_role(community()?, account_of(account), role).await?);
+            return done(
+                "Saved",
+                p.set_role(community()?, account_of(account), role).await?,
+            );
         }
         ("role", _) => return Err(usage("role <account> member|moderator|admin")),
-        ("silence", [account, days]) => return done("Silenced", p.silence(community()?, account_of(account), number(days, "a number of days")?).await?),
+        ("silence", [account, days]) => {
+            return done(
+                "Silenced",
+                p.silence(
+                    community()?,
+                    account_of(account),
+                    number(days, "a number of days")?,
+                )
+                .await?,
+            )
+        }
         ("silence", _) => return Err(usage("silence <account> <days>")),
-        ("unsilence", [account]) => return done("The silence is ended", p.silence(community()?, account_of(account), 0).await?),
-        ("ban", [account]) => return done("Banned", p.ban(community()?, account_of(account)).await?),
-        ("unban", [account]) => return done("Unbanned", p.unban(community()?, account_of(account)).await?),
+        ("unsilence", [account]) => {
+            return done(
+                "The silence is ended",
+                p.silence(community()?, account_of(account), 0).await?,
+            )
+        }
+        ("ban", [account]) => {
+            return done("Banned", p.ban(community()?, account_of(account)).await?)
+        }
+        ("unban", [account]) => {
+            return done(
+                "Unbanned",
+                p.unban(community()?, account_of(account)).await?,
+            )
+        }
 
         // ---- writing ----
         ("new", [category, _, ..]) => {
-            let Some((title, text)) = rest[category.len()..].split_once('|') else { return Err(usage("new <category> <title> | <text>")) };
+            let Some((title, text)) = rest[category.len()..].split_once('|') else {
+                return Err(usage("new <category> <title> | <text>"));
+            };
             let category = with(|w| w.category(category))?;
-            return done("Posted", p.new_topic(community()?, category, title.trim().to_string(), text_of(text.trim())).await?);
+            return done(
+                "Posted",
+                p.new_topic(
+                    community()?,
+                    category,
+                    title.trim().to_string(),
+                    text_of(text.trim()),
+                )
+                .await?,
+            );
         }
         ("new", _) => return Err(usage("new <category> <title> | <text>")),
         ("reply", [_, ..]) => {
@@ -758,27 +948,61 @@ async fn command(cmd: &str, rest: &str, words: &[&str]) -> Result<Option<String>
             if text.is_empty() {
                 return Err(usage("reply [#post] [+account …] <text>"));
             }
-            return done("Posted", p.reply(community()?, topic, reply_to, mentions, text_of(text)).await?);
+            return done(
+                "Posted",
+                p.reply(community()?, topic, reply_to, mentions, text_of(text))
+                    .await?,
+            );
         }
         ("reply", _) => return Err(usage("reply [#post] [+account …] <text>")),
         ("edit", [number, _, ..]) => {
             let text = text_of(rest[number.len()..].trim());
-            return done("Saved", p.edit_post(community()?, topic()?.id, post(Some(number))?, text).await?);
+            return done(
+                "Saved",
+                p.edit_post(community()?, topic()?.id, post(Some(number))?, text)
+                    .await?,
+            );
         }
         ("edit", _) => return Err(usage("edit <post> <text>")),
         ("retitle", [_, ..]) => {
             let topic = topic()?;
-            return done("Saved", p.edit_topic(community()?, topic.id, rest.to_string(), topic.category).await?);
+            return done(
+                "Saved",
+                p.edit_topic(community()?, topic.id, rest.to_string(), topic.category)
+                    .await?,
+            );
         }
         ("retitle", _) => return Err(usage("retitle <title>")),
         ("move", [_, ..]) => {
             let (topic, category) = (topic()?, with(|w| w.category(rest))?);
-            return done("Moved", p.edit_topic(community()?, topic.id, topic.title, category).await?);
+            return done(
+                "Moved",
+                p.edit_topic(community()?, topic.id, topic.title, category)
+                    .await?,
+            );
         }
         ("move", _) => return Err(usage("move <category>")),
-        ("delete", [] | [_]) => return done("Deleted", p.delete_post(community()?, topic()?.id, post(words.first())?).await?),
-        ("like", [] | [_]) => return done("Liked", p.like(community()?, topic()?.id, post(words.first())?, true).await?),
-        ("unlike", [] | [_]) => return done("Like taken back", p.like(community()?, topic()?.id, post(words.first())?, false).await?),
+        ("delete", [] | [_]) => {
+            return done(
+                "Deleted",
+                p.delete_post(community()?, topic()?.id, post(words.first())?)
+                    .await?,
+            )
+        }
+        ("like", [] | [_]) => {
+            return done(
+                "Liked",
+                p.like(community()?, topic()?.id, post(words.first())?, true)
+                    .await?,
+            )
+        }
+        ("unlike", [] | [_]) => {
+            return done(
+                "Like taken back",
+                p.like(community()?, topic()?.id, post(words.first())?, false)
+                    .await?,
+            )
+        }
         ("flag", [number, reason]) => {
             let reason = match *reason {
                 "spam" => 1,
@@ -787,7 +1011,11 @@ async fn command(cmd: &str, rest: &str, words: &[&str]) -> Result<Option<String>
                 "other" => 4,
                 _ => return Err(usage("flag <post> spam|off-topic|inappropriate|other")),
             };
-            return done("Flagged for the staff", p.flag(community()?, topic()?.id, post(Some(number))?, reason).await?);
+            return done(
+                "Flagged for the staff",
+                p.flag(community()?, topic()?.id, post(Some(number))?, reason)
+                    .await?,
+            );
         }
         ("flag", _) => return Err(usage("flag <post> spam|off-topic|inappropriate|other")),
 
@@ -795,18 +1023,43 @@ async fn command(cmd: &str, rest: &str, words: &[&str]) -> Result<Option<String>
         ("pin" | "unpin" | "close" | "reopen" | "unlist" | "relist", []) => {
             // The topic's three marks as they are, with the one changed.
             let topic = topic()?;
-            let (mut pinned, mut closed, mut unlisted) = (topic.pinned, topic.closed, topic.unlisted);
+            let (mut pinned, mut closed, mut unlisted) =
+                (topic.pinned, topic.closed, topic.unlisted);
             match cmd {
                 "pin" | "unpin" => pinned = cmd == "pin",
                 "close" | "reopen" => closed = cmd == "close",
                 _ => unlisted = cmd == "unlist",
             }
-            return done("Saved", p.set_topic_flags(community()?, topic.id, pinned, closed, unlisted).await?);
+            return done(
+                "Saved",
+                p.set_topic_flags(community()?, topic.id, pinned, closed, unlisted)
+                    .await?,
+            );
         }
-        ("hide", [] | [_]) => return done("Hidden", p.hide_post(community()?, topic()?.id, post(words.first())?, true).await?),
-        ("show", [] | [_]) => return done("Shown again", p.hide_post(community()?, topic()?.id, post(words.first())?, false).await?),
+        ("hide", [] | [_]) => {
+            return done(
+                "Hidden",
+                p.hide_post(community()?, topic()?.id, post(words.first())?, true)
+                    .await?,
+            )
+        }
+        ("show", [] | [_]) => {
+            return done(
+                "Shown again",
+                p.hide_post(community()?, topic()?.id, post(words.first())?, false)
+                    .await?,
+            )
+        }
         ("resolve", [topic, number]) => {
-            return done("Resolved", p.resolve_flags(community()?, self::number(topic, "a topic's number")?, post(Some(number))?).await?);
+            return done(
+                "Resolved",
+                p.resolve_flags(
+                    community()?,
+                    self::number(topic, "a topic's number")?,
+                    post(Some(number))?,
+                )
+                .await?,
+            );
         }
         ("resolve", [] | [_]) => {
             // On the review queue: the flag the selection is on.
@@ -816,9 +1069,16 @@ async fn command(cmd: &str, rest: &str, words: &[&str]) -> Result<Option<String>
                     (word, _) => Ok((w.open_topic()?.id, w.post(word)?)),
                 }
             })?;
-            return done("Resolved", p.resolve_flags(community()?, flagged.0, flagged.1).await?);
+            return done(
+                "Resolved",
+                p.resolve_flags(community()?, flagged.0, flagged.1).await?,
+            );
         }
-        _ => return Err(Error::new(format!("{cmd}: no such command here, or not written so (help lists them)"))),
+        _ => {
+            return Err(Error::new(format!(
+                "{cmd}: no such command here, or not written so (help lists them)"
+            )))
+        }
     }
     Ok(None)
 }
@@ -828,7 +1088,9 @@ async fn line(text: String) {
     if text.is_empty() {
         return;
     }
-    let (cmd, rest) = text.split_once(char::is_whitespace).map_or((text, ""), |(cmd, rest)| (cmd, rest.trim()));
+    let (cmd, rest) = text
+        .split_once(char::is_whitespace)
+        .map_or((text, ""), |(cmd, rest)| (cmd, rest.trim()));
     let words: Vec<&str> = rest.split_whitespace().collect();
     match command(cmd, rest, &words).await {
         Ok(Some(said)) => {
@@ -927,8 +1189,13 @@ impl ViewHandler for View {
             return Ok(());
         }
         // A row pointed at: selected; pointed at again: opened.
-        if let Some(row) = code.strip_prefix("row:").and_then(|row| row.parse::<usize>().ok()) {
-            if with(|w| std::mem::replace(&mut w.selected, row.min(w.rows.len().saturating_sub(1))) == row) {
+        if let Some(row) = code
+            .strip_prefix("row:")
+            .and_then(|row| row.parse::<usize>().ok())
+        {
+            if with(|w| {
+                std::mem::replace(&mut w.selected, row.min(w.rows.len().saturating_sub(1))) == row
+            }) {
                 open_selected().await;
             }
             redraw();
@@ -1012,7 +1279,9 @@ impl EventsHandler for View {
         let about = |w: &Forum, here: bool| match &w.place {
             Place::Directory => true,
             Place::Mine => false,
-            Place::Topic { id } | Place::Likes { topic: id, .. } => here && (topic == 0 || topic == *id),
+            Place::Topic { id } | Place::Likes { topic: id, .. } => {
+                here && (topic == 0 || topic == *id)
+            }
             _ => here,
         };
         changed(about, community).await;

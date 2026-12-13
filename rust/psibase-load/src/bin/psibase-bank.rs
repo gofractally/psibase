@@ -71,7 +71,12 @@ enum WaitFor {
 #[derive(clap::Args, Debug, Clone)]
 struct NodeArgs {
     /// The node's root URL
-    #[clap(short = 'a', long, value_name = "URL", default_value = "http://psibase.localhost:8080/")]
+    #[clap(
+        short = 'a',
+        long,
+        value_name = "URL",
+        default_value = "http://psibase.localhost:8080/"
+    )]
     api: url::Url,
 
     /// Connect to this address whatever the host names in the URL resolve to
@@ -157,7 +162,6 @@ struct SetupArgs {
     /// How often a transaction that fails is tried
     #[clap(long, default_value_t = 6)]
     attempts: u64,
-
 }
 
 #[derive(clap::Args, Debug, Clone)]
@@ -392,7 +396,14 @@ impl Picker {
         while multiplier < 2 || gcd(multiplier, accounts) != 1 {
             multiplier += 1;
         }
-        Picker { accounts, existing: accounts, dist, seed: splitmix(seed ^ ((client as u64) << 40)), cumulative, multiplier }
+        Picker {
+            accounts,
+            existing: accounts,
+            dist,
+            seed: splitmix(seed ^ ((client as u64) << 40)),
+            cumulative,
+            multiplier,
+        }
     }
 
     /// The probability that a draw is `account` (zipf).
@@ -407,7 +418,12 @@ impl Picker {
         }
         let inverse = old_s.rem_euclid(n);
         let rank = ((account as i128 * inverse) % n) as usize;
-        self.cumulative[rank] - if rank == 0 { 0.0 } else { self.cumulative[rank - 1] }
+        self.cumulative[rank]
+            - if rank == 0 {
+                0.0
+            } else {
+                self.cumulative[rank - 1]
+            }
     }
 
     fn draw(&self, random: u64, more: u64) -> u64 {
@@ -420,7 +436,10 @@ impl Picker {
             }
             Dist::Zipf => {
                 let u = (random >> 11) as f64 / (1u64 << 53) as f64;
-                let rank = self.cumulative.partition_point(|c| *c < u).min(self.accounts as usize - 1) as u64;
+                let rank = self
+                    .cumulative
+                    .partition_point(|c| *c < u)
+                    .min(self.accounts as usize - 1) as u64;
                 ((rank as u128 * self.multiplier as u128) % self.accounts as u128) as u64
             }
         }
@@ -458,7 +477,10 @@ fn make_client(node: &NodeArgs, connections: usize) -> Result<reqwest::Client, a
         .pool_idle_timeout(None)
         .tcp_nodelay(true);
     if let Some(addr) = node.connect {
-        let host = node.api.host_str().ok_or_else(|| anyhow!("--api has no host"))?;
+        let host = node
+            .api
+            .host_str()
+            .ok_or_else(|| anyhow!("--api has no host"))?;
         builder = builder.resolve(host, addr);
         builder = builder.resolve(&format!("transact.{}", host), addr);
     }
@@ -493,14 +515,27 @@ async fn push(client: &reqwest::Client, url: &url::Url, packed: Vec<u8>) -> Resu
             }
         })?;
     let status = reply.status();
-    let body = reply.bytes().await.map_err(|e| failure_kind(&format!("transport: {}", e)))?;
+    let body = reply
+        .bytes()
+        .await
+        .map_err(|e| failure_kind(&format!("transport: {}", e)))?;
     if !status.is_success() {
-        return Err(format!("HTTP {}: {}", status.as_u16(), failure_kind(&String::from_utf8_lossy(&body))));
+        return Err(format!(
+            "HTTP {}: {}",
+            status.as_u16(),
+            failure_kind(&String::from_utf8_lossy(&body))
+        ));
     }
-    let reply: serde_json::Value = serde_json::from_slice(&body).map_err(|_| "reply is not JSON".to_string())?;
+    let reply: serde_json::Value =
+        serde_json::from_slice(&body).map_err(|_| "reply is not JSON".to_string())?;
     match reply.get("outcome").and_then(|outcome| outcome.as_str()) {
         Some("ok") => Ok(()),
-        Some(outcome) => Err(failure_kind(reply.get("error").and_then(|e| e.as_str()).unwrap_or(outcome))),
+        Some(outcome) => Err(failure_kind(
+            reply
+                .get("error")
+                .and_then(|e| e.as_str())
+                .unwrap_or(outcome),
+        )),
         None => Err("reply names no outcome".to_string()),
     }
 }
@@ -508,8 +543,14 @@ async fn push(client: &reqwest::Client, url: &url::Url, packed: Vec<u8>) -> Resu
 // Hash mode (gofractally/psibase#2512): the header of a transaction signed
 // now, which expires `expire_seconds` after the time of the node's head
 // block. Many clients send for the same accounts at once, so no sequence.
-async fn get_tapos(client: &reqwest::Client, api: &url::Url, expire_seconds: i64) -> Result<psibase::Tapos, anyhow::Error> {
-    Ok(psibase::get_tapos_for_head(api, client.clone()).await?.hash_tapos_expiring(expire_seconds))
+async fn get_tapos(
+    client: &reqwest::Client,
+    api: &url::Url,
+    expire_seconds: i64,
+) -> Result<psibase::Tapos, anyhow::Error> {
+    Ok(psibase::get_tapos_for_head(api, client.clone())
+        .await?
+        .hash_tapos_expiring(expire_seconds))
 }
 
 fn wait_for_name(wait_for: WaitFor) -> &'static str {
@@ -557,7 +598,8 @@ async fn push_actions(
             actions: actions.clone(),
             claims: vec![],
         };
-        let packed = psio::to_pssz(&psibase::sign_transaction(trx, keys).map_err(|e| e.to_string())?);
+        let packed =
+            psio::to_pssz(&psibase::sign_transaction(trx, keys).map_err(|e| e.to_string())?);
         match push(client, push_url, packed).await {
             Ok(()) => return Ok(()),
             Err(e) => last = e,
@@ -568,7 +610,11 @@ async fn push_actions(
 
 async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
     let client = make_client(&args.node, args.parallel * 2)?;
-    let push_url = service_url(&args.node.api, "transact", "/push_transaction?wait_for=block")?;
+    let push_url = service_url(
+        &args.node.api,
+        "transact",
+        "/push_transaction?wait_for=block",
+    )?;
     let api = args.node.api.clone();
     let started = Instant::now();
     let total = args.accounts - args.first;
@@ -576,28 +622,46 @@ async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
         Some(path) => Some(
             std::fs::read_to_string(path)?
                 .lines()
-                .filter_map(|line| line.split_once(' ').and_then(|(step, begin)| Some((step.to_string(), begin.trim().parse().ok()?))))
+                .filter_map(|line| {
+                    line.split_once(' ').and_then(|(step, begin)| {
+                        Some((step.to_string(), begin.trim().parse().ok()?))
+                    })
+                })
                 .collect(),
         ),
         None => None,
     };
     let redo = Arc::new(redo);
     let redo_next = Arc::new(AtomicUsize::new(0));
-    let shares = Arc::new((args.hot_fuel > 0).then(|| Picker::new(args.accounts, Dist::Zipf, args.skew, 0, 0)));
+    let shares = Arc::new(
+        (args.hot_fuel > 0).then(|| Picker::new(args.accounts, Dist::Zipf, args.skew, 0, 0)),
+    );
     let args = Arc::new(args);
     let next = Arc::new(AtomicU64::new(args.first));
     let done = Arc::new(AtomicU64::new(0));
     let failed = Arc::new(std::sync::Mutex::new(BTreeMap::<String, u64>::new()));
     let mut tasks = Vec::new();
     for _ in 0..args.parallel.max(1) {
-        let (args, next, done, failed, shares) = (args.clone(), next.clone(), done.clone(), failed.clone(), shares.clone());
+        let (args, next, done, failed, shares) = (
+            args.clone(),
+            next.clone(),
+            done.clone(),
+            failed.clone(),
+            shares.clone(),
+        );
         let (redo, redo_next) = (redo.clone(), redo_next.clone());
         let (client, push_url, api) = (client.clone(), push_url.clone(), api.clone());
         tasks.push(tokio::spawn(async move {
             loop {
                 let (from_step, begin) = match &*redo {
                     Some(list) => match list.get(redo_next.fetch_add(1, Ordering::Relaxed)) {
-                        Some((step, begin)) => (["create", "fuel", "fund"].iter().position(|s| s == step).unwrap_or(0), *begin),
+                        Some((step, begin)) => (
+                            ["create", "fuel", "fund"]
+                                .iter()
+                                .position(|s| s == step)
+                                .unwrap_or(0),
+                            *begin,
+                        ),
                         None => break,
                     },
                     None => (0, next.fetch_add(args.chunk, Ordering::Relaxed)),
@@ -610,17 +674,25 @@ async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
                 // What the producers authorize: the accounts, each with the key
                 let mut create = Vec::new();
                 for name in &names {
-                    if let Some(preapprove) = psibase::preapprove_action(psibase::services::producers::ROOT, *name) {
+                    if let Some(preapprove) =
+                        psibase::preapprove_action(psibase::services::producers::ROOT, *name)
+                    {
                         create.push(preapprove);
                     }
-                    create.push(psibase::new_account_key_action(psibase::services::producers::ROOT, *name, &args.account_key));
+                    create.push(psibase::new_account_key_action(
+                        psibase::services::producers::ROOT,
+                        *name,
+                        &args.account_key,
+                    ));
                 }
                 // Fuel, from the producer's treasury (the producer signs with nothing)
                 let fuel: Vec<psibase::Action> = names
                     .iter()
                     .zip(indexes)
                     .map(|(name, index)| {
-                        let hot = (*shares).as_ref().map_or(0, |picker| (args.hot_fuel as f64 * picker.share(index)) as u64);
+                        let hot = (*shares).as_ref().map_or(0, |picker| {
+                            (args.hot_fuel as f64 * picker.share(index)) as u64
+                        });
                         Tokens::pack_from(args.producer).transfer(
                             1,
                             Address::own(args.producer),
@@ -667,18 +739,34 @@ async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
                 steps.push(("fund", fund, vec![args.sign.clone()]));
                 let mut ok = true;
                 for (what, actions, keys) in steps {
-                    if let Err(e) = push_actions(&client, &push_url, &api, actions, &keys, args.expire_seconds, args.attempts).await {
+                    if let Err(e) = push_actions(
+                        &client,
+                        &push_url,
+                        &api,
+                        actions,
+                        &keys,
+                        args.expire_seconds,
+                        args.attempts,
+                    )
+                    .await
+                    {
                         // (counted by what failed and why; the chunks themselves are on stderr)
                         eprintln!("# {what} from {begin}: {e}");
                         LOWEST_FAILED.fetch_min(begin, Ordering::Relaxed);
-                        let e: String = e.chars().filter(|c| !c.is_ascii_digit()).take(90).collect();
-                        *failed.lock().unwrap().entry(format!("{what}: {e}")).or_default() += 1;
+                        let e: String =
+                            e.chars().filter(|c| !c.is_ascii_digit()).take(90).collect();
+                        *failed
+                            .lock()
+                            .unwrap()
+                            .entry(format!("{what}: {e}"))
+                            .or_default() += 1;
                         ok = false;
                         break;
                     }
                 }
                 if ok {
-                    let n = done.fetch_add(names.len() as u64, Ordering::Relaxed) + names.len() as u64;
+                    let n =
+                        done.fetch_add(names.len() as u64, Ordering::Relaxed) + names.len() as u64;
                     if n / 20_000 != (n - names.len() as u64) / 20_000 {
                         eprintln!("# {} accounts, {:.0} s", n, started.elapsed().as_secs_f64());
                     }
@@ -720,16 +808,30 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
     if args.show > 0 {
         for n in 0..args.show {
             let (from, to) = picker.pair(n);
-            println!("{} {} {} {}", from, to, account_name(from), account_name(to));
+            println!(
+                "{} {} {} {}",
+                from,
+                to,
+                account_name(from),
+                account_name(to)
+            );
         }
         std::process::exit(0);
     }
     let http = make_client(&args.node, args.connections)?;
-    let push_url =
-        service_url(&args.node.api, "transact", &format!("/push_transaction?wait_for={}", wait_for_name(args.wait_for)))?;
+    let push_url = service_url(
+        &args.node.api,
+        "transact",
+        &format!(
+            "/push_transaction?wait_for={}",
+            wait_for_name(args.wait_for)
+        ),
+    )?;
     let expire_seconds = args.expire_seconds;
     // The header every signer uses, replaced every second from the head
-    let head = Arc::new(std::sync::RwLock::new(get_tapos(&http, &args.node.api, expire_seconds).await?));
+    let head = Arc::new(std::sync::RwLock::new(
+        get_tapos(&http, &args.node.api, expire_seconds).await?,
+    ));
     let stop = Arc::new(AtomicBool::new(false));
     let sequence = Arc::new(AtomicU64::new(0));
     let (sender, receiver) = tokio::sync::mpsc::channel::<(u64, Vec<u8>)>(args.queue.max(1));
@@ -741,7 +843,12 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
     let memo_time = args.memo_time;
     let signed = {
         let (head, picker) = (head.clone(), picker.clone());
-        let (token_id, keys, run_id, client) = (args.token_id, vec![args.sign.clone()], args.run_id, args.client);
+        let (token_id, keys, run_id, client) = (
+            args.token_id,
+            vec![args.sign.clone()],
+            args.run_id,
+            args.client,
+        );
         Arc::new(move |n: u64| -> Result<Vec<u8>, anyhow::Error> {
             let (from, to) = picker.pair(n);
             let (from, to) = (account_name(from), account_name(to));
@@ -770,7 +877,12 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
 
     let mut signer_threads = Vec::new();
     for _ in 0..if memo_time { 0 } else { args.signers.max(1) } {
-        let (stop, sequence, sender, signed) = (stop.clone(), sequence.clone(), sender.clone(), signed.clone());
+        let (stop, sequence, sender, signed) = (
+            stop.clone(),
+            sequence.clone(),
+            sender.clone(),
+            signed.clone(),
+        );
         signer_threads.push(std::thread::spawn(move || -> Result<(), anyhow::Error> {
             while !stop.load(Ordering::Relaxed) {
                 let n = sequence.fetch_add(1, Ordering::Relaxed);
@@ -784,7 +896,12 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
     drop(sender);
 
     let refresher = {
-        let (head, stop, http, api) = (head.clone(), stop.clone(), http.clone(), args.node.api.clone());
+        let (head, stop, http, api) = (
+            head.clone(),
+            stop.clone(),
+            http.clone(),
+            args.node.api.clone(),
+        );
         tokio::spawn(async move {
             while !stop.load(Ordering::Relaxed) {
                 tokio::time::sleep(Duration::from_secs(1)).await;
@@ -797,7 +914,10 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
 
     // Let the queue fill before the clock starts
     let fill = Instant::now();
-    while !memo_time && (sequence.load(Ordering::Relaxed) as usize) < args.queue.max(1) && fill.elapsed() < Duration::from_secs(30) {
+    while !memo_time
+        && (sequence.load(Ordering::Relaxed) as usize) < args.queue.max(1)
+        && fill.elapsed() < Duration::from_secs(30)
+    {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
@@ -820,7 +940,12 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
     let outcomes = args.outcomes.is_some();
     let mut tasks = Vec::with_capacity(args.connections);
     for _ in 0..args.connections {
-        let (http, url, receiver, slot) = (http.clone(), push_url.clone(), receiver.clone(), slot.clone());
+        let (http, url, receiver, slot) = (
+            http.clone(),
+            push_url.clone(),
+            receiver.clone(),
+            slot.clone(),
+        );
         let (sequence, signed) = (sequence.clone(), signed.clone());
         tasks.push(tokio::spawn(async move {
             let mut part = Part::default();
@@ -847,7 +972,10 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
                     match signed(n) {
                         Ok(packed) => (n, packed),
                         Err(e) => {
-                            *part.failures.entry(failure_kind(&format!("sign: {e}"))).or_default() += 1;
+                            *part
+                                .failures
+                                .entry(failure_kind(&format!("sign: {e}")))
+                                .or_default() += 1;
                             break;
                         }
                     }
@@ -907,7 +1035,9 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
     stop.store(true, Ordering::Relaxed);
     receiver.lock().await.close();
     for thread in signer_threads {
-        thread.join().map_err(|_| anyhow!("a signer thread panicked"))??;
+        thread
+            .join()
+            .map_err(|_| anyhow!("a signer thread panicked"))??;
     }
     refresher.abort();
     total.latencies.sort();
@@ -943,24 +1073,42 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
 // ---- scan ------------------------------------------------------------------
 
 /// GET over the node's unix socket: (status, body).
-fn unix_get(socket: &std::path::Path, host: &str, target: &str) -> Result<(u16, Vec<u8>), anyhow::Error> {
-    let mut stream = std::os::unix::net::UnixStream::connect(socket).with_context(|| format!("{}", socket.display()))?;
+fn unix_get(
+    socket: &std::path::Path,
+    host: &str,
+    target: &str,
+) -> Result<(u16, Vec<u8>), anyhow::Error> {
+    let mut stream = std::os::unix::net::UnixStream::connect(socket)
+        .with_context(|| format!("{}", socket.display()))?;
     stream.set_read_timeout(Some(Duration::from_secs(60)))?;
-    stream.write_all(format!("GET {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes())?;
+    stream.write_all(
+        format!("GET {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes(),
+    )?;
     let mut data = Vec::new();
     stream.read_to_end(&mut data)?;
-    let split = data.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| anyhow!("{target}: no reply"))?;
+    let split = data
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| anyhow!("{target}: no reply"))?;
     let head = String::from_utf8_lossy(&data[..split]).to_string();
-    let status: u16 = head.split(' ').nth(1).and_then(|s| s.parse().ok()).ok_or_else(|| anyhow!("{target}: {head}"))?;
+    let status: u16 = head
+        .split(' ')
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| anyhow!("{target}: {head}"))?;
     Ok((status, data[split + 4..].to_vec()))
 }
 
 fn unix_ms() -> u128 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis())
 }
 
 fn unix_us() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_micros() as u64)
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -971,14 +1119,23 @@ fn scan(args: ScanArgs) -> Result<serde_json::Value, anyhow::Error> {
     let mut seen = std::collections::HashSet::<[u8; 32]>::new();
     let mut repeated = 0u64;
     let mut listed = String::new();
-    let needle: Vec<u8> = if args.run_id == 0 { b"bank ".to_vec() } else { format!("bank {:08x} ", args.run_id).into_bytes() };
+    let needle: Vec<u8> = if args.run_id == 0 {
+        b"bank ".to_vec()
+    } else {
+        format!("bank {:08x} ", args.run_id).into_bytes()
+    };
     let tokens = psibase::account!("tokens");
     let transfer = psibase::MethodNumber::from("transfer");
-    let (mut blocks, mut transactions, mut transfers, mut block_bytes, mut proof_bytes) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    let (mut blocks, mut transactions, mut transfers, mut block_bytes, mut proof_bytes) =
+        (0u64, 0u64, 0u64, 0u64, 0u64);
     let (mut first_time, mut last_time) = (None, None);
     let mut num = args.from;
     while args.to == 0 || num <= args.to {
-        let (status, body) = unix_get(&args.socket, &args.host, &format!("/native/admin/rs/state-delta/{num}/block"))?;
+        let (status, body) = unix_get(
+            &args.socket,
+            &args.host,
+            &format!("/native/admin/rs/state-delta/{num}/block"),
+        )?;
         if status == 404 {
             break;
         }
@@ -990,9 +1147,13 @@ fn scan(args: ScanArgs) -> Result<serde_json::Value, anyhow::Error> {
         let mut of_run = 0u64;
         for packed in &block.transactions {
             let transaction: psibase::Transaction =
-                psio::pssz::try_from_pssz_trusted(packed.bytes()).map_err(|e| anyhow!("block {num}: a transaction: {e}"))?;
+                psio::pssz::try_from_pssz_trusted(packed.bytes())
+                    .map_err(|e| anyhow!("block {num}: a transaction: {e}"))?;
             if let [action] = &transaction.actions[..] {
-                if action.service == tokens && action.method == transfer && contains(&action.rawData, &needle) {
+                if action.service == tokens
+                    && action.method == transfer
+                    && contains(&action.rawData, &needle)
+                {
                     // (a transfer of a run is one action with one memo: the same
                     // bytes twice are one transfer in two places)
                     if !seen.insert(psibase::sha256(&action.rawData[..])) {
@@ -1001,7 +1162,11 @@ fn scan(args: ScanArgs) -> Result<serde_json::Value, anyhow::Error> {
                     if args.list.is_some() {
                         let raw = &action.rawData[..];
                         if let Some(at) = raw.windows(needle.len()).position(|w| w == &needle[..]) {
-                            let memo: String = raw[at + needle.len()..].iter().take_while(|c| c.is_ascii_digit() || **c == b' ').map(|c| *c as char).collect();
+                            let memo: String = raw[at + needle.len()..]
+                                .iter()
+                                .take_while(|c| c.is_ascii_digit() || **c == b' ')
+                                .map(|c| *c as char)
+                                .collect();
                             listed.push_str(&format!("{} {}\n", memo.trim(), num));
                         }
                     }
@@ -1009,8 +1174,11 @@ fn scan(args: ScanArgs) -> Result<serde_json::Value, anyhow::Error> {
                 }
             }
         }
-        let proofs: u64 =
-            block.proofs.as_ref().map_or(0, |p| p.iter().map(|t| t.iter().map(|p| p.len() as u64).sum::<u64>()).sum());
+        let proofs: u64 = block.proofs.as_ref().map_or(0, |p| {
+            p.iter()
+                .map(|t| t.iter().map(|p| p.len() as u64).sum::<u64>())
+                .sum()
+        });
         let time = serde_json::to_value(&block.header.time)?;
         if first_time.is_none() {
             first_time = Some(time.clone());
@@ -1065,13 +1233,16 @@ impl Admin {
 
     fn get_once(&mut self, target: &str) -> Result<(u16, Vec<u8>), anyhow::Error> {
         if self.stream.is_none() {
-            let stream = std::os::unix::net::UnixStream::connect(&self.socket).with_context(|| format!("{}", self.socket.display()))?;
+            let stream = std::os::unix::net::UnixStream::connect(&self.socket)
+                .with_context(|| format!("{}", self.socket.display()))?;
             stream.set_read_timeout(Some(Duration::from_secs(10)))?;
             self.stream = Some(stream);
             self.connects += 1;
         }
         let stream = self.stream.as_mut().unwrap();
-        stream.write_all(format!("GET {target} HTTP/1.1\r\nHost: {}\r\n\r\n", self.host).as_bytes())?;
+        stream.write_all(
+            format!("GET {target} HTTP/1.1\r\nHost: {}\r\n\r\n", self.host).as_bytes(),
+        )?;
         let mut chunk = [0u8; 65536];
         let split = loop {
             if let Some(split) = self.buffer.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -1084,18 +1255,26 @@ impl Admin {
             self.buffer.extend_from_slice(&chunk[..n]);
         };
         let head = String::from_utf8_lossy(&self.buffer[..split]).to_string();
-        let status: u16 = head.split(' ').nth(1).and_then(|s| s.parse().ok()).ok_or_else(|| anyhow!("{target}: {head}"))?;
+        let status: u16 = head
+            .split(' ')
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| anyhow!("{target}: {head}"))?;
         let length: usize = head
             .lines()
             .filter_map(|line| line.split_once(':'))
             .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
             .and_then(|(_, value)| value.trim().parse().ok())
             .ok_or_else(|| anyhow!("{target}: a reply without Content-Length"))?;
-        let close = head.lines().any(|line| line.to_ascii_lowercase().replace(' ', "") == "connection:close");
+        let close = head
+            .lines()
+            .any(|line| line.to_ascii_lowercase().replace(' ', "") == "connection:close");
         while self.buffer.len() < split + 4 + length {
             let n = stream.read(&mut chunk)?;
             if n == 0 {
-                return Err(anyhow!("{target}: the node closed the connection inside a reply"));
+                return Err(anyhow!(
+                    "{target}: the node closed the connection inside a reply"
+                ));
             }
             self.buffer.extend_from_slice(&chunk[..n]);
         }
@@ -1114,21 +1293,39 @@ fn summary_us(values: &mut [u64]) -> serde_json::Value {
         return serde_json::json!({"count": 0});
     }
     values.sort();
-    let at = |p: f64| values[((values.len() as f64 * p).ceil() as usize).clamp(1, values.len()) - 1] as f64 / 1000.0;
+    let at = |p: f64| {
+        values[((values.len() as f64 * p).ceil() as usize).clamp(1, values.len()) - 1] as f64
+            / 1000.0
+    };
     serde_json::json!({"count": values.len(), "min": values[0] as f64 / 1000.0, "p50": at(0.50), "p90": at(0.90),
                        "p99": at(0.99), "max": at(1.0), "mean": values.iter().sum::<u64>() as f64 / values.len() as f64 / 1000.0})
 }
 
 fn observe(args: ObserveArgs) -> Result<serde_json::Value, anyhow::Error> {
-    let mut admin = Admin { socket: args.socket.clone(), host: args.host.clone(), stream: None, buffer: Vec::new(), connects: 0 };
+    let mut admin = Admin {
+        socket: args.socket.clone(),
+        host: args.host.clone(),
+        stream: None,
+        buffer: Vec::new(),
+        connects: 0,
+    };
     // (head, last irreversible) of the node's status
     fn numbers(reply: Result<(u16, Vec<u8>), anyhow::Error>) -> Option<(u32, u32)> {
         let (status, body) = reply.ok()?;
-        let status: serde_json::Value = (status == 200).then(|| serde_json::from_slice(&body).ok())??;
-        Some((status["head"]["blockNum"].as_u64()? as u32, status["irreversible"]["blockNum"].as_u64()? as u32))
+        let status: serde_json::Value =
+            (status == 200).then(|| serde_json::from_slice(&body).ok())??;
+        Some((
+            status["head"]["blockNum"].as_u64()? as u32,
+            status["irreversible"]["blockNum"].as_u64()? as u32,
+        ))
     }
-    let (head, _) = numbers(admin.get("/native/admin/rs/status")).ok_or_else(|| anyhow!("the node's status names no head"))?;
-    let needle: Vec<u8> = if args.run_id == 0 { b"bank ".to_vec() } else { format!("bank {:08x} ", args.run_id).into_bytes() };
+    let (head, _) = numbers(admin.get("/native/admin/rs/status"))
+        .ok_or_else(|| anyhow!("the node's status names no head"))?;
+    let needle: Vec<u8> = if args.run_id == 0 {
+        b"bank ".to_vec()
+    } else {
+        format!("bank {:08x} ", args.run_id).into_bytes()
+    };
     let tokens = psibase::account!("tokens");
     let transfer = psibase::MethodNumber::from("transfer");
     let started = Instant::now();
@@ -1145,9 +1342,23 @@ fn observe(args: ObserveArgs) -> Result<serde_json::Value, anyhow::Error> {
     }
     let mut held = std::collections::VecDeque::<Held>::new();
     let (mut listed, mut block_list) = (String::new(), String::new());
-    let (mut latencies, mut finals, mut block_gaps, mut poll_gaps, mut final_gaps, mut block_to_final) =
-        (Vec::<u64>::new(), Vec::<u64>::new(), Vec::<u64>::new(), Vec::<u64>::new(), Vec::<u64>::new(), Vec::<u64>::new());
-    let (mut blocks, mut of_run, mut untimed, mut negative, mut again, mut errors, mut not_final) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let (
+        mut latencies,
+        mut finals,
+        mut block_gaps,
+        mut poll_gaps,
+        mut final_gaps,
+        mut block_to_final,
+    ) = (
+        Vec::<u64>::new(),
+        Vec::<u64>::new(),
+        Vec::<u64>::new(),
+        Vec::<u64>::new(),
+        Vec::<u64>::new(),
+        Vec::<u64>::new(),
+    );
+    let (mut blocks, mut of_run, mut untimed, mut negative, mut again, mut errors, mut not_final) =
+        (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
     let mut last_block_at = None;
     // (when the status that did not yet show a block, or show it final,
     // was asked for: the change came between that and the reply that shows it)
@@ -1172,7 +1383,8 @@ fn observe(args: ObserveArgs) -> Result<serde_json::Value, anyhow::Error> {
                 }
             };
             poll_gaps.push(received.saturating_sub(asked_before));
-            let block: psibase::Block = psio::pssz::try_from_pssz_trusted(&body).map_err(|e| anyhow!("block {next}: {e}"))?;
+            let block: psibase::Block = psio::pssz::try_from_pssz_trusted(&body)
+                .map_err(|e| anyhow!("block {next}: {e}"))?;
             if let Some(last) = last_block_at {
                 block_gaps.push(received.saturating_sub(last));
             }
@@ -1180,21 +1392,42 @@ fn observe(args: ObserveArgs) -> Result<serde_json::Value, anyhow::Error> {
             let mut transfers = Vec::new();
             for packed in &block.transactions {
                 let transaction: psibase::Transaction =
-                    psio::pssz::try_from_pssz_trusted(packed.bytes()).map_err(|e| anyhow!("block {next}: a transaction: {e}"))?;
-                let [action] = &transaction.actions[..] else { continue };
+                    psio::pssz::try_from_pssz_trusted(packed.bytes())
+                        .map_err(|e| anyhow!("block {next}: a transaction: {e}"))?;
+                let [action] = &transaction.actions[..] else {
+                    continue;
+                };
                 if action.service != tokens || action.method != transfer {
                     continue;
                 }
                 let raw = &action.rawData[..];
-                let Some(at) = raw.windows(needle.len()).position(|w| w == &needle[..]) else { continue };
+                let Some(at) = raw.windows(needle.len()).position(|w| w == &needle[..]) else {
+                    continue;
+                };
                 of_run += 1;
                 // `bank <run> <client> <number> t=<microseconds>`
-                let memo: String = raw[at..].iter().take_while(|c| c.is_ascii_graphic() || **c == b' ').map(|c| *c as char).collect();
+                let memo: String = raw[at..]
+                    .iter()
+                    .take_while(|c| c.is_ascii_graphic() || **c == b' ')
+                    .map(|c| *c as char)
+                    .collect();
                 let words: Vec<&str> = memo.split(' ').collect();
-                let numbers = (|| Some((words.get(2)?.parse::<u64>().ok()?, words.get(3)?.parse::<u64>().ok()?)))();
-                let signed = words.get(4).and_then(|w| w.strip_prefix("t=")).and_then(|w| {
-                    w.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse::<u64>().ok()
-                });
+                let numbers = (|| {
+                    Some((
+                        words.get(2)?.parse::<u64>().ok()?,
+                        words.get(3)?.parse::<u64>().ok()?,
+                    ))
+                })();
+                let signed = words
+                    .get(4)
+                    .and_then(|w| w.strip_prefix("t="))
+                    .and_then(|w| {
+                        w.chars()
+                            .take_while(|c| c.is_ascii_digit())
+                            .collect::<String>()
+                            .parse::<u64>()
+                            .ok()
+                    });
                 let (Some((client, number)), Some(signed)) = (numbers, signed) else {
                     untimed += 1;
                     continue;
@@ -1211,28 +1444,48 @@ fn observe(args: ObserveArgs) -> Result<serde_json::Value, anyhow::Error> {
                 latencies.push(received - signed);
                 transfers.push((client, number, signed));
             }
-            held.push_back(Held { number: next, received, transactions: block.transactions.len(), transfers });
+            held.push_back(Held {
+                number: next,
+                received,
+                transactions: block.transactions.len(),
+                transfers,
+            });
             blocks += 1;
             next += 1;
         }
-        while held.front().is_some_and(|block| block.number <= irreversible) {
+        while held
+            .front()
+            .is_some_and(|block| block.number <= irreversible)
+        {
             let block = held.pop_front().unwrap();
             final_gaps.push(received.saturating_sub(asked_before));
             block_to_final.push(received - block.received);
-            block_list.push_str(&format!("{} {} {} {}\n", block.number, block.received, received, block.transactions));
+            block_list.push_str(&format!(
+                "{} {} {} {}\n",
+                block.number, block.received, received, block.transactions
+            ));
             for (client, number, signed) in block.transfers {
                 finals.push(received - signed);
-                listed.push_str(&format!("{client} {number} {} {signed} {} {received}\n", block.number, block.received));
+                listed.push_str(&format!(
+                    "{client} {number} {} {signed} {} {received}\n",
+                    block.number, block.received
+                ));
             }
         }
         asked_before = asked;
         std::thread::sleep(Duration::from_micros(args.poll_us));
     }
     for block in held {
-        block_list.push_str(&format!("{} {} 0 {}\n", block.number, block.received, block.transactions));
+        block_list.push_str(&format!(
+            "{} {} 0 {}\n",
+            block.number, block.received, block.transactions
+        ));
         for (client, number, signed) in block.transfers {
             not_final += 1;
-            listed.push_str(&format!("{client} {number} {} {signed} {} 0\n", block.number, block.received));
+            listed.push_str(&format!(
+                "{client} {number} {} {signed} {} 0\n",
+                block.number, block.received
+            ));
         }
     }
     if let Some(path) = &args.list {
@@ -1287,13 +1540,17 @@ mod tests {
         for command in ["setup", "client"] {
             for refused in ["9", "30", "60", "0"] {
                 let error =
-                    Args::try_parse_from(["psibase-bank", command, "--expire-seconds", refused]).unwrap_err().to_string();
+                    Args::try_parse_from(["psibase-bank", command, "--expire-seconds", refused])
+                        .unwrap_err()
+                        .to_string();
                 assert!(error.contains("--expire-seconds"), "{error}");
                 assert!(error.contains("1 to 8 seconds"), "{error}");
             }
             // In range: the option is accepted (what is refused then is
             // the rest of the command line, which names no key)
-            let error = Args::try_parse_from(["psibase-bank", command, "--expire-seconds", "8"]).unwrap_err().to_string();
+            let error = Args::try_parse_from(["psibase-bank", command, "--expire-seconds", "8"])
+                .unwrap_err()
+                .to_string();
             assert!(!error.contains("1 to 8 seconds"), "{error}");
         }
     }

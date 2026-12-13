@@ -85,7 +85,8 @@ pub const KIND_VAULT: u8 = tokens_core::kind::FIRST_FREE + 1;
 /// original's supply.
 pub const KIND_POOL: u8 = tokens_core::kind::FIRST_FREE + 2;
 /// A deposit's terms, which the bridge offers for every token it takes.
-pub const TERMS_DEPOSIT: u8 = tokens_core::terms::TRUSTEE_WITHDRAWS | tokens_core::terms::BENEFICIARY_WITHDRAWS;
+pub const TERMS_DEPOSIT: u8 =
+    tokens_core::terms::TRUSTEE_WITHDRAWS | tokens_core::terms::BENEFICIARY_WITHDRAWS;
 /// A vault's terms, stated by the transfer that opens it.
 pub const TERMS_VAULT: u8 = tokens_core::terms::TRUSTEE_WITHDRAWS;
 /// The pool's, likewise.
@@ -94,11 +95,13 @@ pub const TERMS_POOL: u8 = tokens_core::terms::TRUSTEE_WITHDRAWS;
 /// What a home token must have given up to be sent: its issuer can then
 /// neither take what is in a vault nor cancel the issuance, either of
 /// which would leave the wrapped supply with nothing behind it.
-pub const HOME_TOKEN_MUST: u8 = tokens_core::token_flag::UNRECALLABLE | tokens_core::token_flag::UNCANCELLABLE;
+pub const HOME_TOKEN_MUST: u8 =
+    tokens_core::token_flag::UNRECALLABLE | tokens_core::token_flag::UNCANCELLABLE;
 /// What a wrapped token is created with: the bridge, its issuer, can
 /// never take, freeze or cancel.
-pub const WRAPPED_FLAGS: u8 =
-    tokens_core::token_flag::UNRECALLABLE | tokens_core::token_flag::UNFREEZABLE | tokens_core::token_flag::UNCANCELLABLE;
+pub const WRAPPED_FLAGS: u8 = tokens_core::token_flag::UNRECALLABLE
+    | tokens_core::token_flag::UNFREEZABLE
+    | tokens_core::token_flag::UNCANCELLABLE;
 
 /// The memos of the bridge's own transfers, for people: the wallet shows
 /// them as written. A NETWORK IS NAMED BY ITS CONFIRMED NAME, "another
@@ -113,8 +116,14 @@ pub mod memo {
     /// `before` + the network + `after`, within [`MOST`]: THE NAME IS CUT,
     /// never the words around it.
     fn worded(before: &str, network: &str, after: &str) -> String {
-        let network = if network.is_empty() { "another network" } else { network };
-        let mut room = MOST.saturating_sub(before.len() + after.len()).min(network.len());
+        let network = if network.is_empty() {
+            "another network"
+        } else {
+            network
+        };
+        let mut room = MOST
+            .saturating_sub(before.len() + after.len())
+            .min(network.len());
         while !network.is_char_boundary(room) {
             room -= 1;
         }
@@ -185,7 +194,11 @@ pub struct Heard {
 /// Empty: the name gives none.
 pub fn group_from(network: &str) -> String {
     let name = network.to_lowercase();
-    name.chars().skip_while(|c| !c.is_ascii_lowercase()).take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).take(12).collect()
+    name.chars()
+        .skip_while(|c| !c.is_ascii_lowercase())
+        .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        .take(12)
+        .collect()
 }
 
 /// What the bridge reads of a token's record.
@@ -387,17 +400,43 @@ pub enum Event {
     /// local token.
     /// `body`: the message's body, whose hash relay was given. Whoever
     /// carries the message needs it.
-    Sent { seq: u64, to_chain: ChainId, token: Tid, amount: Amount, sender: Account, receiver: Account, locked: bool, body: Vec<u8> },
+    Sent {
+        seq: u64,
+        to_chain: ChainId,
+        token: Tid,
+        amount: Amount,
+        sender: Account,
+        receiver: Account,
+        locked: bool,
+        body: Vec<u8>,
+    },
     /// A message was applied: `minted` says whether a wrapped token was
     /// given out (a `Lock`) or a home token released (a `Return`).
-    Arrived { from_chain: ChainId, token: Tid, amount: Amount, receiver: Account, minted: bool },
+    Arrived {
+        from_chain: ChainId,
+        token: Tid,
+        amount: Amount,
+        receiver: Account,
+        minted: bool,
+    },
     /// The first `Lock` of a home token made its wrapped token.
     WrappedCreated { wrapped: Wrapped },
     /// A notice was received on `channel`: this chain's message `seq` to
     /// `to_chain` was voided there. Its sender can be refunded.
-    Voided { channel: ChannelId, seq: u64, to_chain: ChainId },
+    Voided {
+        channel: ChannelId,
+        seq: u64,
+        to_chain: ChainId,
+    },
     /// A voided transfer went back into its sender's deposit.
-    Refunded { channel: ChannelId, seq: u64, to_chain: ChainId, token: Tid, amount: Amount, sender: Account },
+    Refunded {
+        channel: ChannelId,
+        seq: u64,
+        to_chain: ChainId,
+        token: Tid,
+        amount: Amount,
+        sender: Account,
+    },
 }
 
 /// A CROSSING, as the totals count it.
@@ -554,7 +593,15 @@ pub trait Chain {
     fn look(&mut self, token: Tid, addr: &Addr) -> Result<Look>;
     /// `terms`: what the transfer expects of the destination, and what a
     /// row the bridge opens by it opens with; 0 states nothing.
-    fn transfer(&mut self, token: Tid, from: &Addr, to: &Addr, amount: Amount, memo: &str, terms: u8) -> Result<()>;
+    fn transfer(
+        &mut self,
+        token: Tid,
+        from: &Addr,
+        to: &Addr,
+        amount: Amount,
+        memo: &str,
+        terms: u8,
+    ) -> Result<()>;
 }
 
 fn require(ok: bool, error: Error) -> Result<()> {
@@ -570,8 +617,14 @@ fn require(ok: bool, error: Error) -> Result<()> {
 fn sendable_home_token<C: Chain>(c: &mut C, token: Tid) -> Result<TokenInfo> {
     let info = c.token(token).ok_or(Error::NoToken)?;
     require(!info.cancelled, Error::Token(tokens_core::Error::Cancelled))?;
-    require(info.flags & tokens_core::token_flag::UNRECALLABLE != 0, Error::Recallable)?;
-    require(info.flags & tokens_core::token_flag::UNCANCELLABLE != 0, Error::Cancellable)?;
+    require(
+        info.flags & tokens_core::token_flag::UNRECALLABLE != 0,
+        Error::Recallable,
+    )?;
+    require(
+        info.flags & tokens_core::token_flag::UNCANCELLABLE != 0,
+        Error::Cancellable,
+    )?;
     Ok(info)
 }
 
@@ -590,7 +643,15 @@ pub fn open<C: Chain>(c: &mut C, token: Tid) -> Result<()> {
 
 /// SEND: locks a home token, or takes a wrapped one back, out of the
 /// sender's deposit, and sends the message. Answers the message's number.
-pub fn send<C: Chain>(c: &mut C, sender: Account, token: Tid, amount: Amount, to_chain: &ChainId, receiver: Account, days: u16) -> Result<u64> {
+pub fn send<C: Chain>(
+    c: &mut C,
+    sender: Account,
+    token: Tid,
+    amount: Amount,
+    to_chain: &ChainId,
+    receiver: Account,
+    days: u16,
+) -> Result<u64> {
     require(amount > 0, Error::ZeroAmount)?;
     require(receiver != 0, Error::NoReceiver)?;
     let here = c.chain_id();
@@ -613,8 +674,19 @@ pub fn send<C: Chain>(c: &mut C, sender: Account, token: Tid, amount: Amount, to
         Some(wrapped) => {
             require(wrapped.home_chain == *to_chain, Error::WrappedGoesHome)?;
             c.transfer(token, &from, &pool(bridge), amount, &to_there, TERMS_POOL)?;
-            let token = TokenRef { home: wrapped.home_chain, token: wrapped.home_token };
-            (BridgePayload::Return(Return { token, amount, receiver, sender: Some(sender) }), false)
+            let token = TokenRef {
+                home: wrapped.home_chain,
+                token: wrapped.home_token,
+            };
+            (
+                BridgePayload::Return(Return {
+                    token,
+                    amount,
+                    receiver,
+                    sender: Some(sender),
+                }),
+                false,
+            )
         }
         // A HOME TOKEN IS LOCKED in the vault for that chain.
         None => {
@@ -624,11 +696,29 @@ pub fn send<C: Chain>(c: &mut C, sender: Account, token: Tid, amount: Amount, to
                 Some(used) => require(used == *to_chain, Error::VaultTaken)?,
                 None => c.set_vault_chain(tag, to_chain),
             }
-            c.transfer(token, &from, &vault(bridge, to_chain), amount, &to_there, TERMS_VAULT)?;
+            c.transfer(
+                token,
+                &from,
+                &vault(bridge, to_chain),
+                amount,
+                &to_there,
+                TERMS_VAULT,
+            )?;
             // ITS NAME AND ITS ISSUER HERE, read by the bridge itself: the
             // receiving chain names its wrapped form from them.
-            let name = c.home_name(token).map_or(payload::NO_NAME, |name| payload::name_bytes(&name));
-            let lock = Lock { token: TokenRef { home: here, token }, precision: info.precision, maxIssued: info.max_issued, amount, receiver, name, issuer: info.issuer, sender: Some(sender) };
+            let name = c
+                .home_name(token)
+                .map_or(payload::NO_NAME, |name| payload::name_bytes(&name));
+            let lock = Lock {
+                token: TokenRef { home: here, token },
+                precision: info.precision,
+                maxIssued: info.max_issued,
+                amount,
+                receiver,
+                name,
+                issuer: info.issuer,
+                sender: Some(sender),
+            };
             (BridgePayload::Lock(lock), true)
         }
     };
@@ -637,7 +727,16 @@ pub fn send<C: Chain>(c: &mut C, sender: Account, token: Tid, amount: Amount, to
     let body = payload::pack(&payload).ok_or(Error::PayloadTooLong)?;
     let seq = c.relay_send(to_chain, &c.hash(&body), days)?;
     count(c, to_chain, token, Crossing::Sent, amount);
-    c.emit(Event::Sent { seq, to_chain: *to_chain, token, amount, sender, receiver, locked, body });
+    c.emit(Event::Sent {
+        seq,
+        to_chain: *to_chain,
+        token,
+        amount,
+        sender,
+        receiver,
+        locked,
+        body,
+    });
     Ok(seq)
 }
 
@@ -646,10 +745,19 @@ pub fn send<C: Chain>(c: &mut C, sender: Account, token: Tid, amount: Amount, to
 pub enum Verdict {
     /// A `Lock`: into the receiver's deposit, `from_pool` out of the pool
     /// and `to_mint` minted; `local`: the wrapped token, if there is one yet.
-    Mint { lock: Lock, local: Option<Tid>, from_pool: Amount, to_mint: Amount },
+    Mint {
+        lock: Lock,
+        local: Option<Tid>,
+        from_pool: Amount,
+        to_mint: Amount,
+    },
     /// A `Return`: out of the vault for the chain it came from, into the
     /// receiver's deposit.
-    Release { token: Tid, amount: Amount, receiver: Account },
+    Release {
+        token: Tid,
+        amount: Amount,
+        receiver: Account,
+    },
     /// Refused: a [`reason`].
     Refuse(u8),
 }
@@ -669,7 +777,9 @@ pub fn judge<C: Chain>(c: &mut C, from_chain: &ChainId, payload: &[u8]) -> Resul
         // never be one.
         None => {
             return Ok(match payload.first() {
-                Some(alternative) if *alternative >= payload::ALTERNATIVES => Verdict::Refuse(reason::UNKNOWN_ALTERNATIVE),
+                Some(alternative) if *alternative >= payload::ALTERNATIVES => {
+                    Verdict::Refuse(reason::UNKNOWN_ALTERNATIVE)
+                }
                 _ => Verdict::Refuse(reason::MALFORMED),
             })
         }
@@ -698,8 +808,13 @@ pub fn judge<C: Chain>(c: &mut C, from_chain: &ChainId, payload: &[u8]) -> Resul
             let local = c.wrapped(from_chain, lock.token.token);
             let (from_pool, room) = match local {
                 Some(local) => {
-                    let Some(info) = c.token(local) else { return Ok(Verdict::Refuse(reason::PAST_MAXIMUM)) };
-                    (c.look(local, &pool(bridge))?.amount.min(amount), info.max_issued.saturating_sub(info.issued))
+                    let Some(info) = c.token(local) else {
+                        return Ok(Verdict::Refuse(reason::PAST_MAXIMUM));
+                    };
+                    (
+                        c.look(local, &pool(bridge))?.amount.min(amount),
+                        info.max_issued.saturating_sub(info.issued),
+                    )
                 }
                 None => (0, lock.maxIssued),
             };
@@ -711,7 +826,12 @@ pub fn judge<C: Chain>(c: &mut C, from_chain: &ChainId, payload: &[u8]) -> Resul
                 return Ok(Verdict::Refuse(reason::NO_ACCOUNT));
             }
             // (A wrapped token cannot be frozen: `WRAPPED_FLAGS`.)
-            Ok(Verdict::Mint { lock, local, from_pool, to_mint })
+            Ok(Verdict::Mint {
+                lock,
+                local,
+                from_pool,
+                to_mint,
+            })
         }
         BridgePayload::Return(ret) => {
             // ONLY ON THE TOKEN'S HOME CHAIN, and only for a token that
@@ -729,7 +849,9 @@ pub fn judge<C: Chain>(c: &mut C, from_chain: &ChainId, payload: &[u8]) -> Resul
             // PAID FROM THE VAULT FOR THE CHAIN IT CAME FROM and from no
             // other: a faulty chain takes at most what was sent to it.
             match c.vault_chain(vault_tag(from_chain)) {
-                Some(used) if used != *from_chain => return Ok(Verdict::Refuse(reason::VAULT_TAKEN)),
+                Some(used) if used != *from_chain => {
+                    return Ok(Verdict::Refuse(reason::VAULT_TAKEN))
+                }
                 // Nothing was ever locked for that chain.
                 None => return Ok(Verdict::Refuse(reason::VAULT_SHORT)),
                 Some(_) => {}
@@ -744,7 +866,11 @@ pub fn judge<C: Chain>(c: &mut C, from_chain: &ChainId, payload: &[u8]) -> Resul
             if locked.frozen || c.look(token, &deposit(bridge, receiver))?.frozen {
                 return Ok(Verdict::Refuse(reason::FROZEN));
             }
-            Ok(Verdict::Release { token, amount, receiver })
+            Ok(Verdict::Release {
+                token,
+                amount,
+                receiver,
+            })
         }
     }
 }
@@ -753,11 +879,25 @@ pub fn judge<C: Chain>(c: &mut C, from_chain: &ChainId, payload: &[u8]) -> Resul
 /// amount out of the pool: what the pool lacks is issued into the pool
 /// first (the bridge's own movement between its own holdings), so the
 /// person's history has one entry, of what they were sent.
-fn give_out<C: Chain>(c: &mut C, local: Tid, to: &Addr, from_pool: Amount, to_mint: Amount, memo: &str) -> Result<()> {
+fn give_out<C: Chain>(
+    c: &mut C,
+    local: Tid,
+    to: &Addr,
+    from_pool: Amount,
+    to_mint: Amount,
+    memo: &str,
+) -> Result<()> {
     let bridge = c.bridge();
     if to_mint > 0 {
         c.mint(local, to_mint, memo::ISSUED)?;
-        c.transfer(local, &Addr::own(bridge), &pool(bridge), to_mint, memo::ISSUED, TERMS_POOL)?;
+        c.transfer(
+            local,
+            &Addr::own(bridge),
+            &pool(bridge),
+            to_mint,
+            memo::ISSUED,
+            TERMS_POOL,
+        )?;
     }
     c.transfer(local, &pool(bridge), to, from_pool + to_mint, memo, 0)
 }
@@ -767,14 +907,31 @@ fn give_out<C: Chain>(c: &mut C, local: Tid, to: &Addr, from_pool: Amount, to_mi
 /// expiry, was voided, and never will be received. RECORDED, under the
 /// channel and the number; a second notice of the same void does nothing.
 /// The one place that reads [`REFUNDS_VOIDED`].
-fn notice<C: Chain>(c: &mut C, channel: &ChannelId, from_chain: &ChainId, body: &[u8]) -> Result<Outcome> {
+fn notice<C: Chain>(
+    c: &mut C,
+    channel: &ChannelId,
+    from_chain: &ChainId,
+    body: &[u8],
+) -> Result<Outcome> {
     require(REFUNDS_VOIDED, Error::Refused(reason::NO_REFUNDS))?;
     let voided = payload::unpack_voided(body).ok_or(Error::Refused(reason::MALFORMED))?;
     if c.voided(channel, voided.seq).is_some() {
         return Ok(Outcome::Nothing);
     }
-    c.put_voided(channel, voided.seq, &VoidedRow { chain: *from_chain, hash: voided.bodyHash, paid: false });
-    c.emit(Event::Voided { channel: *channel, seq: voided.seq, to_chain: *from_chain });
+    c.put_voided(
+        channel,
+        voided.seq,
+        &VoidedRow {
+            chain: *from_chain,
+            hash: voided.bodyHash,
+            paid: false,
+        },
+    );
+    c.emit(Event::Voided {
+        channel: *channel,
+        seq: voided.seq,
+        to_chain: *from_chain,
+    });
     Ok(Outcome::Voided)
 }
 
@@ -797,12 +954,20 @@ fn notice<C: Chain>(c: &mut C, channel: &ChannelId, from_chain: &ChainId, body: 
 /// chain. What is checked here again costs nothing and bounds what a
 /// faulty chain's forged notice can take: what is in ITS vault.
 pub fn refund<C: Chain>(c: &mut C, channel: &ChannelId, seq: u64, body: &[u8]) -> Result<Outcome> {
-    let row = c.voided(channel, seq).ok_or(Error::Refused(reason::NOT_VOIDED))?;
-    require(c.endorsed(&row.chain) == Some(*channel), Error::Refused(reason::WRONG_CHANNEL))?;
+    let row = c
+        .voided(channel, seq)
+        .ok_or(Error::Refused(reason::NOT_VOIDED))?;
+    require(
+        c.endorsed(&row.chain) == Some(*channel),
+        Error::Refused(reason::WRONG_CHANNEL),
+    )?;
     if row.paid {
         return Ok(Outcome::Nothing);
     }
-    require(c.hash(body) == row.hash, Error::Refused(reason::NOT_THE_BODY))?;
+    require(
+        c.hash(body) == row.hash,
+        Error::Refused(reason::NOT_THE_BODY),
+    )?;
     let (here, bridge, to_chain) = (c.chain_id(), c.bridge(), row.chain);
     let message = payload::unpack(body).ok_or(Error::Refused(reason::MALFORMED))?;
     let (amount, sender) = match &message {
@@ -810,8 +975,13 @@ pub fn refund<C: Chain>(c: &mut C, channel: &ChannelId, seq: u64, body: &[u8]) -
         BridgePayload::Return(m) => (m.amount, m.sender),
     };
     require(amount > 0, Error::Refused(reason::ZERO_AMOUNT))?;
-    let sender = sender.filter(|sender| *sender != 0).ok_or(Error::Refused(reason::NO_SENDER))?;
-    require(c.account_exists(sender), Error::Refused(reason::SENDER_GONE))?;
+    let sender = sender
+        .filter(|sender| *sender != 0)
+        .ok_or(Error::Refused(reason::NO_SENDER))?;
+    require(
+        c.account_exists(sender),
+        Error::Refused(reason::SENDER_GONE),
+    )?;
     let to = deposit(bridge, sender);
     let returned = memo::returned(&c.network_name(channel));
     let token = match message {
@@ -819,12 +989,21 @@ pub fn refund<C: Chain>(c: &mut C, channel: &ChannelId, seq: u64, body: &[u8]) -
         // out of the vault for that chain.
         BridgePayload::Lock(lock) => {
             let token = lock.token.token;
-            require(lock.token.home == here && c.home(token).is_none() && c.token(token).is_some(), Error::Refused(reason::NOT_OURS))?;
-            require(c.vault_chain(vault_tag(&to_chain)) == Some(to_chain), Error::Refused(reason::VAULT_SHORT))?;
+            require(
+                lock.token.home == here && c.home(token).is_none() && c.token(token).is_some(),
+                Error::Refused(reason::NOT_OURS),
+            )?;
+            require(
+                c.vault_chain(vault_tag(&to_chain)) == Some(to_chain),
+                Error::Refused(reason::VAULT_SHORT),
+            )?;
             let from = vault(bridge, &to_chain);
             let locked = c.look(token, &from)?;
             require(locked.amount >= amount, Error::Refused(reason::VAULT_SHORT))?;
-            require(!locked.frozen && !c.look(token, &to)?.frozen, Error::Refused(reason::FROZEN))?;
+            require(
+                !locked.frozen && !c.look(token, &to)?.frozen,
+                Error::Refused(reason::FROZEN),
+            )?;
             c.transfer(token, &from, &to, amount, &returned, 0)?;
             token
         }
@@ -832,18 +1011,30 @@ pub fn refund<C: Chain>(c: &mut C, channel: &ChannelId, seq: u64, body: &[u8]) -
         // home is the chain that voided.
         BridgePayload::Return(ret) => {
             require(ret.token.home == to_chain, Error::Refused(reason::NOT_OURS))?;
-            let local = c.wrapped(&to_chain, ret.token.token).ok_or(Error::Refused(reason::NOT_OURS))?;
+            let local = c
+                .wrapped(&to_chain, ret.token.token)
+                .ok_or(Error::Refused(reason::NOT_OURS))?;
             let info = c.token(local).ok_or(Error::Refused(reason::NOT_OURS))?;
             let from_pool = c.look(local, &pool(bridge))?.amount.min(amount);
             let to_mint = amount - from_pool;
-            require(to_mint <= info.max_issued.saturating_sub(info.issued), Error::Refused(reason::PAST_MAXIMUM))?;
+            require(
+                to_mint <= info.max_issued.saturating_sub(info.issued),
+                Error::Refused(reason::PAST_MAXIMUM),
+            )?;
             give_out(c, local, &to, from_pool, to_mint, &returned)?;
             local
         }
     };
     c.put_voided(channel, seq, &VoidedRow { paid: true, ..row });
     count(c, &to_chain, token, Crossing::Returned, amount);
-    c.emit(Event::Refunded { channel: *channel, seq, to_chain, token, amount, sender });
+    c.emit(Event::Refunded {
+        channel: *channel,
+        seq,
+        to_chain,
+        token,
+        amount,
+        sender,
+    });
     Ok(Outcome::Refunded)
 }
 
@@ -855,11 +1046,21 @@ pub fn refund<C: Chain>(c: &mut C, channel: &ChannelId, seq: u64, body: &[u8]) -
 /// no name) or AT ALL (the bridge already has a token of that group and
 /// name: a second home token of one name from one network stays
 /// unnamed). True: it has a name after this.
-fn name_wrapped<C: Chain>(c: &mut C, channel: &ChannelId, local: Tid, home_chain: &ChainId) -> Result<bool> {
+fn name_wrapped<C: Chain>(
+    c: &mut C,
+    channel: &ChannelId,
+    local: Tid,
+    home_chain: &ChainId,
+) -> Result<bool> {
     if c.is_named(local) {
         return Ok(true);
     }
-    let Some(name) = c.heard(local).and_then(|heard| payload::name_text(&heard.name)) else { return Ok(false) };
+    let Some(name) = c
+        .heard(local)
+        .and_then(|heard| payload::name_text(&heard.name))
+    else {
+        return Ok(false);
+    };
     let group = match c.group_of(home_chain) {
         Some(group) => group,
         None => {
@@ -894,7 +1095,9 @@ fn name_wrapped<C: Chain>(c: &mut C, channel: &ChannelId, local: Tid, home_chain
 /// has no name.
 pub fn name<C: Chain>(c: &mut C, local: Tid) -> Result<bool> {
     let wrapped = c.home(local).ok_or(Error::NotWrapped)?;
-    let channel = c.endorsed(&wrapped.home_chain).ok_or(Error::NoEndorsedChannel)?;
+    let channel = c
+        .endorsed(&wrapped.home_chain)
+        .ok_or(Error::NoEndorsedChannel)?;
     name_wrapped(c, &channel, local, &wrapped.home_chain)
 }
 
@@ -915,7 +1118,12 @@ pub fn listen<C: Chain>(c: &mut C, chain: &ChainId) -> Result<ChannelId> {
 /// `Nothing`: relay had processed it already; nothing is done and nothing
 /// fails, so that whoever comes second loses nothing else of their
 /// transaction. A message the bridge will not act on is refused.
-pub fn receive<C: Chain>(c: &mut C, channel: &ChannelId, from_chain: &ChainId, body: &[u8]) -> Result<Outcome> {
+pub fn receive<C: Chain>(
+    c: &mut C,
+    channel: &ChannelId,
+    from_chain: &ChainId,
+    body: &[u8],
+) -> Result<Outcome> {
     let here = c.chain_id();
     require(*from_chain != here, Error::Refused(reason::WRONG_CHANNEL))?;
     // ONLY ON THE ENDORSED CHANNEL of the chain it is from. On two
@@ -925,12 +1133,20 @@ pub fn receive<C: Chain>(c: &mut C, channel: &ChannelId, from_chain: &ChainId, b
     require(accepted == *channel, Error::Refused(reason::WRONG_CHANNEL))?;
     // NOTHING IS WRITTEN BEFORE THIS POINT for a message on any other
     // channel: a notice forged on a false channel records nothing.
-    let Some(message) = c.relay_accept(channel) else { return Ok(Outcome::Nothing) };
-    require(message.from_chain == *from_chain, Error::Refused(reason::WRONG_CHANNEL))?;
+    let Some(message) = c.relay_accept(channel) else {
+        return Ok(Outcome::Nothing);
+    };
+    require(
+        message.from_chain == *from_chain,
+        Error::Refused(reason::WRONG_CHANNEL),
+    )?;
     // RELAY PROVED A HASH. That these bytes are the body it names is the
     // bridge's own check: without it anybody could bring a body of their
     // choosing beside a true record.
-    require(c.hash(body) == message.body_hash, Error::Refused(reason::NOT_THE_BODY))?;
+    require(
+        c.hash(body) == message.body_hash,
+        Error::Refused(reason::NOT_THE_BODY),
+    )?;
     let bridge = c.bridge();
     let from_there = memo::from(&c.network_name(channel));
     // Only the sending chain's relay can send as `relay`: a notice.
@@ -938,10 +1154,18 @@ pub fn receive<C: Chain>(c: &mut C, channel: &ChannelId, from_chain: &ChainId, b
         return notice(c, channel, from_chain, body);
     }
     // Any other service of the sending chain could otherwise mint.
-    require(message.from_service == bridge, Error::Refused(reason::NOT_BRIDGE))?;
+    require(
+        message.from_service == bridge,
+        Error::Refused(reason::NOT_BRIDGE),
+    )?;
     match judge(c, from_chain, body)? {
         Verdict::Refuse(reason) => Err(Error::Refused(reason)),
-        Verdict::Mint { lock, local, from_pool, to_mint } => {
+        Verdict::Mint {
+            lock,
+            local,
+            from_pool,
+            to_mint,
+        } => {
             let local = match local {
                 Some(local) => local,
                 None => {
@@ -949,7 +1173,11 @@ pub fn receive<C: Chain>(c: &mut C, channel: &ChannelId, from_chain: &ChainId, b
                     // the original's.
                     let local = c.create(lock.precision, lock.maxIssued, WRAPPED_FLAGS)?;
                     c.set_offer(local, KIND_DEPOSIT, TERMS_DEPOSIT)?;
-                    let wrapped = Wrapped { home_chain: lock.token.home, home_token: lock.token.token, local };
+                    let wrapped = Wrapped {
+                        home_chain: lock.token.home,
+                        home_token: lock.token.token,
+                        local,
+                    };
                     c.put_wrapped(&wrapped);
                     c.emit(Event::WrappedCreated { wrapped });
                     local
@@ -957,20 +1185,53 @@ pub fn receive<C: Chain>(c: &mut C, channel: &ChannelId, from_chain: &ChainId, b
             };
             // WHAT ITS HOME CHAIN SAYS OF IT, kept as last heard; and its
             // name here, given once, as soon as it can be.
-            let heard = Heard { name: lock.name, issuer: lock.issuer };
+            let heard = Heard {
+                name: lock.name,
+                issuer: lock.issuer,
+            };
             if c.heard(local) != Some(heard) {
                 c.put_heard(local, &heard);
             }
             name_wrapped(c, channel, local, &lock.token.home)?;
-            give_out(c, local, &deposit(bridge, lock.receiver), from_pool, to_mint, &from_there)?;
+            give_out(
+                c,
+                local,
+                &deposit(bridge, lock.receiver),
+                from_pool,
+                to_mint,
+                &from_there,
+            )?;
             count(c, from_chain, local, Crossing::Received, lock.amount);
-            c.emit(Event::Arrived { from_chain: *from_chain, token: local, amount: lock.amount, receiver: lock.receiver, minted: true });
+            c.emit(Event::Arrived {
+                from_chain: *from_chain,
+                token: local,
+                amount: lock.amount,
+                receiver: lock.receiver,
+                minted: true,
+            });
             Ok(Outcome::Applied)
         }
-        Verdict::Release { token, amount, receiver } => {
-            c.transfer(token, &vault(bridge, from_chain), &deposit(bridge, receiver), amount, &from_there, 0)?;
+        Verdict::Release {
+            token,
+            amount,
+            receiver,
+        } => {
+            c.transfer(
+                token,
+                &vault(bridge, from_chain),
+                &deposit(bridge, receiver),
+                amount,
+                &from_there,
+                0,
+            )?;
             count(c, from_chain, token, Crossing::Received, amount);
-            c.emit(Event::Arrived { from_chain: *from_chain, token, amount, receiver, minted: false });
+            c.emit(Event::Arrived {
+                from_chain: *from_chain,
+                token,
+                amount,
+                receiver,
+                minted: false,
+            });
             Ok(Outcome::Applied)
         }
     }

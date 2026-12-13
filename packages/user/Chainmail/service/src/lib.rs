@@ -49,7 +49,10 @@ mod service {
             AccountsSvc::call().exists(receiver),
             "receiver account {receiver} doesn't exist"
         );
-        let datetime = TransactSvc::call().currentBlock().time.floor::<psibase::psio::time::Seconds>();
+        let datetime = TransactSvc::call()
+            .currentBlock()
+            .time
+            .floor::<psibase::psio::time::Seconds>();
         Wrapper::emit()
             .history()
             .sent(get_sender(), receiver, subject, body, datetime);

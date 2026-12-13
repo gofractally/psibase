@@ -8,7 +8,10 @@ use psizam::admission::{HostFunction, HOST_FUNCTIONS, LOCAL_HOST_FUNCTIONS};
 use serde_json::Value;
 
 fn table() -> Value {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../doc/consensus/host-api.json");
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../doc/consensus/host-api.json"
+    );
     serde_json::from_str(&std::fs::read_to_string(path).expect(path)).expect("JSON")
 }
 
@@ -26,7 +29,9 @@ fn types(value: &Value) -> Vec<u8> {
 }
 
 fn number(table: &Value, name: &str) -> u64 {
-    table["numbers"][name]["value"].as_u64().unwrap_or_else(|| panic!("no number {name}"))
+    table["numbers"][name]["value"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("no number {name}"))
 }
 
 #[test]
@@ -38,11 +43,24 @@ fn the_imports_are_the_tables() {
         let listed = of(gate);
         let names: Vec<&str> = listed.iter().map(|i| i["name"].as_str().unwrap()).collect();
         let own: Vec<&str> = functions.iter().map(|f| f.name).collect();
-        assert_eq!(names, own, "the imports with gate {gate}, in the table's order");
+        assert_eq!(
+            names, own,
+            "the imports with gate {gate}, in the table's order"
+        );
         for (entry, function) in listed.iter().zip(functions) {
             assert_eq!(entry["module"], function.module, "{}", function.name);
-            assert_eq!(types(&entry["params"]), function.params, "{}", function.name);
-            assert_eq!(types(&entry["results"]), function.results, "{}", function.name);
+            assert_eq!(
+                types(&entry["params"]),
+                function.params,
+                "{}",
+                function.name
+            );
+            assert_eq!(
+                types(&entry["results"]),
+                function.results,
+                "{}",
+                function.name
+            );
         }
     };
     // (the node's table of what a chain's service imports holds the one
@@ -74,7 +92,11 @@ fn the_index_gas_is_the_tables() {
     assert_eq!(number(&table, "SCAN_ROW"), index_gas::SCAN_ROW);
     assert_eq!(number(&table, "REMOVE_ROW"), index_gas::REMOVE_ROW);
     let imports = table["imports"].as_array().expect("imports");
-    assert_eq!(imports.len(), index_gas::RULES.len(), "one rule for each import");
+    assert_eq!(
+        imports.len(),
+        index_gas::RULES.len(),
+        "one rule for each import"
+    );
     for import in imports {
         let name = import["name"].as_str().unwrap();
         let want = match import["indexGas"].as_str().unwrap() {
@@ -105,7 +127,12 @@ fn the_exports_are_the_tables() {
     let table = table();
     let exports = table["exports"].as_array().expect("exports");
     let list = |value: &Value| -> Vec<String> {
-        value.as_array().unwrap().iter().map(|t| t.as_str().unwrap().to_string()).collect()
+        value
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t.as_str().unwrap().to_string())
+            .collect()
     };
     let rows: Vec<(String, Vec<String>, Vec<String>, String)> = exports
         .iter()
@@ -119,10 +146,17 @@ fn the_exports_are_the_tables() {
         })
         .collect();
     let admitted = |exports: &[(&str, &[&str], &[&str])]| {
-        psizam::admission::admit(&module_exporting(exports), &psizam::admission::VmOptions::default()).is_ok()
+        psizam::admission::admit(
+            &module_exporting(exports),
+            &psizam::admission::VmOptions::default(),
+        )
+        .is_ok()
     };
     fn refs(row: &(String, Vec<String>, Vec<String>, String)) -> (Vec<&str>, Vec<&str>) {
-        (row.1.iter().map(String::as_str).collect(), row.2.iter().map(String::as_str).collect())
+        (
+            row.1.iter().map(String::as_str).collect(),
+            row.2.iter().map(String::as_str).collect(),
+        )
     }
     let always: Vec<&(String, Vec<String>, Vec<String>, String)> =
         rows.iter().filter(|row| row.3 == "always").collect();
@@ -135,8 +169,10 @@ fn the_exports_are_the_tables() {
         }
         let (params, results) = refs(row);
         exports.push((&row.0, params.clone(), results.clone()));
-        let as_slices: Vec<(&str, &[&str], &[&str])> =
-            exports.iter().map(|(n, p, r)| (*n, p.as_slice(), r.as_slice())).collect();
+        let as_slices: Vec<(&str, &[&str], &[&str])> = exports
+            .iter()
+            .map(|(n, p, r)| (*n, p.as_slice(), r.as_slice()))
+            .collect();
         assert!(admitted(&as_slices), "{} with the table's type", row.0);
         // The same export with one more parameter is another type
         let mut wrong = params.clone();
@@ -155,8 +191,10 @@ fn the_exports_are_the_tables() {
                 (row.0.as_str(), params, results)
             })
             .collect();
-        let as_slices: Vec<(&str, &[&str], &[&str])> =
-            others.iter().map(|(n, p, r)| (*n, p.as_slice(), r.as_slice())).collect();
+        let as_slices: Vec<(&str, &[&str], &[&str])> = others
+            .iter()
+            .map(|(n, p, r)| (*n, p.as_slice(), r.as_slice()))
+            .collect();
         assert!(!admitted(&as_slices), "without {}", missing.0);
     }
 }

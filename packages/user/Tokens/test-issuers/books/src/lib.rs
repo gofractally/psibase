@@ -42,7 +42,16 @@ pub mod tables {
     use psibase::AccountNumber;
 
     #[table(name = "TokenTable", index = 0)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Token {
         #[primary_key]
         pub token: u32,
@@ -52,7 +61,16 @@ pub mod tables {
 
     /// An account that accepted a token, and what it holds: THE BOOKS.
     #[table(name = "BalanceTable", index = 1)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Balance {
         pub token: u32,
         pub account: AccountNumber,
@@ -74,10 +92,14 @@ pub mod service {
     use psibase::services::tokens::{self, Address, Wrapper as Tokens};
     use psibase::*;
 
-    const ALL: u8 = tokens::PROXY_TRANSFER | tokens::PROXY_ACCEPT | tokens::PROXY_SET_UP | tokens::PROXY_READ;
+    const ALL: u8 =
+        tokens::PROXY_TRANSFER | tokens::PROXY_ACCEPT | tokens::PROXY_SET_UP | tokens::PROXY_READ;
 
     fn only_tokens() {
-        check(get_sender() == TOKENS, "only the token service asks an issuer");
+        check(
+            get_sender() == TOKENS,
+            "only the token service asks an issuer",
+        );
     }
     fn is_token(token_id: u32) -> Token {
         match TokenTable::read().get_index_pk().get(&token_id) {
@@ -87,7 +109,9 @@ pub mod service {
     }
     fn own_balance(address: &Address) -> AccountNumber {
         check(
-            address.trustee == address.beneficiary && address.kind == tokens::KIND_NONE && address.tag.is_empty(),
+            address.trustee == address.beneficiary
+                && address.kind == tokens::KIND_NONE
+                && address.tag.is_empty(),
             "bk-issuer: this token is held in balances only",
         );
         address.trustee
@@ -100,7 +124,11 @@ pub mod service {
     /// `/token/terms.txt`. Every other request goes to the site.
     #[action]
     #[allow(non_snake_case, unused_variables)]
-    fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
+    fn serveSys(
+        request: HttpRequest,
+        socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
         tokens_terms::serve(&request)
     }
 
@@ -108,7 +136,10 @@ pub mod service {
     /// this service's balance, and gives its number.
     #[action]
     fn newToken() -> u32 {
-        check(get_sender() == get_service(), "only this service's own account");
+        check(
+            get_sender() == get_service(),
+            "only this service's own account",
+        );
         let tokens = Tokens::call();
         let token = tokens.createWith(
             Precision::new(4).unwrap(),
@@ -118,15 +149,27 @@ pub mod service {
         );
         tokens.setProxies(token, ALL);
         let supply = 1_000_000_0000;
-        TokenTable::read_write().put(&Token { token, supply }).unwrap();
-        BalanceTable::read_write().put(&Balance { token, account: get_service(), amount: supply }).unwrap();
+        TokenTable::read_write()
+            .put(&Token { token, supply })
+            .unwrap();
+        BalanceTable::read_write()
+            .put(&Balance {
+                token,
+                account: get_service(),
+                amount: supply,
+            })
+            .unwrap();
         token
     }
 
     /// The first token this service created; 0 if none.
     #[action]
     fn getToken() -> u32 {
-        TokenTable::read().get_index_pk().iter().next().map_or(0, |t| t.token)
+        TokenTable::read()
+            .get_index_pk()
+            .iter()
+            .next()
+            .map_or(0, |t| t.token)
     }
 
     /// FOR TESTS AND DEMONSTRATIONS, by anybody: moves `amount` of the
@@ -135,19 +178,41 @@ pub mod service {
     /// the movement.
     #[action]
     fn fund(account: AccountNumber, amount: Quantity) {
-        let Some(token) = TokenTable::read().get_index_pk().iter().next().map(|t| t.token) else {
+        let Some(token) = TokenTable::read()
+            .get_index_pk()
+            .iter()
+            .next()
+            .map(|t| t.token)
+        else {
             abort_message("bk-issuer: no token yet");
         };
         let me = get_service();
         let table = BalanceTable::read_write();
         let mut source = table.get_index_pk().get(&(token, me)).unwrap();
-        check(source.amount >= amount.value, "bk-issuer: insufficient balance");
+        check(
+            source.amount >= amount.value,
+            "bk-issuer: insufficient balance",
+        );
         source.amount -= amount.value;
         table.put(&source).unwrap();
-        let mut dest = table.get_index_pk().get(&(token, account)).unwrap_or(Balance { token, account, amount: 0 });
+        let mut dest = table
+            .get_index_pk()
+            .get(&(token, account))
+            .unwrap_or(Balance {
+                token,
+                account,
+                amount: 0,
+            });
         dest.amount += amount.value;
         table.put(&dest).unwrap();
-        Tokens::call().issuerEvent(token, Address::own(me), Address::own(account), amount, "".into(), Vec::new());
+        Tokens::call().issuerEvent(
+            token,
+            Address::own(me),
+            Address::own(account),
+            amount,
+            "".into(),
+            Vec::new(),
+        );
     }
 
     /// What these books say exists of a token.
@@ -163,7 +228,13 @@ pub mod service {
         is_token(token_id);
         let table = BalanceTable::read_write();
         if table.get_index_pk().get(&(token_id, account)).is_none() {
-            table.put(&Balance { token: token_id, account, amount: 0 }).unwrap();
+            table
+                .put(&Balance {
+                    token: token_id,
+                    account,
+                    amount: 0,
+                })
+                .unwrap();
         }
         true
     }
@@ -185,12 +256,18 @@ pub mod service {
         only_tokens();
         let mut token = is_token(token_id);
         let payer = own_balance(&from);
-        check(payer == sender, "bk-issuer: an account spends its own balance");
+        check(
+            payer == sender,
+            "bk-issuer: an account spends its own balance",
+        );
         let table = BalanceTable::read_write();
         let Some(mut source) = table.get_index_pk().get(&(token_id, payer)) else {
             abort_message("bk-issuer: the sender has not accepted this token");
         };
-        check(source.amount >= amount.value, "bk-issuer: insufficient balance");
+        check(
+            source.amount >= amount.value,
+            "bk-issuer: insufficient balance",
+        );
         source.amount -= amount.value;
         table.put(&source).unwrap();
         if to.kind == tokens::KIND_RETIRED {
@@ -219,11 +296,16 @@ pub mod service {
         only_tokens();
         is_token(token_id);
         let account = own_balance(&address);
-        check(asker == account || asker == get_service(), "bk-issuer: not authorized");
+        check(
+            asker == account || asker == get_service(),
+            "bk-issuer: not authorized",
+        );
         // The row as these books have it: an own balance that either party
         // (the one account) takes from, with no orders; there is one for
         // every account these books know.
-        let balance = BalanceTable::read().get_index_pk().get(&(token_id, account));
+        let balance = BalanceTable::read()
+            .get_index_pk()
+            .get(&(token_id, account));
         Some(tokens::Escrow {
             amount: Quantity::new(balance.as_ref().map_or(0, |b| b.amount)),
             terms: tokens::TRUSTEE_WITHDRAWS | tokens::BENEFICIARY_WITHDRAWS,
@@ -235,7 +317,13 @@ pub mod service {
     /// REFUSED: no escrows, no standing orders.
     #[action]
     #[allow(unused_variables)]
-    fn onSetOrder(token_id: u32, sender: AccountNumber, address: Address, on: bool, terms: Option<u8>) -> bool {
+    fn onSetOrder(
+        token_id: u32,
+        sender: AccountNumber,
+        address: Address,
+        on: bool,
+        terms: Option<u8>,
+    ) -> bool {
         only_tokens();
         abort_message("bk-issuer: this token has no escrows");
     }

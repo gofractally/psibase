@@ -22,7 +22,9 @@
 mod draw;
 
 use psibase_client_plugin::term::{self, view::ApiHandler as ViewHandler, Key, Mouse, Screen};
-use psibase_client_plugin::{self as pcp, host, Connection, Page, PageInfo, Remote, Result, Watcher};
+use psibase_client_plugin::{
+    self as pcp, host, Connection, Page, PageInfo, Remote, Result, Watcher,
+};
 use std::cell::RefCell;
 use tokens_client_api::{self as api, events::ApiHandler as EventsHandler};
 
@@ -38,7 +40,15 @@ pub enum Tab {
     Subs,
 }
 
-pub const TABS: [Tab; 7] = [Tab::Balances, Tab::Waiting, Tab::Activity, Tab::Requests, Tab::Issuer, Tab::Permissions, Tab::Subs];
+pub const TABS: [Tab; 7] = [
+    Tab::Balances,
+    Tab::Waiting,
+    Tab::Activity,
+    Tab::Requests,
+    Tab::Issuer,
+    Tab::Permissions,
+    Tab::Subs,
+];
 
 /// A list as the view holds it: the pages asked for so far, joined.
 pub struct List<T> {
@@ -52,7 +62,13 @@ pub struct List<T> {
 
 impl<T> Default for List<T> {
     fn default() -> Self {
-        List { rows: Vec::new(), info: PageInfo::default(), selected: 0, loaded: false, loading: false }
+        List {
+            rows: Vec::new(),
+            info: PageInfo::default(),
+            selected: 0,
+            loaded: false,
+            loading: false,
+        }
     }
 }
 
@@ -109,7 +125,12 @@ impl Ticket {
         // Start at the first field that is still to be filled; never in
         // one a link fixed.
         let free = |f: &api::Field| !fixed(f);
-        let focus = form.fields.iter().position(|f| free(f) && draft.get(&f.name).is_empty()).or_else(|| form.fields.iter().position(free)).unwrap_or(0);
+        let focus = form
+            .fields
+            .iter()
+            .position(|f| free(f) && draft.get(&f.name).is_empty())
+            .or_else(|| form.fields.iter().position(free))
+            .unwrap_or(0);
         Ticket { form, draft, focus }
     }
 
@@ -117,7 +138,9 @@ impl Ticket {
     /// or -1) around; `None`: every field is fixed.
     fn free_from(&self, by: isize) -> Option<usize> {
         let len = self.form.fields.len() as isize;
-        (1..=len).map(|step| (self.focus as isize + by * step).rem_euclid(len) as usize).find(|at| !fixed(&self.form.fields[*at]))
+        (1..=len)
+            .map(|step| (self.focus as isize + by * step).rem_euclid(len) as usize)
+            .find(|at| !fixed(&self.form.fields[*at]))
     }
 }
 
@@ -176,7 +199,10 @@ pub fn day(seconds: u64) -> String {
     let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
-    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let (d, m) = (
+        doy - (153 * mp + 2) / 5 + 1,
+        if mp < 10 { mp + 3 } else { mp - 9 },
+    );
     let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
     format!("{y:04}-{m:02}-{d:02}")
 }
@@ -306,15 +332,26 @@ fn redraw() {
 fn words(error: &pcp::Error) -> String {
     match error.kind() {
         // One of the wallet's commands: the plugin's sentence is all of it.
-        pcp::kind::UNKNOWN_OUTCOME if error.text().contains(api::NOT_KNOWN) => error.text().to_string(),
+        pcp::kind::UNKNOWN_OUTCOME if error.text().contains(api::NOT_KNOWN) => {
+            error.text().to_string()
+        }
         pcp::kind::UNKNOWN_OUTCOME => {
             format!("No word came back ({}): it may still have happened. See Requests and your balance.", error.text())
         }
         pcp::kind::CHAIN => format!("The chain refused it: {}", error.text()),
-        pcp::kind::KEY_REPLACED => "This account's key was replaced: sign in again (the sign-in screen is coming up).".to_string(),
+        pcp::kind::KEY_REPLACED => {
+            "This account's key was replaced: sign in again (the sign-in screen is coming up)."
+                .to_string()
+        }
         pcp::kind::INSTANCE_ENDED => "The wallet was started again: ask once more.".to_string(),
-        pcp::kind::OUT_OF_FUEL => format!("Out of fuel: {}. Buy fuel (or turn auto-fill on) in the network's resource app.", error.text()),
-        pcp::kind::REFUSED => format!("The network did not answer the wallet's question: {}. It is asked again shortly.", error.text()),
+        pcp::kind::OUT_OF_FUEL => format!(
+            "Out of fuel: {}. Buy fuel (or turn auto-fill on) in the network's resource app.",
+            error.text()
+        ),
+        pcp::kind::REFUSED => format!(
+            "The network did not answer the wallet's question: {}. It is asked again shortly.",
+            error.text()
+        ),
         _ => error.text().to_string(),
     }
 }
@@ -353,7 +390,11 @@ impl Wallet {
     /// The sub-accounts among the accounts: the user's own, other than the
     /// balances.
     pub fn subs(&self) -> Vec<&api::AccountRow> {
-        self.accounts.rows.iter().filter(|r| r.keeper.is_empty() && !r.address.is_own()).collect()
+        self.accounts
+            .rows
+            .iter()
+            .filter(|r| r.keeper.is_empty() && !r.address.is_own())
+            .collect()
     }
     /// The row the selection is on, in the Sub-accounts screen.
     fn sub(&self) -> Option<&api::AccountRow> {
@@ -406,10 +447,14 @@ macro_rules! reader {
 // (A terminal has no word from the billing service of the user's credit
 // with it: the plugin is told none, and says of fuel what the token
 // service holds.)
-reader!(load_balances, BALANCES, tokens, |page| plugin().figures(None, page));
-reader!(load_accounts, ACCOUNTS, accounts, |page| plugin().accounts(0, page));
-reader!(load_waiting, WAITING, waiting, |page| plugin().waiting_rows(page, false));
-reader!(load_requests, REQUESTS, requests, |page| plugin().requests(page));
+reader!(load_balances, BALANCES, tokens, |page| plugin()
+    .figures(None, page));
+reader!(load_accounts, ACCOUNTS, accounts, |page| plugin()
+    .accounts(0, page));
+reader!(load_waiting, WAITING, waiting, |page| plugin()
+    .waiting_rows(page, false));
+reader!(load_requests, REQUESTS, requests, |page| plugin()
+    .requests(page));
 async fn load_permissions() -> Result<()> {
     let watcher = PERMISSIONS.with(Watcher::clone);
     watcher
@@ -424,8 +469,14 @@ async fn load_permissions() -> Result<()> {
             // Those given on a payment request (each for one destination):
             // after the others, once those are all here.
             if whole {
-                let to = plugin().payment_permissions(Page::first(pcp::page::MAX_PAGE)).await?;
-                with(|w| w.permissions.rows.extend(to.edges.into_iter().map(|e| e.node)));
+                let to = plugin()
+                    .payment_permissions(Page::first(pcp::page::MAX_PAGE))
+                    .await?;
+                with(|w| {
+                    w.permissions
+                        .rows
+                        .extend(to.edges.into_iter().map(|e| e.node))
+                });
             }
             Ok(())
         })
@@ -458,7 +509,9 @@ async fn load_of_token() -> Result<()> {
             let groups = plugin().groups(token, None, 0).await?;
             with(|w| {
                 // (Answered for the token that is open still.)
-                if matches!(&w.mode, Mode::Token(open) if open.id == token) || w.back.as_ref().is_some_and(|open| open.id == token) {
+                if matches!(&w.mode, Mode::Token(open) if open.id == token)
+                    || w.back.as_ref().is_some_and(|open| open.id == token)
+                {
                     w.groups = Some(groups);
                     let last = w.token_rows().len().saturating_sub(1);
                     w.group_selected = w.group_selected.min(last);
@@ -517,22 +570,38 @@ async fn load_names() {
                     if w.names_refused {
                         return None;
                     }
-                    let me = w.summary.as_ref().map(|s| s.user.clone()).unwrap_or_default();
+                    let me = w
+                        .summary
+                        .as_ref()
+                        .map(|s| s.user.clone())
+                        .unwrap_or_default();
                     // The accounts the plugin's sentences name.
-                    let shown = w.waiting.rows.iter().flat_map(|t| t.shown.names.clone()).chain(w.activity.rows.iter().flat_map(|a| a.names.clone()));
-                    let mut wanted = shown.filter(|account| !account.is_empty() && *account != me && !w.names.contains_key(account));
+                    let shown = w
+                        .waiting
+                        .rows
+                        .iter()
+                        .flat_map(|t| t.shown.names.clone())
+                        .chain(w.activity.rows.iter().flat_map(|a| a.names.clone()));
+                    let mut wanted = shown.filter(|account| {
+                        !account.is_empty() && *account != me && !w.names.contains_key(account)
+                    });
                     wanted.next()
                 });
                 let Some(account) = next else { return Ok(()) };
                 match plugin().profile_of(account.clone()).await {
                     Ok(person) => {
-                        with(|w| w.names.insert(account, person.map(|p| p.display_name).unwrap_or_default()));
+                        with(|w| {
+                            w.names
+                                .insert(account, person.map(|p| p.display_name).unwrap_or_default())
+                        });
                         redraw();
                     }
                     // Declined, or left undecided (the user came back
                     // from Profiles without answering): the plain names,
                     // and Profiles is not brought up again in this run.
-                    Err(error) if matches!(error.kind(), pcp::kind::DECLINED | pcp::kind::NEEDS_USER) => {
+                    Err(error)
+                        if matches!(error.kind(), pcp::kind::DECLINED | pcp::kind::NEEDS_USER) =>
+                    {
                         with(|w| w.names_refused = true);
                         return Ok(());
                     }
@@ -654,7 +723,12 @@ async fn load_decisions() -> Result<()> {
     watcher
         .run(|| async {
             let rows = plugin().decisions(Page::first(20)).await?;
-            let mut asked: Vec<api::Asking> = rows.edges.into_iter().map(|e| e.node).filter(|a| a.status == api::decision::WAITING).collect();
+            let mut asked: Vec<api::Asking> = rows
+                .edges
+                .into_iter()
+                .map(|e| e.node)
+                .filter(|a| a.status == api::decision::WAITING)
+                .collect();
             // The oldest first (an id is random and says nothing of when):
             // of the same second, what moves tokens before what reads.
             let rank = |what: &str| match what {
@@ -662,7 +736,9 @@ async fn load_decisions() -> Result<()> {
                 api::what::PERMISSION => 1,
                 _ => 2,
             };
-            asked.sort_by(|a, b| (a.asked_at, rank(&a.what), &a.id).cmp(&(b.asked_at, rank(&b.what), &b.id)));
+            asked.sort_by(|a, b| {
+                (a.asked_at, rank(&a.what), &a.id).cmp(&(b.asked_at, rank(&b.what), &b.id))
+            });
             with(|w| w.asked = asked);
             Ok(())
         })
@@ -698,7 +774,10 @@ enum Act {
 }
 
 async fn token_named(name: &str) -> Result<api::TokenInfo> {
-    plugin().find_token(name.to_string()).await?.ok_or_else(|| pcp::Error::new(format!("there is no token {name}")))
+    plugin()
+        .find_token(name.to_string())
+        .await?
+        .ok_or_else(|| pcp::Error::new(format!("there is no token {name}")))
 }
 
 /// `-` stands for an empty word.
@@ -762,7 +841,9 @@ allow <app> <token> <each> <total> <days> · revoke <app> <token> · open <addre
 /// Whether a send form's receiver is an account of another network
 /// (`name@network`): the plugin says so in the field's own words.
 fn to_another_network(form: &api::Form) -> bool {
-    form.fields.iter().any(|f| f.name == "account" && f.value.contains('@') && f.problem.contains("is on another network"))
+    form.fields.iter().any(|f| {
+        f.name == "account" && f.value.contains('@') && f.problem.contains("is on another network")
+    })
 }
 
 fn opens(act: &Act) -> bool {
@@ -779,7 +860,15 @@ async fn opened() {
         return;
     }
     loop {
-        let Some(key) = with(|w| if w.opening { None } else { w.typed_ahead.pop_front() }) else { break };
+        let Some(key) = with(|w| {
+            if w.opening {
+                None
+            } else {
+                w.typed_ahead.pop_front()
+            }
+        }) else {
+            break;
+        };
         let act = with(|w| {
             let act = w.on_key(&key);
             w.opening = opens(&act);
@@ -820,8 +909,12 @@ async fn send(form: api::Form) {
 async fn placed(draft: api::Draft) {
     if draft.kind == api::draft::ICON {
         let result = async {
-            let image = term::ask_client().file(draft.second.trim().to_string()).await?;
-            plugin().set_icon(draft.token, image, draft.option.clone()).await
+            let image = term::ask_client()
+                .file(draft.second.trim().to_string())
+                .await?;
+            plugin()
+                .set_icon(draft.token, image, draft.option.clone())
+                .await
         }
         .await;
         return told(result);
@@ -853,7 +946,10 @@ async fn line(text: String) {
         // plugin reads it, and what it asks for is a form.
         ["open", address] => {
             let (route, query) = address.split_once('?').unwrap_or((address, ""));
-            return match plugin().link(route.to_string(), query.to_string(), String::new()).await {
+            return match plugin()
+                .link(route.to_string(), query.to_string(), String::new())
+                .await
+            {
                 Ok(linked) if !linked.problem.is_empty() => failed(linked.problem),
                 // Asked about another account than this wallet's: nothing
                 // is allowed from here, and why is the plugin's to say.
@@ -870,7 +966,8 @@ async fn line(text: String) {
                     api::link::SETTINGS => show(Tab::Permissions).await,
                     api::link::ISSUER => show(Tab::Issuer).await,
                     api::link::TOKEN => {
-                        let job: std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> = Box::pin(run(Act::Details(linked.draft.token)));
+                        let job: std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> =
+                            Box::pin(run(Act::Details(linked.draft.token)));
                         job.await
                     }
                     other => failed(format!("the terminal wallet has no screen for {other}")),
@@ -893,15 +990,23 @@ async fn line(text: String) {
         _ => {}
     }
     // The longest command the words begin with.
-    let command = COMMANDS.iter().filter(|(name, _, _)| words.join(" ").starts_with(name) && words.len() >= name.split(' ').count()).filter(|(name, _, _)| {
-        let parts: Vec<&str> = name.split(' ').collect();
-        words[..parts.len()] == parts[..]
-    });
+    let command = COMMANDS
+        .iter()
+        .filter(|(name, _, _)| {
+            words.join(" ").starts_with(name) && words.len() >= name.split(' ').count()
+        })
+        .filter(|(name, _, _)| {
+            let parts: Vec<&str> = name.split(' ').collect();
+            words[..parts.len()] == parts[..]
+        });
     let Some((name, kind, option)) = command.max_by_key(|(name, _, _)| name.len()) else {
         return failed(format!("commands: {HELP}"));
     };
     let rest = &words[name.split(' ').count()..];
-    let mut draft = api::Draft { option: option.to_string(), ..api::Draft::of(kind) };
+    let mut draft = api::Draft {
+        option: option.to_string(),
+        ..api::Draft::of(kind)
+    };
     // The form says which words these are.
     let asked = match plugin().form(draft.clone()).await {
         Ok(form) => form,
@@ -935,12 +1040,30 @@ async fn line(text: String) {
         // What is wrong with it, in the plugin's words; a word that is
         // missing: how the command is written.
         Ok(form) => {
-            let wrong = form.fields.iter().find(|f| !f.problem.is_empty()).map(|f| format!("{}: {}", f.label, f.problem));
+            let wrong = form
+                .fields
+                .iter()
+                .find(|f| !f.problem.is_empty())
+                .map(|f| format!("{}: {}", f.label, f.problem));
             let usage = || {
-                let fields: Vec<String> = form.fields.iter().map(|f| if f.optional { format!("[{}]", f.label.to_lowercase()) } else { format!("<{}>", f.label.to_lowercase()) }).collect();
+                let fields: Vec<String> = form
+                    .fields
+                    .iter()
+                    .map(|f| {
+                        if f.optional {
+                            format!("[{}]", f.label.to_lowercase())
+                        } else {
+                            format!("<{}>", f.label.to_lowercase())
+                        }
+                    })
+                    .collect();
                 format!("{name} {}", fields.join(" "))
             };
-            failed(if !form.problem.is_empty() { form.problem.clone() } else { wrong.unwrap_or_else(usage) })
+            failed(if !form.problem.is_empty() {
+                form.problem.clone()
+            } else {
+                wrong.unwrap_or_else(usage)
+            })
         }
         Err(error) => say(&Err(error)),
     }
@@ -951,7 +1074,9 @@ async fn open_form(draft: api::Draft) {
     match plugin().form(draft.clone()).await {
         // Nothing to fill in, and a reason: said, not drawn as a form.
         // (With what it was that could not be done: the form's title.)
-        Ok(form) if form.fields.is_empty() && !form.problem.is_empty() => say(&Err(pcp::Error::new(format!("{}: {}", form.title, form.problem)))),
+        Ok(form) if form.fields.is_empty() && !form.problem.is_empty() => say(&Err(
+            pcp::Error::new(format!("{}: {}", form.title, form.problem)),
+        )),
         Ok(form) => {
             with(|w| {
                 w.mode = Mode::Form(Box::new(Ticket::new(form, draft)));
@@ -1053,9 +1178,19 @@ async fn run_act(act: Act) {
                 if with(|w| !w.names_refused && !w.names.contains_key(&account)) {
                     match plugin().profile_of(account.clone()).await {
                         Ok(person) => {
-                            with(|w| w.names.insert(account, person.map(|p| p.display_name).unwrap_or_default()));
+                            with(|w| {
+                                w.names.insert(
+                                    account,
+                                    person.map(|p| p.display_name).unwrap_or_default(),
+                                )
+                            });
                         }
-                        Err(error) if matches!(error.kind(), pcp::kind::DECLINED | pcp::kind::NEEDS_USER) => {
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                pcp::kind::DECLINED | pcp::kind::NEEDS_USER
+                            ) =>
+                        {
                             with(|w| w.names_refused = true)
                         }
                         Err(_) => {}
@@ -1080,11 +1215,17 @@ async fn run_act(act: Act) {
                 // app's view; it hands it nothing: the bridge's own form
                 // is filled in by the person, or by `clpsi send`.)
                 Some(form) if form.kind == api::draft::SEND && to_another_network(&form) => {
-                    let to = form.fields.iter().find(|f| f.name == "account").map(|f| f.value.trim().to_string()).unwrap_or_default();
+                    let to = form
+                        .fields
+                        .iter()
+                        .find(|f| f.name == "account")
+                        .map(|f| f.value.trim().to_string())
+                        .unwrap_or_default();
                     with(|w| {
                         w.busy = false;
                         w.mode = Mode::Normal;
-                        w.message = format!("{to} is on another network: the Bridge app is open for it.");
+                        w.message =
+                            format!("{to} is on another network: the Bridge app is open for it.");
                     });
                     redraw();
                     term::client().open("bridge".to_string());
@@ -1097,7 +1238,9 @@ async fn run_act(act: Act) {
                     w.message.clear();
                     if let Mode::Form(ticket) = &mut w.mode {
                         let wrong = form.fields.iter().position(|f| !f.problem.is_empty());
-                        let empty = form.fields.iter().position(|f| !f.optional && ticket.draft.get(&f.name).trim().is_empty());
+                        let empty = form.fields.iter().position(|f| {
+                            !f.optional && ticket.draft.get(&f.name).trim().is_empty()
+                        });
                         if let Some(at) = wrong.or(empty) {
                             ticket.focus = at;
                         }
@@ -1119,7 +1262,9 @@ async fn run_act(act: Act) {
             redraw();
         }
         Act::Decide(id, allow) => decide(id, allow, None).await,
-        Act::DecideStanding(id, each, total, days) => decide(id, true, Some((each, total, days))).await,
+        Act::DecideStanding(id, each, total, days) => {
+            decide(id, true, Some((each, total, days))).await
+        }
         Act::Open(id) => {
             open_request(id).await;
             redraw();
@@ -1158,18 +1303,29 @@ async fn open_request(id: String) {
             // The token's name, for the amounts; a request without a token has none.
             let token = match request.token {
                 0 => String::new(),
-                id => plugin().token(id).await.ok().flatten().map(|t| t.label()).unwrap_or_else(|| format!("#{id}")),
+                id => plugin()
+                    .token(id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|t| t.label())
+                    .unwrap_or_else(|| format!("#{id}")),
             };
             with(|w| {
-                w.mode = Mode::Asking(Box::new(Approval { request, token, limits: None }));
+                w.mode = Mode::Asking(Box::new(Approval {
+                    request,
+                    token,
+                    limits: None,
+                }));
                 w.message.clear();
                 w.failed = false;
             });
         }
         Ok(_) => say(&Ok("That request was decided already.".to_string())),
-        Err(error) if api::is_no_request(&error) => {
-            say(&Ok("No such request waits here: it was decided, withdrawn, or ran out of time.".to_string()))
-        }
+        Err(error) if api::is_no_request(&error) => say(&Ok(
+            "No such request waits here: it was decided, withdrawn, or ran out of time."
+                .to_string(),
+        )),
         Err(error) => say(&Err(error)),
     }
 }
@@ -1208,26 +1364,40 @@ async fn decide(id: String, allow: bool, limits: Option<(String, String, String)
         with(|w| w.mode = Mode::Asking(approval));
     }
     // (A status line is plain text: a name in it has its @ and no colour.)
-    let (asker, sender) = (format!("@{}", request.asker), format!("@{}", request.sender));
+    let (asker, sender) = (
+        format!("@{}", request.asker),
+        format!("@{}", request.sender),
+    );
     let to = match request.to.is_own() {
         true => format!("@{}", request.to.trustee),
         false => request.to.words(),
     };
     let in_future = |(each, total, days): &(String, String, String)| {
-        format!("up to {} {token} a payment, {} {token} in any {} days", each.trim(), total.trim(), days.trim())
+        format!(
+            "up to {} {token} a payment, {} {token} in any {} days",
+            each.trim(),
+            total.trim(),
+            days.trim()
+        )
     };
     say(&result.map(|_| match (request.what.as_str(), allow, &set) {
         // (One row of the screen: the destination, which the Permissions
         // list has, gives way to the limits.)
-        (api::what::PAYMENT, true, Some(set)) => format!("Approved for {asker}: {} {token}; in future {}", request.amount, in_future(set)),
+        (api::what::PAYMENT, true, Some(set)) => format!(
+            "Approved for {asker}: {} {token}; in future {}",
+            request.amount,
+            in_future(set)
+        ),
         (_, true, Some(set)) => format!("{sender} may take payments: {}", in_future(set)),
         _ => match (request.what.as_str(), allow) {
-        (api::what::PAYMENT, true) => format!("Approved for {asker}: {} {token} to {to}", request.amount),
-        (api::what::PAYMENT, false) => format!("Declined: {asker} moves nothing"),
-        (api::what::BALANCES, true) => format!("{sender} may see your balances"),
-        (api::what::BALANCES, false) => format!("{sender} may not see your balances"),
-        (_, true) => format!("{sender} may take payments"),
-        (_, false) => format!("{sender} may not take payments"),
+            (api::what::PAYMENT, true) => {
+                format!("Approved for {asker}: {} {token} to {to}", request.amount)
+            }
+            (api::what::PAYMENT, false) => format!("Declined: {asker} moves nothing"),
+            (api::what::BALANCES, true) => format!("{sender} may see your balances"),
+            (api::what::BALANCES, false) => format!("{sender} may not see your balances"),
+            (_, true) => format!("{sender} may take payments"),
+            (_, false) => format!("{sender} may not take payments"),
         },
     }));
     let _ = load_decisions().await;
@@ -1244,7 +1414,13 @@ pub fn action_keys(actions: &[api::RowAction], reserved: &str) -> Vec<char> {
     actions
         .iter()
         .map(|action| {
-            let key = action.label.chars().filter(|c| c.is_ascii_alphabetic()).map(|c| c.to_ascii_lowercase()).find(|c| !taken.contains(c)).unwrap_or('?');
+            let key = action
+                .label
+                .chars()
+                .filter(|c| c.is_ascii_alphabetic())
+                .map(|c| c.to_ascii_lowercase())
+                .find(|c| !taken.contains(c))
+                .unwrap_or('?');
             taken.push(key);
             key
         })
@@ -1271,9 +1447,18 @@ impl Wallet {
     /// sub-accounts; the balance alone where there is none), what is held
     /// for the user, what the user holds for others.
     pub fn token_rows(&self) -> Vec<&api::GroupRow> {
-        let Some(groups) = &self.groups else { return Vec::new() };
-        let own: Vec<&api::GroupRow> = if groups.yours.rows.is_empty() { vec![&groups.balance] } else { groups.yours.rows.iter().collect() };
-        own.into_iter().chain(&groups.held_for_you.rows).chain(&groups.held_by_you.rows).collect()
+        let Some(groups) = &self.groups else {
+            return Vec::new();
+        };
+        let own: Vec<&api::GroupRow> = if groups.yours.rows.is_empty() {
+            vec![&groups.balance]
+        } else {
+            groups.yours.rows.iter().collect()
+        };
+        own.into_iter()
+            .chain(&groups.held_for_you.rows)
+            .chain(&groups.held_by_you.rows)
+            .collect()
     }
 
     /// The row the selection is on, where rows have actions: its actions
@@ -1283,11 +1468,25 @@ impl Wallet {
         match (&self.mode, self.tab) {
             (Mode::Token(_), _) => {
                 let row = self.token_rows().get(self.group_selected).copied();
-                (row.map_or_else(Vec::new, |r| r.actions.iter().chain(&r.more).cloned().collect()), TOKEN_RESERVED)
+                (
+                    row.map_or_else(Vec::new, |r| {
+                        r.actions.iter().chain(&r.more).cloned().collect()
+                    }),
+                    TOKEN_RESERVED,
+                )
             }
-            (Mode::Normal, Tab::Waiting) => (self.waiting.current().map_or_else(Vec::new, |r| r.shown.actions.clone()), RESERVED),
+            (Mode::Normal, Tab::Waiting) => (
+                self.waiting
+                    .current()
+                    .map_or_else(Vec::new, |r| r.shown.actions.clone()),
+                RESERVED,
+            ),
             // (On Sub-accounts the keys are the screen's own: d, w, m, r.)
-            (Mode::Normal, Tab::Subs) => (self.sub().map_or_else(Vec::new, |r| r.shown.actions.clone()), RESERVED),
+            (Mode::Normal, Tab::Subs) => (
+                self.sub()
+                    .map_or_else(Vec::new, |r| r.shown.actions.clone()),
+                RESERVED,
+            ),
             _ => (Vec::new(), RESERVED),
         }
     }
@@ -1302,7 +1501,8 @@ impl Wallet {
             Tab::Permissions => self.permissions.step(by),
             Tab::Subs => {
                 let last = self.subs().len().saturating_sub(1) as isize;
-                self.sub_selected = (self.sub_selected as isize + by).clamp(0, last.max(0)) as usize;
+                self.sub_selected =
+                    (self.sub_selected as isize + by).clamp(0, last.max(0)) as usize;
                 self.accounts.info.has_next_page && !self.accounts.loading
             }
         }
@@ -1354,14 +1554,22 @@ impl Wallet {
                 let field = ticket.form.fields[ticket.focus.min(last)].name.clone();
                 // Leaving the recipient's field of the send form: whose
                 // account that is, if Profiles says.
-                let recipient = (ticket.form.kind == api::draft::SEND && field == "account").then(|| ticket.draft.account.trim().to_string()).filter(|to| !to.is_empty());
+                let recipient = (ticket.form.kind == api::draft::SEND && field == "account")
+                    .then(|| ticket.draft.account.trim().to_string())
+                    .filter(|to| !to.is_empty());
                 match code {
                     "Esc" => {
                         self.mode = Mode::Normal;
                         Act::Nothing
                     }
                     "Tab" | "Down" | "BackTab" | "Up" => {
-                        let Some(to) = (if matches!(code, "Tab" | "Down") { next } else { before }) else { return Act::Nothing };
+                        let Some(to) = (if matches!(code, "Tab" | "Down") {
+                            next
+                        } else {
+                            before
+                        }) else {
+                            return Act::Nothing;
+                        };
                         ticket.focus = to;
                         Act::Check(recipient)
                     }
@@ -1412,7 +1620,10 @@ impl Wallet {
             Mode::Asking(approval) => {
                 let id = approval.request.id.clone();
                 let payment = approval.request.what == api::what::PAYMENT;
-                let known = matches!(approval.request.what.as_str(), api::what::PAYMENT | api::what::PERMISSION | api::what::BALANCES);
+                let known = matches!(
+                    approval.request.what.as_str(),
+                    api::what::PAYMENT | api::what::PERMISSION | api::what::BALANCES
+                );
                 // The limits of "and in future", being set: three fields.
                 if let Some(form) = &mut approval.limits {
                     let last = form.fields.len() - 1;
@@ -1423,7 +1634,12 @@ impl Wallet {
                         "Enter" if form.focus < last => form.focus += 1,
                         "Enter" => {
                             let f = form.fields.clone();
-                            return Act::DecideStanding(id, f[0].trim().to_string(), f[1].trim().to_string(), f[2].trim().to_string());
+                            return Act::DecideStanding(
+                                id,
+                                f[0].trim().to_string(),
+                                f[1].trim().to_string(),
+                                f[2].trim().to_string(),
+                            );
                         }
                         _ => {
                             let focus = form.focus;
@@ -1438,12 +1654,20 @@ impl Wallet {
                     // A payment, and whatever like it comes later: the
                     // limits are the user's to set, from what was proposed.
                     "f" if payment => {
-                        let asked = approval.request.standing.clone().unwrap_or_else(|| api::Limits {
-                            each: approval.request.amount.clone(),
-                            total: approval.request.amount.clone(),
-                            days: 30,
+                        let asked =
+                            approval
+                                .request
+                                .standing
+                                .clone()
+                                .unwrap_or_else(|| api::Limits {
+                                    each: approval.request.amount.clone(),
+                                    total: approval.request.amount.clone(),
+                                    days: 30,
+                                });
+                        approval.limits = Some(Limits {
+                            fields: vec![asked.each, asked.total, asked.days.to_string()],
+                            focus: 0,
                         });
-                        approval.limits = Some(Limits { fields: vec![asked.each, asked.total, asked.days.to_string()], focus: 0 });
                         Act::Nothing
                     }
                     _ => Act::Nothing,
@@ -1452,8 +1676,16 @@ impl Wallet {
             Mode::Token(token) => {
                 let token = token.clone();
                 let id = token.id;
-                let of = move |kind: &str| api::Draft { token: id, ..api::Draft::of(kind) };
-                let state = |state: &str| Act::Place(api::Draft { option: state.to_string(), ..of(api::draft::TOKEN_STATE) });
+                let of = move |kind: &str| api::Draft {
+                    token: id,
+                    ..api::Draft::of(kind)
+                };
+                let state = |state: &str| {
+                    Act::Place(api::Draft {
+                        option: state.to_string(),
+                        ..of(api::draft::TOKEN_STATE)
+                    })
+                };
                 // Its facts, over its balances: any of these keys puts them away.
                 if self.facts {
                     if matches!(code, "Esc" | "Backspace" | "q" | "Enter" | "i") {
@@ -1468,7 +1700,11 @@ impl Wallet {
                     .token_rows()
                     .iter()
                     .flat_map(|r| &r.actions)
-                    .find(|a| a.draft.kind == api::draft::WITHDRAW || (a.draft.kind == api::draft::BETWEEN && a.draft.option == api::between::WITHDRAW))
+                    .find(|a| {
+                        a.draft.kind == api::draft::WITHDRAW
+                            || (a.draft.kind == api::draft::BETWEEN
+                                && a.draft.option == api::between::WITHDRAW)
+                    })
                     .map(|a| a.draft.clone());
                 // What the row the selection is on lets the user do, each
                 // by the key the screen says.
@@ -1488,7 +1724,8 @@ impl Wallet {
                             _ => -10,
                         };
                         let last = self.token_rows().len().saturating_sub(1) as isize;
-                        self.group_selected = (self.group_selected as isize + by).clamp(0, last) as usize;
+                        self.group_selected =
+                            (self.group_selected as isize + by).clamp(0, last) as usize;
                         return Act::Nothing;
                     }
                     "i" => {
@@ -1519,9 +1756,13 @@ impl Wallet {
                     // The top level: Esc leaves the app (the client then
                     // shows the landing page), as q does.
                     "q" | "Esc" => return Act::Quit,
-                    "1" | "2" | "3" | "4" | "5" | "6" | "7" => return Act::Show(TABS[code.parse::<usize>().unwrap() - 1]),
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" => {
+                        return Act::Show(TABS[code.parse::<usize>().unwrap() - 1])
+                    }
                     "Tab" | "Right" => return Act::Show(TABS[(at + 1) % TABS.len()]),
-                    "BackTab" | "Left" => return Act::Show(TABS[(at + TABS.len() - 1) % TABS.len()]),
+                    "BackTab" | "Left" => {
+                        return Act::Show(TABS[(at + TABS.len() - 1) % TABS.len()])
+                    }
                     "Down" | "j" => return self.moved(1),
                     "Up" | "k" => return self.moved(-1),
                     "PageDown" => return self.moved(10),
@@ -1538,7 +1779,10 @@ impl Wallet {
                         Tab::Balances => self.tokens.current().map_or(0, |r| r.token.id),
                         _ => 0,
                     };
-                    return Act::Form(api::Draft { token, ..api::Draft::of(api::draft::SEND) });
+                    return Act::Form(api::Draft {
+                        token,
+                        ..api::Draft::of(api::draft::SEND)
+                    });
                 }
                 match self.tab {
                     Tab::Balances if code == "Enter" => match self.tokens.current() {
@@ -1552,11 +1796,15 @@ impl Wallet {
                             _ => api::draft::CANCEL,
                         };
                         match self.waiting.current().cloned() {
-                            Some(row) => match row.shown.actions.iter().find(|a| a.draft.kind == kind) {
-                                Some(action) => act_of(action),
-                                None if row.transfer.incoming => self.refuse("This one waits for you: a accepts it, d declines it"),
-                                None => self.refuse("You sent this one: c takes it back"),
-                            },
+                            Some(row) => {
+                                match row.shown.actions.iter().find(|a| a.draft.kind == kind) {
+                                    Some(action) => act_of(action),
+                                    None if row.transfer.incoming => self.refuse(
+                                        "This one waits for you: a accepts it, d declines it",
+                                    ),
+                                    None => self.refuse("You sent this one: c takes it back"),
+                                }
+                            }
                             None => Act::Nothing,
                         }
                     }
@@ -1567,17 +1815,36 @@ impl Wallet {
                     Tab::Issuer => self.issuer_key(code),
                     Tab::Subs => {
                         let current = self.sub().cloned();
-                        let of = |kind: &str, row: &api::AccountRow| api::Draft { token: row.token.id, name: row.address.name.clone(), ..api::Draft::of(kind) };
+                        let of = |kind: &str, row: &api::AccountRow| api::Draft {
+                            token: row.token.id,
+                            name: row.address.name.clone(),
+                            ..api::Draft::of(kind)
+                        };
                         let named = |row: &api::AccountRow| !row.address.name.is_empty();
                         match (code, current) {
                             ("n", _) => Act::Form(api::Draft::of(api::draft::NEW_ACCOUNT)),
-                            ("d", Some(row)) if named(&row) => Act::Form(of(api::draft::PUT_IN, &row)),
-                            ("w", Some(row)) if named(&row) => Act::Form(of(api::draft::TAKE_OUT, &row)),
-                            ("m", Some(row)) if named(&row) => Act::Form(of(api::draft::MOVE, &row)),
-                            ("r", Some(row)) if !named(&row) => Act::Form(api::Draft { token: row.token.id, ..api::Draft::of(api::draft::NAME_ACCOUNT) }),
-                            ("r", Some(_)) => self.refuse("This one has its name: it is read from the chain"),
-                            ("d" | "w" | "m", Some(_)) => self.refuse("Its tag is not a name: r says the name an older wallet gave it"),
-                            ("d" | "w" | "m" | "r", None) => self.refuse("You have no sub-account yet: n makes one"),
+                            ("d", Some(row)) if named(&row) => {
+                                Act::Form(of(api::draft::PUT_IN, &row))
+                            }
+                            ("w", Some(row)) if named(&row) => {
+                                Act::Form(of(api::draft::TAKE_OUT, &row))
+                            }
+                            ("m", Some(row)) if named(&row) => {
+                                Act::Form(of(api::draft::MOVE, &row))
+                            }
+                            ("r", Some(row)) if !named(&row) => Act::Form(api::Draft {
+                                token: row.token.id,
+                                ..api::Draft::of(api::draft::NAME_ACCOUNT)
+                            }),
+                            ("r", Some(_)) => {
+                                self.refuse("This one has its name: it is read from the chain")
+                            }
+                            ("d" | "w" | "m", Some(_)) => self.refuse(
+                                "Its tag is not a name: r says the name an older wallet gave it",
+                            ),
+                            ("d" | "w" | "m" | "r", None) => {
+                                self.refuse("You have no sub-account yet: n makes one")
+                            }
                             _ => Act::Nothing,
                         }
                     }
@@ -1592,10 +1859,22 @@ impl Wallet {
                             }
                         }
                         "x" => match self.permissions.current() {
-                            Some(api::StandingPermission { app, token_id, to: Some(to), .. }) => {
-                                Act::Place(api::Draft { account: app.clone(), token: *token_id, to: to.clone(), ..api::Draft::of(api::draft::REVOKE_PAYMENT) })
-                            }
-                            Some(p) => Act::Place(api::Draft { account: p.app.clone(), token: p.token_id, ..api::Draft::of(api::draft::REVOKE) }),
+                            Some(api::StandingPermission {
+                                app,
+                                token_id,
+                                to: Some(to),
+                                ..
+                            }) => Act::Place(api::Draft {
+                                account: app.clone(),
+                                token: *token_id,
+                                to: to.clone(),
+                                ..api::Draft::of(api::draft::REVOKE_PAYMENT)
+                            }),
+                            Some(p) => Act::Place(api::Draft {
+                                account: p.app.clone(),
+                                token: p.token_id,
+                                ..api::Draft::of(api::draft::REVOKE)
+                            }),
                             None => Act::Nothing,
                         },
                         _ => Act::Nothing,
@@ -1611,21 +1890,39 @@ impl Wallet {
             return Act::Form(api::Draft::of(api::draft::CREATE));
         }
         let Some(owned) = self.owned.current().cloned() else {
-            return if matches!(code, "m" | "r" | "t" | "z" | "v" | "f" | "i" | "x" | "y" | "e" | "u") {
+            return if matches!(
+                code,
+                "m" | "r" | "t" | "z" | "v" | "f" | "i" | "x" | "y" | "e" | "u"
+            ) {
                 self.refuse("You issue no token yet: n makes one")
             } else {
                 Act::Nothing
             };
         };
-        let of = |kind: &str| api::Draft { token: owned.id, ..api::Draft::of(kind) };
+        let of = |kind: &str| api::Draft {
+            token: owned.id,
+            ..api::Draft::of(kind)
+        };
         match code {
             "m" => Act::Form(of(api::draft::MINT)),
             // The issuer's transfer out of any address: destroyed, or
             // into its own balance; and freezing an address.
-            "r" => Act::Form(api::Draft { option: "destroy".to_string(), ..of(api::draft::TAKE) }),
-            "t" => Act::Form(api::Draft { option: "keep".to_string(), ..of(api::draft::TAKE) }),
-            "z" => Act::Form(api::Draft { option: "on".to_string(), ..of(api::draft::FREEZE) }),
-            "v" => Act::Form(api::Draft { option: "off".to_string(), ..of(api::draft::FREEZE) }),
+            "r" => Act::Form(api::Draft {
+                option: "destroy".to_string(),
+                ..of(api::draft::TAKE)
+            }),
+            "t" => Act::Form(api::Draft {
+                option: "keep".to_string(),
+                ..of(api::draft::TAKE)
+            }),
+            "z" => Act::Form(api::Draft {
+                option: "on".to_string(),
+                ..of(api::draft::FREEZE)
+            }),
+            "v" => Act::Form(api::Draft {
+                option: "off".to_string(),
+                ..of(api::draft::FREEZE)
+            }),
             "f" => Act::Place(api::Draft {
                 option: api::flag::UNRECALLABLE.to_string(),
                 second: if owned.unrecallable { "off" } else { "on" }.to_string(),
@@ -1634,7 +1931,14 @@ impl Wallet {
             "i" => Act::Form(of(api::draft::ICON)),
             "x" => Act::Place(of(api::draft::REMOVE_ICON)),
             "y" => Act::Form(of(api::draft::BUY_SYMBOL)),
-            "e" => Act::Form(api::Draft { option: self.symbols.first().map(|held| held.symbol.clone()).unwrap_or_default(), ..of(api::draft::NAME_TOKEN) }),
+            "e" => Act::Form(api::Draft {
+                option: self
+                    .symbols
+                    .first()
+                    .map(|held| held.symbol.clone())
+                    .unwrap_or_default(),
+                ..of(api::draft::NAME_TOKEN)
+            }),
             "u" => Act::Place(of(api::draft::UNNAME_TOKEN)),
             _ => Act::Nothing,
         }
@@ -1713,8 +2017,18 @@ impl ViewHandler for View {
 
     async fn key(&self, key: Key) -> Result<()> {
         // A row pointed at (a hit region's word): the press on that row.
-        if let Some(row) = key.code.strip_prefix("row:").and_then(|row| row.parse::<u16>().ok()) {
-            return self.mouse(Mouse { kind: "down".to_string(), x: 0, y: row.saturating_add(draw::FIRST_ROW) }).await;
+        if let Some(row) = key
+            .code
+            .strip_prefix("row:")
+            .and_then(|row| row.parse::<u16>().ok())
+        {
+            return self
+                .mouse(Mouse {
+                    kind: "down".to_string(),
+                    x: 0,
+                    y: row.saturating_add(draw::FIRST_ROW),
+                })
+                .await;
         }
         // While a form is asked of the plugin, what is typed waits for it.
         if with(|w| {
@@ -1908,7 +2222,9 @@ impl EventsHandler for View {
             let what = match plugin().request(id).await {
                 Ok(request) if request.state == api::request_state::PENDING => None,
                 Ok(_) => Some("That request was decided elsewhere."),
-                Err(error) if api::is_no_request(&error) => Some("That request is no longer waiting: it was withdrawn, or its time ran out."),
+                Err(error) if api::is_no_request(&error) => Some(
+                    "That request is no longer waiting: it was withdrawn, or its time ran out.",
+                ),
                 Err(error) => return Err(error),
             };
             if let Some(what) = what {

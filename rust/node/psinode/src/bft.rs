@@ -41,11 +41,11 @@ use crate::blocknet::ProducerState;
 use crate::cft::producers_text;
 use crate::node::{other, producer_set_eq, same_ptr, Node};
 use psibase::{AccountNumber, Checksum256, Claim, TermNum};
-use psinode_native::fork_db::{
-    get_block_num, order_to_xid, BlockHeaderState, BlockOrder, ConsensusAlgorithm, ForkDb, ForkError,
-    ForkResult, ProducerSet,
-};
 use psinode_native::db::ConstRevisionPtr;
+use psinode_native::fork_db::{
+    get_block_num, order_to_xid, BlockHeaderState, BlockOrder, ConsensusAlgorithm, ForkDb,
+    ForkError, ForkResult, ProducerSet,
+};
 use psinode_native::Error;
 use psinode_net::{
     BlockConfirm, CommitMessage, Message, PeerId, PrepareMessage, ProducerConfirm,
@@ -84,7 +84,12 @@ impl BlockConfirmData {
     fn count(&self, type_: ConfirmType) -> usize {
         self.confirms[type_ as usize].iter().filter(|b| **b).count()
     }
-    fn confirm(&mut self, idx: Option<usize>, type_: ConfirmType, threshold: usize) -> ConfirmResult {
+    fn confirm(
+        &mut self,
+        idx: Option<usize>,
+        type_: ConfirmType,
+        threshold: usize,
+    ) -> ConfirmResult {
         if let Some(idx) = idx {
             if !self.confirms[type_ as usize][idx] {
                 self.confirms[type_ as usize][idx] = true;
@@ -197,7 +202,8 @@ pub const MAX_DATA_FAILURES: u32 = 16;
 /// The largest consensus data an ordinary block (one that does not end a
 /// change of the producers) is taken with.
 pub const MAX_RELAYED_DATA_BYTES: usize = 1 << 20;
-pub const TOO_MANY_DATA_FAILURES: &str = "this peer sent consensus data that does not verify too many times";
+pub const TOO_MANY_DATA_FAILURES: &str =
+    "this peer sent consensus data that does not verify too many times";
 
 pub struct BftState {
     /// Checks of a block's consensus data that failed and have not been
@@ -300,7 +306,11 @@ fn is_committed(bft: &BftState, state: &BlockHeaderState) -> bool {
 /// C++ `bft::on_accept_block` over `cft::on_accept_block`: what the fork
 /// database calls for each block it has executed. A producer also prepares
 /// the block: [`Node::bft_after_accept_blocks`].
-pub(crate) fn on_accept_block(chain: &mut ForkDb, bft: &mut BftState, state: &BlockHeaderState) -> ForkResult<()> {
+pub(crate) fn on_accept_block(
+    chain: &mut ForkDb,
+    bft: &mut BftState,
+    state: &BlockHeaderState,
+) -> ForkResult<()> {
     bft.accepted.push(*state.block_id());
     // cft
     if state.producers.algorithm == ConsensusAlgorithm::Cft {
@@ -337,7 +347,10 @@ pub fn is_leader_of(producers: &ProducerSet, term: TermNum, prod: AccountNumber)
 impl Node {
     /// C++ `consensus().set_producers`: `bft`, which hands a set that is
     /// not BFT to `cft`. (Public for the tests.)
-    pub fn set_producers(&mut self, prods: (Rc<ProducerSet>, Option<Rc<ProducerSet>>)) -> ForkResult<()> {
+    pub fn set_producers(
+        &mut self,
+        prods: (Rc<ProducerSet>, Option<Rc<ProducerSet>>),
+    ) -> ForkResult<()> {
         // What this producer promised before the process was restarted, or
         // under the name it has just been given (C++: `load_producers` and
         // `set_producer_id`, both right before `set_producers`, which can
@@ -378,7 +391,9 @@ impl Node {
                 (0..2).any(|group| {
                     !self.bft.producer_views[group].is_empty()
                         && self.active_producers[group].as_ref().is_some_and(|p| {
-                            p.is_producer(me) && p.algorithm == set.algorithm && p.active_producers == set.active_producers
+                            p.is_producer(me)
+                                && p.algorithm == set.algorithm
+                                && p.active_producers == set.active_producers
                         })
                 })
             };
@@ -564,7 +579,11 @@ impl Node {
             .ok_or_else(|| Error::msg("Auth services not loaded"))
     }
 
-    fn verify_irreversible_signature(&self, commits: &BlockConfirm, state: &BlockHeaderState) -> Result<(), Error> {
+    fn verify_irreversible_signature(
+        &self,
+        commits: &BlockConfirm,
+        state: &BlockHeaderState,
+    ) -> Result<(), Error> {
         self.verify_msig(
             false,
             state.get_prods_auth_revision()?,
@@ -576,7 +595,13 @@ impl Node {
             let Some(next_commits) = &commits.nextCommits else {
                 return Err(Error::msg("nextCommits required during joint consensus"));
             };
-            self.verify_msig(false, Self::next_auth_revision(state)?, state.block_id(), next_commits, next)
+            self.verify_msig(
+                false,
+                Self::next_auth_revision(state)?,
+                state.block_id(),
+                next_commits,
+                next,
+            )
         } else if commits.nextCommits.is_some() {
             Err(Error::msg("Unexpected nextCommits outside joint consensus"))
         } else {
@@ -601,7 +626,9 @@ impl Node {
             return Ok(true);
         }
         let idx0 = p0.get_index_with_claim(producer, signer);
-        let idx1 = p1.as_ref().and_then(|p| p.get_index_with_claim(producer, signer));
+        let idx1 = p1
+            .as_ref()
+            .and_then(|p| p.get_index_with_claim(producer, signer));
         if idx0.is_none() && idx1.is_none() {
             // TODO (C++): This shouldn't be possible, because we've already
             // validated the producer.
@@ -642,12 +669,23 @@ impl Node {
                 signer: claim.clone(),
             };
             let msg = SignedMessage::new(&original, confirm.signature.clone());
-            self.confirm(state, confirm.producer, &claim, ConfirmType::Commit, None, Some(&msg))?;
+            self.confirm(
+                state,
+                confirm.producer,
+                &claim,
+                ConfirmType::Commit,
+                None,
+                Some(&msg),
+            )?;
         }
         Ok(())
     }
 
-    fn add_block_confirm(&mut self, commits: &BlockConfirm, state: &BlockHeaderState) -> ForkResult<()> {
+    fn add_block_confirm(
+        &mut self,
+        commits: &BlockConfirm,
+        state: &BlockHeaderState,
+    ) -> ForkResult<()> {
         self.add_irreversible_commits(state, &commits.commits, &state.producers)?;
         if let Some(next) = &state.next_producers {
             let Some(next_commits) = &commits.nextCommits else {
@@ -780,7 +818,10 @@ impl Node {
     /// The block a producer's view change names, if this node has it and
     /// its prepares verify. An unknown block above the commit index is
     /// remembered in `pending_blocks`.
-    fn get_subtree_from_view_change(&mut self, msg: &ViewChangeMessage) -> ForkResult<Option<BlockHeaderState>> {
+    fn get_subtree_from_view_change(
+        &mut self,
+        msg: &ViewChangeMessage,
+    ) -> ForkResult<Option<BlockHeaderState>> {
         if msg.best_prepared == Checksum256::default() {
             let id = self.chain.get_block_id(self.chain.commit_index())?;
             return Ok(self.chain.get_state(&id).cloned());
@@ -811,15 +852,23 @@ impl Node {
                 &state.producers,
             )?;
             match &state.next_producers {
-                Some(next) if next.algorithm == ConsensusAlgorithm::Bft => match &msg.nextPrepares {
-                    Some(next_prepares) => {
-                        self.verify_msig(true, Self::next_auth_revision(state)?, state.block_id(), next_prepares, next)?;
+                Some(next) if next.algorithm == ConsensusAlgorithm::Bft => {
+                    match &msg.nextPrepares {
+                        Some(next_prepares) => {
+                            self.verify_msig(
+                                true,
+                                Self::next_auth_revision(state)?,
+                                state.block_id(),
+                                next_prepares,
+                                next,
+                            )?;
+                        }
+                        None => {
+                            log::warn!(target: "consensus", "invalid view change: missing nextPrepares");
+                            return Ok(false);
+                        }
                     }
-                    None => {
-                        log::warn!(target: "consensus", "invalid view change: missing nextPrepares");
-                        return Ok(false);
-                    }
-                },
+                }
                 _ => {
                     if msg.nextPrepares.is_some() {
                         log::warn!(target: "consensus", "invalid view change: unexpected nextPrepares");
@@ -863,10 +912,9 @@ impl Node {
                 };
                 match (check_state, msg) {
                     (Some(check_state), Some(msg)) => {
-                        if best_view_change
-                            .as_ref()
-                            .is_none_or(|(best, _)| best.by_best_prepared() < msg.by_best_prepared())
-                        {
+                        if best_view_change.as_ref().is_none_or(|(best, _)| {
+                            best.by_best_prepared() < msg.by_best_prepared()
+                        }) {
                             best_view_change = Some((msg, check_state));
                         }
                     }
@@ -912,9 +960,12 @@ impl Node {
 
     pub(crate) fn set_view(&mut self, term: TermNum) -> ForkResult<()> {
         if term > self.current_term {
-            let leader = self.active_producers[0]
-                .as_ref()
-                .and_then(|p| p.active_producers.keys().nth(self.get_leader_index(term)).copied());
+            let leader = self.active_producers[0].as_ref().and_then(|p| {
+                p.active_producers
+                    .keys()
+                    .nth(self.get_leader_index(term))
+                    .copied()
+            });
             log::info!(target: "consensus", "view change: term={term} leader={}", leader.map(|l| l.to_string()).unwrap_or_default());
             self.current_term = term;
             self.chain.set_term(term);
@@ -928,7 +979,11 @@ impl Node {
     /// Whether `lhs` is an older view change of its producer than `rhs`:
     /// a lower term; in the same term, for the leader of that term a worse
     /// best prepared block, for anyone else a better one.
-    fn compare_view_change(producers: &ProducerSet, lhs: &ViewChangeMessage, rhs: &ViewChangeMessage) -> bool {
+    fn compare_view_change(
+        producers: &ProducerSet,
+        lhs: &ViewChangeMessage,
+        rhs: &ViewChangeMessage,
+    ) -> bool {
         debug_assert!(lhs.producer == rhs.producer);
         if lhs.term < rhs.term {
             return true;
@@ -983,7 +1038,10 @@ impl Node {
                     // its own from before a restart among them, so the view
                     // can be ready and its own without it having signed
                     // anything in this life.)
-                    if self.is_term_ready_now()? && !self.leading_forks_confirmed()? && self.save_consensus_record() {
+                    if self.is_term_ready_now()?
+                        && !self.leading_forks_confirmed()?
+                        && self.save_consensus_record()
+                    {
                         self.state = ProducerState::Leader;
                         log::info!(target: "consensus", "Starting block production for term {} as {}", self.current_term, self.self_);
                         self.start_leader()?;
@@ -1211,7 +1269,10 @@ impl Node {
     }
 
     fn recall_own_view_change(&mut self, data: &ViewChangeMessage) -> ForkResult<()> {
-        if !self.cft.record.recall_open || data.producer != self.self_ || !self.is_own_key(&data.signer) {
+        if !self.cft.record.recall_open
+            || data.producer != self.self_
+            || !self.is_own_key(&data.signer)
+        {
             return Ok(());
         }
         // (The term is not looked at: see above.)
@@ -1225,7 +1286,8 @@ impl Node {
         // arrives, `on_accept_block_header` comes back here.
         let Some(state) = self.chain.get_state(&id).cloned() else {
             if get_block_num(&id) > self.chain.commit_index()
-                && (self.bft.recall_pending.len() < RECALL_PENDING_LIMIT || self.bft.recall_pending.contains_key(&id))
+                && (self.bft.recall_pending.len() < RECALL_PENDING_LIMIT
+                    || self.bft.recall_pending.contains_key(&id))
             {
                 self.bft.recall_pending.insert(id, data.clone());
             }
@@ -1298,7 +1360,12 @@ impl Node {
 
     /// \pre the block is one this node has, and the signer is a key of the
     /// producer at that block (`validate_producer`)
-    pub fn recall_own_confirm(&mut self, state: &BlockHeaderState, producer: AccountNumber, claim: &Claim) -> ForkResult<()> {
+    pub fn recall_own_confirm(
+        &mut self,
+        state: &BlockHeaderState,
+        producer: AccountNumber,
+        claim: &Claim,
+    ) -> ForkResult<()> {
         if !self.cft.record.recall_open || producer != self.self_ || !self.is_own_key(claim) {
             return Ok(());
         }
@@ -1326,7 +1393,12 @@ impl Node {
         Ok(())
     }
 
-    fn do_view_change(&mut self, producer: AccountNumber, claim: &Claim, term: TermNum) -> ForkResult<()> {
+    fn do_view_change(
+        &mut self,
+        producer: AccountNumber,
+        claim: &Claim,
+        term: TermNum,
+    ) -> ForkResult<()> {
         if self.set_producer_view(term, producer, claim, None)? {
             self.check_view_change_threshold()?;
         }
@@ -1386,7 +1458,14 @@ impl Node {
         signer: &Claim,
         msg: &SignedMessage<PrepareMessage>,
     ) -> ForkResult<()> {
-        if self.confirm(state, producer, signer, ConfirmType::Prepare, Some(msg), None)? {
+        if self.confirm(
+            state,
+            producer,
+            signer,
+            ConfirmType::Prepare,
+            Some(msg),
+            None,
+        )? {
             if state.order() > self.bft.best_prepared {
                 self.bft.best_prepared = state.order();
                 self.set_view(state.info.header.term)?;
@@ -1422,7 +1501,9 @@ impl Node {
                     signature: msg.signature.clone(),
                 });
             }
-            if let (Some(next), Some(next_commits)) = (&state.next_producers, &mut result.nextCommits) {
+            if let (Some(next), Some(next_commits)) =
+                (&state.next_producers, &mut result.nextCommits)
+            {
                 if next.get_claim(data.producer).as_ref() == Some(&data.signer) {
                     next_commits.push(ProducerConfirm {
                         producer: data.producer,
@@ -1478,7 +1559,14 @@ impl Node {
         signer: &Claim,
         msg: &SignedMessage<CommitMessage>,
     ) -> ForkResult<()> {
-        if self.confirm(state, producer, signer, ConfirmType::Commit, None, Some(msg))? {
+        if self.confirm(
+            state,
+            producer,
+            signer,
+            ConfirmType::Commit,
+            None,
+            Some(msg),
+        )? {
             self.save_commit_data(state)?;
             if !self.chain.in_best_chain(&state.xid()) {
                 self.verify_commit(state)?;
@@ -1520,7 +1608,11 @@ impl Node {
     /// What became of the data: used, not checked (the block it names is
     /// irreversible here and its state is gone), or failed. An error is
     /// the node's own (the store), not the data's.
-    pub(crate) fn validate_aux_consensus_data(&mut self, state: &BlockHeaderState, aux: &[u8]) -> ForkResult<BlockData> {
+    pub(crate) fn validate_aux_consensus_data(
+        &mut self,
+        state: &BlockHeaderState,
+        aux: &[u8],
+    ) -> ForkResult<BlockData> {
         use crate::snapshot::{confirm_counts, too_many_signatures, verify_block_data_of};
         let header = &state.info.header;
         // Data fails only where a check ANSWERS no. A failure of the
@@ -1529,11 +1621,19 @@ impl Node {
         // checked, so not used and not kept, the block is taken as it
         // came, and nothing is counted against the connection. A failure
         // of the store stops the node, as anywhere.
-        fn answer(chain: &mut ForkDb, state: &BlockHeaderState, e: psinode_native::Error) -> ForkResult<BlockData> {
+        fn answer(
+            chain: &mut ForkDb,
+            state: &BlockHeaderState,
+            e: psinode_native::Error,
+        ) -> ForkResult<BlockData> {
             match e {
                 psinode_native::Error::Other(_) => Ok(BlockData::Failed(e.to_string())),
                 e => {
-                    chain.block_data_not_checked(state, "the consensus data it came with was not checked", e.clone())?;
+                    chain.block_data_not_checked(
+                        state,
+                        "the consensus data it came with was not checked",
+                        e.clone(),
+                    )?;
                     // The one block that needs its data is never held
                     // without a checked proof: it is not taken yet.
                     if state.needs_irreversible_signature() && !state.single_producer() {
@@ -1553,7 +1653,8 @@ impl Node {
         // of the block named.
         let end = state.needs_irreversible_signature() && !state.single_producer();
         if end {
-            let checked = psinode_native::fork_db::block_data_fault::take().and_then(|()| verify_block_data_of(&self.chain, state, aux));
+            let checked = psinode_native::fork_db::block_data_fault::take()
+                .and_then(|()| verify_block_data_of(&self.chain, state, aux));
             if let Err(e) = checked {
                 return answer(&mut self.chain, state, e);
             }
@@ -1594,7 +1695,10 @@ impl Node {
         }
         // The sets are known: more signatures than they have producers
         // cannot hold, and nothing is unpacked for them.
-        let sets_next = committed.next_producers.as_ref().map_or(0, |next| next.size());
+        let sets_next = committed
+            .next_producers
+            .as_ref()
+            .map_or(0, |next| next.size());
         if commits > committed.producers.size() || next_commits.unwrap_or(0) > sets_next {
             return Ok(BlockData::Failed(too_many_signatures(header.blockNum)));
         }
@@ -1603,14 +1707,16 @@ impl Node {
             Err(e) => return Ok(BlockData::Failed(e.to_string())),
         };
         if !end {
-            let checked = psinode_native::fork_db::block_data_fault::take().and_then(|()| self.verify_irreversible_signature(&data, &committed));
+            let checked = psinode_native::fork_db::block_data_fault::take()
+                .and_then(|()| self.verify_irreversible_signature(&data, &committed));
             if let Err(e) = checked {
                 return answer(&mut self.chain, state, e);
             }
         }
         self.add_block_confirm(&data, &committed)?;
         if committed.producers.algorithm == ConsensusAlgorithm::Bft {
-            self.chain.set_verified_block_data(committed.block_id(), aux.to_vec())?;
+            self.chain
+                .set_verified_block_data(committed.block_id(), aux.to_vec())?;
         }
         // Ensure that the committed block is a candidate for the best block
         self.set_view(committed.info.header.term)?;
@@ -1633,14 +1739,21 @@ impl Node {
             // (The C++ has this line commented out since 5f828dc71,
             // "Rework consensus to ensure convergence", with no reason
             // given: `validate_aux_consensus_data`, bft.hpp.)
-            self.chain
-                .set_subtree(committed.block_id(), "made irreversible by a subsequent block")?;
+            self.chain.set_subtree(
+                committed.block_id(),
+                "made irreversible by a subsequent block",
+            )?;
             // fork switch will be handled by the caller
             let entry = self
                 .bft
                 .confirmations
                 .entry(*committed.block_id())
-                .or_insert_with(|| BlockConfirmations::new(Some(state.producers.clone()), state.next_producers.clone()));
+                .or_insert_with(|| {
+                    BlockConfirmations::new(
+                        Some(state.producers.clone()),
+                        state.next_producers.clone(),
+                    )
+                });
             // Signal to on_accept_block that it should commit this block
             // as soon as it is applied.
             entry.committed_by_block = true;
@@ -1659,7 +1772,11 @@ impl Node {
             return Ok(());
         };
         if state.producers.algorithm == ConsensusAlgorithm::Bft {
-            if !is_leader_of(&state.producers, state.info.header.term, state.info.header.producer) {
+            if !is_leader_of(
+                &state.producers,
+                state.info.header.term,
+                state.info.header.producer,
+            ) {
                 return Err(other("Wrong producer"));
             }
             let block = self
@@ -1722,7 +1839,12 @@ impl Node {
         if state.producers.algorithm != ConsensusAlgorithm::Bft {
             return Ok(());
         }
-        self.validate_producer(&state.producers, state.next_producers.as_ref(), data.producer, &data.signer)?;
+        self.validate_producer(
+            &state.producers,
+            state.next_producers.as_ref(),
+            data.producer,
+            &data.signer,
+        )?;
         self.recall_own_confirm(&state, data.producer, &data.signer)?;
         self.do_view_change(data.producer, &data.signer, state.info.header.term)?;
         self.on_prepare(&state, data.producer, &data.signer, msg)
@@ -1740,7 +1862,12 @@ impl Node {
         if state.producers.algorithm != ConsensusAlgorithm::Bft {
             return Ok(());
         }
-        self.validate_producer(&state.producers, state.next_producers.as_ref(), data.producer, &data.signer)?;
+        self.validate_producer(
+            &state.producers,
+            state.next_producers.as_ref(),
+            data.producer,
+            &data.signer,
+        )?;
         self.recall_own_confirm(&state, data.producer, &data.signer)?;
         self.do_view_change(data.producer, &data.signer, state.info.header.term)?;
         self.on_commit(&state, data.producer, &data.signer, msg)?;
@@ -1847,11 +1974,16 @@ impl Node {
     /// Said once when it begins and once when it ends, and in the status.
     pub(crate) fn note_term_ahead(&mut self) {
         let signs = (self.state == ProducerState::Leader || self.state == ProducerState::Follower)
-            && self.active_producers[0]
-                .as_ref()
-                .is_some_and(|p| p.algorithm == ConsensusAlgorithm::Bft && p.is_producer(self.self_));
+            && self.active_producers[0].as_ref().is_some_and(|p| {
+                p.algorithm == ConsensusAlgorithm::Bft && p.is_producer(self.self_)
+            });
         let head = self.chain.get_head().blockNum;
-        if !signs || self.bft.term_ahead_mark.is_none_or(|(term, _)| term != self.current_term) {
+        if !signs
+            || self
+                .bft
+                .term_ahead_mark
+                .is_none_or(|(term, _)| term != self.current_term)
+        {
             if let Some(was) = self.bft.term_ahead.take() {
                 log::info!(target: "consensus",
                     "This producer was in term {} while the network committed in term {} (from block {}): that is over, its term is {} now",
@@ -1862,12 +1994,11 @@ impl Node {
         }
         let (_, seen_at) = self.bft.term_ahead_mark.expect("checked");
         let committed = self.chain.commit_index();
-        let Some(committed_term) = self
-            .chain
-            .get_block_id(committed)
-            .ok()
-            .and_then(|id| self.chain.get_state(&id).map(|state| state.info.header.term))
-        else {
+        let Some(committed_term) = self.chain.get_block_id(committed).ok().and_then(|id| {
+            self.chain
+                .get_state(&id)
+                .map(|state| state.info.header.term)
+        }) else {
             return;
         };
         if committed_term >= self.current_term {
@@ -1887,7 +2018,11 @@ impl Node {
         match &mut self.bft.term_ahead {
             Some(ahead) => ahead.committed_term = committed_term,
             None => {
-                let ahead = TermAhead { term: self.current_term, committed_term, since: seen_at + 1 };
+                let ahead = TermAhead {
+                    term: self.current_term,
+                    committed_term,
+                    since: seen_at + 1,
+                };
                 log::warn!(target: "consensus",
                     "This producer is in term {} and the network commits blocks of term {} (from block {} on): it can prepare and commit nothing until the other producers come to its term, at their next view change. A term is never lowered",
                     ahead.term, ahead.committed_term, ahead.since);
@@ -1970,7 +2105,10 @@ impl Node {
 
     /// C++ `bft::fill_consensus_record`: the prepares of `best_prepared`
     /// for the record, and remembered as the proof last recorded.
-    pub(crate) fn fill_prepared_proof(&mut self, record: &mut crate::consensus_record::ConsensusRecord) {
+    pub(crate) fn fill_prepared_proof(
+        &mut self,
+        record: &mut crate::consensus_record::ConsensusRecord,
+    ) {
         let id = order_to_xid(&self.bft.best_prepared).id;
         if id == Checksum256::default() {
             return;
@@ -1993,7 +2131,9 @@ impl Node {
     fn make_view_change(&self) -> ViewChangeMessage {
         let id = order_to_xid(&self.bft.best_prepared).id;
         match self.chain.get_state(&id) {
-            Some(state) if *state.block_id() != Checksum256::default() => self.make_view_change_for(state),
+            Some(state) if *state.block_id() != Checksum256::default() => {
+                self.make_view_change_for(state)
+            }
             // The absence of a state implies that a better block has been
             // committed (The fact that this block has been prepared
             // prevents it from being forked out by a worse block)
@@ -2043,7 +2183,8 @@ impl Node {
             // announces its view when the wait is over:
             // `on_record_wait_over`.)
             if self.is_view_outdated() && self.cft.record.abstain_until.is_none() {
-                self.bft.sync_term_timer = Some(crate::clock::now() + std::time::Duration::from_secs(30));
+                self.bft.sync_term_timer =
+                    Some(crate::clock::now() + std::time::Duration::from_secs(30));
             }
             return Ok(());
         }
@@ -2059,7 +2200,9 @@ impl Node {
                         Some((&msg, &view_change)),
                     ) {
                         Ok(_) => {}
-                        Err(ForkError::ConsensusFailure) => return Err(ForkError::ConsensusFailure),
+                        Err(ForkError::ConsensusFailure) => {
+                            return Err(ForkError::ConsensusFailure)
+                        }
                         Err(ForkError::Other(e)) => {
                             log::warn!(target: "consensus", "Failed to send update view: {e}");
                             continue;
@@ -2110,8 +2253,15 @@ impl Node {
 
     /// C++ `load_prepares(state, msg)`.
     /// \pre the msg has been validated, including all prepare signatures
-    fn load_prepares(&mut self, state: &BlockHeaderState, msg: &ViewChangeMessage) -> ForkResult<()> {
-        let load = |node: &mut Node, prods: &ProducerSet, prepares: &[ProducerConfirm]| -> ForkResult<()> {
+    fn load_prepares(
+        &mut self,
+        state: &BlockHeaderState,
+        msg: &ViewChangeMessage,
+    ) -> ForkResult<()> {
+        let load = |node: &mut Node,
+                    prods: &ProducerSet,
+                    prepares: &[ProducerConfirm]|
+         -> ForkResult<()> {
             for confirm in prepares {
                 let Some(claim) = prods.get_claim(confirm.producer) else {
                     return Err(other("Not a valid producer"));
@@ -2280,7 +2430,9 @@ impl Node {
             match result {
                 Ok(()) => {}
                 Err(ForkError::ConsensusFailure) => return Err(ForkError::ConsensusFailure),
-                Err(ForkError::Other(e)) => log::warn!(target: "consensus", "Failed to prepare: {e}"),
+                Err(ForkError::Other(e)) => {
+                    log::warn!(target: "consensus", "Failed to prepare: {e}")
+                }
             }
         }
         Ok(())
@@ -2316,7 +2468,9 @@ impl Node {
             match result {
                 Ok(()) => {}
                 Err(ForkError::ConsensusFailure) => return Err(ForkError::ConsensusFailure),
-                Err(ForkError::Other(e)) => log::warn!(target: "consensus", "Failed to commit: {e}"),
+                Err(ForkError::Other(e)) => {
+                    log::warn!(target: "consensus", "Failed to commit: {e}")
+                }
             }
         }
         Ok(())
@@ -2324,7 +2478,10 @@ impl Node {
 
     /// C++ `makeBlockData`: the `auxConsensusData` of a block this node
     /// produced.
-    pub(crate) fn make_block_data(&mut self, state: &BlockHeaderState) -> ForkResult<Option<Vec<u8>>> {
+    pub(crate) fn make_block_data(
+        &mut self,
+        state: &BlockHeaderState,
+    ) -> ForkResult<Option<Vec<u8>>> {
         if state.producers.algorithm == ConsensusAlgorithm::Bft {
             // This may be empty if the last committed block is not BFT.
             // In that case, the block data is never required, because
@@ -2370,7 +2527,10 @@ impl Node {
     }
 
     pub(crate) fn bft_next_deadline(&self) -> Option<std::time::Instant> {
-        match (self.bft.new_term_timer.map(|t| t.0), self.bft.sync_term_timer) {
+        match (
+            self.bft.new_term_timer.map(|t| t.0),
+            self.bft.sync_term_timer,
+        ) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         }
@@ -2416,16 +2576,22 @@ mod tests {
     /// stores a message when `is_new` says so.)
     #[test]
     fn a_repeated_prepare_is_not_new() {
-        let p0 = Rc::new(ProducerSet::new(&ConsensusData::BftConsensus(BftConsensus {
-            producers: producers(&["a", "b", "c", "d"]),
-        })));
+        let p0 = Rc::new(ProducerSet::new(&ConsensusData::BftConsensus(
+            BftConsensus {
+                producers: producers(&["a", "b", "c", "d"]),
+            },
+        )));
         let seconds = [
-            Some(Rc::new(ProducerSet::new(&ConsensusData::CftConsensus(CftConsensus {
-                producers: producers(&["a", "b", "c"]),
-            })))),
-            Some(Rc::new(ProducerSet::new(&ConsensusData::BftConsensus(BftConsensus {
-                producers: producers(&["a", "b", "c"]),
-            })))),
+            Some(Rc::new(ProducerSet::new(&ConsensusData::CftConsensus(
+                CftConsensus {
+                    producers: producers(&["a", "b", "c"]),
+                },
+            )))),
+            Some(Rc::new(ProducerSet::new(&ConsensusData::BftConsensus(
+                BftConsensus {
+                    producers: producers(&["a", "b", "c"]),
+                },
+            )))),
             None,
         ];
         for p1 in seconds {

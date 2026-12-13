@@ -11,9 +11,9 @@
 mod forward;
 mod monitor;
 mod node;
+mod passkeys;
 mod proxy;
 mod session;
-mod passkeys;
 mod shell;
 mod tls;
 mod webcrypto;
@@ -59,9 +59,14 @@ struct Args {
 }
 
 fn default_data_dir() -> Result<PathBuf, String> {
-    let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set; give --data")?;
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or("HOME is not set; give --data")?;
     if cfg!(target_os = "macos") {
-        return Ok(home.join("Library").join("Application Support").join("psibrowser"));
+        return Ok(home
+            .join("Library")
+            .join("Application Support")
+            .join("psibrowser"));
     }
     Ok(std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
@@ -84,9 +89,21 @@ fn parse(mut argv: impl Iterator<Item = String>) -> Result<Option<Args>, String>
             "--prefix" => prefix = Some(PathBuf::from(value("--prefix")?)),
             "--host" => host = value("--host")?,
             "--name" => name = Some(value("--name")?.to_ascii_lowercase()),
-            "--port" => port = Some(value("--port")?.parse::<u16>().map_err(|e| format!("--port: {e}"))?),
+            "--port" => {
+                port = Some(
+                    value("--port")?
+                        .parse::<u16>()
+                        .map_err(|e| format!("--port: {e}"))?,
+                )
+            }
             "--light" => light = true,
-            "--tls-port" => tls_port = Some(value("--tls-port")?.parse::<u16>().map_err(|e| format!("--tls-port: {e}"))?),
+            "--tls-port" => {
+                tls_port = Some(
+                    value("--tls-port")?
+                        .parse::<u16>()
+                        .map_err(|e| format!("--tls-port: {e}"))?,
+                )
+            }
             "--headless" => headless = true,
             "--no-wait" => no_wait = true,
             "--" => {
@@ -103,7 +120,9 @@ fn parse(mut argv: impl Iterator<Item = String>) -> Result<Option<Args>, String>
     let data = if data.is_absolute() {
         data
     } else {
-        std::env::current_dir().map_err(|e| e.to_string())?.join(data)
+        std::env::current_dir()
+            .map_err(|e| e.to_string())?
+            .join(data)
     };
     std::fs::create_dir_all(&data).map_err(|e| format!("{}: {e}", data.display()))?;
     let port = match port {
@@ -114,10 +133,22 @@ fn parse(mut argv: impl Iterator<Item = String>) -> Result<Option<Args>, String>
     let tls_port = match (headless, tls_port) {
         (true, None) => None,
         (_, Some(port)) => Some(port),
-        (false, None) => Some(node::free_port().map_err(|e| format!("no free loopback port: {e}"))?),
+        (false, None) => {
+            Some(node::free_port().map_err(|e| format!("no free loopback port: {e}"))?)
+        }
     };
     Ok(Some(Args {
-        config: NodeConfig { database: data.join("db"), prefix, host, name, port, tls_port, peers, light, extra },
+        config: NodeConfig {
+            database: data.join("db"),
+            prefix,
+            host,
+            name,
+            port,
+            tls_port,
+            peers,
+            light,
+            extra,
+        },
         headless,
         no_wait,
     }))

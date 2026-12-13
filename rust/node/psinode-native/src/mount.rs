@@ -127,10 +127,13 @@ const DIR: i32 = libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC;
 const DIR: i32 = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
 /// The file to read: never through a link, never waiting for the other
 /// end of a FIFO, never becoming the terminal of the node.
-const FILE: i32 = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC;
+const FILE: i32 =
+    libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC;
 
 fn errno() -> i32 {
-    std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO)
+    std::io::Error::last_os_error()
+        .raw_os_error()
+        .unwrap_or(libc::EIO)
 }
 
 fn c_string(bytes: &[u8]) -> Option<CString> {
@@ -177,7 +180,8 @@ fn read_link_at(dir: RawFd, name: &[u8]) -> Result<Vec<u8>, i32> {
     let mut value = vec![0u8; 256];
     loop {
         // SAFETY: the buffer is as long as said.
-        let size = unsafe { libc::readlinkat(dir, name.as_ptr(), value.as_mut_ptr().cast(), value.len()) };
+        let size =
+            unsafe { libc::readlinkat(dir, name.as_ptr(), value.as_mut_ptr().cast(), value.len()) };
         if size < 0 {
             return Err(errno());
         }
@@ -223,7 +227,8 @@ impl<'a> Walk<'a> {
 
     fn push(&mut self, path: &[u8]) {
         let before = self.stack.len();
-        self.stack.extend(components(path).map(|item| item.to_vec()));
+        self.stack
+            .extend(components(path).map(|item| item.to_vec()));
         self.stack[before..].reverse();
     }
 
@@ -338,7 +343,8 @@ impl<'a> Walk<'a> {
                 if self.dir(base).is_mountpoint {
                     self.path.push(self.open_mount(base));
                     for index in below.into_iter().rev() {
-                        let next = Self::require_dir(self.path.last().unwrap(), &self.dir(index).name)?;
+                        let next =
+                            Self::require_dir(self.path.last().unwrap(), &self.dir(index).name)?;
                         self.path.push(next);
                     }
                     self.path.pop();
@@ -418,9 +424,10 @@ impl<'a> Walk<'a> {
                 // changing the directory gets no answer.
                 Err(_) => Err(Refused::NotFound),
             },
-            Err(libc::ENOENT) | Err(libc::ENOTDIR) | Err(libc::EINVAL) | Err(libc::ENAMETOOLONG) => {
-                Err(Refused::NotFound)
-            }
+            Err(libc::ENOENT)
+            | Err(libc::ENOTDIR)
+            | Err(libc::EINVAL)
+            | Err(libc::ENAMETOOLONG) => Err(Refused::NotFound),
             // A FIFO nobody writes to, a socket (ENXIO, EOPNOTSUPP)
             Err(libc::ENXIO) | Err(libc::EOPNOTSUPP) => Err(Refused::NotRegular),
             Err(errno) => Err(Refused::Io(errno)),
@@ -543,7 +550,10 @@ impl Mounts {
     /// What `readFile` returns: the whole file, at most `limit` bytes.
     pub fn read_limited(&self, path: &[u8], limit: u64) -> Result<Vec<u8>, Refused> {
         let file = self.open(path)?;
-        let size = file.metadata().map_err(|e| Refused::Io(e.raw_os_error().unwrap_or(libc::EIO)))?.len();
+        let size = file
+            .metadata()
+            .map_err(|e| Refused::Io(e.raw_os_error().unwrap_or(libc::EIO)))?
+            .len();
         if size > limit {
             return Err(Refused::TooLarge);
         }

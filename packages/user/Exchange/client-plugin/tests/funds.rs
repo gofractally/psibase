@@ -14,7 +14,8 @@ use psibase_client_plugin::stamp::{Stamp, Stamped};
 use psibase_client_plugin::store::Store;
 
 const VIEW: &str = "exchange/view";
-const NEEDS: &str = "needs-user: tokens 0123456789abcdef0123456789abcdef: approve this in your wallet";
+const NEEDS: &str =
+    "needs-user: tokens 0123456789abcdef0123456789abcdef: approve this in your wallet";
 
 #[derive(Clone, Copy)]
 enum Wallet {
@@ -50,12 +51,26 @@ impl Host {
     fn new(user: &str, wallet: Wallet) -> Host {
         broker::reset();
         broker::login(plugin, user, "exchange", "c0ffee");
-        Host { wallet, offered: true, store: Store::default(), next: 100, open: Default::default(), asked: Vec::new(), submitted: Vec::new(), dropped: 0, events: Vec::new() }
+        Host {
+            wallet,
+            offered: true,
+            store: Store::default(),
+            next: 100,
+            open: Default::default(),
+            asked: Vec::new(),
+            submitted: Vec::new(),
+            dropped: 0,
+            events: Vec::new(),
+        }
     }
 
     /// The node: token 3 is BTC of 8 decimals, token 4 has no symbol.
     fn node(&self, query: &str) -> String {
-        let token = |id: u32, symbol: &str| format!(r#"{{"id":{id},"precision":8,"symbol":"{symbol}","issuer":"bank","firm":true,"settings":7,"proxies":0,"mayProxy":0,"refused":""}}"#);
+        let token = |id: u32, symbol: &str| {
+            format!(
+                r#"{{"id":{id},"precision":8,"symbol":"{symbol}","issuer":"bank","firm":true,"settings":7,"proxies":0,"mayProxy":0,"refused":""}}"#
+            )
+        };
         let mut data = Vec::new();
         if query.contains("tokenOffered") {
             data.push(format!(r#""tokenOffered":{}"#, self.offered));
@@ -75,7 +90,18 @@ impl Host {
     fn call(&mut self, method: &str, body: Vec<u8>) -> Result<api::Receipt, String> {
         self.next += 1;
         let request = self.next;
-        rt::deliver(Envelope { instance: rt::instance(), request, from: VIEW.to_string(), origin: Some("exchange".to_string()), method: method.to_string(), body, ..Envelope::default() }, plugin);
+        rt::deliver(
+            Envelope {
+                instance: rt::instance(),
+                request,
+                from: VIEW.to_string(),
+                origin: Some("exchange".to_string()),
+                method: method.to_string(),
+                body,
+                ..Envelope::default()
+            },
+            plugin,
+        );
         let mut reply = None;
         for _ in 0..400 {
             let sent = broker::sent();
@@ -93,7 +119,15 @@ impl Host {
                 if envelope.in_reply_to.is_some() || envelope.request == 0 {
                     continue;
                 }
-                let applied = || psio::to_pssz(&Applied { id: "ab12".to_string(), block: Some(Stamp { number: 41, id: "id41".to_string() }) });
+                let applied = || {
+                    psio::to_pssz(&Applied {
+                        id: "ab12".to_string(),
+                        block: Some(Stamp {
+                            number: 41,
+                            id: "id41".to_string(),
+                        }),
+                    })
+                };
                 let (how, body) = match (envelope.to.as_str(), envelope.method.as_str()) {
                     (HOST, "read") | (HOST, "read_at") => {
                         let query = match envelope.method.as_str() {
@@ -179,7 +213,12 @@ fn pair(service: &str, method: &str) -> (String, String) {
 }
 
 fn trading(user: &str) -> WalletAddress {
-    WalletAddress { trustee: "exchange".to_string(), beneficiary: user.to_string(), kind: 16, ..WalletAddress::default() }
+    WalletAddress {
+        trustee: "exchange".to_string(),
+        beneficiary: user.to_string(),
+        kind: 16,
+        ..WalletAddress::default()
+    }
 }
 
 #[test]
@@ -189,11 +228,25 @@ fn a_deposit_is_one_transaction_of_the_wallets_transfer_asked_for_not_built() {
     // Asked once: the amount as a plain decimal of the token, from her
     // balance (no source named) into what the exchange holds for HER, no
     // standing permission proposed, and the path she returns to.
-    assert_eq!(host.asked, [Asked { token: 3, amount: "0.00012345".to_string(), from: WalletAddress::default(), to: trading("alice"), standing: None, back: BACK.to_string() }]);
+    assert_eq!(
+        host.asked,
+        [Asked {
+            token: 3,
+            amount: "0.00012345".to_string(),
+            from: WalletAddress::default(),
+            to: trading("alice"),
+            standing: None,
+            back: BACK.to_string()
+        }]
+    );
     assert_eq!(host.submitted, [vec![pair("tokens", "transfer")]]);
     assert_eq!(receipt.block, 41);
     // Her trading balance is read again and her views are told.
-    assert!(host.events.iter().any(|e| e == "funds_changed"), "{:?}", host.events);
+    assert!(
+        host.events.iter().any(|e| e == "funds_changed"),
+        "{:?}",
+        host.events
+    );
 }
 
 #[test]
@@ -201,7 +254,10 @@ fn a_token_the_exchange_does_not_hold_yet_is_taken_up_in_the_same_transaction() 
     let mut host = Host::new("alice", Wallet::Pays);
     host.offered = false;
     host.deposit(3, 500).unwrap();
-    assert_eq!(host.submitted, [vec![pair("exchange", "offer"), pair("tokens", "transfer")]]);
+    assert_eq!(
+        host.submitted,
+        [vec![pair("exchange", "offer"), pair("tokens", "transfer")]]
+    );
 }
 
 #[test]
@@ -209,7 +265,21 @@ fn a_withdrawal_asks_to_bring_her_tokens_home_and_nothing_else() {
     let mut host = Host::new("alice", Wallet::Pays);
     host.withdraw(3, 10_000).unwrap();
     // Out of what the exchange holds for her, into her own balance.
-    assert_eq!(host.asked, [Asked { token: 3, amount: "0.0001".to_string(), from: trading("alice"), to: WalletAddress { trustee: "alice".to_string(), beneficiary: "alice".to_string(), ..WalletAddress::default() }, standing: None, back: BACK.to_string() }]);
+    assert_eq!(
+        host.asked,
+        [Asked {
+            token: 3,
+            amount: "0.0001".to_string(),
+            from: trading("alice"),
+            to: WalletAddress {
+                trustee: "alice".to_string(),
+                beneficiary: "alice".to_string(),
+                ..WalletAddress::default()
+            },
+            standing: None,
+            back: BACK.to_string()
+        }]
+    );
     assert_eq!(host.submitted, [vec![pair("tokens", "transfer")]]);
 }
 
@@ -217,14 +287,26 @@ fn a_withdrawal_asks_to_bring_her_tokens_home_and_nothing_else() {
 fn while_the_person_has_not_decided_nothing_is_sent_and_the_wallets_words_go_up_as_they_are() {
     for withdraw in [false, true] {
         let mut host = Host::new("alice", Wallet::NeedsUser);
-        let refused = if withdraw { host.withdraw(3, 10_000) } else { host.deposit(3, 10_000) };
+        let refused = if withdraw {
+            host.withdraw(3, 10_000)
+        } else {
+            host.deposit(3, 10_000)
+        };
         assert_eq!(refused.unwrap_err(), NEEDS);
         assert!(host.submitted.is_empty() && host.open.is_empty());
         assert_eq!(host.dropped, 1);
-        assert!(!host.events.iter().any(|e| e == "funds_changed"), "nothing is said to have moved");
+        assert!(
+            !host.events.iter().any(|e| e == "funds_changed"),
+            "nothing is said to have moved"
+        );
         // Asked again once she decided: the same request, and it goes through.
         host.wallet = Wallet::Pays;
-        if withdraw { host.withdraw(3, 10_000) } else { host.deposit(3, 10_000) }.unwrap();
+        if withdraw {
+            host.withdraw(3, 10_000)
+        } else {
+            host.deposit(3, 10_000)
+        }
+        .unwrap();
         assert_eq!(host.asked[0], host.asked[1]);
         assert_eq!(host.submitted.len(), 1);
     }
@@ -233,8 +315,14 @@ fn while_the_person_has_not_decided_nothing_is_sent_and_the_wallets_words_go_up_
 #[test]
 fn a_decline_is_no_and_is_not_asked_again() {
     let mut host = Host::new("alice", Wallet::Declines);
-    assert_eq!(host.deposit(3, 10_000).unwrap_err(), format!("declined: {DECLINED}"));
-    assert_eq!(host.withdraw(3, 10_000).unwrap_err(), format!("declined: {DECLINED}"));
+    assert_eq!(
+        host.deposit(3, 10_000).unwrap_err(),
+        format!("declined: {DECLINED}")
+    );
+    assert_eq!(
+        host.withdraw(3, 10_000).unwrap_err(),
+        format!("declined: {DECLINED}")
+    );
     assert!(host.submitted.is_empty());
     assert_eq!((host.asked.len(), host.dropped), (2, 2), "each asked once");
 }

@@ -100,7 +100,10 @@ fn is_tchar(b: u8) -> bool {
 /// (bytes above 0x7F included), one space, `HTTP/d.d`, CRLF. Nothing may
 /// come before it, not even an empty line.
 fn parse_request_line(line: &[u8]) -> Result<(String, Vec<u8>, u8), ParseError> {
-    let method_end = line.iter().position(|b| !is_tchar(*b)).unwrap_or(line.len());
+    let method_end = line
+        .iter()
+        .position(|b| !is_tchar(*b))
+        .unwrap_or(line.len());
     if method_end == 0 || line.get(method_end) != Some(&b' ') {
         return Err(ParseError::BadHead("method"));
     }
@@ -205,7 +208,10 @@ fn parse_head(buf: &[u8], body_limit: u64) -> Result<Option<Head>, ParseError> {
     let Some(head_end) = (if block.starts_with(b"\r\n") {
         Some(2)
     } else {
-        block.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4)
+        block
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map(|p| p + 4)
     }) else {
         return incomplete();
     };
@@ -231,10 +237,14 @@ fn parse_head(buf: &[u8], body_limit: u64) -> Result<Option<Head>, ParseError> {
     // Beast takes a Content-Length that is repeated, as fields or as a
     // list in one field, when every value is the same number.
     let mut content_length: Option<u64> = None;
-    for field in headers.0.iter().filter(|f| f.name.eq_ignore_ascii_case("content-length")) {
+    for field in headers
+        .0
+        .iter()
+        .filter(|f| f.name.eq_ignore_ascii_case("content-length"))
+    {
         for item in field.value.split(|b| *b == b',') {
-            let text = std::str::from_utf8(item.trim_ascii())
-                .map_err(|_| ParseError::BadContentLength)?;
+            let text =
+                std::str::from_utf8(item.trim_ascii()).map_err(|_| ParseError::BadContentLength)?;
             if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
                 return Err(ParseError::BadContentLength);
             }
@@ -503,8 +513,12 @@ mod tests {
     #[test]
     fn keep_alive_by_version() {
         assert!(!ok(b"GET / HTTP/1.0\r\n\r\n").0.keep_alive());
-        assert!(ok(b"GET / HTTP/1.0\r\nConnection: Keep-Alive\r\n\r\n").0.keep_alive());
-        assert!(!ok(b"GET / HTTP/1.1\r\nConnection: foo, Close\r\n\r\n").0.keep_alive());
+        assert!(ok(b"GET / HTTP/1.0\r\nConnection: Keep-Alive\r\n\r\n")
+            .0
+            .keep_alive());
+        assert!(!ok(b"GET / HTTP/1.1\r\nConnection: foo, Close\r\n\r\n")
+            .0
+            .keep_alive());
     }
 
     #[test]
@@ -512,7 +526,10 @@ mod tests {
         let (r, n) = ok(b"POST / HTTP/1.1\r\nContent-Length: 3\r\n\r\nabcGET");
         assert_eq!(r.body, b"abc");
         assert_eq!(n, 41);
-        assert_eq!(parse(b"POST / HTTP/1.1\r\nContent-Length: 3\r\n\r\nab", 1024), Ok(Parsed::NeedMore));
+        assert_eq!(
+            parse(b"POST / HTTP/1.1\r\nContent-Length: 3\r\n\r\nab", 1024),
+            Ok(Parsed::NeedMore)
+        );
     }
 
     #[test]
@@ -526,7 +543,12 @@ mod tests {
             b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n11111111111111111\r\n",
             b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3 \r\nabc\r\n0\r\n\r\n",
         ] {
-            assert_eq!(parse(bad, 1024), Err(ParseError::BadChunk), "{:?}", String::from_utf8_lossy(bad));
+            assert_eq!(
+                parse(bad, 1024),
+                Err(ParseError::BadChunk),
+                "{:?}",
+                String::from_utf8_lossy(bad)
+            );
         }
     }
 
@@ -541,7 +563,10 @@ mod tests {
             Ok(Parsed::NeedMore)
         ));
         assert_eq!(
-            parse(b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n401\r\n", 1024),
+            parse(
+                b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n401\r\n",
+                1024
+            ),
             Err(ParseError::BodyLimit)
         );
         let mut big = b"GET / HTTP/1.1\r\nX: ".to_vec();
@@ -570,7 +595,11 @@ mod tests {
             b"POST / HTTP/1.1\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n",
             b"\x00\x01\x02\x03\r\n\r\n",
         ] {
-            assert!(parse(bad, 1024).is_err(), "{:?}", String::from_utf8_lossy(bad));
+            assert!(
+                parse(bad, 1024).is_err(),
+                "{:?}",
+                String::from_utf8_lossy(bad)
+            );
         }
     }
 
@@ -585,7 +614,10 @@ mod tests {
         let (r, _) = ok(b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n00000000000000003\r\nabc\r\n0\r\n\r\n");
         assert_eq!(r.body, b"abc");
         let (r, _) = ok(b"M-SEARCH * HTTP/1.0\r\n\r\n");
-        assert_eq!((r.method.as_str(), r.target.as_slice(), r.version), ("M-SEARCH", &b"*"[..], 10));
+        assert_eq!(
+            (r.method.as_str(), r.target.as_slice(), r.version),
+            ("M-SEARCH", &b"*"[..], 10)
+        );
     }
 
     #[test]
@@ -603,7 +635,9 @@ mod tests {
     fn websocket_upgrade() {
         let (r, _) = ok(b"GET /ws HTTP/1.1\r\nHost: a\r\nConnection: keep-alive, Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: x\r\n\r\n");
         assert!(r.is_upgrade());
-        let (r, _) = ok(b"GET /ws HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\nSec-WebSocket-Key: x\r\n\r\n");
+        let (r, _) = ok(
+            b"GET /ws HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\nSec-WebSocket-Key: x\r\n\r\n",
+        );
         assert!(!r.is_upgrade());
     }
 }

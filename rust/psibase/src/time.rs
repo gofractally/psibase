@@ -14,26 +14,36 @@ pub type Seconds = psio::time::Duration<psio::time::Seconds>;
 /// A number of microseconds.
 pub type MicroSeconds = psio::time::Duration<psio::time::Micros>;
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
 
     #[test]
     fn bytes_and_keys_are_the_tick_count() {
         let t = TimePointSec::from_ticks(1795342530);
         assert_eq!(psio::to_pssz(&t), 1795342530i64.to_le_bytes());
-        assert_eq!(psio::from_pssz::<TimePointSec>(&psio::to_pssz(&t)).unwrap(), t);
+        assert_eq!(
+            psio::from_pssz::<TimePointSec>(&psio::to_pssz(&t)).unwrap(),
+            t
+        );
         assert_eq!(psio::to_key(&t), psio::to_key(&1795342530i64));
         assert_eq!(psio::to_key(&t), [0x80, 0, 0, 0, 0x6b, 0x02, 0xc0, 0xc2]);
         let t = TimePointUSec::from_ticks(-1);
         assert_eq!(psio::to_pssz(&t), (-1i64).to_le_bytes());
-        assert_eq!(psio::to_key(&t), [0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+        assert_eq!(
+            psio::to_key(&t),
+            [0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+        );
         assert_eq!(psio::to_pssz(&Seconds::from_ticks(5)), 5i64.to_le_bytes());
         assert_eq!(psio::to_key(&Seconds::from_ticks(5)), psio::to_key(&5i64));
-        assert_eq!(psio::to_pssz(&MicroSeconds::from_ticks(5)), 5i64.to_le_bytes());
-        assert_eq!(psio::to_key(&MicroSeconds::from_ticks(5)), psio::to_key(&5i64));
+        assert_eq!(
+            psio::to_pssz(&MicroSeconds::from_ticks(5)),
+            5i64.to_le_bytes()
+        );
+        assert_eq!(
+            psio::to_key(&MicroSeconds::from_ticks(5)),
+            psio::to_key(&5i64)
+        );
         assert_eq!(
             psio::to_key(&Some(t)),
             [1, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]

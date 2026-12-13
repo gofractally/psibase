@@ -9,15 +9,18 @@ use crate::{
     },
 };
 
-use async_graphql::{connection::{Connection, Edge}, *};
+use async_graphql::{
+    connection::{Connection, Edge},
+    *,
+};
 use psibase::{
-    AccountNumber, EventConnection, EventQuery, MethodNumber, RawKey, Table,
-    TableQuery, is_auth,
+    is_auth,
     services::{
         token_types::{Decimal, Quantity},
         transact::ServiceMethod,
         virtual_server::{DiskParams, StorageCost},
     },
+    AccountNumber, EventConnection, EventQuery, MethodNumber, RawKey, Table, TableQuery,
 };
 use serde::Deserialize;
 use serde_aux::field_attributes::deserialize_number_from_string;
@@ -64,7 +67,10 @@ pub struct BilledEvent {
 }
 
 fn signed_decimal(units: i64) -> String {
-    let abs = Decimal::new(Quantity::new(units.unsigned_abs()), BillingConfig::precision());
+    let abs = Decimal::new(
+        Quantity::new(units.unsigned_abs()),
+        BillingConfig::precision(),
+    );
     if units < 0 {
         format!("-{abs}")
     } else {
@@ -84,7 +90,10 @@ impl BilledEvent {
             None => &self.disk,
         };
         let figure = &disk[name];
-        figure.as_u64().or_else(|| figure.as_str()?.parse().ok()).unwrap_or(0)
+        figure
+            .as_u64()
+            .or_else(|| figure.as_str()?.parse().ok())
+            .unwrap_or(0)
     }
 }
 
@@ -635,9 +644,13 @@ impl CandleView {
 
 const RECORDS: &str = "\"history.vserver.billed\"";
 
-fn sql<T: serde::de::DeserializeOwned>(query: String, params: Vec<String>) -> async_graphql::Result<Vec<T>> {
+fn sql<T: serde::de::DeserializeOwned>(
+    query: String,
+    params: Vec<String>,
+) -> async_graphql::Result<Vec<T>> {
     use psibase::ServiceWrapper;
-    let json = psibase::services::r_events::Wrapper::call().sqlQuery(query, params.into_iter().map(Into::into).collect());
+    let json = psibase::services::r_events::Wrapper::call()
+        .sqlQuery(query, params.into_iter().map(Into::into).collect());
     serde_json::from_slice(&json)
         .map_err(|e| async_graphql::Error::new(format!("the event query did not answer rows: {e}")))
 }
@@ -722,7 +735,9 @@ fn auth_err(user: AccountNumber) -> async_graphql::Result<()> {
 fn serve_sys() -> ServiceMethod {
     ServiceMethod {
         service: crate::Wrapper::SERVICE,
-        method: MethodNumber::from(<crate::action_structs::serveSys as psio::interface::Method>::NAME),
+        method: MethodNumber::from(
+            <crate::action_structs::serveSys as psio::interface::Method>::NAME,
+        ),
     }
 }
 
@@ -738,8 +753,11 @@ impl Query {
 }
 
 impl Query {
-    fn quote(&self, bytes: u64, account: Option<AccountNumber>) -> async_graphql::Result<DiskQuote> {
-
+    fn quote(
+        &self,
+        bytes: u64,
+        account: Option<AccountNumber>,
+    ) -> async_graphql::Result<DiskQuote> {
         if let Some(account) = account {
             self.check_user_auth(account)?;
         }
@@ -775,7 +793,9 @@ impl Query {
 impl Query {
     /// Returns the current billing configuration
     async fn get_billing_config(&self) -> Option<BillingConfig> {
-        crate::db::read::<BillingConfigTable, _>().get_index_pk().get(&())
+        crate::db::read::<BillingConfigTable, _>()
+            .get_index_pk()
+            .get(&())
     }
 
     /// Returns the current server specs.
@@ -810,7 +830,10 @@ impl Query {
     /// These are the specifications of the server as perceived by users of the network.
     /// These are therefore the specs that are relevant for metering/billing.
     async fn get_network_specs(&self) -> NetworkSpecs {
-        crate::db::read::<NetworkSpecsTable, _>().get_index_pk().get(&()).unwrap()
+        crate::db::read::<NetworkSpecsTable, _>()
+            .get_index_pk()
+            .get(&())
+            .unwrap()
     }
 
     /// Returns the data related to pricing of network bandwidth
@@ -868,7 +891,11 @@ impl Query {
     /// What taking `bytes` billed bytes of disk from the market costs now,
     /// in all: `diskQuote { reserve { total } }`. For `account` when one
     /// is named (it must have authorized the query): with its own surge.
-    async fn disk_cost(&self, bytes: u64, account: Option<AccountNumber>) -> async_graphql::Result<Decimal> {
+    async fn disk_cost(
+        &self,
+        bytes: u64,
+        account: Option<AccountNumber>,
+    ) -> async_graphql::Result<Decimal> {
         Ok(self.quote(bytes, account)?.reserve.total)
     }
 
@@ -878,7 +905,11 @@ impl Query {
     /// back pays. For `account` when one is named (it must have
     /// authorized the query); without one, no reservation and no surge
     /// of an account's own.
-    async fn disk_quote(&self, bytes: u64, account: Option<AccountNumber>) -> async_graphql::Result<DiskQuote> {
+    async fn disk_quote(
+        &self,
+        bytes: u64,
+        account: Option<AccountNumber>,
+    ) -> async_graphql::Result<DiskQuote> {
         self.quote(bytes, account)
     }
 
@@ -981,12 +1012,16 @@ impl Query {
         if candles::event(interval).is_none() {
             return Err("a bar is 7200, 28800, 86400 or 345600 seconds".into());
         }
-        let limit = first.unwrap_or(CANDLE_MOST as i32).clamp(0, CANDLE_MOST as i32) as usize;
+        let limit = first
+            .unwrap_or(CANDLE_MOST as i32)
+            .clamp(0, CANDLE_MOST as i32) as usize;
         let after_open = after.as_deref() == Some("open");
         let older_than = match &after {
-            Some(cursor) if !after_open => {
-                Some(cursor.parse::<u64>().map_err(|_| async_graphql::Error::new("'after' is not a cursor"))?)
-            }
+            Some(cursor) if !after_open => Some(
+                cursor
+                    .parse::<u64>()
+                    .map_err(|_| async_graphql::Error::new("'after' is not a cursor"))?,
+            ),
             _ => None,
         };
         let mut connection = Connection::new(after.is_some(), false);
@@ -995,14 +1030,19 @@ impl Query {
         }
         if after.is_none() {
             if let Some(open) = candles::current(interval) {
-                connection.edges.push(Edge::new("open".to_string(), CandleView::of(&open, false)));
+                connection
+                    .edges
+                    .push(Edge::new("open".to_string(), CandleView::of(&open, false)));
             }
         }
         let wanted = (limit - connection.edges.len()) as u32;
-        let (closed, more) = candles::closed(interval, wanted.max(1), older_than).map_err(async_graphql::Error::new)?;
+        let (closed, more) = candles::closed(interval, wanted.max(1), older_than)
+            .map_err(async_graphql::Error::new)?;
         connection.has_next_page = more || closed.len() > wanted as usize;
         for (id, candle) in closed.iter().take(wanted as usize) {
-            connection.edges.push(Edge::new(id.to_string(), CandleView::of(candle, true)));
+            connection
+                .edges
+                .push(Edge::new(id.to_string(), CandleView::of(candle, true)));
         }
         Ok(connection)
     }
@@ -1026,12 +1066,17 @@ impl Query {
         self.check_user_auth(account)?;
 
         let cursor = |text: Option<String>, name: &str| -> async_graphql::Result<Option<u64>> {
-            text.map(|t| t.parse::<u64>().map_err(|_| async_graphql::Error::new(format!("'{name}' is not a cursor"))))
-                .transpose()
+            text.map(|t| {
+                t.parse::<u64>()
+                    .map_err(|_| async_graphql::Error::new(format!("'{name}' is not a cursor")))
+            })
+            .transpose()
         };
         let (before, after) = (cursor(before, "before")?, cursor(after, "after")?);
         if first.is_some() && last.is_some() {
-            return Err(async_graphql::Error::new("Cannot specify both 'first' and 'last'"));
+            return Err(async_graphql::Error::new(
+                "Cannot specify both 'first' and 'last'",
+            ));
         }
         const MOST: i32 = 1000;
         let backwards = last.is_some();
@@ -1060,7 +1105,9 @@ impl Query {
             if backwards { more } else { after.is_some() },
             if backwards { before.is_some() } else { more },
         );
-        connection.edges.extend(rows.into_iter().map(|row| Edge::new(row.id, row)));
+        connection
+            .edges
+            .extend(rows.into_iter().map(|row| Edge::new(row.id, row)));
         Ok(connection)
     }
 

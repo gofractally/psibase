@@ -34,11 +34,17 @@ fn main() {
             "--host" => host = Some(args.next().unwrap_or_else(|| usage())),
             "--trusted-head" => {
                 let text = args.next().unwrap_or_else(|| usage());
-                let bytes = psio::hex::from_hex(&text).ok().and_then(|b| <[u8; 32]>::try_from(b).ok());
+                let bytes = psio::hex::from_hex(&text)
+                    .ok()
+                    .and_then(|b| <[u8; 32]>::try_from(b).ok());
                 trusted = Some(bytes.unwrap_or_else(|| usage()));
             }
             "--batch" => {
-                batch.deltas = args.next().and_then(|n| n.parse().ok()).filter(|n| *n > 0).unwrap_or_else(|| usage());
+                batch.deltas = args
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .filter(|n| *n > 0)
+                    .unwrap_or_else(|| usage());
             }
             "--fetch-each" => fetch_each = true,
             "--block-deltas" => block_deltas = true,
@@ -46,12 +52,18 @@ fn main() {
             _ => positional.push(arg),
         }
     }
-    let [database, address] = &positional[..] else { usage() };
+    let [database, address] = &positional[..] else {
+        usage()
+    };
     // (the admin targets are x-admin's)
     let host = host.unwrap_or_else(|| "x-admin.psibase.localhost".to_string());
     let mut notes = Vec::new();
     let mut fetch = |rest: &str| {
-        psinode::delta_sync::http_get(address, &host, &format!("{}{rest}", psinode::http::STATE_DELTA_TARGET))
+        psinode::delta_sync::http_get(
+            address,
+            &host,
+            &format!("{}{rest}", psinode::http::STATE_DELTA_TARGET),
+        )
     };
     let started = std::time::Instant::now();
     let result = if fetch_each {
@@ -68,7 +80,10 @@ fn main() {
             &mut |head, deltas| {
                 eprintln!("at block {head}: {deltas} state deltas applied");
                 // (for the test that kills this command part way)
-                if let Some(ms) = std::env::var("PSINODE_RS_TEST_DELTA_SYNC_PAUSE_MS").ok().and_then(|ms| ms.parse().ok()) {
+                if let Some(ms) = std::env::var("PSINODE_RS_TEST_DELTA_SYNC_PAUSE_MS")
+                    .ok()
+                    .and_then(|ms| ms.parse().ok())
+                {
                     std::thread::sleep(std::time::Duration::from_millis(ms));
                 }
             },
@@ -106,13 +121,20 @@ fn main() {
             );
             println!(
                 "{}: {:?} in all, {:.0} deltas/s, {:.1} MB/s",
-                if fetch_each { "One request each" } else { "Stream" },
+                if fetch_each {
+                    "One request each"
+                } else {
+                    "Stream"
+                },
                 took,
                 synced.deltas as f64 / took.as_secs_f64(),
                 synced.delta_bytes as f64 / 1e6 / took.as_secs_f64()
             );
             match synced.head {
-                Some((number, id)) => println!("Head: block {number} {}", psio::hex::to_hex(&id).to_uppercase()),
+                Some((number, id)) => println!(
+                    "Head: block {number} {}",
+                    psio::hex::to_hex(&id).to_uppercase()
+                ),
                 None => println!("Head: none"),
             }
         }

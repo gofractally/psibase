@@ -8,7 +8,6 @@ pub use psibase::image_content_type::{
 pub mod tables {
     use psibase::AccountNumber;
 
-
     #[table(name = "ProfileTable", index = 0)]
     #[derive(
         Default,

@@ -26,7 +26,11 @@ pub fn cursor(key: &[u8], prefix: &[u8]) -> String {
 
 /// The key a cursor names. `width`: the bytes a key of this list has after
 /// its prefix; a cursor of any other length is not one of this list.
-fn key_of(given: &Option<String>, prefix: &[u8], width: usize) -> Result<Option<Vec<u8>>, &'static str> {
+fn key_of(
+    given: &Option<String>,
+    prefix: &[u8],
+    width: usize,
+) -> Result<Option<Vec<u8>>, &'static str> {
     let Some(text) = given else { return Ok(None) };
     if text.len() != width * 2 {
         return Err(NOT_A_CURSOR);
@@ -55,7 +59,12 @@ pub fn slice(
         (Some(first), None) => (rows(first), false),
         (None, None) => (DEFAULT_ROWS, false),
     };
-    Ok(Slice { after: key_of(after, prefix, width)?, before: key_of(before, prefix, width)?, limit, from_end })
+    Ok(Slice {
+        after: key_of(after, prefix, width)?,
+        before: key_of(before, prefix, width)?,
+        limit,
+        from_end,
+    })
 }
 
 /// A page as a connection. Rows are in the list's order whichever end
@@ -68,8 +77,18 @@ pub fn connection<N>(
     prefix: &[u8],
     mut node: impl FnMut(&[u8], &[u8]) -> Option<N>,
 ) -> Connection<N> {
-    let (previous, next) = if asked.from_end { (rows.more, asked.before.is_some()) } else { (asked.after.is_some(), rows.more) };
-    Connection::new(rows.rows.iter().filter_map(|(key, value)| Some((cursor(key, prefix), node(key, value)?))), previous, next)
+    let (previous, next) = if asked.from_end {
+        (rows.more, asked.before.is_some())
+    } else {
+        (asked.after.is_some(), rows.more)
+    };
+    Connection::new(
+        rows.rows
+            .iter()
+            .filter_map(|(key, value)| Some((cursor(key, prefix), node(key, value)?))),
+        previous,
+        next,
+    )
 }
 
 /// The page of the rows under `prefix` that was asked for, as a connection.
@@ -84,7 +103,12 @@ pub fn list<N>(
     node: impl FnMut(&[u8], &[u8]) -> Option<N>,
 ) -> Result<Connection<N>, &'static str> {
     let asked = slice(prefix, width, first, last, before, after)?;
-    Ok(connection(page(store, prefix, &asked), &asked, prefix, node))
+    Ok(connection(
+        page(store, prefix, &asked),
+        &asked,
+        prefix,
+        node,
+    ))
 }
 
 #[cfg(test)]
@@ -96,9 +120,16 @@ mod tests {
         let prefix = [0u8, 25, 0];
         let key = [0u8, 25, 0, 0, 0, 0, 7, 0, 3];
         assert_eq!(cursor(&key, &prefix), "000000070003");
-        assert_eq!(key_of(&Some("000000070003".into()), &prefix, 6), Ok(Some(key.to_vec())));
+        assert_eq!(
+            key_of(&Some("000000070003".into()), &prefix, 6),
+            Ok(Some(key.to_vec()))
+        );
         for bad in ["", "00", "zz0000070003", "00000007000300"] {
-            assert_eq!(key_of(&Some(bad.into()), &prefix, 6), Err(NOT_A_CURSOR), "{bad}");
+            assert_eq!(
+                key_of(&Some(bad.into()), &prefix, 6),
+                Err(NOT_A_CURSOR),
+                "{bad}"
+            );
         }
         assert_eq!(key_of(&None, &prefix, 6), Ok(None));
     }
@@ -108,9 +139,20 @@ mod tests {
         let none = None;
         let s = slice(&[], 4, None, None, &none, &none).unwrap();
         assert_eq!((s.limit, s.from_end), (DEFAULT_ROWS, false));
-        assert_eq!(slice(&[], 4, Some(100_000), None, &none, &none).unwrap().limit, MAX_ROWS);
-        assert_eq!(slice(&[], 4, Some(-5), None, &none, &none).unwrap().limit, 0);
+        assert_eq!(
+            slice(&[], 4, Some(100_000), None, &none, &none)
+                .unwrap()
+                .limit,
+            MAX_ROWS
+        );
+        assert_eq!(
+            slice(&[], 4, Some(-5), None, &none, &none).unwrap().limit,
+            0
+        );
         assert!(slice(&[], 4, None, Some(3), &none, &none).unwrap().from_end);
-        assert_eq!(slice(&[], 4, Some(1), Some(1), &none, &none), Err("give `first` or `last`, not both"));
+        assert_eq!(
+            slice(&[], 4, Some(1), Some(1), &none, &none),
+            Err("give `first` or `last`, not both")
+        );
     }
 }

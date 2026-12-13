@@ -21,7 +21,10 @@
 //! `.proofs`), for measuring codecs on them.
 #![allow(non_snake_case)]
 
-use psibase::{sha256, Block, BlockHashes, BlockHeader, Checksum256, DbId, Merkle, SignedTransaction, Transaction};
+use psibase::{
+    sha256, Block, BlockHashes, BlockHeader, Checksum256, DbId, Merkle, SignedTransaction,
+    Transaction,
+};
 use psinode_native::db::{Database, SharedDatabase};
 use psinode_storage::{DatabaseConfig, OpenMode};
 use std::time::{Duration, Instant};
@@ -47,7 +50,9 @@ fn merkle_root(transactions: &[SignedTransaction]) -> Checksum256 {
         merkle.push(&TransactionInfo {
             transactionId: sha256(trx.transaction.bytes()),
             signatureHash: sha256(&psio::to_pssz(&trx.proofs)),
-            subjectiveDataHash: sha256(&psio::to_pssz(trx.subjectiveData.as_ref().expect("in a block"))),
+            subjectiveDataHash: sha256(&psio::to_pssz(
+                trx.subjectiveData.as_ref().expect("in a block"),
+            )),
         });
     }
     merkle.root()
@@ -89,7 +94,12 @@ fn main() {
     let dir = std::path::PathBuf::from(args.get(1).expect("a database directory"));
     let first: u32 = args.get(2).map_or(2, |a| a.parse().unwrap());
     let last: u32 = args.get(3).map_or(u32::MAX, |a| a.parse().unwrap());
-    let shared = SharedDatabase::open(&dir, &DatabaseConfig::with_sizes(1 << 30), OpenMode::ReadOnly).expect("the store");
+    let shared = SharedDatabase::open(
+        &dir,
+        &DatabaseConfig::with_sizes(1 << 30),
+        OpenMode::ReadOnly,
+    )
+    .expect("the store");
     let database = Database::new(shared.clone(), shared.get_head());
     let _session = database.start_read().expect("a read session");
 
@@ -99,18 +109,28 @@ fn main() {
     let mut subjective_sizes: std::collections::BTreeMap<(usize, usize), u64> = Default::default();
     let mut largest = 0usize;
     let mut key = psio::to_key(&first);
-    while let Some(kv) = database.kv_greater_equal_raw(DbId::BlockLog, &key, 0).expect("a row") {
+    while let Some(kv) = database
+        .kv_greater_equal_raw(DbId::BlockLog, &key, 0)
+        .expect("a row")
+    {
         key = kv.key.clone();
         key.push(0);
         let Ok(before) = psio::from_pssz::<BlockBefore>(&kv.value) else {
-            eprintln!("a row of the block log is not a block as it was ({} bytes)", kv.value.len());
+            eprintln!(
+                "a row of the block log is not a block as it was ({} bytes)",
+                kv.value.len()
+            );
             continue;
         };
         if before.header.blockNum > last {
             break;
         }
         // The same block in sections.
-        let mut block = Block { header: before.header.clone(), proofs: Some(Vec::new()), ..Default::default() };
+        let mut block = Block {
+            header: before.header.clone(),
+            proofs: Some(Vec::new()),
+            ..Default::default()
+        };
         for trx in before.transactions.iter().cloned() {
             block.push(trx);
         }
@@ -122,24 +142,42 @@ fn main() {
         // section 10): the block's two forms and each section alone.
         if let Some(out) = std::env::var_os("PSIBASE_DUMP_SECTIONS") {
             let out = std::path::PathBuf::from(out);
-            let signed = before.transactions.iter().filter(|t| !t.proofs.is_empty()).count();
+            let signed = before
+                .transactions
+                .iter()
+                .filter(|t| !t.proofs.is_empty())
+                .count();
             let name = |part: &str| out.join(format!("{:06}.{part}", before.header.blockNum));
             std::fs::write(name("full"), &full).unwrap();
             std::fs::write(name("stripped"), &stripped).unwrap();
             std::fs::write(name("transactions"), psio::to_pssz(&block.transactions)).unwrap();
             std::fs::write(name("subjective"), psio::to_pssz(&block.subjectiveData)).unwrap();
-            std::fs::write(name("proofs"), psio::to_pssz(block.proofs.as_ref().unwrap())).unwrap();
-            println!("block {} transactions {} signed {} bytes {}", before.header.blockNum, before.transactions.len(), signed, full.len());
+            std::fs::write(
+                name("proofs"),
+                psio::to_pssz(block.proofs.as_ref().unwrap()),
+            )
+            .unwrap();
+            println!(
+                "block {} transactions {} signed {} bytes {}",
+                before.header.blockNum,
+                before.transactions.len(),
+                signed,
+                full.len()
+            );
         }
 
-        let mut t = Totals { blocks: 1, ..Default::default() };
+        let mut t = Totals {
+            blocks: 1,
+            ..Default::default()
+        };
         t.transactions = before.transactions.len() as u64;
         t.before = kv.value.len() as u64;
         t.full = full.len() as u64;
         t.stripped = stripped.len() as u64;
         t.header = psio::to_pssz(&before.header).len() as u64;
         for (index, trx) in before.transactions.iter().enumerate() {
-            let decoded: Transaction = psio::from_pssz(trx.transaction.bytes()).expect("a transaction");
+            let decoded: Transaction =
+                psio::from_pssz(trx.transaction.bytes()).expect("a transaction");
             t.transaction_bytes += trx.transaction.len() as u64;
             t.actions += psio::to_pssz(&decoded.actions).len() as u64;
             t.claims += psio::to_pssz(&decoded.claims).len() as u64;
@@ -148,7 +186,9 @@ fn main() {
             let subjective = trx.subjectiveData.as_ref().expect("in a block");
             t.subjective += subjective.iter().map(|s| s.len() as u64).sum::<u64>();
             t.subjective_items += subjective.len() as u64;
-            *subjective_sizes.entry((index.min(1), subjective.len())).or_default() += 1;
+            *subjective_sizes
+                .entry((index.min(1), subjective.len()))
+                .or_default() += 1;
             if !trx.proofs.is_empty() {
                 t.user_transactions += 1;
             }
@@ -169,7 +209,12 @@ fn main() {
         };
         let mut root = [0u8; 32];
         t.merkle = fastest(&mut || root = merkle_root(std::hint::black_box(&before.transactions)));
-        assert_eq!(root, before.header.trxMerkleRootWas(), "block {}", before.header.blockNum);
+        assert_eq!(
+            root,
+            before.header.trxMerkleRootWas(),
+            "block {}",
+            before.header.blockNum
+        );
         // Fed a transaction at a time, as a producer and a validator do.
         let mut hashes = BlockHashes::default();
         t.hashes = fastest(&mut || {
@@ -184,13 +229,15 @@ fn main() {
         // What a node does when a block arrives (R7): the body held to
         // the header, in one pass over the sections.
         block.header.trxHash = trx_hash;
-        t.arrival = fastest(&mut || assert!(psibase::body_matches_header(std::hint::black_box(&block))));
+        t.arrival =
+            fastest(&mut || assert!(psibase::body_matches_header(std::hint::black_box(&block))));
         // The block log's row (section 11): its size with and without the
         // proofs, and the time to make it and to read it back.
         let mut row = Vec::new();
         t.store = fastest(&mut || row = psibase::to_stored(std::hint::black_box(&block)));
         let mut plain = Vec::new();
-        t.store_plain = fastest(&mut || plain = psibase::to_stored_with(std::hint::black_box(&block), None));
+        t.store_plain =
+            fastest(&mut || plain = psibase::to_stored_with(std::hint::black_box(&block), None));
         t.plain_row = plain.len() as u64;
         t.recompress = fastest(&mut || {
             std::hint::black_box(psibase::compress_stored(std::hint::black_box(&plain)).ok());
@@ -200,7 +247,9 @@ fn main() {
         // Every part at one level, without the writer's own choices.
         for (i, level) in [1, 3].into_iter().enumerate() {
             let mut at_level = Vec::new();
-            let took = fastest(&mut || at_level = psibase::to_stored_with(std::hint::black_box(&block), Some(level)));
+            let took = fastest(&mut || {
+                at_level = psibase::to_stored_with(std::hint::black_box(&block), Some(level))
+            });
             t.by_level[i] = (at_level.len() as u64, took);
         }
         t.stored_stripped = psibase::to_stored(&block.clone().without_proofs()).len() as u64;
@@ -247,44 +296,118 @@ fn main() {
         }
     }
 
-    for (name, t) in [("every block", &all), ("blocks with a signed transaction", &busy)] {
+    for (name, t) in [
+        ("every block", &all),
+        ("blocks with a signed transaction", &busy),
+    ] {
         if t.blocks == 0 {
             continue;
         }
         let per = |n: u64, d: u64| n as f64 / d.max(1) as f64;
         let share = |n: u64| 100.0 * n as f64 / t.before.max(1) as f64;
-        println!("== {name}: {} blocks, {} transactions ({} with proofs)", t.blocks, t.transactions, t.user_transactions);
+        println!(
+            "== {name}: {} blocks, {} transactions ({} with proofs)",
+            t.blocks, t.transactions, t.user_transactions
+        );
         println!("block bytes as it was          {:>12}  {:>9.1} per block  {:>7.1} per transaction with proofs", t.before, per(t.before, t.blocks), per(t.before, t.user_transactions));
-        println!("  header                       {:>12}  {:>5.1} %", t.header, share(t.header));
-        println!("  packed transactions          {:>12}  {:>5.1} %", t.transaction_bytes, share(t.transaction_bytes));
-        println!("    of which actions           {:>12}  {:>5.1} %", t.actions, share(t.actions));
-        println!("    of which claims            {:>12}  {:>5.1} %", t.claims, share(t.claims));
-        println!("  proofs ({} items)       {:>12}  {:>5.1} %", t.proof_items, t.proofs, share(t.proofs));
-        println!("  subjective data ({} items) {:>9}  {:>5.1} %", t.subjective_items, t.subjective, share(t.subjective));
+        println!(
+            "  header                       {:>12}  {:>5.1} %",
+            t.header,
+            share(t.header)
+        );
+        println!(
+            "  packed transactions          {:>12}  {:>5.1} %",
+            t.transaction_bytes,
+            share(t.transaction_bytes)
+        );
+        println!(
+            "    of which actions           {:>12}  {:>5.1} %",
+            t.actions,
+            share(t.actions)
+        );
+        println!(
+            "    of which claims            {:>12}  {:>5.1} %",
+            t.claims,
+            share(t.claims)
+        );
+        println!(
+            "  proofs ({} items)       {:>12}  {:>5.1} %",
+            t.proof_items,
+            t.proofs,
+            share(t.proofs)
+        );
+        println!(
+            "  subjective data ({} items) {:>9}  {:>5.1} %",
+            t.subjective_items,
+            t.subjective,
+            share(t.subjective)
+        );
         let encoding = t.before - t.header - t.transaction_bytes - t.proofs - t.subjective;
-        println!("  offsets and lengths          {:>12}  {:>5.1} %", encoding, share(encoding));
+        println!(
+            "  offsets and lengths          {:>12}  {:>5.1} %",
+            encoding,
+            share(encoding)
+        );
         println!("in sections, with proofs       {:>12}  {:>9.1} per block  {:>7.1} per transaction with proofs", t.full, per(t.full, t.blocks), per(t.full, t.user_transactions));
         println!("in sections, without proofs    {:>12}  {:>9.1} per block  {:>7.1} per transaction with proofs  ({:.1} % of with)", t.stripped, per(t.stripped, t.blocks), per(t.stripped, t.user_transactions), 100.0 * t.stripped as f64 / t.full as f64);
         println!("block log row, with proofs     {:>12}  {:>9.1} per block  {:>7.1} per transaction with proofs  ({:.1} % of the block)", t.stored_full, per(t.stored_full, t.blocks), per(t.stored_full, t.user_transactions), 100.0 * t.stored_full as f64 / t.full as f64);
         println!("block log row, without proofs  {:>12}  {:>9.1} per block  {:>7.1} per transaction with proofs  ({:.1} % of the block without)", t.stored_stripped, per(t.stored_stripped, t.blocks), per(t.stored_stripped, t.user_transactions), 100.0 * t.stored_stripped as f64 / t.stripped as f64);
         let micros = |d: Duration, n: u64| d.as_secs_f64() * 1e6 / n.max(1) as f64;
-        println!("Merkle root as it was          {:>9.2} us per block  {:>7.3} us per transaction", micros(t.merkle, t.blocks), micros(t.merkle, t.transactions));
-        println!("the two hashes, fed            {:>9.2} us per block  {:>7.3} us per transaction", micros(t.hashes, t.blocks), micros(t.hashes, t.transactions));
-        println!("trxHash of the two, at the end {:>9.2} us per block", micros(t.close, t.blocks));
-        println!("body held to the header (R7)   {:>9.2} us per block  {:>7.3} us per transaction", micros(t.arrival, t.blocks), micros(t.arrival, t.transactions));
-        println!("block to its row (deflate)     {:>9.2} us per block  {:>7.3} us per transaction", micros(t.store, t.blocks), micros(t.store, t.transactions));
+        println!(
+            "Merkle root as it was          {:>9.2} us per block  {:>7.3} us per transaction",
+            micros(t.merkle, t.blocks),
+            micros(t.merkle, t.transactions)
+        );
+        println!(
+            "the two hashes, fed            {:>9.2} us per block  {:>7.3} us per transaction",
+            micros(t.hashes, t.blocks),
+            micros(t.hashes, t.transactions)
+        );
+        println!(
+            "trxHash of the two, at the end {:>9.2} us per block",
+            micros(t.close, t.blocks)
+        );
+        println!(
+            "body held to the header (R7)   {:>9.2} us per block  {:>7.3} us per transaction",
+            micros(t.arrival, t.blocks),
+            micros(t.arrival, t.transactions)
+        );
+        println!(
+            "block to its row (deflate)     {:>9.2} us per block  {:>7.3} us per transaction",
+            micros(t.store, t.blocks),
+            micros(t.store, t.transactions)
+        );
         for (i, level) in [1, 3].into_iter().enumerate() {
             println!("  every part at deflate {level}      {:>9.2} us per block  {:>12} bytes ({:.1} % of the block)", micros(t.by_level[i].1, t.blocks), t.by_level[i].0, 100.0 * t.by_level[i].0 as f64 / t.full as f64);
         }
-        println!("block to its row as it is      {:>9.2} us per block  {:>12} bytes (the block thread)", micros(t.store_plain, t.blocks), t.plain_row);
-        println!("that row to the deflated row   {:>9.2} us per block  (the worker)", micros(t.recompress, t.blocks));
-        println!("row to its block (inflate)     {:>9.2} us per block  {:>7.3} us per transaction", micros(t.load, t.blocks), micros(t.load, t.transactions));
-        println!("SHA-256 of the packed block    {:>9.2} us per block", micros(t.hash_of_wire, t.blocks));
+        println!(
+            "block to its row as it is      {:>9.2} us per block  {:>12} bytes (the block thread)",
+            micros(t.store_plain, t.blocks),
+            t.plain_row
+        );
+        println!(
+            "that row to the deflated row   {:>9.2} us per block  (the worker)",
+            micros(t.recompress, t.blocks)
+        );
+        println!(
+            "row to its block (inflate)     {:>9.2} us per block  {:>7.3} us per transaction",
+            micros(t.load, t.blocks),
+            micros(t.load, t.transactions)
+        );
+        println!(
+            "SHA-256 of the packed block    {:>9.2} us per block",
+            micros(t.hash_of_wire, t.blocks)
+        );
     }
     println!("most transactions in a block: {largest}");
-    println!("subjective data items per transaction (first of block / later; items; transactions):");
+    println!(
+        "subjective data items per transaction (first of block / later; items; transactions):"
+    );
     for ((later, items), count) in subjective_sizes {
-        println!("  {} {items} items: {count}", if later == 0 { "first" } else { "later" });
+        println!(
+            "  {} {items} items: {count}",
+            if later == 0 { "first" } else { "later" }
+        );
     }
 }
 

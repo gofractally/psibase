@@ -509,10 +509,9 @@ fn process_table_impls(
             // worked out from the row (a hash of a field, a field or a
             // default), not a tuple of its fields. The schema says nothing
             // of what it is made of.
-            let computed = method
-                .attrs
-                .iter()
-                .any(|attr| attr.style == AttrStyle::Outer && attr.meta.path().is_ident("computed_key"));
+            let computed = method.attrs.iter().any(|attr| {
+                attr.style == AttrStyle::Outer && attr.meta.path().is_ident("computed_key")
+            });
             let key_schema = |body: &Block| {
                 if computed {
                     KeySchemaData::opaque()

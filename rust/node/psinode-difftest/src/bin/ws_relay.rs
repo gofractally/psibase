@@ -321,8 +321,9 @@ fn relay(
     if let Some(value) = authorization {
         request = request.with_header("Authorization", value);
     }
-    let (mut up, _) = tungstenite::client::client_with_config(request, upstream, Some(ws::config()))
-        .map_err(|e| anyhow!("handshake with {}: {}", target.display(), e))?;
+    let (mut up, _) =
+        tungstenite::client::client_with_config(request, upstream, Some(ws::config()))
+            .map_err(|e| anyhow!("handshake with {}: {}", target.display(), e))?;
 
     let poll = Duration::from_millis(2);
     let mut result = Ok(());
@@ -347,7 +348,10 @@ fn relay(
                 };
                 match message {
                     tungstenite::Message::Binary(data) => {
-                        recorder.lock().unwrap().write(Kind::Binary, link, dir, &data)?;
+                        recorder
+                            .lock()
+                            .unwrap()
+                            .write(Kind::Binary, link, dir, &data)?;
                         let verdict = match dir {
                             Dir::ToClient => corrupt(&data, &corruptions),
                             Dir::ToServer => Verdict::Pass,
@@ -372,10 +376,10 @@ fn relay(
                         to.send(tungstenite::Message::Text(text))?;
                     }
                     tungstenite::Message::Close(frame) => {
-                        recorder
-                            .lock()
-                            .unwrap()
-                            .note(link, &format!("close frame from {:?} side: {:?}", dir, frame))?;
+                        recorder.lock().unwrap().note(
+                            link,
+                            &format!("close frame from {:?} side: {:?}", dir, frame),
+                        )?;
                         result = Ok(());
                         break 'pump;
                     }
@@ -406,8 +410,21 @@ fn main() -> Result<()> {
             "--seconds" => seconds = value().parse().unwrap_or_else(|_| usage()),
             "--corrupt" => {
                 let spec = value();
-                let Some((kind, block)) = spec.split_once('@') else { usage() };
-                if !["signature", "header", "producer", "transaction", "startblock", "aux", "part", "snapsig"].contains(&kind) {
+                let Some((kind, block)) = spec.split_once('@') else {
+                    usage()
+                };
+                if ![
+                    "signature",
+                    "header",
+                    "producer",
+                    "transaction",
+                    "startblock",
+                    "aux",
+                    "part",
+                    "snapsig",
+                ]
+                .contains(&kind)
+                {
                     usage();
                 }
                 corruptions.push(Corruption {
@@ -445,7 +462,14 @@ fn main() -> Result<()> {
                 let recorder = recorder.clone();
                 let corruptions = corruptions.clone();
                 workers.push(std::thread::spawn(move || {
-                    if let Err(e) = relay(stream, target, link, recorder.clone(), deadline, corruptions) {
+                    if let Err(e) = relay(
+                        stream,
+                        target,
+                        link,
+                        recorder.clone(),
+                        deadline,
+                        corruptions,
+                    ) {
                         let _ = recorder
                             .lock()
                             .unwrap()
