@@ -38,7 +38,7 @@ Admin     { room, account, rights: u32, title: String ≤32, by: AccountNumber, 
 Member    { room, account, at: u32 }                 key (room, account); second key (account, room). PUBLIC rooms only
 Ban       { room, account, by, reason: String ≤160, until: Option<u32>, at: u32 }                key (room, account)
 Mute      { room, account, by, until: u32, at: u32 }                                             key (room, account)
-Link      { room, id: Vec<u8> (33: a compressed P-256 public key), by, label: String ≤32,
+Link      { room, id: Vec<u8> (33: a compressed secp256k1 public key), by, label: String ≤32,
             expires: Option<u32>, limit: Option<u32>, used: u32, revoked: bool, at: u32 }        key (room, id)
 Request   { room, account, link: Vec<u8> (the link used, or empty), at: u32 }  key (room, account); second (account, room)
 LogEntry  { room, seq: u64, at: u32, actor: AccountNumber, kind: u8, subject: Option<AccountNumber>,
@@ -110,9 +110,12 @@ All abort with a sentence that says what was missing. `[right]` = the sender mus
 | `closeRoom(name)` | owner | marks closed; rows go by `sweepRoom` |
 | `sweepRoom(name, n)` | anyone | removes up to `n` rows that are over: expired bans and mutes, expired and used-up links older than a day, rows of a closed room. Whoever sweeps gets the storage credit |
 
-Signature check for `joinByLink`: P-256 ECDSA in the service's wasm (the `p256` crate chat-core already uses). Its
-cost in resource units is to be MEASURED before this is called done; if it is too dear the fallback to propose is
-the chain's own signature-verifying service. No secret is ever sent in a transaction, so a watcher of the
+Signature check for `joinByLink`: ECDSA over **secp256k1**, the curve of the account key roots (KEYS-DESIGN.md).
+An earlier draft said P-256, for no better reason than that Chat's stand-in message keys (suite 1) are P-256, which
+they are only because browsers' WebCrypto has P-256 and no k1. That reason does not reach a link key: it is made
+and used inside the client plugin (Rust in wasm, never WebCrypto) and checked by the service, so it uses the
+network's curve, and the chain's own signature-verifying service can check it. The cost of the check in resource
+units is to be MEASURED before this is called done. No secret is ever sent in a transaction, so a watcher of the
 transaction pool cannot take a link for itself: the signature names the joiner.
 
 ### The admin log
@@ -237,7 +240,7 @@ name exists. Going back is not offered.
    a link join and a join request ARE visible as transactions (account X used a link of room R) even though the
    standing list is not kept. Hiding that too means taking links off chain, which loses the chain-enforced limit.
 4. Private-room cap (256 proposed) and rotation cost.
-5. P-256 verification inside the service for link joins: to be measured.
+5. The cost of the k1 signature check for link joins: to be measured.
 6. Per-member exceptions to the defaults (beyond mute): not designed.
 7. Log length (1024) and what the screens say about unverifiable older history.
 8. Whether a public room's lines should also be readable by non-members (today: only members relay to members).
@@ -282,8 +285,11 @@ So a line that asks for longer than the chat allows is not refused, it simply li
 depends on a race between a timer change and a line in flight. A change of the chat's timer binds lines sent
 after it and never revives or shortens what was already sent.
 
-**The clock runs from SEND time** (working default; the owner has not ruled against "from when read"). That is
-what lets every holder act at the same moment without talking to each other:
+**Two clocks (owner's ruling).**
+
+*From SEND: the sender side's.* The life above (the chat's timer as the default, the sender may shorten) travels
+with the message and runs from `at_ms`. That is what lets every holder act at the same moment without talking to
+each other:
 - a client refuses a line at or past its end on arrival, and deletes the row (text, media, thumbnails, the search
   entry) when the end comes, whether or not it was read; a short line "a message ended" is NOT left behind;
 - a relaying device or node refuses to pass, serve as history, or keep it;
@@ -292,6 +298,21 @@ what lets every holder act at the same moment without talking to each other:
   storage;
 - a provider holding history (section 14) holds a line no longer than its batch, and a batch never outlives the
   longest life in it once the chat has a timer.
+
+*From READ: the receiver's own, and nobody else's business.* Each person may set "remove what I have read after
+…": one default for all chats and an override per chat. It is a setting of the RECEIVER: kept in their sealed app
+settings in Files (`apps/chat/…`, sealed with the app's own key like the rest), never sent to the sender or to
+anyone, in no frame, receipt or handshake, and enforced only on the receiver's own devices. The moment of reading
+is shared among the receiver's own instances (the own-device state of DESIGN.md: a `read at` time per message, the
+EARLIEST one holds), so the clock starts once, at the first read on any of their devices, and every one of their
+devices removes the message at the same time.
+
+On the receiver's devices a message goes at **whichever end comes first**:
+
+    gone_at = the smaller of (end from send, if any) and (first read + the receiver's timer, if set and read)
+
+The sender cannot tell whether a receiver has such a setting. (A read receipt, where the receiver sends them, says
+when it was read and nothing about what happens next.)
 
 A reader who was away longer than the life of a message never sees it. The settings say so, and say this:
 **"This removes the message from devices that follow the rule. It cannot force another device to delete, and it
@@ -347,7 +368,11 @@ Small groups and direct chats have timers (section 13) and no history limit in t
   not open with what it was given;
 - at the limit the batch key is gone: after the advance, a stored sealed line of the dropped day no longer opens
   on that device;
-- a pin survives the limit and ends with its own timer.
+- a pin survives the limit and ends with its own timer;
+- the receiver's timer never appears in any outgoing frame (a test that packs every outgoing type with the setting
+  on and off and compares the bytes, and a walk that records all frames of a session);
+- a read on instance A starts the clock on instance B, and B removes the message at the same time as A;
+- the earlier-of-two rule, both ways round.
 
-Added open decisions: (10) timer from send (default) or from read; (11) pins exempt from the limit but not from
+Added open decisions: (10) closed by the owner: two clocks, section 13; (11) pins exempt from the limit but not from
 their timer; (12) whether small groups and direct chats should have history limits too; (13) batch length (a day).
