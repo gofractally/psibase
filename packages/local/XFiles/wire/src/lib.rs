@@ -935,6 +935,16 @@ pub struct Ice {
 pub const SWARM_PASS_TAG: &[u8] = b"psibase/x-files/swarm-pass/v1";
 /// How long a pass is good for. It is used once, at once.
 pub const SWARM_PASS_MS: u64 = 30_000;
+/// HOW FAR THE TRACKER'S CLOCK AND THE HOST'S MAY DIFFER (each way) and a
+/// pass still admit. Its own number, not the session check's: a pass is
+/// good at the tracker from `SWARM_PASS_SKEW_MS` before the host made it
+/// until `SWARM_PASS_SKEW_MS` after the host's end for it, and the tracker
+/// remembers a used id as long ([`swarm_pass_forget_ms`]).
+pub const SWARM_PASS_SKEW_MS: u64 = 30_000;
+/// The most passes a host gives an account in an app in a minute (a
+/// socket needs one; a page holds a few sockets and opens them again
+/// when they drop).
+pub const SWARM_PASSES_PER_MINUTE: u32 = 12;
 /// The most characters a pass has as text (hex of its pssz).
 pub const SWARM_PASS_TEXT: usize = 1024;
 
@@ -950,6 +960,9 @@ pub struct SwarmPassAsk {
 /// says nothing else and opens nothing at the host.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct SwarmPass {
+    /// THE NETWORK THE PASS IS FOR: its chain id (32 bytes), as a session
+    /// challenge has it. A tracker of another network takes no such pass.
+    pub chain: Vec<u8>,
     /// The host that signed: its account, whose key the Hosts registry has.
     pub host: String,
     /// 16 random bytes: a pass is taken once.
@@ -980,13 +993,39 @@ pub fn swarm_pass_text(signed: &SignedSwarmPass) -> String {
     hex(&psio::to_pssz(signed))
 }
 
-/// THE PASS `text` HOLDS, IF IT ADMITS NOW: well made, not ended, not
-/// good for longer than a pass may be, and signed by the key
-/// `host_key(host)` answers (the Hosts registry's key of that account).
-/// Whether its id was used before is the tracker's to know.
+/// THE COUNT OF PASSES GIVEN IN THE MINUTE, one more asked at `now_ms`:
+/// `given` is the minute's start and how many it has (None: none was
+/// ever given). Answers what to keep and whether this one is given: a
+/// minute that ended starts again at `now_ms`; a full minute gives none
+/// and counts none.
+pub fn swarm_pass_count(given: Option<(u64, u32)>, now_ms: u64) -> ((u64, u32), bool) {
+    let (from_ms, count) = match given {
+        Some((from_ms, count)) if now_ms.saturating_sub(from_ms) < 60_000 => (from_ms, count),
+        _ => (now_ms, 0),
+    };
+    if count >= SWARM_PASSES_PER_MINUTE {
+        ((from_ms, count), false)
+    } else {
+        ((from_ms, count + 1), true)
+    }
+}
+
+/// When a tracker may forget the id of a pass it took: no clock within
+/// the tolerance admits the pass from then on.
+pub fn swarm_pass_forget_ms(pass: &SwarmPass) -> u64 {
+    pass.expires_ms.saturating_add(SWARM_PASS_SKEW_MS)
+}
+
+/// THE PASS `text` HOLDS, IF IT ADMITS NOW AT THE TRACKER OF THE NETWORK
+/// `chain_id`: well made, for this network, not ended and not good for
+/// longer than a pass may be (each by the tracker's clock, give or take
+/// [`SWARM_PASS_SKEW_MS`]), and signed by the key `host_key(host)`
+/// answers (the Hosts registry's key of that account). Whether its id
+/// was used before is the tracker's to know.
 pub fn swarm_pass_open(
     text: &str,
     now_ms: u64,
+    chain_id: &[u8; 32],
     host_key: impl FnOnce(&str) -> Option<Vec<u8>>,
 ) -> Result<SwarmPass, &'static str> {
     if text.is_empty() || text.len() > SWARM_PASS_TEXT {
@@ -1007,10 +1046,13 @@ pub fn swarm_pass_open(
     {
         return Err("not a pass");
     }
-    if pass.expires_ms <= now_ms {
+    if pass.chain != chain_id {
+        return Err("a pass for another network");
+    }
+    if swarm_pass_forget_ms(pass) <= now_ms {
         return Err("the pass has ended");
     }
-    if pass.expires_ms > now_ms + SWARM_PASS_MS {
+    if pass.expires_ms > now_ms + SWARM_PASS_MS + SWARM_PASS_SKEW_MS {
         return Err("not a pass");
     }
     let key = host_key(&pass.host).ok_or("not a host's pass")?;

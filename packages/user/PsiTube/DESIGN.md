@@ -26,6 +26,14 @@ because it never sent them.
 What is in `proof/` beside this file is a proof on one machine with
 stand-ins (section 9). Everything else is PROPOSED.
 
+NOT PROVEN: THE ROOT BUILD'S REGISTRATION. `CMakeLists.txt` names PsiTube
+(client plugin, terminal view, `PsiTube.psi`) and `XSwarm.psi`, and those
+targets were never configured or run here (the root build's pinned
+sources are not on this machine and nothing is fetched for it). Every
+package was built and tested with cargo and `cargo-psibase` instead. The
+registration is proven when PsiTube is a landing candidate and the
+landing tree builds it.
+
 ## The four rules (RULED 2026-12-13 by the coordinator with the platform's builder)
 
 These bind every section below. Each says where the proof shows it, or
@@ -581,16 +589,54 @@ what the list left open:
   the read door's own rule (the asker's own live pin, or some account's
   pin that lets the asker read today) and the read door's own refusal for
   every other id.
-- The pass is `{ host, id, manifest, account, charged, expires_ms }`
-  (pssz), signed by the host key as a fourth kind of statement with its
-  own tag. `host` was added: the tracker looks the key up in the Hosts
-  registry BY THAT ACCOUNT. `id` is 16 random bytes. In the address the
-  pass is the hex of its pssz.
-- Bounds built: one pass one socket (used ids kept until they end, in
-  the node's own store); 4 sockets an account; 16 KB a message; 10 offers
+- The pass is `{ chain, host, id, manifest, account, charged,
+  expires_ms }` (pssz), signed by the host key as a fourth kind of
+  statement with its own tag. `host` was added: the tracker looks the key
+  up in the Hosts registry BY THAT ACCOUNT. `id` is 16 random bytes. In
+  the address the pass is the hex of its pssz.
+- THE NETWORK IT IS FOR (the Hosts builder's review, 3): `chain` is the
+  chain id, as the host's session challenge is bound to it. The tracker
+  compares it with its own node's chain id and takes no other; a host
+  that serves two networks under one key cannot have a pass of one used
+  at the other's tracker.
+- THE TWO CLOCKS (review, 1): the host writes `expires_ms` by its clock
+  and the tracker reads it by its own. They may differ by
+  `SWARM_PASS_SKEW_MS` (30 seconds, the pass's own number, not the
+  session check's five minutes) each way: the tracker admits from 30 s
+  before the host made the pass until 30 s after the host's end for it,
+  and REMEMBERS A USED ID AS LONG (`swarm_pass_forget_ms`), so a pass is
+  still one socket inside the tolerance. A leaked address is therefore
+  good for at most 60 seconds, once.
+- COUNTED AND BOUNDED AT THE HOST (review, 2): each pass is a signature
+  by the host key, so each is a request in the asker's usage, as a read
+  door counts one, and a host gives an account in an app at most 12 a
+  minute (`SWARM_PASSES_PER_MINUTE`; then 429 `too-often`, `Retry-After:
+  60`). Both come AFTER the may-read rule: an id the asker may not read
+  has the read door's one answer however often the asker asked, so the
+  door stays no oracle. The door reads the pin and block tables read-only.
+- WHO `charged` IS, AND WHY IT DIFFERS FROM A READ. `charged` is always
+  THE ASKER. A read of a PUBLIC file is charged to its OWNER
+  (`read::reader_pays`). The two differ on purpose: bytes of a public
+  video are what the channel chose to pay for when it made the video
+  public; joining the swarm is the viewer's own choice, made to spend
+  less of the host's bytes, and its cost (one signature, one socket, a
+  few small messages a minute) is the chooser's. Were it the owner's, any
+  signed-in account could run up a channel's count by asking for passes.
+  THE VIEWER'S WHO-PAYS LINE FOLLOWS THE READ, NOT THE PASS: it speaks of
+  the host's bytes ("The channel pays the host for the 16 it sent" on a
+  public video, "You pay ..." otherwise) and does not mention the
+  tracker's work, which is requests, not video.
+- Bounds built: one pass one socket (used ids kept until no clock within
+  the tolerance admits them, in the node's own store); 4 sockets an account; 16 KB a message; 10 offers
   an announce; a burst of 20 messages then 2 a second, a socket; at most
   4 rooms a socket; a socket lives an hour; a frame that is not text
   closes it. Offers of one announce go to at most 64 peers looked at.
+- WSS ONLY, AND NOT ON A LOCKED NODE (the node rules of 2026-12): a node
+  refuses plain HTTP on every TCP port, loopback included, so the
+  tracker's address is `wss://x-swarm.<root>/v1/socket` and never `ws:`;
+  and a node does nothing without its vault key, so on a locked node the
+  tracker is unreachable (as the host's door answers `locked` and gives
+  no pass). The page then plays from the host and says so.
 - NOT BUILT: the charge to the viewer's usage at the node; the cap of
   2,000 peers a swarm; closing a socket that went silent before its hour;
   a new pass when a socket drops (the page's part, step 2).
@@ -604,12 +650,13 @@ what the list left open:
 THE RIGHT TO JOIN IS STILL THE HOST'S DECISION, carried by a pass:
 
 - The plugin asks the host, the normal way out, with the viewer's
-  session: `POST /v1/swarm-pass { owner, app, manifest }`. The host
+  session: `POST /v1/swarm-pass { manifest }`. The host
   answers only where the asker MAY READ THE MANIFEST BLOCK TODAY, by the
   same function as the read door and in the same words when not.
-- The pass is the host key's signature over `{ id, manifest, account,
-  charged, expires_ms }`: the manifest id, THE VIEWER'S ACCOUNT, who is
-  charged for the tracker's work (the viewer), good for 30 seconds.
+- The pass is the host key's signature over `{ chain, host, id,
+  manifest, account, charged, expires_ms }`: the network, the manifest
+  id, THE VIEWER'S ACCOUNT, who is charged for the tracker's work (the
+  viewer), good for 30 seconds by the host's clock.
 - `wss://x-swarm.<root>/v1/socket?pass=…`. The tracker checks the
   signature against the host's key on chain, the expiry, and that it has
   not seen the pass's id (ONE PASS, ONE SOCKET), then upgrades. NO
@@ -889,9 +936,11 @@ HOST (x-files):
 
 - H1. BUILT on this branch, in the host's own crate (4.1, "as built"):
   `POST /v1/swarm-pass { manifest }` with a session -> the host key's
-  signature over `{ host, id, manifest, account, charged, expires_ms }`
-  (pssz), only to an account that may read the manifest. For the host's
-  builder to read: it adds one kind to what the host key signs.
+  signature over `{ chain, host, id, manifest, account, charged,
+  expires_ms }` (pssz), only to an account that may read the manifest.
+  READ BY THE HOSTS BUILDER (sound in shape; three changes asked and
+  made: the clocks' tolerance, counting and a cap a minute, the network
+  in the pass). It lands with PsiTube.
 - H2. Confirm that a raw block read through `/read` with `Range:
   bytes=<n>-` (open end) is answered 206 to the block's end. The library
   resumes a peer's partial download that way.

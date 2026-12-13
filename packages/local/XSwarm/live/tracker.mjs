@@ -20,8 +20,17 @@ const check = (ok, what) => (ok || bad++, console.log(`${ok ? "ok  " : "FAIL"} $
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const hex = (bytes) => Buffer.from(bytes).toString("hex");
 const manifest = (seed) => hex(Buffer.concat([Buffer.from([1, 0x55, 0x12, 0x20]), crypto.createHash("sha256").update(seed).digest()]));
-const pass = ({ video, account = "alice", host = "hosta", key = secret, life = 20000, id = hex(crypto.randomBytes(16)) }) =>
-    execFileSync(tool, ["pass", key, host, manifest(video), account, String(Date.now() + life), id], { encoding: "utf8" }).trim();
+/** The network's id, as any service of the node answers it (`/common/chainid`). */
+const chainId = await new Promise((resolve, reject) =>
+    http
+        .get({ host: "127.0.0.1", port, path: "/common/chainid", headers: { Host: `transact.${root}` } }, (reply) => {
+            let text = "";
+            reply.on("data", (part) => (text += part)).on("end", () => resolve(JSON.parse(text).toLowerCase()));
+        })
+        .on("error", reject),
+);
+const pass = ({ video, account = "alice", host = "hosta", key = secret, life = 20000, id = hex(crypto.randomBytes(16)), chain = chainId }) =>
+    execFileSync(tool, ["pass", key, host, manifest(video), account, String(Date.now() + life), id, chain], { encoding: "utf8" }).trim();
 
 /** A socket to the tracker. Resolves `{ status }` when refused, or an open end with `got` (the messages received). */
 const open = (query) =>
@@ -81,8 +90,17 @@ check((await open("")).status === 403, "no pass: refused (403)");
 check((await open("?pass=00")).status === 403, "what is no pass: refused");
 check((await open(`?pass=${pass({ video: "v1", key: hex(crypto.randomBytes(32)) })}`)).status === 403, "a pass another key signed: refused");
 check((await open(`?pass=${pass({ video: "v1", host: "prod" })}`)).status === 403, "a pass naming an account that is no host with a key: refused");
-check((await open(`?pass=${pass({ video: "v1", life: -1000 })}`)).status === 403, "a pass that has ended: refused");
+check((await open(`?pass=${pass({ video: "v1", chain: hex(crypto.randomBytes(32)) })}`)).status === 403, "a pass the host signed for another network: refused");
+// THE HOST'S CLOCK AND THIS NODE'S MAY DIFFER BY 30 s EACH WAY: a pass whose host is that far behind or ahead admits;
+// past that, either way, it does not.
+check((await open(`?pass=${pass({ video: "v1", life: -40000 })}`)).status === 403, "a pass that ended 40 s ago: refused");
 check((await open(`?pass=${pass({ video: "v1", life: 120000 })}`)).status === 403, "a pass good for longer than a pass may be: refused");
+const behind = pass({ video: "skew", account: "skewa", life: -20000 });
+const late = await open(`?pass=${behind}`);
+check(late.status === 101, "a pass whose host's clock is 20 s behind this node's (ended 20 s ago by ours): admitted");
+check((await open(`?pass=${pass({ video: "skew", account: "skewb", life: 50000 })}`)).status === 101, "a pass whose host's clock is 20 s ahead (good for 50 s by ours): admitted");
+// A used pass is remembered past its own end, for as long as the tolerance still admits it.
+check((await open(`?pass=${behind}`)).status === 403, "that pass a second time, after its own end: refused (remembered for the tolerance too)");
 const once = pass({ video: "v1" });
 const a = await open(`?pass=${once}`);
 check(a.status === 101 && typeof a.say === "function", "the host's pass: admitted (101)");

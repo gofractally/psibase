@@ -1175,7 +1175,9 @@ fn a_swarm_pass_admits_only_as_the_host_signed_it_and_only_for_seconds() {
     let key = host_public(&secret).unwrap().to_vec();
     let other = host_public(&[0x5b; 32]).unwrap().to_vec();
     let now = 1_000_000u64;
+    let chain = [0xc1u8; 32];
     let pass = SwarmPass {
+        chain: chain.to_vec(),
         host: "hosta".into(),
         id: vec![7; 16],
         manifest: cid_bytes(CODEC_RAW, &sha256(b"manifest")),
@@ -1192,20 +1194,39 @@ fn a_swarm_pass_admits_only_as_the_host_signed_it_and_only_for_seconds() {
     let registry = |host: &str| (host == "hosta").then(|| key.clone());
     let text = text_of(&pass, &secret);
     assert!(text.len() <= SWARM_PASS_TEXT);
-    assert_eq!(swarm_pass_open(&text, now, registry), Ok(pass.clone()));
-    assert_eq!(swarm_pass_open(&text, now + SWARM_PASS_MS - 1, registry), Ok(pass.clone()));
+    assert_eq!(swarm_pass_open(&text, now, &chain, registry), Ok(pass.clone()));
+    // THE TWO CLOCKS MAY DIFFER BY THE TOLERANCE, EACH WAY, and the pass admits: a tracker behind the host
+    // sees a pass good for longer than a pass is; one ahead sees it past its end.
+    let (life, skew) = (SWARM_PASS_MS, SWARM_PASS_SKEW_MS);
+    for at in [now - 1, now - skew, now + life, now + life + skew - 1] {
+        assert_eq!(swarm_pass_open(&text, at, &chain, registry), Ok(pass.clone()), "{at}");
+    }
+    // Past the tolerance, either way (signed by the host all the same): ended; good for too long.
+    assert_eq!(swarm_pass_open(&text, now + life + skew, &chain, registry), Err("the pass has ended"));
+    assert_eq!(swarm_pass_open(&text, now - skew - 1, &chain, registry), Err("not a pass"));
+    // IN SECONDS, not in the constants' own terms (a tolerance of the session check's five minutes would
+    // pass every line above): 31 s past its end it is ended; a pass good for 61 s more is none.
+    assert_eq!(swarm_pass_open(&text, pass.expires_ms + 31_000, &chain, registry), Err("the pass has ended"));
+    assert_eq!(swarm_pass_open(&text, pass.expires_ms - 61_000, &chain, registry), Err("not a pass"));
+    // A used id is remembered until no clock within the tolerance admits the pass.
+    assert_eq!(swarm_pass_forget_ms(&pass), now + life + skew);
+    assert!(swarm_pass_open(&text, swarm_pass_forget_ms(&pass) - 1, &chain, registry).is_ok());
+    assert!(swarm_pass_open(&text, swarm_pass_forget_ms(&pass), &chain, registry).is_err());
 
-    // Ended; and one that would be good for longer than a pass may be (signed by the host all the same).
-    assert_eq!(swarm_pass_open(&text, now + SWARM_PASS_MS, registry), Err("the pass has ended"));
-    let long = SwarmPass { expires_ms: now + SWARM_PASS_MS + 1, ..pass.clone() };
-    assert_eq!(swarm_pass_open(&text_of(&long, &secret), now, registry), Err("not a pass"));
+    // THE NETWORK: the same pass at the tracker of another chain admits nobody; nor does one that names
+    // no chain, or half of one.
+    assert_eq!(swarm_pass_open(&text, now, &[0xc2; 32], registry), Err("a pass for another network"));
+    for other in [Vec::new(), chain[..16].to_vec()] {
+        let named = SwarmPass { chain: other, ..pass.clone() };
+        assert_eq!(swarm_pass_open(&text_of(&named, &secret), now, &chain, registry), Err("a pass for another network"));
+    }
 
     // Another key's signature; the registry's key is another; the host is no host.
-    assert_eq!(swarm_pass_open(&text_of(&pass, &[0x5b; 32]), now, registry), Err("not a host's pass"));
-    assert_eq!(swarm_pass_open(&text, now, |_| Some(other.clone())), Err("not a host's pass"));
-    assert_eq!(swarm_pass_open(&text, now, |_| None), Err("not a host's pass"));
+    assert_eq!(swarm_pass_open(&text_of(&pass, &[0x5b; 32]), now, &chain, registry), Err("not a host's pass"));
+    assert_eq!(swarm_pass_open(&text, now, &chain, |_| Some(other.clone())), Err("not a host's pass"));
+    assert_eq!(swarm_pass_open(&text, now, &chain, |_| None), Err("not a host's pass"));
     let elsewhere = SwarmPass { host: "hostb".into(), ..pass.clone() };
-    assert_eq!(swarm_pass_open(&text_of(&elsewhere, &secret), now, registry), Err("not a host's pass"));
+    assert_eq!(swarm_pass_open(&text_of(&elsewhere, &secret), now, &chain, registry), Err("not a host's pass"));
 
     // EVERY member is under the signature: the true signature with any one member changed admits nobody.
     let signature = host_sign(&secret, &swarm_pass_digest(&pass)).unwrap();
@@ -1220,22 +1241,48 @@ fn a_swarm_pass_admits_only_as_the_host_signed_it_and_only_for_seconds() {
         let mut changed = pass.clone();
         change(&mut changed);
         let forged = swarm_pass_text(&SignedSwarmPass { pass: changed, signature: signature.clone() });
-        assert_eq!(swarm_pass_open(&forged, now, registry), Err("not a host's pass"));
+        assert_eq!(swarm_pass_open(&forged, now, &chain, registry), Err("not a host's pass"));
     }
+    // (The network is under it too: this pass with another chain's id written in, at that chain's tracker.)
+    let moved = swarm_pass_text(&SignedSwarmPass { pass: SwarmPass { chain: vec![0xc2; 32], ..pass.clone() }, signature: signature.clone() });
+    assert_eq!(swarm_pass_open(&moved, now, &[0xc2; 32], registry), Err("not a host's pass"));
     // A statement of another kind signed by the same key is no pass (the tag): the digest without the tag.
     let untagged = SignedSwarmPass { pass: pass.clone(), signature: host_sign(&secret, &sha256(&psio::to_pssz(&pass))).unwrap() };
-    assert_eq!(swarm_pass_open(&swarm_pass_text(&untagged), now, registry), Err("not a host's pass"));
+    assert_eq!(swarm_pass_open(&swarm_pass_text(&untagged), now, &chain, registry), Err("not a host's pass"));
 
     // What is not a pass at all, signed or not.
     let file = SwarmPass { manifest: cid_bytes(CODEC_DAG_PB, &sha256(b"manifest")), ..pass.clone() };
     let short = SwarmPass { id: vec![7; 8], ..pass.clone() };
     let nobody = SwarmPass { account: String::new(), ..pass.clone() };
     for bad in [file, short, nobody] {
-        assert_eq!(swarm_pass_open(&text_of(&bad, &secret), now, registry), Err("not a pass"));
+        assert_eq!(swarm_pass_open(&text_of(&bad, &secret), now, &chain, registry), Err("not a pass"));
     }
     for junk in ["", "zz", "00", &text[..text.len() - 2], &format!("{text}00"), &"0".repeat(SWARM_PASS_TEXT + 2)] {
-        assert!(swarm_pass_open(junk, now, registry).is_err(), "{junk:?}");
+        assert!(swarm_pass_open(junk, now, &chain, registry).is_err(), "{junk:?}");
     }
+}
+
+/// THE FAULTS THIS CATCHES: passes without bound in a minute; a minute
+/// that never ends (an account shut out for good after its first twelve);
+/// a refused ask counted, so that asking keeps an account shut out.
+#[test]
+fn swarm_passes_are_bounded_a_minute_and_the_minute_ends() {
+    let start = 5_000_000u64;
+    let mut kept = None;
+    for n in 1..=SWARM_PASSES_PER_MINUTE {
+        let (row, given) = swarm_pass_count(kept, start + n as u64);
+        assert!(given, "{n}");
+        assert_eq!(row, (start + 1, n));
+        kept = Some(row);
+    }
+    // Full: none given, and asking again changes nothing that is kept.
+    for later in [100, 30_000, 60_000] {
+        assert_eq!(swarm_pass_count(kept, start + later), ((start + 1, SWARM_PASSES_PER_MINUTE), false), "{later}");
+    }
+    // The minute ended: the next one begins with this pass.
+    assert_eq!(swarm_pass_count(kept, start + 60_001), ((start + 60_001, 1), true));
+    // (A clock that went back does not open a new minute.)
+    assert_eq!(swarm_pass_count(kept, start - 10), ((start + 1, SWARM_PASSES_PER_MINUTE), false));
 }
 
 /// THE FAULTS THIS CATCHES: a new file taking the level of a folder it

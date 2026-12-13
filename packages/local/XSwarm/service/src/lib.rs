@@ -79,7 +79,8 @@ pub mod tables {
         }
     }
 
-    /// A pass that was used: its id is not taken again while it could still admit.
+    /// A pass that was used: its id is not taken again while it could still admit (its end by the host's
+    /// clock and the tolerance between the two clocks: `wire::swarm_pass_forget_ms`).
     #[table(name = "UsedTable", index = 2, db = "Subjective")]
     #[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Used {
@@ -148,6 +149,13 @@ pub mod service {
         table.get_index_pk().get(&account).map(|row| row.host_key).filter(|key| !key.is_empty())
     }
 
+    /// THE NETWORK THIS NODE IS ON: its chain id. None: the node has no chain yet (nobody is admitted).
+    fn chain_id() -> Option<[u8; 32]> {
+        let db = KvHandle::new(DbId::Native, &[], KvMode::Read);
+        let status: StatusRow = kv_get(&db, &status_key()).ok().flatten()?;
+        AsRef::<[u8]>::as_ref(&status.chainId).try_into().ok()
+    }
+
     fn room_of(video: &Checksum256, info_hash: &str) -> Checksum256 {
         let mut named = AsRef::<[u8]>::as_ref(video).to_vec();
         named.extend_from_slice(info_hash.as_bytes());
@@ -181,7 +189,10 @@ pub mod service {
         const NO: &str = "a pass of the video's host is required";
         let now = now_ms();
         let query = request.query();
-        let Ok(pass) = wire::swarm_pass_open(query.get("pass").map_or("", String::as_str), now, host_key) else {
+        let Some(chain) = chain_id() else {
+            return text(403, NO);
+        };
+        let Ok(pass) = wire::swarm_pass_open(query.get("pass").map_or("", String::as_str), now, &chain, host_key) else {
             return text(403, NO);
         };
         let (Ok(account), Some((_, video))) = (AccountNumber::from_exact(&pass.account), wire::cid_parts(&pass.manifest)) else {
@@ -202,7 +213,7 @@ pub mod service {
                 2
             } else {
                 // ONE PASS, ONE SOCKET: taken now, before anything is opened.
-                used.put(&Used { id: id.clone(), expires_ms: pass.expires_ms }).unwrap();
+                used.put(&Used { id: id.clone(), expires_ms: wire::swarm_pass_forget_ms(&pass) }).unwrap();
                 0
             };
         }

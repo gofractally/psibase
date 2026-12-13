@@ -4253,7 +4253,7 @@ fn a_swarm_pass_is_given_only_for_a_block_the_asker_may_read(
     let registry = |host: &str| (host == "hosta").then(|| key.clone());
     let opened = |reply: &HttpReply| -> wire::SwarmPass {
         let signed: wire::SignedSwarmPass = psio::from_pssz(&reply.body).unwrap();
-        wire::swarm_pass_open(&wire::swarm_pass_text(&signed), now_ms(&chain), registry).unwrap()
+        wire::swarm_pass_open(&wire::swarm_pass_text(&signed), now_ms(&chain), &vault.chain_id, registry).unwrap()
     };
 
     // No session: no pass, whatever the block's level (a guest cannot share).
@@ -4268,6 +4268,8 @@ fn a_swarm_pass_is_given_only_for_a_block_the_asker_may_read(
     assert_eq!(p.manifest, raw(&signed_in));
     let left = p.expires_ms - now_ms(&chain);
     assert!(left > 0 && left <= wire::SWARM_PASS_MS, "{left}");
+    // FOR THIS NETWORK: the chain's own id is in it, so the tracker of another network takes it for nothing.
+    assert_eq!(p.chain, vault.chain_id.to_vec());
     // Each pass is its own (one pass, one socket at the tracker).
     assert_ne!(opened(&pass(&signed_in, &bob)).id, p.id);
     assert_eq!(opened(&pass(&open_one, &bob)).manifest, raw(&open_one));
@@ -4290,6 +4292,31 @@ fn a_swarm_pass_is_given_only_for_a_block_the_asker_may_read(
     assert_eq!(permit(&listed, wire::read::LIST, &[]), 200);
     assert_eq!(pass(&listed, &bob).status, 404);
 
+    // EVERY PASS IS A REQUEST OF THE ASKER'S (the host signs for each), counted as a read door counts one;
+    // what was refused by the rule above is not.
+    let requests = |session: &[u8]| psio::from_pssz::<wire::Stats>(&ask(&chain, AT, "GET", "/stats", vec![], session).body).unwrap().requests;
+    let before = requests(&bob);
+    assert_eq!(pass(&signed_in, &bob).status, 200);
+    assert_eq!(pass(&private, &bob).status, 404);
+    let counted = requests(&bob) - before;
+    let stats_itself = { let a = requests(&bob); requests(&bob) - a };
+    assert_eq!(counted, 1 + stats_itself, "one for the pass, and what asking for the figures counts");
+
+    // NOT WITHOUT END IN A MINUTE, each account in each app by itself; and AFTER the rule of the read door,
+    // so an id the asker may not read has its one answer however often the asker asked.
+    let mut last = 200;
+    for _ in 0..wire::SWARM_PASSES_PER_MINUTE {
+        last = pass(&signed_in, &bob).status;
+    }
+    assert_eq!(last, 429);
+    let often = pass(&open_one, &bob);
+    assert_eq!((often.status, header(&often, "x-files-state").as_deref(), header(&often, "retry-after").as_deref()), (429, Some(wire::state::TOO_OFTEN), Some("60")));
+    for hidden in [&private[..], &unpinned[..], &[9u8; 40][..]] {
+        let reply = pass(hidden, &bob);
+        assert_eq!((reply.status, says(&reply), header(&reply, "x-files-state")), (unseen.status, says(&unseen), header(&unseen, "x-files-state")));
+    }
+    assert_eq!(pass(&signed_in, &alice).status, 200, "each account by itself");
+
     // Not a raw block's id; not a request.
     let file = wire::cid_bytes(wire::CODEC_DAG_PB, &wire::sha256(&signed_in));
     assert_eq!(ask(&chain, AT, "POST", "/swarm-pass", psio::to_pssz(&wire::SwarmPassAsk { manifest: file }), &bob).status, 400);
@@ -4298,7 +4325,7 @@ fn a_swarm_pass_is_given_only_for_a_block_the_asker_may_read(
 
     // A locked vault signs nothing.
     assert_eq!(ask(&chain, "x-files.\0", "POST", "/lock", vec![], &[]).status, 200);
-    let locked = pass(&signed_in, &bob);
+    let locked = pass(&signed_in, &alice);
     assert_eq!((locked.status, header(&locked, "x-files-state").unwrap_or_default().as_str()), (503, wire::state::LOCKED));
     Ok(())
 }

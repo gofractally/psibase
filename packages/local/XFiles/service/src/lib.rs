@@ -588,6 +588,32 @@ pub mod tables {
             (self.account, self.app)
         }
     }
+
+    /// How many swarm passes an account was given in the minute that
+    /// began at `from_ms`, in an app.
+    #[table(name = "SwarmPassTable", index = 18, db = "Subjective")]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct SwarmPassGiven {
+        pub account: AccountNumber,
+        pub app: AccountNumber,
+        pub from_ms: u64,
+        pub count: u32,
+    }
+    impl SwarmPassGiven {
+        #[primary_key]
+        pub fn pk(&self) -> (AccountNumber, AccountNumber) {
+            (self.account, self.app)
+        }
+    }
 }
 
 /// The quota an account has where the node's owner set none: 1 GiB.
@@ -2249,13 +2275,17 @@ pub mod service {
         let Some(config) = config() else {
             return unready(NOT_SET_UP);
         };
-        let pins = PinTable::new();
+        let head = match head(now) {
+            Ok(head) => head,
+            Err(why) => return unready(why),
+        };
+        let pins = PinTable::read();
         let id = Checksum256::from(digest);
         let own = pins
             .get_index_pk()
             .get(&(who.account, who.app, id.clone()))
             .is_some_and(|pin| pin.is_live())
-            && BlockTable::new()
+            && BlockTable::read()
                 .get_index_pk()
                 .get(&id)
                 .is_some_and(|row| row.removing_ms == 0);
@@ -2267,12 +2297,41 @@ pub mod service {
                 "no file of that id here that you may read",
             );
         }
-        // (An account that owes more than its allowance is given no new thing here, as at the relay's door.)
-        let owes = owed(&usage(who, now));
-        if owes.over() {
+        // EVERY CALL FROM HERE IS A REQUEST OF THE ASKER'S, counted as a read door counts one (the host
+        // signs for each pass), AND THEY ARE BOUNDED A MINUTE. Both come after the rule above, so that an
+        // id the asker may not read has the one answer whatever was asked before. An account that owes
+        // more than its allowance is given no new thing here, as at the relay's door.
+        let (mut over, mut owes, mut often) = (false, Owed::default(), false);
+        subjective_tx! {
+            let mut row = touch(who, now);
+            owes = owed(&row);
+            over = owes.over();
+            if !over {
+                row.requests += 1;
+                let table = SwarmPassTable::new();
+                let kept = table.get_index_pk().get(&(who.account, who.app)).map(|given| (given.from_ms, given.count));
+                let ((from_ms, count), given) = wire::swarm_pass_count(kept, now);
+                often = !given;
+                if kept != Some((from_ms, count)) {
+                    table.put(&SwarmPassGiven { account: who.account, app: who.app, from_ms, count }).unwrap();
+                }
+            }
+            UsageTable::new().put(&row).unwrap();
+        }
+        if over {
             return over_allowance(owes);
         }
+        if often {
+            let mut reply = refused(
+                429,
+                wire::state::TOO_OFTEN,
+                "asked for swarm passes too often",
+            )?;
+            reply.headers.push(HttpHeader::new("Retry-After", "60"));
+            return Some(reply);
+        }
         let pass = wire::SwarmPass {
+            chain: head.chain_id.to_vec(),
             host: config.account.to_string(),
             id: random::<16>().to_vec(),
             manifest: ask.manifest,
