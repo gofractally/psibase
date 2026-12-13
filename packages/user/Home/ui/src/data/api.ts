@@ -40,10 +40,13 @@ export type HostRelay = { name: string | null; offered: boolean; failure: "no-al
 export type TestVerdict = { ok: boolean | null; words: string };
 
 // WHAT AN APP MAY SPEND OF THE PERSON'S FUEL. ALL OF THIS IS A PROPOSAL (owner, issue 2531), drawn before it is built.
-// The limits are one of Home's settings, `spend: Record<app, SpendLimit>`. AN APP WITH NO ENTRY IS ASKED ABOUT: its
-// next transaction is shown to the person first (the first-transaction approval is that same state). "Spent" is
-// counted per (account, app) from the fuel each transaction REALLY USED; the estimate only gates. For now it is
-// counted PER DEVICE.
+// The limits are one of Home's settings:
+//     spend: { all: { budget: "5", per: 86400 }, ask_above: "0.1", apps: Record<app, { budget, per }> }
+// AN APP THAT HAS NOT BEEN APPROVED YET IS ASKED ABOUT (its first transaction). After that, an app with no entry
+// has the default (1 PSI each 24 h). A single transaction estimated above `ask_above` asks whatever the budget;
+// all apps together are held to `all`. "Spent" is counted per (account, app) from the fuel each transaction
+// REALLY USED; the estimate only gates, and estimating costs the person nothing. A transaction several apps take
+// part in counts for the app whose page started it. For now it is counted PER DEVICE.
 
 /** PSI as decimal text, in the token's own precision. */
 export type Psi = string;
@@ -62,7 +65,9 @@ export type Spend = {
     app: string;
     /** The listing's name. Shown after the account, never instead of it. */
     name: string;
-    /** null: no entry, the app is always asked about. */
+    /** The person has answered this app's first transaction. false: its next transaction is asked about. */
+    approved: boolean;
+    /** Its entry, or the default where it has none. A budget of "0" is "Always ask". null: not approved yet. */
     limit: SpendLimit | null;
     /** Fuel really used by the app's transactions in the period under way, on this device. */
     spent: Psi;
@@ -81,14 +86,18 @@ export type Estimate = { fuel: Psi | null };
 /**
  * A transaction that waits for the person. Why: "first" (the app has no limit yet), "budget" (its budget for the
  * period is used), "rate" (it reached its transactions a minute), "over-left" (this one's estimate is more than
- * is left of its budget).
+ * is left of its budget), "ask-above" (this one's estimate is above `ask_above`: it asks whatever the budget), "all"
+ * (all apps together reached their limit).
  */
-export type Pending = { id: string; app: string; name: string; tx: Tx; reason: "first" | "budget" | "rate" | "over-left" };
+export type Pending = { id: string; app: string; name: string; tx: Tx; reason: "first" | "budget" | "rate" | "over-left" | "ask-above" | "all" };
+
+/** The two limits that are not one app's: all apps together, and the size of one transaction that always asks. */
+export type SpendAll = { limit: { budget: Psi; per: number }; spent: Psi; periodEnds: number | null; askAbove: Psi };
 
 /** The account's fuel, for the bar's line. */
 export type Fuel = { held: Psi; capacity: Psi; low: boolean };
 
-/** A transaction that went through Home. `large`: it used a twentieth or more of the fuel held, or a tenth or more of its app's budget (the proposed threshold for a notice). */
+/** A transaction that went through Home. `large`: it really used more than `ask_above` (the proposed threshold for a notice: the same figure that makes a transaction ask). */
 export type Sent = { app: string; name: string; fuel: Psi; at: number; large: boolean };
 
 export type Session = {
@@ -131,9 +140,12 @@ export interface Data {
     spend(app: string): Promise<Spend>;
     /** Every app of the person's that has a limit or has sent a transaction. */
     spends(): Promise<Spend[]>;
-    /** Sets an app's limit in Home's settings; null removes the entry: the app is always asked about. */
+    /** Sets an app's entry in Home's settings; null removes it: the app has the default again. */
     setSpend(app: string, limit: SpendLimit | null): Promise<void>;
-    /** What the first-transaction question proposes for an app that has no entry. */
+    /** All apps together, and the size of one transaction that always asks. */
+    spendAll(): Promise<SpendAll>;
+    setSpendAll(limit: { budget: Psi; per: number }, askAbove: Psi): Promise<void>;
+    /** What an app has where it has no entry: 1 PSI each 24 h. PROPOSED BEYOND THE SETTING'S SHAPE that it can be changed (the shape has no place for it). */
     spendDefault(): Promise<SpendLimit>;
     setSpendDefault(limit: SpendLimit): Promise<void>;
     /** Asks the server what a test run of this transaction uses. Nothing is sent or charged. */

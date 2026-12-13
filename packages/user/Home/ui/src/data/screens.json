@@ -88,7 +88,9 @@
             "scenarios": [
                 "budget-reached",
                 "rate-reached",
-                "over-left"
+                "over-left",
+                "ask-above",
+                "all-reached"
             ]
         },
         {
@@ -99,7 +101,8 @@
             "scenarios": [
                 "typical",
                 "none",
-                "budget-reached"
+                "budget-reached",
+                "all-reached"
             ]
         },
         {

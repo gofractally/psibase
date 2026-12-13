@@ -130,3 +130,4 @@ body[data-width="narrow"] .spend-acts .press { flex: 1; min-height: 44px; }
 @keyframes fuel-slide { from { transform: translateX(24px); opacity: 0; } }
 body[data-width="narrow"] .fuel-state { grid-template-columns: minmax(0, 1fr); }
 body[data-width="narrow"] .fuel-words small { font-size: 15px; }
+.said .fuel { margin-top: 6px; }

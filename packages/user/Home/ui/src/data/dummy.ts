@@ -6,7 +6,7 @@
 // person's already) · unknown-app (the store has no such app) · signed-out · slow · error.
 import { act, answer, is, wait } from "../../../../../shared-ui/lib/dummy";
 
-import type { Data, Fuel, HostRelay, Pending, Relays, Sent, Session, Spend, SpendLimit, StoreApp, TestVerdict } from "./api";
+import type { Data, Fuel, HostRelay, Pending, Relays, Sent, Session, Spend, SpendAll, SpendLimit, StoreApp, TestVerdict } from "./api";
 
 let relays: Relays = {
     servers: is("none")
@@ -27,20 +27,28 @@ const TESTS: Record<string, TestVerdict> = {
 
 // FUEL LIMITS. Scenarios, the first transaction: typical · estimate-high (one transaction is a large share of the
 // budget) · estimate-unavailable · low-fuel (the budget is more than the fuel held) · bundled-key. Asking again:
-// budget-reached · rate-reached · over-left. The limits panel: typical · none (every app is asked about) ·
+// budget-reached · rate-reached · over-left · ask-above (one transaction estimated above 0.1 PSI) · all-reached (all
+// apps together used their 5 PSI). The limits panel: typical · none (every app is asked about) ·
 // budget-reached. The fuel line: typical (idle) · one · burst · draining · limit · large.
 const HOUR = 3600000;
-const again = is("budget-reached", "rate-reached", "over-left");
-let proposed: SpendLimit = { budget: "0.50", per: 86400, rate: 10 };
-const limits: Record<string, SpendLimit> = is("none") ? {} : { ...(again || location.hash.startsWith("#settings") ? { chat: { budget: "0.50", per: 86400, rate: 10 } } : {}), mail: { budget: "0.20", per: 86400 }, forum: { budget: "2.00", per: 604800, rate: 30 } };
-const used: Record<string, string> = { chat: is("budget-reached") ? "0.50" : is("over-left") ? "0.45" : "0.31", mail: "0.02", forum: "1.10", psitube: "0.00" };
+const again = is("budget-reached", "rate-reached", "over-left", "ask-above", "all-reached");
+let proposed: SpendLimit = { budget: "1", per: 86400, rate: 10 };
+let all: SpendAll["limit"] = { budget: "5", per: 86400 };
+let askAbove = "0.1";
+/** The apps whose first transaction the person has answered, and the entries of those that have one. */
+const approved = new Set(is("none") ? [] : ["mail", "forum", "psitube", ...(again || location.hash.startsWith("#settings") ? ["chat"] : [])]);
+const limits: Record<string, SpendLimit> = is("none") ? {} : { mail: { budget: "0.20", per: 86400 }, forum: { budget: "2.00", per: 604800, rate: 30 }, psitube: { budget: "0", per: 86400 } };
+const used: Record<string, string> = { chat: is("budget-reached") ? "1.00" : is("over-left") ? "0.95" : "0.31", mail: "0.02", forum: "1.10", psitube: "0.00" };
 const NAMES: Record<string, string> = { chat: "Chat", mail: "Mail", forum: "Forum", psitube: "PsiTube" };
-const spendOf = (name: string): Spend => ({ app: name, name: NAMES[name] ?? name, limit: limits[name] ?? null, spent: limits[name] ? (used[name] ?? "0.00") : "0.00", periodEnds: limits[name] ? Date.now() + (limits[name].per === 604800 ? 76 : 5) * HOUR : null, lastMinute: name === "chat" && is("rate-reached") ? 10 : 1 });
+const spendOf = (name: string): Spend => {
+    const limit = approved.has(name) ? (limits[name] ?? proposed) : null;
+    return { app: name, name: NAMES[name] ?? name, approved: approved.has(name), limit, spent: limit ? (used[name] ?? "0.00") : "0.00", periodEnds: limit ? Date.now() + (limit.per === 604800 ? 76 : 5) * HOUR : null, lastMinute: name === "chat" && is("rate-reached") ? 10 : 1 };
+};
 let waiting: Pending | null = {
     id: "p1",
     app: "chat",
     name: "Chat",
-    reason: is("budget-reached") ? "budget" : is("rate-reached") ? "rate" : is("over-left") ? "over-left" : "first",
+    reason: is("budget-reached") ? "budget" : is("rate-reached") ? "rate" : is("over-left") ? "over-left" : is("ask-above") ? "ask-above" : is("all-reached") ? "all" : "first",
     tx: { app: "chat", actions: [{ service: "chat", method: "post", words: "Post a message in the room “Friday dinner”." }], ...(is("bundled-key") ? { publishesKey: true } : {}) },
 };
 let held = is("low-fuel") ? 0.31 : is("draining", "limit") ? 3.2 : 8.75;
@@ -92,18 +100,25 @@ export const data: Data = {
     },
     fuel: () => Promise.resolve(fuelNow()),
     spend: (name) => answer(() => spendOf(name), { sure: true }),
-    spends: () => answer(() => [...new Set([...Object.keys(limits), ...(is("none") ? ["chat", "mail"] : ["psitube"])])].map(spendOf), { sure: true }),
+    spends: () => answer(() => ["chat", "mail", "forum", "psitube"].filter((name) => approved.has(name)).map(spendOf), { sure: true }),
     setSpend: async (name, limit) => {
         await wait(150);
+        approved.add(name);
         if (limit) limits[name] = limit;
         else delete limits[name];
+    },
+    spendAll: () => answer(() => ({ limit: { ...all }, spent: is("all-reached") ? "5.00" : is("none") ? "0.00" : "1.43", periodEnds: is("none") ? null : Date.now() + 5 * HOUR, askAbove }), { sure: true }),
+    setSpendAll: async (limit, above) => {
+        await wait(150);
+        all = limit;
+        askAbove = above;
     },
     spendDefault: () => answer(() => ({ ...proposed }), { sure: true }),
     setSpendDefault: async (limit) => {
         await wait(150);
         proposed = limit;
     },
-    estimate: () => answer(() => ({ fuel: is("estimate-unavailable") ? null : is("estimate-high") ? "0.21" : is("over-left") ? "0.12" : is("bundled-key") ? "0.0034" : "0.0021" }), { sure: true }),
+    estimate: () => answer(() => ({ fuel: is("estimate-unavailable") ? null : is("estimate-high") ? "0.21" : is("over-left") ? "0.08" : is("ask-above") ? "0.12" : is("bundled-key") ? "0.0034" : "0.0021" }), { sure: true }),
     pending: () => answer(() => waiting, { sure: true }),
     answer: async (_id, how) => {
         await wait(200);

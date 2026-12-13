@@ -8,9 +8,10 @@
 //   2. `againBar`:    an app reached its limit: a quiet bar, three presses, never a blocking surprise;
 //   3. `limitsPanel`: Settings > Fuel limits, a section of the account's panel;
 //   4. `fuelPage`:    how the bar's fuel line shows transactions, as stills and live.
-// The limits are one of Home's settings: `spend: Record<app, { budget, per }>`; an app with no entry is ASKED
-// ABOUT (its next transaction is a first one). Everything shown comes through src/data.
-import { type Fuel, type Pending, type Spend, type SpendLimit, data } from "@/data";
+// The limits are one of Home's settings: `spend: { all, ask_above, apps }`. An app that has not been approved yet is
+// ASKED ABOUT (its first transaction); after that it has its entry, or the default. Everything shown comes
+// through src/data.
+import { type Fuel, type Pending, type Spend, type SpendAll, type SpendLimit, data } from "@/data";
 
 import { h, put, why } from "./dom";
 
@@ -47,7 +48,7 @@ const sheet = (...kids: (Node | string | false)[]) => h("div", { class: "dock-sh
 // ---------------------------------------------------------------------------------------------------------------
 // 1. THE FIRST TRANSACTION OF AN APP.
 export const firstSheet = async (stage: HTMLElement, asked: Pending, pulse: () => void) => {
-    const [estimate, proposed, fuel] = await Promise.all([data.estimate(asked.tx), data.spendDefault(), data.fuel()]);
+    const [estimate, proposed, fuel, every] = await Promise.all([data.estimate(asked.tx), data.spendDefault(), data.fuel(), data.spendAll()]);
     const who = appName(asked);
     const said = h("div", { class: "limit-said", "aria-live": "polite" });
     const fault = h("p", { class: "bad", role: "alert" });
@@ -58,7 +59,8 @@ export const firstSheet = async (stage: HTMLElement, asked: Pending, pulse: () =
             said,
             !(budget > 0) && h("p", { class: "bad" }, "Type a budget above zero, or press Not now."),
             one !== null && budget > 0 && one > budget && h("p", { class: "bad" }, `This one transaction is estimated at more than that budget, so it would not be sent.`),
-            one !== null && budget > 0 && one <= budget && one >= 0.25 * budget && h("p", { class: "bad" }, `This one transaction is about ${pct(one, budget)}% of that budget: about ${Math.max(1, Math.floor(budget / one))} like it each ${periodName(limit.per)}.`),
+            one !== null && budget > 0 && one <= budget && one >= 0.1 * budget && h("p", { class: "bad" }, `This one transaction is about ${pct(one, budget)}% of that budget: about ${Math.max(1, Math.floor(budget / one))} like it each ${periodName(limit.per)}.`),
+            one !== null && one > Number(every.askAbove) && h("p", { class: "bad" }, `It is estimated above ${every.askAbove} PSI. One that large always asks first, whatever the budget.`),
             budget > Number(fuel.held) && h("p", { class: "bad" }, `You hold ${fuel.held} PSI of fuel, less than this budget. An app can never use more than you hold; when fuel runs out everything waits until you buy more.`),
         );
     };
@@ -98,7 +100,7 @@ export const firstSheet = async (stage: HTMLElement, asked: Pending, pulse: () =
         ),
         h("h3", {}, `What ${who} may use without asking again`),
         fields.node,
-        h("p", { class: "dimmed" }, "A proposal: change it here, or later in Settings › Fuel limits. Past it, the app waits and you are asked. Counted on this device, from the fuel each transaction really used."),
+        h("p", { class: "dimmed" }, `A proposal: change it here, or later in Settings › Fuel limits. Past it, the app waits and you are asked. All your apps together are held to ${every.limit.budget} PSI each ${periodName(every.limit.per)}. Counted on this device, from the fuel each transaction really used.`),
         said,
         fault,
         h(
@@ -115,7 +117,7 @@ export const firstSheet = async (stage: HTMLElement, asked: Pending, pulse: () =
 // ---------------------------------------------------------------------------------------------------------------
 // 2. AN APP REACHED ITS LIMIT: a quiet bar under the dock's bar. The app's transaction waits; nothing is hidden.
 export const againBar = async (stage: HTMLElement, asked: Pending, go: Go, pulse: () => void) => {
-    const [spend, estimate] = await Promise.all([data.spend(asked.app), data.estimate(asked.tx)]);
+    const [spend, estimate, every] = await Promise.all([data.spend(asked.app), data.estimate(asked.tx), data.spendAll()]);
     const limit = spend.limit;
     if (!limit) return;
     const who = appName(asked);
@@ -123,7 +125,11 @@ export const againBar = async (stage: HTMLElement, asked: Pending, go: Go, pulse
     const left = Math.max(0, Number(limit.budget) - Number(spend.spent));
     const ends = spend.periodEnds ? ` The ${period} ends in ${until(spend.periodEnds)}.` : "";
     const words =
-        asked.reason === "rate"
+        asked.reason === "all"
+            ? [`Your apps together have used ${every.spent} of ${every.limit.budget} PSI this ${periodName(every.limit.per)}.`, ` ${who}'s next transaction waits.${every.periodEnds ? ` The ${periodName(every.limit.per)} ends in ${until(every.periodEnds)}.` : ""}`]
+            : asked.reason === "ask-above"
+              ? [`${who} wants to send a transaction estimated at ${estimate.fuel ?? "an unknown amount of"} PSI.`, ` One above ${every.askAbove} PSI always asks first. It has used ${spend.spent} of ${limit.budget} PSI this ${period}.`]
+              : asked.reason === "rate"
             ? [`${who} sent ${spend.lastMinute} transactions in the last minute, its limit.`, ` Its next one waits. It has used ${spend.spent} of ${limit.budget} PSI this ${period}.`]
             : asked.reason === "over-left"
               ? [`${who} wants to send a transaction estimated at ${estimate.fuel ?? "an unknown amount of"} PSI.`, ` Only ${psi(left)} PSI is left of its ${limit.budget} PSI this ${period}, so it waits.${ends}`]
@@ -138,7 +144,7 @@ export const againBar = async (stage: HTMLElement, asked: Pending, go: Go, pulse
             { class: "spend-acts" },
             h("button", { class: "press quiet", type: "button", onclick: () => answer("refuse", `Refused. ${who} was told that this transaction was not sent.`) }, "Refuse"),
             h("button", { class: "press quiet", type: "button", onclick: () => answer("once", `Sent, this once. ${who}'s limit is as it was.`) }, "Allow once"),
-            h("button", { class: "press", type: "button", onclick: () => go(`settings/limits?app=${asked.app}`) }, "Raise the limit"),
+            h("button", { class: "press", type: "button", onclick: () => go(asked.reason === "all" || asked.reason === "ask-above" ? "settings/limits" : `settings/limits?app=${asked.app}`) }, "Raise the limit"),
         ),
     );
     stage.prepend(bar);
@@ -151,8 +157,9 @@ export const limitsPanel = async (panel: HTMLElement, opened: string | null, go:
     put(panel, head, h("p", { class: "said" }, "…"));
     let spends: Spend[];
     let proposed: SpendLimit;
+    let every: SpendAll;
     try {
-        [spends, proposed] = await Promise.all([data.spends(), data.spendDefault()]);
+        [spends, proposed, every] = await Promise.all([data.spends(), data.spendDefault(), data.spendAll()]);
     } catch (error) {
         return put(panel, head, h("p", { class: "said", role: "alert" }, why(error)));
     }
@@ -163,7 +170,8 @@ export const limitsPanel = async (panel: HTMLElement, opened: string | null, go:
     };
     const draw = () => {
         const row = (spend: Spend) => {
-            const limit = spend.limit;
+            const asks = !!spend.limit && !(Number(spend.limit.budget) > 0);
+            const limit = asks ? null : spend.limit;
             const reached = !!limit && Number(spend.spent) >= Number(limit.budget);
             const line = limit ? `${spend.spent} of ${limit.budget} PSI this ${periodName(limit.per)}${spend.periodEnds ? ` · ends in ${until(spend.periodEnds)}` : ""}${limit.rate ? ` · ${limit.rate} a minute` : ""}` : "Always ask: every transaction is shown to you first";
             const top = h(
@@ -183,24 +191,35 @@ export const limitsPanel = async (panel: HTMLElement, opened: string | null, go:
                 h(
                     "div",
                     { class: "relay-acts" },
-                    h("button", { class: "link", type: "button", onclick: () => save(proposed) }, "Reset to default"),
-                    h("button", { class: "link", type: "button", disabled: !limit, onclick: () => save(null) }, "Always ask"),
+                    h("button", { class: "link", type: "button", onclick: () => save(null) }, "Reset to default"),
+                    h("button", { class: "link", type: "button", disabled: asks, onclick: () => save({ budget: "0", per: (limit ?? proposed).per }) }, "Always ask"),
                     h("button", { class: "link strong", type: "button", onclick: () => save(fields.read()) }, "Save"),
                 ),
             );
         };
         const fresh = limitFields("default", proposed, () => undefined);
+        const allBudget = h("input", { id: "all-budget", type: "text", inputmode: "decimal", value: every.limit.budget, "aria-label": "Budget for all apps together, in PSI", autocomplete: "off" });
+        const allPer = h("select", { id: "all-per", "aria-label": "Period" }, ...PERIODS.map(([seconds, name]) => h("option", { value: String(seconds), selected: seconds === every.limit.per }, `each ${name}`)));
+        const above = h("input", { id: "ask-above", type: "text", inputmode: "decimal", value: every.askAbove, "aria-label": "Ask about one transaction above, in PSI", autocomplete: "off" });
+        const allReached = Number(every.spent) >= Number(every.limit.budget);
         put(
             panel,
             head,
             h("p", { class: "said" }, "What each app may use of your fuel without asking. Past its limit an app waits and you are asked: no app can use more than you set here."),
-            ...(spends.length ? spends.map(row) : [h("p", { class: "said" }, "None of your apps has sent a transaction yet.")]),
+            h("div", { class: "head" }, h("span", {}, "All apps together")),
+            h("p", { class: `said${allReached ? " relay-bad" : ""}` }, `${allReached ? "Limit reached. " : ""}${every.spent} of ${every.limit.budget} PSI this ${periodName(every.limit.per)}${every.periodEnds ? ` · ends in ${until(every.periodEnds)}` : ""}`, h("span", { class: `fuel${allReached ? " low" : ""}` }, h("i", { style: `width:${Math.min(100, pct(Number(every.spent), Number(every.limit.budget)))}%` }))),
+            h("div", { class: "limit-fields" }, h("label", {}, h("span", {}, "Budget"), h("span", { class: "with-unit" }, allBudget, h("i", {}, "PSI")), allPer), h("label", {}, h("span", {}, "Ask above"), h("span", { class: "with-unit" }, above, h("i", {}, "PSI in one transaction")))),
+            h("p", { class: "said" }, "One transaction estimated above that always asks first, whatever its app's budget."),
+            h("div", { class: "relay-acts" }, h("button", { class: "link strong", type: "button", onclick: () => void data.setSpendAll({ budget: allBudget.value.trim() || "0", per: Number(allPer.value) }, above.value.trim() || "0").then(async () => ((every = await data.spendAll()), draw())) }, "Save")),
+            h("div", { class: "rule" }),
+            h("div", { class: "head" }, h("span", {}, "Each app")),
+            ...(spends.length ? spends.map(row) : [h("p", { class: "said" }, "None of your apps has sent a transaction yet. Each asks before its first.")]),
             h("div", { class: "rule" }),
             h("div", { class: "head" }, h("span", {}, "For a new app")),
-            h("p", { class: "said" }, "A new app always asks before its first transaction. The question then proposes this:"),
+            h("p", { class: "said" }, "A new app always asks before its first transaction. The question then proposes this, and an app you never set a limit for has it:"),
             fresh.node,
             h("div", { class: "relay-acts" }, h("button", { class: "link strong", type: "button", onclick: () => void data.setSpendDefault(fresh.read()).then(async () => ((proposed = await data.spendDefault()), draw())) }, "Save")),
-            h("p", { class: "said" }, "Counted on this device, from the fuel each transaction really used. Kept in your files with your other settings."),
+            h("p", { class: "said" }, "Counted on this device, from the fuel each transaction really used. A transaction several apps take part in counts for the app whose page started it. The limits are kept in your files with your other settings."),
         );
     };
     draw();
@@ -253,8 +272,8 @@ export const fuelPage = async (stage: HTMLElement, scenario: string) => {
         h(
             "div",
             { class: `fuel-state${scenario === "large" ? " now" : ""}` },
-            h("div", { class: "fuel-words" }, h("b", {}, "One large transaction"), h("small", {}, "The only time anything slides out: one transaction that used a twentieth or more of the fuel held, or a tenth or more of its app's budget. A short notice under the bar, gone in six seconds; it names the app and what was used.")),
-            h("div", { class: "fuel-frames" }, h("span", { class: "fuel-notice still" }, h("b", {}, '@psitube ("PsiTube") used 0.42 PSI of fuel'), h("small", {}, "in one transaction · 0.42 of its 2.00 PSI this week"))),
+            h("div", { class: "fuel-words" }, h("b", {}, "One large transaction"), h("small", {}, "The only time anything slides out: one transaction that really used more than the amount that always asks (0.1 PSI). You were asked about it, or its estimate was too low. A short notice under the bar, gone in six seconds; it names the app and what was used.")),
+            h("div", { class: "fuel-frames" }, h("span", { class: "fuel-notice still" }, h("b", {}, '@psitube ("PsiTube") used 0.42 PSI of fuel'), h("small", {}, "in one transaction · you allowed it once"))),
         ),
     );
     stopFuel();
