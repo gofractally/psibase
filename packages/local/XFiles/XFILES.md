@@ -609,6 +609,26 @@ in `Ipfs/ui/mockups/host-files.html` and nothing answers them yet).
   believes it (clients verify against the chain). Publishing first has the
   same gap on the other side. There is no time at which both keys verify:
   one key per host (`host-keys` is not built).
+- THE ROOTS STORED BEFORE THE ROTATION ARE SIGNED AGAIN. A client takes a
+  root it reads back only with the host's signature by the one key on
+  chain, and signs no new root without the last one, so a stored root left
+  as it was signed would be lost to its account for good. Where a root is
+  handed out (`GET /root`, `/stats`) and its signature is not by the key
+  that signs now, the host signs the same statement again (the root, the
+  account's signature, the host's time and bytes OF THEN, nothing changed)
+  with the key that signs now, stores that in place of the old one (only
+  over the very one it read) and answers it. One signature per stored root
+  per rotation, at the first reading; none while the key is the one that
+  signed it. With the vault locked the stored one is answered as it is.
+  The host says nothing new by it: it took that root then and holds it.
+  Tested with the played vault rotating (the wire's
+  `a_stored_root_is_signed_again_by_the_key_that_signs_now`: left as
+  signed, signed again for every reading, the time or the bytes changed,
+  and a signature with the vault locked all fail there); the chain test
+  reads a root with the vault locked and unlocked and the key unchanged.
+  THE TESTER'S VAULT CANNOT ROTATE, so the service's own storing of the
+  re-signed root is not run by a test: it goes to the production-mode walk
+  with the rotation itself.
 
 **What a locked vault, or none, means at each door.** Never a crash and
 never a key of the service's own: the vault's reply says why (`"the node's

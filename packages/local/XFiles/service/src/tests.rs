@@ -1720,6 +1720,27 @@ fn blocks_and_roots(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
     );
     assert_eq!(stored.root, last);
     assert_eq!(sequence, 10);
+    // THE STORED ROOT IS ANSWERED WHATEVER THE VAULT'S STATE: with the vault locked the host cannot look whether
+    // its signature is by the key that signs now, and answers what it holds; and while the key is the one that
+    // signed it, nothing of it is written again. (What a rotation does to it: the wire's tests, with a vault
+    // that rotates.)
+    chain.lock_vault();
+    let locked = ask(&chain, AT, "GET", "/root", vec![], &alice);
+    assert_eq!(
+        (
+            locked.status,
+            psio::from_pssz::<wire::RootAck>(&locked.body).ok()
+        ),
+        (200, Some(stored.clone())),
+        "{}",
+        says(&locked)
+    );
+    chain.unlock_vault();
+    assert_eq!(
+        psio::from_pssz::<wire::RootAck>(&ask(&chain, AT, "GET", "/root", vec![], &alice).body)
+            .ok(),
+        Some(stored.clone())
+    );
 
     // What the account keeps and uses, and the host's prices from its row on chain.
     let stats: wire::Stats =

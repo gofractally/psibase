@@ -1579,6 +1579,110 @@ fn what_is_signed_verifies_under_the_key_shown_or_nothing_is_signed() {
     assert!(!host_verify(&shown.key, &digest, &signature));
 }
 
+/// A STORED ROOT OUTLIVES THE KEY THAT SIGNED IT (B2 of the landing review). The host took a root under its
+/// first key; its key is rotated and the new one published; the client, which takes a root only with the
+/// host's signature by the one key on chain, reads the root back.
+///
+/// THE FAULTS THIS CATCHES: the stored ack answered as it was signed (every account's root at the host stops
+/// checking for good after a rotation); an ack signed again with something of it changed (another time, other
+/// bytes, another root: a host that rewrites what it once said); an ack signed again while the key that signs
+/// is still the one that signed it (a write for every read); something signed with a locked vault.
+#[test]
+fn a_stored_root_is_signed_again_by_the_key_that_signs_now() {
+    let (secret, key) = vault(1, "alice", "ipfs");
+    let order = signed_root(
+        root(1, [0u8; 32], &cid_bytes(CODEC_RAW, &[7u8; 32])),
+        &secret,
+    );
+    let mut node = PlayedVault::unlocked();
+    let (old, new) = (PlayedVault::key("host", 0), PlayedVault::key("host", 1));
+    // What the host stored when it took the root: signed by the key of that day.
+    let signer = vault::signer(&mut node, vault::HOST).unwrap();
+    let stored = RootAck {
+        root: order.root.clone(),
+        signature: order.signature.clone(),
+        host_time_ms: NOW + 5,
+        host_bytes: 1234,
+        host_signature: vault::sign(
+            &mut node,
+            vault::HOST,
+            &signer,
+            &ack_digest(&order.root, &order.signature, NOW + 5, 1234),
+        )
+        .unwrap(),
+    };
+    let read = |ack: &RootAck, host_key: &[u8]| {
+        check_stored_root(
+            ack,
+            "hosta",
+            "a.example",
+            "alice",
+            "ipfs",
+            &CHAIN,
+            &key,
+            host_key,
+        )
+    };
+    assert_eq!(read(&stored, &old), Ok(()));
+    // While the key that signed it signs: it stands, and nothing is signed for the reading of it.
+    node.asked.clear();
+    assert_eq!(vault::fresh_ack(&mut node, vault::HOST, &stored), Ok(None));
+    assert!(
+        !node.asked.iter().any(|method| method == "sign"),
+        "{:?}",
+        node.asked
+    );
+    // Prepared and not yet activated: the old key still signs, and it still stands.
+    node.prepared = true;
+    assert_eq!(vault::fresh_ack(&mut node, vault::HOST, &stored), Ok(None));
+
+    // ---- THE ROTATION: activated, and the new key published. As stored, the root no longer checks...
+    (node.epoch, node.prepared) = (1, false);
+    assert!(
+        read(&stored, &new).is_err(),
+        "the stored signature is by the key of before"
+    );
+    // ...and the host signs what it holds again: the same statement, word for word, by the key on chain.
+    let again = vault::fresh_ack(&mut node, vault::HOST, &stored)
+        .unwrap()
+        .expect("signed again after the rotation");
+    assert_eq!(
+        read(&again, &new),
+        Ok(()),
+        "the client takes the root again"
+    );
+    assert_eq!(
+        (
+            &again.root,
+            &again.signature,
+            again.host_time_ms,
+            again.host_bytes
+        ),
+        (
+            &stored.root,
+            &stored.signature,
+            stored.host_time_ms,
+            stored.host_bytes
+        ),
+        "nothing of what the host said then is changed"
+    );
+    assert_ne!(again.host_signature, stored.host_signature);
+    assert!(
+        read(&again, &old).is_err(),
+        "and it is not by the key of before"
+    );
+    // Stored so, it stands from then on.
+    assert_eq!(vault::fresh_ack(&mut node, vault::HOST, &again), Ok(None));
+    // And the client can sign its next root on top of it (the last ack must pass the same check).
+    assert_eq!(check_ack(&again, &order, &new), Ok(()));
+
+    // ---- A LOCKED VAULT signs nothing: the caller answers what it has.
+    node.state = 1;
+    node.asked.clear();
+    assert!(vault::fresh_ack(&mut node, vault::HOST, &stored).is_err());
+    assert!(!node.asked.iter().any(|method| method == "sign"));
+}
+
 /// A HOST IS PUBLISHED when the key on chain is the key that signs. Planted and caught here: a rotation not
 /// published shown as published (the chain's key compared with either of the vault's two, or with the
 /// prepared one).

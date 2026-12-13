@@ -1084,6 +1084,12 @@ pub mod service {
             wire::vault::sign(&mut Node, label, &signer, &statement.digest()).ok()
         }
 
+        /// A stored root's ack signed again where the key that signs now is not the one that signed it
+        /// (`wire::vault::fresh_ack`). None: it stands as it is, or the vault cannot be asked.
+        pub fn fresh_ack(label: &str, ack: &wire::RootAck) -> Option<wire::RootAck> {
+            wire::vault::fresh_ack(&mut Node, label, ack).ok().flatten()
+        }
+
         /// HMAC-SHA256 of `bytes` under a MAC label.
         pub fn mac(label: &str, bytes: &[u8]) -> Option<[u8; 32]> {
             wire::vault::mac(&mut Node, label, bytes).ok()
@@ -1988,11 +1994,33 @@ pub mod service {
             .and_then(|row| psio::from_pssz(&row.ack).ok())
     }
 
+    /// THE ROOT AS A CLIENT IS HANDED IT (`GET /root`, `/stats`): the stored one, SIGNED BY THE KEY THAT SIGNS
+    /// NOW. After a rotation of the host's key the stored signature is by a key that is on chain no more, and
+    /// a client takes no root, and signs no new one, without the host's signature by the key on chain: so the
+    /// host signs what it holds again, once, and keeps that. With the vault locked the stored one is answered
+    /// as it is.
+    fn current_ack(who: &Who) -> Option<wire::RootAck> {
+        let ack = stored_ack(who)?;
+        let Some(again) = vault::fresh_ack(vault::HOST, &ack) else {
+            return Some(ack);
+        };
+        let (was, now_is) = (psio::to_pssz(&ack), psio::to_pssz(&again));
+        subjective_tx! {
+            let table = RootTable::new();
+            // (Only over the very ack that was read: a root update that came between is newer than both.)
+            if let Some(mut row) = table.get_index_pk().get(&(who.account, who.app)).filter(|row| row.ack == was) {
+                row.ack = now_is.clone();
+                table.put(&row).unwrap();
+            }
+        }
+        Some(again)
+    }
+
     fn serve_stats(who: &Who, now: u64) -> Option<HttpReply> {
         let config = config()?;
         let row = usage(who, now);
         let owes = owed_read(who, now);
-        let ack = stored_ack(who);
+        let ack = current_ack(who);
         let mine = my_row(config.account).unwrap_or_default();
         packed(&wire::Stats {
             account: who.account.to_string(),
@@ -2841,14 +2869,11 @@ pub mod service {
 
     fn serve_root(request: &HttpRequest, who: &Who, now: u64) -> Option<HttpReply> {
         if request.method == "GET" {
-            return match RootTable::read()
-                .get_index_pk()
-                .get(&(who.account, who.app))
-            {
-                Some(row) => Some(HttpReply {
+            return match current_ack(who) {
+                Some(ack) => Some(HttpReply {
                     status: 200,
                     contentType: "application/octet-stream".into(),
-                    body: row.ack.into(),
+                    body: psio::to_pssz(&ack).into(),
                     headers: cors(),
                 }),
                 None => text(404, "no root yet"),

@@ -2020,6 +2020,37 @@ pub mod vault {
     pub fn published(on_chain: &[u8], signer: &Signer) -> bool {
         on_chain == signer.key
     }
+
+    /// A STORED ROOT OUTLIVES THE KEY THAT SIGNED IT. The host keeps each
+    /// account's last `RootAck` with its own signature of that day, and a
+    /// client takes a root it reads back only if the host's signature is by
+    /// the ONE key on chain now, and can sign nothing new without it. So
+    /// after a rotation the host signs what it holds again: where `ack` is
+    /// not signed by the key that signs now, the same statement (the root,
+    /// the account's signature, the host's time and bytes of then) signed
+    /// by it; the caller stores and answers that. `Ok(None)`: it is by the
+    /// key that signs now already. `Err`: the vault is locked or moved on
+    /// (the caller answers what it has; nothing is lost).
+    ///
+    /// The host states nothing new by this: it took that root then, and
+    /// says so again with the key it has now. Nothing of the account's
+    /// changes, and its own signature is checked by the client as before.
+    pub fn fresh_ack(
+        vault: &mut dyn Vault,
+        label: &str,
+        ack: &crate::RootAck,
+    ) -> Result<Option<crate::RootAck>, String> {
+        let signer = signer(vault, label)?;
+        let digest = crate::ack_digest(&ack.root, &ack.signature, ack.host_time_ms, ack.host_bytes);
+        if crate::host_verify(&signer.key, &digest, &ack.host_signature) {
+            return Ok(None);
+        }
+        let host_signature = sign(vault, label, &signer, &digest)?;
+        Ok(Some(crate::RootAck {
+            host_signature,
+            ..ack.clone()
+        }))
+    }
 }
 
 // ---- the checks ------------------------------------------------------------
