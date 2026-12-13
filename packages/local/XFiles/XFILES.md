@@ -650,17 +650,20 @@ its own caller in words.
   door showing a key that is not the vault's. A source test holds the
   service to naming no key-making function anywhere and asking the vault
   only inside `service::vault`.
-- ALL ELEVEN CHAIN TESTS RUN IN ONE PROCESS and pass (2026-12-13, psitest-rs
-  with rust-d9's 4baf1c8fcf: each forked test chain has a vault of its
-  own, and the tester's `unlock_vault` / `lock_vault` /
-  `set_vault_secret` are real in a wasm test). Before that fix a later
-  test's new chain could be answered by an earlier chain's open vault, and
-  the tests passed only each in a process of its own.
-- CARRIED FROM rust-d9 ON THIS BRANCH, to be dropped by the landing once
-  they are on head: 07f3f20033 (their 33358775d6, `testerVaultSecret`) and
-  2e5e18ece9 (their 4baf1c8fcf). Nothing else here touches `rust/node` or
-  `rust/psibase/src/tester.rs` (an own fix of the tester, e6723d5163, was
-  reverted by 5f2eb17461 when theirs came).
+- ALL ELEVEN CHAIN TESTS RUN IN ONE PROCESS and pass (2026-12-13, on
+  bytemaster/head aa02b80d71 merged, psitest-rs built from it: each forked
+  test chain has a vault of its own, and the tester's `unlock_vault` /
+  `lock_vault` / `set_vault_secret` are real in a wasm test). Before that
+  fix a later test's new chain could be answered by an earlier chain's open
+  vault, and the tests passed only each in a process of its own.
+- NOTHING OF THE NODE'S IS CARRIED HERE ANY MORE: the copies of rust-d9's
+  two psitest commits that this branch held while head had not got them
+  (07f3f20033, 2e5e18ece9) and an own fix of the tester (e6723d5163) are
+  each reverted by a commit of its own (71ce3e4d51, 3ddd7b3aea,
+  5f2eb17461), and head's own (78cfe8095f, 91ac0ea0ed) came with the
+  merge. What this branch still has in `rust/psibase/src/tester.rs` is
+  `Chain::install_local` alone (a node-local package installed on the
+  simulated node, as `psibase install --local` does on a real one).
 - ON A REAL NODE (psinode-rs of bytemaster/head b61362a3b4, a new chain,
   2026-12-13): the host's key was the one the node's vault made (`GET
   /config`: epoch 0, published after `setKey`), and the live walks and the
@@ -670,9 +673,12 @@ its own caller in words.
   client opening a session was told `locked` in words (503); the node's
   log had no error. Restarted with the secret: the same key, still
   published.
-  Again on the node built with 4baf1c8fcf (same database, same key after
-  the restart): both Rust live walks, the browser walk of the plugin's
-  calls, and the walk of the page's own buttons (below).
+  Again on head aa02b80d71 merged (node, test node and command-line tool
+  built from it; A NEW CHAIN, booted by the same recipe as before: boot
+  `DevDefault` with no key, then `install --local XFiles` after the boot;
+  the two boot changes of that head asked for no change, since x-files was
+  never in the boot set): both Rust live walks, the browser walk of the
+  plugin's calls, and the walk of the page's own buttons (below).
 - NOT WALKED ANYWHERE: a rotation on a real vault (prepare and activate
   need a passkey touch; only the played vault rotates), and a relay
   credential on a real node (a typed secret needs a touch too).
