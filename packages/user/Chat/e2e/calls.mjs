@@ -909,7 +909,7 @@ try {
         return `line "${line[1]}"; ${measured.costG}`;
     });
     skip("a group of more than four is told that calls are limited to 4", "not walked (it needs two more accounts): the plugin's tests refuse a fifth, the page's test reads the words");
-    skip("a connection whose fingerprint is not the signed one is refused", "not walked (one browser cannot be made to connect with a certificate other than its own): the plugin's test `a_swapped_fingerprint_is_refused` and the page's media test");
+    skip("a connection whose fingerprint is not the signed one is refused", "not walked (one browser cannot be made to connect with a certificate other than its own): the plugin's test `a_connection_with_somebody_in_the_middle_is_refused_at_both_ends_and_nothing_is_verified` and the page's media test");
 
     const errors = [A, B, C, B2].flatMap((d) => errorsOf(d).map((e) => `${d.label}: ${e}`)).filter((e) => !/favicon|ERR_ABORTED/.test(e));
     if (errors.length) note(`errors the pages said (${errors.length}): ${[...new Set(errors)].slice(0, 12).join(" | ")}`);
