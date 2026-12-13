@@ -76,7 +76,7 @@ Each type is declared one or the other, and the helper refuses the mismatch both
 a sealed type sent clear, a clear type claiming to be sealed. A reader of the schema can therefore see what
 an observer of the carrier sees.
 
-Chat's types (`core/src/schema.rs`, app `chat`, version 2: the envelopes sealed to and signed under the accounts' key roots; version 1 was the stand-in keys and is not read):
+Chat's types (`core/src/schema.rs`, app `chat`; version 2: the envelopes sealed to and signed under the accounts' key roots; version 1 was the stand-in keys and is not read; versions 3 and 4: §5):
 
 | type | | what protects it |
 |---|---|---|
@@ -110,13 +110,52 @@ Additive. One number for the whole schema, raised when a type is added. A receiv
 reads a type it knows by its own definition and refuses a name it does not know. A type's meaning never
 changes under its name: a changed message is a new name.
 
-Chat's schema is at VERSION 3 (calls). The context a key is derived under and a signature is made under names
-the version AT WHICH THE TYPE WAS DEFINED AS IT IS (`chat_core::keys::since`): `chat/mail/2` stays `chat/mail/2`,
-so what was sealed before version 3 still opens; the three call types are `chat/call-offer/3`,
+Chat's schema is at VERSION 4. The context a key is derived under and a signature is made under names the
+version AT WHICH THE TYPE WAS DEFINED AS THE ENVELOPE HAS IT (`chat_core::keys::since_at(type, version)`).
+
+**Version 3 (calls).** `chat/mail/2` stayed `chat/mail/2`; the three call types became `chat/call-offer/3`,
 `chat/call-answer/3`, `chat/call/3`. ONE EXCEPTION TO "a changed message is a new name", said plainly: version 2
 declared `call`, `call-offer`, `call-answer` and `call-bind` as clear types for calls that were not built. Nothing
 ever sent one. Version 3 defines the first three as sealed types and removes `call-bind`; a version 2 receiver
 refuses them (it expects them clear, on a channel), which is what it should do with a call it cannot take.
+
+**Version 4 (the frame; "Hide message length").** THE SECOND EXCEPTION, by the same mechanism: every sealed
+type (`mail`, `intro`, `call-offer`, `call-answer`, `call`) is defined anew under its name, and its context is
+`chat/<type>/4`. What changed is WHAT THE CONTENT OPENS TO. Before version 4 it was the pssz-packed `Message`
+itself. From version 4 it is always this FRAME around it (`core/src/pad.rs`):
+
+    inside = u32 LE (length of the packed Message) | the packed Message | zeros
+
+- **The zeros are the sender's choice** for what is kept on the chain. HIDDEN: zeros up to the next bucket, a
+  multiple of 256 bytes up to 4 KiB and above that a multiple of 1/16 of the power of two at or below the
+  length (4..8 KiB: 256; 8..16 KiB: 512; ...). SHOWN: no zeros. The setting is "Hide message length", on by
+  default (DESIGN.md, "Hide message length"). Everything that goes device to device is hidden.
+- **One reader, one format, no flag.** A frame is exactly the count and the bytes, or exactly that padded with
+  zeros to ITS bucket. Another length, a larger bucket, padding that is not zeros, a count that lies: refused as
+  malformed (a sender cannot signal in the padding).
+- **The same frame and the same ladder as ChainMail** (`Mail/core/src/pack.rs`: `bucket`, `frame`, `unframe`,
+  and the test with the same numbers in both: 1, 252, 253, 4092, 4093, 5000, 70000 -> 256, 256, 256, 4096, 4096,
+  5120, 73728). ONE DIFFERENCE: ChainMail compresses a message before it frames it; CHAT DOES NOT COMPRESS.
+- **One exemption:** a message whose bucket would not fit an envelope (`MAX_SEALED`; a frame above 248 KiB,
+  which is 15 times what the mailbox takes and so only ever goes device to device) is sealed with no zeros
+  rather than refused (`seal::room`).
+- **The published types do not say the frame:** `message` (inside `mail`) and the other four `inside` types are
+  still declared as `Message`, because a frame with trailing zeros is not a pssz type. What a `mail` opens to
+  is the frame; what the frame holds is the `message`.
+
+**MAIL THAT IS ALREADY ON THE CHAIN STILL OPENS, and how an old one is told from a new one.** By the envelope's
+own header, never by a guess from the bytes: the header's `version` is the schema version its sender packed it
+by, and `since_at` gives the context that type had then. `mail` in an envelope of version 2 or 3 is opened and
+verified under `chat/mail/2` and its content is read as the packed `Message`; in an envelope of version 4 (or
+later) under `chat/mail/4`, as a frame. The context is bound into the signature and into every slot's secret by
+the vault, so the header cannot be turned: old mail said to be version 4, or new mail said to be version 3,
+does not verify (`core/tests/seal.rs`,
+`mail_sealed_before_version_4_still_opens_and_only_as_what_its_envelope_says`). This is the one mechanism of
+version 3 (a context names the version that defined the type), with the version now read from the envelope
+because a type has more than one definition; there is no other path. The same holds for an `intro` (2) and a
+call's signal (3) of an older sender, which nothing keeps: they matter only while two devices run different
+builds. A build of before version 4 that is handed version 4 mail refuses it (the signature is not under its
+context): it shows nothing until its page is loaded again.
 
 ## 6. What the dock checks — STRICT OR WARN AWAITS THE OWNER
 
@@ -198,6 +237,7 @@ Open:
 ## 10. Not done
 
 - (Calls are built: version 3. `call-bind` is gone: what it bound is inside `call-offer` and `call-answer`.)
+- (Version 4: the frame and "Hide message length". The terminal view does not show the setting yet.)
 - Chat's CLI view decodes nothing yet; `describe` exists and is tested for it.
 - The stable id and name of one's own instances (§8).
 - The room line is a type with sign and verify; nothing sends one.

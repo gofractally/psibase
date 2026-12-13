@@ -421,6 +421,52 @@ controls decide. NOTHING OF A CALL IS IN THE DOCK'S BAR.
 a dock that is on the screen or in a background tab of a running browser. With Chat closed, the browser closed or
 the phone locked, nothing rings; the caller's `Missed` mail makes the line "Missed call" the next time Chat opens.
 
+## Hide message length (AS BUILT; schema version 4)
+
+THE RULING (the owner's, for ChainMail and Chat alike): padding of what is kept on the chain is the SENDER'S
+SETTING, because storage there costs. Chat agrees with ChainMail in the words of the setting, the frame and the
+ladder; the format is in MESSAGE-SCHEMA.md §5 and `core/src/pad.rs`.
+
+- **What is sealed is always a frame**: `u32 LE count | the packed Message | zeros`. NO COMPRESSION in Chat
+  (ChainMail compresses first; a chat message is a sentence and gains nothing).
+- **The setting, "Hide message length", default ON.** ON: every message that goes by the MAILBOX is filled up
+  to its bucket (texts, receipts, reactions, a group's operations and picture, the missed-call line: all of
+  them, so that a kind is not told by its length; a text of 1 and of 60 characters, a reaction and a receipt
+  are the same bytes on the chain). OFF: what goes by the mailbox is sealed with no zeros.
+- **Device to device is ALWAYS filled up**, whatever the setting: frames of a data channel, the copy sent to
+  the account's other devices, introductions through the dock or the chain's signal, a call's signals.
+  Introductions and a call's offer are filled up BEFORE they are cut into parts, so the introducer's 4096-byte
+  blob and a signal's 1900 bytes hold as before (the parts carry a few hundred bytes more at most).
+- **How the plugin keeps both rules** (`engine::seal_for`, `routed`, `unacked`): what a device keeps of its own
+  message (the envelope table, which its other devices are sent) is always the filled-up sealing. With the
+  setting off and no channel to the readers, the message is sealed TWICE, filled up and not, and the vault
+  signs both in one call; the mailbox is handed the one with no zeros. A message that went over a channel and
+  was not acknowledged FALLS BACK to the mailbox: with the setting off it is SEALED AGAIN with no zeros first
+  (the device opens its own slot: one question to the vault, one signature); the receiver drops a second copy
+  by the message's id. A row sealed with no zeros that can go direct after all is handed over as the device
+  kept it. Where the vault does not answer at the fallback, the message goes as it is: longer, never less
+  hidden.
+- **Limits that moved.** A filled-up envelope is up to 255 bytes longer below 4 KiB and up to 1/16 longer above,
+  so with the setting on the largest message the mailbox takes (16 KiB) is that much smaller than with it off;
+  one that does not fit waits for a channel, as before. A message whose bucket would not fit an envelope at
+  all (a frame above 248 KiB) is sealed as it is (it never goes by the chain).
+- **Where the setting is kept**: on the device (the row `settings` of `Meta`), and as ONE FILE of Chat's folder
+  in the account's Files, `@<account>/apps/chat/settings`, sealed with the store key the account's vault gives
+  Chat (`app_secret("chat/store/1")`), so that every device of the passkey reads it and nobody else. Read at
+  open; the newer of the device's and the file's holds; until either is read the default (on) holds. THIS IS
+  CHAT'S FIRST WRITE TO FILES, by ChainMail's pattern (`client-plugin/src/files.rs`): the room is looked at
+  before anything is written; a first grant is asked in steps of 8 MiB and is at least 16 MiB; every refusal is
+  in Chat's own words with the kinds `files-full`, `files-declined`, `files-asked`. SAVING ASKS NOTHING: with no
+  room in Files the setting holds on the device and `settings_note` says why; the question (Files' own) is put
+  only when the person presses "Give Chat room in Files" (`files_room`).
+- **The page**: Settings, from the top of the list (`ui/src/pages/settings.tsx`): the switch, what the choice in
+  force does, and that device to device is always filled up. The label is ChainMail's. The explanation is
+  Chat's own and shorter than ChainMail's, whose paragraph gives ChainMail's measured numbers and speaks of
+  compression and attached files. The terminal view does not show the setting yet.
+- **What it costs** (measured on the scratch chain, `e2e/sizes.mjs`): fuel is a straight line in the stored
+  bytes, about 0.063 PSI + 0.0225 PSI per 100 bytes; a short text is 398 bytes stored with no zeros and 588
+  filled up.
+
 ## Local store and own-device state
 
 Plugin persistent tables (kept by the host on the device; IndexedDB in a browser), every value sealed with the
@@ -523,6 +569,9 @@ Carriers (the page reports, the plugin decides). BUILT (stage C).
 - to the page (events): `rtc_offer { cid, account, device }` (make an offer), `rtc_answer { cid, account, device, sdp }` (take this offer, make an answer), `rtc_accept { cid, sdp }` (take this answer), `rtc_send { cid, bytes }`, `rtc_close { cid }`; `cid` is 8 bytes as 16 hex digits. Introductions leave by `peer_send { to, instance, bytes }` like every blob for `dock.peer`.
 - from the page: `rtc_local(cid, sdp)` (the offer/answer it made, ICE gathered), `rtc_open(cid, fp_local, fp_remote)`, `rtc_frame(cid, bytes)`, `rtc_closed(cid)`, `rtc_failed(cid)`, `intro_state(up)` (at every start of the page), `presence(accounts: [{ account, online }])` (at most 64; also the plugin's turn to say hello again), `typing(conv, on)`. Introductions arrive by `peer_in(from, instance, bytes)`.
 - reads: `channels() -> [{ cid, account, device, own, verified, via: "provider"|"chain", intro_out, intro_in, verified_ms }]` (the connections as they are, with the bytes of introductions each took); `seen_at(conv, id) -> ms` (0: not read); `ConvInfo.direct`; `ConvLine.online` / `Member.online` (a verified channel, or the dock said so in the last 90 s); `status().introducer` ("provider", "chain", or "none" before the page said).
+Settings ("Hide message length" above)
+- `settings() -> Settings { hide_length }`; `set_settings(settings)` (on this device at once, then the sealed file in the account's Files; asks nothing); `settings_note() -> String` ("": in Files; else why not); `space() -> Space { granted, quota, used }`; `files_room() -> Space` (the person's press: Files asks for a first grant, then the file is written; fails with `files-asked: …`, `files-declined: …`, `files-full: …`)
+
 Calls (media is the page's; who may ring whom, state and verification are the plugin's). AS BUILT ("Calls, AS BUILT" above).
 - `call_start(conv, video) -> call` (in a group where a call is on: joins it); `call_accept(call, video)`; `call_decline(call)`; `call_hangup(call)`; `calls() -> [CallInfo]`
 - from the page: `call_local(call, leg, sdp)` (the offer or answer it made for a leg, ICE gathered); `call_connected(call, leg, fp_local, fp_remote)` (the leg's connection stands: the fingerprints of the descriptions in use); `call_lost(call, leg)`; `call_media(call, audio, video)` (what this device sends now)
