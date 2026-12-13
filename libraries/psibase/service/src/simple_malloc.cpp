@@ -1,4 +1,6 @@
 #include <errno.h>
+#include <cstdint>
+#include <limits>
 #include <memory>
 
 #ifdef EOSIO_NATIVE
@@ -47,7 +49,16 @@ namespace eosio
          if (sz == 0)
             return NULL;
 
-         size_t ret = align(next_addr, align_amt);
+         // Where the block starts and ends, counted in 64 bits. In size_t
+         // (32 bits in a service) a size near 4 GiB wrapped: the end came
+         // out BELOW the heap's top, nothing was refused, and this block
+         // and every later one lay over memory already handed out
+         // (gofractally/psibase#2526). The same for an alignment that
+         // carries the start past the last address.
+         uint64_t start = (uint64_t{next_addr} + align_amt - 1) & ~(uint64_t{align_amt} - 1);
+         if (start + sz > std::numeric_limits<size_t>::max())
+            psibase::raw::abortMessage("service exceeded its memory limit", 33);
+         size_t ret = static_cast<size_t>(start);
          next_addr  = ret + sz;
 
          if (next_addr > next_page)

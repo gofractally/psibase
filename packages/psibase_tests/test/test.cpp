@@ -128,3 +128,37 @@ TEST_CASE("psibase_alloc refuses a size that 32 bits cannot count")
    // The refusals left the chain usable.
    expect(ask(2));
 }
+
+// THE DEFAULT ALLOCATOR (libraries/psibase/service/src/simple_malloc.cpp)
+// hands out the memory after the last block, and grows the memory when the
+// new block ends past it. Where the block ends is counted in 64 bits: a size
+// that carries the end past the last address is refused like any other that
+// does not fit (gofractally/psibase#2526). In 32 bits the end wrapped to
+// below the heap's top: nothing was refused, and that block and every later
+// one lay over memory in use.
+TEST_CASE("malloc of the default allocator refuses a size whose end is no address")
+{
+   DefaultTestChain t;
+   t.addService(AskRegion::service, "AskRegion.wasm");
+   transactor<AskRegion> heap{AskRegion::service, AskRegion::service};
+   auto                  ask = [&](std::uint32_t size)
+   { return t.pushTransaction(t.makeTransaction({heap.askHeap(size)})); };
+   const std::string refusal = "service exceeded its memory limit";
+
+   expect(ask(1));
+   expect(ask(1024 * 1024));
+
+   // More than a memory can be, and no wrap: refused before the count was
+   // in 64 bits too.
+   expect(ask(0x80000000u), refusal);
+
+   // The end wraps.
+   for (std::uint32_t size : {0xffffffffu, 0xfffffff0u, 0xfffff000u})
+   {
+      INFO("size: " << size);
+      expect(ask(size), refusal);
+   }
+
+   // The refusals left the chain usable.
+   expect(ask(2));
+}
