@@ -1,0 +1,4 @@
+# One page of memory to start with, as the C++ system services have: the
+# stack is 16 KiB (below the data, so running out of it traps).
+[target.wasm32-wasip1]
+rustflags = ["-C", "link-arg=-zstack-size=16384"]

@@ -68,6 +68,17 @@ impl Chain {
     /// `boot`: the rest of the genesis block, after the genesis action
     /// `delegate`: with the `auth-delg` service and the verify services
     fn with_transact(name: &str, transact: Vec<u8>, delegate: bool, boot: impl FnOnce(&Rc<BlockContext>)) -> Chain {
+        Chain::with_services(name, transact, delegate, Vec::new(), boot)
+    }
+
+    /// `more`: services beside the usual ones (name, flags, code)
+    fn with_services(
+        name: &str,
+        transact: Vec<u8>,
+        delegate: bool,
+        more: Vec<(&str, u64, Vec<u8>)>,
+        boot: impl FnOnce(&Rc<BlockContext>),
+    ) -> Chain {
         let scratch = Scratch::new(name);
         let shared = SharedDatabase::open(
             &scratch.join("node"),
@@ -120,6 +131,9 @@ impl Chain {
             data.services.push(service(account("verify-k1"), CodeRow::IS_VERIFY, VERIFY_K1_WASM.to_vec()));
             data.services.push(service(account("verify-r1"), CodeRow::IS_VERIFY, VERIFY_R1_WASM.to_vec()));
             data.services.push(service(account("verify-bls"), CodeRow::IS_VERIFY, VERIFY_BLS_WASM.to_vec()));
+        }
+        for (name, flags, code) in more {
+            data.services.push(service(account(name), flags, code));
         }
         let transaction = Transaction {
             tapos: Default::default(),
@@ -1832,4 +1846,227 @@ fn verify_bls_accepts_and_refuses() {
     // A signature under the other tag is not a proof of possession
     let other_tag = secrets[0].sign(&message, SIGNATURE_TAG, &[]).compress().to_vec();
     refused_by("verify-bls", call("verifyPop", psio::to_pssz(&(who, keys[0].clone(), other_tag))), invalid);
+}
+
+// ---------------------------------------------------------------------
+// THE SDK CONFORMANCE PAIR: one service written once with each SDK
+// (rust/node/conformance/sdk, and its C++ twin), the same actions and
+// tables. One script is run against each module that is there
+// (tests/data/sdkconform-rs.wasm, sdkconform-cpp.wasm); every answer,
+// refusal text and row of one must be those of the other, and some are
+// fixed here.
+
+/// What the script saw: one line for each step
+fn sdk_conform_script(code: &[u8]) -> Vec<String> {
+    let mut chain = Chain::with_services(
+        "sdkconform",
+        wat::parse_str(TRANSACT_WAT).unwrap(),
+        false,
+        vec![("sdkconform", 0, code.to_vec()), ("sdkpeer", 0, code.to_vec())],
+        |_| {},
+    );
+    let seen: std::cell::RefCell<Vec<String>> = Default::default();
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    // A step: the answer's bytes, or the refusal. Of a refusal for bytes
+    // that do not decode only the part before the codec's own detail is
+    // kept (each SDK's codec words it its own way).
+    let step = |chain: &mut Chain, what: &str, sender: &str, method: &str, args: Vec<u8>, as_given: bool| {
+        let action = Action {
+            sender: account(sender),
+            service: account("sdkconform"),
+            method: MethodNumber::from(method),
+            rawData: args.into(),
+        };
+        let result = if as_given {
+            chain.act_as_given(DbMode::transaction(), action)
+        } else {
+            chain.act(DbMode::transaction(), action)
+        };
+        let line = match result {
+            Ok(bytes) => format!("{what}: ok {}", hex(&bytes)),
+            Err(error) => {
+                let marker = "invalid argument encoding for ";
+                match error.find(marker) {
+                    Some(at) => {
+                        let rest = &error[at + marker.len()..];
+                        let method = rest.split(':').next().unwrap_or("");
+                        format!("{what}: refused {}{marker}{method}: <detail>", &error[..at])
+                    }
+                    None => format!("{what}: refused {error}"),
+                }
+            }
+        };
+        seen.borrow_mut().push(line);
+    };
+    let name = |text: &str| MethodNumber::from(text);
+    let me = account("sdkconform");
+    let peer = account("sdkpeer");
+
+    // 1. Arguments and the return value
+    let tuple = (7u8, 70_000u32, u64::MAX, String::from("héllo"), Some(5u32), vec![(account("alice"), String::from("a")), (account("bob"), String::new())]);
+    step(&mut chain, "echo", "alice", "echo", psio::to_pssz(&tuple), false);
+    let empty = (0u8, 0u32, 0u64, String::new(), None::<u32>, Vec::<(AccountNumber, String)>::new());
+    step(&mut chain, "echo empty", "alice", "echo", psio::to_pssz(&empty), false);
+    // 2, 3, 4. No arguments; bytes that do not decode; no such method
+    step(&mut chain, "nothing 00", "alice", "nothing", vec![0], true);
+    step(&mut chain, "nothing no bytes", "alice", "nothing", Vec::new(), true);
+    step(&mut chain, "nothing junk", "alice", "nothing", b"junk".to_vec(), true);
+    step(&mut chain, "echo junk", "alice", "echo", vec![0xff; 5], true);
+    step(&mut chain, "echo no bytes", "alice", "echo", Vec::new(), true);
+    step(&mut chain, "unknown", "alice", "nosuchmethod", vec![0], true);
+    step(&mut chain, "unknown junk", "alice", "nosuchmethod", b"junk".to_vec(), true);
+    // 7. Who
+    step(&mut chain, "who", "alice", "who", Vec::new(), false);
+    // 8. Calls, re-entry and the order of the refusals
+    step(&mut chain, "callEcho", "alice", "callEcho", psio::to_pssz(&(peer, String::from("through a call"))), false);
+    step(&mut chain, "callSelf", "alice", "callSelf", Vec::new(), false);
+    step(&mut chain, "callSelfAllowed", "alice", "callSelfAllowed", Vec::new(), false);
+    step(&mut chain, "reenter unknown", "alice", "reenter", psio::to_pssz(&(name("nosuchmethod"), vec![0u8], false)), false);
+    step(&mut chain, "reenter junk", "alice", "reenter", psio::to_pssz(&(name("echo"), vec![0xffu8; 5], false)), false);
+    step(&mut chain, "reenter allowed unknown", "alice", "reenter", psio::to_pssz(&(name("nosuchmethod"), vec![0u8], true)), false);
+    step(&mut chain, "reenter allowed junk", "alice", "reenter", psio::to_pssz(&(name("echo"), vec![0xffu8; 5], true)), false);
+    step(&mut chain, "reenter allowed nothing", "alice", "reenter", psio::to_pssz(&(name("nothing"), vec![0u8], true)), false);
+    // 9, 10. Failures
+    step(&mut chain, "fail", "alice", "fail", psio::to_pssz(&(String::from("my own text"),)), false);
+    step(&mut chain, "callFail", "alice", "callFail", psio::to_pssz(&(peer, String::from("the callee's text"))), false);
+    step(&mut chain, "check true", "alice", "check", psio::to_pssz(&(true, String::from("unused"))), false);
+    step(&mut chain, "check false", "alice", "check", psio::to_pssz(&(false, String::from("the check's text"))), false);
+    // 11. Return values of some sizes, here and through a call
+    for n in [0u32, 1, 255, 256, 257, 65_536, 300_000] {
+        let action = Action { sender: account("alice"), service: me, method: name("big"), rawData: psio::to_pssz(&(n,)).into() };
+        let line = match chain.act(DbMode::transaction(), action) {
+            Ok(bytes) => format!("big {n}: ok {} bytes, sha256 {}", bytes.len(), hex(&psibase::sha256(&bytes))),
+            Err(error) => format!("big {n}: refused {error}"),
+        };
+        seen.borrow_mut().push(line);
+        step(&mut chain, &format!("callBig {n}"), "alice", "callBig", psio::to_pssz(&(peer, n)), false);
+    }
+    // 13. The status row (the block's number and time differ by step: only
+    // that it answers)
+    let status = chain.act(DbMode::transaction(), Action { sender: account("alice"), service: me, method: name("status"), rawData: Vec::new().into() });
+    seen.borrow_mut().push(format!("status: {}", if status.is_ok_and(|bytes| bytes.len() == 13) { "ok, 13 bytes" } else { "NOT as expected" }));
+
+    // 5, 6. The table
+    for (id, owner, note) in [(5u32, "alice", "five"), (1, "bob", "one"), (3, "alice", "three"), (2, "carol", ""), (4, "bob", "four")] {
+        step(&mut chain, &format!("put {id}"), "alice", "put", psio::to_pssz(&(id, account(owner), String::from(note))), false);
+    }
+    step(&mut chain, "nextPut", "alice", "nextPut", psio::to_pssz(&(0u32,)), false);
+    step(&mut chain, "get 3", "alice", "get", psio::to_pssz(&(3u32,)), false);
+    step(&mut chain, "get 9", "alice", "get", psio::to_pssz(&(9u32,)), false);
+    step(&mut chain, "byOwner alice", "alice", "byOwner", psio::to_pssz(&(account("alice"),)), false);
+    step(&mut chain, "byOwner nobody", "alice", "byOwner", psio::to_pssz(&(account("nobody"),)), false);
+    for (lower, upper, reverse, limit) in [
+        (0u32, u32::MAX, false, 100u32),
+        (0, u32::MAX, true, 100),
+        (2, 4, false, 100),
+        (2, 4, true, 100),
+        (2, 5, true, 2),
+        (0, u32::MAX, false, 2),
+        (0, u32::MAX, false, 0),
+        (6, 9, false, 100),
+        (6, 9, true, 100),
+        (3, 3, false, 100),
+        (5, u32::MAX, false, 100),
+    ] {
+        step(&mut chain, &format!("range {lower}..{upper} reverse={reverse} limit={limit}"), "alice", "range", psio::to_pssz(&(lower, upper, reverse, limit)), false);
+    }
+    // 6. Another owner for a row that is there
+    step(&mut chain, "put 3 again", "alice", "put", psio::to_pssz(&(3u32, account("bob"), String::from("three, moved"))), false);
+    step(&mut chain, "byOwner alice after", "alice", "byOwner", psio::to_pssz(&(account("alice"),)), false);
+    step(&mut chain, "byOwner bob after", "alice", "byOwner", psio::to_pssz(&(account("bob"),)), false);
+    // A long key in the third index: 100 bytes of note, and 200
+    step(&mut chain, "put long 100", "alice", "put", psio::to_pssz(&(6u32, account("alice"), "n".repeat(100))), false);
+    step(&mut chain, "put long 200", "alice", "put", psio::to_pssz(&(7u32, account("alice"), "n".repeat(200))), false);
+    step(&mut chain, "range after long", "alice", "range", psio::to_pssz(&(6u32, 8u32, false, 100u32)), false);
+    // The singleton
+    step(&mut chain, "oneGet none", "alice", "oneGet", Vec::new(), false);
+    step(&mut chain, "onePut", "alice", "onePut", psio::to_pssz(&(77u64,)), false);
+    step(&mut chain, "oneGet", "alice", "oneGet", Vec::new(), false);
+    // Only if new, only if there
+    step(&mut chain, "putExisting none", "alice", "putExisting", psio::to_pssz(&(b"k".to_vec(), b"v0".to_vec())), false);
+    step(&mut chain, "putNew", "alice", "putNew", psio::to_pssz(&(b"k".to_vec(), b"v1".to_vec())), false);
+    step(&mut chain, "putNew again", "alice", "putNew", psio::to_pssz(&(b"k".to_vec(), b"v2".to_vec())), false);
+    step(&mut chain, "putExisting", "alice", "putExisting", psio::to_pssz(&(b"k".to_vec(), b"v3".to_vec())), false);
+    // 12. Events
+    step(&mut chain, "emit", "alice", "emit", psio::to_pssz(&(9u32, String::from("an event"))), false);
+
+    // THE ROWS as they lie under the service's prefix, every table and
+    // index, and what a handle reads of one
+    let rows = |chain: &Chain, what: &str| {
+        let bc = chain.block();
+        let prefix = me.value.to_be_bytes().to_vec();
+        let mut key = prefix.clone();
+        let mut count = 0;
+        while let Some(row) = bc.db.kv_greater_equal_raw(DbId::Service, &key, prefix.len()).unwrap() {
+            let (found, value) = (row.key, row.value);
+            seen.borrow_mut().push(format!("{what} row {} = {}", hex(&found[prefix.len()..]), hex(&value)));
+            key = found.to_vec();
+            key.push(0);
+            count += 1;
+        }
+        seen.borrow_mut().push(format!("{what}: {count} rows"));
+    };
+    rows(&chain, "full");
+    let mut first = Vec::new();
+    first.extend_from_slice(&[0, 0, 0]);
+    first.extend_from_slice(&3u32.to_be_bytes());
+    step(&mut chain, "readRaw", "alice", "readRaw", psio::to_pssz(&(DbId::Service as u32, me.value.to_be_bytes().to_vec(), first)), false);
+    // Removals: one row, a range, the singleton
+    step(&mut chain, "remove 1", "alice", "remove", psio::to_pssz(&(1u32,)), false);
+    step(&mut chain, "remove 1 again", "alice", "remove", psio::to_pssz(&(1u32,)), false);
+    step(&mut chain, "removeRange 3..7", "alice", "removeRange", psio::to_pssz(&(3u32, 7u32)), false);
+    step(&mut chain, "removeRange none", "alice", "removeRange", psio::to_pssz(&(3u32, 7u32)), false);
+    step(&mut chain, "oneRemove", "alice", "oneRemove", Vec::new(), false);
+    step(&mut chain, "oneGet after", "alice", "oneGet", Vec::new(), false);
+    rows(&chain, "after removals");
+    seen.into_inner()
+}
+
+#[test]
+fn the_sdks_agree() {
+    let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let rust = sdk_conform_script(&std::fs::read(data.join("sdkconform-rs.wasm")).unwrap());
+    for line in &rust {
+        println!("{line}");
+    }
+    let line = |what: &str| -> &str {
+        let start = format!("{what}: ");
+        rust.iter().find_map(|line| line.strip_prefix(&start)).unwrap_or_else(|| panic!("no step {what}"))
+    };
+    // What is fixed whatever the SDK
+    assert_eq!(line("nothing 00"), "ok ");
+    assert_eq!(line("nothing no bytes"), "refused service 'sdkconform' aborted with message: invalid argument encoding for nothing: <detail>");
+    assert_eq!(line("nothing junk"), "refused service 'sdkconform' aborted with message: invalid argument encoding for nothing: <detail>");
+    assert_eq!(line("echo junk"), "refused service 'sdkconform' aborted with message: invalid argument encoding for echo: <detail>");
+    assert_eq!(line("unknown"), "refused service 'sdkconform' aborted with message: unknown service action: nosuchmethod");
+    assert_eq!(line("unknown junk"), "refused service 'sdkconform' aborted with message: unknown service action: nosuchmethod");
+    assert_eq!(line("callSelf"), "refused service 'sdkconform' aborted with message: Cannot reenter service");
+    // Re-entry is refused before the method is looked at, and the method
+    // before its arguments
+    assert_eq!(line("reenter unknown"), "refused service 'sdkconform' aborted with message: Cannot reenter service");
+    assert_eq!(line("reenter junk"), "refused service 'sdkconform' aborted with message: Cannot reenter service");
+    assert_eq!(line("reenter allowed unknown"), "refused service 'sdkconform' aborted with message: unknown service action: nosuchmethod");
+    assert_eq!(line("reenter allowed junk"), "refused service 'sdkconform' aborted with message: invalid argument encoding for echo: <detail>");
+    assert_eq!(line("reenter allowed nothing"), "ok ");
+    assert_eq!(line("fail"), "refused service 'sdkconform' aborted with message: my own text");
+    assert_eq!(line("check false"), "refused service 'sdkconform' aborted with message: the check's text");
+    assert_eq!(line("status"), "ok, 13 bytes");
+    assert_eq!(line("range 0..4294967295 reverse=false limit=0"), format!("ok {}", rust.iter().find_map(|l| l.strip_prefix("byOwner nobody: ok ")).unwrap()));
+    assert_eq!(line("putExisting none"), "ok 00");
+    assert_eq!(line("putNew"), "ok 01");
+    assert_eq!(line("putNew again"), "ok 00");
+    assert_eq!(line("putExisting"), "ok 01");
+    assert_eq!(line("removeRange none"), "ok 00000000");
+
+    // The C++ twin, when it is there: line for line
+    let cpp = data.join("sdkconform-cpp.wasm");
+    if cpp.exists() {
+        let cpp = sdk_conform_script(&std::fs::read(cpp).unwrap());
+        for (i, (r, c)) in rust.iter().zip(&cpp).enumerate() {
+            assert_eq!(r, c, "step {i}: the Rust service (left) and the C++ service (right) differ");
+        }
+        assert_eq!(rust.len(), cpp.len());
+    } else {
+        println!("(no tests/data/sdkconform-cpp.wasm: the Rust service alone)");
+    }
 }

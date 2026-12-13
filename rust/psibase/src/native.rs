@@ -161,6 +161,45 @@ pub fn call_into(
     }
 }
 
+// THE RE-ENTRY GUARD of a service's dispatch (the service macro, unless the
+// service is declared `recursive`): an action is not entered while another
+// action of the same instance runs, "Cannot reenter service", as the C++
+// dispatch has it. An action that means to be called back lifts it with
+// [recurse].
+static mut DISPATCHING: bool = false;
+
+#[doc(hidden)]
+pub fn dispatch_enter() {
+    unsafe {
+        if DISPATCHING {
+            abort_message_bytes(b"Cannot reenter service");
+        }
+        DISPATCHING = true;
+    }
+}
+
+#[doc(hidden)]
+pub fn dispatch_leave() {
+    unsafe { DISPATCHING = false }
+}
+
+/// While this lives the service may be re-entered: what the running action
+/// calls may call an action of this service. The C++ `recurse()`.
+pub struct Recurse(());
+
+/// Lets the service be re-entered until the value returned is dropped:
+/// `let _reentry = psibase::recurse();`
+pub fn recurse() -> Recurse {
+    unsafe { DISPATCHING = false }
+    Recurse(())
+}
+
+impl Drop for Recurse {
+    fn drop(&mut self) {
+        unsafe { DISPATCHING = true }
+    }
+}
+
 /// [call], for a caller that goes on only if the callee returned: on an
 /// abort this service aborts too, by [PASS_ABORT_ON] with the callee's
 /// bytes or with none. Every call the SDK makes for a service goes through

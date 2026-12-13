@@ -637,19 +637,17 @@ fn process_mod(
         let begin_protection = if options.recursive {
             quote! {}
         } else {
+            // (the flag is the SDK's, so that an action can lift it:
+            // `psibase::recurse()`)
             quote! {
-                static mut executing: bool = false;
-                if executing {
-                    #psibase_mod::abort_message_bytes(b"Service is not recursive");
-                }
-                executing = true;
+                #psibase_mod::dispatch_enter();
             }
         };
         let end_protection = if options.recursive {
             quote! {}
         } else {
             quote! {
-                executing = false;
+                #psibase_mod::dispatch_leave();
             }
         };
         if options.dispatch.unwrap() {
