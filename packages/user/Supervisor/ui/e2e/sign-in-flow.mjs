@@ -4,7 +4,7 @@
 // service uses either the development provider or a stand-in provider with
 // a page (#login, #approve), such as demo/local-node/oauth-stub.py.
 //
-//   NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem APP=chainmail \
+//   NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem APP=symbol \
 //   node sign-in-flow.mjs <port> [nameA] [nameB] [nameC]
 //
 // The rules it holds the page to:
