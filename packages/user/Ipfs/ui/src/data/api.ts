@@ -98,6 +98,28 @@ export class NoRoom extends Error {
     }
 }
 
+/**
+ * How safely this device keeps what is put on it, by where the page is open. Read from the browser alone
+ * (keeping.ts): it decides what the note at "This device" says, and whether it says anything.
+ */
+export interface Keeping {
+    /** "installed": the installed app, whatever browser installed it. "tab": a tab of a browser. */
+    where: "installed" | "tab";
+    /** A tab of Safari, which removes what a site kept after about a week without a visit. Never true in the installed app. */
+    safari: boolean;
+    /** The browser has said it will not clear what this site keeps on its own (`navigator.storage.persisted()`). */
+    persisted: boolean;
+}
+
+/**
+ * What a press of "Install" came to. "prompt": the browser had offered to install (the dock holds its
+ * `beforeinstallprompt`) and its own question was shown; "howto": it had not, and the dock opened Home’s install
+ * how-to; "installed": this browser has the app already, and the dock said so.
+ */
+export interface Install {
+    state: "prompt" | "howto" | "installed";
+}
+
 export interface Data {
     locations(): Promise<Location[]>;
     files(location: string): Promise<FileRow[]>;
@@ -124,6 +146,14 @@ export interface Data {
     forget(location: string): Promise<void>;
     /** Home asks the person whether Files may contact this outside host. The page cannot answer for them. */
     askHomeToAllow(location: string): Promise<boolean>;
+    /** How safely this device keeps files, read from the browser. */
+    keeping(): Promise<Keeping>;
+    /**
+     * Installs the dock as an app, as directly as this browser allows. The page never navigates and never draws the
+     * steps: it asks the dock, which shows the browser’s own question where it has one and Home’s how-to where it
+     * has not. Answers once that is closed; `keeping` is to be read again after it.
+     */
+    install(): Promise<Install>;
     /** Looks for a content id among the person's own locations. Never on the public IPFS network. */
     find(cid: string): Promise<Found | null>;
 }

@@ -2,8 +2,12 @@
 // Scenarios: typical · empty (nothing kept at any place) · no-hosts (the person has chosen no host) · quota-full
 // (the first host has no room left) · transfers (an upload, a paused move and a failed copy are under way) ·
 // host-down (Nordhost does not answer) · no-keys (the account has no vault keys) · slow · error.
+// Where the page is open, for what "This device" says of keeping (typical: a tab of a browser that offers to
+// install) · safari-tab (a tab of Safari) · tab-no-prompt (a tab of a browser that offers nothing: Home’s how-to) ·
+// tab-has-app (a tab of a browser that has the app already) · persisted (a tab; the browser said it keeps what is
+// here) · installed (the installed app).
 import { act, answer, is, wait } from "@shared/lib/dummy";
-import { askHomeToAllow } from "@shared/lib/dummy-dock";
+import { askDockToInstall, askHomeToAllow } from "@shared/lib/dummy-dock";
 
 import { type Data, type FileRow, type Location, NoRoom, type Transfer } from "./api";
 
@@ -31,7 +35,7 @@ const hosts = (): Location[] =>
           ];
 
 const places: Location[] = [
-    place({ id: "device", kind: "device", title: "This device", usedBytes: is("empty") ? 0 : 412 * MB, quotaBytes: 2 * GB, price: "free · kept in this browser" }),
+    place({ id: "device", kind: "device", title: "This device", usedBytes: is("empty") ? 0 : 412 * MB, quotaBytes: 2 * GB, price: "free" }),
     place({ id: "network", kind: "network", title: "Psinet", usedBytes: is("empty") ? 0 : 38 * MB, price: "0.42 PSI to keep 1 MB · every node has it" }),
     ...hosts(),
     place({ id: "ipfs", kind: "ipfs", title: "By content id" }),
@@ -56,6 +60,8 @@ const kept: Record<string, Kept[]> = is("empty")
 
 const rows = (location: string): FileRow[] =>
     (kept[location] ?? []).map((f) => ({ ...f, alsoAt: Object.keys(kept).filter((other) => other !== location && kept[other].some((g) => g.cid === f.cid)) }));
+/** The person said yes to the browser’s question: from then on this is the installed app. */
+let installedNow = false;
 const of = (id: string) => places.find((l) => l.id === id);
 
 // TRANSFERS: they go on by a clock, and whoever listens is told.
@@ -167,6 +173,12 @@ export const data: Data = {
         const yes = await askHomeToAllow(at.domain);
         if (yes) Object.assign(at, { state: "ok", seen: Date.now(), ms: 212 });
         return yes;
+    },
+    keeping: () => answer(() => ({ where: installedNow || is("installed") ? ("installed" as const) : ("tab" as const), safari: !installedNow && is("safari-tab"), persisted: is("persisted") }), { sure: true }),
+    install: async () => {
+        const state = is("safari-tab", "tab-no-prompt") ? "howto" : is("tab-has-app", "installed") ? "installed" : "prompt";
+        if (await askDockToInstall(state)) installedNow = true;
+        return { state };
     },
     find: (cid) =>
         answer(() => {

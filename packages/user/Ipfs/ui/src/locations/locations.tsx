@@ -52,6 +52,39 @@ const Note = ({ children, tone = "plain" }: { children: ReactNode; tone?: "plain
     </div>
 );
 
+/**
+ * WHAT "THIS DEVICE" SAYS OF KEEPING, by where the page is open (data.keeping): in the installed app, or where the
+ * browser has said it keeps what is here, one quiet line; in a tab of Safari, Safari’s week; in a tab of any other
+ * browser, no browser is named. The two warnings end in the way out: Install, which the dock answers (the
+ * browser’s own question where it offered one, Home’s how-to where it did not). The page draws no steps.
+ */
+const DeviceNote = ({ network }: { network: string }) => {
+    const client = useQueryClient();
+    const keeping = useQuery({ queryKey: ["keeping"], queryFn: () => data.keeping() });
+    const [said, setSaid] = useState("");
+    const install = useMutation({
+        mutationFn: () => data.install(),
+        onSuccess: (did) => (setSaid(did.state === "installed" ? `${network} is installed on this device already. Files kept from the app stay.` : ""), client.invalidateQueries({ queryKey: ["keeping"] })),
+        onError: (error) => setSaid(why(error)),
+    });
+    if (!keeping.data) return null;
+    const { where, safari, persisted } = keeping.data;
+    if (where === "installed" || persisted) return <p className="text-muted-foreground mx-5 mt-3 text-sm narrow:mx-4">Files here are kept on this device only.</p>;
+    return (
+        <Note tone="warn">
+            <span className="min-w-0 flex-1 basis-64">
+                {safari
+                    ? `Safari removes files kept only on this device after about a week without a visit, unless ${network} is installed as an app.`
+                    : `The browser may clear files kept only on this device when space runs low, unless ${network} is installed as an app.`}
+                {said && <span className="mt-1 block font-medium">{said}</span>}
+            </span>
+            <Button variant="outline" size="lg" className={tall} disabled={install.isPending} onClick={() => install.mutate()}>
+                Install {network}
+            </Button>
+        </Note>
+    );
+};
+
 /** The list of places. */
 const Places = ({ places, at, opened }: { places: Location[]; at: string | null; opened: boolean }) => {
     const row = (l: Location) => (
@@ -313,12 +346,7 @@ const Pane = ({ at, places, sheet, pick: picked0, transfers }: { at: Location; p
                 </div>
             ) : (
                 <>
-                    {at.kind === "device" && (
-                        <Note tone="warn">
-                            This is a browser tab. Browsers can forget what a tab keeps (after a week unused on Safari, or when space is short). Install Psinet as an app to keep it (the Psinet menu at the top has Install), and keep anything
-                            that matters in a second place.
-                        </Note>
-                    )}
+                    {at.kind === "device" && <DeviceNote network={places.find((l) => l.kind === "network")?.title ?? "the network"} />}
                     {at.kind === "network" && <Note>Everything kept on Psinet is readable by anybody, and every node keeps it. Copying a sealed file here opens it first, and you are asked before that happens.</Note>}
                     {at.state === "unreachable" && (
                         <Note tone="warn">

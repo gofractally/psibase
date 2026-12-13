@@ -19,7 +19,7 @@ export const why = (error: unknown): string => (error instanceof Error ? error.m
 
 /** The line under a place's name in the list of places. */
 export const about = (l: Location): string => {
-    if (l.kind === "device") return "kept in this browser";
+    if (l.kind === "device") return "kept on this device only";
     if (l.kind === "network") return "on every node · anybody can read it";
     if (l.kind === "ipfs") return "open or keep by id";
     const state = { ok: l.inNetwork ? "a host of Psinet" : "outside Psinet", unreachable: "not answering", "not-verified": "not verified", "needs-approval": "outside Psinet · not allowed yet", "no-keys": "needs your vault keys" }[l.state];
@@ -31,7 +31,7 @@ export const usable = (l: Location): boolean => l.state === "ok" && l.kind !== "
 
 /** What sending a file there means, for the list of destinations. */
 export const destination = (l: Location): string => {
-    if (l.kind === "device") return "free · this browser only";
+    if (l.kind === "device") return "free · this device only";
     if (l.kind === "network") return `${l.price} · anybody can read it there`;
     if (l.state !== "ok") return about(l);
     return `${l.price} · sealed before it leaves this device`;
