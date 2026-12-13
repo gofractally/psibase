@@ -3,6 +3,7 @@
 
 #include <psibase/dispatch.hpp>
 #include <psibase/serveGraphQL.hpp>
+#include <psio/to_hex.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthDelegate.hpp>
 
@@ -19,8 +20,31 @@ namespace
 
 namespace UserService
 {
+   // A retiring table of a service (Packages::retiring), as a query shows it
+   struct RetiringTableInfo
+   {
+      std::string                db;
+      std::uint16_t              table;
+      std::optional<std::string> name;
+      std::string                prefix;   // hex
+      psibase::BlockNum          since;
+      std::optional<bool>        hasRows;  // absent: the database cannot be read
+   };
+   PSIO_REFLECT(RetiringTableInfo, db, table, name, prefix, since, hasRows)
+
    struct Query
    {
+      // The tables that the schema of `service` dropped and whose rows are
+      // not all deleted yet
+      auto retiring(psibase::AccountNumber service) const -> std::vector<RetiringTableInfo>
+      {
+         std::vector<RetiringTableInfo> result;
+         std::vector<RetiringStatus>    list = psibase::to<Packages>().retiring(service);
+         for (auto& [row, rows] : list)
+            result.push_back({std::move(row.db), row.table, std::move(row.name),
+                              psio::to_hex(row.prefix), row.since, rows});
+         return result;
+      }
       auto installed() const
       {
          return Packages::Tables(Packages::service)
@@ -112,7 +136,8 @@ namespace UserService
        method(newAccounts, accounts, owner),
        method(package, owner, name, version),
        method(packages, owner, name, page),
-       method(sources, account))
+       method(sources, account),
+       method(retiring, service))
 
    struct ManifestQuery
    {
