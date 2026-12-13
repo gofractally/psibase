@@ -466,6 +466,56 @@ describe("a ticket for the account's connection to the introducer", () => {
     });
 });
 
+describe("the account's published keys, an app each", () => {
+    it("are read on the dock's own channel; a removal is said only with an app AND the boolean press", async () => {
+        const { carry, posted } = made();
+        const looked = carry.keyRows("alice", undefined, false);
+        expect(posted.at(-1)).toEqual({ type: REQUEST, channel: "dock", action: "key-rows", id: posted.at(-1)!.id, as: "alice", press: false });
+        carry.back(back("dock", { kind: "key-rows", id: posted.at(-1)!.id, ok: true, rows: [{ app: "chat", kind: 2, key: "ff" }, { app: "notes-x", kind: 1 }] }));
+        // (Only an app and a kind are taken from a row.)
+        expect(await looked).toEqual([{ app: "chat", kind: 2 }, { app: "notes-x", kind: 1 }]);
+        const removed = carry.keyRows("alice", "chat", true);
+        expect(posted.at(-1)).toMatchObject({ action: "key-rows", as: "alice", remove: "chat", press: true });
+        carry.back(back("dock", { kind: "key-rows", id: posted.at(-1)!.id, ok: true, rows: [{ app: "notes-x", kind: 1 }] }));
+        expect(await removed).toEqual([{ app: "notes-x", kind: 1 }]);
+        // An app without a press, or a press that is not `true`: a read, and no app is named.
+        void carry.keyRows("alice", "chat", false).catch(() => undefined);
+        expect(posted.at(-1)).toMatchObject({ action: "key-rows", press: false });
+        expect("remove" in posted.at(-1)!).toBe(false);
+        void carry.keyRows("alice", "chat", "yes" as unknown as boolean).catch(() => undefined);
+        expect("remove" in posted.at(-1)!).toBe(false);
+        const refused = carry.keyRows("alice", "chat", true);
+        carry.back(back("dock", { kind: "key-rows", id: posted.at(-1)!.id, ok: false, code: "unavailable", message: "vault-locked: nothing was sent" }));
+        await expect(refused).rejects.toThrow("nothing was sent");
+        // A ROW OF ANOTHER PASSKEY's key, and the account's own row (no app's name, kind 3, said only as another's).
+        const others = carry.keyRows("alice", undefined, false);
+        carry.back(back("dock", { kind: "key-rows", id: posted.at(-1)!.id, ok: true, rows: [{ app: "", kind: 3, other: true }, { app: "chat", kind: 2, other: true }, { app: "notes-x", kind: 0 }] }));
+        expect(await others).toEqual([{ app: "", kind: 3, other: true }, { app: "chat", kind: 2, other: true }, { app: "notes-x", kind: 0 }]);
+        // Its removal names it: the empty name, with the press.
+        void carry.keyRows("alice", "", true).catch(() => undefined);
+        expect(posted.at(-1)).toMatchObject({ action: "key-rows", remove: "", press: true });
+        for (const rows of ["x", [{ app: "Chat", kind: 1 }], [{ app: "chat", kind: 3 }], [{ app: "chat" }], [null], [{ app: "", kind: 3 }], [{ app: "", kind: 1, other: true }], [{ app: "chat", kind: 0, other: true }], [{ app: "chat", kind: 1, other: "yes" }]]) {
+            const odd = carry.keyRows("alice", undefined, false);
+            carry.back(back("dock", { kind: "key-rows", id: posted.at(-1)!.id, ok: true, rows }));
+            await expect(odd).rejects.toThrow();
+        }
+    });
+    it("NO PAGE'S REQUEST FOR THEM IS CARRIED, and an answer on a page's channel is not the dock's", async () => {
+        const { carry, posted, told } = made();
+        carry.from(1, "chat", ask("open"));
+        const before = posted.length;
+        expect(carry.from(1, "chat", ask("key-rows", { id: 5, as: "alice", remove: "chat", press: true }))).toBe(true);
+        expect(carry.from(1, "chat", ask("key-rows", { id: 6, as: "alice", press: false }))).toBe(true);
+        expect(posted).toHaveLength(before);
+        expect(told).toEqual([]);
+        const looked = carry.keyRows("alice", undefined, false);
+        carry.back(back("chat:1:c1", { kind: "key-rows", id: posted.at(-1)!.id, ok: true, rows: [] }));
+        expect(told).toEqual([]);
+        carry.back(back("dock", { kind: "key-rows", id: posted.at(-1)!.id, ok: true, rows: [{ app: "chat", kind: 1 }] }));
+        expect(await looked).toEqual([{ app: "chat", kind: 1 }]);
+    });
+});
+
 describe("the account's key roots", () => {
     it("are asked about on the dock's own channel; the press is said only as the boolean true", async () => {
         const { carry, posted } = made();

@@ -91,6 +91,7 @@ impl ApiHandler for Plugin {
             }
             false => {
                 broker::app_decap(
+                    broker::AppKey::plain("enc"),
                     vec![3; 33],
                     vec![
                         broker::DecapItem {
@@ -539,11 +540,12 @@ fn a_keys_use_is_asked_of_the_host_and_of_nobody_else_and_names_no_app_and_no_ac
         (call.to.as_str(), call.method.as_str()),
         (HOST, "app_decap")
     );
-    // The whole of what is sent: the expected key and the items. No member is an app or an account.
+    // The whole of what is sent: which of the app's keys, the expected key and the items. No member is an app or an account.
     let sent: args::app_decap = psio::from_pssz(&call.body).unwrap();
     assert_eq!((sent.expected.len(), sent.items.len()), (33, 2));
+    assert_eq!(sent.key, pcp::host::AppKey::plain("enc"));
     assert_eq!(
-        psio::to_pssz(&(sent.expected.clone(), sent.items.clone())),
+        psio::to_pssz(&(sent.key.clone(), sent.expected.clone(), sent.items.clone())),
         call.body,
         "and nothing beside them"
     );

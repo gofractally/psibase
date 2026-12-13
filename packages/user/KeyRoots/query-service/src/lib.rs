@@ -22,11 +22,30 @@
 //! - `no-account`: the network has no account of that name.
 //!
 //! Every query is one key lookup an account asked about, at most 64.
+//!
+//! AN APP'S KEY AND FIRST CONTACT (`../APP-KEYS-DESIGN.md`): `account` and
+//! `keysOf`, read by the same accounts and no others. What `keysOf` says
+//! of an account, for the app named:
+//!
+//! - `key`: the account published a key for the app; `kind` and `key`
+//!   hold it. SEAL TO THAT.
+//! - `first-contact`: no key for this app, and the account has a
+//!   first-contact key: the sender derives the app's child of it and
+//!   seals to that.
+//! - `no-keys`: the account exists and has neither. Nothing can be sealed
+//!   to it in this app, and nothing else is used in a key's place.
+//! - `no-account`: the network has no account of that name.
+//!
+//! `first_contact` is there whenever the account has one, whatever the
+//! state. `keysOf` is at most two key lookups an account, at most 64.
+//!
+//! WHAT A READER LEARNS, plainly: any signed-in account can ask, of any
+//! account and any app it names, whether that account has a key there.
 
 #[psibase::service(name = "key-roots+1")]
 #[allow(non_snake_case)]
 mod service {
-    use key_roots::tables::{HistoryTable, RootsTable};
+    use key_roots::tables::{AccountTable, AppKeyTable, HistoryTable, RootsTable};
     use psibase::services::{accounts, http_server};
     use psibase::*;
 
@@ -39,6 +58,9 @@ mod service {
     pub const STATE_ROOTS: &str = "roots";
     pub const STATE_NO_ROOTS: &str = "no-roots";
     pub const STATE_NO_ACCOUNT: &str = "no-account";
+    pub const STATE_KEY: &str = "key";
+    pub const STATE_FIRST_CONTACT: &str = "first-contact";
+    pub const STATE_NO_KEYS: &str = "no-keys";
 
     type Answer<T> = Result<T, String>;
 
@@ -66,8 +88,56 @@ mod service {
         pub roots: Option<Roots>,
     }
 
+    /// An account's first-contact key. `state`: `first-contact` (it has
+    /// one: `version`, `suite` and `first_contact`, 65 bytes as hex),
+    /// `no-keys` or `no-account` (then 0, 0 and no text).
+    #[derive(psio::GraphqlObject)]
+    pub struct AccountKeys {
+        pub account: AccountNumber,
+        pub state: String,
+        pub version: u32,
+        pub suite: u32,
+        pub first_contact: String,
+        /// The account's statement key (hex, 33 bytes), or no text: none
+        /// is published. (Nothing makes or uses one yet.)
+        pub statement: String,
+    }
+
+    /// What to seal to for an account in one app. `state`: above. `kind`
+    /// and `key` (hex) are the app's published key, 1 a plain key of 33
+    /// bytes, 2 an extended one of 65; 0 and no text where there is none.
+    /// `first_contact` (hex, 65 bytes): the account's, where it has one.
+    #[derive(psio::GraphqlObject)]
+    pub struct KeyEntry {
+        pub account: AccountNumber,
+        pub state: String,
+        pub kind: u32,
+        pub key: String,
+        pub first_contact: String,
+    }
+
+    /// One of the asking account's own published keys.
+    #[derive(psio::GraphqlObject)]
+    pub struct OwnKey {
+        pub app: AccountNumber,
+        pub kind: u32,
+        pub key: String,
+    }
+
+    /// The most rows `myAppKeys` answers.
+    pub const MAX_OWN_KEYS: usize = 256;
+
     struct Query {
         user: Option<AccountNumber>,
+    }
+
+    /// `no-keys` or `no-account`: what is said of a name with no row.
+    fn without(account: AccountNumber) -> &'static str {
+        if account.value != 0 && accounts::Wrapper::call().exists(account) {
+            STATE_NO_KEYS
+        } else {
+            STATE_NO_ACCOUNT
+        }
     }
 
     impl Query {
@@ -119,6 +189,80 @@ mod service {
             Ok(accounts
                 .iter()
                 .map(|account| self.entry(&table, *account))
+                .collect())
+        }
+
+        /// An account's first-contact key.
+        fn account(&self, account: AccountNumber) -> Answer<AccountKeys> {
+            self.signed_in()?;
+            let row = AccountTable::with_service(KEY_ROOTS).get_index_pk().get(&account);
+            Ok(match row {
+                Some(row) => AccountKeys {
+                    account,
+                    state: STATE_FIRST_CONTACT.to_string(),
+                    version: row.version,
+                    suite: row.suite as u32,
+                    first_contact: psio::hex::to_hex_lower(&row.first_contact),
+                    statement: row.statement.as_deref().map_or(String::new(), psio::hex::to_hex_lower),
+                },
+                None => AccountKeys {
+                    account,
+                    state: without(account).to_string(),
+                    version: 0,
+                    suite: 0,
+                    first_contact: String::new(),
+                    statement: String::new(),
+                },
+            })
+        }
+
+        /// What to seal to, in `app`, for each of up to 64 accounts, in
+        /// the order asked.
+        fn keysOf(&self, accounts: Vec<AccountNumber>, app: AccountNumber) -> Answer<Vec<KeyEntry>> {
+            self.signed_in()?;
+            if accounts.len() > MAX_ACCOUNTS {
+                return Err("at most 64 accounts".to_string());
+            }
+            let firsts = AccountTable::with_service(KEY_ROOTS);
+            let keys = AppKeyTable::with_service(KEY_ROOTS);
+            Ok(accounts
+                .iter()
+                .map(|account| {
+                    let first = firsts.get_index_pk().get(account);
+                    let key = keys.get_index_pk().get(&(*account, app));
+                    let state = match (&key, &first) {
+                        (Some(_), _) => STATE_KEY,
+                        (None, Some(_)) => STATE_FIRST_CONTACT,
+                        (None, None) => without(*account),
+                    };
+                    KeyEntry {
+                        account: *account,
+                        state: state.to_string(),
+                        kind: key.as_ref().map_or(0, |row| row.kind as u32),
+                        key: key.map_or(String::new(), |row| psio::hex::to_hex_lower(&row.key)),
+                        first_contact: first
+                            .map_or(String::new(), |row| psio::hex::to_hex_lower(&row.first_contact)),
+                    }
+                })
+                .collect())
+        }
+
+        /// THE ASKING ACCOUNT'S OWN published keys, an app each, in the
+        /// order of the apps' numbers: what its account panel lists and
+        /// offers to remove. Nobody is told another account's list (one
+        /// account's key for one app is asked with `keysOf`). At most 256.
+        fn myAppKeys(&self) -> Answer<Vec<OwnKey>> {
+            let Some(user) = self.user else { return Err(SIGN_IN.to_string()) };
+            let table = AppKeyTable::with_service(KEY_ROOTS);
+            Ok(table
+                .get_index_pk()
+                .range((user, AccountNumber::new(0))..=(user, AccountNumber::new(u64::MAX)))
+                .take(MAX_OWN_KEYS)
+                .map(|row| OwnKey {
+                    app: row.app,
+                    kind: row.kind as u32,
+                    key: psio::hex::to_hex_lower(&row.key),
+                })
                 .collect())
         }
 

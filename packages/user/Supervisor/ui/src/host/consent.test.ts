@@ -5,10 +5,10 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-import { type AutoFill, type AutoFillRead, type Claims, type ConsentStores, FUEL_MEMO, checkHostTransaction, checkSubmit, denied, readAutoFill, sameActions, wholeUnits } from "./consent";
+import { type AutoFill, type AutoFillRead, type Claims, type ConsentStores, FUEL_MEMO, type OwnKeys, checkHostTransaction, checkSubmit, denied, publicationSuffix, publicationSuffixOf, readAutoFill, sameActions, wholeUnits } from "./consent";
 import { fromHex } from "./host";
 import fixture from "./transaction.fixture.json";
-import { AUTO_FILL_KEY, AUTO_FILL_TABLE, NO_ARGUMENTS, type Transfer, accountNumber, autoFillRowOf, actionsOf, packSetAppPath, packTransaction, packTransfer, setAppPathOf } from "./transaction";
+import { AUTO_FILL_KEY, AUTO_FILL_TABLE, KEY_EXTENDED, KEY_PLAIN, NO_ARGUMENTS, type Transfer, accountNumber, autoFillRowOf, actionsOf, packPublishAccount, packPublishAppKey, packSetAppPath, packTransaction, packTransfer, setAppPathOf } from "./transaction";
 import { memoryVouches } from "./vouches";
 
 const n = (name: string) => accountNumber(name)!;
@@ -31,8 +31,25 @@ const refill = (change: Partial<Transfer> = {}, user = "alice"): Transfer => ({
 const fuel = (change: Partial<Transfer> = {}): Act[] => [act("tokens", "transfer", packTransfer(refill(change))), act("vserver", "refresh_res", NO_ARGUMENTS)];
 
 const AUTO: AutoFill = { token: 1, capacity: 1000n, thresholdPercent: 20 };
+// A vault's keys, made up for the check (which compares bytes and never asks whether they are points): each depends
+// on the user and the app, as the real ones do.
+const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+const madeKey = (length: number, lead: number, ...of: string[]) => Uint8Array.from({ length }, (_, i) => (i === 0 ? lead : (of.join("/").charCodeAt(i % of.join("/").length) + i) & 0xff));
+const firstContactOf = (user: string) => madeKey(65, 3, "first", user);
+const plainOf = (user: string, app: string, label = "enc") => madeKey(33, 2, "plain", user, app, label);
+const extendedOf = (user: string, app: string, label = "enc") => madeKey(65, 2, "extended", user, app, label);
+const vaultKeys = (user: string, app: string): OwnKeys => ({ firstContact: toHex(firstContactOf(user)), plain: toHex(plainOf(user, app)), extended: toHex(extendedOf(user, app)) });
+// The arguments as key-roots' own test packs them in Rust (packages/user/KeyRoots/service/src/app_key_tests.rs,
+// `the_publish_actions_arguments_are_these_bytes`): a first-contact key of 65 bytes 0x11; for the app `shop`, a plain
+// key of 33 bytes 0x22 and an extended one of 65 bytes 0x33.
+const PACKED_ACCOUNT = `050000000205000000${"11".repeat(65)}`;
+const PACKED_PLAIN = `0d000000001ebe0e3f85180d010d000000${"22".repeat(33)}`;
+const PACKED_EXTENDED = `0d000000001ebe0e3f85180d020d000000${"33".repeat(65)}`;
+/** The two actions the host adds: the account's first-contact key, and the user's key in an app. */
+const pubAccount = (user = "alice") => act("key-roots", "publishAccount", packPublishAccount(firstContactOf(user)));
+const pubKey = (app = "shop", kind: 1 | 2 = KEY_PLAIN, user = "alice", label = "enc") => act("key-roots", "publishAppKey", packPublishAppKey(n(app), kind, kind === KEY_PLAIN ? plainOf(user, app, label) : extendedOf(user, app, label)));
 /** The stores of a browser where alice is entered at every app named, with these vouches. */
-const world = async (options: { entered?: Record<string, string | undefined>; vouches?: [string, string, string][]; autoFill?: AutoFillRead | "throws" } = {}) => {
+const world = async (options: { entered?: Record<string, string | undefined>; vouches?: [string, string, string][]; autoFill?: AutoFillRead | "throws"; ownKeys?: ((user: string, app: string) => OwnKeys | undefined) | "none" } = {}) => {
     const vouches = memoryVouches();
     for (const [user, service, app] of options.vouches ?? []) await vouches.put(CHAIN, user, service, app);
     const asked: string[] = [];
@@ -44,6 +61,8 @@ const world = async (options: { entered?: Record<string, string | undefined>; vo
             if (options.autoFill === "throws") throw new Error("the node did not answer");
             return (options.autoFill as AutoFillRead | undefined) ?? { ok: true, setting: AUTO };
         },
+        // The vault of this browser: alice's, with her keys in every app (below), unless a test says otherwise.
+        ...(options.ownKeys === "none" ? {} : { ownKeys: async (user: string, app: string) => (asked.push(`ownKeys ${user} ${app}`), options.ownKeys ? (options.ownKeys as (user: string, app: string) => OwnKeys | undefined)(user, app) : vaultKeys(user, app)) }),
     };
     return { stores, asked, vouches };
 };
@@ -413,6 +432,208 @@ describe("FUEL: the one case where another service's action is signed unasked", 
         expect(await check([...fuel(), act("tokens", "transfer")], { fuel: 2 })).toMatch(/another service is not signed for a page of shop unasked/);
         expect(await check([...fuel(), act("shop")], { fuel: 2, confirm: true })).toMatch(/^declined/);
         expect(await check([...fuel(), act("tokens")], { fuel: 2, under: "tokens" })).toMatch(/holds no standing permission/);
+    });
+});
+
+describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the end of a transaction the user is making", () => {
+    const own = [act("shop", "buy")];
+    it("the arguments are the service's, byte for byte (the same two texts are in key-roots' own chain test)", () => {
+        expect(toHex(packPublishAccount(Uint8Array.from({ length: 65 }, () => 0x11)))).toBe(PACKED_ACCOUNT);
+        expect(toHex(packPublishAppKey(n("shop"), KEY_PLAIN, Uint8Array.from({ length: 33 }, () => 0x22)))).toBe(PACKED_PLAIN);
+        expect(toHex(packPublishAppKey(n("shop"), KEY_EXTENDED, Uint8Array.from({ length: 65 }, () => 0x33)))).toBe(PACKED_EXTENDED);
+    });
+    it("is signed after the page's own actions: the app's key, the account's first-contact key before it, or that one alone; a plain key or an extended one", async () => {
+        expect(await check([...own, pubKey()])).toBe("own");
+        expect(await check([...own, pubKey("shop", KEY_EXTENDED)])).toBe("own");
+        expect(await check([...own, pubAccount(), pubKey()])).toBe("own");
+        expect(await check([...own, pubAccount()])).toBe("own");
+        expect(await check([...own, act("shop", "ship"), pubAccount(), pubKey("shop", KEY_EXTENDED)])).toBe("own");
+    });
+    it("every branch keeps its rule for what the plugins built: standing, joined, an app's folder, fuel before it, evidence", async () => {
+        const VOUCHED: [string, string, string][] = [["alice", "tokens", "shop"]];
+        expect(await check([act("tokens", "transfer"), pubAccount(), pubKey()], { under: "tokens", opener: "tokens" }, { vouches: VOUCHED })).toBe("standing");
+        expect(await check([act("tokens", "transfer"), pubKey()], { under: "tokens", opener: "tokens" })).toMatch(/holds no standing permission/);
+        expect(await check([act("shop", "order"), act("tokens", "transfer"), pubKey()], { joined: [{ service: "tokens", how: "once" }] })).toBe("joined");
+        expect(await check([act("shop", "order"), act("symbol", "buy"), pubKey()], { joined: [{ service: "tokens", how: "once" }] })).toMatch(/said to have joined, and no action is its|neither shop nor one whose plugin/);
+        const put = act("ipfs", "setAppPath", packSetAppPath({ app: n("shop"), path: "settings.dat", id: "" }));
+        expect(await check([put, pubAccount(), pubKey()], { under: "ipfs", opener: "ipfs" })).toBe("app-folder");
+        // The folder's own shape is read without the suffix, and is still held: its LAST is setAppPath.
+        expect(await check([put, act("ipfs", "putChunks"), pubKey()], { under: "ipfs", opener: "ipfs" })).not.toBe("app-folder");
+        expect(await check([...fuel(), ...own, pubAccount(), pubKey()], { fuel: 2 })).toBe("own");
+        expect(await check([...fuel({ amount: 5000n }), ...own, pubKey()], { fuel: 2 })).toMatch(/^fuel: /);
+        // Another service's action is as refused as it was.
+        expect(await check([...own, act("tokens", "transfer"), pubKey()])).toMatch(/another service is not signed for a page of shop unasked/);
+    });
+    it("what was checked is the WHOLE list, the suffix too: a transaction without it, or with another, is not the one", async () => {
+        const actions = [...own, pubAccount(), pubKey()];
+        const { stores } = await world();
+        const result = await checkHostTransaction(packed(actions), claims(actions), stores);
+        if (!result.ok) throw new Error(result.why);
+        expect(result.checked.actions).toEqual(actionsOf(packed(actions)));
+        expect(sameActions(packed(actions), result.checked)).toBe(true);
+        expect(sameActions(packed(own), result.checked)).toBe(false);
+        expect(sameActions(packed([...own, pubAccount(), pubKey("shop", KEY_EXTENDED)]), result.checked)).toBe(false);
+    });
+    it("THE VAULT IS ASKED LAST: a transaction its branch refuses anyway asks it nothing", async () => {
+        const refusedFirst: [Act[], Partial<Claims>][] = [
+            [[...own, act("tokens", "transfer"), pubKey()], {}],
+            [[act("tokens", "transfer"), pubKey()], { under: "tokens", opener: "tokens" }],
+            [[act("shop", "order"), act("symbol", "buy"), pubKey()], { joined: [{ service: "tokens", how: "once" }] }],
+            [[...own, pubKey()], { shell: "cli" }],
+            [[...own, pubKey()], { confirm: true }],
+        ];
+        for (const [actions, change] of refusedFirst) {
+            const { stores, asked } = await world();
+            expect((await checkHostTransaction(packed(actions), claims(actions, change), stores)).ok).toBe(false);
+            expect(asked.filter((a) => a.startsWith("ownKeys"))).toEqual([]);
+        }
+    });
+    it("the walk by NAMES (the supervisor's, before its rounds) is the walk by numbers", () => {
+        const lists: Act[][] = [own, [...own, pubKey()], [...own, pubAccount(), pubKey()], [pubKey(), ...own], [...own, act("key-roots", "removeAppKey")], [act("shop", "publishAppKey")], [pubAccount()]];
+        for (const list of lists) for (const page of ["shop", "key-roots"]) expect(publicationSuffixOf(list, page)).toBe(publicationSuffix(actionsOf(packed(list)), page));
+        expect(publicationSuffixOf([...own, pubAccount(), pubKey()], "shop")).toBe(2);
+        expect(publicationSuffixOf([...own, { service: "Key-Roots", method: "publishAppKey" }], "shop")).toBe(0);
+    });
+    it("the vault is asked once, for the user and the page's app, and only when there is a suffix", async () => {
+        const first = await world();
+        expect((await checkHostTransaction(packed(own), claims(own), first.stores)).ok).toBe(true);
+        expect(first.asked.filter((a) => a.startsWith("ownKeys"))).toEqual([]);
+        const second = await world();
+        const actions = [...own, pubAccount(), pubKey()];
+        expect((await checkHostTransaction(packed(actions), claims(actions), second.stores)).ok).toBe(true);
+        expect(second.asked.filter((a) => a.startsWith("ownKeys"))).toEqual(["ownKeys alice shop"]);
+    });
+    it("refused: ALONE. A publication rides a transaction the user is making, with fuel before it or not", async () => {
+        const rx = /a publication rides a transaction the user is making: it is not sent alone/;
+        expect(await check([pubKey()])).toMatch(rx);
+        expect(await check([pubAccount(), pubKey()])).toMatch(rx);
+        expect(await check([pubAccount()])).toMatch(rx);
+        expect(await check([...fuel(), pubAccount(), pubKey()], { fuel: 2 })).toMatch(rx);
+    });
+    it("refused: to be confirmed (as everything is), and from the terminal page; from the dock it is the app's page's", async () => {
+        expect(await check([...own, pubKey()], { confirm: true })).toMatch(/^declined: this needs your confirmation/);
+        expect(await check([...own, pubKey()], { shell: "cli" })).toMatch(/a publication is not sent from the terminal page/);
+        expect(await check([...own, pubKey()], { shell: "home", terminal: true })).toMatch(/a publication is not sent from the terminal page/);
+        expect(await check([...own, pubAccount(), pubKey()], { shell: "home" }, { entered: { home: "alice" } })).toBe("own");
+    });
+    it("refused: ANOTHER APP'S ROW. The key is the page's app's, in the action's `app` and in the key itself", async () => {
+        const rx = /^publication: the key in the publication is not your key in shop as your vault makes it/;
+        // The user's true key in another app, published as that app's: not from a page of shop.
+        expect(await check([...own, pubKey("chat")])).toMatch(rx);
+        expect(await check([...own, pubKey("chat", KEY_EXTENDED)])).toMatch(rx);
+        // The page's app named, with the key of another app; another app named, with the page's app's key.
+        expect(await check([...own, act("key-roots", "publishAppKey", packPublishAppKey(n("shop"), KEY_PLAIN, plainOf("alice", "chat")))])).toMatch(rx);
+        expect(await check([...own, act("key-roots", "publishAppKey", packPublishAppKey(n("chat"), KEY_PLAIN, plainOf("alice", "shop")))])).toMatch(rx);
+    });
+    it("refused: a key under ANOTHER LABEL, another account's key, any key that is not the vault's answer", async () => {
+        const rx = /^publication: the key in the publication is not your key in shop/;
+        expect(await check([...own, pubKey("shop", KEY_PLAIN, "alice", "mail")])).toMatch(rx);
+        expect(await check([...own, pubKey("shop", KEY_EXTENDED, "alice", "mail")])).toMatch(rx);
+        expect(await check([...own, pubKey("shop", KEY_PLAIN, "bob")])).toMatch(rx);
+        expect(await check([...own, act("key-roots", "publishAppKey", packPublishAppKey(n("shop"), KEY_PLAIN, Uint8Array.from({ length: 33 }, () => 2)))])).toMatch(rx);
+        // A plain key's bytes said to be extended, an extended key's said to be plain.
+        expect(await check([...own, act("key-roots", "publishAppKey", packPublishAppKey(n("shop"), KEY_EXTENDED, plainOf("alice", "shop")))])).toMatch(rx);
+        expect(await check([...own, act("key-roots", "publishAppKey", packPublishAppKey(n("shop"), KEY_PLAIN, extendedOf("alice", "shop")))])).toMatch(rx);
+        const first = /^publication: the first-contact key in the publication is not the one your vault makes/;
+        expect(await check([...own, pubAccount("bob"), pubKey()])).toMatch(first);
+        expect(await check([...own, pubAccount("bob")])).toMatch(first);
+        // The vault says no such key (or what is no key): nothing is equal to nothing.
+        expect(await check([...own, pubKey()], {}, { ownKeys: () => ({}) })).toMatch(rx);
+        expect(await check([...own, pubAccount()], {}, { ownKeys: () => ({}) })).toMatch(first);
+        expect(await check([...own, pubKey()], {}, { ownKeys: () => ({ plain: "02", extended: "zz" }) })).toMatch(rx);
+    });
+    it("refused: ONE BYTE of either action changed, anywhere in it", async () => {
+        const [account, key] = [pubAccount(), pubKey()];
+        for (let i = 0; i < account.data.length; ++i) {
+            const data = Uint8Array.from(account.data);
+            data[i] ^= 1;
+            expect(await check([...own, { ...account, data }, key])).toMatch(/^publication: the first-contact key/);
+        }
+        for (let i = 0; i < key.data.length; ++i) {
+            const data = Uint8Array.from(key.data);
+            data[i] ^= 1;
+            expect(await check([...own, account, { ...key, data }])).toMatch(/^publication: the key in the publication/);
+        }
+        // A byte more, a byte less, nothing.
+        expect(await check([...own, { ...key, data: Uint8Array.of(...key.data, 0) }])).toMatch(/^publication: /);
+        expect(await check([...own, { ...key, data: key.data.slice(0, -1) }])).toMatch(/^publication: /);
+        expect(await check([...own, { ...key, data: new Uint8Array(0) }])).toMatch(/^publication: /);
+    });
+    it("refused: a SECOND ROW, a key named twice, the WRONG ORDER, more than the two; the vault is not asked for more than two", async () => {
+        expect(await check([...own, pubKey(), pubKey("shop", KEY_EXTENDED)])).toMatch(/^publication: a publication names a key once/);
+        expect(await check([...own, pubKey(), pubKey()])).toMatch(/^publication: a publication names a key once/);
+        expect(await check([...own, pubAccount(), pubAccount()])).toMatch(/^publication: a publication names a key once/);
+        expect(await check([...own, pubKey(), pubAccount()])).toMatch(/^publication: the account's first-contact key is published before an app's key/);
+        const { stores, asked } = await world();
+        const many = [...own, pubAccount(), pubKey(), pubKey("shop", KEY_EXTENDED)];
+        expect(await checkHostTransaction(packed(many), claims(many), stores)).toEqual({ ok: false, why: "publication: a publication is at most the account's first-contact key and one key of the page's app" });
+        expect(asked.filter((a) => a.startsWith("ownKeys"))).toEqual([]);
+    });
+    it("refused: an action of key-roots ANYWHERE ELSE, a publish action too, and any other action of key-roots at the end", async () => {
+        const rx = /another service is not signed for a page of shop unasked/;
+        expect(await check([pubKey(), ...own])).toMatch(rx);
+        expect(await check([pubAccount(), ...own, pubKey()])).toMatch(rx);
+        expect(await check([...own, pubKey(), act("shop", "ship"), pubKey()])).toMatch(rx);
+        expect(await check([...own, act("key-roots", "removeAppKey", Uint8Array.of(1))])).toMatch(rx);
+        expect(await check([...own, act("key-roots", "set", Uint8Array.of(1))])).toMatch(rx);
+        expect(await check([...own, act("key-roots", "initAccount", Uint8Array.of(1)), pubKey()])).toMatch(rx);
+    });
+    it("refused: `joined` NAMING key-roots. With the suffix set aside no action is its, and it is an account-control service besides", async () => {
+        const named = [{ service: "key-roots", how: "once" }];
+        expect(await check([...own, pubKey()], { joined: named })).toMatch(/key-roots is said to have joined, and no action is its/);
+        expect(await check([...own, pubAccount(), pubKey()], { joined: named })).toMatch(/key-roots is said to have joined, and no action is its/);
+        expect(await check([...own, pubKey()], { joined: [{ service: "key-roots", how: "standing" }] }, { vouches: [["alice", "key-roots", "shop"]] })).toMatch(/key-roots is said to have joined, and no action is its/);
+        // With an action of its own that is no publication, it is refused as the account-control service it is.
+        expect(await check([...own, act("key-roots", "removeAppKey", Uint8Array.of(1)), pubKey()], { joined: named })).toMatch(/an action of key-roots is sent from its own page only/);
+        expect(await check([...own, act("key-roots", "removeAppKey", Uint8Array.of(1))], { joined: named })).toMatch(/an action of key-roots is sent from its own page only/);
+        // And never as a standing permission's service.
+        expect(await check([pubKey()], { under: "key-roots", opener: "key-roots" }, { vouches: [["alice", "key-roots", "shop"]] })).not.toMatch(/^(own|standing|joined|app-folder)$/);
+    });
+    it("AN APP'S OWN publish-shaped tail is NOT taken for the host's: actions of the same NAMES in the page's own service are the page's own", async () => {
+        // An app whose own service has actions called publishAccount / publishAppKey: they are its own, with any bytes,
+        // no vault is asked, and nothing of them is set aside (alone, they are the whole transaction).
+        const mine = [act("shop", "publishAccount", Uint8Array.of(9)), act("shop", "publishAppKey", pubKey().data)];
+        const { stores, asked } = await world({ ownKeys: () => undefined });
+        const result = await checkHostTransaction(packed(mine), claims(mine), stores);
+        expect(result.ok && result.checked.branch).toBe("own");
+        expect(asked.filter((a) => a.startsWith("ownKeys"))).toEqual([]);
+        expect(publicationSuffix(actionsOf(packed(mine)), "shop")).toBe(0);
+        expect(publicationSuffix(actionsOf(packed([...mine, pubKey()])), "shop")).toBe(1);
+        // The host's suffix after them is still the host's, held to the vault's key.
+        expect(await check([...mine, pubKey()])).toBe("own");
+        expect(await check([...mine, pubKey("chat")])).toMatch(/^publication: /);
+    });
+    it("KEY-ROOTS' OWN PAGE has no suffix: its publish actions are its own actions (OWN, whole), alone too, whatever they say", async () => {
+        const at = { page: "key-roots", opener: "key-roots" };
+        const { stores, asked } = await world({ ownKeys: () => undefined });
+        const alone = [pubKey("chat", KEY_PLAIN, "alice", "mail")];
+        const result = await checkHostTransaction(packed(alone), claims(alone, at), stores);
+        expect(result.ok && result.checked.branch).toBe("own");
+        expect(asked.filter((a) => a.startsWith("ownKeys"))).toEqual([]);
+        expect(publicationSuffix(actionsOf(packed(alone)), "key-roots")).toBe(0);
+        expect(await check([act("key-roots", "removeAppKey", Uint8Array.of(1)), pubAccount(), pubKey("key-roots")], at)).toBe("own");
+        // From the dock or the terminal page a page of key-roots is refused, as it was.
+        expect(await check(alone, { ...at, shell: "home" }, { entered: { home: "alice" } })).toMatch(/an action of key-roots is sent from its own page only, not from the dock/);
+    });
+    it("refused: THE VAULT COULD NOT SAY (locked, not here), and a place that has no vault to ask; never signed on the sender's word", async () => {
+        // ONLY A LOCKED VAULT sends the person to open it.
+        expect(await check([...own, pubKey()], {}, { ownKeys: () => ({ unsaid: "locked" }) })).toMatch(/^vault-locked: your vault is locked on this device: open it with your passkey/);
+        expect(await check([...own, pubAccount()], {}, { ownKeys: () => ({ unsaid: "locked" }) })).toMatch(/^vault-locked: /);
+        // A vault the browser keeps apart, one that is not here, one that did not answer: a plain refusal (unlocking cures none).
+        for (const unsaid of ["not-here", "unavailable", "expected-public-key-mismatch"])
+            expect(await check([...own, pubAccount(), pubKey()], {}, { ownKeys: () => ({ unsaid }) })).toBe("publication: your vault could not say your keys on this device");
+        expect(await check([...own, pubKey()], {}, { ownKeys: () => undefined })).toBe("publication: your vault could not say your keys on this device");
+        // Keys said beside a refusal are not used.
+        expect(await check([...own, pubKey()], {}, { ownKeys: (u, a) => ({ ...vaultKeys(u, a), unsaid: "not-here" }) })).toMatch(/^publication: your vault could not say/);
+        expect(await check([...own, pubKey()], {}, { ownKeys: "none" })).toBe("publication: the vault cannot be asked here which keys are the user's");
+        // The same transaction without the suffix needs no vault.
+        expect(await check(own, {}, { ownKeys: "none" })).toBe("own");
+    });
+    it("refused as ever: the page's app is entered as another account, and an action sent by another", async () => {
+        expect(await check([...own, pubKey()], {}, { entered: { shop: "bob" } })).toMatch(/^not-signed-in: shop is not entered as alice/);
+        const { stores } = await world();
+        const result = await checkHostTransaction(packTransaction([{ sender: "alice", ...own[0] }, { sender: "bob", ...pubKey("shop", KEY_PLAIN, "bob") }]), claims(own), stores);
+        expect(result).toEqual({ ok: false, why: "an action sent by another account is not signed as alice" });
     });
 });
 
