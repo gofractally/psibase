@@ -1330,7 +1330,7 @@ const introPanel = (): (Node | string)[] => [
     ),
 ];
 
-/** "MAY REACH ME WHEN CLOSED", for each app that could: the default-on ones in the dock, those the account decided, those whose page asked to be present. */
+/** "MAY REACH ME WHEN CLOSED", for each app that could: those the account decided and those whose page asked to be present (no app is on by default). */
 const reachRows = (): Node[] => {
     const now = settings?.get();
     const named = [...new Set([...REACH_DEFAULT, ...Object.keys(now?.reach ?? {}), ...peer.seen()])].filter(inDock).sort();
@@ -1345,10 +1345,13 @@ const reachRows = (): Node[] => {
     ];
 };
 
-/** "MAY USE THE CAMERA AND MICROPHONE", for each app that could: the default-on ones in the dock and those the account decided. */
+/**
+ * "MAY USE THE CAMERA AND MICROPHONE", for each app that could: those the account decided and those whose page asked
+ * to be present at the introducer (an app that reaches people is the kind that calls). No app is on by default.
+ */
 const mediaRows = (): Node[] => {
     const now = settings?.get();
-    const named = [...new Set([...MEDIA_DEFAULT, ...Object.keys(now?.media ?? {})])].filter(inDock).sort();
+    const named = [...new Set([...MEDIA_DEFAULT, ...Object.keys(now?.media ?? {}), ...peer.seen()])].filter(inDock).sort();
     if (!named.length) return [];
     return [
         el("div", { class: "rule" }),
