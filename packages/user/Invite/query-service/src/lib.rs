@@ -783,7 +783,7 @@ mod service {
                     contentType: "text/html".into(),
                     body: crate::page::html(&shown, &host).into_bytes().into(),
                     headers: vec![
-                        header("Content-Security-Policy", crate::page::POLICY),
+                        header("Content-Security-Policy", &crate::page::policy(&host)),
                         // What it says changes when the invite is used: asked for anew each time.
                         header("Cache-Control", "no-store"),
                         header("X-Content-Type-Options", "nosniff"),

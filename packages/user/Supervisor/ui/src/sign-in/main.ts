@@ -344,6 +344,10 @@ const providerButtonLabel = (provider: SignupProvider) => provider.label;
 const startSignup = async (_provider: SignupProvider, _beside: boolean) => {
     working("One moment");
     const to = new URLSearchParams({ app: servedAt, path: destination.path });
+    // WHERE THE VISITOR WAS GOING (gofractally/psibase#2532): the app and the page in it, as one value. The sign-up
+    // service keeps it with the sign-up and the new account's arrival at Home carries it; Home opens it after its
+    // welcome. (A visitor who was sent here from nowhere was going nowhere.)
+    if (destination.explicit) to.set("next", `${servedAt}${destination.path}`);
     // (`via=enter` is a word in an address, which anyone can write: it is believed only where the one-time key IS
     // with the node for the app. Otherwise the visitor goes by the entering page, ONCE: that page sends them on to
     // the sign-up service and never back here, so no address can make a round that does not end.)
