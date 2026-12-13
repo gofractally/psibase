@@ -1049,7 +1049,8 @@ open in Home and the Files plugin of this branch; the walk is
 `files-live-set.mjs` of the scratch notes, not in the tree). WHAT IS
 PLAYED: the calls a button of the page would make are made from the
 page's own frame through its own connection to its plugin (the page has
-no button for a host's files yet); the page's question to the dock is
+no button for a host's files yet, so THE PAGE'S OWN CONFIRM IS NOT IN
+THIS WALK: it is tried in `Ipfs/ui`); the page's question to the dock is
 posted by a button the walk puts there, pressed by a real pointer press,
 as Home's "Allow" is; and Home's question to the registry about the
 account's own hosts is answered for a twin account that lists the host
@@ -1059,18 +1060,23 @@ account has no key roots, and `put_begin` answers `no-roots` until then.
 Each line is one a wrong host would fail:
 - a file of 1,000,000 bytes stored: the list at the host names it with
   the id the plugin computed, and its part reads back as the bytes sent;
-- replacing it, removing it, making it public: each `declined` (nobody
-  could be asked); the list, the level and the owner's count of the disk
-  are as they were, and no block left the device;
+- REPLACED by other bytes of the same length: straight after `put_end`
+  the owner's count of the host's disk is what it was after the first
+  store, to the byte (18 files, 3,519,895 bytes, both times): the old
+  block went with that one root update, and nothing more was sent;
 - another account names the file by its ids under a path of its own
   BEFORE it is shared: `not-stored`, and its list does not have it;
-- shared with that account alone (no question), the same call is taken:
-  its device sent the host 890 bytes in three requests for the 1,000,000,
-  the disk grew by 226 bytes, and it reads the same bytes.
-NOT SHOWN FROM A BROWSER: a replacement and a removal carried out (the
-library's own walk at this node shows them); a file larger than one
-block (an unsealed file is one block for now, and only an unsealed file
-is copied by pin).
+- shared with that account alone, the same call is taken: its device
+  sent the host 894 bytes in three requests for the 1,000,000, the disk
+  grew by 230 bytes, and it reads the same bytes;
+- MADE PUBLIC: with no session (the node's socket) the file was refused
+  before (401) and is sent whole after (200, 1,000,000 bytes); taken
+  back, refused again;
+- REMOVED by its owner: gone from the owner's list, the other account's
+  copy still reads and the block is still on the disk; removed there
+  too: the disk is one file and 1,000,165 bytes less, at once.
+NOT SHOWN FROM A BROWSER: a file larger than one block (an unsealed file
+is one block for now, and only an unsealed file is copied by pin).
 A FAULT THE BROWSER FOUND that nothing native had: the Files plugin could
 not state its schema (two types named `Upload`) and never started; every
 call of the page was answered "unreachable". `Ipfs/client-plugin/tests/
