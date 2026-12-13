@@ -157,4 +157,79 @@ mod tests {
         );
         Ok(())
     }
+    // THE REDIRECTS OF THE HTTP SERVICE (they are tested here because the
+    // front page is this package's: the bare root host leads to `www`).
+
+    fn asked(chain: &psibase::Chain, host: &str, method: &str, target: &str) -> psibase::HttpReply {
+        chain
+            .http(&psibase::HttpRequest {
+                host: host.into(),
+                method: method.into(),
+                target: target.into(),
+                contentType: "".into(),
+                body: <Vec<u8>>::new().into(),
+                headers: Vec::new(),
+            })
+            .unwrap()
+    }
+    fn header(reply: &psibase::HttpReply, name: &str) -> Vec<String> {
+        reply.headers.iter().filter(|h| h.matches(name)).map(|h| h.value.to_string_lossy().into_owned()).collect()
+    }
+    /// Temporary and not kept, to `to`'s host with the path and query asked.
+    fn assert_redirected(reply: &psibase::HttpReply, to: &str, target: &str, what: &str) {
+        assert_eq!(reply.status, 307, "{what}: status");
+        assert_eq!(header(reply, "Cache-Control"), vec!["no-store"], "{what}: Cache-Control");
+        let location = header(reply, "Location");
+        assert_eq!(location.len(), 1, "{what}: one Location");
+        assert!(location[0].ends_with(&format!("//{to}.psibase.io{target}")), "{what}: Location is {}", location[0]);
+    }
+
+    #[psibase::test_case(packages("Www"))]
+    fn a_host_with_a_redirect_row_is_redirected_temporarily_and_a_changed_row_is_seen_at_once(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        use psibase::services::http_server;
+        let (old, a, b) = (account!("oldname"), account!("appa"), account!("appb"));
+        for account in [old, a, b] {
+            chain.new_account(account)?;
+        }
+        http_server::Wrapper::push_from(&chain, old).setRedirect(a).get()?;
+        chain.finish_block();
+
+        // The path and the query are kept; GET, HEAD and POST alike (307
+        // keeps the method); `/common/...` too: the row comes first.
+        assert_redirected(&asked(&chain, "oldname.psibase.io", "GET", "/x/y?q=1&r=2"), "appa", "/x/y?q=1&r=2", "GET");
+        assert_redirected(&asked(&chain, "oldname.psibase.io", "HEAD", "/"), "appa", "/", "HEAD");
+        assert_redirected(&asked(&chain, "oldname.psibase.io", "POST", "/graphql"), "appa", "/graphql", "POST");
+        assert_redirected(&asked(&chain, "oldname.psibase.io", "GET", "/common/chainid"), "appa", "/common/chainid", "/common");
+
+        // The row is changed: the next request goes to the new place.
+        http_server::Wrapper::push_from(&chain, old).setRedirect(b).get()?;
+        chain.finish_block();
+        assert_redirected(&asked(&chain, "oldname.psibase.io", "GET", "/x?y=1"), "appb", "/x?y=1", "after the row changed");
+
+        // The row is cleared: the host answers for itself again (it has
+        // nothing: not a redirect).
+        http_server::Wrapper::push_from(&chain, old).clearRedirect().get()?;
+        chain.finish_block();
+        let reply = asked(&chain, "oldname.psibase.io", "GET", "/common/chainid");
+        assert_eq!(reply.status, 200, "after the row was cleared");
+        assert!(header(&reply, "Location").is_empty());
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Www"))]
+    fn the_bare_root_host_is_redirected_temporarily_to_the_front_page_and_a_new_front_page_is_seen_at_once(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        use psibase::services::http_server;
+        // Until one is set, the front page is `www`.
+        assert_redirected(&asked(&chain, "psibase.io", "GET", "/"), "www", "/", "the root host");
+        assert_redirected(&asked(&chain, "psibase.io", "GET", "/a/b?c=d"), "www", "/a/b?c=d", "the root host, a path");
+
+        // The network chooses another (only the http service may).
+        let front = account!("frontapp");
+        chain.new_account(front)?;
+        http_server::Wrapper::push_from(&chain, http_server::SERVICE).setFrontPage(front).get()?;
+        chain.finish_block();
+        assert_redirected(&asked(&chain, "psibase.io", "GET", "/a/b?c=d"), "frontapp", "/a/b?c=d", "after the front page changed");
+        Ok(())
+    }
+
 }

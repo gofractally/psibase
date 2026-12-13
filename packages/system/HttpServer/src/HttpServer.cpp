@@ -1053,12 +1053,20 @@ namespace SystemService
          }
       }
 
+      // A redirect of a host's own row (setRedirect) and of the bare root
+      // host to the front page (setFrontPage). TEMPORARY AND NOT KEPT (307,
+      // `Cache-Control: no-store`): both rows can change (an app clears or
+      // moves its redirect, the network chooses another front page), and
+      // a browser that was told "permanent" goes on following the old
+      // answer without asking. 307 keeps the method and the body, as 308
+      // did. The path and the query are kept (keepTarget).
       auto redirect = [&](const psibase::AccountNumber& subdomain)
       {
          auto loc  = getSiblingUrl(req, std::optional{sock}, subdomain, true);
          auto hdrs = allowCors();
          hdrs.push_back({"Location", loc});
-         HttpReply reply{.status      = HttpStatus::permanentRedirect,
+         hdrs.push_back({"Cache-Control", "no-store"});
+         HttpReply reply{.status      = HttpStatus::temporaryRedirect,
                          .contentType = "text/html",
                          .headers     = std::move(hdrs)};
          sendReplyImpl(HttpServer::service, sock, std::move(reply));
