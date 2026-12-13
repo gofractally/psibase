@@ -156,7 +156,7 @@ sessions open in one app; one more ends the oldest.
 | `unknown-feature` (400) | the request uses something of a later version (`?t=` at the read door) | (a client that sent it falls back) |
 | `too-often` (429) | relay credentials asked for more than 30 times in an hour | (nothing: the last ones are still good) |
 | `no-relay` (404) | `GET /ice` at a host that runs no relay | (nothing: a host without a relay is a host) |
-| `too-many-apps` (403, in the text of `POST /session`) | the account keeps things at this host under 64 apps already and the session names another | "This account uses this host from too many apps." |
+| `too-many-apps` (403, in the text of `POST /session`) | the account keeps or owes something at this host under 64 apps already and the session names another | "This account uses this host from too many apps." |
 | `no-relay-secret` (503) | `GET /ice` at a host that names a relay, whose node's vault is open and holds no secret for it (`x-files.relay`, typed in by an administrator). Not `locked`: unlocking changes nothing | "This host has no relay set up." |
 
 `/challenge`, `/session` and `POST /root` answer so. `/ping` always answers;
@@ -412,14 +412,36 @@ what it has used and the host has not drawn for (`owed`).
   the way as it ended, and the open one): what the account keeps under an
   app it never touches again goes on being owed. And AN ACCOUNT HAS AT MOST
   64 APPS AT A HOST (`wire::MAX_APPS`): the app's row is made with its first
-  session, and a session naming a 65th is refused, 403 `too-many-apps` ("this
-  account keeps things at this host under 64 apps already"). An app's row
-  is never removed in this version, so the 64 are for good at that host.
+  session. A NAME THAT IS DONE WITH GIVES ITS PLACE UP, by the host itself,
+  when the account opens a session under a 65th name: the row of ONE app
+  goes, the one written longest ago first, if the account keeps nothing
+  under it (no byte, no block, no root; no relay credential was given
+  under it, no permission taken) and it has used nothing since its last
+  month was closed. The months that ended are closed first, and what they
+  cost stays what the ACCOUNT owes (that figure is the account's, not the
+  app's), so no money goes with a row; a row that keeps a byte or has
+  anything of the open month to pay is never removed. Its sessions go with
+  it. Only where none of the 64 can go is the 65th refused, 403
+  `too-many-apps` ("this account keeps things at this host under 64 apps
+  already"). (Chosen over a door the account calls: nobody has to know of
+  it, and no page has to be made for it. The person is asked nothing and
+  nothing is signed for it.) LIMITS: a name under which a root was ever
+  stored, a relay credential given or a permission taken keeps its place
+  (removing a root would look to the client like a host that went back);
+  an account whose 64 names all did one of those stays at 64 at that host.
   Tried by `what_an_account_may_run_up_is_one_figure_for_all_its_apps`
   (a megabyte kept under one app raises what another app of the account is
   told it owes while nothing is asked under the first, and stops that other
-  app storing; the 65th app refused, the 64 still opened, another account
+  app storing; the 65th name takes the place of the oldest name that is
+  done with, NOT of the older one that keeps a megabyte, nor of the one
+  with relay bytes of this month to pay, nor of the one with a relay
+  credential out; the sessions of the name that went are refused; with
+  something to pay under every name the next is refused; another account
   not touched) and `a_row_nobody_writes_goes_on_costing_month_after_month`.
+  NOT RUN BY A TEST: the closing of an ended month before a row goes (a
+  chain test cannot cross a month; the closing itself is `step`, the same
+  as at every write), and the root and permission clauses (within one
+  month a name that stored either has moved bytes to pay for anyway).
 
 While `owed > balance + grace`, reads (the account's own, and everybody's of
 its public files) and relay credentials are refused with 429

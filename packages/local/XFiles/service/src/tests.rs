@@ -4494,7 +4494,42 @@ fn what_an_account_may_run_up_is_one_figure_for_all_its_apps(
     );
     listed(u64::MAX / 4);
 
-    // ---- AT MOST `MAX_APPS` APPS AN ACCOUNT. Two are there; 62 more are taken, the 65th is refused in words.
+    // ---- AT MOST `MAX_APPS` APPS AN ACCOUNT. Two are there: "chat" KEEPS a megabyte, and "ipfs" keeps nothing
+    // but HAS USED something this month (what the host's relay carried for it, reported by the node's owner).
+    // They are the two written longest ago.
+    let carried = |apps: &[String]| {
+        let entries: Vec<String> = apps
+            .iter()
+            .map(|app| {
+                format!(
+                    r#"{{"id":"relay-{app}","username":"{}","bytes":5000}}"#,
+                    wire::ice_username(now_ms(&chain) + wire::ICE_MS, "alice", app)
+                )
+            })
+            .collect();
+        let counted: serde_json::Value = serde_json::from_slice(
+            &ask(
+                &chain,
+                "x-files.\0",
+                "POST",
+                "/relay-usage",
+                format!(r#"{{"entries":[{}]}}"#, entries.join(",")).into_bytes(),
+                &[],
+            )
+            .body,
+        )
+        .unwrap();
+        assert_eq!(counted["counted"].as_u64(), Some(apps.len() as u64));
+    };
+    carried(&[APP.to_string()]);
+    let apps = || {
+        let all: wire::AccountUse =
+            psio::from_pssz(&ask(&chain, AT, "GET", "/account", vec![], &chat).body).unwrap();
+        all.apps
+            .iter()
+            .map(|app| app.app.clone())
+            .collect::<Vec<String>>()
+    };
     let name = |n: usize| {
         format!(
             "app{}{}",
@@ -4507,17 +4542,100 @@ fn what_an_account_may_run_up_is_one_figure_for_all_its_apps(
         nonce += 1;
         nonce
     };
+    // 62 more names that only ever opened a session: they keep nothing and have used nothing.
+    let mut tokens = Vec::new();
     for n in 0..wire::MAX_APPS - 2 {
-        let reply = open_in(&chain, &vault, &key, ALICE, &name(n), next());
-        assert_eq!(reply.status, 200, "app {n}: {}", says(&reply));
+        tokens.push(token_of(open_in(
+            &chain,
+            &vault,
+            &key,
+            ALICE,
+            &name(n),
+            next(),
+        )));
+        wait(2);
     }
-    let one_more = open_in(&chain, &vault, &key, ALICE, "onemore", next());
-    assert_eq!(one_more.status, 403, "{}", says(&one_more));
-    assert!(
-        says(&one_more).starts_with(wire::state::TOO_MANY_APPS),
-        "{}",
-        says(&one_more)
+    assert_eq!(apps().len(), wire::MAX_APPS);
+    assert_eq!(
+        ask(&chain, AT, "GET", "/stats", vec![], &tokens[1]).status,
+        200
     );
+    // The oldest of them was GIVEN A RELAY CREDENTIAL: what the relay carries under it is reported later, to
+    // that name, so the host still holds something for it.
+    let set = ask(
+        &chain,
+        "x-files.\0",
+        "POST",
+        "/config",
+        br#"{"account":"hosta","relay":["turn:turn.psibase.io:3478?transport=udp"]}"#.to_vec(),
+        &[],
+    );
+    assert_eq!(set.status, 200, "{}", says(&set));
+    chain.set_vault_secret("x-files.relay", b"the relay's and this node's own secret");
+    let given = ask(&chain, AT, "GET", "/ice", vec![], &tokens[0]);
+    assert_eq!(given.status, 200, "{}", says(&given));
+
+    // ---- THE 65TH NAME TAKES THE PLACE OF ONE THAT IS DONE WITH: the one written longest ago that keeps
+    // nothing and has used nothing. NOT "chat" (it keeps a megabyte) and NOT "ipfs" (it has something of this
+    // month to pay), though both are older; and not the name with a relay credential out.
+    let owed_before = stats(&chat).owed;
+    let one_more = open_in(&chain, &vault, &key, ALICE, "onemore", next());
+    assert_eq!(one_more.status, 200, "{}", says(&one_more));
+    let now_there = apps();
+    assert_eq!(now_there.len(), wire::MAX_APPS, "{now_there:?}");
+    for app in ["chat", APP, "onemore"] {
+        assert!(
+            now_there.iter().any(|a| a == app),
+            "{app} is still there: {now_there:?}"
+        );
+    }
+    assert!(
+        now_there.contains(&name(0)),
+        "a relay credential is out for it: {now_there:?}"
+    );
+    assert!(
+        !now_there.contains(&name(1)),
+        "the oldest name that was done with gave its place up: {now_there:?}"
+    );
+    assert!(now_there.contains(&name(2)), "and only that one");
+    assert_eq!(stats(&chat).bytes, 1_000_000, "what is kept is kept");
+    assert!(stats(&chat).owed >= owed_before, "and nothing owed went");
+    let all: wire::AccountUse =
+        psio::from_pssz(&ask(&chain, AT, "GET", "/account", vec![], &chat).body).unwrap();
+    assert_eq!(
+        all.apps
+            .iter()
+            .find(|a| a.app == APP)
+            .map(|a| a.relay_bytes),
+        Some(5000),
+        "what the month that is open has to pay is still counted"
+    );
+    // The sessions of the name that went are sessions no more (no request of a session makes a row).
+    assert_eq!(
+        ask(&chain, AT, "GET", "/stats", vec![], &tokens[1]).status,
+        401
+    );
+    assert_eq!(
+        ask(&chain, AT, "GET", "/stats", vec![], &tokens[2]).status,
+        200
+    );
+
+    // ---- WHERE EVERY NAME KEEPS OR OWES SOMETHING, the next one is refused in words. (Every name left has
+    // something of this month to pay now.)
+    let rest: Vec<String> = now_there
+        .iter()
+        .filter(|a| *a != "chat" && *a != APP)
+        .cloned()
+        .collect();
+    carried(&rest);
+    let refused = open_in(&chain, &vault, &key, ALICE, "another", next());
+    assert_eq!(refused.status, 403, "{}", says(&refused));
+    assert!(
+        says(&refused).starts_with(wire::state::TOO_MANY_APPS),
+        "{}",
+        says(&refused)
+    );
+    assert_eq!(apps(), now_there, "and nothing went for it");
     // An app the account has already is still opened, and what was refused left no row behind: it is refused again.
     assert_eq!(
         open_in(&chain, &vault, &key, ALICE, "chat", next()).status,
@@ -4528,18 +4646,14 @@ fn what_an_account_may_run_up_is_one_figure_for_all_its_apps(
         200
     );
     assert_eq!(
-        open_in(&chain, &vault, &key, ALICE, "onemore", next()).status,
+        open_in(&chain, &vault, &key, ALICE, "another", next()).status,
         403
     );
     // The limit is each account's own.
     assert_eq!(
-        open_in(&chain, &vault, &key, BOB, "onemore", next()).status,
+        open_in(&chain, &vault, &key, BOB, "another", next()).status,
         200
     );
-    // And the account's own view names every one of its apps.
-    let all: wire::AccountUse =
-        psio::from_pssz(&ask(&chain, AT, "GET", "/account", vec![], &ipfs).body).unwrap();
-    assert_eq!(all.apps.len(), wire::MAX_APPS);
     Ok(())
 }
 

@@ -1227,6 +1227,67 @@ pub mod service {
             .count()
     }
 
+    /// Whether this node holds anything under (account, app) beside its usage row: a block, a root, a relay
+    /// credential it gave, or a permission it took.
+    fn holds(who: &Who) -> bool {
+        let key = (who.account, who.app);
+        PinTable::read()
+            .get_index_pk()
+            .range((who.account, who.app, Checksum256::from([0u8; 32]))..)
+            .next()
+            .is_some_and(|pin| pin.account == who.account && pin.app == who.app)
+            || RootTable::read().get_index_pk().get(&key).is_some()
+            || IceTable::read().get_index_pk().get(&key).is_some()
+            || PermitSeenTable::read().get_index_pk().get(&key).is_some()
+    }
+
+    /// AN APP'S NAME THAT IS DONE WITH GIVES ITS PLACE UP. INSIDE A WRITE, when the account has `MAX_APPS`
+    /// apps here and opens a session under one more: the row of ONE app goes (the one written longest ago
+    /// first), if the account KEEPS NOTHING under it (no byte, no block, no root, nothing this node holds for
+    /// it), and it has USED NOTHING SINCE ITS LAST MONTH WAS CLOSED (the months that ended are closed here
+    /// first, so what they cost stays what the account owes: `ChargedTable` is the account's, not the app's;
+    /// and nothing is stored or moved in the month that is open, so no money goes with the row). Its
+    /// sessions go with it: no request of a session ever makes a row. True: a place is free.
+    ///
+    /// A row that keeps a byte, or has anything of the open month still to pay, is never removed; then
+    /// the account stays at `MAX_APPS` and the new name is refused.
+    fn make_room(usage: &UsageTable, account: AccountNumber, now: u64) -> bool {
+        let mut rows: Vec<Usage> = usage
+            .get_index_pk()
+            .range((account, AccountNumber::new(0))..)
+            .take_while(|row| row.account == account)
+            .take(wire::MAX_APPS)
+            .filter(|row| row.bytes == 0 && row.blocks == 0)
+            .collect();
+        rows.sort_by_key(|row| row.at_ms);
+        for stored in rows {
+            let who = Who {
+                account,
+                app: stored.app,
+            };
+            if holds(&who) {
+                continue;
+            }
+            let row = step(&who, stored, now);
+            if row.byte_ms != 0 || moved(&row) != 0 {
+                usage.put(&row).unwrap();
+                continue;
+            }
+            usage.erase(&row.pk());
+            let sessions = SessionTable::new();
+            let open: Vec<Session> = sessions
+                .get_index_by_account()
+                .range((account, who.app, 0u64, Checksum256::from([0u8; 32]))..)
+                .take_while(|session| session.account == account && session.app == who.app)
+                .collect();
+            for session in open {
+                sessions.erase(&session.id);
+            }
+            return true;
+        }
+        false
+    }
+
     fn stored_usage(who: &Who, now: u64) -> Usage {
         UsageTable::read()
             .get_index_pk()
@@ -1933,8 +1994,10 @@ pub mod service {
             // allowances, and as many quotas, as it can think of names. The app's row is made HERE, with
             // its first session, so that no request of a session ever makes one.
             let usage = UsageTable::new();
-            crowded = usage.get_index_pk().get(&(account, app)).is_none() && apps_of(account) >= wire::MAX_APPS;
-            if fresh && !crowded && usage.get_index_pk().get(&(account, app)).is_none() {
+            let known = usage.get_index_pk().get(&(account, app)).is_some();
+            // (A NAME THAT IS DONE WITH GIVES ITS PLACE UP: `make_room`.)
+            crowded = !known && apps_of(account) >= wire::MAX_APPS && !(fresh && make_room(&usage, account, now));
+            if fresh && !crowded && !known {
                 usage.put(&stored_usage(&Who { account, app }, now)).unwrap();
             }
             if fresh && !crowded {
