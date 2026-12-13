@@ -2788,6 +2788,7 @@ dependencies = [
  "psinode-options",
  "psinode-prover",
  "psinode-storage",
+ "psinode-vault",
  "psio",
  "psizam",
  "rand 0.9.4",
@@ -2913,11 +2914,13 @@ dependencies = [
  "psibase",
  "psinode-difftest",
  "psinode-net",
+ "psinode-vault",
  "psio",
  "rand_core 0.6.4",
  "scrypt",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]

@@ -343,6 +343,42 @@ pub fn create_config_file(database: &Path, template: &Path) {
     }
 }
 
+/// The node's vault (`VAULT.md`): its block-signing key is one of the
+/// node's keys from here on, holding a claim while the vault is unlocked
+/// and none while it is locked or not made.
+///
+/// `PSINODE_DEV_VAULT_SECRET` (64 hex digits), for a development node and
+/// for tests: the vault is made or unlocked from this value at start, with
+/// no passkey. Said in the log every time; a value that does not unlock
+/// the vault that is there stops the node.
+fn attach_vault(options: &Options, system_context: &SystemContext) -> Result<(), String> {
+    let Some(vault) = system_context.vault.borrow().clone() else {
+        log::warn!(target: "psinode", "The vault's file cannot be read: the node has no vault");
+        return Ok(());
+    };
+    if let Ok(text) = std::env::var("PSINODE_DEV_VAULT_SECRET") {
+        let secret: [u8; 32] = psio::hex::from_hex(text.trim())
+            .ok()
+            .and_then(|bytes: Vec<u8>| bytes.try_into().ok())
+            .ok_or("PSINODE_DEV_VAULT_SECRET is not 64 hex digits")?;
+        let mut vault = vault.lock().unwrap_or_else(|e| e.into_inner());
+        match vault.unlock_with_secret(b"dev", "development", &secret)? {
+            psinode_vault::Unlock::Waiting => {
+                return Err("PSINODE_DEV_VAULT_SECRET does not unlock this node's vault".into())
+            }
+            _ => log::warn!(target: "psinode",
+                "DEVELOPMENT: the vault is unlocked from PSINODE_DEV_VAULT_SECRET, without a passkey"),
+        }
+    }
+    options
+        .keys
+        .add(std::sync::Arc::new(psinode_prover::VaultProver::new(
+            vault,
+            psinode_prover::vault::BLOCK_SIGNING,
+        )));
+    Ok(())
+}
+
 /// The keys of `--key`: each must prove its own claim. The node does not
 /// sign yet, so this is all it does with them; a key whose proof its own
 /// claim does not accept would never produce a valid block.
@@ -1176,6 +1212,7 @@ fn run_with(
     psinode_native::state_deltas::refuse_unfinished_join(&settings.database)
         .map_err(|e| e.to_string())?;
     let (system_context, shared) = open_database(settings)?;
+    attach_vault(options, &system_context)?;
     // The merge thread (doc/consensus/state-deltas.md, section 12): it
     // merges block deltas as their blocks become irreversible and writes
     // the delta set of each checkpoint. Nothing of the node waits for it.
