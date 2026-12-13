@@ -9,6 +9,14 @@
 //! frame before is lit for a moment, so that allocation and compaction are
 //! seen as they happen and not as a number that moved between two polls.
 //!
+//! Beside the segments it says what goes through the store, from the
+//! engine's own totals (`sal::session_io`), which it turns into rates: the
+//! bytes users read and write, the bytes the sessions allocate (and what
+//! part of that the compactor and the read cache's promotions are), and
+//! how well the read cache has parted what is read from what is not. That
+//! last is an estimate, from the reads the cache samples, and is empty
+//! while the read cache is off.
+//!
 //! What is drawn is what the header holds and no more: a segment's state
 //! (whether the store keeps it in RAM among it: a pinned segment has a
 //! bright frame) and freed bytes, not what is in it. The figures of one frame are loaded
@@ -44,6 +52,10 @@ const FREED_COLOUR: u32 = 0x8a4b3a;
 const PINNED_COLOUR: u32 = 0x7fd4ff;
 const RATE_COLOUR: u32 = 0x5fb3a1;
 const WRITE_COLOUR: u32 = 0xf2a93b;
+/// The strips: a segment that is read, and one in which bytes are freed.
+const READS_COLOUR: u32 = 0xffd166;
+const FREEING_COLOUR: u32 = 0xe8735a;
+const STRIP_COLOUR: u32 = 0x1c1f25;
 
 /// How many frames of rates the graph keeps.
 const HISTORY: usize = 360;
@@ -51,6 +63,14 @@ const HISTORY: usize = 360;
 const SAY_EVERY: u32 = 30;
 /// The frames an averaged rate looks back over.
 const SMOOTH_FRAMES: f32 = 60.0;
+/// And a ratio of two rates (the write amplification, the hot share):
+/// about ten seconds, or it would be read off a handful of events.
+const SLOW_FRAMES: f32 = 600.0;
+/// The seconds a segment's own rates (the strips) are averaged over, and
+/// the seconds between two readings of them: the reads of the segments are
+/// a sum over every session's table, and a strip needs no more.
+const STRIP_SECONDS: f32 = 3.0;
+const STRIP_EVERY: f32 = 0.25;
 /// How much of a change's light goes each frame (of 255): gone in about a
 /// third of a second at 60 frames a second.
 const FADE: u8 = 12;
@@ -308,6 +328,165 @@ fn thousands(value: u64) -> String {
     out
 }
 
+/// What the window says of its own figures, so that none is taken for
+/// another: two measures of what is written, what counts as live, and that
+/// the hot share is of reads of objects, estimated from those the read
+/// cache samples.
+const NOTES: [&str; 2] = [
+    "Allocated: the advance of the allocation positions, by all sessions. Synced: the bytes that syncs closed.",
+    "Live: size less freed, the unwritten tail of an active segment counted as live. Hot share and lift: of sampled reads of objects.",
+];
+
+/// What goes through the store, a second: the rates of the engine's totals.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Flow {
+    /// Operations of the public interface.
+    pub operations: f32,
+    /// Bytes synced (`bytes_written`): what the syncs of commits closed.
+    pub synced: f32,
+    /// Bytes of keys and values handed to the users, and given by them.
+    pub user_read: f32,
+    pub user_write: f32,
+    /// The advance of the segments' allocation positions, by all sessions;
+    /// the background sessions' part of it (the compactor's copies and the
+    /// read cache's promotions); and what syncs left unused of it.
+    pub allocated: f32,
+    pub background: f32,
+    pub padding: f32,
+    /// Bytes the read cache moved.
+    pub promoted: f32,
+    /// Reads that won the read cache's draw, and the reads of objects in
+    /// pinned segments and in the others that they stand for.
+    pub samples: f32,
+    pub hot: f32,
+    pub cold: f32,
+}
+
+/// The engine's totals behind a [`Flow`], in its order.
+const FLOWS: usize = 11;
+
+fn totals(health: &StoreHealth) -> [u64; FLOWS] {
+    [
+        health.operations.iter().sum(),
+        health.bytes_written,
+        health.io.user_read_bytes,
+        health.io.user_write_bytes,
+        health.io.allocated_bytes,
+        health.io.background_allocated_bytes,
+        health.sync_padding_bytes,
+        health.read_cache.promoted_bytes,
+        health.io.read_samples,
+        health.io.hot_reads,
+        health.io.cold_reads,
+    ]
+}
+
+impl Flow {
+    fn of(v: [f32; FLOWS]) -> Flow {
+        Flow {
+            operations: v[0],
+            synced: v[1],
+            user_read: v[2],
+            user_write: v[3],
+            allocated: v[4],
+            background: v[5],
+            padding: v[6],
+            promoted: v[7],
+            samples: v[8],
+            hot: v[9],
+            cold: v[10],
+        }
+    }
+
+    fn values(&self) -> [f32; FLOWS] {
+        [
+            self.operations,
+            self.synced,
+            self.user_read,
+            self.user_write,
+            self.allocated,
+            self.background,
+            self.padding,
+            self.promoted,
+            self.samples,
+            self.hot,
+            self.cold,
+        ]
+    }
+
+    /// The rates between two readings of the totals, `seconds` apart.
+    fn between(before: &[u64; FLOWS], now: &[u64; FLOWS], seconds: f32) -> Flow {
+        let mut rates = [0.0; FLOWS];
+        for (rate, (before, now)) in rates.iter_mut().zip(before.iter().zip(now)) {
+            *rate = now.saturating_sub(*before) as f32 / seconds;
+        }
+        Flow::of(rates)
+    }
+
+    /// Moves this average a `1 / frames` part of the way to `now`.
+    fn follow(&mut self, now: &Flow, frames: f32) {
+        let mut values = self.values();
+        for (value, now) in values.iter_mut().zip(now.values()) {
+            *value += (now - *value) / frames;
+        }
+        *self = Flow::of(values);
+    }
+
+    /// Bytes written into the segments for each byte the users gave: the
+    /// advance of the allocation positions, less what syncs left unused of
+    /// it. `None` while the users write nothing.
+    pub fn write_amplification(&self) -> Option<f32> {
+        (self.user_write > 0.0).then(|| (self.allocated - self.padding).max(0.0) / self.user_write)
+    }
+
+    /// The part of the sampled reads that found their object in a pinned
+    /// segment, of 1. `None` without samples (the read cache is off, or
+    /// nothing is read).
+    pub fn hot_share(&self) -> Option<f32> {
+        let reads = self.hot + self.cold;
+        (reads > 0.0).then(|| self.hot / reads)
+    }
+}
+
+/// Bytes of live data in the segments, and of them in pinned segments:
+/// a segment's size less what is freed in it, for every segment that holds
+/// data. (The header has no more: the unwritten tail of a segment that is
+/// being written counts as live.)
+pub fn live_bytes(segments: &[SegmentHealth]) -> (u64, u64) {
+    let (mut live, mut pinned) = (0, 0);
+    for segment in segments {
+        if segment.flags & (FREE | PENDING | QUEUED) != 0 {
+            continue;
+        }
+        let bytes = SEGMENT_BYTES.saturating_sub(u64::from(segment.freed));
+        live += bytes;
+        if segment.flags & PINNED != 0 {
+            pinned += bytes;
+        }
+    }
+    (live, pinned)
+}
+
+/// How many times more often a byte in a pinned segment is read than a byte
+/// of the store at large: the hot share of the reads over the pinned share
+/// of the live bytes. 1: pinning is no better than chance.
+pub fn lift(hot_share: Option<f32>, live: u64, pinned: u64) -> Option<f32> {
+    let share = hot_share?;
+    (live > 0 && pinned > 0).then(|| share / (pinned as f32 / live as f32))
+}
+
+/// What the window says, as of when it was last put up.
+#[derive(Clone, Copy)]
+struct Said {
+    health: StoreHealth,
+    /// The rates, averaged over about a second, and over about ten.
+    now: Flow,
+    slow: Flow,
+    /// [`live_bytes`].
+    live: u64,
+    pinned: u64,
+}
+
 /// What the monitor knows and draws; no store behind it.
 #[derive(Default)]
 pub struct View {
@@ -326,9 +505,18 @@ pub struct View {
     /// follow every frame; a number that did would be unreadable, so the
     /// rates are averaged over about a second and every number is put up
     /// anew twice a second.
-    smooth: (f32, f32),
-    said: Option<(StoreHealth, f32, f32)>,
+    smooth: Flow,
+    /// The same over about ten seconds, for what is a ratio of two rates.
+    slow: Flow,
+    said: Option<Said>,
     frames: u32,
+    /// What each segment is read, a second (the engine's estimate from the
+    /// reads its cache samples), and the bytes freed in it, a second: both
+    /// averaged over a few seconds.
+    pub heat: Vec<f32>,
+    pub freeing: Vec<f32>,
+    /// The reads and the freed bytes of each segment at the frame before.
+    heat_before: Vec<(f64, u32)>,
 }
 
 impl View {
@@ -360,23 +548,63 @@ impl View {
             self.lag.pop_front();
         }
         if self.said.is_none() || self.frames.is_multiple_of(SAY_EVERY) {
-            self.said = Some((*health, self.smooth.0, self.smooth.1));
+            let (live, pinned) = live_bytes(&self.segments);
+            self.said = Some(Said {
+                health: *health,
+                now: self.smooth,
+                slow: self.slow,
+                live,
+                pinned,
+            });
         }
         self.frames = self.frames.wrapping_add(1);
     }
 
-    pub fn rate(&mut self, operations: f32, written: f32) {
-        // An average that forgets in about a second (at 60 frames a second).
-        self.smooth.0 += (operations - self.smooth.0) / SMOOTH_FRAMES;
-        self.smooth.1 += (written - self.smooth.1) / SMOOTH_FRAMES;
+    /// Takes a frame's rates.
+    pub fn rate(&mut self, now: &Flow) {
+        // Averages that forget in about a second, and in about ten (at 60
+        // frames a second).
+        self.smooth.follow(now, SMOOTH_FRAMES);
+        self.slow.follow(now, SLOW_FRAMES);
         for (history, value) in [
-            (&mut self.operations, operations),
-            (&mut self.written, written),
+            (&mut self.operations, now.operations),
+            (&mut self.written, now.synced),
         ] {
             history.push_back(value);
             while history.len() > HISTORY {
                 history.pop_front();
             }
+        }
+    }
+
+    /// Takes the reads of each segment as the engine has them now (totals;
+    /// a segment without a value has none), `seconds` after the frame
+    /// before: with the segments this view has (`update` comes first), what
+    /// each is read and what is freed in each, a second.
+    pub fn warm(&mut self, reads: &[f64], seconds: f32) {
+        let count = self.segments.len();
+        self.heat.resize(count, 0.0);
+        self.freeing.resize(count, 0.0);
+        let first = self.heat_before.is_empty();
+        // (the first frame has nothing to compare with: no rate, not one
+        // of everything since the store was opened)
+        self.heat_before.resize(count, (0.0, 0));
+        let part = (seconds / STRIP_SECONDS).clamp(0.0, 1.0);
+        for index in 0..count {
+            let now = (
+                reads.get(index).copied().unwrap_or(0.0),
+                self.segments[index].freed,
+            );
+            let before = std::mem::replace(&mut self.heat_before[index], now);
+            if first || seconds <= 0.0 {
+                continue;
+            }
+            // A total that went down is another use of the segment (it was
+            // emptied and given out again): nothing was freed in this one.
+            let read = (now.0 - before.0).max(0.0) as f32 / seconds;
+            let freed = now.1.saturating_sub(before.1) as f32 / seconds;
+            self.heat[index] += (read - self.heat[index]) * part;
+            self.freeing[index] += (freed - self.freeing[index]) * part;
         }
     }
 
@@ -415,6 +643,56 @@ impl View {
                 bar.min(h),
                 colour,
             );
+        }
+    }
+
+    /// A strip of the segments in the file's order, each as bright as its
+    /// `rate` is against the largest of them (by the square root, so that
+    /// a tenth of the most is still seen); a pinned segment has a bright
+    /// line above it. Where there are more segments than pixels, a pixel is
+    /// the most of its segments.
+    #[allow(clippy::too_many_arguments)]
+    fn strip(
+        canvas: &mut Canvas,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        rates: &[f32],
+        segments: &[SegmentHealth],
+        colour: u32,
+    ) {
+        canvas.fill(x, y, w, h, STRIP_COLOUR);
+        let count = segments.len();
+        if count == 0 || w == 0 {
+            return;
+        }
+        let most = rates.iter().copied().fold(0.0f32, f32::max);
+        let cell = (w / count).clamp(1, 4 * h.max(1));
+        let line = (h / 5).max(1);
+        let columns = if cell > 1 { count } else { w.min(count) };
+        for column in 0..columns {
+            // The segments this column stands for.
+            let (from, to) = if cell > 1 {
+                (column, column + 1)
+            } else {
+                (column * count / columns, (column + 1) * count / columns)
+            };
+            let mut rate = 0.0f32;
+            let mut pinned = false;
+            for index in from..to.max(from + 1).min(count) {
+                rate = rate.max(rates.get(index).copied().unwrap_or(0.0));
+                pinned |= segments[index].flags & PINNED != 0;
+            }
+            let gap = usize::from(cell >= 4);
+            let left = x + column * cell;
+            if most > 0.0 && rate > 0.0 {
+                let bright = ((rate / most).sqrt() * 255.0) as u32;
+                canvas.fill(left, y, cell - gap, h, mix(STRIP_COLOUR, colour, bright));
+            }
+            if pinned {
+                canvas.fill(left, y, cell - gap, line, PINNED_COLOUR);
+            }
         }
     }
 
@@ -473,7 +751,20 @@ impl View {
         // The numbers: what was last put up (`say`), not this frame's. Each
         // has a place that does not depend on its value: a label, then room
         // for the widest value it can have.
-        let (said, operations_said, written_said) = self.said.unwrap_or((*health, 0.0, 0.0));
+        let Said {
+            health: said,
+            now: flow,
+            slow,
+            live,
+            pinned: pinned_live,
+        } = self.said.unwrap_or(Said {
+            health: *health,
+            now: Flow::default(),
+            slow: Flow::default(),
+            live: 0,
+            pinned: 0,
+        });
+        // Three rows of them. The store:
         let fields = [
             (
                 "Store",
@@ -507,21 +798,127 @@ impl View {
                 ),
                 "running, cannot grow",
             ),
+            (
+                "Sessions",
+                format!(
+                    "{} read, {} write, {} background",
+                    said.read_sessions, said.write_sessions, said.background_sessions
+                ),
+                "00 read, 00 write, 00 background",
+            ),
         ];
-        let whole: String = fields
-            .iter()
-            .map(|(label, _, widest)| format!("{label} {widest}MM"))
-            .collect();
-        let tall = fit(canvas.face, &whole, inner, 13, k);
-        let mut x = margin;
-        for (label, value, widest) in &fields {
-            let after = canvas.text(x, y, tall, DIM, label) + tall / 2;
-            canvas.text(after, y, tall, TEXT, value);
-            x = after + canvas.face.width(widest, tall) + tall;
-        }
-        y += tall + 14 * k;
 
-        // What the sessions do: operations and bytes written, a second.
+        // What goes through, a second: the bytes users read and gave, the
+        // bytes the sessions allocated in the segments and the read cache
+        // moved, and what that makes of a byte a user wrote (over about ten
+        // seconds, as are the parts of what is allocated that the background
+        // sessions allocated and that syncs left unused).
+        let rate = |bytes: f32| format!("{}/s", bytes_text(bytes as u64));
+        let of_100 = |part: f32, whole: f32| {
+            if whole > 0.0 {
+                format!("{:.0} %", (part / whole * 100.0).clamp(0.0, 100.0))
+            } else {
+                "-".to_string()
+            }
+        };
+        let one = |value: Option<f32>| match value {
+            Some(value) => format!("{value:.1}"),
+            None => "-".to_string(),
+        };
+        let through = [
+            ("Read by users", rate(flow.user_read), "0000.0 MiB/s"),
+            ("Written by users", rate(flow.user_write), "0000.0 MiB/s"),
+            ("Allocated", rate(flow.allocated), "0000.0 MiB/s"),
+            ("Promoted", rate(flow.promoted), "0000.0 MiB/s"),
+            ("Write amp", one(slow.write_amplification()), "0000.0"),
+            (
+                "Background",
+                of_100(slow.background, slow.allocated),
+                "100 %",
+            ),
+            (
+                "Sync padding",
+                of_100(slow.padding, slow.allocated),
+                "100 %",
+            ),
+        ];
+
+        // Whether what is read is what is pinned: the part of the sampled
+        // reads that found its object in a pinned segment, against the part
+        // of the live bytes that is pinned. And how often the promotions
+        // rewrite what is pinned.
+        let hot_share = slow.hot_share();
+        let rewritten = if slow.promoted > 0.0 && pinned_live > 0 {
+            format!("{:.1} min", pinned_live as f32 / slow.promoted / 60.0)
+        } else {
+            "-".to_string()
+        };
+        let cache = [
+            (
+                "Hot share",
+                match hot_share {
+                    Some(share) => format!("{:.1} % of sampled reads", share * 100.0),
+                    None => "-".to_string(),
+                },
+                "100.0 % of sampled reads",
+            ),
+            (
+                "Samples",
+                format!("{} /s", thousands(flow.samples as u64)),
+                "0,000,000 /s",
+            ),
+            (
+                "Pinned",
+                if live > 0 {
+                    format!(
+                        "{:.1} % of live bytes",
+                        pinned_live as f32 / live as f32 * 100.0
+                    )
+                } else {
+                    "-".to_string()
+                },
+                "100.0 % of live bytes",
+            ),
+            ("Lift", one(lift(hot_share, live, pinned_live)), "0000.0"),
+            ("Pinned set rewritten every", rewritten, "00000.0 min"),
+        ];
+        // One size of letters for the three rows: the largest at which the
+        // longest of them fits.
+        let rows = [&fields[..], &through[..], &cache[..]];
+        let tall = rows
+            .iter()
+            .map(|fields| {
+                let whole: String = fields
+                    .iter()
+                    .map(|(label, _, widest)| format!("{label} {widest}MM"))
+                    .collect();
+                fit(canvas.face, &whole, inner, 13, k)
+            })
+            .min()
+            .unwrap_or(7 * k);
+        for fields in rows {
+            let mut x = margin;
+            for (label, value, widest) in fields {
+                let after = canvas.text(x, y, tall, DIM, label) + tall / 2;
+                canvas.text(after, y, tall, TEXT, value);
+                x = after + canvas.face.width(widest, tall) + tall;
+            }
+            y += tall + 9 * k;
+        }
+
+        // Which figure is which, in small letters.
+        let small = NOTES
+            .iter()
+            .map(|note| fit(canvas.face, note, inner, 9, k))
+            .min()
+            .unwrap_or(7 * k);
+        for note in NOTES {
+            canvas.text(margin, y, small, DIM, note);
+            y += small + 5 * k;
+        }
+        y += 9 * k;
+
+        // What the sessions do: operations and bytes synced, a second.
         // And what holds memory back: how far the oldest reader is behind.
         let third = (inner - 2 * margin) / 3;
         let graph = (height / 7).clamp(44 * k, 160 * k);
@@ -531,14 +928,14 @@ impl View {
                 &self.operations,
                 RATE_COLOUR,
                 "Operations / s",
-                thousands(operations_said as u64),
+                thousands(flow.operations as u64),
                 "00,000,000",
             ),
             (
                 &self.written,
                 WRITE_COLOUR,
-                "Written / s",
-                bytes_text(written_said as u64),
+                "Synced / s",
+                bytes_text(flow.synced as u64),
                 "0000.0 MiB",
             ),
             (
@@ -605,6 +1002,57 @@ impl View {
             x = after + canvas.face.width("00000", tall) + tall;
         }
         y += tall + 14 * k;
+
+        // The segments in the file's order, twice: by how much each is read
+        // (an estimate, from the reads the cache samples) and by how much
+        // is freed in each. Where reads and pins meet, the cache has parted
+        // what is read from the rest; a bright cell without a pin is read
+        // and was not promoted, a pin over a dark one is RAM held for
+        // nothing.
+        let strips = [
+            (
+                &self.heat,
+                READS_COLOUR,
+                "Reads / s by segment, most",
+                false,
+            ),
+            (
+                &self.freeing,
+                FREEING_COLOUR,
+                "Freed / s by segment, most",
+                true,
+            ),
+        ];
+        let tall = fit(
+            canvas.face,
+            "Freed / s by segment, most 0000.0 MiB",
+            inner / 3,
+            10,
+            k,
+        );
+        for (rates, colour, name, bytes) in strips {
+            let most = rates.iter().copied().fold(0.0f32, f32::max);
+            let after = canvas.text(margin, y, tall, DIM, name) + tall / 2;
+            let value = if bytes {
+                bytes_text(most as u64)
+            } else {
+                thousands(most as u64)
+            };
+            canvas.text(after, y, tall, TEXT, &value);
+            let from = margin + inner / 3;
+            Self::strip(
+                canvas,
+                from,
+                y,
+                inner - inner / 3,
+                tall.max(10 * k),
+                rates,
+                &self.segments,
+                colour,
+            );
+            y += tall.max(10 * k) + 5 * k;
+        }
+        y += 8 * k;
 
         // The segments, in the file's order, as large as the window lets
         // them be. A square large enough shows how much of its segment is
@@ -673,7 +1121,10 @@ pub struct Monitor {
     reader: HealthReader,
     pub view: View,
     buffer: Vec<SegmentHealth>,
-    last: Option<(Instant, u64, u64)>,
+    reads: Vec<f64>,
+    last: Option<(Instant, [u64; FLOWS])>,
+    /// When the segments' reads were last read.
+    warmed: Option<Instant>,
 }
 
 impl Monitor {
@@ -682,7 +1133,9 @@ impl Monitor {
             reader,
             view: View::default(),
             buffer: Vec::new(),
+            reads: Vec::new(),
             last: None,
+            warmed: None,
         }
     }
 
@@ -694,19 +1147,24 @@ impl Monitor {
         let read = self.reader.segments(&mut self.buffer)?;
         self.buffer.truncate(read);
         self.view.update(&self.buffer);
-        let operations: u64 = health.operations.iter().sum();
-        if let Some((at, operations_before, written_before)) = self.last {
+        let totals = totals(&health);
+        if let Some((at, before)) = self.last {
             let seconds = now.duration_since(at).as_secs_f32();
             // A rate over less than a frame says nothing.
             if seconds >= 0.004 {
-                self.view.rate(
-                    operations.saturating_sub(operations_before) as f32 / seconds,
-                    health.bytes_written.saturating_sub(written_before) as f32 / seconds,
-                );
-                self.last = Some((now, operations, health.bytes_written));
+                self.view.rate(&Flow::between(&before, &totals, seconds));
+                self.last = Some((now, totals));
             }
         } else {
-            self.last = Some((now, operations, health.bytes_written));
+            self.last = Some((now, totals));
+        }
+        let since = self.warmed.map(|at| now.duration_since(at).as_secs_f32());
+        if since.is_none_or(|seconds| seconds >= STRIP_EVERY) {
+            self.reads.clear();
+            self.reads.resize(read, 0.0);
+            self.reader.segment_reads(&mut self.reads);
+            self.view.warm(&self.reads, since.unwrap_or(0.0));
+            self.warmed = Some(now);
         }
         self.view.say(&health);
         Some(health)
@@ -820,10 +1278,26 @@ mod tests {
             .collect();
         view.update(&segments);
         view.update(&segments[..499]);
+        let reads: Vec<f64> = (0..500).map(|i| (i % 7 * 100) as f64).collect();
+        view.warm(&[], 0.5);
+        view.warm(&reads, 0.5);
         for i in 0..400 {
-            view.rate(i as f32, (i * 1000) as f32);
+            view.rate(&Flow {
+                operations: i as f32,
+                synced: (i * 1000) as f32,
+                user_read: 3000.0,
+                user_write: 1000.0,
+                allocated: 5000.0,
+                background: 2000.0,
+                padding: 500.0,
+                promoted: 800.0,
+                samples: 40.0,
+                hot: 300.0,
+                cold: 100.0,
+            });
         }
         assert_eq!(view.operations.len(), HISTORY);
+        view.say(&StoreHealth::default());
         let health = StoreHealth {
             store_bytes: 500 * SEGMENT_BYTES,
             limit_bytes: 2000 * SEGMENT_BYTES,
@@ -877,9 +1351,120 @@ mod tests {
             PENDING_COLOUR,
             LIVE_COLOUR,
             PINNED_COLOUR,
+            // The segment that is read the most, in the strip.
+            READS_COLOUR,
         ] {
             assert!(pixels.contains(&colour), "{colour:06x}");
         }
+    }
+
+    #[test]
+    fn rates_are_what_the_totals_moved_by_in_a_second() {
+        let mut health = StoreHealth::default();
+        let before = totals(&health);
+        health.operations[0] = 30;
+        health.operations[1] = 20;
+        health.bytes_written = 4096;
+        health.sync_padding_bytes = 1000;
+        health.read_cache.promoted_bytes = 600;
+        health.io.user_read_bytes = 8000;
+        health.io.user_write_bytes = 2000;
+        health.io.allocated_bytes = 11_000;
+        health.io.background_allocated_bytes = 5000;
+        health.io.read_samples = 10;
+        health.io.hot_reads = 60;
+        health.io.cold_reads = 20;
+        let flow = Flow::between(&before, &totals(&health), 0.5);
+        assert_eq!(
+            flow,
+            Flow {
+                operations: 100.0,
+                synced: 8192.0,
+                user_read: 16_000.0,
+                user_write: 4000.0,
+                allocated: 22_000.0,
+                background: 10_000.0,
+                padding: 2000.0,
+                promoted: 1200.0,
+                samples: 20.0,
+                hot: 120.0,
+                cold: 40.0,
+            }
+        );
+        // (11,000 allocated - 1000 left unused) for 2000 that users wrote.
+        assert_eq!(flow.write_amplification(), Some(5.0));
+        assert_eq!(flow.hot_share(), Some(0.75));
+        // A total that went back (another store behind the reader) is no
+        // rate, and without writes or samples there is no ratio to state.
+        let none = Flow::between(&totals(&health), &before, 0.5);
+        assert_eq!(none, Flow::default());
+        assert_eq!(none.write_amplification(), None);
+        assert_eq!(none.hot_share(), None);
+    }
+
+    #[test]
+    fn live_is_size_less_freed_and_lift_is_the_hot_share_over_the_pinned_share() {
+        let quarter = (SEGMENT_BYTES / 4) as u32;
+        let segments = [
+            segment(READ_ONLY | PINNED, quarter),
+            segment(READ_ONLY, 0),
+            segment(READ_ONLY, 2 * quarter),
+            // Being written: all of it counts, its unwritten tail too.
+            segment(ACTIVE, 0),
+            // Hold nothing that is live.
+            segment(FREE, 0),
+            segment(READ_ONLY | PENDING, 3 * quarter),
+            segment(QUEUED, 0),
+        ];
+        let (live, pinned) = live_bytes(&segments);
+        assert_eq!(live, 13 * SEGMENT_BYTES / 4);
+        assert_eq!(pinned, 3 * SEGMENT_BYTES / 4);
+        // 3/13 of the live bytes are pinned and take 60 % of the reads.
+        let lifted = lift(Some(0.6), live, pinned).unwrap();
+        assert!((lifted - 2.6).abs() < 1e-4, "{lifted}");
+        // Pinned by chance: as many of the reads as of the bytes.
+        let chance = lift(Some(3.0 / 13.0), live, pinned).unwrap();
+        assert!((chance - 1.0).abs() < 1e-4, "{chance}");
+        assert_eq!(lift(None, live, pinned), None, "no samples");
+        assert_eq!(lift(Some(0.0), live, 0), None, "nothing pinned");
+        assert_eq!(live_bytes(&[]), (0, 0));
+    }
+
+    #[test]
+    fn a_segments_heat_is_the_rate_of_its_reads_not_their_total() {
+        let mut view = View::default();
+        view.update(&[segment(READ_ONLY, 0), segment(READ_ONLY, 1000)]);
+        // The first frame: totals since the store was opened are no rate.
+        view.warm(&[5000.0, 70.0], 1.0);
+        assert_eq!(view.heat, [0.0, 0.0]);
+        assert_eq!(view.freeing, [0.0, 0.0]);
+        // Then, for as long as the average looks back, 300 reads a second
+        // of the second segment and 2000 bytes a second freed in the first.
+        let mut freed = 0;
+        for frame in 1..=40 {
+            freed += 1000;
+            view.update(&[segment(READ_ONLY, freed), segment(READ_ONLY, 1000)]);
+            view.warm(&[5000.0, 70.0 + 150.0 * frame as f64], 0.5);
+        }
+        assert_eq!(view.heat[0], 0.0, "read long ago, not now");
+        assert!((view.heat[1] - 300.0).abs() < 1.0, "{}", view.heat[1]);
+        assert!(
+            (view.freeing[0] - 2000.0).abs() < 5.0,
+            "{}",
+            view.freeing[0]
+        );
+        assert_eq!(view.freeing[1], 0.0);
+        // Emptied and given out again: its count starts over, which is not
+        // a rate below nothing; and a segment more has a place.
+        view.update(&[
+            segment(ACTIVE, 0),
+            segment(READ_ONLY, 1000),
+            segment(ACTIVE, 0),
+        ]);
+        view.warm(&[0.0, 6070.0], 0.5);
+        assert!(view.heat[0] == 0.0 && view.freeing[0] < 2000.0 && view.freeing[0] >= 0.0);
+        assert_eq!((view.heat.len(), view.freeing.len()), (3, 3));
+        assert_eq!((view.heat[2], view.freeing[2]), (0.0, 0.0));
     }
 
     #[test]
@@ -889,28 +1474,43 @@ mod tests {
             segment_count: segments,
             ..Default::default()
         };
-        view.rate(6000.0, 0.0);
+        let busy = Flow {
+            operations: 6000.0,
+            user_write: 600.0,
+            allocated: 1800.0,
+            ..Default::default()
+        };
+        view.rate(&busy);
         view.say(&health(1));
-        let (first, operations, _) = view.said.unwrap();
-        assert_eq!(first.segment_count, 1);
-        assert_eq!(operations, 100.0, "one frame of 6000 in an average over 60");
+        let first = view.said.unwrap();
+        assert_eq!(first.health.segment_count, 1);
+        assert_eq!(
+            first.now.operations, 100.0,
+            "one frame of 6000 in an average over 60"
+        );
+        assert_eq!(first.slow.operations, 10.0, "and in one over 600");
+        // A ratio is of two averages over the same time: right from the
+        // first frame on.
+        assert_eq!(first.slow.write_amplification(), Some(3.0));
         for frame in 1..SAY_EVERY {
-            view.rate(6000.0, 0.0);
+            view.rate(&busy);
             view.say(&health(frame + 1));
             assert_eq!(
-                view.said.unwrap().0.segment_count,
+                view.said.unwrap().health.segment_count,
                 1,
                 "not put up anew before its time"
             );
         }
-        view.rate(6000.0, 0.0);
+        view.rate(&busy);
         view.say(&health(99));
-        let (now, operations, _) = view.said.unwrap();
-        assert_eq!(now.segment_count, 99);
+        let now = view.said.unwrap();
+        assert_eq!(now.health.segment_count, 99);
+        let operations = now.now.operations;
         assert!(
             operations > 2000.0 && operations < 6000.0,
             "{operations}: nearing 6000, smoothly"
         );
+        assert!(now.slow.operations < operations, "the slow one is behind");
         assert_eq!(thousands(0), "0");
         assert_eq!(thousands(999), "999");
         assert_eq!(thousands(1234567), "1,234,567");
@@ -931,7 +1531,17 @@ mod tests {
         assert_eq!(bytes_text(1536), "1.5 KiB");
         assert_eq!(bytes_text(3 << 30), "3.0 GiB");
         // Every letter the monitor writes has a shape where there is no font.
-        for c in "Store of Reclaimable Segments Compactor running idle cannot grow Operations / s Written / s Oldest reader behind emptied Active Read-only Compactable Pending Queued Free Pinned in RAM KiB MiB GiB TiB 0123456789.".chars() {
+        let written = "Store of Reclaimable Segments Compactor running, idle cannot grow \
+            Sessions read write background Read by users Written by users Allocated \
+            Write amp Background Sync padding Hot share % of sampled reads Samples /s \
+            Pinned % of live bytes Lift Promoted Pinned set rewritten every min - \
+            Operations / s Synced / s Oldest reader behind emptied Active Read-only \
+            Compactable Pending Queued Free Pinned in RAM Reads / s by segment, most \
+            Freed / s by segment, most B KiB MiB GiB TiB 0123456789.";
+        for c in written
+            .chars()
+            .chain(NOTES.iter().flat_map(|note| note.chars()))
+        {
             assert!(c == ' ' || glyph(c) != [0; 5], "{c}");
         }
     }

@@ -432,7 +432,7 @@ impl MonitorWindow {
     ) -> Option<MonitorWindow> {
         let window = WindowBuilder::new()
             .with_title("Storage — psibrowser")
-            .with_inner_size(tao::dpi::LogicalSize::new(900.0, 560.0))
+            .with_inner_size(tao::dpi::LogicalSize::new(1000.0, 700.0))
             .build(target)
             .ok()?;
         let window = std::rc::Rc::new(window);
