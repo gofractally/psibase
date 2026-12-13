@@ -1689,16 +1689,58 @@ struct PsinodeCombinedConfigJson
    PSIO_REFLECT(PsinodeCombinedConfigJson, host, service)
 };
 
-// Reads the configuration document. Throws std::runtime_error with the
-// reason when `text` is not one.
-PsinodeCombinedConfig parseCombinedConfig(std::string_view text)
+// What of the configuration the node runs a document that a service wrote
+// is held against (parseWrittenConfig): read where the write is checked
+// (an HTTP thread), replaced where a change is applied (the chain's
+// thread).
+struct RunningHostConfig
+{
+   std::mutex               mutex;
+   psibase::loggers::Config loggers;
+   std::vector<std::string> pkcs11_modules;
+};
+
+// Reads the configuration document that a service wrote (x-admin, for a
+// client's PUT /config). Throws std::runtime_error with the reason when
+// `text` is not one, and when it sets what a document that arrives over
+// HTTP may not set (gofractally/psibase#2389, #2533); that reason starts
+// with http::hostConfigRefused, and the request is answered 403:
+//
+//  - a pipe, file or local logger that the node does not run as the
+//    document has it (loggers::Config::refusedOverHttp);
+//  - PKCS #11 modules other than the ones the node runs with: a module is
+//    a library that the node loads, and its code runs in the node.
+//
+// They are the operator's to set, in the config file or on the command
+// line. The rule and its words are the Rust node's (rust/node/psinode,
+// admin_config.rs: refuse_over_http; the rule for the modules is new with
+// this one). As there, a pipe logger of the document that has no command
+// is read with the command of the running logger of that name: the node
+// gives the document out without the commands, so what the admin page
+// sends back has none, and no change could be made through x-admin on a
+// node with a pipe logger ("Missing command").
+PsinodeCombinedConfig parseWrittenConfig(std::string_view text, RunningHostConfig& running)
 {
    PsinodeCombinedConfigJson json;
    if (auto status = psio::decode_json_checked(
            psio::ijson{}, std::span<const char>{text.data(), text.size()}, json);
        !status.ok())
       throw std::runtime_error("host config: " + std::string(status.error().what));
-   return {.host = fromJson(std::move(json.host)), .service = std::move(json.service)};
+   static constexpr std::string_view where =
+       "it can be set in the node's config file or on its command line only, not through x-admin";
+   std::lock_guard l{running.mutex};
+   running.loggers.putPipeCommands(json.host.loggers);
+   PsinodeCombinedConfig result{.host    = fromJson(std::move(json.host)),
+                                .service = std::move(json.service)};
+   if (auto reason =
+           psibase::loggers::Config::refusedOverHttp(running.loggers, result.host.loggers))
+      throw std::runtime_error(std::string(http::hostConfigRefused) + *reason);
+   if (result.host.pkcs11_modules != running.pkcs11_modules)
+      throw std::runtime_error(std::string(http::hostConfigRefused) +
+                               "pkcs11_modules: a PKCS #11 module is a library the node loads "
+                               "and runs as the node's user: " +
+                               std::string(where));
+   return result;
 }
 
 void to_config(const PsinodeCombinedConfig& config, ConfigFile& file)
@@ -2009,6 +2051,9 @@ void run(const std::string&              db_path,
       }
    }
 
+   // (for the check of a configuration that arrives over HTTP)
+   RunningHostConfig runningConfig{.loggers        = loggers::Config::get(),
+                                   .pkcs11_modules = pkcs11_modules};
    {
       auto writer = system->sharedDatabase.createWriter();
       system->sockets->set(*writer, SocketRow::log, makeLogSocket());
@@ -2348,31 +2393,52 @@ void run(const std::string&              db_path,
    boost::asio::ip::tcp::resolver resolver(chainContext);
 
    node.chain().onValidateHostConfig(
-       [](std::span<const char> value)
+       [&runningConfig](std::span<const char> value)
        {
           psibase::check(psio::validate_pssz<HostConfigRow>(value).ok(),
                          "HostConfigRow has invalid format");
           auto view = psio::pssz_view<HostConfigRow>(value);
           // The document the change handler reads: the write is refused
-          // (the exception reaches the writer) when it is not one.
-          parseCombinedConfig(view.config().unpack());
+          // (the exception reaches the writer) when it is not one, and
+          // when it sets what only the operator may set.
+          parseWrittenConfig(view.config().unpack(), runningConfig);
        });
    node.chain().onChangeHostConfig(
        [&chainContext, &node, &db_path, &runResult, &http_config, &http_timeout, &service_threads,
-        &tpool, &tls_cert, &tls_key, &root_ca, &pkcs11_modules, &system, setPKCS11Libs]
+        &tpool, &tls_cert, &tls_key, &root_ca, &pkcs11_modules, &system, &runningConfig,
+        setPKCS11Libs]
        {
           boost::asio::post(
               chainContext,
               [&chainContext, &node, &db_path, &runResult, &http_config, &http_timeout,
                &service_threads, &tpool, &tls_cert, &tls_key, &root_ca, &pkcs11_modules, &system,
-               setPKCS11Libs]
+               &runningConfig, setPKCS11Libs]
               {
                  auto writer = system->sharedDatabase.createWriter();
                  auto row = system->sharedDatabase.kvGetSubjective(*writer, HostConfigRow::db,
                                                                    psio::to_key(hostConfigKey()));
                  auto hostConfig = psio::from_pssz<HostConfigRow>(row.value());
-                 auto  combinedConfig = parseCombinedConfig(hostConfig.config);
-                 auto& config = combinedConfig.host;
+                 // The row was checked before it was stored, against the
+                 // configuration the node ran then. Checked again against
+                 // the one it runs now: a row that does not pass (another
+                 // change was applied in between) changes nothing.
+                 auto parsed = [&]() -> std::optional<PsinodeCombinedConfig>
+                 {
+                    try
+                    {
+                       return parseWrittenConfig(hostConfig.config, runningConfig);
+                    }
+                    catch (std::exception& e)
+                    {
+                       PSIBASE_LOG(psibase::loggers::generic::get(), error)
+                           << "The host configuration was not applied: " << e.what();
+                       return {};
+                    }
+                 }();
+                 if (!parsed)
+                    return;
+                 auto& combinedConfig = *parsed;
+                 auto& config         = combinedConfig.host;
 
                  setPKCS11Libs(config.pkcs11_modules);
                  node.set_producer_id(config.producer);
@@ -2385,6 +2451,10 @@ void run(const std::string&              db_path,
                  root_ca  = config.tls.trustfiles;
 #endif
                  loggers::configure(config.loggers);
+                 {
+                    std::lock_guard l{runningConfig.mutex};
+                    runningConfig.loggers = config.loggers;
+                 }
                  {
                     std::lock_guard l{http_config->mutex};
                     http_config->listen          = config.listen;

@@ -254,6 +254,13 @@ namespace psibase::http
       std::shared_ptr<stream_threads> threads = std::make_shared<stream_threads>();
    };
 
+   // How the reason starts when a service's write of the host
+   // configuration is refused by a rule of the node (not because the
+   // document cannot be read): the request that made the write is answered
+   // 403 with the reason, where any other failure of a run of `serve` is a
+   // 500. (The Rust node's HOST_CONFIG_REFUSED.)
+   inline constexpr std::string_view hostConfigRefused = "host config refused: ";
+
    struct http_config
    {
       uint32_t                 num_threads      = {};

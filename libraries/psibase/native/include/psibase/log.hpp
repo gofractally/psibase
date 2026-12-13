@@ -14,7 +14,9 @@
 #include <psio/json_value.hpp>
 
 #include <cstdint>
+#include <optional>
 #include <span>
+#include <string>
 
 namespace psibase
 {
@@ -81,6 +83,35 @@ namespace psibase
          static Config fromJson(const psio::json_value& json);
          /// The same document, for the configuration this holds
          psio::json_value toJson() const;
+
+         /// What a configuration that arrives over HTTP may not set
+         /// (gofractally/psibase#2389, #2533): a pipe logger runs its
+         /// command with `/bin/sh -c` as the node's user, a file logger
+         /// writes where it is told, and a local logger writes to the
+         /// socket it is told. They are the operator's to set, in the
+         /// config file or on the command line. `next` is refused if it
+         /// has
+         ///
+         /// * a pipe logger that `running` does not have under that name,
+         ///   or whose command is not the running one's;
+         /// * a file logger that `running` does not have under that name,
+         ///   or whose filename or target is not the running one's;
+         /// * a local logger that `running` does not have under that
+         ///   name, or whose path is not the running one's.
+         ///
+         /// A logger that `next` repeats as it runs is taken (its filter,
+         /// its format and a file logger's rotation may change), and so
+         /// is its removal. Returns the reason of the refusal, in the
+         /// words of the Rust node (rust/node/psinode, admin_config.rs:
+         /// refuse_over_http), or nothing.
+         static std::optional<std::string> refusedOverHttp(const Config& running,
+                                                           const Config& next);
+         /// Puts the command of each pipe logger of this configuration
+         /// into the logger of the same name in `loggers` (the document
+         /// `fromJson` reads) if that one is a pipe logger and has none.
+         /// The node gives the document out without the commands
+         /// (`toJson`), so what the admin page sends back has none.
+         void putPipeCommands(psio::json_value& loggers) const;
 
         private:
          friend void configure(const Config&);

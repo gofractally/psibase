@@ -492,8 +492,10 @@ namespace psibase::http
                      std::optional<std::string>&& refusal = {}) noexcept
       {
          // A run of `serve` that failed: who failed it and with what
-         // (doc/consensus/host-api.md, section 16)
-         if (message && refusal)
+         // (doc/consensus/host-api.md, section 16). Not a write of the
+         // host configuration that the node refused by rule: that one is
+         // answered with the reason, 403 (the `err` of handle_request).
+         if (message && refusal && !message->starts_with(hostConfigRefused))
             return autoCloseImpl(std::move(*refusal), true);
          if (!message && parse_request_target(req).second.starts_with("/native/"))
          {
@@ -1702,8 +1704,14 @@ namespace psibase::http
                 },
                 [builder](const std::string& message, bool refusal)
                 {
-                   auto res = builder.error(bhttp::status::internal_server_error, message, false,
-                                            refusal ? "application/json" : "text/html");
+                   // A write of the host configuration that the node
+                   // refuses by rule is the caller's doing, not a failure
+                   // of the node: 403
+                   auto status = !refusal && message.starts_with(hostConfigRefused)
+                                     ? bhttp::status::forbidden
+                                     : bhttp::status::internal_server_error;
+                   auto res    = builder.error(status, message, false,
+                                               refusal ? "application/json" : "text/html");
                    builder.failureForSibling(res);
                    return res;
                 });
