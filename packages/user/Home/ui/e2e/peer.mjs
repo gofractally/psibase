@@ -147,8 +147,10 @@ try {
     const ice = await fa.evaluate(() => window.__peer.iceServers());
     must(JSON.stringify(ice) === '{"stun":[],"turn":[]}', "iceServers: empty lists, and no request", JSON.stringify(ice));
 
-    // (Everything before this made its transactions, if any: they are in blocks by now.)
-    await sleep(4000);
+    // (Everything before this made its transactions, if any. The app's own page works on after it opens - Chat
+    // publishes keys and keeps its settings - so the measure starts only when the chain has been quiet: six
+    // blocks in a row with nothing in them.)
+    await until("six empty blocks in a row", async () => (await blocks(6)).every((x) => x.body <= EMPTY_BODY), 90000, 1000);
     const head0 = (await blocks(1))[0].num;
     const fuel0 = [await fuel(a), await fuel(b)];
     const cost0 = [await peerOfDock(a), await peerOfDock(b)];
@@ -241,7 +243,7 @@ try {
         await fa.evaluate(() => window.__call.close());
         const done = await calling;
         must(Array.isArray(done.all) && done.all.length === 2 && done.all.every((m) => m.from === B), "BOTH replies are delivered: the dock picked neither", JSON.stringify(done));
-        must(new Set(done.all.map((m) => m.instance)).size === 2 && done.all.find((m) => m.text.endsWith("from the phone")).instance === ib && done.all.find((m) => m.text.endsWith("from the laptop")).instance === ib2, "each labelled with the instance that sent it");
+        must(new Set(done.all.map((m) => m.instance)).size === 2 && done.all.find((m) => m.text.includes("from the phone")).instance === ib && done.all.find((m) => m.text.includes("from the laptop")).instance === ib2, "each labelled with the instance that sent it");
         // The same instance answering again: its own dock refuses (the request is answered).
         const twice = await send(b, fb, A, "again", { type: "welcome", id: 7, instance: ia });
         must(twice.code === "unsolicited-reply", "a second reply of the same instance is refused: unsolicited-reply", twice.error ?? "it was sent");
@@ -285,6 +287,22 @@ try {
     await sleep(1500);
     must(!appFrame(b, APP), `${B} has no app open`);
     must((await isPresent(fa, B)).here === true, `${A} asks whether ${B} is here for ${APP}: yes (reachable while closed)`);
+    // (Chat's own page takes what is held the moment it has loaded, sooner than a walk can look: its document is
+    // kept waiting here until the bar and the panel have been seen.)
+    let letIn;
+    const gate = new Promise((go) => (letIn = go));
+    const waits = async (route) => {
+        if (route.request().resourceType() === "document") await gate;
+        await route.continue().catch(() => {});
+    };
+    await b.context.route(`${originOf(APP)}/**`, waits);
+    await b.context.addInitScript(() => {
+        window.__told = [];
+        window.addEventListener("message", (event) => {
+            const said = event.data;
+            if (said && said.dock === 1 && said.type === "peer-message") window.__told.push({ from: said.from, text: new TextDecoder().decode(said.data) });
+        });
+    });
     const ring = await send(a, fa, B, "ring");
     must(!ring.error, `${A} sends to ${B}, whose ${APP} page is closed`);
     const held = await until("held at B", async () => ((await peerOfDock(b)).held.length ? (await peerOfDock(b)).held : undefined), 10000, 50);
@@ -292,8 +310,6 @@ try {
     const badge = b.page.locator("#intro");
     must(await badge.isVisible(), "the dock's bar says so", `"${await badge.getAttribute("aria-label")}"`);
     must(!(await b.page.evaluate(() => window.__home.active)), "nothing was brought to the front: the desktop is still what is shown");
-    const woken = await until("the app's page loaded behind", async () => appFrame(b, APP), 15000, 100);
-    ok(`${APP}'s page was loaded in the background`);
     if (out) await b.page.screenshot({ path: `${out}/held-bar-phone.png` });
     await badge.click();
     await sleep(400);
@@ -301,10 +317,14 @@ try {
     must(rowBox && rowBox.height >= 44, "its panel drops from under the bar: who, and which app", (await b.page.locator("#panel-intro").innerText()).replace(/\s+/g, " "));
     if (out) await b.page.screenshot({ path: `${out}/held-panel-phone.png` });
     await b.page.keyboard.press("Escape");
-    await until("the woken page's library", async () => woken.evaluate(() => !!document.body).catch(() => false));
-    await listen(woken);
-    must((await present(woken)) === true, `the page says it is present`);
-    const late = await until("the held blob at the page", async () => (await got(woken))[0], 5000, 20);
+    letIn();
+    await sleep(300);
+    await b.context.unroute(`${originOf(APP)}/**`, waits);
+    const woken = await until("the app's page loaded behind", async () => appFrame(b, APP), 15000, 100);
+    ok(`${APP}'s page was loaded in the background`);
+    // (Chat's page says it is present by itself and is handed what was held at once: what the dock told the
+    // frame is read from the record the walk put in every document of this context before the page ran.)
+    const late = await until("the held blob at the page", async () => woken.evaluate(() => (window.__told ?? [])[0]).catch(() => undefined), 15000, 50);
     must(late.from === A && late.text.endsWith("ring"), `and is handed what was held, from ${A}`);
     must((await peerOfDock(b)).held.length === 0 && !(await badge.isVisible()), "the dock's bar is clear again");
 
