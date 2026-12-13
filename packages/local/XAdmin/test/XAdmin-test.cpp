@@ -1855,18 +1855,11 @@ TEST_CASE("x-admin vault: a sign-in with the passkey unlocks the node's vault")
    f.start(password);
    const auto secret = secretOf(0x21);
 
-   // Enrolment by the one-time password never asks the vault, whatever
-   // its finish is sent
+   // An enrolment whose passkey gave the page no secret at its making
+   // (no box): the vault is not asked, and the answer says nothing of it
    std::string enrolledSession;
    {
-      auto challenge = f.enrollChallenge();
-      auto client    = clientData("webauthn.create", challenge, ownOrigin);
-      auto reply     = f.post(
-          "/admin-login/enroll/finish",
-          std::format(R"({{"challenge":"{}","credentialId":"{}","clientDataJSON":"{}",)"
-                      R"("authenticatorData":"{}","publicKey":"{}","algorithm":-7,"box":"{}"}})",
-                      challenge, b64(f.passkey.id), b64(client), b64(authData(adminHost, 0x45)),
-                      b64(f.passkey.pub.data), b64(std::string(125, 'x'))));
+      auto reply = f.enroll();
       INFO(text(reply));
       REQUIRE(reply.status == HttpStatus::ok);
       CHECK(text(reply) == R"({"signedIn":true})");
@@ -2306,4 +2299,68 @@ TEST_CASE("x-admin vault: a chain account appointed as admin reads the vault's s
    // session is what administers the vault
    CHECK(f.post("/vault/lock", "", {remote, byBearer, cookie(session)}).status == HttpStatus::ok);
    CHECK(f.vault({remote, byBearer}).state() == "locked");
+}
+
+TEST_CASE("x-admin vault: a passkey that gives its secret when it is made unlocks the vault with the enrolment, in one touch")
+{
+   Fixture f;
+   f.start(password);
+   const auto secret = secretOf(0x61);
+
+   // The enrolment's challenge carries a challenge of the vault's, as a
+   // sign-in's does
+   auto begin = as<VaultSignInChallenge>(f.enrollBegin());
+   REQUIRE(begin.vault.has_value());
+   CHECK(rawBytes(begin.vault->publicKey).size() == 65);
+   CHECK(rawBytes(begin.vault->nonce).size() == 32);
+   auto finish = [&](const std::string& challenge, const std::string& box)
+   {
+      auto client = clientData("webauthn.create", challenge, ownOrigin);
+      return f.post(
+          "/admin-login/enroll/finish",
+          std::format(R"({{"challenge":"{}","credentialId":"{}","clientDataJSON":"{}",)"
+                      R"("authenticatorData":"{}","publicKey":"{}","algorithm":-7,"box":"{}"}})",
+                      challenge, b64(f.passkey.id), b64(client), b64(authData(adminHost, 0x45)),
+                      b64(f.passkey.pub.data), box));
+   };
+   // A box that is not base64url: not an enrolment, and nothing is enrolled
+   {
+      auto other = as<VaultSignInChallenge>(f.enrollBegin());
+      CHECK(finish(other.challenge, "not base64url!").status == HttpStatus::badRequest);
+      CHECK(!f.state().enrolled);
+   }
+   auto reply = finish(begin.challenge, boxTo(*begin.vault, secret));
+   auto said  = as<VaultSignedIn>(reply);
+   CHECK(said.signedIn);
+   CHECK(said.vault == "made");
+   auto session = cookieOf(reply);
+   REQUIRE(session.size() == 43);
+   {
+      auto view = f.vault({remote, cookie(session)});
+      CHECK(view.state() == "unlocked");
+      CHECK(view.admin(f.passkey.id) == "sealed");
+      CHECK(view.mine() == std::pair{hex(f.passkey.id), std::string{"sealed"}});
+   }
+   // The same passkey's sign-in unlocks it afterwards
+   REQUIRE(f.post("/vault/lock", "", {remote, cookie(session)}).status == HttpStatus::ok);
+   CHECK(f.vaultSignIn(secret).first == "unlocked");
+}
+
+TEST_CASE("x-admin vault: an enrolment the vault refuses still enrols, and says what the vault said")
+{
+   Fixture f;
+   f.start(password);
+   auto begin  = as<VaultSignInChallenge>(f.enrollBegin());
+   auto client = clientData("webauthn.create", begin.challenge, ownOrigin);
+   auto reply  = f.post(
+       "/admin-login/enroll/finish",
+       std::format(R"({{"challenge":"{}","credentialId":"{}","clientDataJSON":"{}",)"
+                   R"("authenticatorData":"{}","publicKey":"{}","algorithm":-7,"box":"{}"}})",
+                   begin.challenge, b64(f.passkey.id), b64(client), b64(authData(adminHost, 0x45)),
+                   b64(f.passkey.pub.data), b64(std::string(125, '\x04'))));
+   auto said = as<VaultSignedIn>(reply);
+   CHECK(said.signedIn);
+   CHECK(said.vault == theOneSentence);
+   CHECK(f.state({cookie(cookieOf(reply))}).signedIn);
+   CHECK(f.vault({remote, cookie(cookieOf(reply))}).state() == "none");
 }
