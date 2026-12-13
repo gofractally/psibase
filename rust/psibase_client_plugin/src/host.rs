@@ -296,7 +296,76 @@ crate::interface! {
         /// One request to `https://<host><path>`, if the user's list
         /// allows it. Use [`outside`].
         fn outside(host: String, request: OutsideRequest) -> OutsideResponse;
+        // ---- the user's key in THIS app (see [`app_decap`]); a host
+        // without a vault answers "no such method" ----
+        /// The secret of each box sealed to the user's key in the asking
+        /// plugin's app. Use [`app_decap`].
+        fn app_decap(expected: Vec<u8>, items: Vec<DecapItem>) -> Vec<Vec<u8>>;
+        /// A signature for each digest, under the user's signing key in
+        /// the asking plugin's app. Use [`app_sign`].
+        fn app_sign(expected: Vec<u8>, items: Vec<SignItem>) -> Vec<Vec<u8>>;
     }
+}
+
+/// One box to be opened: see [`app_decap`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct DecapItem {
+    /// The box's one-time public key: 33 bytes, compressed secp256k1.
+    pub eph: Vec<u8>,
+    /// What the box is (the app's message type name and its schema
+    /// version): at most 256 bytes, bound into the secret.
+    pub context: Vec<u8>,
+}
+
+/// One digest to be signed: see [`app_sign`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct SignItem {
+    /// SHA-256 of what is signed: 32 bytes.
+    pub digest: Vec<u8>,
+    /// What is signed (the app's message type name and its schema
+    /// version): at most 256 bytes, bound into what the key signs.
+    pub context: Vec<u8>,
+}
+
+/// The most items one [`app_decap`] or [`app_sign`] takes.
+pub const MAX_APP_ITEMS: usize = 256;
+
+/// THE USER'S KEY IN THIS APP, USED BY THE VAULT. Every account publishes
+/// two key roots (the service `key-roots`); the account's key in an app is
+/// derived from a root and the app's account number, by anyone for the
+/// public half and only by the account's own vault for the private half.
+/// A plugin never holds that private key: it asks for what the key DOES.
+///
+/// `app_decap` answers, for each item, the 32-byte secret of a box sealed
+/// to the user's encryption key in THE ASKING PLUGIN'S OWN APP (the host
+/// knows which app's plugin asks; a plugin cannot name another). The
+/// secret opens that one box (`psibase_app_keys::box_open`); it is of no
+/// use for any other box, app, account or context.
+///
+/// `expected`: the user's public key in this app as the plugin derived it
+/// from the chain's row, or empty. Where the vault of this device derives
+/// another (a passkey that is not the one the roots were made with) the
+/// failure is [`crate::kind::OTHER_PASSKEY`] instead of secrets that open
+/// nothing.
+///
+/// FAILURES: [`crate::kind::NOT_SIGNED_IN`]; [`crate::kind::VAULT_LOCKED`]
+/// (the user's vault is not open on this device now);
+/// [`crate::kind::VAULT_APART`] (this browser keeps the vault's storage
+/// apart under this page, and nothing that could do this is carried
+/// there); [`crate::kind::OTHER_PASSKEY`]; [`crate::kind::HOST`] for a
+/// malformed item. A terminal answers "no such method".
+pub fn app_decap(expected: Vec<u8>, items: Vec<DecapItem>) -> Call<Vec<Vec<u8>>> {
+    api::Proxy(Remote::new(HOST)).app_decap(expected, items)
+}
+
+/// A signature (64 bytes: r, s; secp256k1, low s) for each digest, under
+/// the user's SIGNING key in the asking plugin's own app, bound to the
+/// item's context: `psibase_app_keys::verify_for` checks one, from the
+/// account's published signing root. It is not a transaction signature
+/// and authorizes nothing on chain. `expected` and the failures are
+/// [`app_decap`]'s.
+pub fn app_sign(expected: Vec<u8>, items: Vec<SignItem>) -> Call<Vec<Vec<u8>>> {
+    api::Proxy(Remote::new(HOST)).app_sign(expected, items)
 }
 
 /// A request to a host outside the network. See [`outside`].
