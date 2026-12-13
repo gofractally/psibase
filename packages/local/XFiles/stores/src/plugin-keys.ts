@@ -13,6 +13,8 @@ const wireFile = (f: HostFile): WireFile => ({ path: f.path, size: f.size, cid: 
 
 export type HostMethods = {
     host_listed: { args: { domain: string }; result: string[] };
+    my_host_domains: { args: Record<string, never>; result: string[] };
+    sweep_host: { args: { domain: string }; result: number };
     host_hello: { args: { domain: string }; result: { body: Hex } };
     host_open: { args: { domain: string; answer: Hex }; result: { state: string; why: string; host: string; body: Hex; expires_ms: N } };
     tree_root: { args: { domain: string; last: Hex; tree: Hex; files: WireFile[] }; result: { block: Hex; update: Hex } | null };

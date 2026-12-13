@@ -217,6 +217,25 @@ pub async fn host_listed(domain: String) -> Result<Vec<String>> {
         .await
 }
 
+/// The most hosts of an account's list `my_host_domains` reads.
+pub const MY_HOSTS_READ: usize = 16;
+
+pub async fn my_host_domains() -> Result<Vec<String>> {
+    let user = user()?;
+    let registry = registry::api::Proxy(Remote::new(registry::SERVICE));
+    let mut domains: Vec<String> = Vec::new();
+    for account in registry.hosts_of(user).await?.into_iter().take(MY_HOSTS_READ) {
+        // (An account on the list that is no host any more has no row, and no domain.)
+        let Some(row) = registry.host(account).await? else { continue };
+        for domain in row.domains {
+            if domain_ok(&domain).is_ok() && !domains.contains(&domain) {
+                domains.push(domain);
+            }
+        }
+    }
+    Ok(domains)
+}
+
 pub async fn host_open(domain: String, answer: Vec<u8>) -> Result<Opening> {
     let user = user()?;
     domain_ok(&domain)?;
@@ -880,6 +899,16 @@ pub mod page {
         own_page()?;
         super::host_listed(domain).await
     }
+    pub async fn my_host_domains() -> Result<Vec<String>> {
+        own_page()?;
+        super::my_host_domains().await
+    }
+    pub async fn sweep_host(domain: String) -> Result<u32> {
+        own_page()?;
+        domain_ok(&domain)?;
+        let store = crate::store::Store::open(&domain, crate::store::Outside).await?;
+        crate::files::Files::new(store).sweep().await
+    }
     pub async fn host_open(domain: String, answer: Vec<u8>) -> Result<Opening> {
         own_page()?;
         super::host_open(domain, answer).await
@@ -1066,6 +1095,12 @@ macro_rules! hosts_handler {
             }
             async fn host_listed(&self, domain: String) -> $crate::Result<Vec<String>> {
                 $crate::page::host_listed(domain).await
+            }
+            async fn my_host_domains(&self) -> $crate::Result<Vec<String>> {
+                $crate::page::my_host_domains().await
+            }
+            async fn sweep_host(&self, domain: String) -> $crate::Result<u32> {
+                $crate::page::sweep_host(domain).await
             }
             async fn host_open(&self, domain: String, answer: Vec<u8>) -> $crate::Result<$crate::api::Opening> {
                 $crate::page::host_open(domain, answer).await

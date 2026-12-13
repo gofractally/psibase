@@ -253,6 +253,21 @@ macro_rules! hosts_interface {
         /// page asks BEFORE it contacts a name at all: nothing is sent to
         /// a domain no host registered.
         fn host_listed(domain: String) -> Vec<String>;
+        /// The domains of the hosts the signed-in account lists as its
+        /// own in the Hosts registry (`hosts_of`, its first sixteen), in
+        /// its order: where the page's sweep looks. Read through the
+        /// person's own node; nothing is sent to any of them by this.
+        fn my_host_domains() -> Vec<String>;
+        /// THE SWEEP at one host (XFILES.md, "The sweep of blocks no
+        /// root names"), done by the plugin itself: the host verified
+        /// and a session opened as for any request of this app, the
+        /// account's list of files read, and what the host keeps that
+        /// neither the list nor a file of it names dropped by the
+        /// account's ordinary signed order. How many blocks went.
+        /// REACHED BY THE ONE PATH (`host::outside`): a host that is not
+        /// on the person's list for this app is an error (the
+        /// platform's `not-allowed`), and nobody is asked anything.
+        fn sweep_host(domain: String) -> u32;
         /// `answer`: what the node answered to the last `host_hello` for
         /// `domain` (the bytes, as they came). See the module's words for
         /// what is checked. A nonce is used once: ask `host_hello` again

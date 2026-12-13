@@ -578,6 +578,8 @@ DIFFERENCE IS STRUCTURAL, not a setting either could change:
 |---|---|---|---|---|
 | `host_hello(domain)` | a domain | shape | a challenge with the plugin's nonce (2 minutes) | no |
 | `host_listed(domain)` | a domain | shape | the accounts that claim it in the Hosts registry | no |
+| `my_host_domains()` | nothing | | the domains of the hosts the signed-in account lists as its own (its first sixteen, in its order) | no |
+| `sweep_host(domain)` | a domain | shape; the host verified; on the person's list for this app (the platform's check) | how many unnamed blocks went, by the account's ordinary signed drop | no |
 | `host_open(domain, answer)` | the node's answer | the nonce, once; the registry row of the account the node names lists the domain; the answer is signed by the key in that row | signs `Session` (30 minutes, this host, this app) | no |
 | `host_seen(domain, sent, ack)` | the host's answer for a root | both signatures; not older than the device has seen (`went-back`); `ack` empty ("no root here") only where the device never saw one | a verdict; remembers the sequence | no |
 | `seal_keys(count)` | a count (1..256) | | fresh content keys with their boxes | no |
@@ -1144,10 +1146,43 @@ BUILT, and where:
   on a live node without waiting a day; it is shown with the played
   hosts.
 
-NOT BUILT: NO APP CALLS IT YET. The library keeps no "last swept" time
-of its own: an app keeps it (in the device's own tables) and asks
-`due`. Files' page, Chat and Mail each need one line at open or when
-idle; `held` is never set, since no host has an outbox.
+- THE FILES PAGE CALLS IT (`Ipfs/ui/src/lib/sweep.ts`,
+  `hooks/use-sweep.ts`): once the page is open and idle, for each host
+  the signed-in account lists as its own (`my_host_domains`: the Hosts
+  registry's `hostsOf` and each host's domains, read by the page's own
+  plugin), where a day has passed since this device last swept there.
+  THE PAGE CONTACTS NO HOST: it calls its plugin (`sweep_host(domain)`),
+  which runs the Rust library's `Files::sweep` over the one path
+  ("Reaching a host", `host::outside`). NOBODY IS ASKED ANYTHING: a host
+  that is not on the person's list for Files is refused by the platform
+  and left out (under the network's root or outside it alike), and so is
+  a host that does not answer or a locked vault; the next opening tries
+  again. So until the dock's "Allow" can write that list ("What is
+  missing", 1) the sweep runs only where the line was put there by hand.
+  WALKED in a headless browser on the scratch nodes (the page as
+  installed, its plugin, the vault, Home): an account that lists no
+  host asks no host anything; one that lists two is refused both by the
+  platform, nobody is asked, nothing is noted and no transaction is
+  pushed; with a host's line put on the list by hand the request leaves
+  by `/outside.html` to `https://x-files.<domain>/v1/as` and nowhere
+  else. NOT SHOWN THERE: an answer. The scratch nodes listen on ports
+  8840 and 8841 and a host's address carries no port, so nothing answers
+  at that address; the sweep itself against the running nodes is the
+  Rust library's live walk, which is the same `Files::sweep`.
+
+WHERE "LAST SWEPT" IS KEPT: ON THE DEVICE ONLY (the page's own
+`localStorage`, `files.swept.<account>`: `{ "<domain>": ms }`), and NOT
+in the account's settings in Files. A settings write is a transaction
+the person's fuel pays for (measured: 0.058 PSI each), and bookkeeping
+nobody asked for rides only in a transaction the person already makes.
+THE COST: two devices of one account may each sweep the same host on
+the same day. That is harmless: the second lists what the host keeps,
+finds nothing to drop, and signs nothing. The signed drop itself is a
+request to the host, not a transaction.
+
+NOT BUILT: Chat's and Mail's own calls (their builders' lines: the
+library keeps no "last swept" of its own, an app keeps it on the device
+and asks `due`); `held` is never set, since no host has an outbox.
 
 A HOST THAT ALREADY KEEPS PINS FROM BEFORE THIS FIELD: those rows have
 no `stored_ms`. Nobody runs such a host yet (the scratch nodes are made

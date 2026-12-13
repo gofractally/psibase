@@ -57,6 +57,8 @@ const B: Node = Node { account: "hostb", secret: [0xB2; 32] };
 struct World {
     /// The registry: account -> (domains, key).
     registry: BTreeMap<String, (Vec<String>, Vec<u8>)>,
+    /// An account's own list of hosts (`hosts_of`).
+    listed: BTreeMap<String, Vec<String>>,
     /// Accounts with key roots, and the vault seed of each.
     rooted: BTreeMap<String, u8>,
     /// What the vault was asked to sign: (context, digest).
@@ -84,7 +86,7 @@ impl World {
     fn start() -> World {
         broker::reset();
         broker::set_now(NOW);
-        let mut world = World { registry: BTreeMap::new(), rooted: BTreeMap::new(), signed: Vec::new(), decapped: 0, vault_fails: None, next: 10, asked: Vec::new(), answer: 0, tables: Default::default() };
+        let mut world = World { listed: BTreeMap::new(), registry: BTreeMap::new(), rooted: BTreeMap::new(), signed: Vec::new(), decapped: 0, vault_fails: None, next: 10, asked: Vec::new(), answer: 0, tables: Default::default() };
         world.registry.insert("hosta".into(), (vec![DOMAIN.into()], A.key()));
         world.registry.insert("hostb".into(), (vec!["b.example".into()], B.key()));
         world.rooted.insert("alice".into(), 1);
@@ -116,6 +118,10 @@ impl World {
                     ("hosts", "claimants") => {
                         let (domain,): (String,) = psio::from_pssz(&envelope.body).unwrap();
                         psio::to_pssz(&self.registry.iter().filter(|(_, (domains, _))| domains.contains(&domain)).map(|(account, _)| account.clone()).collect::<Vec<String>>())
+                    }
+                    ("hosts", "hosts_of") => {
+                        let (account,): (String,) = psio::from_pssz(&envelope.body).unwrap();
+                        psio::to_pssz(&self.listed.get(&account).cloned().unwrap_or_default())
                     }
                     ("hosts", "host") => {
                         let (account,): (String,) = psio::from_pssz(&envelope.body).unwrap();
@@ -230,6 +236,8 @@ fn every_call() -> Vec<(&'static str, Vec<u8>)> {
         ("host_hello", psio::to_pssz(&(DOMAIN.to_string(),))),
         ("host_open", psio::to_pssz(&(DOMAIN.to_string(), vec![1u8; 8]))),
         ("host_listed", psio::to_pssz(&(DOMAIN.to_string(),))),
+        ("my_host_domains", psio::to_pssz(&())),
+        ("sweep_host", psio::to_pssz(&(DOMAIN.to_string(),))),
         ("tree_root", psio::to_pssz(&(DOMAIN.to_string(), Vec::<u8>::new(), Vec::<u8>::new(), Vec::<HostFile>::new()))),
         ("drop_body", psio::to_pssz(&(DOMAIN.to_string(), Vec::<u8>::new(), Vec::<u8>::new(), vec![wire::cid_bytes(0x55, &[6; 32])]))),
         ("host_seen", psio::to_pssz(&(DOMAIN.to_string(), Vec::<u8>::new(), vec![1u8; 8]))),
@@ -627,4 +635,16 @@ fn the_page_learns_whether_a_domain_is_a_registered_hosts_before_it_contacts_it(
     assert_eq!(listed(&mut world, DOMAIN), vec!["hosta".to_string()]);
     assert!(listed(&mut world, "nobody.example").is_empty());
     assert!(world.view("host_listed", psio::to_pssz(&("not a domain".to_string(),))).is_err());
+}
+
+#[test]
+fn the_page_learns_the_domains_of_the_accounts_own_hosts() {
+    let mut world = World::start();
+    let mine = |world: &mut World| -> Vec<String> { psio::from_pssz(&world.view("my_host_domains", psio::to_pssz(&())).unwrap()).unwrap() };
+    assert!(mine(&mut world).is_empty(), "no list: nowhere to look");
+    // In the account's order; one that is no host any more has no domain; a name twice is once; a domain that
+    // is not one a host can register is left out.
+    world.registry.insert("hostc".into(), (vec![DOMAIN.into(), "c.example".into(), "not a domain".into()], Vec::new()));
+    world.listed.insert("alice".into(), vec!["hostb".into(), "gone".into(), "hosta".into(), "hostc".into()]);
+    assert_eq!(mine(&mut world), vec!["b.example".to_string(), DOMAIN.to_string(), "c.example".to_string()]);
 }
