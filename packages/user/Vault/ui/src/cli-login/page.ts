@@ -3,7 +3,8 @@
 // A terminal client (`clpsi`) that wants to act as an account shows a link
 // to this page; the account's holder names the account here, approves with
 // its passkey, and the account's SIGNING key (never its owner key) is
-// handed to that terminal, sealed for it alone. The contract with the
+// handed to that terminal, sealed for it alone; and with it the account's
+// KEY ROOTS (terminal-roots.ts), so that its apps work there. The contract with the
 // terminal, and what this does and does not defend against, is the section
 // "Signing in to the terminal client through the browser" of
 // doc/src/specifications/app-architecture/client-plugins.md.
@@ -40,7 +41,7 @@
 //   terminal and talks somebody into sending him the text), so it is
 //   offered only after the delivery was tried, only for the code the
 //   terminal shows, and behind a warning that says so.
-import { accountNumber, bytesToHex, ownerSecret, publicKeyHex } from "../passkey/account-keys";
+import { accountNumber, bytesToHex, ownerSecret, publicKeyHex, vaultSecretOf } from "../passkey/account-keys";
 import { looksLikeWif, wifDecode, wifEncode } from "../passkey/common-lib";
 import { accountOfUserId } from "../passkey/labels";
 import { activeKeyOf, adopt } from "../passkey/ops";
@@ -51,6 +52,7 @@ import * as store from "../store";
 void store.markOwnPage();
 import { type ChainRecord, NotSignedIn, readRecord, sameKey } from "./chain-record";
 import { type TerminalLink, codeOf, deliveryUrl, parseLink, recordText, sameCode, sealRecord } from "./cli-login-link";
+import { rootsForTerminal } from "./terminal-roots";
 
 /**
  * How long a sealed record can still sign the terminal in, in seconds. The
@@ -221,7 +223,7 @@ const sealFor = async (link: TerminalLink, name: string): Promise<Approved> => {
 
     asking = name;
     passwordWasUsed = false;
-    working("Confirm with your passkey", `Handing the signing key of ${name} to a terminal on this computer.`);
+    working("Confirm with your passkey", `Handing the signing key of ${name}, and its keys in your apps, to a terminal on this computer.`);
     let unlocked: Unlocked | undefined;
     let secret: Uint8Array | undefined;
     try {
@@ -238,15 +240,24 @@ const sealFor = async (link: TerminalLink, name: string): Promise<Approved> => {
         const publicKey = publicKeyHex(secret);
         if (!sameKey(publicKey, keys.active)) throw new Error("the key is not the one that was checked");
         const expires = Math.floor(Date.now() / 1000) + LIFETIME_S;
-        const b = await sealRecord(
-            link,
-            recordText({
-                chain,
-                account: name,
-                privateKey: wifEncode(secret),
-                expires,
-            }),
-        );
+        // The account's key roots, from the vault secret this passkey
+        // makes (the passkey was just checked to be the account's).
+        const p = vaultSecretOf(unlocked.chainId, unlocked.root, accountNumber(name));
+        let b: string;
+        try {
+            b = await sealRecord(
+                link,
+                recordText({
+                    chain,
+                    account: name,
+                    privateKey: wifEncode(secret),
+                    expires,
+                    roots: rootsForTerminal(p, unlocked.chainId, name),
+                }),
+            );
+        } finally {
+            p.fill(0);
+        }
         // From here on a terminal may hold the key: noted, so that it is
         // said where the key is replaced, whether or not it arrives.
         await store.putRecord({
@@ -352,7 +363,7 @@ const showSend = (sent: boolean) => {
     const account = approved?.account ?? "";
     $("send-title").textContent = sent ? "Look at your terminal" : "Approved. One more step";
     $("send-text").textContent = sent
-        ? `A new tab was opened to tell your terminal. If the terminal now says it is signed in as ${account}, you can close this page. It can then act as ${account} until you replace the account's signing key ("Sign out other devices" in the account's settings).`
+        ? `A new tab was opened to tell your terminal. If the terminal now says it is signed in as ${account}, you can close this page. It can then act as ${account} until you replace the account's signing key ("Sign out other devices" in the account's settings). It also holds ${account}'s keys in your apps, which that does not take back: it can still read what apps sealed for ${account}.`
         : `Press the button to tell your terminal. A new tab opens and speaks to the terminal on this computer.`;
     $("cl-send").hidden = sent;
     $("send-again").hidden = !sent;
@@ -382,7 +393,7 @@ const wire = (link: TerminalLink) => {
         const typed = name.value.trim().toLowerCase();
         const who = ACCOUNT_NAME.test(typed) ? typed : "this account";
         $("cl-what").textContent =
-            `A program on this computer will be able to act as ${who} until you replace the account's signing key.`;
+            `A program on this computer will be able to act as ${who} until you replace the account's signing key, and to read what your apps sealed for ${who}, which replacing that key does not take back.`;
     };
     name.addEventListener("input", what);
     what();

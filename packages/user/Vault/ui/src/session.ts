@@ -3,8 +3,9 @@
 import { scryptAsync } from "@noble/hashes/scrypt";
 import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils";
 
-import { ERASABLE, IMPORTED, Keys, cleanPhrase } from "./core";
-import { portableWrapKey, serviceSecret, settingsKey, stateKey } from "./derive";
+import { ERASABLE, IMPORTED, Keys, VaultError, cleanPhrase } from "./core";
+import { accountNumber, portableWrapKey, serviceSecret, settingsKey, stateKey } from "./derive";
+import { type AppScope, type RootKind, type Xprv, appNumber, appPrivate, appPublic, decapsulate, encodeXpub, publicOf, rootPrivate, signFor } from "./key-roots";
 import * as store from "./store";
 
 /** The host of the network: this page's host without its first label. */
@@ -231,6 +232,65 @@ export const settingsKeyOf = async (account: string, app: string, v: Uint8Array)
         ps.fill(0);
     }
 };
+
+// ------------------------------------------- the account's key roots
+//
+// THE ACCOUNT'S KEY ROOTS AND ITS KEY IN EVERY APP (key-roots.ts; README, "Key roots"). The two root private keys
+// are made here from P each time they are needed, used and wiped; they are stored nowhere. NOTHING HERE RETURNS A
+// PRIVATE KEY: what goes back is the two PUBLIC roots, a KDF's output for one sealed box, or a signature. No grant
+// carries a root or an app's key, so all of this works only where the vault's own storage is (keystore.ts).
+// From P and never from a V that is not P: undefined where P is not in this vault yet.
+
+const withRoot = async <T>(account: string, v: Uint8Array, kind: RootKind, run: (root: Xprv) => T): Promise<T | undefined> => {
+    const chain = await chainId();
+    const p = await store.portableOf(await idOf(account), v, portableWrapKey(v, { chainId: chain, account }));
+    if (!p) return undefined;
+    let root: Xprv | undefined;
+    try {
+        root = rootPrivate(p, chain, account, kind);
+        return run(root);
+    } finally {
+        p.fill(0);
+        root?.key.fill(0);
+        root?.chainCode.fill(0);
+    }
+};
+
+/** The account's two PUBLIC roots, as the chain holds them (65 bytes each). `v`: the caller's, and the caller wipes it. */
+export const rootsOf = async (account: string, v: Uint8Array): Promise<{ enc: Uint8Array; sig: Uint8Array } | undefined> => {
+    const enc = await withRoot(account, v, "enc", (root) => encodeXpub(publicOf(root)));
+    const sig = await withRoot(account, v, "sig", (root) => encodeXpub(publicOf(root)));
+    return enc && sig ? { enc, sig } : undefined;
+};
+
+/** The most boxes opened, or digests signed, in one call. */
+export const MAX_APP_ITEMS = 256;
+
+const withAppKey = async <T>(account: string, app: string, v: Uint8Array, kind: RootKind, expected: Uint8Array | undefined, run: (secret: Uint8Array, scope: AppScope) => T): Promise<T | undefined> => {
+    const scope: AppScope = { chainId: await chainId(), account: accountNumber(account), app: appNumber(app) };
+    return withRoot(account, v, kind, (root) => {
+        // What the caller made from the chain's row, if it says: this passkey's root must be the published one.
+        if (expected && !same(appPublic(publicOf(root), scope.app), expected)) throw new VaultError("expected-public-key-mismatch", "this device's passkey is not the one the account's key roots were made with");
+        const secret = appPrivate(root, scope.app);
+        try {
+            return run(secret, scope);
+        } finally {
+            secret.fill(0);
+        }
+    });
+};
+
+/**
+ * FOR EACH ONE-TIME KEY, THE SECRET OF ITS BOX (a KDF's output, bound to the network, the account, `app` and the
+ * item's context): what the app opens that one box with. Never the shared point and never the app's key.
+ * Undefined: P is not in this vault yet.
+ */
+export const appDecap = (account: string, app: string, v: Uint8Array, items: { eph: Uint8Array; context: Uint8Array }[], expected?: Uint8Array): Promise<Uint8Array[] | undefined> =>
+    withAppKey(account, app, v, "enc", expected, (secret, scope) => items.map((item) => decapsulate(secret, scope, item.context, item.eph)));
+
+/** A SIGNATURE FOR EACH DIGEST under the account's signing key in `app`, for the item's context. Undefined: P is not here yet. */
+export const appSign = (account: string, app: string, v: Uint8Array, items: { digest: Uint8Array; context: Uint8Array }[], expected?: Uint8Array): Promise<Uint8Array[] | undefined> =>
+    withAppKey(account, app, v, "sig", expected, (secret, scope) => items.map((item) => signFor(secret, scope, item.context, item.digest)));
 
 // ------------------------------------------------- an app's data, sealed
 //
