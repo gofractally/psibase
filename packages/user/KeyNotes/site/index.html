@@ -36,9 +36,15 @@
             <form id="open">
                 <h2>Open a sealed note given as hex</h2>
                 <textarea id="given" rows="3" required aria-label="A sealed note, hex"></textarea>
+                <label>From (if you know who sent it) <input id="from" autocomplete="off" maxlength="10" /></label>
                 <button>Open</button>
                 <p id="opened" role="status"></p>
             </form>
+            <section>
+                <h2>The kind of key this app publishes</h2>
+                <button id="declare" type="button">Declare an extended key on this device</button>
+                <p id="declared" role="status"></p>
+            </section>
             <form id="sign">
                 <h2>Sign a text in this app, or check one</h2>
                 <label>Text <input id="sign-text" autocomplete="off" maxlength="200" required /></label>

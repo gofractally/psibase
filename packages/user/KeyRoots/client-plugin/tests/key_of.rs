@@ -70,7 +70,7 @@ fn a_changed_key_is_answered_with_no_key_and_is_not_remembered() {
     let (_, another) = published(1);
     let held = Remembered { account: alice.clone(), first_contact: first.clone(), block: 41 };
     let (answer, remember) = decide(&alice, "chat", &row(&another, 500), Some(&held)).unwrap();
-    assert_eq!(answer, KeyOf { account: alice.clone(), app: "chat".into(), state: key_state::CHANGED, key: vec![], kind: 0, changed: 1, first_contact: another.clone(), block: 500, was: first.clone(), unremembered: false });
+    assert_eq!(answer, KeyOf { account: alice.clone(), app: "chat".into(), state: key_state::CHANGED, key: vec![], kind: 0, changed: 1, first_contact: another.clone(), block: 500, was: first.clone(), unremembered: false, ask: None });
     // NOT ADOPTED: nothing is written, so the next read says the same; and nothing seals to either key.
     assert_eq!(remember, None);
     assert_eq!(answer.seal(&[8; 32], b"note/1", b"hello", &[9; 32]), Err(NoKeys::NoRoots));

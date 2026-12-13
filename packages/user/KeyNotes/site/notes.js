@@ -10,7 +10,9 @@ const why = (e) => String(e?.message ?? e);
 const STATE = { 1: "has a key", 2: "has published no key: nothing can be sealed to it", 3: "is not an account", 4: "has a key that changed since you last wrote to them: open your account's panel to review it; nothing was sealed" };
 // What the host answered when this app asked for the key to be published (it rides your next transaction here).
 const PUBLISHED = { 0: "published", 1: "goes with the next note you send", 2: "another passkey's key is published: see your account's panel", 3: "published as another kind", 4: "your vault could not say it on this device", 5: "you removed it: see your account's panel", 255: "this client does not publish keys" };
-const KIND = { 0: "their first-contact key (they have not published a key in this app yet)", 1: "their published key in this app" };
+const KIND = { 0: "their first-contact key (they have not published a key in this app yet)", 1: "their own key in this app", 2: "their own extended key in this app" };
+// What rode in the note beside the text, for the key directory (this app does not read either).
+const CARRIED = { 0: "", 1: " With it: an ask for their own key in this app.", 2: " With it: your answer to their ask.", 3: " With it: an ask for their own key in this app, and your answer to theirs." };
 
 const showMine = async () => {
     try {
@@ -35,7 +37,8 @@ const seal = async (method) => {
         if (out.state !== 1) return say("sent", `Not sealed: ${to} ${STATE[out.state] ?? "has no key"}.`);
         $("sealed").value = out.sealed;
         document.body.dataset.sealedKind = String(out.kind);
-        say("sent", method === "send" ? `Sealed to ${KIND[out.kind] ?? "their key"}, and sent.` : `Sealed to ${KIND[out.kind] ?? "their key"}.`);
+        document.body.dataset.carried = String(out.carried ?? 0);
+        say("sent", (method === "send" ? `Sealed to ${KIND[out.kind] ?? "their key"}, and sent.` : `Sealed to ${KIND[out.kind] ?? "their key"}.`) + (CARRIED[out.carried] ?? ""));
     } catch (e) {
         say("sent", `Failed: ${why(e)}`);
     }
@@ -67,9 +70,20 @@ $("open").addEventListener("submit", async (event) => {
     event.preventDefault();
     say("opened", "Opening…");
     try {
-        say("opened", `Opened: ${await plugin.call("open_given", { sealed: $("given").value.trim() })}`);
+        const from = $("from").value.trim();
+        const sealed = $("given").value.trim();
+        say("opened", `Opened: ${from ? await plugin.call("open_from", { from, sealed }) : await plugin.call("open_given", { sealed })}`);
     } catch (e) {
         say("opened", `Not opened: ${why(e)}`);
+    }
+});
+
+$("declare").addEventListener("click", async () => {
+    try {
+        const said = await plugin.call("declare", { kind: 2 });
+        say("declared", `This app now declares an extended key on this device (${PUBLISHED[said] ?? "not known"}).`);
+    } catch (e) {
+        say("declared", `Not declared: ${why(e)}`);
     }
 });
 

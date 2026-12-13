@@ -190,6 +190,17 @@ pub mod key_kind {
     pub const EXTENDED: u8 = 2;
 }
 
+/// What [`KeyOf::changed`] says of a changed key.
+pub mod changed {
+    /// The account's published key.
+    pub const ACCOUNT: u8 = 1;
+    /// The app's published row.
+    pub const APP_ROW: u8 = 2;
+    /// THE ACCOUNT'S OWN ANSWER about its key in the app ([`Api::key_reply`](super::api))
+    /// is another key than the one this device uses for it there.
+    pub const ANSWER: u8 = 3;
+}
+
 /// What to seal to for an account in an app ([`Api::key_of`](api)).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct KeyOf {
@@ -205,8 +216,9 @@ pub struct KeyOf {
     /// One of [`key_kind`]: which key `key` is, and so how the account's
     /// vault opens what is sealed to it.
     pub kind: u8,
-    /// [`key_state::CHANGED`] only: 1, the account's published key
-    /// changed; 2, its key in the app did.
+    /// [`key_state::CHANGED`] only, one of [`changed`]: 1, the account's
+    /// published key changed; 2, its row in the app did; 3, its own
+    /// answer about the app is another key than the one in use.
     pub changed: u8,
     /// The account's published first-contact extended key (65 bytes) the
     /// chain holds now; empty where it holds none.
@@ -224,6 +236,12 @@ pub struct KeyOf {
     /// unshown. An app that is told this should say so to the person;
     /// their account's panel says it of the app.
     pub unremembered: bool,
+    /// AN ASK TO PUT IN THE MESSAGE BEING SEALED (49 bytes; the app does
+    /// not read it): there while the key is the first-contact child and
+    /// this device's vault could make one. The account's reply carries
+    /// its answer, which the app hands to [`Api::key_reply`](api); from
+    /// then on the answer is the app's privately derived key.
+    pub ask: Option<Vec<u8>>,
 }
 
 /// What [`Api::changed_keys`](api) answers.
@@ -309,6 +327,151 @@ pub fn capped(answer: KeyOf, remembered: u32, more: u32) -> KeyOf {
 /// view it is (`chat/view` is `chat`).
 pub fn asking_app(sender: &str) -> &str {
     sender.split('/').next().unwrap_or(sender)
+}
+
+/// AN ACCOUNT'S OWN ANSWER ABOUT ITS KEY IN AN APP, opened by this
+/// device's vault under the account's published key `first_contact` and
+/// in use: what `key_of` answers where the app has no published row. It
+/// counts only under that very published key.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct RememberedAnswer {
+    pub account: String,
+    pub app: String,
+    /// [`key_kind::PLAIN`] or [`key_kind::EXTENDED`].
+    pub kind: u8,
+    pub key: Vec<u8>,
+    pub first_contact: Vec<u8>,
+    /// The answer's own bytes: the same bytes again are not taken to the
+    /// vault again.
+    pub answer: Vec<u8>,
+    pub block: u32,
+}
+psibase_client_plugin::table!(RememberedAnswer as "Answer", persistent, (String, String), |row| (row.account.clone(), row.app.clone()));
+
+/// AN ANSWER THAT DIFFERS from the key this device uses for the account
+/// in the app: SHOWN in the account's panel, NOT ADOPTED. While it is
+/// here `key_of` answers [`key_state::CHANGED`] with no key. It goes when
+/// the person adopts it, or when the account's published key is another.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct DifferingAnswer {
+    pub account: String,
+    pub app: String,
+    pub kind: u8,
+    pub key: Vec<u8>,
+    pub first_contact: Vec<u8>,
+    pub answer: Vec<u8>,
+    pub block: u32,
+}
+psibase_client_plugin::table!(DifferingAnswer as "DifferingAnswer", persistent, (String, String), |row| (row.account.clone(), row.app.clone()));
+
+impl From<DifferingAnswer> for RememberedAnswer {
+    fn from(d: DifferingAnswer) -> Self {
+        RememberedAnswer { account: d.account, app: d.app, kind: d.kind, key: d.key, first_contact: d.first_contact, answer: d.answer, block: d.block }
+    }
+}
+
+/// THE ASK THIS DEVICE MADE for an account in an app, under the
+/// account's published key `first_contact`: the same ask rides every
+/// message until it is answered (the vault is asked once), and only an
+/// answer that names it is opened.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct AskMade {
+    pub account: String,
+    pub app: String,
+    pub first_contact: Vec<u8>,
+    pub ask: Vec<u8>,
+}
+psibase_client_plugin::table!(AskMade as "Ask", persistent, (String, String), |row| (row.account.clone(), row.app.clone()));
+
+/// An ask is `nonce[16] || eph[33]`; an answer is `nonce[16] || box`.
+pub const ASK_LEN: usize = 49;
+pub const ANSWER_LENS: [usize; 2] = [66, 98];
+pub const ASK_NONCE_LEN: usize = 16;
+
+/// Whether `answer` is of an answer's size and names `ask` (its first 16
+/// bytes are the ask's): anything else is not taken to a vault.
+pub fn answers(ask: &[u8], answer: &[u8]) -> bool {
+    ask.len() == ASK_LEN && ANSWER_LENS.contains(&answer.len()) && ask[..ASK_NONCE_LEN] == answer[..ASK_NONCE_LEN]
+}
+
+fn key_of_kind(kind: u8, key: &[u8]) -> bool {
+    match kind {
+        key_kind::PLAIN => keys::is_public_key(key),
+        key_kind::EXTENDED => keys::Xpub::decode(key).is_ok(),
+        _ => false,
+    }
+}
+
+/// THE APP'S ROW AS THIS DEVICE HOLDS IT FOR [`decide_app`]: the row it
+/// remembered; or, where it remembered none, THE ANSWER IN USE under the
+/// account's published key as the chain has it now. So an app's row that
+/// is published AFTER an answer was taken, and is another key, is
+/// [`key_state::CHANGED`] and shown, never taken in silence.
+pub fn held_app(read: &AccountRead, row: Option<RememberedApp>, answer: Option<&RememberedAnswer>) -> Option<RememberedApp> {
+    row.or_else(|| answer.filter(|a| a.first_contact == read.first_contact).map(|a| RememberedApp { account: a.account.clone(), app: a.app.clone(), kind: a.kind, key: a.key.clone(), block: a.block }))
+}
+
+/// THE THIRD BRANCH of `key_of`: `base` is [`decide_app`]'s answer (the
+/// row, or the first-contact child). Only where that is a key, and only
+/// answers taken UNDER THE ACCOUNT'S PUBLISHED KEY AS IT IS NOW:
+/// - an answer that DIFFERS waits to be shown: [`key_state::CHANGED`]
+///   ([`changed::ANSWER`]), no key, whatever else there is;
+/// - the app has a published row: the row (`base`);
+/// - an answer is in use: its key, of its kind, in the child's place;
+/// - otherwise the child (`base`).
+pub fn decide_answer(base: KeyOf, read: &AccountRead, answer: Option<&RememberedAnswer>, differing: Option<&DifferingAnswer>) -> KeyOf {
+    if base.state != key_state::KEY {
+        return base;
+    }
+    let answer = answer.filter(|a| a.first_contact == read.first_contact);
+    if let Some(other) = differing.filter(|d| d.first_contact == read.first_contact) {
+        let was = if read.kind != 0 { base.key.clone() } else { answer.map_or_else(|| base.key.clone(), |a| a.key.clone()) };
+        return KeyOf { state: key_state::CHANGED, key: Vec::new(), kind: other.kind, changed: changed::ANSWER, was, ..base };
+    }
+    match answer {
+        Some(a) if read.kind == 0 => KeyOf { key: a.key.clone(), kind: a.kind, block: a.block, ..base },
+        _ => base,
+    }
+}
+
+/// What becomes of an answer the vault opened ([`take_answer`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Taken {
+    /// It is the key in use already, or it is not a key: nothing changes.
+    Nothing,
+    /// The first key of the account's own in the app that this device
+    /// has: used from now on, and remembered.
+    Remember(RememberedAnswer),
+    /// ANOTHER KEY THAN THE ONE IN USE: shown, not adopted.
+    Differs(DifferingAnswer),
+}
+
+/// WHAT BECOMES OF AN ANSWER the vault opened as (`kind`, `key`) under
+/// the account's published key `read.first_contact`. The key in use for
+/// the account in the app is, in this order: the app's published row as
+/// the chain has it; the answer in use (under this published key); the
+/// row this device remembered (an app's row that was removed since).
+/// The same key: nothing. Another: [`Taken::Differs`]. None in use:
+/// [`Taken::Remember`], as a first row is taken.
+pub fn take_answer(account: &str, app: &str, read: &AccountRead, row: Option<&RememberedApp>, answer: Option<&RememberedAnswer>, kind: u8, key: &[u8], bytes: &[u8]) -> Taken {
+    if read.state != key_state::KEY || !key_of_kind(kind, key) {
+        return Taken::Nothing;
+    }
+    let answer = answer.filter(|a| a.first_contact == read.first_contact);
+    let used: Option<(u8, &[u8])> = if read.kind != 0 { Some((read.kind, &read.key)) } else { answer.map(|a| (a.kind, &a.key[..])).or(row.map(|r| (r.kind, &r.key[..]))) };
+    let made = RememberedAnswer { account: account.into(), app: app.into(), kind, key: key.to_vec(), first_contact: read.first_contact.clone(), answer: bytes.to_vec(), block: read.block };
+    match used {
+        Some(used) if used == (kind, key) => {
+            // (The key of a row removed since, said again by the account itself: in use as its answer from now on.)
+            if read.kind == 0 && answer.is_none() {
+                Taken::Remember(made)
+            } else {
+                Taken::Nothing
+            }
+        }
+        Some(_) => Taken::Differs(DifferingAnswer { account: made.account, app: made.app, kind, key: made.key, first_contact: made.first_contact, answer: made.answer, block: made.block }),
+        None => Taken::Remember(made),
+    }
 }
 
 /// What the directory said of an account's published key, with the block
@@ -515,6 +678,28 @@ interface! {
         /// [`key_state::CHANGED`] with no key. For ANY app's plugin, as
         /// the signed-in account; asks nobody anything.
         fn key_of(account: String, app: String) -> KeyOf;
+
+        /// THE ASK'S TWO VALUES, HANDED OVER BY THE APP THAT CARRIES THEM
+        /// (`app` must be the app whose plugin calls). Both are optional
+        /// and neither is the app's to read or make.
+        ///
+        /// `answer`: what came beside a message FROM `account`, where it
+        /// had one. Opened by this device's vault under `account`'s
+        /// published key; the key it says is used from then on where the
+        /// app has no published row ([`key_of`]'s third branch), and
+        /// ANOTHER KEY THAN THE ONE IN USE IS SHOWN IN THE ACCOUNT'S
+        /// PANEL, NOT ADOPTED. An answer that is not one, was not asked
+        /// for, or does not open is dropped in silence.
+        ///
+        /// `ask`: the ask that came in a message from `account`, handed
+        /// over WHEN THE PERSON IS SENDING a message to `account` in the
+        /// app. Answered: the bytes to put in THAT message (this
+        /// account's vault's answer). `None`: there is nothing to put
+        /// (no ask; the user removed their key in the app and holds it;
+        /// the vault is locked; asked too often; or this is not a call a
+        /// page of the app began). The sender then stays on the
+        /// first-contact child, which always works.
+        fn key_reply(account: String, app: String, ask: Option<Vec<u8>>, answer: Option<Vec<u8>>) -> Option<Vec<u8>>;
 
         /// THE PERSON IS SHOWN that `account`'s published key changed (its
         /// own, or its key in `app`: the client's own question, with both

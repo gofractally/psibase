@@ -179,12 +179,97 @@ fn decided(account: &str, app: &str, read: &AccountRead, held: Option<&Remembere
     Ok((answer, remember, remember_app))
 }
 
+/// The app's row as this device holds it for `decide_app`: the one it remembered, else the account's own answer
+/// in use (`api::held_app`). And whether it is the remembered row (false: the answer, or nothing).
+async fn held_app_of(account: &str, app: &str, read: &AccountRead) -> Result<(Option<RememberedApp>, Option<RememberedApp>)> {
+    let key = (account.to_string(), app.to_string());
+    let row = Table::<RememberedApp>::new().get(&key).await?;
+    let answer = Table::<api::RememberedAnswer>::new().get(&key).await?;
+    Ok((api::held_app(read, row.clone(), answer.as_ref()), row))
+}
+
+/// THE ASK TO PUT IN A MESSAGE to `account` in `app`, where there is one to put: the one this device made for the
+/// account's published key as it is now, or a new one of the vault's (the host reads the published key itself and
+/// makes the random bytes). None: no vault here to make one, the host read another published key than this
+/// plugin did, or the asking app has made the device remember as much as one app may.
+async fn ask_for(account: &str, app: &str, read: &AccountRead, by: &str) -> Result<Option<Vec<u8>>> {
+    let asks = Table::<api::AskMade>::new();
+    let key = (account.to_string(), app.to_string());
+    let before = asks.get(&key).await?;
+    if let Some(made) = before.as_ref().filter(|made| made.first_contact == read.first_contact && made.ask.len() == api::ASK_LEN) {
+        return Ok(Some(made.ask.clone()));
+    }
+    let asked = Table::<api::AskedBy>::new();
+    let counted = asked.get(&by.to_string()).await?;
+    let count = counted.as_ref().map_or(0, |row| row.remembered);
+    // (An ask made anew for an account whose published key changed takes the old one's place: nothing more is kept.)
+    if before.is_none() && !api::may_remember(count, 1) {
+        return Ok(None);
+    }
+    let Ok(made) = host::key_ask(account, app).await else { return Ok(None) };
+    if made.first_contact != read.first_contact || made.ask.len() != api::ASK_LEN {
+        return Ok(None);
+    }
+    asks.put(&api::AskMade { account: account.into(), app: app.into(), first_contact: made.first_contact, ask: made.ask.clone() }).await?;
+    if before.is_none() {
+        asked.put(&api::AskedBy { app: by.into(), remembered: count.saturating_add(1), full: counted.is_some_and(|row| row.full) }).await?;
+    }
+    Ok(Some(made.ask))
+}
+
+impl KeyRoots {
+    /// An answer that came beside a message from `account` in `app` (see `key_reply`).
+    async fn take(&self, account: &str, app: &str, by: &str, bytes: &[u8]) -> Result<()> {
+        let key = (account.to_string(), app.to_string());
+        let Some(made) = Table::<api::AskMade>::new().get(&key).await? else { return Ok(()) };
+        if !api::answers(&made.ask, bytes) {
+            return Ok(());
+        }
+        let (answers, differing) = (Table::<api::RememberedAnswer>::new(), Table::<api::DifferingAnswer>::new());
+        let (held_answer, held_other) = (answers.get(&key).await?, differing.get(&key).await?);
+        if held_answer.as_ref().is_some_and(|a| a.answer == bytes) || held_other.as_ref().is_some_and(|d| d.answer == bytes) {
+            return Ok(());
+        }
+        // (Only under the account's published key that this device uses: a changed one is the panel's matter first.)
+        let read = account_now(account, app).await?;
+        let held = Table::<Remembered>::new().get(&account.to_string()).await?;
+        if read.state != key_state::KEY || made.first_contact != read.first_contact || !held.is_some_and(|held| held.first_contact == read.first_contact) {
+            return Ok(());
+        }
+        let opened = host::key_answer_open(account, app, made.ask.clone(), bytes.to_vec()).await?;
+        if !opened.opened || opened.first_contact != read.first_contact {
+            return Ok(());
+        }
+        let row = Table::<RememberedApp>::new().get(&key).await?;
+        match api::take_answer(account, app, &read, row.as_ref(), held_answer.as_ref(), opened.kind, &opened.key, bytes) {
+            api::Taken::Nothing => {}
+            api::Taken::Remember(answer) => {
+                // (Within what one app makes the device remember; past it the sender stays on the child.)
+                let asked = Table::<api::AskedBy>::new();
+                let counted = asked.get(&by.to_string()).await?;
+                let count = counted.as_ref().map_or(0, |row| row.remembered);
+                if held_answer.is_some() || api::may_remember(count, 1) {
+                    answers.put(&answer).await?;
+                    if held_answer.is_none() {
+                        asked.put(&api::AskedBy { app: by.into(), remembered: count.saturating_add(1), full: counted.is_some_and(|row| row.full) }).await?;
+                    }
+                }
+            }
+            api::Taken::Differs(other) => {
+                differing.put(&other).await?;
+                Table::<api::ChangedSeen>::new().put(&api::ChangedSeen { account: account.into(), app: app.into() }).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl ApiHandler for KeyRoots {
     async fn key_of(&self, account: String, app: String) -> Result<KeyOf> {
         let read = account_now(&account, &app).await?;
         let (accounts, apps) = (Table::<Remembered>::new(), Table::<RememberedApp>::new());
         let key = (account.clone(), app.clone());
-        let (mut answer, remember, remember_app) = decided(&account, &app, &read, accounts.get(&account).await?.as_ref(), apps.get(&key).await?.as_ref())?;
+        let (mut answer, remember, remember_app) = decided(&account, &app, &read, accounts.get(&account).await?.as_ref(), held_app_of(&account, &app, &read).await?.0.as_ref())?;
         // WHAT ONE APP CAN MAKE THE DEVICE REMEMBER IS BOUNDED (`MAX_REMEMBERED_BY_APP`): past it the answer is
         // the same and nothing new is remembered for that app's asks.
         let more = remember.is_some() as u32 + remember_app.is_some() as u32;
@@ -216,23 +301,61 @@ impl ApiHandler for KeyRoots {
                     asked.put(&api::AskedBy { app: by, remembered: count.saturating_add(put), full: false }).await?;
                 }
                 if again {
-                    answer = decided(&account, &app, &read, accounts.get(&account).await?.as_ref(), apps.get(&key).await?.as_ref())?.0;
+                    answer = KeyOf { unremembered: answer.unremembered, ..decided(&account, &app, &read, accounts.get(&account).await?.as_ref(), held_app_of(&account, &app, &read).await?.0.as_ref())?.0 };
                 }
             }
         }
+        // THE THIRD BRANCH: the account's own answer about the app, where the app has no published row; and an
+        // answer that differs from the key in use, which is shown and not adopted.
+        answer = api::decide_answer(answer, &read, Table::<api::RememberedAnswer>::new().get(&key).await?.as_ref(), Table::<api::DifferingAnswer>::new().get(&key).await?.as_ref());
         // A KEY THAT CHANGED is noted where the account's panel lists from (`changed_keys`).
         if answer.state == key_state::CHANGED {
-            let seen = api::ChangedSeen { account: account.clone(), app: if answer.changed == 2 { app.clone() } else { String::new() } };
+            let seen = api::ChangedSeen { account: account.clone(), app: if answer.changed == api::changed::ACCOUNT { String::new() } else { app.clone() } };
             Table::<api::ChangedSeen>::new().put(&seen).await?;
         }
+        // THE ASK rides while the key is the first-contact child: for the app whose plugin asks about its own app,
+        // about somebody else.
+        let by = api::asking_app(&host::sender()).to_string();
+        if answer.state == key_state::KEY && answer.kind == api::key_kind::FIRST_CONTACT && by == app && account != host::user() {
+            answer.ask = ask_for(&account, &app, &read, &by).await?;
+        }
         Ok(answer)
+    }
+
+    async fn key_reply(&self, account: String, app: String, ask: Option<Vec<u8>>, answer: Option<Vec<u8>>) -> Result<Option<Vec<u8>>> {
+        let user = host::user();
+        if user.is_empty() {
+            return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
+        }
+        let by = api::asking_app(&host::sender()).to_string();
+        if by != app || api::number_of(&app).is_none() {
+            return Err(Error::new("an app hands over what came in its own messages: the app is the one whose plugin calls"));
+        }
+        if api::number_of(&account).is_none() {
+            return Err(Error::new(format!("{account:?} is not an account name")));
+        }
+        if account == user {
+            return Ok(None);
+        }
+        // THE ANSWER THAT CAME: taken to the vault only where this device made the ask it names, for the published
+        // key the chain holds now, and only where these very bytes were not opened before. Whatever is wrong with
+        // it, nothing is said and nothing changes.
+        if let Some(bytes) = answer {
+            let _ = self.take(&account, &app, &by, &bytes).await;
+        }
+        // THE ASK THAT CAME: this account's vault's answer, to ride the message the person is sending now. The
+        // host refuses where the user holds the app's key removed, outside a call the app's page began, or too
+        // often: then there is nothing to put.
+        match ask {
+            Some(ask) if ask.len() == api::ASK_LEN => Ok(host::key_answer(&account, &app, ask).await.ok().filter(|made| api::ANSWER_LENS.contains(&made.len()))),
+            _ => Ok(None),
+        }
     }
 
     async fn review_key(&self, account: String, app: String) -> Result<bool> {
         let read = account_now(&account, &app).await?;
         let (accounts, apps) = (Table::<Remembered>::new(), Table::<RememberedApp>::new());
-        let key = (account.clone(), app.clone());
-        let (held, held_app) = (accounts.get(&account).await?, apps.get(&key).await?);
+        let (held, (held_app, held_row)) = (accounts.get(&account).await?, held_app_of(&account, &app, &read).await?);
         let (answer, _, _) = decided(&account, &app, &read, held.as_ref(), held_app.as_ref())?;
         if answer.state != key_state::CHANGED {
             return Ok(false);
@@ -245,7 +368,8 @@ impl ApiHandler for KeyRoots {
             }
             (2, _, Some(held)) => {
                 let Some(row) = api::adopted_app(&account, &app, &read) else { return Ok(false) };
-                Ok(host::ask(changed_question(&account, &app, &held.key, &read.key)).await? == 1 && apps.put_if(&row, Some(&held)).await?)
+                // (Over the remembered row; or, where the key in use was the account's own answer, as a first row.)
+                Ok(host::ask(changed_question(&account, &app, &held.key, &read.key)).await? == 1 && apps.put_if(&row, held_row.as_ref()).await?)
             }
             _ => Ok(false),
         }
@@ -299,7 +423,21 @@ impl ApiHandler for KeyRoots {
                     continue;
                 }
                 let Ok(read) = account_now(&row.account, &row.app).await else { continue };
-                let held_app = Table::<RememberedApp>::new().get(&key).await?;
+                let held_app = held_app_of(&row.account, &row.app, &read).await?.0;
+                // THE ACCOUNT'S OWN ANSWER THAT DIFFERS from the key in use (`key_reply`): listed while it is of the
+                // published key the chain holds; one of another published key is dropped.
+                let differing = Table::<api::DifferingAnswer>::new();
+                if let Some(other) = differing.get(&key).await? {
+                    if read.state == key_state::KEY && other.first_contact == read.first_contact {
+                        let child = api::first_contact_key(&read.first_contact, &row.app).map(|key| key.to_vec()).unwrap_or_default();
+                        let was = if read.kind != 0 { read.key.clone() } else { held_app.as_ref().map_or(child, |held| held.key.clone()) };
+                        found.push(Changed { account: row.account.clone(), app: row.app.clone(), was: api::fingerprint(&was), now: api::fingerprint(&other.key) });
+                        continue;
+                    }
+                    if read.state == key_state::KEY {
+                        differing.erase(&key).await?;
+                    }
+                }
                 match (decided(&row.account, &row.app, &read, held.as_ref(), held_app.as_ref()), held_app) {
                     (Ok((answer, _, _)), Some(held_app)) if answer.state == key_state::CHANGED && answer.changed == 2 => {
                         found.push(Changed { account: row.account.clone(), app: row.app.clone(), was: api::fingerprint(&held_app.key), now: api::fingerprint(&read.key) })
@@ -326,10 +464,22 @@ impl ApiHandler for KeyRoots {
             let Some(row) = api::adopted(&account, &read).filter(|row| row.first_contact != held.first_contact && api::fingerprint(&row.first_contact) == now) else { return Ok(false) };
             Table::<Remembered>::new().put_if(&row, Some(&held)).await?
         } else {
-            let Some(held) = Table::<RememberedApp>::new().get(&(account.clone(), app.clone())).await? else { return Ok(false) };
             let read = account_now(&account, &app).await?;
+            let (differing, answers, apps) = (Table::<api::DifferingAnswer>::new(), Table::<api::RememberedAnswer>::new(), Table::<RememberedApp>::new());
+            // THE ACCOUNT'S OWN ANSWER THAT DIFFERED, where that is the key the person was shown: it is the key in
+            // use from now on, and what this device remembered of a row before it is forgotten (the person chose).
+            if let Some(other) = differing.get(&seen).await?.filter(|other| read.state == key_state::KEY && other.first_contact == read.first_contact && api::fingerprint(&other.key) == now) {
+                answers.put(&other.clone().into()).await?;
+                apps.erase(&seen).await?;
+                differing.erase(&seen).await?;
+                Table::<api::ChangedSeen>::new().erase(&seen).await?;
+                return Ok(true);
+            }
+            let (held, held_row) = held_app_of(&account, &app, &read).await?;
+            let Some(held) = held else { return Ok(false) };
             let Some(row) = api::adopted_app(&account, &app, &read).filter(|row| (row.kind, &row.key) != (held.kind, &held.key) && api::fingerprint(&row.key) == now) else { return Ok(false) };
-            Table::<RememberedApp>::new().put_if(&row, Some(&held)).await?
+            // (Over the remembered row; or, where the key in use was the account's own answer, as a first row.)
+            apps.put_if(&row, held_row.as_ref()).await?
         };
         if adopted {
             Table::<api::ChangedSeen>::new().erase(&seen).await?;
@@ -355,7 +505,7 @@ impl ApiHandler for KeyRoots {
 
 psibase_client_plugin::export! {
     interfaces: [api::api::Tag],
-    tables: [Remembered, RememberedApp, api::ChangedSeen, api::AskedBy],
+    tables: [Remembered, RememberedApp, api::ChangedSeen, api::AskedBy, api::RememberedAnswer, api::DifferingAnswer, api::AskMade],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&KeyRoots, &m.method, &m.body).await
     },

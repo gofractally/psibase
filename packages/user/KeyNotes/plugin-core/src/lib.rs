@@ -53,6 +53,35 @@ pub fn random() -> Option<[u8; 32]> {
     std::fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut out)).ok().map(|_| out)
 }
 
+/// WHAT IS SEALED: the note's text, and THE TWO VALUES OF THE ASK that
+/// this app carries and does not read (the key directory's `key_of` and
+/// `key_reply`; `packages/user/KeyRoots/APP-KEYS-DESIGN.md`, 6C part 7).
+/// `ask`: the sender's ask for the recipient's privately derived key in
+/// this app, there while the sender still seals to the first-contact
+/// child. `answer`: the sender's own vault's answer to an ask the
+/// recipient sent before.
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText)]
+pub struct Body {
+    pub text: String,
+    pub ask: Option<Vec<u8>>,
+    pub answer: Option<Vec<u8>>,
+}
+
+/// AN ASK THAT CAME IN A NOTE FROM `peer`, kept with the conversation
+/// until the user next writes to `peer` here: only then is it answered
+/// (the answer rides that note). Forgotten once a note from `peer` opens
+/// under this app's own key: they have the key.
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText)]
+pub struct Asked {
+    pub peer: String,
+    pub ask: Vec<u8>,
+}
+psibase_client_plugin::table!(Asked as "Asked", persistent, String, |row| row.peer.clone());
+
+/// What [`Sealed::carried`] says rode in the note.
+pub const CARRIED_ASK: u8 = 1;
+pub const CARRIED_ANSWER: u8 = 2;
+
 /// The plugin's interface and its records, declared once: for the plugin
 /// ([`plugin!`]) and for a view that asks it (`../cli-view`). The name is
 /// the app's; a view of either app says `"notes"` (a request names a
@@ -69,8 +98,10 @@ macro_rules! api {
         pub struct Sealed {
             pub state: u8,
             pub sealed: Vec<u8>,
-            /// Which key it was sealed to (`key_kind`): 0 the first-contact child, 1 the app's published key.
+            /// Which key it was sealed to (`key_kind`): 0 the first-contact child, 1 the app's own key (its published row, or the account's own answer to an ask).
             pub kind: u8,
+            /// What rode in the note beside the text (bits): 1 an ask for the recipient's own key in this app; 2 the user's answer to the recipient's ask.
+            pub carried: u8,
         }
 
         /// One note of the inbox: opened (`text`), or why not (`problem`).
@@ -107,6 +138,10 @@ macro_rules! api {
                 fn send(to: String, text: String) -> Sealed;
                 fn inbox() -> Vec<Read>;
                 fn open_given(sealed: Vec<u8>) -> String;
+                /// The same, for a note that came from `from`: what rode in it for the key directory is handed over (an answer now; an ask when the user next writes to `from`).
+                fn open_from(from: String, sealed: Vec<u8>) -> String;
+                /// Declares which kind of key this app publishes on this device (`host::publish_kind`), and says what the host answered.
+                fn declare(kind: u8) -> u8;
                 fn sign(text: String) -> Vec<u8>;
                 fn verify(account: String, text: String, signature: Vec<u8>) -> bool;
             }
@@ -121,7 +156,8 @@ macro_rules! plugin {
         use $crate::roots::{self, state, NoKeys};
         use $crate::rt::host::{self, DecapItem, SignItem};
         use $crate::rt::{kind, Error, Remote, Result};
-        use $crate::{keys, NOTE, SIGNED};
+        use $crate::rt::table::Table;
+        use $crate::{keys, Asked, Body, NOTE, SIGNED};
 
         struct Notes;
 
@@ -165,8 +201,9 @@ macro_rules! plugin {
             if to == host::user() {
                 let key: [u8; 33] = host::app_pub("enc").await?[..].try_into().map_err(|_| Error::new("the vault's answer is not a key"))?;
                 let (Some(account), Some(app)) = (roots::number_of(to), roots::number_of(&host::service())) else { return Err(Error::new("not an account's name")) };
-                let sealed = keys::seal_to(&key, &keys::Scope { chain_id: chain()?, account, app }, NOTE, text.as_bytes(), &ephemeral).map_err(|_| Error::new("the note could not be sealed"))?;
-                return Ok(Sealed { state: roots::key_state::KEY, sealed, kind: roots::key_kind::PLAIN });
+                let body = psio::to_pssz(&Body { text: text.to_string(), ..Body::default() });
+                let sealed = keys::seal_to(&key, &keys::Scope { chain_id: chain()?, account, app }, NOTE, &body, &ephemeral).map_err(|_| Error::new("the note could not be sealed"))?;
+                return Ok(Sealed { state: roots::key_state::KEY, sealed, kind: roots::key_kind::PLAIN, carried: 0 });
             }
             // WHAT TO SEAL TO for the recipient in this app: the directory's one answer. No key, or a key that
             // changed: said, and NOTHING is sealed.
@@ -174,12 +211,47 @@ macro_rules! plugin {
             if key.state != roots::key_state::KEY {
                 return Ok(Sealed { state: key.state, ..Sealed::default() });
             }
-            let sealed = key.seal(&chain()?, NOTE, text.as_bytes(), &ephemeral).map_err(|no| Error::new(format!("{no}")))?;
-            Ok(Sealed { state: roots::key_state::KEY, sealed, kind: key.kind })
+            // THE ASK'S TWO VALUES RIDE IN THE NOTE, and this app reads neither. The directory gave an ask while it
+            // answered the first-contact child. And where `to` sent an ask before, THE USER'S VAULT ANSWERS IT NOW,
+            // as they write to `to`: the directory says what to put (nothing, where the user holds this app's key
+            // removed or the vault did not answer; `to` then goes on sealing to the child, which always opens).
+            let directory = roots::api::Proxy(Remote::new(roots::SERVICE));
+            let answer = match Table::<Asked>::new().get(&to.to_string()).await? {
+                Some(asked) => directory.key_reply(to.to_string(), host::service(), Some(asked.ask), None).await.ok().flatten(),
+                None => None,
+            };
+            let carried = if key.ask.is_some() { $crate::CARRIED_ASK } else { 0 } | if answer.is_some() { $crate::CARRIED_ANSWER } else { 0 };
+            let body = psio::to_pssz(&Body { text: text.to_string(), ask: key.ask.clone(), answer });
+            let sealed = key.seal(&chain()?, NOTE, &body, &ephemeral).map_err(|no| Error::new(format!("{no}")))?;
+            Ok(Sealed { state: roots::key_state::KEY, sealed, kind: key.kind, carried })
+        }
+
+        /// What rode in a note that came from `from` and opened (`own`: under this app's own key, not the
+        /// first-contact child), handed to the key directory. AN ANSWER: now (the directory opens it with the
+        /// user's vault, and uses or shows the key). AN ASK: kept, and answered when the user next writes to
+        /// `from` here. A note under the app's own key with no ask: `from` has the key, and the ask is forgotten.
+        async fn carried(from: &str, body: &Body, own: bool) -> Result<()> {
+            if roots::number_of(from).is_none() || from == host::user() {
+                return Ok(());
+            }
+            if let Some(answer) = &body.answer {
+                let _ = roots::api::Proxy(Remote::new(roots::SERVICE)).key_reply(from.to_string(), host::service(), None, Some(answer.clone())).await;
+            }
+            let asked = Table::<Asked>::new();
+            match &body.ask {
+                Some(ask) if ask.len() == roots::ASK_LEN => asked.put(&Asked { peer: from.to_string(), ask: ask.clone() }).await,
+                _ if own => asked.erase(&from.to_string()).await,
+                _ => Ok(()),
+            }
         }
 
         /// Opens what can be opened of `sealed`, in ONE call of the vault. Each: the text, or why not.
         async fn open(sealed: &[Vec<u8>]) -> Result<Vec<core::result::Result<String, String>>> {
+            Ok(open_bodies(sealed).await?.into_iter().map(|opened| opened.map(|(body, _)| body.text)).collect())
+        }
+
+        /// The same, with all that was sealed and whether it opened under this app's own key.
+        async fn open_bodies(sealed: &[Vec<u8>]) -> Result<Vec<core::result::Result<(Body, bool), String>>> {
             if host::user().is_empty() {
                 return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
             }
@@ -199,8 +271,11 @@ macro_rules! plugin {
                 .map(|part| {
                     let Some((_, boxed)) = part else { return Err("not a sealed note".to_string()) };
                     let (a, b) = (own.next().ok_or("the vault answered too few")?, first.next().ok_or("the vault answered too few")?);
-                    let text = roots::open_box(&a, NOTE, boxed).or_else(|| roots::open_box(&b, NOTE, boxed)).ok_or("not sealed to a key of yours in this app")?;
-                    String::from_utf8(text).map_err(|_| "not text".to_string())
+                    let (body, own) = match roots::open_box(&a, NOTE, boxed) {
+                        Some(body) => (body, true),
+                        None => (roots::open_box(&b, NOTE, boxed).ok_or("not sealed to a key of yours in this app")?, false),
+                    };
+                    psio::from_pssz::<Body>(&body).map(|body| (body, own)).map_err(|_| "not a note".to_string())
                 })
                 .collect())
         }
@@ -265,10 +340,19 @@ macro_rules! plugin {
                     });
                 }
                 let sealed: Vec<Vec<u8>> = notes.iter().map(|note| note.sealed.clone()).collect();
-                for (note, opened) in notes.iter_mut().zip(open(&sealed).await?) {
-                    match opened {
-                        Ok(text) => (note.opened, note.text) = (true, text),
-                        Err(problem) => note.problem = problem,
+                // (In the order they were sent, so that what the newest says of the ask is what is kept.)
+                let mut order: Vec<usize> = (0..notes.len()).collect();
+                order.sort_by_key(|at| notes[*at].n);
+                let mut opened: Vec<_> = open_bodies(&sealed).await?.into_iter().map(Some).collect();
+                for at in order {
+                    let note = &mut notes[at];
+                    match opened.get_mut(at).and_then(Option::take) {
+                        Some(Ok((body, own))) => {
+                            carried(&note.from, &body, own).await?;
+                            (note.opened, note.text) = (true, body.text);
+                        }
+                        Some(Err(problem)) => note.problem = problem,
+                        None => note.problem = "the vault answered too few".to_string(),
                     }
                 }
                 Ok(notes)
@@ -276,6 +360,16 @@ macro_rules! plugin {
 
             async fn open_given(&self, sealed: Vec<u8>) -> Result<String> {
                 open(&[sealed]).await?.pop().unwrap_or_else(|| Err("nothing".to_string())).map_err(Error::new)
+            }
+
+            async fn open_from(&self, from: String, sealed: Vec<u8>) -> Result<String> {
+                let (body, own) = open_bodies(&[sealed]).await?.pop().unwrap_or_else(|| Err("nothing".to_string())).map_err(Error::new)?;
+                carried(&from, &body, own).await?;
+                Ok(body.text)
+            }
+
+            async fn declare(&self, kind: u8) -> Result<u8> {
+                host::app_publish(kind).await
             }
 
             async fn sign(&self, text: String) -> Result<Vec<u8>> {
@@ -298,7 +392,7 @@ macro_rules! plugin {
 
         $crate::rt::export! {
             interfaces: [api::Tag],
-            tables: [],
+            tables: [Asked],
             dispatch: |m: $crate::rt::Incoming| async move {
                 api_dispatch(&Notes, &m.method, &m.body).await
             },
