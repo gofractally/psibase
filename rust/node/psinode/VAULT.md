@@ -197,7 +197,7 @@ gives to x-admin alone. Paths are x-admin's own. Bodies are never logged.
 
 | method | needs | does |
 |---|---|---|
-| `challenge` | | a fresh node key and nonce (section 2) |
+| `challenge` | the kind: a sign-in's or a touch's | a fresh node key and nonce (section 2). The two kinds are kept apart (16 outstanding of each), so that sign-ins, which anybody begins, cannot push out an admin's touch; one kind is not taken for the other |
 | `unlock` | credential id, enrolled name, nonce, box | makes the vault on a node that has none (the reply says MADE), unlocks it, or records the passkey as waiting; x-admin passes only a credential that is enrolled as an admin passkey |
 | `state` | | `none`, `locked` or `unlocked`; the admins (credential id, name, sealed or waiting); while unlocked the keys (label, curve, epoch, prepared, taken in or made, public key) and the labels of the secrets. No private half and no secret's value, ever |
 | `lock` | | forgets everything in memory |
@@ -261,11 +261,20 @@ credential's id in hex, `entropy` the challenge's nonce, `file` the box:
 
 | method | request | reply |
 |---|---|---|
-| `challenge` | | `bytes` the node's point (65) and the nonce (32) |
+| `challenge` | `text` empty for a sign-in, `touch` for a touch | `bytes` the node's point (65) and the nonce (32) |
 | `unlock` | a touch, `name` the name the passkey is enrolled under | `text` `made`, `unlocked` or `waiting` |
 | `state` | | `text` JSON: `state`, `admins`, `keys`, `secrets` |
 | `lock` | | |
 | `approve`, `remove-admin` | a touch, `text` the other credential's id in hex | |
+
+A removed passkey's sign-in is refused ("this passkey was removed from the
+node's vault") and leaves no request to approve; `approve` of a removed
+credential lets it ask again (its next sign-in waits, as a new one's).
+A vault whose only passkey is lost cannot be opened: its keys are gone,
+and the node goes on only with a new vault (the file `<db>/vault`
+removed by hand). x-admin refuses to forget the passkey
+(`--admin-reset-passkey`) while a vault exists.
+
 | `set-secret` | a touch, `name`, `bytes` the value | |
 | `remove-secret`, `prepare`, `activate` | a touch, `name` | |
 | `import` | a touch, `name`, `text` the key (PEM or WIF) | |
@@ -294,16 +303,42 @@ has a separate admin listener). A passkey needs https or localhost in the
 browser, so the sign-in is over the node's TLS listener or a tunnel to
 loopback.
 
+Built in psinode-rs: the 503 on every host but x-admin's (any name whose
+first label is `x-admin`: what is served under it is x-admin's), with
+`Retry-After: 10`; no outgoing connection (a service's `socketOpen` fails
+as a connection that could not be made, so x-peers tries again by its
+timer and connects once the vault is unlocked); and no producer's name
+(the node takes the configured name when the vault is unlocked and gives
+it up when it is locked). Not built: peer authentication.
+
 First start of a node that is to boot a chain: sign in (the vault is
 made), boot with the vault's block-signing claim as the producer's key,
 then the node serves. A chain is never left with a producer on `auth-any`.
 First start of a node that is to follow: sign in (the vault is made), then
 it connects to its peers with its identity.
 
+## 8a. No plain HTTP on a port
+
+The owner, 2026-12-13: "we shouldn't serve anything over plain http";
+"the port for http should only be open while expecting a key handoff,
+otherwise even localhost should refuse http"; "a proxy on unix sockets
+where the proxy serves https is acceptable... I think."
+
+So a TCP listener of the node is HTTPS, on loopback too (a loopback port
+is reached by every process of the machine and by any page open in a
+browser on it). The node refuses at start a `listen` that is plain HTTP
+on TCP. What is not HTTPS is a UNIX socket, which is no port: the tests,
+the tools of the same machine, and a proxy that serves HTTPS and forwards
+to the socket. The port of a web to CLI key handoff is the CLI's and not
+the node's; if the node ever opens one, it is open only while the
+handoff is expected. A listener added through x-admin's
+configuration is opened at the next start, and is refused there.
+
 ## 9. Development and tests
 
 - `--dev-keyless`: no vault, the keyless boot, every listener open. By
-  name only; the setup page never produces it.
+  name only; the setup page never produces it. Not built: the variable
+  below is what tests and scripts use.
 - `PSINODE_DEV_VAULT_SECRET` (64 hex digits in the node's environment):
   FOR DEVELOPMENT AND TESTS ONLY. It is not the passkey and breaks the
   rule of section 0 on purpose: a value in the environment can be read by

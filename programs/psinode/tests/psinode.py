@@ -952,6 +952,8 @@ def _has_skip_record_wait(executable):
 # every call of the harness goes over.
 ADMIN_ENROLL_VARIABLE = 'PSIBASE_ADMIN_ENROLL_PASSWORD'
 ADMIN_ENROLL_PASSWORD = 'psinode-tests-one-time-password'
+# The secret every test node's vault is made and unlocked with.
+DEV_VAULT_SECRET = '7e' * 32
 
 def _is_tcp_listener(spec):
     spec = str(spec)
@@ -1075,6 +1077,11 @@ class Node(API):
         env.setdefault('PSIBASE_NATIVE_AOT_CACHE', os.path.join(cache_home, 'psibase', 'native-aot'))
         if any(_is_tcp_listener(interface) for interface in self.listen):
             env[ADMIN_ENROLL_VARIABLE] = ADMIN_ENROLL_PASSWORD
+        # A node does nothing but answer x-admin's host until its vault is
+        # unlocked (rust/node/psinode/VAULT.md, section 8). A test node is
+        # unlocked the way a development node is, with no passkey; a test of
+        # the locked node gives env={'PSINODE_DEV_VAULT_SECRET': None}.
+        env['PSINODE_DEV_VAULT_SECRET'] = DEV_VAULT_SECRET
         for (k, v) in self.env.items():
             if v is None:
                 env.pop(k, None)
