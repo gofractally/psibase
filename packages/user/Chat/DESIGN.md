@@ -194,13 +194,53 @@ mailbox carries, as when nobody is there.
 
 ### ICE servers
 
-`ice_servers()` (page): async, returns `{ stun: string[], turn: [{ urls, username, credential, expires }] }`; today
-empty lists; the future node endpoint is ONE constant (`/common/ice-servers`, not fetched while the constant
-`ICE_FROM_NODE` is false). Empty = host candidates only. The UI says "direct" or "relayed" from getStats.
-
-AS BUILT: the servers are `dock.peer.iceServers()` and nothing else (common-lib's `ICE_SERVERS_LIVE`, false today);
+The servers are `dock.peer.iceServers()` and nothing else (the dock's answer: see below);
 the page has no list of its own. `Rtc.route(account)` is "direct" or "relayed" from the candidate pair in use;
 the head of a conversation says "Relayed" in place of "Direct" where a server carries a member's channel.
+
+#### The ICE list: two sources, merged by the dock (owner's rulings, 2026-12-12)
+
+RULING 1 (host-run): STUN and TURN are run BY HOSTS, a door of the host's node (`/v1/ice` of x-files, built by the
+Hosts work; its contract is still to come). Chat builds no credential service and names no server.
+
+RULING 2: "users should be able to configure/enable public/third-party stun/turn so they are not locked in". So
+the one function, `dock.peer.iceServers()`, gives the MERGE of (1) the person's host's servers and (2) THE PERSON'S
+OWN LIST. (2) is built; (1) is not asked yet (`ICE_SERVERS_LIVE` false; Home ui/src/main.ts `hostIce` is the one
+place it will be asked).
+
+- WHERE: a setting of the PERSON, not of Chat: every app that connects devices directly gets the same answer
+  through the dock. It is one key (`relays`) of the dock's settings, kept as those are: the sealed file
+  `@<account>/apps/home/preferences` in the account's own files (a relay's password is a secret; of the dock's
+  settings only the preferences are told to other pages). Screen: Home > Settings > Connections. Code: Home
+  ui/src/relays.ts (pure: validation, merge, the words), relay-test.ts, peer.ts op `ice`, main.ts
+  `connectionsPanel`.
+- DEFAULT: EMPTY AND OFF. Nothing is preset or suggested; the format is shown with example.com. Adding a server
+  sends it nothing.
+- PER SERVER: a switch (off = kept, handed to nobody), Test, Remove. ORDER: "Try first: my host's relay / my own
+  servers" (the order of the lists handed over). RELAY ONLY: the person's address is never shown to the other
+  side: the app must connect with `iceTransportPolicy: "relay"`, and where there is no relay it does not connect
+  and says so.
+- WHAT IT MEANS, in the screen's words: "A STUN server learns the address your device is seen at. A TURN relay
+  sees the addresses of the people you call and how much is sent, never what is said: that stays sealed between
+  the two devices."
+- VALIDATION: `stun:`, `turn:`, `turns:` only; a host's name or number; port 1..65535; `?transport=udp|tcp` for a
+  relay only; a relay needs username and password (the browser takes no relay without), a STUN server takes
+  neither; no server twice; at most 8.
+- TEST: the only time a server is contacted outside a connection: the person's press, a gather with that server
+  alone, the result in plain words.
+- WHAT AN APP IS HANDED: `{ stun: string[], turn: [{ urls, username, credential, expires (0: never), from: "host" |
+  "own" }], relayOnly: boolean, hostFailure: null | "no-host" | "no-allowance" | "host-unreachable" }`. A host that
+  fails takes nothing from the person's own servers, so the function no longer rejects for it.
+- THE CALL SCREEN SAYS THE PATH IN USE: direct / via your host's relay / via your own relay server (from the
+  candidate pair in use, matched to `from`).
+- OUR RUNS STILL USE NO PUBLIC OR OUTSIDE SERVER: unit tests of the merge and validation, and the walk
+  (Home ui/e2e/connections.mjs) asks only a STUN responder it starts on this machine. There is no TURN relay on
+  this machine: a relayed connection has not been run by anybody here.
+
+OPEN, for the owner: (a) the dock hands the list (with a relay's password) to any app of the account's dock that
+asks; narrowing it to apps the person allowed, as for the camera, is one line in Home's peer.ts. (b) The dock's
+settings have a copy on the device (localStorage of the dock's origin) for the first picture, as every setting
+has: the relay's password is in that copy unsealed.
 
 ## Calls
 
