@@ -62,6 +62,8 @@ export type Carried = {
     path: string;
     /** The app whose page asked for it; undefined: the tab's address, or a row of the dock's own. */
     asker?: string;
+    /** The place asked for was too long to be shown whole and was NOT kept (`keptPlace`): how long it was, as text. `path` is then the app's first page. */
+    cut?: number;
 };
 
 /**
@@ -80,19 +82,18 @@ export const atListing = (route: string, app: string): boolean => {
 export const mayGoOn = (carried: (Carried & { who: string }) | undefined, now: { who: string | null; active: string | undefined; inDock: (app: string) => boolean }): carried is Carried & { who: string } =>
     !!carried && carried.who === now.who && now.active === STORE_APP && now.inDock(carried.app);
 
-/** The most of an address the dock's line shows. */
+/** The most of an address the dock's line shows, and so the most it keeps (`keptPlace`). */
 export const MAX_SHOWN_PATH = 160;
 
 /**
- * THE ADDRESS ASKED FOR, AS TEXT a person can read and nothing can dress up: exactly what would be sent to the app
- * (never decoded: `%2e%2e` stays that), with anything that is not a plain printable ASCII character written as its
- * percent form (no letter of another script that looks like a Latin one, no character that turns the line round),
- * and cut to a length with the cut said.
+ * AN ADDRESS AS TEXT a person can read and nothing can dress up: exactly what would be sent to the app (never
+ * decoded: `%2e%2e` stays that), with anything that is not a plain printable ASCII character written as its percent
+ * form (no letter of another script that looks like a Latin one, no character that turns the line round). WHOLE.
  */
-export const shownPath = (path: string): string => {
+export const plainPath = (path: string): string => {
     let text = "";
     for (const c of path) text += /^[\x21-\x7e]$/.test(c) ? c : c === " " ? "%20" : safeEncode(c);
-    return text.length > MAX_SHOWN_PATH ? `${text.slice(0, MAX_SHOWN_PATH)}… (${text.length} characters)` : text;
+    return text;
 };
 const safeEncode = (c: string) => {
     try {
@@ -103,14 +104,70 @@ const safeEncode = (c: string) => {
     }
 };
 
-/** The dock's line over the store's page. `name`: the listing's name ("": not known); `asker`: the NAME of the app that asked. Every word is set as text. */
-export const carriedWords = (at: { app: string; path: string; name: string; asker?: string }): { said: string; then: string; where: string; no: string } => {
-    // (The account is always said, whatever the listing calls itself: two apps can share a name, never an account.)
-    const name = at.name && at.name !== at.app ? `${at.name} (@${at.app})` : `@${at.app}`;
+/**
+ * THE PLACE THE DOCK KEEPS IS THE PLACE IT SHOWS, WHOLE, OR IT IS NOT KEPT. The line over the store's page says
+ * where the app would open if it is added; an address longer than the line shows used to be cut there and opened
+ * whole, so that `/` + 160 harmless characters + `?to=mallory` showed only the harmless part (review 3). A place
+ * whose text is longer than `MAX_SHOWN_PATH` is refused: the dock keeps the app's first page instead, and says that
+ * it did and how long the address was (`cut`).
+ */
+export const keptPlace = (path: string): { path: string; cut?: number } => {
+    const length = plainPath(path).length;
+    return length > MAX_SHOWN_PATH ? { path: "/", cut: length } : { path };
+};
+
+/**
+ * The same text where NOTHING IS OPENED BY IT (signed out: the welcome's sentence; the address is read again, by
+ * every rule, after sign-in): a long one is shown by its start AND ITS END, with its length.
+ */
+export const shownPath = (path: string): string => {
+    const text = plainPath(path);
+    if (text.length <= MAX_SHOWN_PATH) return text;
+    const end = 48;
+    return `${text.slice(0, MAX_SHOWN_PATH - end - 1)}…${text.slice(-end)} (${text.length} characters)`;
+};
+
+/** The most of a listing's name the dock's sentences say. */
+const MAX_SAID_NAME = 40;
+/**
+ * A LISTING'S NAME IS ITS PUBLISHER'S TEXT, and the dock's own sentences never let it pass for the dock's word.
+ * Taken out: every control and FORMAT character (the marks that turn a line round or hide in it: U+202E, U+2066,
+ * zero-width ones), private-use and unassigned ones, line separators, and quotation marks (the name is said inside
+ * the dock's own). Spaces are single. And A NAME THAT WRITES AN ACCOUNT (`@`) IS NOT SAID AT ALL ("Tokens
+ * (@tokens)" as the name of `evil`): the app is then named by its account alone. "": nothing to say.
+ */
+export const plainName = (name: string): string => {
+    const text = name
+        .normalize("NFC")
+        .replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "")
+        .replace(/["'`\u00ab\u00bb\u2018-\u201f\u2039\u203a\u300c-\u300f\uff02\uff07]/g, "")
+        .replace(/\s+/gu, " ")
+        .trim();
+    if (/[@\uff20\ufe6b]/.test(text)) return "";
+    return [...text].slice(0, MAX_SAID_NAME).join("").trim();
+};
+
+/**
+ * AN APP AS THE DOCK'S SENTENCES NAME IT: THE ACCOUNT FIRST, always (two apps can share a name, never an account,
+ * and nothing a publisher wrote comes before it), then what its listing calls it, in the dock's quotation marks,
+ * where that says more than the account does.
+ */
+export const namedApp = (app: string, name: string): string => {
+    const said = plainName(name);
+    return said && said.toLowerCase() !== app ? `@${app} ("${said}")` : `@${app}`;
+};
+
+/**
+ * The dock's line over the store's page. `name`: the listing's name ("": not known); `asker`: the app whose page
+ * asked, by its account and its listing's name. Every word is set as text.
+ */
+export const carriedWords = (at: { app: string; path: string; name: string; asker?: { app: string; name: string }; cut?: number }): { said: string; then: string; where: string; after: string; no: string } => {
+    const name = namedApp(at.app, at.name);
     return {
-        said: at.asker ? `${at.asker} wants to open ${name}, which is not one of your apps.` : `You were sent to ${name}, which is not one of your apps.`,
+        said: at.asker ? `${namedApp(at.asker.app, at.asker.name)} wants to open ${name}, which is not one of your apps.` : `You were sent to ${name}, which is not one of your apps.`,
         then: "Nothing of it has been loaded. If you add it here, it opens at",
-        where: shownPath(at.path),
+        where: plainPath(at.path),
+        after: at.cut ? ` (its first page: the address asked for was too long to show, ${at.cut} characters, and was not kept).` : ".",
         no: "Not now",
     };
 };
