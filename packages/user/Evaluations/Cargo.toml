@@ -18,7 +18,8 @@ Aes = "0.29.0"
 Base64 = "0.29.0"
 Host = "0.29.0"
 HttpServer = "0.29.0"
-Sites = "0.29.0"
+# Files: the site is the folder `site` of the account's files.
+Ipfs = "0.29.0"
 Transact = "0.29.0"
 
 [lib]
