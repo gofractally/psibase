@@ -295,6 +295,11 @@ body[data-width="narrow"] #ask .ask-x { width: 44px; height: 44px; }
 #bar { position: fixed; z-index: 22; top: var(--top); left: 50%; width: min(620px, 100vw); margin-left: max(-310px, -50vw); display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px;
     background: var(--card); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 14px 14px; box-shadow: var(--shadow); animation: drop .18s ease-out; }
 
+/* (The offer to block an app that asked again at once: the same bar, said while the dock's window is up, so over its dimmed part.) */
+#bar #block-offer b { font-weight: 600; }
+/* (Settings: an app the account blocked, and the press that lets it ask again.) */
+.item.ask-row .act { flex: none; color: var(--acc); font-weight: 600; font-size: 13px; white-space: nowrap; }
+
 /* ---- "a window of another network is open": in the bar, for as long as it is ---- */
 #win { display: flex; align-items: center; gap: 4px; max-width: 46vw; padding: 3px 4px 3px 10px; border: 1px solid var(--line); border-radius: 999px; font-size: 12.5px; color: var(--soft); }
 #win .win-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -47,14 +47,14 @@
 // the other, and then that landing page.
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
-import { type Carried, askedOnce, askingWords, atListing, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, mayPutOnTop, outsideWords, refusedForNotInstalled, refusedWords, signInFirst, waitsForStore } from "./arrive";
+import { type Carried, askRuling, askedOnce, askingWords, atListing, blockWords, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, signInFirst, waitsForStore } from "./arrive";
 import { ACCOUNT_ROW, type Asked, type Carrier, type KeyRow, type PageId, type RootsState, CARRIES, startCarrier } from "./carry";
 import { introLink } from "./intro-link";
 import { isAccount, peerRouter } from "./peer";
 // (The one list of what each app is called: read as text, as it is written.)
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 
-import { type Desk, type HomeSettings, type Named, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList } from "./desk";
+import { type Desk, type HomeSettings, type Named, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksKept } from "./desk";
 import "./dock.css";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
@@ -426,6 +426,7 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
     // (The person went somewhere while another app waited for the store's answer: that one no longer comes up.)
     pending = undefined;
     if (refused && app !== refused.askerApp) refused = undefined;
+    if (offer && app !== offer.askerApp) offer = undefined;
     active = app;
     const url = placeOf(app, route);
     if (push && url !== `${location.pathname}${location.search}${location.hash}`) history.pushState(null, "", url);
@@ -497,6 +498,8 @@ const showDesktop = (push: boolean) => {
     carried = undefined;
     pending = undefined;
     refused = undefined;
+    offer = undefined;
+    askedAt.clear();
     if (stray) {
         stray = undefined;
         drawDesktop();
@@ -571,7 +574,7 @@ const draw = () => {
     // What is on top of an app belongs to that app's place on the stage: shown only while it is in front.
     $("ask").hidden = !asking || asking.askerApp !== active;
     drawBar();
-    $("bar").hidden = wanted ? wanted.app !== active : !refused || refused.askerApp !== active;
+    $("bar").hidden = wanted ? wanted.app !== active : offer ? offer.askerApp !== active : !refused || refused.askerApp !== active;
 
     // An app whose page did not come up in its frame: said by the dock, over its place.
     const note = $("note");
@@ -728,6 +731,7 @@ const readDock = async (): Promise<boolean> => {
         peer.sync();
         // (The app an approval was refused for is installed now, or the app that asked is gone: nothing to say.)
         if (refused && (mayShow(refused.app) || !mayShow(refused.askerApp))) refused = undefined;
+        dropAsks();
         try {
             localStorage.setItem(DOCK_KEY, keepDock(localStorage.getItem(DOCK_KEY), as, apps));
         } catch {
@@ -1761,6 +1765,7 @@ const mePanel = (): (Node | string)[] => {
             el("a", { class: "item", id: "me-ways", href: "/ways.html" }, el("div", {}, `Ways to use ${networkLabel()}`, el("small", {}, "Web, installed, or the app: what each gives"))),
             ...reachRows(),
             ...mediaRows(),
+            ...askRows(),
             el("div", { class: "rule" }),
             el("button", { class: "item", type: "button", "data-do": "forget-places" }, el("div", {}, forgot ? "Forgotten" : "Forget where each app was", el("small", {}, "Each app then opens at its first page"))),
             synced ? el("p", { class: "said", id: "me-kept" }, "Kept in your files, sealed with your passkey: the same wherever you sign in.") : el("p", { class: "said", id: "me-kept" }, "Kept on this device, for ", acct(who), " only."),
@@ -1837,6 +1842,24 @@ const mediaRows = (): Node[] => {
         ...named.map((app) => {
             const on = mayUseMedia(now, app);
             return el("button", { class: "item switch-row", type: "button", role: "switch", "aria-checked": String(on), "data-do": "media", "data-app": app }, mark(app, appOf(app)?.name ?? app), el("div", {}, appOf(app)?.name ?? app, el("small", {}, on ? "For calls. Your browser still asks you first" : "Not allowed. Holds from the next time it is opened")), el("span", { class: `switch${on ? " on" : ""}`, "aria-hidden": "true" }));
+        }),
+    ];
+};
+
+/**
+ * "BLOCKED FROM ASKING FOR APPROVALS": each app the account blocked from the dock's bar, and the press that lets it
+ * ask again. (The dock's settings move to a frame of their own on claude/ui-track; this row goes with the others.)
+ */
+const askRows = (): Node[] => {
+    const now = settings?.get();
+    const named = Object.keys(now?.asks ?? {}).filter((app) => !mayAsk(now, app) && inDock(app)).sort();
+    if (!named.length) return [];
+    return [
+        el("div", { class: "rule" }),
+        el("div", { class: "head" }, el("span", {}, "Blocked from asking for approvals")),
+        ...named.map((app) => {
+            const words = blockWords({ app, name: appOf(app)?.name ?? "" });
+            return el("button", { class: "item ask-row", type: "button", "data-do": "asks-allow", "data-app": app, "aria-label": `${namedApp(app, appOf(app)?.name ?? "")}: ${words.row}. ${words.allow}` }, mark(app, appOf(app)?.name ?? app), el("div", {}, namedApp(app, appOf(app)?.name ?? ""), el("small", {}, words.row)), el("span", { class: "grow" }), el("span", { class: "act" }, words.allow));
         }),
     ];
 };
@@ -2007,6 +2030,25 @@ document.addEventListener("click", (event) => {
         case "refused-ok":
             refused = undefined;
             return draw();
+        case "block-yes": {
+            // THE PERSON BLOCKS THE APP THAT ASKED AGAIN AT ONCE: one of the account's settings, and what that app
+            // has up now comes down undecided.
+            const app = offer?.askerApp;
+            if (!who || !settings || !app) return;
+            offer = undefined;
+            settings.set({ asks: asksBlocking(settings.get().asks, app) });
+            if (asking?.askerApp === app) return endAsking(true);
+            return draw();
+        }
+        case "block-no":
+            offer = undefined;
+            return draw();
+        case "asks-allow": {
+            const app = t.dataset.app;
+            if (!who || !settings || !app || !isApp(app)) return;
+            settings.set({ asks: asksAllowing(settings.get().asks, app) });
+            return drawPanels();
+        }
         case "outside-open":
             return openOutside();
         case "outside-no":
@@ -2234,14 +2276,24 @@ const ask = (asked: Asked) => {
     // ONLY A PAGE OF AN APP THE ACCOUNT HAS INSTALLED (arrive.ts `mayPutOnTop`: the rule a frame on the stage is made
     // by, `mayShow`). An app the store lists that the person has not added is not framed here either: the call is
     // answered with its own refusal.
-    const now = { asking: !!asking, active, loaded: (app: string) => frames.has(app), mayShow };
-    if (!mayPutOnTop(asked, now)) {
+    //
+    // ONE AT A TIME, AND AN APP THE ACCOUNT BLOCKED IS SHOWN NOTHING (arrive.ts `askRuling`). The app in question is
+    // the one WHOSE PAGE ASKS (`askerApp`, the dock's own frame), not the one whose page would answer. Its word is
+    // read from the settings as they are NOW, at every request: "Allow again" holds from the next request, with
+    // nothing loaded again.
+    const at = Date.now();
+    const now = { asking: !!asking, active, loaded: (app: string) => frames.has(app), mayShow, mayAsk: (app: string) => mayAsk(settings?.get(), app), last: askedAt.get(asked.askerApp), at };
+    const ruling = askRuling(asked, now);
+    if (ruling.does === "blocked") return void carry?.undecided(asked);
+    if (ruling.does !== "no") askedAt.set(asked.askerApp, at);
+    // IT ASKED AGAIN AT ONCE: the dock's own small bar offers to block it (`drawBar`). The request itself is treated
+    // as any other is.
+    if (ruling.offer) offer = { askerApp: asked.askerApp };
+    if (ruling.does !== "show") {
         // THE PERSON IS TOLD where the one reason is that the app is not installed (`refused`, drawn by `drawBar`): the
         // asking app's call fails with the owning app's refusal, and without a word they would not know why.
-        if (refusedForNotInstalled(asked, now)) {
-            refused = { app: asked.app, askerApp: asked.askerApp };
-            draw();
-        }
+        if (refusedForNotInstalled(asked, now)) refused = { app: asked.app, askerApp: asked.askerApp };
+        if (refused || ruling.offer) draw();
         return void carry?.undecided(asked);
     }
     const frame = document.createElement("iframe");
@@ -2318,6 +2370,8 @@ const endAsking = (undecided: boolean) => {
     const was = asking;
     if (!was) return;
     asking = undefined;
+    // (When the app's last approval ended, by the dock's own clock: `askRuling`.)
+    askedAt.set(was.askerApp, Date.now());
     underAsking(false);
     clearTimeout(was.timer);
     $("ask").classList.remove("hold");
@@ -2361,6 +2415,20 @@ const endAsking = (undecided: boolean) => {
  * own frame, as for the approval page itself.
  */
 let refused: { app: string; askerApp: string } | undefined;
+/**
+ * AN APP THAT ASKED AGAIN AT ONCE (arrive.ts `askRuling`, `ASK_AGAIN_MS`): the dock offers, in its own bar, to block
+ * its requests. Only the ASKING app is kept here: the app whose page would have answered has no part in it. Until
+ * the person presses Block or "Not now", goes to another app, or the app leaves the account's list.
+ */
+let offer: { askerApp: string } | undefined;
+/** When each app's page last had an approval put up, ended or refused because one was up: this page's memory only. */
+const askedAt = new Map<string, number>();
+/** A block does not outlive the app's removal (desk.ts `asksKept`): called when the account's list was read. */
+const dropAsks = () => {
+    if (offer && !mayShow(offer.askerApp)) offer = undefined;
+    const kept = settings && asksKept(settings.get().asks, mayShow);
+    if (kept) settings?.set({ asks: kept });
+};
 /** What an app asked for and the person has not answered yet. */
 let wanted: { app: string; id: number; href: string; origin: string } | undefined;
 let outside: (Outside & { opened: OpenedWindow; host: string; named: boolean; watch: number }) | undefined;
@@ -2375,6 +2443,13 @@ const drawBar = () => {
             el("button", { class: "info", type: "button", "aria-label": "What this means", "data-tip": "That page belongs to another network. You may be asked to sign in there. It can only exchange messages with the app that asked." }),
             el("button", { class: "press", "data-do": "outside-open" }, "Open"),
             el("button", { class: "press quiet", "data-do": "outside-no" }, "Not now"),
+        );
+    } else if (offer) {
+        const words = blockWords({ app: offer.askerApp, name: appOf(offer.askerApp)?.name ?? "" });
+        bar.replaceChildren(
+            el("span", { class: "grow", id: "block-offer" }, el("b", {}, words.said), " ", words.then),
+            el("button", { class: "press", type: "button", "data-do": "block-yes" }, words.block),
+            el("button", { class: "press quiet", type: "button", "data-do": "block-no" }, words.no),
         );
     } else if (refused) {
         const words = refusedWords({ app: refused.app, name: storeKnown.get(refused.app)?.name ?? "", asker: { app: refused.askerApp, name: appOf(refused.askerApp)?.name ?? "" } });
@@ -2502,6 +2577,7 @@ const start = (account_: string | null) => {
     storeAskedOf.clear();
     storeAsking.clear();
     refused = undefined;
+    offer = undefined;
     featured = [];
     listed = undefined;
     listedMore = false;
@@ -2790,6 +2866,10 @@ const onDevice = (user: string) => {
     /** An approval that was not asked for because the app is not installed, as the dock's bar says it; null: none. */
     get refused() {
         return refused ? { ...refused } : null;
+    },
+    /** The app the dock's bar offers to block (it asked again at once), or null. */
+    get offer() {
+        return offer ? { ...offer } : null;
     },
     get asking() {
         return asking ? { app: asking.app, request: asking.request, asker: asking.askerApp } : null;

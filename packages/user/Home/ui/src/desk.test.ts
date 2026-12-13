@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import page from "../index.html?raw";
 
-import { HOME_SETTINGS, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeSteps, STORE_KEY, leftTheList } from "./desk";
+import { HOME_SETTINGS, asksAllowing, asksBlocking, asksKept, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeSteps, STORE_KEY, leftTheList } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -340,6 +340,28 @@ describe("the look is the person's choice", () => {
 });
 
 describe("the account's settings", () => {
+    it("keeps which apps the account blocked from asking for approvals, through the one filter", () => {
+        expect(mayAsk(undefined, "shop")).toBe(true);
+        expect(mayAsk({}, "shop")).toBe(true);
+        const asks = asksBlocking(undefined, "shop");
+        expect(mayAsk({ asks }, "shop")).toBe(false);
+        expect(mayAsk({ asks }, "tokens")).toBe(true);
+        // (Read back from the file or the device: only well-made entries.)
+        expect(cleanSettings({ asks: { shop: false, "Not An App": false, tokens: "no" } })).toEqual({ asks: { shop: false } });
+        expect(cleanSettings({ asks: ["shop"] })).toEqual({});
+        expect(mayAsk(cleanSettings({ asks }), "shop")).toBe(false);
+        // "Allow again" takes the entry out, and leaves the others.
+        expect(asksAllowing(asksBlocking(asks, "forum"), "shop")).toEqual({ forum: false });
+        expect(mayAsk({ asks: asksAllowing(asks, "shop") }, "shop")).toBe(true);
+    });
+    it("a block does not outlive the app's removal", () => {
+        const asks = { shop: false, forum: false };
+        expect(asksKept(asks, (app) => app !== "shop")).toEqual({ forum: false });
+        expect(mayAsk({ asks: asksKept(asks, (app) => app !== "shop") }, "shop")).toBe(true);
+        // (Nothing left the list: nothing to write.)
+        expect(asksKept(asks, () => true)).toBeUndefined();
+        expect(asksKept(undefined, () => false)).toBeUndefined();
+    });
     it("are auto and no edited list for an account that chose nothing", () => {
         expect(HOME_SETTINGS).toEqual({ appearance: "auto" });
         expect(cleanSettings({})).toEqual({});

@@ -135,6 +135,20 @@ Each with the alternative that was not taken.
    A second, different request while one is up is answered
    at once with the owning app's own refusal, as if the person had closed it.
    Alternative: a queue.
+   **An app that asks again at once can be blocked.** When a request of app
+   A's page is shown or refused as busy less than 2 seconds (a constant,
+   `ASK_AGAIN_MS`) after A's previous one was put up or ended, the dock's
+   own bar says "Block @A from making requests? You can re-enable it in
+   Settings." with Block and "Not now". A is the app WHOSE PAGE ASKS, never
+   the app whose page would answer. Blocked, A's requests are answered at
+   once as undecided and nothing is shown; what A has up comes down. The
+   block is one of the account's settings (`asks`, read through the one
+   filter at every request, so "Allow again" in Settings holds from the next
+   request with nothing loaded again), and it goes when A leaves the
+   account's list. The owning app still records each request of a blocked
+   app until it runs out (the wallet takes eight waiting requests of one
+   app for one account, then refuses more itself): the dock does not see
+   a request before the owning app has made it.
 8. **Closing the dock's window (its ×, or Escape) is not a decline.** It tells the supervisor
    nothing was decided: the asking app hears the owning app's refusal and may
    ask again; the request stays on record in the owning app until it runs out.
