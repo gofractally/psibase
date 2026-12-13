@@ -730,16 +730,25 @@ withdrawn.)
 
 ### 3. Lookup: one function for every reader
 
-`keyOf(account, app)`, in the host, for every app's plugin:
+`keyOf(account, app)`: the ONE way a plugin learns a key (the coordinator, 2026-12-13). In the order the owner's
+answer gives (part 5):
 
 1. The `Account` row, read from the node with its block. NONE: `no-keys` ("cannot be written to privately yet"),
    and nothing else is tried.
-2. The app's row (`keysOf`), where an app has one (5: few will).
-3. No app row: THE APP'S CHILD OF THE FIRST-CONTACT KEY (section 5), computed from the `Account` row. This
-   needs nobody online and no row.
-4. A live answer remembered on this device for (account, app), verified under THIS `Account` row: used instead
-   of 3. Where the reader wants the app's own key and has none remembered, and the account is reachable: THE
-   LIVE ASK, verified, remembered.
+2. THE APP'S ROW, IF PUBLISHED (`keysOf`): its key, plain or extended. Readable offline, privately derived.
+3. NO APP ROW: THE APP'S CHILD OF THE FIRST-CONTACT KEY (section 5), computed from the `Account` row. This
+   needs nobody online and no row. Used until 2 or 4 gives the app's own key.
+4. NO APP ROW, AND AN ANSWER REMEMBERED on this device for (account, app), verified under THIS `Account` row
+   (6.2: the ask rides in a message, the answer in the reply): the app's privately derived key, used instead of
+   3. THE BACKUP BESIDE THE ROWS: it moves a conversation off the first-contact child where the row has not
+   been published yet (the person made no transaction in the app), or could not be.
+
+BUILT SO FAR (398649170b): branch 3, in the directory's own client plugin (`key_of(account, app)`,
+`KeyRoots/client-plugin`), not in the host: the plugin runs in both hosts, its one table is the device's, and
+it links the library. The published key it used for an account is remembered with the block it was first read
+at; another is answered `changed` with no key, and `review_key` asks the person (the client's own question:
+the first choice changes nothing). THE BROWSER HOST CANNOT ASK A QUESTION OF ITS OWN YET (`host.ts` `ask`
+declines), so there a changed key stays unadopted until a surface exists; the terminal asks.
 
 WHAT DISAGREES, AND WHAT THE READER DOES:
 
@@ -756,70 +765,50 @@ WHAT DISAGREES, AND WHAT THE READER DOES:
 
 ### 4. The honest limit
 
-The ask works only while the other account is ONLINE AND REACHABLE by the asker (the gate above, the
-introducer up; another provider's node is not built, `intro-ticket.ts`). With step 3 of the lookup a reader
-does not NEED it to write to somebody offline: the `Account` row is enough. An account with no `Account` row is
-out of reach either way, online or not.
+The live channel works only while the other account is ONLINE AND REACHABLE by the asker (the gate above, the
+introducer up; another provider's node is not built, `intro-ticket.ts`). Nothing depends on it: a reader
+writes to somebody offline under the app's row or, with none, the first-contact child, and the ask rides in
+the message (6.2). An account with no `Account` row is out of reach either way, online or not.
 
-### 5. Simplify: the account's row is the root; what of the app rows is still worth keeping (A LIST; nothing is deleted yet)
+### 5. THE ROWS STAY (the owner's answer, 2026-12-13); the ask is the backup BESIDE them
 
-HOW AN APP'S KEY CAN BE HAD NOW:
+THE OWNER, first-hand to the peer: "we keep the per app key rows... that is independent... what we do is get
+the mail data off of the chain". So the simplification first proposed here (no app rows; every app's key the
+public child) IS WITHDRAWN, and so is the peer's "delete, do not keep beside". NOTHING IS DELETED:
+`app_publish(kind)`, the kinds, the `publishAppKey` half of the consent suffix, the `AppKey` table and its
+actions and queries all remain, with their publication path (6A).
 
-- (i) THE PUBLIC CHILD of the first-contact key, with no row at all: anybody, offline, from the `Account` row.
-  For an app that wants children of its own (rooms): the child is an extended key itself (`ckd_pub` answers a
-  point AND a chain code), so the app's node at depth three serves as its extended key with no row either.
-- (ii) THE LIVE ASK, for the app's privately derived key (`K(E_app, 12 or 13, "enc")`), while the account is
-  online.
-- (iii) A ROW, only where an app wants a privately derived key that others can read OFFLINE.
+HOW AN APP'S KEY IS HAD, in `keyOf`'s order (part 3):
 
-WHAT (i) COSTS, stated once more (section 5): the first-contact private key and all its children stand or fall
-together; one child's PRIVATE key with the published extended key gives the parent. No private key leaves the
-vault and no plugin is handed one, so this is a statement about a broken vault, where everything is lost
-anyway. A privately derived key (ii, iii) does not have that property; that is all it adds.
+- (i) THE APP'S ROW, where published: the privately derived key, readable offline. The normal state of an app
+  a person has made one transaction in.
+- (ii) THE PUBLIC CHILD of the first-contact key, from the `Account` row alone, where there is no app row yet.
+- (iii) THE ANSWER TO AN ASK (6.2), remembered: the privately derived key where there is no row yet. It moves
+  a conversation off (ii) without waiting for the person's next transaction in the app.
 
-SAID PLAINLY: with (i), NEITHER app rows NOR the live ask is needed for anybody to write to anybody who has an
-`Account` row. The live ask then serves only (ii), and can also carry one unauthenticated nudge that needs no
-trust: an ask that reaches an account with NO `Account` row makes its dock say "someone wants to write to you
-privately: publish your key" (the person's press). Whether (ii) is worth building at all is open 3.
+A ROW AND AN ANSWER THAT DIFFER ARE SHOWN, NOT ADOPTED (part 3), and the reader seals to neither meanwhile.
 
-THE SMALLEST SET PROPOSED:
+WHAT (ii) COSTS, stated once more (section 5, and 6.1 below): the first-contact private key and all its
+children stand or fall together. With the rows kept, (ii) is what it was accepted as: FIRST CONTACT, used
+until the app's row or an answer is there.
 
-1. THE `Account` ROW, and three ways it gets there: init at the invite (6B); the person's press in their
-   account's panel; ONE opportunistic append of `publishAccount` to a transaction the person makes, with no
-   bookkeeping beyond "riding now" and a cache that the row is there.
-2. EVERY APP'S KEY IS ITS CHILD OF THE FIRST-CONTACT KEY (i). No app row is written by the platform, ever.
-3. `removeAccount` and the panel's Remove for the account's row (the cure for a wrong row), as built.
-4. App rows (iii): NOT in the platform's flow. If an app later needs one, it is the person's press in the
-   panel, nothing bundled.
+STATES, simplified only where it costs nothing (the owner called the design flaky). PROPOSED; nothing is
+removed until the coordinator says:
 
-AGAINST WHAT IS BUILT (`host/publications.ts`, `consent.ts`, the runtime, the service):
+| State on a device (6A) | Proposed | Why it costs nothing |
+| --- | --- | --- |
+| `failed` for a day, the per-app key for the account row's failure | SHORTEN to "not on the ONE transaction that follows a refused one from that page" (memory only, no table row) | The day was there so that a row that cannot be published does not cost every transaction. With the ask a reader is not waiting on the row: one skipped transaction is enough, and a row the chain keeps refusing is refused each time at the cost of nothing but the suffix |
+| the read after the receipt | DROP: `same` is written by the read BEFORE the next append | The publisher learns the row is there at its next transaction; readers never depended on this device's mark |
+| `same`, `flying`, `pending` | KEEP | `same` saves a vault ask and a read a transaction; `flying` is one set; `pending` is the app's ask |
+| `other` (another passkey's row), its notice and Home's sentence with Remove | KEEP (3b, 3c of the review are built next) | The ask does not cover it: a reader that reads the row seals to a key this device cannot open |
+| `removed` (the person's Remove holds) | KEEP | It is the person's word; with the ask a held app is still reachable under its privately derived key, which is said in Home |
 
-| Built today | Proposed |
-| --- | --- |
-| `app_publish(kind)` (runtime, broker, host), the pending list an app, the app's row riding its page's transaction | DELETE. No app queues a row. |
-| who picks the kind; `other-kind` | DELETE with it. Plain and extended are both there with no row (i). |
-| the person's Remove HOLDS, "Removed — Publish again", the `removed` mark | DELETE for app rows: nothing publishes one, so nothing needs holding. For the account's row, Remove needs no hold either if the append asks first (below). |
-| `failed` marks for a day, `chainRefused`, the per-app key for the account row's failure | DELETE. A failed append is not remembered; the host skips the append on the one transaction that follows a failed one from the same page (a boolean in memory), so the retry goes without it. |
-| `other` marks, `other-passkey`, the notice and the sentence in the PUBLISHER's dock | DELETE from publication. The account's own panel compares its row with this device's key when it is opened and says "not this device's key", with Remove. The READER's side shows a changed row (3). |
-| `same` mark (a day), the read after the receipt | KEEP `same` as a cache only (it saves a vault ask and a read on every transaction), written by the read before the append; DELETE the read after the receipt. |
-| the suffix in the three consent checks: at most `publishAccount` then `publishAppKey` | SHRINK to at most ONE `publishAccount`, the vault's first-contact key, whole bytes. The `publishAppKey` half, `plain`/`extended` in `ownKeys`, and two of the three vault questions go. |
-| `flying`, `UNREAD_FOR_MS` | KEEP (one set of at most one entry; one number). |
-| service: `publishAppKey`, `removeAppKey`, the `AppKey` table, `keysOf`'s `kind` and `key`, `myAppKeys` | KEEP ONLY IF (iii) is wanted; otherwise DELETE (no shims: one convention). `publishAccount`, `removeAccount`, `initAccount`, `account` stay. |
-| Home's "Published keys" list of app rows | Becomes one row: the account's key, "this device's / not this device's", Remove, Publish. |
-
-States of a row on a device, built: absent, pending, flying, same, other, failed, failed-for-app, removed, an
-app each and for the account. Proposed: for the account's row only: absent, flying, same (a cache).
-
-WHAT A READER DOES WHEN A ROW IS MISSING: there is one row that can be missing, the `Account` row, and the
-answer is `no-keys`: "they cannot be written to privately yet; they can after the next thing they do on this
-network." Nothing is asked live.
-
-### 6. The review's three conditions (psibase-ea, 2026-12-13; TEXT ONLY, nothing is deleted until the owner answers)
+### 6. The review's three conditions (psibase-ea, 2026-12-13)
 
 #### 6.1 What falls with the first-contact root, in the owner's own terms
 
 The owner accepted the first-contact root as "only risks this one class of data the first contact data". IF
-EVERY APP'S DEFAULT KEY IS A PUBLIC CHILD OF IT (5, i), THAT CLASS IS NO LONGER "first contact data": it is
+EVERY APP'S DEFAULT KEY WERE A PUBLIC CHILD OF IT (the proposal withdrawn in part 5), THAT CLASS WOULD NO LONGER BE "first contact data": it is
 EVERYTHING SEALED TO A PUBLIC CHILD, IN EVERY APP. And ONE child's private key outside the vault, with the
 public `Account` row, gives the whole root (section 5; `what_a_leaked_first_contact_child_costs`). This is the
 trade the owner rules on. Two rules keep the class small:
@@ -897,32 +886,22 @@ PRIVATE KEY AT ITS NEXT ANSWER. Proposed, with nothing new in the cryptography:
   a second call hands the host what arrived beside a reply. An app carries two opaque byte strings and decides
   nothing.
 
-#### 6.3 What is deleted after the owner's word (a list; nothing is deleted now)
+#### 6.3 The delete list: WITHDRAWN (the owner's answer, part 5)
 
-- `app_publish(kind)`: the plugin runtime's call, the broker's `app_publish_call`, the host's case, clpsi's
-  answer; `published` and `publish_kind`.
-- kinds as a choice (`other-kind`); the marks (`same` as anything but a cache, `other`, `failed`,
-  failed-for-app, `removed`), the holds and "Removed — Publish again" for app rows; the read after the receipt.
-- the `publishAppKey` half of the consent suffix, `plain`/`extended` of `ownKeys`: THE SUFFIX THEN HAS ONE
-  SHAPE, one `publishAccount` whose bytes are the vault's first-contact key.
-- the service's `AppKey` table with `publishAppKey`, `removeAppKey`, `myAppKeys` and `keysOf`'s `kind` and
-  `key`, UNLESS THE OWNER ASKS FOR IT (app rows were his earlier ruling).
-- KEPT: `publishAccount`, `removeAccount`, `initAccount`, the `account` query; the panel's Remove for the
-  account's row; the "row differs" notice (the reader's, part 3, and the account's own panel's "not this
-  device's key").
+Nothing of the app rows or their publication path is deleted. The consent suffix keeps its two shapes
+(`publishAccount`, then `publishAppKey`). What is proposed instead is the table of STATES in part 5.
 
 ### Open, for the owner or the coordinator
 
 1. Non-contacts: answered (presence leaks to them), or contacts only.
-2. Whether app rows (iii) are kept at all. If not, `publishAppKey`, `removeAppKey`, `app_publish`, the holds
-   and the kind go together, and what was built for them in milestone 3 is removed.
-3. Whether the live ask is BUILT, given (i). With the review's condition (6.1) it is what moves an app's data
-   off the first-contact root, and 6.2 carries it in the messages themselves, so it works offline; the live
-   channel is then an optimisation, and the nudge.
-6. THE TRADE OF 6.1: every app's default key a public child of the one root (and so one class of data), with
-   the move to a private key at the first answer; or app rows kept so that no app's data is ever under it.
-4. Whether `keyOf` becomes the ONLY way a plugin learns a key (each app's own `keysOf` read removed); consumers
-   on other branches (Chat, Mail) would move to it.
+2. ANSWERED (the owner): the app rows are kept, with their path.
+3. ANSWERED (the coordinator): the ask is built after the walk: the vault's operations here; the carriage in
+   messages is the apps' part (Chat, Mail), which are given the call's shape.
+6. THE TRADE OF 6.1 is settled by 2: no app's data need stay under the first-contact root once its row or an
+   answer is there.
+7. The table of states in part 5: which of the two proposed simplifications to make.
+4. ANSWERED (the coordinator): `keyOf` is the only way a plugin learns a key; consumers on other branches
+   (Chat, Mail) move to it.
 5. The unauthenticated asker and the per-channel rate limit (1, b).
 
 ## 7. Two passkeys on one account
