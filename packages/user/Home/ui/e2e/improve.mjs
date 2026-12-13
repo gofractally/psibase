@@ -25,8 +25,13 @@
 //   Settings, and the page of ways   the same example, the same steps, from the same component
 //   a Chromium that has not offered  the menu's path for that browser and version, drawn; and WHY, found by the page:
 //                                    all in order (possible causes named), the manifest broken (a request answered
-//                                    here), no worker (its file refused here), installed already (the browser's
-//                                    answer made here)
+//                                    here), no worker (its file refused here); and under the steps THE BRANCH: "If
+//                                    the menu says “Open in …” instead of “Install …”, it is already installed"
+//   installed already, in a tab      (the browser's answer made here) NO INSTALL STEPS: "Already installed", how to
+//                                    open it in that browser's labels, how it gets its new name, what is not the app;
+//                                    the card and the row in Settings do not say "Install"; also when the browser
+//                                    offered its question too; at 1280, 701 and 390 px in both schemes; and the
+//                                    manifest the browser is sent names the app by its id as a whole address
 //   the two cards                    as high as each other where they are side by side, their presses at the foot
 //   the provider                     named with its host wherever the word is said
 //   the network's name and logo      as its profile says (the chain must be branded: brand-psinet.sh), in the bar
@@ -337,6 +342,9 @@ const sheet = () =>
                 way: x.dataset.way,
                 title: x.querySelector(".x-head")?.textContent ?? null,
                 plain: x.querySelector(".x-plain")?.textContent ?? null,
+                notes: [...x.querySelectorAll(".x-notes li")].map((li) => li.textContent),
+                why: !!x.querySelector(".x-why"),
+                stage: !!stage,
                 steps: [...x.querySelectorAll(".x-steps li")].map((li) => li.textContent),
                 on: [...x.querySelectorAll(".x-steps li")].map((li) => li.classList.contains("on")),
                 current: [...x.querySelectorAll(".x-steps li")].map((li) => li.getAttribute("aria-current") === "step"),
@@ -377,6 +385,8 @@ const providerSaid = (sel) =>
         },
         [sel, NET],
     );
+/** Brings the example of the open sheet to the top of what is seen, for a picture of it (its steps or words, and what is under them). */
+const toExample = () => page.evaluate(() => document.querySelector("#improve .x .x-steps, #improve .x .x-done")?.scrollIntoView({ block: "start" })).then(() => sleep(150));
 /** Waits for the reason the browser has not offered to be found and drawn. */
 const whyFound = () => page.waitForFunction(() => { const why = document.querySelector("#improve .x-why"); return !!why && why.dataset.verdict !== "checking"; }, null, { timeout: 15000 }).then(() => sleep(300));
 const sha256 = (file) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
@@ -692,9 +702,16 @@ try {
         );
         await whyFound();
         const why = (await sheet()).why;
-        hold(why.verdict === "clear" && same(why.checks, { secure: "pass", manifest: "pass", worker: "pass", installed: "pass" }), "not offered, all in order: the page checked the address, the manifest, the worker and whether it is installed, and all four are in order", why);
+        hold(why.verdict === "clear" && same(why.checks, { secure: "pass", manifest: "pass", worker: "pass" }), "not offered, all in order: the page checked the address, the manifest and the worker, and all three are in order (it claims nothing of whether it is installed)", why);
         hold(/^Everything this page can check is in order: Chrome can install Psinet\./.test(why.says ?? "") && !why.first, "it says so, UNDER the steps, and claims no cause", why.says);
-        hold(why.causes.length === 3 && /closed its offer before/.test(why.causes[0]) && /private window.*cannot tell/.test(why.causes[1]) && /has not decided yet/.test(why.causes[2]), "what may hold the offer back is named as possible: an offer closed before, a private window, a browser that has not decided yet", why.causes);
+        hold(why.causes.length === 4 && /^It is installed already, and Chrome did not tell this page: if the menu says “Open in …” instead of “Install …”, it is already installed: choose that\.$/.test(why.causes[0]) && /closed its offer before/.test(why.causes[1]) && /private window.*cannot tell/.test(why.causes[2]) && /has not decided yet/.test(why.causes[3]), "what may hold the offer back is named as possible, INSTALLED ALREADY FIRST: then an offer closed before, a private window, a browser that has not decided yet", why.causes);
+        hold(s.example.notes.length === 2 && s.example.notes[0] === "If the menu says “Open in …” instead of “Install …”, it is already installed: choose that." && /^“Create shortcut…” in the same menu is not the install: .*Do not press it instead\.$/.test(s.example.notes[1]), "under the steps, THE BRANCH in plain words (the menu says “Open in …”: it is installed, choose that), and that “Create shortcut…” is not the install", s.example.notes);
+        {
+            // THE MANIFEST THE BROWSER IS SENT names the app by its id as a whole address: without it a Chromium on a
+            // computer never answers that the dock is installed (README, decision 44).
+            const sent = await page.evaluate(async () => (await (await fetch(document.querySelector('link[rel="manifest"]').href, { cache: "no-store" })).json()).related_applications);
+            hold(same(sent, [{ platform: "webapp", url: "/manifest.webmanifest", id: `${SCHEME}://home.${root}/` }]), "the manifest as sent names itself as the related web app BY ITS ID, a whole address at this host", sent);
+        }
         hold(/^What to do: install it from the menu, as shown above\./.test(why.todo ?? ""), "and it ends with what to do", why.todo);
         hold(why.marks.every((mark) => mark === "✓/in order"), "each check has a mark that is not only a colour, and a name for a reader", why.marks);
         hold(same(await overflow(), []), "not offered, all in order: nothing is wider than the window", await overflow());
@@ -707,7 +724,24 @@ try {
         await whyFound();
         hold(same(await overflow(), []), "the same at 390 px, dark: nothing is wider than the window", await overflow());
         await shot("why-all-in-order-390-dark", page.locator("#improve-installed"));
+        {
+            const notes = (await sheet()).example.notes;
+            hold(same(notes, ["If the menu says “Open …” with the app’s name instead of “Add to Home screen”, it is already installed: choose that."]), "as Android Chrome: the branch under the steps, in its menu's words", notes);
+        }
+        await toExample();
+        await shot("sheet-not-told-android-390-dark");
         await closeSheet();
+        // (The steps with the branch under them, in the other scheme and on a narrow window of a computer.)
+        for (const [width, scheme] of [[1280, "dark"], [600, "light"], [600, "dark"]]) {
+            await become({ width, scheme });
+            await openSheet();
+            await whyFound();
+            const x = (await sheet()).example;
+            hold(x.way === "menu" && x.notes.length === 2 && same(await overflow(), []), `not told, ${width} px ${scheme}: the steps, the branch under them, and nothing wider than the window`, [x.way, x.notes, await overflow()]);
+            await toExample();
+            await shot(`sheet-not-told-chrome-${width}-${scheme}`);
+            await closeSheet();
+        }
 
         // (2) THE MANIFEST BROKEN: the page is given another manifest's address, and the request is answered here.
         for (const [label, body, status, expect] of [
@@ -732,26 +766,73 @@ try {
 
         // (3) NO WORKER: at the end of the walk (the browser is left without one).
 
-        // (4) INSTALLED ALREADY: the browser's answer to "which related apps are installed" is made an installed dock's.
-        await become({ width: 1280, related: "installed" });
-        await openSheet();
-        await whyFound();
-        {
+        // (4) INSTALLED ALREADY, IN A TAB: the browser's answer to "which related apps are installed" is made an
+        // installed dock's. NO INSTALL STEPS ARE SHOWN: that it is installed, and how to open it (decision 44).
+        const OPEN_CHROME = "Psinet is already installed on this device, so Chrome has no “Install …” for it here. To open it, press the open-in-app icon at the right end of the address bar; or open the ⋮ menu at the top right, choose “Cast, save, and share” (without Cast it says “Save and Share”), then “Open in …”. Chrome names the app there as it was installed.";
+        for (const [width, scheme] of [[1280, "light"], [1280, "dark"], [701, "light"], [701, "dark"], [600, "light"], [600, "dark"]]) {
+            await become({ width, scheme, related: "installed" });
+            await openSheet();
+            await page.waitForFunction(() => document.querySelector("#improve .x")?.dataset.way === "open", null, { timeout: 5000 }).catch(() => {});
             const s = await sheet();
-            hold(s.why.verdict === "installed" && s.why.first, "installed already: said first, before the steps", s.why);
-            hold(/^It is already installed on this device: open it from Launchpad or Spotlight/.test(s.why.says ?? "") && /“Open in Psinet”/.test(s.why.says ?? ""), "installed already: with where this device lists it, and the address bar's button", s.why.says);
-            hold(same(await overflow(), []), "installed already: nothing is wider than the window", await overflow());
-            await shot("why-installed", page.locator("#improve-installed"));
+            const x = s.example;
+            const at = `installed already, ${width} px ${scheme}`;
+            hold(x.way === "open" && x.title === "Already installed" && x.plain === OPEN_CHROME, `${at}: "Already installed", and how to open it in Chrome's own labels`, [x.way, x.title, x.plain]);
+            hold(x.steps.length === 0 && !x.stage && !x.button && !x.why && x.rings === 0, `${at}: NO INSTALL STEPS, no drawn menu, no button, no list of why it was not offered`, x);
+            hold(x.notes.length === 3 && /^It is also in Launchpad or Spotlight/.test(x.notes[0]) && /^Is it there under an earlier name\? Chrome keeps the name an app was installed under until it reads the app’s details again\. To have the name it has now \(Psinet\) at once: open the installed app, open its ⋮ menu and choose “Uninstall …”, then install it again from this page\. What it has stored on this device stays, unless you tick “Also delete data from Chrome \(…\)” when Chrome asks\.$/.test(x.notes[1]) && /^“Create shortcut…” in the same menu is not the app/.test(x.notes[2]), `${at}: where else it is, how it gets its new name and what is kept, and that “Create shortcut…” is not the app`, x.notes);
+            hold(!/Open in Psinet|Uninstall Psinet|Install Psinet/.test([x.plain, ...x.notes].join(" ")), `${at}: the name it was installed under is not guessed (“Open in …”), and no entry “Install Psinet…” is promised`, [x.plain, x.notes]);
+            hold(s.cards[0] === "Installed as an app" && s.tag === "Already on this device", `${at}: the card is the installed app's and is marked as there already, not "Next step"`, [s.cards[0], s.tag]);
+            hold(/^Keeps what is yours\./.test(s.gains[0]), `${at}: why to use it stands as before`, s.gains[0]);
+            hold(same(await overflow(), []), `${at}: nothing is wider than the window`, await overflow());
+            await toExample();
+            await shot(`open-chrome-${width}-${scheme}`);
+            if (width === 1280 && scheme === "light") await shot("open-chrome-card", page.locator("#improve-installed"));
             await closeSheet();
         }
-        await become({ width: 390, height: 844, ua: UA.android, meta: told("Google Chrome", "131", "Android", "arm", "64", true), touch: 5, related: "installed" });
+        // (The browser offered its question AND says it is installed: what is installed is not installed again.)
+        await become({ width: 1280, related: "installed" });
+        hold(await offerInstall(), "installed already, and the browser offers its question too: the question is held back");
         await openSheet();
-        await whyFound();
         {
+            const x = (await sheet()).example;
+            hold(x.way === "open" && !x.button, "installed already wins over the browser's offer: no button to install it again", x);
+            await closeSheet();
+        }
+        // (Settings: the row does not say "Install", and opens the same words.)
+        await become({ width: 1280, related: "installed" });
+        await page.click("#me");
+        await page.waitForSelector("#panel-me.open", { timeout: 5000 });
+        await page.locator('#panel-me [data-do="me-settings"]').click();
+        await page.waitForSelector("#panel-me #pwa-install", { timeout: 5000 });
+        {
+            const row = await page.evaluate(() => document.getElementById("pwa-install").textContent);
+            hold(/^Installed as an app/.test(row) && /Psinet is already installed here: how to open it/.test(row) && !/Install as an app/.test(row), "installed already, Settings: the row says it is installed here and shows how to open it", row);
+            await page.click("#pwa-install");
+            await page.waitForSelector("#panel-me .x", { timeout: 5000 });
+            const inSettings = await page.evaluate(() => ({ way: document.querySelector("#panel-me .x").dataset.way, plain: document.querySelector("#panel-me .x .x-plain").textContent }));
+            hold(inSettings.way === "open" && inSettings.plain === OPEN_CHROME, "installed already, Settings: the same words from the same component", inSettings);
+            await shot("open-chrome-settings");
+            await page.keyboard.press("Escape");
+        }
+        // (Edge, and Chrome on Android: each by its own menu.)
+        await become({ width: 1280, ua: UA.winEdge, meta: told("Microsoft Edge", "131", "Windows", "x86"), related: "installed" });
+        await openSheet();
+        {
+            const x = (await sheet()).example;
+            hold(x.way === "open" && /^Psinet is already installed on this device, so Edge has no “Install …” for it here\. To open it, open the ··· menu at the top right \(“Settings and more”\), choose “Apps”, then “Open in …”\. “Manage apps”, in the same place, lists what is installed\.$/.test(x.plain) && x.steps.length === 0, "installed already, as Edge: its Apps menu, “Open in …”, and Manage apps", x);
+            hold(same(await overflow(), []), "installed already, as Edge: nothing is wider than the window", await overflow());
+            await shot("open-edge-1280-light");
+            await closeSheet();
+        }
+        for (const scheme of ["light", "dark"]) {
+            await become({ width: 390, height: 844, ua: UA.android, meta: told("Google Chrome", "131", "Android", "arm", "64", true), touch: 5, scheme, related: "installed" });
+            await openSheet();
             const s = await sheet();
-            hold(s.why.verdict === "installed" && /open it from your home screen or your list of apps/.test(s.why.says ?? ""), "installed already, on a phone: open it from the home screen", s.why.says);
-            hold(same(await overflow(), []), "installed already, 390 px: nothing is wider than the window", await overflow());
-            await shot("why-installed-390", page.locator("#improve-installed"));
+            const x = s.example;
+            hold(x.way === "open" && x.plain === "Psinet is already installed on this phone, so there is nothing to install. Open it from your home screen or your list of apps. In Chrome’s ⋮ menu, “Open …” with its name stands where “Add to Home screen” would be." && x.steps.length === 0 && !x.why, `installed already, on a phone (390 px ${scheme}): open it from the home screen, and no steps`, x);
+            hold(s.cards[0] === "Installed to Home Screen", `installed already, on a phone (${scheme}): the card is called by where the phone puts it`, s.cards[0]);
+            hold(same(await overflow(), []), `installed already, 390 px ${scheme}: nothing is wider than the window`, await overflow());
+            await toExample();
+            await shot(`open-android-390-${scheme}`);
             await closeSheet();
         }
         await become({ width: 1280 });
@@ -858,7 +939,7 @@ try {
         await sleep(400);
         const done = await sheet();
         const state = await pwa();
-        hold(done.example.way === "installed" && /is installed on this device/.test(done.example.plain ?? "") && done.tag === null, "installed from this tab: the sheet says so, and no longer calls it the next step", [done.example, done.tag]);
+        hold(done.example.way === "open" && /is already installed on this device.*“Open in …”/.test(done.example.plain ?? "") && done.example.steps.length === 0 && !done.example.button && done.tag === null, "installed from this tab: the tab is then one whose browser has it installed (the same words: how to open it), and nothing calls it the next step", [done.example, done.tag]);
         hold(state.level === "installed" && state.improve === null && !(await bar()).shown, "and the bar's item is gone", state);
         await shot("example-installed", page.locator("#improve-installed"));
         await closeSheet();
