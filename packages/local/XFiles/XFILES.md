@@ -650,12 +650,17 @@ its own caller in words.
   door showing a key that is not the vault's. A source test holds the
   service to naming no key-making function anywhere and asking the vault
   only inside `service::vault`.
-- PSITEST, 2026-12-13, A FAULT OF ITS OWN (reported; not worked around
-  here): run in ONE process, a later test's new chain can be answered by
-  an earlier chain's vault, still open, so a test that expects "no vault
-  yet" on a new chain fails by the order of the tests. EACH TEST PASSES IN
-  A PROCESS OF ITS OWN (all eleven, run so); the whole set in one process
-  does not until psitest forgets a closed chain's vault.
+- ALL ELEVEN CHAIN TESTS RUN IN ONE PROCESS and pass (2026-12-13, psitest-rs
+  with rust-d9's 4baf1c8fcf: each forked test chain has a vault of its
+  own, and the tester's `unlock_vault` / `lock_vault` /
+  `set_vault_secret` are real in a wasm test). Before that fix a later
+  test's new chain could be answered by an earlier chain's open vault, and
+  the tests passed only each in a process of its own.
+- CARRIED FROM rust-d9 ON THIS BRANCH, to be dropped by the landing once
+  they are on head: 07f3f20033 (their 33358775d6, `testerVaultSecret`) and
+  2e5e18ece9 (their 4baf1c8fcf). Nothing else here touches `rust/node` or
+  `rust/psibase/src/tester.rs` (an own fix of the tester, e6723d5163, was
+  reverted by 5f2eb17461 when theirs came).
 - ON A REAL NODE (psinode-rs of bytemaster/head b61362a3b4, a new chain,
   2026-12-13): the host's key was the one the node's vault made (`GET
   /config`: epoch 0, published after `setKey`), and the live walks and the
@@ -665,6 +670,9 @@ its own caller in words.
   client opening a session was told `locked` in words (503); the node's
   log had no error. Restarted with the secret: the same key, still
   published.
+  Again on the node built with 4baf1c8fcf (same database, same key after
+  the restart): both Rust live walks, the browser walk of the plugin's
+  calls, and the walk of the page's own buttons (below).
 - NOT WALKED ANYWHERE: a rotation on a real vault (prepare and activate
   need a passkey touch; only the played vault rotates), and a relay
   credential on a real node (a typed secret needs a touch too).
@@ -1378,7 +1386,21 @@ of "Allow <domain>". A file's row says whether it is sealed and, apart from
 that, who the host hands it to; Download, Replace… (at the same name,
 sealed or not as the file there is), Share… (the four levels; public is
 asked once more), Delete (asked first); "Upload files" seals unless the
-person unticks the box. NOT IN THE PAGE YET, because nothing answers them:
+person unticks the box.
+WALKED LIVE BY ITS OWN BUTTONS (2026-12-13, psinode-rs, headless; every
+claim checked against the host: the node owner's count of its disk, and a
+read with no session over the node's socket): the side list names the one
+host the account chose; with the host's view open and not yet allowed, no
+request had left for the host, nor while Home's question was up; after the
+press on Home's "Allow" the list was read; a file chosen with the box
+ticked was stored sealed and one with it unticked unsealed; "public" was
+refused to a reader with no session before, while the page's question was
+up and after "Cancel" (401), sent whole after "Make public" (200), refused
+again after "Only you"; "Replace" left the host's disk at the same count
+and bytes with other content under the same name, and Download handed back
+the new bytes; "Delete" kept the file on "Cancel" and took it off the disk
+at once on the second button. PLAYED in that walk: the account's list of
+hosts, through a twin account (no page sets it). NOT IN THE PAGE YET, because nothing answers them:
 what the account has used and paid at the host, "Pay ahead", choosing
 one's hosts (`hosts.setMyHosts` has no page), a folder's own level, a
 folder to upload into (an upload is named at the top), copy by pin.
