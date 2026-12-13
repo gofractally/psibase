@@ -2165,7 +2165,7 @@ namespace
    }
 
    // Back to the first page, which says what went wrong: `cancelled`,
-   // `timeout`, `has-account`, `other-browser` or `unknown`.
+   // `timeout`, `refused`, `has-account`, `other-browser` or `unknown`.
    HttpReply toHow(std::string_view problem)
    {
       return seeOther("/?" + formEncode({{"provider_error", problem}}));
@@ -2347,10 +2347,13 @@ namespace
    }
 
    // The provider did not say who the visitor is: a round trip of a ticket
-   // goes back to the first page.
-   void ticketFailed(const SignupPendingRequest& pending)
+   // goes back to the first page. `timeout`: it could not be reached, or
+   // was waited for long enough. `refused`: it answered, and not with what
+   // was asked for (a client id or secret it does not know, a code it does
+   // not take): no waiting would have changed that.
+   void ticketFailed(const SignupPendingRequest& pending, std::string_view problem = "timeout")
    {
-      redirectBrowser(pending, toHow("timeout"));
+      redirectBrowser(pending, toHow(problem));
    }
 
    // The provider said who the visitor is: the ticket is that identity's,
@@ -3005,8 +3008,9 @@ void XSignup::onToken(std::int32_t socket, HttpReply reply)
    auto provider = findProvider(readConfig(), pending.provider);
    auto body     = parseJson(reply);
    auto token    = body ? jsonText(*body, "access_token") : std::nullopt;
+   // (It answered: whatever it said that is no token is its refusal.)
    if ((!provider || !token) && pending.ticket)
-      return ticketFailed(pending);
+      return ticketFailed(pending, "refused");
    if (!provider || !token)
    {
       replyToBrowser(pending, failNoCors(HttpStatus::badGateway,
@@ -3031,7 +3035,7 @@ void XSignup::onUser(std::int32_t socket, HttpReply reply)
    auto body     = parseJson(reply);
    auto subject  = body && provider ? jsonText(*body, *provider->id_field) : std::nullopt;
    if ((!subject || subject->empty()) && pending.ticket)
-      return ticketFailed(pending);
+      return ticketFailed(pending, "refused");
    if (!subject || subject->empty())
    {
       replyToBrowser(pending, failNoCors(HttpStatus::badGateway,
@@ -3044,7 +3048,7 @@ void XSignup::onUser(std::int32_t socket, HttpReply reply)
    if (pending.recover)
    {
       // The identity is not linked to this guest (who may hold a new
-      // passkey): it only has to be the one the account was created with.
+      // passkey): it only has to be the one the account was invited with.
       if (!createdWith(pending.provider, *subject, *pending.recover))
       {
          replyToBrowser(pending, failNoCors(HttpStatus::forbidden, notCreatedWith));

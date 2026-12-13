@@ -509,7 +509,10 @@ namespace LocalService
    ///   back to `/oauth/callback`, which takes the provider's answer for
    ///   the ticket, from the browser that holds the cookie only, and
    ///   redirects (303) to `/ready?ticket=<ticket>`, or on failure to
-   ///   `/?provider_error=cancelled|timeout|has-account|other-browser`.
+   ///   `/?provider_error=cancelled|timeout|refused|has-account|
+   ///   other-browser` (`refused`: the provider answered, and not with what
+   ///   was asked for; `timeout`: it could not be reached or did not answer
+   ///   in time).
    ///   Another browser gets `other-browser` and changes nothing.
    /// - `POST /ticket/info {ticket}`, from this host's own pages only:
    ///   `{state: "started"|"verified", handle, provider (its label)}`; 404

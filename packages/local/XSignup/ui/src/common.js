@@ -89,11 +89,12 @@ export const providerErrorWords = (code) =>
     ({
         cancelled: "The sign-in was cancelled.",
         timeout: "That sign-in took too long. Try again.",
+        refused: "The sign-in provider refused this request. The operator's provider settings may be wrong.",
         "has-account": 'That sign-in has an account already. Log in with its username. If its passkey is gone, enter the username and choose "Recover it".',
         "other-browser": "This sign-up was started in another browser; start again here.",
     })[typeof code === "string" && PROVIDER_CODES.includes(code) ? code : ""] ?? "That sign-in did not complete. Try again.";
 
-const PROVIDER_CODES = ["cancelled", "timeout", "has-account", "other-browser"];
+const PROVIDER_CODES = ["cancelled", "timeout", "refused", "has-account", "other-browser"];
 
 /** Why a sign-up could not be begun, by the status of the answer; the service's own words where it has no plain ones. */
 export const beginErrorWords = (status, said, network) =>
