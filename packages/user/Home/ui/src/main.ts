@@ -47,7 +47,7 @@
 // the other, and then that landing page.
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
-import { type Carried, atListing, carriedWords, mayFrame, mayGoOn, mayPutOnTop, signInFirst } from "./arrive";
+import { type Carried, atListing, carriedWords, keptPlace, mayFrame, mayGoOn, mayPutOnTop, signInFirst } from "./arrive";
 import { type Asked, type Carrier, type PageId, CARRIES, startCarrier } from "./carry";
 // (The one list of what each app is called: read as text, as it is written.)
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
@@ -315,7 +315,8 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
         // LISTED, AND NOT INSTALLED: the app's own page IN THE STORE, where the person may add it; the dock keeps
         // where they were going, says it over that page, and goes on if the app is added (`readDock`).
         if (storeKnown.has(app)) {
-            carried = { app, path: route, who, ...(asker ? { asker } : {}) };
+            // (THE PLACE KEPT IS THE PLACE SHOWN, WHOLE: one too long to show is not kept. arrive.ts `keptPlace`.)
+            carried = { app, ...keptPlace(route), who, ...(asker ? { asker } : {}) };
             // (An address that named the app: this entry of the tab's history becomes the store's page of it, so
             // that a reload or Back never asks for the app again by itself.)
             if (!push) history.replaceState(null, "", address(STORE_APP, storePage(app)));
@@ -497,11 +498,17 @@ const drawCarried = () => {
     line.hidden = !on;
     document.body.toggleAttribute("data-carried", on);
     if (!on || !carried) return void line.replaceChildren();
-    const words = carriedWords({ app: carried.app, path: carried.path, name: storeKnown.get(carried.app)?.name ?? "", ...(carried.asker ? { asker: appOf(carried.asker)?.name ?? carried.asker } : {}) });
+    const words = carriedWords({
+        app: carried.app,
+        path: carried.path,
+        name: storeKnown.get(carried.app)?.name ?? "",
+        ...(carried.asker ? { asker: { app: carried.asker, name: appOf(carried.asker)?.name ?? "" } } : {}),
+        ...(carried.cut ? { cut: carried.cut } : {}),
+    });
     const key = JSON.stringify(words);
     if (line.dataset.said !== key) {
         line.dataset.said = key;
-        line.replaceChildren(el("p", { class: "grow" }, el("b", {}, words.said), " ", words.then, " ", el("code", { id: "carried-where" }, words.where), "."), el("button", { class: "press quiet", type: "button", "data-do": "carried-no" }, words.no));
+        line.replaceChildren(el("p", { class: "grow" }, el("b", {}, words.said), " ", words.then, " ", el("code", { id: "carried-where" }, words.where), words.after), el("button", { class: "press quiet", type: "button", "data-do": "carried-no" }, words.no));
     }
     document.body.style.setProperty("--carried-h", `${line.offsetHeight}px`);
 };
@@ -2050,7 +2057,7 @@ const onDevice = (user: string) => {
     },
     /** The place the dock keeps while the store's page of an app that is not installed is shown (README, decision 45); null: none. */
     get carried() {
-        return carried ? { app: carried.app, path: carried.path, asker: carried.asker ?? null } : null;
+        return carried ? { app: carried.app, path: carried.path, asker: carried.asker ?? null, cut: carried.cut ?? null } : null;
     },
     get routes() {
         return { ...desk.routes };
