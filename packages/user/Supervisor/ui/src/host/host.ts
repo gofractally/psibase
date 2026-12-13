@@ -53,7 +53,7 @@ import { ALLOWING_MEANS, NOT_ALLOWED, type OutsideRequest, type OutsideResponse,
 import type { OutsideStore } from "./outside-store";
 import { type AppKeyRequest, type AppKeySaid, appKeyAnswer, appKeyRequest, ownKeysOf } from "./app-keys";
 import { AskBounds, KEY_DIRECTORY, KEY_HELD, firstContactOf, keyAskAnswer, keyAskNames, keyAskRequest } from "./key-ask";
-import { type PublishKind, Publications, balanceQuery, billingOf, billingQuery, fuelOf } from "./publications";
+import { type PublishKind, Publications, balanceQuery, billingOf, billingQuery, fuelOf, rootsRaced } from "./publications";
 import type { SubscribedStore } from "./subscribed";
 import { compilePlugin, startPlugin } from "./wasm-module";
 
@@ -905,6 +905,8 @@ export class ClientHost {
                 let handedOn = false;
                 // THE CHECK, on the bytes: consent.ts. It is made again by
                 // the frame that signs and by the key store's side.
+                const send = () =>
+                    checkSubmit({ ...request, opener: call.app, ...(channel.terminal ? { terminal: true } : {}) }, channel.app, this.deps.user, this.deps.chain, this.stores(channel), channel.shell).then(() => ((handedOn = true), this.deps.submit(request)));
                 return void settle(
                     // The floor holds for a WRITE as for a read: not sent while the node's head is below it.
                     this.reachedFloor()
@@ -913,8 +915,21 @@ export class ClientHost {
                             added = suffix;
                             actions.push(...suffix.actions.map((a) => ({ ...a, data: Uint8Array.from(a.data) })));
                         })
-                        .then(() => checkSubmit({ ...request, opener: call.app, ...(channel.terminal ? { terminal: true } : {}) }, channel.app, this.deps.user, this.deps.chain, this.stores(channel), channel.shell))
-                        .then(() => ((handedOn = true), this.deps.submit(request)))
+                        .then(() =>
+                            send().catch((e: unknown) => {
+                                // THE ONE RE-SEND THERE IS, and it is of ANOTHER transaction: the chain refused this one
+                                // BECAUSE OF THE HOST'S OWN `set` (the account's older roots landed from another device
+                                // between the read and the block; ./publications.ts). Nothing of it applied. The
+                                // person's actions go again WITHOUT `set`, checked again, once; they see one success.
+                                // What that second one answers is what is answered, its refusal too.
+                                if (!handedOn || !added.roots || !rootsRaced(String((e as Error)?.message ?? e))) throw e;
+                                const without = publications.withoutRoots(added);
+                                actions.splice(actions.length - added.actions.length, added.actions.length, ...without.actions.map((a) => ({ ...a, data: Uint8Array.from(a.data) })));
+                                added = without;
+                                this.deps.log?.("publication: the account's older key roots were published by another device meanwhile: sent again without them");
+                                return send();
+                            }),
+                        )
                         .then(
                             (applied) => {
                                 // (Nothing is read for it: the read before the next append finds what the rows hold.)
@@ -935,7 +950,8 @@ export class ClientHost {
                             // THIS BLOCK IS OF A FIRST PUSH, ALWAYS: the node names a LATER block when a transaction
                             // already applied is pushed again (gofractally/psibase#2368, item 2), and a receipt's
                             // block must not be taken from such a reply. The browser host has no path that sends a
-                            // transaction twice: it re-sends no refusal, and the key store's side refuses a second
+                            // transaction twice (the re-send above is of a transaction WITHOUT the host's `set`,
+                            // after the chain refused the one with it: other bytes, and nothing had applied): it re-sends no refusal, and the key store's side refuses a second
                             // push for one request (supervisor.ts, hostSubmit's guard: "one transaction is sent for
                             // a client plugin's request, not two"). Whoever adds a re-send must keep the block of
                             // the first reply that named one.

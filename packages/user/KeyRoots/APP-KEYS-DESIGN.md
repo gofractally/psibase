@@ -551,12 +551,15 @@ its first root order, so it is published the one way everything else is:
   `packSetRoots(the vault's two roots)`: `expectVersion` 0 (create only, never a replacement), the one suite,
   the pair the vault of THE ACCOUNT THE TRANSACTION IS SIGNED AS says now. Every other method of `key-roots`,
   and `set` anywhere but there, is refused as it was.
-- `set` IS NOT A NO-OP OVER A ROW: the service refuses it (`NOT_AT_VERSION`) and the person's whole transaction
-  with it. So it is added only after the read found no pair; in the race with another device of the account
-  (its `set` landed between that read and the block) the person's transaction is refused ONCE, the one that
-  follows goes without it, and the read before the next append finds the pair. Two refusals running with it
-  keep it off that app's transactions for a day, as for every row. A STATED LIMIT, accepted because the action
-  goes away with 9A: a create-only-by-doing-nothing `set` would be a service change for a row with no future.
+- `set` IS NOT A NO-OP OVER A ROW: the service refuses it (`NOT_AT_VERSION`) and the whole transaction with it.
+  So it is added only after the read found no pair. THE RACE with another device of the account (its `set`
+  landed between that read and the block) IS NOT SHOWN TO THE PERSON (the coordinator, 2026-12-13): where the
+  chain's refusal of a transaction that carried the host's `set` is that service's own words (`rootsRaced`),
+  the host sends the person's actions again WITHOUT `set`, checked again, ONCE (`host.ts`), and they see one
+  success; nothing is marked, and the read before the next append finds the pair. It is the host's one
+  re-send, and of other bytes than the refused transaction. Any other refusal is the person's to see; two
+  running with `set` keep it off that app's transactions for a day, as for every row. A create-only-by-doing-
+  nothing `set` would have been a service change for a row with no future.
 - Tests, by the fault each catches (planted one at a time, `publications.test.ts`, `consent.test.ts`,
   `app-keys.test.ts`): a fourth method admitted as a suffix; any `set` accepted without comparing its bytes; a
   replacing `set` (version 1) packed; `set` accepted twice, or not first; an action of the suffix sent by
@@ -564,7 +567,11 @@ its first root order, so it is published the one way everything else is:
   already published, or over another passkey's pair; a directory answer for ANOTHER ACCOUNT taken as this
   one's; the pair riding two transactions at once; carried again on the retry after a refusal, or after two
   refusals; added from the terminal page, to a transaction to be confirmed, or at the edge of fuel; the roots
-  made one of the all-or-nothing keys; a vault with no roots asked on every transaction. All caught. On a chain:
+  made one of the all-or-nothing keys; a vault with no roots asked on every transaction; THE RACE shown to
+  the person (no re-send); the re-send still carrying `set`; any chain refusal, or one that is not the
+  chain's, sent again; sent again though no `set` rode. All caught. ONE NOT CAUGHT, said: the re-send made
+  without the host's own check again (the frame that signs checks every transaction again, which the unit
+  harness does not model). On a chain:
   `KeyNotes/e2e/key-roots.mjs` (no row in the panel; no roots before the first ordinary transaction; ONE
   transaction pushed for it and the roots there after; the next transaction and a second device's push one
   each and are not refused).

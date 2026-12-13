@@ -19,8 +19,9 @@
 //
 // `set` IS NOT CREATE-ONLY BY DOING NOTHING: where the account has roots, the chain REFUSES it and the whole
 // transaction with it. So it is added only after the row was READ and found absent, at that moment; where another
-// device's landed between that read and the block, the person's transaction is refused once, the one that follows
-// goes without it (as for every row: `failed`), and the read before the next append finds the roots.
+// device's landed between that read and the block, the chain refuses that transaction with the service's own words
+// (`rootsRaced`) and THE HOST SENDS THE PERSON'S ACTIONS AGAIN WITHOUT `set`, once (./host.ts): the person sees one
+// success. Any OTHER refusal of a transaction that carried it is handled as for every row (`failed`).
 // Before adding, the rows are read and the vault is asked; a row that is there is never published over (the
 // service would do nothing, and the user would pay for it), and a row with ANOTHER key than this vault makes is
 // remembered and told, never retried.
@@ -153,6 +154,12 @@ export const accountFailedKey = (app: string) => hex(`account-failed:${app}`);
  */
 const CHAIN_KINDS = /^(?:chain|out-of-fuel): /;
 export const chainRefused = (why: string) => CHAIN_KINDS.test(why);
+/**
+ * Whether the chain's refusal is `key-roots::set`'s own, for a pair that is already there
+ * (packages/user/KeyRoots/service/src/lib.rs `NOT_AT_VERSION`): THE RACE with another device of the account. The
+ * host then sends the person's transaction again without `set` (./host.ts), so they are shown no failure for it.
+ */
+export const rootsRaced = (why: string) => chainRefused(why) && why.includes("the roots are not at the version expected");
 
 type Mark = { what: "same"; kind: number; at: number } | { what: "other"; at: number } | { what: "failed"; at: number } | { what: "removed"; at: number };
 /** The mark the dock's door writes when the person's press removed an app's row (hex, as the table keeps it). */
@@ -521,6 +528,16 @@ export class Publications<Page = unknown> {
         } catch {
             return "unread";
         }
+    }
+
+    /**
+     * THE RACE (`rootsRaced`): `added` without its `set`, which rides nothing any more. NOTHING IS MARKED: the cause
+     * is known, the pair is there, and the read before the next append finds and remembers it.
+     */
+    withoutRoots(added: Suffix): Suffix {
+        this.flying.delete(ROOTS_FLYING);
+        const { roots: _gone, ...rest } = added;
+        return { ...rest, actions: added.actions.filter((a) => a.method !== SET_ROOTS) };
     }
 
     /** What `added` carried rides no transaction any more. */
