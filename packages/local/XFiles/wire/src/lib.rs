@@ -102,6 +102,9 @@ pub mod state {
     /// Its owner has not said which host account it is.
     pub const NOT_SET_UP: &str = "not-set-up";
     pub const NO_CHAIN: &str = "no-chain";
+    /// Its signing key is not in the node's memory (the key is never on
+    /// its disk): its operator has not given it since the node started.
+    pub const LOCKED: &str = "locked";
     /// 429: what the account has used and the host has not drawn for is
     /// more than it has paid in advance plus what this host lets an account
     /// run up

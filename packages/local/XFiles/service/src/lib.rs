@@ -22,34 +22,45 @@ use psibase::{AccountNumber, Checksum256};
 pub mod tables {
     use psibase::{AccountNumber, Checksum256};
 
-    /// Which account this node is, and the key it signs with. Set by the
-    /// node's administrator (`POST /config`); the secret is made here
-    /// once and never leaves the node.
+    /// Which account this node is, and the PUBLIC half of the key it signs
+    /// with. Set by the node's administrator (`POST /config`, `POST
+    /// /unlock`). NO SECRET IS IN ANY ROW ON DISK: see `Held`.
     #[table(name = "ConfigTable", index = 0, db = "Subjective")]
     #[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Config {
         pub account: AccountNumber,
-        pub secret: Vec<u8>,
+        /// The host's public key (33 bytes) as last unlocked; empty until
+        /// the first unlock.
+        pub key: Vec<u8>,
         /// The most bytes one (account, app) may store here.
         pub quota: u64,
-        // (Added after the first installs: optional, at the end, so that a
-        // node's rows of before are still read. The rule for every row here.)
-        /// (A slot of a setting that was dropped before the surface was
-        /// frozen. Never read; kept so that rows written before are read.)
-        pub unused: Option<u64>,
         /// The relay this host runs beside the node, if any: its addresses
-        /// (`stun:`, `turn:`, `turns:`) and the secret it shares with this
-        /// node. The secret is never answered by any door.
-        pub relay_urls: Option<Vec<String>>,
-        pub relay_secret: Option<String>,
+        /// (`stun:`, `turn:`, `turns:`).
+        pub relay_urls: Vec<String>,
     }
     impl Config {
         #[primary_key]
         fn pk(&self) {}
     }
 
-    /// A nonce this node issued in a challenge's answer: good for one
-    /// session statement until `exp_ms`.
+    /// THE HOST'S SECRETS, IN THE NODE'S MEMORY ONLY (the session
+    /// database: not preserved when the node exits, never written to its
+    /// disk): the key it signs with and the secret it shares with its
+    /// relay. Given by the node's operator each time the node starts
+    /// (`POST /unlock`); until then the node signs nothing and says
+    /// `locked`.
+    #[table(name = "HeldTable", index = 12, db = "Session")]
+    #[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Held {
+        pub secret: Vec<u8>,
+        /// Empty: none given.
+        pub relay_secret: String,
+    }
+    impl Held {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+
     #[table(name = "NonceTable", index = 1, db = "Subjective")]
     #[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Nonce {
@@ -420,6 +431,7 @@ pub mod service {
     }
 
     const NOT_SET_UP: (&str, &str) = (wire::state::NOT_SET_UP, "this node's owner has not said which host it is");
+    const LOCKED: (&str, &str) = (wire::state::LOCKED, "this host's key is not in the node's memory: its operator has not unlocked it since the node started");
 
     fn text(status: u16, message: &str) -> Option<HttpReply> {
         Some(HttpReply { status, contentType: "text/plain".into(), body: message.as_bytes().to_vec().into(), headers: cors() })
@@ -482,6 +494,11 @@ pub mod service {
 
     fn config() -> Option<Config> {
         ConfigTable::read().get_index_pk().get(&())
+    }
+
+    /// The host's secrets, if its operator gave them since the node started.
+    fn held() -> Option<Held> {
+        HeldTable::read().get_index_pk().get(&()).filter(|held| held.secret.len() == 32)
     }
 
     /// A chain service's table, read at the head block. This service is
@@ -726,61 +743,27 @@ pub mod service {
             return Some(refused);
         }
         #[derive(serde::Deserialize)]
-        struct Relay {
-            urls: Vec<String>,
-            /// The secret the relay has too (its `static-auth-secret`). Absent: the one set before stays.
-            secret: Option<String>,
-        }
-        #[derive(serde::Deserialize)]
         struct Set {
             account: String,
             quota: Option<u64>,
-            /// `{"urls": [...], "secret": "..."}`; `{"urls": []}` ends it. Absent: as before.
-            relay: Option<Relay>,
+            /// The relay's addresses; `[]` ends it. Absent: as before. (Its secret is given at `/unlock`.)
+            relay: Option<Vec<String>>,
         }
         if request.method == "POST" {
             let Ok(set) = serde_json::from_slice::<Set>(&request.body) else {
-                return text(400, "{\"account\": \"<the host's account>\", \"quota\": <bytes kept for each account, optional>, \"relay\": {\"urls\": [\"stun:...\", \"turn:...\"], \"secret\": \"<the relay's shared secret>\"} (optional)}");
+                return text(400, "{\"account\": \"<the host's account>\", \"quota\": <bytes kept for each account, optional>, \"relay\": [\"stun:...\", \"turn:...\"] (optional)}");
             };
             let Some(account) = account_of(&set.account) else { return text(400, "not an account") };
-            if let Some(relay) = &set.relay {
-                let ok = relay.urls.len() <= 8 && relay.urls.iter().all(|u| u.len() <= 200 && (u.starts_with("stun:") || u.starts_with("turn:") || u.starts_with("turns:")) && u.bytes().all(|b| b.is_ascii_graphic()));
+            if let Some(urls) = &set.relay {
+                let ok = urls.len() <= 8 && urls.iter().all(|u| u.len() <= 200 && (u.starts_with("stun:") || u.starts_with("turn:") || u.starts_with("turns:")) && u.bytes().all(|b| b.is_ascii_graphic()));
                 if !ok {
                     return text(400, "a relay's addresses begin with stun:, turn: or turns:");
                 }
-                if relay.secret.as_ref().is_some_and(|s| s.len() < 16 || s.len() > 256) {
-                    return text(400, "a relay's secret is 16 to 256 characters");
-                }
             }
-            let mut fault = None;
             subjective_tx! {
                 let table = ConfigTable::new();
-                let old = table.get_index_pk().get(&());
-                let secret = match old.as_ref() {
-                    Some(old) if old.secret.len() == 32 => old.secret.clone(),
-                    _ => loop {
-                        // (A key of the node's own, made here: it is no person's key.)
-                        let candidate = random::<32>();
-                        if wire::host_public(&candidate).is_some() {
-                            break candidate.to_vec();
-                        }
-                    },
-                };
-                let quota = set.quota.or(old.as_ref().map(|o| o.quota)).unwrap_or(DEFAULT_QUOTA);
-                let (relay_urls, relay_secret) = match &set.relay {
-                    None => (old.as_ref().and_then(|o| o.relay_urls.clone()), old.as_ref().and_then(|o| o.relay_secret.clone())),
-                    Some(relay) if relay.urls.is_empty() => (None, None),
-                    Some(relay) => (Some(relay.urls.clone()), relay.secret.clone().or(old.as_ref().and_then(|o| o.relay_secret.clone()))),
-                };
-                fault = None;
-                if relay_urls.is_some() && relay_secret.is_none() {
-                    fault = Some("a relay needs its secret the first time");
-                } else {
-                    table.put(&Config { account, secret, quota, unused: None, relay_urls, relay_secret }).unwrap();
-                }
-            }
-            if let Some(fault) = fault {
-                return text(400, fault);
+                let old = table.get_index_pk().get(&()).unwrap_or_default();
+                table.put(&Config { account, key: old.key, quota: set.quota.unwrap_or(if old.quota == 0 { DEFAULT_QUOTA } else { old.quota }), relay_urls: set.relay.clone().unwrap_or(old.relay_urls) }).unwrap();
             }
         } else if request.method != "GET" {
             return text(405, "GET or POST /config");
@@ -788,11 +771,63 @@ pub mod service {
         let config = config();
         let body = serde_json::json!({
             "account": config.as_ref().map(|c| c.account.to_string()).unwrap_or_default(),
-            "key": config.as_ref().and_then(|c| wire::host_public(&c.secret)).map(|k| wire::hex(&k)).unwrap_or_default(),
+            "key": config.as_ref().map(|c| wire::hex(&c.key)).unwrap_or_default(),
             "quota": config.as_ref().map(|c| c.quota).unwrap_or(DEFAULT_QUOTA),
-            // (The relay's secret is never answered.)
-            "relay": config.as_ref().and_then(|c| c.relay_urls.clone()).unwrap_or_default(),
+            "relay": config.as_ref().map(|c| c.relay_urls.clone()).unwrap_or_default(),
+            // Whether the key is in the node's memory now. (No secret is ever answered.)
+            "locked": held().is_none(),
         });
+        Some(HttpReply { status: 200, contentType: "application/json".into(), body: body.to_string().into_bytes().into(), headers: cors() })
+    }
+
+    /// `POST /unlock`, `POST /lock`: THE HOST'S KEY IS GIVEN TO THE NODE'S
+    /// MEMORY by its operator, each time the node starts, and taken out of
+    /// it. It is never made here and never written to the node's disk:
+    /// where it comes from is the operator's side (the node set-up derives
+    /// it at the administrator's unlock). The node keeps the public half,
+    /// and afterwards takes only the secret of that key (`"replace":
+    /// true` says the host changes its key: the operator then publishes
+    /// the new one on chain).
+    fn serve_unlock(request: &HttpRequest, socket: Option<i32>, lock: bool) -> Option<HttpReply> {
+        if let Some(refused) = XAdmin::call().checkAuth(request.clone(), socket) {
+            return Some(refused);
+        }
+        if request.method != "POST" {
+            return text(405, "POST");
+        }
+        if lock {
+            subjective_tx! {
+                HeldTable::new().erase(&());
+            }
+            return text(200, "locked");
+        }
+        #[derive(serde::Deserialize)]
+        struct Unlock {
+            /// 32 bytes, hex.
+            secret: String,
+            /// The secret the relay has too (its `static-auth-secret`), if the host runs one.
+            relay_secret: Option<String>,
+            replace: Option<bool>,
+        }
+        let Ok(given) = serde_json::from_slice::<Unlock>(&request.body) else {
+            return text(400, "{\"secret\": \"<the host's key: 32 bytes, hex>\", \"relay_secret\": \"<the relay's shared secret>\" (optional), \"replace\": true (optional: the host changes its key)}");
+        };
+        let Some(secret) = wire::from_hex(&given.secret.to_lowercase()).filter(|s| s.len() == 32) else { return text(400, "the key is 32 bytes, hex") };
+        let Some(public) = wire::host_public(&secret) else { return text(400, "not a key") };
+        if given.relay_secret.as_ref().is_some_and(|s| s.len() < 16 || s.len() > 256) {
+            return text(400, "a relay's secret is 16 to 256 characters");
+        }
+        let Some(config) = config() else { return unready(NOT_SET_UP) };
+        if !config.key.is_empty() && config.key != public && given.replace != Some(true) {
+            return text(403, "this is not the key this host has been signing with");
+        }
+        subjective_tx! {
+            if config.key != public {
+                ConfigTable::new().put(&Config { key: public.to_vec(), ..config.clone() }).unwrap();
+            }
+            HeldTable::new().put(&Held { secret: secret.clone(), relay_secret: given.relay_secret.clone().unwrap_or_default() }).unwrap();
+        }
+        let body = serde_json::json!({ "key": wire::hex(&public), "locked": false });
         Some(HttpReply { status: 200, contentType: "application/json".into(), body: body.to_string().into_bytes().into(), headers: cors() })
     }
 
@@ -862,13 +897,13 @@ pub mod service {
                 (Some(account), Some(_)) => my_domains(account),
                 _ => Vec::new(),
             },
-            key: config.as_ref().and_then(|c| wire::host_public(&c.secret)).map(|k| k.to_vec()).unwrap_or_default(),
+            key: config.as_ref().map(|c| c.key.clone()).unwrap_or_default(),
             block: head.as_ref().map_or(0, |h| h.block),
             block_ms: head.as_ref().map_or(0, |h| h.block_ms),
             features: {
                 use wire::feature::*;
                 let mut features: Vec<String> = [BLOCKS, ROOTS, PERMISSIONS, RANGE, ALLOWANCE, STATEMENT, ACCOUNT, ENVELOPE, WRITE_BOUND].iter().map(|f| f.to_string()).collect();
-                if config.as_ref().is_some_and(|c| c.relay_urls.is_some()) {
+                if config.as_ref().is_some_and(|c| !c.relay_urls.is_empty()) {
                     features.push(ICE.to_string());
                 }
                 features
@@ -895,7 +930,8 @@ pub mod service {
         }
         let host_nonce = random::<16>();
         let signed = wire::ChallengeSigned { account: config.account.to_string(), domain: asked.domain, time_ms: now, nonce: asked.nonce, host_nonce: host_nonce.to_vec() };
-        let Some(signature) = wire::host_sign(&config.secret, &wire::challenge_digest(&signed)) else { return text(500, "this node could not sign") };
+        let Some(held) = held() else { return unready(LOCKED) };
+        let Some(signature) = wire::host_sign(&held.secret, &wire::challenge_digest(&signed)) else { return text(500, "this node could not sign") };
         subjective_tx! {
             sweep(now);
             NonceTable::new().put(&Nonce { id: id_of(&host_nonce), exp_ms: now + wire::NONCE_MS }).unwrap();
@@ -1021,7 +1057,8 @@ pub mod service {
 
     fn signed(config: &Config, mut statement: wire::Statement) -> Option<HttpReply> {
         statement.charge = wire::charge_of(&statement);
-        let Some(host_signature) = wire::host_sign(&config.secret, &wire::statement_digest(&statement)) else { return text(500, "this node could not sign") };
+        let Some(held) = held() else { return unready(LOCKED) };
+        let Some(host_signature) = wire::host_sign(&held.secret, &wire::statement_digest(&statement)) else { return text(500, "this node could not sign") };
         packed(&wire::SignedStatement { statement, host_signature })
     }
 
@@ -1109,8 +1146,11 @@ pub mod service {
     /// in an hour. ONE SOURCE of such servers for a client, never the only
     /// one: a client adds these to whatever else the person configured.
     fn serve_ice(who: &Who, now: u64) -> Option<HttpReply> {
-        let relay = config().and_then(|c| Some((c.relay_urls?, c.relay_secret?)));
-        let Some((urls, secret)) = relay else { return refused(404, wire::state::NO_RELAY, "this host runs no relay") };
+        let urls = config().map(|c| c.relay_urls).unwrap_or_default();
+        if urls.is_empty() {
+            return refused(404, wire::state::NO_RELAY, "this host runs no relay");
+        }
+        let Some(secret) = held().map(|h| h.relay_secret).filter(|s| !s.is_empty()) else { return unready(LOCKED) };
         let owes = owed(&usage(who, now));
         if owes.over() {
             return over_allowance(owes);
@@ -1473,13 +1513,14 @@ pub mod service {
                 return text(409, "store the root's block first");
             }
         }
+        let Some(secret) = held().map(|h| h.secret) else { return unready(LOCKED) };
         let mut answer: Result<wire::RootAck, &'static str> = Err("not taken");
         subjective_tx! {
             let table = RootTable::new();
             let last = table.get_index_pk().get(&(who.account, who.app)).and_then(|row| psio::from_pssz::<wire::RootAck>(&row.ack).ok());
             answer = wire::check_root(&update, last.as_ref().map(|a| &a.root), &config.account.to_string(), &domain, &who.account.to_string(), &who.app.to_string(), &head.chain_id, &key).and_then(|_| {
                 let row = usage(who, now);
-                let host_signature = wire::host_sign(&config.secret, &wire::ack_digest(&update.root, &update.signature, now, row.bytes)).ok_or("this node could not sign")?;
+                let host_signature = wire::host_sign(&secret, &wire::ack_digest(&update.root, &update.signature, now, row.bytes)).ok_or("this node could not sign")?;
                 Ok(wire::RootAck { root: update.root.clone(), signature: update.signature.clone(), host_time_ms: now, host_bytes: row.bytes, host_signature })
             });
             if let Ok(ack) = &answer {
@@ -1547,6 +1588,8 @@ pub mod service {
         // what a host and a client say to each other.
         match whole.as_str() {
             "/config" => return serve_config(&request, socket),
+            "/unlock" => return serve_unlock(&request, socket, false),
+            "/lock" => return serve_unlock(&request, socket, true),
             "/relay-usage" => return serve_relay_usage(&request, socket, now),
             "/grace" => return serve_grace(&request, socket, now),
             _ => {}

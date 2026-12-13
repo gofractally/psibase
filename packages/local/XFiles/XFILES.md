@@ -53,7 +53,8 @@ nothing is sent to it.
 ## The version, and how this surface grows without replacing an install
 
 **Every door a host and a client use is under `/v1/`** (`xfiles_wire::PATH`).
-The two doors of the node's owner (`/config`, `/relay-usage`) have no
+The doors of the node's owner (`/config`, `/unlock`, `/lock`, `/grace`,
+`/relay-usage`) have no
 version: they are between an operator and their own node.
 
 Why the path and not a header: a later version is then served **beside**
@@ -397,19 +398,59 @@ name it asks for**.
   **any program on the machine that reaches the node's port can say which
   account the node is.** Accepted for v1 and to be known.
 
-Whoever configures it cannot read the node's key (no door returns the
+Whoever configures it cannot read the host's key (no door returns a
 secret), and naming another account gains nothing without that account's
 `setKey` on chain; it can stop the host from being verified.
+
+### The host's key is never on the node's disk
+
+The key a host signs with (challenges, the counter-signature of every root,
+monthly statements) and the secret it shares with its relay are **in the
+node's memory only**: the service's `Held` row is in the node's *session*
+database, which is not preserved when the node exits and is never written to
+its disk. A copy of the node's data directory holds the host's **public** key
+and nothing that signs.
+
+- The key is **not made on the node**. Its operator gives it:
+  `POST /unlock {"secret": "<32 bytes, hex>", "relay_secret": "<the relay's
+  shared secret>" (if it runs one)}` → `{key, locked: false}`. `POST /lock`
+  takes it out of memory.
+- **After every start the node is locked** until its operator unlocks it. A
+  locked node answers `/whoami`, reads and writes of blocks, and refuses
+  what needs a signature (`/challenge`, `POST /root`, `/statement`, `/ice`)
+  with 503 and `X-Files-State: locked`. So no new session opens and no root
+  moves until it is unlocked; sessions open before go on reading.
+- The node remembers the public half of the key it was first given and
+  afterwards refuses another (403), unless the operator says the host
+  changes its key (`"replace": true`; the operator then publishes the new
+  key on chain with `hosts.setKey`).
+
+**What this is and is not.** It is the smallest step that keeps the key off
+the disk. The intended source of the key is the node set-up's administrator
+unlock (the node's key derived from the administrator's passkey, held in
+memory): **the node has no such path today**. What it has: producer keys
+given through `/native/admin/keys` (kept in the node's configuration) or in a
+PKCS #11 device whose PIN is kept in the node's passphrase-encrypted
+`secrets` file (`/native/admin/keys/unlock`); neither is offered to a
+service, and neither derives from a passkey. What is missing, exactly: (1)
+the administrator's sign-in giving the node a secret derived from the
+passkey (PRF) and the node holding it in memory; (2) a call by which a local
+service asks the node to sign with a key derived from it, so that the secret
+never enters the service's rows at all, in memory or otherwise. When that
+exists, `/unlock` goes away and `Held` with it; nothing else of this surface
+changes (the public key and every signature are the same). Until then
+**where the operator keeps the 32 bytes between starts is the operator's
+side** and no scheme for it is made here.
 
 ### The node's owner
 
 `POST /config {"account": "<host account>", "quota": <bytes kept per account
-and app; 1 GiB if never set>, "relay": {"urls": ["stun:…",
-"turn:…", "turns:…"], "secret": "<the relay's shared secret>"}}` (all but
-`account` optional; `"relay": {"urls": []}` ends the relay) → `{account, key,
-quota, relay}`; `GET /config` the same. (What an account may use before
-paying is not set here: it is `credit_limit` in the host's listing.) No door answers the relay's
-secret.
+and app; 1 GiB if never set>, "relay": ["stun:…", "turn:…", "turns:…"]}`
+(all but `account` optional; `"relay": []` ends the relay) → `{account, key,
+quota, relay, locked}`; `GET /config` the same. `key` is the public key, as
+last unlocked. (What an account may use before paying is not set here: it is
+`credit_limit` in the host's listing.) The relay's secret is given with the
+host's key at `/unlock`; no door answers either.
 
 `/grace` (the same door-keeper): what single accounts may run up, where
 that is not the host's `credit_limit`. `GET` → `{default, accounts: [{account,
@@ -514,11 +555,11 @@ copy kept from an earlier request.
 | `hosts` | `ClaimedTable` (10) | (the configured host account, the account) | all this host has drawn from the account: what it still owes |
 | `tokens` | address rows (3) | `tokens::address_key(token, {hosts, account, 16, host})` | the account's deposit with this host: `tokens::AddressRow.amount` |
 
-It calls one service: `x-admin.checkAuth`, for `/config`. It sends no
+It calls one service: `x-admin.checkAuth`, for the operator's doors. It sends no
 transaction and writes nothing to the chain.
 
 **Node-local rows (subjective database, this service's own):** its config
-(host account, quota, the node's secret key), unspent nonces, open sessions
+(host account, quota, the host's PUBLIC key, the relay's addresses; no secret), unspent nonces, open sessions
 (token hash, account, app, expiry), which blocks each account and app pins,
 each stored block's size and pin count, each account and app's usage, its
 last root with both signatures, each closed month, what each account's
@@ -639,8 +680,10 @@ outside the root, so a page reaches it only through Home).
    `psibase install --local -a http://<host>/ --proxy unix:<node dir>/socket --package-source <packages> -y XFiles`
 2. On the chain, the host's account registers in one transaction of four
    actions of `hosts`: `register`, `setListing`, `addDomain`, `setKey`.
-3. On each node, `POST /config` (through the socket) names the account, the
-   domain and the host key's secret. `GET /whoami` then answers.
+3. On each node, `POST /config` (through the socket) names the account, and
+   `POST /unlock` gives the host's key to the node's memory (again after
+   every start). `GET /whoami` then answers, and the key it names is the one
+   to publish with `setKey`.
 4. The walk without a browser:
    `packages/user/Ipfs/ui/src/stores/walk.live.test.ts`, run with
    `XFILES_WALK=1`, `WALK_KEYS` (the built example `walk_keys` of the wire
