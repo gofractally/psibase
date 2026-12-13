@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { MAX_SHOWN_PATH, atListing, carriedWords, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, shownPath, signInFirst } from "./arrive";
+import { MAX_SHOWN_PATH, askedOnce, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, shownPath, signInFirst } from "./arrive";
 
 describe("only an app the person has installed is framed", () => {
     it("frames an app that is in the account's list", () => {
@@ -167,5 +167,56 @@ describe("the dock's line over the store's page", () => {
 describe("signed out, at an app's address", () => {
     it("says where the person was going, as text", () => {
         expect(signInFirst({ app: "forum", path: "/c/x?y" })).toBe("You were going to @forum, at /c/x?y. Sign in first.");
+    });
+    it("says nothing of the kind for the dock's own two: nobody is told to sign in first for the store", () => {
+        expect(signInFirst({ app: "appstore", path: "/app/forum" })).toBe("");
+        expect(signInFirst({ app: "supervisor", path: "/" })).toBe("");
+    });
+});
+
+describe("how the person came to the store's page, said as it was", () => {
+    const at = { app: "vserver", path: "/#get", name: "Resources" };
+    it("a row of the dock's own that the person pressed: nobody sent them", () => {
+        const words = carriedWords({ ...at, how: "pressed" });
+        expect(words.said).toBe('@vserver ("Resources") is not one of your apps.');
+        expect(words.said).not.toContain("sent");
+        expect(words.then).toBe("Nothing of it has been loaded. If you add it here, it opens at");
+    });
+    it("an app that left the list while it was in front", () => {
+        const words = carriedWords({ ...at, how: "removed" });
+        expect(words.said).toBe('@vserver ("Resources") is no longer one of your apps.');
+        expect(words.then).toBe("Nothing of it is loaded any more. If you add it again here, it opens at");
+    });
+    it("another app's asking is said as that, however else it is marked", () => {
+        expect(carriedWords({ ...at, how: "pressed", asker: { app: "forum", name: "" } }).said).toBe('@forum wants to open @vserver ("Resources"), which is not one of your apps.');
+    });
+    it("the store's page takes no press at first unless the person's own press on the dock brought it up", () => {
+        expect(holdsPresses({})).toBe(true);
+        expect(holdsPresses({ how: "removed" })).toBe(true);
+        expect(holdsPresses({ how: "pressed" })).toBe(false);
+    });
+});
+
+describe("a second request for an app while the store is being asked about it", () => {
+    it("asks once, and the newest request is what the answer is acted on for", () => {
+        const asked = askedOnce<{ path: string }>();
+        expect(asked.waits("evil")).toBe(false);
+        expect(asked.want("evil", { path: "/one" })).toBe(true);
+        expect(asked.waits("evil")).toBe(true);
+        // (The second press, before the answer: not asked again, and not taken for "the store does not list it".)
+        expect(asked.want("evil", { path: "/two" })).toBe(false);
+        expect(asked.take("evil")).toEqual({ path: "/two" });
+        // (Acted on once.)
+        expect(asked.take("evil")).toBeUndefined();
+        expect(asked.waits("evil")).toBe(false);
+    });
+    it("keeps each app's apart, and nothing across a change of account", () => {
+        const asked = askedOnce<number>();
+        asked.want("a", 1);
+        asked.want("b", 2);
+        expect(asked.take("b")).toBe(2);
+        asked.clear();
+        expect(asked.waits("a")).toBe(false);
+        expect(asked.take("a")).toBeUndefined();
     });
 });

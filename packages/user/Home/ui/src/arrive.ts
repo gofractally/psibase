@@ -62,6 +62,12 @@ export type Carried = {
     path: string;
     /** The app whose page asked for it; undefined: the tab's address, or a row of the dock's own. */
     asker?: string;
+    /**
+     * How it came about where no page asked and it was not an address: "pressed": THE PERSON PRESSED A ROW OF THE
+     * DOCK'S OWN for it (Resources, the wallet, Profile, Invite on a network that does not pre-add them): nobody sent
+     * them anywhere. "removed": the app was in front when it left the account's list (main.ts `dropGone`).
+     */
+    how?: "pressed" | "removed";
     /** The place asked for was too long to be shown whole and was NOT kept (`keptPlace`): how long it was, as text. `path` is then the app's first page. */
     cut?: number;
 };
@@ -161,16 +167,64 @@ export const namedApp = (app: string, name: string): string => {
  * The dock's line over the store's page. `name`: the listing's name ("": not known); `asker`: the app whose page
  * asked, by its account and its listing's name. Every word is set as text.
  */
-export const carriedWords = (at: { app: string; path: string; name: string; asker?: { app: string; name: string }; cut?: number }): { said: string; then: string; where: string; after: string; no: string } => {
+export const carriedWords = (at: { app: string; path: string; name: string; asker?: { app: string; name: string }; how?: Carried["how"]; cut?: number }): { said: string; then: string; where: string; after: string; no: string } => {
     const name = namedApp(at.app, at.name);
+    // WHO BROUGHT THE PERSON HERE, said as it was: another app's page; their own press on a row of the dock's (nobody
+    // "sent" them); the app leaving their list while it was in front; else an address (a link, a redirect, Back).
+    const said = at.asker
+        ? `${namedApp(at.asker.app, at.asker.name)} wants to open ${name}, which is not one of your apps.`
+        : at.how === "pressed"
+          ? `${name} is not one of your apps.`
+          : at.how === "removed"
+            ? `${name} is no longer one of your apps.`
+            : `You were sent to ${name}, which is not one of your apps.`;
     return {
-        said: at.asker ? `${namedApp(at.asker.app, at.asker.name)} wants to open ${name}, which is not one of your apps.` : `You were sent to ${name}, which is not one of your apps.`,
-        then: "Nothing of it has been loaded. If you add it here, it opens at",
+        said,
+        then: at.how === "removed" ? "Nothing of it is loaded any more. If you add it again here, it opens at" : "Nothing of it has been loaded. If you add it here, it opens at",
         where: plainPath(at.path),
         after: at.cut ? ` (its first page: the address asked for was too long to show, ${at.cut} characters, and was not kept).` : ".",
         no: "Not now",
     };
 };
 
-/** Signed out, at an app's address: what the dock says of where the person was going, under "Sign in". */
-export const signInFirst = (at: { app: string; path: string }): string => `You were going to @${at.app}, at ${shownPath(at.path)}. Sign in first.`;
+/**
+ * Signed out, at an app's address: what the dock says of where the person was going, under "Sign in". NOTHING FOR
+ * THE DOCK'S OWN TWO (the store, "Account & keys"): they are not apps a link sends a person to be entered into, and
+ * "You were going to @appstore ... Sign in first" told a visitor that the store needs an account, which is not the
+ * ruling (a visitor may browse the store). The welcome and its "Sign in" stand as they are.
+ */
+export const signInFirst = (at: { app: string; path: string }): string => (isOwn(at.app) ? "" : `You were going to @${at.app}, at ${shownPath(at.path)}. Sign in first.`);
+
+/**
+ * WHETHER THE STORE'S PAGE TAKES NO PRESS FOR A MOMENT as it comes up with the dock's line (main.ts `CARRIED_HOLD`):
+ * when something other than the person's own press on the dock brought it up (an address, another app's page, the
+ * app leaving the list), whoever did chose the moment, and a press already on its way must not land on the store's
+ * "Add". As for an approval page (`ASK_HOLD_MS`).
+ */
+export const holdsPresses = (carried: Pick<Carried, "how">): boolean => carried.how !== "pressed";
+
+/**
+ * ONE QUESTION PER APP, AND THE NEWEST REQUEST WAITS FOR ITS ANSWER (main.ts `show`: whether the store lists an app
+ * the dock has not heard of is asked of the store once). A second request for the same app WHILE THE ANSWER IS ON
+ * ITS WAY (a double press on a link is enough) used to fall through to "not one of the apps here", or to a tab of
+ * its own, as if the store had said no. It now takes the first one's place and is what is acted on when the answer
+ * comes. `want`: true where the question has to be asked now (nothing was waiting).
+ */
+export const askedOnce = <W>() => {
+    const waiting = new Map<string, W>();
+    return {
+        waits: (app: string): boolean => waiting.has(app),
+        want: (app: string, what: W): boolean => {
+            const first = !waiting.has(app);
+            waiting.set(app, what);
+            return first;
+        },
+        /** The answer came: what is to be done now, once. */
+        take: (app: string): W | undefined => {
+            const what = waiting.get(app);
+            waiting.delete(app);
+            return what;
+        },
+        clear: (): void => waiting.clear(),
+    };
+};
