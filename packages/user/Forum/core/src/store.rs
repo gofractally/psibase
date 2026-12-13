@@ -20,7 +20,9 @@ pub trait Store: Read {
 }
 
 pub fn get<V: PsszPack<Pssz> + PsszUnpack<Pssz>>(store: &impl Read, key: &[u8]) -> Option<V> {
-    store.get(key).map(|bytes| psio::from_pssz::<V>(&bytes).expect("a stored row"))
+    store
+        .get(key)
+        .map(|bytes| psio::from_pssz::<V>(&bytes).expect("a stored row"))
 }
 
 pub fn put<V: PsszPack<Pssz>>(store: &mut impl Store, key: &[u8], value: &V) {
@@ -59,8 +61,14 @@ pub fn page(store: &impl Read, prefix: &[u8], slice: &Slice) -> Rows {
     let mut rows = Vec::new();
     let mut more = false;
     let inside = |key: &[u8]| {
-        slice.after.as_ref().is_none_or(|after| key > after.as_slice())
-            && slice.before.as_ref().is_none_or(|before| key < before.as_slice())
+        slice
+            .after
+            .as_ref()
+            .is_none_or(|after| key > after.as_slice())
+            && slice
+                .before
+                .as_ref()
+                .is_none_or(|before| key < before.as_slice())
     };
     if slice.from_end {
         let mut at = match &slice.before {
@@ -116,7 +124,9 @@ fn prev_in(store: &impl Read, before: &[u8], prefix: &[u8]) -> Option<(Vec<u8>, 
         return store.prev(before, prefix.len());
     }
     // `before` is the end of the prefix: the row before it, if it is of the prefix.
-    store.prev(before, 0).filter(|(key, _)| key.starts_with(prefix))
+    store
+        .prev(before, 0)
+        .filter(|(key, _)| key.starts_with(prefix))
 }
 
 /// A database in memory.
@@ -129,11 +139,13 @@ impl Read for Mem {
     }
     fn next(&self, from: &[u8], prefix: usize) -> Option<(Vec<u8>, Vec<u8>)> {
         let (key, value) = self.0.range(from.to_vec()..).next()?;
-        key.starts_with(&from[..prefix]).then(|| (key.clone(), value.clone()))
+        key.starts_with(&from[..prefix])
+            .then(|| (key.clone(), value.clone()))
     }
     fn prev(&self, before: &[u8], prefix: usize) -> Option<(Vec<u8>, Vec<u8>)> {
         let (key, value) = self.0.range(..before.to_vec()).next_back()?;
-        key.starts_with(&before[..prefix]).then(|| (key.clone(), value.clone()))
+        key.starts_with(&before[..prefix])
+            .then(|| (key.clone(), value.clone()))
     }
 }
 

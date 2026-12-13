@@ -147,7 +147,9 @@ mod service {
                 first_window: s.first,
                 keep: s.keep,
                 precision: Tokens::call().getToken(s.token).map_or(0, |t| t.precision),
-                token_name: Tokens::call().getName(s.token).map_or(String::new(), |n| n.name),
+                token_name: Tokens::call()
+                    .getName(s.token)
+                    .map_or(String::new(), |n| n.name),
             })
         }
 
@@ -163,7 +165,11 @@ mod service {
             let block_num = mining_core::block_num(&block_id);
             let window = rules.window_of(block_num);
             let (previous, newest) = chain::targets(&rows, &s, &rules, now.block);
-            let target = if window == rules.window_of(now.block) { newest.target } else { previous?.target };
+            let target = if window == rules.window_of(now.block) {
+                newest.target
+            } else {
+                previous?.target
+            };
             Some(Work {
                 chain_id: hex(&now.chain_id),
                 chain_number: s.chainNumber,
@@ -190,13 +196,21 @@ mod service {
         }
 
         /// The windows that have a row, newest first.
-        async fn windows(&self, first: Option<i32>, after: Option<String>) -> Connection<String, Window> {
+        async fn windows(
+            &self,
+            first: Option<i32>,
+            after: Option<String>,
+        ) -> Connection<String, Window> {
             let rows = Rows::of(MINING);
-            let Some(s) = state(&rows) else { return Connection::new(false, false) };
+            let Some(s) = state(&rows) else {
+                return Connection::new(false, false);
+            };
             let rules = chain::rules(&s);
             let block = chain::now().block;
             let most = first.unwrap_or(20).clamp(1, 100) as usize;
-            let below = after.and_then(|a| a.parse::<u32>().ok()).unwrap_or(u32::MAX);
+            let below = after
+                .and_then(|a| a.parse::<u32>().ok())
+                .unwrap_or(u32::MAX);
             let index = rows.windows.get_index_pk();
             let mut found = index.range(..below).rev();
             let mut connection = Connection::new(false, false);
@@ -204,7 +218,15 @@ mod service {
                 let closed = rules.closed(row.window, block);
                 connection.edges.push(Edge::new(
                     row.window.to_string(),
-                    Window { window: row.window, target: hex(&row.target), token: row.token, pot: row.pot.to_string(), proofs: row.count, paid: row.paid, closed },
+                    Window {
+                        window: row.window,
+                        target: hex(&row.target),
+                        token: row.token,
+                        pot: row.pot.to_string(),
+                        proofs: row.count,
+                        paid: row.paid,
+                        closed,
+                    },
                 ));
             }
             connection.has_next_page = found.next().is_some();
@@ -212,21 +234,37 @@ mod service {
         }
 
         /// The proofs that wait to be paid, by header hash.
-        async fn waiting(&self, first: Option<i32>, after: Option<String>) -> Connection<String, Waiting> {
+        async fn waiting(
+            &self,
+            first: Option<i32>,
+            after: Option<String>,
+        ) -> Connection<String, Waiting> {
             let rows = Rows::of(MINING);
-            let Some(s) = state(&rows) else { return Connection::new(false, false) };
+            let Some(s) = state(&rows) else {
+                return Connection::new(false, false);
+            };
             let rules = chain::rules(&s);
             let block = chain::now().block;
             let most = first.unwrap_or(20).clamp(1, 100) as usize;
             let index = rows.proofs.get_index_pk();
             let mut found = match after.as_deref().and_then(unhex32) {
-                Some(after) => index.range((std::ops::Bound::Excluded(after), std::ops::Bound::Unbounded)),
+                Some(after) => {
+                    index.range((std::ops::Bound::Excluded(after), std::ops::Bound::Unbounded))
+                }
                 None => index.range(..),
             };
             let mut connection = Connection::new(false, false);
             for row in found.by_ref().take(most) {
                 let payable = rules.closed(row.window, block);
-                connection.edges.push(Edge::new(hex(&row.header), Waiting { header: hex(&row.header), window: row.window, account: row.account, payable }));
+                connection.edges.push(Edge::new(
+                    hex(&row.header),
+                    Waiting {
+                        header: hex(&row.header),
+                        window: row.window,
+                        account: row.account,
+                        payable,
+                    },
+                ));
             }
             connection.has_next_page = found.next().is_some();
             connection
@@ -238,13 +276,20 @@ mod service {
                 return Err("at most 32 proofs are asked about at once".into());
             }
             let rows = Rows::of(MINING);
-            let Some(s) = state(&rows) else { return Ok(Vec::new()) };
+            let Some(s) = state(&rows) else {
+                return Ok(Vec::new());
+            };
             let rules = chain::rules(&s);
             let block = chain::now().block;
             let mut out = Vec::new();
             for text in headers {
-                let header = unhex32(&text.to_ascii_lowercase()).ok_or("a header's hash is 64 hex digits")?;
-                let found = rows.proofs.get_index_pk().get(&header).and_then(|p| rows.windows.get_index_pk().get(&p.window).map(|w| (p, w)));
+                let header = unhex32(&text.to_ascii_lowercase())
+                    .ok_or("a header's hash is 64 hex digits")?;
+                let found = rows
+                    .proofs
+                    .get_index_pk()
+                    .get(&header)
+                    .and_then(|p| rows.windows.get_index_pk().get(&p.window).map(|w| (p, w)));
                 out.push(match found {
                     Some((p, w)) => Asked {
                         header: hex(&header),
@@ -255,7 +300,15 @@ mod service {
                         share: (w.pot / u64::from(w.count.max(1))).to_string(),
                         token: w.token,
                     },
-                    None => Asked { header: hex(&header), waiting: false, window: 0, account: None, payable: false, share: "0".into(), token: 0 },
+                    None => Asked {
+                        header: hex(&header),
+                        waiting: false,
+                        window: 0,
+                        account: None,
+                        payable: false,
+                        share: "0".into(),
+                        token: 0,
+                    },
                 });
             }
             Ok(out)
@@ -274,8 +327,17 @@ mod service {
             let rows = Rows::of(MINING);
             let s = state(&rows)?;
             let rate = chain::hash_rate(&rows, &s, chain::now().block, window)?;
-            let approx = rate.hashesPerBlock.iter().fold(0f64, |acc, b| acc * 256.0 + f64::from(*b));
-            Some(Rate { hashes_per_block: hex(&rate.hashesPerBlock), approx, target: hex(&rate.target), proofs: rate.proofs, closed: rate.closed })
+            let approx = rate
+                .hashesPerBlock
+                .iter()
+                .fold(0f64, |acc, b| acc * 256.0 + f64::from(*b));
+            Some(Rate {
+                hashes_per_block: hex(&rate.hashesPerBlock),
+                approx,
+                target: hex(&rate.target),
+                proofs: rate.proofs,
+                closed: rate.closed,
+            })
         }
     }
 
@@ -287,7 +349,13 @@ mod service {
             let rate = chain::hash_rate(&rows, &s, chain::now().block, window)?;
             let (height, target) = chain::bitcoin_target()?;
             Some(Share {
-                parts_per_billion: mining_core::hash_share(&rate.target, rate.proofs, s.windowBlocks, &target).to_string(),
+                parts_per_billion: mining_core::hash_share(
+                    &rate.target,
+                    rate.proofs,
+                    s.windowBlocks,
+                    &target,
+                )
+                .to_string(),
                 bitcoin_height: height,
                 bitcoin_target: hex(&target),
                 proofs: rate.proofs,

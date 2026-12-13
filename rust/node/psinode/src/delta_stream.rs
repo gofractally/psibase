@@ -95,9 +95,16 @@ pub struct DeltaFrame<'a> {
     pub delta: &'a [u8],
 }
 
-pub fn delta_frame(block_num: u32, next_header: &BlockHeader, delta: &[u8]) -> Result<Vec<u8>, String> {
+pub fn delta_frame(
+    block_num: u32,
+    next_header: &BlockHeader,
+    delta: &[u8],
+) -> Result<Vec<u8>, String> {
     let Some(reference) = next_header.previousDelta else {
-        return Err(format!("the header of block {} names no state delta", next_header.blockNum));
+        return Err(format!(
+            "the header of block {} names no state delta",
+            next_header.blockNum
+        ));
     };
     // (the bytes the next block's id is the hash of: header-v2.md, L1)
     let header = psibase::header_without_auth_code(&psio::to_pssz(next_header))
@@ -158,7 +165,8 @@ pub struct Request {
 impl Request {
     pub fn from_text(text: &str) -> Result<Request, String> {
         use psio::json::{IJson, JsonValue};
-        let json = psio::json::decode::<IJson, JsonValue>(text).map_err(|_| "not JSON".to_string())?;
+        let json =
+            psio::json::decode::<IJson, JsonValue>(text).map_err(|_| "not JSON".to_string())?;
         let number = |name: &str| -> Result<Option<u32>, String> {
             match json.find(name) {
                 Some(value) => value
@@ -180,7 +188,10 @@ impl Request {
             ),
             None => None,
         };
-        let set = json.find("set").and_then(JsonValue::as_bool).unwrap_or(false);
+        let set = json
+            .find("set")
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(false);
         if set && after != 1 {
             return Err("set: only a joiner with no state is given a set".to_string());
         }
@@ -188,7 +199,12 @@ impl Request {
         if before.is_some() && !set {
             return Err("before: only with set".to_string());
         }
-        Ok(Request { after, id, set, before })
+        Ok(Request {
+            after,
+            id,
+            set,
+            before,
+        })
     }
 
     pub fn to_text(&self) -> String {
@@ -222,10 +238,18 @@ pub fn http_delta_stream(database: SharedDatabaseRef, directory: PathBuf) -> Arc
     fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         mutex.lock().unwrap_or_else(|e| e.into_inner())
     }
-    let (open, configure, deliver, close) = (readers.clone(), readers.clone(), readers.clone(), readers);
+    let (open, configure, deliver, close) =
+        (readers.clone(), readers.clone(), readers.clone(), readers);
     Arc::new(LogStream {
         open: Box::new(move |id, wake| {
-            locked(&open).insert(id, Reader { wake: Arc::from(wake), frames: None, held: None });
+            locked(&open).insert(
+                id,
+                Reader {
+                    wake: Arc::from(wake),
+                    frames: None,
+                    held: None,
+                },
+            );
         }),
         configure: Box::new(move |id, text| {
             let request = Request::from_text(text)?;
@@ -238,7 +262,8 @@ pub fn http_delta_stream(database: SharedDatabaseRef, directory: PathBuf) -> Arc
             }
             let (sender, receiver) = sync_channel(QUEUE);
             reader.frames = Some(receiver);
-            let (database, directory, wake) = (database.clone(), directory.clone(), reader.wake.clone());
+            let (database, directory, wake) =
+                (database.clone(), directory.clone(), reader.wake.clone());
             std::thread::Builder::new()
                 .name("state-delta-stream".to_string())
                 .spawn(move || source(database, directory, request, sender, wake))
@@ -280,11 +305,22 @@ static READ: AtomicU64 = AtomicU64::new(0);
 
 /// What [`STATE_DELTA_STREAMS_TARGET`] answers.
 pub fn streams_status() -> Vec<u8> {
-    format!("{{\"threads\":{},\"read\":{}}}", THREADS.load(Ordering::Relaxed), READ.load(Ordering::Relaxed)).into_bytes()
+    format!(
+        "{{\"threads\":{},\"read\":{}}}",
+        THREADS.load(Ordering::Relaxed),
+        READ.load(Ordering::Relaxed)
+    )
+    .into_bytes()
 }
 
 /// A reader's thread: the messages of the blocks after `after`.
-fn source(database: SharedDatabaseRef, directory: PathBuf, request: Request, frames: SyncSender<Vec<u8>>, wake: Wake) {
+fn source(
+    database: SharedDatabaseRef,
+    directory: PathBuf,
+    request: Request,
+    frames: SyncSender<Vec<u8>>,
+    wake: Wake,
+) {
     struct Counted;
     impl Drop for Counted {
         fn drop(&mut self) {
@@ -300,7 +336,13 @@ fn source(database: SharedDatabaseRef, directory: PathBuf, request: Request, fra
         sent
     };
     match database.attach() {
-        Ok(shared) => serve(&shared, &directory, &request, &put, std::time::Duration::from_secs(30)),
+        Ok(shared) => serve(
+            &shared,
+            &directory,
+            &request,
+            &put,
+            std::time::Duration::from_secs(30),
+        ),
         Err(e) => {
             let mut frame = vec![FRAME_ERROR];
             frame.extend_from_slice(e.to_string().as_bytes());
@@ -321,7 +363,12 @@ pub fn serve(
     put: &dyn Fn(Vec<u8>) -> bool,
     head_wait: std::time::Duration,
 ) {
-    let Request { after, id, set: from_set, before } = *request;
+    let Request {
+        after,
+        id,
+        set: from_set,
+        before,
+    } = *request;
     let fail = |reason: String| {
         let mut frame = vec![FRAME_ERROR];
         frame.extend_from_slice(reason.as_bytes());
@@ -335,7 +382,13 @@ pub fn serve(
     // (`state_delta_prune.rs`): the blocks' deltas from here on, and the
     // set, which `send_set` holds for itself.
     use psinode_native::state_delta_prune::{lease, Lease};
-    let held = lease(directory, Lease { set: None, from_block: number });
+    let held = lease(
+        directory,
+        Lease {
+            set: None,
+            from_block: number,
+        },
+    );
     let mut first = true;
     // The set first, if it is asked for and there is one: its block, then
     // every delta it names, a chunk a message, read from the files. The
@@ -353,7 +406,10 @@ pub fn serve(
                 number = checkpoint;
                 first = false;
                 keep = Some(checkpoint);
-                held.moved_to(Lease { set: None, from_block: checkpoint });
+                held.moved_to(Lease {
+                    set: None,
+                    from_block: checkpoint,
+                });
                 drop(set_held);
             }
             Ok(None) => {}
@@ -378,9 +434,13 @@ pub fn serve(
                 match (header_of(number), id, after >= 2) {
                     (Err(e), ..) => return fail(e.to_string()),
                     (Ok(Some(header)), Some(id), true) if header.previous != id => {
-                        return fail(format!("block {after} of this node's chain is not the block the joiner is at"));
+                        return fail(format!(
+                            "block {after} of this node's chain is not the block the joiner is at"
+                        ));
                     }
-                    (Ok(Some(_)), None, true) => return fail("id: the joiner's block has none".to_string()),
+                    (Ok(Some(_)), None, true) => {
+                        return fail("id: the joiner's block has none".to_string())
+                    }
                     _ => {}
                 }
             }
@@ -392,7 +452,11 @@ pub fn serve(
             // (the id of the block is what the next header builds on)
             let delta = match state_deltas::read_stored(directory, &next.previous) {
                 Ok(Some(delta)) => delta,
-                Ok(None) => return fail(format!("this node does not have the state delta of block {number}")),
+                Ok(None) => {
+                    return fail(format!(
+                        "this node does not have the state delta of block {number}"
+                    ))
+                }
                 Err(e) => return fail(e.to_string()),
             };
             match delta_frame(number, &next, &delta) {
@@ -441,9 +505,11 @@ fn send_set(
     put: &dyn Fn(Vec<u8>) -> bool,
 ) -> Result<Option<(u32, psinode_native::state_delta_prune::LeaseGuard)>, Option<String>> {
     use psinode_native::state_delta_merger::{merged_directory, sets_directory, state_file};
-    use psinode_native::state_delta_set::{file_of, schedule_before, set_directory, set_id, Schedule};
     use psinode_native::state_delta_prune::{lease, Lease};
     use psinode_native::state_delta_set::schedule_file;
+    use psinode_native::state_delta_set::{
+        file_of, schedule_before, set_directory, set_id, Schedule,
+    };
     use std::io::Read;
     let sets = sets_directory(directory);
     let mut tries = 0;
@@ -456,8 +522,14 @@ fn send_set(
                 None => {
                     // Whether this node removed sets (since it started:
                     // the pruner's count), or never had one that old.
-                    let removed = psinode_native::state_delta_prune::shared(directory).lock().map(|shared| shared.held.removed_files).unwrap_or(0);
-                    let oldest = psinode_native::state_delta_prune::kept_schedules(&sets).keys().next().copied();
+                    let removed = psinode_native::state_delta_prune::shared(directory)
+                        .lock()
+                        .map(|shared| shared.held.removed_files)
+                        .unwrap_or(0);
+                    let oldest = psinode_native::state_delta_prune::kept_schedules(&sets)
+                        .keys()
+                        .next()
+                        .copied();
                     return Err(Some(match (removed, oldest) {
                         (0, Some(oldest)) => format!(
                             "this node has no delta set below block {before}: its oldest is the one at block {oldest}, and it has removed none since it started. There is no older set to join from here"
@@ -479,13 +551,21 @@ fn send_set(
         let Some(checkpoint) = schedule.checkpoint else {
             return Ok(None);
         };
-        let held = lease(directory, Lease { set: Some(checkpoint), from_block: checkpoint });
+        let held = lease(
+            directory,
+            Lease {
+                set: Some(checkpoint),
+                from_block: checkpoint,
+            },
+        );
         if schedule_file(&sets, checkpoint).exists() {
             break (schedule, checkpoint, held);
         }
         tries += 1;
         if tries == 8 {
-            return Err(Some(format!("the delta set at block {checkpoint} has been removed")));
+            return Err(Some(format!(
+                "the delta set at block {checkpoint} has been removed"
+            )));
         }
     };
     let block = set_directory(&schedule.entries);
@@ -501,7 +581,12 @@ fn send_set(
     let merged = merged_directory(directory);
     for (index, entry) in schedule.entries.iter().enumerate() {
         let path = file_of(&merged, &entry.made.reference.id);
-        let fault = |e: std::io::Error| Some(format!("the delta of blocks {} to {}: {e}", entry.first, entry.last));
+        let fault = |e: std::io::Error| {
+            Some(format!(
+                "the delta of blocks {} to {}: {e}",
+                entry.first, entry.last
+            ))
+        };
         let mut file = std::fs::File::open(&path).map_err(fault)?;
         let mut left = entry.made.reference.size;
         let mut chunk = 0u32;

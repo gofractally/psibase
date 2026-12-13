@@ -1,5 +1,3 @@
-
-
 pub use crate::services::events::EventDb;
 
 /// Identify database to operate on
@@ -157,7 +155,6 @@ const BEGIN_INDEPENDENT: u32 = 64;
 /// index thread `t` (1 to 3) is `EVENTS_BASE + t`.
 const EVENTS_BASE: u32 = 16;
 const BEGIN_NODE_RECORDS: u32 = 96;
-
 
 impl DbId {
     /// The number of databases a chain revision holds (C++

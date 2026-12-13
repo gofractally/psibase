@@ -103,7 +103,12 @@ impl Node {
         // (its merge made other bytes from the same blocks: a fault of
         // the node, or its files were changed), it stays committed to
         // the first: a producer commits once to a checkpoint.
-        match self.delta_attest.own_sets.iter().find(|(known, _)| *known == through) {
+        match self
+            .delta_attest
+            .own_sets
+            .iter()
+            .find(|(known, _)| *known == through)
+        {
             Some((_, first)) if *first != id => {
                 self.delta_attest.own_sets_changed += 1;
                 log::error!(target: "consensus",
@@ -143,7 +148,10 @@ impl Node {
         if misbehave == "old-key" {
             claim = self.delta_attest.first_claim.get_or_insert(claim).clone();
         }
-        match self.chain.make_delta_commit(self.self_, &claim, through, &id) {
+        match self
+            .chain
+            .make_delta_commit(self.self_, &claim, through, &id)
+        {
             Ok(mut commit) => {
                 if misbehave.starts_with("bad-signature") {
                     if let Some(byte) = commit.proof.last_mut() {
@@ -195,16 +203,25 @@ impl Node {
             self.chain.delta_commit_claim_at_head(self.self_)
         };
         for mut own in own {
-            if self.chain.delta_commit_is_settled(own.commit.producer, own.commit.through).unwrap_or(false) {
+            if self
+                .chain
+                .delta_commit_is_settled(own.commit.producer, own.commit.through)
+                .unwrap_or(false)
+            {
                 continue;
             }
             // Its key changed before the commit was in the chain: what
             // it signed verifies in no block any more. It signs again
             // under the claim it has, and offers that at once.
             if let Some(claim) = claim_now.as_ref().filter(|claim| **claim != own.claim) {
-                match self.chain.make_delta_commit(self.self_, claim, own.commit.through, &own.id) {
+                match self
+                    .chain
+                    .make_delta_commit(self.self_, claim, own.commit.through, &own.id)
+                {
                     Ok(mut commit) => {
-                        if psinode_native::delta_attest::test_misbehaviour().starts_with("bad-signature") {
+                        if psinode_native::delta_attest::test_misbehaviour()
+                            .starts_with("bad-signature")
+                        {
                             if let Some(byte) = commit.proof.last_mut() {
                                 *byte ^= 1;
                             }
@@ -216,7 +233,9 @@ impl Node {
                         if let Err(e) = self.chain.hold_delta_commit(commit.clone()) {
                             log::debug!(target: "consensus", "This node's delta commit for block {} is not held: {e}", commit.through);
                         }
-                        self.multicast_producers(&Message::DeltaCommit(DeltaCommitMessage { commit: commit.clone() }));
+                        self.multicast_producers(&Message::DeltaCommit(DeltaCommitMessage {
+                            commit: commit.clone(),
+                        }));
                         kept.push(OwnCommit {
                             commit,
                             id: own.id,
@@ -225,7 +244,9 @@ impl Node {
                         });
                         continue;
                     }
-                    Err(e) => log::debug!(target: "consensus", "No delta commit for block {} under the key this node has now: {e}", own.commit.through),
+                    Err(e) => {
+                        log::debug!(target: "consensus", "No delta commit for block {} under the key this node has now: {e}", own.commit.through)
+                    }
                 }
             }
             if now.duration_since(own.offered) < OFFER_AGAIN {
@@ -237,7 +258,9 @@ impl Node {
             // verifies now)
             let _ = self.chain.hold_delta_commit(own.commit.clone());
             self.delta_attest.commits_offered_again += 1;
-            self.multicast_producers(&Message::DeltaCommit(DeltaCommitMessage { commit: own.commit.clone() }));
+            self.multicast_producers(&Message::DeltaCommit(DeltaCommitMessage {
+                commit: own.commit.clone(),
+            }));
             own.offered = now;
             kept.push(own);
         }
@@ -267,7 +290,11 @@ impl Node {
         // (once a second: a node that catches up takes hundreds of blocks
         // a second, and its own queue of messages to send is bounded)
         let now = crate::clock::now();
-        if self.delta_attest.flooded_at.is_some_and(|at| now.duration_since(at) < std::time::Duration::from_millis(900)) {
+        if self
+            .delta_attest
+            .flooded_at
+            .is_some_and(|at| now.duration_since(at) < std::time::Duration::from_millis(900))
+        {
             return;
         }
         self.delta_attest.flooded_at = Some(now);
@@ -278,17 +305,33 @@ impl Node {
         let mut messages = Vec::new();
         for through in head.saturating_sub(40)..=head + 8 {
             for producer in &producers {
-                let commit = DeltaCommit { producer: *producer, through, commit: junk(through), proof: vec![1, 2, 3] };
+                let commit = DeltaCommit {
+                    producer: *producer,
+                    through,
+                    commit: junk(through),
+                    proof: vec![1, 2, 3],
+                };
                 messages.push(Message::DeltaCommit(DeltaCommitMessage { commit }));
             }
-            messages.push(Message::DeltaReveal(DeltaRevealMessage { through, id: junk(through) }));
+            messages.push(Message::DeltaReveal(DeltaRevealMessage {
+                through,
+                id: junk(through),
+            }));
         }
         for n in 0..64u32 {
             let turn = (self.delta_attest.flooded % 100_000) as u32;
             let made_up = psibase::AccountNumber::from(0x1000_0000u64 + (turn + n) as u64);
-            let commit = DeltaCommit { producer: made_up, through: head.saturating_sub(n), commit: junk(n), proof: vec![1, 2, 3] };
+            let commit = DeltaCommit {
+                producer: made_up,
+                through: head.saturating_sub(n),
+                commit: junk(n),
+                proof: vec![1, 2, 3],
+            };
             messages.push(Message::DeltaCommit(DeltaCommitMessage { commit }));
-            messages.push(Message::DeltaReveal(DeltaRevealMessage { through: head + 1000 + turn + n, id: junk(n) }));
+            messages.push(Message::DeltaReveal(DeltaRevealMessage {
+                through: head + 1000 + turn + n,
+                id: junk(n),
+            }));
         }
         for peer in &peers {
             for message in &messages {
@@ -314,14 +357,26 @@ impl Node {
         // The merge thread removes what an attested set has replaced
         // once this node says the revealing block is irreversible.
         {
-            let deltas = psinode_native::state_deltas::directory_of(&self.chain.system_context().shared_database.directory());
-            psinode_native::state_delta_prune::note_irreversible(&deltas, self.chain.commit_index());
+            let deltas = psinode_native::state_deltas::directory_of(
+                &self.chain.system_context().shared_database.directory(),
+            );
+            psinode_native::state_delta_prune::note_irreversible(
+                &deltas,
+                self.chain.commit_index(),
+            );
         }
         // The merge thread's slot: read, never waited for.
-        let finished = self.chain.system_context().delta_set_slot.borrow().as_ref().and_then(|slot| {
-            let slot = slot.lock().unwrap_or_else(|e| e.into_inner());
-            slot.as_ref().map(|finished| (finished.set.checkpoint, finished.set.id))
-        });
+        let finished = self
+            .chain
+            .system_context()
+            .delta_set_slot
+            .borrow()
+            .as_ref()
+            .and_then(|slot| {
+                let slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+                slot.as_ref()
+                    .map(|finished| (finished.set.checkpoint, finished.set.id))
+            });
         if finished.is_some() && finished != self.delta_attest.slot_seen {
             self.delta_attest.slot_seen = finished;
             let (through, id) = finished.expect("checked");
@@ -338,8 +393,10 @@ impl Node {
         }
         {
             use std::sync::atomic::Ordering::Relaxed;
-            psinode_native::delta_attest::HELD_COMMITS.store(self.chain.delta_commits_held.len(), Relaxed);
-            psinode_native::delta_attest::KNOWN_SETS.store(self.chain.delta_sets_known.len(), Relaxed);
+            psinode_native::delta_attest::HELD_COMMITS
+                .store(self.chain.delta_commits_held.len(), Relaxed);
+            psinode_native::delta_attest::KNOWN_SETS
+                .store(self.chain.delta_sets_known.len(), Relaxed);
         }
         for (block, set) in std::mem::take(&mut self.chain.delta_sets_attested) {
             log::info!(
@@ -348,7 +405,11 @@ impl Node {
                 set.through,
                 psio::hex::to_hex(&set.id)
             );
-            if self.delta_attest.attested.is_none_or(|(_, last)| last.through < set.through) {
+            if self
+                .delta_attest
+                .attested
+                .is_none_or(|(_, last)| last.through < set.through)
+            {
                 self.delta_attest.attested = Some((block, set));
             }
         }
@@ -359,8 +420,12 @@ impl Node {
             Ok((revealed, _)) => revealed.map_or(0, |set| set.through),
             Err(_) => return,
         };
-        self.delta_attest.told.retain(|(set, _)| set.through > revealed);
-        self.delta_attest.committed.retain(|through| *through > revealed);
+        self.delta_attest
+            .told
+            .retain(|(set, _)| set.through > revealed);
+        self.delta_attest
+            .committed
+            .retain(|through| *through > revealed);
         // (told again every OFFER_AGAIN until a block reveals it: the one
         // told may not have had the commits that vouch for the id yet)
         let now = crate::clock::now();
@@ -370,7 +435,11 @@ impl Node {
             .iter()
             .filter(|set| {
                 set.through > revealed
-                    && !self.delta_attest.told.iter().any(|(told, at)| told == *set && now.duration_since(*at) < OFFER_AGAIN)
+                    && !self
+                        .delta_attest
+                        .told
+                        .iter()
+                        .any(|(told, at)| told == *set && now.duration_since(*at) < OFFER_AGAIN)
             })
             .copied()
             .collect();

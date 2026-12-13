@@ -11,7 +11,6 @@ pub const PRODUCER_ACCOUNT_STRONG: AccountNumber = account!("producers+3");
 mod service {
     use crate::{services::transact::ServiceMethod, AccountNumber, Claim, ConsensusData, Producer};
 
-
     #[derive(
         Debug,
         Clone,

@@ -118,7 +118,10 @@ impl Api for ProfilesPlugin {
             contentType: content_type,
         });
 
-        add_action_to_transaction(<profiles::action_structs::uploadAvatar as psio::interface::Method>::NAME, &packed)
+        add_action_to_transaction(
+            <profiles::action_structs::uploadAvatar as psio::interface::Method>::NAME,
+            &packed,
+        )
     }
 
     fn remove_avatar() -> Result<(), Error> {

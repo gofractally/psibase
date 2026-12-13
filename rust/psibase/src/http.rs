@@ -1,6 +1,6 @@
 #![allow(non_snake_case)]
 
-use crate::{AccountNumber};
+use crate::AccountNumber;
 use anyhow::anyhow;
 use percent_encoding::percent_decode;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};

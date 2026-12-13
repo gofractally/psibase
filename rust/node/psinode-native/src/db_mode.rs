@@ -160,7 +160,10 @@ pub fn check_db_access(
                 db_mode.is_subjective || db_mode.is_sync,
                 "database access disabled during proof verification",
             )?;
-            check(!is_write, "an events database is written by its index thread only")
+            check(
+                !is_write,
+                "an events database is written by its index thread only",
+            )
         }
         // Objective databases
         Some(DbId::Native | DbId::Service) => {
@@ -192,7 +195,11 @@ pub fn check_db_access(
         // records (`LIGHT-RECORDS.md`). Read where the block log is read,
         // outside blocks; never written by a service.
         Some(
-            DbId::BlockProof | DbId::BlockConfirm | DbId::ProducerChange | DbId::FirstBlock | DbId::DeltaReveal,
+            DbId::BlockProof
+            | DbId::BlockConfirm
+            | DbId::ProducerChange
+            | DbId::FirstBlock
+            | DbId::DeltaReveal,
         ) => {
             check(!is_write, NODE_WRITES_ONLY)?;
             check(
@@ -233,7 +240,11 @@ pub fn check_db_access(
 /// that one call itself (`native_functions.rs`, `standard_open`) and
 /// needs the rule here. The vectors in
 /// `tests/data/standard-open-vectors.txt` hold both to the same answers.
-pub fn standard_open_allowed(caller: AccountNumber, prefix: &[u8], mode: u32) -> Result<(), String> {
+pub fn standard_open_allowed(
+    caller: AccountNumber,
+    prefix: &[u8],
+    mode: u32,
+) -> Result<(), String> {
     let mut expected = psio::to_key(&caller);
     match mode {
         2 | 3 => {
@@ -244,7 +255,9 @@ pub fn standard_open_allowed(caller: AccountNumber, prefix: &[u8], mode: u32) ->
         1 => {
             expected.pop();
             if !prefix.starts_with(&expected) {
-                return Err(format!("{caller} cannot read from another service's prefix"));
+                return Err(format!(
+                    "{caller} cannot read from another service's prefix"
+                ));
             }
         }
         _ => return Err("invalid mode".to_string()),
@@ -379,7 +392,11 @@ mod tests {
                 panic!("{line}");
             };
             let caller = AccountNumber::new(caller.parse().unwrap());
-            let prefix = if prefix == "-" { Vec::new() } else { psio::hex::from_hex(prefix).unwrap() };
+            let prefix = if prefix == "-" {
+                Vec::new()
+            } else {
+                psio::hex::from_hex(prefix).unwrap()
+            };
             let got = standard_open_allowed(caller, &prefix, mode.parse().unwrap()).is_ok();
             assert_eq!(got, allowed == "allowed", "{line}");
             count += 1;

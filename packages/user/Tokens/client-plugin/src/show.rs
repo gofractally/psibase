@@ -25,7 +25,10 @@ pub struct Said {
 
 impl Said {
     pub fn plain(text: impl Into<String>) -> Said {
-        Said { text: text.into(), ..Said::default() }
+        Said {
+            text: text.into(),
+            ..Said::default()
+        }
     }
     pub fn of_a_send(self) -> Said {
         Said { send: true, ..self }
@@ -49,7 +52,11 @@ impl Names {
         format!("@{account}")
     }
     pub fn said(self, text: impl Into<String>) -> Said {
-        Said { text: text.into(), names: self.0.into_inner(), send: false }
+        Said {
+            text: text.into(),
+            names: self.0.into_inner(),
+            send: false,
+        }
     }
     pub fn list(self) -> Vec<String> {
         self.0.into_inner()
@@ -92,7 +99,8 @@ pub fn issuer_token_name(typed: &str) -> Option<String> {
     tokens_core::name::TokenName::parse("", &name).map(|_| name)
 }
 
-pub const NOT_A_TOKEN_NAME: &str = "A token's name is 1 to 6 letters and digits, starting with a letter.";
+pub const NOT_A_TOKEN_NAME: &str =
+    "A token's name is 1 to 6 letters and digits, starting with a letter.";
 
 /// What a person may type for a token: its symbol (3 to 7 letters), its
 /// number ("3", "#3"), or its issuer's name of it ("alice.GOLD",
@@ -102,7 +110,10 @@ pub fn is_token_name(text: &str) -> bool {
         return crate::logic::token_name(text).is_ok();
     }
     let digits = text.strip_prefix('#').unwrap_or(text);
-    let number = !digits.is_empty() && digits.len() <= 10 && digits.bytes().all(|b| b.is_ascii_digit()) && !digits.starts_with('0');
+    let number = !digits.is_empty()
+        && digits.len() <= 10
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && !digits.starts_with('0');
     let symbol = (3..=7).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphabetic());
     number || symbol
 }
@@ -113,7 +124,9 @@ pub fn is_account(text: &str) -> bool {
     !bytes.is_empty()
         && bytes.len() <= 18
         && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
-        && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }
 
 /// A receiver on ANOTHER network, as a person writes one
@@ -128,7 +141,8 @@ pub fn elsewhere(text: &str) -> Option<(String, String)> {
         !l.is_empty()
             && !l.starts_with('-')
             && !l.ends_with('-')
-            && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && l.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
     };
     let ok = is_account(name)
         && host.split('.').all(label)
@@ -141,7 +155,9 @@ pub fn elsewhere(text: &str) -> Option<(String, String)> {
 /// What the wallet says of a receiver on another network, until its
 /// send hands over to the bridge's own form there.
 pub fn on_another_network(name: &str, network: &str) -> String {
-    format!("{name} is on another network, {network}. Send it with the Bridge app (Enter opens it).")
+    format!(
+        "{name} is on another network, {network}. Send it with the Bridge app (Enter opens it)."
+    )
 }
 
 /// A decimal with its whole part in groups of three: "1,234,567.8900".
@@ -172,7 +188,11 @@ pub fn from_units(units: u64, precision: u8) -> String {
     if precision == 0 {
         return digits;
     }
-    format!("{}.{}", &digits[..digits.len() - precision], &digits[digits.len() - precision..])
+    format!(
+        "{}.{}",
+        &digits[..digits.len() - precision],
+        &digits[digits.len() - precision..]
+    )
 }
 
 /// What was typed without the commas that group the whole part in threes
@@ -231,7 +251,8 @@ fn parts(text: &str) -> Option<(&str, &str)> {
         None => (text, ""),
     };
     let digits = |t: &str| t.bytes().all(|b| b.is_ascii_digit());
-    (digits(whole) && digits(frac) && !(whole.is_empty() && frac.is_empty())).then_some((whole, frac))
+    (digits(whole) && digits(frac) && !(whole.is_empty() && frac.is_empty()))
+        .then_some((whole, frac))
 }
 
 /// What a person typed, as a count of the token's smallest unit; `None`
@@ -261,7 +282,11 @@ pub fn plain_amount(input: &str) -> Option<String> {
         return None;
     }
     let whole = if whole.is_empty() { "0" } else { whole };
-    Some(if frac.is_empty() { whole.to_string() } else { format!("{whole}.{frac}") })
+    Some(if frac.is_empty() {
+        whole.to_string()
+    } else {
+        format!("{whole}.{frac}")
+    })
 }
 
 /// What a person typed, as the token writes it; `None` if not an amount.
@@ -273,7 +298,9 @@ pub fn normalize(input: &str, precision: u8) -> Option<String> {
 /// amount that is none counts nothing; a sum past what a token can hold
 /// stays at the most it can).
 pub fn sum<'a>(amounts: impl IntoIterator<Item = &'a str>, precision: u8) -> String {
-    let total = amounts.into_iter().fold(0u64, |total, a| total.saturating_add(to_units(a, precision).unwrap_or(0)));
+    let total = amounts.into_iter().fold(0u64, |total, a| {
+        total.saturating_add(to_units(a, precision).unwrap_or(0))
+    });
     from_units(total, precision)
 }
 
@@ -298,12 +325,23 @@ pub fn largest_amount(precision: u8) -> String {
 /// An amount as typed, read (`amount_typed`).
 pub fn typed(text: &str, precision: Option<u8>) -> api::Typed {
     let read = match precision {
-        Some(places) => to_units(text, places).map(|units| (from_units(units, places), units.to_string())),
+        Some(places) => {
+            to_units(text, places).map(|units| (from_units(units, places), units.to_string()))
+        }
         None => plain_amount(text).map(|amount| (amount, String::new())),
     };
     match read {
-        Some((amount, units)) => api::Typed { text: grouped(&amount), zero: is_zero(&amount), amount, units, problem: String::new() },
-        None => api::Typed { problem: not_an_amount(text, precision), ..api::Typed::default() },
+        Some((amount, units)) => api::Typed {
+            text: grouped(&amount),
+            zero: is_zero(&amount),
+            amount,
+            units,
+            problem: String::new(),
+        },
+        None => api::Typed {
+            problem: not_an_amount(text, precision),
+            ..api::Typed::default()
+        },
     }
 }
 
@@ -320,7 +358,12 @@ pub fn amount_units(text: &str, precision: u8) -> Result<u64, String> {
 /// The length of a memo as the chain counts it, and the most it may be.
 pub const MAX_MEMO_BYTES: usize = 80;
 pub fn memo_problem(memo: &str) -> Option<String> {
-    (memo.len() > MAX_MEMO_BYTES).then(|| format!("A memo may be at most {MAX_MEMO_BYTES} bytes; this is {}.", memo.len()))
+    (memo.len() > MAX_MEMO_BYTES).then(|| {
+        format!(
+            "A memo may be at most {MAX_MEMO_BYTES} bytes; this is {}.",
+            memo.len()
+        )
+    })
 }
 
 /// "30 days", "1 day".
@@ -344,7 +387,13 @@ pub fn days_text(days: u32) -> String {
 /// say who acted (funds leaving an escrow can be moved by its holder or,
 /// if it lets them, by its owner), the words do not either. `amount` is
 /// the figure as it is shown (grouped), without its token.
-pub fn activity_title(kind: &str, from: (&str, &str), to: (&str, &str), amount: &str, me: &str) -> Said {
+pub fn activity_title(
+    kind: &str,
+    from: (&str, &str),
+    to: (&str, &str),
+    amount: &str,
+    me: &str,
+) -> Said {
     let names = Names::default();
     let n = |account: &str| names.at(account);
     let (fh, fo, th, to_) = (from.0, from.1, to.0, to.1);
@@ -416,7 +465,11 @@ pub fn activity_title(kind: &str, from: (&str, &str), to: (&str, &str), amount: 
                 } else {
                     n(fo)
                 };
-                format!("{} sent {} {amount} out of what {holder} held for {owner}, for them to accept", n(sender), n(receiver))
+                format!(
+                    "{} sent {} {amount} out of what {holder} held for {owner}, for them to accept",
+                    n(sender),
+                    n(receiver)
+                )
             }
         }
         // Out of one, to its receiver.
@@ -484,7 +537,11 @@ pub fn activity_title(kind: &str, from: (&str, &str), to: (&str, &str), amount: 
                 } else if payer == to_ {
                     format!("{} deposited {amount} with you", n(to_))
                 } else {
-                    format!("{} added {amount} to what you hold for {}", n(payer), n(to_))
+                    format!(
+                        "{} added {amount} to what you hold for {}",
+                        n(payer),
+                        n(to_)
+                    )
                 }
             } else if payer == me {
                 if to_ == me {
@@ -495,7 +552,11 @@ pub fn activity_title(kind: &str, from: (&str, &str), to: (&str, &str), amount: 
             } else if payer == th {
                 format!("{} now holds {amount} for you", n(th))
             } else {
-                format!("{} added {amount} to what {} holds for you", n(payer), n(th))
+                format!(
+                    "{} added {amount} to what {} holds for you",
+                    n(payer),
+                    n(th)
+                )
             }
         }
         // From an escrow into a balance. Its holder may have moved it, or
@@ -521,9 +582,17 @@ pub fn activity_title(kind: &str, from: (&str, &str), to: (&str, &str), amount: 
                     format!("{amount} you held for {} went to {}", n(fo), n(receiver))
                 }
             } else if receiver == fh {
-                format!("{amount} that {} held for you went to {}'s own balance", n(fh), n(fh))
+                format!(
+                    "{amount} that {} held for you went to {}'s own balance",
+                    n(fh),
+                    n(fh)
+                )
             } else {
-                format!("{amount} that {} held for you went to {}", n(fh), n(receiver))
+                format!(
+                    "{amount} that {} held for you went to {}",
+                    n(fh),
+                    n(receiver)
+                )
             }
         }
         // Between two escrows, of one holder or of two.
@@ -535,9 +604,20 @@ pub fn activity_title(kind: &str, from: (&str, &str), to: (&str, &str), amount: 
         }
         "moved" => {
             let what = if fh == me {
-                format!("{amount} you held for {}", if fo == me { "yourself".to_string() } else { n(fo) })
+                format!(
+                    "{amount} you held for {}",
+                    if fo == me {
+                        "yourself".to_string()
+                    } else {
+                        n(fo)
+                    }
+                )
             } else {
-                format!("{amount} that {} held for {}", n(fh), if fo == me { "you".to_string() } else { n(fo) })
+                format!(
+                    "{amount} that {} held for {}",
+                    n(fh),
+                    if fo == me { "you".to_string() } else { n(fo) }
+                )
             };
             let whom = if to_ == me { "you".to_string() } else { n(to_) };
             if th == fh {
@@ -547,7 +627,14 @@ pub fn activity_title(kind: &str, from: (&str, &str), to: (&str, &str), amount: 
                     format!("{what} is now held for {whom}")
                 }
             } else if th == me {
-                format!("{what} is now held by you for {}", if to_ == me { "yourself".to_string() } else { n(to_) })
+                format!(
+                    "{what} is now held by you for {}",
+                    if to_ == me {
+                        "yourself".to_string()
+                    } else {
+                        n(to_)
+                    }
+                )
             } else {
                 format!("{what} is now held by {} for {whom}", n(th))
             }
@@ -568,11 +655,20 @@ pub fn effect_words(effect: &str) -> (&'static str, &'static str) {
 }
 
 /// Whether a movement touches an account (either of its two places is it).
-pub fn touches(activity: &api::Activity, address: &api::Address, kinds: (u8, u8), tags: (&str, &str)) -> bool {
+pub fn touches(
+    activity: &api::Activity,
+    address: &api::Address,
+    kinds: (u8, u8),
+    tags: (&str, &str),
+) -> bool {
     let is = |holder: &str, owner: &str, kind: u8, tag: &str| {
-        holder == address.trustee && owner == address.beneficiary && kind == address.kind && tag == address.tag
+        holder == address.trustee
+            && owner == address.beneficiary
+            && kind == address.kind
+            && tag == address.tag
     };
-    is(&activity.from_holder, &activity.from_owner, kinds.0, tags.0) || is(&activity.to_holder, &activity.to_owner, kinds.1, tags.1)
+    is(&activity.from_holder, &activity.from_owner, kinds.0, tags.0)
+        || is(&activity.to_holder, &activity.to_owner, kinds.1, tags.1)
 }
 
 /// An activity as its row.
@@ -631,8 +727,15 @@ pub fn receipt_text(done: &str, block: Option<u32>) -> String {
 /// `send`: the command was a Send, whose ending is its own; every other
 /// verb's is "before trying again".
 pub fn not_known_text(done: &str, send: bool) -> String {
-    let again = if send { "sending it again" } else { "trying again" };
-    format!("{done}; {}. Look at the token's activity before {again}.", api::NOT_KNOWN)
+    let again = if send {
+        "sending it again"
+    } else {
+        "trying again"
+    };
+    format!(
+        "{done}; {}. Look at the token's activity before {again}.",
+        api::NOT_KNOWN
+    )
 }
 
 /// What is said of a command that was handed over and is not yet heard
@@ -647,7 +750,12 @@ pub fn waiting_text(done: &str) -> String {
 /// Milliseconds since 1970 as `HH:MM:SS` (UTC).
 pub fn clock_of_ms(ms: u64) -> String {
     let s = ms / 1000;
-    format!("{:02}:{:02}:{:02}", s % 86_400 / 3600, s % 3600 / 60, s % 60)
+    format!(
+        "{:02}:{:02}:{:02}",
+        s % 86_400 / 3600,
+        s % 3600 / 60,
+        s % 60
+    )
 }
 
 /// The state of the liveness: from the plugin's sync status
@@ -665,12 +773,35 @@ pub fn live_state(status: &str, quiet_ms: u64, heard: bool) -> &'static str {
 
 /// The liveness in words. `heard_ms`: when the node was last heard from
 /// (0: never); `now_ms`: when this is asked.
-pub fn liveness(status: &str, reason: &str, head: u32, block: u32, heard_ms: u64, now_ms: u64) -> api::Liveness {
-    let quiet_ms = if heard_ms == 0 { 0 } else { now_ms.saturating_sub(heard_ms) };
+pub fn liveness(
+    status: &str,
+    reason: &str,
+    head: u32,
+    block: u32,
+    heard_ms: u64,
+    now_ms: u64,
+) -> api::Liveness {
+    let quiet_ms = if heard_ms == 0 {
+        0
+    } else {
+        now_ms.saturating_sub(heard_ms)
+    };
     let state = live_state(status, quiet_ms, heard_ms != 0);
-    let heard = if heard_ms == 0 { String::new() } else { clock_of_ms(heard_ms) };
-    let when = if heard.is_empty() { String::new() } else { format!(" · heard {heard} UTC") };
-    let why = if reason.is_empty() { String::new() } else { format!(": {reason}") };
+    let heard = if heard_ms == 0 {
+        String::new()
+    } else {
+        clock_of_ms(heard_ms)
+    };
+    let when = if heard.is_empty() {
+        String::new()
+    } else {
+        format!(" · heard {heard} UTC")
+    };
+    let why = if reason.is_empty() {
+        String::new()
+    } else {
+        format!(": {reason}")
+    };
     const OUT_OF_DATE: &str = "What you see may be out of date until the connection is back.";
     let (label, title, text) = match state {
         api::live::LIVE => ("Live", "Your wallet updates by itself as things happen.", format!("Live · head block {head}{when}")),
@@ -742,20 +873,40 @@ pub struct Newest<'a> {
 
 /// The head of the first screen. `tokens`: how many are listed;
 /// `incoming`: how many transfers wait for the user.
-pub fn home(user: &str, tokens: usize, more_tokens: bool, incoming: usize, more_incoming: bool, newest: Option<Newest>, liveness: api::Liveness) -> api::Home {
+pub fn home(
+    user: &str,
+    tokens: usize,
+    more_tokens: bool,
+    incoming: usize,
+    more_incoming: bool,
+    newest: Option<Newest>,
+    liveness: api::Liveness,
+) -> api::Home {
     if user.is_empty() {
-        return api::Home { empty: NOT_SIGNED_IN.to_string(), liveness, ..api::Home::default() };
+        return api::Home {
+            empty: NOT_SIGNED_IN.to_string(),
+            liveness,
+            ..api::Home::default()
+        };
     }
     let mut home = api::Home {
         user: user.to_string(),
         title: tokens_title(tokens, more_tokens),
         waiting: waiting_title(incoming, more_incoming),
-        empty: if tokens == 0 { NO_TOKENS.to_string() } else { String::new() },
+        empty: if tokens == 0 {
+            NO_TOKENS.to_string()
+        } else {
+            String::new()
+        },
         liveness,
         ..api::Home::default()
     };
     if let Some(newest) = newest {
-        home.banner = format!("@{} sent you {}", newest.creditor, amount_text(newest.amount, newest.token_name));
+        home.banner = format!(
+            "@{} sent you {}",
+            newest.creditor,
+            amount_text(newest.amount, newest.token_name)
+        );
         home.banner_memo = newest.memo.to_string();
         home.banner_hint = BANNER_HINT.to_string();
         home.banner_token = newest.token;
@@ -776,7 +927,9 @@ pub fn arrival(state: &str) -> &'static str {
 /// The same, as a sentence about the token by name.
 pub fn arrival_sentence(state: &str, token: &str) -> String {
     match state {
-        api::state::ACCEPT => format!("What people send you of {token} goes straight into your balance."),
+        api::state::ACCEPT => {
+            format!("What people send you of {token} goes straight into your balance.")
+        }
         api::state::REJECT => format!("Nobody can send you {token}."),
         _ => format!("What people send you of {token} waits until you accept or decline it."),
     }
@@ -829,9 +982,15 @@ pub fn issuers_place(address: &api::Address) -> String {
     if address.is_own() {
         format!("@{}'s balance", address.trustee)
     } else if address.kind == tokens_core::kind::PENDING {
-        format!("what @{} sent @{} and waits", address.trustee, address.beneficiary)
+        format!(
+            "what @{} sent @{} and waits",
+            address.trustee, address.beneficiary
+        )
     } else {
-        format!("what @{} holds for @{}", address.trustee, address.beneficiary)
+        format!(
+            "what @{} holds for @{}",
+            address.trustee, address.beneficiary
+        )
     }
 }
 
@@ -842,8 +1001,17 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
     let figure = grouped(f.amount);
     let mine = f.address.trustee == f.me;
     let token_text = f.token.id.to_string();
-    let of = |kind: &str| api::Draft { token: f.token.id, token_text: token_text.clone(), ..api::Draft::of(kind) };
-    let action = |label: &str, primary: bool, form: bool, draft: api::Draft| api::RowAction { label: label.to_string(), primary, form, draft };
+    let of = |kind: &str| api::Draft {
+        token: f.token.id,
+        token_text: token_text.clone(),
+        ..api::Draft::of(kind)
+    };
+    let action = |label: &str, primary: bool, form: bool, draft: api::Draft| api::RowAction {
+        label: label.to_string(),
+        primary,
+        form,
+        draft,
+    };
     let own = api::Address::own(f.me);
     let spendable = f.address.is_own() && !is_zero(f.amount);
     // The billing service's escrow of its own fuel kind: the token service
@@ -855,29 +1023,68 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
             notes.push(format!("{} waiting for you", grouped(f.waiting)));
         }
         if !f.held_for_others.is_empty() && !is_zero(f.held_for_others) {
-            notes.push(format!("you hold {} for others", grouped(f.held_for_others)));
+            notes.push(format!(
+                "you hold {} for others",
+                grouped(f.held_for_others)
+            ));
         }
         let mut actions = Vec::new();
         if spendable {
             actions.push(action("Send", true, true, of(api::draft::SEND)));
-            actions.push(action("New account", false, true, of(api::draft::NEW_ACCOUNT)));
+            actions.push(action(
+                "New account",
+                false,
+                true,
+                of(api::draft::NEW_ACCOUNT),
+            ));
         }
-        (token_name.clone(), arrival(f.state).to_string(), notes.join(" · "), actions, "Yours".to_string(), String::new())
+        (
+            token_name.clone(),
+            arrival(f.state).to_string(),
+            notes.join(" · "),
+            actions,
+            "Yours".to_string(),
+            String::new(),
+        )
     } else if mine {
-        let what = if f.named { f.name.to_string() } else { format!("{} (its tag is not a name)", f.name) };
+        let what = if f.named {
+            f.name.to_string()
+        } else {
+            format!("{} (its tag is not a name)", f.name)
+        };
         let kept = f.address.kind == api::sub_account::KEPT;
-        let detail = if kept { "stays when empty" } else { "gone when empty" };
+        let detail = if kept {
+            "stays when empty"
+        } else {
+            "gone when empty"
+        };
         let mut actions = Vec::new();
         if f.named {
-            let between = |from: &api::Address, to: &api::Address| api::Draft { from: from.clone(), to: to.clone(), ..of(api::draft::MOVE) };
+            let between = |from: &api::Address, to: &api::Address| api::Draft {
+                from: from.clone(),
+                to: to.clone(),
+                ..of(api::draft::MOVE)
+            };
             actions.push(action("Put in", false, true, between(&own, &f.address)));
             if !is_zero(f.amount) {
                 actions.push(action("Take out", true, true, between(&f.address, &own)));
             }
         } else {
-            actions.push(action("Say its name", false, true, of(api::draft::NAME_ACCOUNT)));
+            actions.push(action(
+                "Say its name",
+                false,
+                true,
+                of(api::draft::NAME_ACCOUNT),
+            ));
         }
-        (what, detail.to_string(), String::new(), actions, "Yours".to_string(), String::new())
+        (
+            what,
+            detail.to_string(),
+            String::new(),
+            actions,
+            "Yours".to_string(),
+            String::new(),
+        )
     } else {
         let keeper = f.address.trustee.clone();
         let k = names.at(&keeper);
@@ -897,25 +1104,59 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
         } else {
             format!("account type {}", f.address.kind)
         };
-        let custody = |kind: &str| api::Draft { account: keeper.clone(), type_text: f.address.kind.to_string(), tag: f.address.tag.clone(), ..of(kind) };
+        let custody = |kind: &str| api::Draft {
+            account: keeper.clone(),
+            type_text: f.address.kind.to_string(),
+            tag: f.address.tag.clone(),
+            ..of(kind)
+        };
         let mut actions = Vec::new();
         if f.withdrawable && !is_zero(f.amount) {
             // All of it, at once: complete as it stands.
-            actions.push(action("Withdraw", true, false, api::Draft { amount: f.amount.to_string(), ..custody(api::draft::WITHDRAW) }));
+            actions.push(action(
+                "Withdraw",
+                true,
+                false,
+                api::Draft {
+                    amount: f.amount.to_string(),
+                    ..custody(api::draft::WITHDRAW)
+                },
+            ));
         }
         // A keeper's own account, the one without a tag: adding to it and
         // taking part of it are forms.
         if f.address.kind >= api::link::FIRST_KEEPER_KIND && f.address.tag.is_empty() {
-            actions.push(action("Deposit more", false, true, custody(api::draft::DEPOSIT)));
+            actions.push(action(
+                "Deposit more",
+                false,
+                true,
+                custody(api::draft::DEPOSIT),
+            ));
             if f.withdrawable && !f.whole_only && !is_zero(f.amount) {
-                actions.push(action("Withdraw part", false, true, custody(api::draft::WITHDRAW)));
+                actions.push(action(
+                    "Withdraw part",
+                    false,
+                    true,
+                    custody(api::draft::WITHDRAW),
+                ));
             }
         }
-        (token_name.clone(), detail, status, actions, format!("Kept by {k}"), keeper)
+        (
+            token_name.clone(),
+            detail,
+            status,
+            actions,
+            format!("Kept by {k}"),
+            keeper,
+        )
     };
     if f.frozen {
         let frozen = "Frozen by the token's issuer: nothing goes in or out until it is unfrozen.";
-        status = if status.is_empty() { frozen.to_string() } else { format!("{frozen} {status}") };
+        status = if status.is_empty() {
+            frozen.to_string()
+        } else {
+            format!("{frozen} {status}")
+        };
     }
     api::AccountRow {
         route: route(f.token.id, &f.address),
@@ -926,14 +1167,27 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
         group,
         amount: f.amount.to_string(),
         spendable,
-        shown: api::Shown { what, detail, amount, figure, status, actions, names: names.list() },
+        shown: api::Shown {
+            what,
+            detail,
+            amount,
+            figure,
+            status,
+            actions,
+            names: names.list(),
+        },
     }
 }
 
 /// The words of a transfer that waits. `first`: the user holds none of
 /// the token and has said nothing about it, so accepting it is agreeing to
 /// its terms. `from_now_on`: the view wants "Always accept" offered.
-pub fn waiting_shown(t: &api::PendingTransfer, token_name: &str, first: bool, from_now_on: bool) -> api::Shown {
+pub fn waiting_shown(
+    t: &api::PendingTransfer,
+    token_name: &str,
+    first: bool,
+    from_now_on: bool,
+) -> api::Shown {
     let names = Names::default();
     let amount = amount_text(&t.amount, token_name);
     let figure = grouped(&t.amount);
@@ -944,11 +1198,20 @@ pub fn waiting_shown(t: &api::PendingTransfer, token_name: &str, first: bool, fr
         tag: t.tag.clone(),
         ..api::Draft::of(kind)
     };
-    let action = |label: &str, primary: bool, draft: api::Draft| api::RowAction { label: label.to_string(), primary, form: false, draft };
+    let action = |label: &str, primary: bool, draft: api::Draft| api::RowAction {
+        label: label.to_string(),
+        primary,
+        form: false,
+        draft,
+    };
     if t.frozen {
         // Frozen by the token's issuer: neither of its two accounts moves
         // it until it is unfrozen, so nothing is offered.
-        let what = if t.incoming { format!("{} sent you", names.at(&t.creditor)) } else { format!("You sent {}", names.at(&t.debitor)) };
+        let what = if t.incoming {
+            format!("{} sent you", names.at(&t.creditor))
+        } else {
+            format!("You sent {}", names.at(&t.debitor))
+        };
         return api::Shown {
             what,
             detail: String::new(),
@@ -961,16 +1224,35 @@ pub fn waiting_shown(t: &api::PendingTransfer, token_name: &str, first: bool, fr
     }
     if t.incoming {
         let mut actions = vec![
-            action(if first { "Agree and accept" } else { "Accept" }, true, row(api::draft::ACCEPT, &t.creditor)),
+            action(
+                if first { "Agree and accept" } else { "Accept" },
+                true,
+                row(api::draft::ACCEPT, &t.creditor),
+            ),
             action("Decline", false, row(api::draft::DECLINE, &t.creditor)),
         ];
         if from_now_on {
-            let always = api::Draft { option: api::state::ACCEPT.to_string(), from_now_on: true, ..row(api::draft::TOKEN_STATE, "") };
-            actions.push(action(&format!("Always accept {token_name}"), false, api::Draft { tag: String::new(), ..always }));
+            let always = api::Draft {
+                option: api::state::ACCEPT.to_string(),
+                from_now_on: true,
+                ..row(api::draft::TOKEN_STATE, "")
+            };
+            actions.push(action(
+                &format!("Always accept {token_name}"),
+                false,
+                api::Draft {
+                    tag: String::new(),
+                    ..always
+                },
+            ));
         }
         api::Shown {
             what: format!("{} sent you", names.at(&t.creditor)),
-            detail: if first { "You hold none of this token: accepting it is agreeing to its terms.".to_string() } else { String::new() },
+            detail: if first {
+                "You hold none of this token: accepting it is agreeing to its terms.".to_string()
+            } else {
+                String::new()
+            },
             amount,
             figure,
             status: String::new(),
@@ -983,8 +1265,15 @@ pub fn waiting_shown(t: &api::PendingTransfer, token_name: &str, first: bool, fr
             detail: String::new(),
             amount,
             figure,
-            status: format!("Waiting for {} to accept. Until they do, you can take it back.", names.at(&t.debitor)),
-            actions: vec![action("Take back", true, row(api::draft::CANCEL, &t.debitor))],
+            status: format!(
+                "Waiting for {} to accept. Until they do, you can take it back.",
+                names.at(&t.debitor)
+            ),
+            actions: vec![action(
+                "Take back",
+                true,
+                row(api::draft::CANCEL, &t.debitor),
+            )],
             names: names.list(),
         }
     }
@@ -1001,13 +1290,15 @@ fn percent_decode(text: &str) -> Option<String> {
     while i < bytes.len() {
         match bytes[i] {
             b'+' => out.push(b' '),
-            b'%' if i + 3 <= bytes.len() => match u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?, 16) {
-                Ok(byte) => {
-                    out.push(byte);
-                    i += 2;
+            b'%' if i + 3 <= bytes.len() => {
+                match u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?, 16) {
+                    Ok(byte) => {
+                        out.push(byte);
+                        i += 2;
+                    }
+                    Err(_) => out.push(b'%'),
                 }
-                Err(_) => out.push(b'%'),
-            },
+            }
             byte => out.push(byte),
         }
         i += 1;
@@ -1021,7 +1312,9 @@ pub fn percent_encode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => out.push(byte as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => {
+                out.push(byte as char)
+            }
             b' ' => out.push('+'),
             other => out.push_str(&format!("%{other:02X}")),
         }
@@ -1047,7 +1340,10 @@ impl Params {
         )
     }
     pub fn get(&self, name: &str) -> &str {
-        self.0.iter().find(|(n, _)| n == name).map_or("", |(_, value)| value.as_str())
+        self.0
+            .iter()
+            .find(|(n, _)| n == name)
+            .map_or("", |(_, value)| value.as_str())
     }
 }
 
@@ -1070,7 +1366,11 @@ pub fn link_amount(text: &str) -> Option<String> {
     if !ok {
         return None;
     }
-    Some(if whole.is_empty() { format!("0{text}") } else { text.to_string() })
+    Some(if whole.is_empty() {
+        format!("0{text}")
+    } else {
+        text.to_string()
+    })
 }
 
 /// A token as a link names it: its number (kept as a number), or its
@@ -1124,19 +1424,29 @@ pub fn return_of(given: &str, account: &str, root: &str) -> (String, bool) {
     }
     // The scheme, then the host up to where a path, a query or a fragment
     // begins (a backslash ends it too, as a browser reads one).
-    let Some(rest) = given.strip_prefix("https://") else { return refused() };
-    let end = rest.find(|c| matches!(c, '/' | '?' | '#' | '\\')).unwrap_or(rest.len());
+    let Some(rest) = given.strip_prefix("https://") else {
+        return refused();
+    };
+    let end = rest
+        .find(|c| matches!(c, '/' | '?' | '#' | '\\'))
+        .unwrap_or(rest.len());
     let (host, after) = rest.split_at(end);
     // Nothing a browser would read differently from what is compared: no
     // user name, no control character or space anywhere.
-    if host.contains('@') || given.chars().any(|c| c.is_control() || c.is_whitespace()) || after.starts_with('\\') {
+    if host.contains('@')
+        || given.chars().any(|c| c.is_control() || c.is_whitespace())
+        || after.starts_with('\\')
+    {
         return refused();
     }
     if !host.eq_ignore_ascii_case(&format!("{account}.{root}")) {
         return refused();
     }
     let after = if after.is_empty() { "/" } else { after };
-    (format!("https://{}{after}", host.to_ascii_lowercase()), false)
+    (
+        format!("https://{}{after}", host.to_ascii_lowercase()),
+        false,
+    )
 }
 
 /// `back` with `status=<status>` written into its query (replacing one
@@ -1147,8 +1457,11 @@ pub fn link_back(back: &str, status: &str) -> String {
         None => (back, ""),
     };
     let (path, query) = address.split_once('?').unwrap_or((address, ""));
-    let mut parts: Vec<String> =
-        query.split('&').filter(|part| !part.is_empty() && *part != "status" && !part.starts_with("status=")).map(str::to_string).collect();
+    let mut parts: Vec<String> = query
+        .split('&')
+        .filter(|part| !part.is_empty() && *part != "status" && !part.starts_with("status="))
+        .map(str::to_string)
+        .collect();
     parts.push(format!("status={}", percent_encode(status)));
     format!("{path}?{}{fragment}", parts.join("&"))
 }
@@ -1162,7 +1475,11 @@ pub fn link_to(draft: &api::Draft) -> Result<String, String> {
         }
     };
     // A link this app makes names the token by number, which never changes.
-    let token = if draft.token != 0 { draft.token.to_string() } else { draft.token_text.trim().to_string() };
+    let token = if draft.token != 0 {
+        draft.token.to_string()
+    } else {
+        draft.token_text.trim().to_string()
+    };
     let path = match draft.kind.as_str() {
         api::draft::SEND => {
             add("to", draft.account.trim());
@@ -1182,7 +1499,11 @@ pub fn link_to(draft: &api::Draft) -> Result<String, String> {
                 "/withdraw"
             }
         }
-        _ => return Err("A link is made for a payment request, a deposit or a withdrawal.".to_string()),
+        _ => {
+            return Err(
+                "A link is made for a payment request, a deposit or a withdrawal.".to_string(),
+            )
+        }
     };
     Ok(format!("{path}?{}", parts.join("&")))
 }
@@ -1201,8 +1522,15 @@ fn fixed(names: &[&str]) -> Option<Vec<String>> {
 /// view that was GIVEN an address says that it is none).
 fn read_link(route: &str, query: &str, root: &str) -> api::Linked {
     let params = Params::parse(query);
-    let problem = |what: &str, problem: &str| api::Linked { what: what.to_string(), problem: problem.to_string(), ..api::Linked::default() };
-    let page = |what: &str| api::Linked { what: what.to_string(), ..api::Linked::default() };
+    let problem = |what: &str, problem: &str| api::Linked {
+        what: what.to_string(),
+        problem: problem.to_string(),
+        ..api::Linked::default()
+    };
+    let page = |what: &str| api::Linked {
+        what: what.to_string(),
+        ..api::Linked::default()
+    };
     let route = route.trim_end_matches('/');
     if let Some(id) = route.strip_prefix("/token/") {
         // One token's own screen, by its number. (An account's own route,
@@ -1212,7 +1540,14 @@ fn read_link(route: &str, query: &str, root: &str) -> api::Linked {
         if token == 0 {
             return problem(api::link::TOKEN, "It does not say which token.");
         }
-        return api::Linked { draft: api::Draft { token, token_text, ..api::Draft::default() }, ..page(api::link::TOKEN) };
+        return api::Linked {
+            draft: api::Draft {
+                token,
+                token_text,
+                ..api::Draft::default()
+            },
+            ..page(api::link::TOKEN)
+        };
     }
     match route {
         "" => page(api::link::HOME),
@@ -1221,7 +1556,11 @@ fn read_link(route: &str, query: &str, root: &str) -> api::Linked {
         "/history" => page(api::link::HISTORY),
         "/settings" => page(api::link::SETTINGS),
         "/issuer" => page(api::link::ISSUER),
-        "/send" => api::Linked { what: api::link::SEND.to_string(), draft: send_parts(&params), ..api::Linked::default() },
+        "/send" => api::Linked {
+            what: api::link::SEND.to_string(),
+            draft: send_parts(&params),
+            ..api::Linked::default()
+        },
         "/invoice" => {
             let what = api::link::INVOICE;
             let asked = send_parts(&params);
@@ -1236,18 +1575,34 @@ fn read_link(route: &str, query: &str, root: &str) -> api::Linked {
             }
             // What is asked is what is paid: none of it is the payer's to
             // edit here (somebody who wants to send something else uses Send).
-            let asked = api::Draft { fixed: fixed(&["account", "amount", "token", "memo"]), ..asked };
+            let asked = api::Draft {
+                fixed: fixed(&["account", "amount", "token", "memo"]),
+                ..asked
+            };
             let (back, back_refused) = return_of(params.get("return"), &asked.account, root);
-            api::Linked { what: what.to_string(), draft: asked, back, back_refused, ..api::Linked::default() }
+            api::Linked {
+                what: what.to_string(),
+                draft: asked,
+                back,
+                back_refused,
+                ..api::Linked::default()
+            }
         }
         "/deposit" | "/withdraw" => {
-            let what = if route == "/deposit" { api::link::DEPOSIT } else { api::link::WITHDRAW };
+            let what = if route == "/deposit" {
+                api::link::DEPOSIT
+            } else {
+                api::link::WITHDRAW
+            };
             let keeper = params.get("custodian");
             if !is_account(keeper) {
                 return problem(what, "It does not say who holds it.");
             }
             let kind = params.get("kind");
-            let number = (all_digits(kind) && kind.len() <= 3 && (kind == "0" || !kind.starts_with('0'))).then(|| kind.parse::<u32>().ok()).flatten();
+            let number =
+                (all_digits(kind) && kind.len() <= 3 && (kind == "0" || !kind.starts_with('0')))
+                    .then(|| kind.parse::<u32>().ok())
+                    .flatten();
             let Some(number) = number.filter(|n| *n <= 255) else {
                 return problem(what, "It does not say in which of its holdings.");
             };
@@ -1273,11 +1628,22 @@ fn read_link(route: &str, query: &str, root: &str) -> api::Linked {
                 // is the user's to say, as on the page (ui/src/pages/
                 // custody.tsx: the amount a link names only fills the
                 // field in; a link need name none).
-                fixed: fixed(&["token", "account", "type", if route == "/deposit" { "memo" } else { "tag" }]),
+                fixed: fixed(&[
+                    "token",
+                    "account",
+                    "type",
+                    if route == "/deposit" { "memo" } else { "tag" },
+                ]),
                 ..api::Draft::of(what)
             };
             let (back, back_refused) = return_of(params.get("return"), keeper, root);
-            api::Linked { what: what.to_string(), draft, back, back_refused, ..api::Linked::default() }
+            api::Linked {
+                what: what.to_string(),
+                draft,
+                back,
+                back_refused,
+                ..api::Linked::default()
+            }
         }
         "/permission-request" => {
             let what = api::link::PERMISSION;
@@ -1289,7 +1655,9 @@ fn read_link(route: &str, query: &str, root: &str) -> api::Linked {
             if token == 0 && token_text.is_empty() {
                 // Either way of naming it by symbol.
                 let symbol = params.get("symbol");
-                if (3..=7).contains(&symbol.len()) && symbol.bytes().all(|b| b.is_ascii_alphabetic()) {
+                if (3..=7).contains(&symbol.len())
+                    && symbol.bytes().all(|b| b.is_ascii_alphabetic())
+                {
                     (token, token_text) = (0, symbol.to_ascii_lowercase());
                 }
             }
@@ -1297,12 +1665,25 @@ fn read_link(route: &str, query: &str, root: &str) -> api::Linked {
                 return problem(what, "It does not say which token.");
             }
             let amount = |name: &str| link_amount(params.get(name)).filter(|text| !is_zero(text));
-            let Some(each) = amount("each") else { return problem(what, "It does not say how much one payment may be.") };
-            let Some(total) = amount("total") else { return problem(what, "It does not say how much may be taken in all.") };
+            let Some(each) = amount("each") else {
+                return problem(what, "It does not say how much one payment may be.");
+            };
+            let Some(total) = amount("total") else {
+                return problem(what, "It does not say how much may be taken in all.");
+            };
             let days = params.get("days");
-            let days_ok = all_digits(days) && days.len() <= 3 && !days.starts_with('0') && days.parse::<u32>().is_ok_and(|d| d <= api::link::MAX_DAYS);
+            let days_ok = all_digits(days)
+                && days.len() <= 3
+                && !days.starts_with('0')
+                && days.parse::<u32>().is_ok_and(|d| d <= api::link::MAX_DAYS);
             if !days_ok {
-                return problem(what, &format!("It does not say over how many days, from 1 to {}.", api::link::MAX_DAYS));
+                return problem(
+                    what,
+                    &format!(
+                        "It does not say over how many days, from 1 to {}.",
+                        api::link::MAX_DAYS
+                    ),
+                );
             }
             let user = params.get("user");
             if !user.is_empty() && !is_account(user) {
@@ -1319,7 +1700,14 @@ fn read_link(route: &str, query: &str, root: &str) -> api::Linked {
                 ..api::Draft::of(api::draft::ALLOW)
             };
             let (back, back_refused) = return_of(params.get("return"), app, root);
-            api::Linked { what: what.to_string(), draft, user: user.to_string(), back, back_refused, ..api::Linked::default() }
+            api::Linked {
+                what: what.to_string(),
+                draft,
+                user: user.to_string(),
+                back,
+                back_refused,
+                ..api::Linked::default()
+            }
         }
         _ => problem("", NOT_A_LINK),
     }
@@ -1330,7 +1718,10 @@ pub const NOT_A_LINK: &str = "That is not an address the wallet reads.";
 /// Whether a link asks for a payment: then what it asks is fixed, and
 /// where the user is afterwards is said.
 pub fn asks_for_payment(what: &str) -> bool {
-    matches!(what, api::link::INVOICE | api::link::DEPOSIT | api::link::WITHDRAW | api::link::PERMISSION)
+    matches!(
+        what,
+        api::link::INVOICE | api::link::DEPOSIT | api::link::WITHDRAW | api::link::PERMISSION
+    )
 }
 
 /// A link as it is answered: with what is said of where the user is
@@ -1358,9 +1749,18 @@ pub fn link(route: &str, query: &str, root: &str) -> api::Linked {
 /// in: the sentence that says so (the page's, ui/src/pages/
 /// permission-request.tsx). `me`: the signed-in account; empty: nobody.
 pub fn asked_as(mut linked: api::Linked, me: &str) -> api::Linked {
-    if linked.what == api::link::PERMISSION && linked.problem.is_empty() && !linked.user.is_empty() && !me.is_empty() && linked.user != me {
+    if linked.what == api::link::PERMISSION
+        && linked.problem.is_empty()
+        && !linked.user.is_empty()
+        && !me.is_empty()
+        && linked.user != me
+    {
         let names = Names(std::cell::RefCell::new(std::mem::take(&mut linked.names)));
-        let (app, asked, mine) = (names.at(&linked.draft.account), names.at(&linked.user), names.at(me));
+        let (app, asked, mine) = (
+            names.at(&linked.draft.account),
+            names.at(&linked.user),
+            names.at(me),
+        );
         linked.user_note = format!("{app} asked as {asked}, and this wallet is {mine}. A permission given here would be {mine}'s, which is not who {app} would take payments from.");
         linked.names = names.list();
     }
@@ -1423,7 +1823,8 @@ pub const NOTHING_BY_YOU: &str = "You hold nothing for others";
 pub const AND_MORE: &str = "and more";
 pub const MORE_THAN_READ: &str = "There are more than were read: the totals are of these rows.";
 pub const NOT_ANSWERED: &str = "not answered";
-pub const FROZEN_ROW: &str = "Frozen by the token's issuer: nothing goes in or out until it is unfrozen.";
+pub const FROZEN_ROW: &str =
+    "Frozen by the token's issuer: nothing goes in or out until it is unfrozen.";
 pub const FROZEN_WAITING: &str = "Frozen by the token's issuer: it can be neither claimed nor sent back nor taken back until it is unfrozen.";
 pub const CANCELLED_ROW: &str = "The token is cancelled: nothing of it moves again.";
 
@@ -1437,7 +1838,13 @@ pub fn waiting_name(memo: &str) -> String {
     let what = if memo.is_empty() {
         "Payment".to_string()
     } else if memo.chars().count() > NAME_OF_MEMO {
-        format!("{}…", memo.chars().take(NAME_OF_MEMO).collect::<String>().trim_end())
+        format!(
+            "{}…",
+            memo.chars()
+                .take(NAME_OF_MEMO)
+                .collect::<String>()
+                .trim_end()
+        )
     } else {
         memo.to_string()
     };
@@ -1449,7 +1856,11 @@ pub fn waiting_name(memo: &str) -> String {
 /// wallet knows no app's types: what an exchange calls its trading
 /// balance is "Holding · type 16" here.)
 pub fn holding_name(address: &api::Address) -> String {
-    let kind = if address.kind == 0 { String::new() } else { format!("type {}", address.kind) };
+    let kind = if address.kind == 0 {
+        String::new()
+    } else {
+        format!("type {}", address.kind)
+    };
     let tagged = match (address.tag.is_empty(), api::name_of_tag(&address.tag)) {
         (true, _) => "Holding".to_string(),
         (false, Some(name)) => name,
@@ -1463,17 +1874,29 @@ pub fn holding_name(address: &api::Address) -> String {
 }
 
 fn row_key(address: &api::Address) -> String {
-    format!("{}/{}/{}/{}", address.trustee, address.beneficiary, address.kind, address.tag)
+    format!(
+        "{}/{}/{}/{}",
+        address.trustee, address.beneficiary, address.kind, address.tag
+    )
 }
 
 fn mark(text: impl Into<String>, tone: &str) -> api::Mark {
-    api::Mark { text: text.into(), tone: tone.to_string() }
+    api::Mark {
+        text: text.into(),
+        tone: tone.to_string(),
+    }
 }
 
 /// "100.0000 waiting from @genesis: accept PSI's terms to claim it": what
 /// waits of a token the user has not accepted, and what claims it.
 /// `senders`: who sent what waits; `total`: as the token writes it.
-pub fn to_claim(total: &str, senders: &[&str], token_name: &str, refused: bool, names: &Names) -> String {
+pub fn to_claim(
+    total: &str,
+    senders: &[&str],
+    token_name: &str,
+    refused: bool,
+    names: &Names,
+) -> String {
     let mut distinct: Vec<&str> = senders.to_vec();
     distinct.sort_unstable();
     distinct.dedup();
@@ -1484,7 +1907,10 @@ pub fn to_claim(total: &str, senders: &[&str], token_name: &str, refused: bool, 
     if refused {
         format!("{} waiting{from}: the issuer has rejected this account for {token_name}, so it can only be sent back", grouped(total))
     } else {
-        format!("{} waiting{from}: accept {token_name}'s terms to claim it", grouped(total))
+        format!(
+            "{} waiting{from}: accept {token_name}'s terms to claim it",
+            grouped(total)
+        )
     }
 }
 
@@ -1502,7 +1928,9 @@ struct Sums {
 }
 
 fn is_fuel_row(address: &api::Address, me: &str) -> bool {
-    address.beneficiary == me && address.tag.is_empty() && crate::logic::is_fuel(&address.trustee, address.kind)
+    address.beneficiary == me
+        && address.tag.is_empty()
+        && crate::logic::is_fuel(&address.trustee, address.kind)
 }
 
 /// What the fuel is in all, where the billing service said: its credit
@@ -1510,14 +1938,28 @@ fn is_fuel_row(address: &api::Address, me: &str) -> bool {
 /// is newer than what the billing service said of it).
 fn fuel_total(said: &api::FuelSaid, escrow: Option<&str>, precision: u8) -> (String, String) {
     let waiting = escrow.unwrap_or(&said.waiting).to_string();
-    (sum([said.credit.as_str(), waiting.as_str()], precision), waiting)
+    (
+        sum([said.credit.as_str(), waiting.as_str()], precision),
+        waiting,
+    )
 }
 
-fn sums<'a>(me: &str, token: &api::TokenInfo, rows: impl Iterator<Item = (&'a api::Address, &'a str)>, fuel: Option<&api::FuelSaid>) -> Sums {
+fn sums<'a>(
+    me: &str,
+    token: &api::TokenInfo,
+    rows: impl Iterator<Item = (&'a api::Address, &'a str)>,
+    fuel: Option<&api::FuelSaid>,
+) -> Sums {
     let precision = token.precision;
     let units = |amount: &str| to_units(amount, precision).unwrap_or(0);
     let fuel = fuel.filter(|said| said.token == token.id);
-    let mut s = Sums { yours: 0, for_you: 0, by_you: 0, waits: 0, senders: Vec::new() };
+    let mut s = Sums {
+        yours: 0,
+        for_you: 0,
+        by_you: 0,
+        waits: 0,
+        senders: Vec::new(),
+    };
     let mut fuel_seen = false;
     for (address, amount) in rows {
         let amount = if is_fuel_row(address, me) {
@@ -1542,7 +1984,9 @@ fn sums<'a>(me: &str, token: &api::TokenInfo, rows: impl Iterator<Item = (&'a ap
         }
     }
     if let (false, Some(said)) = (fuel_seen, fuel) {
-        s.for_you = s.for_you.saturating_add(units(&fuel_total(said, None, precision).0));
+        s.for_you = s
+            .for_you
+            .saturating_add(units(&fuel_total(said, None, precision).0));
     }
     s
 }
@@ -1567,7 +2011,13 @@ pub fn token_figures<'a>(
     };
     let senders: Vec<&str> = s.senders.iter().map(String::as_str).collect();
     let to_claim = if !accepted && s.waits > 0 && token.cancelled == 0 {
-        to_claim(&from_units(s.waits, token.precision), &senders, &token_name, false, &names)
+        to_claim(
+            &from_units(s.waits, token.precision),
+            &senders,
+            &token_name,
+            false,
+            &names,
+        )
     } else {
         String::new()
     };
@@ -1580,7 +2030,11 @@ pub fn token_figures<'a>(
         ],
         waiting: s.waits > 0,
         to_claim,
-        status: if token.cancelled != 0 { "cancelled, to be removed".to_string() } else { String::new() },
+        status: if token.cancelled != 0 {
+            "cancelled, to be removed".to_string()
+        } else {
+            String::new()
+        },
         token: token.clone(),
         token_name,
         names: names.list(),
@@ -1599,16 +2053,33 @@ pub fn groups(f: GroupFacts) -> api::Groups {
     let own = api::Address::own(me);
     let fuel = f.fuel.filter(|said| said.token == token.id);
 
-    let of = |kind: &str| api::Draft { token: token.id, token_text: token_text.clone(), ..api::Draft::of(kind) };
-    let action = |label: &str, primary: bool, form: bool, draft: api::Draft| api::RowAction { label: label.to_string(), primary, form, draft };
+    let of = |kind: &str| api::Draft {
+        token: token.id,
+        token_text: token_text.clone(),
+        ..api::Draft::of(kind)
+    };
+    let action = |label: &str, primary: bool, form: bool, draft: api::Draft| api::RowAction {
+        label: label.to_string(),
+        primary,
+        form,
+        draft,
+    };
 
     // The lines, each with its tag's name written.
     let lines: Vec<GroupLine> = f
         .lines
         .iter()
-        .map(|line| GroupLine { address: api::Address { name: api::name_of_tag(&line.address.tag).unwrap_or_default(), ..line.address.clone() }, ..line.clone() })
+        .map(|line| GroupLine {
+            address: api::Address {
+                name: api::name_of_tag(&line.address.tag).unwrap_or_default(),
+                ..line.address.clone()
+            },
+            ..line.clone()
+        })
         .collect();
-    let own_line = lines.iter().find(|l| l.address.is_own() && l.address.trustee == me);
+    let own_line = lines
+        .iter()
+        .find(|l| l.address.is_own() && l.address.trustee == me);
     // What the user can spend: the issuer's answer for a token whose
     // balances it keeps, else the own row's amount.
     let spend = match &f.kept {
@@ -1626,17 +2097,44 @@ pub fn groups(f: GroupFacts) -> api::Groups {
         }
         let at = &line.address;
         if !waiting && !own_balance {
-            let placed = (at.trustee == me && line.trustee_proves) || (at.beneficiary == me && line.beneficiary_proves);
-            let draft = api::Draft { from: at.clone(), option: if placed { "off" } else { "on" }.to_string(), ..of(api::draft::ORDER) };
-            more.push(action(if placed { "Withdraw my standing order" } else { "Place a standing order" }, false, false, draft));
+            let placed = (at.trustee == me && line.trustee_proves)
+                || (at.beneficiary == me && line.beneficiary_proves);
+            let draft = api::Draft {
+                from: at.clone(),
+                option: if placed { "off" } else { "on" }.to_string(),
+                ..of(api::draft::ORDER)
+            };
+            more.push(action(
+                if placed {
+                    "Withdraw my standing order"
+                } else {
+                    "Place a standing order"
+                },
+                false,
+                false,
+                draft,
+            ));
         }
         if issuer {
             if !token.unfreezable || line.frozen {
-                let draft = api::Draft { from: at.clone(), option: if line.frozen { "off" } else { "on" }.to_string(), ..of(api::draft::FREEZE) };
-                more.push(action(if line.frozen { "Unfreeze" } else { "Freeze" }, false, false, draft));
+                let draft = api::Draft {
+                    from: at.clone(),
+                    option: if line.frozen { "off" } else { "on" }.to_string(),
+                    ..of(api::draft::FREEZE)
+                };
+                more.push(action(
+                    if line.frozen { "Unfreeze" } else { "Freeze" },
+                    false,
+                    false,
+                    draft,
+                ));
             }
             if !token.unrecallable && !is_zero(&line.amount) && !own_balance {
-                let draft = api::Draft { from: at.clone(), option: "keep".to_string(), ..of(api::draft::TAKE) };
+                let draft = api::Draft {
+                    from: at.clone(),
+                    option: "keep".to_string(),
+                    ..of(api::draft::TAKE)
+                };
                 more.push(action("Take as issuer", false, true, draft));
             }
         }
@@ -1653,25 +2151,53 @@ pub fn groups(f: GroupFacts) -> api::Groups {
         }
         let waiting = at.kind == tokens_core::kind::PENDING;
         if at.is_own() {
-            marks.push(mark(if t.strangers_deposit { "What others send lands" } else { "What others send waits for you" }, "plain"));
+            marks.push(mark(
+                if t.strangers_deposit {
+                    "What others send lands"
+                } else {
+                    "What others send waits for you"
+                },
+                "plain",
+            ));
         } else {
-            let who = |account: &str| if account == me { "you".to_string() } else { names.at(account) };
+            let who = |account: &str| {
+                if account == me {
+                    "you".to_string()
+                } else {
+                    names.at(account)
+                }
+            };
             let capital = |text: String| {
                 let mut chars = text.chars();
-                chars.next().map_or_else(String::new, |first| first.to_uppercase().collect::<String>() + chars.as_str())
+                chars.next().map_or_else(String::new, |first| {
+                    first.to_uppercase().collect::<String>() + chars.as_str()
+                })
             };
             if t.trustee_withdraws && t.beneficiary_withdraws {
                 if at.trustee == at.beneficiary {
                     marks.push(mark("You may withdraw", "plain"));
                 } else if at.trustee == me {
-                    marks.push(mark(format!("You and {} may withdraw", who(&at.beneficiary)), "plain"));
+                    marks.push(mark(
+                        format!("You and {} may withdraw", who(&at.beneficiary)),
+                        "plain",
+                    ));
                 } else {
-                    marks.push(mark(format!("You and {} may withdraw", who(&at.trustee)), "plain"));
+                    marks.push(mark(
+                        format!("You and {} may withdraw", who(&at.trustee)),
+                        "plain",
+                    ));
                 }
             } else if t.trustee_withdraws || t.beneficiary_withdraws {
-                let only = if t.trustee_withdraws { &at.trustee } else { &at.beneficiary };
+                let only = if t.trustee_withdraws {
+                    &at.trustee
+                } else {
+                    &at.beneficiary
+                };
                 if only == me || !said {
-                    marks.push(mark(capital(format!("only {} may withdraw", who(only))), "plain"));
+                    marks.push(mark(
+                        capital(format!("only {} may withdraw", who(only))),
+                        "plain",
+                    ));
                 }
             }
             if !waiting {
@@ -1687,7 +2213,14 @@ pub fn groups(f: GroupFacts) -> api::Groups {
             }
         }
         let mut order = |account: &str| {
-            marks.push(mark(if account == me { "Your standing order".to_string() } else { format!("{}'s standing order", names.at(account)) }, "order"))
+            marks.push(mark(
+                if account == me {
+                    "Your standing order".to_string()
+                } else {
+                    format!("{}'s standing order", names.at(account))
+                },
+                "order",
+            ))
         };
         if line.trustee_proves {
             order(&at.trustee);
@@ -1739,15 +2272,35 @@ pub fn groups(f: GroupFacts) -> api::Groups {
                 row.note = FROZEN_WAITING.to_string();
             } else if has && for_me {
                 if f.accepted {
-                    row.actions.push(action("Claim", true, true, settle(api::draft::ACCEPT, api::claim::CLAIM)));
+                    row.actions.push(action(
+                        "Claim",
+                        true,
+                        true,
+                        settle(api::draft::ACCEPT, api::claim::CLAIM),
+                    ));
                 } else if f.refused {
                     row.note = format!("The issuer has rejected this account for {token_name}: you cannot take this payment.");
                 } else {
-                    row.actions.push(action(&format!("Accept {token_name}'s terms to claim"), true, true, settle(api::draft::ACCEPT, api::claim::TERMS)));
+                    row.actions.push(action(
+                        &format!("Accept {token_name}'s terms to claim"),
+                        true,
+                        true,
+                        settle(api::draft::ACCEPT, api::claim::TERMS),
+                    ));
                 }
-                row.actions.push(action("Send back", false, true, settle(api::draft::DECLINE, api::claim::SEND_BACK)));
+                row.actions.push(action(
+                    "Send back",
+                    false,
+                    true,
+                    settle(api::draft::DECLINE, api::claim::SEND_BACK),
+                ));
             } else if has {
-                row.actions.push(action("Take back", true, true, settle(api::draft::CANCEL, api::between::TAKE_BACK)));
+                row.actions.push(action(
+                    "Take back",
+                    true,
+                    true,
+                    settle(api::draft::CANCEL, api::between::TAKE_BACK),
+                ));
             }
         } else if mine {
             // A sub-account of the user's own: the words and actions of
@@ -1815,7 +2368,12 @@ pub fn groups(f: GroupFacts) -> api::Groups {
             } else {
                 row.note = format!("only {k} moves it");
                 if spendable {
-                    let draft = api::Draft { from: own.clone(), to: at.clone(), option: api::between::FUEL.to_string(), ..of(api::draft::BETWEEN) };
+                    let draft = api::Draft {
+                        from: own.clone(),
+                        to: at.clone(),
+                        option: api::between::FUEL.to_string(),
+                        ..of(api::draft::BETWEEN)
+                    };
                     row.actions.push(action("Add fuel", false, true, draft));
                 }
             }
@@ -1824,7 +2382,11 @@ pub fn groups(f: GroupFacts) -> api::Groups {
             // the user holds for somebody.
             row.what = api::row::HOLDING.to_string();
             row.name = holding_name(at);
-            let may = if for_me { line.terms.beneficiary_withdraws } else { line.terms.trustee_withdraws };
+            let may = if for_me {
+                line.terms.beneficiary_withdraws
+            } else {
+                line.terms.trustee_withdraws
+            };
             only_other = !may;
             if cancelled {
                 row.note = CANCELLED_ROW.to_string();
@@ -1840,28 +2402,53 @@ pub fn groups(f: GroupFacts) -> api::Groups {
                 // any other escrow is moved by the one transfer.
                 let whole = line.terms.all_or_nothing;
                 let keeper = at.kind >= api::link::FIRST_KEEPER_KIND;
-                let custody = |kind: &str| api::Draft { account: at.trustee.clone(), type_text: at.kind.to_string(), tag: at.tag.clone(), ..of(kind) };
+                let custody = |kind: &str| api::Draft {
+                    account: at.trustee.clone(),
+                    type_text: at.kind.to_string(),
+                    tag: at.tag.clone(),
+                    ..of(kind)
+                };
                 let between = |option: &str, from: &api::Address, to: &api::Address| api::Draft {
                     from: from.clone(),
                     to: to.clone(),
                     option: option.to_string(),
                     ..of(api::draft::BETWEEN)
                 };
-                let out = |amount: &str| api::Draft { second: line.amount.clone(), amount: amount.to_string(), ..between(api::between::WITHDRAW, at, &own) };
+                let out = |amount: &str| api::Draft {
+                    second: line.amount.clone(),
+                    amount: amount.to_string(),
+                    ..between(api::between::WITHDRAW, at, &own)
+                };
                 if may && has {
-                    let all = if keeper { api::Draft { amount: line.amount.clone(), ..custody(api::draft::WITHDRAW) } } else { out(&line.amount) };
+                    let all = if keeper {
+                        api::Draft {
+                            amount: line.amount.clone(),
+                            ..custody(api::draft::WITHDRAW)
+                        }
+                    } else {
+                        out(&line.amount)
+                    };
                     row.actions.push(action("Withdraw", true, false, all));
                 }
                 if !may {
                     row.note = format!("only {other} moves it");
                 }
                 if spendable {
-                    let draft = if keeper && at.tag.is_empty() { custody(api::draft::DEPOSIT) } else { between(api::between::DEPOSIT, &own, at) };
+                    let draft = if keeper && at.tag.is_empty() {
+                        custody(api::draft::DEPOSIT)
+                    } else {
+                        between(api::between::DEPOSIT, &own, at)
+                    };
                     row.actions.push(action("Deposit more", false, true, draft));
                 }
                 if may && has && !whole {
-                    let draft = if keeper && at.tag.is_empty() { custody(api::draft::WITHDRAW) } else { out("") };
-                    row.actions.push(action("Withdraw part", false, true, draft));
+                    let draft = if keeper && at.tag.is_empty() {
+                        custody(api::draft::WITHDRAW)
+                    } else {
+                        out("")
+                    };
+                    row.actions
+                        .push(action("Withdraw part", false, true, draft));
                 }
             } else {
                 // What the user holds for somebody: taken back into the
@@ -1874,22 +2461,40 @@ pub fn groups(f: GroupFacts) -> api::Groups {
                         to: own.clone(),
                         option: api::between::TAKE_BACK.to_string(),
                         second: line.amount.clone(),
-                        amount: if whole { line.amount.clone() } else { String::new() },
+                        amount: if whole {
+                            line.amount.clone()
+                        } else {
+                            String::new()
+                        },
                         fixed: whole.then(|| vec!["amount".to_string()]),
                         ..of(api::draft::BETWEEN)
                     };
-                    row.actions.push(action(if whole { "Take back all" } else { "Take back" }, true, true, draft));
+                    row.actions.push(action(
+                        if whole { "Take back all" } else { "Take back" },
+                        true,
+                        true,
+                        draft,
+                    ));
                 }
                 if !may {
                     row.note = format!("only {other} moves it");
                 }
                 if spendable {
-                    let draft = api::Draft { from: own.clone(), to: at.clone(), option: api::between::DEPOSIT.to_string(), ..of(api::draft::BETWEEN) };
+                    let draft = api::Draft {
+                        from: own.clone(),
+                        to: at.clone(),
+                        option: api::between::DEPOSIT.to_string(),
+                        ..of(api::draft::BETWEEN)
+                    };
                     row.actions.push(action("Deposit more", false, true, draft));
                 }
             }
         }
-        row.marks = marks_of(line, &names, only_other && !row.note.is_empty() && !line.frozen && !cancelled);
+        row.marks = marks_of(
+            line,
+            &names,
+            only_other && !row.note.is_empty() && !line.frozen && !cancelled,
+        );
         row.more = more_of(line, waiting, false);
         row.names = names.list();
         row
@@ -1919,7 +2524,10 @@ pub fn groups(f: GroupFacts) -> api::Groups {
                 if answer.is_err() {
                     row.figure = NOT_ANSWERED.to_string();
                 }
-                row.note = format!("Balances kept by its issuer: this figure is what {}'s contract answers.", names.at(&token.issuer));
+                row.note = format!(
+                    "Balances kept by its issuer: this figure is what {}'s contract answers.",
+                    names.at(&token.issuer)
+                );
             }
             None => {}
         }
@@ -1952,33 +2560,72 @@ pub fn groups(f: GroupFacts) -> api::Groups {
         let escrow = GroupLine {
             address: api::Address::held(crate::logic::BILLING_SERVICE, me, crate::logic::FUEL_KIND),
             amount: said.waiting.clone(),
-            terms: api::EscrowTerms { trustee_withdraws: true, ..Default::default() },
+            terms: api::EscrowTerms {
+                trustee_withdraws: true,
+                ..Default::default()
+            },
             ..GroupLine::default()
         };
         // (No row: nothing to mark, to freeze or to place an order on.)
-        for_you.push(api::GroupRow { marks: Vec::new(), more: Vec::new(), ..row_of(&escrow) });
+        for_you.push(api::GroupRow {
+            marks: Vec::new(),
+            more: Vec::new(),
+            ..row_of(&escrow)
+        });
     }
     // Within a group: by the other account, then what waits first, then
     // by kind and tag.
-    let order = |row: &api::GroupRow| (row.party.clone(), row.what != api::row::WAITING, row.address.kind, row.address.tag.clone());
+    let order = |row: &api::GroupRow| {
+        (
+            row.party.clone(),
+            row.what != api::row::WAITING,
+            row.address.kind,
+            row.address.tag.clone(),
+        )
+    };
     subs.sort_by_key(|row| (row.address.kind, row.address.tag.clone()));
     for_you.sort_by_key(order);
     by_you.sort_by_key(order);
 
     let total = |rows: &[api::GroupRow]| sum(rows.iter().map(|row| row.amount.as_str()), precision);
-    let note = |more: bool| if more { AND_MORE.to_string() } else { String::new() };
-    let yours_total = sum([spend.as_str()].into_iter().chain(subs.iter().map(|row| row.amount.as_str())), precision);
+    let note = |more: bool| {
+        if more {
+            AND_MORE.to_string()
+        } else {
+            String::new()
+        }
+    };
+    let yours_total = sum(
+        [spend.as_str()]
+            .into_iter()
+            .chain(subs.iter().map(|row| row.amount.as_str())),
+        precision,
+    );
     let yours = api::Group {
         id: api::group::YOURS.to_string(),
         heading: YOURS.to_string(),
         name_heading: "Name".to_string(),
         amount_heading: "Amount".to_string(),
-        total: if matches!(f.kept, Some(Err(_))) { NOT_ANSWERED.to_string() } else { grouped(&yours_total) },
+        total: if matches!(f.kept, Some(Err(_))) {
+            NOT_ANSWERED.to_string()
+        } else {
+            grouped(&yours_total)
+        },
         total_note: note(f.more_mine),
-        rows: if subs.is_empty() { Vec::new() } else { std::iter::once(balance.clone()).chain(subs).collect() },
+        rows: if subs.is_empty() {
+            Vec::new()
+        } else {
+            std::iter::once(balance.clone()).chain(subs).collect()
+        },
         ..api::Group::default()
     };
-    let group = |id: &str, heading: &str, role: &str, party: &str, nothing: &str, more: bool, rows: Vec<api::GroupRow>| api::Group {
+    let group = |id: &str,
+                 heading: &str,
+                 role: &str,
+                 party: &str,
+                 nothing: &str,
+                 more: bool,
+                 rows: Vec<api::GroupRow>| api::Group {
         id: id.to_string(),
         heading: heading.to_string(),
         role: role.to_string(),
@@ -1996,10 +2643,19 @@ pub fn groups(f: GroupFacts) -> api::Groups {
     };
 
     let names = Names::default();
-    let waits: Vec<&api::GroupRow> = for_you.iter().filter(|row| row.what == api::row::WAITING).collect();
+    let waits: Vec<&api::GroupRow> = for_you
+        .iter()
+        .filter(|row| row.what == api::row::WAITING)
+        .collect();
     let to_claim = if !f.accepted && !waits.is_empty() && !cancelled {
         let senders: Vec<&str> = waits.iter().map(|row| row.party.as_str()).collect();
-        to_claim(&sum(waits.iter().map(|row| row.amount.as_str()), precision), &senders, &token_name, f.refused, &names)
+        to_claim(
+            &sum(waits.iter().map(|row| row.amount.as_str()), precision),
+            &senders,
+            &token_name,
+            f.refused,
+            &names,
+        )
     } else {
         String::new()
     };
@@ -2014,18 +2670,42 @@ pub fn groups(f: GroupFacts) -> api::Groups {
     }
     api::Groups {
         // (Beside a symbol, the issuer's name of the token.)
-        title: if token.symbol.is_empty() || token.issuer_name.is_empty() { token_name.clone() } else { format!("{token_name} · {}", token.issuer_name) },
+        title: if token.symbol.is_empty() || token.issuer_name.is_empty() {
+            token_name.clone()
+        } else {
+            format!("{token_name} · {}", token.issuer_name)
+        },
         token: token.clone(),
         token_name,
         accepted: f.accepted,
         refused: f.refused,
         balance,
         yours,
-        held_for_you: group(api::group::HELD_FOR_YOU, HELD_FOR_YOU, "(yours, kept by someone else)", "Kept by", NOTHING_FOR_YOU, f.more_mine, for_you),
-        held_by_you: group(api::group::HELD_BY_YOU, HELD_BY_YOU, "(theirs, kept by you)", "Belongs to", NOTHING_BY_YOU, f.more_held, by_you),
+        held_for_you: group(
+            api::group::HELD_FOR_YOU,
+            HELD_FOR_YOU,
+            "(yours, kept by someone else)",
+            "Kept by",
+            NOTHING_FOR_YOU,
+            f.more_mine,
+            for_you,
+        ),
+        held_by_you: group(
+            api::group::HELD_BY_YOU,
+            HELD_BY_YOU,
+            "(theirs, kept by you)",
+            "Belongs to",
+            NOTHING_BY_YOU,
+            f.more_held,
+            by_you,
+        ),
         to_claim,
         notes,
-        more: if f.more_mine || f.more_held { MORE_THAN_READ.to_string() } else { String::new() },
+        more: if f.more_mine || f.more_held {
+            MORE_THAN_READ.to_string()
+        } else {
+            String::new()
+        },
         block: 0,
         names: names.list(),
     }

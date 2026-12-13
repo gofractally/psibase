@@ -646,7 +646,8 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
             if chain.block_context.is_some() {
                 return std_fail(WRITE_WHILE_BUILDING);
             }
-            let Some(id @ (DbId::Events1 | DbId::Events2 | DbId::Events3)) = DbId::from_u32(db) else {
+            let Some(id @ (DbId::Events1 | DbId::Events2 | DbId::Events3)) = DbId::from_u32(db)
+            else {
                 return std_fail("not the events database of an index thread");
             };
             with_db(chain, Access::Plain(id), |database, id| {

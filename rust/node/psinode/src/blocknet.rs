@@ -13,7 +13,10 @@
 use crate::node::{hex, other, same_ptr, Node};
 use psibase::{AccountNumber, BlockHeader, BlockInfo, Checksum256};
 use psinode_native::fork_db::{ForkResult, ProducerSet, Xid};
-use psinode_net::{BlockMessage, BlockPartsMessage, ExtendedBlockId, HelloRequest, Message, PeerId, StateChecksumMessage};
+use psinode_net::{
+    BlockMessage, BlockPartsMessage, ExtendedBlockId, HelloRequest, Message, PeerId,
+    StateChecksumMessage,
+};
 use std::rc::Rc;
 
 /// C++ `blocknet::producer_state`. Invariant: there is a pending block
@@ -45,13 +48,19 @@ pub enum ConnectionState {
     // T26 (snapshot.rs). What the C++ alternatives own is in
     // `Node::snapshot`, by peer.
     /// C++ `ConnectionStateSendFastForward`.
-    SendFastForward { block_num: psibase::BlockNum },
+    SendFastForward {
+        block_num: psibase::BlockNum,
+    },
     /// C++ `ConnectionStateReceiveFastForward`.
     ReceiveFastForward,
     /// C++ `ConnectionStateSendSnapshot`.
-    SendSnapshot { block_id: Checksum256 },
+    SendSnapshot {
+        block_id: Checksum256,
+    },
     /// C++ `ConnectionStateReceiveSnapshot`.
-    ReceiveSnapshot { block_id: Checksum256 },
+    ReceiveSnapshot {
+        block_id: Checksum256,
+    },
 }
 
 /// C++ `blocknet::peer_connection`.
@@ -321,7 +330,9 @@ impl Node {
                         // Compressed parts, the same bytes for every such
                         // peer: nothing is sent to this one until they
                         // are there (`rows_ready`).
-                        let Some(message) = self.block_parts_for(id, last_sent.num + 1, &next_block_id)? else {
+                        let Some(message) =
+                            self.block_parts_for(id, last_sent.num + 1, &next_block_id)?
+                        else {
                             return Ok(());
                         };
                         let last_sent = Xid {
@@ -334,7 +345,10 @@ impl Node {
                         };
                         self.block_bytes_sent += message.block.len() as u64
                             + message.signature.len() as u64
-                            + message.auxConsensusData.as_ref().map_or(0, |d| d.len() as u64);
+                            + message
+                                .auxConsensusData
+                                .as_ref()
+                                .map_or(0, |d| d.len() as u64);
                         self.block_parts_sent += 1;
                         self.async_send_notify(id, &Message::BlockParts(message));
                         self.stats.blocks_sent += 1;
@@ -358,7 +372,9 @@ impl Node {
                     // for blocks without proofs, the same block without
                     // that section: the header, the id, the signature and
                     // the other sections are the same bytes.
-                    let packed = if self.peer_proofs.get(&id) == Some(&false) && next_block.block.block.proofs.is_some() {
+                    let packed = if self.peer_proofs.get(&id) == Some(&false)
+                        && next_block.block.block.proofs.is_some()
+                    {
                         without_proofs(&next_block.block)
                     } else {
                         (*next_block.packed).clone()
@@ -375,8 +391,12 @@ impl Node {
                 Ok(())
             }
             // T26 (snapshot.rs)
-            ConnectionState::SendFastForward { block_num } => self.async_send_next_fast_forward(id, block_num),
-            ConnectionState::SendSnapshot { block_id } => self.async_send_next_snapshot(id, block_id),
+            ConnectionState::SendFastForward { block_num } => {
+                self.async_send_next_fast_forward(id, block_num)
+            }
+            ConnectionState::SendSnapshot { block_id } => {
+                self.async_send_next_snapshot(id, block_id)
+            }
             ConnectionState::ReceiveFastForward | ConnectionState::ReceiveSnapshot { .. } => Ok(()),
         }
     }
@@ -410,13 +430,14 @@ impl Node {
             };
             hello_sent = false;
         }
-        let save = |node: &mut Node, hello: &HelloRequest, hello_sent: bool, common: Option<Xid>| {
-            node.peers[index].state = ConnectionState::Start {
-                hello: hello.clone(),
-                hello_sent,
-                common,
+        let save =
+            |node: &mut Node, hello: &HelloRequest, hello_sent: bool, common: Option<Xid>| {
+                node.peers[index].state = ConnectionState::Start {
+                    hello: hello.clone(),
+                    hello_sent,
+                    common,
+                };
             };
-        };
         let common;
         if request.xid._id == Checksum256::default() {
             // sync from genesis
@@ -641,7 +662,12 @@ impl Node {
     /// compressed parts from a peer, or the worker made it); the block
     /// log's, if it is compressed or has nothing to compress; else what
     /// the worker makes of the block, once.
-    fn block_parts_for(&mut self, peer: PeerId, num: psibase::BlockNum, id: &Checksum256) -> ForkResult<Option<BlockPartsMessage>> {
+    fn block_parts_for(
+        &mut self,
+        peer: PeerId,
+        num: psibase::BlockNum,
+        id: &Checksum256,
+    ) -> ForkResult<Option<BlockPartsMessage>> {
         use psinode_native::block_compressor::Wanted;
         let system_context = self.chain.system_context().clone();
         let compressor = system_context.block_compressor.borrow();
@@ -654,7 +680,10 @@ impl Node {
                 (row, signature, aux)
             }
             None => {
-                let block = self.chain.get(id)?.ok_or_else(|| other("the next block to send is missing"))?;
+                let block = self
+                    .chain
+                    .get(id)?
+                    .ok_or_else(|| other("the next block to send is missing"))?;
                 // (P: of the bytes the block came as, not of the block
                 // packed again)
                 let plain = || {
@@ -668,11 +697,17 @@ impl Node {
                     Some(compressor) => compressor.want(num, *id, plain),
                     None => Wanted::Ready(plain()),
                 };
-                (row, block.block.signature.clone(), block.block.auxConsensusData.clone())
+                (
+                    row,
+                    block.block.signature.clone(),
+                    block.block.auxConsensusData.clone(),
+                )
             }
         };
         let Wanted::Ready(row) = row else {
-            self.awaiting_row.entry(peer).or_insert_with(std::time::Instant::now);
+            self.awaiting_row
+                .entry(peer)
+                .or_insert_with(std::time::Instant::now);
             return Ok(None);
         };
         if let Some(since) = self.awaiting_row.remove(&peer) {
@@ -683,13 +718,18 @@ impl Node {
         }
         // For a peer without the proofs sections the proofs part is left
         // off; the other parts are the same bytes.
-        let has_proofs = psibase::stored_parts(&row).map_err(|e| other(&e.to_string()))?[2].0 != psibase::PART_ABSENT;
+        let has_proofs = psibase::stored_parts(&row).map_err(|e| other(&e.to_string()))?[2].0
+            != psibase::PART_ABSENT;
         let block = if self.peer_proofs.get(&peer) == Some(&false) && has_proofs {
             psibase::stored_without_proofs(&row).map_err(|e| other(&e.to_string()))?
         } else {
             (*row).clone()
         };
-        Ok(Some(BlockPartsMessage { block, signature, auxConsensusData: aux }))
+        Ok(Some(BlockPartsMessage {
+            block,
+            signature,
+            auxConsensusData: aux,
+        }))
     }
 
     /// The worker has finished a row: every peer that waits for one is
@@ -712,12 +752,18 @@ impl Node {
     /// bounded before anything is inflated, inflated, and the block they
     /// make is held to its header as any block is (R7, in `insert`). Only
     /// then are the parts kept, to be stored and sent on as they came.
-    pub(crate) fn recv_block_parts(&mut self, origin: PeerId, request: BlockPartsMessage) -> ForkResult<()> {
+    pub(crate) fn recv_block_parts(
+        &mut self,
+        origin: PeerId,
+        request: BlockPartsMessage,
+    ) -> ForkResult<()> {
         if !self.compressed {
             return Err(other(BLOCK_PARTS_NOT_ASKED_FOR));
         }
         self.block_parts_received += 1;
-        let bytes = request.block.len() + request.signature.len() + request.auxConsensusData.as_ref().map_or(0, |d| d.len());
+        let bytes = request.block.len()
+            + request.signature.len()
+            + request.auxConsensusData.as_ref().map_or(0, |d| d.len());
         let block = psibase::from_stored_within(&request.block, psinode_net::MAX_MESSAGE_SIZE)
             .map_err(|e| other(&format!("{BLOCK_PARTS_REFUSED}: {}", e.0)))?;
         let row = request.block;
@@ -734,7 +780,13 @@ impl Node {
     }
 
     /// `row`: the parts the block came in, if it came in parts.
-    fn recv_packed_block(&mut self, origin: PeerId, packed: &[u8], bytes: usize, row: Option<Vec<u8>>) -> ForkResult<()> {
+    fn recv_packed_block(
+        &mut self,
+        origin: PeerId,
+        packed: &[u8],
+        bytes: usize,
+        row: Option<Vec<u8>>,
+    ) -> ForkResult<()> {
         let result = self.recv_packed_block_now(origin, packed, bytes, row);
         // Data that did not verify, with blocks that were taken without
         // it, is counted against the connection that brought this block
@@ -753,12 +805,21 @@ impl Node {
         Ok(())
     }
 
-    fn recv_packed_block_now(&mut self, origin: PeerId, packed: &[u8], bytes: usize, row: Option<Vec<u8>>) -> ForkResult<()> {
+    fn recv_packed_block_now(
+        &mut self,
+        origin: PeerId,
+        packed: &[u8],
+        bytes: usize,
+        row: Option<Vec<u8>>,
+    ) -> ForkResult<()> {
         self.stats.blocks_received += 1;
         self.block_bytes_received += bytes as u64;
         // (Catch-up: a node that only follows takes blocks of the past on
         // their hash links, `ForkDb::verify_path`.)
-        self.chain.follows = !matches!(self.state, ProducerState::Leader | ProducerState::Follower | ProducerState::Candidate);
+        self.chain.follows = !matches!(
+            self.state,
+            ProducerState::Leader | ProducerState::Follower | ProducerState::Candidate
+        );
         let (state, inserted) = self.chain.insert(packed)?;
         if inserted {
             let id = state.expect("inserted");
@@ -808,13 +869,17 @@ impl Node {
     /// block that the node holds with one: `ForkDb::insert` leaves the
     /// block it has.
     fn take_late_proof(&mut self, id: &Checksum256, packed: &[u8]) -> ForkResult<()> {
-        if self.chain.held_block_has_proof(id) != Some(false) || self.catch_up_unsettled.contains(id) {
+        if self.chain.held_block_has_proof(id) != Some(false)
+            || self.catch_up_unsettled.contains(id)
+        {
             return Ok(());
         }
         let Some(state) = self.chain.get_state(id).cloned() else {
             return Ok(());
         };
-        if state.producers.algorithm != psinode_native::fork_db::ConsensusAlgorithm::Bft || state.invalid {
+        if state.producers.algorithm != psinode_native::fork_db::ConsensusAlgorithm::Bft
+            || state.invalid
+        {
             return Ok(());
         }
         let Ok(block) = psio::from_pssz::<psibase::SignedBlock>(packed) else {
@@ -892,7 +957,12 @@ impl Node {
     /// headers; this only decides when they are executed. A node in a
     /// producer's state never waits.
     fn wait_for_more_of_the_past(&mut self, id: &Checksum256) -> bool {
-        if !self.chain.catch_up || matches!(self.state, ProducerState::Leader | ProducerState::Follower | ProducerState::Candidate) {
+        if !self.chain.catch_up
+            || matches!(
+                self.state,
+                ProducerState::Leader | ProducerState::Follower | ProducerState::Candidate
+            )
+        {
             return false;
         }
         let Some(state) = self.chain.get_state(id) else {
@@ -918,7 +988,9 @@ impl Node {
             return false;
         }
         let (since, waiting) = self.catch_up_waiting.unwrap_or((crate::clock::now(), 0));
-        if waiting + 1 >= self.catch_up_run() || crate::clock::now().saturating_duration_since(since) >= CATCH_UP_WAIT {
+        if waiting + 1 >= self.catch_up_run()
+            || crate::clock::now().saturating_duration_since(since) >= CATCH_UP_WAIT
+        {
             return false;
         }
         self.catch_up_waiting = Some((since, waiting + 1));
@@ -942,7 +1014,10 @@ impl Node {
             return 16;
         }
         let per_block = time.as_secs_f64() / blocks as f64;
-        ((CATCH_UP_RUN_TIME.as_secs_f64() / per_block) as u32).clamp(psinode_native::fork_db::CATCH_UP_MIN as u32 + 1, CATCH_UP_RUN)
+        ((CATCH_UP_RUN_TIME.as_secs_f64() / per_block) as u32).clamp(
+            psinode_native::fork_db::CATCH_UP_MIN as u32 + 1,
+            CATCH_UP_RUN,
+        )
     }
 
     /// Executes the blocks that were taken in ([`Self::wait_for_more_of_the_past`])
@@ -986,7 +1061,9 @@ impl Node {
                     // (The node stops on this: what is left of the
                     // queue does not matter any more.)
                     Err(e @ psinode_native::fork_db::ForkError::ConsensusFailure) => return Err(e),
-                    Err(psinode_native::fork_db::ForkError::Other(e)) => log::warn!(target: "p2p", "{e}"),
+                    Err(psinode_native::fork_db::ForkError::Other(e)) => {
+                        log::warn!(target: "p2p", "{e}")
+                    }
                 }
             }
             if !held.is_empty() {
@@ -1005,7 +1082,10 @@ impl Node {
         // owed and half a second has gone. A producer never cuts: it
         // commits what it executes in the call, as before. No other caller
         // of `switch_fork` cuts either.
-        self.chain.may_slice = !matches!(self.state, ProducerState::Leader | ProducerState::Follower | ProducerState::Candidate);
+        self.chain.may_slice = !matches!(
+            self.state,
+            ProducerState::Leader | ProducerState::Follower | ProducerState::Candidate
+        );
         self.chain.more_to_execute = false;
         let result = self.switch_fork();
         self.chain.may_slice = false;
@@ -1024,7 +1104,8 @@ impl Node {
 
     /// When blocks that wait are executed whether or not more come.
     pub fn catch_up_deadline(&self) -> Option<std::time::Instant> {
-        self.catch_up_waiting.map(|(since, _)| since + CATCH_UP_WAIT)
+        self.catch_up_waiting
+            .map(|(since, _)| since + CATCH_UP_WAIT)
     }
 
     /// This should be called after the head block is updated
@@ -1059,7 +1140,10 @@ impl Node {
     }
 
     /// C++ `consensus().on_produce_block(state)`.
-    pub(crate) fn on_produce_block(&mut self, state: &psinode_native::fork_db::BlockHeaderState) -> ForkResult<()> {
+    pub(crate) fn on_produce_block(
+        &mut self,
+        state: &psinode_native::fork_db::BlockHeaderState,
+    ) -> ForkResult<()> {
         // cft (Base of bft) runs first: `Base::on_produce_block(state)`
         self.cft_on_produce_block(state.block_num())?;
         self.bft_on_produce_block(state)
@@ -1068,7 +1152,10 @@ impl Node {
     /// C++ `consensus().on_accept_block(state)` where the node calls it
     /// itself (`push_boot`). The fork database calls
     /// `bft::on_accept_block` for the blocks it executes.
-    pub(crate) fn consensus_on_accept_block(&mut self, state: &psinode_native::fork_db::BlockHeaderState) -> ForkResult<()> {
+    pub(crate) fn consensus_on_accept_block(
+        &mut self,
+        state: &psinode_native::fork_db::BlockHeaderState,
+    ) -> ForkResult<()> {
         let Node { chain, bft, .. } = self;
         crate::bft::on_accept_block(chain, bft, state)?;
         self.bft_after_accept_blocks()
@@ -1080,7 +1167,9 @@ impl Node {
         let committed = self.chain.commit_index();
         let head = {
             let Node { chain, bft, .. } = self;
-            chain.async_switch_fork(&mut |chain, state| crate::bft::on_accept_block(chain, bft, state))?
+            chain.async_switch_fork(&mut |chain, state| {
+                crate::bft::on_accept_block(chain, bft, state)
+            })?
         };
         // T25: what a BFT producer does for each block that was executed
         // (prepare it), now that the fork database is not borrowed.
@@ -1145,7 +1234,11 @@ impl Node {
         Ok(false)
     }
 
-    pub(crate) fn recv_state_checksum(&mut self, _origin: PeerId, msg: &StateChecksumMessage) -> ForkResult<()> {
+    pub(crate) fn recv_state_checksum(
+        &mut self,
+        _origin: PeerId,
+        msg: &StateChecksumMessage,
+    ) -> ForkResult<()> {
         self.stats.state_checksums_received += 1;
         if self
             .chain

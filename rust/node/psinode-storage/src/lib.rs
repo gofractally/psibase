@@ -50,15 +50,15 @@ pub mod memory;
 mod psitri_storage;
 mod walked;
 
-pub use walked::Walked;
 pub use psitri_storage::{
-    capped_store_warning, local_root_of, needs_recovery, prefix_end, verify_store, AddressSpaceInfo, CacheRoot, Database, DatabaseConfig, Delta, Durability, Error, FullInfo,
-    HealthLimitKind, HealthReader, LocalTransaction, Mark, PriorShutdown, SegmentHealth, StoreHealth,
-    OpenMode, OwnedWriter, ReadSession, Result, SharedRoot, StoreSizes, UsageInfo, WriteSession,
-    wait_unlocked,
-    CACHE_ROOT_INDEX, COUNT_KEY, FORMAT_FILE, IDENTITY, IDENTITY_KEY, INIT_FILE, LOCAL_ROOT_INDEX,
-    MAX_ROOT_LIST, HEAD_CACHE_ROOT_INDEX, TOP_ROOT_INDEX,
+    capped_store_warning, local_root_of, needs_recovery, prefix_end, verify_store, wait_unlocked,
+    AddressSpaceInfo, CacheRoot, Database, DatabaseConfig, Delta, Durability, Error, FullInfo,
+    HealthLimitKind, HealthReader, LocalTransaction, Mark, OpenMode, OwnedWriter, PriorShutdown,
+    ReadSession, Result, SegmentHealth, SharedRoot, StoreHealth, StoreSizes, UsageInfo,
+    WriteSession, CACHE_ROOT_INDEX, COUNT_KEY, FORMAT_FILE, HEAD_CACHE_ROOT_INDEX, IDENTITY,
+    IDENTITY_KEY, INIT_FILE, LOCAL_ROOT_INDEX, MAX_ROOT_LIST, TOP_ROOT_INDEX,
 };
+pub use walked::Walked;
 
 // What crosses threads, checked by the compiler.
 const _: fn() = || {

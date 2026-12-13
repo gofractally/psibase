@@ -8,7 +8,16 @@ pub mod tables {
     use psibase::*;
 
     #[table(name = "AccountsStatusTable", index = 0)]
-    #[derive(Debug, Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct AccountsStatus {
         pub totalAccounts: u32,
     }
@@ -18,7 +27,16 @@ pub mod tables {
     }
 
     #[table(name = "AccountTable", index = 1)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Account {
         pub accountNum: AccountNumber,
         pub authService: AccountNumber,
@@ -33,7 +51,16 @@ pub mod tables {
     }
 
     #[table(name = "FrozenTable", index = 2)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct FrozenAccount {
         pub account: AccountNumber,
         pub authService: AccountNumber,
@@ -97,7 +124,10 @@ pub mod service {
         loop {
             let found = kv_scan(&native, &from, &upper, flags, 64, 0);
             for key in &found.keys.0 {
-                check(key.0.len() == lower.len() + 8, "not a key of the code table");
+                check(
+                    key.0.len() == lower.len() + 8,
+                    "not a key of the code table",
+                );
                 let mut account = [0u8; 8];
                 account.copy_from_slice(&key.0[lower.len()..]);
                 account_table
@@ -118,7 +148,11 @@ pub mod service {
                 _ => break,
             }
         }
-        status_table.put(&AccountsStatus { totalAccounts: total }).unwrap();
+        status_table
+            .put(&AccountsStatus {
+                totalAccounts: total,
+            })
+            .unwrap();
     }
 
     #[action]
@@ -157,7 +191,10 @@ pub mod service {
 
         let str_name = name.to_string();
         check(name.value != 0, "invalid account name");
-        check(!str_name.ends_with('-'), "account name must not end in a hyphen");
+        check(
+            !str_name.ends_with('-'),
+            "account name must not end in a hyphen",
+        );
         if !preapproved().contains(&name) {
             if name.is_subaccount() {
                 check(
@@ -180,7 +217,10 @@ pub mod service {
 
         // Check compression roundtrip
         check(
-            str_name.parse::<AccountNumber>().map_or(0, |again| again.value) != 0,
+            str_name
+                .parse::<AccountNumber>()
+                .map_or(0, |again| again.value)
+                != 0,
             "invalid account name",
         );
 
@@ -192,10 +232,18 @@ pub mod service {
             }
             return false;
         }
-        check(account_index.get(&authService).is_some(), "unknown auth service");
+        check(
+            account_index.get(&authService).is_some(),
+            "unknown auth service",
+        );
 
         account_table
-            .put(&Account { accountNum: name, authService, authSequence: 0, txSequence: 0 })
+            .put(&Account {
+                accountNum: name,
+                authService,
+                authSequence: 0,
+                txSequence: 0,
+            })
             .unwrap();
 
         status.totalAccounts += 1;
@@ -236,7 +284,10 @@ pub mod service {
 
     #[action]
     fn useTxSeq(account: AccountNumber, sequence: u32) -> AccountNumber {
-        check(get_sender() == TRANSACT, "only transact may use a transaction sequence");
+        check(
+            get_sender() == TRANSACT,
+            "only transact may use a transaction sequence",
+        );
         let account_table = AccountTable::read_write();
         let Some(mut row) = account_table.get_index_pk().get(&account) else {
             does_not_exist(account)
@@ -279,7 +330,12 @@ pub mod service {
                 None => does_not_exist(account),
             };
             if frozen.get_index_pk().get(&account).is_none() {
-                frozen.put(&FrozenAccount { account, authService: previous }).unwrap();
+                frozen
+                    .put(&FrozenAccount {
+                        account,
+                        authService: previous,
+                    })
+                    .unwrap();
                 assign_auth(account, AUTH_NONE);
                 Wrapper::emit().history().froze(account, memo.clone());
             }

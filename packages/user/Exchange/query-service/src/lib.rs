@@ -6,7 +6,10 @@ pub const VIA_HEADER: &str = "X-Psibase-Via";
 
 /// Whether the request was made by another app's page, through the node.
 pub fn came_through_another_app(request: &psibase::HttpRequest) -> bool {
-    request.headers.iter().any(|header| header.matches(VIA_HEADER))
+    request
+        .headers
+        .iter()
+        .any(|header| header.matches(VIA_HEADER))
 }
 
 #[psibase::service(name = "exchange+1")]
@@ -33,10 +36,13 @@ pub mod service {
         // service's own host, and not to a request another app's page made
         // through the node.
         if path == "/graphql" || path == "/pql" {
-            let root = psibase::services::http_server::Wrapper::call().rootHost(request.host.clone());
+            let root =
+                psibase::services::http_server::Wrapper::call().rootHost(request.host.clone());
             let root = root.to_string_lossy();
             let user = (!crate::came_through_another_app(&request)
-                && request.host.eq_ignore_ascii_case(&format!("exchange.{root}")))
+                && request
+                    .host
+                    .eq_ignore_ascii_case(&format!("exchange.{root}")))
             .then_some(user)
             .flatten();
             let root = crate::gql::Query { user };

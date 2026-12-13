@@ -12,7 +12,9 @@
 //! signing in, out or as somebody else (`sign_in`, `sign_out`,
 //! `switch_to`): a view draws no sign-in and sees no key.
 
-use psibase_client_plugin::term::{self, view::ApiHandler as ViewHandler, AppEntry, Identity, Key, Mouse, Screen};
+use psibase_client_plugin::term::{
+    self, view::ApiHandler as ViewHandler, AppEntry, Identity, Key, Mouse, Screen,
+};
 use psibase_client_plugin::{self as pcp, host, Page, Remote, Result, Watcher};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -83,16 +85,25 @@ impl Home {
 
 fn redraw() {
     with(|h| {
-        let Some(mut screen) = h.screen.take() else { return };
+        let Some(mut screen) = h.screen.take() else {
+            return;
+        };
         let head = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
         let dim = Style::new().fg(Color::DarkGray);
         let bold = Style::new().add_modifier(Modifier::BOLD);
         let rows = h.rows();
-        let network = h.identity.as_ref().map(|i| i.network.clone()).unwrap_or_default();
+        let network = h
+            .identity
+            .as_ref()
+            .map(|i| i.network.clone())
+            .unwrap_or_default();
         let block = match (h.block, h.live) {
             (0, _) => Span::styled("connecting to the network…", dim),
             (block, true) => Span::styled(format!("block #{block}"), Style::new().fg(Color::Green)),
-            (block, false) => Span::styled(format!("block #{block} (not live now)"), Style::new().fg(Color::Yellow)),
+            (block, false) => Span::styled(
+                format!("block #{block} (not live now)"),
+                Style::new().fg(Color::Yellow),
+            ),
         };
         let mut lines = vec![Line::styled(network.clone(), head)];
         let who = match h.identity.as_ref().map(|i| i.user.as_str()) {
@@ -100,23 +111,47 @@ fn redraw() {
             Some("") => "a psibase network".to_string(),
             Some(user) => format!("signed in as {user}"),
         };
-        lines.push(Line::from(vec![Span::raw(format!("  {who}   ·   ")), block]));
+        lines.push(Line::from(vec![
+            Span::raw(format!("  {who}   ·   ")),
+            block,
+        ]));
         lines.push(Line::from(""));
-        let mark = |row: &Row| if rows.get(h.selected) == Some(row) { "▸" } else { " " };
-        let style = |row: &Row| if rows.get(h.selected) == Some(row) { bold } else { Style::new() };
+        let mark = |row: &Row| {
+            if rows.get(h.selected) == Some(row) {
+                "▸"
+            } else {
+                " "
+            }
+        };
+        let style = |row: &Row| {
+            if rows.get(h.selected) == Some(row) {
+                bold
+            } else {
+                Style::new()
+            }
+        };
         let mut hits: Vec<(usize, usize, String)> = Vec::new();
         if h.identity.is_some() && !h.signed_in() {
             // What can be pointed at: (first line, lines, the key it stands for).
             hits.push((lines.len(), 1, "s".to_string()));
-            lines.push(Line::styled(format!("{} Sign in", mark(&Row::SignIn)), style(&Row::SignIn)));
-            lines.push(Line::styled(format!("{} Create an account", mark(&Row::Create)), style(&Row::Create)));
+            lines.push(Line::styled(
+                format!("{} Sign in", mark(&Row::SignIn)),
+                style(&Row::SignIn),
+            ));
+            lines.push(Line::styled(
+                format!("{} Create an account", mark(&Row::Create)),
+                style(&Row::Create),
+            ));
             lines.push(Line::from(""));
             lines.push(Line::styled("Apps on this network", head));
         } else if h.signed_in() {
             lines.push(Line::styled("Your apps", head));
         }
         if h.identity.is_some() && h.apps.is_empty() {
-            lines.push(Line::styled("  No app with a view for a terminal was found.", dim));
+            lines.push(Line::styled(
+                "  No app with a view for a terminal was found.",
+                dim,
+            ));
         }
         for (i, app) in h.apps.iter().enumerate() {
             let row = Row::App(i);
@@ -125,15 +160,31 @@ fn redraw() {
             // WHAT THE APP IS CALLED: the one list's name (the same as in the dock), else what the app's own card
             // says, else its account's name. The account's name is not shown beside a name: a person reads the name.
             let known = psibase_client_plugin::apps::of(&app.name);
-            let title = known.map(|a| a.name.to_string()).or_else(|| card.map(|c| c.title.clone())).unwrap_or_else(|| app.name.clone());
-            let open = if app.open { "open, live in the background" } else { "" };
-            lines.push(Line::from(vec![Span::styled(format!("{} {}  {title:<14}", mark(&row), i + 1), style(&row)), Span::styled(open.to_string(), dim)]));
+            let title = known
+                .map(|a| a.name.to_string())
+                .or_else(|| card.map(|c| c.title.clone()))
+                .unwrap_or_else(|| app.name.clone());
+            let open = if app.open {
+                "open, live in the background"
+            } else {
+                ""
+            };
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("{} {}  {title:<14}", mark(&row), i + 1),
+                    style(&row),
+                ),
+                Span::styled(open.to_string(), dim),
+            ]));
             if let Some(card) = card {
                 for line in &card.lines {
                     lines.push(Line::from(format!("       {line}")));
                 }
                 if !card.notice.is_empty() {
-                    lines.push(Line::styled(format!("       ⚑ {}", card.notice), Style::new().fg(Color::Yellow)));
+                    lines.push(Line::styled(
+                        format!("       ⚑ {}", card.notice),
+                        Style::new().fg(Color::Yellow),
+                    ));
                 }
             }
             // The whole card opens the app, as its number does.
@@ -144,7 +195,11 @@ fn redraw() {
         // The network's apps that are not in the list above (no view for a
         // terminal, or not opened here yet): said, with where they are.
         if h.signed_in() {
-            let more: Vec<&api::NetworkApp> = h.network_apps.iter().filter(|app| !h.apps.iter().any(|mine| mine.name == app.app)).collect();
+            let more: Vec<&api::NetworkApp> = h
+                .network_apps
+                .iter()
+                .filter(|app| !h.apps.iter().any(|mine| mine.name == app.app))
+                .collect();
             if !more.is_empty() {
                 lines.push(Line::from(""));
                 lines.push(Line::styled("Also on this network", head));
@@ -158,7 +213,12 @@ fn redraw() {
             }
         }
         if let Some(identity) = h.identity.as_ref().filter(|i| !i.user.is_empty()) {
-            let others: Vec<&str> = identity.accounts.iter().map(String::as_str).filter(|a| *a != identity.user).collect();
+            let others: Vec<&str> = identity
+                .accounts
+                .iter()
+                .map(String::as_str)
+                .filter(|a| *a != identity.user)
+                .collect();
             lines.push(Line::from(""));
             lines.push(Line::styled(
                 match others.is_empty() {
@@ -169,13 +229,24 @@ fn redraw() {
             ));
         }
         lines.push(Line::from(""));
-        lines.push(Line::styled(format!("  {}", h.message), Style::new().fg(Color::Yellow)));
+        lines.push(Line::styled(
+            format!("  {}", h.message),
+            Style::new().fg(Color::Yellow),
+        ));
         screen.draw(|frame| {
             let area = frame.area();
             for (first, count, key) in hits {
                 let (first, count) = (first as u16, count as u16);
                 if first < area.height {
-                    term::hit(ratatui::layout::Rect::new(area.x, area.y + first, area.width, count.min(area.height - first)), key);
+                    term::hit(
+                        ratatui::layout::Rect::new(
+                            area.x,
+                            area.y + first,
+                            area.width,
+                            count.min(area.height - first),
+                        ),
+                        key,
+                    );
                 }
             }
             frame.render_widget(Paragraph::new(lines), area)
@@ -276,7 +347,9 @@ impl ViewHandler for View {
             // (Esc does nothing here: this is where Esc leads to. q leaves clpsi.)
             "q" => term::client().quit(),
             "Up" | "k" => with(|h| h.selected = h.selected.saturating_sub(1)),
-            "Down" | "j" => with(|h| h.selected = (h.selected + 1).min(rows.len().saturating_sub(1))),
+            "Down" | "j" => {
+                with(|h| h.selected = (h.selected + 1).min(rows.len().saturating_sub(1)))
+            }
             "Enter" => {
                 if let Some(row) = with(|h| rows.get(h.selected).cloned()) {
                     act(row);
@@ -286,7 +359,12 @@ impl ViewHandler for View {
             "o" if with(|h| h.signed_in()) => term::client().sign_out(),
             code => {
                 let count = with(|h| h.apps.len());
-                if let Some(n) = code.chars().next().and_then(|c| c.to_digit(10)).filter(|n| *n >= 1 && *n as usize <= count) {
+                if let Some(n) = code
+                    .chars()
+                    .next()
+                    .and_then(|c| c.to_digit(10))
+                    .filter(|n| *n >= 1 && *n as usize <= count)
+                {
                     act(Row::App(n as usize - 1));
                 }
             }

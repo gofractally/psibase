@@ -163,7 +163,11 @@ fn run_clock(shared: &ClockShared) {
     while !shared.stop.load(Ordering::SeqCst) {
         let current = shared.version.load(Ordering::SeqCst);
         if current != version {
-            budgets = shared.budgets.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            budgets = shared
+                .budgets
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             version = current;
         }
         let armed = scan(&budgets);
@@ -248,7 +252,9 @@ impl ThreadBudget {
             return;
         };
         let deadline = now_ns().saturating_add(limit.as_nanos().min(u64::MAX as u128 / 2) as u64);
-        self.line.deadline.store(deadline.min(FIRED - 1), Ordering::SeqCst);
+        self.line
+            .deadline
+            .store(deadline.min(FIRED - 1), Ordering::SeqCst);
         if self.clock.parked.load(Ordering::SeqCst) {
             if let Some(thread) = &*self.clock.thread.lock().unwrap_or_else(|e| e.into_inner()) {
                 thread.unpark();
@@ -307,11 +313,12 @@ impl ThreadBudget {
             return None;
         }
         let remaining = deadline.saturating_sub(now_ns()).max(1);
-        match self
-            .line
-            .deadline
-            .compare_exchange(deadline, IDLE, Ordering::SeqCst, Ordering::SeqCst)
-        {
+        match self.line.deadline.compare_exchange(
+            deadline,
+            IDLE,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        ) {
             Ok(_) => Some(remaining),
             // Cut off meanwhile.
             Err(_) => None,
@@ -323,15 +330,18 @@ impl ThreadBudget {
             let deadline = now_ns().saturating_add(remaining).min(FIRED - 1);
             // Only if nothing else happened to the run (IDLE is what
             // `pause` left).
-            let _ = self
-                .line
-                .deadline
-                .compare_exchange(IDLE, deadline, Ordering::SeqCst, Ordering::SeqCst);
+            let _ = self.line.deadline.compare_exchange(
+                IDLE,
+                deadline,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
             // The clock may have parked while the run was off it (a long
             // compile): woken as in `begin`, or the run could go on past
             // its limit until the clock's park ends.
             if self.clock.parked.load(Ordering::SeqCst) {
-                if let Some(thread) = &*self.clock.thread.lock().unwrap_or_else(|e| e.into_inner()) {
+                if let Some(thread) = &*self.clock.thread.lock().unwrap_or_else(|e| e.into_inner())
+                {
                     thread.unpark();
                 }
             }
@@ -349,10 +359,10 @@ impl ThreadBudget {
         }
         // 1: a time that has passed (`now_ns` is never below it). Only if
         // the owner has not ended or paused the run meanwhile.
-        let _ = self
-            .line
-            .deadline
-            .compare_exchange(deadline, 1, Ordering::SeqCst, Ordering::SeqCst);
+        let _ =
+            self.line
+                .deadline
+                .compare_exchange(deadline, 1, Ordering::SeqCst, Ordering::SeqCst);
         if self.clock.parked.load(Ordering::SeqCst) {
             if let Some(thread) = &*self.clock.thread.lock().unwrap_or_else(|e| e.into_inner()) {
                 thread.unpark();

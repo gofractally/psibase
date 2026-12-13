@@ -29,8 +29,7 @@ use psinode_native::vm_engine::WasmCache;
 use psinode_storage::{DatabaseConfig, OpenMode};
 use std::rc::Rc;
 
-const CONFORMANCE_WASM: &[u8] =
-    include_bytes!("../../conformance/native-conformance.wasm");
+const CONFORMANCE_WASM: &[u8] = include_bytes!("../../conformance/native-conformance.wasm");
 /// The same service with `writeConsole`: what a debug chain admits.
 const CONFORMANCE_DEBUG_WASM: &[u8] =
     include_bytes!("../../conformance/native-conformance-debug.wasm");
@@ -123,7 +122,11 @@ impl Chain {
             debug,
             memo: String::new(),
             services: vec![
-                service(psibase::TRANSACTION_SERVICE, CodeRow::IS_PRIVILEGED, &transact),
+                service(
+                    psibase::TRANSACTION_SERVICE,
+                    CodeRow::IS_PRIVILEGED,
+                    &transact,
+                ),
                 // It calls itself in both run modes (gofractally/psibase#2416)
                 service(
                     conf(),
@@ -290,7 +293,8 @@ fn every_case_ends_as_recorded() {
 /// imported by the services of a debug chain only.
 #[test]
 fn write_console_is_imported_on_a_debug_chain_only() {
-    const REFUSED: &str = "native WASM imports env.writeConsole, which only a service of a debug chain may";
+    const REFUSED: &str =
+        "native WASM imports env.writeConsole, which only a service of a debug chain may";
     const FIXED: &str = "the chain's debug status does not change";
     let word = |data: &mut Vec<u8>, n: u32| data.extend_from_slice(&n.to_le_bytes());
     let bytes = |data: &mut Vec<u8>, b: &[u8]| {
@@ -313,7 +317,10 @@ fn write_console_is_imported_on_a_debug_chain_only() {
     };
     let status = |chain: &Chain| -> psibase::StatusRow {
         let bc = chain.block();
-        bc.db.kv_get(psibase::StatusRow::DB, &psibase::status_key()).unwrap().unwrap()
+        bc.db
+            .kv_get(psibase::StatusRow::DB, &psibase::status_key())
+            .unwrap()
+            .unwrap()
     };
     let status_key = psio::to_key(&psibase::status_key());
     let code_row = psibase::CodeByHashRow {
@@ -335,13 +342,33 @@ fn write_console_is_imported_on_a_debug_chain_only() {
     let mut chain = Chain::new("debug-off");
     chain.set_privileged(true);
     assert!(!status(&chain).is_debug());
-    assert_eq!(chain.run(set_code.clone()).error_text().as_deref(), Some(REFUSED));
+    assert_eq!(
+        chain.run(set_code.clone()).error_text().as_deref(),
+        Some(REFUSED)
+    );
     let mut row = status(&chain);
-    assert_eq!(chain.run(put(&status_key, &psio::to_pssz(&row))).error_text(), None);
+    assert_eq!(
+        chain
+            .run(put(&status_key, &psio::to_pssz(&row)))
+            .error_text(),
+        None
+    );
     row.debug = Some(false);
-    assert_eq!(chain.run(put(&status_key, &psio::to_pssz(&row))).error_text(), None, "absent is false");
+    assert_eq!(
+        chain
+            .run(put(&status_key, &psio::to_pssz(&row)))
+            .error_text(),
+        None,
+        "absent is false"
+    );
     row.debug = Some(true);
-    assert_eq!(chain.run(put(&status_key, &psio::to_pssz(&row))).error_text().as_deref(), Some(FIXED));
+    assert_eq!(
+        chain
+            .run(put(&status_key, &psio::to_pssz(&row)))
+            .error_text()
+            .as_deref(),
+        Some(FIXED)
+    );
     assert!(!status(&chain).is_debug());
 
     // A debug chain: the genesis service is admitted and writes to the
@@ -355,10 +382,21 @@ fn write_console_is_imported_on_a_debug_chain_only() {
     assert_eq!(chain.run(console).error_text(), None);
     assert_eq!(chain.run(set_code).error_text(), None);
     let mut row = status(&chain);
-    assert_eq!(chain.run(put(&status_key, &psio::to_pssz(&row))).error_text(), None);
+    assert_eq!(
+        chain
+            .run(put(&status_key, &psio::to_pssz(&row)))
+            .error_text(),
+        None
+    );
     for debug in [None, Some(false)] {
         row.debug = debug;
-        assert_eq!(chain.run(put(&status_key, &psio::to_pssz(&row))).error_text().as_deref(), Some(FIXED));
+        assert_eq!(
+            chain
+                .run(put(&status_key, &psio::to_pssz(&row)))
+                .error_text()
+                .as_deref(),
+            Some(FIXED)
+        );
     }
     assert!(status(&chain).is_debug());
 }
@@ -414,50 +452,234 @@ fn modes_and_local_checks() {
         // is never privileged there: the check "database access disabled
         // during proof verification" behind the privilege check cannot be
         // reached (NOTES.md).
-        ("verify: native", DbMode::verify(), open(2, 1), Some("service may not open databases")),
-        ("verify: service", DbMode::verify(), open(0, 1), Some("service may not open databases")),
-        ("verify: clockTimeGet", DbMode::verify(), script(&[(5, vec![U32(0)])]), Some("clockGetTime cannot be called in a deterministic context")),
-        ("verify: emitEvent", DbMode::verify(), script(&[(29, vec![U32(0), Bytes(vec![1])])]), Some("events can only be emitted by a transaction")),
+        (
+            "verify: native",
+            DbMode::verify(),
+            open(2, 1),
+            Some("service may not open databases"),
+        ),
+        (
+            "verify: service",
+            DbMode::verify(),
+            open(0, 1),
+            Some("service may not open databases"),
+        ),
+        (
+            "verify: clockTimeGet",
+            DbMode::verify(),
+            script(&[(5, vec![U32(0)])]),
+            Some("clockGetTime cannot be called in a deterministic context"),
+        ),
+        (
+            "verify: emitEvent",
+            DbMode::verify(),
+            script(&[(29, vec![U32(0), Bytes(vec![1])])]),
+            Some("events can only be emitted by a transaction"),
+        ),
         ("rpc: read service", DbMode::rpc(), open(0, 1), None),
-        ("rpc: write service", DbMode::rpc(), open(0, 2), Some("database cannot be written in subjective context")),
-        ("callback: write native", DbMode::callback(), open(2, 3), Some("database cannot be written in subjective context")),
-        ("speculative: write service", DbMode::speculative(), open(0, 3), None),
+        (
+            "rpc: write service",
+            DbMode::rpc(),
+            open(0, 2),
+            Some("database cannot be written in subjective context"),
+        ),
+        (
+            "callback: write native",
+            DbMode::callback(),
+            open(2, 3),
+            Some("database cannot be written in subjective context"),
+        ),
+        (
+            "speculative: write service",
+            DbMode::speculative(),
+            open(0, 3),
+            None,
+        ),
         ("rpc: read writeOnly", DbMode::rpc(), open(1, 1), None),
-        ("rpc: write writeOnly", DbMode::rpc(), open(1, 2), Some("database cannot be written in async context")),
-        ("callback: write writeOnly", DbMode::callback(), open(1, 3), None),
+        (
+            "rpc: write writeOnly",
+            DbMode::rpc(),
+            open(1, 2),
+            Some("database cannot be written in async context"),
+        ),
+        (
+            "callback: write writeOnly",
+            DbMode::callback(),
+            open(1, 3),
+            None,
+        ),
         ("rpc: read blockLog", DbMode::rpc(), open(3, 1), None),
-        ("rpc: subjective, not local", DbMode::rpc(), open(64, 1), Some("service may not open this db")),
-        ("callback: nativeSession, not local", DbMode::callback(), open(67, 3), Some("service may not open this db")),
-        ("rpc: prevAuthServices", DbMode::rpc(), open(5, 1), Some("service may not read this db, or must use another intrinsic")),
+        (
+            "rpc: subjective, not local",
+            DbMode::rpc(),
+            open(64, 1),
+            Some("service may not open this db"),
+        ),
+        (
+            "callback: nativeSession, not local",
+            DbMode::callback(),
+            open(67, 3),
+            Some("service may not open this db"),
+        ),
+        (
+            "rpc: prevAuthServices",
+            DbMode::rpc(),
+            open(5, 1),
+            Some("service may not read this db, or must use another intrinsic"),
+        ),
         // blockProof and the node's records (LIGHT-RECORDS.md): read
         // where the block log is read, written by no service. Not the
         // C++ node's answer for blockProof, which refuses it.
         ("rpc: read blockProof", DbMode::rpc(), open(4, 1), None),
-        ("callback: read blockProof", DbMode::callback(), open(4, 1), None),
+        (
+            "callback: read blockProof",
+            DbMode::callback(),
+            open(4, 1),
+            None,
+        ),
         ("rpc: read blockConfirm", DbMode::rpc(), open(96, 1), None),
         ("rpc: read producerChange", DbMode::rpc(), open(97, 1), None),
         ("rpc: read firstBlock", DbMode::rpc(), open(98, 1), None),
-        ("callback: read producerChange", DbMode::callback(), open(97, 1), None),
+        (
+            "callback: read producerChange",
+            DbMode::callback(),
+            open(97, 1),
+            None,
+        ),
         ("rpc: read deltaReveal", DbMode::rpc(), open(99, 1), None),
-        ("transaction: read deltaReveal", DbMode::transaction(), open(99, 1), Some("service may not read this db, or must use another intrinsic")),
-        ("callback: write deltaReveal", DbMode::callback(), open(99, 3), Some("database is written by the node only")),
-        ("rpc: no database 100", DbMode::rpc(), open(100, 1), Some("service may not read this db, or must use another intrinsic")),
-        ("transaction: read blockProof", DbMode::transaction(), open(4, 1), Some("service may not read this db, or must use another intrinsic")),
-        ("transaction: read blockConfirm", DbMode::transaction(), open(96, 1), Some("service may not read this db, or must use another intrinsic")),
-        ("speculative: read producerChange", DbMode::speculative(), open(97, 1), Some("service may not read this db, or must use another intrinsic")),
-        ("speculative: read firstBlock", DbMode::speculative(), open(98, 1), Some("service may not read this db, or must use another intrinsic")),
-        ("rpc: write blockProof", DbMode::rpc(), open(4, 2), Some("database is written by the node only")),
-        ("callback: write blockConfirm", DbMode::callback(), open(96, 3), Some("database is written by the node only")),
-        ("transaction: write producerChange", DbMode::transaction(), open(97, 2), Some("database is written by the node only")),
-        ("speculative: write firstBlock", DbMode::speculative(), open(98, 3), Some("database is written by the node only")),
-        ("rpc: clockTimeGet", DbMode::rpc(), script(&[(5, vec![U32(0)]), (5, vec![U32(1)]), (5, vec![U32(2)]), (5, vec![U32(9)])]), None),
-        ("rpc: getRandom", DbMode::rpc(), script(&[(6, vec![U32(16)])]), None),
-        ("rpc: socketOpen, not local", DbMode::rpc(), script(&[(25, vec![Bytes(vec![])])]), Some("Service is not allowed to open sockets")),
-        ("rpc: socketSend, not local", DbMode::rpc(), script(&[(26, vec![U32(3), Bytes(vec![1]), U32(0)])]), Some("Service is not allowed to write to socket")),
-        ("rpc: readFile, not local", DbMode::rpc(), script(&[(28, vec![Bytes(b"/x".to_vec()), U32(64)])]), Some("Service is not allowed to read files")),
-        ("rpc: emitEvent", DbMode::rpc(), script(&[(29, vec![U32(0), Bytes(vec![1])])]), Some("events can only be emitted by a transaction")),
-        ("speculative: emitEvent", DbMode::speculative(), script(&[(29, vec![U32(0), Bytes(vec![1])])]), None),
-        ("rpc: run mode call", DbMode::rpc(), script(&[(9, vec![U32(conf().value as u32), U32((conf().value >> 32) as u32), U32(conf().value as u32), U32((conf().value >> 32) as u32), U32(0), U32(0), Bytes(vec![]), U32(1), U32(0), U32(64)])]), Some("Can only change run mode in a transaction")),
+        (
+            "transaction: read deltaReveal",
+            DbMode::transaction(),
+            open(99, 1),
+            Some("service may not read this db, or must use another intrinsic"),
+        ),
+        (
+            "callback: write deltaReveal",
+            DbMode::callback(),
+            open(99, 3),
+            Some("database is written by the node only"),
+        ),
+        (
+            "rpc: no database 100",
+            DbMode::rpc(),
+            open(100, 1),
+            Some("service may not read this db, or must use another intrinsic"),
+        ),
+        (
+            "transaction: read blockProof",
+            DbMode::transaction(),
+            open(4, 1),
+            Some("service may not read this db, or must use another intrinsic"),
+        ),
+        (
+            "transaction: read blockConfirm",
+            DbMode::transaction(),
+            open(96, 1),
+            Some("service may not read this db, or must use another intrinsic"),
+        ),
+        (
+            "speculative: read producerChange",
+            DbMode::speculative(),
+            open(97, 1),
+            Some("service may not read this db, or must use another intrinsic"),
+        ),
+        (
+            "speculative: read firstBlock",
+            DbMode::speculative(),
+            open(98, 1),
+            Some("service may not read this db, or must use another intrinsic"),
+        ),
+        (
+            "rpc: write blockProof",
+            DbMode::rpc(),
+            open(4, 2),
+            Some("database is written by the node only"),
+        ),
+        (
+            "callback: write blockConfirm",
+            DbMode::callback(),
+            open(96, 3),
+            Some("database is written by the node only"),
+        ),
+        (
+            "transaction: write producerChange",
+            DbMode::transaction(),
+            open(97, 2),
+            Some("database is written by the node only"),
+        ),
+        (
+            "speculative: write firstBlock",
+            DbMode::speculative(),
+            open(98, 3),
+            Some("database is written by the node only"),
+        ),
+        (
+            "rpc: clockTimeGet",
+            DbMode::rpc(),
+            script(&[
+                (5, vec![U32(0)]),
+                (5, vec![U32(1)]),
+                (5, vec![U32(2)]),
+                (5, vec![U32(9)]),
+            ]),
+            None,
+        ),
+        (
+            "rpc: getRandom",
+            DbMode::rpc(),
+            script(&[(6, vec![U32(16)])]),
+            None,
+        ),
+        (
+            "rpc: socketOpen, not local",
+            DbMode::rpc(),
+            script(&[(25, vec![Bytes(vec![])])]),
+            Some("Service is not allowed to open sockets"),
+        ),
+        (
+            "rpc: socketSend, not local",
+            DbMode::rpc(),
+            script(&[(26, vec![U32(3), Bytes(vec![1]), U32(0)])]),
+            Some("Service is not allowed to write to socket"),
+        ),
+        (
+            "rpc: readFile, not local",
+            DbMode::rpc(),
+            script(&[(28, vec![Bytes(b"/x".to_vec()), U32(64)])]),
+            Some("Service is not allowed to read files"),
+        ),
+        (
+            "rpc: emitEvent",
+            DbMode::rpc(),
+            script(&[(29, vec![U32(0), Bytes(vec![1])])]),
+            Some("events can only be emitted by a transaction"),
+        ),
+        (
+            "speculative: emitEvent",
+            DbMode::speculative(),
+            script(&[(29, vec![U32(0), Bytes(vec![1])])]),
+            None,
+        ),
+        (
+            "rpc: run mode call",
+            DbMode::rpc(),
+            script(&[(
+                9,
+                vec![
+                    U32(conf().value as u32),
+                    U32((conf().value >> 32) as u32),
+                    U32(conf().value as u32),
+                    U32((conf().value >> 32) as u32),
+                    U32(0),
+                    U32(0),
+                    Bytes(vec![]),
+                    U32(1),
+                    U32(0),
+                    U32(64),
+                ],
+            )]),
+            Some("Can only change run mode in a transaction"),
+        ),
     ];
     let mut failures = Vec::new();
     for (name, mode, data, expected) in &table {
@@ -470,7 +692,8 @@ fn modes_and_local_checks() {
     println!("{} cases", table.len());
 }
 
-const STORAGE_BILLING: &str = include_str!("../../../../doc/consensus/vectors/storage-billing.json");
+const STORAGE_BILLING: &str =
+    include_str!("../../../../doc/consensus/vectors/storage-billing.json");
 
 /// Storage billing (gofractally/psibase#2437, #2509): the sequences of
 /// doc/consensus/vectors/storage-billing.json, each run as one execution of
@@ -568,17 +791,27 @@ fn a_stored_config_row_with_the_removed_storage_members_is_read_without_them() {
     {
         let bc = chain.block();
         // The node's own write: not `kvPut`, so not checked.
-        bc.db.kv_put_raw(psibase::ConfigRow::DB, &key, &old).unwrap();
+        bc.db
+            .kv_put_raw(psibase::ConfigRow::DB, &key, &old)
+            .unwrap();
         chain.finish(bc);
     }
     {
         let bc = chain.block();
-        assert_eq!(bc.db.kv_get_raw(psibase::ConfigRow::DB, &key).unwrap(), Some(old.clone()));
-        let row: psibase::ConfigRow =
-            bc.db.kv_get_or_default(psibase::ConfigRow::DB, &psibase::config_key()).unwrap();
+        assert_eq!(
+            bc.db.kv_get_raw(psibase::ConfigRow::DB, &key).unwrap(),
+            Some(old.clone())
+        );
+        let row: psibase::ConfigRow = bc
+            .db
+            .kv_get_or_default(psibase::ConfigRow::DB, &psibase::config_key())
+            .unwrap();
         assert_eq!(
             row,
-            psibase::ConfigRow { maxCallDepth: Some(8), ..Default::default() }
+            psibase::ConfigRow {
+                maxCallDepth: Some(8),
+                ..Default::default()
+            }
         );
     }
     // One new row of the service database, key of 16 bytes and value of
@@ -651,7 +884,11 @@ fn a_service_removes_no_row_of_a_table_the_node_alone_writes() {
 
     // The two rows themselves, as the node writes them
     let producer: AccountNumber = "prod".parse().unwrap();
-    let commit_row = psibase::DeltaCommitRow { producer, through: 7, commit: [9u8; 32].into() };
+    let commit_row = psibase::DeltaCommitRow {
+        producer,
+        through: 7,
+        commit: [9u8; 32].into(),
+    };
     let commit_key = psio::to_key(&psibase::delta_commit_key(7, producer));
     let attest_row = psibase::DeltaAttestRow {
         changes: vec![psibase::ProducerChangeBlocks { first: 2, last: 2 }],
@@ -659,15 +896,26 @@ fn a_service_removes_no_row_of_a_table_the_node_alone_writes() {
     };
     let attest_key = psio::to_key(&psibase::delta_attest_key());
     let rows = [
-        ("the commit row", commit_key.clone(), psio::to_pssz(&commit_row)),
-        ("the attest row", attest_key.clone(), psio::to_pssz(&attest_row)),
+        (
+            "the commit row",
+            commit_key.clone(),
+            psio::to_pssz(&commit_row),
+        ),
+        (
+            "the attest row",
+            attest_key.clone(),
+            psio::to_pssz(&attest_row),
+        ),
     ];
     let mut failures = Vec::new();
     for (name, key, value) in &rows {
         node_writes(&mut chain, key, value);
         let error = chain.run(script(key, None)).error_text();
         if error.as_deref() != Some(REFUSED) || stored(&chain, key).as_ref() != Some(value) {
-            failures.push(format!("remove of {name}: ended with {error:?}, the row after: {:?}", stored(&chain, key).map(|v| v.len())));
+            failures.push(format!(
+                "remove of {name}: ended with {error:?}, the row after: {:?}",
+                stored(&chain, key).map(|v| v.len())
+            ));
         }
         let mut other = value.clone();
         *other.last_mut().unwrap() ^= 1;
@@ -680,7 +928,10 @@ fn a_service_removes_no_row_of_a_table_the_node_alone_writes() {
     // any table (the answer in conformance.json, "native:
     // notify row is not checked, remove", removes such a key of table 99).
     for (name, key) in [
-        ("a commit row that is not there", psio::to_key(&psibase::delta_commit_key(8, producer))),
+        (
+            "a commit row that is not there",
+            psio::to_key(&psibase::delta_commit_key(8, producer)),
+        ),
         ("a key of one byte", vec![0u8]),
     ] {
         let error = chain.run(script(&key, None)).error_text();
@@ -693,7 +944,9 @@ fn a_service_removes_no_row_of_a_table_the_node_alone_writes() {
     node_writes(&mut chain, &[0u8], b"a row of the node");
     let error = chain.run(script(&[0u8], None)).error_text();
     if error.as_deref() != Some(REFUSED) {
-        failures.push(format!("remove of a row at a key of one byte: ended with {error:?}"));
+        failures.push(format!(
+            "remove of a row at a key of one byte: ended with {error:?}"
+        ));
     }
 
     // Every table: (number, whether a service's put and remove are refused
@@ -717,7 +970,10 @@ fn a_service_removes_no_row_of_a_table_the_node_alone_writes() {
             error.is_none() && now.is_none()
         };
         if !as_expected {
-            failures.push(format!("remove in table {table}: ended with {error:?}, the row is {}", if now.is_some() { "there" } else { "gone" }));
+            failures.push(format!(
+                "remove in table {table}: ended with {error:?}, the row is {}",
+                if now.is_some() { "there" } else { "gone" }
+            ));
         }
         // The put of a value no table's check accepts ends with the
         // table's own error where a service writes the table, and with
@@ -744,8 +1000,10 @@ fn a_service_removes_no_row_of_a_table_the_node_alone_writes() {
 #[test]
 fn a_services_writes_to_the_rows_of_attesting_are_as_the_vectors_say() {
     use psibase::DbId;
-    let vectors: serde_json::Value =
-        serde_json::from_str(include_str!("../../../../doc/consensus/vectors/delta-attest-rules.json")).unwrap();
+    let vectors: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../doc/consensus/vectors/delta-attest-rules.json"
+    ))
+    .unwrap();
     let cases = vectors["serviceWrites"].as_array().unwrap();
     assert!(cases.len() >= 9);
     let mut chain = Chain::new("delta-attest-service-writes");
@@ -806,13 +1064,21 @@ fn a_services_writes_to_the_rows_of_attesting_are_as_the_vectors_say() {
             other => panic!("{other}"),
         };
         if error != expected {
-            failures.push(format!("{name}: ended with {error:?}, the file: {expected:?}"));
+            failures.push(format!(
+                "{name}: ended with {error:?}, the file: {expected:?}"
+            ));
         }
         if after != optional(&case["rowAfter"]) {
-            failures.push(format!("{name}: the row after is {:?}", after.map(|r| hex(&r))));
+            failures.push(format!(
+                "{name}: the row after is {:?}",
+                after.map(|r| hex(&r))
+            ));
         }
     }
-    println!("{} cases: {refused} refused, {nothing} that change nothing", cases.len());
+    println!(
+        "{} cases: {refused} refused, {nothing} that change nothing",
+        cases.len()
+    );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -822,8 +1088,10 @@ fn a_services_writes_to_the_rows_of_attesting_are_as_the_vectors_say() {
 /// there is none (doc/consensus/vectors/claim-without-service.json).
 #[test]
 fn a_transactions_claim_that_names_no_service_is_refused() {
-    let vectors: serde_json::Value =
-        serde_json::from_str(include_str!("../../../../doc/consensus/vectors/claim-without-service.json")).unwrap();
+    let vectors: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../doc/consensus/vectors/claim-without-service.json"
+    ))
+    .unwrap();
     let chain = Chain::new("claim-without-service");
     let mut cases = 0;
     for case in vectors["cases"].as_array().unwrap() {
@@ -834,7 +1102,11 @@ fn a_transactions_claim_that_names_no_service_is_refused() {
         assert_eq!(case["outcome"], "refused");
         let transaction = Transaction {
             tapos: Default::default(),
-            actions: vec![Action { sender: conf(), service: conf(), ..Default::default() }],
+            actions: vec![Action {
+                sender: conf(),
+                service: conf(),
+                ..Default::default()
+            }],
             claims: vec![Claim::default()],
         };
         let trx = Rc::new(SignedTransaction {

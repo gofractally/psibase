@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 use support::{closed_after, get, post, read_replies, read_reply, Setup, TestNode, ROOT};
 
 fn status_ok(node: &TestNode) {
-    let reply = node.get("x-admin", "/native/admin/status").expect("a reply");
+    let reply = node
+        .get("x-admin", "/native/admin/status")
+        .expect("a reply");
     assert_eq!(reply.status, 200, "{}", reply.text());
     assert_eq!(reply.header("content-type"), Some("application/json"));
     assert!(reply.text().starts_with('['), "{}", reply.text());
@@ -24,7 +26,9 @@ fn status_ok(node: &TestNode) {
 
 /// Only the log socket is left, in the set and in the table.
 fn no_sockets_left(node: &TestNode) {
-    node.eventually("every request socket is closed and removed", || node.sockets() == (1, 1));
+    node.eventually("every request socket is closed and removed", || {
+        node.sockets() == (1, 1)
+    });
     node.eventually("every connection is closed", || {
         node.stats.open.load(Ordering::Relaxed) == 0
     });
@@ -38,9 +42,15 @@ fn native_endpoints_and_static_content() {
     status_ok(&node);
     // The node has no chain: it says so.
     let status = node.get("x-admin", "/native/admin/status").unwrap();
-    assert_eq!(status.text(), r#"["storage-pressure-unavailable","needgenesis"]"#);
+    assert_eq!(
+        status.text(),
+        r#"["storage-pressure-unavailable","needgenesis"]"#
+    );
     assert_eq!(status.header("keep-alive"), Some("timeout=4"));
-    assert!(status.header("psibase-block").is_none(), "the node's own words carry no block");
+    assert!(
+        status.header("psibase-block").is_none(),
+        "the node's own words carry no block"
+    );
     // Not for every host: x-admin decides who reaches the native endpoints.
     let other = node.get("x-peers", "/native/admin/status").unwrap();
     assert_eq!(other.status, 404);
@@ -55,12 +65,21 @@ fn native_endpoints_and_static_content() {
         "The resource '/native/admin/status' does not accept the method POST."
     );
     let reply = node.get("x-admin", "/native/admin/nothing").unwrap();
-    assert_eq!((reply.status, reply.text().as_str()), (404, "The resource '/native/admin/nothing' was not found."));
+    assert_eq!(
+        (reply.status, reply.text().as_str()),
+        (404, "The resource '/native/admin/nothing' was not found.")
+    );
     let reply = node
         .exchange(&post("x-admin", "/native/admin/keys", "text/plain", b"{}"))
         .unwrap();
-    assert_eq!((reply.status, reply.text().as_str()), (415, "Content-Type must be application/json\n"));
-    assert_eq!(node.get("x-admin", "/native/admin/keys").unwrap().text(), "[]");
+    assert_eq!(
+        (reply.status, reply.text().as_str()),
+        (415, "Content-Type must be application/json\n")
+    );
+    assert_eq!(
+        node.get("x-admin", "/native/admin/keys").unwrap().text(),
+        "[]"
+    );
     // A method the node does not pass to services.
     let reply = node
         .exchange(format!("PATCH /x HTTP/1.1\r\nHost: x-admin.{ROOT}\r\n\r\n").as_bytes())
@@ -71,13 +90,24 @@ fn native_endpoints_and_static_content() {
     // The administrator's pages, from the local services' own store.
     let page = node.get("x-admin", "/").unwrap();
     assert_eq!(page.status, 200, "{}", page.text());
-    assert!(page.header("content-type").unwrap().starts_with("text/html"));
+    assert!(page
+        .header("content-type")
+        .unwrap()
+        .starts_with("text/html"));
     assert!(page.text().contains("<html"), "{}", page.text());
     // The configuration a service reads from the row the node wrote.
     let config = node.get("x-admin", "/config").unwrap();
     assert_eq!(config.status, 200);
-    assert!(config.text().contains(r#""hosts":["psibase.localhost"]"#), "{}", config.text());
-    assert!(config.text().contains(r#""http_timeout":4000000"#), "{}", config.text());
+    assert!(
+        config.text().contains(r#""hosts":["psibase.localhost"]"#),
+        "{}",
+        config.text()
+    );
+    assert!(
+        config.text().contains(r#""http_timeout":4000000"#),
+        "{}",
+        config.text()
+    );
     // HTTP/1.0 and Connection: close end the connection after the reply.
     for raw in [
         format!("GET /native/admin/status HTTP/1.0\r\nHost: x-admin.{ROOT}\r\n\r\n"),
@@ -101,7 +131,9 @@ fn keep_alive_and_pipelining() {
     // Twenty requests on one connection, one after the other.
     let mut stream = node.connect();
     for _ in 0..20 {
-        stream.write_all(&get("x-admin", "/native/admin/status")).unwrap();
+        stream
+            .write_all(&get("x-admin", "/native/admin/status"))
+            .unwrap();
         assert_eq!(read_reply(&mut stream).unwrap().status, 200);
     }
     drop(stream);
@@ -113,7 +145,12 @@ fn keep_alive_and_pipelining() {
         if i % 3 == 1 {
             all.extend_from_slice(&get("x-admin", "/native/admin/nothing"));
         } else if i % 3 == 2 {
-            all.extend_from_slice(&post("x-admin", "/native/admin/status", "text/plain", b"body"));
+            all.extend_from_slice(&post(
+                "x-admin",
+                "/native/admin/status",
+                "text/plain",
+                b"body",
+            ));
         } else {
             all.extend_from_slice(&get("x-admin", "/native/admin/status"));
         }
@@ -121,7 +158,10 @@ fn keep_alive_and_pipelining() {
     stream.write_all(&all).unwrap();
     let replies = read_replies(&mut stream, 12);
     let statuses: Vec<u16> = replies.iter().map(|r| r.status).collect();
-    assert_eq!(statuses, [200, 404, 405, 200, 404, 405, 200, 404, 405, 200, 404, 405]);
+    assert_eq!(
+        statuses,
+        [200, 404, 405, 200, 404, 405, 200, 404, 405, 200, 404, 405]
+    );
     // A pipelined request after a malformed one is not served.
     let mut stream = node.connect();
     let mut all = get("x-admin", "/native/admin/status");
@@ -171,10 +211,17 @@ fn malformed_requests_are_closed_without_a_reply() {
             Err(e) => e.kind() == std::io::ErrorKind::ConnectionReset,
         };
         assert!(ended, "{name}: the connection was not closed");
-        assert!(received.is_empty(), "{name}: got {:?}", String::from_utf8_lossy(&received));
+        assert!(
+            received.is_empty(),
+            "{name}: got {:?}",
+            String::from_utf8_lossy(&received)
+        );
         status_ok(&node);
     }
-    assert_eq!(node.stats.refused.load(Ordering::Relaxed), cases.len() as u64);
+    assert_eq!(
+        node.stats.refused.load(Ordering::Relaxed),
+        cases.len() as u64
+    );
     // Truncated requests: the client gives up half way.
     for raw in [
         &b"GET /native/admin/sta"[..],
@@ -207,8 +254,15 @@ fn limits_are_at_the_cpp_sizes() {
         assert_eq!(raw.len(), total);
         raw
     };
-    assert_eq!(node.exchange(&head(psinode_http::parser::HEADER_LIMIT)).map(|r| r.status), Some(200));
-    assert_eq!(node.exchange(&head(psinode_http::parser::HEADER_LIMIT + 1)), None);
+    assert_eq!(
+        node.exchange(&head(psinode_http::parser::HEADER_LIMIT))
+            .map(|r| r.status),
+        Some(200)
+    );
+    assert_eq!(
+        node.exchange(&head(psinode_http::parser::HEADER_LIMIT + 1)),
+        None
+    );
     // A body of exactly the limit is taken (and given to the service); one
     // byte more is refused when its length is read, before any of it.
     let limit = 20 * 1024 * 1024;
@@ -219,8 +273,15 @@ fn limits_are_at_the_cpp_sizes() {
     raw.resize(raw.len() + limit, b' ');
     // (What x-http makes of 20 MiB is its own matter: the C++ node's
     // answer to a body of this size is a trap of the service too.)
-    let reply = node.exchange(&raw).expect("a body at the limit is answered");
-    assert!(reply.status == 404 || reply.status == 500, "{} {}", reply.status, reply.text());
+    let reply = node
+        .exchange(&raw)
+        .expect("a body at the limit is answered");
+    assert!(
+        reply.status == 404 || reply.status == 500,
+        "{} {}",
+        reply.status,
+        reply.text()
+    );
     // The same, chunked, and one chunk over.
     let chunk = [b"10000\r\n".to_vec(), vec![b' '; 65536], b"\r\n".to_vec()].concat();
     let mut raw = format!(
@@ -252,7 +313,10 @@ fn a_slow_or_silent_client_is_dropped_at_the_idle_timeout() {
     };
     let near = |d: Option<Duration>| {
         let d = d.expect("the node closes the connection");
-        assert!(d >= Duration::from_millis(900) && d < Duration::from_millis(2500), "{d:?}");
+        assert!(
+            d >= Duration::from_millis(900) && d < Duration::from_millis(2500),
+            "{d:?}"
+        );
     };
     // Says nothing.
     let mut stream = node.connect();
@@ -271,7 +335,10 @@ fn a_slow_or_silent_client_is_dropped_at_the_idle_timeout() {
     let mut stream = node.connect();
     let started = Instant::now();
     stream
-        .write_all(format!("GET /native/admin/status HTTP/1.1\r\nHost: x-admin.{ROOT}\r\nX-Slow: ").as_bytes())
+        .write_all(
+            format!("GET /native/admin/status HTTP/1.1\r\nHost: x-admin.{ROOT}\r\nX-Slow: ")
+                .as_bytes(),
+        )
         .unwrap();
     let mut closed = None;
     for _ in 0..100 {
@@ -285,7 +352,9 @@ fn a_slow_or_silent_client_is_dropped_at_the_idle_timeout() {
     assert!(closed < Duration::from_secs(3), "{closed:?}");
     // Idle after a reply: the same timeout, announced in the reply.
     let mut stream = node.connect();
-    stream.write_all(&get("x-admin", "/native/admin/status")).unwrap();
+    stream
+        .write_all(&get("x-admin", "/native/admin/status"))
+        .unwrap();
     let reply = read_reply(&mut stream).unwrap();
     assert_eq!(reply.header("keep-alive"), Some("timeout=1"));
     near(closed_after(&mut stream, Duration::from_secs(10)));
@@ -293,7 +362,9 @@ fn a_slow_or_silent_client_is_dropped_at_the_idle_timeout() {
     // A request that comes in time is answered.
     let mut stream = node.connect();
     std::thread::sleep(Duration::from_millis(500));
-    stream.write_all(&get("x-admin", "/native/admin/status")).unwrap();
+    stream
+        .write_all(&get("x-admin", "/native/admin/status"))
+        .unwrap();
     assert_eq!(read_reply(&mut stream).unwrap().status, 200);
     // A request that begins on an idle connection has the idle time again,
     // from its first bytes, to be in whole: its first part just before the
@@ -363,7 +434,9 @@ fn many_connections_at_once() {
     for _ in 0..120 {
         unix.push(node.connect());
         let stream = std::net::TcpStream::connect(tcp).unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(60)))
+            .unwrap();
         tcps.push(stream);
     }
     node.eventually("all connections are accepted", || {
@@ -371,16 +444,28 @@ fn many_connections_at_once() {
     });
     for round in 0..2 {
         for stream in unix.iter_mut() {
-            stream.write_all(&get("x-admin", "/native/admin/status")).unwrap();
+            stream
+                .write_all(&get("x-admin", "/native/admin/status"))
+                .unwrap();
         }
         for stream in tcps.iter_mut() {
-            stream.write_all(&get("x-admin", "/native/admin/status")).unwrap();
+            stream
+                .write_all(&get("x-admin", "/native/admin/status"))
+                .unwrap();
         }
         for stream in unix.iter_mut() {
-            assert_eq!(read_reply(stream).expect("a reply").status, 200, "round {round}");
+            assert_eq!(
+                read_reply(stream).expect("a reply").status,
+                200,
+                "round {round}"
+            );
         }
         for stream in tcps.iter_mut() {
-            assert_eq!(read_reply(stream).expect("a reply").status, 200, "round {round}");
+            assert_eq!(
+                read_reply(stream).expect("a reply").status,
+                200,
+                "round {round}"
+            );
         }
     }
     drop(unix);
@@ -428,11 +513,16 @@ fn listeners() {
     .unwrap();
     assert!(std::os::unix::net::UnixStream::connect(&stale).is_ok());
     third.stop();
-    assert!(!stale.exists(), "the socket file is removed when the server stops");
+    assert!(
+        !stale.exists(),
+        "the socket file is removed when the server stops"
+    );
     // TLS without an acceptor is refused; with nothing else, no server.
     let tls = psinode_http::server::Server::start(
         psinode_http::server::ServerConfig {
-            listen: vec![psinode_http::server::ListenSpec::Tls("127.0.0.1:0".parse().unwrap())],
+            listen: vec![psinode_http::server::ListenSpec::Tls(
+                "127.0.0.1:0".parse().unwrap(),
+            )],
             limits,
             tls: None,
             threads: Default::default(),
@@ -451,7 +541,9 @@ fn services_change_the_timeout_and_ask_for_a_shutdown() {
     // through x-admin: the node applies the new idle timeout.
     let config = node.get("x-admin", "/config").unwrap();
     assert_eq!(config.status, 200);
-    let changed = config.text().replace(r#""http_timeout":4000000"#, r#""http_timeout":9000000"#);
+    let changed = config
+        .text()
+        .replace(r#""http_timeout":4000000"#, r#""http_timeout":9000000"#);
     assert_ne!(changed, config.text());
     let mut raw = format!(
         "PUT /config HTTP/1.1\r\nHost: x-admin.{ROOT}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
@@ -462,13 +554,21 @@ fn services_change_the_timeout_and_ask_for_a_shutdown() {
     let reply = node.exchange(&raw).unwrap();
     assert_eq!(reply.status, 200, "{}", reply.text());
     node.eventually("the new timeout is announced", || {
-        node.get("x-admin", "/native/admin/status").unwrap().header("keep-alive") == Some("timeout=9")
+        node.get("x-admin", "/native/admin/status")
+            .unwrap()
+            .header("keep-alive")
+            == Some("timeout=9")
     });
     // A shutdown is a row a service writes; the node is told and says so
     // in its status. (Stopping is the caller's: the test node goes on.)
     assert!(node.on_node(|node| node.shutdown.borrow().is_none()));
     let reply = node
-        .exchange(&post("x-admin", "/shutdown", "application/json", br#"{"restart":false,"force":false,"soft":false}"#))
+        .exchange(&post(
+            "x-admin",
+            "/shutdown",
+            "application/json",
+            br#"{"restart":false,"force":false,"soft":false}"#,
+        ))
         .unwrap();
     assert_eq!(reply.status, 200, "{}", reply.text());
     node.eventually("the node saw the request", || {

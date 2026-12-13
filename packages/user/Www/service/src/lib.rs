@@ -26,7 +26,10 @@ pub mod service {
         /// Whether `account` is an app that can be opened on this network:
         /// its site has a front page.
         async fn installed(&self, account: AccountNumber) -> bool {
-            if Sites::call().getProps(account, psio::pssz::RawString(b"/index.html".to_vec())).is_some() {
+            if Sites::call()
+                .getProps(account, psio::pssz::RawString(b"/index.html".to_vec()))
+                .is_some()
+            {
                 return true;
             }
             // A site kept in Files (a package with `site-store = "files"`:
@@ -53,7 +56,11 @@ pub mod service {
 
     #[action]
     #[allow(unused_variables)]
-    fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
+    fn serveSys(
+        request: HttpRequest,
+        socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
         None.or_else(|| serve_graphql(&request, Query))
     }
 }

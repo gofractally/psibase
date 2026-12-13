@@ -21,9 +21,15 @@ fn node(_name: &str) -> (tempfile::TempDir, Node) {
 
 /// A producer set that names the null account, as no chain's does.
 fn a_set_that_names_nobody() -> Rc<ProducerSet> {
-    Rc::new(ProducerSet::new(&ConsensusData::CftConsensus(CftConsensus {
-        producers: vec![Producer { name: AccountNumber::default(), auth: Claim::default(), ..Default::default() }],
-    })))
+    Rc::new(ProducerSet::new(&ConsensusData::CftConsensus(
+        CftConsensus {
+            producers: vec![Producer {
+                name: AccountNumber::default(),
+                auth: Claim::default(),
+                ..Default::default()
+            }],
+        },
+    )))
 }
 
 /// The reviewer's case: a node with no name on a chain whose producer set
@@ -34,10 +40,20 @@ fn a_node_without_a_name_is_not_a_producer_even_if_a_set_names_the_null_account(
     let (_scratch, mut node) = node("nobody");
     assert_eq!(node.self_, AccountNumber::default());
     let set = a_set_that_names_nobody();
-    assert!(set.is_producer(AccountNumber::default()), "the set itself has the name");
+    assert!(
+        set.is_producer(AccountNumber::default()),
+        "the set itself has the name"
+    );
     node.set_producers((set, None)).expect("set_producers");
     assert!(!node.is_producer(AccountNumber::default()));
-    assert!(!matches!(node.state, ProducerState::Leader | ProducerState::Follower | ProducerState::Candidate), "{:?}", node.state);
+    assert!(
+        !matches!(
+            node.state,
+            ProducerState::Leader | ProducerState::Follower | ProducerState::Candidate
+        ),
+        "{:?}",
+        node.state
+    );
     assert!(!node.is_sole_producer());
 }
 
@@ -50,13 +66,21 @@ fn an_embedded_follower_takes_no_producers_name_and_is_caught_in_a_producers_sta
     let refused = node.set_producer_id("prod".parse().unwrap());
     assert!(refused.is_err(), "a producer's name is refused");
     assert_eq!(node.self_, AccountNumber::default());
-    assert!(node.set_producer_id(AccountNumber::default()).is_ok(), "having none is what it has");
+    assert!(
+        node.set_producer_id(AccountNumber::default()).is_ok(),
+        "having none is what it has"
+    );
     // On a chain whose set names the null account it still follows only.
-    node.set_producers((a_set_that_names_nobody(), None)).expect("set_producers");
+    node.set_producers((a_set_that_names_nobody(), None))
+        .expect("set_producers");
     assert!(!node.embedded_follower_became_producer());
     // Nothing leads to a producer's state; if something ever did, the run
     // loop's check sees it (and stops the node).
-    for state in [ProducerState::Follower, ProducerState::Candidate, ProducerState::Leader] {
+    for state in [
+        ProducerState::Follower,
+        ProducerState::Candidate,
+        ProducerState::Leader,
+    ] {
         node.state = state;
         assert!(node.embedded_follower_became_producer());
     }
@@ -69,7 +93,11 @@ fn an_embedded_follower_takes_no_producers_name_and_is_caught_in_a_producers_sta
 #[test]
 fn a_node_that_is_not_embedded_is_never_caught() {
     let (_scratch, mut node) = node("ordinary");
-    for state in [ProducerState::Follower, ProducerState::Candidate, ProducerState::Leader] {
+    for state in [
+        ProducerState::Follower,
+        ProducerState::Candidate,
+        ProducerState::Leader,
+    ] {
         node.state = state;
         assert!(!node.embedded_follower_became_producer());
     }

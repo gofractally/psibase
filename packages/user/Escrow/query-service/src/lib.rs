@@ -21,7 +21,10 @@ pub const VIA_HEADER: &str = "X-Psibase-Via";
 
 /// Whether the request was made by another app's page, through the node.
 pub fn came_through_another_app(request: &psibase::HttpRequest) -> bool {
-    request.headers.iter().any(|header| header.matches(VIA_HEADER))
+    request
+        .headers
+        .iter()
+        .any(|header| header.matches(VIA_HEADER))
 }
 
 /// The most rows one page of a list holds.
@@ -136,11 +139,17 @@ mod service {
             if !self.full {
                 return None;
             }
-            let address = tokens::Address { trustee: ESCROW, beneficiary, kind, tag: self.id.clone() };
+            let address = tokens::Address {
+                trustee: ESCROW,
+                beneficiary,
+                kind,
+                tag: self.id.clone(),
+            };
             Some(tokens::Wrapper::call().getEscrow(self.token_id, address))
         }
         fn amount(&self, beneficiary: AccountNumber, kind: u8) -> Option<String> {
-            self.row(beneficiary, kind).map(|row| row.amount.value.to_string())
+            self.row(beneficiary, kind)
+                .map(|row| row.amount.value.to_string())
         }
     }
 
@@ -162,7 +171,9 @@ mod service {
         /// only its trustee, the escrow, withdraws); null where no row is
         /// stored there (nothing is held).
         async fn held_terms(&self) -> Option<u8> {
-            self.row(self.seller, KIND_HELD).filter(|row| row.exists).map(|row| row.terms)
+            self.row(self.seller, KIND_HELD)
+                .filter(|row| row.exists)
+                .map(|row| row.terms)
         }
         async fn token(&self) -> Option<TokenFacts> {
             token_facts(self.token_id)
@@ -173,7 +184,11 @@ mod service {
         tokens::Wrapper::call().getToken(id).map(|t| TokenFacts {
             id,
             precision: t.precision,
-            symbol: if t.symbol.value == 0 { String::new() } else { t.symbol.to_string() },
+            symbol: if t.symbol.value == 0 {
+                String::new()
+            } else {
+                t.symbol.to_string()
+            },
             cancelled: t.cancelled != 0,
             issuer_run: t.may_proxy != 0,
         })
@@ -188,7 +203,11 @@ mod service {
     }
 
     fn place(a: &Addr) -> Place {
-        Place { trustee: n(a.trustee), beneficiary: n(a.beneficiary), kind: a.kind }
+        Place {
+            trustee: n(a.trustee),
+            beneficiary: n(a.beneficiary),
+            kind: a.kind,
+        }
     }
 
     /// One line of a ticket's history.
@@ -246,7 +265,12 @@ mod service {
             proposal_to_buyer: None,
         };
         match &entry.what {
-            What::Paid(e) => Line { by: n(e.by), held_after: Some(e.held.to_string()), data: logic::hex(&e.data), ..moved },
+            What::Paid(e) => Line {
+                by: n(e.by),
+                held_after: Some(e.held.to_string()),
+                data: logic::hex(&e.data),
+                ..moved
+            },
             What::Said(s) => Line {
                 by: n(s.by),
                 token_id: s.token,
@@ -277,11 +301,17 @@ mod service {
     }
 
     fn parties(row: &TicketRow) -> Parties {
-        Parties { buyer: row.buyer.value, seller: row.seller.value, agent: row.agent.value }
+        Parties {
+            buyer: row.buyer.value,
+            seller: row.seller.value,
+            agent: row.agent.value,
+        }
     }
 
     fn ticket_row(id: u128) -> Option<TicketRow> {
-        TicketTable::with_service(ESCROW).get_index_pk().get(&((id >> 64) as u64, id as u64))
+        TicketTable::with_service(ESCROW)
+            .get_index_pk()
+            .get(&((id >> 64) as u64, id as u64))
     }
 
     /// The ticket the escrow has now, as much of it as `access` gives.
@@ -295,13 +325,17 @@ mod service {
             seller: row.seller,
             agent: row.agent,
             expires: row.expires,
-            roles: logic::roles(asker, &parties(row)).into_iter().map(String::from).collect(),
+            roles: logic::roles(asker, &parties(row))
+                .into_iter()
+                .map(String::from)
+                .collect(),
             full,
             window: full.then_some(row.window),
             released_at: full.then_some(row.released_at),
             disputed: full.then_some(row.disputed),
             proposer: (full && row.proposer.value != 0).then_some(row.proposer),
-            proposal_to_seller: (full && row.proposer.value != 0).then(|| row.to_seller.to_string()),
+            proposal_to_seller: (full && row.proposer.value != 0)
+                .then(|| row.to_seller.to_string()),
             proposal_to_buyer: (full && row.proposer.value != 0).then(|| row.to_buyer.to_string()),
         }
     }
@@ -317,7 +351,10 @@ mod service {
             seller: n(deal.parties.seller),
             agent: n(deal.parties.agent),
             expires: deal.expires,
-            roles: logic::roles(asker, &deal.parties).into_iter().map(String::from).collect(),
+            roles: logic::roles(asker, &deal.parties)
+                .into_iter()
+                .map(String::from)
+                .collect(),
             full,
             window: None,
             released_at: None,
@@ -330,10 +367,22 @@ mod service {
 
     /// One read of the token service's stored transfers of the escrow's
     /// rows under a tag, all pages of it, into `found` by event number.
-    fn transfers_of(tag: &str, token: Option<u32>, kind: Option<u8>, found: &mut std::collections::BTreeMap<u64, logic::Transfer>) -> async_graphql::Result<()> {
+    fn transfers_of(
+        tag: &str,
+        token: Option<u32>,
+        kind: Option<u8>,
+        found: &mut std::collections::BTreeMap<u64, logic::Transfer>,
+    ) -> async_graphql::Result<()> {
         let mut after = 0;
         loop {
-            let json = r_tokens::Wrapper::call().eventsOf(ESCROW, token, kind, Some(tag.to_string()), after, 100);
+            let json = r_tokens::Wrapper::call().eventsOf(
+                ESCROW,
+                token,
+                kind,
+                Some(tag.to_string()),
+                after,
+                100,
+            );
             let page = logic::transfers_from_json(&json).map_err(async_graphql::Error::new)?;
             let (count, last) = (page.len(), page.last().map(|t| t.rowid));
             found.extend(page.into_iter().map(|t| (t.rowid, t)));
@@ -341,7 +390,9 @@ mod service {
                 return Ok(());
             }
             if found.len() >= MAX_EVENTS {
-                return Err(async_graphql::Error::new("this ticket has more history than a query reads"));
+                return Err(async_graphql::Error::new(
+                    "this ticket has more history than a query reads",
+                ));
             }
             after = last.unwrap_or(after);
         }
@@ -365,19 +416,26 @@ mod service {
         let mut after = 0;
         loop {
             let query = format!("SELECT ROWID, * FROM \"history.escrow.stepped\" WHERE ticket = ? AND ROWID > {after} ORDER BY ROWID ASC LIMIT 100");
-            let json = psibase::services::r_events::Wrapper::call().sqlQuery(query, vec![tag.clone().into()]);
-            let page = logic::stepped_from_json(&String::from_utf8(json).unwrap_or_default()).map_err(async_graphql::Error::new)?;
+            let json = psibase::services::r_events::Wrapper::call()
+                .sqlQuery(query, vec![tag.clone().into()]);
+            let page = logic::stepped_from_json(&String::from_utf8(json).unwrap_or_default())
+                .map_err(async_graphql::Error::new)?;
             let (count, last) = (page.len(), page.last().map(|s| s.rowid));
             stepped.extend(page);
             if count < 100 {
                 break;
             }
             if stepped.len() >= MAX_EVENTS {
-                return Err(async_graphql::Error::new("this ticket has more history than a query reads"));
+                return Err(async_graphql::Error::new(
+                    "this ticket has more history than a query reads",
+                ));
             }
             after = last.unwrap_or(after);
         }
-        let mut tokens: Vec<u32> = token.into_iter().chain(stepped.iter().map(|s| s.token)).collect();
+        let mut tokens: Vec<u32> = token
+            .into_iter()
+            .chain(stepped.iter().map(|s| s.token))
+            .collect();
         tokens.sort();
         tokens.dedup();
         let mut transfers = std::collections::BTreeMap::new();
@@ -389,7 +447,10 @@ mod service {
                 transfers_of(&tag, Some(token), Some(kind), &mut transfers)?;
             }
         }
-        Ok(logic::deals(ESCROW.value, logic::merge(ESCROW.value, transfers.into_values().collect(), stepped)))
+        Ok(logic::deals(
+            ESCROW.value,
+            logic::merge(ESCROW.value, transfers.into_values().collect(), stepped),
+        ))
     }
 
     struct Query {
@@ -416,24 +477,49 @@ mod service {
     impl Query {
         /// The registered agents, by account: a connection of at most 50
         /// a page. Public.
-        async fn agents(&self, first: Option<i32>, after: Option<String>) -> async_graphql::Result<Connection<String, Agent>> {
+        async fn agents(
+            &self,
+            first: Option<i32>,
+            after: Option<String>,
+        ) -> async_graphql::Result<Connection<String, Agent>> {
             let size = page_size(first);
             let start = match after {
-                Some(name) => Bound::Excluded(AccountNumber::from_exact(&name).map_err(|_| async_graphql::Error::new("not a place in the list"))?),
+                Some(name) => Bound::Excluded(
+                    AccountNumber::from_exact(&name)
+                        .map_err(|_| async_graphql::Error::new("not a place in the list"))?,
+                ),
                 None => Bound::Unbounded,
             };
             let table = AgentInfoTable::with_service(ESCROW);
-            let mut rows: Vec<AgentInfoRow> = table.get_index_pk().range((start, Bound::Unbounded)).take(size + 1).collect();
+            let mut rows: Vec<AgentInfoRow> = table
+                .get_index_pk()
+                .range((start, Bound::Unbounded))
+                .take(size + 1)
+                .collect();
             let more = rows.len() > size;
             rows.truncate(size);
             let mut connection = Connection::new(false, more);
-            connection.edges.extend(rows.into_iter().map(|r| Edge::new(r.account.to_string(), Agent { account: r.account, description: r.description })));
+            connection.edges.extend(rows.into_iter().map(|r| {
+                Edge::new(
+                    r.account.to_string(),
+                    Agent {
+                        account: r.account,
+                        description: r.description,
+                    },
+                )
+            }));
             Ok(connection)
         }
 
         /// One agent; null if the account is not registered. Public.
         async fn agent(&self, account: AccountNumber) -> Option<Agent> {
-            AgentInfoTable::with_service(ESCROW).get_index_pk().get(&account).map(|r| Agent { account: r.account, description: r.description })
+            AgentInfoTable::with_service(ESCROW)
+                .get_index_pk()
+                .get(&account)
+                .map(|r| Agent {
+                    account: r.account,
+                    description: r.description,
+                })
         }
 
         /// The open tickets `user` is the buyer, the seller or the agent
@@ -441,18 +527,28 @@ mod service {
         /// session and nobody else. A ticket `user` is the agent of and
         /// that is not disputed is listed with its parties, token and
         /// expiry only.
-        async fn tickets(&self, user: AccountNumber, first: Option<i32>, after: Option<String>) -> async_graphql::Result<Connection<String, Ticket>> {
+        async fn tickets(
+            &self,
+            user: AccountNumber,
+            first: Option<i32>,
+            after: Option<String>,
+        ) -> async_graphql::Result<Connection<String, Ticket>> {
             self.only(user)?;
             let size = page_size(first);
             let start = match after {
                 Some(id) => {
-                    let id = id_value(&id).ok_or_else(|| async_graphql::Error::new("not a place in the list"))?;
+                    let id = id_value(&id)
+                        .ok_or_else(|| async_graphql::Error::new("not a place in the list"))?;
                     Bound::Excluded((user, (id >> 64) as u64, id as u64))
                 }
                 None => Bound::Included((user, 0, 0)),
             };
             let index = ByPartyTable::with_service(ESCROW);
-            let mut ids: Vec<ByPartyRow> = index.get_index_pk().range((start, Bound::Included((user, u64::MAX, u64::MAX)))).take(size + 1).collect();
+            let mut ids: Vec<ByPartyRow> = index
+                .get_index_pk()
+                .range((start, Bound::Included((user, u64::MAX, u64::MAX))))
+                .take(size + 1)
+                .collect();
             let more = ids.len() > size;
             ids.truncate(size);
             let mut connection = Connection::new(false, more);
@@ -463,7 +559,10 @@ mod service {
                 let Some(row) = ticket_row(id) else { continue };
                 let access = logic::access(Some(user.value), &parties(&row), row.disputed);
                 if access != Access::None {
-                    connection.edges.push(Edge::new(id_text(id), open_ticket(user.value, &row, access)));
+                    connection.edges.push(Edge::new(
+                        id_text(id),
+                        open_ticket(user.value, &row, access),
+                    ));
                 }
             }
             Ok(connection)
@@ -475,7 +574,9 @@ mod service {
         /// its parties, token and expiry only. Null for anybody else and
         /// for an id that never was.
         async fn ticket(&self, id: String) -> async_graphql::Result<Option<Ticket>> {
-            let (Some(asker), Some(id)) = (self.asker(), id_value(&id)) else { return Ok(None) };
+            let (Some(asker), Some(id)) = (self.asker(), id_value(&id)) else {
+                return Ok(None);
+            };
             let row = ticket_row(id);
             if let Some(row) = &row {
                 let access = logic::access(Some(asker), &parties(row), row.disputed);
@@ -485,8 +586,11 @@ mod service {
             }
             let deals = deals_of(id, row.as_ref().map(|r| r.token))?;
             let open = row.as_ref().map(|r| (parties(r), r.disputed));
-            Ok(logic::pick(Some(asker), open, &deals)
-                .and_then(|picked| picked.deal.map(|deal| past_ticket(asker, id, deal, picked.access))))
+            Ok(logic::pick(Some(asker), open, &deals).and_then(|picked| {
+                picked
+                    .deal
+                    .map(|deal| past_ticket(asker, id, deal, picked.access))
+            }))
         }
 
         /// The history of a ticket, oldest first: the steps that paid
@@ -497,25 +601,41 @@ mod service {
         /// order they happened. A connection of at most 50 a page;
         /// `after` is a line's `rowid`. For those who read the ticket in
         /// full (`ticket`); null for anybody else.
-        async fn history(&self, ticket: String, first: Option<i32>, after: Option<String>) -> async_graphql::Result<Option<Connection<String, Line>>> {
-            let (Some(asker), Some(id)) = (self.asker(), id_value(&ticket)) else { return Ok(None) };
+        async fn history(
+            &self,
+            ticket: String,
+            first: Option<i32>,
+            after: Option<String>,
+        ) -> async_graphql::Result<Option<Connection<String, Line>>> {
+            let (Some(asker), Some(id)) = (self.asker(), id_value(&ticket)) else {
+                return Ok(None);
+            };
             let row = ticket_row(id);
             let open = row.as_ref().map(|r| (parties(r), r.disputed));
             let deals = deals_of(id, row.as_ref().map(|r| r.token))?;
-            let Some(picked) = logic::pick(Some(asker), open, &deals) else { return Ok(None) };
+            let Some(picked) = logic::pick(Some(asker), open, &deals) else {
+                return Ok(None);
+            };
             if picked.access != Access::Full {
                 return Ok(None);
             }
-            let Some(deal) = picked.deal else { return Ok(Some(Connection::new(false, false))) };
+            let Some(deal) = picked.deal else {
+                return Ok(Some(Connection::new(false, false)));
+            };
             let after: u64 = match after {
-                Some(after) => after.parse().map_err(|_| async_graphql::Error::new("not a place in the history"))?,
+                Some(after) => after
+                    .parse()
+                    .map_err(|_| async_graphql::Error::new("not a place in the history"))?,
                 None => 0,
             };
             let size = page_size(first);
             let mut lines = deal.entries.iter().filter(|e| e.rowid > after);
             let page: Vec<&Entry> = lines.by_ref().take(size).collect();
             let mut connection = Connection::new(after > 0, lines.next().is_some());
-            connection.edges.extend(page.into_iter().map(|e| Edge::new(e.rowid.to_string(), line(deal, e))));
+            connection.edges.extend(
+                page.into_iter()
+                    .map(|e| Edge::new(e.rowid.to_string(), line(deal, e))),
+            );
             Ok(Some(connection))
         }
 
@@ -535,15 +655,30 @@ mod service {
                     return Ok(WaitingList { rows, more: true });
                 }
                 reads += 1;
-                let after = r_tokens::HeldKey { token_id: asked.0, beneficiary: n(asked.1), kind: asked.2, tag: tokens::tag_text(asked.3) };
+                let after = r_tokens::HeldKey {
+                    token_id: asked.0,
+                    beneficiary: n(asked.1),
+                    kind: asked.2,
+                    tag: tokens::tag_text(asked.3),
+                };
                 let page = r_tokens::Wrapper::call().heldBy(ESCROW, Some(after), 20);
                 let read: Vec<logic::Row> = page
                     .rows
                     .iter()
-                    .map(|r| logic::Row { token: r.token_id, beneficiary: r.beneficiary.value, kind: r.kind, tag: logic::tag_value(&r.tag).unwrap_or(0), amount: r.amount })
+                    .map(|r| logic::Row {
+                        token: r.token_id,
+                        beneficiary: r.beneficiary.value,
+                        kind: r.kind,
+                        tag: logic::tag_value(&r.tag).unwrap_or(0),
+                        amount: r.amount,
+                    })
                     .collect();
                 let (mine, next) = logic::next_seek(user.value, asked, &read, page.more);
-                rows.extend(mine.into_iter().filter(|r| r.amount > 0).map(|r| Waiting { token_id: r.token, ticket: id_text(r.tag), amount: r.amount.to_string() }));
+                rows.extend(mine.into_iter().filter(|r| r.amount > 0).map(|r| Waiting {
+                    token_id: r.token,
+                    ticket: id_text(r.tag),
+                    amount: r.amount.to_string(),
+                }));
                 seek = next;
             }
             Ok(WaitingList { rows, more: false })
@@ -555,7 +690,11 @@ mod service {
         /// built, and a query reads what is in a finished block.
         async fn head_block(&self) -> u32 {
             let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
-            kv_get::<StatusRow, _>(&native, &status_key()).ok().flatten().and_then(|status| status.head).map_or(0, |head| head.header.blockNum)
+            kv_get::<StatusRow, _>(&native, &status_key())
+                .ok()
+                .flatten()
+                .and_then(|status| status.head)
+                .map_or(0, |head| head.header.blockNum)
         }
 
         /// What is public of a token: what it takes to show an amount.
@@ -566,8 +705,16 @@ mod service {
 
     #[action]
     #[allow(unused_variables)]
-    fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
-        assert_eq!(get_sender(), http_server::SERVICE, "permission denied: only 'http-server' may call serveSys");
+    fn serveSys(
+        request: HttpRequest,
+        socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
+        assert_eq!(
+            get_sender(),
+            http_server::SERVICE,
+            "permission denied: only 'http-server' may call serveSys"
+        );
 
         // Who is asking. A registered server may be reused by another
         // account: a session for that account's host is nobody here. Nor
@@ -577,9 +724,13 @@ mod service {
         let root = http_server::Wrapper::call().rootHost(request.host.clone());
         let root = root.to_string_lossy();
         let own_host = format!("{ESCROW}.{root}");
-        let user = (!crate::came_through_another_app(&request) && request.host.eq_ignore_ascii_case(&own_host)).then_some(user).flatten();
+        let user = (!crate::came_through_another_app(&request)
+            && request.host.eq_ignore_ascii_case(&own_host))
+        .then_some(user)
+        .flatten();
 
-        None.or_else(|| serve_graphql(&request, Query { user })).or_else(|| serve_graphiql(&request))
+        None.or_else(|| serve_graphql(&request, Query { user }))
+            .or_else(|| serve_graphiql(&request))
     }
 }
 

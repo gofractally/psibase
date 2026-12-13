@@ -106,7 +106,9 @@ fn read_loop(connection: Rc<dyn psinode_native::socket::ConnectionBase>, log: P2
             } else {
                 data.iter().map(|b| format!("{b:02x}")).collect()
             };
-            log.lock().unwrap().push(format!("message {} {hex}", next.socket()));
+            log.lock()
+                .unwrap()
+                .push(format!("message {} {hex}", next.socket()));
             // A message of type 62 is answered with one of type 61.
             if data.first() == Some(&62) {
                 let mut answer = data.clone();
@@ -114,7 +116,9 @@ fn read_loop(connection: Rc<dyn psinode_native::socket::ConnectionBase>, log: P2
                 let (socket, log) = (next.socket(), log.clone());
                 next.async_write(
                     answer,
-                    Some(Box::new(move |ok| log.lock().unwrap().push(format!("written {socket} {ok}")))),
+                    Some(Box::new(move |ok| {
+                        log.lock().unwrap().push(format!("written {socket} {ok}"))
+                    })),
                 );
             }
             read_loop(next, log);
@@ -127,7 +131,9 @@ fn read_loop(connection: Rc<dyn psinode_native::socket::ConnectionBase>, log: P2
 /// with a connection, recorded.
 fn peer_manager(log: P2P) -> Box<psinode_native::socket::SocketP2P> {
     Box::new(move |connection| {
-        log.lock().unwrap().push(format!("connect {}", connection.socket()));
+        log.lock()
+            .unwrap()
+            .push(format!("connect {}", connection.socket()));
         CONNECTIONS.with(|c| c.borrow_mut().push(connection.clone()));
         // `InitMessage{0}`
         connection.async_write(vec![1, 0, 0, 0, 0], None);
@@ -205,7 +211,8 @@ impl TestNode {
                         _ => panic!("options"),
                     };
                     let startup =
-                        psinode_options::startup::prepare(&options, &env.current_dir, None, None).unwrap();
+                        psinode_options::startup::prepare(&options, &env.current_dir, None, None)
+                            .unwrap();
                     let shared = SharedDatabase::open(
                         &database,
                         &psinode_storage::DatabaseConfig::with_sizes(1 << 27),
@@ -227,8 +234,8 @@ impl TestNode {
                     let quiet = std::env::var_os("PSINODE_HTTP_TEST_LOG").is_none();
                     let mut threads = psinode_http::threads::ThreadsConfig::of(
                         &options,
-                        (std::env::var("PSINODE_HTTP_TEST_LOCAL").as_deref() != Ok("0")).then(|| {
-                            psinode_http::threads::LocalConfig {
+                        (std::env::var("PSINODE_HTTP_TEST_LOCAL").as_deref() != Ok("0")).then(
+                            || psinode_http::threads::LocalConfig {
                                 database: shared.share(),
                                 artifacts: Some(artifacts.clone()),
                                 cache_size: 64,
@@ -239,8 +246,8 @@ impl TestNode {
                                 }),
                                 validate_host_config: None,
                                 trial_indexing: None,
-                            }
-                        }),
+                            },
+                        ),
                     );
                     threads.service_threads = setup.service_threads.unwrap_or_else(|| {
                         std::env::var("PSINODE_HTTP_TEST_THREADS")
@@ -253,12 +260,16 @@ impl TestNode {
                     // Usage metering as a node has it by default: one
                     // meter for every thread. (Nothing is flushed here.)
                     // PSINODE_HTTP_TEST_USAGE=0: no meter.
-                    let usage = (std::env::var("PSINODE_HTTP_TEST_USAGE").as_deref() != Ok("0")).then(|| {
-                        Arc::new(psinode_native::usage_meter::UsageMeter::new(Default::default()))
-                    });
+                    let usage = (std::env::var("PSINODE_HTTP_TEST_USAGE").as_deref() != Ok("0"))
+                        .then(|| {
+                            Arc::new(psinode_native::usage_meter::UsageMeter::new(
+                                Default::default(),
+                            ))
+                        });
                     *system.usage.borrow_mut() = usage.clone();
                     threads.usage = usage;
-                    let mut http = HttpConfig::new(options.http_timeout.0, None).with_native_defaults();
+                    let mut http =
+                        HttpConfig::new(options.http_timeout.0, None).with_native_defaults();
                     if setup.p2p {
                         http.socket_p2p = Some(peer_manager(p2p_log));
                     }
@@ -291,8 +302,11 @@ impl TestNode {
                     if setup.tls {
                         listen.push(ListenSpec::Tls("127.0.0.1:0".parse().unwrap()));
                         acceptor = Some(
-                            psinode_http::tls::Acceptor::from_pem_files(&tls_fixture("cert.pem"), &tls_fixture("key.pem"))
-                                .unwrap(),
+                            psinode_http::tls::Acceptor::from_pem_files(
+                                &tls_fixture("cert.pem"),
+                                &tls_fixture("key.pem"),
+                            )
+                            .unwrap(),
                         );
                     }
                     let serving = psinode_http::start(node, listen, acceptor, threads).unwrap();
@@ -381,8 +395,12 @@ impl TestNode {
                 Err(e) => panic!("connect to {}: {e}", self.sock.display()),
             }
         };
-        stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
-        stream.set_write_timeout(Some(Duration::from_secs(30))).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
         stream
     }
 
@@ -434,7 +452,9 @@ impl Drop for TestNode {
 /// (`other-key.pem`). Made with `openssl` for these tests, valid for a
 /// hundred years; the keys are test keys and protect nothing.
 pub fn tls_fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tls").join(name)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/tls")
+        .join(name)
 }
 
 /// A node with the echo service of the C++ test packages (`WSEcho.psi`,
@@ -460,7 +480,11 @@ pub fn echo_node(name: &str, setup: Setup) -> Option<TestNode> {
     let mut archive = zip::ZipArchive::new(std::fs::File::open(&package).unwrap()).unwrap();
     let mut read = |name: &str| {
         let mut out = Vec::new();
-        archive.by_name(name).unwrap().read_to_end(&mut out).unwrap();
+        archive
+            .by_name(name)
+            .unwrap()
+            .read_to_end(&mut out)
+            .unwrap();
         out
     };
     let code = read("service/x-echo.wasm");
@@ -468,13 +492,22 @@ pub fn echo_node(name: &str, setup: Setup) -> Option<TestNode> {
     if let Some(server) = info["server"].as_str() {
         let body = format!(r#"{{"service":"x-echo","server":"{server}"}}"#);
         let reply = node
-            .exchange(&post("x-http", "/register_server", "application/json", body.as_bytes()))
+            .exchange(&post(
+                "x-http",
+                "/register_server",
+                "application/json",
+                body.as_bytes(),
+            ))
             .unwrap();
         assert_eq!(reply.status, 200, "{}", reply.text());
     }
     let flags: Vec<String> = info["flags"]
         .as_array()
-        .map(|f| f.iter().map(|f| format!("{}=1", f.as_str().unwrap())).collect())
+        .map(|f| {
+            f.iter()
+                .map(|f| format!("{}=1", f.as_str().unwrap()))
+                .collect()
+        })
         .unwrap_or_default();
     let query = if flags.is_empty() {
         String::new()
@@ -634,7 +667,9 @@ pub fn closed_after(stream: &mut UnixStream, limit: Duration) -> Option<Duration
         match stream.read(&mut buf) {
             Ok(0) => return Some(started.elapsed()),
             Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => return Some(started.elapsed()),
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {
+                return Some(started.elapsed())
+            }
             Err(_) => return None,
         }
         if started.elapsed() > limit {

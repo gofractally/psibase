@@ -206,7 +206,10 @@ fn full_info(error: &psitri::Error, config: &DatabaseConfig, size_now: u64) -> F
 /// own directory (`<database>/state`). Not on any path of a running node.
 pub fn verify_store(state: &Path) -> Result<()> {
     if !state.join(FORMAT_FILE).exists() {
-        return Err(Error::runtime(format!("{}: no psibase store", state.display())));
+        return Err(Error::runtime(format!(
+            "{}: no psibase store",
+            state.display()
+        )));
     }
     if needs_recovery(state) {
         return Err(Error::runtime(format!(
@@ -228,7 +231,9 @@ pub fn verify_store(state: &Path) -> Result<()> {
         },
     )?;
     if db.recovery_performed() != engine::RecoveryMode::FullVerify {
-        return Err(Error::runtime("the engine did not run its full verification"));
+        return Err(Error::runtime(
+            "the engine did not run its full verification",
+        ));
     }
     db.close()?;
     Ok(())
@@ -557,7 +562,11 @@ fn native(state: &Arc<State>, r: &SharedRoot) -> Result<engine::Tree> {
 }
 
 /// [`native`] through the engine session of the thread that edits.
-fn native_of(state: &Arc<State>, writer: &engine::WriteSession, r: &SharedRoot) -> Result<engine::Tree> {
+fn native_of(
+    state: &Arc<State>,
+    writer: &engine::WriteSession,
+    r: &SharedRoot,
+) -> Result<engine::Tree> {
     match &r.0 {
         None => Ok(writer.create_temporary_tree()?),
         Some(root) => {
@@ -758,7 +767,11 @@ impl<C: MergeableCursor> MergeableCursor for CountedCursor<'_, C> {
     fn get_value(&mut self, callback: impl FnOnce(&[u8])) -> std::result::Result<bool, C::Error> {
         self.c.get_value(callback)
     }
-    fn get_with(&mut self, key: &[u8], callback: impl FnOnce(&[u8])) -> std::result::Result<bool, C::Error> {
+    fn get_with(
+        &mut self,
+        key: &[u8],
+        callback: impl FnOnce(&[u8]),
+    ) -> std::result::Result<bool, C::Error> {
         self.c.get_with(key, callback)
     }
 }
@@ -974,7 +987,10 @@ enum SessionReader {
 }
 
 impl SessionReader {
-    fn borrow_cursor(&self, tree: &engine::SharedTree) -> std::result::Result<engine::Cursor, psitri::Error> {
+    fn borrow_cursor(
+        &self,
+        tree: &engine::SharedTree,
+    ) -> std::result::Result<engine::Cursor, psitri::Error> {
         match self {
             SessionReader::Read(session) => session.borrow_cursor(tree),
             SessionReader::Write(session) => session.adopt(tree).snapshot_cursor(),
@@ -1086,8 +1102,12 @@ impl ReadSession {
         let state = &self.view.state;
         self.reading(|session| {
             Ok(match session {
-                SessionReader::Read(session) => retain(state, session.get_root(HEAD_CACHE_ROOT_INDEX)?.share()),
-                SessionReader::Write(session) => retain(state, session.get_root(HEAD_CACHE_ROOT_INDEX)?.share()),
+                SessionReader::Read(session) => {
+                    retain(state, session.get_root(HEAD_CACHE_ROOT_INDEX)?.share())
+                }
+                SessionReader::Write(session) => {
+                    retain(state, session.get_root(HEAD_CACHE_ROOT_INDEX)?.share())
+                }
             })
         })
     }
@@ -1205,7 +1225,10 @@ impl ReadSession {
                 seek_merged(
                     MergedCursor::new(
                         store.freeze(),
-                        CountedCursor { c: session.borrow_cursor(&root.tree)?, turns: &turns },
+                        CountedCursor {
+                            c: session.borrow_cursor(&root.tree)?,
+                            turns: &turns,
+                        },
                     ),
                     key,
                     kind,
@@ -1385,7 +1408,8 @@ impl WriteSession {
             let mut root = locked(&self.read.view.top).clone();
             let result = change(&mut root)?;
             self.read.own(&root)?;
-            *locked(&self.read.view.top) = self.edit(&root, |edit| Ok(edit.upsert(IDENTITY_KEY, IDENTITY)?))?;
+            *locked(&self.read.view.top) =
+                self.edit(&root, |edit| Ok(edit.upsert(IDENTITY_KEY, IDENTITY)?))?;
             return Ok(result);
         }
         let writer = self.engine()?;
@@ -1440,7 +1464,13 @@ impl WriteSession {
             return Ok(());
         }
         let writer = self.engine()?;
-        state.invoke(|| publish_unflushed(writer, HEAD_CACHE_ROOT_INDEX, &native_of(state, writer, tree)?))
+        state.invoke(|| {
+            publish_unflushed(
+                writer,
+                HEAD_CACHE_ROOT_INDEX,
+                &native_of(state, writer, tree)?,
+            )
+        })
     }
     /// A second published root for node-local state. Publishing it never
     /// touches the top root. It is published in the engine's transaction
@@ -1467,7 +1497,11 @@ impl WriteSession {
             if view.local_writer.swap(true, Ordering::Acquire) {
                 return Ok(None);
             }
-            return Ok(Some(LocalTransaction { view, tx: None, ended: false }));
+            return Ok(Some(LocalTransaction {
+                view,
+                tx: None,
+                ended: false,
+            }));
         }
         let writer = self.engine()?;
         let tx = match state.invoke(|| Ok(writer.start_transaction(local_root_of(0))))? {
@@ -1477,7 +1511,11 @@ impl WriteSession {
             Err(psitri::Error::InvalidArgument(_)) => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        Ok(Some(LocalTransaction { view, tx: Some(tx), ended: false }))
+        Ok(Some(LocalTransaction {
+            view,
+            tx: Some(tx),
+            ended: false,
+        }))
     }
     /// Publishes `source` as the node-local root and ends the transaction
     /// (the root has no writer afterwards). The commit is not flushed, in
@@ -1504,7 +1542,9 @@ impl WriteSession {
                 // store whose node-local record is ahead of its data is
                 // refused (gofractally/psibase#2432: known, deferred).
                 let sync = match state.config.sync {
-                    _ if !state.config.sync_local || state.temporary.load(Ordering::Relaxed) => psitri::SyncMode::None,
+                    _ if !state.config.sync_local || state.temporary.load(Ordering::Relaxed) => {
+                        psitri::SyncMode::None
+                    }
                     Durability::None => psitri::SyncMode::None,
                     Durability::Flush => psitri::SyncMode::Fsync,
                     Durability::Full => psitri::SyncMode::Full,
@@ -1523,7 +1563,12 @@ impl WriteSession {
     }
     /// C++ `upsert_tree(root&, key, tree)`: links `tree` whole as the value
     /// of `key` (a null root: an empty tree).
-    pub fn upsert_tree(&self, source: &mut SharedRoot, key: &[u8], tree: &SharedRoot) -> Result<()> {
+    pub fn upsert_tree(
+        &self,
+        source: &mut SharedRoot,
+        key: &[u8],
+        tree: &SharedRoot,
+    ) -> Result<()> {
         let state = self.state();
         self.writable()?;
         self.read.own(tree)?;
@@ -2175,7 +2220,10 @@ impl Database {
     pub fn start_thread_session(&self) -> Result<WriteSession> {
         let state = &self.view.state;
         let (reader, own) = if state.readonly {
-            (SessionReader::Read(state.engine()?.start_read_session()?), None)
+            (
+                SessionReader::Read(state.engine()?.start_read_session()?),
+                None,
+            )
         } else {
             let own = state.engine()?.start_write_session()?;
             (SessionReader::Write(own.clone()), Some(own))
@@ -2229,7 +2277,11 @@ impl Database {
     /// and does not keep the store open: once the store is closed its
     /// samples are `None`. `None` here: the store is closed already.
     pub fn health_reader(&self) -> Option<HealthReader> {
-        self.view.state.engine.as_ref().and_then(|db| db.health_reader().ok())
+        self.view
+            .state
+            .engine
+            .as_ref()
+            .and_then(|db| db.health_reader().ok())
     }
     /// The segment size and the compactor's thresholds in force, from the
     /// store's health figures (what the compactor's next pass goes by; psitri

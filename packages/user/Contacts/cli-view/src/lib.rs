@@ -25,7 +25,11 @@ enum Mode {
     #[default]
     List,
     /// Adding (`adding`) or changing: account, nickname, note, and which is typed into.
-    Form { adding: bool, fields: [String; 3], focus: usize },
+    Form {
+        adding: bool,
+        fields: [String; 3],
+        focus: usize,
+    },
     /// "Remove it?"
     Remove(api::Contact),
     /// Typing the beginning of a nickname.
@@ -48,7 +52,10 @@ enum Mode {
 /// The account and the nickname offered of a `what::ADD` request.
 fn suggested(ask: &api::Asking) -> (String, String) {
     let mut lines = ask.text.split('\n');
-    (lines.next().unwrap_or_default().to_string(), lines.next().unwrap_or_default().to_string())
+    (
+        lines.next().unwrap_or_default().to_string(),
+        lines.next().unwrap_or_default().to_string(),
+    )
 }
 
 #[derive(Default)]
@@ -124,7 +131,10 @@ fn when(seconds: u64) -> String {
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
-    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let (d, m) = (
+        doy - (153 * mp + 2) / 5 + 1,
+        if mp < 10 { mp + 3 } else { mp - 9 },
+    );
     let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
     format!("{y:04}-{m:02}-{d:02}")
 }
@@ -144,39 +154,76 @@ fn list_lines(b: &Book, lines: &mut Vec<Line<'static>>, hits: &mut Vec<(usize, S
     let dim = Style::new().fg(Color::DarkGray);
     if b.rows.is_empty() {
         match (&b.finding, &b.status) {
-            (Some(prefix), _) => lines.push(Line::styled(format!("  No contact's nickname begins with “{prefix}”."), dim)),
+            (Some(prefix), _) => lines.push(Line::styled(
+                format!("  No contact's nickname begins with “{prefix}”."),
+                dim,
+            )),
             (None, None) => lines.push(Line::styled("  …", dim)),
             (None, Some(_)) => {
                 lines.push(Line::styled("  No contacts yet.", dim));
-                lines.push(Line::styled("  a adds one: an account, and the name you call it by.", dim));
-                lines.push(Line::styled("  i brings in a list you saved on another device (there: Contacts, x).", dim));
+                lines.push(Line::styled(
+                    "  a adds one: an account, and the name you call it by.",
+                    dim,
+                ));
+                lines.push(Line::styled(
+                    "  i brings in a list you saved on another device (there: Contacts, x).",
+                    dim,
+                ));
                 lines.push(Line::styled("  Contacts you kept with the old Profiles page are not carried over: add them again here.", dim));
             }
         }
         return;
     }
-    lines.push(Line::styled(format!("  {:<22}{:<14}{:<24}{}", "Name", "Account", "Says of itself", "Note"), dim));
+    lines.push(Line::styled(
+        format!(
+            "  {:<22}{:<14}{:<24}{}",
+            "Name", "Account", "Says of itself", "Note"
+        ),
+        dim,
+    ));
     for (i, contact) in b.rows.iter().enumerate() {
         let mark = if i == b.selected { "▸" } else { " " };
-        let style = if i == b.selected { Style::new().add_modifier(Modifier::BOLD) } else { Style::new() };
-        let name = if contact.nickname.is_empty() { &contact.account } else { &contact.nickname };
+        let style = if i == b.selected {
+            Style::new().add_modifier(Modifier::BOLD)
+        } else {
+            Style::new()
+        };
+        let name = if contact.nickname.is_empty() {
+            &contact.account
+        } else {
+            &contact.nickname
+        };
         hits.push((lines.len(), format!("row:{i}")));
         lines.push(Line::styled(
-            format!("{mark} {:<22}{:<14}{:<24}{}", cut(name, 21), cut(&contact.account, 13), cut(&contact.display_name, 23), cut(&contact.note, 40)),
+            format!(
+                "{mark} {:<22}{:<14}{:<24}{}",
+                cut(name, 21),
+                cut(&contact.account, 13),
+                cut(&contact.display_name, 23),
+                cut(&contact.note, 40)
+            ),
             style,
         ));
     }
     match (b.info.has_previous_page, b.info.has_next_page) {
         (false, true) => lines.push(Line::styled("  PageDown shows more.", dim)),
-        (true, true) => lines.push(Line::styled("  PageDown shows more, PageUp the ones before.", dim)),
-        (true, false) => lines.push(Line::styled("  The last of them: PageUp shows the ones before.", dim)),
+        (true, true) => lines.push(Line::styled(
+            "  PageDown shows more, PageUp the ones before.",
+            dim,
+        )),
+        (true, false) => lines.push(Line::styled(
+            "  The last of them: PageUp shows the ones before.",
+            dim,
+        )),
         (false, false) => {}
     }
 }
 
 fn redraw() {
     with(|b| {
-        let Some(mut screen) = b.screen.take() else { return };
+        let Some(mut screen) = b.screen.take() else {
+            return;
+        };
         screen.draw(|frame| {
             let head = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
             let dim = Style::new().fg(Color::DarkGray);
@@ -371,7 +418,12 @@ async fn load() -> Result<()> {
     let watcher = READ.with(Watcher::clone);
     watcher
         .run(|| async {
-            let (page, finding) = with(|b| (b.at.clone().unwrap_or_else(|| Page::first(PAGE)), b.finding.clone()));
+            let (page, finding) = with(|b| {
+                (
+                    b.at.clone().unwrap_or_else(|| Page::first(PAGE)),
+                    b.finding.clone(),
+                )
+            });
             let status = plugin().status().await?;
             let rows = match finding {
                 Some(prefix) => plugin().find(prefix, page).await?,
@@ -454,7 +506,15 @@ fn imported(result: api::Imported) -> (String, Vec<String>) {
     if !result.skipped.is_empty() {
         said.push(format!("{} left out", result.skipped.len()));
     }
-    (said.join(", "), result.skipped.into_iter().take(8).map(|s| format!("{}: {}", s.account, s.text)).collect())
+    (
+        said.join(", "),
+        result
+            .skipped
+            .into_iter()
+            .take(8)
+            .map(|s| format!("{}: {}", s.account, s.text))
+            .collect(),
+    )
 }
 
 pub struct View;
@@ -501,16 +561,29 @@ impl ViewHandler for View {
         if matches!(mode, Mode::List | Mode::Pick(_)) {
             match code {
                 "Up" | "k" => with(|b| b.selected = b.selected.saturating_sub(1)),
-                "Down" | "j" => with(|b| b.selected = (b.selected + 1).min(b.rows.len().saturating_sub(1))),
+                "Down" | "j" => {
+                    with(|b| b.selected = (b.selected + 1).min(b.rows.len().saturating_sub(1)))
+                }
                 "PageDown" => {
-                    if let Some(cursor) = with(|b| b.info.has_next_page.then(|| b.info.end_cursor.clone())) {
+                    if let Some(cursor) =
+                        with(|b| b.info.has_next_page.then(|| b.info.end_cursor.clone()))
+                    {
                         turn(Page::after(PAGE, cursor)).await;
                     }
                 }
                 "PageUp" => {
                     // What is found is paged from the front only: back to its beginning.
-                    if let Some(cursor) = with(|b| b.info.has_previous_page.then(|| b.info.start_cursor.clone())) {
-                        turn(if with(|b| b.finding.is_some()) { Page::first(PAGE) } else { Page::before(PAGE, cursor) }).await;
+                    if let Some(cursor) = with(|b| {
+                        b.info
+                            .has_previous_page
+                            .then(|| b.info.start_cursor.clone())
+                    }) {
+                        turn(if with(|b| b.finding.is_some()) {
+                            Page::first(PAGE)
+                        } else {
+                            Page::before(PAGE, cursor)
+                        })
+                        .await;
                     }
                 }
                 row if row.starts_with("row:") => {
@@ -531,10 +604,18 @@ impl ViewHandler for View {
                         term::client().quit();
                     }
                 }
-                "a" => enter(Mode::Form { adding: true, fields: Default::default(), focus: 0 }),
+                "a" => enter(Mode::Form {
+                    adding: true,
+                    fields: Default::default(),
+                    focus: 0,
+                }),
                 "e" | "Enter" => {
                     if let Some(contact) = selected {
-                        enter(Mode::Form { adding: false, fields: [contact.account, contact.nickname, contact.note], focus: 1 });
+                        enter(Mode::Form {
+                            adding: false,
+                            fields: [contact.account, contact.nickname, contact.note],
+                            focus: 1,
+                        });
                     }
                 }
                 "d" => {
@@ -547,7 +628,10 @@ impl ViewHandler for View {
                     enter(Mode::Find);
                     turn(Page::first(PAGE)).await;
                 }
-                "i" => enter(Mode::Import { path: String::new(), replace: false }),
+                "i" => enter(Mode::Import {
+                    path: String::new(),
+                    replace: false,
+                }),
                 "x" => match plugin().export_list().await {
                     Ok(text) => {
                         say(Ok(String::new()));
@@ -556,7 +640,11 @@ impl ViewHandler for View {
                     Err(error) => say(Err(error)),
                 },
                 "p" => {
-                    let on = with(|b| b.status.as_ref().is_some_and(|s| s.profiles_on && !s.profiles_refused));
+                    let on = with(|b| {
+                        b.status
+                            .as_ref()
+                            .is_some_and(|s| s.profiles_on && !s.profiles_refused)
+                    });
                     let result = plugin().show_profiles(!on).await;
                     say(match result {
                         Ok(true) => Ok("What accounts say of themselves is shown.".to_string()),
@@ -577,15 +665,43 @@ impl ViewHandler for View {
                 }
                 _ => {}
             },
-            Mode::Form { adding, mut fields, mut focus } => match code {
+            Mode::Form {
+                adding,
+                mut fields,
+                mut focus,
+            } => match code {
                 "Esc" => enter(Mode::List),
                 "Tab" | "Down" => {
-                    focus = if focus == 2 { if adding { 0 } else { 1 } } else { focus + 1 };
-                    with(|b| b.mode = Mode::Form { adding, fields, focus });
+                    focus = if focus == 2 {
+                        if adding {
+                            0
+                        } else {
+                            1
+                        }
+                    } else {
+                        focus + 1
+                    };
+                    with(|b| {
+                        b.mode = Mode::Form {
+                            adding,
+                            fields,
+                            focus,
+                        }
+                    });
                 }
                 "BackTab" | "Up" => {
-                    focus = if focus == if adding { 0 } else { 1 } { 2 } else { focus - 1 };
-                    with(|b| b.mode = Mode::Form { adding, fields, focus });
+                    focus = if focus == if adding { 0 } else { 1 } {
+                        2
+                    } else {
+                        focus - 1
+                    };
+                    with(|b| {
+                        b.mode = Mode::Form {
+                            adding,
+                            fields,
+                            focus,
+                        }
+                    });
                 }
                 "Enter" => {
                     let [account, nickname, note] = fields.clone();
@@ -593,21 +709,37 @@ impl ViewHandler for View {
                         true => plugin().add(account.clone(), nickname, note).await,
                         false => plugin().edit(account.clone(), nickname, note).await,
                     };
-                    if outcome(result, if adding { format!("{} is in your contacts.", account.trim()) } else { format!("{} is changed.", account.trim()) }) {
+                    if outcome(
+                        result,
+                        if adding {
+                            format!("{} is in your contacts.", account.trim())
+                        } else {
+                            format!("{} is changed.", account.trim())
+                        },
+                    ) {
                         enter(Mode::List);
                         reload().await;
                     }
                 }
                 _ => {
                     if typed(&mut fields[focus], &key) {
-                        with(|b| b.mode = Mode::Form { adding, fields, focus });
+                        with(|b| {
+                            b.mode = Mode::Form {
+                                adding,
+                                fields,
+                                focus,
+                            }
+                        });
                     }
                 }
             },
             Mode::Remove(contact) => match code {
                 "y" => {
                     enter(Mode::List);
-                    outcome(plugin().remove(contact.account.clone()).await, format!("{} is removed from your contacts.", contact.account));
+                    outcome(
+                        plugin().remove(contact.account.clone()).await,
+                        format!("{} is removed from your contacts.", contact.account),
+                    );
                     reload().await;
                 }
                 "n" | "Esc" => enter(Mode::List),
@@ -630,12 +762,18 @@ impl ViewHandler for View {
             },
             Mode::Import { mut path, replace } => match code {
                 "Esc" => enter(Mode::List),
-                "Tab" => with(|b| b.mode = Mode::Import { path, replace: !replace }),
+                "Tab" => with(|b| {
+                    b.mode = Mode::Import {
+                        path,
+                        replace: !replace,
+                    }
+                }),
                 "Enter" => {
                     enter(Mode::List);
                     // A view has no file system: the client reads the file the user named.
                     let text = match term::ask_client().file(path.trim().to_string()).await {
-                        Ok(bytes) => String::from_utf8(bytes).map_err(|_| pcp::Error::new("That file is not a text.")),
+                        Ok(bytes) => String::from_utf8(bytes)
+                            .map_err(|_| pcp::Error::new("That file is not a text.")),
                         Err(error) => Err(error),
                     };
                     match text {
@@ -663,7 +801,12 @@ impl ViewHandler for View {
             },
             Mode::Export { text, top } => match code {
                 "Esc" | "q" => enter(Mode::List),
-                "Up" | "k" => with(|b| b.mode = Mode::Export { text, top: top.saturating_sub(1) }),
+                "Up" | "k" => with(|b| {
+                    b.mode = Mode::Export {
+                        text,
+                        top: top.saturating_sub(1),
+                    }
+                }),
                 "Down" | "j" => {
                     let top = (top + 1).min(text.lines().count().saturating_sub(1));
                     with(|b| b.mode = Mode::Export { text, top });
@@ -694,12 +837,21 @@ impl ViewHandler for View {
                 };
                 if let Some(add) = add {
                     let (account, nickname) = suggested(&asking);
-                    match plugin().answer_suggestion(asking.id.clone(), add, nickname).await {
+                    match plugin()
+                        .answer_suggestion(asking.id.clone(), add, nickname)
+                        .await
+                    {
                         // (A nickname that cannot be: said in the plugin's words, and the request waits.)
                         Ok(outcome) if !outcome.done() => say(Err(pcp::Error::new(outcome.text))),
                         result => {
                             enter(Mode::List);
-                            say(result.map(|_| if add { format!("{account} is one of your contacts.") } else { format!("{account} was not added.") }));
+                            say(result.map(|_| {
+                                if add {
+                                    format!("{account} is one of your contacts.")
+                                } else {
+                                    format!("{account} was not added.")
+                                }
+                            }));
                         }
                     }
                     reload().await;
@@ -724,7 +876,9 @@ impl ViewHandler for View {
             Mode::Apps(selected) => match code {
                 "Esc" | "q" => enter(Mode::List),
                 "Up" | "k" => with(|b| b.mode = Mode::Apps(selected.saturating_sub(1))),
-                "Down" | "j" => with(|b| b.mode = Mode::Apps((selected + 1).min(b.granted.len().saturating_sub(1)))),
+                "Down" | "j" => with(|b| {
+                    b.mode = Mode::Apps((selected + 1).min(b.granted.len().saturating_sub(1)))
+                }),
                 "x" => {
                     if let Some(app) = with(|b| b.granted.get(selected).map(|g| g.app.clone())) {
                         let result = plugin().revoke(app.clone()).await;

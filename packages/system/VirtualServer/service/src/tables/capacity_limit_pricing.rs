@@ -80,7 +80,13 @@ pub(crate) struct Curve {
 
 #[allow(non_snake_case)]
 impl Curve {
-    pub(crate) fn new(collateral: u64, remaining: u64, max_reserve: u64, max_capacity: u64, curve_d: u64) -> Self {
+    pub(crate) fn new(
+        collateral: u64,
+        remaining: u64,
+        max_reserve: u64,
+        max_capacity: u64,
+        curve_d: u64,
+    ) -> Self {
         Curve {
             x: collateral,
             y: remaining,
@@ -137,7 +143,6 @@ impl Curve {
     pub(crate) fn spot_price(&self) -> u64 {
         mul_div(self.X(), DISK_PRICE_BYTES as u128, self.Y()).min(u64::MAX as u128) as u64
     }
-
 }
 
 /// Ensures a valid curve parameterization
@@ -198,11 +203,19 @@ impl CapacityPricing {
     ///
     /// [DB WRITE] No allocation: the row exists and its fields are fixed-size.
     pub(crate) fn put(&self) {
-        crate::db::write::<CapacityPricingTable, _>().put(self).unwrap();
+        crate::db::write::<CapacityPricingTable, _>()
+            .put(self)
+            .unwrap();
     }
 
     pub(crate) fn curve(&self) -> Curve {
-        Curve::new(self.collateral, self.remaining_capacity, self.max_reserve, self.max_capacity, self.curve_d)
+        Curve::new(
+            self.collateral,
+            self.remaining_capacity,
+            self.max_reserve,
+            self.max_capacity,
+            self.curve_d,
+        )
     }
 
     pub fn initialize(
@@ -250,7 +263,9 @@ impl CapacityPricing {
 
     pub fn get(resource: ResourceType) -> Option<Self> {
         let id = resource.as_id();
-        crate::db::read::<CapacityPricingTable, _>().get_index_pk().get(&id)
+        crate::db::read::<CapacityPricingTable, _>()
+            .get_index_pk()
+            .get(&id)
     }
 
     pub fn get_assert(resource: ResourceType) -> Self {
@@ -316,7 +331,9 @@ impl CapacityPricing {
     /// start of every block.
     pub(crate) fn account(&mut self, net: i128) {
         if net > 0 {
-            let amount = u64::try_from(net).unwrap_or(u64::MAX).min(self.remaining_capacity);
+            let amount = u64::try_from(net)
+                .unwrap_or(u64::MAX)
+                .min(self.remaining_capacity);
             self.remaining_capacity -= amount;
             self.unpaid = self.unpaid.saturating_add(amount);
         } else if net < 0 {

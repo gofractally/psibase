@@ -90,7 +90,10 @@ pub struct HttpClientSocket {
 }
 
 fn header<'a>(headers: &'a [HttpHeader], name: &str) -> Option<&'a [u8]> {
-    headers.iter().find(|h| h.matches(name)).map(|h| h.value.as_bytes())
+    headers
+        .iter()
+        .find(|h| h.matches(name))
+        .map(|h| h.value.as_bytes())
 }
 
 /// Whether a comma-separated header has `token` (C++ `headerContains`).
@@ -170,7 +173,10 @@ fn split_port(host: &str) -> (&str, Option<&str>) {
         };
     }
     match host.rfind(':') {
-        Some(pos) if !host[pos + 1..].is_empty() && host[pos + 1..].bytes().all(|b| b.is_ascii_digit()) => {
+        Some(pos)
+            if !host[pos + 1..].is_empty()
+                && host[pos + 1..].bytes().all(|b| b.is_ascii_digit()) =>
+        {
             (&host[..pos], Some(&host[pos + 1..]))
         }
         _ => (host, None),
@@ -196,9 +202,14 @@ fn target_of(host: &str, tls: bool, endpoint: &Option<SocketEndpoint>) -> Result
         Some(SocketEndpoint::IPV4Endpoint(e)) if !tls => {
             Target::Address((std::net::Ipv4Addr::from(e.address.bytes), e.port).into())
         }
-        Some(SocketEndpoint::IPV6Endpoint(e)) if !tls => Target::Address(std::net::SocketAddr::V6(
-            std::net::SocketAddrV6::new(std::net::Ipv6Addr::from(e.address.bytes), e.port, 0, e.address.zone),
-        )),
+        Some(SocketEndpoint::IPV6Endpoint(e)) if !tls => {
+            Target::Address(std::net::SocketAddr::V6(std::net::SocketAddrV6::new(
+                std::net::Ipv6Addr::from(e.address.bytes),
+                e.port,
+                0,
+                e.address.zone,
+            )))
+        }
         Some(SocketEndpoint::LocalEndpoint(e)) => {
             if tls {
                 return Err(Error::msg("Local socket does not support TLS"));
@@ -217,7 +228,9 @@ fn serialize_request(request: &HttpRequest) -> Vec<u8> {
         fields.push(("Content-Type", request.contentType.as_bytes()));
     }
     for h in &request.headers {
-        let same = fields.iter().rposition(|(name, _)| name.eq_ignore_ascii_case(&h.name));
+        let same = fields
+            .iter()
+            .rposition(|(name, _)| name.eq_ignore_ascii_case(&h.name));
         match same {
             Some(pos) => fields.insert(pos + 1, (&h.name, h.value.as_bytes())),
             None => fields.push((&h.name, h.value.as_bytes())),
@@ -256,18 +269,28 @@ pub fn send_request(
     let handshake = request_key(&request).is_some();
     if handshake {
         // TODO: pass through any extensions that we recognize
-        request.headers.retain(|h| !h.matches("Sec-WebSocket-Extensions"));
+        request
+            .headers
+            .retain(|h| !h.matches("Sec-WebSocket-Extensions"));
     }
     let bytes = serialize_request(&request);
     let key = node.next_websocket.get();
     node.next_websocket.set(key + 1);
     let (upgrade_tx, upgrade_rx) = oneshot::channel();
-    let what = format!("{} {}{}", request.method, request.host, String::from_utf8_lossy(request.target.as_bytes()));
+    let what = format!(
+        "{} {}{}",
+        request.method,
+        request.host,
+        String::from_utf8_lossy(request.target.as_bytes())
+    );
     let socket = Rc::new(HttpClientSocket {
         base: SocketBase::new(),
         node: Rc::downgrade(node),
         key,
-        saved_info: RefCell::new(HttpClientSocketInfo { endpoint: None, tls: None }),
+        saved_info: RefCell::new(HttpClientSocketInfo {
+            endpoint: None,
+            tls: None,
+        }),
         request: handshake.then_some(request),
         reply: RefCell::new(None),
         upgrade: RefCell::new(Some(upgrade_tx)),
@@ -281,8 +304,8 @@ pub fn send_request(
             let executor = shared.executor.clone();
             match exchange(&target, &bytes, max_body).await {
                 Ok((stream, endpoint, reply, rest)) => {
-                    let posted = executor
-                        .post(Box::new(move |node| on_reply(node, key, endpoint, reply)));
+                    let posted =
+                        executor.post(Box::new(move |node| on_reply(node, key, endpoint, reply)));
                     if !posted {
                         return;
                     }
@@ -313,10 +336,11 @@ async fn exchange(
         Target::Local(path) => {
             use std::os::unix::ffi::OsStrExt;
             let path = std::path::Path::new(std::ffi::OsStr::from_bytes(path));
-            let stream = tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::UnixStream::connect(path))
-                .await
-                .map_err(|_| "connection timed out".to_string())?
-                .map_err(|e| e.to_string())?;
+            let stream =
+                tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::UnixStream::connect(path))
+                    .await
+                    .map_err(|_| "connection timed out".to_string())?
+                    .map_err(|e| e.to_string())?;
             let endpoint = SocketEndpoint::LocalEndpoint(LocalEndpoint {
                 path: path.as_os_str().as_bytes().to_vec().into(),
             });
@@ -326,7 +350,9 @@ async fn exchange(
             let connecting = async {
                 match target {
                     Target::Address(addr) => tokio::net::TcpStream::connect(addr).await,
-                    Target::Name(host, port) => tokio::net::TcpStream::connect((host.as_str(), *port)).await,
+                    Target::Name(host, port) => {
+                        tokio::net::TcpStream::connect((host.as_str(), *port)).await
+                    }
                     _ => unreachable!(),
                 }
             };
@@ -339,8 +365,14 @@ async fn exchange(
             (Box::new(stream), endpoint)
         }
     };
-    stream.write_all(request).await.map_err(|_| "Failed to send request".to_string())?;
-    stream.flush().await.map_err(|_| "Failed to send request".to_string())?;
+    stream
+        .write_all(request)
+        .await
+        .map_err(|_| "Failed to send request".to_string())?;
+    stream
+        .flush()
+        .await
+        .map_err(|_| "Failed to send request".to_string())?;
     let failed = |e: String| format!("Failed to read HTTP response: {e}");
 
     // The head.
@@ -401,11 +433,17 @@ async fn exchange(
                 if let Some(at) = rest[pos..].windows(2).position(|w| w == b"\r\n") {
                     break pos + at;
                 }
-                if stream.read_buf(&mut rest).await.map_err(|e| failed(e.to_string()))? == 0 {
+                if stream
+                    .read_buf(&mut rest)
+                    .await
+                    .map_err(|e| failed(e.to_string()))?
+                    == 0
+                {
                     return Err(failed("partial message".into()));
                 }
             };
-            let line = std::str::from_utf8(&rest[pos..line_end]).map_err(|_| failed("bad chunk".into()))?;
+            let line = std::str::from_utf8(&rest[pos..line_end])
+                .map_err(|_| failed("bad chunk".into()))?;
             let size = usize::from_str_radix(line.split(';').next().unwrap_or("").trim(), 16)
                 .map_err(|_| failed("bad chunk".into()))?;
             pos = line_end + 2;
@@ -413,7 +451,12 @@ async fn exchange(
                 return Err(failed("body limit exceeded".into()));
             }
             while rest.len() < pos + size + 2 {
-                if stream.read_buf(&mut rest).await.map_err(|e| failed(e.to_string()))? == 0 {
+                if stream
+                    .read_buf(&mut rest)
+                    .await
+                    .map_err(|e| failed(e.to_string()))?
+                    == 0
+                {
                     return Err(failed("partial message".into()));
                 }
             }
@@ -435,7 +478,12 @@ async fn exchange(
             return Err(failed("body limit exceeded".into()));
         }
         while rest.len() < length {
-            if stream.read_buf(&mut rest).await.map_err(|e| failed(e.to_string()))? == 0 {
+            if stream
+                .read_buf(&mut rest)
+                .await
+                .map_err(|e| failed(e.to_string()))?
+                == 0
+            {
                 return Err(failed("partial message".into()));
             }
         }
@@ -544,7 +592,11 @@ impl HttpClientSocket {
                 method: MethodNumber::default(),
                 rawData: psio::to_pssz(&(self.base.id.get(), psio::to_pssz(&reply), 0u32)),
             };
-            if self.request.as_ref().is_some_and(|request| is_websocket_handshake(request, &reply)) {
+            if self
+                .request
+                .as_ref()
+                .is_some_and(|request| is_websocket_handshake(request, &reply))
+            {
                 // The connection is a WebSocket from here on: a new socket
                 // with this one's number, before the service hears of it.
                 let cl = node.sockets.lock_close(&**self);
@@ -584,7 +636,9 @@ impl Socket for HttpClientSocket {
         SocketInfo::HttpClientSocketInfo(self.saved_info.borrow().clone())
     }
     fn send(self: Rc<Self>, _writer: &Writer, _data: &[u8], _flags: u32) -> Result<()> {
-        Err(Error::msg("Cannot send additional requests through a client socket"))
+        Err(Error::msg(
+            "Cannot send additional requests through a client socket",
+        ))
     }
     fn on_close(self: Rc<Self>, _message: Option<String>) {
         let Some(node) = self.node.upgrade() else {
@@ -663,19 +717,38 @@ mod tests {
             ],
         };
         // RFC 6455, 1.3
-        assert!(is_websocket_handshake(&req, &reply(101, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")));
-        assert!(!is_websocket_handshake(&req, &reply(200, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")));
-        assert!(!is_websocket_handshake(&req, &reply(101, "s3pPLMBiTxaQ9kYGzzhZRbK+xOx=")));
+        assert!(is_websocket_handshake(
+            &req,
+            &reply(101, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+        ));
+        assert!(!is_websocket_handshake(
+            &req,
+            &reply(200, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+        ));
+        assert!(!is_websocket_handshake(
+            &req,
+            &reply(101, "s3pPLMBiTxaQ9kYGzzhZRbK+xOx=")
+        ));
         // Not a handshake request: no version.
-        assert!(!is_websocket_handshake(&request(&UPGRADE[..3]), &reply(101, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")));
+        assert!(!is_websocket_handshake(
+            &request(&UPGRADE[..3]),
+            &reply(101, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+        ));
         assert!(request_key(&request(&[])).is_none());
     }
 
     /// One exchange with a server that answers `reply` and then closes
     /// (or, with `hold`, keeps the connection open).
-    fn exchange_with(reply: &'static [u8], hold: bool, max_body: usize) -> std::result::Result<(ClientReply, Vec<u8>), String> {
+    fn exchange_with(
+        reply: &'static [u8],
+        hold: bool,
+        max_body: usize,
+    ) -> std::result::Result<(ClientReply, Vec<u8>), String> {
         use std::io::{Read, Write};
-        let dir = tempfile::Builder::new().prefix("psinode-rs-http-c").tempdir_in("/tmp").unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("psinode-rs-http-c")
+            .tempdir_in("/tmp")
+            .unwrap();
         let path = dir.path().join("s");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
@@ -689,12 +762,18 @@ mod tests {
                 let _ = done_rx.recv_timeout(Duration::from_secs(20));
             }
         });
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let target = Target::Local(path.to_str().unwrap().as_bytes().to_vec());
         let result = runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(20), exchange(&target, b"GET /x HTTP/1.1\r\nHost: h\r\n\r\n", max_body))
-                .await
-                .expect("the exchange ends")
+            tokio::time::timeout(
+                Duration::from_secs(20),
+                exchange(&target, b"GET /x HTTP/1.1\r\nHost: h\r\n\r\n", max_body),
+            )
+            .await
+            .expect("the exchange ends")
         });
         let _ = done_tx.send(());
         server.join().unwrap();
@@ -708,7 +787,14 @@ mod tests {
     fn replies_are_read_as_http_says() {
         // Content-Length, on a connection the server keeps open.
         let (reply, rest) = exchange_with(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nX-A: 1\r\n\r\nhello", true, 100).unwrap();
-        assert_eq!((reply.status, reply.content_type.as_str(), reply.body.as_slice()), (200, "text/plain", &b"hello"[..]));
+        assert_eq!(
+            (
+                reply.status,
+                reply.content_type.as_str(),
+                reply.body.as_slice()
+            ),
+            (200, "text/plain", &b"hello"[..])
+        );
         assert_eq!(reply.headers.len(), 3);
         assert!(rest.is_empty());
         // Chunked.
@@ -720,36 +806,83 @@ mod tests {
         .unwrap();
         assert_eq!(reply.body, b"abcdefg");
         // Neither: until the server closes.
-        let (reply, _) = exchange_with(b"HTTP/1.1 404 Not Found\r\n\r\nnot here", false, 100).unwrap();
-        assert_eq!((reply.status, reply.body.as_slice()), (404, &b"not here"[..]));
+        let (reply, _) =
+            exchange_with(b"HTTP/1.1 404 Not Found\r\n\r\nnot here", false, 100).unwrap();
+        assert_eq!(
+            (reply.status, reply.body.as_slice()),
+            (404, &b"not here"[..])
+        );
         // A 101 has no body: what follows it is the next protocol's.
-        let (reply, rest) = exchange_with(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n\x82\x01\x40", true, 100).unwrap();
-        assert_eq!((reply.status, reply.body.len(), rest.as_slice()), (101, 0, &b"\x82\x01\x40"[..]));
+        let (reply, rest) = exchange_with(
+            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n\x82\x01\x40",
+            true,
+            100,
+        )
+        .unwrap();
+        assert_eq!(
+            (reply.status, reply.body.len(), rest.as_slice()),
+            (101, 0, &b"\x82\x01\x40"[..])
+        );
         // A body over the limit, a reply that ends early, and a
         // Content-Type that is not UTF-8 are failed reads.
-        let over = exchange_with(b"HTTP/1.1 200 OK\r\nContent-Length: 101\r\n\r\n", false, 100).unwrap_err();
+        let over = exchange_with(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 101\r\n\r\n",
+            false,
+            100,
+        )
+        .unwrap_err();
         assert_eq!(over, "Failed to read HTTP response: body limit exceeded");
-        let short = exchange_with(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc", false, 100).unwrap_err();
+        let short = exchange_with(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc",
+            false,
+            100,
+        )
+        .unwrap_err();
         assert_eq!(short, "Failed to read HTTP response: partial message");
         let none = exchange_with(b"", false, 100).unwrap_err();
         assert_eq!(none, "Failed to read HTTP response: end of stream");
-        let latin = exchange_with(b"HTTP/1.1 200 OK\r\nContent-Type: text/\xff\r\nContent-Length: 0\r\n\r\n", false, 100).unwrap_err();
-        assert_eq!(latin, "Failed to read HTTP response: Content-Type is not valid UTF-8");
+        let latin = exchange_with(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/\xff\r\nContent-Length: 0\r\n\r\n",
+            false,
+            100,
+        )
+        .unwrap_err();
+        assert_eq!(
+            latin,
+            "Failed to read HTTP response: Content-Type is not valid UTF-8"
+        );
     }
 
     #[test]
     fn where_a_request_goes() {
-        assert_eq!(split_port("x-peers.psibase.localhost:8080"), ("x-peers.psibase.localhost", Some("8080")));
-        assert_eq!(split_port("x-peers.psibase.localhost"), ("x-peers.psibase.localhost", None));
+        assert_eq!(
+            split_port("x-peers.psibase.localhost:8080"),
+            ("x-peers.psibase.localhost", Some("8080"))
+        );
+        assert_eq!(
+            split_port("x-peers.psibase.localhost"),
+            ("x-peers.psibase.localhost", None)
+        );
         assert_eq!(split_port("[::1]:8080"), ("::1", Some("8080")));
         assert_eq!(
             target_of("x-peers.psibase.localhost:8080", false, &None).unwrap(),
             Target::Name("x-peers.psibase.localhost".into(), 8080)
         );
-        assert_eq!(target_of("example.com", false, &None).unwrap(), Target::Name("example.com".into(), 80));
-        assert!(matches!(target_of("example.com", true, &None).unwrap(), Target::Unsupported(_)));
-        let local = Some(SocketEndpoint::LocalEndpoint(LocalEndpoint { path: "/tmp/s".into() }));
-        assert_eq!(target_of("x", false, &local).unwrap(), Target::Local(b"/tmp/s".to_vec()));
+        assert_eq!(
+            target_of("example.com", false, &None).unwrap(),
+            Target::Name("example.com".into(), 80)
+        );
+        assert!(matches!(
+            target_of("example.com", true, &None).unwrap(),
+            Target::Unsupported(_)
+        ));
+        let local = Some(SocketEndpoint::LocalEndpoint(LocalEndpoint {
+            path: "/tmp/s".into(),
+        }));
+        assert_eq!(
+            target_of("x", false, &local).unwrap(),
+            Target::Local(b"/tmp/s".to_vec())
+        );
         assert!(target_of("x", true, &local).is_err());
     }
 }

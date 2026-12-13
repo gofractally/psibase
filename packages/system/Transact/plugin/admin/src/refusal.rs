@@ -142,7 +142,10 @@ impl Refusal {
         };
         Ok(Refusal {
             cause,
-            trx_id: from_hex(answer.error.trx_id.as_deref().unwrap_or(""), "transaction id")?,
+            trx_id: from_hex(
+                answer.error.trx_id.as_deref().unwrap_or(""),
+                "transaction id",
+            )?,
             action_index: answer.error.action_index,
             service: answer.error.service,
             method: answer.error.method,
@@ -177,16 +180,30 @@ mod tests {
     const WORDS_HEX: &str = "696e73756666696369656e742062616c616e6365";
 
     fn answer(cause: &str, action: &str, bytes: &str, text: &str) -> String {
-        format!(r#"{{"cause":"{cause}","error":{{"trxId":"{ID}"{action},"bytes":"{bytes}"}},"text":"{text}"}}"#)
+        format!(
+            r#"{{"cause":"{cause}","error":{{"trxId":"{ID}"{action},"bytes":"{bytes}"}},"text":"{text}"}}"#
+        )
     }
 
     #[test]
     fn a_services_refusal_is_its_words_its_action_and_its_bytes() {
-        let body = answer("service", r#","actionIndex":1,"service":"tokens","method":"transfer""#, WORDS_HEX, "insufficient balance");
+        let body = answer(
+            "service",
+            r#","actionIndex":1,"service":"tokens","method":"transfer""#,
+            WORDS_HEX,
+            "insufficient balance",
+        );
         let refusal = Refusal::read(&body).unwrap();
         assert_eq!(refusal.cause, Cause::Service);
         assert_eq!(refusal.trx_id, vec![0xab; 32]);
-        assert_eq!((refusal.action_index, refusal.service.as_deref(), refusal.method.as_deref()), (Some(1), Some("tokens"), Some("transfer")));
+        assert_eq!(
+            (
+                refusal.action_index,
+                refusal.service.as_deref(),
+                refusal.method.as_deref()
+            ),
+            (Some(1), Some("tokens"), Some("transfer"))
+        );
         // Plain text is the bare words: no index byte before them.
         assert_eq!(refusal.bytes, b"insufficient balance");
         // The words are the service's, with no service name before them.
@@ -196,15 +213,25 @@ mod tests {
     #[test]
     fn a_failure_outside_an_action_names_none() {
         for action in ["", r#","actionIndex":null,"service":null,"method":null"#] {
-            let refusal = Refusal::read(&answer("service", action, "", "transaction has expired")).unwrap();
-            assert_eq!((refusal.action_index, refusal.service, refusal.method), (None, None, None));
+            let refusal =
+                Refusal::read(&answer("service", action, "", "transaction has expired")).unwrap();
+            assert_eq!(
+                (refusal.action_index, refusal.service, refusal.method),
+                (None, None, None)
+            );
             assert_eq!(refusal.text, "transaction has expired");
         }
     }
 
     #[test]
     fn the_nodes_cause_carries_its_code() {
-        let refusal = Refusal::read(&answer("node", r#","actionIndex":0,"service":"trade","method":"take""#, "01000000", "timeout")).unwrap();
+        let refusal = Refusal::read(&answer(
+            "node",
+            r#","actionIndex":0,"service":"trade","method":"take""#,
+            "01000000",
+            "timeout",
+        ))
+        .unwrap();
         assert_eq!(refusal.cause, Cause::Node);
         // The node's cause code: a u32, low byte first.
         assert_eq!(refusal.bytes, vec![1, 0, 0, 0]);
@@ -216,21 +243,42 @@ mod tests {
         // Status 200, a PushReply, and its member `refusal`.
         let reply = format!(
             r#"{{"level":"none","outcome":"trial_failed","id":"{ID}","error":"insufficient balance","refusal":{}}}"#,
-            answer("service", r#","actionIndex":1,"service":"tokens","method":"transfer""#, WORDS_HEX, "insufficient balance")
+            answer(
+                "service",
+                r#","actionIndex":1,"service":"tokens","method":"transfer""#,
+                WORDS_HEX,
+                "insufficient balance"
+            )
         );
         let reply: crate::helpers::PushReply = serde_json::from_str(&reply).unwrap();
         let refusal = Refusal::of(reply.refusal.unwrap()).unwrap();
-        assert_eq!((refusal.action_index, refusal.service.as_deref(), refusal.text.as_str()), (Some(1), Some("tokens"), "insufficient balance"));
+        assert_eq!(
+            (
+                refusal.action_index,
+                refusal.service.as_deref(),
+                refusal.text.as_str()
+            ),
+            (Some(1), Some("tokens"), "insufficient balance")
+        );
         // A reply without the member (the trial passed), or with it null.
         for rest in ["", r#","refusal":null"#] {
-            let reply: crate::helpers::PushReply = serde_json::from_str(&format!(r#"{{"level":"block","outcome":"ok","id":"{ID}"{rest}}}"#)).unwrap();
+            let reply: crate::helpers::PushReply = serde_json::from_str(&format!(
+                r#"{{"level":"block","outcome":"ok","id":"{ID}"{rest}}}"#
+            ))
+            .unwrap();
             assert!(reply.refusal.is_none());
         }
     }
 
     #[test]
     fn a_typed_error_without_text_says_who_refused_what() {
-        let refusal = Refusal::read(&answer("service", r#","actionIndex":0,"service":"tokens","method":"credit""#, "0203", "")).unwrap();
+        let refusal = Refusal::read(&answer(
+            "service",
+            r#","actionIndex":0,"service":"tokens","method":"credit""#,
+            "0203",
+            "",
+        ))
+        .unwrap();
         assert_eq!(refusal.words(), "tokens refused credit.");
     }
 
@@ -255,8 +303,23 @@ mod tests {
     #[test]
     fn a_body_that_is_not_json_is_a_services_refusal_in_its_words() {
         let refusal = Refusal::read("  transaction has expired\n").unwrap();
-        assert_eq!((refusal.cause, refusal.words().as_str(), refusal.trx_id.len(), refusal.action_index), (Cause::Service, "transaction has expired", 0, None));
-        assert_eq!((refusal.service.clone(), refusal.method.clone(), refusal.bytes.as_slice()), (None, None, &b"transaction has expired"[..]));
+        assert_eq!(
+            (
+                refusal.cause,
+                refusal.words().as_str(),
+                refusal.trx_id.len(),
+                refusal.action_index
+            ),
+            (Cause::Service, "transaction has expired", 0, None)
+        );
+        assert_eq!(
+            (
+                refusal.service.clone(),
+                refusal.method.clone(),
+                refusal.bytes.as_slice()
+            ),
+            (None, None, &b"transaction has expired"[..])
+        );
         // As the node gives them, whatever stands before them.
         let prefixed = "service 'transact' aborted with message: sender does not exist";
         assert_eq!(Refusal::read(prefixed).unwrap().words(), prefixed);
@@ -268,9 +331,18 @@ mod tests {
     #[test]
     fn an_empty_id_absent_or_null_alike_is_no_transaction() {
         for id in [r#""trxId":"","#, r#""trxId":null,"#, ""] {
-            let body = format!(r#"{{"cause":"service","error":{{{id}"actionIndex":null,"service":null,"method":null,"bytes":"6e6f"}},"text":"no"}}"#);
+            let body = format!(
+                r#"{{"cause":"service","error":{{{id}"actionIndex":null,"service":null,"method":null,"bytes":"6e6f"}},"text":"no"}}"#
+            );
             let refusal = Refusal::read(&body).unwrap();
-            assert_eq!((refusal.trx_id.len(), refusal.words().as_str(), refusal.bytes.as_slice()), (0, "no", &b"no"[..]));
+            assert_eq!(
+                (
+                    refusal.trx_id.len(),
+                    refusal.words().as_str(),
+                    refusal.bytes.as_slice()
+                ),
+                (0, "no", &b"no"[..])
+            );
         }
     }
 
@@ -288,27 +360,78 @@ mod tests {
     #[test]
     fn the_real_bodies_of_a_status_500_are_read() {
         let abort = Refusal::read(REAL_ABORT).unwrap();
-        assert_eq!((abort.cause, abort.action_index, abort.service.as_deref(), abort.method.as_deref()), (Cause::Service, Some(1), Some("accounts"), Some("newaccount")));
-        assert_eq!((abort.words().as_str(), abort.bytes.as_slice(), abort.trx_id.len()), ("account already exists", &b"account already exists"[..], 32));
+        assert_eq!(
+            (
+                abort.cause,
+                abort.action_index,
+                abort.service.as_deref(),
+                abort.method.as_deref()
+            ),
+            (
+                Cause::Service,
+                Some(1),
+                Some("accounts"),
+                Some("newaccount")
+            )
+        );
+        assert_eq!(
+            (
+                abort.words().as_str(),
+                abort.bytes.as_slice(),
+                abort.trx_id.len()
+            ),
+            ("account already exists", &b"account already exists"[..], 32)
+        );
         // The node's code: a u32, low byte first. Its text is what this
         // plugin says; the supervisor puts the sentence of the code there.
         let node = Refusal::read(REAL_NODE).unwrap();
-        assert_eq!((node.cause, node.bytes.as_slice(), node.words().as_str()), (Cause::Node, &[10u8, 0, 0, 0][..], "unknown service account: alice"));
+        assert_eq!(
+            (node.cause, node.bytes.as_slice(), node.words().as_str()),
+            (
+                Cause::Node,
+                &[10u8, 0, 0, 0][..],
+                "unknown service account: alice"
+            )
+        );
         // RTransact's own: the members of the action are null.
         let sequence = Refusal::read(REAL_SEQUENCE).unwrap();
-        assert_eq!((sequence.action_index, sequence.service.clone(), sequence.method.clone()), (None, None, None));
-        assert!(crate::replay::is_sequence_refusal(&sequence.text), "{}", sequence.text);
+        assert_eq!(
+            (
+                sequence.action_index,
+                sequence.service.clone(),
+                sequence.method.clone()
+            ),
+            (None, None, None)
+        );
+        assert!(
+            crate::replay::is_sequence_refusal(&sequence.text),
+            "{}",
+            sequence.text
+        );
         assert_eq!(sequence.bytes, sequence.text.as_bytes());
-        assert_eq!(Refusal::read(REAL_PROOFS).unwrap().words(), "proofs and claims must have same size");
+        assert_eq!(
+            Refusal::read(REAL_PROOFS).unwrap().words(),
+            "proofs and claims must have same size"
+        );
     }
 
     #[test]
     fn the_real_replies_of_a_failed_trial_are_read() {
         let trial: crate::helpers::PushReply = serde_json::from_str(REAL_TRIAL).unwrap();
-        assert_eq!(Refusal::of(trial.refusal.unwrap()).unwrap(), Refusal::read(REAL_ABORT).unwrap());
+        assert_eq!(
+            Refusal::of(trial.refusal.unwrap()).unwrap(),
+            Refusal::read(REAL_ABORT).unwrap()
+        );
         let duplicate: crate::helpers::PushReply = serde_json::from_str(REAL_DUPLICATE).unwrap();
         assert!(duplicate.trace.is_none());
         let refusal = Refusal::of(duplicate.refusal.unwrap()).unwrap();
-        assert_eq!((refusal.words().as_str(), refusal.action_index, refusal.trx_id[0]), ("duplicate transaction", None, 0xa0));
+        assert_eq!(
+            (
+                refusal.words().as_str(),
+                refusal.action_index,
+                refusal.trx_id[0]
+            ),
+            ("duplicate transaction", None, 0xa0)
+        );
     }
 }

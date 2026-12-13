@@ -9,17 +9,26 @@ const B: AccountNumber = account!("bob");
 const C: AccountNumber = account!("carol");
 const D: AccountNumber = account!("dan");
 const Q: AccountNumber = account!("favor+1");
-const RETURN_TOO_MUCH: &str = "A favor returned cannot be more than the favors you have shown this person";
+const RETURN_TOO_MUCH: &str =
+    "A favor returned cannot be more than the favors you have shown this person";
 const SIGN_IN: &str = "Sign in to Favor to see the favors you have given and been shown";
 
 /// One request of the query service's pql doors, with `login` (empty: as
 /// nobody) and these headers: the reply's bytes. `through`: the app whose
 /// host is asked to hand the request on (`<app>/proxy/favor/...`), as a
 /// page of that app would; none: favor's own host.
-pub(crate) fn door(chain: &Chain, login: &str, headers: &[HttpHeader], through: Option<AccountNumber>, post: psio::graphql::Post) -> Result<Vec<u8>, String> {
+pub(crate) fn door(
+    chain: &Chain,
+    login: &str,
+    headers: &[HttpHeader],
+    through: Option<AccountNumber>,
+    post: psio::graphql::Post,
+) -> Result<Vec<u8>, String> {
     let (method, target, content_type, body) = match post {
         psio::graphql::Post::Schema => ("GET", "/pql-schema", "", Vec::new()),
-        psio::graphql::Post::Query(body) => ("POST", "/pql", "application/octet-stream", body.to_vec()),
+        psio::graphql::Post::Query(body) => {
+            ("POST", "/pql", "application/octet-stream", body.to_vec())
+        }
     };
     let mut headers = headers.to_vec();
     if !login.is_empty() {
@@ -29,14 +38,23 @@ pub(crate) fn door(chain: &Chain, login: &str, headers: &[HttpHeader], through: 
         .http(&HttpRequest {
             host: format!("{}.psibase.io", through.unwrap_or(Wrapper::SERVICE)),
             method: method.into(),
-            target: (if through.is_some() { format!("/proxy/{}{target}", Wrapper::SERVICE) } else { target.to_string() }).into(),
+            target: (if through.is_some() {
+                format!("/proxy/{}{target}", Wrapper::SERVICE)
+            } else {
+                target.to_string()
+            })
+            .into(),
             contentType: content_type.into(),
             headers,
             body: body.into(),
         })
         .map_err(|error| error.to_string())?;
     if reply.status != 200 {
-        return Err(format!("status {}: {}", reply.status, String::from_utf8_lossy(&reply.body)));
+        return Err(format!(
+            "status {}: {}",
+            reply.status,
+            String::from_utf8_lossy(&reply.body)
+        ));
     }
     Ok(reply.body.to_vec())
 }
@@ -53,25 +71,63 @@ pub(crate) fn ask_as(chain: &Chain, login: &str, headers: &[HttpHeader], query: 
 }
 
 /// As [`ask_as`], through another app's host where `through` names one.
-pub(crate) fn ask_through(chain: &Chain, through: Option<AccountNumber>, login: &str, headers: &[HttpHeader], query: &str) -> Value {
+pub(crate) fn ask_through(
+    chain: &Chain,
+    through: Option<AccountNumber>,
+    login: &str,
+    headers: &[HttpHeader],
+    query: &str,
+) -> Value {
     let handlers = psibase::schema_handlers();
-    match psio::graphql::Client::plain_json().graphql::<String>(query, &psio::graphql::Variables::new(), Some(&handlers), |post| door(chain, login, headers, through, post)) {
-        Ok(answer) => serde_json::from_str(&answer).unwrap_or_else(|error| panic!("{query}: {error}: {answer}")),
+    match psio::graphql::Client::plain_json().graphql::<String>(
+        query,
+        &psio::graphql::Variables::new(),
+        Some(&handlers),
+        |post| door(chain, login, headers, through, post),
+    ) {
+        Ok(answer) => serde_json::from_str(&answer)
+            .unwrap_or_else(|error| panic!("{query}: {error}: {answer}")),
         Err(error) => json!({ "errors": [{ "message": error.to_string() }] }),
     }
 }
 
 /// A page of a connection as `user`: the nodes' `field`, and the page info.
-pub(crate) fn page_of(chain: &Chain, login: &str, list: &str, args: &str, field: &str) -> (Vec<Value>, Value) {
-    let args = if args.is_empty() { String::new() } else { format!("({args})") };
+pub(crate) fn page_of(
+    chain: &Chain,
+    login: &str,
+    list: &str,
+    args: &str,
+    field: &str,
+) -> (Vec<Value>, Value) {
+    let args = if args.is_empty() {
+        String::new()
+    } else {
+        format!("({args})")
+    };
     let reply = ask_as(chain, login, &[], &format!("{{ {list}{args} {{ edges {{ cursor node {{ {field} }} }} pageInfo {{ hasNextPage hasPreviousPage startCursor endCursor }} }} }}"));
     assert!(reply.get("errors").is_none(), "{list}{args}: {reply}");
     let page = &reply["data"][list];
     let edges = page["edges"].as_array().unwrap();
     // The page's two ends are its first and last rows' cursors.
-    assert_eq!(page["pageInfo"]["startCursor"], edges.first().map_or(Value::Null, |edge| edge["cursor"].clone()));
-    assert_eq!(page["pageInfo"]["endCursor"], edges.last().map_or(Value::Null, |edge| edge["cursor"].clone()));
-    (edges.iter().map(|edge| edge["node"][field].clone()).collect(), page["pageInfo"].clone())
+    assert_eq!(
+        page["pageInfo"]["startCursor"],
+        edges
+            .first()
+            .map_or(Value::Null, |edge| edge["cursor"].clone())
+    );
+    assert_eq!(
+        page["pageInfo"]["endCursor"],
+        edges
+            .last()
+            .map_or(Value::Null, |edge| edge["cursor"].clone())
+    );
+    (
+        edges
+            .iter()
+            .map(|edge| edge["node"][field].clone())
+            .collect(),
+        page["pageInfo"].clone(),
+    )
 }
 
 struct Fixture {
@@ -106,7 +162,11 @@ impl Fixture {
         Self::with_key(true)
     }
     fn with_key(provision: bool) -> Self {
-        Self::with_code(include_bytes!(env!("FAVOR_TEST_SERVICE")), include_bytes!(env!("FAVOR_TEST_QUERY_SERVICE")), provision)
+        Self::with_code(
+            include_bytes!(env!("FAVOR_TEST_SERVICE")),
+            include_bytes!(env!("FAVOR_TEST_QUERY_SERVICE")),
+            provision,
+        )
     }
     /// A chain with this code as `favor` and `favor+1`.
     fn with_code(service: &[u8], queries: &[u8], provision: bool) -> Self {
@@ -242,14 +302,19 @@ impl Fixture {
         let target = actions.last().unwrap().clone();
         let trace = self.push(actions);
         assert!(
-            trace.error_text().as_deref().is_some_and(|e| e.contains(expected)),
+            trace
+                .error_text()
+                .as_deref()
+                .is_some_and(|e| e.contains(expected)),
             "expected {expected:?}; got {:?}",
             trace.error
         );
         fn failed_at(t: &ActionTrace, target: &Action, expected: &str) -> bool {
             (t.action.service == target.service
                 && t.action.method == target.method
-                && t.error_text().as_deref().is_some_and(|e| e.contains(expected)))
+                && t.error_text()
+                    .as_deref()
+                    .is_some_and(|e| e.contains(expected)))
                 || t.inner_traces.iter().any(|t| match &t.inner {
                     InnerTraceEnum::ActionTrace(t) => failed_at(t, target, expected),
                     _ => false,
@@ -335,7 +400,10 @@ fn smoke_deployed_contract_and_authenticated_query() {
         Some(A),
         "{people{nodes{peer symbol theyExtend}} settings{routingReady}}",
     );
-    assert_eq!(result["data"]["people"]["nodes"], json!([{"peer": "bob", "symbol": "USD", "theyExtend": "100"}]));
+    assert_eq!(
+        result["data"]["people"]["nodes"],
+        json!([{"peer": "bob", "symbol": "USD", "theyExtend": "100"}])
+    );
     assert_eq!(result["data"]["settings"]["routingReady"], true);
 }
 
@@ -1106,8 +1174,7 @@ fn seven_hops_succeed_eight_hops_fail_and_route_replays_on_fresh_chain() {
     let transaction = f.pack_transaction(vec![q.action(A)]);
     let replay_transaction = g.pack_transaction(vec![q.action(A)]);
     assert_eq!(
-        transaction.transaction,
-        replay_transaction.transaction,
+        transaction.transaction, replay_transaction.transaction,
         "both chains must assemble identical transactions, including TAPOS"
     );
     g.chain.push(&transaction).ok().unwrap();
@@ -1203,7 +1270,10 @@ fn signed_transactions_require_the_senders_key_and_valid_signature() {
         let trace = f.chain.push(&signed);
         f.chain.start_block();
         assert!(
-            trace.error_text().as_deref().is_some_and(|e| e.contains(error)),
+            trace
+                .error_text()
+                .as_deref()
+                .is_some_and(|e| e.contains(error)),
             "expected {error}; got {:?}",
             trace.error
         );
@@ -1482,7 +1552,8 @@ fn randomized_transactions_match_independent_ledger_and_exhaustive_price_oracle(
                     assert!(!path.iter().any(|(from, _, _)| *from == next), "cycle");
                     assert!(
                         hop.amount as i128
-                            <= (limits[next][current] as i128 + shown[current][next] as i128).max(0)
+                            <= (limits[next][current] as i128 + shown[current][next] as i128)
+                                .max(0)
                     );
                     path.push((current, next, hop.amount));
                     current = next;
@@ -1523,7 +1594,11 @@ fn randomized_transactions_match_independent_ledger_and_exhaustive_price_oracle(
         for x in 0..4 {
             for y in x + 1..4 {
                 assert_eq!(shown[x][y], -shown[y][x]);
-                assert_eq!(f.in_favor(users[x], users[y]), shown[x][y], "ledger step {step}");
+                assert_eq!(
+                    f.in_favor(users[x], users[y]),
+                    shown[x][y],
+                    "ledger step {step}"
+                );
                 net[x] += shown[x][y] as i128;
                 net[y] -= shown[x][y] as i128;
             }
@@ -1558,13 +1633,27 @@ impl Fixture {
     /// The PSI balance between the two, in `whose` favor (negative: in `peer`'s).
     fn in_favor_of(&self, whose: AccountNumber, peer: AccountNumber) -> i64 {
         let l = self.row(whose, peer, "PSI");
-        if whose == l.low { l.balance } else { -l.balance }
+        if whose == l.low {
+            l.balance
+        } else {
+            -l.balance
+        }
     }
     fn limit_psi(&self, of: AccountNumber, peer: AccountNumber) -> u64 {
         let l = self.row(of, peer, "PSI");
-        if of == l.low { l.low_limit } else { l.high_limit }
+        if of == l.low {
+            l.low_limit
+        } else {
+            l.high_limit
+        }
     }
-    fn preview_psi(&self, payer: AccountNumber, payee: AccountNumber, amount: &str, reference: &str) -> Preview {
+    fn preview_psi(
+        &self,
+        payer: AccountNumber,
+        payee: AccountNumber,
+        amount: &str,
+        reference: &str,
+    ) -> Preview {
         let result = self.preview_result(payer, payee, "PSI", amount, reference, None);
         assert!(result.get("errors").is_none(), "{result}");
         serde_json::from_value(result["data"]["quote"].clone()).unwrap()
@@ -1582,17 +1671,35 @@ fn an_invites_favor_is_an_ordinary_line_drawn_in_full() {
     // The same by ordinary means, on a chain of its own: A extends D 200
     // PSI and D pays A all of it.
     let g = Fixture::new();
-    g.ok(vec![Wrapper::pack_from(A).set_line(D, "PSI".into(), "200".into(), 0, true)]);
+    g.ok(vec![Wrapper::pack_from(A).set_line(
+        D,
+        "PSI".into(),
+        "200".into(),
+        0,
+        true,
+    )]);
     let q = g.preview_psi(D, A, "200", "draw-it-all-1");
     g.ok(vec![q.action(D)]);
 
     let (invited, ordinary) = (f.row(A, D, "PSI"), g.row(A, D, "PSI"));
-    assert_eq!(psio::to_pssz(&invited), psio::to_pssz(&ordinary), "{invited:?} {ordinary:?}");
+    assert_eq!(
+        psio::to_pssz(&invited),
+        psio::to_pssz(&ordinary),
+        "{invited:?} {ordinary:?}"
+    );
     assert_eq!(f.in_favor_of(A, D), PSI_200 as i64);
     assert_eq!((f.limit_psi(A, D), f.limit_psi(D, A)), (PSI_200, 0));
 
     // Each of the two has the receipt of a payment of 200 from D to A.
-    let receipts = |x: &Fixture, owner: AccountNumber| -> Vec<(String, Option<AccountNumber>, Option<AccountNumber>, u64, u64)> {
+    let receipts = |x: &Fixture,
+                    owner: AccountNumber|
+     -> Vec<(
+        String,
+        Option<AccountNumber>,
+        Option<AccountNumber>,
+        u64,
+        u64,
+    )> {
         x.chain
             .open::<Receipt, Receipts>()
             .get_index_pk()
@@ -1640,11 +1747,23 @@ fn an_invites_favor_is_refused_for_an_account_that_has_a_line() {
     f.reject(vec![f.invite_favor(D, B, PSI_200)], NEW_ONLY);
 
     let g = Fixture::with_invite();
-    g.reject(vec![g.invite_favor(D, D, PSI_200)], "Choose someone other than yourself");
+    g.reject(
+        vec![g.invite_favor(D, D, PSI_200)],
+        "Choose someone other than yourself",
+    );
     g.reject(vec![g.invite_favor(D, A, 0)], "Amount too large");
-    g.reject(vec![g.invite_favor(D, A, routing::MAX_AMOUNT + 1)], "Amount too large");
-    g.reject(vec![g.invite_favor(account!("nobodyhere"), A, PSI_200)], "Account does not exist");
-    g.reject(vec![g.invite_favor(D, account!("nobodyhere"), PSI_200)], "Account does not exist");
+    g.reject(
+        vec![g.invite_favor(D, A, routing::MAX_AMOUNT + 1)],
+        "Amount too large",
+    );
+    g.reject(
+        vec![g.invite_favor(account!("nobodyhere"), A, PSI_200)],
+        "Account does not exist",
+    );
+    g.reject(
+        vec![g.invite_favor(D, account!("nobodyhere"), PSI_200)],
+        "Account does not exist",
+    );
     // An inviter who has lines of their own is no obstacle.
     g.line(A, B, "100", 0, true);
     g.ok(vec![g.invite_favor(D, A, PSI_200)]);
@@ -1664,9 +1783,19 @@ fn after_the_newcomers_good_will_400_crosses_the_pair_and_no_more() {
         // Before the newcomer says anything, the inviter can pay it the
         // 200 that return the favor and no more.
         f.unavailable(A, D, "PSI", "200.00000001", "too-early-001", None);
-        f.ok(vec![Wrapper::pack_from(D).set_line(A, "PSI".into(), "200".into(), 0, true)]);
+        f.ok(vec![Wrapper::pack_from(D).set_line(
+            A,
+            "PSI".into(),
+            "200".into(),
+            0,
+            true,
+        )]);
         assert_eq!((f.limit_psi(A, D), f.limit_psi(D, A)), (PSI_200, PSI_200));
-        assert_eq!(f.in_favor_of(A, D), PSI_200 as i64, "set_line moved nothing");
+        assert_eq!(
+            f.in_favor_of(A, D),
+            PSI_200 as i64,
+            "set_line moved nothing"
+        );
         f
     };
 
@@ -1676,13 +1805,23 @@ fn after_the_newcomers_good_will_400_crosses_the_pair_and_no_more() {
     f.unavailable(A, D, "PSI", "401", "direct-401-1", None);
     let q = f.preview_psi(A, D, "400", "direct-400-1");
     f.ok(vec![q.action(A)]);
-    assert_eq!(f.in_favor_of(D, A), PSI_200 as i64, "the balance is now 200 in the newcomer's favor");
+    assert_eq!(
+        f.in_favor_of(D, A),
+        PSI_200 as i64,
+        "the balance is now 200 in the newcomer's favor"
+    );
     f.unavailable(A, D, "PSI", "0.00000001", "direct-more1", None);
 
     // A third party, routed through the inviter: C pays D by way of A, who
     // extends C good will.
     let f = setup();
-    f.ok(vec![Wrapper::pack_from(A).set_line(C, "PSI".into(), "1000".into(), 0, true)]);
+    f.ok(vec![Wrapper::pack_from(A).set_line(
+        C,
+        "PSI".into(),
+        "1000".into(),
+        0,
+        true,
+    )]);
     f.unavailable(C, D, "PSI", "401", "routed-401-1", None);
     let q = f.preview_psi(C, D, "400", "routed-400-1");
     f.ok(vec![q.action(C)]);
@@ -1694,7 +1833,6 @@ fn after_the_newcomers_good_will_400_crosses_the_pair_and_no_more() {
     let f = setup();
     f.unavailable(D, A, "PSI", "1", "back-way-001", None);
 }
-
 
 // ---- The queries: who is answered, and a page at a time -------------------
 
@@ -1712,17 +1850,47 @@ impl Fixture {
         reply["data"][field].clone()
     }
     fn tie(&self, user: AccountNumber, peer: AccountNumber, symbol: &str) -> Value {
-        self.field(user, &format!("{{ tie(peer: {}, symbol: {}) {{ {TIE} }} }}", json!(peer), json!(symbol)), "tie")
+        self.field(
+            user,
+            &format!(
+                "{{ tie(peer: {}, symbol: {}) {{ {TIE} }} }}",
+                json!(peer),
+                json!(symbol)
+            ),
+            "tie",
+        )
     }
     /// What `user`'s history says, oldest first: (kind, peer, amount).
     fn told(&self, user: AccountNumber) -> Vec<(String, String, String)> {
-        let nodes = self.field(user, "{ history(first: 50) { nodes { kind peer amount } } }", "history")["nodes"].clone();
+        let nodes = self.field(
+            user,
+            "{ history(first: 50) { nodes { kind peer amount } } }",
+            "history",
+        )["nodes"]
+            .clone();
         let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
-        nodes.as_array().unwrap().iter().map(|node| (text(&node["kind"]), text(&node["peer"]), text(&node["amount"]))).collect()
+        nodes
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| {
+                (
+                    text(&node["kind"]),
+                    text(&node["peer"]),
+                    text(&node["amount"]),
+                )
+            })
+            .collect()
     }
 }
 
-fn tie_json(peer: &str, symbol: &str, figures: [&str; 6], fees: [u32; 2], forwarding: [bool; 2]) -> Value {
+fn tie_json(
+    peer: &str,
+    symbol: &str,
+    figures: [&str; 6],
+    fees: [u32; 2],
+    forwarding: [bool; 2],
+) -> Value {
     json!({
         "peer": peer, "symbol": symbol,
         "shownToYou": figures[0], "shownByYou": figures[1], "youExtend": figures[2], "theyExtend": figures[3],
@@ -1748,7 +1916,10 @@ fn only_the_signed_in_account_is_answered_and_only_about_itself() {
         ("history", "history{nodes{id}}"),
         ("requests", "requests{nodes{hash}}"),
         ("settings", "settings{requestOnly}"),
-        ("quote", "quote(payee:\"carol\",symbol:\"USD\",amount:\"1\",reference:\"anonymous-01\"){total}"),
+        (
+            "quote",
+            "quote(payee:\"carol\",symbol:\"USD\",amount:\"1\",reference:\"anonymous-01\"){total}",
+        ),
     ];
     // Signed out.
     for (name, field) in every_field {
@@ -1762,46 +1933,98 @@ fn only_the_signed_in_account_is_answered_and_only_about_itself() {
     let elsewhere = f.chain.login(A, account!("tokens")).unwrap();
     for (name, field) in every_field {
         for login in [elsewhere.as_str(), ""] {
-            let r = ask_through(&f.chain, Some(account!("tokens")), login, &[], &format!("{{{field}}}"));
-            assert!(r.get("errors").is_some() && r["data"][name].is_null(), "through another app: {r}");
+            let r = ask_through(
+                &f.chain,
+                Some(account!("tokens")),
+                login,
+                &[],
+                &format!("{{{field}}}"),
+            );
+            assert!(
+                r.get("errors").is_some() && r["data"][name].is_null(),
+                "through another app: {r}"
+            );
         }
     }
-    println!("through another app's host: {}", ask_through(&f.chain, Some(account!("tokens")), &elsewhere, &[], "{people{nodes{peer}}}"));
+    println!(
+        "through another app's host: {}",
+        ask_through(
+            &f.chain,
+            Some(account!("tokens")),
+            &elsewhere,
+            &[],
+            "{people{nodes{peer}}}"
+        )
+    );
     // NOT CHECKED HERE, because it is not this service's to decide: a
     // bearer token the node issued for a login with ANOTHER app, presented
     // at favor's own host. The node's login tokens name the network, not
     // an app (`aud` is the root host), so `http-server` says "alice" for
     // it and this service is told alice. What is printed is what happens.
-    println!("a token of a login with another app, at favor's own host: {}", ask_as(&f.chain, &elsewhere, &[], "{people{nodes{peer}}}"));
+    println!(
+        "a token of a login with another app, at favor's own host: {}",
+        ask_as(&f.chain, &elsewhere, &[], "{people{nodes{peer}}}")
+    );
     // Only the node says which app a request came through: what a client
     // writes under that name is taken off, and changes nothing either way.
     let claimed = [HttpHeader::new("X-Psibase-Via", "tokens")];
-    assert_eq!(ask_as(&f.chain, &f.login(A), &claimed, "{settings{requestOnly}}")["data"]["settings"], json!({"requestOnly": false}));
-    assert_eq!(ask_as(&f.chain, "", &claimed, "{settings{requestOnly}}")["errors"][0]["message"], SIGN_IN);
+    assert_eq!(
+        ask_as(&f.chain, &f.login(A), &claimed, "{settings{requestOnly}}")["data"]["settings"],
+        json!({"requestOnly": false})
+    );
+    assert_eq!(
+        ask_as(&f.chain, "", &claimed, "{settings{requestOnly}}")["errors"][0]["message"],
+        SIGN_IN
+    );
 
     // Another account's session: its own rows, and none of A's.
     let out = f.query(Some(D), "{people{nodes{peer symbol}} history{nodes{id}} requests{nodes{hash}} tie(peer:\"bob\",symbol:\"USD\"){peer}}");
     assert!(out.get("errors").is_none(), "{out}");
-    assert_eq!(out["data"]["people"]["nodes"], json!([{"peer": "alice", "symbol": "USD"}]));
+    assert_eq!(
+        out["data"]["people"]["nodes"],
+        json!([{"peer": "alice", "symbol": "USD"}])
+    );
     assert_eq!(out["data"]["history"]["nodes"], json!([]));
     assert_eq!(out["data"]["requests"]["nodes"], json!([]));
-    assert!(out["data"]["tie"].is_null(), "A's tie with B is not D's to see");
+    assert!(
+        out["data"]["tie"].is_null(),
+        "A's tie with B is not D's to see"
+    );
     // C sees its tie with B and nothing of A, B's and D's.
     let out = f.query(Some(C), "{people{nodes{peer}} history{nodes{id}}}");
     assert_eq!(out["data"]["people"]["nodes"], json!([{"peer": "bob"}]));
     assert_eq!(out["data"]["history"]["nodes"], json!([]));
     // A itself.
     let mine = f.query(Some(A), "{people{nodes{peer}} history{nodes{id kind peer}} requests{nodes{hash from used revoked}}}");
-    let mut peers: Vec<&str> = mine["data"]["people"]["nodes"].as_array().unwrap().iter().map(|n| n["peer"].as_str().unwrap()).collect();
+    let mut peers: Vec<&str> = mine["data"]["people"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["peer"].as_str().unwrap())
+        .collect();
     peers.sort();
     assert_eq!(peers, ["bob", "dan"]);
-    assert_eq!(mine["data"]["history"]["nodes"], json!([{"id": "1", "kind": "SHOWN_TO_YOU", "peer": "bob"}]));
-    assert_eq!(mine["data"]["requests"]["nodes"], json!([{"hash": crypto::hash_secret(&secret).unwrap(), "from": null, "used": false, "revoked": false}]));
+    assert_eq!(
+        mine["data"]["history"]["nodes"],
+        json!([{"id": "1", "kind": "SHOWN_TO_YOU", "peer": "bob"}])
+    );
+    assert_eq!(
+        mine["data"]["requests"]["nodes"],
+        json!([{"hash": crypto::hash_secret(&secret).unwrap(), "from": null, "used": false, "revoked": false}])
+    );
 
     // No field takes an account to answer about: the schema has no such argument.
-    for query in ["{people(user:\"carol\"){nodes{peer}}}", "{history(owner:\"carol\"){nodes{id}}}", "{lines{nodes{peer}}}", "{activity{nodes{id}}}"] {
+    for query in [
+        "{people(user:\"carol\"){nodes{peer}}}",
+        "{history(owner:\"carol\"){nodes{id}}}",
+        "{lines{nodes{peer}}}",
+        "{activity{nodes{id}}}",
+    ] {
         let r = f.query(Some(A), query);
-        assert!(r.get("errors").is_some() && r.get("data").is_none(), "{query}: {r}");
+        assert!(
+            r.get("errors").is_some() && r.get("data").is_none(),
+            "{query}: {r}"
+        );
     }
 
     // Who is asking is http-server's word alone: an ordinary sender cannot assert user=C.
@@ -1847,18 +2070,33 @@ fn people_are_paged_both_ways_across_page_boundaries() {
         f.chain.new_account(peer).unwrap();
         // Who opens the tie does not decide which index it is in: the two names do.
         let (from, to) = if n % 2 == 0 { (me, peer) } else { (peer, me) };
-        Wrapper::push_from(&f.chain, from).set_line(to, "USD".into(), "5".into(), 0, true).get().unwrap();
+        Wrapper::push_from(&f.chain, from)
+            .set_line(to, "USD".into(), "5".into(), 0, true)
+            .get()
+            .unwrap();
         expected.push(("USD".into(), peer.value, name.clone()));
         if n % 12 == 0 {
-            Wrapper::push_from(&f.chain, from).set_line(to, "HOURS".into(), "1".into(), 0, true).get().unwrap();
+            Wrapper::push_from(&f.chain, from)
+                .set_line(to, "HOURS".into(), "1".into(), 0, true)
+                .get()
+                .unwrap();
             expected.push(("HOURS".into(), peer.value, name));
         }
     }
     f.chain.start_block();
     expected.sort();
-    let (below, above) = (expected.iter().filter(|row| row.1 < me.value).count(), expected.iter().filter(|row| row.1 > me.value).count());
-    assert!(below >= 5 && above >= 5, "both indexes hold ties of this account: {below} and {above}");
-    let expected: Vec<String> = expected.into_iter().map(|(symbol, _, name)| format!("{symbol} {name}")).collect();
+    let (below, above) = (
+        expected.iter().filter(|row| row.1 < me.value).count(),
+        expected.iter().filter(|row| row.1 > me.value).count(),
+    );
+    assert!(
+        below >= 5 && above >= 5,
+        "both indexes hold ties of this account: {below} and {above}"
+    );
+    let expected: Vec<String> = expected
+        .into_iter()
+        .map(|(symbol, _, name)| format!("{symbol} {name}"))
+        .collect();
     assert_eq!(expected.len(), 65);
 
     let login = f.login(me);
@@ -1866,23 +2104,54 @@ fn people_are_paged_both_ways_across_page_boundaries() {
         let reply = ask_as(&f.chain, &login, &[], &format!("{{ people({args}) {{ edges {{ cursor node {{ peer symbol }} }} pageInfo {{ hasNextPage hasPreviousPage startCursor endCursor }} }} }}"));
         assert!(reply.get("errors").is_none(), "{args}: {reply}");
         let page = &reply["data"]["people"];
-        (page["edges"].as_array().unwrap().iter().map(|e| format!("{} {}", e["node"]["symbol"].as_str().unwrap(), e["node"]["peer"].as_str().unwrap())).collect(), page["pageInfo"].clone())
+        (
+            page["edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| {
+                    format!(
+                        "{} {}",
+                        e["node"]["symbol"].as_str().unwrap(),
+                        e["node"]["peer"].as_str().unwrap()
+                    )
+                })
+                .collect(),
+            page["pageInfo"].clone(),
+        )
     };
     let cursor = |info: &Value, end: &str| info[end].as_str().unwrap().to_string();
 
     // No page is longer than 50, whatever is asked; none asked is 25.
     let (rows, info) = page("first: 1000");
     assert_eq!(rows, expected[..50]);
-    assert_eq!((info["hasNextPage"].clone(), info["hasPreviousPage"].clone()), (json!(true), json!(false)));
-    let (rest, info) = page(&format!("first: 1000, after: {}", json!(cursor(&info, "endCursor"))));
+    assert_eq!(
+        (info["hasNextPage"].clone(), info["hasPreviousPage"].clone()),
+        (json!(true), json!(false))
+    );
+    let (rest, info) = page(&format!(
+        "first: 1000, after: {}",
+        json!(cursor(&info, "endCursor"))
+    ));
     assert_eq!(rest, expected[50..]);
-    assert_eq!((info["hasNextPage"].clone(), info["hasPreviousPage"].clone()), (json!(false), json!(true)));
-    assert_eq!(f.field(me, "{ people { nodes { peer } } }", "people")["nodes"].as_array().unwrap().len(), 25);
+    assert_eq!(
+        (info["hasNextPage"].clone(), info["hasPreviousPage"].clone()),
+        (json!(false), json!(true))
+    );
+    assert_eq!(
+        f.field(me, "{ people { nodes { peer } } }", "people")["nodes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        25
+    );
 
     // Forward, 7 at a time: every tie once, in key order.
     let (mut seen, mut after) = (Vec::new(), None::<String>);
     loop {
-        let (rows, info) = page(&after.as_ref().map_or("first: 7".to_string(), |c| format!("first: 7, after: {}", json!(c))));
+        let (rows, info) = page(&after.as_ref().map_or("first: 7".to_string(), |c| {
+            format!("first: 7, after: {}", json!(c))
+        }));
         assert_eq!(info["hasPreviousPage"], after.is_some());
         seen.extend(rows);
         if info["hasNextPage"] != true {
@@ -1895,7 +2164,9 @@ fn people_are_paged_both_ways_across_page_boundaries() {
     // Backward, 7 at a time, from the end.
     let (mut seen, mut before) = (Vec::new(), None::<String>);
     loop {
-        let (mut rows, info) = page(&before.as_ref().map_or("last: 7".to_string(), |c| format!("last: 7, before: {}", json!(c))));
+        let (mut rows, info) = page(&before.as_ref().map_or("last: 7".to_string(), |c| {
+            format!("last: 7, before: {}", json!(c))
+        }));
         assert_eq!(info["hasNextPage"], before.is_some());
         rows.extend(seen);
         seen = rows;
@@ -1908,20 +2179,58 @@ fn people_are_paged_both_ways_across_page_boundaries() {
 
     // Turning round at a boundary: the page before the third page's start is the second page.
     let (first, info1) = page("first: 7");
-    let (second, info2) = page(&format!("first: 7, after: {}", json!(cursor(&info1, "endCursor"))));
-    let (third, info3) = page(&format!("first: 7, after: {}", json!(cursor(&info2, "endCursor"))));
-    assert_eq!(page(&format!("last: 7, before: {}", json!(cursor(&info3, "startCursor")))).0, second);
-    assert_eq!(page(&format!("last: 7, before: {}", json!(cursor(&info2, "startCursor")))).0, first);
+    let (second, info2) = page(&format!(
+        "first: 7, after: {}",
+        json!(cursor(&info1, "endCursor"))
+    ));
+    let (third, info3) = page(&format!(
+        "first: 7, after: {}",
+        json!(cursor(&info2, "endCursor"))
+    ));
+    assert_eq!(
+        page(&format!(
+            "last: 7, before: {}",
+            json!(cursor(&info3, "startCursor"))
+        ))
+        .0,
+        second
+    );
+    assert_eq!(
+        page(&format!(
+            "last: 7, before: {}",
+            json!(cursor(&info2, "startCursor"))
+        ))
+        .0,
+        first
+    );
     assert_eq!([first, second, third].concat(), expected[..21]);
 
     // Text that is no cursor of this list; and both sizes at once.
-    for bad in ["first: 1, after: \"zz\"", "first: 1, after: \"0000000000000001\"", "last: 1, before: \"\"", "first: 1, last: 1"] {
-        let reply = ask_as(&f.chain, &login, &[], &format!("{{ people({bad}) {{ nodes {{ peer }} }} }}"));
-        assert!(reply["errors"][0]["message"].as_str().is_some_and(|m| m == "not a cursor of this list" || m == "give `first` or `last`, not both"), "{bad}: {reply}");
+    for bad in [
+        "first: 1, after: \"zz\"",
+        "first: 1, after: \"0000000000000001\"",
+        "last: 1, before: \"\"",
+        "first: 1, last: 1",
+    ] {
+        let reply = ask_as(
+            &f.chain,
+            &login,
+            &[],
+            &format!("{{ people({bad}) {{ nodes {{ peer }} }} }}"),
+        );
+        assert!(
+            reply["errors"][0]["message"].as_str().is_some_and(|m| m
+                == "not a cursor of this list"
+                || m == "give `first` or `last`, not both"),
+            "{bad}: {reply}"
+        );
     }
     // A peer of this account sees one tie per symbol, whichever index it is in.
     let one = AccountNumber::from_exact("aapeer").unwrap();
-    assert_eq!(f.field(one, "{ people { nodes { peer symbol } } }", "people")["nodes"], json!([{"peer": "middle", "symbol": "HOURS"}, {"peer": "middle", "symbol": "USD"}]));
+    assert_eq!(
+        f.field(one, "{ people { nodes { peer symbol } } }", "people")["nodes"],
+        json!([{"peer": "middle", "symbol": "HOURS"}, {"peer": "middle", "symbol": "USD"}])
+    );
 }
 
 /// (f) `history` across page boundaries, both ways, with more entries
@@ -1943,14 +2252,27 @@ fn history_and_requests_are_paged_both_ways_across_page_boundaries() {
         // The newest: the last page; then those before it, to the first.
         let (rows, info) = page("last: 1000");
         assert_eq!(rows, all[7..], "{user}: no page is longer than 50");
-        assert_eq!((info["hasPreviousPage"].clone(), info["hasNextPage"].clone()), (json!(true), json!(false)));
-        let (rows, info) = page(&format!("last: 1000, before: {}", cursor(&info, "startCursor")));
+        assert_eq!(
+            (info["hasPreviousPage"].clone(), info["hasNextPage"].clone()),
+            (json!(true), json!(false))
+        );
+        let (rows, info) = page(&format!(
+            "last: 1000, before: {}",
+            cursor(&info, "startCursor")
+        ));
         assert_eq!(rows, all[..7]);
-        assert_eq!((info["hasPreviousPage"].clone(), info["hasNextPage"].clone()), (json!(false), json!(true)));
+        assert_eq!(
+            (info["hasPreviousPage"].clone(), info["hasNextPage"].clone()),
+            (json!(false), json!(true))
+        );
 
         let (mut seen, mut before) = (Vec::new(), None::<Value>);
         loop {
-            let (mut rows, info) = page(&before.as_ref().map_or("last: 10".to_string(), |c| format!("last: 10, before: {c}")));
+            let (mut rows, info) = page(
+                &before
+                    .as_ref()
+                    .map_or("last: 10".to_string(), |c| format!("last: 10, before: {c}")),
+            );
             assert_eq!(info["hasNextPage"], before.is_some());
             rows.extend(seen);
             seen = rows;
@@ -1963,7 +2285,9 @@ fn history_and_requests_are_paged_both_ways_across_page_boundaries() {
 
         let (mut seen, mut after) = (Vec::new(), None::<Value>);
         loop {
-            let (rows, info) = page(&after.as_ref().map_or("first: 10".to_string(), |c| format!("first: 10, after: {c}")));
+            let (rows, info) = page(&after.as_ref().map_or("first: 10".to_string(), |c| {
+                format!("first: 10, after: {c}")
+            }));
             assert_eq!(info["hasPreviousPage"], after.is_some());
             seen.extend(rows);
             if info["hasNextPage"] != true {
@@ -1989,19 +2313,46 @@ fn history_and_requests_are_paged_both_ways_across_page_boundaries() {
     // Requests, by hash.
     let mut hashes = Vec::new();
     for n in 20..25 {
-        hashes.push(json!(crypto::hash_secret(&f.request(C, n, "0", None, 3600)).unwrap()));
+        hashes.push(json!(crypto::hash_secret(
+            &f.request(C, n, "0", None, 3600)
+        )
+        .unwrap()));
     }
     hashes.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
     let login = f.login(C);
     let page = |args: &str| page_of(&f.chain, &login, "requests", args, "hash");
     let (first, info) = page("first: 2");
-    assert_eq!((first, info["hasNextPage"].clone(), info["hasPreviousPage"].clone()), (hashes[..2].to_vec(), json!(true), json!(false)));
+    assert_eq!(
+        (
+            first,
+            info["hasNextPage"].clone(),
+            info["hasPreviousPage"].clone()
+        ),
+        (hashes[..2].to_vec(), json!(true), json!(false))
+    );
     let (second, info) = page(&format!("first: 2, after: {}", info["endCursor"]));
-    assert_eq!((second, info["hasNextPage"].clone()), (hashes[2..4].to_vec(), json!(true)));
+    assert_eq!(
+        (second, info["hasNextPage"].clone()),
+        (hashes[2..4].to_vec(), json!(true))
+    );
     let (third, info) = page(&format!("first: 2, after: {}", info["endCursor"]));
-    assert_eq!((third, info["hasNextPage"].clone(), info["hasPreviousPage"].clone()), (hashes[4..].to_vec(), json!(false), json!(true)));
+    assert_eq!(
+        (
+            third,
+            info["hasNextPage"].clone(),
+            info["hasPreviousPage"].clone()
+        ),
+        (hashes[4..].to_vec(), json!(false), json!(true))
+    );
     let (back, info) = page(&format!("last: 2, before: {}", info["startCursor"]));
-    assert_eq!((back, info["hasPreviousPage"].clone(), info["hasNextPage"].clone()), (hashes[2..4].to_vec(), json!(true), json!(true)));
+    assert_eq!(
+        (
+            back,
+            info["hasPreviousPage"].clone(),
+            info["hasNextPage"].clone()
+        ),
+        (hashes[2..4].to_vec(), json!(true), json!(true))
+    );
     assert_eq!(page("last: 50").0, hashes);
 }
 
@@ -2015,21 +2366,77 @@ fn every_kind_of_entry_is_told_in_favor_words() {
     let q = f.preview(A, C, "20", "by-way-of-b-1", None);
     f.ok(vec![q.action(A)]);
     // C records that B returned 5 of the 20 B now stands with.
-    f.ok(vec![Wrapper::pack_from(C).settle(B, "USD".into(), "5".into(), "return-five-1".into())]);
+    f.ok(vec![Wrapper::pack_from(C).settle(
+        B,
+        "USD".into(),
+        "5".into(),
+        "return-five-1".into(),
+    )]);
 
-    assert_eq!(f.told(A), [("SHOWN_TO_YOU".into(), "carol".into(), "20.2".into())]);
-    assert_eq!(f.told(C), [("SHOWN_BY_YOU".into(), "alice".into(), "20".into()), ("RETURN_RECORDED".into(), "bob".into(), "5".into())]);
-    assert_eq!(f.told(B), [("PASSED_ON".into(), "".into(), "20".into()), ("RETURNED".into(), "carol".into(), "5".into())]);
+    assert_eq!(
+        f.told(A),
+        [("SHOWN_TO_YOU".into(), "carol".into(), "20.2".into())]
+    );
+    assert_eq!(
+        f.told(C),
+        [
+            ("SHOWN_BY_YOU".into(), "alice".into(), "20".into()),
+            ("RETURN_RECORDED".into(), "bob".into(), "5".into())
+        ]
+    );
+    assert_eq!(
+        f.told(B),
+        [
+            ("PASSED_ON".into(), "".into(), "20".into()),
+            ("RETURNED".into(), "carol".into(), "5".into())
+        ]
+    );
     assert_eq!(
         f.field(B, "{ history(first: 1) { nodes { kind peer from to received sent earned amount memo } } }", "history")["nodes"],
         json!([{"kind": "PASSED_ON", "peer": null, "from": "alice", "to": "carol", "received": "20.2", "sent": "20", "earned": "0.2", "amount": "20", "memo": ""}])
     );
 
     // The ties, as each sees them. B extends A 100 and C extends B 100.
-    assert_eq!(f.tie(A, B, "USD"), tie_json("bob", "USD", ["20.2", "0", "0", "100", "79.8", "20.2"], [0, 0], [true, true]));
-    assert_eq!(f.tie(B, A, "USD"), tie_json("alice", "USD", ["0", "20.2", "100", "0", "20.2", "79.8"], [0, 0], [true, true]));
-    assert_eq!(f.tie(B, C, "USD"), tie_json("carol", "USD", ["15", "0", "0", "100", "85", "15"], [10_000, 0], [true, true]));
-    assert_eq!(f.tie(C, B, "USD"), tie_json("bob", "USD", ["0", "15", "100", "0", "15", "85"], [0, 10_000], [true, true]));
+    assert_eq!(
+        f.tie(A, B, "USD"),
+        tie_json(
+            "bob",
+            "USD",
+            ["20.2", "0", "0", "100", "79.8", "20.2"],
+            [0, 0],
+            [true, true]
+        )
+    );
+    assert_eq!(
+        f.tie(B, A, "USD"),
+        tie_json(
+            "alice",
+            "USD",
+            ["0", "20.2", "100", "0", "20.2", "79.8"],
+            [0, 0],
+            [true, true]
+        )
+    );
+    assert_eq!(
+        f.tie(B, C, "USD"),
+        tie_json(
+            "carol",
+            "USD",
+            ["15", "0", "0", "100", "85", "15"],
+            [10_000, 0],
+            [true, true]
+        )
+    );
+    assert_eq!(
+        f.tie(C, B, "USD"),
+        tie_json(
+            "bob",
+            "USD",
+            ["0", "15", "100", "0", "15", "85"],
+            [0, 10_000],
+            [true, true]
+        )
+    );
     assert!(f.tie(A, C, "USD").is_null() && f.tie(A, B, "PSI").is_null());
 }
 
@@ -2043,33 +2450,135 @@ fn an_invites_favor_is_told_to_both_and_its_note_is_reserved() {
     f.ok(vec![f.invite_favor(D, A, PSI_200)]);
 
     // (a) Both list the other, and both histories have the invite's entry.
-    assert_eq!(f.field(D, &format!("{{ people {{ nodes {{ {TIE} }} }} }}"), "people")["nodes"], json!([tie_json("alice", "PSI", ["200", "0", "0", "200", "0", "200"], [0, 0], [true, true])]));
-    assert_eq!(f.field(A, &format!("{{ people {{ nodes {{ {TIE} }} }} }}"), "people")["nodes"], json!([tie_json("dan", "PSI", ["0", "200", "200", "0", "200", "0"], [0, 0], [true, true])]));
-    assert_eq!(f.told(D), [("INVITE_SHOWN_TO_YOU".into(), "alice".into(), "200".into())]);
-    assert_eq!(f.told(A), [("INVITE_SHOWN_BY_YOU".into(), "dan".into(), "200".into())]);
-    assert_eq!(f.field(D, "{ history { nodes { memo symbol } } }", "history")["nodes"], json!([{"memo": INVITE_MEMO, "symbol": "PSI"}]));
+    assert_eq!(
+        f.field(
+            D,
+            &format!("{{ people {{ nodes {{ {TIE} }} }} }}"),
+            "people"
+        )["nodes"],
+        json!([tie_json(
+            "alice",
+            "PSI",
+            ["200", "0", "0", "200", "0", "200"],
+            [0, 0],
+            [true, true]
+        )])
+    );
+    assert_eq!(
+        f.field(
+            A,
+            &format!("{{ people {{ nodes {{ {TIE} }} }} }}"),
+            "people"
+        )["nodes"],
+        json!([tie_json(
+            "dan",
+            "PSI",
+            ["0", "200", "200", "0", "200", "0"],
+            [0, 0],
+            [true, true]
+        )])
+    );
+    assert_eq!(
+        f.told(D),
+        [("INVITE_SHOWN_TO_YOU".into(), "alice".into(), "200".into())]
+    );
+    assert_eq!(
+        f.told(A),
+        [("INVITE_SHOWN_BY_YOU".into(), "dan".into(), "200".into())]
+    );
+    assert_eq!(
+        f.field(D, "{ history { nodes { memo symbol } } }", "history")["nodes"],
+        json!([{"memo": INVITE_MEMO, "symbol": "PSI"}])
+    );
 
     // (b) The newcomer extends the same good will back: both see it at once.
-    f.ok(vec![Wrapper::pack_from(D).set_line(A, "PSI".into(), "200".into(), 0, true)]);
-    assert_eq!(f.tie(D, A, "PSI"), tie_json("alice", "PSI", ["200", "0", "200", "200", "0", "400"], [0, 0], [true, true]));
-    assert_eq!(f.tie(A, D, "PSI"), tie_json("dan", "PSI", ["0", "200", "200", "200", "400", "0"], [0, 0], [true, true]));
+    f.ok(vec![Wrapper::pack_from(D).set_line(
+        A,
+        "PSI".into(),
+        "200".into(),
+        0,
+        true,
+    )]);
+    assert_eq!(
+        f.tie(D, A, "PSI"),
+        tie_json(
+            "alice",
+            "PSI",
+            ["200", "0", "200", "200", "0", "400"],
+            [0, 0],
+            [true, true]
+        )
+    );
+    assert_eq!(
+        f.tie(A, D, "PSI"),
+        tie_json(
+            "dan",
+            "PSI",
+            ["0", "200", "200", "200", "400", "0"],
+            [0, 0],
+            [true, true]
+        )
+    );
 
     // (d) The invite's note is reserved: `pay` refuses it, whoever sends it.
     let q = f.preview_psi(A, D, "1", "reserved-note-1");
-    let with_note = |q: &Preview, memo: &str| Wrapper::pack_from(A).pay(q.payee, q.symbol.clone(), q.amount.clone(), q.total.clone(), q.encoded_route.clone(), q.reference.clone(), memo.into());
-    f.reject(vec![with_note(&q, INVITE_MEMO)], "This note is reserved for an invite's favor");
+    let with_note = |q: &Preview, memo: &str| {
+        Wrapper::pack_from(A).pay(
+            q.payee,
+            q.symbol.clone(),
+            q.amount.clone(),
+            q.total.clone(),
+            q.encoded_route.clone(),
+            q.reference.clone(),
+            memo.into(),
+        )
+    };
+    f.reject(
+        vec![with_note(&q, INVITE_MEMO)],
+        "This note is reserved for an invite's favor",
+    );
     // The same quote with any other note is good, a letter apart or longer.
     f.ok(vec![with_note(&q, &format!("{INVITE_MEMO}."))]);
-    assert_eq!(f.told(A), [("INVITE_SHOWN_BY_YOU".into(), "dan".into(), "200".into()), ("SHOWN_TO_YOU".into(), "dan".into(), "1".into())]);
-    assert_eq!(f.told(D), [("INVITE_SHOWN_TO_YOU".into(), "alice".into(), "200".into()), ("SHOWN_BY_YOU".into(), "alice".into(), "1".into())]);
+    assert_eq!(
+        f.told(A),
+        [
+            ("INVITE_SHOWN_BY_YOU".into(), "dan".into(), "200".into()),
+            ("SHOWN_TO_YOU".into(), "dan".into(), "1".into())
+        ]
+    );
+    assert_eq!(
+        f.told(D),
+        [
+            ("INVITE_SHOWN_TO_YOU".into(), "alice".into(), "200".into()),
+            ("SHOWN_BY_YOU".into(), "alice".into(), "1".into())
+        ]
+    );
 
     // (c) 399 more can flow back (400 in all), and not one unit beyond.
     assert_eq!(f.tie(A, D, "PSI")["canFlowToYou"], "399");
     f.unavailable(A, D, "PSI", "399.00000001", "one-too-many", None);
     let q = f.preview_psi(A, D, "399", "all-of-it-001");
     f.ok(vec![q.action(A)]);
-    assert_eq!(f.tie(A, D, "PSI"), tie_json("dan", "PSI", ["200", "0", "200", "200", "0", "400"], [0, 0], [true, true]));
-    assert_eq!(f.tie(D, A, "PSI"), tie_json("alice", "PSI", ["0", "200", "200", "200", "400", "0"], [0, 0], [true, true]));
+    assert_eq!(
+        f.tie(A, D, "PSI"),
+        tie_json(
+            "dan",
+            "PSI",
+            ["200", "0", "200", "200", "0", "400"],
+            [0, 0],
+            [true, true]
+        )
+    );
+    assert_eq!(
+        f.tie(D, A, "PSI"),
+        tie_json(
+            "alice",
+            "PSI",
+            ["0", "200", "200", "200", "400", "0"],
+            [0, 0],
+            [true, true]
+        )
+    );
 }
 
 // ---- The client plugin's own text and reading -----------------------------
@@ -2089,57 +2598,204 @@ fn the_client_plugins_queries_are_answered_and_read() {
     let secret = f.request(A, 7, "2.5", Some(B), 3600);
     f.ok(vec![Wrapper::pack_from(A).set_receiving(true)]);
 
-    let as_the_plugin = |user: Option<AccountNumber>, fields: String| answers::data(&serde_json::to_vec(&f.query(user, &answers::query(&fields))).unwrap());
+    let as_the_plugin = |user: Option<AccountNumber>, fields: String| {
+        answers::data(&serde_json::to_vec(&f.query(user, &answers::query(&fields))).unwrap())
+    };
 
-    let people = answers::people_of(&as_the_plugin(Some(A), answers::people(&Page::first(10))).unwrap(), 5).unwrap();
+    let people = answers::people_of(
+        &as_the_plugin(Some(A), answers::people(&Page::first(10))).unwrap(),
+        5,
+    )
+    .unwrap();
     assert_eq!(people.block, 5);
     assert_eq!(people.edges.len(), 2);
     assert!(!people.page_info.has_next_page && !people.page_info.end_cursor.is_empty());
     let with_dan = people.nodes().find(|tie| tie.peer == "dan").unwrap();
-    assert_eq!((with_dan.symbol.as_str(), with_dan.shown_by_you.as_str(), with_dan.you_extend.as_str(), with_dan.can_flow_to_you.as_str(), with_dan.can_flow_to_them.as_str()), ("PSI", "200", "200", "200", "0"));
+    assert_eq!(
+        (
+            with_dan.symbol.as_str(),
+            with_dan.shown_by_you.as_str(),
+            with_dan.you_extend.as_str(),
+            with_dan.can_flow_to_you.as_str(),
+            with_dan.can_flow_to_them.as_str()
+        ),
+        ("PSI", "200", "200", "200", "0")
+    );
     // The second page, from the plugin's own cursor: nothing more.
-    let next = answers::people_of(&as_the_plugin(Some(A), answers::people(&Page::after(10, people.page_info.end_cursor.clone()))).unwrap(), 0).unwrap();
+    let next = answers::people_of(
+        &as_the_plugin(
+            Some(A),
+            answers::people(&Page::after(10, people.page_info.end_cursor.clone())),
+        )
+        .unwrap(),
+        0,
+    )
+    .unwrap();
     assert!(next.edges.is_empty() && next.page_info.has_previous_page);
 
-    let tie = answers::the_tie(&as_the_plugin(Some(A), answers::tie("bob", "USD")).unwrap()).unwrap().unwrap();
+    let tie = answers::the_tie(&as_the_plugin(Some(A), answers::tie("bob", "USD")).unwrap())
+        .unwrap()
+        .unwrap();
     assert_eq!(
         tie,
         crate::api::Tie {
-            peer: "bob".into(), symbol: "USD".into(), shown_to_you: "3".into(), shown_by_you: "0".into(), you_extend: "0".into(), they_extend: "100".into(),
-            can_flow_to_you: "97".into(), can_flow_to_them: "3".into(), your_fee_ppm: 0, their_fee_ppm: 250, your_forwarding: true, their_forwarding: false,
+            peer: "bob".into(),
+            symbol: "USD".into(),
+            shown_to_you: "3".into(),
+            shown_by_you: "0".into(),
+            you_extend: "0".into(),
+            they_extend: "100".into(),
+            can_flow_to_you: "97".into(),
+            can_flow_to_them: "3".into(),
+            your_fee_ppm: 0,
+            their_fee_ppm: 250,
+            your_forwarding: true,
+            their_forwarding: false,
         }
     );
-    assert_eq!(answers::the_tie(&as_the_plugin(Some(A), answers::tie("carol", "USD")).unwrap()).unwrap(), None);
+    assert_eq!(
+        answers::the_tie(&as_the_plugin(Some(A), answers::tie("carol", "USD")).unwrap()).unwrap(),
+        None
+    );
 
     // The history, the newest first, a page at a time.
-    let newest = answers::history_of(&as_the_plugin(Some(A), answers::history(&Page::first(1))).unwrap(), 0).unwrap();
+    let newest = answers::history_of(
+        &as_the_plugin(Some(A), answers::history(&Page::first(1))).unwrap(),
+        0,
+    )
+    .unwrap();
     assert_eq!(newest.edges.len(), 1);
     let entry = &newest.edges[0].node;
-    assert_eq!((entry.id.as_str(), entry.kind.as_str(), entry.peer.as_str(), entry.amount.as_str(), entry.to.as_str(), entry.from.as_str(), entry.memo.as_str()), ("2", crate::api::kind::SHOWN_TO_YOU, "bob", "3", "bob", "", "private coffee note"));
+    assert_eq!(
+        (
+            entry.id.as_str(),
+            entry.kind.as_str(),
+            entry.peer.as_str(),
+            entry.amount.as_str(),
+            entry.to.as_str(),
+            entry.from.as_str(),
+            entry.memo.as_str()
+        ),
+        (
+            "2",
+            crate::api::kind::SHOWN_TO_YOU,
+            "bob",
+            "3",
+            "bob",
+            "",
+            "private coffee note"
+        )
+    );
     assert!(entry.time > 0);
     assert!(newest.page_info.has_next_page && !newest.page_info.has_previous_page);
-    let older = answers::history_of(&as_the_plugin(Some(A), answers::history(&Page::after(1, newest.page_info.end_cursor.clone()))).unwrap(), 0).unwrap();
-    assert_eq!(older.edges.iter().map(|edge| (edge.node.id.as_str(), edge.node.kind.as_str(), edge.node.peer.as_str())).collect::<Vec<_>>(), [("1", crate::api::kind::INVITE_SHOWN_BY_YOU, "dan")]);
+    let older = answers::history_of(
+        &as_the_plugin(
+            Some(A),
+            answers::history(&Page::after(1, newest.page_info.end_cursor.clone())),
+        )
+        .unwrap(),
+        0,
+    )
+    .unwrap();
+    assert_eq!(
+        older
+            .edges
+            .iter()
+            .map(|edge| (
+                edge.node.id.as_str(),
+                edge.node.kind.as_str(),
+                edge.node.peer.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [("1", crate::api::kind::INVITE_SHOWN_BY_YOU, "dan")]
+    );
     assert!(!older.page_info.has_next_page && older.page_info.has_previous_page);
 
-    let requests = answers::requests_of(&as_the_plugin(Some(A), answers::requests(&Page::first(10))).unwrap(), 0).unwrap();
+    let requests = answers::requests_of(
+        &as_the_plugin(Some(A), answers::requests(&Page::first(10))).unwrap(),
+        0,
+    )
+    .unwrap();
     assert_eq!(requests.edges.len(), 1);
     let request = &requests.edges[0].node;
-    assert_eq!((request.hash.clone(), request.symbol.as_str(), request.amount.as_str(), request.from.as_str(), request.used, request.revoked, request.secret.as_str()), (crypto::hash_secret(&secret).unwrap(), "USD", "2.5", "bob", false, false, ""));
-    assert!(i64::from(request.expires_at) > f.time() + 3500 && i64::from(request.expires_at) <= f.time() + 3600, "{}", request.expires_at);
+    assert_eq!(
+        (
+            request.hash.clone(),
+            request.symbol.as_str(),
+            request.amount.as_str(),
+            request.from.as_str(),
+            request.used,
+            request.revoked,
+            request.secret.as_str()
+        ),
+        (
+            crypto::hash_secret(&secret).unwrap(),
+            "USD",
+            "2.5",
+            "bob",
+            false,
+            false,
+            ""
+        )
+    );
+    assert!(
+        i64::from(request.expires_at) > f.time() + 3500
+            && i64::from(request.expires_at) <= f.time() + 3600,
+        "{}",
+        request.expires_at
+    );
 
-    let settings = answers::the_settings(&as_the_plugin(Some(A), answers::settings()).unwrap()).unwrap();
+    let settings =
+        answers::the_settings(&as_the_plugin(Some(A), answers::settings()).unwrap()).unwrap();
     assert!(settings.request_only && settings.routing_ready && settings.server_time > 0);
 
     // A quote against the request, as B; and what the plugin then signs is good.
-    let quote = answers::the_quote(&as_the_plugin(Some(B), answers::quote("alice", "USD", "2.5", "plugin-quote-01", &secret)).unwrap()).unwrap();
-    assert_eq!((quote.payee.as_str(), quote.symbol.as_str(), quote.amount.as_str(), quote.fee.as_str(), quote.total.as_str(), quote.reference.as_str()), ("alice", "USD", "2.5", "0", "2.5", "plugin-quote-01"));
+    let quote = answers::the_quote(
+        &as_the_plugin(
+            Some(B),
+            answers::quote("alice", "USD", "2.5", "plugin-quote-01", &secret),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            quote.payee.as_str(),
+            quote.symbol.as_str(),
+            quote.amount.as_str(),
+            quote.fee.as_str(),
+            quote.total.as_str(),
+            quote.reference.as_str()
+        ),
+        ("alice", "USD", "2.5", "0", "2.5", "plugin-quote-01")
+    );
     assert!(i64::from(quote.expires_at) > f.time());
-    f.ok(vec![Wrapper::pack_from(B).pay(A, quote.symbol.clone(), quote.amount.clone(), quote.total.clone(), quote.encoded_route.clone(), quote.reference.clone(), "thanks".into())]);
+    f.ok(vec![Wrapper::pack_from(B).pay(
+        A,
+        quote.symbol.clone(),
+        quote.amount.clone(),
+        quote.total.clone(),
+        quote.encoded_route.clone(),
+        quote.reference.clone(),
+        "thanks".into(),
+    )]);
 
     // A refusal is the failure, in the service's words.
-    assert_eq!(as_the_plugin(None, answers::people(&Page::first(10))).unwrap_err().text(), SIGN_IN);
-    assert_eq!(as_the_plugin(Some(B), answers::quote("alice", "USD", "2.5", "plugin-quote-02", "")).unwrap_err().text(), INVALID);
+    assert_eq!(
+        as_the_plugin(None, answers::people(&Page::first(10)))
+            .unwrap_err()
+            .text(),
+        SIGN_IN
+    );
+    assert_eq!(
+        as_the_plugin(
+            Some(B),
+            answers::quote("alice", "USD", "2.5", "plugin-quote-02", "")
+        )
+        .unwrap_err()
+        .text(),
+        INVALID
+    );
 }
 
 // ---- Upgrade: the rows the live chain's code wrote, read by this code -----
@@ -2157,45 +2813,115 @@ fn rows_written_by_the_live_chains_code_are_read_by_this_code() {
         println!("SKIPPED: FAVOR_TEST_OLD_DIR is not set (a directory with the live chain's favor.wasm and r-favor.wasm); the upgrade is NOT checked.");
         return;
     };
-    let read = |name: &str| std::fs::read(format!("{dir}/{name}")).unwrap_or_else(|error| panic!("{dir}/{name}: {error}"));
+    let read = |name: &str| {
+        std::fs::read(format!("{dir}/{name}"))
+            .unwrap_or_else(|error| panic!("{dir}/{name}: {error}"))
+    };
     let (old_service, old_queries) = (read("favor.wasm"), read("r-favor.wasm"));
     let new_service: &[u8] = include_bytes!(env!("FAVOR_TEST_SERVICE"));
     let new_queries: &[u8] = include_bytes!(env!("FAVOR_TEST_QUERY_SERVICE"));
-    assert_ne!(psibase::sha256(&old_service), psibase::sha256(new_service), "the old code is this tree's");
+    assert_ne!(
+        psibase::sha256(&old_service),
+        psibase::sha256(new_service),
+        "the old code is this tree's"
+    );
 
     let f = Fixture::with_code(&old_service, &old_queries, true);
     f.chain.new_account(INVITE).unwrap();
     // The old query service takes GraphQL text at /graphql: its quotes.
-    let old_quote = |payer: AccountNumber, payee: AccountNumber, amount: &str, reference: &str| -> Preview {
+    let old_quote = |payer: AccountNumber,
+                     payee: AccountNumber,
+                     amount: &str,
+                     reference: &str|
+     -> Preview {
         let query = format!("{{quote(payee:{},symbol:\"USD\",amount:{},reference:{}){{payee symbol amount total fee reference encodedRoute}}}}", json!(payee), json!(amount), json!(reference));
-        let reply: Value = f.chain.graphql_auth(Wrapper::SERVICE, &query, &f.login(payer)).unwrap();
+        let reply: Value = f
+            .chain
+            .graphql_auth(Wrapper::SERVICE, &query, &f.login(payer))
+            .unwrap();
         assert!(reply.get("errors").is_none(), "{reply}");
         serde_json::from_value(reply["data"]["quote"].clone()).unwrap()
     };
 
     // Good will both ways, each side's own fee and forwarding.
-    f.ok(vec![Wrapper::pack_from(A).set_line(B, "USD".into(), "100".into(), 2500, true)]);
-    f.ok(vec![Wrapper::pack_from(B).set_line(A, "USD".into(), "40".into(), 0, false)]);
-    f.ok(vec![Wrapper::pack_from(C).set_line(B, "USD".into(), "50".into(), 0, true)]);
+    f.ok(vec![Wrapper::pack_from(A).set_line(
+        B,
+        "USD".into(),
+        "100".into(),
+        2500,
+        true,
+    )]);
+    f.ok(vec![Wrapper::pack_from(B).set_line(
+        A,
+        "USD".into(),
+        "40".into(),
+        0,
+        false,
+    )]);
+    f.ok(vec![Wrapper::pack_from(C).set_line(
+        B,
+        "USD".into(),
+        "50".into(),
+        0,
+        true,
+    )]);
     // A favor B showed A; B records that A returned part; a favor C showed A, by way of B.
     f.ok(vec![old_quote(A, B, "7", "old-direct-01").action(A)]);
-    f.ok(vec![Wrapper::pack_from(B).settle(A, "USD".into(), "2".into(), "old-return-01".into())]);
+    f.ok(vec![Wrapper::pack_from(B).settle(
+        A,
+        "USD".into(),
+        "2".into(),
+        "old-return-01".into(),
+    )]);
     f.ok(vec![old_quote(A, C, "3", "old-by-way-01").action(A)]);
     // An invite's favor; a request; a setting.
     f.ok(vec![f.invite_favor(D, A, PSI_200)]);
-    let old_time: Value = f.chain.graphql_auth(Wrapper::SERVICE, "{settings{serverTime}}", &f.login(A)).unwrap();
-    let old_time: i64 = old_time["data"]["settings"]["serverTime"].as_str().unwrap().parse().unwrap();
+    let old_time: Value = f
+        .chain
+        .graphql_auth(Wrapper::SERVICE, "{settings{serverTime}}", &f.login(A))
+        .unwrap();
+    let old_time: i64 = old_time["data"]["settings"]["serverTime"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     let secret = crypto::hex(&[31; 32]);
-    f.ok(vec![Wrapper::pack_from(C).create_request(crypto::hash_secret(&secret).unwrap(), "USD".into(), "4".into(), old_time + 3600, Some(A))]);
+    f.ok(vec![Wrapper::pack_from(C).create_request(
+        crypto::hash_secret(&secret).unwrap(),
+        "USD".into(),
+        "4".into(),
+        old_time + 3600,
+        Some(A),
+    )]);
     f.ok(vec![Wrapper::pack_from(C).set_receiving(true)]);
-    let old_answer: Value = f.chain.graphql_auth(Wrapper::SERVICE, "{lines{nodes{peer symbol theyOwe youOwe}}}", &f.login(A)).unwrap();
-    assert_eq!(old_answer["data"]["lines"]["nodes"].as_array().map(Vec::len), Some(2), "the old code's own reading: {old_answer}");
+    let old_answer: Value = f
+        .chain
+        .graphql_auth(
+            Wrapper::SERVICE,
+            "{lines{nodes{peer symbol theyOwe youOwe}}}",
+            &f.login(A),
+        )
+        .unwrap();
+    assert_eq!(
+        old_answer["data"]["lines"]["nodes"]
+            .as_array()
+            .map(Vec::len),
+        Some(2),
+        "the old code's own reading: {old_answer}"
+    );
 
     // THE UPGRADE: new code on both accounts, and nothing else.
     let before = f.snapshot();
-    assert_eq!(before.iter().map(Vec::len).collect::<Vec<_>>(), [3, 9, 2, 3, 1, 1, 1], "lines, receipts, counters, payments, keys, preferences, requests");
+    assert_eq!(
+        before.iter().map(Vec::len).collect::<Vec<_>>(),
+        [3, 9, 2, 3, 1, 1, 1],
+        "lines, receipts, counters, payments, keys, preferences, requests"
+    );
     for (account, code) in [(Wrapper::SERVICE, new_service), (Q, new_queries)] {
-        services::setcode::Wrapper::push_from(&f.chain, account).setCode(account, 0, 0, code.to_vec().into()).get().unwrap();
+        services::setcode::Wrapper::push_from(&f.chain, account)
+            .setCode(account, 0, 0, code.to_vec().into())
+            .get()
+            .unwrap();
     }
     f.chain.start_block();
     assert!(before == f.snapshot(), "setting the code changed no row");
@@ -2203,56 +2929,170 @@ fn rows_written_by_the_live_chains_code_are_read_by_this_code() {
     // Every line, as each of its two accounts is told it.
     // (By symbol and then by the peer's name, for the comparison: the list's own order is by the peer's number.)
     let people = |user: AccountNumber| {
-        let mut nodes = f.field(user, &format!("{{ people {{ nodes {{ {TIE} }} }} }}"), "people")["nodes"].as_array().unwrap().clone();
-        nodes.sort_by_key(|node| (node["symbol"].as_str().unwrap().to_string(), node["peer"].as_str().unwrap().to_string()));
+        let mut nodes = f.field(
+            user,
+            &format!("{{ people {{ nodes {{ {TIE} }} }} }}"),
+            "people",
+        )["nodes"]
+            .as_array()
+            .unwrap()
+            .clone();
+        nodes.sort_by_key(|node| {
+            (
+                node["symbol"].as_str().unwrap().to_string(),
+                node["peer"].as_str().unwrap().to_string(),
+            )
+        });
         Value::Array(nodes)
     };
     assert_eq!(
         people(A),
         json!([
-            tie_json("dan", "PSI", ["0", "200", "200", "0", "200", "0"], [0, 0], [true, true]),
-            tie_json("bob", "USD", ["8", "0", "100", "40", "32", "108"], [2500, 0], [true, false]),
+            tie_json(
+                "dan",
+                "PSI",
+                ["0", "200", "200", "0", "200", "0"],
+                [0, 0],
+                [true, true]
+            ),
+            tie_json(
+                "bob",
+                "USD",
+                ["8", "0", "100", "40", "32", "108"],
+                [2500, 0],
+                [true, false]
+            ),
         ])
     );
     assert_eq!(
         people(B),
         json!([
-            tie_json("alice", "USD", ["0", "8", "40", "100", "108", "32"], [0, 2500], [false, true]),
-            tie_json("carol", "USD", ["3", "0", "0", "50", "47", "3"], [0, 0], [true, true]),
+            tie_json(
+                "alice",
+                "USD",
+                ["0", "8", "40", "100", "108", "32"],
+                [0, 2500],
+                [false, true]
+            ),
+            tie_json(
+                "carol",
+                "USD",
+                ["3", "0", "0", "50", "47", "3"],
+                [0, 0],
+                [true, true]
+            ),
         ])
     );
-    assert_eq!(people(C), json!([tie_json("bob", "USD", ["0", "3", "50", "0", "3", "47"], [0, 0], [true, true])]));
-    assert_eq!(people(D), json!([tie_json("alice", "PSI", ["200", "0", "0", "200", "0", "200"], [0, 0], [true, true])]));
+    assert_eq!(
+        people(C),
+        json!([tie_json(
+            "bob",
+            "USD",
+            ["0", "3", "50", "0", "3", "47"],
+            [0, 0],
+            [true, true]
+        )])
+    );
+    assert_eq!(
+        people(D),
+        json!([tie_json(
+            "alice",
+            "PSI",
+            ["200", "0", "0", "200", "0", "200"],
+            [0, 0],
+            [true, true]
+        )])
+    );
 
     // Every receipt, as its owner is told it.
     let s = |text: &str| text.to_string();
-    assert_eq!(f.told(A), [(s("SHOWN_TO_YOU"), s("bob"), s("7")), (s("RETURNED"), s("bob"), s("2")), (s("SHOWN_TO_YOU"), s("carol"), s("3")), (s("INVITE_SHOWN_BY_YOU"), s("dan"), s("200"))]);
-    assert_eq!(f.told(B), [(s("SHOWN_BY_YOU"), s("alice"), s("7")), (s("RETURN_RECORDED"), s("alice"), s("2")), (s("PASSED_ON"), s(""), s("3"))]);
+    assert_eq!(
+        f.told(A),
+        [
+            (s("SHOWN_TO_YOU"), s("bob"), s("7")),
+            (s("RETURNED"), s("bob"), s("2")),
+            (s("SHOWN_TO_YOU"), s("carol"), s("3")),
+            (s("INVITE_SHOWN_BY_YOU"), s("dan"), s("200"))
+        ]
+    );
+    assert_eq!(
+        f.told(B),
+        [
+            (s("SHOWN_BY_YOU"), s("alice"), s("7")),
+            (s("RETURN_RECORDED"), s("alice"), s("2")),
+            (s("PASSED_ON"), s(""), s("3"))
+        ]
+    );
     assert_eq!(f.told(C), [(s("SHOWN_BY_YOU"), s("alice"), s("3"))]);
-    assert_eq!(f.told(D), [(s("INVITE_SHOWN_TO_YOU"), s("alice"), s("200"))]);
+    assert_eq!(
+        f.told(D),
+        [(s("INVITE_SHOWN_TO_YOU"), s("alice"), s("200"))]
+    );
     assert_eq!(
         f.field(A, "{ history(first: 1) { nodes { id kind symbol peer amount from to received sent earned memo } } }", "history")["nodes"],
         json!([{"id": "1", "kind": "SHOWN_TO_YOU", "symbol": "USD", "peer": "bob", "amount": "7", "from": null, "to": "bob", "received": "0", "sent": "7", "earned": "0", "memo": "private coffee note"}])
     );
     // The request, the setting, the routing key.
     assert_eq!(
-        f.field(C, "{ requests { nodes { hash symbol amount from used revoked } } }", "requests")["nodes"],
+        f.field(
+            C,
+            "{ requests { nodes { hash symbol amount from used revoked } } }",
+            "requests"
+        )["nodes"],
         json!([{"hash": crypto::hash_secret(&secret).unwrap(), "symbol": "USD", "amount": "4", "from": "alice", "used": false, "revoked": false}])
     );
-    assert_eq!(f.field(C, "{ settings { requestOnly routingReady } }", "settings"), json!({"requestOnly": true, "routingReady": true}));
-    assert_eq!(f.field(A, "{ settings { requestOnly routingReady } }", "settings"), json!({"requestOnly": false, "routingReady": true}));
+    assert_eq!(
+        f.field(C, "{ settings { requestOnly routingReady } }", "settings"),
+        json!({"requestOnly": true, "routingReady": true})
+    );
+    assert_eq!(
+        f.field(A, "{ settings { requestOnly routingReady } }", "settings"),
+        json!({"requestOnly": false, "routingReady": true})
+    );
 
     // And the new code goes on from the old rows: the request is used, the
     // newcomer extends good will back and 400 flows back, the references
     // the old code took are still taken, the reserved note is refused.
     let q = f.preview(A, C, "4", "new-on-old-001", Some(&secret));
     f.ok(vec![q.action(A)]);
-    assert_eq!(f.field(C, "{ requests { nodes { used } } }", "requests")["nodes"], json!([{"used": true}]));
-    f.reject(vec![Wrapper::pack_from(B).settle(A, "USD".into(), "1".into(), "old-return-01".into())], "This payment reference has already been used");
-    f.ok(vec![Wrapper::pack_from(D).set_line(A, "PSI".into(), "200".into(), 0, true)]);
+    assert_eq!(
+        f.field(C, "{ requests { nodes { used } } }", "requests")["nodes"],
+        json!([{"used": true}])
+    );
+    f.reject(
+        vec![Wrapper::pack_from(B).settle(A, "USD".into(), "1".into(), "old-return-01".into())],
+        "This payment reference has already been used",
+    );
+    f.ok(vec![Wrapper::pack_from(D).set_line(
+        A,
+        "PSI".into(),
+        "200".into(),
+        0,
+        true,
+    )]);
     f.unavailable(A, D, "PSI", "401", "over-the-top-1", None);
     let q = f.preview_psi(A, D, "400", "flows-back-001");
-    f.reject(vec![Wrapper::pack_from(A).pay(q.payee, q.symbol.clone(), q.amount.clone(), q.total.clone(), q.encoded_route.clone(), q.reference.clone(), INVITE_MEMO.into())], "This note is reserved for an invite's favor");
+    f.reject(
+        vec![Wrapper::pack_from(A).pay(
+            q.payee,
+            q.symbol.clone(),
+            q.amount.clone(),
+            q.total.clone(),
+            q.encoded_route.clone(),
+            q.reference.clone(),
+            INVITE_MEMO.into(),
+        )],
+        "This note is reserved for an invite's favor",
+    );
     f.ok(vec![q.action(A)]);
-    assert_eq!(f.tie(D, A, "PSI"), tie_json("alice", "PSI", ["0", "200", "200", "200", "400", "0"], [0, 0], [true, true]));
+    assert_eq!(
+        f.tie(D, A, "PSI"),
+        tie_json(
+            "alice",
+            "PSI",
+            ["0", "200", "200", "200", "400", "0"],
+            [0, 0],
+            [true, true]
+        )
+    );
 }

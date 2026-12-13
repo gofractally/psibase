@@ -131,7 +131,10 @@ impl PushRefusal {
             });
         };
         // No transaction: `trxId` is "" on the wire; absent and null are taken alike.
-        if let Some(error) = said.get_mut("error").and_then(|error| error.as_object_mut()) {
+        if let Some(error) = said
+            .get_mut("error")
+            .and_then(|error| error.as_object_mut())
+        {
             if error.get("trxId").map_or(true, |id| id.is_null()) {
                 error.insert("trxId".to_string(), "".into());
             }
@@ -175,7 +178,9 @@ impl PushRefusal {
     /// sentence is shown for it.
     pub fn words(&self) -> String {
         if self.cause == Cause::Node {
-            let known = self.node_cause().and_then(|code| NODE_CAUSES.iter().find(|(known, _, _)| *known == code));
+            let known = self
+                .node_cause()
+                .and_then(|code| NODE_CAUSES.iter().find(|(known, _, _)| *known == code));
             let said = self.text.trim();
             if !said.is_empty() && known.map_or(true, |(_, name, _)| *name != said) {
                 return self.text.clone();
@@ -222,7 +227,9 @@ pub fn failed_words(status: u16, body: &str) -> String {
 #[cfg(test)]
 pub(crate) fn answer(cause: &str, action: &str, bytes: &str, text: &str) -> String {
     let id = "ab".repeat(32);
-    format!(r#"{{"cause":"{cause}","error":{{"trxId":"{id}"{action},"bytes":"{bytes}"}},"text":"{text}"}}"#)
+    format!(
+        r#"{{"cause":"{cause}","error":{{"trxId":"{id}"{action},"bytes":"{bytes}"}},"text":"{text}"}}"#
+    )
 }
 
 #[cfg(test)]
@@ -239,25 +246,50 @@ mod tests {
     #[test]
     fn one_a_services_abort_in_the_second_action() {
         let id = "ab".repeat(32);
-        let body = format!(r#"{{"cause":"service","error":{{"trxId":"{id}","actionIndex":1,"service":"tokens","method":"transfer","bytes":"{WORDS_HEX}"}},"text":"insufficient balance"}}"#);
+        let body = format!(
+            r#"{{"cause":"service","error":{{"trxId":"{id}","actionIndex":1,"service":"tokens","method":"transfer","bytes":"{WORDS_HEX}"}},"text":"insufficient balance"}}"#
+        );
         let refusal = PushRefusal::read(&body).unwrap();
-        assert_eq!((refusal.cause, refusal.action_index, refusal.service.as_deref(), refusal.method.as_deref()), (Cause::Service, Some(1), Some("tokens"), Some("transfer")));
+        assert_eq!(
+            (
+                refusal.cause,
+                refusal.action_index,
+                refusal.service.as_deref(),
+                refusal.method.as_deref()
+            ),
+            (Cause::Service, Some(1), Some("tokens"), Some("transfer"))
+        );
         // Plain text is the bare words: no index byte, no service name.
         assert_eq!(refusal.bytes, b"insufficient balance");
         assert_eq!(refusal.words(), "insufficient balance");
-        assert_eq!(refusal.step().as_deref(), Some("action 2 (tokens::transfer)"));
+        assert_eq!(
+            refusal.step().as_deref(),
+            Some("action 2 (tokens::transfer)")
+        );
     }
 
     #[test]
     fn two_a_node_cause_is_a_u32_and_may_name_no_action() {
         let id = "ab".repeat(32);
-        let body = format!(r#"{{"cause":"node","error":{{"trxId":"{id}","actionIndex":0,"service":"trade","method":"take","bytes":"01000000"}},"text":"timeout"}}"#);
+        let body = format!(
+            r#"{{"cause":"node","error":{{"trxId":"{id}","actionIndex":0,"service":"trade","method":"take","bytes":"01000000"}},"text":"timeout"}}"#
+        );
         let refusal = PushRefusal::read(&body).unwrap();
-        assert_eq!((refusal.cause, refusal.node_cause(), refusal.bytes.as_slice()), (Cause::Node, Some(1), &[1u8, 0, 0, 0][..]));
+        assert_eq!(
+            (
+                refusal.cause,
+                refusal.node_cause(),
+                refusal.bytes.as_slice()
+            ),
+            (Cause::Node, Some(1), &[1u8, 0, 0, 0][..])
+        );
         assert_eq!(refusal.words(), "The transaction took too long to run.");
         assert_eq!(refusal.step().as_deref(), Some("action 1 (trade::take)"));
         // Outside an action: the three members are absent.
-        let outside = PushRefusal::read(&format!(r#"{{"cause":"node","error":{{"trxId":"{id}","bytes":"0c000000"}},"text":"node"}}"#)).unwrap();
+        let outside = PushRefusal::read(&format!(
+            r#"{{"cause":"node","error":{{"trxId":"{id}","bytes":"0c000000"}},"text":"node"}}"#
+        ))
+        .unwrap();
         assert_eq!((outside.node_cause(), outside.step()), (Some(12), None));
     }
 
@@ -265,18 +297,35 @@ mod tests {
     fn three_rtransacts_own_refusal_has_the_id_and_the_bytes_only() {
         let id = "ab".repeat(32);
         // "duplicate transaction"
-        let body = format!(r#"{{"cause":"service","error":{{"trxId":"{id}","bytes":"6475706c6963617465207472616e73616374696f6e"}},"text":"duplicate transaction"}}"#);
+        let body = format!(
+            r#"{{"cause":"service","error":{{"trxId":"{id}","bytes":"6475706c6963617465207472616e73616374696f6e"}},"text":"duplicate transaction"}}"#
+        );
         let refusal = PushRefusal::read(&body).unwrap();
-        assert_eq!((refusal.cause, refusal.action_index, refusal.service.clone(), refusal.method.clone()), (Cause::Service, None, None, None));
+        assert_eq!(
+            (
+                refusal.cause,
+                refusal.action_index,
+                refusal.service.clone(),
+                refusal.method.clone()
+            ),
+            (Cause::Service, None, None, None)
+        );
         assert_eq!(refusal.bytes, b"duplicate transaction");
-        assert_eq!((refusal.words().as_str(), refusal.step()), ("duplicate transaction", None));
+        assert_eq!(
+            (refusal.words().as_str(), refusal.step()),
+            ("duplicate transaction", None)
+        );
     }
 
     #[test]
     fn four_a_failed_trials_reply_holds_the_same_object_in_json_and_packed() {
         let id = "ab".repeat(32);
-        let object = format!(r#"{{"cause":"service","error":{{"trxId":"{id}","actionIndex":1,"service":"tokens","method":"transfer","bytes":"{WORDS_HEX}"}},"text":"insufficient balance"}}"#);
-        let json = format!(r#"{{"level":"none","outcome":"trial_failed","id":"{id}","error":"insufficient balance","refusal":{object}}}"#);
+        let object = format!(
+            r#"{{"cause":"service","error":{{"trxId":"{id}","actionIndex":1,"service":"tokens","method":"transfer","bytes":"{WORDS_HEX}"}},"text":"insufficient balance"}}"#
+        );
+        let json = format!(
+            r#"{{"level":"none","outcome":"trial_failed","id":"{id}","error":"insufficient balance","refusal":{object}}}"#
+        );
         let reply: crate::node::PushReply = serde_json::from_str(&json).unwrap();
         assert_eq!(reply.error.as_deref(), Some("insufficient balance"));
         // The same reader as the 500's body, and the same refusal.
@@ -287,14 +336,23 @@ mod tests {
         assert_eq!(PushRefusal::of(packed.refusal.unwrap()).unwrap(), read);
         // The trial passed: the member is absent (or null).
         for rest in ["", r#","refusal":null"#] {
-            let passed: crate::node::PushReply = serde_json::from_str(&format!(r#"{{"level":"block","outcome":"ok","id":"{id}"{rest}}}"#)).unwrap();
+            let passed: crate::node::PushReply = serde_json::from_str(&format!(
+                r#"{{"level":"block","outcome":"ok","id":"{id}"{rest}}}"#
+            ))
+            .unwrap();
             assert!(passed.refusal.is_none());
         }
     }
 
     #[test]
     fn a_services_refusal_is_its_words_its_action_and_its_bytes() {
-        let refusal = PushRefusal::read(&answer("service", CREDIT, WORDS_HEX, "insufficient balance")).unwrap();
+        let refusal = PushRefusal::read(&answer(
+            "service",
+            CREDIT,
+            WORDS_HEX,
+            "insufficient balance",
+        ))
+        .unwrap();
         assert_eq!(refusal.cause, Cause::Service);
         assert_eq!(refusal.trx_id, vec![0xab; 32]);
         assert_eq!(refusal.bytes, b"insufficient balance");
@@ -307,7 +365,9 @@ mod tests {
     #[test]
     fn a_failure_outside_an_action_names_none() {
         for action in ["", r#","actionIndex":null,"service":null,"method":null"#] {
-            let refusal = PushRefusal::read(&answer("service", action, "", "transaction has expired")).unwrap();
+            let refusal =
+                PushRefusal::read(&answer("service", action, "", "transaction has expired"))
+                    .unwrap();
             assert_eq!(refusal.step(), None);
             assert_eq!(refusal.words(), "transaction has expired");
         }
@@ -315,20 +375,35 @@ mod tests {
 
     #[test]
     fn the_nodes_cause_is_the_nodes_words_and_with_none_the_sentence_of_its_code() {
-        let timeout = PushRefusal::read(&answer("node", CREDIT, "01000000", "transaction timed out")).unwrap();
+        let timeout =
+            PushRefusal::read(&answer("node", CREDIT, "01000000", "transaction timed out"))
+                .unwrap();
         assert_eq!(timeout.node_cause(), Some(1));
         assert_eq!(timeout.words(), "transaction timed out");
         // No words (empty, blank, or the cause's bare name): the sentence.
         for none in ["", " ", "timeout"] {
-            assert_eq!(PushRefusal::read(&answer("node", CREDIT, "01000000", none)).unwrap().words(), "The transaction took too long to run.");
+            assert_eq!(
+                PushRefusal::read(&answer("node", CREDIT, "01000000", none))
+                    .unwrap()
+                    .words(),
+                "The transaction took too long to run."
+            );
         }
-        assert_eq!(PushRefusal::read(&answer("node", CREDIT, "e7000000", "")).unwrap().words(), "The node could not run the transaction.");
+        assert_eq!(
+            PushRefusal::read(&answer("node", CREDIT, "e7000000", ""))
+                .unwrap()
+                .words(),
+            "The node could not run the transaction."
+        );
         // A code this build does not know: the node's text.
         let new = PushRefusal::read(&answer("node", CREDIT, "e7000000", "something new")).unwrap();
         assert_eq!(new.node_cause(), Some(231));
         assert_eq!(new.words(), "something new");
         // Every code of the table, in order.
-        assert!(NODE_CAUSES.iter().enumerate().all(|(at, (code, _, words))| *code == at as u32 + 1 && !words.is_empty()));
+        assert!(NODE_CAUSES
+            .iter()
+            .enumerate()
+            .all(|(at, (code, _, words))| *code == at as u32 + 1 && !words.is_empty()));
     }
 
     #[test]
@@ -357,14 +432,23 @@ mod tests {
         // (a) a service's abort, (b) the node's cause with its words
         assert_eq!(failed_words(500, QUERY_ABORT), "Login failed");
         assert_eq!(failed_words(500, QUERY_TIMED_OUT), "transaction timed out");
-        assert_eq!(failed_words(500, &QUERY_TIMED_OUT.replace("transaction timed out", "")), "The transaction took too long to run.");
+        assert_eq!(
+            failed_words(500, &QUERY_TIMED_OUT.replace("transaction timed out", "")),
+            "The transaction took too long to run."
+        );
         // (c) an older node: the words as text
         assert_eq!(failed_words(500, "Login failed\n"), "Login failed");
         // (d) a service's own error: its body as it is, whatever its status
         assert_eq!(failed_words(401, "sign-in required\n"), "sign-in required");
-        assert_eq!(failed_words(404, r#"{"error":"no such thing"}"#), r#"{"error":"no such thing"}"#);
+        assert_eq!(
+            failed_words(404, r#"{"error":"no such thing"}"#),
+            r#"{"error":"no such thing"}"#
+        );
         assert_eq!(failed_words(400, QUERY_ABORT), QUERY_ABORT);
-        assert_eq!(failed_words(500, r#"{"errors":[{"message":"x"}]}"#), r#"{"errors":[{"message":"x"}]}"#);
+        assert_eq!(
+            failed_words(500, r#"{"errors":[{"message":"x"}]}"#),
+            r#"{"errors":[{"message":"x"}]}"#
+        );
         assert_eq!(failed_words(500, ""), "");
     }
 
@@ -373,7 +457,15 @@ mod tests {
     #[test]
     fn a_body_that_is_not_json_is_a_services_refusal_in_its_words() {
         let refusal = PushRefusal::read("  transaction has expired\n").unwrap();
-        assert_eq!((refusal.cause, refusal.words().as_str(), refusal.trx_id.len(), refusal.step()), (Cause::Service, "transaction has expired", 0, None));
+        assert_eq!(
+            (
+                refusal.cause,
+                refusal.words().as_str(),
+                refusal.trx_id.len(),
+                refusal.step()
+            ),
+            (Cause::Service, "transaction has expired", 0, None)
+        );
         assert_eq!(refusal.bytes, b"transaction has expired");
         // As the node gives them, whatever stands before them.
         let prefixed = "service 'transact' aborted with message: sender does not exist";
@@ -386,12 +478,24 @@ mod tests {
     #[test]
     fn an_empty_id_absent_or_null_alike_is_no_transaction() {
         for id in [r#""trxId":"","#, r#""trxId":null,"#, ""] {
-            let body = format!(r#"{{"cause":"service","error":{{{id}"actionIndex":null,"service":null,"method":null,"bytes":"6e6f"}},"text":"no"}}"#);
+            let body = format!(
+                r#"{{"cause":"service","error":{{{id}"actionIndex":null,"service":null,"method":null,"bytes":"6e6f"}},"text":"no"}}"#
+            );
             let refusal = PushRefusal::read(&body).unwrap();
-            assert_eq!((refusal.trx_id.len(), refusal.words().as_str(), refusal.step()), (0, "no", None));
+            assert_eq!(
+                (
+                    refusal.trx_id.len(),
+                    refusal.words().as_str(),
+                    refusal.step()
+                ),
+                (0, "no", None)
+            );
         }
         // Packed, the id is the empty string: the type is unchanged.
-        let wire: psibase::PushRefusal = serde_json::from_str(r#"{"cause":"service","error":{"trxId":"","bytes":"6e6f"},"text":"no"}"#).unwrap();
+        let wire: psibase::PushRefusal = serde_json::from_str(
+            r#"{"cause":"service","error":{"trxId":"","bytes":"6e6f"},"text":"no"}"#,
+        )
+        .unwrap();
         let packed: psibase::PushRefusal = psio::from_pssz(&psio::to_pssz(&wire)).unwrap();
         assert_eq!(PushRefusal::of(packed).unwrap().trx_id.len(), 0);
     }
@@ -412,11 +516,29 @@ mod tests {
     #[test]
     fn the_real_bodies_of_a_status_500_are_read() {
         let abort = PushRefusal::read(REAL_ABORT).unwrap();
-        assert_eq!((abort.words().as_str(), abort.step().as_deref(), abort.trx_id.len()), ("account already exists", Some("action 2 (accounts::newaccount)"), 32));
+        assert_eq!(
+            (
+                abort.words().as_str(),
+                abort.step().as_deref(),
+                abort.trx_id.len()
+            ),
+            (
+                "account already exists",
+                Some("action 2 (accounts::newaccount)"),
+                32
+            )
+        );
         assert_eq!(abort.bytes, b"account already exists");
         // The node's code: a u32, low byte first.
         let node = PushRefusal::read(REAL_NODE).unwrap();
-        assert_eq!((node.bytes.as_slice(), node.node_cause(), node.text.as_str()), (&[10u8, 0, 0, 0][..], Some(10), "unknown service account: alice"));
+        assert_eq!(
+            (node.bytes.as_slice(), node.node_cause(), node.text.as_str()),
+            (
+                &[10u8, 0, 0, 0][..],
+                Some(10),
+                "unknown service account: alice"
+            )
+        );
         assert_eq!(node.words(), "unknown service account: alice");
         assert_eq!(node.step().as_deref(), Some("action 2 (alice::nop)"));
         // RTransact's own: the members of the action are null.
@@ -424,22 +546,38 @@ mod tests {
         assert_eq!((sequence.cause, sequence.step()), (Cause::Service, None));
         assert_eq!(sequence.words(), "transaction sequence 49 is not above the last of alice, 59: this or a later transaction of the account was applied");
         assert_eq!(sequence.bytes, sequence.text.as_bytes());
-        assert_eq!(PushRefusal::read(REAL_PROOFS).unwrap().words(), "proofs and claims must have same size");
+        assert_eq!(
+            PushRefusal::read(REAL_PROOFS).unwrap().words(),
+            "proofs and claims must have same size"
+        );
     }
 
     #[test]
     fn the_real_replies_of_a_failed_trial_are_read_in_json_and_packed() {
         let trial: crate::node::PushReply = serde_json::from_str(REAL_TRIAL).unwrap();
-        assert_eq!(PushRefusal::of(trial.refusal.unwrap()).unwrap(), PushRefusal::read(REAL_ABORT).unwrap());
+        assert_eq!(
+            PushRefusal::of(trial.refusal.unwrap()).unwrap(),
+            PushRefusal::read(REAL_ABORT).unwrap()
+        );
         let duplicate: crate::node::PushReply = serde_json::from_str(REAL_DUPLICATE).unwrap();
         assert!(duplicate.head.is_none() && duplicate.trace.is_none());
         let read = PushRefusal::of(duplicate.refusal.unwrap()).unwrap();
-        assert_eq!((read.words().as_str(), read.step(), read.trx_id[0]), ("duplicate transaction", None, 0xa0));
+        assert_eq!(
+            (read.words().as_str(), read.step(), read.trx_id[0]),
+            ("duplicate transaction", None, 0xa0)
+        );
         // The same reply packed, byte for byte what RTransact's maker wrote.
         let bytes = from_hex(REAL_DUPLICATE_PACKED, "fixture").unwrap();
         assert_eq!(bytes.len(), 321);
         let packed: crate::node::PushReply = psio::from_pssz(&bytes).unwrap();
-        assert_eq!((packed.level.as_str(), packed.outcome.as_str(), packed.error.as_deref()), ("speculative", "trial_failed", Some("duplicate transaction")));
+        assert_eq!(
+            (
+                packed.level.as_str(),
+                packed.outcome.as_str(),
+                packed.error.as_deref()
+            ),
+            ("speculative", "trial_failed", Some("duplicate transaction"))
+        );
         assert_eq!(PushRefusal::of(packed.refusal.unwrap()).unwrap(), read);
     }
 }

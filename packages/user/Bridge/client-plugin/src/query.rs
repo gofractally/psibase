@@ -10,9 +10,18 @@ use serde_json::Value;
 /// The `data` of an answer; the service's refusal as a failure.
 async fn data(query: String) -> Result<Value> {
     let answer = host::query(query).await?;
-    let mut answer: Value = serde_json::from_str(&answer).map_err(|e| Error::new(format!("the bridge service's answer: {e}")))?;
-    if let Some(error) = answer["errors"].as_array().and_then(|errors| errors.first()) {
-        return Err(Error::of(kind::REFUSED, error["message"].as_str().unwrap_or("the bridge service refused the query")));
+    let mut answer: Value = serde_json::from_str(&answer)
+        .map_err(|e| Error::new(format!("the bridge service's answer: {e}")))?;
+    if let Some(error) = answer["errors"]
+        .as_array()
+        .and_then(|errors| errors.first())
+    {
+        return Err(Error::of(
+            kind::REFUSED,
+            error["message"]
+                .as_str()
+                .unwrap_or("the bridge service refused the query"),
+        ));
     }
     match answer["data"].take() {
         Value::Null => Err(Error::new("the bridge service's answer has no data")),
@@ -42,10 +51,25 @@ fn home_of(value: &Value) -> Result<Option<Home>> {
     if value.is_null() {
         return Ok(None);
     }
-    let chain = value["homeChain"].as_str().and_then(logic::chain_id).ok_or_else(|| left_out("a home chain"))?;
-    let number = |field: &str| value[field].as_u64().map(|n| n as u32).ok_or_else(|| left_out("a token's number"));
+    let chain = value["homeChain"]
+        .as_str()
+        .and_then(logic::chain_id)
+        .ok_or_else(|| left_out("a home chain"))?;
+    let number = |field: &str| {
+        value[field]
+            .as_u64()
+            .map(|n| n as u32)
+            .ok_or_else(|| left_out("a token's number"))
+    };
     let text = |field: &str| value[field].as_str().unwrap_or_default().to_string();
-    Ok(Some(Home { chain, home_token: number("homeToken")?, token: number("token")?, home_name: text("homeName"), home_issuer: text("homeIssuer"), same_name: value["sameName"].as_u64().unwrap_or(0) as u32 }))
+    Ok(Some(Home {
+        chain,
+        home_token: number("homeToken")?,
+        token: number("token")?,
+        home_name: text("homeName"),
+        home_issuer: text("homeIssuer"),
+        same_name: value["sameName"].as_u64().unwrap_or(0) as u32,
+    }))
 }
 
 /// What a send needs to know of a token and of the chain it is for.
@@ -63,8 +87,12 @@ pub async fn send_facts(token: u32, to_chain: &str) -> Result<SendFacts> {
     let data = data(format!(r#"query {{ home(localToken: {token}) {{ homeChain homeToken token homeName homeIssuer sameName }} opened(token: {token}) endorsed(chain: "{to_chain}") }}"#)).await?;
     Ok(SendFacts {
         home: home_of(&data["home"])?,
-        opened: data["opened"].as_bool().ok_or_else(|| left_out("whether the token is open"))?,
-        endorsed: data["endorsed"].as_bool().ok_or_else(|| left_out("whether the chain is endorsed"))?,
+        opened: data["opened"]
+            .as_bool()
+            .ok_or_else(|| left_out("whether the token is open"))?,
+        endorsed: data["endorsed"]
+            .as_bool()
+            .ok_or_else(|| left_out("whether the chain is endorsed"))?,
     })
 }
 
@@ -76,26 +104,51 @@ pub async fn home(token: u32) -> Result<Option<Home>> {
 /// What this chain's bridge would say of one of this chain's tokens in a
 /// transfer: its name here (empty: none) and its issuer's number.
 pub async fn named(token: u32) -> Result<(String, u64)> {
-    let data = data(format!("query {{ named(token: {token}) {{ name issuer }} }}")).await?;
-    let issuer = data["named"]["issuer"].as_str().and_then(|name| psibase::AccountNumber::from_exact(name).ok()).map_or(0, |account| account.value);
-    Ok((data["named"]["name"].as_str().unwrap_or_default().to_string(), issuer))
+    let data = data(format!(
+        "query {{ named(token: {token}) {{ name issuer }} }}"
+    ))
+    .await?;
+    let issuer = data["named"]["issuer"]
+        .as_str()
+        .and_then(|name| psibase::AccountNumber::from_exact(name).ok())
+        .map_or(0, |account| account.value);
+    Ok((
+        data["named"]["name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        issuer,
+    ))
 }
 
 pub async fn wrapped_tokens() -> Result<Vec<Home>> {
-    let data = data("query { wrappedTokens { homeChain homeToken token homeName homeIssuer sameName } }".to_string()).await?;
-    let rows = data["wrappedTokens"].as_array().ok_or_else(|| left_out("the wrapped tokens"))?;
-    rows.iter().map(|row| home_of(row)?.ok_or_else(|| left_out("a wrapped token"))).collect()
+    let data = data(
+        "query { wrappedTokens { homeChain homeToken token homeName homeIssuer sameName } }"
+            .to_string(),
+    )
+    .await?;
+    let rows = data["wrappedTokens"]
+        .as_array()
+        .ok_or_else(|| left_out("the wrapped tokens"))?;
+    rows.iter()
+        .map(|row| home_of(row)?.ok_or_else(|| left_out("a wrapped token")))
+        .collect()
 }
 
 fn unhex(text: &str) -> Option<Vec<u8>> {
     if text.len() % 2 != 0 || !text.is_ascii() {
         return None;
     }
-    (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()).collect()
+    (0..text.len() / 2)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok())
+        .collect()
 }
 
 fn units(value: &Value, what: &str) -> Result<u64> {
-    value.as_str().and_then(|text| text.parse().ok()).ok_or_else(|| left_out(what))
+    value
+        .as_str()
+        .and_then(|text| text.parse().ok())
+        .ok_or_else(|| left_out(what))
 }
 
 /// What is locked of each (token, chain), in the order asked.
@@ -103,9 +156,15 @@ pub async fn vaults(asked: &[(u32, String)]) -> Result<Vec<u64>> {
     if asked.is_empty() {
         return Ok(Vec::new());
     }
-    let fields: String = asked.iter().enumerate().map(|(i, (token, chain))| format!(r#" v{i}: vault(token: {token}, chain: "{chain}")"#)).collect();
+    let fields: String = asked
+        .iter()
+        .enumerate()
+        .map(|(i, (token, chain))| format!(r#" v{i}: vault(token: {token}, chain: "{chain}")"#))
+        .collect();
     let data = data(format!("query {{{fields} }}")).await?;
-    (0..asked.len()).map(|i| units(&data[format!("v{i}")], "what is locked")).collect()
+    (0..asked.len())
+        .map(|i| units(&data[format!("v{i}")], "what is locked"))
+        .collect()
 }
 
 /// What the bridge holds for `user` of each token, in the order asked.
@@ -113,20 +172,33 @@ pub async fn deposits(user: &str, tokens: &[u32]) -> Result<Vec<u64>> {
     if tokens.is_empty() {
         return Ok(Vec::new());
     }
-    let fields: String = tokens.iter().enumerate().map(|(i, token)| format!(r#" d{i}: deposit(user: "{user}", token: {token})"#)).collect();
+    let fields: String = tokens
+        .iter()
+        .enumerate()
+        .map(|(i, token)| format!(r#" d{i}: deposit(user: "{user}", token: {token})"#))
+        .collect();
     let data = data(format!("query {{{fields} }}")).await?;
-    (0..tokens.len()).map(|i| units(&data[format!("d{i}")], "a deposit")).collect()
+    (0..tokens.len())
+        .map(|i| units(&data[format!("d{i}")], "a deposit"))
+        .collect()
 }
 
 /// Everything the bridge holds for `user`: (token, a wrapped token, units).
 pub async fn all_deposits(user: &str) -> Result<Vec<(u32, bool, u64)>> {
-    let data = data(format!(r#"query {{ deposits(user: "{user}") {{ token amount wrapped }} }}"#)).await?;
-    let rows = data["deposits"].as_array().ok_or_else(|| left_out("the deposits"))?;
+    let data = data(format!(
+        r#"query {{ deposits(user: "{user}") {{ token amount wrapped }} }}"#
+    ))
+    .await?;
+    let rows = data["deposits"]
+        .as_array()
+        .ok_or_else(|| left_out("the deposits"))?;
     rows.iter()
         .map(|row| {
             Ok((
                 row["token"].as_u64().ok_or_else(|| left_out("a token"))? as u32,
-                row["wrapped"].as_bool().ok_or_else(|| left_out("whether it is a wrapped token"))?,
+                row["wrapped"]
+                    .as_bool()
+                    .ok_or_else(|| left_out("whether it is a wrapped token"))?,
                 units(&row["amount"], "a deposit")?,
             ))
         })
@@ -149,17 +221,30 @@ pub struct SentEvent {
 /// The newest transfers `user` sent from this chain, the newest first.
 pub async fn sent_by(user: &str, first: u32) -> Result<Vec<SentEvent>> {
     let data = data(format!(r#"query {{ sentBy(user: "{user}", first: {first}) {{ seq toChain token amount receiver locked body }} }}"#)).await?;
-    let rows = data["sentBy"].as_array().ok_or_else(|| left_out("the transfers sent"))?;
+    let rows = data["sentBy"]
+        .as_array()
+        .ok_or_else(|| left_out("the transfers sent"))?;
     rows.iter()
         .map(|row| {
             Ok(SentEvent {
                 seq: units(&row["seq"], "a transfer's number")?,
-                to_chain: row["toChain"].as_str().ok_or_else(|| left_out("a chain"))?.to_string(),
+                to_chain: row["toChain"]
+                    .as_str()
+                    .ok_or_else(|| left_out("a chain"))?
+                    .to_string(),
                 token: row["token"].as_u64().ok_or_else(|| left_out("a token"))? as u32,
                 units: units(&row["amount"], "an amount")?,
-                receiver: row["receiver"].as_str().ok_or_else(|| left_out("a receiver"))?.to_string(),
-                locked: row["locked"].as_bool().ok_or_else(|| left_out("whether it was locked"))?,
-                body: row["body"].as_str().and_then(unhex).ok_or_else(|| left_out("a transfer's body"))?,
+                receiver: row["receiver"]
+                    .as_str()
+                    .ok_or_else(|| left_out("a receiver"))?
+                    .to_string(),
+                locked: row["locked"]
+                    .as_bool()
+                    .ok_or_else(|| left_out("whether it was locked"))?,
+                body: row["body"]
+                    .as_str()
+                    .and_then(unhex)
+                    .ok_or_else(|| left_out("a transfer's body"))?,
             })
         })
         .collect()
@@ -171,7 +256,11 @@ pub async fn channel(chain: &str) -> Result<Option<[u8; 32]>> {
     let data = data(format!(r#"query {{ channel(chain: "{chain}") }}"#)).await?;
     match &data["channel"] {
         Value::Null => Ok(None),
-        text => text.as_str().and_then(logic::chain_id).map(Some).ok_or_else(|| left_out("a channel")),
+        text => text
+            .as_str()
+            .and_then(logic::chain_id)
+            .map(Some)
+            .ok_or_else(|| left_out("a channel")),
     }
 }
 
@@ -184,7 +273,10 @@ pub async fn follows(chain: &str) -> Result<Option<u32>> {
 
 /// The local token that stands for a token of another chain, if one has arrived.
 pub async fn wrapped(home_chain: &str, home_token: u32) -> Result<Option<u32>> {
-    let data = data(format!(r#"query {{ wrapped(homeChain: "{home_chain}", homeToken: {home_token}) }}"#)).await?;
+    let data = data(format!(
+        r#"query {{ wrapped(homeChain: "{home_chain}", homeToken: {home_token}) }}"#
+    ))
+    .await?;
     Ok(data["wrapped"].as_u64().map(|token| token as u32))
 }
 
@@ -229,7 +321,10 @@ pub async fn judged(from_chain: &str, from_service: &str, body: &[u8]) -> Result
     let data = data(format!(r#"query {{ judged(fromChain: "{from_chain}", fromService: "{from_service}", body: "{}") {{ would reason why {SAID} }} }}"#, logic::hex(body))).await?;
     let judged = &data["judged"];
     Ok(Judged {
-        would: judged["would"].as_str().ok_or_else(|| left_out("what would be done"))?.to_string(),
+        would: judged["would"]
+            .as_str()
+            .ok_or_else(|| left_out("what would be done"))?
+            .to_string(),
         reason: judged["reason"].as_u64().unwrap_or(0) as u8,
         why: judged["why"].as_str().unwrap_or_default().to_string(),
         said: said(judged),
@@ -246,14 +341,25 @@ pub struct VoidRow {
 
 /// The voids recorded on a channel from number `first` on (at most fifty).
 pub async fn voided(channel: &[u8; 32], first: u64) -> Result<Vec<VoidRow>> {
-    let data = data(format!(r#"query {{ voided(channel: "{}", first: "{first}") {{ seq bodyHash refunded }} }}"#, logic::hex(channel))).await?;
-    let rows = data["voided"].as_array().ok_or_else(|| left_out("what was voided"))?;
+    let data = data(format!(
+        r#"query {{ voided(channel: "{}", first: "{first}") {{ seq bodyHash refunded }} }}"#,
+        logic::hex(channel)
+    ))
+    .await?;
+    let rows = data["voided"]
+        .as_array()
+        .ok_or_else(|| left_out("what was voided"))?;
     rows.iter()
         .map(|row| {
             Ok(VoidRow {
                 seq: units(&row["seq"], "a number")?,
-                body_hash: row["bodyHash"].as_str().ok_or_else(|| left_out("a body hash"))?.to_string(),
-                refunded: row["refunded"].as_bool().ok_or_else(|| left_out("whether it was taken back"))?,
+                body_hash: row["bodyHash"]
+                    .as_str()
+                    .ok_or_else(|| left_out("a body hash"))?
+                    .to_string(),
+                refunded: row["refunded"]
+                    .as_bool()
+                    .ok_or_else(|| left_out("whether it was taken back"))?,
             })
         })
         .collect()
@@ -261,7 +367,10 @@ pub async fn voided(channel: &[u8; 32], first: u64) -> Result<Vec<VoidRow>> {
 
 /// The void recorded for one transfer on a channel, if any.
 pub async fn void_of(channel: &[u8; 32], seq: u64) -> Result<Option<VoidRow>> {
-    Ok(voided(channel, seq).await?.into_iter().find(|row| row.seq == seq))
+    Ok(voided(channel, seq)
+        .await?
+        .into_iter()
+        .find(|row| row.seq == seq))
 }
 
 /// One token of a network's card, as the service counts it (amounts in
@@ -304,7 +413,14 @@ pub struct NetworkRow {
 /// The chains something has crossed to or from (hex), as the bridge counted.
 pub async fn crossed() -> Result<Vec<String>> {
     let data = data("query { crossed }".to_string()).await?;
-    Ok(data["crossed"].as_array().map(|rows| rows.iter().filter_map(|row| row.as_str().map(str::to_lowercase)).collect()).unwrap_or_default())
+    Ok(data["crossed"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| row.as_str().map(str::to_lowercase))
+                .collect()
+        })
+        .unwrap_or_default())
 }
 
 /// Each asked network as this one holds it (none: relay holds no such
@@ -319,13 +435,22 @@ pub async fn networks(asked: &[(String, Option<String>)]) -> Result<Vec<Option<N
         .iter()
         .enumerate()
         .map(|(i, (chain, channel))| match channel {
-            Some(channel) => format!(r#" n{i}: network(chain: "{chain}", channel: "{channel}") {FIELDS}"#),
+            Some(channel) => {
+                format!(r#" n{i}: network(chain: "{chain}", channel: "{channel}") {FIELDS}"#)
+            }
             None => format!(r#" n{i}: network(chain: "{chain}") {FIELDS}"#),
         })
         .collect();
     let data = data(format!("query {{{fields} }}")).await?;
-    let number = |value: &Value| value.as_str().and_then(|text| text.parse::<u128>().ok()).unwrap_or(0);
-    let pair = |totals: &Value, count: &str, units: &str| (number(&totals[count]) as u64, number(&totals[units]));
+    let number = |value: &Value| {
+        value
+            .as_str()
+            .and_then(|text| text.parse::<u128>().ok())
+            .unwrap_or(0)
+    };
+    let pair = |totals: &Value, count: &str, units: &str| {
+        (number(&totals[count]) as u64, number(&totals[units]))
+    };
     Ok((0..asked.len())
         .map(|i| {
             let row = &data[format!("n{i}")];
@@ -336,7 +461,10 @@ pub async fn networks(asked: &[(String, Option<String>)]) -> Result<Vec<Option<N
                 chain: row["chain"].as_str().unwrap_or_default().to_lowercase(),
                 channel: row["channel"].as_str().unwrap_or_default().to_lowercase(),
                 name: row["name"].as_str().unwrap_or_default().to_string(),
-                name_time: row["nameTime"].as_str().and_then(|text| text.parse().ok()).unwrap_or(0),
+                name_time: row["nameTime"]
+                    .as_str()
+                    .and_then(|text| text.parse().ok())
+                    .unwrap_or(0),
                 same_name: false,
                 checkpoint_time: 0,
                 endorsed: row["endorsed"].as_bool().unwrap_or(false),
@@ -354,15 +482,25 @@ pub async fn networks(asked: &[(String, Option<String>)]) -> Result<Vec<Option<N
                                 CardToken {
                                     token: token["token"].as_u64().unwrap_or(0) as u32,
                                     wrapped: token["wrapped"].as_bool().unwrap_or(false),
-                                    home_name: token["homeName"].as_str().unwrap_or_default().to_string(),
-                                    home_issuer: token["homeIssuer"].as_str().unwrap_or_default().to_string(),
+                                    home_name: token["homeName"]
+                                        .as_str()
+                                        .unwrap_or_default()
+                                        .to_string(),
+                                    home_issuer: token["homeIssuer"]
+                                        .as_str()
+                                        .unwrap_or_default()
+                                        .to_string(),
                                     standing: number(&token["standing"]),
                                     sent: pair(totals, "sent", "sentUnits"),
                                     received: pair(totals, "received", "receivedUnits"),
                                     returned: pair(totals, "returned", "returnedUnits"),
                                     day: totals["day"].as_u64().unwrap_or(0) as u32,
                                     sent_that_day: pair(totals, "sentThatDay", "sentUnitsThatDay"),
-                                    received_that_day: pair(totals, "receivedThatDay", "receivedUnitsThatDay"),
+                                    received_that_day: pair(
+                                        totals,
+                                        "receivedThatDay",
+                                        "receivedUnitsThatDay",
+                                    ),
                                 }
                             })
                             .collect()

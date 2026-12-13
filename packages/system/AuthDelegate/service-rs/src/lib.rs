@@ -7,7 +7,16 @@ pub mod tables {
     use psibase::*;
 
     #[table(name = "AuthDelegateTable", index = 0)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct AuthDelegateRecord {
         pub account: AccountNumber,
         pub owner: AccountNumber,
@@ -57,7 +66,10 @@ pub mod service {
     }
 
     fn owner_of(account: AccountNumber) -> Option<AccountNumber> {
-        AuthDelegateTable::read().get_index_pk().get(&account).map(|row| row.owner)
+        AuthDelegateTable::read()
+            .get_index_pk()
+            .get(&account)
+            .map(|row| row.owner)
     }
 
     fn checked_owner(account: AccountNumber) -> AccountNumber {
@@ -68,7 +80,12 @@ pub mod service {
     }
 
     #[action]
-    fn checkAuthSys(flags: u32, sender: AccountNumber, action: ServiceMethod, claims: Vec<Claim>) -> bool {
+    fn checkAuthSys(
+        flags: u32,
+        sender: AccountNumber,
+        action: ServiceMethod,
+        claims: Vec<Claim>,
+    ) -> bool {
         let _entered = enter();
         let owner = checked_owner(sender);
         unsafe { RUNNING = false }
@@ -110,7 +127,12 @@ pub mod service {
             abort_message("circular ownership");
         }
         accounts::Wrapper::call().incAuthSeq(sender);
-        table.put(&AuthDelegateRecord { account: sender, owner }).unwrap();
+        table
+            .put(&AuthDelegateRecord {
+                account: sender,
+                owner,
+            })
+            .unwrap();
     }
 
     // cases to consider:
@@ -135,7 +157,12 @@ pub mod service {
         }
         let created = accounts::Wrapper::call().newAccount(name, get_service(), mode);
         if created {
-            table.put(&AuthDelegateRecord { account: name, owner }).unwrap();
+            table
+                .put(&AuthDelegateRecord {
+                    account: name,
+                    owner,
+                })
+                .unwrap();
         }
         created
     }

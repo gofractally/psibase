@@ -17,7 +17,10 @@ use std::collections::BTreeSet;
 use tokens_plugin::logic::{account_value, apply_bodies, view_from_snapshot};
 
 fn hex(text: &str) -> Vec<u8> {
-    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
 }
 
 #[test]
@@ -35,9 +38,17 @@ fn recorded_events_take_the_first_query_to_the_last() {
     let mut kinds_seen = BTreeSet::new();
     for reader in readers {
         let user = reader["user"].as_str().unwrap();
-        let me = if user.is_empty() { 0 } else { account_value(user).unwrap() };
-        let watch: Vec<u32> =
-            reader["watch"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect();
+        let me = if user.is_empty() {
+            0
+        } else {
+            account_value(user).unwrap()
+        };
+        let watch: Vec<u32> = reader["watch"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap() as u32)
+            .collect();
         // `first`: the body of the socket's result message, as it came,
         // and the block that message carried. `last`: the `data` of an
         // HTTP answer read after the last event, which names no block.
@@ -52,16 +63,26 @@ fn recorded_events_take_the_first_query_to_the_last() {
             let number = block["block"].as_u64().unwrap() as u32;
             // The node sends a subscription nothing of the block its
             // query was answered at, or of one before.
-            assert!(number > first_block, "{user}: block {number} is not after the answer");
-            let bodies: Vec<Vec<u8>> =
-                block["bodies"].as_array().unwrap().iter().map(|b| hex(b.as_str().unwrap())).collect();
+            assert!(
+                number > first_block,
+                "{user}: block {number} is not after the answer"
+            );
+            let bodies: Vec<Vec<u8>> = block["bodies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|b| hex(b.as_str().unwrap()))
+                .collect();
             for body in &bodies {
                 let (_, event) = tokens_core::events::unpack_body(body)
                     .unwrap_or_else(|| panic!("{user}: a body that is not an event"));
                 kinds_seen.insert(event.index());
             }
             applied += bodies.len();
-            assert!(apply_bodies(&mut view, number, &bodies), "{user}: block {number} did not fit");
+            assert!(
+                apply_bodies(&mut view, number, &bodies),
+                "{user}: block {number} did not fit"
+            );
             // A token the view came to mention is read whole. The page
             // asks the node; here the last query has it.
             for id in view.missing_tokens() {
@@ -85,5 +106,8 @@ fn recorded_events_take_the_first_query_to_the_last() {
     // (a token created, its flags, a movement, supply, an offer, a state,
     // what an issuer recorded for an account, an address's orders, an
     // acceptance).
-    assert!(kinds_seen.len() >= 9, "only these events were recorded: {kinds_seen:?}");
+    assert!(
+        kinds_seen.len() >= 9,
+        "only these events were recorded: {kinds_seen:?}"
+    );
 }

@@ -198,7 +198,12 @@ pub struct MemStats {
 
 impl MemStats {
     pub fn sum(&self) -> u64 {
-        self.database.unwrap_or(0) + self.code + self.data + self.wasm_memory + self.wasm_code + self.unclassified
+        self.database.unwrap_or(0)
+            + self.code
+            + self.data
+            + self.wasm_memory
+            + self.wasm_code
+            + self.unclassified
     }
 }
 
@@ -237,9 +242,19 @@ pub struct Range {
 /// sorted by address (module comment, "The wasm engine's ranges").
 pub fn engine_ranges() -> Vec<Range> {
     let engine = psizam::engine::ranges::snapshot();
-    let of = |group| move |r: &std::ops::Range<usize>| Range { begin: r.start as u64, end: r.end as u64, group };
-    let mut ranges: Vec<Range> =
-        engine.memory.iter().map(of(Group::WasmMemory)).chain(engine.code.iter().map(of(Group::WasmCode))).collect();
+    let of = |group| {
+        move |r: &std::ops::Range<usize>| Range {
+            begin: r.start as u64,
+            end: r.end as u64,
+            group,
+        }
+    };
+    let mut ranges: Vec<Range> = engine
+        .memory
+        .iter()
+        .map(of(Group::WasmMemory))
+        .chain(engine.code.iter().map(of(Group::WasmCode)))
+        .collect();
     ranges.sort_unstable_by_key(|r| r.begin);
     ranges
 }
@@ -720,7 +735,13 @@ pub(crate) mod mach {
                 info: *mut i32,
                 count: *mut u32,
             ) -> i32;
-            pub fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut c_void, size: i32) -> i32;
+            pub fn proc_pidinfo(
+                pid: i32,
+                flavor: i32,
+                arg: u64,
+                buffer: *mut c_void,
+                size: i32,
+            ) -> i32;
             pub fn getpid() -> i32;
             pub fn getpagesize() -> i32;
             pub fn task_threads(task: u32, list: *mut *mut u32, count: *mut u32) -> i32;
@@ -757,7 +778,12 @@ pub(crate) mod mach {
         let mut count = sys::count_of::<sys::TaskVmInfo>();
         // SAFETY: `info` has room for `count` integers.
         let kr = unsafe {
-            sys::task_info(sys::mach_task_self_, sys::TASK_VM_INFO, (&mut info as *mut sys::TaskVmInfo).cast(), &mut count)
+            sys::task_info(
+                sys::mach_task_self_,
+                sys::TASK_VM_INFO,
+                (&mut info as *mut sys::TaskVmInfo).cast(),
+                &mut count,
+            )
         };
         (kr == sys::KERN_SUCCESS).then_some(info)
     }
@@ -822,7 +848,11 @@ pub(crate) mod mach {
                 depth += 1;
                 continue;
             }
-            return Some(Region { address: at, size, info });
+            return Some(Region {
+                address: at,
+                size,
+                info,
+            });
         }
     }
 
@@ -845,9 +875,14 @@ pub(crate) mod mach {
         }
         // SAFETY: plain bytes of an initialized buffer.
         let bytes = unsafe {
-            std::slice::from_raw_parts((&buffer as *const sys::RegionWithPathInfo).cast::<u8>(), sys::REGION_WITH_PATH_INFO_SIZE)
+            std::slice::from_raw_parts(
+                (&buffer as *const sys::RegionWithPathInfo).cast::<u8>(),
+                sys::REGION_WITH_PATH_INFO_SIZE,
+            )
         };
-        let word = |offset: usize| u64::from_ne_bytes(bytes[offset..offset + 8].try_into().expect("8 bytes"));
+        let word = |offset: usize| {
+            u64::from_ne_bytes(bytes[offset..offset + 8].try_into().expect("8 bytes"))
+        };
         let path = &bytes[sys::REGION_PATH_OFFSET..];
         let len = path.iter().position(|&b| b == 0).unwrap_or(path.len());
         Some((
@@ -866,7 +901,13 @@ pub(crate) mod mach {
         let pages = end.saturating_sub(begin).div_ceil(page) as usize;
         let mut state = vec![0u8; pages];
         // SAFETY: `state` has a byte for every page of the range.
-        let rc = unsafe { sys::mincore(begin as *const c_void, pages * page as usize, state.as_mut_ptr()) };
+        let rc = unsafe {
+            sys::mincore(
+                begin as *const c_void,
+                pages * page as usize,
+                state.as_mut_ptr(),
+            )
+        };
         if rc != 0 {
             return 0;
         }
@@ -884,13 +925,18 @@ pub(crate) mod mach {
         let mut cursor = 0u64;
         for range in ranges {
             if range.group == Group::WasmCode {
-                sums.add(range.group, in_core(range.begin.max(cursor), range.end, page));
+                sums.add(
+                    range.group,
+                    in_core(range.begin.max(cursor), range.end, page),
+                );
                 cursor = cursor.max(range.end);
                 continue;
             }
             cursor = cursor.max(range.begin);
             while cursor < range.end {
-                let Some(region) = region_at(cursor, 0) else { break };
+                let Some(region) = region_at(cursor, 0) else {
+                    break;
+                };
                 if region.address >= range.end || region.size == 0 {
                     break;
                 }
@@ -914,7 +960,9 @@ pub(crate) mod mach {
             }
             // Another thread may have changed the map in between: the
             // answer counts only if it is for the same region.
-            let Some(region) = region_at(start, 0).filter(|r| r.address == start) else { continue };
+            let Some(region) = region_at(start, 0).filter(|r| r.address == start) else {
+                continue;
+            };
             let group = if database_mapping(&file, directory) {
                 Group::Database
             } else if region.info.protection & sys::VM_PROT_EXECUTE != 0 {
@@ -933,7 +981,11 @@ pub(crate) mod mach {
         let grouped = sums.database + sums.code + sums.data + sums.wasm_memory + sums.wasm_code;
         MemStats {
             database: attributed.then_some(sums.database),
-            database_attribution: if attributed { "file-backed" } else { "unavailable" },
+            database_attribution: if attributed {
+                "file-backed"
+            } else {
+                "unavailable"
+            },
             code: sums.code,
             data: sums.data,
             wasm_memory: sums.wasm_memory,
@@ -984,8 +1036,12 @@ pub(crate) mod mach {
     }
 
     /// One measurement, not cached. With it, what it was made from.
-    pub fn measure_memory(ranges: &[Range], database_directory: &Path) -> Option<(MemStats, sys::TaskVmInfo, RegionSums)> {
-        let directory = std::fs::canonicalize(database_directory).unwrap_or_else(|_| database_directory.to_path_buf());
+    pub fn measure_memory(
+        ranges: &[Range],
+        database_directory: &Path,
+    ) -> Option<(MemStats, sys::TaskVmInfo, RegionSums)> {
+        let directory = std::fs::canonicalize(database_directory)
+            .unwrap_or_else(|_| database_directory.to_path_buf());
         let sums = {
             let _mode = FootprintMode::enter()?;
             walk_regions(ranges, &directory)
@@ -1007,13 +1063,22 @@ pub(crate) mod mach {
         let mut info = zero;
         let mut count = sys::count_of::<T>();
         // SAFETY: `info` has room for `count` integers.
-        let kr = unsafe { sys::thread_info(thread, flavor, (&mut info as *mut T).cast(), &mut count) };
+        let kr =
+            unsafe { sys::thread_info(thread, flavor, (&mut info as *mut T).cast(), &mut count) };
         (kr == sys::KERN_SUCCESS).then_some(info)
     }
 
     fn read_thread(port: u32) -> Option<Thread> {
-        let ident = thread_query(port, sys::THREAD_IDENTIFIER_INFO, sys::ThreadIdentifierInfo::default())?;
-        let basic = thread_query(port, sys::THREAD_BASIC_INFO, sys::ThreadBasicInfo::default())?;
+        let ident = thread_query(
+            port,
+            sys::THREAD_IDENTIFIER_INFO,
+            sys::ThreadIdentifierInfo::default(),
+        )?;
+        let basic = thread_query(
+            port,
+            sys::THREAD_BASIC_INFO,
+            sys::ThreadBasicInfo::default(),
+        )?;
         let name = thread_query(
             port,
             sys::THREAD_EXTENDED_INFO,
@@ -1032,11 +1097,17 @@ pub(crate) mod mach {
             },
         )
         .map(|extended| {
-            let len = extended.pth_name.iter().position(|&b| b == 0).unwrap_or(extended.pth_name.len());
+            let len = extended
+                .pth_name
+                .iter()
+                .position(|&b| b == 0)
+                .unwrap_or(extended.pth_name.len());
             String::from_utf8_lossy(&extended.pth_name[..len]).into_owned()
         })
         .unwrap_or_default();
-        let micros = |seconds: i32, microseconds: i32| seconds.max(0) as u64 * 1_000_000 + microseconds.max(0) as u64;
+        let micros = |seconds: i32, microseconds: i32| {
+            seconds.max(0) as u64 * 1_000_000 + microseconds.max(0) as u64
+        };
         Some(Thread {
             id: ident.thread_id,
             name,
@@ -1064,7 +1135,13 @@ pub(crate) mod mach {
             }
             unsafe { sys::mach_port_deallocate(task, port) };
         }
-        unsafe { sys::mach_vm_deallocate(task, list as u64, u64::from(count) * std::mem::size_of::<u32>() as u64) };
+        unsafe {
+            sys::mach_vm_deallocate(
+                task,
+                list as u64,
+                u64::from(count) * std::mem::size_of::<u32>() as u64,
+            )
+        };
         Some(result)
     }
 }
@@ -1106,27 +1183,43 @@ pub(crate) mod procfs {
         };
         let perms = field();
         let (_offset, _device, _inode) = (field(), field(), field());
-        Some(Mapping { begin, end, executable: perms.contains('x'), pathname: rest.trim_start_matches(' ') })
+        Some(Mapping {
+            begin,
+            end,
+            executable: perms.contains('x'),
+            pathname: rest.trim_start_matches(' '),
+        })
     }
 
     /// The value of a `Key:   <n> kB` line after its key, in bytes (C++
     /// `parse_mapping_field`).
     pub fn parse_kb(value: &str) -> Option<u64> {
-        value.trim_start_matches(' ').strip_suffix(" kB")?.parse::<u64>().ok()?.checked_mul(1024)
+        value
+            .trim_start_matches(' ')
+            .strip_suffix(" kB")?
+            .parse::<u64>()
+            .ok()?
+            .checked_mul(1024)
     }
 
     /// C++ `getMemStats`: the `Rss` of every mapping of `smaps`, by group.
     /// `ranges` sorted by `begin`; `directory` the database directory,
     /// resolved.
     pub fn classify_smaps(smaps: &str, ranges: &[Range], directory: &Path) -> MemStats {
-        let mut stats = MemStats { database: Some(0), database_attribution: "file-backed", ..MemStats::default() };
+        let mut stats = MemStats {
+            database: Some(0),
+            database_attribution: "file-backed",
+            ..MemStats::default()
+        };
         let mut add = |mapping: &Mapping<'_>, rss: u64| {
             // C++ `RegionInfo::get`: the first range the mapping
             // intersects.
             let first = ranges.partition_point(|r| r.end <= mapping.begin);
             let group = match ranges.get(first) {
                 Some(range) if range.begin < mapping.end => Some(range.group),
-                _ if database_mapping(Path::new(mapping.pathname), directory) => Some(Group::Database),
+                _ if database_mapping(Path::new(mapping.pathname), directory) => {
+                    Some(Group::Database)
+                }
                 _ => None,
             };
             let special = mapping.pathname.starts_with('[') && mapping.pathname.ends_with(']');
@@ -1149,7 +1242,9 @@ pub(crate) mod procfs {
                     add(&mapping, rss);
                 }
                 current = Some((mapping, 0));
-            } else if let (Some(value), Some((_, rss))) = (line.strip_prefix("Rss:"), current.as_mut()) {
+            } else if let (Some(value), Some((_, rss))) =
+                (line.strip_prefix("Rss:"), current.as_mut())
+            {
                 *rss = parse_kb(value).unwrap_or(0);
             }
         }
@@ -1180,12 +1275,18 @@ pub(crate) mod procfs {
             Some(value)
         };
         let mut at = 3;
-        Some(Stat { id, major_faults: field(12, &mut at)?, utime: field(14, &mut at)?, stime: field(15, &mut at)? })
+        Some(Stat {
+            id,
+            major_faults: field(12, &mut at)?,
+            utime: field(14, &mut at)?,
+            stime: field(15, &mut at)?,
+        })
     }
 
     /// C++ `read_as_microseconds`.
     pub fn ticks_to_microseconds(ticks: u64, ticks_per_second: u64) -> u64 {
-        ticks / ticks_per_second * 1_000_000 + (ticks % ticks_per_second) * 1_000_000 / ticks_per_second
+        ticks / ticks_per_second * 1_000_000
+            + (ticks % ticks_per_second) * 1_000_000 / ticks_per_second
     }
 
     /// `read_bytes` and `write_bytes` of `/proc/<pid>/task/<tid>/io`.
@@ -1227,8 +1328,13 @@ pub(crate) mod linux {
     /// Module comment, "Linux", memory.
     pub fn measure_memory(ranges: &[Range], database_directory: &Path) -> Option<MemStats> {
         let smaps = std::fs::read("/proc/self/smaps").ok()?;
-        let directory = std::fs::canonicalize(database_directory).unwrap_or_else(|_| database_directory.to_path_buf());
-        Some(procfs::classify_smaps(&String::from_utf8_lossy(&smaps), ranges, &directory))
+        let directory = std::fs::canonicalize(database_directory)
+            .unwrap_or_else(|_| database_directory.to_path_buf());
+        Some(procfs::classify_smaps(
+            &String::from_utf8_lossy(&smaps),
+            ranges,
+            &directory,
+        ))
     }
 
     /// Module comment, "Linux", threads.
@@ -1242,13 +1348,17 @@ pub(crate) mod linux {
         for entry in std::fs::read_dir("/proc/self/task").ok()? {
             let Ok(entry) = entry else { continue };
             let task = entry.path();
-            let Some(stat) = std::fs::read(task.join("stat")).ok().and_then(|s| procfs::parse_stat(&String::from_utf8_lossy(&s)))
+            let Some(stat) = std::fs::read(task.join("stat"))
+                .ok()
+                .and_then(|s| procfs::parse_stat(&String::from_utf8_lossy(&s)))
             else {
                 continue;
             };
             let name = std::fs::read(task.join("comm")).unwrap_or_default();
             let name = String::from_utf8_lossy(&name);
-            let (read, written) = std::fs::read_to_string(task.join("io")).map(|io| procfs::parse_io(&io)).unwrap_or((0, 0));
+            let (read, written) = std::fs::read_to_string(task.join("io"))
+                .map(|io| procfs::parse_io(&io))
+                .unwrap_or((0, 0));
             result.push(ThreadInfo {
                 id: stat.id,
                 group: group(stat.id as u64 == chain_thread, name.trim_end_matches('\n')),
@@ -1278,8 +1388,24 @@ mod tests {
             wasm_code: 5,
             unclassified: 6,
         };
-        let tasks = [ThreadInfo { id: 7, group: "http", user: 8, system: 9, page_faults: 0, read: 0, written: 0 }];
-        let text = String::from_utf8(json(10, Some(&memory), Some(&tasks), None, None, &CallbackFailureTotals::default())).unwrap();
+        let tasks = [ThreadInfo {
+            id: 7,
+            group: "http",
+            user: 8,
+            system: 9,
+            page_faults: 0,
+            read: 0,
+            written: 0,
+        }];
+        let text = String::from_utf8(json(
+            10,
+            Some(&memory),
+            Some(&tasks),
+            None,
+            None,
+            &CallbackFailureTotals::default(),
+        ))
+        .unwrap();
         assert_eq!(
             text,
             concat!(
@@ -1292,7 +1418,15 @@ mod tests {
         );
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(value["tasks"][0]["id"], 7);
-        let none = String::from_utf8(json(10, None, None, None, None, &CallbackFailureTotals::default())).unwrap();
+        let none = String::from_utf8(json(
+            10,
+            None,
+            None,
+            None,
+            None,
+            &CallbackFailureTotals::default(),
+        ))
+        .unwrap();
         assert_eq!(
             none,
             concat!(
@@ -1308,7 +1442,15 @@ mod tests {
             sockets_shed: 5,
             sockets_refused: 6,
         };
-        let with = String::from_utf8(json(10, None, None, Some(&events), None, &CallbackFailureTotals::default())).unwrap();
+        let with = String::from_utf8(json(
+            10,
+            None,
+            None,
+            Some(&events),
+            None,
+            &CallbackFailureTotals::default(),
+        ))
+        .unwrap();
         assert_eq!(
             with,
             concat!(
@@ -1325,7 +1467,15 @@ mod tests {
             no_session: 5,
             too_far: 6,
         };
-        let with = String::from_utf8(json(10, None, None, None, Some(&waits), &CallbackFailureTotals::default())).unwrap();
+        let with = String::from_utf8(json(
+            10,
+            None,
+            None,
+            None,
+            Some(&waits),
+            &CallbackFailureTotals::default(),
+        ))
+        .unwrap();
         assert_eq!(
             with,
             concat!(
@@ -1334,7 +1484,11 @@ mod tests {
                 r#""callbackFailures":{"onTransaction":0,"onBlock":0,"callback":0}}"#
             )
         );
-        let failures = CallbackFailureTotals { on_transaction: 1, on_block: 2, other: 9007199254740992 };
+        let failures = CallbackFailureTotals {
+            on_transaction: 1,
+            on_block: 2,
+            other: 9007199254740992,
+        };
         let with = String::from_utf8(json(10, None, None, None, None, &failures)).unwrap();
         assert_eq!(
             with,
@@ -1344,10 +1498,32 @@ mod tests {
             )
         );
         // The edge of what a double holds, as the C++ node's writer has it.
-        let edge = String::from_utf8(json(9007199254740991, None, None, None, None, &CallbackFailureTotals::default())).unwrap();
-        assert!(edge.starts_with(r#"{"timestamp":9007199254740991,"#), "{edge}");
-        let over = String::from_utf8(json(9007199254740992, None, None, None, None, &CallbackFailureTotals::default())).unwrap();
-        assert!(over.starts_with(r#"{"timestamp":"9007199254740992","#), "{over}");
+        let edge = String::from_utf8(json(
+            9007199254740991,
+            None,
+            None,
+            None,
+            None,
+            &CallbackFailureTotals::default(),
+        ))
+        .unwrap();
+        assert!(
+            edge.starts_with(r#"{"timestamp":9007199254740991,"#),
+            "{edge}"
+        );
+        let over = String::from_utf8(json(
+            9007199254740992,
+            None,
+            None,
+            None,
+            None,
+            &CallbackFailureTotals::default(),
+        ))
+        .unwrap();
+        assert!(
+            over.starts_with(r#"{"timestamp":"9007199254740992","#),
+            "{over}"
+        );
     }
 
     #[test]
@@ -1369,7 +1545,14 @@ mod macos_tests {
     use std::sync::Arc;
 
     extern "C" {
-        fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut c_void;
+        fn mmap(
+            addr: *mut c_void,
+            len: usize,
+            prot: i32,
+            flags: i32,
+            fd: i32,
+            offset: i64,
+        ) -> *mut c_void;
         fn munmap(addr: *mut c_void, len: usize) -> i32;
         fn mach_thread_self() -> u32;
         fn mach_port_get_refs(task: u32, name: u32, right: u32, refs: *mut u32) -> i32;
@@ -1384,7 +1567,16 @@ mod macos_tests {
     fn map_file(path: &std::path::Path, len: usize, touch: usize) -> (*mut c_void, std::fs::File) {
         std::fs::write(path, vec![1u8; len]).unwrap();
         let file = std::fs::File::open(path).unwrap();
-        let p = unsafe { mmap(std::ptr::null_mut(), len, PROT_READ, MAP_SHARED, file.as_raw_fd(), 0) };
+        let p = unsafe {
+            mmap(
+                std::ptr::null_mut(),
+                len,
+                PROT_READ,
+                MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            )
+        };
         assert_ne!(p as isize, -1);
         let mut sum = 0u64;
         for offset in (0..touch).step_by(4096) {
@@ -1397,17 +1589,29 @@ mod macos_tests {
     #[test]
     fn database_mapping_is_by_component() {
         let dir = std::path::Path::new("/a/db");
-        assert!(mach::database_mapping(std::path::Path::new("/a/db/data/segs"), dir));
-        assert!(!mach::database_mapping(std::path::Path::new("/a/db-other/segs"), dir));
+        assert!(mach::database_mapping(
+            std::path::Path::new("/a/db/data/segs"),
+            dir
+        ));
+        assert!(!mach::database_mapping(
+            std::path::Path::new("/a/db-other/segs"),
+            dir
+        ));
         assert!(!mach::database_mapping(std::path::Path::new("/a/db"), dir));
-        assert!(!mach::database_mapping(std::path::Path::new("/a/db/x"), std::path::Path::new("a/db")));
+        assert!(!mach::database_mapping(
+            std::path::Path::new("/a/db/x"),
+            std::path::Path::new("a/db")
+        ));
     }
 
     /// The groups against what the process is known to hold, and their sum
     /// against `TASK_VM_INFO`.
     #[test]
     fn memory_is_classified() {
-        let temp = tempfile::Builder::new().prefix("psinode-rs-perf").tempdir_in("/tmp").unwrap();
+        let temp = tempfile::Builder::new()
+            .prefix("psinode-rs-perf")
+            .tempdir_in("/tmp")
+            .unwrap();
         let db = temp.path().join("db");
         let other = temp.path().join("db-other");
         std::fs::create_dir(&db).unwrap();
@@ -1428,7 +1632,10 @@ mod macos_tests {
         assert_eq!(stats.database_attribution, "file-backed");
         // db-other is not the database: its 8 MB are data, with the other
         // files the process maps.
-        assert!(stats.data >= before.data + 2 * len as u64 - MB, "{before:?} {stats:?}");
+        assert!(
+            stats.data >= before.data + 2 * len as u64 - MB,
+            "{before:?} {stats:?}"
+        );
         // The test binary's own text.
         assert!(stats.code > 0, "{stats:?}");
         assert!(stats.unclassified >= 64 * MB, "{stats:?}");
@@ -1445,7 +1652,11 @@ mod macos_tests {
         // free in between. (A wrong classification, such as counting the
         // shared cache's resident pages, is off by more than 1 GB.)
         let later = mach::task_vm_info().unwrap().resident_size;
-        assert!(stats.sum().abs_diff(later) <= 32 * MB, "sum {} resident {later}", stats.sum());
+        assert!(
+            stats.sum().abs_diff(later) <= 32 * MB,
+            "sum {} resident {later}",
+            stats.sum()
+        );
 
         // The public call (cached) answers the same.
         let public = memory(&db).unwrap();
@@ -1458,7 +1669,10 @@ mod macos_tests {
         // allowance of 1 MB; the whole file would be 16 MB more.
         let (partly, _f3) = map_file(&db.join("partly"), 4 * len, len);
         let after = mach::measure_memory(&[], &db).unwrap().0.database.unwrap();
-        assert!((2 * len as u64..=2 * len as u64 + MB).contains(&after), "{after}");
+        assert!(
+            (2 * len as u64..=2 * len as u64 + MB).contains(&after),
+            "{after}"
+        );
         unsafe { munmap(partly, 4 * len) };
 
         unsafe {
@@ -1474,11 +1688,25 @@ mod macos_tests {
         const MAP_PRIVATE: i32 = 2;
         const MAP_ANON: i32 = 0x1000;
         let len = 8 * MB as usize;
-        let p = unsafe { mmap(std::ptr::null_mut(), len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0) };
+        let p = unsafe {
+            mmap(
+                std::ptr::null_mut(),
+                len,
+                PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANON,
+                -1,
+                0,
+            )
+        };
         assert_ne!(p as isize, -1);
         unsafe { std::ptr::write_bytes(p as *mut u8, 1, len) };
-        let range = mach::Range { begin: p as u64, end: p as u64 + len as u64, group: mach::Group::WasmMemory };
-        let (stats, info, _) = mach::measure_memory(&[range], std::path::Path::new("/nonexistent/db")).unwrap();
+        let range = mach::Range {
+            begin: p as u64,
+            end: p as u64 + len as u64,
+            group: mach::Group::WasmMemory,
+        };
+        let (stats, info, _) =
+            mach::measure_memory(&[range], std::path::Path::new("/nonexistent/db")).unwrap();
         // At least the mapping; more if the kernel joined it with a
         // neighbour (the C++ rule on Linux has the same reach).
         assert!(stats.wasm_memory >= len as u64, "{stats:?}");
@@ -1494,36 +1722,76 @@ mod macos_tests {
         const MAP_PRIVATE: i32 = 2;
         const MAP_ANON: i32 = 0x1000;
         let len = 8 * MB as usize;
-        let p = unsafe { mmap(std::ptr::null_mut(), len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0) };
+        let p = unsafe {
+            mmap(
+                std::ptr::null_mut(),
+                len,
+                PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANON,
+                -1,
+                0,
+            )
+        };
         assert_ne!(p as isize, -1);
         // The second quarter, and a range that starts and ends inside a
         // page.
         unsafe { std::ptr::write_bytes((p as *mut u8).add(len / 4), 1, len / 4) };
-        let range = mach::Range { begin: p as u64 + 100, end: p as u64 + len as u64 - 100, group: mach::Group::WasmCode };
-        let (stats, info, _) = mach::measure_memory(&[range], std::path::Path::new("/nonexistent/db")).unwrap();
+        let range = mach::Range {
+            begin: p as u64 + 100,
+            end: p as u64 + len as u64 - 100,
+            group: mach::Group::WasmCode,
+        };
+        let (stats, info, _) =
+            mach::measure_memory(&[range], std::path::Path::new("/nonexistent/db")).unwrap();
         assert_eq!(stats.wasm_code, len as u64 / 4, "{stats:?}");
         assert_eq!(stats.wasm_memory, 0);
         assert_eq!(stats.sum(), { info.resident_size });
         unsafe { munmap(p, len) };
         // A range that is not mapped any more counts nothing.
-        let (stats, _, _) = mach::measure_memory(&[range], std::path::Path::new("/nonexistent/db")).unwrap();
+        let (stats, _, _) =
+            mach::measure_memory(&[range], std::path::Path::new("/nonexistent/db")).unwrap();
         assert_eq!(stats.wasm_code, 0);
     }
 
     #[test]
     fn unclassified_is_the_remainder() {
-        let sums = mach::RegionSums { database: 25, code: 10, data: 5, files: 3, ..Default::default() };
+        let sums = mach::RegionSums {
+            database: 25,
+            code: 10,
+            data: 5,
+            files: 3,
+            ..Default::default()
+        };
         let stats = mach::combine(&sums, 60);
-        assert_eq!((stats.database, stats.database_attribution), (Some(25), "file-backed"));
+        assert_eq!(
+            (stats.database, stats.database_attribution),
+            (Some(25), "file-backed")
+        );
         assert_eq!(stats.unclassified, 20);
         assert_eq!(stats.sum(), 60);
         // Groups over the resident size (the two are read one after the
         // other): nothing is left, nothing wraps.
-        let stats = mach::combine(&mach::RegionSums { code: 70, files: 1, ..Default::default() }, 60);
+        let stats = mach::combine(
+            &mach::RegionSums {
+                code: 70,
+                files: 1,
+                ..Default::default()
+            },
+            60,
+        );
         assert_eq!((stats.database, stats.unclassified), (Some(0), 0));
         // No file region found: the kernel lacks the query (step 3).
-        let stats = mach::combine(&mach::RegionSums { wasm_memory: 10, ..Default::default() }, 60);
-        assert_eq!((stats.database, stats.database_attribution), (None, "unavailable"));
+        let stats = mach::combine(
+            &mach::RegionSums {
+                wasm_memory: 10,
+                ..Default::default()
+            },
+            60,
+        );
+        assert_eq!(
+            (stats.database, stats.database_attribution),
+            (None, "unavailable")
+        );
         assert_eq!((stats.wasm_memory, stats.unclassified), (10, 50));
     }
 
@@ -1539,7 +1807,9 @@ mod macos_tests {
                     tx.send(current_thread_id()).unwrap();
                     let mut x = 0u64;
                     while !stop.load(Ordering::Relaxed) {
-                        x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+                        x = std::hint::black_box(
+                            x.wrapping_mul(6364136223846793005).wrapping_add(1),
+                        );
                     }
                 }
             })
@@ -1551,11 +1821,17 @@ mod macos_tests {
         stop.store(true, Ordering::Relaxed);
         thread.join().unwrap();
 
-        let busy = raw.iter().find(|t| t.name == "http-perf-test").expect("the named thread");
+        let busy = raw
+            .iter()
+            .find(|t| t.name == "http-perf-test")
+            .expect("the named thread");
         assert_eq!(busy.id, id);
         // It ran for 100 ms; half of that is asked for.
         assert!(busy.user >= 50_000, "{busy:?}");
-        let busy = reported.iter().find(|t| t.id == (id & 0x7fff_ffff) as i32).unwrap();
+        let busy = reported
+            .iter()
+            .find(|t| t.id == (id & 0x7fff_ffff) as i32)
+            .unwrap();
         assert_eq!(busy.group, "http");
         assert!(busy.user >= 50_000);
         assert_eq!((busy.page_faults, busy.read, busy.written), (0, 0, 0));
@@ -1570,14 +1846,19 @@ mod macos_tests {
     fn thread_ports_are_released() {
         let refs = |port: u32| {
             let mut refs = 0u32;
-            let kr = unsafe { mach_port_get_refs(sys::mach_task_self_, port, MACH_PORT_RIGHT_SEND, &mut refs) };
+            let kr = unsafe {
+                mach_port_get_refs(sys::mach_task_self_, port, MACH_PORT_RIGHT_SEND, &mut refs)
+            };
             assert_eq!(kr, sys::KERN_SUCCESS);
             refs
         };
         let port = unsafe { mach_thread_self() };
         let before = refs(port);
         for _ in 0..100 {
-            assert!(mach::threads().unwrap().iter().any(|t| t.id == current_thread_id()));
+            assert!(mach::threads()
+                .unwrap()
+                .iter()
+                .any(|t| t.id == current_thread_id()));
         }
         assert_eq!(refs(port), before);
         unsafe { sys::mach_port_deallocate(sys::mach_task_self_, port) };
@@ -1672,8 +1953,19 @@ VmFlags: rd ex mr mw me de sd
         );
         let anonymous = parse_map_line("7f2000000000-7f2000020000 r-xp 00000000 00:00 0").unwrap();
         assert_eq!((anonymous.executable, anonymous.pathname), (true, ""));
-        assert_eq!(parse_map_line("7f2000000000-7f2000020000 r-xp 00000000 00:00 0 ").unwrap().pathname, "");
-        for line in ["Rss:                3072 kB", "VmFlags: rd ex mr mw me sd", "Private_Clean:         0 kB", "", "THPeligible:           0"] {
+        assert_eq!(
+            parse_map_line("7f2000000000-7f2000020000 r-xp 00000000 00:00 0 ")
+                .unwrap()
+                .pathname,
+            ""
+        );
+        for line in [
+            "Rss:                3072 kB",
+            "VmFlags: rd ex mr mw me sd",
+            "Private_Clean:         0 kB",
+            "",
+            "THPeligible:           0",
+        ] {
             assert_eq!(parse_map_line(line), None, "{line}");
         }
         assert_eq!(parse_kb("                3072 kB"), Some(3072 * 1024));
@@ -1712,7 +2004,11 @@ VmFlags: rd ex mr mw me de sd
             }
         );
         // The groups are every mapping's Rss.
-        let total: u64 = SMAPS.lines().filter_map(|l| l.strip_prefix("Rss:")).map(|v| parse_kb(v).unwrap()).sum();
+        let total: u64 = SMAPS
+            .lines()
+            .filter_map(|l| l.strip_prefix("Rss:"))
+            .map(|v| parse_kb(v).unwrap())
+            .sum();
         assert_eq!(stats.sum(), total);
 
         // Without ranges the engine's memory is what the kernel says it is:
@@ -1724,7 +2020,10 @@ VmFlags: rd ex mr mw me de sd
         assert_eq!(plain.data, stats.data + 16 * KB);
         assert_eq!(plain.sum(), total);
         // A directory that is not absolute holds nothing.
-        assert_eq!(classify_smaps(SMAPS, &[], Path::new("var/lib/psibase/my db")).database, Some(0));
+        assert_eq!(
+            classify_smaps(SMAPS, &[], Path::new("var/lib/psibase/my db")).database,
+            Some(0)
+        );
         assert_eq!(classify_smaps("", &[], Path::new("/db")).sum(), 0);
     }
 
@@ -1733,12 +2032,21 @@ VmFlags: rd ex mr mw me de sd
         // `/proc/<pid>/task/<tid>/stat` of an idle thread: majflt 7,
         // utime 1234, stime 56.
         let tail = "S 1 4321 4321 0 -1 4194368 250 0 7 0 1234 56 0 0 20 0 9 0 5000 1000000 300 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 -1 3 0 0 0 0 0";
-        let expected = Some(Stat { id: 4330, major_faults: 7, utime: 1234, stime: 56 });
+        let expected = Some(Stat {
+            id: 4330,
+            major_faults: 7,
+            utime: 1234,
+            stime: 56,
+        });
         assert_eq!(parse_stat(&format!("4330 (http-3) {tail}")), expected);
         // Names the thread itself chose: spaces, parentheses, a state
         // letter and numbers that look like fields.
         for name in ["tokio runtime w", "a) R 1 (b", ") S 9 9 9 9 9 9", "(((", ""] {
-            assert_eq!(parse_stat(&format!("4330 ({name}) {tail}\n")), expected, "{name}");
+            assert_eq!(
+                parse_stat(&format!("4330 ({name}) {tail}\n")),
+                expected,
+                "{name}"
+            );
         }
         assert_eq!(parse_stat("4330 (x) S 1 2 3"), None);
         assert_eq!(parse_stat(""), None);
@@ -1785,7 +2093,11 @@ mod wasm_tests {
 
         // The registry has this memory, once.
         let ranges = engine_ranges();
-        let mine: Vec<Range> = ranges.iter().copied().filter(|r| r.begin <= base && base < r.end).collect();
+        let mine: Vec<Range> = ranges
+            .iter()
+            .copied()
+            .filter(|r| r.begin <= base && base < r.end)
+            .collect();
         assert_eq!(mine.len(), 1, "{mine:?}");
         assert_eq!(mine[0].group, Group::WasmMemory);
         let pooled = options.pool_instances != 0;
@@ -1807,13 +2119,20 @@ mod wasm_tests {
         let after = measure_memory(&mine, nowhere).unwrap().wasm_memory;
         let touched = (TOUCHED * WASM_PAGE) as u64;
         assert!(before <= MB, "{before}");
-        assert!((touched..=touched + MB).contains(&(after - before)), "before {before} after {after}");
+        assert!(
+            (touched..=touched + MB).contains(&(after - before)),
+            "before {before} after {after}"
+        );
 
         // With every range of the engine, as the endpoint measures.
         let start = std::time::Instant::now();
         let ranges = engine_ranges();
         let all = measure_memory(&ranges, nowhere).unwrap();
-        eprintln!("a measurement with {} engine ranges: {:?}", ranges.len(), start.elapsed());
+        eprintln!(
+            "a measurement with {} engine ranges: {:?}",
+            ranges.len(),
+            start.elapsed()
+        );
         assert!(all.wasm_memory >= touched, "{all:?}");
         assert!(all.wasm_code > 0, "{all:?}");
 
@@ -1829,7 +2148,11 @@ mod wasm_tests {
     #[test]
     fn wasm_memory_and_code_in_a_pool() {
         // The node's pool: 256 slots.
-        check(EngineOptions::pooled(FloatProfile::Strict, false, psizam::engine::DEFAULT_POOL_INSTANCES));
+        check(EngineOptions::pooled(
+            FloatProfile::Strict,
+            false,
+            psizam::engine::DEFAULT_POOL_INSTANCES,
+        ));
     }
 
     #[test]
@@ -1848,7 +2171,14 @@ mod linux_tests {
     use std::sync::Arc;
 
     extern "C" {
-        fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut c_void;
+        fn mmap(
+            addr: *mut c_void,
+            len: usize,
+            prot: i32,
+            flags: i32,
+            fd: i32,
+            offset: i64,
+        ) -> *mut c_void;
         fn munmap(addr: *mut c_void, len: usize) -> i32;
     }
     const PROT_READ: i32 = 1;
@@ -1858,7 +2188,10 @@ mod linux_tests {
     /// `VmRSS` of `/proc/self/status`, in bytes.
     fn vm_rss() -> u64 {
         let status = std::fs::read_to_string("/proc/self/status").unwrap();
-        let line = status.lines().find_map(|l| l.strip_prefix("VmRSS:")).unwrap();
+        let line = status
+            .lines()
+            .find_map(|l| l.strip_prefix("VmRSS:"))
+            .unwrap();
         procfs::parse_kb(line.trim_start()).unwrap()
     }
 
@@ -1866,19 +2199,34 @@ mod linux_tests {
     /// against `VmRSS`.
     #[test]
     fn memory_is_classified() {
-        let temp = tempfile::Builder::new().prefix("psinode-rs-perf").tempdir_in("/tmp").unwrap();
+        let temp = tempfile::Builder::new()
+            .prefix("psinode-rs-perf")
+            .tempdir_in("/tmp")
+            .unwrap();
         let db = temp.path().join("db");
         let other = temp.path().join("db-other");
         std::fs::create_dir(&db).unwrap();
         std::fs::create_dir(&other).unwrap();
         let before = linux::measure_memory(&[], &db).unwrap();
-        assert_eq!((before.database, before.database_attribution), (Some(0), "file-backed"));
+        assert_eq!(
+            (before.database, before.database_attribution),
+            (Some(0), "file-backed")
+        );
 
         let len = 4 * MB as usize;
         let map = |path: &Path, len: usize| {
             std::fs::write(path, vec![1u8; len]).unwrap();
             let file = std::fs::File::open(path).unwrap();
-            let p = unsafe { mmap(std::ptr::null_mut(), len, PROT_READ, MAP_SHARED, file.as_raw_fd(), 0) };
+            let p = unsafe {
+                mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    PROT_READ,
+                    MAP_SHARED,
+                    file.as_raw_fd(),
+                    0,
+                )
+            };
             assert_ne!(p as isize, -1);
             let mut sum = 0u64;
             for offset in (0..len).step_by(4096) {
@@ -1898,7 +2246,10 @@ mod linux_tests {
         assert_eq!(stats.database, Some(len as u64), "{stats:?}");
         // db-other is not the database. 1 MiB: other files this process
         // maps may have lost pages in between.
-        assert!(stats.data + MB >= before.data + 2 * len as u64, "{before:?} {stats:?}");
+        assert!(
+            stats.data + MB >= before.data + 2 * len as u64,
+            "{before:?} {stats:?}"
+        );
         // The test binary's own text.
         assert!(stats.code > 0, "{stats:?}");
         assert!(stats.unclassified >= 64 * MB, "{stats:?}");
@@ -1907,7 +2258,11 @@ mod linux_tests {
         // own total, read a moment later. 32 MiB: the other tests of this
         // binary run on other threads and allocate and free in between,
         // and the kernel keeps VmRSS in per-thread batches.
-        assert!(stats.sum().abs_diff(rss) <= 32 * MB, "sum {} VmRSS {rss}", stats.sum());
+        assert!(
+            stats.sum().abs_diff(rss) <= 32 * MB,
+            "sum {} VmRSS {rss}",
+            stats.sum()
+        );
 
         // The public call (cached, with the engine's ranges).
         assert_eq!(memory(&db).unwrap().database, Some(len as u64));
@@ -1932,7 +2287,9 @@ mod linux_tests {
                     tx.send(current_thread_id()).unwrap();
                     let mut x = 0u64;
                     while !stop.load(Ordering::Relaxed) {
-                        x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+                        x = std::hint::black_box(
+                            x.wrapping_mul(6364136223846793005).wrapping_add(1),
+                        );
                     }
                 }
             })
@@ -1945,19 +2302,32 @@ mod linux_tests {
         let reported = loop {
             std::thread::sleep(std::time::Duration::from_millis(100));
             let reported = tasks(me).unwrap();
-            let busy = reported.iter().find(|t| t.id == id).expect("the named thread");
+            let busy = reported
+                .iter()
+                .find(|t| t.id == id)
+                .expect("the named thread");
             if busy.user >= 50_000 || start.elapsed().as_secs() >= 20 {
                 break reported;
             }
         };
-        let body = json(1, memory(Path::new("/nonexistent/db")).as_ref(), Some(&reported), None, None, &CallbackFailureTotals::default());
+        let body = json(
+            1,
+            memory(Path::new("/nonexistent/db")).as_ref(),
+            Some(&reported),
+            None,
+            None,
+            &CallbackFailureTotals::default(),
+        );
         stop.store(true, Ordering::Relaxed);
         thread.join().unwrap();
 
         let busy = reported.iter().find(|t| t.id == id).unwrap();
         assert_eq!(busy.group, "http");
         assert!(busy.user >= 50_000, "{busy:?}");
-        assert_eq!(reported.iter().find(|t| t.id == me as i32).unwrap().group, "chain");
+        assert_eq!(
+            reported.iter().find(|t| t.id == me as i32).unwrap().group,
+            "chain"
+        );
         assert_eq!(reported.iter().filter(|t| t.group == "chain").count(), 1);
         // Past the test harness's capture, for the log of a Linux run.
         let mut err = std::io::stderr().lock();

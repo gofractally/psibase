@@ -1,7 +1,7 @@
 #[crate::service(name = "db", dispatch = false, psibase_mod = "crate")]
 #[allow(unused_variables)]
 mod service {
-    use crate::{DbId};
+    use crate::DbId;
     #[action]
     fn open(db: DbId, prefix: Vec<u8>, mode: u8) -> u32 {
         unimplemented!()
@@ -32,7 +32,17 @@ mod service {
 /// What any service may have of a block in the block log (C++
 /// `SystemService::BlockHeaderRead`): its id, its packed header and how
 /// large the block's row is.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct BlockHeaderRead {
     pub id: crate::Checksum256,
     pub header: Vec<u8>,
@@ -41,7 +51,17 @@ pub struct BlockHeaderRead {
 
 /// The oldest and the newest block the block log holds (C++
 /// `SystemService::BlockLogRange`).
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct BlockLogRange {
     pub first: u32,
     pub last: u32,

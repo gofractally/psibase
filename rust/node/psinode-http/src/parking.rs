@@ -310,7 +310,13 @@ impl<T> ParkingList<T> {
     /// `session`: the place [`wish`] took for it, given back when the
     /// record leaves the list; `None` for a record no session is counted
     /// for. The ticket names the record to [`ParkingList::cancel`].
-    pub fn park(&mut self, block: BlockNum, session: Option<Session>, deadline: Instant, what: T) -> u64 {
+    pub fn park(
+        &mut self,
+        block: BlockNum,
+        session: Option<Session>,
+        deadline: Instant,
+        what: T,
+    ) -> u64 {
         let ticket = self.next;
         self.next += 1;
         self.records.insert(
@@ -418,25 +424,53 @@ mod tests {
         assert_eq!(value(" 17\t"), Some(17));
         assert_eq!(value("4294967295"), Some(u32::MAX));
         for bad in [
-            "", " ", "+17", "-1", "17.0", "1e3", "0x11", "17,18", "17 18", "seventeen", "17;", "4294967296",
-            "99999999999999999999999", "١٧", "17\u{a0}",
+            "",
+            " ",
+            "+17",
+            "-1",
+            "17.0",
+            "1e3",
+            "0x11",
+            "17,18",
+            "17 18",
+            "seventeen",
+            "17;",
+            "4294967296",
+            "99999999999999999999999",
+            "١٧",
+            "17\u{a0}",
         ] {
             assert_eq!(value(bad), None, "{bad:?}");
         }
         // The name in any case; the field twice is not one number.
-        assert_eq!(at_least_block(&request("GET", "/", &[("psibase-at-least-block", "5")])), Some(5));
-        let twice = request("GET", "/", &[(AT_LEAST_BLOCK_HEADER, "5"), ("PSIBASE-AT-LEAST-BLOCK", "5")]);
+        assert_eq!(
+            at_least_block(&request("GET", "/", &[("psibase-at-least-block", "5")])),
+            Some(5)
+        );
+        let twice = request(
+            "GET",
+            "/",
+            &[
+                (AT_LEAST_BLOCK_HEADER, "5"),
+                ("PSIBASE-AT-LEAST-BLOCK", "5"),
+            ],
+        );
         assert_eq!(at_least_block(&twice), None);
         assert_eq!(at_least_block(&request("GET", "/", &[])), None);
         // And a value that is not a number is not acted on.
         let sessions = Sessions::default();
         assert_eq!(wish(&asking("soon"), 1, &sessions), Wish::None);
-        assert_eq!(wish(&request("GET", "/q", &[BEARER]), 1, &sessions), Wish::None);
+        assert_eq!(
+            wish(&request("GET", "/q", &[BEARER]), 1, &sessions),
+            Wish::None
+        );
     }
 
     #[test]
     fn a_query_is_a_get_or_a_graphql_post_that_a_service_answers() {
-        let is = |method: &str, target: &str, fields: &[(&str, &str)]| is_query(&request(method, target, fields));
+        let is = |method: &str, target: &str, fields: &[(&str, &str)]| {
+            is_query(&request(method, target, fields))
+        };
         assert!(is("GET", "/", &[]));
         assert!(is("GET", "/api/balances?user=alice", &[]));
         assert!(is("GET", "/graphql?query=%7Bx%7D", &[]));
@@ -459,11 +493,23 @@ mod tests {
         assert!(!is("GET", "http://x.example/q", &[]));
         // None of them waits, whatever it names.
         let sessions = Sessions::default();
-        for (method, target) in [("POST", "/push_transaction"), ("GET", "/native/admin/status"), ("PUT", "/x")] {
+        for (method, target) in [
+            ("POST", "/push_transaction"),
+            ("GET", "/native/admin/status"),
+            ("PUT", "/x"),
+        ] {
             let req = request(method, target, &[(AT_LEAST_BLOCK_HEADER, "6"), BEARER]);
             assert_eq!(wish(&req, 5, &sessions), Wish::None, "{method} {target}");
         }
-        let upgrade = request("GET", "/socket", &[(AT_LEAST_BLOCK_HEADER, "6"), BEARER, ("Upgrade", "websocket")]);
+        let upgrade = request(
+            "GET",
+            "/socket",
+            &[
+                (AT_LEAST_BLOCK_HEADER, "6"),
+                BEARER,
+                ("Upgrade", "websocket"),
+            ],
+        );
         assert_eq!(wish(&upgrade, 5, &sessions), Wish::None);
     }
 
@@ -476,23 +522,38 @@ mod tests {
         assert_eq!(of(&[("Cookie", "__Host-SESSION=")]), None);
         assert_eq!(of(&[("Authorization", " ")]), None);
         // Names are case-sensitive, and a longer name is another cookie.
-        assert_eq!(of(&[("Cookie", "__host-session=a; __Host-SESSION-TAG=b")]), None);
+        assert_eq!(
+            of(&[("Cookie", "__host-session=a; __Host-SESSION-TAG=b")]),
+            None
+        );
         let bearer = of(&[BEARER]).expect("a session");
         assert_eq!(of(&[("authorization", "Bearer one")]), Some(bearer));
         assert_ne!(of(&[("Authorization", "Bearer two")]), Some(bearer));
         let cookie = of(&[("Cookie", "theme=dark; __Host-SESSION=abc; x=y")]).expect("a session");
         assert_eq!(of(&[("cookie", "__Host-SESSION = abc")]), Some(cookie));
-        assert_eq!(of(&[("Cookie", "a=b"), ("Cookie", "__Host-SESSION=abc")]), Some(cookie));
+        assert_eq!(
+            of(&[("Cookie", "a=b"), ("Cookie", "__Host-SESSION=abc")]),
+            Some(cookie)
+        );
         assert_ne!(of(&[("Cookie", "__Host-SESSION=abd")]), Some(cookie));
         let visitor = of(&[("Cookie", "__Secure-ANON=abc")]).expect("a session");
         // The same text as another kind of credential is another session.
         assert_ne!(visitor, cookie);
         assert_ne!(of(&[("Authorization", "abc")]), Some(cookie));
         // The order: the Authorization field, the session, the visitor.
-        assert_eq!(of(&[("Cookie", "__Secure-ANON=abc; __Host-SESSION=abc")]), Some(cookie));
-        assert_eq!(of(&[("Cookie", "__Host-SESSION=abc"), BEARER]), Some(bearer));
+        assert_eq!(
+            of(&[("Cookie", "__Secure-ANON=abc; __Host-SESSION=abc")]),
+            Some(cookie)
+        );
+        assert_eq!(
+            of(&[("Cookie", "__Host-SESSION=abc"), BEARER]),
+            Some(bearer)
+        );
         // Another node's table gives the same credential another number.
-        assert_ne!(session_of(&request("GET", "/", &[BEARER]), &Sessions::default()), Some(bearer));
+        assert_ne!(
+            session_of(&request("GET", "/", &[BEARER]), &Sessions::default()),
+            Some(bearer)
+        );
     }
 
     #[test]
@@ -513,7 +574,13 @@ mod tests {
     fn a_block_more_than_three_above_the_head_is_not_waited_for() {
         let sessions = Sessions::default();
         let session = session_of(&asking("1"), &sessions).unwrap();
-        for (block, parks) in [("8", true), ("9", true), ("10", true), ("11", false), ("4294967295", false)] {
+        for (block, parks) in [
+            ("8", true),
+            ("9", true),
+            ("10", true),
+            ("11", false),
+            ("4294967295", false),
+        ] {
             let got = wish(&asking(block), 7, &sessions);
             if parks {
                 let block: BlockNum = block.parse().unwrap();
@@ -524,7 +591,10 @@ mod tests {
             }
         }
         // A chain without a block: the first three are near.
-        assert!(matches!(wish(&asking("3"), 0, &sessions), Wish::Park { block: 3, .. }));
+        assert!(matches!(
+            wish(&asking("3"), 0, &sessions),
+            Wish::Park { block: 3, .. }
+        ));
         sessions.leave(session);
         assert_eq!(wish(&asking("4"), 0, &sessions), Wish::TooFar);
         assert_eq!(sessions.parked(session), 0);
@@ -538,7 +608,11 @@ mod tests {
         let sessions = Sessions::default();
         let anonymous = request("GET", "/q", &[(AT_LEAST_BLOCK_HEADER, "8")]);
         assert_eq!(wish(&anonymous, 7, &sessions), Wish::NoSession);
-        let other_cookie = request("GET", "/q", &[(AT_LEAST_BLOCK_HEADER, "8"), ("Cookie", "theme=dark")]);
+        let other_cookie = request(
+            "GET",
+            "/q",
+            &[(AT_LEAST_BLOCK_HEADER, "8"), ("Cookie", "theme=dark")],
+        );
         assert_eq!(wish(&other_cookie, 7, &sessions), Wish::NoSession);
     }
 
@@ -613,7 +687,10 @@ mod tests {
     fn a_session_parks_eight_and_the_ninth_is_answered_at_once() {
         let sessions = Arc::new(Sessions::default());
         // Two threads' lists, one table.
-        let mut lists = [ParkingList::new(sessions.clone()), ParkingList::new(sessions.clone())];
+        let mut lists = [
+            ParkingList::new(sessions.clone()),
+            ParkingList::new(sessions.clone()),
+        ];
         let deadline = Instant::now() + Duration::from_millis(1500);
         let mut tickets = Vec::new();
         for i in 0..MAX_PER_SESSION as usize {
@@ -625,8 +702,19 @@ mod tests {
         assert_eq!(wish(&asking("8"), 7, &sessions), Wish::SessionLimit);
         assert_eq!(wish(&asking("9"), 7, &sessions), Wish::SessionLimit);
         // Another session is not held up by this one.
-        let other = request("GET", "/q", &[(AT_LEAST_BLOCK_HEADER, "8"), ("Cookie", "__Host-SESSION=other")]);
-        let Wish::Park { session: other_session, .. } = wish(&other, 7, &sessions) else {
+        let other = request(
+            "GET",
+            "/q",
+            &[
+                (AT_LEAST_BLOCK_HEADER, "8"),
+                ("Cookie", "__Host-SESSION=other"),
+            ],
+        );
+        let Wish::Park {
+            session: other_session,
+            ..
+        } = wish(&other, 7, &sessions)
+        else {
             panic!("another session is not parked");
         };
         lists[0].forget(other_session);
@@ -649,7 +737,10 @@ mod tests {
         lists[1].expired(deadline, |what| out.push(what));
         assert_eq!(take(&mut out), [1, 5, 7]);
         assert_eq!(sessions.parked(session), 0);
-        assert!(matches!(wish(&asking("8"), 7, &sessions), Wish::Park { .. }));
+        assert!(matches!(
+            wish(&asking("8"), 7, &sessions),
+            Wish::Park { .. }
+        ));
     }
 
     #[test]

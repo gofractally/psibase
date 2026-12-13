@@ -42,7 +42,8 @@ impl Net {
         for _ in 0..n {
             let dir = tempfile::tempdir().unwrap();
             let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
-            net.nodes.push(Node::new(ForkDb::new(system_context).unwrap()).unwrap());
+            net.nodes
+                .push(Node::new(ForkDb::new(system_context).unwrap()).unwrap());
             net._dirs.push(dir);
         }
         net
@@ -58,7 +59,8 @@ impl Net {
             consensus: Default::default(),
         };
         for name in names {
-            set.active_producers.insert(account(name), Default::default());
+            set.active_producers
+                .insert(account(name), Default::default());
         }
         self.nodes[node].active_producers = [Some(Rc::new(set)), None];
         self.nodes[node].on_producer_change();
@@ -100,7 +102,11 @@ impl Net {
                 while let Some(action) = self.nodes[i].actions.pop_front() {
                     progress = true;
                     match action {
-                        Action::Send { peer, frame, notify } => {
+                        Action::Send {
+                            peer,
+                            frame,
+                            notify,
+                        } => {
                             if let Some(&(to, their)) = self.links.get(&(i, peer)) {
                                 if let Ok(Some(message)) = psinode_net::decode_native(&frame) {
                                     self.nodes[to].recv(their, message).unwrap();
@@ -130,7 +136,10 @@ impl Net {
         // sent it, and that asks nothing of the chain where it arrives)
         let mut id = [0u8; 32];
         id[..4].copy_from_slice(&value.to_le_bytes());
-        let msg = Message::DeltaReveal(DeltaRevealMessage { through: value, id: id.into() });
+        let msg = Message::DeltaReveal(DeltaRevealMessage {
+            through: value,
+            id: id.into(),
+        });
         self.nodes[from].sendto(account(to), &msg)
     }
 
@@ -204,7 +213,10 @@ fn producers_only() {
     net.run();
 
     // node2 should not route message to c
-    assert!(!net.sendto(0, "c", 42), "node1 has no route: node2 never advertised one");
+    assert!(
+        !net.sendto(0, "c", 42),
+        "node1 has no route: node2 never advertised one"
+    );
     net.run();
     assert_eq!(net.consume(2), 0);
 

@@ -201,7 +201,9 @@ impl log::Log for Bridge {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
         let slot = slot(metadata.target());
         let level = metadata.level();
-        if (slot == core::OTHER && level > log::Level::Warn) || (level == log::Level::Trace && !self.trace) {
+        if (slot == core::OTHER && level > log::Level::Warn)
+            || (level == log::Level::Trace && !self.trace)
+        {
             return false;
         }
         Logger::global().wants(slot, severity_of(level))
@@ -212,7 +214,11 @@ impl log::Log for Bridge {
             return;
         }
         // Somebody may want it: only now is the text made.
-        emit(&record(severity_of(entry.level()), entry.target(), &entry.args().to_string()));
+        emit(&record(
+            severity_of(entry.level()),
+            entry.target(),
+            &entry.args().to_string(),
+        ));
     }
 
     fn flush(&self) {}
@@ -262,7 +268,11 @@ pub fn reload(config: &Config) -> Result<(), LogError> {
 /// The database directory: what relative file names of a logger
 /// configuration are below, and where a `pipe` command runs.
 pub fn root() -> PathBuf {
-    bridge().root.read().unwrap_or_else(|e| e.into_inner()).clone()
+    bridge()
+        .root
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
 }
 
 /// The configuration of the running loggers (C++ `loggers::Config::get`)
@@ -326,7 +336,11 @@ pub fn set_peer_endpoint(peer: i32, endpoint: &str) {
 
 /// The peer is gone (after its last record).
 pub fn forget_peer(peer: i32) {
-    bridge().peers.write().unwrap_or_else(|e| e.into_inner()).remove(&peer);
+    bridge()
+        .peers
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&peer);
 }
 
 // ---------------------------------------------------------------------------
@@ -348,7 +362,13 @@ pub fn http_log_stream() -> std::sync::Arc<psinode_http::websocket::LogStream> {
         open: Box::new(stream_open),
         configure: Box::new(|id, text| stream_configure(id, text).map_err(|e| e.0)),
         deliver: Box::new(|id, send| {
-            stream_deliver_to(id, &mut |frame| if send(frame) { Sent::Yes } else { Sent::Later });
+            stream_deliver_to(id, &mut |frame| {
+                if send(frame) {
+                    Sent::Yes
+                } else {
+                    Sent::Later
+                }
+            });
         }),
         close: Box::new(stream_close),
         binary: false,
@@ -398,13 +418,18 @@ mod tests {
     #[test]
     fn prefixes_become_attributes() {
         let id = "0000002A".to_string() + &"AB".repeat(28);
-        let r = record(Level::Info, "block", &format!("block 42 {id}: Accepted block"));
+        let r = record(
+            Level::Info,
+            "block",
+            &format!("block 42 {id}: Accepted block"),
+        );
         assert_eq!(r.str("Message"), Some(&b"Accepted block"[..]));
         assert_eq!(r.str("Channel"), Some(&b"block"[..]));
         assert!(matches!(r.get("BlockId"), Some(Value::Hash(_))));
         // The line a C++ node writes with the format of the stock config
         // ("{?: {BlockId}}" is " <id>" when the record has one.)
-        let format = Format::parse("[{Severity}]{?: [{Service}]}: {Message}{?: {BlockId}}").unwrap();
+        let format =
+            Format::parse("[{Severity}]{?: [{Service}]}: {Message}{?: {BlockId}}").unwrap();
         assert_eq!(
             String::from_utf8(format.format(&r)).unwrap(),
             format!("[info]: Accepted block {id}")
@@ -416,7 +441,12 @@ mod tests {
         assert!(!r.has("RemoteEndpoint"));
 
         // Not a block prefix: left as it is
-        for text in ["block 42 abc: x", "block x: y", "blocks 1 2", "Read head block"] {
+        for text in [
+            "block 42 abc: x",
+            "block x: y",
+            "blocks 1 2",
+            "Read head block",
+        ] {
             let r = record(Level::Debug, "chain", text);
             assert_eq!(r.str("Message"), Some(text.as_bytes()));
             assert!(!r.has("BlockId"));
@@ -434,7 +464,10 @@ mod tests {
         assert!(!record(Level::Info, "p2p", "[peer 9002] Connected").has("RemoteEndpoint"));
         // The C++ node's line for it, with the stock format
         let format = Format::parse("[{Severity}]{?: [{RemoteEndpoint}]}: {Message}").unwrap();
-        assert_eq!(String::from_utf8(format.format(&r)).unwrap(), "[info] [10.0.0.7:8080]: Disconnected: closed");
+        assert_eq!(
+            String::from_utf8(format.format(&r)).unwrap(),
+            "[info] [10.0.0.7:8080]: Disconnected: closed"
+        );
         forget_peer(9001);
         assert!(!record(Level::Info, "p2p", "[peer 9001] late").has("RemoteEndpoint"));
     }
@@ -442,14 +475,24 @@ mod tests {
     #[test]
     fn transaction_id_of_a_failed_transaction() {
         let id = "ab".repeat(32);
-        let r = record(Level::Info, "chain", &format!("Transaction failed: transaction is 9 bytes {id}"));
-        assert_eq!(r.str("Message"), Some(&b"Transaction failed: transaction is 9 bytes"[..]));
+        let r = record(
+            Level::Info,
+            "chain",
+            &format!("Transaction failed: transaction is 9 bytes {id}"),
+        );
+        assert_eq!(
+            r.str("Message"),
+            Some(&b"Transaction failed: transaction is 9 bytes"[..])
+        );
         assert!(matches!(r.get("TransactionId"), Some(Value::Hash(h)) if *h == [0xab; 32]));
         // The stock format writes the id after the message, as the C++
         let format = Format::parse("{Message}{?: {TransactionId}}").unwrap();
         assert_eq!(
             String::from_utf8(format.format(&r)).unwrap(),
-            format!("Transaction failed: transaction is 9 bytes {}", id.to_uppercase())
+            format!(
+                "Transaction failed: transaction is 9 bytes {}",
+                id.to_uppercase()
+            )
         );
         // Only that line, only on that channel, only with an id
         for (channel, text) in [
@@ -468,21 +511,37 @@ mod tests {
         let (service, rest) = service_prefix("[x-admin] started").unwrap();
         assert_eq!(service.to_string(), "x-admin");
         assert_eq!(rest, "started");
-        for text in ["[peer 3] x", "[] x", "[Not An Account] x", "[x-admin]no space", "x-admin] x", "[UPPER] x"] {
+        for text in [
+            "[peer 3] x",
+            "[] x",
+            "[Not An Account] x",
+            "[x-admin]no space",
+            "x-admin] x",
+            "[UPPER] x",
+        ] {
             assert!(service_prefix(text).is_none(), "{text}");
         }
     }
 
     #[test]
     fn scopes_reach_the_record() {
-        let header = psibase::BlockHeader { blockNum: 42, ..Default::default() };
+        let header = psibase::BlockHeader {
+            blockNum: 42,
+            ..Default::default()
+        };
         let id = [0x2a; 32];
-        let trace = psibase::TransactionTrace { action_traces: Vec::new(), error: Some("why".to_string().into()), cause: Some(12) };
+        let trace = psibase::TransactionTrace {
+            action_traces: Vec::new(),
+            error: Some("why".to_string().into()),
+            cause: Some(12),
+        };
         {
             let _block = scope::block(&header, &id);
             let _trace = scope::scoped("Trace", Value::Trace(std::sync::Arc::new(trace)));
             let r = record(Level::Info, "block", "Accepted block");
-            assert!(matches!(r.get("BlockHeader"), Some(Value::BlockHeader(h)) if h.blockNum == 42));
+            assert!(
+                matches!(r.get("BlockHeader"), Some(Value::BlockHeader(h)) if h.blockNum == 42)
+            );
             assert!(matches!(r.get("BlockId"), Some(Value::Hash(h)) if *h == id));
             assert!(matches!(r.get("Trace"), Some(Value::Trace(t)) if t.error.is_some()));
             // The JSON a stream reader gets has the header
@@ -492,13 +551,21 @@ mod tests {
             // A block the text names is the record's, whatever the scope,
             // and the header in scope is not that block's
             let other = "CD".repeat(32);
-            let r = record(Level::Info, "block", &format!("block 7 {other}: Accepted block"));
+            let r = record(
+                Level::Info,
+                "block",
+                &format!("block 7 {other}: Accepted block"),
+            );
             assert!(matches!(r.get("BlockId"), Some(Value::Hash(h)) if *h == [0xcd; 32]));
             assert!(!r.has("BlockHeader"));
             assert!(r.has("Trace"));
             // ... and is when the text names the block in scope
             let same = "2A".repeat(32);
-            let r = record(Level::Info, "block", &format!("block 42 {same}: Accepted block"));
+            let r = record(
+                Level::Info,
+                "block",
+                &format!("block 42 {same}: Accepted block"),
+            );
             assert!(r.has("BlockHeader"));
         }
         assert!(!record(Level::Info, "block", "Accepted block").has("BlockHeader"));

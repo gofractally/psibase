@@ -1,6 +1,5 @@
 use crate::wasm::bindings::transact;
 
-
 use psibase::{Caller, MethodNumber, ServiceWrapper};
 
 #[derive(Clone)]
@@ -10,9 +9,16 @@ impl Caller for AddToTxCaller {
     type ReturnsNothing = ();
     type ReturnType<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>> = ();
 
-    fn call_returns_nothing<Args: psio::interface::Method>(&self, method: MethodNumber, args: Args) {
-        transact::plugin::api::add_action_to_transaction(&method.to_string(), &psio::to_pssz(&args))
-            .unwrap_or_else(|e| panic!("add_action_to_transaction failed: {e}"));
+    fn call_returns_nothing<Args: psio::interface::Method>(
+        &self,
+        method: MethodNumber,
+        args: Args,
+    ) {
+        transact::plugin::api::add_action_to_transaction(
+            &method.to_string(),
+            &psio::to_pssz(&args),
+        )
+        .unwrap_or_else(|e| panic!("add_action_to_transaction failed: {e}"));
     }
 
     fn call<

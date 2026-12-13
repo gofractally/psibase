@@ -5,7 +5,6 @@
 //! One driver is one session: one user on one network.
 
 use crate::apps::Apps;
-use psibase_broker::broker::{Broker, HostCall, Kind, Presentation, Submit, TxAction, DISMISS, PRESENT};
 use crate::config::{write_private, Home};
 use crate::events::{self, Connection, Head};
 use crate::node::Node;
@@ -13,11 +12,14 @@ use crate::vaultd::VaultClient;
 use crate::views::{SeatId, Views};
 use anyhow::{anyhow, Result};
 use psibase::{AccountNumber, MethodNumber, Tapos, TimePointSec, Transaction};
+use psibase_broker::broker::{
+    Broker, HostCall, Kind, Presentation, Submit, TxAction, DISMISS, PRESENT,
+};
 use psibase_client_plugin::envelope::{NEXT, OK};
-use psibase_client_plugin::{failure, kind};
 use psibase_client_plugin::host::{self, api::args, Evidence};
 use psibase_client_plugin::store::Store;
 use psibase_client_plugin::term::{self, Frame};
+use psibase_client_plugin::{failure, kind};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -28,7 +30,9 @@ use tokio::sync::mpsc;
 /// `term::MAX_FILE` bytes. `~/` is the user's home.
 fn read_user_file(path: &str) -> Result<Vec<u8>> {
     let path = match path.strip_prefix("~/") {
-        Some(rest) => std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(rest),
+        Some(rest) => {
+            std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(rest)
+        }
         None => std::path::PathBuf::from(path),
     };
     let meta = std::fs::metadata(&path).map_err(|e| anyhow!("{}: {e}", path.display()))?;
@@ -36,7 +40,11 @@ fn read_user_file(path: &str) -> Result<Vec<u8>> {
         return Err(anyhow!("{} is not a file", path.display()));
     }
     if meta.len() as usize > term::MAX_FILE {
-        return Err(anyhow!("{} is larger than {} bytes", path.display(), term::MAX_FILE));
+        return Err(anyhow!(
+            "{} is larger than {} bytes",
+            path.display(),
+            term::MAX_FILE
+        ));
     }
     Ok(std::fs::read(&path)?)
 }
@@ -47,10 +55,14 @@ fn read_user_file(path: &str) -> Result<Vec<u8>> {
 fn plain(value: &serde_json::Value) -> String {
     match value {
         serde_json::Value::String(text) => text.clone(),
-        serde_json::Value::Object(members) if members.len() == 1 => plain(members.values().next().unwrap()),
-        serde_json::Value::Object(members) => {
-            members.iter().map(|(name, value)| format!("{name}={}", plain(value))).collect::<Vec<_>>().join(" ")
+        serde_json::Value::Object(members) if members.len() == 1 => {
+            plain(members.values().next().unwrap())
         }
+        serde_json::Value::Object(members) => members
+            .iter()
+            .map(|(name, value)| format!("{name}={}", plain(value)))
+            .collect::<Vec<_>>()
+            .join(" "),
         other => other.to_string(),
     }
 }
@@ -69,7 +81,13 @@ async fn describe_actions(node: &Node, actions: &[psibase::Action]) -> Vec<Strin
     let handlers = psibase::schema_handlers();
     let mut lines = Vec::new();
     for action in actions {
-        match psibase::action_data_to_json(&schemas, &handlers, action.service, action.method, &action.rawData) {
+        match psibase::action_data_to_json(
+            &schemas,
+            &handlers,
+            action.service,
+            action.method,
+            &action.rawData,
+        ) {
             Some((name, json)) => {
                 lines.push(format!("  {}.{name}", action.service));
                 match serde_json::from_str::<serde_json::Value>(&json) {
@@ -77,11 +95,18 @@ async fn describe_actions(node: &Node, actions: &[psibase::Action]) -> Vec<Strin
                         for (key, value) in members {
                             let text = plain(&value);
                             let shown: String = text.chars().take(60).collect();
-                            let more = if text.chars().count() > 60 { format!("… ({} characters)", text.chars().count()) } else { String::new() };
+                            let more = if text.chars().count() > 60 {
+                                format!("… ({} characters)", text.chars().count())
+                            } else {
+                                String::new()
+                            };
                             lines.push(format!("      {key}: {shown}{more}"));
                         }
                     }
-                    _ => lines.push(format!("      {}", json.chars().take(70).collect::<String>())),
+                    _ => lines.push(format!(
+                        "      {}",
+                        json.chars().take(70).collect::<String>()
+                    )),
                 }
             }
             None => lines.push(format!(
@@ -101,7 +126,11 @@ fn lock_file(tables: &std::path::Path) -> Result<std::fs::File> {
     if let Some(dir) = tables.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(tables.with_extension("lock"))?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(tables.with_extension("lock"))?;
     file.lock()?;
     Ok(file)
 }
@@ -130,26 +159,43 @@ fn out_of_fuel(error: &str) -> String {
         .split(OUT_OF_FUEL)
         .next()
         .and_then(|before| before.trim_end().strip_suffix(" has"))
-        .and_then(|before| before.rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '.')).next())
+        .and_then(|before| {
+            before
+                .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '.'))
+                .next()
+        })
         .filter(|who| !who.is_empty())
         .unwrap_or("the account");
     format!("{who} is out of fuel: the network bills every transaction, and nothing is left to pay for this one")
 }
 
 pub fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// What comes back to the loop from outside it.
 pub enum Msg {
     Socket(events::Event),
     /// A host call's answer from the network.
-    Done { id: u64, result: Result<Vec<u8>> },
+    Done {
+        id: u64,
+        result: Result<Vec<u8>>,
+    },
     /// The tapos a transaction waited for.
-    Tapos { id: u64, result: Result<psibase::HeadTapos> },
+    Tapos {
+        id: u64,
+        result: Result<psibase::HeadTapos>,
+    },
     /// A transaction's actions with their arguments decoded, for the
     /// question that is asked before it is signed.
-    Described { id: u64, app: String, lines: Vec<String> },
+    Described {
+        id: u64,
+        app: String,
+        lines: Vec<String>,
+    },
     /// A subscription that was held back is due.
     Subscribe(events::Command),
     /// A plugin's call that waited to learn how its service takes a
@@ -164,7 +210,10 @@ pub enum Msg {
     KeyChecked(bool),
     /// The verify services an app's plugin may name in evidence, as the
     /// chain says (or why that could not be read).
-    Verifiers { app: String, list: Result<Vec<String>> },
+    Verifiers {
+        app: String,
+        list: Result<Vec<String>>,
+    },
     /// A transfer being finished on another network ([`crate::across`]).
     Across(crate::across::Event),
 }
@@ -202,9 +251,18 @@ pub fn package_services(app: &str, owner: Option<&str>, packages: &[Installed]) 
     let mut services = Vec::new();
     if let Some(owner) = owner {
         for package in packages {
-            let lists = |account: &str| package.services.iter().any(|s| s == account) && package.accounts.iter().any(|a| a == account);
+            let lists = |account: &str| {
+                package.services.iter().any(|s| s == account)
+                    && package.accounts.iter().any(|a| a == account)
+            };
             if package.owner == owner && lists(app) {
-                services.extend(package.services.iter().filter(|service| *service != app && lists(service)).cloned());
+                services.extend(
+                    package
+                        .services
+                        .iter()
+                        .filter(|service| *service != app && lists(service))
+                        .cloned(),
+                );
             }
         }
     }
@@ -239,11 +297,20 @@ pub fn too_many_services(app: &str, services: &[String]) -> Option<String> {
 /// the time it was installed, and an account can change owner later. An
 /// account with no owner on `auth-delg` is not allowed (except `app`
 /// itself). The chain's key verifiers are never among them.
-pub fn allowed_verifiers(app: &str, owner: Option<&str>, packages: &[Installed], owners: &[(String, String)]) -> Vec<String> {
+pub fn allowed_verifiers(
+    app: &str,
+    owner: Option<&str>,
+    packages: &[Installed],
+    owners: &[(String, String)],
+) -> Vec<String> {
     let mut allowed = vec![app.to_string()];
     if let Some(owner) = owner {
         let services = package_services(app, Some(owner), packages);
-        allowed.extend(services.into_iter().filter(|service| owners.iter().any(|(a, o)| a == service && o == owner)));
+        allowed.extend(
+            services
+                .into_iter()
+                .filter(|service| owners.iter().any(|(a, o)| a == service && o == owner)),
+        );
     }
     allowed.retain(|account| !host::KEY_VERIFIERS.contains(&account.as_str()));
     allowed.sort();
@@ -263,8 +330,18 @@ pub const OWNED_UNDER: &str = "auth-delg";
 /// auth service (`auth-sig`, say) keeps its old row, and that row says
 /// nothing of who controls the account. An account whose auth service is
 /// anything else, or could not be read, has no owner here.
-pub fn owners_in_control(owners: &[(String, String)], auth: &[(String, String)]) -> Vec<(String, String)> {
-    owners.iter().filter(|(account, _)| auth.iter().any(|(a, service)| a == account && service == OWNED_UNDER)).cloned().collect()
+pub fn owners_in_control(
+    owners: &[(String, String)],
+    auth: &[(String, String)],
+) -> Vec<(String, String)> {
+    owners
+        .iter()
+        .filter(|(account, _)| {
+            auth.iter()
+                .any(|(a, service)| a == account && service == OWNED_UNDER)
+        })
+        .cloned()
+        .collect()
 }
 
 /// Reads what [`allowed_verifiers`] needs from the chain: the app's owner
@@ -278,7 +355,9 @@ async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
     let ask = |service: &'static str, query: String| {
         let node = node.clone();
         async move {
-            let bytes = node.query(service, host::GRAPHQL, query.into_bytes()).await?;
+            let bytes = node
+                .query(service, host::GRAPHQL, query.into_bytes())
+                .await?;
             let answer: serde_json::Value = serde_json::from_slice(&bytes)?;
             if let Some(errors) = answer.get("errors").filter(|e| !e.is_null()) {
                 return Err(anyhow!("{service} refused the query: {errors}"));
@@ -286,16 +365,29 @@ async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
             Ok(answer["data"].clone())
         }
     };
-    let owner = ask("auth-delg", format!(r#"query {{ owner(account: "{app}") {{ owner }} }}"#)).await?;
+    let owner = ask(
+        "auth-delg",
+        format!(r#"query {{ owner(account: "{app}") {{ owner }} }}"#),
+    )
+    .await?;
     let owner = owner["owner"]["owner"].as_str().map(str::to_string);
     // The app's own row counts only while `auth-delg` IS its auth service
     // (see `owners_in_control`): otherwise the app has no owner here and
     // names no verify service but itself.
     let owner = match owner {
         Some(owner) => {
-            let account = ask("accounts", format!(r#"query {{ getAccount(accountName: "{app}") {{ authService }} }}"#)).await?;
-            let service = account["getAccount"]["authService"].as_str().unwrap_or_default().to_string();
-            owners_in_control(&[(app.to_string(), owner)], &[(app.to_string(), service)]).pop().map(|(_, owner)| owner)
+            let account = ask(
+                "accounts",
+                format!(r#"query {{ getAccount(accountName: "{app}") {{ authService }} }}"#),
+            )
+            .await?;
+            let service = account["getAccount"]["authService"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            owners_in_control(&[(app.to_string(), owner)], &[(app.to_string(), service)])
+                .pop()
+                .map(|(_, owner)| owner)
         }
         None => None,
     };
@@ -310,21 +402,49 @@ async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
         }
         let query = format!(
             r#"query {{ installed(first: 100{}) {{ edges {{ node {{ owner accounts services }} }} pageInfo {{ hasNextPage endCursor }} }} }}"#,
-            if after.is_empty() { String::new() } else { format!(r#", after: "{after}""#) }
+            if after.is_empty() {
+                String::new()
+            } else {
+                format!(r#", after: "{after}""#)
+            }
         );
         let page = ask("packages", query).await?;
         let installed = &page["installed"];
         for edge in installed["edges"].as_array().into_iter().flatten() {
             let node = &edge["node"];
-            let names = |field: &str| node[field].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_string)).collect::<Vec<String>>();
-            packages.push(Installed { owner: node["owner"].as_str().unwrap_or_default().to_string(), accounts: names("accounts"), services: names("services") });
+            let names = |field: &str| {
+                node[field]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|a| a.as_str().map(str::to_string))
+                    .collect::<Vec<String>>()
+            };
+            packages.push(Installed {
+                owner: node["owner"].as_str().unwrap_or_default().to_string(),
+                accounts: names("accounts"),
+                services: names("services"),
+            });
         }
         // (Found: a package of its owner's that INSTALLS the app's service. One that only names the app is read past.)
-        let found = owner.as_deref().map_or(false, |owner| packages.iter().any(|p| p.owner == owner && p.services.iter().any(|s| s == app) && p.accounts.iter().any(|a| a == app)));
-        if found || !installed["pageInfo"]["hasNextPage"].as_bool().unwrap_or(false) {
+        let found = owner.as_deref().map_or(false, |owner| {
+            packages.iter().any(|p| {
+                p.owner == owner
+                    && p.services.iter().any(|s| s == app)
+                    && p.accounts.iter().any(|a| a == app)
+            })
+        });
+        if found
+            || !installed["pageInfo"]["hasNextPage"]
+                .as_bool()
+                .unwrap_or(false)
+        {
             break;
         }
-        after = installed["pageInfo"]["endCursor"].as_str().unwrap_or_default().to_string();
+        after = installed["pageInfo"]["endCursor"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
         if after.is_empty() {
             break;
         }
@@ -337,10 +457,20 @@ async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
     }
     let mut owners = Vec::new();
     // (A name is put into the query's text only if it is an account's: the chain wrote it, and it is checked all the same.)
-    let plain = |name: &str| !name.is_empty() && name.len() <= 20 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'+');
+    let plain = |name: &str| {
+        !name.is_empty()
+            && name.len() <= 20
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'+')
+    };
     let asked: Vec<&String> = accounts.iter().filter(|account| plain(account)).collect();
     if !asked.is_empty() {
-        let fields: Vec<String> = asked.iter().enumerate().map(|(n, account)| format!(r#"a{n}: owner(account: "{account}") {{ owner }}"#)).collect();
+        let fields: Vec<String> = asked
+            .iter()
+            .enumerate()
+            .map(|(n, account)| format!(r#"a{n}: owner(account: "{account}") {{ owner }}"#))
+            .collect();
         let answer = ask("auth-delg", format!("query {{ {} }}", fields.join(" "))).await?;
         for (n, account) in asked.iter().enumerate() {
             if let Some(now) = answer[format!("a{n}")]["owner"].as_str() {
@@ -353,7 +483,13 @@ async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
     // `auth-delg` of an account that no longer uses it is not an owner.
     let mut auth = Vec::new();
     if !owners.is_empty() {
-        let fields: Vec<String> = asked.iter().enumerate().map(|(n, account)| format!(r#"a{n}: getAccount(accountName: "{account}") {{ authService }}"#)).collect();
+        let fields: Vec<String> = asked
+            .iter()
+            .enumerate()
+            .map(|(n, account)| {
+                format!(r#"a{n}: getAccount(accountName: "{account}") {{ authService }}"#)
+            })
+            .collect();
         let answer = ask("accounts", format!("query {{ {} }}", fields.join(" "))).await?;
         for (n, account) in asked.iter().enumerate() {
             if let Some(service) = answer[format!("a{n}")]["authService"].as_str() {
@@ -361,7 +497,12 @@ async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
             }
         }
     }
-    Ok(allowed_verifiers(app, owner.as_deref(), &packages, &owners_in_control(&owners, &auth)))
+    Ok(allowed_verifiers(
+        app,
+        owner.as_deref(),
+        &packages,
+        &owners_in_control(&owners, &auth),
+    ))
 }
 
 /// Where a session's own last applied transaction is: the block the
@@ -383,7 +524,8 @@ pub struct LastApplied {
 /// passed) is not a receipt. This host pushes a transaction ONCE.
 /// What a person reads when the account's sequence was used by a
 /// transaction signed somewhere else (gofractally/psibase#2512).
-pub(crate) const SIGNED_ELSEWHERE: &str = "another transaction of this account was signed elsewhere a moment ago: try again";
+pub(crate) const SIGNED_ELSEWHERE: &str =
+    "another transaction of this account was signed elsewhere a moment ago: try again";
 
 /// Whether the node's words say that a sequenced transaction's sequence is
 /// not above its account's last: Accounts' refusal of a trial, and
@@ -407,7 +549,9 @@ fn sequence_refusal_of(pushed: &Result<crate::node::PushAnswer>) -> Option<u32> 
         // they are the refusal's text only while a callee's text is passed
         // up, the open decision of doc/consensus/host-api.md 15.6.)
         Ok(crate::node::PushAnswer::Refused(refusal)) => refusal.text.clone(),
-        Ok(crate::node::PushAnswer::Answered(reply)) if reply.outcome != "ok" => reply.error.clone().unwrap_or_default(),
+        Ok(crate::node::PushAnswer::Answered(reply)) if reply.outcome != "ok" => {
+            reply.error.clone().unwrap_or_default()
+        }
         Ok(_) => return None,
     };
     if !is_sequence_refusal(&words) {
@@ -422,7 +566,11 @@ fn sequence_refusal_of(pushed: &Result<crate::node::PushAnswer>) -> Option<u32> 
     Some(named.unwrap_or(0))
 }
 
-fn outcome_of(pushed: Result<crate::node::PushAnswer>, txid: String, refused_key: &str) -> (Result<Vec<u8>>, Option<LastApplied>) {
+fn outcome_of(
+    pushed: Result<crate::node::PushAnswer>,
+    txid: String,
+    refused_key: &str,
+) -> (Result<Vec<u8>>, Option<LastApplied>) {
     use crate::node::PushAnswer;
     // THE ACCOUNT'S SEQUENCE WAS USED: a transaction of the account signed
     // somewhere else was applied first. This one was not (it was sent
@@ -431,14 +579,23 @@ fn outcome_of(pushed: Result<crate::node::PushAnswer>, txid: String, refused_key
     // yes to it. The person is told, in a plain sentence, and what they
     // send next has a sequence above the chain's last.
     if sequence_refusal_of(&pushed).is_some() {
-        return (Err(anyhow!("{}", failure(kind::CHAIN, SIGNED_ELSEWHERE))), None);
+        return (
+            Err(anyhow!("{}", failure(kind::CHAIN, SIGNED_ELSEWHERE))),
+            None,
+        );
     }
     let refusal = |error: &str| -> anyhow::Error {
         // The account's auth service did not take this terminal's key:
         // the key was replaced since this terminal signed in (that is
         // how its access is taken back, from the browser).
         if error.contains(refused_key) {
-            anyhow!("{}", failure(kind::KEY_REPLACED, "this account's key was replaced; sign in again"))
+            anyhow!(
+                "{}",
+                failure(
+                    kind::KEY_REPLACED,
+                    "this account's key was replaced; sign in again"
+                )
+            )
         } else if error.contains(OUT_OF_FUEL) {
             // The payer has no fuel.
             anyhow!("{}", failure(kind::OUT_OF_FUEL, out_of_fuel(error)))
@@ -462,27 +619,71 @@ fn outcome_of(pushed: Result<crate::node::PushAnswer>, txid: String, refused_key
         // Sent, and no word of what became of it: it may still be applied.
         // (Also what the node says when it ends the wait itself: the block
         // was not published, or the node is stopping.)
-        Err(error) => (Err(anyhow!("{}", failure(kind::UNKNOWN_OUTCOME, format!("{error:#}")))), None),
+        Err(error) => (
+            Err(anyhow!(
+                "{}",
+                failure(kind::UNKNOWN_OUTCOME, format!("{error:#}"))
+            )),
+            None,
+        ),
         // The node's own word that it did not look at the transaction:
         // not a refusal by any service, and nothing to wait for.
-        Ok(PushAnswer::NotTried(words)) => (Err(anyhow!("{}", failure(kind::HOST, format!("{NOT_TRIED}. The node's words: {words}")))), None),
+        Ok(PushAnswer::NotTried(words)) => (
+            Err(anyhow!(
+                "{}",
+                failure(
+                    kind::HOST,
+                    format!("{NOT_TRIED}. The node's words: {words}")
+                )
+            )),
+            None,
+        ),
         Ok(PushAnswer::Answered(reply)) => match (reply.outcome.as_str(), reply.block) {
             // In a published block, which the reply names with its id.
             ("ok", Some(block)) if block.number > 0 => {
-                let block = psibase_client_plugin::stamp::Stamp { number: block.number, id: block.id };
-                (Ok(psio::to_pssz(&host::Applied { id: txid, block: Some(block.clone()) })), Some(LastApplied { block }))
+                let block = psibase_client_plugin::stamp::Stamp {
+                    number: block.number,
+                    id: block.id,
+                };
+                (
+                    Ok(psio::to_pssz(&host::Applied {
+                        id: txid,
+                        block: Some(block.clone()),
+                    })),
+                    Some(LastApplied { block }),
+                )
             }
             // The node said "ok" of something less than a block: not a
             // receipt, and not a refusal either.
             ("ok", _) => (
-                Err(anyhow!("{}", failure(kind::UNKNOWN_OUTCOME, format!("the node answered at the level `{}` and named no block", reply.level)))),
+                Err(anyhow!(
+                    "{}",
+                    failure(
+                        kind::UNKNOWN_OUTCOME,
+                        format!(
+                            "the node answered at the level `{}` and named no block",
+                            reply.level
+                        )
+                    )
+                )),
                 None,
             ),
             // The trial failed, it failed in a block, or it expired: the
             // node's plain words (the trace's error where there is one).
             (outcome, _) => {
-                let words = reply.error.filter(|e| !e.is_empty()).or_else(|| reply.trace.as_ref().and_then(|trace| trace.error_text()).filter(|e| !e.is_empty()));
-                (Err(refusal(&words.unwrap_or_else(|| format!("the transaction was not applied ({outcome})")))), None)
+                let words = reply.error.filter(|e| !e.is_empty()).or_else(|| {
+                    reply
+                        .trace
+                        .as_ref()
+                        .and_then(|trace| trace.error_text())
+                        .filter(|e| !e.is_empty())
+                });
+                (
+                    Err(refusal(&words.unwrap_or_else(|| {
+                        format!("the transaction was not applied ({outcome})")
+                    }))),
+                    None,
+                )
             }
         },
     }
@@ -511,8 +712,16 @@ const ASK_AGAIN: (u32, Duration) = (34, Duration::from_millis(300));
 /// A query's answer, of block `at_least` or later where one is asked for
 /// (`--at-least-block`): an answer the node stamps with an earlier block
 /// is asked for again. An answer with no stamp is taken as it is.
-async fn read_at_least(node: &Node, service: &str, request: &host::Query, at_least: u32, why: &str) -> Result<psibase_client_plugin::stamp::Stamped> {
-    let mut answer = node.read(service, &request.content_type, request.body.clone()).await?;
+async fn read_at_least(
+    node: &Node,
+    service: &str,
+    request: &host::Query,
+    at_least: u32,
+    why: &str,
+) -> Result<psibase_client_plugin::stamp::Stamped> {
+    let mut answer = node
+        .read(service, &request.content_type, request.body.clone())
+        .await?;
     for _ in 0..ASK_AGAIN.0 {
         match &answer.block {
             Some(block) if block.number < at_least => {
@@ -520,7 +729,9 @@ async fn read_at_least(node: &Node, service: &str, request: &host::Query, at_lea
                 // answered as of an earlier one.)
                 crate::dev_log(&format!("{service}: a read for block {at_least} ({why}) was answered as of block {}: asked again", block.number));
                 tokio::time::sleep(ASK_AGAIN.1).await;
-                answer = node.read(service, &request.content_type, request.body.clone()).await?;
+                answer = node
+                    .read(service, &request.content_type, request.body.clone())
+                    .await?;
             }
             _ => break,
         }
@@ -536,23 +747,53 @@ async fn read_at_least(node: &Node, service: &str, request: &host::Query, at_lea
 /// that is fetched and not posted (the pql schema) is not a subscription.
 /// `to_break`: the development switch that sends a query the service
 /// refuses in place of the next ones.
-fn subscription(sub: u32, app: &str, request: host::Query, to_break: Option<&mut u32>) -> Result<events::Command> {
+fn subscription(
+    sub: u32,
+    app: &str,
+    request: host::Query,
+    to_break: Option<&mut u32>,
+) -> Result<events::Command> {
     let (mut target, mut content_type, mut query) = match host::door(&request.content_type) {
-        Some(door) if door.method == "POST" => (door.path, door.content_type.map(str::to_string), request.body),
-        Some(_) => return Err(anyhow!("{}", failure(kind::HOST, format!("{} is read, not subscribed to", request.content_type)))),
+        Some(door) if door.method == "POST" => (
+            door.path,
+            door.content_type.map(str::to_string),
+            request.body,
+        ),
+        Some(_) => {
+            return Err(anyhow!(
+                "{}",
+                failure(
+                    kind::HOST,
+                    format!("{} is read, not subscribed to", request.content_type)
+                )
+            ))
+        }
         None => {
             // GraphQL text, or a form the service's `/graphql` takes: text.
             if std::str::from_utf8(&request.body).is_err() {
-                return Err(anyhow!("the event socket carries a query for /graphql as text"));
+                return Err(anyhow!(
+                    "the event socket carries a query for /graphql as text"
+                ));
             }
-            ("/graphql", Some(request.content_type).filter(|t| t != host::GRAPHQL), request.body)
+            (
+                "/graphql",
+                Some(request.content_type).filter(|t| t != host::GRAPHQL),
+                request.body,
+            )
         }
     };
     if let Some(left) = to_break.filter(|left| **left > 0) {
         *left -= 1;
-        (target, content_type, query) = ("/graphql", None, b"query { clpsiTestNoSuchField }".to_vec());
+        (target, content_type, query) =
+            ("/graphql", None, b"query { clpsiTestNoSuchField }".to_vec());
     }
-    Ok(events::Command::Subscribe { sub, service: app.to_string(), target: target.to_string(), query, content_type })
+    Ok(events::Command::Subscribe {
+        sub,
+        service: app.to_string(),
+        target: target.to_string(),
+        query,
+        content_type,
+    })
 }
 
 /// A subscription is good once it has lived this long after its answer.
@@ -578,12 +819,21 @@ pub enum QuestionKind {
     Passphrase { call: u64 },
     /// `host.pick_files`: clpsi's own chooser of files ([`crate::files`]);
     /// handles to what was chosen go back to the plugin.
-    Pick { call: u64, options: host::PickOptions },
+    Pick {
+        call: u64,
+        options: host::PickOptions,
+    },
     /// `host.save_file`: the chooser, for where a file is kept.
     Save { call: u64, name: String },
     /// `host.outside` for a host that is not on the user's list: clpsi's
     /// own question. Yes is remembered and the request is made.
-    Outside { call: u64, app: String, via: String, host: String, request: host::OutsideRequest },
+    Outside {
+        call: u64,
+        app: String,
+        via: String,
+        host: String,
+        request: host::OutsideRequest,
+    },
     /// clpsi's own question before it finishes transfers on another
     /// network as the person's account there ([`crate::across`]).
     Across { id: u64 },
@@ -594,20 +844,34 @@ impl Question {
         match &self.kind {
             QuestionKind::Ask { choices, .. } => choices.clone(),
             QuestionKind::Sign { .. } => vec!["Sign and send".to_string(), "Cancel".to_string()],
-            QuestionKind::Outside { .. } => vec!["Allow, and remember".to_string(), "Not now".to_string()],
-            QuestionKind::Across { .. } => vec!["Yes, from now on".to_string(), "Not now".to_string()],
-            QuestionKind::Passphrase { .. } | QuestionKind::Pick { .. } | QuestionKind::Save { .. } => vec![],
+            QuestionKind::Outside { .. } => {
+                vec!["Allow, and remember".to_string(), "Not now".to_string()]
+            }
+            QuestionKind::Across { .. } => {
+                vec!["Yes, from now on".to_string(), "Not now".to_string()]
+            }
+            QuestionKind::Passphrase { .. }
+            | QuestionKind::Pick { .. }
+            | QuestionKind::Save { .. } => vec![],
         }
     }
     /// It is answered in clpsi's chooser of files, which takes the
     /// view's whole region, and not in a box over the view.
     pub fn is_chooser(&self) -> bool {
-        matches!(self.kind, QuestionKind::Pick { .. } | QuestionKind::Save { .. })
+        matches!(
+            self.kind,
+            QuestionKind::Pick { .. } | QuestionKind::Save { .. }
+        )
     }
     /// The number of the plugin's request it answers.
     pub fn call(&self) -> u64 {
         match &self.kind {
-            QuestionKind::Ask { call, .. } | QuestionKind::Sign { call } | QuestionKind::Passphrase { call } | QuestionKind::Pick { call, .. } | QuestionKind::Save { call, .. } | QuestionKind::Outside { call, .. } => *call,
+            QuestionKind::Ask { call, .. }
+            | QuestionKind::Sign { call }
+            | QuestionKind::Passphrase { call }
+            | QuestionKind::Pick { call, .. }
+            | QuestionKind::Save { call, .. }
+            | QuestionKind::Outside { call, .. } => *call,
             QuestionKind::Across { id } => *id,
         }
     }
@@ -890,9 +1154,22 @@ impl Driver {
         if self.user.is_empty() {
             return;
         }
-        let Some(dir) = self.home.tables(&self.chain, &self.user, "x").parent().and_then(|p| p.parent()).map(|p| p.to_path_buf()) else { return };
-        let opened = std::fs::create_dir_all(&dir)
-            .and_then(|_| std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("broker.lock")));
+        let Some(dir) = self
+            .home
+            .tables(&self.chain, &self.user, "x")
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|p| p.to_path_buf())
+        else {
+            return;
+        };
+        let opened = std::fs::create_dir_all(&dir).and_then(|_| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(dir.join("broker.lock"))
+        });
         let Ok(mut file) = opened else { return };
         match file.try_lock() {
             Ok(()) => {
@@ -904,7 +1181,10 @@ impl Driver {
             }
             Err(_) => {
                 self.second_view = true;
-                crate::dev_log(&format!("another clpsi of {} has this home's lock: this is a second, separate view", self.user));
+                crate::dev_log(&format!(
+                    "another clpsi of {} has this home's lock: this is a second, separate view",
+                    self.user
+                ));
             }
         }
     }
@@ -919,8 +1199,22 @@ impl Driver {
     /// A terminal attaches (a broker process): from now on `seat` is one
     /// of this driver's terminals, with what its person gave beforehand.
     /// `kept`: what it lent of the passphrases clpsi keeps.
-    pub fn attach(&mut self, seat: SeatId, unattended: Option<Unattended>, passphrase: Option<String>, kept: crate::keep::Kept, at_least: u32) {
-        let terminal = Terminal { unattended, passphrase, kept, at_least, key_replaced: self.key_was_replaced, ..Terminal::default() };
+    pub fn attach(
+        &mut self,
+        seat: SeatId,
+        unattended: Option<Unattended>,
+        passphrase: Option<String>,
+        kept: crate::keep::Kept,
+        at_least: u32,
+    ) {
+        let terminal = Terminal {
+            unattended,
+            passphrase,
+            kept,
+            at_least,
+            key_replaced: self.key_was_replaced,
+            ..Terminal::default()
+        };
         self.terminals.insert(seat, terminal);
     }
 
@@ -954,7 +1248,9 @@ impl Driver {
     /// brought to anybody's front, a locked key stays locked.
     fn whose(&self, root: u64) -> Option<SeatId> {
         match &self.views {
-            Some(views) => views.seat_of(root).filter(|seat| self.terminals.contains_key(seat)),
+            Some(views) => views
+                .seat_of(root)
+                .filter(|seat| self.terminals.contains_key(seat)),
             None => self.terminals.contains_key(&0).then_some(0),
         }
     }
@@ -969,7 +1265,8 @@ impl Driver {
     }
 
     fn at_least_of(&self, seat: Option<SeatId>) -> u32 {
-        seat.and_then(|seat| self.terminals.get(&seat)).map_or(0, |terminal| terminal.at_least)
+        seat.and_then(|seat| self.terminals.get(&seat))
+            .map_or(0, |terminal| terminal.at_least)
     }
 
     /// The network no longer takes this client's key: said to every
@@ -996,7 +1293,8 @@ impl Driver {
             // terminal, and no later one, has it.
             gone_with_the_terminal(&mut terminal.passphrase, &mut terminal.kept);
             for presentation in terminal.presentations {
-                self.broker.presentation_undecided(&presentation.app, &presentation.request);
+                self.broker
+                    .presentation_undecided(&presentation.app, &presentation.request);
             }
         }
         // Its views, where this process runs them, are over with it.
@@ -1022,20 +1320,37 @@ impl Driver {
             return None;
         }
         let said = match (&now.0, &seen.0) {
-            (None, _) => ("this home is now signed out (changed in another terminal)".to_string(), "signed out".to_string()),
-            (Some(user), was) if Some(user) != was.as_ref() => {
-                (format!("this home is now signed in as {user} (changed in another terminal)"), format!("as {user}"))
-            }
-            (Some(user), _) if now.2 != seen.2 => {
-                (format!("{user} signed in again on this home with another key (in another terminal)"), format!("as {user}"))
-            }
-            (Some(user), _) => (format!("{user} signed in again on this home (in another terminal)"), format!("as {user}")),
+            (None, _) => (
+                "this home is now signed out (changed in another terminal)".to_string(),
+                "signed out".to_string(),
+            ),
+            (Some(user), was) if Some(user) != was.as_ref() => (
+                format!("this home is now signed in as {user} (changed in another terminal)"),
+                format!("as {user}"),
+            ),
+            (Some(user), _) if now.2 != seen.2 => (
+                format!(
+                    "{user} signed in again on this home with another key (in another terminal)"
+                ),
+                format!("as {user}"),
+            ),
+            (Some(user), _) => (
+                format!("{user} signed in again on this home (in another terminal)"),
+                format!("as {user}"),
+            ),
         };
         self.session_seen = None;
         Some(said)
     }
 
-    pub fn new(apps: Apps, node: Node, home: Home, user: &str, chain: &str, key: Option<String>) -> Driver {
+    pub fn new(
+        apps: Apps,
+        node: Node,
+        home: Home,
+        user: &str,
+        chain: &str,
+        key: Option<String>,
+    ) -> Driver {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut broker = Broker::new(user, chain);
         let loader = apps.clone();
@@ -1046,7 +1361,9 @@ impl Driver {
         // `$CLPSI_FUEL_APP` names another (empty: nobody is asked). Its
         // client plugin is asked before every transaction is signed.
         if !user.is_empty() {
-            broker.set_fuel_app(&std::env::var("CLPSI_FUEL_APP").unwrap_or_else(|_| "vserver".to_string()));
+            broker.set_fuel_app(
+                &std::env::var("CLPSI_FUEL_APP").unwrap_or_else(|_| "vserver".to_string()),
+            );
         }
         // Which verify services an app's plugin may name in evidence is
         // read from the chain when a transaction first needs it.
@@ -1070,7 +1387,11 @@ impl Driver {
             next_sub: 0,
             failed_subs: HashMap::new(),
             module_check: Duration::from_millis(
-                std::env::var("CLPSI_MODULE_CHECK_MS").ok().and_then(|ms| ms.parse().ok()).unwrap_or(60_000u64).max(200),
+                std::env::var("CLPSI_MODULE_CHECK_MS")
+                    .ok()
+                    .and_then(|ms| ms.parse().ok())
+                    .unwrap_or(60_000u64)
+                    .max(200),
             ),
             last_module_check: Instant::now(),
             checking_modules: false,
@@ -1083,7 +1404,10 @@ impl Driver {
             told_of: 0,
             break_queries: std::env::var("CLPSI_BREAK_QUERY")
                 .ok()
-                .and_then(|text| text.split_once(':').and_then(|(app, n)| Some((app.to_string(), n.parse().ok()?))))
+                .and_then(|text| {
+                    text.split_once(':')
+                        .and_then(|(app, n)| Some((app.to_string(), n.parse().ok()?)))
+                })
                 .into_iter()
                 .collect(),
             // Nothing is subscribed to yet: the event socket says
@@ -1098,7 +1422,13 @@ impl Driver {
             ahead_ms: 0,
             // This process's own terminal (or, for `clpsi call`, what its
             // command line gave): a broker process has none until one attaches.
-            terminals: HashMap::from([(0, Terminal { passphrase: std::env::var("CLPSI_PASSPHRASE").ok(), ..Terminal::default() })]),
+            terminals: HashMap::from([(
+                0,
+                Terminal {
+                    passphrase: std::env::var("CLPSI_PASSPHRASE").ok(),
+                    ..Terminal::default()
+                },
+            )]),
             nobody: Terminal::default(),
             tapos_from_socket: None,
             views: None,
@@ -1125,9 +1455,16 @@ impl Driver {
     /// Starts `app`'s view for the terminal `seat` (again: a new
     /// instance in place of the one that ran). What the app's plugin
     /// tells its views is also the terminal's to hear ([`Driver::heard`]).
-    pub fn open_view(&mut self, seat: SeatId, app: &str, module: Box<dyn psibase_broker::ModuleIo>) {
+    pub fn open_view(
+        &mut self,
+        seat: SeatId,
+        app: &str,
+        module: Box<dyn psibase_broker::ModuleIo>,
+    ) {
         if !psibase_broker::valid_app(app) {
-            return crate::dev_log(&format!("{app:?} is not an account's name: no view is started under it"));
+            return crate::dev_log(&format!(
+                "{app:?} is not an account's name: no view is started under it"
+            ));
         }
         match self.views.as_mut() {
             Some(views) => {
@@ -1148,7 +1485,11 @@ impl Driver {
     pub fn tell_view(&mut self, seat: SeatId, app: &str, method: &str, body: Vec<u8>) {
         match self.views.as_mut() {
             Some(views) => views.notify(seat, app, method, body),
-            None => self.broker.notify(&psibase_client_plugin::envelope::view_address(app), method, body),
+            None => self.broker.notify(
+                &psibase_client_plugin::envelope::view_address(app),
+                method,
+                body,
+            ),
         }
     }
 
@@ -1157,14 +1498,24 @@ impl Driver {
     /// app in the background). Every terminal hears every event.
     pub fn heard(&mut self, seat: SeatId) -> Vec<psibase_broker::Outside> {
         match self.views {
-            Some(_) => self.terminals.get_mut(&seat).map(|terminal| std::mem::take(&mut terminal.heard)).unwrap_or_default(),
+            Some(_) => self
+                .terminals
+                .get_mut(&seat)
+                .map(|terminal| std::mem::take(&mut terminal.heard))
+                .unwrap_or_default(),
             None => self.broker.take_outside(),
         }
     }
 
     /// Answers a request about the screen that a view run outside the
     /// broker made earlier ([`crate::across`]).
-    pub(crate) fn answer_view(&mut self, seat: SeatId, app: &str, local: u64, result: std::result::Result<Vec<u8>, String>) {
+    pub(crate) fn answer_view(
+        &mut self,
+        seat: SeatId,
+        app: &str,
+        local: u64,
+        result: std::result::Result<Vec<u8>, String>,
+    ) {
         if let Some(views) = self.views.as_mut() {
             views.answer(seat, app, local, result);
         }
@@ -1175,10 +1526,15 @@ impl Driver {
     /// requests into the broker, their calls about the screen answered
     /// here. Whether anything moved.
     fn carry_views(&mut self) -> bool {
-        let Some(mut views) = self.views.take() else { return false };
+        let Some(mut views) = self.views.take() else {
+            return false;
+        };
         let (rest, delivered) = views.take(self.broker.take_outside());
         // (Nobody's replies are dropped; events are every terminal's to hear.)
-        for message in rest.into_iter().filter(|message| message.in_reply_to.is_none()) {
+        for message in rest
+            .into_iter()
+            .filter(|message| message.in_reply_to.is_none())
+        {
             for terminal in self.terminals.values_mut() {
                 terminal.heard.push(message.clone());
             }
@@ -1203,7 +1559,11 @@ impl Driver {
         }
         self.views = Some(views);
         for (call, local) in carries {
-            let reply = crate::across::Reply::Outside { seat: call.seat, app: call.app.clone(), local };
+            let reply = crate::across::Reply::Outside {
+                seat: call.seat,
+                app: call.app.clone(),
+                local,
+            };
             crate::across::asked(self, call.seat, &call.app, reply, &call.body);
         }
         delivered || routed
@@ -1215,7 +1575,8 @@ impl Driver {
     /// unlocked. The failure is the node's word, put plainly: there is no
     /// such account, or the key is not that account's.
     pub async fn try_sign_in(&mut self, account: &str, key: &str) -> Result<()> {
-        let user = AccountNumber::from_exact(account).map_err(|_| anyhow!("`{account}` is not an account name"))?;
+        let user = AccountNumber::from_exact(account)
+            .map_err(|_| anyhow!("`{account}` is not an account name"))?;
         let mut node = self.node.clone();
         node.token = None;
         // The signature is released by the broker of the user who signs in.
@@ -1224,11 +1585,18 @@ impl Driver {
         let attempt = node
             .login(user, |transaction| {
                 let (packed, digest) = vault.prepare(key, transaction)?;
-                let call = broker.sign_in(digest.to_vec()).map_err(|why| anyhow!("{why}"))?;
-                Ok(VaultClient::assemble(packed, vault.sign_digest(key, &call.digest)?))
+                let call = broker
+                    .sign_in(digest.to_vec())
+                    .map_err(|why| anyhow!("{why}"))?;
+                Ok(VaultClient::assemble(
+                    packed,
+                    vault.sign_digest(key, &call.digest)?,
+                ))
             })
             .await;
-        attempt.map(|_| ()).map_err(|error| crate::signin::plainly(account, &format!("{error:#}")))
+        attempt
+            .map(|_| ())
+            .map_err(|error| crate::signin::plainly(account, &format!("{error:#}")))
     }
 
     /// Asks the node, once, whether it still takes this client's key for
@@ -1238,25 +1606,47 @@ impl Driver {
     /// where the key is unlocked already: nobody is asked a passphrase
     /// for a check. The answer comes as a message.
     pub fn check_key(&mut self) {
-        let (Some(key), false) = (self.key.clone(), self.user.is_empty()) else { return };
+        let (Some(key), false) = (self.key.clone(), self.user.is_empty()) else {
+            return;
+        };
         if !self.vault.is_unlocked(&key) {
             return;
         }
-        let Ok(user) = AccountNumber::from_exact(&self.user) else { return };
-        let (mut node, vault, tx, account, chain) = (self.node.clone(), self.vault.clone(), self.tx.clone(), self.user.clone(), self.chain.clone());
+        let Ok(user) = AccountNumber::from_exact(&self.user) else {
+            return;
+        };
+        let (mut node, vault, tx, account, chain) = (
+            self.node.clone(),
+            self.vault.clone(),
+            self.tx.clone(),
+            self.user.clone(),
+            self.chain.clone(),
+        );
         node.token = None;
         // (On a thread of its own: a broker is not sent between threads.)
         std::thread::spawn(move || {
-            let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
             let mut broker = Broker::new(&account, &chain);
             let attempt = runtime.block_on(node.login(user, |transaction| {
                 let (packed, digest) = vault.prepare(&key, transaction)?;
-                let call = broker.sign_in(digest.to_vec()).map_err(|why| anyhow!("{why}"))?;
-                Ok(VaultClient::assemble(packed, vault.sign_digest(&key, &call.digest)?))
+                let call = broker
+                    .sign_in(digest.to_vec())
+                    .map_err(|why| anyhow!("{why}"))?;
+                Ok(VaultClient::assemble(
+                    packed,
+                    vault.sign_digest(&key, &call.digest)?,
+                ))
             }));
             // Only a refusal of the sign-in itself says the key is not the
             // account's; a node that cannot be reached says nothing.
-            let refused = attempt.as_ref().err().map_or(false, |error| format!("{error:#}").contains(crate::node::KEY_REFUSED));
+            let refused = attempt.as_ref().err().map_or(false, |error| {
+                format!("{error:#}").contains(crate::node::KEY_REFUSED)
+            });
             let _ = tx.send(Msg::KeyChecked(!refused));
         });
     }
@@ -1276,7 +1666,6 @@ impl Driver {
     pub fn accounts(&self) -> Vec<String> {
         self.vault.names().unwrap_or_default()
     }
-
 
     // -----------------------------------------------------------------
     // The loop
@@ -1316,7 +1705,11 @@ impl Driver {
         }
         let limit = match self.checking_modules {
             true => limit,
-            false => limit.min(self.module_check.saturating_sub(self.last_module_check.elapsed()) + Duration::from_millis(1)),
+            false => limit.min(
+                self.module_check
+                    .saturating_sub(self.last_module_check.elapsed())
+                    + Duration::from_millis(1),
+            ),
         };
         let now = self.now();
         // (With a question open the next deadline is not known here: a
@@ -1390,7 +1783,14 @@ impl Driver {
             }
             Msg::Verifiers { app, list } => match list {
                 Ok(list) => {
-                    crate::dev_log(&format!("{app}: evidence may name the verify services {}", if list.is_empty() { "(none)".to_string() } else { list.join(", ") }));
+                    crate::dev_log(&format!(
+                        "{app}: evidence may name the verify services {}",
+                        if list.is_empty() {
+                            "(none)".to_string()
+                        } else {
+                            list.join(", ")
+                        }
+                    ));
                     self.broker.set_allowed_verifiers(&app, list);
                 }
                 Err(error) => {
@@ -1414,12 +1814,15 @@ impl Driver {
             Msg::Described { id, app, lines } => {
                 if let Some(seat) = self.waiting.get(&id).map(|waiting| waiting.0) {
                     // (Its terminal left meanwhile: declined, in `ask`.)
-                    self.ask(seat, Question {
-                        app,
-                        title: "Sign this transaction?".to_string(),
-                        lines,
-                        kind: QuestionKind::Sign { call: id },
-                    });
+                    self.ask(
+                        seat,
+                        Question {
+                            app,
+                            title: "Sign this transaction?".to_string(),
+                            lines,
+                            kind: QuestionKind::Sign { call: id },
+                        },
+                    );
                 }
             }
             Msg::Socket(event) => self.socket_event(event),
@@ -1434,7 +1837,10 @@ impl Driver {
             Msg::Subscribe(command) => {
                 // Still wanted (its asker may have ended meanwhile)?
                 let wanted = match &command {
-                    events::Command::Subscribe { sub, .. } => self.subs.get(sub).map_or(false, |s| self.broker.is_open(s.call)),
+                    events::Command::Subscribe { sub, .. } => self
+                        .subs
+                        .get(sub)
+                        .map_or(false, |s| self.broker.is_open(s.call)),
                     _ => true,
                 };
                 if wanted {
@@ -1465,8 +1871,15 @@ impl Driver {
                 self.told_of = self.told_of.max(head.block);
                 self.head = Some(head);
                 // A subscription that has lived a while is a good one.
-                let proven: Vec<String> =
-                    self.subs.values().filter(|s| s.answered_at.map_or(false, |at| at.elapsed() >= PROVEN_AFTER)).map(|s| s.app.clone()).collect();
+                let proven: Vec<String> = self
+                    .subs
+                    .values()
+                    .filter(|s| {
+                        s.answered_at
+                            .map_or(false, |at| at.elapsed() >= PROVEN_AFTER)
+                    })
+                    .map(|s| s.app.clone())
+                    .collect();
                 for app in proven {
                     self.failed_subs.remove(&app);
                 }
@@ -1478,17 +1891,28 @@ impl Driver {
                     .filter(|sub| sub.answered.map_or(false, |at| head.block > at))
                     .filter_map(|sub| sub.tells_of(head.block, 0).then_some(sub.call))
                     .collect();
-                let update = psio::to_pssz(&host::Update { block: head.block, answer: None, events: vec![] });
+                let update = psio::to_pssz(&host::Update {
+                    block: head.block,
+                    answer: None,
+                    events: vec![],
+                });
                 for call in calls {
                     self.broker.host_reply(call, NEXT, update.clone());
                 }
             }
-            events::Event::Answer { sub, block, status, body } => {
+            events::Event::Answer {
+                sub,
+                block,
+                status,
+                body,
+            } => {
                 if status == 200 {
                     self.told_of = self.told_of.max(block);
                 }
                 let applied = self.floor(None);
-                let Some(entry) = self.subs.get_mut(&sub) else { return };
+                let Some(entry) = self.subs.get_mut(&sub) else {
+                    return;
+                };
                 let floor = applied.max(entry.at_least);
                 let call = entry.call;
                 if status != 200 {
@@ -1499,7 +1923,13 @@ impl Driver {
                     }
                     let text = crate::node::query_refused_words(status, &body);
                     self.sub_failed(&app);
-                    self.broker.host_fail(call, &failure(kind::REFUSED, format!("the node refused the query ({status}): {text}")));
+                    self.broker.host_fail(
+                        call,
+                        &failure(
+                            kind::REFUSED,
+                            format!("the node refused the query ({status}): {text}"),
+                        ),
+                    );
                     return;
                 }
                 // Of too early a block (`--at-least-block`): asked again.
@@ -1519,7 +1949,11 @@ impl Driver {
                 }
                 // The answer to a query this host compiled, as the GraphQL
                 // answer the plugin asked for.
-                let body = match entry.compiled.as_ref().map(|compiled| compiled.answer(&body)) {
+                let body = match entry
+                    .compiled
+                    .as_ref()
+                    .map(|compiled| compiled.answer(&body))
+                {
                     None => body,
                     Some(Ok(crate::pql::Answer::Json(json))) => json,
                     Some(unread) => {
@@ -1555,15 +1989,23 @@ impl Driver {
             events::Event::Events { sub, block, bodies } => {
                 self.told_of = self.told_of.max(block);
                 if let Some(entry) = self.subs.get_mut(&sub).filter(|s| s.answered.is_some()) {
-                    if entry.answered_at.map_or(false, |at| at.elapsed() >= PROVEN_AFTER) {
+                    if entry
+                        .answered_at
+                        .map_or(false, |at| at.elapsed() >= PROVEN_AFTER)
+                    {
                         self.failed_subs.remove(&entry.app);
                     }
                     // (A notice with nothing in it, of a block already told of, is not said again.)
                     if !entry.tells_of(block, bodies.len()) {
                         return;
                     }
-                    let update = host::Update { block, answer: None, events: bodies };
-                    self.broker.host_reply(entry.call, NEXT, psio::to_pssz(&update));
+                    let update = host::Update {
+                        block,
+                        answer: None,
+                        events: bodies,
+                    };
+                    self.broker
+                        .host_reply(entry.call, NEXT, psio::to_pssz(&update));
                 }
             }
             events::Event::Ended { sub, reason } => {
@@ -1591,7 +2033,13 @@ impl Driver {
     /// member of the broker; one run outside it never asks the broker.)
     fn screen_call(&mut self, call: HostCall) {
         if call.method == "carry" && !call.notification {
-            return crate::across::asked(self, 0, &call.app, crate::across::Reply::Member(call.id), &call.body);
+            return crate::across::asked(
+                self,
+                0,
+                &call.app,
+                crate::across::Reply::Member(call.id),
+                &call.body,
+            );
         }
         let result = self.screen(0, &call.app, &call.from, &call.method, &call.body);
         if !call.notification {
@@ -1607,7 +2055,14 @@ impl Driver {
     /// Wherever the view runs. It is THAT terminal's screen, list of apps
     /// and way out: no view draws on, opens an app on, or ends another
     /// terminal's session.
-    fn screen(&mut self, seat: SeatId, app: &str, from: &str, method: &str, body: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    fn screen(
+        &mut self,
+        seat: SeatId,
+        app: &str,
+        from: &str,
+        method: &str,
+        body: &[u8],
+    ) -> std::result::Result<Vec<u8>, String> {
         use term::screen::api::args as screen;
         if !self.terminals.contains_key(&seat) {
             return Err("the terminal this view was on has gone".to_string());
@@ -1631,8 +2086,12 @@ impl Driver {
             // The bytes of a file the user named, for a view (which has
             // no file system): a plain file of bounded size, nothing else.
             "file" => {
-                let read = psio::from_pssz::<screen::file>(body).map_err(|e| anyhow!("{e}")).and_then(|a| read_user_file(&a.path));
-                return read.map(|bytes| psio::to_pssz(&bytes)).map_err(|error| format!("{error:#}"));
+                let read = psio::from_pssz::<screen::file>(body)
+                    .map_err(|e| anyhow!("{e}"))
+                    .and_then(|a| read_user_file(&a.path));
+                return read
+                    .map(|bytes| psio::to_pssz(&bytes))
+                    .map_err(|error| format!("{error:#}"));
             }
             "identity" => {
                 let identity = term::Identity {
@@ -1643,8 +2102,14 @@ impl Driver {
                 return Ok(psio::to_pssz(&identity));
             }
             "apps" => {
-                let entries: Vec<term::AppEntry> =
-                    terminal.listed.iter().map(|name| term::AppEntry { name: name.clone(), open: terminal.open_apps.contains(name) }).collect();
+                let entries: Vec<term::AppEntry> = terminal
+                    .listed
+                    .iter()
+                    .map(|name| term::AppEntry {
+                        name: name.clone(),
+                        open: terminal.open_apps.contains(name),
+                    })
+                    .collect();
                 return Ok(psio::to_pssz(&entries));
             }
             "open" => {
@@ -1654,13 +2119,17 @@ impl Driver {
                 return Ok(vec![]);
             }
             "sign_in" => {
-                let then = psio::from_pssz::<screen::sign_in>(body).map(|a| a.then).unwrap_or_default();
+                let then = psio::from_pssz::<screen::sign_in>(body)
+                    .map(|a| a.then)
+                    .unwrap_or_default();
                 terminal.sign_in_request = Some(then);
                 return Ok(vec![]);
             }
             "switch_to" | "sign_out" => {
                 let to = match method {
-                    "switch_to" => psio::from_pssz::<screen::switch_to>(body).ok().map(|a| a.account),
+                    "switch_to" => psio::from_pssz::<screen::switch_to>(body)
+                        .ok()
+                        .map(|a| a.account),
                     _ => None,
                 };
                 if method == "switch_to" && to.as_ref().map_or(true, |a| !accounts.contains(a)) {
@@ -1684,18 +2153,44 @@ impl Driver {
         match call.method.as_str() {
             "query" => {
                 let a: args::query = psio::from_pssz(&call.body).map_err(bad)?;
-                let (node, tx, service, at_least) = (self.node.clone(), self.tx.clone(), call.app.clone(), self.floor(self.whose(call.root)));
+                let (node, tx, service, at_least) = (
+                    self.node.clone(),
+                    self.tx.clone(),
+                    call.app.clone(),
+                    self.floor(self.whose(call.root)),
+                );
                 tokio::spawn(async move {
-                    let result = read_at_least(&node, &service, &a.request, at_least, "the session's own last transaction, or --at-least-block").await.map(|answer| psio::to_pssz(&answer.body));
+                    let result = read_at_least(
+                        &node,
+                        &service,
+                        &a.request,
+                        at_least,
+                        "the session's own last transaction, or --at-least-block",
+                    )
+                    .await
+                    .map(|answer| psio::to_pssz(&answer.body));
                     let _ = tx.send(Msg::Done { id, result });
                 });
             }
             // The same with the block the answer was read at.
             "read" => {
                 let a: args::read = psio::from_pssz(&call.body).map_err(bad)?;
-                let (node, tx, service, at_least) = (self.node.clone(), self.tx.clone(), call.app.clone(), self.floor(self.whose(call.root)));
+                let (node, tx, service, at_least) = (
+                    self.node.clone(),
+                    self.tx.clone(),
+                    call.app.clone(),
+                    self.floor(self.whose(call.root)),
+                );
                 tokio::spawn(async move {
-                    let result = read_at_least(&node, &service, &a.request, at_least, "the session's own last transaction, or --at-least-block").await.map(|answer| psio::to_pssz(&answer));
+                    let result = read_at_least(
+                        &node,
+                        &service,
+                        &a.request,
+                        at_least,
+                        "the session's own last transaction, or --at-least-block",
+                    )
+                    .await
+                    .map(|answer| psio::to_pssz(&answer));
                     let _ = tx.send(Msg::Done { id, result });
                 });
             }
@@ -1704,25 +2199,41 @@ impl Driver {
             "read_at" => {
                 let a: args::read_at = psio::from_pssz(&call.body).map_err(bad)?;
                 let floor = self.floor(self.whose(call.root));
-                let (node, tx, service, at_least) = (self.node.clone(), self.tx.clone(), call.app.clone(), a.at_least.max(floor));
+                let (node, tx, service, at_least) = (
+                    self.node.clone(),
+                    self.tx.clone(),
+                    call.app.clone(),
+                    a.at_least.max(floor),
+                );
                 // Which asked for the block: the plugin (an event or a
                 // write of that block), or this session's own floor.
-                let why = if a.at_least >= floor { "the plugin asked: an event or a write of that block" } else { "the session's own last transaction" };
+                let why = if a.at_least >= floor {
+                    "the plugin asked: an event or a write of that block"
+                } else {
+                    "the session's own last transaction"
+                };
                 tokio::spawn(async move {
-                    let result = read_at_least(&node, &service, &a.request, at_least, why).await.map(|answer| psio::to_pssz(&answer));
+                    let result = read_at_least(&node, &service, &a.request, at_least, why)
+                        .await
+                        .map(|answer| psio::to_pssz(&answer));
                     let _ = tx.send(Msg::Done { id, result });
                 });
             }
             "subscribe" => {
                 let a: args::subscribe = psio::from_pssz(&call.body).map_err(bad)?;
-                if a.request.content_type == host::GRAPHQL && self.node.doors.known(&call.app).is_none() {
+                if a.request.content_type == host::GRAPHQL
+                    && self.node.doors.known(&call.app).is_none()
+                {
                     // How the service takes a query is not known yet: it
                     // is asked (once a session), and the call made then.
                     let (node, tx, call) = (self.node.clone(), self.tx.clone(), call.clone());
                     tokio::spawn(async move {
                         let _ = match node.door(&call.app).await {
                             Ok(_) => tx.send(Msg::DoorKnown(call)),
-                            Err(error) => tx.send(Msg::Done { id, result: Err(error) }),
+                            Err(error) => tx.send(Msg::Done {
+                                id,
+                                result: Err(error),
+                            }),
                         };
                     });
                     return Ok(());
@@ -1734,8 +2245,25 @@ impl Driver {
                     // everybody: nothing is asked of the node for it.
                     self.events_socket();
                     let block = self.head.map_or(0, |head| head.block);
-                    self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: Some(block), answered_at: Some(Instant::now()), command: None, asked_again: 0, at_least: 0, told: block, compiled: None });
-                    let update = host::Update { block, answer: Some(Vec::new()), events: vec![] };
+                    self.subs.insert(
+                        sub,
+                        Sub {
+                            call: id,
+                            app: call.app.clone(),
+                            answered: Some(block),
+                            answered_at: Some(Instant::now()),
+                            command: None,
+                            asked_again: 0,
+                            at_least: 0,
+                            told: block,
+                            compiled: None,
+                        },
+                    );
+                    let update = host::Update {
+                        block,
+                        answer: Some(Vec::new()),
+                        events: vec![],
+                    };
                     self.broker.host_reply(id, NEXT, psio::to_pssz(&update));
                     return Ok(());
                 }
@@ -1752,19 +2280,34 @@ impl Driver {
                     let tx = self.tx.clone();
                     tokio::spawn(async move {
                         tokio::time::sleep(wait).await;
-                        let why = failure(kind::NOT_SIGNED_IN, "sign in to follow this live: the network tells a guest of blocks only");
-                        let _ = tx.send(Msg::Done { id, result: Err(anyhow!("{why}")) });
+                        let why = failure(
+                            kind::NOT_SIGNED_IN,
+                            "sign in to follow this live: the network tells a guest of blocks only",
+                        );
+                        let _ = tx.send(Msg::Done {
+                            id,
+                            result: Err(anyhow!("{why}")),
+                        });
                     });
                     return Ok(());
                 }
                 // GraphQL text for a service that takes pql is compiled
                 // here, as for a read; the answer is read with it when it comes.
                 let (request, compiled) = match self.node.doors.known(&call.app) {
-                    Some(crate::pql::Door::Pql(schema)) if a.request.content_type == host::GRAPHQL => {
-                        let text = std::str::from_utf8(&a.request.body).map_err(|_| anyhow!("the query is not text"))?;
+                    Some(crate::pql::Door::Pql(schema))
+                        if a.request.content_type == host::GRAPHQL =>
+                    {
+                        let text = std::str::from_utf8(&a.request.body)
+                            .map_err(|_| anyhow!("the query is not text"))?;
                         match crate::pql::compile(&schema, text) {
-                            Ok(crate::pql::Text::Compiled(compiled)) => (host::Query::pql(compiled.body.clone()), Some(compiled)),
-                            Ok(crate::pql::Text::Answered(_)) => return Err(anyhow!("a question about the schema is read, not subscribed to")),
+                            Ok(crate::pql::Text::Compiled(compiled)) => {
+                                (host::Query::pql(compiled.body.clone()), Some(compiled))
+                            }
+                            Ok(crate::pql::Text::Answered(_)) => {
+                                return Err(anyhow!(
+                                    "a question about the schema is read, not subscribed to"
+                                ))
+                            }
                             Err(_) => {
                                 // Not in the schema held: as text to
                                 // `/graphql`, where the service's own door
@@ -1782,8 +2325,26 @@ impl Driver {
                     }
                     _ => (a.request, None),
                 };
-                self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: None, answered_at: None, command: None, asked_again: 0, at_least: self.at_least_of(self.whose(call.root)), told: 0, compiled });
-                let command = subscription(sub, &call.app, request, self.break_queries.get_mut(&call.app))?;
+                self.subs.insert(
+                    sub,
+                    Sub {
+                        call: id,
+                        app: call.app.clone(),
+                        answered: None,
+                        answered_at: None,
+                        command: None,
+                        asked_again: 0,
+                        at_least: self.at_least_of(self.whose(call.root)),
+                        told: 0,
+                        compiled,
+                    },
+                );
+                let command = subscription(
+                    sub,
+                    &call.app,
+                    request,
+                    self.break_queries.get_mut(&call.app),
+                )?;
                 if let Some(entry) = self.subs.get_mut(&sub) {
                     entry.command = Some(command.clone());
                 }
@@ -1794,9 +2355,15 @@ impl Driver {
                     None => Duration::ZERO,
                 };
                 if wait.is_zero() {
-                    self.events_socket().send(command).map_err(|_| anyhow!("the event socket is gone"))?;
+                    self.events_socket()
+                        .send(command)
+                        .map_err(|_| anyhow!("the event socket is gone"))?;
                 } else {
-                    crate::dev_log(&format!("{}: its subscription is asked for again in {} ms", call.app, wait.as_millis()));
+                    crate::dev_log(&format!(
+                        "{}: its subscription is asked for again in {} ms",
+                        call.app,
+                        wait.as_millis()
+                    ));
                     let tx = self.tx.clone();
                     tokio::spawn(async move {
                         tokio::time::sleep(wait).await;
@@ -1806,12 +2373,19 @@ impl Driver {
             }
             // From the broker: a subscription its plugin let go of.
             psibase_broker::broker::CANCELLED => {
-                let found = self.subs.iter().find(|(_, s)| s.call == id).map(|(sub, _)| *sub);
+                let found = self
+                    .subs
+                    .iter()
+                    .find(|(_, s)| s.call == id)
+                    .map(|(sub, _)| *sub);
                 if let Some(sub) = found {
                     let entry = self.subs.remove(&sub).unwrap();
                     // Let go of before it lived: it was of no use to the
                     // plugin (an answer it could not read).
-                    if entry.answered_at.map_or(true, |at| at.elapsed() < PROVEN_AFTER) {
+                    if entry
+                        .answered_at
+                        .map_or(true, |at| at.elapsed() < PROVEN_AFTER)
+                    {
                         self.sub_failed(&entry.app);
                     }
                     if let Some(socket) = &self.socket {
@@ -1827,7 +2401,11 @@ impl Driver {
                 // On the terminal whose view's request needs the decision,
                 // and on no other: the person at another terminal did not
                 // ask for anything.
-                let seat = self.whose(call.root).filter(|seat| self.terminals.get(seat).map_or(false, |terminal| terminal.can_present));
+                let seat = self.whose(call.root).filter(|seat| {
+                    self.terminals
+                        .get(seat)
+                        .map_or(false, |terminal| terminal.can_present)
+                });
                 let Some(seat) = seat else {
                     // Nobody is there to be shown it. The request is on
                     // the plugin's record; the user decides it in that app
@@ -1835,10 +2413,15 @@ impl Driver {
                     // was parked for it already is answered with the
                     // plugin's refusal as it was; nothing is delivered to
                     // the plugin a second time.)
-                    self.broker.presentation_undecided(&presentation.app, &presentation.request);
+                    self.broker
+                        .presentation_undecided(&presentation.app, &presentation.request);
                     return Err(anyhow!(
                         "{}",
-                        psibase_client_plugin::Error::needs_user(&presentation.app, &presentation.request, "no view can be shown now")
+                        psibase_client_plugin::Error::needs_user(
+                            &presentation.app,
+                            &presentation.request,
+                            "no view can be shown now"
+                        )
                     ));
                 };
                 self.terminal(seat).presentations.push_back(presentation);
@@ -1862,7 +2445,12 @@ impl Driver {
             // the service of the plugin that added each.
             psibase_broker::broker::SUBMIT => {
                 let a: Submit = psio::from_pssz(&call.body).map_err(bad)?;
-                self.submit(call, a.actions, a.evidence.unwrap_or_default(), a.evidence_by.unwrap_or_default())?;
+                self.submit(
+                    call,
+                    a.actions,
+                    a.evidence.unwrap_or_default(),
+                    a.evidence_by.unwrap_or_default(),
+                )?;
             }
             // From the broker: which verify services may this app's plugin
             // name in evidence? The chain says (see `verifiers_of`);
@@ -1884,16 +2472,32 @@ impl Driver {
                     // `--yes` is the user's word given beforehand: the
                     // first choice of a question is the one that agrees.
                     Some(unattended) if unattended.approve => {
-                        crate::dev_log(&format!("{} asks: {} (answered by --yes: {})", call.app, a.question.title, a.question.choices[0]));
+                        crate::dev_log(&format!(
+                            "{} asks: {} (answered by --yes: {})",
+                            call.app, a.question.title, a.question.choices[0]
+                        ));
                         self.broker.host_reply(id, OK, psio::to_pssz(&0u32));
                         return Ok(());
                     }
                     // Nobody's (no terminal's view asked for what led to
                     // this, or that terminal left): the host's own
                     // refusal, not the user's "no".
-                    Some(_) if seat.is_none() => return Err(anyhow!("{}", no_terminal(format!("nobody is here to be asked: {}", a.question.title)))),
+                    Some(_) if seat.is_none() => {
+                        return Err(anyhow!(
+                            "{}",
+                            no_terminal(format!(
+                                "nobody is here to be asked: {}",
+                                a.question.title
+                            ))
+                        ))
+                    }
                     // A script's (`clpsi call` without `--yes`).
-                    Some(_) => return Err(anyhow!("declined: nobody is here to be asked: {}", a.question.title)),
+                    Some(_) => {
+                        return Err(anyhow!(
+                            "declined: nobody is here to be asked: {}",
+                            a.question.title
+                        ))
+                    }
                     None => {}
                 }
                 let mut lines: Vec<String> = a.question.text.lines().map(str::to_string).collect();
@@ -1901,19 +2505,28 @@ impl Driver {
                     // Whose view started what led to the question.
                     lines.push(format!("(asked while you are in the app {})", call.origin));
                 }
-                self.ask(seat, Question {
-                    app: call.app.clone(),
-                    title: a.question.title,
-                    lines,
-                    kind: QuestionKind::Ask { call: id, choices: a.question.choices },
-                });
+                self.ask(
+                    seat,
+                    Question {
+                        app: call.app.clone(),
+                        title: a.question.title,
+                        lines,
+                        kind: QuestionKind::Ask {
+                            call: id,
+                            choices: a.question.choices,
+                        },
+                    },
+                );
             }
             "sleep" => {
                 let a: args::sleep = psio::from_pssz(&call.body).map_err(bad)?;
                 let tx = self.tx.clone();
                 tokio::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(a.ms.min(60_000) as u64)).await;
-                    let _ = tx.send(Msg::Done { id, result: Ok(vec![]) });
+                    let _ = tx.send(Msg::Done {
+                        id,
+                        result: Ok(vec![]),
+                    });
                 });
             }
             "table_get" => {
@@ -1923,7 +2536,11 @@ impl Driver {
             }
             "table_range" => {
                 let a: args::table_range = psio::from_pssz(&call.body).map_err(bad)?;
-                let page = self.tables_of(&call.app).store.range(&a.table, &a.page).map_err(|e| anyhow!("{e}"))?;
+                let page = self
+                    .tables_of(&call.app)
+                    .store
+                    .range(&a.table, &a.page)
+                    .map_err(|e| anyhow!("{e}"))?;
                 self.broker.host_reply(id, OK, psio::to_pssz(&page));
             }
             "table_apply" => {
@@ -1964,13 +2581,18 @@ impl Driver {
                     return Err(anyhow!("{}", failure(kind::HOST, fault)));
                 }
                 let (app, via) = (call.origin.clone(), call.app.clone());
-                if crate::outside::List::of(&self.home, &self.chain, &self.user).has(&app, &via, &a.host) {
+                if crate::outside::List::of(&self.home, &self.chain, &self.user)
+                    .has(&app, &via, &a.host)
+                {
                     self.outside_request(id, a.host, a.request);
                     return Ok(());
                 }
                 let seat = self.whose(call.root);
                 if self.unattended_of(seat).is_some() {
-                    return Err(anyhow!("{}", crate::outside::not_allowed(&app, &via, &a.host)));
+                    return Err(anyhow!(
+                        "{}",
+                        crate::outside::not_allowed(&app, &via, &a.host)
+                    ));
                 }
                 self.ask(seat, Question {
                     app: app.clone(),
@@ -1987,45 +2609,106 @@ impl Driver {
             // here, and only for a request the app's OWN view started.
             "pick_files" | "save_file" => {
                 if call.origin != call.app {
-                    return Err(anyhow!("a chooser of files is shown only for a request the app's own view started"));
+                    return Err(anyhow!(
+                        "a chooser of files is shown only for a request the app's own view started"
+                    ));
                 }
                 let seat = self.whose(call.root);
                 let pick = call.method == "pick_files";
                 let (kind, title) = if pick {
                     let a: args::pick_files = psio::from_pssz(&call.body).map_err(bad)?;
                     if !a.options.files && !a.options.folders {
-                        return Err(anyhow!("pick_files: neither files nor folders can be chosen"));
+                        return Err(anyhow!(
+                            "pick_files: neither files nor folders can be chosen"
+                        ));
                     }
                     // Named on the command line: chosen already.
-                    if let Some(given) = seat.and_then(|seat| self.terminals.get_mut(&seat)).and_then(|terminal| terminal.given_files.take()) {
+                    if let Some(given) = seat
+                        .and_then(|seat| self.terminals.get_mut(&seat))
+                        .and_then(|terminal| terminal.given_files.take())
+                    {
                         if given.len() > 1 && !a.options.multiple {
-                            return Err(anyhow!("one is asked for, and {} were named", given.len()));
+                            return Err(anyhow!(
+                                "one is asked for, and {} were named",
+                                given.len()
+                            ));
                         }
-                        let picked = self.grants.grant(&call.app, &given, a.options.files, a.options.folders, false)?;
+                        let picked = self.grants.grant(
+                            &call.app,
+                            &given,
+                            a.options.files,
+                            a.options.folders,
+                            false,
+                        )?;
                         self.broker.host_reply(id, OK, psio::to_pssz(&picked));
                         return Ok(());
                     }
                     let title = a.options.title.clone();
-                    (QuestionKind::Pick { call: id, options: a.options }, title)
+                    (
+                        QuestionKind::Pick {
+                            call: id,
+                            options: a.options,
+                        },
+                        title,
+                    )
                 } else {
                     let a: args::save_file = psio::from_pssz(&call.body).map_err(bad)?;
-                    if let Some(given) = seat.and_then(|seat| self.terminals.get_mut(&seat)).and_then(|terminal| terminal.given_save.take()) {
+                    if let Some(given) = seat
+                        .and_then(|seat| self.terminals.get_mut(&seat))
+                        .and_then(|terminal| terminal.given_save.take())
+                    {
                         // (`-o <folder>`: in it, under the name proposed.)
-                        let given = if given.is_dir() { given.join(std::path::Path::new(&a.suggested_name).file_name().unwrap_or_default()) } else { given };
+                        let given = if given.is_dir() {
+                            given.join(
+                                std::path::Path::new(&a.suggested_name)
+                                    .file_name()
+                                    .unwrap_or_default(),
+                            )
+                        } else {
+                            given
+                        };
                         let kept = self.grants.grant_save(&call.app, &given)?;
                         self.broker.host_reply(id, OK, psio::to_pssz(&Some(kept)));
                         return Ok(());
                     }
-                    (QuestionKind::Save { call: id, name: a.suggested_name }, "where to keep a file".to_string())
+                    (
+                        QuestionKind::Save {
+                            call: id,
+                            name: a.suggested_name,
+                        },
+                        "where to keep a file".to_string(),
+                    )
                 };
                 // Nobody is at a screen (a script, or nobody's request):
                 // the host's own refusal; nothing was chosen by anybody.
-                if !seat.and_then(|seat| self.terminals.get(&seat)).is_some_and(|terminal| terminal.can_present) {
-                    let what = if pick { "choose a file: name it on the command line" } else { "say where to keep the file: name the place with -o" };
-                    return Err(anyhow!("{}", no_terminal(format!("nobody is here to {what}"))));
+                if !seat
+                    .and_then(|seat| self.terminals.get(&seat))
+                    .is_some_and(|terminal| terminal.can_present)
+                {
+                    let what = if pick {
+                        "choose a file: name it on the command line"
+                    } else {
+                        "say where to keep the file: name the place with -o"
+                    };
+                    return Err(anyhow!(
+                        "{}",
+                        no_terminal(format!("nobody is here to {what}"))
+                    ));
                 }
-                let title = if title.is_empty() { "your files".to_string() } else { title };
-                self.ask(seat, Question { app: call.app.clone(), title, lines: Vec::new(), kind });
+                let title = if title.is_empty() {
+                    "your files".to_string()
+                } else {
+                    title
+                };
+                self.ask(
+                    seat,
+                    Question {
+                        app: call.app.clone(),
+                        title,
+                        lines: Vec::new(),
+                        kind,
+                    },
+                );
             }
             "file_info" => {
                 let a: args::file_info = psio::from_pssz(&call.body).map_err(bad)?;
@@ -2050,7 +2733,12 @@ impl Driver {
             // In the runtime's own form for a name nobody answers to, so
             // that a plugin built for a newer host can tell
             // (`Error::is_unknown_method`) and fall back.
-            other => return Err(anyhow!("{}", psibase_client_plugin::Error::unknown_method(other))),
+            other => {
+                return Err(anyhow!(
+                    "{}",
+                    psibase_client_plugin::Error::unknown_method(other)
+                ))
+            }
         }
         Ok(())
     }
@@ -2066,7 +2754,9 @@ impl Driver {
     /// by the terminal.
     fn module_changed(&mut self, app: &str, file: &str) {
         if file != crate::apps::PLUGIN_FILE {
-            crate::dev_log(&format!("{app}: its view changed on the network: it is started again"));
+            crate::dev_log(&format!(
+                "{app}: its view changed on the network: it is started again"
+            ));
             for terminal in self.terminals.values_mut() {
                 terminal.restarted.push_back((app.to_string(), false));
             }
@@ -2080,9 +2770,16 @@ impl Driver {
         let started = self.apps.plugin(app).and_then(|code| code.start());
         match started {
             Ok(module) => {
-                crate::dev_log(&format!("{app}: its client plugin changed on the network: it is started again"));
+                crate::dev_log(&format!(
+                    "{app}: its client plugin changed on the network: it is started again"
+                ));
                 self.broker.add_plugin(app, Box::new(module));
-                let ended: Vec<u32> = self.subs.iter().filter(|(_, s)| !self.broker.is_open(s.call)).map(|(sub, _)| *sub).collect();
+                let ended: Vec<u32> = self
+                    .subs
+                    .iter()
+                    .filter(|(_, s)| !self.broker.is_open(s.call))
+                    .map(|(sub, _)| *sub)
+                    .collect();
                 for sub in ended {
                     self.subs.remove(&sub);
                     if let Some(socket) = &self.socket {
@@ -2094,7 +2791,9 @@ impl Driver {
                 }
             }
             // What runs keeps running; asked again at the next check.
-            Err(error) => crate::dev_log(&format!("{app}: its client plugin changed, and the new one does not start: {error:#}")),
+            Err(error) => crate::dev_log(&format!(
+                "{app}: its client plugin changed, and the new one does not start: {error:#}"
+            )),
         }
     }
 
@@ -2106,7 +2805,11 @@ impl Driver {
     /// was on its way) is asked for again, whichever plugin reads.
     /// `seat`: whose read it is (`--at-least-block` is a terminal's).
     fn floor(&self, seat: Option<SeatId>) -> u32 {
-        self.at_least_of(seat).max(self.last_applied.as_ref().map_or(0, |applied| applied.block.number))
+        self.at_least_of(seat).max(
+            self.last_applied
+                .as_ref()
+                .map_or(0, |applied| applied.block.number),
+        )
     }
 
     /// The block a transaction of this session is to be tried at or after
@@ -2129,13 +2832,18 @@ impl Driver {
         // (An account's session: a token of the node's AND somebody signed
         // in. A guest's token is no account's, and a node refuses `after`
         // from one, 401.)
-        push_after(self.floor(seat), self.told_of, self.node.has_session() && !self.user.is_empty())
+        push_after(
+            self.floor(seat),
+            self.told_of,
+            self.node.has_session() && !self.user.is_empty(),
+        )
     }
 
     /// A subscription of `app`'s came to nothing: the next is held back.
     fn sub_failed(&mut self, app: &str) {
         let failures = self.failed_subs.get(app).map_or(0, |(n, _)| *n) + 1;
-        self.failed_subs.insert(app.to_string(), (failures, Instant::now()));
+        self.failed_subs
+            .insert(app.to_string(), (failures, Instant::now()));
     }
 
     fn events_socket(&mut self) -> &mpsc::UnboundedSender<events::Command> {
@@ -2167,18 +2875,25 @@ impl Driver {
             .ok()
             .and_then(|bytes| psio::from_pssz::<Store>(&bytes).ok())
             .unwrap_or_default();
-        self.tables.insert(service.to_string(), Tables { store, path });
+        self.tables
+            .insert(service.to_string(), Tables { store, path });
         self.tables.get_mut(service).unwrap()
     }
 
     /// Has the request made, for a host that is on the list; the answer goes to the plugin when it comes.
     fn outside_request(&mut self, id: u64, host: String, request: host::OutsideRequest) {
         let Some(client) = self.outside.clone() else {
-            return self.broker.host_fail(id, &failure(kind::HOST, "this client can make no outside request"));
+            return self.broker.host_fail(
+                id,
+                &failure(kind::HOST, "this client can make no outside request"),
+            );
         };
         let tx = self.tx.clone();
         tokio::spawn(async move {
-            let result = client.fetch(&host, request).await.map(|answer| psio::to_pssz(&answer));
+            let result = client
+                .fetch(&host, request)
+                .await
+                .map(|answer| psio::to_pssz(&answer));
             let _ = tx.send(Msg::Done { id, result });
         });
     }
@@ -2188,7 +2903,9 @@ impl Driver {
 
     /// Whether a question is open on any terminal.
     fn questions_open(&self) -> bool {
-        self.terminals.values().any(|terminal| !terminal.questions.is_empty())
+        self.terminals
+            .values()
+            .any(|terminal| !terminal.questions.is_empty())
     }
 
     /// Asks the person at `seat`. Nobody's, or a terminal that has left:
@@ -2210,12 +2927,20 @@ impl Driver {
     /// The question that is open on `seat`, if one is: that terminal's
     /// input goes to it and nowhere else.
     pub fn question(&self, seat: SeatId) -> Option<&Question> {
-        self.terminals.get(&seat).and_then(|terminal| terminal.questions.front())
+        self.terminals
+            .get(&seat)
+            .and_then(|terminal| terminal.questions.front())
     }
 
     /// The person at `seat` answers the question open THERE.
     pub fn answer(&mut self, seat: SeatId, answer: Answer) {
-        let Some(question) = self.terminals.get_mut(&seat).and_then(|terminal| terminal.questions.pop_front()) else { return };
+        let Some(question) = self
+            .terminals
+            .get_mut(&seat)
+            .and_then(|terminal| terminal.questions.pop_front())
+        else {
+            return;
+        };
         if !self.questions_open() {
             if let Some(since) = self.question_since.take() {
                 self.paused_ms += self.now().saturating_sub(since);
@@ -2227,58 +2952,135 @@ impl Driver {
 
     fn decide(&mut self, seat: Option<SeatId>, question: Question, answer: Answer) {
         match (question.kind, answer) {
-            (QuestionKind::Across { id }, answer) => crate::across::answered(self, id, matches!(answer, Answer::Choice(0))),
+            (QuestionKind::Across { id }, answer) => {
+                crate::across::answered(self, id, matches!(answer, Answer::Choice(0)))
+            }
             // Yes: on the list from now on, and the request is made.
-            (QuestionKind::Outside { call, app, via, host, request }, Answer::Choice(0)) => {
-                match crate::outside::List::of(&self.home, &self.chain, &self.user).set(&app, &via, &host, true, self.now()) {
+            (
+                QuestionKind::Outside {
+                    call,
+                    app,
+                    via,
+                    host,
+                    request,
+                },
+                Answer::Choice(0),
+            ) => {
+                match crate::outside::List::of(&self.home, &self.chain, &self.user).set(
+                    &app,
+                    &via,
+                    &host,
+                    true,
+                    self.now(),
+                ) {
                     Ok(()) => self.outside_request(call, host, request),
-                    Err(error) => self.broker.host_fail(call, &failure(kind::HOST, format!("your list of outside hosts could not be written: {error:#}"))),
+                    Err(error) => self.broker.host_fail(
+                        call,
+                        &failure(
+                            kind::HOST,
+                            format!("your list of outside hosts could not be written: {error:#}"),
+                        ),
+                    ),
                 }
             }
-            (QuestionKind::Outside { call, app, via, host, .. }, Answer::Gone) => {
-                self.broker.host_fail(call, &no_terminal(format!("nobody is here to be asked: {}", crate::outside::allowance_text(&app, &via, &host, "may not contact"))))
-            }
+            (
+                QuestionKind::Outside {
+                    call,
+                    app,
+                    via,
+                    host,
+                    ..
+                },
+                Answer::Gone,
+            ) => self.broker.host_fail(
+                call,
+                &no_terminal(format!(
+                    "nobody is here to be asked: {}",
+                    crate::outside::allowance_text(&app, &via, &host, "may not contact")
+                )),
+            ),
             // Anything else is no: nothing is remembered, and it is asked again the next time.
-            (QuestionKind::Outside { call, app, via, host, .. }, _) => self.broker.host_fail(call, &crate::outside::not_allowed(&app, &via, &host)),
+            (
+                QuestionKind::Outside {
+                    call,
+                    app,
+                    via,
+                    host,
+                    ..
+                },
+                _,
+            ) => self
+                .broker
+                .host_fail(call, &crate::outside::not_allowed(&app, &via, &host)),
             // Nobody was there to answer: the host's own refusal, and
             // nothing is kept of what was asked about.
-            (QuestionKind::Ask { call, .. }, Answer::Gone) => {
-                self.broker.host_fail(call, &no_terminal(format!("nobody is here to be asked: {}", question.title)))
-            }
+            (QuestionKind::Ask { call, .. }, Answer::Gone) => self.broker.host_fail(
+                call,
+                &no_terminal(format!("nobody is here to be asked: {}", question.title)),
+            ),
             (QuestionKind::Sign { call }, Answer::Gone) => {
                 self.waiting.remove(&call);
                 self.broker.host_fail(call, &no_terminal("a transaction that crosses apps needs your approval, and nobody is here to be asked"));
             }
             (QuestionKind::Passphrase { call }, Answer::Gone) => {
                 self.waiting.remove(&call);
-                self.broker.host_fail(call, &no_terminal("the key is locked, and nobody is here to be asked its passphrase"));
+                self.broker.host_fail(
+                    call,
+                    &no_terminal(
+                        "the key is locked, and nobody is here to be asked its passphrase",
+                    ),
+                );
             }
             (QuestionKind::Pick { call, .. } | QuestionKind::Save { call, .. }, Answer::Gone) => {
-                self.broker.host_fail(call, &no_terminal("nobody is here to choose a file"))
+                self.broker
+                    .host_fail(call, &no_terminal("nobody is here to choose a file"))
             }
             // What the user chose in the chooser: handles to it, for the
             // app that asked and no other.
-            (QuestionKind::Pick { call, options }, Answer::Files(paths, hidden)) => match self.grants.grant(&question.app, &paths, options.files, options.folders, hidden) {
-                Ok(picked) => self.broker.host_reply(call, OK, psio::to_pssz(&picked)),
-                Err(error) => self.broker.host_fail(call, &format!("{error:#}")),
-            },
+            (QuestionKind::Pick { call, options }, Answer::Files(paths, hidden)) => {
+                match self.grants.grant(
+                    &question.app,
+                    &paths,
+                    options.files,
+                    options.folders,
+                    hidden,
+                ) {
+                    Ok(picked) => self.broker.host_reply(call, OK, psio::to_pssz(&picked)),
+                    Err(error) => self.broker.host_fail(call, &format!("{error:#}")),
+                }
+            }
             // Nothing was chosen: an ordinary answer.
-            (QuestionKind::Pick { call, .. }, _) => self.broker.host_reply(call, OK, psio::to_pssz(&Vec::<host::Picked>::new())),
-            (QuestionKind::Save { call, .. }, Answer::Files(paths, _)) => match paths.first().ok_or_else(|| anyhow!("no place was chosen")).and_then(|path| self.grants.grant_save(&question.app, path)) {
+            (QuestionKind::Pick { call, .. }, _) => {
+                self.broker
+                    .host_reply(call, OK, psio::to_pssz(&Vec::<host::Picked>::new()))
+            }
+            (QuestionKind::Save { call, .. }, Answer::Files(paths, _)) => match paths
+                .first()
+                .ok_or_else(|| anyhow!("no place was chosen"))
+                .and_then(|path| self.grants.grant_save(&question.app, path))
+            {
                 Ok(kept) => self.broker.host_reply(call, OK, psio::to_pssz(&Some(kept))),
                 Err(error) => self.broker.host_fail(call, &format!("{error:#}")),
             },
-            (QuestionKind::Save { call, .. }, _) => self.broker.host_reply(call, OK, psio::to_pssz(&None::<host::Picked>)),
+            (QuestionKind::Save { call, .. }, _) => {
+                self.broker
+                    .host_reply(call, OK, psio::to_pssz(&None::<host::Picked>))
+            }
             (QuestionKind::Ask { call, .. }, Answer::Choice(index)) => {
-                self.broker.host_reply(call, OK, psio::to_pssz(&(index as u32)));
+                self.broker
+                    .host_reply(call, OK, psio::to_pssz(&(index as u32)));
             }
-            (QuestionKind::Ask { call, .. }, _) => {
-                self.broker.host_fail(call, &failure(kind::DECLINED, "the question was not answered"))
-            }
+            (QuestionKind::Ask { call, .. }, _) => self.broker.host_fail(
+                call,
+                &failure(kind::DECLINED, "the question was not answered"),
+            ),
             (QuestionKind::Sign { call }, Answer::Choice(0)) => self.approved(call),
             (QuestionKind::Sign { call }, _) => {
                 self.waiting.remove(&call);
-                self.broker.host_fail(call, &failure(kind::DECLINED, "you did not approve the transaction"));
+                self.broker.host_fail(
+                    call,
+                    &failure(kind::DECLINED, "you did not approve the transaction"),
+                );
             }
             (QuestionKind::Passphrase { call }, Answer::Text(passphrase)) => {
                 let key = self.key.clone().unwrap_or_default();
@@ -2286,18 +3088,22 @@ impl Driver {
                     Ok(()) => self.approved(call),
                     Err(error) => {
                         // Asked again, saying why.
-                        self.ask(seat, Question {
-                            app: question.app,
-                            title: question.title,
-                            lines: vec![format!("{error:#}. Try again, or Esc to give up.")],
-                            kind: QuestionKind::Passphrase { call },
-                        });
+                        self.ask(
+                            seat,
+                            Question {
+                                app: question.app,
+                                title: question.title,
+                                lines: vec![format!("{error:#}. Try again, or Esc to give up.")],
+                                kind: QuestionKind::Passphrase { call },
+                            },
+                        );
                     }
                 }
             }
             (QuestionKind::Passphrase { call }, _) => {
                 self.waiting.remove(&call);
-                self.broker.host_fail(call, &failure(kind::DECLINED, "the key stayed locked"));
+                self.broker
+                    .host_fail(call, &failure(kind::DECLINED, "the key stayed locked"));
             }
         }
     }
@@ -2310,7 +3116,13 @@ impl Driver {
     // `transact` client plugin and of `auth-sig`'s, which are not moved yet.
 
     /// `by`: for each piece of evidence, the app whose plugin attached it (the broker's word: `Submit::evidence_by`).
-    fn submit(&mut self, call: HostCall, actions: Vec<TxAction>, evidence: Vec<Evidence>, by: Vec<String>) -> Result<()> {
+    fn submit(
+        &mut self,
+        call: HostCall,
+        actions: Vec<TxAction>,
+        evidence: Vec<Evidence>,
+        by: Vec<String>,
+    ) -> Result<()> {
         // The broker checked the evidence; the host checks once more what
         // it is about to sign: the bounds, never a key verifier, and never
         // on a transaction the user would have to be asked about.
@@ -2318,8 +3130,13 @@ impl Driver {
             if let Some(why) = psibase_client_plugin::host::evidence_out_of_bounds(&evidence) {
                 return Err(anyhow!("{why}"));
             }
-            if let Some(piece) = evidence.iter().find(|piece| psibase_client_plugin::host::KEY_VERIFIERS.contains(&piece.verify_service.as_str())) {
-                return Err(anyhow!("{} checks the signatures of accounts: no evidence names it", piece.verify_service));
+            if let Some(piece) = evidence.iter().find(|piece| {
+                psibase_client_plugin::host::KEY_VERIFIERS.contains(&piece.verify_service.as_str())
+            }) {
+                return Err(anyhow!(
+                    "{} checks the signatures of accounts: no evidence names it",
+                    piece.verify_service
+                ));
             }
             if call.confirm {
                 return Err(anyhow!("a transaction with evidence is one app's own"));
@@ -2327,7 +3144,9 @@ impl Driver {
             // Every piece is somebody's: the broker checked its verify
             // service against THAT app's list. One without is not signed.
             if by.len() != evidence.len() {
-                return Err(anyhow!("a transaction's evidence says who attached each piece"));
+                return Err(anyhow!(
+                    "a transaction's evidence says who attached each piece"
+                ));
             }
             let said = format!(
                 "{} carries evidence: {}",
@@ -2336,27 +3155,43 @@ impl Driver {
                     .iter()
                     .zip(&by)
                     .map(|(piece, by)| {
-                        let whose = if *by == call.app { String::new() } else { format!(", attached by {by}") };
-                        format!("a proof of {} bytes for {}{whose}", piece.proof.len(), piece.verify_service)
+                        let whose = if *by == call.app {
+                            String::new()
+                        } else {
+                            format!(", attached by {by}")
+                        };
+                        format!(
+                            "a proof of {} bytes for {}{whose}",
+                            piece.proof.len(),
+                            piece.verify_service
+                        )
                     })
                     .collect::<Vec<_>>()
                     .join(", ")
             );
             crate::dev_log(&said);
             let seat = self.whose(call.root);
-            if self.unattended_of(seat).is_some() && !seat.is_some_and(|seat| self.term(seat).quiet) {
+            if self.unattended_of(seat).is_some() && !seat.is_some_and(|seat| self.term(seat).quiet)
+            {
                 eprintln!("clpsi: {said}");
             }
         }
-        let sender = AccountNumber::from_exact(&self.user).map_err(|_| anyhow!("not an account: {}", self.user))?;
+        let sender = AccountNumber::from_exact(&self.user)
+            .map_err(|_| anyhow!("not an account: {}", self.user))?;
         let mut packed = Vec::new();
         for action in actions {
             // The service is the broker's word: the app of the plugin that
             // added the action. A plugin has no way to name another.
-            let service =
-                AccountNumber::from_exact(&action.service).map_err(|_| anyhow!("not a service: {}", action.service))?;
-            let method = MethodNumber::from_str(&action.method).map_err(|_| anyhow!("not a method: {}", action.method))?;
-            packed.push(psibase::Action { sender, service, method, rawData: action.data.into() });
+            let service = AccountNumber::from_exact(&action.service)
+                .map_err(|_| anyhow!("not a service: {}", action.service))?;
+            let method = MethodNumber::from_str(&action.method)
+                .map_err(|_| anyhow!("not a method: {}", action.method))?;
+            packed.push(psibase::Action {
+                sender,
+                service,
+                method,
+                rawData: action.data.into(),
+            });
         }
         let id = call.id;
         crate::dev_log(&format!(
@@ -2367,16 +3202,28 @@ impl Driver {
                 ", the user is asked".to_string()
             } else if !call.joined.is_empty() {
                 // (gofractally/psibase#2463: each of these apps' own plugins said the user allowed its actions.)
-                format!(", allowed by {}", call.joined.iter().map(|j| format!("{} ({})", j.service, j.how)).collect::<Vec<_>>().join(", "))
+                format!(
+                    ", allowed by {}",
+                    call.joined
+                        .iter()
+                        .map(|j| format!("{} ({})", j.service, j.how))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
             } else {
                 String::new()
             },
-            packed.iter().map(|a| format!("{}.{}", a.service, a.method)).collect::<Vec<_>>().join(" + ")
+            packed
+                .iter()
+                .map(|a| format!("{}.{}", a.service, a.method))
+                .collect::<Vec<_>>()
+                .join(" + ")
         ));
         // Whose transaction it is: the terminal whose view's request led
         // to it. Its `--yes`, its passphrase, its question; nobody else's.
         let seat = self.whose(call.root);
-        self.waiting.insert(id, (seat, call.app.clone(), packed.clone(), evidence));
+        self.waiting
+            .insert(id, (seat, call.app.clone(), packed.clone(), evidence));
         // The signed-in user's own view asked its own app's plugin to act
         // on its own service: nothing is asked (the vault is unlocked once
         // per run). What crosses apps is asked.
@@ -2403,7 +3250,10 @@ impl Driver {
                 // shown as what it is, bytes.
                 let mut lines = vec![match call.origin == call.app {
                     true => format!("{} asks to send, as {}:", call.app, self.user),
-                    false => format!("{}, for the app {}, asks to send, as {}:", call.app, call.origin, self.user),
+                    false => format!(
+                        "{}, for the app {}, asks to send, as {}:",
+                        call.app, call.origin, self.user
+                    ),
                 }];
                 let (node, tx, app) = (self.node.clone(), self.tx.clone(), call.app.clone());
                 tokio::spawn(async move {
@@ -2417,11 +3267,19 @@ impl Driver {
 
     /// The user said yes: the key, then the tapos, then the push.
     fn approved(&mut self, id: u64) {
-        let Some((seat, app, _, _)) = self.waiting.get(&id) else { return };
+        let Some((seat, app, _, _)) = self.waiting.get(&id) else {
+            return;
+        };
         let (seat, app) = (*seat, app.clone());
         let Some(key) = self.key.clone() else {
             self.waiting.remove(&id);
-            return self.broker.host_fail(id, &failure(kind::HOST, "no key for this account: `clpsi key import`, then `clpsi login`"));
+            return self.broker.host_fail(
+                id,
+                &failure(
+                    kind::HOST,
+                    "no key for this account: `clpsi key import`, then `clpsi login`",
+                ),
+            );
         };
         // Locked: the passphrase THIS terminal's person gave beforehand
         // opens it; else the one clpsi keeps for this key, as THIS
@@ -2432,8 +3290,12 @@ impl Driver {
         // transaction, nor for nobody's.
         let own = seat.and_then(|seat| self.terminals.get(&seat));
         let given = own.and_then(|terminal| terminal.passphrase.clone());
-        let kept = own.map(|terminal| terminal.kept.of(&key)).unwrap_or_default();
-        if !self.vault.is_unlocked(&key) && !(given.is_none() && crate::keep::unlock_with(&self.vault, &key, &kept)) {
+        let kept = own
+            .map(|terminal| terminal.kept.of(&key))
+            .unwrap_or_default();
+        if !self.vault.is_unlocked(&key)
+            && !(given.is_none() && crate::keep::unlock_with(&self.vault, &key, &kept))
+        {
             if let Some(passphrase) = given {
                 if let Err(error) = self.vault.unlock(&key, &passphrase) {
                     self.waiting.remove(&id);
@@ -2441,17 +3303,30 @@ impl Driver {
                 }
             } else if seat.is_none() {
                 self.waiting.remove(&id);
-                return self.broker.host_fail(id, &no_terminal("the key is locked, and nobody is here to be asked its passphrase"));
+                return self.broker.host_fail(
+                    id,
+                    &no_terminal(
+                        "the key is locked, and nobody is here to be asked its passphrase",
+                    ),
+                );
             } else if self.unattended_of(seat).is_some() {
                 self.waiting.remove(&id);
-                return self.broker.host_fail(id, &failure(kind::HOST, "the key is locked: set CLPSI_PASSPHRASE"));
+                return self.broker.host_fail(
+                    id,
+                    &failure(kind::HOST, "the key is locked: set CLPSI_PASSPHRASE"),
+                );
             } else {
-                return self.ask(seat, Question {
-                    app,
-                    title: "Passphrase of your key".to_string(),
-                    lines: vec![format!("The key `{key}` in clpsi's vault signs this transaction.")],
-                    kind: QuestionKind::Passphrase { call: id },
-                });
+                return self.ask(
+                    seat,
+                    Question {
+                        app,
+                        title: "Passphrase of your key".to_string(),
+                        lines: vec![format!(
+                            "The key `{key}` in clpsi's vault signs this transaction."
+                        )],
+                        kind: QuestionKind::Passphrase { call: id },
+                    },
+                );
             }
         }
         // The chain's head is on the socket with every block, with its
@@ -2460,12 +3335,15 @@ impl Driver {
         match self.head {
             Some(head) => {
                 self.tapos_from_socket = Some(true);
-                self.push(id, psibase::HeadTapos {
-                    block_num: head.block,
-                    time: TimePointSec::from_ticks(head.time),
-                    ref_block_suffix: head.ref_block_suffix,
-                    ref_block_index: head.ref_block_index,
-                });
+                self.push(
+                    id,
+                    psibase::HeadTapos {
+                        block_num: head.block,
+                        time: TimePointSec::from_ticks(head.time),
+                        ref_block_suffix: head.ref_block_suffix,
+                        ref_block_index: head.ref_block_index,
+                    },
+                );
             }
             None => {
                 self.tapos_from_socket = Some(false);
@@ -2489,7 +3367,9 @@ impl Driver {
     /// sender (`psibase::next_sequence`); it is good for 120 blocks after
     /// `head`. This computer's clock is not read.
     fn push(&mut self, id: u64, head: psibase::HeadTapos) {
-        let Some((seat, _, actions, evidence)) = self.waiting.remove(&id) else { return };
+        let Some((seat, _, actions, evidence)) = self.waiting.remove(&id) else {
+            return;
+        };
         // The account the sequence is of.
         let first = actions.first().map(|action| action.sender);
         let signed = (|| -> Result<(Vec<u8>, String)> {
@@ -2506,7 +3386,8 @@ impl Driver {
                     .iter()
                     .map(|piece| {
                         Ok(psibase::Claim {
-                            service: AccountNumber::from_exact(&piece.verify_service).map_err(|_| anyhow!("not a service: {}", piece.verify_service))?,
+                            service: AccountNumber::from_exact(&piece.verify_service)
+                                .map_err(|_| anyhow!("not a service: {}", piece.verify_service))?,
                             rawData: piece.claim.clone().into(),
                         })
                     })
@@ -2518,10 +3399,20 @@ impl Driver {
             // What reaches the vault is the broker's decision: a digest,
             // for a transaction it handed out, once. clpsi only carries it
             // to the vault's process and the signature back.
-            let call = self.broker.sign(id, digest.to_vec()).map_err(|why| anyhow!("{}", failure(kind::HOST, why)))?;
+            let call = self
+                .broker
+                .sign(id, digest.to_vec())
+                .map_err(|why| anyhow!("{}", failure(kind::HOST, why)))?;
             let signature = self.vault.sign_digest(&key, &call.digest)?;
             let txid: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-            Ok((VaultClient::assemble_with(packed, signature, evidence.into_iter().map(|piece| piece.proof).collect()), txid))
+            Ok((
+                VaultClient::assemble_with(
+                    packed,
+                    signature,
+                    evidence.into_iter().map(|piece| piece.proof).collect(),
+                ),
+                txid,
+            ))
         })();
         let (signed, txid) = match signed {
             Ok(signed) => signed,
@@ -2534,7 +3425,9 @@ impl Driver {
         // transaction at that block or later, and not before.
         let after = self.push_after(seat);
         crate::dev_log(&match after {
-            Some(block) => format!("transaction {txid}: pushed once, to be tried at or after block {block}"),
+            Some(block) => {
+                format!("transaction {txid}: pushed once, to be tried at or after block {block}")
+            }
             None => format!("transaction {txid}: pushed once"),
         });
         tokio::spawn(async move {
@@ -2544,7 +3437,9 @@ impl Driver {
             // said as that, and neither is sent again (see `NOT_TRIED`).
             let pushed = node.push(signed, after).await;
             if let Ok(crate::node::PushAnswer::NotTried(words)) = &pushed {
-                crate::dev_log(&format!("transaction {txid}: NOT TRIED by the node, and not sent again: {words}"));
+                crate::dev_log(&format!(
+                    "transaction {txid}: NOT TRIED by the node, and not sent again: {words}"
+                ));
             }
             // Refused for its sequence: this process's next one for the
             // account is above the chain's last, which the node named.
@@ -2576,11 +3471,24 @@ pub(crate) mod tests {
 
     #[test]
     fn a_subscriber_is_told_of_a_block_once() {
-        let mut sub = Sub { call: 1, app: "tokens".into(), command: None, asked_again: 0, answered: Some(1332), answered_at: None, at_least: 0, told: 1332, compiled: None };
+        let mut sub = Sub {
+            call: 1,
+            app: "tokens".into(),
+            command: None,
+            asked_again: 0,
+            answered: Some(1332),
+            answered_at: None,
+            at_least: 0,
+            told: 1332,
+            compiled: None,
+        };
         // Block 1333 holds the user's transaction: its events come first,
         // then the head's notice when the block is published.
         assert!(sub.tells_of(1333, 2));
-        assert!(!sub.tells_of(1333, 0), "the block was announced with its events");
+        assert!(
+            !sub.tells_of(1333, 0),
+            "the block was announced with its events"
+        );
         // A block with nothing for the subscription: its notice, once.
         assert!(sub.tells_of(1334, 0));
         assert!(!sub.tells_of(1334, 0));
@@ -2595,34 +3503,56 @@ pub(crate) mod tests {
     fn what_a_terminal_lent_is_dropped_when_it_detaches() {
         use crate::keep::{Kept, Lent};
         let mut passphrase = Some("given-beforehand".to_string());
-        let mut kept = Kept::Lent(Lent { stored: vec![("alice".to_string(), "kept-for-alice".to_string())], fresh: Some("for-a-key-to-come".to_string()), in_file: false });
+        let mut kept = Kept::Lent(Lent {
+            stored: vec![("alice".to_string(), "kept-for-alice".to_string())],
+            fresh: Some("for-a-key-to-come".to_string()),
+            in_file: false,
+        });
         assert!(!kept.of("alice").is_empty() && kept.fresh().unwrap().is_some());
         // (`Driver::detach` calls exactly this for its `passphrase` and `kept`.)
         gone_with_the_terminal(&mut passphrase, &mut kept);
         assert!(passphrase.is_none() && matches!(kept, Kept::Nothing));
-        assert!(kept.of("alice").is_empty() && kept.fresh().unwrap().is_none() && !kept.asks("bob"), "nothing is known, lent or asked for after it");
+        assert!(
+            kept.of("alice").is_empty() && kept.fresh().unwrap().is_none() && !kept.asks("bob"),
+            "nothing is known, lent or asked for after it"
+        );
     }
 
     /// A package that installs every account it lists as a service.
     fn package(owner: &str, accounts: &[&str]) -> Installed {
         let accounts: Vec<String> = accounts.iter().map(|a| a.to_string()).collect();
-        Installed { owner: owner.to_string(), services: accounts.clone(), accounts }
+        Installed {
+            owner: owner.to_string(),
+            services: accounts.clone(),
+            accounts,
+        }
     }
 
     /// A package that only NAMES accounts (as `ReservedNames` does): it installs no service.
     fn reserving(owner: &str, accounts: &[&str]) -> Installed {
-        Installed { owner: owner.to_string(), accounts: accounts.iter().map(|a| a.to_string()).collect(), services: Vec::new() }
+        Installed {
+            owner: owner.to_string(),
+            accounts: accounts.iter().map(|a| a.to_string()).collect(),
+            services: Vec::new(),
+        }
     }
 
     fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
-        pairs.iter().map(|(account, owner)| (account.to_string(), owner.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(account, owner)| (account.to_string(), owner.to_string()))
+            .collect()
     }
 
     #[test]
-    fn an_apps_verify_services_are_its_own_account_and_its_owners_package_with_it_owned_by_that_owner_now() {
+    fn an_apps_verify_services_are_its_own_account_and_its_owners_package_with_it_owned_by_that_owner_now(
+    ) {
         let installed = [
             package("root", &["tokens", "r-tokens"]),
-            package("bridgeco", &["ethbridge", "r-ethbridge", "ethrelay", "verify-eth"]),
+            package(
+                "bridgeco",
+                &["ethbridge", "r-ethbridge", "ethrelay", "verify-eth"],
+            ),
             // Anybody may record a package under their OWN name that lists
             // somebody else's app beside a verify service of theirs.
             package("mallory", &["ethbridge", "verify-evil"]),
@@ -2647,25 +3577,53 @@ pub(crate) mod tests {
             "its own account and its owner's package with it: not mallory's, not another package's, never a key verifier"
         );
         // An app the chain names no owner for, or one no package lists: itself alone.
-        assert_eq!(allowed_verifiers("ethbridge", None, &installed, &now), ["ethbridge"]);
-        assert_eq!(allowed_verifiers("shop", Some("bridgeco"), &installed, &now), ["shop"]);
+        assert_eq!(
+            allowed_verifiers("ethbridge", None, &installed, &now),
+            ["ethbridge"]
+        );
+        assert_eq!(
+            allowed_verifiers("shop", Some("bridgeco"), &installed, &now),
+            ["shop"]
+        );
         // An owner who is not the package's: nothing of that package.
-        assert_eq!(allowed_verifiers("ethbridge", Some("mallory"), &installed, &now), ["ethbridge", "verify-evil"]);
+        assert_eq!(
+            allowed_verifiers("ethbridge", Some("mallory"), &installed, &now),
+            ["ethbridge", "verify-evil"]
+        );
         // An app that IS a key verifier does not get to name itself.
-        assert_eq!(allowed_verifiers("verify-sig", Some("root"), &[], &[]), Vec::<String>::new());
+        assert_eq!(
+            allowed_verifiers("verify-sig", Some("root"), &[], &[]),
+            Vec::<String>::new()
+        );
 
         // The package's row is of the day it was installed. An account
         // that has another owner NOW is not the app's any more...
-        let sold = owned(&[("r-ethbridge", "bridgeco"), ("ethrelay", "bridgeco"), ("verify-eth", "mallory")]);
-        assert_eq!(allowed_verifiers("ethbridge", Some("bridgeco"), &installed, &sold), ["ethbridge", "ethrelay", "r-ethbridge"]);
+        let sold = owned(&[
+            ("r-ethbridge", "bridgeco"),
+            ("ethrelay", "bridgeco"),
+            ("verify-eth", "mallory"),
+        ]);
+        assert_eq!(
+            allowed_verifiers("ethbridge", Some("bridgeco"), &installed, &sold),
+            ["ethbridge", "ethrelay", "r-ethbridge"]
+        );
         // ...nor one the chain names no owner for (it does not delegate)...
         let undelegated = owned(&[("ethrelay", "bridgeco")]);
-        assert_eq!(allowed_verifiers("ethbridge", Some("bridgeco"), &installed, &undelegated), ["ethbridge", "ethrelay"]);
+        assert_eq!(
+            allowed_verifiers("ethbridge", Some("bridgeco"), &installed, &undelegated),
+            ["ethbridge", "ethrelay"]
+        );
         // ...and with no owners read at all, only the app itself is left.
-        assert_eq!(allowed_verifiers("ethbridge", Some("bridgeco"), &installed, &[]), ["ethbridge"]);
+        assert_eq!(
+            allowed_verifiers("ethbridge", Some("bridgeco"), &installed, &[]),
+            ["ethbridge"]
+        );
         // An owner read for an account the package does not list gives nothing.
         let stray = owned(&[("verify-btc", "bridgeco"), ("tokens", "bridgeco")]);
-        assert_eq!(allowed_verifiers("ethbridge", Some("bridgeco"), &installed, &stray), ["ethbridge"]);
+        assert_eq!(
+            allowed_verifiers("ethbridge", Some("bridgeco"), &installed, &stray),
+            ["ethbridge"]
+        );
     }
 
     #[test]
@@ -2674,7 +3632,17 @@ pub(crate) mod tests {
         // package that NAMES a thousand accounts, every app and every verifier among them, and installs none.
         let filler: Vec<String> = (0..1000).map(|n| format!("a{n:04}")).collect();
         let mut reserved: Vec<&str> = filler.iter().map(String::as_str).collect();
-        reserved.extend(["relay", "verify-rly", "relay+1", "bridge", "r-bridge", "tokens", "zz-last", "verify-zz", "verify-sig"]);
+        reserved.extend([
+            "relay",
+            "verify-rly",
+            "relay+1",
+            "bridge",
+            "r-bridge",
+            "tokens",
+            "zz-last",
+            "verify-zz",
+            "verify-sig",
+        ]);
         let installed = [
             reserving("root", &reserved),
             package("root", &["relay", "verify-rly", "relay+1"]),
@@ -2682,50 +3650,121 @@ pub(crate) mod tests {
             // A verifier whose name sorts after everything else.
             package("root", &["zz-last", "verify-zz"]),
         ];
-        let mut now: Vec<(String, String)> = reserved.iter().map(|name| (name.to_string(), "root".to_string())).collect();
+        let mut now: Vec<(String, String)> = reserved
+            .iter()
+            .map(|name| (name.to_string(), "root".to_string()))
+            .collect();
         now.sort();
         // Relay may name verify-rly: its own package installs it. Nothing of the reserving package comes with it.
-        assert_eq!(allowed_verifiers("relay", Some("root"), &installed, &now), ["relay", "relay+1", "verify-rly"]);
+        assert_eq!(
+            allowed_verifiers("relay", Some("root"), &installed, &now),
+            ["relay", "relay+1", "verify-rly"]
+        );
         // Bridge may NOT name verify-rly, though one package of its owner names both.
-        assert_eq!(allowed_verifiers("bridge", Some("root"), &installed, &now), ["bridge", "r-bridge"]);
+        assert_eq!(
+            allowed_verifiers("bridge", Some("root"), &installed, &now),
+            ["bridge", "r-bridge"]
+        );
         // A name that sorts last is found: nothing is cut.
-        assert_eq!(allowed_verifiers("zz-last", Some("root"), &installed, &now), ["verify-zz", "zz-last"]);
+        assert_eq!(
+            allowed_verifiers("zz-last", Some("root"), &installed, &now),
+            ["verify-zz", "zz-last"]
+        );
         // An account only the reserving package names has no package: itself.
-        assert_eq!(allowed_verifiers("tokens", Some("root"), &installed, &now), ["tokens"]);
+        assert_eq!(
+            allowed_verifiers("tokens", Some("root"), &installed, &now),
+            ["tokens"]
+        );
         // The reserving package ALONE gives nothing, in whichever order the chain lists it.
-        assert_eq!(allowed_verifiers("relay", Some("root"), &installed[..1], &now), ["relay"]);
+        assert_eq!(
+            allowed_verifiers("relay", Some("root"), &installed[..1], &now),
+            ["relay"]
+        );
         let mut reversed = installed.to_vec();
         reversed.reverse();
-        assert_eq!(allowed_verifiers("relay", Some("root"), &reversed, &now), ["relay", "relay+1", "verify-rly"]);
+        assert_eq!(
+            allowed_verifiers("relay", Some("root"), &reversed, &now),
+            ["relay", "relay+1", "verify-rly"]
+        );
         // A key verifier is refused though a real package installs it beside the app.
-        let with_key = [package("root", &["relay", "verify-rly", "verify-sig", "verify-k1"])];
-        assert_eq!(allowed_verifiers("relay", Some("root"), &with_key, &now), ["relay", "verify-rly"]);
+        let with_key = [package(
+            "root",
+            &["relay", "verify-rly", "verify-sig", "verify-k1"],
+        )];
+        assert_eq!(
+            allowed_verifiers("relay", Some("root"), &with_key, &now),
+            ["relay", "verify-rly"]
+        );
         // A service the package says it installs but does not list among its accounts (which is what
         // `postinstall` checks the ownership of) is not taken.
-        let unlisted = [Installed { owner: "root".into(), accounts: vec!["relay".into()], services: vec!["relay".into(), "verify-rly".into()] }];
-        assert_eq!(allowed_verifiers("relay", Some("root"), &unlisted, &now), ["relay"]);
+        let unlisted = [Installed {
+            owner: "root".into(),
+            accounts: vec!["relay".into()],
+            services: vec!["relay".into(), "verify-rly".into()],
+        }];
+        assert_eq!(
+            allowed_verifiers("relay", Some("root"), &unlisted, &now),
+            ["relay"]
+        );
         // And the app itself must be INSTALLED by the package, not only named by it.
-        let named = [Installed { owner: "root".into(), accounts: vec!["relay".into(), "verify-rly".into()], services: vec!["verify-rly".into()] }];
-        assert_eq!(allowed_verifiers("relay", Some("root"), &named, &now), ["relay"]);
+        let named = [Installed {
+            owner: "root".into(),
+            accounts: vec!["relay".into(), "verify-rly".into()],
+            services: vec!["verify-rly".into()],
+        }];
+        assert_eq!(
+            allowed_verifiers("relay", Some("root"), &named, &now),
+            ["relay"]
+        );
     }
 
     #[test]
     fn more_services_than_a_client_reads_is_a_refusal_with_words_and_nothing_is_cut() {
-        let names: Vec<String> = (0..MAX_PACKAGE_SERVICES + 1).map(|n| format!("svc{n:03}")).collect();
+        let names: Vec<String> = (0..MAX_PACKAGE_SERVICES + 1)
+            .map(|n| format!("svc{n:03}"))
+            .collect();
         let mut listed: Vec<&str> = names.iter().map(String::as_str).collect();
         listed.push("big");
         let installed = [package("owner", &listed)];
         let services = package_services("big", Some("owner"), &installed);
         // All of them, in order: the app itself is not counted.
         assert_eq!(services.len(), MAX_PACKAGE_SERVICES + 1);
-        assert_eq!((services.first().unwrap().as_str(), services.last().unwrap().as_str()), ("svc000", "svc064"));
+        assert_eq!(
+            (
+                services.first().unwrap().as_str(),
+                services.last().unwrap().as_str()
+            ),
+            ("svc000", "svc064")
+        );
         let why = too_many_services("big", &services).expect("refused");
         assert_eq!(why, "the package of big installs 65 services beside it, more than the 64 a client reads: no verify service is taken to be big's");
         // At the bound: a list, whole.
-        assert_eq!(too_many_services("big", &services[..MAX_PACKAGE_SERVICES]), None);
-        let now: Vec<(String, String)> = names.iter().map(|name| (name.clone(), "owner".to_string())).collect();
-        assert_eq!(allowed_verifiers("big", Some("owner"), &[package("owner", &listed[1..])], &now).len(), MAX_PACKAGE_SERVICES + 1);
-        assert_eq!(package_services("ethbridge", Some("bridgeco"), &[package("bridgeco", &["ethbridge", "verify-eth"])]), ["verify-eth"]);
+        assert_eq!(
+            too_many_services("big", &services[..MAX_PACKAGE_SERVICES]),
+            None
+        );
+        let now: Vec<(String, String)> = names
+            .iter()
+            .map(|name| (name.clone(), "owner".to_string()))
+            .collect();
+        assert_eq!(
+            allowed_verifiers(
+                "big",
+                Some("owner"),
+                &[package("owner", &listed[1..])],
+                &now
+            )
+            .len(),
+            MAX_PACKAGE_SERVICES + 1
+        );
+        assert_eq!(
+            package_services(
+                "ethbridge",
+                Some("bridgeco"),
+                &[package("bridgeco", &["ethbridge", "verify-eth"])]
+            ),
+            ["verify-eth"]
+        );
     }
 
     /// The chain's key verifiers, as the `psibase` crate lists them for
@@ -2734,33 +3773,101 @@ pub(crate) mod tests {
     /// fails here until the verifier is added to that list.
     #[test]
     fn an_owner_row_counts_only_while_auth_delg_is_the_accounts_auth_service() {
-        let installed = [package("bridgeco", &["ethbridge", "r-ethbridge", "ethrelay", "verify-eth"])];
-        let rows: Vec<(String, String)> = ["r-ethbridge", "ethrelay", "verify-eth"].iter().map(|a| (a.to_string(), "bridgeco".to_string())).collect();
-        let auth = |pairs: &[(&str, &str)]| -> Vec<(String, String)> { pairs.iter().map(|(a, s)| (a.to_string(), s.to_string())).collect() };
+        let installed = [package(
+            "bridgeco",
+            &["ethbridge", "r-ethbridge", "ethrelay", "verify-eth"],
+        )];
+        let rows: Vec<(String, String)> = ["r-ethbridge", "ethrelay", "verify-eth"]
+            .iter()
+            .map(|a| (a.to_string(), "bridgeco".to_string()))
+            .collect();
+        let auth = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(a, s)| (a.to_string(), s.to_string()))
+                .collect()
+        };
         // All three still under auth-delg: all three are allowed.
-        let all = auth(&[("r-ethbridge", "auth-delg"), ("ethrelay", "auth-delg"), ("verify-eth", "auth-delg")]);
+        let all = auth(&[
+            ("r-ethbridge", "auth-delg"),
+            ("ethrelay", "auth-delg"),
+            ("verify-eth", "auth-delg"),
+        ]);
         assert_eq!(
-            allowed_verifiers("ethbridge", Some("bridgeco"), &installed, &owners_in_control(&rows, &all)),
+            allowed_verifiers(
+                "ethbridge",
+                Some("bridgeco"),
+                &installed,
+                &owners_in_control(&rows, &all)
+            ),
             ["ethbridge", "ethrelay", "r-ethbridge", "verify-eth"]
         );
         // verify-eth was moved to auth-sig: its row on auth-delg is still
         // there and still names bridgeco, and proves nothing. Refused.
-        let moved = auth(&[("r-ethbridge", "auth-delg"), ("ethrelay", "auth-delg"), ("verify-eth", "auth-sig")]);
-        assert_eq!(allowed_verifiers("ethbridge", Some("bridgeco"), &installed, &owners_in_control(&rows, &moved)), ["ethbridge", "ethrelay", "r-ethbridge"]);
+        let moved = auth(&[
+            ("r-ethbridge", "auth-delg"),
+            ("ethrelay", "auth-delg"),
+            ("verify-eth", "auth-sig"),
+        ]);
+        assert_eq!(
+            allowed_verifiers(
+                "ethbridge",
+                Some("bridgeco"),
+                &installed,
+                &owners_in_control(&rows, &moved)
+            ),
+            ["ethbridge", "ethrelay", "r-ethbridge"]
+        );
         // An auth service that could not be read (no row, no answer): refused.
         let unread = auth(&[("r-ethbridge", "auth-delg")]);
-        assert_eq!(allowed_verifiers("ethbridge", Some("bridgeco"), &installed, &owners_in_control(&rows, &unread)), ["ethbridge", "r-ethbridge"]);
-        assert_eq!(allowed_verifiers("ethbridge", Some("bridgeco"), &installed, &owners_in_control(&rows, &[])), ["ethbridge"]);
+        assert_eq!(
+            allowed_verifiers(
+                "ethbridge",
+                Some("bridgeco"),
+                &installed,
+                &owners_in_control(&rows, &unread)
+            ),
+            ["ethbridge", "r-ethbridge"]
+        );
+        assert_eq!(
+            allowed_verifiers(
+                "ethbridge",
+                Some("bridgeco"),
+                &installed,
+                &owners_in_control(&rows, &[])
+            ),
+            ["ethbridge"]
+        );
         // Another service whose name only begins the same is not auth-delg.
         let near = auth(&[("ethrelay", "auth-delg2"), ("verify-eth", "")]);
-        assert_eq!(allowed_verifiers("ethbridge", Some("bridgeco"), &installed, &owners_in_control(&rows, &near)), ["ethbridge"]);
+        assert_eq!(
+            allowed_verifiers(
+                "ethbridge",
+                Some("bridgeco"),
+                &installed,
+                &owners_in_control(&rows, &near)
+            ),
+            ["ethbridge"]
+        );
         // The app itself is always allowed; but ITS owner row counts by the
         // same rule: moved to auth-sig, it has no owner, so no package speaks for it.
         let app_row = [("ethbridge".to_string(), "bridgeco".to_string())];
-        let owner_of = |service: &str| owners_in_control(&app_row, &auth(&[("ethbridge", service)])).pop().map(|(_, owner)| owner);
+        let owner_of = |service: &str| {
+            owners_in_control(&app_row, &auth(&[("ethbridge", service)]))
+                .pop()
+                .map(|(_, owner)| owner)
+        };
         assert_eq!(owner_of("auth-delg").as_deref(), Some("bridgeco"));
         assert_eq!(owner_of("auth-sig"), None);
-        assert_eq!(allowed_verifiers("ethbridge", owner_of("auth-sig").as_deref(), &installed, &owners_in_control(&rows, &all)), ["ethbridge"]);
+        assert_eq!(
+            allowed_verifiers(
+                "ethbridge",
+                owner_of("auth-sig").as_deref(),
+                &installed,
+                &owners_in_control(&rows, &all)
+            ),
+            ["ethbridge"]
+        );
     }
 
     #[test]
@@ -2774,7 +3881,8 @@ pub(crate) mod tests {
             }
             for verifier in key_type.allowed_verifiers() {
                 assert!(
-                    psibase_client_plugin::host::KEY_VERIFIERS.contains(&verifier.to_string().as_str()),
+                    psibase_client_plugin::host::KEY_VERIFIERS
+                        .contains(&verifier.to_string().as_str()),
                     "{verifier} verifies keys ({key_type:?}) and is not in KEY_VERIFIERS"
                 );
             }
@@ -2800,18 +3908,32 @@ pub(crate) mod tests {
     /// The driver of alice's broker process with the plugin of `shop`,
     /// and its views. Nothing here reaches a node or a vault.
     pub(crate) fn a_driver(name: &str, outside: bool) -> (Driver, Fake, OwnHome) {
-        let dir = std::env::temp_dir().join(format!("clpsi-driver-test-{}-{name}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("clpsi-driver-test-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let home = Home(dir.clone());
         let api = "http://psibase.localhost:1/";
         let apps = Apps {
             engine: crate::wasm::engine().unwrap(),
             dev: HashMap::new(),
-            node: crate::apps::NodeArgs { api: api.to_string(), proxy: None, cacert: None, local: false, token: None },
+            node: crate::apps::NodeArgs {
+                api: api.to_string(),
+                proxy: None,
+                cacert: None,
+                local: false,
+                token: None,
+            },
             home: home.clone(),
             running: Default::default(),
         };
-        let mut driver = Driver::new(apps, Node::new(api, None, None, false).unwrap(), home, "alice", "c0ffee", None);
+        let mut driver = Driver::new(
+            apps,
+            Node::new(api, None, None, false).unwrap(),
+            home,
+            "alice",
+            "c0ffee",
+            None,
+        );
         if outside {
             driver.run_views_outside();
         }
@@ -2835,7 +3957,12 @@ pub(crate) mod tests {
 
     /// `seat`'s view asks its plugin something (the view's number 7);
     /// the plugin's number for that request.
-    pub(crate) fn the_view_asks(driver: &mut Driver, plugin: &Fake, view: &Fake, seat: SeatId) -> u64 {
+    pub(crate) fn the_view_asks(
+        driver: &mut Driver,
+        plugin: &Fake,
+        view: &Fake,
+        seat: SeatId,
+    ) -> u64 {
         view.will_send("shop", 7, "buy", b"");
         driver.tell_view(seat, "shop", "poke", vec![]);
         driver.settle();
@@ -2845,7 +3972,11 @@ pub(crate) mod tests {
     /// The plugin asks the user a question while it serves `serving`
     /// (None: of its own accord), as its request `number`.
     fn the_plugin_asks(driver: &mut Driver, plugin: &Fake, serving: Option<u64>, number: u64) {
-        let question = host::Question { title: "Really?".to_string(), text: "buy it".to_string(), choices: vec!["Yes".to_string(), "No".to_string()] };
+        let question = host::Question {
+            title: "Really?".to_string(),
+            text: "buy it".to_string(),
+            choices: vec!["Yes".to_string(), "No".to_string()],
+        };
         plugin.will_say(Envelope {
             instance: plugin.instance(),
             request: number,
@@ -2871,8 +4002,14 @@ pub(crate) mod tests {
         let (mut driver, plugin, _one, two, _home) = two_terminals("asked");
         let serving = the_view_asks(&mut driver, &plugin, &two, 2);
         the_plugin_asks(&mut driver, &plugin, Some(serving), 31);
-        assert!(driver.question(1).is_none(), "the other terminal is asked nothing");
-        assert_eq!(driver.question(2).map(|q| q.title.as_str()), Some("Really?"));
+        assert!(
+            driver.question(1).is_none(),
+            "the other terminal is asked nothing"
+        );
+        assert_eq!(
+            driver.question(2).map(|q| q.title.as_str()),
+            Some("Really?")
+        );
         // What the other terminal's person presses answers nothing.
         driver.answer(1, Answer::Choice(0));
         assert!(driver.question(2).is_some() && plugin.replies(31).is_empty());
@@ -2888,7 +4025,10 @@ pub(crate) mod tests {
         the_plugin_asks(&mut driver, &plugin, None, 41);
         assert!(driver.question(1).is_none() && driver.question(2).is_none());
         let why = refusal(&plugin, 41);
-        assert!(as_error(why.clone()).is_no_terminal() && why.contains("nobody is here"), "{why}");
+        assert!(
+            as_error(why.clone()).is_no_terminal() && why.contains("nobody is here"),
+            "{why}"
+        );
     }
 
     /// What a module makes of a refusal.
@@ -2905,8 +4045,15 @@ pub(crate) mod tests {
         the_plugin_asks(&mut driver, &plugin, None, 41);
         let nobody = as_error(refusal(&plugin, 41));
         assert_eq!(nobody.kind(), kind::NEEDS_USER);
-        assert!(nobody.is_no_terminal() && nobody.needed().is_none(), "{}", nobody.text());
-        assert_eq!(nobody.to_string(), no_terminal("nobody is here to be asked: Really?"));
+        assert!(
+            nobody.is_no_terminal() && nobody.needed().is_none(),
+            "{}",
+            nobody.text()
+        );
+        assert_eq!(
+            nobody.to_string(),
+            no_terminal("nobody is here to be asked: Really?")
+        );
         // The user's own no, at a terminal: `declined`, and only that is.
         let serving = the_view_asks(&mut driver, &plugin, &one, 1);
         the_plugin_asks(&mut driver, &plugin, Some(serving), 42);
@@ -2919,7 +4066,11 @@ pub(crate) mod tests {
         assert!(driver.question(1).is_some());
         driver.detach(1);
         let left = as_error(refusal(&plugin, 43));
-        assert!(left.kind() == kind::NEEDS_USER && left.is_no_terminal(), "{}", left.text());
+        assert!(
+            left.kind() == kind::NEEDS_USER && left.is_no_terminal(),
+            "{}",
+            left.text()
+        );
     }
 
     /// The plugin of another app, `mall`.
@@ -2935,7 +4086,13 @@ pub(crate) mod tests {
     /// `seat` opens mall's view, which asks mall's plugin, which asks
     /// shop's (as mall's request `number`): what shop's plugin submits
     /// while it serves that crosses apps. Shop's number for the request.
-    fn the_mall_asks_the_shop(driver: &mut Driver, mall: &Fake, shop: &Fake, seat: SeatId, number: u64) -> u64 {
+    fn the_mall_asks_the_shop(
+        driver: &mut Driver,
+        mall: &Fake,
+        shop: &Fake,
+        seat: SeatId,
+        number: u64,
+    ) -> u64 {
         let view = Fake::default();
         driver.open_view(seat, "mall", Box::new(view.clone()));
         driver.settle();
@@ -2943,7 +4100,14 @@ pub(crate) mod tests {
         driver.tell_view(seat, "mall", "poke", vec![]);
         driver.settle();
         let at_mall = mall.got().last().unwrap().request;
-        mall.will_say(Envelope { instance: mall.instance(), request: number, to: "shop".to_string(), method: "pay".to_string(), on_behalf_of: Some(at_mall), ..Envelope::default() });
+        mall.will_say(Envelope {
+            instance: mall.instance(),
+            request: number,
+            to: "shop".to_string(),
+            method: "pay".to_string(),
+            on_behalf_of: Some(at_mall),
+            ..Envelope::default()
+        });
         driver.broker.notify("mall", "poke", vec![]);
         driver.settle();
         let asked = shop.got().last().unwrap().clone();
@@ -2954,7 +4118,10 @@ pub(crate) mod tests {
     /// Shop's plugin submits one action of its own service while it
     /// serves `serving`, as its request `number`.
     fn the_plugin_submits(driver: &mut Driver, plugin: &Fake, serving: u64, number: u64) {
-        let actions = vec![host::Action { method: "credit".to_string(), data: vec![1, 2] }];
+        let actions = vec![host::Action {
+            method: "credit".to_string(),
+            data: vec![1, 2],
+        }];
         plugin.will_say(Envelope {
             instance: plugin.instance(),
             request: number,
@@ -2978,23 +4145,36 @@ pub(crate) mod tests {
         driver.detach(1);
         the_plugin_submits(&mut driver, &plugin, serving, 51);
         let why = as_error(refusal(&plugin, 51));
-        assert!(why.kind() == kind::NEEDS_USER && why.is_no_terminal(), "{}", why.text());
+        assert!(
+            why.kind() == kind::NEEDS_USER && why.is_no_terminal(),
+            "{}",
+            why.text()
+        );
         // Nothing is kept of it: no transaction waits for a word, a key
         // or a tapos; none is open in the broker; no host call of it is
         // open, so the vault cannot be asked to sign for it; the key and
         // the chain's head were never reached.
         assert!(driver.waiting.is_empty(), "no transaction waits");
         assert_eq!(driver.broker.open_transactions(), 0);
-        assert!(driver.tapos_from_socket.is_none(), "it never came to the key, the tapos or the push");
+        assert!(
+            driver.tapos_from_socket.is_none(),
+            "it never came to the key, the tapos or the push"
+        );
         // Nobody was asked in its place, and nothing was approved: the
         // terminal that is still there has no question, and nothing was
         // given beforehand in its name.
         assert!(driver.question(2).is_none() && driver.term(2).unattended.is_none());
-        assert!(!driver.questions_open() && driver.question_since.is_none(), "no question was opened: no wait was paused");
+        assert!(
+            !driver.questions_open() && driver.question_since.is_none(),
+            "no question was opened: no wait was paused"
+        );
         // The same for a question: refused, and nothing is open.
         the_plugin_asks(&mut driver, &plugin, Some(serving), 52);
         assert!(as_error(refusal(&plugin, 52)).is_no_terminal());
-        assert!(driver.seats().iter().all(|seat| driver.question(*seat).is_none()));
+        assert!(driver
+            .seats()
+            .iter()
+            .all(|seat| driver.question(*seat).is_none()));
     }
 
     #[tokio::test]
@@ -3007,7 +4187,10 @@ pub(crate) mod tests {
         assert!(as_error(refusal(&plugin, 41)).is_no_terminal());
         let serving = the_view_asks(&mut driver, &plugin, &two, 2);
         the_plugin_asks(&mut driver, &plugin, Some(serving), 42);
-        assert_eq!(driver.question(2).map(|q| q.title.as_str()), Some("Really?"));
+        assert_eq!(
+            driver.question(2).map(|q| q.title.as_str()),
+            Some("Really?")
+        );
         driver.answer(2, Answer::Choice(0));
         assert_eq!(plugin.replies(42), [(OK.to_string(), psio::to_pssz(&0u32))]);
         // A transaction that crosses apps: for a terminal that left it is
@@ -3024,9 +4207,13 @@ pub(crate) mod tests {
         while driver.question(2).is_none() && Instant::now() < end {
             driver.step(Duration::from_millis(50)).await;
         }
-        let question = driver.question(2).expect("the transaction is put before the person at terminal 2");
+        let question = driver
+            .question(2)
+            .expect("the transaction is put before the person at terminal 2");
         assert_eq!(question.title, "Sign this transaction?");
-        assert!(matches!(question.kind, QuestionKind::Sign { .. }) && plugin.replies(52).is_empty());
+        assert!(
+            matches!(question.kind, QuestionKind::Sign { .. }) && plugin.replies(52).is_empty()
+        );
         // And that person's own no is theirs: `declined`.
         driver.answer(2, Answer::Dismiss);
         assert_eq!(as_error(refusal(&plugin, 52)).kind(), kind::DECLINED);
@@ -3034,7 +4221,13 @@ pub(crate) mod tests {
 
     /// The plugin, serving `serving`, has its app's view presented for
     /// the decision `request` and answers that the user decides first.
-    fn the_plugin_needs_a_decision(driver: &mut Driver, plugin: &Fake, serving: u64, request: &str, number: u64) {
+    fn the_plugin_needs_a_decision(
+        driver: &mut Driver,
+        plugin: &Fake,
+        serving: u64,
+        request: &str,
+        number: u64,
+    ) {
         plugin.will_say(Envelope {
             instance: plugin.instance(),
             request: number,
@@ -3058,31 +4251,78 @@ pub(crate) mod tests {
     /// The failures a view was answered to its request 7.
     #[test]
     fn a_subscription_goes_to_the_door_of_its_content_type() {
-        let sent = |request: host::Query, to_break: Option<&mut u32>| match subscription(7, "forum", request, to_break) {
-            Ok(events::Command::Subscribe { sub, service, target, query, content_type }) => Ok((sub, service, target, query, content_type)),
+        let sent = |request: host::Query, to_break: Option<&mut u32>| match subscription(
+            7, "forum", request, to_break,
+        ) {
+            Ok(events::Command::Subscribe {
+                sub,
+                service,
+                target,
+                query,
+                content_type,
+            }) => Ok((sub, service, target, query, content_type)),
             Ok(_) => panic!("a subscription"),
             Err(error) => Err(error.to_string()),
         };
         // GraphQL text: as it always was (the node's default content type).
-        assert_eq!(sent(host::Query::graphql("{ mine }"), None), Ok((7, "forum".to_string(), "/graphql".to_string(), b"{ mine }".to_vec(), None)));
+        assert_eq!(
+            sent(host::Query::graphql("{ mine }"), None),
+            Ok((
+                7,
+                "forum".to_string(),
+                "/graphql".to_string(),
+                b"{ mine }".to_vec(),
+                None
+            ))
+        );
         // A pql request: its bytes, which are no text, to `/pql`.
         let body = vec![0xff, 0, 0xc3, 0x28];
         assert_eq!(
             sent(host::Query::pql(body.clone()), None),
-            Ok((7, "forum".to_string(), "/pql".to_string(), body.clone(), Some("application/octet-stream".to_string())))
+            Ok((
+                7,
+                "forum".to_string(),
+                "/pql".to_string(),
+                body.clone(),
+                Some("application/octet-stream".to_string())
+            ))
         );
         // The schema is fetched (`query`), never subscribed to; and what
         // goes to `/graphql` is text.
-        assert!(sent(host::Query::pql_schema(), None).unwrap_err().contains("is read, not subscribed to"));
-        assert!(sent(host::Query { content_type: host::GRAPHQL.into(), body: body.clone() }, None).is_err());
+        assert!(sent(host::Query::pql_schema(), None)
+            .unwrap_err()
+            .contains("is read, not subscribed to"));
+        assert!(sent(
+            host::Query {
+                content_type: host::GRAPHQL.into(),
+                body: body.clone()
+            },
+            None
+        )
+        .is_err());
         // The development switch breaks a pql subscription as it breaks a text one.
         let mut left = 1;
-        assert_eq!(sent(host::Query::pql(body.clone()), Some(&mut left)).unwrap().2, "/graphql");
-        assert_eq!((left, sent(host::Query::pql(body), Some(&mut left)).unwrap().2), (0, "/pql".to_string()));
+        assert_eq!(
+            sent(host::Query::pql(body.clone()), Some(&mut left))
+                .unwrap()
+                .2,
+            "/graphql"
+        );
+        assert_eq!(
+            (
+                left,
+                sent(host::Query::pql(body), Some(&mut left)).unwrap().2
+            ),
+            (0, "/pql".to_string())
+        );
     }
 
     fn failures(view: &Fake) -> Vec<String> {
-        view.replies(7).into_iter().filter(|(method, _)| method == ERROR).map(|(_, body)| psio::from_pssz::<String>(&body).unwrap()).collect()
+        view.replies(7)
+            .into_iter()
+            .filter(|(method, _)| method == ERROR)
+            .map(|(_, body)| psio::from_pssz::<String>(&body).unwrap())
+            .collect()
     }
 
     #[test]
@@ -3094,7 +4334,11 @@ pub(crate) mod tests {
         driver.terminal(1).can_present = true;
         let offered = the_view_asks(&mut driver, &plugin, &one, 1);
         the_plugin_needs_a_decision(&mut driver, &plugin, offered, "r1", 81);
-        assert_eq!(driver.term(1).presentations.len(), 1, "it is shown on terminal 1");
+        assert_eq!(
+            driver.term(1).presentations.len(),
+            1,
+            "it is shown on terminal 1"
+        );
         assert!(failures(&one).is_empty());
         // Terminal 2: its view's request waits for the plugin (a WAIT),
         // and the plugin asks its person a question, which stays open.
@@ -3111,7 +4355,11 @@ pub(crate) mod tests {
         driver.ahead_ms += 2 * 60_000;
         driver.tick();
         driver.settle();
-        assert_eq!(failures(&one), ["timed out"], "the offer's life is not lengthened by another terminal's question");
+        assert_eq!(
+            failures(&one),
+            ["timed out"],
+            "the offer's life is not lengthened by another terminal's question"
+        );
         // ...and what only WAITS (terminal 2's request to the plugin) was
         // not timed while its person was asked.
         assert!(driver.question(2).is_some() && failures(&two).is_empty());
@@ -3149,12 +4397,18 @@ pub(crate) mod tests {
         the_plugin_asks(&mut driver, &plugin, Some(serving), 51);
         assert!(driver.question(1).is_some());
         driver.detach(1);
-        assert!(as_error(refusal(&plugin, 51)).is_no_terminal(), "its open question is refused: nobody answered it, and nobody said no");
+        assert!(
+            as_error(refusal(&plugin, 51)).is_no_terminal(),
+            "its open question is refused: nobody answered it, and nobody said no"
+        );
         assert!(driver.question(2).is_none());
         assert_eq!(driver.seats(), [2]);
         // What the plugin still asks for that request is nobody's now.
         the_plugin_asks(&mut driver, &plugin, Some(serving), 52);
-        assert!(driver.question(2).is_none(), "never the terminal that is still there");
+        assert!(
+            driver.question(2).is_none(),
+            "never the terminal that is still there"
+        );
         assert!(refusal(&plugin, 52).contains("nobody is here"));
     }
 
@@ -3164,20 +4418,35 @@ pub(crate) mod tests {
         driver.terminal(2).unattended = Some(Unattended { approve: true });
         let serving = the_view_asks(&mut driver, &plugin, &two, 2);
         the_plugin_asks(&mut driver, &plugin, Some(serving), 61);
-        assert_eq!(plugin.replies(61), [(OK.to_string(), psio::to_pssz(&0u32))], "terminal 2 said yes beforehand");
+        assert_eq!(
+            plugin.replies(61),
+            [(OK.to_string(), psio::to_pssz(&0u32))],
+            "terminal 2 said yes beforehand"
+        );
         let serving = the_view_asks(&mut driver, &plugin, &one, 1);
         the_plugin_asks(&mut driver, &plugin, Some(serving), 62);
-        assert!(plugin.replies(62).is_empty() && driver.question(1).is_some(), "terminal 1 did not: its person is asked");
+        assert!(
+            plugin.replies(62).is_empty() && driver.question(1).is_some(),
+            "terminal 1 did not: its person is asked"
+        );
     }
 
     #[test]
     fn a_views_screen_calls_are_its_own_terminals() {
         let (mut driver, _plugin, _one, two, _home) = two_terminals("screen");
-        two.will_send(HOST, 0, "hint", &psio::to_pssz(&("two's hint".to_string(),)));
+        two.will_send(
+            HOST,
+            0,
+            "hint",
+            &psio::to_pssz(&("two's hint".to_string(),)),
+        );
         two.will_send(HOST, 0, "quit", b"");
         driver.tell_view(2, "shop", "poke", vec![]);
         driver.settle();
-        assert_eq!(driver.term(2).hints.get("shop").map(String::as_str), Some("two's hint"));
+        assert_eq!(
+            driver.term(2).hints.get("shop").map(String::as_str),
+            Some("two's hint")
+        );
         assert_eq!(driver.term(2).view_done.as_deref(), Some("shop"));
         assert!(driver.term(1).hints.is_empty() && driver.term(1).view_done.is_none());
         // Signing out ends the session of the terminal it was asked on.
@@ -3202,10 +4471,29 @@ pub(crate) mod tests {
     fn the_block_to_read_from_and_to_push_after_is_the_asking_terminals() {
         let (mut driver, _plugin, _one, _two, _home) = two_terminals("floor");
         driver.terminal(2).at_least = 50;
-        assert_eq!((driver.floor(Some(1)), driver.floor(Some(2)), driver.floor(None)), (0, 50, 0));
+        assert_eq!(
+            (
+                driver.floor(Some(1)),
+                driver.floor(Some(2)),
+                driver.floor(None)
+            ),
+            (0, 50, 0)
+        );
         // The session's own last transaction is everybody's floor.
-        driver.last_applied = Some(LastApplied { block: psibase_client_plugin::stamp::Stamp { number: 40, id: String::new() } });
-        assert_eq!((driver.floor(Some(1)), driver.floor(Some(2)), driver.floor(None)), (40, 50, 40));
+        driver.last_applied = Some(LastApplied {
+            block: psibase_client_plugin::stamp::Stamp {
+                number: 40,
+                id: String::new(),
+            },
+        });
+        assert_eq!(
+            (
+                driver.floor(Some(1)),
+                driver.floor(Some(2)),
+                driver.floor(None)
+            ),
+            (40, 50, 40)
+        );
     }
 
     #[test]
@@ -3226,7 +4514,10 @@ pub(crate) mod tests {
         // Whatever the root (a member view's request, or none): terminal 0.
         assert_eq!((driver.whose(0), driver.whose(17)), (Some(0), Some(0)));
         the_plugin_asks(&mut driver, &plugin, None, 81);
-        assert!(driver.question(0).is_some(), "asked on its one terminal, as before");
+        assert!(
+            driver.question(0).is_some(),
+            "asked on its one terminal, as before"
+        );
     }
 
     #[test]
@@ -3247,12 +4538,23 @@ pub(crate) mod tests {
     fn reply(outcome: &str, error: Option<&str>) -> crate::node::PushReply {
         let applied = outcome == "ok";
         crate::node::PushReply {
-            level: if outcome == "trial_failed" { "speculative" } else { "block" }.to_string(),
+            level: if outcome == "trial_failed" {
+                "speculative"
+            } else {
+                "block"
+            }
+            .to_string(),
             outcome: outcome.to_string(),
             id: "ab".to_string(),
             head: None,
-            block: applied.then(|| crate::node::PushBlock { number: 70, id: "7a".repeat(32) }),
-            trace: (outcome != "expired").then(|| serde_json::from_value(serde_json::json!({ "actionTraces": [], "error": error })).unwrap()),
+            block: applied.then(|| crate::node::PushBlock {
+                number: 70,
+                id: "7a".repeat(32),
+            }),
+            trace: (outcome != "expired").then(|| {
+                serde_json::from_value(serde_json::json!({ "actionTraces": [], "error": error }))
+                    .unwrap()
+            }),
             error: error.map(str::to_string),
             refusal: None,
         }
@@ -3268,23 +4570,66 @@ pub(crate) mod tests {
     fn a_refusal_is_a_refusal_and_not_tried_is_said_as_that() {
         use crate::node::PushAnswer;
         let key = "Authorization for alice -> ";
-        let stamp = psibase_client_plugin::stamp::Stamp { number: 70, id: "7a".repeat(32) };
+        let stamp = psibase_client_plugin::stamp::Stamp {
+            number: 70,
+            id: "7a".repeat(32),
+        };
         // Applied: the receipt, and the block the node named, with its id.
-        let (result, applied) = outcome_of(Ok(PushAnswer::Answered(reply("ok", None))), "ab".into(), key);
+        let (result, applied) = outcome_of(
+            Ok(PushAnswer::Answered(reply("ok", None))),
+            "ab".into(),
+            key,
+        );
         let receipt: host::Applied = psio::from_pssz(&result.unwrap()).unwrap();
-        assert_eq!((receipt.id.as_str(), receipt.block), ("ab", Some(stamp.clone())));
+        assert_eq!(
+            (receipt.id.as_str(), receipt.block),
+            ("ab", Some(stamp.clone()))
+        );
         assert_eq!(applied, Some(LastApplied { block: stamp }));
         // Refused by a service in the trial: its own sentence, kind `chain`; nothing applied.
-        let (result, applied) = outcome_of(Ok(PushAnswer::Answered(reply("trial_failed", Some("insufficient balance")))), "ab".into(), key);
-        assert_eq!(kind_and_text(result), (kind::CHAIN.to_string(), "insufficient balance".to_string()));
+        let (result, applied) = outcome_of(
+            Ok(PushAnswer::Answered(reply(
+                "trial_failed",
+                Some("insufficient balance"),
+            ))),
+            "ab".into(),
+            key,
+        );
+        assert_eq!(
+            kind_and_text(result),
+            (kind::CHAIN.to_string(), "insufficient balance".to_string())
+        );
         assert_eq!(applied, None);
         // Failed when a block applied it: the block's error, never a receipt.
-        let (result, applied) = outcome_of(Ok(PushAnswer::Answered(reply("failed", Some("insufficient balance")))), "ab".into(), key);
-        assert_eq!(kind_and_text(result), (kind::CHAIN.to_string(), "insufficient balance".to_string()));
+        let (result, applied) = outcome_of(
+            Ok(PushAnswer::Answered(reply(
+                "failed",
+                Some("insufficient balance"),
+            ))),
+            "ab".into(),
+            key,
+        );
+        assert_eq!(
+            kind_and_text(result),
+            (kind::CHAIN.to_string(), "insufficient balance".to_string())
+        );
         assert_eq!(applied, None);
         // Expired: the node's words.
-        let (result, applied) = outcome_of(Ok(PushAnswer::Answered(reply("expired", Some("The transaction expired before it was in a block.")))), "ab".into(), key);
-        assert_eq!(kind_and_text(result), (kind::CHAIN.to_string(), "The transaction expired before it was in a block.".to_string()));
+        let (result, applied) = outcome_of(
+            Ok(PushAnswer::Answered(reply(
+                "expired",
+                Some("The transaction expired before it was in a block."),
+            ))),
+            "ab".into(),
+            key,
+        );
+        assert_eq!(
+            kind_and_text(result),
+            (
+                kind::CHAIN.to_string(),
+                "The transaction expired before it was in a block.".to_string()
+            )
+        );
         assert_eq!(applied, None);
         // "ok" of a trial is NOT applied: no receipt is made of it.
         let mut passed = reply("ok", None);
@@ -3294,40 +4639,107 @@ pub(crate) mod tests {
         assert_eq!(applied, None);
         // Not tried: the node's words, kind `host`, and it says that nothing was applied.
         let said = "Not tried: the transaction asked to be tried at or after block 70, and this node's head is at block 68 after 3 s";
-        let (result, applied) = outcome_of(Ok(PushAnswer::NotTried(said.to_string())), "ab".into(), key);
+        let (result, applied) =
+            outcome_of(Ok(PushAnswer::NotTried(said.to_string())), "ab".into(), key);
         let (kind_word, words) = kind_and_text(result);
         assert_eq!(kind_word, kind::HOST);
-        assert!(words.contains(said) && words.contains("nothing was applied"), "{words}");
+        assert!(
+            words.contains(said) && words.contains("nothing was applied"),
+            "{words}"
+        );
         assert_eq!(applied, None);
         // REFUSED BY THE NODE (status 500): the service's own sentence, with
         // no service name before it, kind `chain`; nothing applied.
         let refused = |action: &str, cause: &str, bytes: &str, text: &str| {
-            PushAnswer::Refused(crate::refusal::PushRefusal::read(&crate::refusal::answer(cause, action, bytes, text)).unwrap())
+            PushAnswer::Refused(
+                crate::refusal::PushRefusal::read(&crate::refusal::answer(
+                    cause, action, bytes, text,
+                ))
+                .unwrap(),
+            )
         };
         let credit = r#","actionIndex":1,"service":"tokens","method":"credit""#;
-        let (result, applied) = outcome_of(Ok(refused(credit, "service", "00", "insufficient balance")), "ab".into(), key);
-        assert_eq!(kind_and_text(result), (kind::CHAIN.to_string(), "insufficient balance".to_string()));
+        let (result, applied) = outcome_of(
+            Ok(refused(credit, "service", "00", "insufficient balance")),
+            "ab".into(),
+            key,
+        );
+        assert_eq!(
+            kind_and_text(result),
+            (kind::CHAIN.to_string(), "insufficient balance".to_string())
+        );
         assert_eq!(applied, None);
         // The node's own cause: the sentence of its code.
-        let (result, _) = outcome_of(Ok(refused(credit, "node", "01000000", "timeout")), "ab".into(), key);
-        assert_eq!(kind_and_text(result), (kind::CHAIN.to_string(), "The transaction took too long to run.".to_string()));
+        let (result, _) = outcome_of(
+            Ok(refused(credit, "node", "01000000", "timeout")),
+            "ab".into(),
+            key,
+        );
+        assert_eq!(
+            kind_and_text(result),
+            (
+                kind::CHAIN.to_string(),
+                "The transaction took too long to run.".to_string()
+            )
+        );
         // Outside an action: Transact's refusal of the key, and the payer's fuel.
-        let (result, _) = outcome_of(Ok(refused("", "service", "00", "Authorization for alice -> auth-sig failed")), "ab".into(), key);
+        let (result, _) = outcome_of(
+            Ok(refused(
+                "",
+                "service",
+                "00",
+                "Authorization for alice -> auth-sig failed",
+            )),
+            "ab".into(),
+            key,
+        );
         assert_eq!(kind_and_text(result).0, kind::KEY_REPLACED);
-        let (result, _) = outcome_of(Ok(refused("", "service", "00", "alice has insufficient resource balance")), "ab".into(), key);
+        let (result, _) = outcome_of(
+            Ok(refused(
+                "",
+                "service",
+                "00",
+                "alice has insufficient resource balance",
+            )),
+            "ab".into(),
+            key,
+        );
         assert_eq!(kind_and_text(result).0, kind::OUT_OF_FUEL);
         // A sequence that was used: said as "signed elsewhere".
         let used = refused("", "service", "00", "transaction sequence 5 is not above the last of alice, 9: this or a later transaction of the account was applied");
         assert_eq!(sequence_refusal_of(&Ok(refused("", "service", "00", "transaction sequence 5 is not above the last of alice, 9: this or a later transaction of the account was applied"))), Some(9));
         let (result, _) = outcome_of(Ok(used), "ab".into(), key);
-        assert_eq!(kind_and_text(result), (kind::CHAIN.to_string(), SIGNED_ELSEWHERE.to_string()));
+        assert_eq!(
+            kind_and_text(result),
+            (kind::CHAIN.to_string(), SIGNED_ELSEWHERE.to_string())
+        );
         // The kinds that were told apart before still are.
-        let (result, _) = outcome_of(Ok(PushAnswer::Answered(reply("trial_failed", Some("Authorization for alice -> auth-sig failed")))), "ab".into(), key);
+        let (result, _) = outcome_of(
+            Ok(PushAnswer::Answered(reply(
+                "trial_failed",
+                Some("Authorization for alice -> auth-sig failed"),
+            ))),
+            "ab".into(),
+            key,
+        );
         assert_eq!(kind_and_text(result).0, kind::KEY_REPLACED);
-        let (result, _) = outcome_of(Ok(PushAnswer::Answered(reply("trial_failed", Some("alice has insufficient resource balance")))), "ab".into(), key);
+        let (result, _) = outcome_of(
+            Ok(PushAnswer::Answered(reply(
+                "trial_failed",
+                Some("alice has insufficient resource balance"),
+            ))),
+            "ab".into(),
+            key,
+        );
         assert_eq!(kind_and_text(result).0, kind::OUT_OF_FUEL);
         // The node ended the wait itself: sent, and not known.
-        let (result, _) = outcome_of(Err(anyhow!("the block the transaction was in was not published (503 Service Unavailable)")), "ab".into(), key);
+        let (result, _) = outcome_of(
+            Err(anyhow!(
+                "the block the transaction was in was not published (503 Service Unavailable)"
+            )),
+            "ab".into(),
+            key,
+        );
         assert_eq!(kind_and_text(result).0, kind::UNKNOWN_OUTCOME);
         let (result, _) = outcome_of(Err(anyhow!("connection reset")), "ab".into(), key);
         assert_eq!(kind_and_text(result).0, kind::UNKNOWN_OUTCOME);
@@ -3338,7 +4750,15 @@ pub(crate) mod tests {
 
     /// A plugin asks the host something while it serves `serving`, as its
     /// request `number`.
-    pub(crate) fn asks_host<T: psio::pssz::PsszPack<psio::Pssz>>(driver: &mut Driver, plugin: &Fake, app: &str, serving: Option<u64>, number: u64, method: &str, arguments: &T) {
+    pub(crate) fn asks_host<T: psio::pssz::PsszPack<psio::Pssz>>(
+        driver: &mut Driver,
+        plugin: &Fake,
+        app: &str,
+        serving: Option<u64>,
+        number: u64,
+        method: &str,
+        arguments: &T,
+    ) {
         plugin.will_say(Envelope {
             instance: plugin.instance(),
             request: number,
@@ -3352,84 +4772,277 @@ pub(crate) mod tests {
         driver.settle();
     }
 
-    pub(crate) fn answer_of<T: psio::pssz::PsszUnpack<psio::Pssz> + psio::pssz::PsszPack<psio::Pssz>>(plugin: &Fake, number: u64) -> T {
+    pub(crate) fn answer_of<
+        T: psio::pssz::PsszUnpack<psio::Pssz> + psio::pssz::PsszPack<psio::Pssz>,
+    >(
+        plugin: &Fake,
+        number: u64,
+    ) -> T {
         let replies = plugin.replies(number);
         assert_eq!(replies.len(), 1, "answered once");
-        assert_eq!(replies[0].0, psibase_client_plugin::envelope::OK, "{}", psio::from_pssz::<String>(&replies[0].1).unwrap_or_default());
+        assert_eq!(
+            replies[0].0,
+            psibase_client_plugin::envelope::OK,
+            "{}",
+            psio::from_pssz::<String>(&replies[0].1).unwrap_or_default()
+        );
         psio::from_pssz(&replies[0].1).unwrap()
     }
 
     const NOT_CHOSEN: &str = "that is not a file you chose for this app";
 
     #[tokio::test]
-    async fn evidence_is_attached_to_another_apps_transaction_by_the_plugin_whose_package_has_the_verifier_and_by_no_other() {
+    async fn evidence_is_attached_to_another_apps_transaction_by_the_plugin_whose_package_has_the_verifier_and_by_no_other(
+    ) {
         // Mall's view asked mall's plugin, which opens ITS OWN transaction with its own action and asks shop's
         // plugin; shop's plugin attaches a claim of shop's own verify service (`SharedTransaction::evidence`).
         let (mut driver, shop, _one, _two, _home) = two_terminals("tx-prove");
         let mall = a_mall(&mut driver);
-        driver.broker.set_allowed_verifiers("shop", vec!["shop".into()]);
-        driver.broker.set_allowed_verifiers("mall", vec!["mall".into()]);
+        driver
+            .broker
+            .set_allowed_verifiers("shop", vec!["shop".into()]);
+        driver
+            .broker
+            .set_allowed_verifiers("mall", vec!["mall".into()]);
         let at_shop = the_mall_asks_the_shop(&mut driver, &mall, &shop, 1, 5);
-        let at_mall = mall.got().iter().rev().find(|e| e.method == "checkout").unwrap().request;
-        let piece = |verify: &str| vec![Evidence { verify_service: verify.to_string(), claim: vec![7; 32], proof: vec![9; 40] }];
-        let action = || vec![host::Action { method: "receive".to_string(), data: vec![] }];
+        let at_mall = mall
+            .got()
+            .iter()
+            .rev()
+            .find(|e| e.method == "checkout")
+            .unwrap()
+            .request;
+        let piece = |verify: &str| {
+            vec![Evidence {
+                verify_service: verify.to_string(),
+                claim: vec![7; 32],
+                proof: vec![9; 40],
+            }]
+        };
+        let action = || {
+            vec![host::Action {
+                method: "receive".to_string(),
+                data: vec![],
+            }]
+        };
         let open = |driver: &mut Driver, number: u64| -> u64 {
             asks_host(driver, &mall, "mall", Some(at_mall), number, "tx_open", &());
             let handle: u64 = answer_of(&mall, number);
-            asks_host(driver, &mall, "mall", Some(at_mall), number + 1, "tx_add", &(handle, action()));
+            asks_host(
+                driver,
+                &mall,
+                "mall",
+                Some(at_mall),
+                number + 1,
+                "tx_add",
+                &(handle, action()),
+            );
             handle
         };
 
         // Shop's plugin, handed the transaction, attaches shop's own: taken.
         let handle = open(&mut driver, 10);
-        asks_host(&mut driver, &shop, "shop", Some(at_shop), 20, "tx_prove", &(handle, piece("shop")));
+        asks_host(
+            &mut driver,
+            &shop,
+            "shop",
+            Some(at_shop),
+            20,
+            "tx_prove",
+            &(handle, piece("shop")),
+        );
         assert_eq!(shop.replies(20)[0].0, psibase_client_plugin::envelope::OK);
         // Mall's plugin attaching shop's verifier ITSELF; shop attaching mall's, or a key verifier: refused.
-        asks_host(&mut driver, &mall, "mall", Some(at_mall), 21, "tx_prove", &(handle, piece("shop")));
-        assert!(refusal(&mall, 21).starts_with("shop is not a verify service of mall's"), "{}", refusal(&mall, 21));
-        asks_host(&mut driver, &shop, "shop", Some(at_shop), 22, "tx_prove", &(handle, piece("mall")));
-        assert!(refusal(&shop, 22).starts_with("mall is not a verify service of shop's"), "{}", refusal(&shop, 22));
-        asks_host(&mut driver, &shop, "shop", Some(at_shop), 23, "tx_prove", &(handle, piece("verify-sig")));
-        assert!(refusal(&shop, 23).contains("checks the signatures of accounts"), "{}", refusal(&shop, 23));
+        asks_host(
+            &mut driver,
+            &mall,
+            "mall",
+            Some(at_mall),
+            21,
+            "tx_prove",
+            &(handle, piece("shop")),
+        );
+        assert!(
+            refusal(&mall, 21).starts_with("shop is not a verify service of mall's"),
+            "{}",
+            refusal(&mall, 21)
+        );
+        asks_host(
+            &mut driver,
+            &shop,
+            "shop",
+            Some(at_shop),
+            22,
+            "tx_prove",
+            &(handle, piece("mall")),
+        );
+        assert!(
+            refusal(&shop, 22).starts_with("mall is not a verify service of shop's"),
+            "{}",
+            refusal(&shop, 22)
+        );
+        asks_host(
+            &mut driver,
+            &shop,
+            "shop",
+            Some(at_shop),
+            23,
+            "tx_prove",
+            &(handle, piece("verify-sig")),
+        );
+        assert!(
+            refusal(&shop, 23).contains("checks the signatures of accounts"),
+            "{}",
+            refusal(&shop, 23)
+        );
         // A plugin that was not handed it (of its own accord, with the right number): refused.
-        asks_host(&mut driver, &shop, "shop", None, 24, "tx_prove", &(handle, piece("shop")));
-        assert!(refusal(&shop, 24).contains("its opener did not ask you"), "{}", refusal(&shop, 24));
+        asks_host(
+            &mut driver,
+            &shop,
+            "shop",
+            None,
+            24,
+            "tx_prove",
+            &(handle, piece("shop")),
+        );
+        assert!(
+            refusal(&shop, 24).contains("its opener did not ask you"),
+            "{}",
+            refusal(&shop, 24)
+        );
         // The opener submits: every action is mall's own and mall's view started it, so NOBODY IS ASKED; it
         // goes to be signed with its evidence. (This driver has no key: that is where it stops, and what says
         // it got there.)
-        asks_host(&mut driver, &mall, "mall", Some(at_mall), 25, "tx_submit", &(handle,));
-        assert!(driver.question(1).is_none() && driver.question(2).is_none(), "attached evidence needs no question");
-        assert!(refusal(&mall, 25).contains("no key for this account"), "{}", refusal(&mall, 25));
+        asks_host(
+            &mut driver,
+            &mall,
+            "mall",
+            Some(at_mall),
+            25,
+            "tx_submit",
+            &(handle,),
+        );
+        assert!(
+            driver.question(1).is_none() && driver.question(2).is_none(),
+            "attached evidence needs no question"
+        );
+        assert!(
+            refusal(&mall, 25).contains("no key for this account"),
+            "{}",
+            refusal(&mall, 25)
+        );
 
         // THE TWO THAT CANNOT SHARE A TRANSACTION: attached evidence and the joiner's own ACTION. The
         // transaction then crosses apps and would have to be confirmed: with evidence it is refused, unasked.
         let handle = open(&mut driver, 30);
-        asks_host(&mut driver, &shop, "shop", Some(at_shop), 40, "tx_prove", &(handle, piece("shop")));
-        asks_host(&mut driver, &shop, "shop", Some(at_shop), 41, "tx_add", &(handle, vec![host::Action { method: "pay".to_string(), data: vec![] }]));
-        asks_host(&mut driver, &mall, "mall", Some(at_mall), 42, "tx_submit", &(handle,));
-        assert!(refusal(&mall, 42).contains("a transaction with evidence is one app's own"), "{}", refusal(&mall, 42));
+        asks_host(
+            &mut driver,
+            &shop,
+            "shop",
+            Some(at_shop),
+            40,
+            "tx_prove",
+            &(handle, piece("shop")),
+        );
+        asks_host(
+            &mut driver,
+            &shop,
+            "shop",
+            Some(at_shop),
+            41,
+            "tx_add",
+            &(
+                handle,
+                vec![host::Action {
+                    method: "pay".to_string(),
+                    data: vec![],
+                }],
+            ),
+        );
+        asks_host(
+            &mut driver,
+            &mall,
+            "mall",
+            Some(at_mall),
+            42,
+            "tx_submit",
+            &(handle,),
+        );
+        assert!(
+            refusal(&mall, 42).contains("a transaction with evidence is one app's own"),
+            "{}",
+            refusal(&mall, 42)
+        );
         assert!(driver.question(1).is_none());
         // Without the evidence the same transaction is one the user is asked about, as ever.
         let handle = open(&mut driver, 50);
-        asks_host(&mut driver, &shop, "shop", Some(at_shop), 60, "tx_add", &(handle, vec![host::Action { method: "pay".to_string(), data: vec![] }]));
-        asks_host(&mut driver, &mall, "mall", Some(at_mall), 61, "tx_submit", &(handle,));
+        asks_host(
+            &mut driver,
+            &shop,
+            "shop",
+            Some(at_shop),
+            60,
+            "tx_add",
+            &(
+                handle,
+                vec![host::Action {
+                    method: "pay".to_string(),
+                    data: vec![],
+                }],
+            ),
+        );
+        asks_host(
+            &mut driver,
+            &mall,
+            "mall",
+            Some(at_mall),
+            61,
+            "tx_submit",
+            &(handle,),
+        );
         // (Not refused: it waits to be shown to the user, who is asked.)
         assert!(mall.replies(61).is_empty());
     }
 
     #[tokio::test]
-    async fn a_shared_transaction_is_signed_unasked_when_each_other_apps_plugin_said_the_user_allowed_its_action_and_asked_about_otherwise() {
+    async fn a_shared_transaction_is_signed_unasked_when_each_other_apps_plugin_said_the_user_allowed_its_action_and_asked_about_otherwise(
+    ) {
         // gofractally/psibase#2463. Mall's view asked mall's plugin, which opens its own transaction with its own
         // action and asks shop's plugin; shop's plugin adds an action of shop's.
         let (mut driver, shop, _one, _two, _home) = two_terminals("tx-allowed");
         let mall = a_mall(&mut driver);
         let at_shop = the_mall_asks_the_shop(&mut driver, &mall, &shop, 1, 5);
-        let at_mall = mall.got().iter().rev().find(|e| e.method == "checkout").unwrap().request;
-        let pay = || vec![host::Action { method: "pay".to_string(), data: vec![] }];
+        let at_mall = mall
+            .got()
+            .iter()
+            .rev()
+            .find(|e| e.method == "checkout")
+            .unwrap()
+            .request;
+        let pay = || {
+            vec![host::Action {
+                method: "pay".to_string(),
+                data: vec![],
+            }]
+        };
         let open = |driver: &mut Driver, number: u64| -> u64 {
             asks_host(driver, &mall, "mall", Some(at_mall), number, "tx_open", &());
             let handle: u64 = answer_of(&mall, number);
-            asks_host(driver, &mall, "mall", Some(at_mall), number + 1, "tx_add", &(handle, vec![host::Action { method: "receive".to_string(), data: vec![] }]));
+            asks_host(
+                driver,
+                &mall,
+                "mall",
+                Some(at_mall),
+                number + 1,
+                "tx_add",
+                &(
+                    handle,
+                    vec![host::Action {
+                        method: "receive".to_string(),
+                        data: vec![],
+                    }],
+                ),
+            );
             handle
         };
         // WITH shop's plugin's word (the user approved it in shop's own view, or shop holds a permission): the
@@ -3437,43 +5050,139 @@ pub(crate) mod tests {
         // says it got there.)
         for (number, how) in [(10u64, host::Allowed::Once), (20, host::Allowed::Standing)] {
             let handle = open(&mut driver, number);
-            asks_host(&mut driver, &shop, "shop", Some(at_shop), number + 2, "tx_add_allowed", &(handle, pay(), how as u8));
-            assert!(shop.replies(number + 2).iter().all(|reply| reply.0 != ERROR), "shop's word is taken");
-            asks_host(&mut driver, &mall, "mall", Some(at_mall), number + 3, "tx_submit", &(handle,));
-            assert!(driver.question(1).is_none() && driver.question(2).is_none(), "nobody is asked: the owning plugin's word is the consent");
-            assert!(refusal(&mall, number + 3).contains("no key for this account"), "{}", refusal(&mall, number + 3));
+            asks_host(
+                &mut driver,
+                &shop,
+                "shop",
+                Some(at_shop),
+                number + 2,
+                "tx_add_allowed",
+                &(handle, pay(), how as u8),
+            );
+            assert!(
+                shop.replies(number + 2)
+                    .iter()
+                    .all(|reply| reply.0 != ERROR),
+                "shop's word is taken"
+            );
+            asks_host(
+                &mut driver,
+                &mall,
+                "mall",
+                Some(at_mall),
+                number + 3,
+                "tx_submit",
+                &(handle,),
+            );
+            assert!(
+                driver.question(1).is_none() && driver.question(2).is_none(),
+                "nobody is asked: the owning plugin's word is the consent"
+            );
+            assert!(
+                refusal(&mall, number + 3).contains("no key for this account"),
+                "{}",
+                refusal(&mall, number + 3)
+            );
         }
         // The mall's plugin cannot say it for shop: the word is refused from the opener, and what it adds is the mall's own.
         let handle = open(&mut driver, 30);
-        asks_host(&mut driver, &mall, "mall", Some(at_mall), 32, "tx_add_allowed", &(handle, pay(), 1u8));
-        assert!(refusal(&mall, 32).contains("adds its own actions plainly"), "{}", refusal(&mall, 32));
+        asks_host(
+            &mut driver,
+            &mall,
+            "mall",
+            Some(at_mall),
+            32,
+            "tx_add_allowed",
+            &(handle, pay(), 1u8),
+        );
+        assert!(
+            refusal(&mall, 32).contains("adds its own actions plainly"),
+            "{}",
+            refusal(&mall, 32)
+        );
         // WITHOUT the word the same transaction is one the user is asked about, as ever.
-        asks_host(&mut driver, &shop, "shop", Some(at_shop), 33, "tx_add", &(handle, pay()));
-        asks_host(&mut driver, &mall, "mall", Some(at_mall), 34, "tx_submit", &(handle,));
+        asks_host(
+            &mut driver,
+            &shop,
+            "shop",
+            Some(at_shop),
+            33,
+            "tx_add",
+            &(handle, pay()),
+        );
+        asks_host(
+            &mut driver,
+            &mall,
+            "mall",
+            Some(at_mall),
+            34,
+            "tx_submit",
+            &(handle,),
+        );
         // (Not refused and not signed: it waits to be shown to the user, who is asked.)
         assert!(mall.replies(34).is_empty());
     }
 
     #[tokio::test]
-    async fn an_outside_host_is_contacted_only_from_the_users_list_which_the_terminal_asks_for_once_and_remembers() {
+    async fn an_outside_host_is_contacted_only_from_the_users_list_which_the_terminal_asks_for_once_and_remembers(
+    ) {
         let (mut driver, plugin, one, _two, home) = two_terminals("outside");
         driver.outside = Some(crate::outside::Client::plain());
-        let (host, mut seen) = crate::outside::tests::serve(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok".to_vec()).await;
-        let request = host::OutsideRequest { method: "GET".into(), path: "/proof?block=7".into(), content_type: String::new(), body: vec![] };
+        let (host, mut seen) = crate::outside::tests::serve(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok".to_vec(),
+        )
+        .await;
+        let request = host::OutsideRequest {
+            method: "GET".into(),
+            path: "/proof?block=7".into(),
+            content_type: String::new(),
+            body: vec![],
+        };
         let list = || crate::outside::List::of(&Home(home.0.clone()), "c0ffee", "alice").list();
-        let asked = |driver: &Driver| driver.question(1).map(|q| (q.app.clone(), q.title.clone(), q.lines.clone(), q.choices()));
+        let asked = |driver: &Driver| {
+            driver
+                .question(1)
+                .map(|q| (q.app.clone(), q.title.clone(), q.lines.clone(), q.choices()))
+        };
 
         // Of the plugin's own accord (a subscription's update, a timer, an event): no view asked. Refused, nobody is asked.
-        asks_host(&mut driver, &plugin, "shop", None, 20, "outside", &(host.clone(), request.clone()));
-        assert!(refusal(&plugin, 20).starts_with("host: an outside host is contacted only for what a view asked"), "{}", refusal(&plugin, 20));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            None,
+            20,
+            "outside",
+            &(host.clone(), request.clone()),
+        );
+        assert!(
+            refusal(&plugin, 20)
+                .starts_with("host: an outside host is contacted only for what a view asked"),
+            "{}",
+            refusal(&plugin, 20)
+        );
         assert!(driver.question(1).is_none() && driver.question(2).is_none());
 
         // The view asked, and the host is not on the list: clpsi's own question, at the terminal whose view asked.
         let serving = the_view_asks(&mut driver, &plugin, &one, 1);
-        asks_host(&mut driver, &plugin, "shop", Some(serving), 21, "outside", &(host.clone(), request.clone()));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            Some(serving),
+            21,
+            "outside",
+            &(host.clone(), request.clone()),
+        );
         let (app, title, lines, choices) = asked(&driver).expect("the question");
-        assert_eq!((app.as_str(), title), ("shop", format!("Allow shop to contact {host}?")));
-        assert_eq!(lines[0], "It can send that host anything it knows about you here.");
+        assert_eq!(
+            (app.as_str(), title),
+            ("shop", format!("Allow shop to contact {host}?"))
+        );
+        assert_eq!(
+            lines[0],
+            "It can send that host anything it knows about you here."
+        );
         assert_eq!(choices, ["Allow, and remember", "Not now"]);
         assert!(driver.question(2).is_none() && plugin.replies(21).is_empty());
         // No: refused with the kind of its own, nothing is remembered, nothing was sent.
@@ -3482,7 +5191,15 @@ pub(crate) mod tests {
         assert!(list().is_empty() && seen.try_recv().is_err());
 
         // Asked again the next time; yes: on the list, and the request is made.
-        asks_host(&mut driver, &plugin, "shop", Some(serving), 22, "outside", &(host.clone(), request.clone()));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            Some(serving),
+            22,
+            "outside",
+            &(host.clone(), request.clone()),
+        );
         assert!(asked(&driver).is_some());
         driver.answer(1, Answer::Choice(0));
         for _ in 0..200 {
@@ -3491,12 +5208,37 @@ pub(crate) mod tests {
             }
             driver.step(Duration::from_millis(50)).await;
         }
-        assert_eq!(answer_of::<host::OutsideResponse>(&plugin, 22), host::OutsideResponse { status: 200, content_type: "text/plain".into(), body: b"ok".to_vec() });
-        assert!(seen.recv().await.unwrap().starts_with("GET /proof?block=7 HTTP/1.1\r\n"));
-        assert_eq!(list().iter().map(|r| (r.app.as_str(), r.via.as_str(), r.host.as_str())).collect::<Vec<_>>(), [("shop", "shop", host.as_str())]);
+        assert_eq!(
+            answer_of::<host::OutsideResponse>(&plugin, 22),
+            host::OutsideResponse {
+                status: 200,
+                content_type: "text/plain".into(),
+                body: b"ok".to_vec()
+            }
+        );
+        assert!(seen
+            .recv()
+            .await
+            .unwrap()
+            .starts_with("GET /proof?block=7 HTTP/1.1\r\n"));
+        assert_eq!(
+            list()
+                .iter()
+                .map(|r| (r.app.as_str(), r.via.as_str(), r.host.as_str()))
+                .collect::<Vec<_>>(),
+            [("shop", "shop", host.as_str())]
+        );
 
         // Remembered: not asked a second time.
-        asks_host(&mut driver, &plugin, "shop", Some(serving), 23, "outside", &(host.clone(), request.clone()));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            Some(serving),
+            23,
+            "outside",
+            &(host.clone(), request.clone()),
+        );
         assert!(driver.question(1).is_none());
         for _ in 0..200 {
             if !plugin.replies(23).is_empty() {
@@ -3507,16 +5249,47 @@ pub(crate) mod tests {
         assert_eq!(answer_of::<host::OutsideResponse>(&plugin, 23).status, 200);
 
         // Exactly that host: another port of it is another host, and is asked about.
-        asks_host(&mut driver, &plugin, "shop", Some(serving), 24, "outside", &("outside.localhost:1".to_string(), request.clone()));
-        assert_eq!(asked(&driver).unwrap().1, "Allow shop to contact outside.localhost:1?");
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            Some(serving),
+            24,
+            "outside",
+            &("outside.localhost:1".to_string(), request.clone()),
+        );
+        assert_eq!(
+            asked(&driver).unwrap().1,
+            "Allow shop to contact outside.localhost:1?"
+        );
         driver.answer(1, Answer::Dismiss);
-        assert!(refusal(&plugin, 24).starts_with("not-allowed: shop may not contact outside.localhost:1"));
+        assert!(refusal(&plugin, 24)
+            .starts_with("not-allowed: shop may not contact outside.localhost:1"));
 
         // What is not a request to a named host is refused before anybody is asked.
-        asks_host(&mut driver, &plugin, "shop", Some(serving), 25, "outside", &("127.0.0.1:80".to_string(), request.clone()));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            Some(serving),
+            25,
+            "outside",
+            &("127.0.0.1:80".to_string(), request.clone()),
+        );
         assert!(refusal(&plugin, 25).starts_with("host: an outside host is named, not numbered"));
-        let put = host::OutsideRequest { method: "PUT".into(), ..request.clone() };
-        asks_host(&mut driver, &plugin, "shop", Some(serving), 26, "outside", &(host.clone(), put));
+        let put = host::OutsideRequest {
+            method: "PUT".into(),
+            ..request.clone()
+        };
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            Some(serving),
+            26,
+            "outside",
+            &(host.clone(), put),
+        );
         assert!(refusal(&plugin, 26).starts_with("host: an outside request is a GET or a POST"));
         assert!(driver.question(1).is_none());
 
@@ -3524,22 +5297,59 @@ pub(crate) mod tests {
         // shop's view, does not apply. The question names both, and its yes is for that pairing only.
         let mall = a_mall(&mut driver);
         let through = the_mall_asks_the_shop(&mut driver, &mall, &plugin, 1, 5);
-        asks_host(&mut driver, &plugin, "shop", Some(through), 27, "outside", &(host.clone(), request.clone()));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            Some(through),
+            27,
+            "outside",
+            &(host.clone(), request.clone()),
+        );
         let (app, title, _, _) = asked(&driver).expect("asked for the pairing");
-        assert_eq!((app.as_str(), title), ("mall", format!("Allow mall, through shop, to contact {host}?")));
+        assert_eq!(
+            (app.as_str(), title),
+            (
+                "mall",
+                format!("Allow mall, through shop, to contact {host}?")
+            )
+        );
         driver.answer(1, Answer::Choice(1));
-        assert!(refusal(&plugin, 27).starts_with(&format!("not-allowed: mall, through shop, may not contact {host}")));
+        assert!(refusal(&plugin, 27).starts_with(&format!(
+            "not-allowed: mall, through shop, may not contact {host}"
+        )));
         assert_eq!(list().len(), 1);
 
         // Nobody to ask (a script, with `--yes` or without: that answers a plugin's questions, not this one): refused.
         for (number, approve) in [(28u64, true), (29, false)] {
             driver.terminal(1).unattended = Some(Unattended { approve });
-            asks_host(&mut driver, &plugin, "shop", Some(serving), number, "outside", &("outside.localhost:2".to_string(), request.clone()));
-            assert!(refusal(&plugin, number).starts_with("not-allowed: shop may not contact outside.localhost:2"), "{}", refusal(&plugin, number));
+            asks_host(
+                &mut driver,
+                &plugin,
+                "shop",
+                Some(serving),
+                number,
+                "outside",
+                &("outside.localhost:2".to_string(), request.clone()),
+            );
+            assert!(
+                refusal(&plugin, number)
+                    .starts_with("not-allowed: shop may not contact outside.localhost:2"),
+                "{}",
+                refusal(&plugin, number)
+            );
             assert!(driver.question(1).is_none());
         }
         // (What is on the list is still served there.)
-        asks_host(&mut driver, &plugin, "shop", Some(serving), 30, "outside", &(host.clone(), request.clone()));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            Some(serving),
+            30,
+            "outside",
+            &(host.clone(), request.clone()),
+        );
         for _ in 0..200 {
             if !plugin.replies(30).is_empty() {
                 break;
@@ -3551,7 +5361,12 @@ pub(crate) mod tests {
     }
 
     fn options(multiple: bool) -> host::PickOptions {
-        host::PickOptions { title: "add to @alice".to_string(), multiple, files: true, folders: true }
+        host::PickOptions {
+            title: "add to @alice".to_string(),
+            multiple,
+            files: true,
+            folders: true,
+        }
     }
 
     #[test]
@@ -3567,58 +5382,183 @@ pub(crate) mod tests {
 
         // Before anything was chosen there is nothing a plugin can read: no
         // service takes a path, and a number it makes up is refused.
-        asks_host(&mut driver, &plugin, "shop", Some(serving), 20, "read_file", &(12345u64, 0u64, 10u32));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            Some(serving),
+            20,
+            "read_file",
+            &(12345u64, 0u64, 10u32),
+        );
         assert_eq!(refusal(&plugin, 20), NOT_CHOSEN);
-        asks_host(&mut driver, &plugin, "shop", Some(serving), 21, "file_info", &(12345u64,));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            Some(serving),
+            21,
+            "file_info",
+            &(12345u64,),
+        );
         assert_eq!(refusal(&plugin, 21), NOT_CHOSEN);
 
         // It asks for the user's files: the client's chooser is the question
         // open on the terminal whose view asked, and on no other.
-        asks_host(&mut driver, &plugin, "shop", Some(serving), 22, "pick_files", &(options(true),));
-        let question = driver.question(1).expect("the chooser, at the terminal that asked");
-        assert!(question.is_chooser() && question.app == "shop" && question.title == "add to @alice");
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            Some(serving),
+            22,
+            "pick_files",
+            &(options(true),),
+        );
+        let question = driver
+            .question(1)
+            .expect("the chooser, at the terminal that asked");
+        assert!(
+            question.is_chooser() && question.app == "shop" && question.title == "add to @alice"
+        );
         assert!(driver.question(2).is_none() && plugin.replies(22).is_empty());
         // The user chose a file and a folder there.
-        driver.answer(1, Answer::Files(vec![dir.join("a.txt"), dir.join("site")], false));
+        driver.answer(
+            1,
+            Answer::Files(vec![dir.join("a.txt"), dir.join("site")], false),
+        );
         let picked: Vec<host::Picked> = answer_of(&plugin, 22);
-        assert_eq!(picked.iter().map(|p| (p.name.as_str(), p.path.as_str(), p.size)).collect::<Vec<_>>(), [("a.txt", "a.txt", 3), ("index.html", "site/index.html", 3)]);
+        assert_eq!(
+            picked
+                .iter()
+                .map(|p| (p.name.as_str(), p.path.as_str(), p.size))
+                .collect::<Vec<_>>(),
+            [("a.txt", "a.txt", 3), ("index.html", "site/index.html", 3)]
+        );
         // (What the plugin was told has no path of the device in it.)
-        assert!(picked.iter().all(|p| !p.path.contains("device") && !p.name.contains('/')));
+        assert!(picked
+            .iter()
+            .all(|p| !p.path.contains("device") && !p.name.contains('/')));
 
         // What was chosen is read, in the pieces asked for.
-        asks_host(&mut driver, &plugin, "shop", Some(serving), 23, "read_file", &(picked[0].handle, 1u64, 100u32));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            Some(serving),
+            23,
+            "read_file",
+            &(picked[0].handle, 1u64, 100u32),
+        );
         assert_eq!(answer_of::<Vec<u8>>(&plugin, 23), b"bc");
-        asks_host(&mut driver, &plugin, "shop", None, 24, "read_file", &(picked[1].handle, 0u64, 100u32));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            None,
+            24,
+            "read_file",
+            &(picked[1].handle, 0u64, 100u32),
+        );
         assert_eq!(answer_of::<Vec<u8>>(&plugin, 24), b"<p>");
         // A file beside it that was NOT chosen has no number: every other number is refused.
-        for (number, handle) in [(25u64, picked[0].handle + 2), (26, picked[1].handle + 1), (27, 0)] {
-            asks_host(&mut driver, &plugin, "shop", Some(serving), number, "read_file", &(handle, 0u64, 100u32));
+        for (number, handle) in [
+            (25u64, picked[0].handle + 2),
+            (26, picked[1].handle + 1),
+            (27, 0),
+        ] {
+            asks_host(
+                &mut driver,
+                &plugin,
+                "shop",
+                Some(serving),
+                number,
+                "read_file",
+                &(handle, 0u64, 100u32),
+            );
             assert_eq!(refusal(&plugin, number), NOT_CHOSEN);
         }
         // Another app's plugin saying the same number is refused: the choice was for one app.
         let mall = a_mall(&mut driver);
-        asks_host(&mut driver, &mall, "mall", None, 30, "read_file", &(picked[0].handle, 0u64, 100u32));
+        asks_host(
+            &mut driver,
+            &mall,
+            "mall",
+            None,
+            30,
+            "read_file",
+            &(picked[0].handle, 0u64, 100u32),
+        );
         assert_eq!(refusal(&mall, 30), NOT_CHOSEN);
 
         // The user leaves the chooser without choosing: an ordinary answer, nothing.
-        asks_host(&mut driver, &plugin, "shop", Some(serving), 31, "pick_files", &(options(false),));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            Some(serving),
+            31,
+            "pick_files",
+            &(options(false),),
+        );
         driver.answer(1, Answer::Dismiss);
         assert!(answer_of::<Vec<host::Picked>>(&plugin, 31).is_empty());
 
         // Where a file is kept is chosen the same way, and only that is written.
-        asks_host(&mut driver, &plugin, "shop", Some(serving), 32, "save_file", &("report.pdf".to_string(),));
-        assert!(driver.question(1).is_some_and(|question| question.is_chooser()));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            Some(serving),
+            32,
+            "save_file",
+            &("report.pdf".to_string(),),
+        );
+        assert!(driver
+            .question(1)
+            .is_some_and(|question| question.is_chooser()));
         driver.answer(1, Answer::Files(vec![dir.join("report.pdf")], false));
         let kept: Option<host::Picked> = answer_of(&plugin, 32);
         let kept = kept.unwrap();
         assert_eq!(kept.name, "report.pdf");
-        asks_host(&mut driver, &plugin, "shop", Some(serving), 33, "write_file", &(kept.handle, 0u64, b"%PDF".to_vec()));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            Some(serving),
+            33,
+            "write_file",
+            &(kept.handle, 0u64, b"%PDF".to_vec()),
+        );
         assert_eq!(plugin.replies(33)[0].0, psibase_client_plugin::envelope::OK);
-        asks_host(&mut driver, &plugin, "shop", Some(serving), 34, "write_file", &(picked[0].handle, 0u64, b"x".to_vec()));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            Some(serving),
+            34,
+            "write_file",
+            &(picked[0].handle, 0u64, b"x".to_vec()),
+        );
         assert!(refusal(&plugin, 34).contains("chosen to be read"));
-        asks_host(&mut driver, &mall, "mall", None, 35, "write_file", &(kept.handle, 0u64, b"x".to_vec()));
+        asks_host(
+            &mut driver,
+            &mall,
+            "mall",
+            None,
+            35,
+            "write_file",
+            &(kept.handle, 0u64, b"x".to_vec()),
+        );
         assert_eq!(refusal(&mall, 35), NOT_CHOSEN);
-        asks_host(&mut driver, &plugin, "shop", Some(serving), 36, "finish_file", &(kept.handle,));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            Some(serving),
+            36,
+            "finish_file",
+            &(kept.handle,),
+        );
         assert_eq!(std::fs::read(dir.join("report.pdf")).unwrap(), b"%PDF");
         assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"abc");
     }
@@ -3628,7 +5568,15 @@ pub(crate) mod tests {
         let (mut driver, plugin, one, _two, _home) = two_terminals("files-whose");
         driver.terminal(1).can_present = true;
         // Of the plugin's own accord (an event, a timer): nobody's terminal, so nobody is asked.
-        asks_host(&mut driver, &plugin, "shop", None, 20, "pick_files", &(options(true),));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            None,
+            20,
+            "pick_files",
+            &(options(true),),
+        );
         let refused = as_error(refusal(&plugin, 20));
         assert!(refused.is_no_terminal(), "{refused:?}");
         assert!(driver.question(1).is_none() && driver.question(2).is_none());
@@ -3636,20 +5584,55 @@ pub(crate) mod tests {
         // and no chooser comes up at the terminal the user is at.
         let mall = a_mall(&mut driver);
         let serving = the_mall_asks_the_shop(&mut driver, &mall, &plugin, 1, 5);
-        asks_host(&mut driver, &plugin, "shop", Some(serving), 21, "pick_files", &(options(true),));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            Some(serving),
+            21,
+            "pick_files",
+            &(options(true),),
+        );
         assert!(refusal(&plugin, 21).contains("only for a request the app's own view started"));
-        asks_host(&mut driver, &plugin, "shop", Some(serving), 22, "save_file", &("x".to_string(),));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            Some(serving),
+            22,
+            "save_file",
+            &("x".to_string(),),
+        );
         assert!(refusal(&plugin, 22).contains("only for a request the app's own view started"));
         assert!(driver.question(1).is_none());
         // A terminal with no screen (a script): the host's own refusal, which says how to name a file.
         let serving = the_view_asks(&mut driver, &plugin, &one, 1);
         driver.terminal(1).can_present = false;
-        asks_host(&mut driver, &plugin, "shop", Some(serving), 23, "pick_files", &(options(true),));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            Some(serving),
+            23,
+            "pick_files",
+            &(options(true),),
+        );
         let refused = as_error(refusal(&plugin, 23));
-        assert!(refused.is_no_terminal() && refused.text().contains("name it on the command line"), "{refused:?}");
+        assert!(
+            refused.is_no_terminal() && refused.text().contains("name it on the command line"),
+            "{refused:?}"
+        );
         // The terminal leaves with the chooser open: nobody chose anything.
         driver.terminal(1).can_present = true;
-        asks_host(&mut driver, &plugin, "shop", Some(serving), 24, "pick_files", &(options(true),));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            Some(serving),
+            24,
+            "pick_files",
+            &(options(true),),
+        );
         assert!(driver.question(1).is_some());
         driver.detach(1);
         assert!(as_error(refusal(&plugin, 24)).is_no_terminal());
@@ -3665,25 +5648,87 @@ pub(crate) mod tests {
         // `clpsi shop upload a.txt b.txt -o out/`
         driver.terminal(0).given_files = Some(vec![dir.join("a.txt"), dir.join("b.txt")]);
         driver.terminal(0).given_save = Some(dir.clone());
-        asks_host(&mut driver, &plugin, "shop", None, 20, "pick_files", &(options(true),));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            None,
+            20,
+            "pick_files",
+            &(options(true),),
+        );
         // No chooser: the answer is what was named.
         assert!(driver.question(0).is_none());
         let picked: Vec<host::Picked> = answer_of(&plugin, 20);
-        assert_eq!(picked.iter().map(|p| (p.path.as_str(), p.size)).collect::<Vec<_>>(), [("a.txt", 3), ("b.txt", 4)]);
-        asks_host(&mut driver, &plugin, "shop", None, 21, "read_file", &(picked[1].handle, 0u64, 2u32));
+        assert_eq!(
+            picked
+                .iter()
+                .map(|p| (p.path.as_str(), p.size))
+                .collect::<Vec<_>>(),
+            [("a.txt", 3), ("b.txt", 4)]
+        );
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            None,
+            21,
+            "read_file",
+            &(picked[1].handle, 0u64, 2u32),
+        );
         assert_eq!(answer_of::<Vec<u8>>(&plugin, 21), b"de");
         // Once: a second request finds nothing named, and nobody is at a screen.
-        asks_host(&mut driver, &plugin, "shop", None, 22, "pick_files", &(options(true),));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            None,
+            22,
+            "pick_files",
+            &(options(true),),
+        );
         assert!(as_error(refusal(&plugin, 22)).is_no_terminal());
         // `-o <folder>`: in it, under the name the app proposes (of which only the name is taken).
-        asks_host(&mut driver, &plugin, "shop", None, 23, "save_file", &("../../x/report.pdf".to_string(),));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            None,
+            23,
+            "save_file",
+            &("../../x/report.pdf".to_string(),),
+        );
         let kept: Option<host::Picked> = answer_of(&plugin, 23);
-        asks_host(&mut driver, &plugin, "shop", None, 24, "write_file", &(kept.as_ref().unwrap().handle, 0u64, b"%PDF".to_vec()));
-        asks_host(&mut driver, &plugin, "shop", None, 25, "finish_file", &(kept.unwrap().handle,));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            None,
+            24,
+            "write_file",
+            &(kept.as_ref().unwrap().handle, 0u64, b"%PDF".to_vec()),
+        );
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            None,
+            25,
+            "finish_file",
+            &(kept.unwrap().handle,),
+        );
         assert_eq!(std::fs::read(dir.join("report.pdf")).unwrap(), b"%PDF");
         // Two were named where one is asked for: refused, not cut down.
         driver.terminal(0).given_files = Some(vec![dir.join("a.txt"), dir.join("b.txt")]);
-        asks_host(&mut driver, &plugin, "shop", None, 26, "pick_files", &(options(false),));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            None,
+            26,
+            "pick_files",
+            &(options(false),),
+        );
         assert!(refusal(&plugin, 26).contains("one is asked for, and 2 were named"));
     }
 }

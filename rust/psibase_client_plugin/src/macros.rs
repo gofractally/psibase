@@ -83,8 +83,12 @@ macro_rules! interface {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __result {
-    () => { () };
-    ($r:ty) => { $r };
+    () => {
+        ()
+    };
+    ($r:ty) => {
+        $r
+    };
 }
 
 /// Makes the crate a module a broker can load: the exports `alloc`,

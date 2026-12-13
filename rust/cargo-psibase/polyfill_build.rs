@@ -109,7 +109,9 @@ pub fn build_polyfill(cargo: &OsStr, source: &Path, work: &Path, out: &Path) -> 
     // They are the manifest's two (lto, opt-level) and cargo's defaults
     // for the rest.
     for setting in ["lto=true", "panic=\"unwind\"", "strip=\"debuginfo\""] {
-        command.arg("--config").arg(format!("profile.release.{setting}"));
+        command
+            .arg("--config")
+            .arg(format!("profile.release.{setting}"));
     }
     // These can also be set for a package or for all of them, and such a
     // table goes before the profile's own: they are given for each of the

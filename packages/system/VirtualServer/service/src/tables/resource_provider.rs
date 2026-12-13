@@ -25,7 +25,9 @@ impl ResourceProvider {
 
 impl ResourceProvider {
     pub fn get(provider: AccountNumber) -> Option<Self> {
-        crate::db::read::<ResourceProviderTable, _>().get_index_pk().get(&provider)
+        crate::db::read::<ResourceProviderTable, _>()
+            .get_index_pk()
+            .get(&provider)
     }
 
     pub fn register(app: AccountNumber, accepted: Vec<String>) {

@@ -2,7 +2,9 @@
 mod service_tables {
 
     #[table(name = "InitTable", index = 0)]
-    #[derive(Debug, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde,
+    )]
     pub struct InitRow {}
     impl InitRow {
         #[primary_key]

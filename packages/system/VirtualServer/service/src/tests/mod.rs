@@ -2,8 +2,8 @@
 
 mod billed_balance;
 mod call_limits;
-mod commission;
 mod chain;
+mod commission;
 mod credit;
 mod curve_math;
 mod differential;

@@ -1095,7 +1095,10 @@ mod tests {
     }
     impl super::Signer for KeyOfKind {
         fn get_claim(&self) -> crate::Claim {
-            crate::Claim { service: crate::AccountNumber::new(0), rawData: vec![].into() }
+            crate::Claim {
+                service: crate::AccountNumber::new(0),
+                rawData: vec![].into(),
+            }
         }
         fn sign(&self, _data: &[u8]) -> Vec<u8> {
             vec![]
@@ -1108,20 +1111,37 @@ mod tests {
     #[test]
     fn the_mode_a_tool_signs_in_follows_the_kind_of_key() {
         use crate::ReplayMode;
-        let key = |device| super::AnyPrivateKey { key: std::sync::Arc::new(KeyOfKind { device }) };
+        let key = |device| super::AnyPrivateKey {
+            key: std::sync::Arc::new(KeyOfKind { device }),
+        };
         let (file, token) = (key(false), key(true));
         // No key (an account anybody may sign for), or keys in files: hash
         assert_eq!(ReplayMode::for_keys(false, &[]), ReplayMode::Hash);
-        assert_eq!(ReplayMode::for_keys(false, &[file.clone(), file.clone()]), ReplayMode::Hash);
+        assert_eq!(
+            ReplayMode::for_keys(false, &[file.clone(), file.clone()]),
+            ReplayMode::Hash
+        );
         // A key a device confirms, alone or among others: sequenced
-        assert_eq!(ReplayMode::for_keys(false, &[token.clone()]), ReplayMode::Sequenced);
-        assert_eq!(ReplayMode::for_keys(false, &[file.clone(), token.clone()]), ReplayMode::Sequenced);
+        assert_eq!(
+            ReplayMode::for_keys(false, &[token.clone()]),
+            ReplayMode::Sequenced
+        );
+        assert_eq!(
+            ReplayMode::for_keys(false, &[file.clone(), token.clone()]),
+            ReplayMode::Sequenced
+        );
         // Asked for: sequenced whatever the keys
         assert_eq!(ReplayMode::for_keys(true, &[]), ReplayMode::Sequenced);
-        assert_eq!(ReplayMode::for_keys(true, &[file.clone()]), ReplayMode::Sequenced);
+        assert_eq!(
+            ReplayMode::for_keys(true, &[file.clone()]),
+            ReplayMode::Sequenced
+        );
         // The verifier named for a key does not change who confirms
         let wrapped = super::AnyPrivateKey {
-            key: std::sync::Arc::new(super::WithVerifier { key: token.key.clone(), verifier: crate::AccountNumber::new(0) }),
+            key: std::sync::Arc::new(super::WithVerifier {
+                key: token.key.clone(),
+                verifier: crate::AccountNumber::new(0),
+            }),
         };
         assert!(wrapped.confirmed_by_device());
     }
@@ -1174,7 +1194,10 @@ mod tests {
         } else {
             VerifyingKey::from_public_key_der(pubkey)
                 .unwrap()
-                .verify(data, &p256::ecdsa::Signature::from_slice(signature).unwrap())
+                .verify(
+                    data,
+                    &p256::ecdsa::Signature::from_slice(signature).unwrap(),
+                )
                 .unwrap();
         }
     }
@@ -1309,7 +1332,10 @@ mod tests {
             let mut modules = PKCS11ModuleSet::instance().lock().unwrap();
             let (context, sessions) = modules.get_or_create(module.clone()).unwrap();
             let slot = context.get_slots_with_initialized_token().unwrap()[0];
-            let session = get_session(context, sessions, slot).unwrap().lock().unwrap();
+            let session = get_session(context, sessions, slot)
+                .unwrap()
+                .lock()
+                .unwrap();
             let key = extract_first(
                 session
                     .find_objects(&[
@@ -1326,7 +1352,10 @@ mod tests {
                     !is_low_s(&raw, &pubkey)
                 })
                 .count();
-            assert!(high > 0, "{label}: the token never returned a high-S signature");
+            assert!(
+                high > 0,
+                "{label}: the token never returned a high-S signature"
+            );
         }
     }
 }

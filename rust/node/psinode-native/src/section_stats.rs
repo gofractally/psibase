@@ -41,7 +41,11 @@ impl Histogram {
     fn record(&self, time: Duration) {
         let ns = time.as_nanos() as u64;
         let us = ns / 1000;
-        let bucket = if us == 0 { 0 } else { (us.ilog2() as usize + 1).min(TIME_BUCKETS - 1) };
+        let bucket = if us == 0 {
+            0
+        } else {
+            (us.ilog2() as usize + 1).min(TIME_BUCKETS - 1)
+        };
         bump(&self.buckets[bucket], 1);
         bump(&self.count, 1);
         bump(&self.total_ns, ns);
@@ -80,7 +84,11 @@ impl HistogramSum {
         for (i, n) in self.buckets.iter().enumerate() {
             seen += n;
             if seen >= rank {
-                return if i + 1 == TIME_BUCKETS { self.max_ns / 1000 } else { 1u64 << i };
+                return if i + 1 == TIME_BUCKETS {
+                    self.max_ns / 1000
+                } else {
+                    1u64 << i
+                };
             }
         }
         self.max_ns / 1000
@@ -188,7 +196,10 @@ impl ThreadSections {
     /// The block of the calling thread's new database handle.
     pub fn register() -> Arc<ThreadSections> {
         let block = Arc::new(ThreadSections {
-            thread: std::thread::current().name().unwrap_or("unnamed").to_string(),
+            thread: std::thread::current()
+                .name()
+                .unwrap_or("unnamed")
+                .to_string(),
             hold: Histogram::default(),
             wait: Histogram::default(),
             longest_ns: AtomicU64::new(0),
@@ -203,7 +214,10 @@ impl ThreadSections {
             services: std::array::from_fn(|_| ServiceSlot::default()),
             unslotted: AtomicU64::new(0),
         });
-        REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).push(block.clone());
+        REGISTRY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(block.clone());
         block
     }
     #[inline]
@@ -304,7 +318,8 @@ impl ThreadSections {
 /// The sum of every block whose thread has the same name, as JSON: for the
 /// node's status target. `name_of`: an account number as text.
 pub fn json(name_of: &dyn Fn(u64) -> String) -> String {
-    let blocks: Vec<Arc<ThreadSections>> = REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let blocks: Vec<Arc<ThreadSections>> =
+        REGISTRY.lock().unwrap_or_else(|e| e.into_inner()).clone();
     struct Sum {
         thread: String,
         handles: usize,
@@ -368,10 +383,14 @@ pub fn json(name_of: &dyn Fn(u64) -> String) -> String {
                 continue;
             }
             let row = sum.services.entry(service).or_insert([0; 6]);
-            for (to, from) in row
-                .iter_mut()
-                .zip([&slot.opened, &slot.no_write, &slot.persistent, &slot.memory, &slot.aborted, &slot.took_root])
-            {
+            for (to, from) in row.iter_mut().zip([
+                &slot.opened,
+                &slot.no_write,
+                &slot.persistent,
+                &slot.memory,
+                &slot.aborted,
+                &slot.took_root,
+            ]) {
                 *to += from.load(Relaxed);
             }
         }
@@ -422,7 +441,10 @@ pub fn json(name_of: &dyn Fn(u64) -> String) -> String {
             )
         })
         .collect();
-    format!("{{\"timeBuckets\":\"bucket i: less than 2^i microseconds\",\"threads\":[{}]}}", threads.join(","))
+    format!(
+        "{{\"timeBuckets\":\"bucket i: less than 2^i microseconds\",\"threads\":[{}]}}",
+        threads.join(",")
+    )
 }
 
 #[cfg(test)]

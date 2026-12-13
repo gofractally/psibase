@@ -56,11 +56,19 @@ pub fn fetch_free_symbols(user: AccountNumber) -> Result<Vec<HeldSymbol>, Error>
     let data: FreeSymbolsData = answer(&format!(
         r#"query {{ freeSymbols(user: "{user}", first: 100) {{ edges {{ node {{ symbol nft offered }} }} }} }}"#
     ))?;
-    Ok(data.free_symbols.edges.into_iter().map(|edge| edge.node).collect())
+    Ok(data
+        .free_symbols
+        .edges
+        .into_iter()
+        .map(|edge| edge.node)
+        .collect())
 }
 
 /// `symbol`, if `user` could put it on a token: looked up by its name.
-pub fn fetch_free_symbol(user: AccountNumber, symbol: AccountNumber) -> Result<Option<HeldSymbol>, Error> {
+pub fn fetch_free_symbol(
+    user: AccountNumber,
+    symbol: AccountNumber,
+) -> Result<Option<HeldSymbol>, Error> {
     let data: FreeSymbolData = answer(&format!(
         r#"query {{ freeSymbol(user: "{user}", symbol: "{symbol}") {{ symbol nft offered }} }}"#
     ))?;
@@ -69,8 +77,9 @@ pub fn fetch_free_symbol(user: AccountNumber, symbol: AccountNumber) -> Result<O
 
 /// The symbol on a `tokens` token, if it has one.
 pub fn fetch_assigned(token_id: u32) -> Result<Option<HeldSymbol>, Error> {
-    let data: AssignedData =
-        answer(&format!(r#"query {{ assigned(tokenId: {token_id}) {{ symbol nft offered }} }}"#))?;
+    let data: AssignedData = answer(&format!(
+        r#"query {{ assigned(tokenId: {token_id}) {{ symbol nft offered }} }}"#
+    ))?;
     Ok(data.assigned)
 }
 
@@ -95,7 +104,11 @@ struct QuoteData {
 pub fn fetch_quote(symbol: &str) -> Result<Quote, Error> {
     // Only letters reach the query: nothing in the text can end it.
     let safe: String = symbol.chars().filter(|c| c.is_ascii_alphabetic()).collect();
-    let safe = if safe.len() == symbol.len() { safe } else { String::new() };
+    let safe = if safe.len() == symbol.len() {
+        safe
+    } else {
+        String::new()
+    };
     let data: QuoteData = answer(&format!(
         r#"query {{ quote(symbol: "{safe}") {{ taken onSale price token open }} }}"#
     ))?;

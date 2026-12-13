@@ -1,9 +1,9 @@
-use psio::interface::Method;
 use crate::services::{
     accounts,
     transact::{auth_interface::auth_action_structs, ServiceMethod},
 };
 use crate::{get_service, AccountNumber, Caller, MethodNumber, ServiceCaller, ServiceWrapper};
+use psio::interface::Method;
 
 /// Looks up the sender's auth service and checks if it would authorize the specified
 /// action by the sender given the specified authorizers.

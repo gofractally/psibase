@@ -60,7 +60,11 @@ pub fn order(held: Option<&Stamp>, got: Option<&Stamp>) -> Order {
         (Some(held), Some(got)) if got.number > held.number => Order::Newer,
         (Some(held), Some(got)) if got.number < held.number => Order::Older,
         // The same number: the same block, unless both name an id and they differ.
-        (Some(held), Some(got)) if !held.id.is_empty() && !got.id.is_empty() && held.id != got.id => Order::Reset,
+        (Some(held), Some(got))
+            if !held.id.is_empty() && !got.id.is_empty() && held.id != got.id =>
+        {
+            Order::Reset
+        }
         (Some(_), Some(_)) => Order::Newer,
     }
 }
@@ -135,10 +139,12 @@ pub enum Floor {
 /// The rule: what an answer stamped `got` is to a floor of `floor` (0: none).
 pub fn against_floor(floor: u32, got: Option<&Stamp>) -> Floor {
     match got {
-        Some(got) if floor != 0 && got.number != 0 && got.number < floor => match floor - got.number <= NEAR_BLOCKS {
-            true => Floor::Again,
-            false => Floor::Far,
-        },
+        Some(got) if floor != 0 && got.number != 0 && got.number < floor => {
+            match floor - got.number <= NEAR_BLOCKS {
+                true => Floor::Again,
+                false => Floor::Far,
+            }
+        }
         _ => Floor::Use,
     }
 }
@@ -160,7 +166,13 @@ pub fn ask_again(asked: u32, waited: bool) -> Option<u32> {
 /// it is not asked for again and drops nothing); otherwise the higher.
 pub fn wanted(held: u32, explicit: u32, got: Option<&Stamp>) -> u32 {
     match got {
-        Some(got) if explicit > held && got.number != 0 && explicit - got.number.min(explicit) > NEAR_BLOCKS => held,
+        Some(got)
+            if explicit > held
+                && got.number != 0
+                && explicit - got.number.min(explicit) > NEAR_BLOCKS =>
+        {
+            held
+        }
         _ => held.max(explicit),
     }
 }
@@ -188,9 +200,19 @@ mod tests {
     #[test]
     fn asking_again_is_bounded_whether_or_not_the_node_waited() {
         // A node that does not know the header: 3 more asks, 350 ms apart.
-        assert_eq!((0..5).map(|asked| ask_again(asked, false)).collect::<Vec<_>>(), [Some(350), Some(350), Some(350), None, None]);
+        assert_eq!(
+            (0..5)
+                .map(|asked| ask_again(asked, false))
+                .collect::<Vec<_>>(),
+            [Some(350), Some(350), Some(350), None, None]
+        );
         // A node that parked the request and whose wait ran out: 1 more, at once.
-        assert_eq!((0..3).map(|asked| ask_again(asked, true)).collect::<Vec<_>>(), [Some(0), None, None]);
+        assert_eq!(
+            (0..3)
+                .map(|asked| ask_again(asked, true))
+                .collect::<Vec<_>>(),
+            [Some(0), None, None]
+        );
     }
 
     #[test]
@@ -210,7 +232,10 @@ mod tests {
     }
 
     fn at(number: u32, id: &str) -> Stamp {
-        Stamp { number, id: id.to_string() }
+        Stamp {
+            number,
+            id: id.to_string(),
+        }
     }
 
     #[test]

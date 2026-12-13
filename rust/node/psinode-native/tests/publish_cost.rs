@@ -29,7 +29,10 @@ use std::time::{Duration, Instant};
 const SERVICE: u64 = 0x0e70_0e81_4705_fc00;
 
 fn env(name: &str, default: u64) -> u64 {
-    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
 }
 
 fn key(account: u64) -> [u8; 16] {
@@ -116,18 +119,35 @@ impl Times {
 impl Bench {
     fn new(rows: u64) -> Bench {
         let scratch = Scratch::new("publish-cost");
-        let shared = SharedDatabase::open(&scratch.join("node"), &DatabaseConfig::with_sizes(1 << 32), OpenMode::CreateNew).unwrap();
+        let shared = SharedDatabase::open(
+            &scratch.join("node"),
+            &DatabaseConfig::with_sizes(1 << 32),
+            OpenMode::CreateNew,
+        )
+        .unwrap();
         let writer = shared.create_writer();
         let started = Instant::now();
         let db = Database::new(shared.clone(), shared.empty_revision());
         let session = db.start_write(writer.clone()).unwrap();
         for account in 0..rows {
-            db.kv_put_raw(DbId::Service, &key(account), &value(account, 0)).unwrap();
+            db.kv_put_raw(DbId::Service, &key(account), &value(account, 0))
+                .unwrap();
         }
-        db.kv_put(StatusRow::DB, &psibase::status_key(), &status([0; 32])).unwrap();
+        db.kv_put(StatusRow::DB, &psibase::status_key(), &status([0; 32]))
+            .unwrap();
         let base = session.write_revision(&block_id(2, 0)).unwrap();
-        println!("{rows} rows loaded in {:.1} s", started.elapsed().as_secs_f64());
-        Bench { _scratch: scratch, shared, writer, base, rows, fork: 0 }
+        println!(
+            "{rows} rows loaded in {:.1} s",
+            started.elapsed().as_secs_f64()
+        );
+        Bench {
+            _scratch: scratch,
+            shared,
+            writer,
+            base,
+            rows,
+            fork: 0,
+        }
     }
 
     fn transfer(&self, db: &Database, random: &mut Random, version: u64) {
@@ -137,7 +157,8 @@ impl Bench {
             let k = key(account);
             let old = db.kv_get_raw(DbId::Service, &k).unwrap().expect("the row");
             assert_eq!(old.len(), 100);
-            db.kv_put_raw(DbId::Service, &k, &value(account, version)).unwrap();
+            db.kv_put_raw(DbId::Service, &k, &value(account, version))
+                .unwrap();
         }
         nested.commit().unwrap();
     }
@@ -153,7 +174,12 @@ impl Bench {
         let mut random = Random(0x1234_5678_9abc_def1 + u64::from(self.fork));
         let db = Database::new(self.shared.clone(), self.base.clone());
         let session = db.start_write(self.writer.clone()).unwrap();
-        db.kv_put(StatusRow::DB, &psibase::status_key(), &status(block_id(2, 0))).unwrap();
+        db.kv_put(
+            StatusRow::DB,
+            &psibase::status_key(),
+            &status(block_id(2, 0)),
+        )
+        .unwrap();
         let mut published: Option<ConstRevisionPtr> = None;
         let mut publish = |db: &Database, times: &mut Times| {
             let started = Instant::now();
@@ -171,7 +197,11 @@ impl Bench {
         };
         let mut done = 0;
         while done < transfers {
-            let batch = if publish_every == 0 { transfers - done } else { publish_every.min(transfers - done) };
+            let batch = if publish_every == 0 {
+                transfers - done
+            } else {
+                publish_every.min(transfers - done)
+            };
             let started = Instant::now();
             for i in 0..batch {
                 self.transfer(&db, &mut random, done + i + 1);
@@ -193,7 +223,9 @@ impl Bench {
 
     /// The median of three blocks (the machine is shared).
     fn median(&mut self, transfers: u64, publish_every: u64, at_end: bool, hold: bool) -> Times {
-        let mut runs: Vec<Times> = (0..3).map(|_| self.block(transfers, publish_every, at_end, hold)).collect();
+        let mut runs: Vec<Times> = (0..3)
+            .map(|_| self.block(transfers, publish_every, at_end, hold))
+            .collect();
         runs.sort_by_key(|t| t.total());
         runs[1]
     }
@@ -207,7 +239,11 @@ fn row(name: &str, n: u64, t: &Times) {
         ms(t.publish),
         ms(t.close),
         t.publications,
-        if t.publications == 0 { 0.0 } else { ms(t.publish) / f64::from(t.publications) },
+        if t.publications == 0 {
+            0.0
+        } else {
+            ms(t.publish) / f64::from(t.publications)
+        },
         ms(t.longest),
         t.total().as_secs_f64() * 1e6 / n as f64,
     );
@@ -218,7 +254,10 @@ fn row(name: &str, n: u64, t: &Times) {
 fn the_cost_of_publishing_the_open_block() {
     let rows = env("PUBLISH_COST_ROWS", 1_000_000);
     let n = env("PUBLISH_COST_TRANSFERS", 2000);
-    let load = std::process::Command::new("uptime").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let load = std::process::Command::new("uptime")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
     println!("load when started: {load}");
     let mut bench = Bench::new(rows);
     // (once, to have the pages of the base in memory)
@@ -240,7 +279,11 @@ fn the_cost_of_publishing_the_open_block() {
         let held = bench.median(n, every, true, true);
         row(&format!("(c) every {every} transfers, held"), n, &held);
         let dropped = bench.median(n, every, true, false);
-        row(&format!("    every {every} transfers, dropped at once"), n, &dropped);
+        row(
+            &format!("    every {every} transfers, dropped at once"),
+            n,
+            &dropped,
+        );
     }
 
     // (d) One publication when the open session holds M changed rows,
@@ -257,7 +300,12 @@ fn the_cost_of_publishing_the_open_block() {
             let mut random = Random(77 + u64::from(bench.fork));
             let db = Database::new(bench.shared.clone(), bench.base.clone());
             let session = db.start_write(bench.writer.clone()).unwrap();
-            db.kv_put(StatusRow::DB, &psibase::status_key(), &status(block_id(2, 0))).unwrap();
+            db.kv_put(
+                StatusRow::DB,
+                &psibase::status_key(),
+                &status(block_id(2, 0)),
+            )
+            .unwrap();
             let started = Instant::now();
             for i in 0..m / 2 {
                 bench.transfer(&db, &mut random, i + 1);
@@ -298,7 +346,12 @@ fn the_cost_of_publishing_the_open_block() {
     let mut random = Random(4242);
     let db = Database::new(bench.shared.clone(), bench.base.clone());
     let session = db.start_write(bench.writer.clone()).unwrap();
-    db.kv_put(StatusRow::DB, &psibase::status_key(), &status(block_id(2, 0))).unwrap();
+    db.kv_put(
+        StatusRow::DB,
+        &psibase::status_key(),
+        &status(block_id(2, 0)),
+    )
+    .unwrap();
     let mut touched = Vec::new();
     for i in 0..n / 2 {
         let before = Random(random.0);
@@ -310,19 +363,38 @@ fn the_cost_of_publishing_the_open_block() {
     let held = db.get_modified_revision().unwrap();
     // What the revision holds now: every row the block touched so far
     // and as many it did not.
-    let sample: Vec<u64> = touched.iter().copied().chain((0..n).map(|i| i * (bench.rows / n.max(1)))).collect();
-    let read = |shared: &SharedDatabase, revision: &ConstRevisionPtr, sample: &[u64]| -> Vec<Vec<u8>> {
-        let reader = Database::new(shared.clone(), revision.clone());
-        let _session = reader.start_read().unwrap();
-        sample.iter().map(|account| reader.kv_get_raw(DbId::Service, &key(*account)).unwrap().expect("the row")).collect()
-    };
+    let sample: Vec<u64> = touched
+        .iter()
+        .copied()
+        .chain((0..n).map(|i| i * (bench.rows / n.max(1))))
+        .collect();
+    let read =
+        |shared: &SharedDatabase, revision: &ConstRevisionPtr, sample: &[u64]| -> Vec<Vec<u8>> {
+            let reader = Database::new(shared.clone(), revision.clone());
+            let _session = reader.start_read().unwrap();
+            sample
+                .iter()
+                .map(|account| {
+                    reader
+                        .kv_get_raw(DbId::Service, &key(*account))
+                        .unwrap()
+                        .expect("the row")
+                })
+                .collect()
+        };
     let expected = read(&bench.shared, &held, &sample);
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let thread = {
         // What crosses: the store's `SharedDatabaseRef` and the revision
         // (an `Arc`); the thread attaches a handle of its own and reads
         // the revision behind handles of its own (`for_thread`).
-        let (shared, held, sample, expected, stop) = (bench.shared.share(), held.clone(), sample.clone(), expected.clone(), stop.clone());
+        let (shared, held, sample, expected, stop) = (
+            bench.shared.share(),
+            held.clone(),
+            sample.clone(),
+            expected.clone(),
+            stop.clone(),
+        );
         std::thread::spawn(move || {
             let reader = Database::new(shared.attach().unwrap(), held.for_thread());
             let _session = reader.start_read().unwrap();
@@ -342,7 +414,12 @@ fn the_cost_of_publishing_the_open_block() {
     let mut later = Vec::new();
     for (i, account) in sample.iter().enumerate() {
         let nested = db.start_write(bench.writer.clone()).unwrap();
-        db.kv_put_raw(DbId::Service, &key(*account), &value(*account, 1_000_000 + i as u64)).unwrap();
+        db.kv_put_raw(
+            DbId::Service,
+            &key(*account),
+            &value(*account, 1_000_000 + i as u64),
+        )
+        .unwrap();
         nested.commit().unwrap();
         if i % 20 == 19 {
             later.push(db.get_modified_revision().unwrap());
@@ -371,15 +448,24 @@ fn the_cost_of_publishing_the_open_block() {
     // aside (`defer_fold`): a publication applies ALL of it to a copy,
     // every time.
     println!("\n(f) a publication with E rows of the history database kept aside (defer_fold), nothing else changed since the last one");
-    println!("{:>8} {:>14} {:>14}", "E", "1st publish ms", "2nd publish ms");
+    println!(
+        "{:>8} {:>14} {:>14}",
+        "E", "1st publish ms", "2nd publish ms"
+    );
     for e in [1_000u64, 10_000, 100_000] {
         bench.fork += 1;
         let db = Database::new(bench.shared.clone(), bench.base.clone());
         let session = db.start_write(bench.writer.clone()).unwrap();
         db.defer_fold(DbId::WriteOnly).unwrap();
-        db.kv_put(StatusRow::DB, &psibase::status_key(), &status(block_id(2, 0))).unwrap();
+        db.kv_put(
+            StatusRow::DB,
+            &psibase::status_key(),
+            &status(block_id(2, 0)),
+        )
+        .unwrap();
         for i in 0..e {
-            db.kv_put_raw(DbId::WriteOnly, &i.to_be_bytes(), &value(i, 0)).unwrap();
+            db.kv_put_raw(DbId::WriteOnly, &i.to_be_bytes(), &value(i, 0))
+                .unwrap();
         }
         let started = Instant::now();
         let first = db.get_modified_revision().unwrap();
@@ -391,6 +477,9 @@ fn the_cost_of_publishing_the_open_block() {
         drop((first, second));
         session.write_revision(&block_id(6, bench.fork)).unwrap();
     }
-    let load = std::process::Command::new("uptime").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let load = std::process::Command::new("uptime")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
     println!("\nload when finished: {load}");
 }

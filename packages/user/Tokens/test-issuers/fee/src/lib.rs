@@ -40,7 +40,16 @@ pub fn fee(amount: u64) -> u64 {
 pub mod tables {
     /// A token this service issues, and what it has collected.
     #[table(name = "TokenTable", index = 0)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Token {
         #[primary_key]
         pub token: u32,
@@ -63,14 +72,21 @@ pub mod service {
     /// `/token/terms.txt`. Every other request goes to the site.
     #[action]
     #[allow(non_snake_case, unused_variables)]
-    fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
+    fn serveSys(
+        request: HttpRequest,
+        socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
         tokens_terms::serve(&request)
     }
 
     /// Creates a fee token, mints 1,000,000 of it and gives its number.
     #[action]
     fn newToken() -> u32 {
-        check(get_sender() == get_service(), "only this service's own account");
+        check(
+            get_sender() == get_service(),
+            "only this service's own account",
+        );
         let tokens = Tokens::call();
         let token = tokens.createWith(
             Precision::new(4).unwrap(),
@@ -80,14 +96,23 @@ pub mod service {
         );
         tokens.mint(token, Quantity::new(1_000_000_0000), "".into());
         tokens.setProxies(token, tokens::PROXY_TRANSFER);
-        TokenTable::read_write().put(&Token { token, collected: 0 }).unwrap();
+        TokenTable::read_write()
+            .put(&Token {
+                token,
+                collected: 0,
+            })
+            .unwrap();
         token
     }
 
     /// The first token this service created; 0 if none.
     #[action]
     fn getToken() -> u32 {
-        TokenTable::read().get_index_pk().iter().next().map_or(0, |t| t.token)
+        TokenTable::read()
+            .get_index_pk()
+            .iter()
+            .next()
+            .map_or(0, |t| t.token)
     }
 
     /// FOR TESTS AND DEMONSTRATIONS, by anybody: mints `amount` of the
@@ -95,19 +120,35 @@ pub mod service {
     /// lands, waits or is refused as that account's balance says).
     #[action]
     fn fund(account: AccountNumber, amount: Quantity) {
-        let token = TokenTable::read().get_index_pk().iter().next().map(|t| t.token);
+        let token = TokenTable::read()
+            .get_index_pk()
+            .iter()
+            .next()
+            .map(|t| t.token);
         let Some(token) = token else {
             abort_message("fee-issuer: no token yet");
         };
         let tokens = Tokens::call();
         tokens.mint(token, amount, "".into());
-        tokens.baseTransfer(token, Address::own(get_service()), Address::own(account), amount, "".into(), Vec::new(), 0, 0);
+        tokens.baseTransfer(
+            token,
+            Address::own(get_service()),
+            Address::own(account),
+            amount,
+            "".into(),
+            Vec::new(),
+            0,
+            0,
+        );
     }
 
     /// What the token has collected in fees.
     #[action]
     fn collected(token_id: u32) -> u64 {
-        TokenTable::read().get_index_pk().get(&token_id).map_or(0, |t| t.collected)
+        TokenTable::read()
+            .get_index_pk()
+            .get(&token_id)
+            .map_or(0, |t| t.collected)
     }
 
     /// THE HANDLER: takes the fee, then "continue".
@@ -124,7 +165,10 @@ pub mod service {
         flags: u8,
         terms: u8,
     ) -> bool {
-        check(get_sender() == TOKENS, "only the token service asks an issuer");
+        check(
+            get_sender() == TOKENS,
+            "only the token service asks an issuer",
+        );
         let me = get_service();
         let table = TokenTable::read_write();
         let Some(mut token) = table.get_index_pk().get(&token_id) else {
@@ -134,7 +178,16 @@ pub mod service {
         let to_issuer = to.trustee == me && to.beneficiary == me;
         if sender != me && from_own_balance && !to_issuer {
             let fee = crate::fee(amount.value);
-            Tokens::call().baseTransfer(token_id, from, Address::own(me), Quantity::new(fee), "fee".into(), Vec::new(), 0, 0);
+            Tokens::call().baseTransfer(
+                token_id,
+                from,
+                Address::own(me),
+                Quantity::new(fee),
+                "fee".into(),
+                Vec::new(),
+                0,
+                0,
+            );
             token.collected += fee;
             table.put(&token).unwrap();
         }

@@ -43,7 +43,9 @@ const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012
 pub fn b64(bytes: &[u8]) -> String {
     let mut text = String::with_capacity(bytes.len() * 4 / 3 + 3);
     for chunk in bytes.chunks(3) {
-        let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (chunk[0] as u32) << 16
+            | (*chunk.get(1).unwrap_or(&0) as u32) << 8
+            | *chunk.get(2).unwrap_or(&0) as u32;
         for i in 0..=chunk.len() {
             text.push(B64[(n >> (18 - 6 * i) & 63) as usize] as char);
         }
@@ -55,7 +57,10 @@ pub fn unb64(text: &str) -> Result<Vec<u8>> {
     let mut bytes = Vec::with_capacity(text.len() * 3 / 4);
     let (mut acc, mut bits) = (0u32, 0u32);
     for ch in text.trim().trim_end_matches('=').bytes() {
-        let value = B64.iter().position(|b| *b == ch).ok_or_else(|| anyhow!("not base64url"))? as u32;
+        let value = B64
+            .iter()
+            .position(|b| *b == ch)
+            .ok_or_else(|| anyhow!("not base64url"))? as u32;
         acc = acc << 6 | value;
         bits += 6;
         if bits >= 8 {
@@ -82,8 +87,14 @@ const KEY_LEN: usize = 16;
 const NONCE_LEN: usize = 12;
 
 fn extract(salt: &[u8], ikm: &[u8]) -> Vec<u8> {
-    let salt = if salt.is_empty() { &[0u8; 32][..] } else { salt };
-    hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, salt), ikm).as_ref().to_vec()
+    let salt = if salt.is_empty() {
+        &[0u8; 32][..]
+    } else {
+        salt
+    };
+    hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, salt), ikm)
+        .as_ref()
+        .to_vec()
 }
 
 fn expand(prk: &[u8], info: &[u8], len: usize) -> Vec<u8> {
@@ -107,7 +118,18 @@ fn labeled_extract(suite: &[u8], salt: &[u8], label: &[u8], ikm: &[u8]) -> Vec<u
 }
 
 fn labeled_expand(suite: &[u8], prk: &[u8], label: &[u8], info: &[u8], len: usize) -> Vec<u8> {
-    expand(prk, &[&(len as u16).to_be_bytes()[..], b"HPKE-v1", suite, label, info].concat(), len)
+    expand(
+        prk,
+        &[
+            &(len as u16).to_be_bytes()[..],
+            b"HPKE-v1",
+            suite,
+            label,
+            info,
+        ]
+        .concat(),
+        len,
+    )
 }
 
 /// A public key as HPKE and the link write it: the uncompressed point, 65 bytes.
@@ -136,7 +158,13 @@ pub fn derive_key_pair(ikm: &[u8]) -> Result<SecretKey> {
 /// public keys.
 fn shared_secret(dh: &[u8], enc: &[u8], recipient: &[u8]) -> Vec<u8> {
     let eae_prk = labeled_extract(KEM_SUITE, b"", b"eae_prk", dh);
-    labeled_expand(KEM_SUITE, &eae_prk, b"shared_secret", &[enc, recipient].concat(), 32)
+    labeled_expand(
+        KEM_SUITE,
+        &eae_prk,
+        b"shared_secret",
+        &[enc, recipient].concat(),
+        32,
+    )
 }
 
 /// What KeySchedule gives in base mode (RFC 9180, 5.1).
@@ -175,13 +203,19 @@ fn nonce_of(base_nonce: &[u8], seq: u64) -> [u8; NONCE_LEN] {
 }
 
 fn aead_key(key: &[u8]) -> Result<aead::LessSafeKey> {
-    Ok(aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_128_GCM, key).map_err(|_| anyhow!("the sealing key"))?))
+    Ok(aead::LessSafeKey::new(
+        aead::UnboundKey::new(&aead::AES_128_GCM, key).map_err(|_| anyhow!("the sealing key"))?,
+    ))
 }
 
 fn aead_seal(schedule: &Schedule, seq: u64, aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>> {
     let mut sealed = plaintext.to_vec();
     aead_key(&schedule.key)?
-        .seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(nonce_of(&schedule.base_nonce, seq)), aead::Aad::from(aad), &mut sealed)
+        .seal_in_place_append_tag(
+            aead::Nonce::assume_unique_for_key(nonce_of(&schedule.base_nonce, seq)),
+            aead::Aad::from(aad),
+            &mut sealed,
+        )
         .map_err(|_| anyhow!("sealing"))?;
     Ok(sealed)
 }
@@ -189,7 +223,11 @@ fn aead_seal(schedule: &Schedule, seq: u64, aad: &[u8], plaintext: &[u8]) -> Res
 fn aead_open(schedule: &Schedule, seq: u64, aad: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>> {
     let mut buffer = ciphertext.to_vec();
     let plain = aead_key(&schedule.key)?
-        .open_in_place(aead::Nonce::assume_unique_for_key(nonce_of(&schedule.base_nonce, seq)), aead::Aad::from(aad), &mut buffer)
+        .open_in_place(
+            aead::Nonce::assume_unique_for_key(nonce_of(&schedule.base_nonce, seq)),
+            aead::Aad::from(aad),
+            &mut buffer,
+        )
         .map_err(|_| anyhow!("it does not open with this terminal's one-time key"))?;
     Ok(plain.to_vec())
 }
@@ -207,14 +245,22 @@ fn setup_sender(recipient: &PublicKey, info: &[u8], ephemeral: &SecretKey) -> (V
 fn setup_recipient(recipient: &SecretKey, info: &[u8], enc: &[u8]) -> Result<Schedule> {
     let ephemeral = PublicKey::from_sec1_bytes(enc).map_err(|_| anyhow!("not a sealed record"))?;
     let dh = p256::ecdh::diffie_hellman(recipient.to_nonzero_scalar(), ephemeral.as_affine());
-    Ok(key_schedule(&shared_secret(dh.raw_secret_bytes(), enc, &point(&recipient.public_key())), info))
+    Ok(key_schedule(
+        &shared_secret(dh.raw_secret_bytes(), enc, &point(&recipient.public_key())),
+        info,
+    ))
 }
 
 /// Seals `plaintext` to `recipient` (what the PAGE does; here for tests,
 /// the test vector and the stand-in). The sealed bytes are the ephemeral
 /// public key (65 bytes) followed by the ciphertext and its 16-byte tag;
 /// one message per key (sequence number 0), no associated data.
-pub fn seal(recipient: &PublicKey, info: &[u8], plaintext: &[u8], ephemeral: &SecretKey) -> Result<Vec<u8>> {
+pub fn seal(
+    recipient: &PublicKey,
+    info: &[u8],
+    plaintext: &[u8],
+    ephemeral: &SecretKey,
+) -> Result<Vec<u8>> {
     let (enc, schedule) = setup_sender(recipient, info, ephemeral);
     Ok([enc, aead_seal(&schedule, 0, b"", plaintext)?].concat())
 }
@@ -255,7 +301,9 @@ pub struct Offer {
 
 pub fn random(len: usize) -> Result<Vec<u8>> {
     let mut bytes = vec![0u8; len];
-    ring::rand::SystemRandom::new().fill(&mut bytes).map_err(|_| anyhow!("no randomness"))?;
+    ring::rand::SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| anyhow!("no randomness"))?;
     Ok(bytes)
 }
 
@@ -266,7 +314,11 @@ impl Offer {
                 break secret;
             }
         };
-        Ok(Offer { secret, nonce: random(16)?, port })
+        Ok(Offer {
+            secret,
+            nonce: random(16)?,
+            port,
+        })
     }
 
     pub fn public(&self) -> Vec<u8> {
@@ -282,7 +334,12 @@ impl Offer {
     /// Everything the page needs is in the fragment, which reaches no
     /// server and no log.
     pub fn link(&self, root_host: &str) -> String {
-        format!("https://supervisor.{root_host}{PAGE}#v={VERSION}&k={}&p={}&n={}", b64(&self.public()), self.port, b64(&self.nonce))
+        format!(
+            "https://supervisor.{root_host}{PAGE}#v={VERSION}&k={}&p={}&n={}",
+            b64(&self.public()),
+            self.port,
+            b64(&self.nonce)
+        )
     }
 
     /// The code: a checksum of what the link carries. Not a secret.
@@ -292,10 +349,12 @@ impl Offer {
 
     /// Opens a sealed record (base64url, as posted or pasted) and reads it.
     pub fn open(&self, sealed: &str) -> Result<Record> {
-        let sealed = unb64(sealed).map_err(|_| anyhow!("what arrived is not a response of the sign-in page"))?;
+        let sealed = unb64(sealed)
+            .map_err(|_| anyhow!("what arrived is not a response of the sign-in page"))?;
         let plain = open(&self.secret, &self.info(), &sealed)
             .map_err(|_| anyhow!("what arrived was not made for this sign-in: it does not open with this terminal's one-time key"))?;
-        serde_json::from_slice(&plain).map_err(|_| anyhow!("what arrived opens, and is not a sign-in record"))
+        serde_json::from_slice(&plain)
+            .map_err(|_| anyhow!("what arrived opens, and is not a sign-in record"))
     }
 }
 
@@ -304,8 +363,12 @@ impl Offer {
 /// [`ALPHABET`], 5 bits each from the most significant, in two groups.
 pub fn code(public: &[u8], nonce: &[u8], port: u16) -> String {
     let digest = Sha256::digest([LABEL, public, nonce, &port.to_be_bytes()[..]].concat());
-    let bits = digest[..5].iter().fold(0u64, |acc, byte| acc << 8 | *byte as u64);
-    let text: String = (0..8).map(|i| ALPHABET[(bits >> (35 - 5 * i) & 31) as usize] as char).collect();
+    let bits = digest[..5]
+        .iter()
+        .fold(0u64, |acc, byte| acc << 8 | *byte as u64);
+    let text: String = (0..8)
+        .map(|i| ALPHABET[(bits >> (35 - 5 * i) & 31) as usize] as char)
+        .collect();
     format!("{}-{}", &text[..4], &text[4..])
 }
 
@@ -347,7 +410,11 @@ pub struct Listener {
 /// The page the browser's new tab shows. It is whole in itself: no script, no
 /// file fetched, and the reply's policy allows nothing but its own style.
 fn html(title: &str, text: &str) -> String {
-    let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let escape = |text: &str| {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
     let good = title == "Signed in";
     let mark = if good {
         "<path d=\"M7 12.5l3.2 3.2L17 9\"/>"
@@ -391,7 +458,8 @@ fn respond(stream: &mut TcpStream, status: &str, body: &str) {
     let _ = stream.flush();
 }
 
-pub const FAILED_PAGE: &str = "This did not sign the terminal in. Look at the terminal: it says why, and what to do.";
+pub const FAILED_PAGE: &str =
+    "This did not sign the terminal in. Look at the terminal: it says why, and what to do.";
 
 /// One request: `Some((b, n))` if it is the POST of the form to [`PATH`].
 fn read_request(stream: &mut TcpStream) -> Option<(String, String)> {
@@ -429,7 +497,10 @@ fn read_request(stream: &mut TcpStream) -> Option<(String, String)> {
     }
     let body = String::from_utf8_lossy(&data[head_end..]).to_string();
     let field = |name: &str| {
-        body.split('&').filter_map(|pair| pair.split_once('=')).find(|(key, _)| *key == name).map(|(_, value)| value.replace("%3D", "").replace("%3d", ""))
+        body.split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.replace("%3D", "").replace("%3d", ""))
     };
     Some((field("b")?, field("n")?))
 }
@@ -441,8 +512,10 @@ impl Listener {
     /// count; the first with the right nonce is handed out, and when its
     /// verdict is in the listener is done, whatever the verdict.
     pub fn start(port: u16, nonce: &[u8]) -> Result<Listener> {
-        let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))
-            .map_err(|error| anyhow!("This terminal could not listen on 127.0.0.1 for the browser ({error})."))?;
+        let listener =
+            TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)).map_err(|error| {
+                anyhow!("This terminal could not listen on 127.0.0.1 for the browser ({error}).")
+            })?;
         let port = listener.local_addr()?.port();
         if port < 1024 {
             bail!("This terminal could not listen on a port the sign-in page accepts (1024 to 65535).");
@@ -466,11 +539,19 @@ impl Listener {
             };
             let _ = stream.set_nonblocking(false);
             let Some((sealed, n)) = read_request(&mut stream) else {
-                respond(&mut stream, "404 Not Found", &html("Not found", "Nothing is here."));
+                respond(
+                    &mut stream,
+                    "404 Not Found",
+                    &html("Not found", "Nothing is here."),
+                );
                 continue;
             };
             if n != nonce {
-                respond(&mut stream, "403 Forbidden", &html("Not signed in", FAILED_PAGE));
+                respond(
+                    &mut stream,
+                    "403 Forbidden",
+                    &html("Not signed in", FAILED_PAGE),
+                );
                 continue;
             }
             let (verdict, answer) = mpsc::channel();
@@ -485,7 +566,11 @@ impl Listener {
                 match answer.try_recv() {
                     Ok(outcome) => break Some(outcome),
                     Err(mpsc::TryRecvError::Disconnected) => break None,
-                    Err(mpsc::TryRecvError::Empty) if waited.elapsed() > Duration::from_secs(60) => break None,
+                    Err(mpsc::TryRecvError::Empty)
+                        if waited.elapsed() > Duration::from_secs(60) =>
+                    {
+                        break None
+                    }
                     Err(mpsc::TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(30)),
                 }
             };
@@ -500,7 +585,11 @@ impl Listener {
             // One delivery: the port is closed with the listener.
             return;
         });
-        Ok(Listener { port, deliveries, stop })
+        Ok(Listener {
+            port,
+            deliveries,
+            stop,
+        })
     }
 
     /// Stops listening (a paste came first; the user gave up).
@@ -524,7 +613,11 @@ mod tests {
     }
 
     fn vector() -> (Offer, SecretKey, Record) {
-        let offer = Offer { secret: SecretKey::from_slice(&[0x11; 32]).unwrap(), nonce: (0u8..16).collect(), port: 49152 };
+        let offer = Offer {
+            secret: SecretKey::from_slice(&[0x11; 32]).unwrap(),
+            nonce: (0u8..16).collect(),
+            port: 49152,
+        };
         let ephemeral = SecretKey::from_slice(&[0x22; 32]).unwrap();
         let record = Record {
             v: 1,
@@ -538,7 +631,10 @@ mod tests {
     }
 
     fn unhex(text: &str) -> Vec<u8> {
-        (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
     }
 
     /// RFC 9180, Appendix A.3.1 ("DHKEM(P-256, HKDF-SHA256), HKDF-SHA256,
@@ -551,15 +647,32 @@ mod tests {
     #[test]
     fn hpke_is_rfc_9180s_by_its_appendix_a_3_1() {
         // A.3.1: mode 0, kem_id 16, kdf_id 1, aead_id 1.
-        assert_eq!((KEM_SUITE, HPKE_SUITE), (&b"KEM\x00\x10"[..], &b"HPKE\x00\x10\x00\x01\x00\x01"[..]));
+        assert_eq!(
+            (KEM_SUITE, HPKE_SUITE),
+            (&b"KEM\x00\x10"[..], &b"HPKE\x00\x10\x00\x01\x00\x01"[..])
+        );
         let info = unhex("4f6465206f6e2061204772656369616e2055726e");
         // DeriveKeyPair(ikmE), DeriveKeyPair(ikmR).
-        let ephemeral = derive_key_pair(&unhex("4270e54ffd08d79d5928020af4686d8f6b7d35dbe470265f1f5aa22816ce860e")).unwrap();
-        assert_eq!(hex(&ephemeral.to_bytes()), "4995788ef4b9d6132b249ce59a77281493eb39af373d236a1fe415cb0c2d7beb", "skEm");
+        let ephemeral = derive_key_pair(&unhex(
+            "4270e54ffd08d79d5928020af4686d8f6b7d35dbe470265f1f5aa22816ce860e",
+        ))
+        .unwrap();
+        assert_eq!(
+            hex(&ephemeral.to_bytes()),
+            "4995788ef4b9d6132b249ce59a77281493eb39af373d236a1fe415cb0c2d7beb",
+            "skEm"
+        );
         let pk_e = "04a92719c6195d5085104f469a8b9814d5838ff72b60501e2c4466e5e67b325ac98536d7b61a1af4b78e5b7f951c0900be863c403ce65c9bfcb9382657222d18c4";
         assert_eq!(hex(&point(&ephemeral.public_key())), pk_e, "pkEm");
-        let recipient = derive_key_pair(&unhex("668b37171f1072f3cf12ea8a236a45df23fc13b82af3609ad1e354f6ef817550")).unwrap();
-        assert_eq!(hex(&recipient.to_bytes()), "f3ce7fdae57e1a310d87f1ebbde6f328be0a99cdbcadf4d6589cf29de4b8ffd2", "skRm");
+        let recipient = derive_key_pair(&unhex(
+            "668b37171f1072f3cf12ea8a236a45df23fc13b82af3609ad1e354f6ef817550",
+        ))
+        .unwrap();
+        assert_eq!(
+            hex(&recipient.to_bytes()),
+            "f3ce7fdae57e1a310d87f1ebbde6f328be0a99cdbcadf4d6589cf29de4b8ffd2",
+            "skRm"
+        );
         assert_eq!(
             hex(&point(&recipient.public_key())),
             "04fe8c19ce0905191ebc298a9245792531f26f0cece2460639e8bc39cb7f706a826a779b4cf969b8a0e539c7f62fb3d30ad6aa8f80e30f1d128aafd68a2ce72ea0",
@@ -569,11 +682,29 @@ mod tests {
         let enc = point(&ephemeral.public_key());
         assert_eq!(hex(&enc), pk_e, "enc");
         let shared_hex = "c0d26aeab536609a572b07695d933b589dcf363ff9d93c93adea537aeabb8cb8";
-        let dh_s = p256::ecdh::diffie_hellman(ephemeral.to_nonzero_scalar(), recipient.public_key().as_affine());
-        let shared = shared_secret(dh_s.raw_secret_bytes(), &enc, &point(&recipient.public_key()));
+        let dh_s = p256::ecdh::diffie_hellman(
+            ephemeral.to_nonzero_scalar(),
+            recipient.public_key().as_affine(),
+        );
+        let shared = shared_secret(
+            dh_s.raw_secret_bytes(),
+            &enc,
+            &point(&recipient.public_key()),
+        );
         assert_eq!(hex(&shared), shared_hex, "shared_secret (Encap)");
-        let dh_r = p256::ecdh::diffie_hellman(recipient.to_nonzero_scalar(), ephemeral.public_key().as_affine());
-        assert_eq!(hex(&shared_secret(dh_r.raw_secret_bytes(), &enc, &point(&recipient.public_key()))), shared_hex, "shared_secret (Decap)");
+        let dh_r = p256::ecdh::diffie_hellman(
+            recipient.to_nonzero_scalar(),
+            ephemeral.public_key().as_affine(),
+        );
+        assert_eq!(
+            hex(&shared_secret(
+                dh_r.raw_secret_bytes(),
+                &enc,
+                &point(&recipient.public_key())
+            )),
+            shared_hex,
+            "shared_secret (Decap)"
+        );
         // The key schedule.
         let (sent_enc, sender) = setup_sender(&recipient.public_key(), &info, &ephemeral);
         assert_eq!(sent_enc, enc);
@@ -582,12 +713,31 @@ mod tests {
             "00b88d4e6d91759e65e87c470e8b9141113e9ad5f0c8ceefc1e088c82e6980500798e486f9c9c09c9b5c753ac72d6005de254c607d1b534ed11d493ae1c1d9ac85",
             "key_schedule_context"
         );
-        assert_eq!(hex(&sender.secret), "2eb7b6bf138f6b5aff857414a058a3f1750054a9ba1f72c2cf0684a6f20b10e1", "secret");
+        assert_eq!(
+            hex(&sender.secret),
+            "2eb7b6bf138f6b5aff857414a058a3f1750054a9ba1f72c2cf0684a6f20b10e1",
+            "secret"
+        );
         assert_eq!(hex(&sender.key), "868c066ef58aae6dc589b6cfdd18f97e", "key");
-        assert_eq!(hex(&sender.base_nonce), "4e0bc5018beba4bf004cca59", "base_nonce");
-        assert_eq!(hex(&sender.exporter_secret), "14ad94af484a7ad3ef40e9f3be99ecc6fa9036df9d4920548424df127ee0d99f", "exporter_secret");
+        assert_eq!(
+            hex(&sender.base_nonce),
+            "4e0bc5018beba4bf004cca59",
+            "base_nonce"
+        );
+        assert_eq!(
+            hex(&sender.exporter_secret),
+            "14ad94af484a7ad3ef40e9f3be99ecc6fa9036df9d4920548424df127ee0d99f",
+            "exporter_secret"
+        );
         let receiver = setup_recipient(&recipient, &info, &enc).unwrap();
-        assert_eq!((&receiver.key, &receiver.base_nonce, &receiver.exporter_secret), (&sender.key, &sender.base_nonce, &sender.exporter_secret));
+        assert_eq!(
+            (
+                &receiver.key,
+                &receiver.base_nonce,
+                &receiver.exporter_secret
+            ),
+            (&sender.key, &sender.base_nonce, &sender.exporter_secret)
+        );
         // A.3.1.1: the encryptions: (sequence number, aad, nonce, ct). The
         // plaintext is the same in each.
         let pt = unhex("4265617574792069732074727574682c20747275746820626561757479");
@@ -600,9 +750,21 @@ mod tests {
             (256, "436f756e742d323536", "4e0bc5018beba4bf004ccb59", "10f179686aa2caec1758c8e554513f16472bd0a11e2a907dde0b212cbe87d74f367f8ffe5e41cd3e9962a6afb2"),
         ];
         for (seq, aad, nonce, ct) in encryptions {
-            assert_eq!(hex(&nonce_of(&sender.base_nonce, seq)), nonce, "the nonce of sequence number {seq}");
-            assert_eq!(hex(&aead_seal(&sender, seq, &unhex(aad), &pt).unwrap()), ct, "the ciphertext of sequence number {seq}");
-            assert_eq!(aead_open(&receiver, seq, &unhex(aad), &unhex(ct)).unwrap(), pt, "opening sequence number {seq}");
+            assert_eq!(
+                hex(&nonce_of(&sender.base_nonce, seq)),
+                nonce,
+                "the nonce of sequence number {seq}"
+            );
+            assert_eq!(
+                hex(&aead_seal(&sender, seq, &unhex(aad), &pt).unwrap()),
+                ct,
+                "the ciphertext of sequence number {seq}"
+            );
+            assert_eq!(
+                aead_open(&receiver, seq, &unhex(aad), &unhex(ct)).unwrap(),
+                pt,
+                "opening sequence number {seq}"
+            );
             // Another sequence number, or other associated data, does not open it.
             assert!(aead_open(&receiver, seq + 1, &unhex(aad), &unhex(ct)).is_err());
             assert!(aead_open(&receiver, seq, b"Count-x", &unhex(ct)).is_err());
@@ -610,12 +772,31 @@ mod tests {
         // A.3.1.2: the exported values (L = 32): Export(exporter_context, L)
         // = LabeledExpand(exporter_secret, "sec", exporter_context, L).
         let exports = [
-            ("", "5e9bc3d236e1911d95e65b576a8a86d478fb827e8bdfe77b741b289890490d4d"),
-            ("00", "6cff87658931bda83dc857e6353efe4987a201b849658d9b047aab4cf216e796"),
-            ("54657374436f6e74657874", "d8f1ea7942adbba7412c6d431c62d01371ea476b823eb697e1f6e6cae1dab85a"),
+            (
+                "",
+                "5e9bc3d236e1911d95e65b576a8a86d478fb827e8bdfe77b741b289890490d4d",
+            ),
+            (
+                "00",
+                "6cff87658931bda83dc857e6353efe4987a201b849658d9b047aab4cf216e796",
+            ),
+            (
+                "54657374436f6e74657874",
+                "d8f1ea7942adbba7412c6d431c62d01371ea476b823eb697e1f6e6cae1dab85a",
+            ),
         ];
         for (context, value) in exports {
-            assert_eq!(hex(&labeled_expand(HPKE_SUITE, &sender.exporter_secret, b"sec", &unhex(context), 32)), value, "exported value for {context:?}");
+            assert_eq!(
+                hex(&labeled_expand(
+                    HPKE_SUITE,
+                    &sender.exporter_secret,
+                    b"sec",
+                    &unhex(context),
+                    32
+                )),
+                value,
+                "exported value for {context:?}"
+            );
         }
         // And the two calls a sign-in uses are those steps: sealed with no
         // associated data at sequence number 0, the encapsulated key first.
@@ -630,7 +811,13 @@ mod tests {
     fn the_test_vector_of_the_specification() {
         let (offer, ephemeral, record) = vector();
         let plaintext = serde_json::to_vec(&record).unwrap();
-        let sealed = seal(&offer.secret.public_key(), &offer.info(), &plaintext, &ephemeral).unwrap();
+        let sealed = seal(
+            &offer.secret.public_key(),
+            &offer.info(),
+            &plaintext,
+            &ephemeral,
+        )
+        .unwrap();
         println!("recipient private key  {}", hex(&offer.secret.to_bytes()));
         println!("recipient public key   {}", hex(&offer.public()));
         println!("k (in the link)        {}", b64(&offer.public()));
@@ -640,12 +827,29 @@ mod tests {
         println!("code                   {}", offer.code());
         println!("info                   {}", hex(&offer.info()));
         println!("ephemeral private key  {}", hex(&ephemeral.to_bytes()));
-        println!("plaintext              {}", String::from_utf8(plaintext.clone()).unwrap());
+        println!(
+            "plaintext              {}",
+            String::from_utf8(plaintext.clone()).unwrap()
+        );
         println!("sealed                 {}", hex(&sealed));
         println!("b (posted or pasted)   {}", b64(&sealed));
         // Pinned: a change of any byte of the protocol shows here.
-        assert_eq!(offer.code(), include_str!("../tests/cli-login-vector.txt").lines().find_map(|l| l.strip_prefix("code ")).unwrap().trim());
-        assert_eq!(b64(&sealed), include_str!("../tests/cli-login-vector.txt").lines().find_map(|l| l.strip_prefix("b ")).unwrap().trim());
+        assert_eq!(
+            offer.code(),
+            include_str!("../tests/cli-login-vector.txt")
+                .lines()
+                .find_map(|l| l.strip_prefix("code "))
+                .unwrap()
+                .trim()
+        );
+        assert_eq!(
+            b64(&sealed),
+            include_str!("../tests/cli-login-vector.txt")
+                .lines()
+                .find_map(|l| l.strip_prefix("b "))
+                .unwrap()
+                .trim()
+        );
         assert_eq!(offer.open(&b64(&sealed)).unwrap(), record);
         assert_eq!(sealed.len(), 65 + plaintext.len() + 16);
     }
@@ -654,10 +858,28 @@ mod tests {
     fn a_record_opens_only_with_its_own_key_and_its_own_nonce() {
         let (offer, ephemeral, record) = vector();
         let plaintext = serde_json::to_vec(&record).unwrap();
-        let sealed = b64(&seal(&offer.secret.public_key(), &offer.info(), &plaintext, &ephemeral).unwrap());
-        let other_nonce = Offer { secret: offer.secret.clone(), nonce: vec![9; 16], port: offer.port };
-        assert!(other_nonce.open(&sealed).unwrap_err().to_string().contains("not made for this sign-in"));
-        let other_key = Offer { secret: SecretKey::from_slice(&[0x33; 32]).unwrap(), nonce: offer.nonce.clone(), port: offer.port };
+        let sealed = b64(&seal(
+            &offer.secret.public_key(),
+            &offer.info(),
+            &plaintext,
+            &ephemeral,
+        )
+        .unwrap());
+        let other_nonce = Offer {
+            secret: offer.secret.clone(),
+            nonce: vec![9; 16],
+            port: offer.port,
+        };
+        assert!(other_nonce
+            .open(&sealed)
+            .unwrap_err()
+            .to_string()
+            .contains("not made for this sign-in"));
+        let other_key = Offer {
+            secret: SecretKey::from_slice(&[0x33; 32]).unwrap(),
+            nonce: offer.nonce.clone(),
+            port: offer.port,
+        };
         assert!(other_key.open(&sealed).is_err());
         let mut bent = unb64(&sealed).unwrap();
         *bent.last_mut().unwrap() ^= 1;
@@ -671,21 +893,58 @@ mod tests {
         let code = offer.code();
         assert_eq!((code.len(), code.as_bytes()[4]), (9, b'-'));
         assert!(code.bytes().all(|b| b == b'-' || ALPHABET.contains(&b)));
-        assert_ne!(code, super::code(&offer.public(), &offer.nonce, offer.port + 1));
+        assert_ne!(
+            code,
+            super::code(&offer.public(), &offer.nonce, offer.port + 1)
+        );
         assert_ne!(code, super::code(&offer.public(), &[1; 16], offer.port));
-        assert_ne!(code, super::code(&point(&SecretKey::from_slice(&[0x33; 32]).unwrap().public_key()), &offer.nonce, offer.port));
+        assert_ne!(
+            code,
+            super::code(
+                &point(&SecretKey::from_slice(&[0x33; 32]).unwrap().public_key()),
+                &offer.nonce,
+                offer.port
+            )
+        );
         let link = offer.link("psibase.example");
-        assert!(link.starts_with("https://supervisor.psibase.example/cli-login.html#v=1&k=") && link.ends_with(&format!("&p=49152&n={}", b64(&offer.nonce))));
+        assert!(
+            link.starts_with("https://supervisor.psibase.example/cli-login.html#v=1&k=")
+                && link.ends_with(&format!("&p=49152&n={}", b64(&offer.nonce)))
+        );
     }
 
     #[test]
     fn a_record_is_checked_before_the_node_is_asked() {
         let (_, _, record) = vector();
         assert!(check(&record, "C0FFEE", 1_999_999_999).is_ok());
-        assert!(check(&record, "c0ffee", 2_000_000_000).unwrap_err().to_string().contains("expired"));
-        assert!(check(&record, "decaf", 1).unwrap_err().to_string().contains("another network"));
-        assert!(check(&Record { v: 2, ..record.clone() }, "c0ffee", 1).unwrap_err().to_string().contains("another version"));
-        assert!(check(&Record { account: "Not An Account".into(), ..record }, "c0ffee", 1).is_err());
+        assert!(check(&record, "c0ffee", 2_000_000_000)
+            .unwrap_err()
+            .to_string()
+            .contains("expired"));
+        assert!(check(&record, "decaf", 1)
+            .unwrap_err()
+            .to_string()
+            .contains("another network"));
+        assert!(check(
+            &Record {
+                v: 2,
+                ..record.clone()
+            },
+            "c0ffee",
+            1
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("another version"));
+        assert!(check(
+            &Record {
+                account: "Not An Account".into(),
+                ..record
+            },
+            "c0ffee",
+            1
+        )
+        .is_err());
     }
 
     fn request(port: u16, text: &str) -> std::io::Result<String> {
@@ -715,7 +974,11 @@ mod tests {
             if socket.connect("192.0.2.1:9").is_ok() {
                 if let Ok(local) = socket.local_addr() {
                     if !local.ip().is_loopback() {
-                        assert!(TcpStream::connect_timeout(&(local.ip(), port).into(), Duration::from_millis(300)).is_err());
+                        assert!(TcpStream::connect_timeout(
+                            &(local.ip(), port).into(),
+                            Duration::from_millis(300)
+                        )
+                        .is_err());
                     }
                 }
             }
@@ -728,41 +991,70 @@ mod tests {
         ] {
             let reply = request(port, &other).unwrap();
             assert!(reply.starts_with("HTTP/1.1 404"), "{reply}");
-            assert!(reply.contains("Cache-Control: no-store") && !reply.to_lowercase().contains("access-control"));
+            assert!(
+                reply.contains("Cache-Control: no-store")
+                    && !reply.to_lowercase().contains("access-control")
+            );
         }
         // Another nonce: refused, and the listener goes on waiting.
         let reply = post(port, PATH, "AAAA", "bm90IHRoZSBub25jZQ").unwrap();
-        assert!(reply.starts_with("HTTP/1.1 403") && reply.contains("did not sign the terminal in"));
+        assert!(
+            reply.starts_with("HTTP/1.1 403") && reply.contains("did not sign the terminal in")
+        );
         assert!(listener.deliveries.try_recv().is_err());
         // The one that counts: the tab is answered from the verdict, which
         // names the account and network as the terminal read them.
         let n = b64(&nonce);
         let poster = std::thread::spawn(move || post(port, PATH, "c2VhbGVk", &n).unwrap());
-        let delivery = listener.deliveries.recv_timeout(Duration::from_secs(5)).unwrap();
+        let delivery = listener
+            .deliveries
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
         assert_eq!(delivery.sealed, "c2VhbGVk");
-        delivery.verdict.send(Ok(("alice".to_string(), "psibase.example".to_string()))).unwrap();
+        delivery
+            .verdict
+            .send(Ok(("alice".to_string(), "psibase.example".to_string())))
+            .unwrap();
         let reply = poster.join().unwrap();
-        assert!(reply.starts_with("HTTP/1.1 200") && reply.contains("signed in as alice on psibase.example. You can close this tab."), "{reply}");
+        assert!(
+            reply.starts_with("HTTP/1.1 200")
+                && reply.contains("signed in as alice on psibase.example. You can close this tab."),
+            "{reply}"
+        );
         assert!(!reply.contains("<script") && reply.contains("Cache-Control: no-store"));
         // A second one: nobody listens any more.
         std::thread::sleep(Duration::from_millis(200));
-        assert!(post(port, PATH, "c2VhbGVk", &b64(&nonce)).is_err() || TcpStream::connect(("127.0.0.1", port)).is_err());
+        assert!(
+            post(port, PATH, "c2VhbGVk", &b64(&nonce)).is_err()
+                || TcpStream::connect(("127.0.0.1", port)).is_err()
+        );
     }
 
     #[test]
-    fn a_failed_verdict_is_a_page_that_says_to_look_at_the_terminal_and_a_stopped_listener_is_closed() {
+    fn a_failed_verdict_is_a_page_that_says_to_look_at_the_terminal_and_a_stopped_listener_is_closed(
+    ) {
         let nonce = vec![7u8; 16];
         let listener = Listener::start(0, &nonce).unwrap();
         let (port, n) = (listener.port, b64(&nonce));
         let poster = std::thread::spawn(move || post(port, PATH, "eA", &n).unwrap());
-        let delivery = listener.deliveries.recv_timeout(Duration::from_secs(5)).unwrap();
+        let delivery = listener
+            .deliveries
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
         delivery.verdict.send(Err("expired".to_string())).unwrap();
         let reply = poster.join().unwrap();
-        assert!(reply.contains("Not signed in") && reply.contains("Look at the terminal") && !reply.contains("expired"));
+        assert!(
+            reply.contains("Not signed in")
+                && reply.contains("Look at the terminal")
+                && !reply.contains("expired")
+        );
         let listener = Listener::start(0, &nonce).unwrap();
         let port = listener.port;
         listener.stop();
         std::thread::sleep(Duration::from_millis(200));
-        assert!(TcpStream::connect(("127.0.0.1", port)).is_err(), "a paste came first: the port is closed");
+        assert!(
+            TcpStream::connect(("127.0.0.1", port)).is_err(),
+            "a paste came first: the port is closed"
+        );
     }
 }

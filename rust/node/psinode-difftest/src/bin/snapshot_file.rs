@@ -42,7 +42,12 @@ fn main() -> Result<()> {
             if file.to_bytes() != raw {
                 bail!("{}: writing the rows back does not give the file", args[1]);
             }
-            println!("{}: {} rows, {} bytes, identical", args[1], file.rows.len(), raw.len());
+            println!(
+                "{}: {} rows, {} bytes, identical",
+                args[1],
+                file.rows.len(),
+                raw.len()
+            );
         }
         Some("info") if args.len() == 2 => {
             let file = SnapshotFile::read(Path::new(&args[1]))?;

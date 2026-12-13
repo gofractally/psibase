@@ -3,7 +3,6 @@
 pub mod service {
     use crate::{self as psibase, AccountNumber};
 
-
     #[derive(
         Debug,
         Clone,

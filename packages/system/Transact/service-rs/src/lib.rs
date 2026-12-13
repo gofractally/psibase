@@ -18,7 +18,16 @@ pub mod tables {
     use psibase::*;
 
     #[table(name = "TransactStatusTable", index = 0)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct TransactStatus {
         pub enforceAuth: bool,
         pub bootTransactions: Option<Vec<Checksum256>>,
@@ -29,7 +38,16 @@ pub mod tables {
     }
 
     #[table(name = "ResMonitoringConfigTable", index = 1)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct ResMonitoringConfig {
         pub enabled: bool,
     }
@@ -40,7 +58,16 @@ pub mod tables {
 
     // This table tracks block suffixes to verify TAPOS
     #[table(name = "BlockSummaryTable", index = 2)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct BlockSummary {
         pub blockSuffixes: [u32; 256],
         pub blockNum: u32,
@@ -54,7 +81,16 @@ pub mod tables {
     // applied until a later transaction removes it after its expiration:
     // the expiration, in seconds, and the first 64 bits of its id.
     #[table(name = "AppliedTrxTable", index = 3)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     #[psio(definition_will_not_change)]
     pub struct AppliedTrx {
         pub expiration: u32,
@@ -68,7 +104,16 @@ pub mod tables {
     }
 
     #[table(name = "CallbacksTable", index = 4)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Callbacks {
         pub r#type: u32,
         pub actions: Vec<Action>,
@@ -81,7 +126,16 @@ pub mod tables {
     }
 
     #[table(name = "EventIndexerTable", index = 5)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct EventIndexer {
         pub service: AccountNumber,
     }
@@ -91,7 +145,16 @@ pub mod tables {
     }
 
     #[table(name = "SnapshotInfoTable", index = 6)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct SnapshotInfo {
         pub lastSnapshot: BlockTime,
         pub snapshotInterval: Seconds,
@@ -104,7 +167,9 @@ pub mod tables {
 
 /// An account whose authority is asked for, with the action it is asked
 /// for, if any (C++ `SystemService::AuthTarget`)
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde,
+)]
 pub struct AuthTarget {
     pub sender: psibase::AccountNumber,
     pub action: Option<psibase::ServiceMethod>,
@@ -137,7 +202,10 @@ pub mod service {
         let table = TransactStatusTable::read_write();
         check(table.get_index_pk().get(&()).is_none(), "already started");
         table
-            .put(&TransactStatus { enforceAuth: false, bootTransactions: Some(bootTransactions) })
+            .put(&TransactStatus {
+                enforceAuth: false,
+                bootTransactions: Some(bootTransactions),
+            })
             .unwrap();
     }
 
@@ -157,13 +225,26 @@ pub mod service {
                 check(boot.is_empty(), "Not all boot transactions have been run");
             }
         }
-        table.put(&TransactStatus { enforceAuth: true, bootTransactions: None }).unwrap();
+        table
+            .put(&TransactStatus {
+                enforceAuth: true,
+                bootTransactions: None,
+            })
+            .unwrap();
 
         let native = native(KvMode::Write);
         kv_put(&native, &config_key(), &ConfigRow::default());
         let wasm_config = WasmConfigRow::default();
-        kv_put(&native, &wasm_config_key(TRANSACTION_WASM_CONFIG_TABLE), &wasm_config);
-        kv_put(&native, &wasm_config_key(PROOF_WASM_CONFIG_TABLE), &wasm_config);
+        kv_put(
+            &native,
+            &wasm_config_key(TRANSACTION_WASM_CONFIG_TABLE),
+            &wasm_config,
+        );
+        kv_put(
+            &native,
+            &wasm_config_key(PROOF_WASM_CONFIG_TABLE),
+            &wasm_config,
+        );
     }
 
     // CAUTION: startBlock() is critical to chain operations. If it fails,
@@ -171,7 +252,10 @@ pub mod service {
     #[action]
     fn startBlock() {
         let _entered = enter();
-        check(get_sender().value == 0, "Only native code may call startBlock");
+        check(
+            get_sender().value == 0,
+            "Only native code may call startBlock",
+        );
         crate::state::recurse();
 
         if let Some(indexer) = EventIndexerTable::read_write().get_index_pk().get(&()) {
@@ -180,10 +264,14 @@ pub mod service {
 
         // Add head block to BlockSummaryTable; processTransaction uses it
         // to verify TAPoS on transactions.
-        BlockSummaryTable::read_write().put(block_summary()).unwrap();
+        BlockSummaryTable::read_write()
+            .put(block_summary())
+            .unwrap();
 
         let stat = status();
-        Wrapper::emit().history().blockStart(stat.current.blockNum, stat.current.time);
+        Wrapper::emit()
+            .history()
+            .blockStart(stat.current.blockNum, stat.current.time);
 
         let snap = SnapshotInfoTable::read_write();
         match snap.get_index_pk().get(&()) {
@@ -196,14 +284,18 @@ pub mod service {
                     kv_put(
                         &native(KvMode::Write),
                         &scheduled_snapshot_key(stat.current.blockNum),
-                        &ScheduledSnapshotRow { blockNum: stat.current.blockNum },
+                        &ScheduledSnapshotRow {
+                            blockNum: stat.current.blockNum,
+                        },
                     );
                     row.lastSnapshot = stat.current.time;
                     snap.put(&row).unwrap();
                 }
             }
             None => {
-                let Some(head) = &stat.head else { abort_message("head does not exist yet") };
+                let Some(head) = &stat.head else {
+                    abort_message("head does not exist yet")
+                };
                 snap.put(&SnapshotInfo {
                     lastSnapshot: head.header.time,
                     snapshotInterval: Seconds::from_ticks(0),
@@ -219,7 +311,9 @@ pub mod service {
 
     fn config_to_change() -> (KvHandle, ConfigRow) {
         let native = native(KvMode::ReadWrite);
-        let config = kv_get::<ConfigRow, _>(&native, &config_key()).unwrap().unwrap_or_default();
+        let config = kv_get::<ConfigRow, _>(&native, &config_key())
+            .unwrap()
+            .unwrap_or_default();
         (native, config)
     }
 
@@ -264,10 +358,16 @@ pub mod service {
         crate::state::recurse();
         let (native, mut config) = config_to_change();
         if depth < ConfigRow::CALL_DEPTH_FLOOR {
-            abort_message(&format!("maxCallDepth must be at least {}", ConfigRow::CALL_DEPTH_FLOOR));
+            abort_message(&format!(
+                "maxCallDepth must be at least {}",
+                ConfigRow::CALL_DEPTH_FLOOR
+            ));
         }
         if depth > ConfigRow::CALL_DEPTH_CEILING {
-            abort_message(&format!("maxCallDepth must be at most {}", ConfigRow::CALL_DEPTH_CEILING));
+            abort_message(&format!(
+                "maxCallDepth must be at most {}",
+                ConfigRow::CALL_DEPTH_CEILING
+            ));
         }
         config.maxCallDepth = Some(depth);
         kv_put(&native, &config_key(), &config);
@@ -290,7 +390,10 @@ pub mod service {
                 names.push(service);
             }
         };
-        if let Some(callbacks) = CallbacksTable::read_write().get_index_pk().get(&CALLBACK_ON_TRANSACTION) {
+        if let Some(callbacks) = CallbacksTable::read_write()
+            .get_index_pk()
+            .get(&CALLBACK_ON_TRANSACTION)
+        {
             for action in &callbacks.actions {
                 add(action.service);
             }
@@ -341,7 +444,10 @@ pub mod service {
         let interval = Seconds::from_ticks(seconds as i64);
         let row = match table.get_index_pk().get(&()) {
             None => SnapshotInfo {
-                lastSnapshot: stat.head.as_ref().map_or(stat.current.time, |head| head.header.time),
+                lastSnapshot: stat
+                    .head
+                    .as_ref()
+                    .map_or(stat.current.time, |head| head.header.time),
                 snapshotInterval: interval,
             },
             Some(mut row) => {
@@ -381,7 +487,10 @@ pub mod service {
         check(get_sender() == me, WRONG_SENDER);
         crate::state::recurse();
         if objective {
-            check(action.sender == me, "Objective callbacks must have 'transact' as sender");
+            check(
+                action.sender == me,
+                "Objective callbacks must have 'transact' as sender",
+            );
             check_objective_callback(r#type);
             // The service it names is counted in every transaction from
             // now on (services_needed)
@@ -398,21 +507,27 @@ pub mod service {
                 ));
             }
             let table = CallbacksTable::read_write();
-            let mut value = table
-                .get_index_pk()
-                .get(&r#type)
-                .unwrap_or(Callbacks { r#type, actions: Vec::new() });
+            let mut value = table.get_index_pk().get(&r#type).unwrap_or(Callbacks {
+                r#type,
+                actions: Vec::new(),
+            });
             if !value.actions.contains(&action) {
                 value.actions.push(action);
                 table.put(&value).unwrap();
             }
         } else {
-            check(action.sender.value == 0, "Subjective callbacks must not have a sender");
+            check(
+                action.sender.value == 0,
+                "Subjective callbacks must not have a sender",
+            );
             let native = native(KvMode::ReadWrite);
             let ntype = notify_type(r#type);
             let mut value = kv_get::<NotifyRow, _>(&native, &notify_key(ntype))
                 .unwrap()
-                .unwrap_or(NotifyRow { type_: ntype, actions: Vec::new() });
+                .unwrap_or(NotifyRow {
+                    type_: ntype,
+                    actions: Vec::new(),
+                });
             if !value.actions.contains(&action) {
                 value.actions.push(action);
                 kv_put(&native, &notify_key(ntype), &value);
@@ -461,7 +576,9 @@ pub mod service {
         let _entered = enter();
         check(get_sender() == get_service(), WRONG_SENDER);
         crate::state::recurse();
-        EventIndexerTable::read_write().put(&EventIndexer { service }).unwrap();
+        EventIndexerTable::read_write()
+            .put(&EventIndexer { service })
+            .unwrap();
     }
 
     #[action]
@@ -474,12 +591,19 @@ pub mod service {
         // (No status row: no check of authority.)
         if transact_status.is_some_and(|status| status.enforceAuth) {
             let auth_service = accounts().getAuthOf(action.sender);
-            if requester != auth_service && requester != action.sender && requester != action.sender.base() {
-                let matched = run_as_matches(action.sender, requester, action.service, action.method);
+            if requester != auth_service
+                && requester != action.sender
+                && requester != action.sender.base()
+            {
+                let matched =
+                    run_as_matches(action.sender, requester, action.service, action.method);
                 check_run_as_auth(
                     requester,
                     action.sender,
-                    ServiceMethod { service: action.service, method: action.method },
+                    ServiceMethod {
+                        service: action.service,
+                        method: action.method,
+                    },
                     &allowedActions,
                     matched,
                 );
@@ -505,13 +629,22 @@ pub mod service {
     #[action]
     fn checkFirstAuth(id: Checksum256, transaction: Transaction) -> bool {
         let _entered = enter();
-        check(!transaction.actions.is_empty(), "transaction has no actions");
+        check(
+            !transaction.actions.is_empty(),
+            "transaction has no actions",
+        );
         crate::state::recurse();
         // (A sequenced transaction's sequence is not looked at here:
         // nothing is stored by this action.)
         let enforce_auth = check_tapos(&id, &transaction.tapos, true, false);
         if enforce_auth {
-            check_auth(&transaction.actions[0], &transaction.claims, true, true, None);
+            check_auth(
+                &transaction.actions[0],
+                &transaction.claims,
+                true,
+                true,
+                None,
+            );
         }
         enforce_auth
     }
@@ -521,7 +654,10 @@ pub mod service {
         let _entered = enter();
         check(!in_transaction(), "Cannot reenter execTrx");
         let sender = get_sender();
-        check(sender.value == 0 || sender == account!("r-transact"), WRONG_SENDER);
+        check(
+            sender.value == 0 || sender == account!("r-transact"),
+            WRONG_SENDER,
+        );
         crate::state::recurse();
         process_transaction(transaction.bytes(), speculative);
     }
@@ -531,7 +667,9 @@ pub mod service {
         let _entered = enter();
         check(get_sender() == account!("vserver"), WRONG_SENDER);
         crate::state::recurse();
-        ResMonitoringConfigTable::read_write().put(&ResMonitoringConfig { enabled: enable }).unwrap();
+        ResMonitoringConfigTable::read_write()
+            .put(&ResMonitoringConfig { enabled: enable })
+            .unwrap();
         res_monitoring_set(enable);
     }
 
@@ -609,7 +747,9 @@ pub mod service {
         if senders.is_empty() {
             return;
         }
-        Wrapper::emit().history().applied(Audience::of(&senders), id);
+        Wrapper::emit()
+            .history()
+            .applied(Audience::of(&senders), id);
     }
 }
 

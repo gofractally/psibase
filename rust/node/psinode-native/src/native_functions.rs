@@ -13,21 +13,21 @@
 //! `NOTES.md` lists every function with its C++ source lines.
 
 use crate::action_context::ActionContext;
-use crate::bucket_set::{
-    call_flags, Bucket, BucketSet, KvMode,
-};
+use crate::bucket_set::{call_flags, Bucket, BucketSet, KvMode};
 use crate::db::{Database, DatabaseCallbacks, KvResult};
-use crate::db_mode::{check_db_access, check_open, get_db_write, standard_open_allowed, DbMode, OpenRefused};
+use crate::db_mode::{
+    check_db_access, check_open, get_db_write, standard_open_allowed, DbMode, OpenRefused,
+};
 use crate::error::{check_as, Cause, Error, Result};
 use crate::execution_context::{ExecutionContext, CALLER_SUDO, IS_LOCAL};
 use crate::transaction_context::TransactionContext;
 use psibase as nt;
 use psibase::{
-    AccountNumber, Action, CodeByHashRow, CodeRow, ConfigRow, DbId,
-    NotifyRow, ScheduledSnapshotRow, StatusRow, WasmConfigRow,
+    AccountNumber, Action, CodeByHashRow, CodeRow, ConfigRow, DbId, NotifyRow,
+    ScheduledSnapshotRow, StatusRow, WasmConfigRow,
 };
-use psizam::engine::{Host, HostContext, HostResult, Ptr, Span};
 use psio::pssz::Pssz;
+use psizam::engine::{Host, HostContext, HostResult, Ptr, Span};
 use std::rc::{Rc, Weak};
 
 const WASI_ERRNO_INVAL: i32 = 28;
@@ -86,13 +86,24 @@ fn deliver(
         charge_bytes(cx, count)?;
         let mut memory = cx.memory();
         let room = memory
-            .slice_mut(Span { ptr: dest, len: dest_size as u32 })
+            .slice_mut(Span {
+                ptr: dest,
+                len: dest_size as u32,
+            })
             .map_err(|e| Error::caused(Cause::Argument, e.to_string()))?;
         room[..count].copy_from_slice(&bytes[..count]);
         return Ok(full as i64);
     }
-    check_as(dest == 0, Cause::Argument, "a destination is given with no size")?;
-    let cap = if dest_size == 0 { usize::MAX } else { dest_size.unsigned_abs() as usize };
+    check_as(
+        dest == 0,
+        Cause::Argument,
+        "a destination is given with no size",
+    )?;
+    let cap = if dest_size == 0 {
+        usize::MAX
+    } else {
+        dest_size.unsigned_abs() as usize
+    };
     let count = bytes.len().min(cap);
     if count == 0 {
         return Ok((full as i64) << 32);
@@ -100,7 +111,8 @@ fn deliver(
     charge_bytes(cx, count)?;
     check_as(
         cx.has_entry(psizam::engine::EntryPoint::Alloc),
-        Cause::Alloc, "the service has no psibase_alloc",
+        Cause::Alloc,
+        "the service has no psibase_alloc",
     )?;
     cx.host_mut().in_alloc = true;
     let made = cx.alloc(count as u32);
@@ -112,8 +124,19 @@ fn deliver(
     // The memory is looked up again: the export may have grown it
     let mut memory = cx.memory();
     memory
-        .copy_to(Span { ptr, len: count as u32 }, &bytes[..count])
-        .map_err(|_| Error::caused(Cause::Alloc, "psibase_alloc returned a range outside the memory"))?;
+        .copy_to(
+            Span {
+                ptr,
+                len: count as u32,
+            },
+            &bytes[..count],
+        )
+        .map_err(|_| {
+            Error::caused(
+                Cause::Alloc,
+                "psibase_alloc returned a range outside the memory",
+            )
+        })?;
     Ok(((full as i64) << 32) | i64::from(ptr))
 }
 
@@ -129,7 +152,8 @@ fn charge_bytes(cx: &mut HostContext<'_, NativeFunctions>, bytes: usize) -> Resu
     if cx.host().index_service {
         check_as(
             cx.charge_gas((bytes as u64).saturating_mul(crate::index_gas::HOST_BYTE)),
-            Cause::Gas, "the event is out of gas",
+            Cause::Gas,
+            "the event is out of gas",
         )?;
     }
     Ok(())
@@ -158,11 +182,16 @@ fn native_table_of(key: &[u8]) -> nt::NativeTable {
 // ── The checks of writes to the native databases (NativeFunctions.cpp:102-572) ──
 
 fn verify_status_row(key: &[u8], value: &[u8]) -> Result<()> {
-    check_as(strict::<StatusRow>(value), Cause::Argument, "StatusRow has invalid format")?;
+    check_as(
+        strict::<StatusRow>(value),
+        Cause::Argument,
+        "StatusRow has invalid format",
+    )?;
     // TODO (C++): Verify that only nextConsensus has changed
     check_as(
         key == psio::to_key(&nt::status_key()).as_slice(),
-        Cause::Argument, "StatusRow has incorrect key",
+        Cause::Argument,
+        "StatusRow has incorrect key",
     )
 }
 
@@ -174,8 +203,15 @@ fn verify_status_row(key: &[u8], value: &[u8]) -> Result<()> {
 /// the producers is asked for. While a change is pending nothing is asked
 /// (L6): the pending consensus stays as it is until it is the current
 /// one. The genesis block sets both.
-fn verify_status_change(tc: &TransactionContext, value: &[u8], old_value: Option<&[u8]>) -> Result<()> {
-    use crate::header_validation::{check_claims, claimed_services, producers_differ, services_differ, CHANGES_BOTH, CHANGE_PENDING, CLAIM_WITHOUT_SERVICE};
+fn verify_status_change(
+    tc: &TransactionContext,
+    value: &[u8],
+    old_value: Option<&[u8]>,
+) -> Result<()> {
+    use crate::header_validation::{
+        check_claims, claimed_services, producers_differ, services_differ, CHANGES_BOTH,
+        CHANGE_PENDING, CLAIM_WITHOUT_SERVICE,
+    };
     let bc = &tc.block_context;
     if bc.is_genesis_block.get() {
         return Ok(());
@@ -184,8 +220,10 @@ fn verify_status_change(tc: &TransactionContext, value: &[u8], old_value: Option
     let old = old_value.and_then(|old| psio::pssz::try_from_pssz_trusted::<StatusRow>(old).ok());
     // The chain's debug status is the genesis record's for good
     check_as(
-        old.as_ref().is_none_or(|old| old.is_debug() == status.is_debug()),
-        Cause::Argument, "the chain's debug status does not change",
+        old.as_ref()
+            .is_none_or(|old| old.is_debug() == status.is_debug()),
+        Cause::Argument,
+        "the chain's debug status does not change",
     )?;
     let old_next = old.as_ref().and_then(|old| old.consensus.next.as_ref());
     if old_next == status.consensus.next.as_ref() {
@@ -195,23 +233,32 @@ fn verify_status_change(tc: &TransactionContext, value: &[u8], old_value: Option
     // for again, or not at all.)
     check_as(
         !old_next.is_some_and(|pending| pending.blockNum != status.current.blockNum),
-        Cause::Argument, CHANGE_PENDING,
+        Cause::Argument,
+        CHANGE_PENDING,
     )?;
     let Some(next) = &status.consensus.next else {
         return Ok(());
     };
     let current = &status.consensus.current;
-    check_as(!services_differ(current, &next.consensus), Cause::Argument, CHANGES_BOTH)?;
+    check_as(
+        !services_differ(current, &next.consensus),
+        Cause::Argument,
+        CHANGES_BOTH,
+    )?;
     check_as(
         !(bc.services_change_due.get() && producers_differ(current, &next.consensus)),
-        Cause::Argument, CHANGES_BOTH,
+        Cause::Argument,
+        CHANGES_BOTH,
     )?;
     check_claims(&next.consensus)?;
     for service in claimed_services(&next.consensus) {
-        let row = bc.db.kv_get::<CodeRow, _>(CodeRow::DB, &nt::code_key(service))?;
+        let row = bc
+            .db
+            .kv_get::<CodeRow, _>(CodeRow::DB, &nt::code_key(service))?;
         check_as(
             row.is_some_and(|row| row.flags & CodeRow::IS_VERIFY != 0),
-            Cause::Argument, CLAIM_WITHOUT_SERVICE,
+            Cause::Argument,
+            CLAIM_WITHOUT_SERVICE,
         )?;
     }
     Ok(())
@@ -225,13 +272,22 @@ fn check_no_claim_names(tc: &TransactionContext, service: AccountNumber) -> Resu
     if bc.is_genesis_block.get() {
         return Ok(());
     }
-    let Some(status) = bc.db.kv_get::<StatusRow, _>(StatusRow::DB, &nt::status_key())? else {
+    let Some(status) = bc
+        .db
+        .kv_get::<StatusRow, _>(StatusRow::DB, &nt::status_key())?
+    else {
         return Ok(());
     };
     let named = |consensus: &nt::Consensus| claimed_services(consensus).contains(&service);
     check_as(
-        !named(&status.consensus.current) && !status.consensus.next.as_ref().is_some_and(|next| named(&next.consensus)),
-        Cause::Argument, SERVICE_OF_A_CLAIM,
+        !named(&status.consensus.current)
+            && !status
+                .consensus
+                .next
+                .as_ref()
+                .is_some_and(|next| named(&next.consensus)),
+        Cause::Argument,
+        SERVICE_OF_A_CLAIM,
     )
 }
 
@@ -241,7 +297,11 @@ fn verify_code_row(
     value: &[u8],
     old_value: Option<&[u8]>,
 ) -> Result<()> {
-    check_as(strict::<CodeRow>(value), Cause::Argument, "CodeRow has invalid format")?;
+    check_as(
+        strict::<CodeRow>(value),
+        Cause::Argument,
+        "CodeRow has invalid format",
+    )?;
     let code: CodeRow = psio::from_pssz_trusted(value);
     let mut old_is_auth = false;
     if let Some(old) = old_value {
@@ -264,7 +324,8 @@ fn verify_code_row(
     }
     check_as(
         key == psio::to_key(&nt::code_key(code.codeNum)).as_slice(),
-        Cause::Argument, "CodeRow has incorrect key",
+        Cause::Argument,
+        "CodeRow has incorrect key",
     )
 }
 
@@ -284,17 +345,20 @@ fn verify_remove_code_row(tc: &TransactionContext, value: &[u8]) -> Result<()> {
 fn verify_code_by_hash_row(key: &[u8], value: &[u8]) -> Result<()> {
     check_as(
         strict::<CodeByHashRow>(value),
-        Cause::Argument, "CodeByHashRow has invalid format",
+        Cause::Argument,
+        "CodeByHashRow has invalid format",
     )?;
     let code: CodeByHashRow = psio::from_pssz_trusted(value);
     let code_hash = psibase::sha256(&code.code);
     check_as(
         code.codeHash == code_hash,
-        Cause::Argument, "CodeByHashRow has incorrect codeHash",
+        Cause::Argument,
+        "CodeByHashRow has incorrect codeHash",
     )?;
     check_as(
         key == psio::to_key(&code.key()).as_slice(),
-        Cause::Argument, "CodeByHashRow has incorrect key",
+        Cause::Argument,
+        "CodeByHashRow has incorrect key",
     )
 }
 
@@ -333,31 +397,41 @@ fn verify_remove_code_by_hash_row(tc: &TransactionContext, value: &[u8]) {
 }
 
 fn verify_config_row(key: &[u8], value: &[u8]) -> Result<()> {
-    check_as(strict::<ConfigRow>(value), Cause::Argument, "ConfigRow has invalid format")?;
+    check_as(
+        strict::<ConfigRow>(value),
+        Cause::Argument,
+        "ConfigRow has invalid format",
+    )?;
     let row: ConfigRow = psio::from_pssz_trusted(value);
     check_as(
         key == psio::to_key(&row.key()).as_slice(),
-        Cause::Argument, "ConfigRow has incorrect key",
+        Cause::Argument,
+        "ConfigRow has incorrect key",
     )?;
     check_as(
         row.maxKeySize <= 128,
-        Cause::Argument, "maxKeySize too big for the storage engine",
+        Cause::Argument,
+        "maxKeySize too big for the storage engine",
     )?;
     check_as(
         row.maxValueSize <= (15 << 20),
-        Cause::Argument, "maxValueSize too big for the storage engine",
+        Cause::Argument,
+        "maxValueSize too big for the storage engine",
     )?;
     check_as(
         row.maxBlockSize >= 1024,
-        Cause::Argument, "maxBlockSize too small to make progress",
+        Cause::Argument,
+        "maxBlockSize too small to make progress",
     )?;
     check_as(
         row.maxBlockSize <= (8 << 20),
-        Cause::Argument, "maxBlockSize too big to send to peers",
+        Cause::Argument,
+        "maxBlockSize too big to send to peers",
     )?;
     check_as(
         u64::from(row.maxUiEvents) + u64::from(row.maxHistoryEvents) <= (1u64 << 20),
-        Cause::Argument, "maxUiEvents and maxHistoryEvents too big",
+        Cause::Argument,
+        "maxUiEvents and maxHistoryEvents too big",
     )?;
     // The limits on calls (gofractally/psibase#2409): no deeper than a trace
     // can be encoded, and no lower than the transaction that sets them
@@ -371,15 +445,21 @@ fn verify_config_row(key: &[u8], value: &[u8]) -> Result<()> {
 /// A write of the row of the index threads' settings
 /// (`psibase::IndexConfigRow`).
 fn verify_index_config_row(key: &[u8], value: &[u8]) -> Result<()> {
-    check_as(strict::<psibase::IndexConfigRow>(value), Cause::Argument, "IndexConfigRow has invalid format")?;
+    check_as(
+        strict::<psibase::IndexConfigRow>(value),
+        Cause::Argument,
+        "IndexConfigRow has invalid format",
+    )?;
     let row: psibase::IndexConfigRow = psio::from_pssz_trusted(value);
     check_as(
         key == psio::to_key(&row.key()).as_slice(),
-        Cause::Argument, "IndexConfigRow has incorrect key",
+        Cause::Argument,
+        "IndexConfigRow has incorrect key",
     )?;
     check_as(
         row.maxCannotFailEventsPerBlock <= crate::index_threads::MAX_BLOCK_INDEX_EVENTS,
-        Cause::Argument, "maxCannotFailEventsPerBlock is more than the index requests a block may hold",
+        Cause::Argument,
+        "maxCannotFailEventsPerBlock is more than the index requests a block may hold",
     )
 }
 
@@ -398,12 +478,14 @@ pub fn vm_options(options: &psibase::VMOptions) -> psizam::admission::VmOptions 
 fn verify_wasm_config_row(table: nt::NativeTable, key: &[u8], value: &[u8]) -> Result<()> {
     check_as(
         strict::<WasmConfigRow>(value),
-        Cause::Argument, "WasmConfigRow has invalid format",
+        Cause::Argument,
+        "WasmConfigRow has invalid format",
     )?;
     let row: WasmConfigRow = psio::from_pssz_trusted(value);
     check_as(
         key == psio::to_key(&WasmConfigRow::key(table)).as_slice(),
-        Cause::Argument, "WasmConfigRow has incorrect key",
+        Cause::Argument,
+        "WasmConfigRow has incorrect key",
     )?;
     // How many services an execution other than a transaction may call,
     // and calls in another run mode inside a transaction: at least one,
@@ -418,23 +500,27 @@ fn verify_wasm_config_row(table: nt::NativeTable, key: &[u8], value: &[u8]) -> R
         .map_err(|e| Error::caused(Cause::Argument, e.to_string()))?;
     check_as(
         row.vmOptions.max_pages <= 65536,
-        Cause::Argument, "native WASM policy exceeds memory32 page limit",
+        Cause::Argument,
+        "native WASM policy exceeds memory32 page limit",
     )?;
     check_as(
         row.vmOptions.max_stack_bytes <= i32::MAX as u32,
-        Cause::Argument, "native WASM stack policy exceeds signed code-offset limit",
+        Cause::Argument,
+        "native WASM stack policy exceeds signed code-offset limit",
     )
 }
 
 fn verify_scheduled_snapshot_row(key: &[u8], value: &[u8]) -> Result<()> {
     check_as(
         strict::<ScheduledSnapshotRow>(value),
-        Cause::Argument, "ScheduledSnapshotRow has invalid format",
+        Cause::Argument,
+        "ScheduledSnapshotRow has invalid format",
     )?;
     let row: ScheduledSnapshotRow = psio::from_pssz_trusted(value);
     check_as(
         key == psio::to_key(&row.key()).as_slice(),
-        Cause::Argument, "ScheduledSnapshotRow has incorrect key",
+        Cause::Argument,
+        "ScheduledSnapshotRow has incorrect key",
     )
 }
 
@@ -446,7 +532,11 @@ fn verify_write_constrained(
     value: &[u8],
     existing: Option<&[u8]>,
 ) -> Result<()> {
-    check_as(key.len() >= 2, Cause::Argument, "Unrecognized key in nativeConstrained")?;
+    check_as(
+        key.len() >= 2,
+        Cause::Argument,
+        "Unrecognized key in nativeConstrained",
+    )?;
     let table = native_table_of(key);
     if table == nt::STATUS_TABLE {
         verify_status_row(key, value)?;
@@ -468,7 +558,10 @@ fn verify_write_constrained(
         verify_index_config_row(key, value)
     } else {
         debug_assert!(!service_written_native_table(table));
-        Err(Error::caused(Cause::Argument, "Unrecognized key in nativeConstrained"))
+        Err(Error::caused(
+            Cause::Argument,
+            "Unrecognized key in nativeConstrained",
+        ))
     }
 }
 
@@ -492,27 +585,41 @@ pub const DELTA_ATTEST_ROW_KEY: &str = "DeltaAttestRow has incorrect key";
 /// own text.
 pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()> {
     if key.len() < 2 {
-        return Err(Error::msg("state delta: native table none: Unrecognized key in nativeConstrained"));
+        return Err(Error::msg(
+            "state delta: native table none: Unrecognized key in nativeConstrained",
+        ));
     }
     let table = native_table_of(key);
     let checked = (|| {
         let Some(value) = value else {
             return check_as(
-                service_written_native_table(table) || table == nt::DELTA_COMMIT_TABLE || table == nt::DELTA_ATTEST_TABLE,
-                Cause::Argument, "Unrecognized key in nativeConstrained",
+                service_written_native_table(table)
+                    || table == nt::DELTA_COMMIT_TABLE
+                    || table == nt::DELTA_ATTEST_TABLE,
+                Cause::Argument,
+                "Unrecognized key in nativeConstrained",
             );
         };
         if table == nt::STATUS_TABLE {
             verify_status_row(key, value)
         } else if table == nt::CODE_TABLE {
-            check_as(strict::<CodeRow>(value), Cause::Argument, "CodeRow has invalid format")?;
+            check_as(
+                strict::<CodeRow>(value),
+                Cause::Argument,
+                "CodeRow has invalid format",
+            )?;
             let code: CodeRow = psio::from_pssz_trusted(value);
-            check_as(key == psio::to_key(&nt::code_key(code.codeNum)).as_slice(), Cause::Argument, "CodeRow has incorrect key")
+            check_as(
+                key == psio::to_key(&nt::code_key(code.codeNum)).as_slice(),
+                Cause::Argument,
+                "CodeRow has incorrect key",
+            )
         } else if table == nt::CODE_BY_HASH_TABLE {
             verify_code_by_hash_row(key, value)
         } else if table == nt::CONFIG_TABLE {
             verify_config_row(key, value)
-        } else if table == nt::TRANSACTION_WASM_CONFIG_TABLE || table == nt::PROOF_WASM_CONFIG_TABLE {
+        } else if table == nt::TRANSACTION_WASM_CONFIG_TABLE || table == nt::PROOF_WASM_CONFIG_TABLE
+        {
             verify_wasm_config_row(table, key, value)
         } else if table == nt::NOTIFY_TABLE {
             Ok(())
@@ -521,14 +628,33 @@ pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()
         } else if table == nt::INDEX_CONFIG_TABLE {
             verify_index_config_row(key, value)
         } else if table == nt::DELTA_COMMIT_TABLE {
-            check_as(strict::<nt::DeltaCommitRow>(value), Cause::Argument, DELTA_COMMIT_ROW_FORMAT)?;
+            check_as(
+                strict::<nt::DeltaCommitRow>(value),
+                Cause::Argument,
+                DELTA_COMMIT_ROW_FORMAT,
+            )?;
             let row: nt::DeltaCommitRow = psio::from_pssz_trusted(value);
-            check_as(key == psio::to_key(&nt::delta_commit_key(row.through, row.producer)).as_slice(), Cause::Argument, DELTA_COMMIT_ROW_KEY)
+            check_as(
+                key == psio::to_key(&nt::delta_commit_key(row.through, row.producer)).as_slice(),
+                Cause::Argument,
+                DELTA_COMMIT_ROW_KEY,
+            )
         } else if table == nt::DELTA_ATTEST_TABLE {
-            check_as(strict::<nt::DeltaAttestRow>(value), Cause::Argument, DELTA_ATTEST_ROW_FORMAT)?;
-            check_as(key == psio::to_key(&nt::delta_attest_key()).as_slice(), Cause::Argument, DELTA_ATTEST_ROW_KEY)
+            check_as(
+                strict::<nt::DeltaAttestRow>(value),
+                Cause::Argument,
+                DELTA_ATTEST_ROW_FORMAT,
+            )?;
+            check_as(
+                key == psio::to_key(&nt::delta_attest_key()).as_slice(),
+                Cause::Argument,
+                DELTA_ATTEST_ROW_KEY,
+            )
         } else {
-            Err(Error::caused(Cause::Argument, "Unrecognized key in nativeConstrained"))
+            Err(Error::caused(
+                Cause::Argument,
+                "Unrecognized key in nativeConstrained",
+            ))
         }
     })();
     checked.map_err(|e| Error::msg(format!("state delta: native table {table}: {e}")))
@@ -536,7 +662,11 @@ pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()
 
 /// `verifyWriteSubjective`: a write to `nativeSubjective`.
 fn verify_write_subjective(db: &Database, key: &[u8], value: &[u8]) -> Result<()> {
-    check_as(key.len() >= 2, Cause::Argument, "Unrecognized key in nativeSubjective")?;
+    check_as(
+        key.len() >= 2,
+        Cause::Argument,
+        "Unrecognized key in nativeSubjective",
+    )?;
     let table = native_table_of(key);
     if table == nt::NOTIFY_TABLE {
         if valid::<NotifyRow>(value) {
@@ -547,11 +677,16 @@ fn verify_write_subjective(db: &Database, key: &[u8], value: &[u8]) -> Result<()
         }
         Ok(())
     } else if table == nt::CODE_TABLE {
-        check_as(strict::<CodeRow>(value), Cause::Argument, "CodeRow has invalid format")?;
+        check_as(
+            strict::<CodeRow>(value),
+            Cause::Argument,
+            "CodeRow has invalid format",
+        )?;
         let code: CodeRow = psio::from_pssz_trusted(value);
         check_as(
             key == psio::to_key(&nt::code_key(code.codeNum)).as_slice(),
-            Cause::Argument, "CodeRow has incorrect key",
+            Cause::Argument,
+            "CodeRow has incorrect key",
         )
     } else if table == nt::CODE_BY_HASH_TABLE {
         verify_code_by_hash_row(key, value)
@@ -561,7 +696,10 @@ fn verify_write_subjective(db: &Database, key: &[u8], value: &[u8]) -> Result<()
         }
         Ok(())
     } else {
-        Err(Error::caused(Cause::Argument, "Unrecognized key in nativeSubjective"))
+        Err(Error::caused(
+            Cause::Argument,
+            "Unrecognized key in nativeSubjective",
+        ))
     }
 }
 
@@ -583,7 +721,11 @@ fn verify_write_session(
     value: &[u8],
 ) -> Result<bool> {
     let db = &tc.block_context.db;
-    check_as(key.len() >= 2, Cause::Argument, "Unrecognized key in nativeSession")?;
+    check_as(
+        key.len() >= 2,
+        Cause::Argument,
+        "Unrecognized key in nativeSession",
+    )?;
     let table = native_table_of(key);
     if table == nt::SOCKET_TABLE {
         let Some(existing) = db.kv_get_raw(DbId::NativeSession, key)? else {
@@ -591,16 +733,22 @@ fn verify_write_session(
         };
         check_as(
             strict::<psibase::SocketRow>(value),
-            Cause::Argument, "SocketRow has invalid format",
+            Cause::Argument,
+            "SocketRow has invalid format",
         )?;
         let old = psio::pssz::try_from_pssz_trusted::<psibase::SocketRow>(&existing)
             .map_err(|_| Error::caused(Cause::Argument, "SocketRow has invalid format"))?;
         let row: psibase::SocketRow = psio::from_pssz_trusted(value);
         if old.fd != row.fd {
-            return Err(Error::caused(Cause::Argument, "SocketRow has incorrect key"));
+            return Err(Error::caused(
+                Cause::Argument,
+                "SocketRow has incorrect key",
+            ));
         }
-        if let (psibase::SocketInfo::WebSocketInfo(old_info), psibase::SocketInfo::P2PSocketInfo(new_info)) =
-            (&old.info, &row.info)
+        if let (
+            psibase::SocketInfo::WebSocketInfo(old_info),
+            psibase::SocketInfo::P2PSocketInfo(new_info),
+        ) = (&old.info, &row.info)
         {
             if old_info.endpoint == new_info.endpoint && old_info.tls == new_info.tls {
                 // The socket is handed to the peer manager.
@@ -609,26 +757,39 @@ fn verify_write_session(
                 };
                 let err = db.socket_enable_p2p(row.fd, &sockets)?;
                 if err != 0 {
-                    return Err(Error::caused(Cause::Refused, format!("Socket cannot enable P2P: {err}")));
+                    return Err(Error::caused(
+                        Cause::Refused,
+                        format!("Socket cannot enable P2P: {err}"),
+                    ));
                 }
                 return Ok(true);
             }
         }
         if psio::to_pssz(&old.info) != psio::to_pssz(&row.info) {
-            return Err(Error::caused(Cause::Argument, "Invalid update to SocketRow"));
+            return Err(Error::caused(
+                Cause::Argument,
+                "Invalid update to SocketRow",
+            ));
         }
     } else if table == nt::ENV_TABLE {
         // Native doesn't do anything with the env table.
     } else if table == nt::HOST_CONFIG_TABLE {
         check_as(
             valid::<psibase::HostConfigRow>(value),
-            Cause::Argument, "HostConfigRow has invalid format",
+            Cause::Argument,
+            "HostConfigRow has invalid format",
         )?;
         check_as(
             key == psio::to_key(&nt::host_config_key()).as_slice(),
-            Cause::Argument, "HostConfigRow has incorrect key",
+            Cause::Argument,
+            "HostConfigRow has incorrect key",
         )?;
-        if let Some(callbacks) = tc.block_context.system_context.shared_database.get_callbacks() {
+        if let Some(callbacks) = tc
+            .block_context
+            .system_context
+            .shared_database
+            .get_callbacks()
+        {
             if let Some(validate) = &callbacks.validate_host_config {
                 validate(value).map_err(|text| Error::caused(Cause::Argument, text))?;
             }
@@ -637,11 +798,13 @@ fn verify_write_session(
     } else if table == nt::PENDING_SHUTDOWN_TABLE {
         check_as(
             valid::<psibase::PendingShutdownRow>(value),
-            Cause::Argument, "PendingShutdownRow has invalid format",
+            Cause::Argument,
+            "PendingShutdownRow has invalid format",
         )?;
         check_as(
             key == psio::to_key(&nt::pending_shutdown_key()).as_slice(),
-            Cause::Argument, "PendingShutdownRow has incorrect key",
+            Cause::Argument,
+            "PendingShutdownRow has incorrect key",
         )?;
         db.set_callback_flags(DatabaseCallbacks::SHUTDOWN_FLAG);
     } else if table == nt::TIMER_TABLE {
@@ -656,10 +819,20 @@ fn verify_write_session(
     } else if table == nt::RUN_ORIGIN_TABLE {
         // A run posted for an account: taken from x-run's code only
         let meter = tc.block_context.system_context.usage.borrow().clone();
-        crate::usage_meter::apply_run_origin(meter.as_deref(), db, writer, writer_is_local, key, value)?;
+        crate::usage_meter::apply_run_origin(
+            meter.as_deref(),
+            db,
+            writer,
+            writer_is_local,
+            key,
+            value,
+        )?;
         return Ok(false);
     } else {
-        return Err(Error::caused(Cause::Argument, "Unrecognized key in nativeSession"));
+        return Err(Error::caused(
+            Cause::Argument,
+            "Unrecognized key in nativeSession",
+        ));
     }
     Ok(true)
 }
@@ -687,11 +860,16 @@ fn service_written_native_table(table: nt::NativeTable) -> bool {
 /// remove a row the node alone writes
 /// (doc/consensus/delta-set-attestation.md, section 9).
 fn verify_remove_constrained(tc: &TransactionContext, key: &[u8], value: &[u8]) -> Result<()> {
-    check_as(key.len() >= 2, Cause::Argument, "Unrecognized key in nativeConstrained")?;
+    check_as(
+        key.len() >= 2,
+        Cause::Argument,
+        "Unrecognized key in nativeConstrained",
+    )?;
     let table = native_table_of(key);
     check_as(
         service_written_native_table(table),
-        Cause::Argument, "Unrecognized key in nativeConstrained",
+        Cause::Argument,
+        "Unrecognized key in nativeConstrained",
     )?;
     if table == nt::CODE_TABLE {
         verify_remove_code_row(tc, value)?;
@@ -796,15 +974,18 @@ fn nested<R>(cx: &mut HostContext<'_, NativeFunctions>, f: impl FnOnce() -> R) -
 /// now (gofractally/psibase#2416, see `check_db_access`).
 #[inline]
 fn check_handle_read(bucket: &Bucket, db_mode: &DbMode) -> Result<()> {
-    check_db_access(Some(bucket.db), true, false, db_mode).map_err(|text| Error::caused(Cause::Refused, text))
+    check_db_access(Some(bucket.db), true, false, db_mode)
+        .map_err(|text| Error::caused(Cause::Refused, text))
 }
 
 /// The table of failed events of an `events` database is the node's: it
 /// says what the block's record says, whatever a service would have it say.
 fn check_not_failed_events_table(db: DbId, key: &[u8]) -> Result<()> {
     check_as(
-        db.events_thread().is_none() || !key.starts_with(&psio::to_key(&nt::failed_index_event_prefix())),
-        Cause::Argument, "the table of failed events is written by the node only",
+        db.events_thread().is_none()
+            || !key.starts_with(&psio::to_key(&nt::failed_index_event_prefix())),
+        Cause::Argument,
+        "the table of failed events is written by the node only",
     )
 }
 
@@ -821,8 +1002,16 @@ fn erased_failed_event(tc: &TransactionContext, db: DbId, key: &[u8], value: &[u
 }
 
 /// `kvGreaterEqual`, past the erased rows of the table of failed events.
-fn greater_equal_not_erased(tc: &TransactionContext, db: DbId, key: &[u8], match_size: usize) -> Result<Option<KvResult>> {
-    let mut result = tc.block_context.db.kv_greater_equal_raw(db, key, match_size)?;
+fn greater_equal_not_erased(
+    tc: &TransactionContext,
+    db: DbId,
+    key: &[u8],
+    match_size: usize,
+) -> Result<Option<KvResult>> {
+    let mut result = tc
+        .block_context
+        .db
+        .kv_greater_equal_raw(db, key, match_size)?;
     while let Some(found) = &result {
         if !erased_failed_event(tc, db, &found.key, &found.value) {
             break;
@@ -830,7 +1019,10 @@ fn greater_equal_not_erased(tc: &TransactionContext, db: DbId, key: &[u8], match
         // The next key after it
         let mut next = found.key.clone();
         next.push(0);
-        result = tc.block_context.db.kv_greater_equal_raw(db, &next, match_size)?;
+        result = tc
+            .block_context
+            .db
+            .kv_greater_equal_raw(db, &next, match_size)?;
     }
     Ok(result)
 }
@@ -838,7 +1030,12 @@ fn greater_equal_not_erased(tc: &TransactionContext, db: DbId, key: &[u8], match
 /// A row found from above (`kvLessThan`, `kvMax`). The table is in the
 /// order of its blocks, so with an erased row every row of the table below
 /// it is erased: what is found is the last row below the table.
-fn below_erased(tc: &TransactionContext, db: DbId, result: Option<KvResult>, match_size: usize) -> Result<Option<KvResult>> {
+fn below_erased(
+    tc: &TransactionContext,
+    db: DbId,
+    result: Option<KvResult>,
+    match_size: usize,
+) -> Result<Option<KvResult>> {
     match &result {
         Some(found) if erased_failed_event(tc, db, &found.key, &found.value) => {
             let table = psio::to_key(&nt::failed_index_event_prefix());
@@ -846,7 +1043,10 @@ fn below_erased(tc: &TransactionContext, db: DbId, result: Option<KvResult>, mat
                 // What was asked for is within the table
                 return Ok(None);
             }
-            Ok(tc.block_context.db.kv_less_than_raw(db, &table, match_size)?)
+            Ok(tc
+                .block_context
+                .db
+                .kv_less_than_raw(db, &table, match_size)?)
         }
         _ => Ok(result),
     }
@@ -855,7 +1055,8 @@ fn below_erased(tc: &TransactionContext, db: DbId, result: Option<KvResult>, mat
 /// A write through an open handle (gofractally/psibase#2416).
 #[inline]
 fn check_handle_write(bucket: &Bucket, db_mode: &DbMode) -> Result<()> {
-    check_db_access(Some(bucket.db), false, true, db_mode).map_err(|text| Error::caused(Cause::Refused, text))
+    check_db_access(Some(bucket.db), false, true, db_mode)
+        .map_err(|text| Error::caused(Cause::Refused, text))
 }
 
 fn refuse_open(host: &NativeFunctions, tc: &TransactionContext, refused: OpenRefused) -> Error {
@@ -884,7 +1085,8 @@ fn call_impl(
     let remaining_stack = cx.stack_remaining();
     check_as(
         remaining_stack >= psibase::VMOptions::STACK_USAGE_FOR_CALL,
-        Cause::Stack, "stack overflow",
+        Cause::Stack,
+        "stack overflow",
     )?;
     tc.remaining_stack
         .set(remaining_stack - psibase::VMOptions::STACK_USAGE_FOR_CALL);
@@ -896,22 +1098,26 @@ fn call_impl(
             let db_mode = db_mode_of(tc);
             check_as(
                 db_mode.is_sync && !db_mode.is_subjective && db_mode.index.is_none(),
-                Cause::Refused, "Can only change run mode in a transaction",
+                Cause::Refused,
+                "Can only change run mode in a transaction",
             )?;
         } else if flags_raw != call_flags::NONE {
-            return Err(Error::caused(Cause::Argument, format!("Invalid call flags: {flags_raw}")));
+            return Err(Error::caused(
+                Cause::Argument,
+                format!("Invalid call flags: {flags_raw}"),
+            ));
         }
         let mut caller_flags = host.code.flags;
         if act.sender != host.code.codeNum {
             check_as(
                 host.is_privileged(),
-                Cause::Refused, "service is not authorized to call as another sender",
+                Cause::Refused,
+                "service is not authorized to call as another sender",
             )?;
             caller_flags |= CALLER_SUDO;
         }
         (act, caller_flags)
     };
-
 
     // Runs the call. True if the called service aborted, or returned after
     // something below it had: the caller is then told, with what the
@@ -993,19 +1199,35 @@ fn standard_open(
     const REFUSED: &str = "an index service cannot call another service";
     let host = cx.host_mut();
     check_as(
-        act.service == psibase::services::db::SERVICE && act.method == psibase::MethodNumber::from("open"),
-        Cause::Argument, REFUSED,
+        act.service == psibase::services::db::SERVICE
+            && act.method == psibase::MethodNumber::from("open"),
+        Cause::Argument,
+        REFUSED,
     )?;
     check_as(flags_raw == call_flags::NONE, Cause::Argument, REFUSED)?;
     let caller = host.code.codeNum;
-    check_as(act.sender == caller, Cause::Refused, "service is not authorized to call as another sender")?;
+    check_as(
+        act.sender == caller,
+        Cause::Refused,
+        "service is not authorized to call as another sender",
+    )?;
     let (db, prefix, mode): (u32, Vec<u8>, u8) = psio::from_pssz(&act.rawData)
         .map_err(|_| Error::caused(Cause::Argument, "invalid argument encoding for open"))?;
     if db != DbId::Service as u32 {
-        return Err(Error::caused(Cause::Refused, format!("{caller} cannot open db {db}: an index service has its standard database only")));
+        return Err(Error::caused(
+            Cause::Refused,
+            format!(
+                "{caller} cannot open db {db}: an index service has its standard database only"
+            ),
+        ));
     }
-    check_as(prefix.len() <= tc.config.borrow().maxKeySize as usize, Cause::Argument, "key is too big")?;
-    standard_open_allowed(caller, &prefix, u32::from(mode)).map_err(|text| Error::caused(Cause::Refused, text))?;
+    check_as(
+        prefix.len() <= tc.config.borrow().maxKeySize as usize,
+        Cause::Argument,
+        "key is too big",
+    )?;
+    standard_open_allowed(caller, &prefix, u32::from(mode))
+        .map_err(|text| Error::caused(Cause::Refused, text))?;
     let db = DbId::events(u32::from(thread)).expect("an index thread");
     let mode = KvMode::from_u32(u32::from(mode)).expect("the rule accepted the mode");
     // As `db` would leave it: one exported handle, the caller's to import
@@ -1034,26 +1256,36 @@ fn kv_put_impl(
         let (memory, host) = cx.memory_and_host();
         let bucket = host.buckets.get(handle)?.clone();
         if !bucket.is_write() {
-            return Err(Error::caused(Cause::Refused, format!("Cannot write to this db handle {bucket}")));
+            return Err(Error::caused(
+                Cause::Refused,
+                format!("Cannot write to this db handle {bucket}"),
+            ));
         }
         check_handle_write(&bucket, &db_mode)?;
-        let key = memory.slice(key).map_err(|e| Error::caused(Cause::Argument, e.to_string()))?;
-        let value = memory.slice(value).map_err(|e| Error::caused(Cause::Argument, e.to_string()))?;
+        let key = memory
+            .slice(key)
+            .map_err(|e| Error::caused(Cause::Argument, e.to_string()))?;
+        let value = memory
+            .slice(value)
+            .map_err(|e| Error::caused(Cause::Argument, e.to_string()))?;
         let full_key = bucket.key(key);
         let bucket_db = bucket.db;
         {
             let config = tc.config.borrow();
             check_as(
                 full_key.len() <= config.maxKeySize as usize,
-                Cause::Argument, "key is too big",
+                Cause::Argument,
+                "key is too big",
             )?;
             check_as(
                 value.len() <= config.maxValueSize as usize,
-                Cause::Argument, "value is too big",
+                Cause::Argument,
+                "value is too big",
             )?;
         }
         check_not_failed_events_table(bucket_db, &full_key)?;
-        let w = get_db_write(bucket_db, &db_mode).map_err(|text| Error::caused(Cause::Refused, text))?;
+        let w = get_db_write(bucket_db, &db_mode)
+            .map_err(|text| Error::caused(Cause::Refused, text))?;
         if w.chargeable && !write {
             // The rows of native are held to their rules either way
             if w.refundable && bucket_db == DbId::Native {
@@ -1072,7 +1304,8 @@ fn kv_put_impl(
                     match &existing {
                         None => usage.objectiveAdded += cost,
                         Some(existing) => {
-                            let old = psibase::storage_cost(full_key.len() as u64, existing.len() as u64);
+                            let old =
+                                psibase::storage_cost(full_key.len() as u64, existing.len() as u64);
                             if cost > old {
                                 usage.objectiveAdded += cost - old;
                             } else {
@@ -1123,7 +1356,9 @@ fn kv_remove_impl(
     let full_key = {
         let (memory, host) = cx.memory_and_host();
         let bucket = host.buckets.get(handle)?;
-        let key = memory.slice(key).map_err(|e| Error::caused(Cause::Argument, e.to_string()))?;
+        let key = memory
+            .slice(key)
+            .map_err(|e| Error::caused(Cause::Argument, e.to_string()))?;
         bucket.key(key)
     };
     kv_remove_key(cx, tc, handle, &full_key)
@@ -1144,12 +1379,16 @@ fn kv_remove_key(
         let host = cx.host_mut();
         let bucket = host.buckets.get(handle)?.clone();
         if !bucket.is_write() {
-            return Err(Error::caused(Cause::Refused, format!("Cannot write to this db handle {bucket}")));
+            return Err(Error::caused(
+                Cause::Refused,
+                format!("Cannot write to this db handle {bucket}"),
+            ));
         }
         check_handle_write(&bucket, &db_mode)?;
         let bucket_db = bucket.db;
         check_not_failed_events_table(bucket_db, full_key)?;
-        let w = get_db_write(bucket_db, &db_mode).map_err(|text| Error::caused(Cause::Refused, text))?;
+        let w = get_db_write(bucket_db, &db_mode)
+            .map_err(|text| Error::caused(Cause::Refused, text))?;
         if w.refundable {
             if let Some(existing) = database.kv_get_raw(bucket_db, full_key)? {
                 // (refused before it is counted)
@@ -1157,7 +1396,8 @@ fn kv_remove_key(
                     verify_remove_constrained(tc, full_key, &existing)?;
                 }
                 let mut usage = tc.storage_usage.get();
-                usage.objectiveRemoved += psibase::storage_cost(full_key.len() as u64, existing.len() as u64);
+                usage.objectiveRemoved +=
+                    psibase::storage_cost(full_key.len() as u64, existing.len() as u64);
                 tc.storage_usage.set(usage);
             }
         }
@@ -1198,19 +1438,31 @@ fn scan_range(
     const REVERSE: u32 = 1;
     const LOWER_EXCLUDED: u32 = 2;
     const UPPER_INCLUDED: u32 = 4;
-    check_as(flags & !(REVERSE | LOWER_EXCLUDED | UPPER_INCLUDED) == 0, Cause::Argument, "unknown flags of a range")?;
+    check_as(
+        flags & !(REVERSE | LOWER_EXCLUDED | UPPER_INCLUDED) == 0,
+        Cause::Argument,
+        "unknown flags of a range",
+    )?;
     let (memory, host) = cx.memory_and_host();
     let bucket = host.buckets.get(handle)?.clone();
     if !bucket.is_read() {
-        return Err(Error::caused(Cause::Refused, format!("Cannot read from this db handle {bucket}")));
+        return Err(Error::caused(
+            Cause::Refused,
+            format!("Cannot read from this db handle {bucket}"),
+        ));
     }
     check_handle_read(&bucket, &db_mode_of(tc))?;
-    let lower = memory.slice(lower).map_err(|e| Error::caused(Cause::Argument, e.to_string()))?;
-    let upper = memory.slice(upper).map_err(|e| Error::caused(Cause::Argument, e.to_string()))?;
+    let lower = memory
+        .slice(lower)
+        .map_err(|e| Error::caused(Cause::Argument, e.to_string()))?;
+    let upper = memory
+        .slice(upper)
+        .map_err(|e| Error::caused(Cause::Argument, e.to_string()))?;
     let max_key = tc.config.borrow().maxKeySize as usize;
     check_as(
         bucket.prefix.len() + lower.len().max(upper.len()) <= max_key,
-        Cause::Argument, "key is too big",
+        Cause::Argument,
+        "key is too big",
     )?;
     let mut low = bucket.key(lower);
     if flags & LOWER_EXCLUDED != 0 {
@@ -1225,7 +1477,14 @@ fn scan_range(
         }
         high
     };
-    Ok((ScanRange { low, high, reverse: flags & REVERSE != 0 }, bucket))
+    Ok((
+        ScanRange {
+            low,
+            high,
+            reverse: flags & REVERSE != 0,
+        },
+        bucket,
+    ))
 }
 
 /// Gives `row` each row of the range in the range's order, until it says
@@ -1249,7 +1508,12 @@ fn walk(
             return Err(Error::Timeout);
         }
         let shared = if bounded {
-            range.low.iter().zip(&range.high).take_while(|(a, b)| a == b).count()
+            range
+                .low
+                .iter()
+                .zip(&range.high)
+                .take_while(|(a, b)| a == b)
+                .count()
         } else {
             0
         };
@@ -1292,7 +1556,8 @@ fn walk(
 fn check_sockets(host: &NativeFunctions, db_mode: &DbMode, action: &str) -> Result<()> {
     check_as(
         db_mode.is_subjective,
-        Cause::Refused, "Sockets are only available during subjective execution",
+        Cause::Refused,
+        "Sockets are only available during subjective execution",
     )?;
     let refused = format!("Service is not allowed to {action}");
     check_as(host.is_privileged(), Cause::Refused, &refused)?;
@@ -1303,9 +1568,14 @@ fn check_sockets(host: &NativeFunctions, db_mode: &DbMode, action: &str) -> Resu
 fn files_of(host: &NativeFunctions, db_mode: &DbMode) -> Result<Rc<crate::file_store::FileStore>> {
     check_as(
         db_mode.is_subjective,
-        Cause::Refused, "Files are only available during subjective execution",
+        Cause::Refused,
+        "Files are only available during subjective execution",
     )?;
-    check_as(host.is_local(), Cause::Refused, "Service is not allowed to keep files")?;
+    check_as(
+        host.is_local(),
+        Cause::Refused,
+        "Service is not allowed to keep files",
+    )?;
     host.tc()
         .block_context
         .system_context
@@ -1318,15 +1588,28 @@ fn files_of(host: &NativeFunctions, db_mode: &DbMode) -> Result<Rc<crate::file_s
 /// `indexerOf`: the indexer the calling service runs for, if this is the
 /// context the indexer's service runs in (`event_indexer.rs`).
 fn indexer_of(host: &NativeFunctions) -> Result<Rc<crate::event_indexer::IndexerPort>> {
-    check_as(host.is_privileged(), Cause::Refused, "Service is not allowed to index events")?;
-    check_as(host.is_local(), Cause::Refused, "Service is not allowed to index events")?;
+    check_as(
+        host.is_privileged(),
+        Cause::Refused,
+        "Service is not allowed to index events",
+    )?;
+    check_as(
+        host.is_local(),
+        Cause::Refused,
+        "Service is not allowed to index events",
+    )?;
     host.tc()
         .block_context
         .system_context
         .indexer_port
         .borrow()
         .clone()
-        .ok_or_else(|| Error::caused(Cause::Refused, "Events are indexed on the indexer's thread only"))
+        .ok_or_else(|| {
+            Error::caused(
+                Cause::Refused,
+                "Events are indexed on the indexer's thread only",
+            )
+        })
 }
 
 fn random_bytes(dest: &mut [u8]) -> Result<()> {
@@ -1344,7 +1627,11 @@ impl Host for NativeFunctions {
         // Before any gas rule: while the instance makes room for a host
         // call's answer it makes no host call but an abort
         if cx.host().in_alloc && name != "abortMessage" {
-            return Err(Error::caused(Cause::Refused, format!("{name} was called while psibase_alloc runs")).into());
+            return Err(Error::caused(
+                Cause::Refused,
+                format!("{name} was called while psibase_alloc runs"),
+            )
+            .into());
         }
         // A service that was told of an abort says what it tells its own
         // caller and nothing else: abortMessage, and events for the user
@@ -1371,9 +1658,20 @@ impl Host for NativeFunctions {
         }
     }
 
-    fn get_result(cx: &mut HostContext<'_, Self>, dest: u32, dest_size: i32, offset: u32) -> HostResult<i64> {
+    fn get_result(
+        cx: &mut HostContext<'_, Self>,
+        dest: u32,
+        dest_size: i32,
+        offset: u32,
+    ) -> HostResult<i64> {
         let result = std::mem::take(&mut cx.host_mut().result_value);
-        let answer = deliver(cx, from_offset(&result, offset), result.len(), dest, dest_size);
+        let answer = deliver(
+            cx,
+            from_offset(&result, offset),
+            result.len(),
+            dest,
+            dest_size,
+        );
         cx.host_mut().result_value = result;
         Ok(answer?)
     }
@@ -1419,7 +1717,8 @@ impl Host for NativeFunctions {
         let tc = tc_of(cx);
         check_as(
             db_mode_of(&tc).is_subjective,
-            Cause::Refused, "clockGetTime cannot be called in a deterministic context",
+            Cause::Refused,
+            "clockGetTime cannot be called in a deterministic context",
         )?;
         let (mut memory, host) = cx.memory_and_host();
         host.clear_result();
@@ -1442,7 +1741,8 @@ impl Host for NativeFunctions {
         let tc = tc_of(cx);
         check_as(
             db_mode_of(&tc).is_subjective,
-            Cause::Refused, "getRandom cannot be called in a deterministic context",
+            Cause::Refused,
+            "getRandom cannot be called in a deterministic context",
         )?;
         if dest.len != 0 {
             let mut memory = cx.memory();
@@ -1454,7 +1754,11 @@ impl Host for NativeFunctions {
     fn set_max_cpu_time(cx: &mut HostContext<'_, Self>, nanoseconds: u64) -> HostResult<()> {
         let tc = tc_of(cx);
         let host = cx.host_mut();
-        check_as(host.is_privileged(), Cause::Refused, "setMaxCpuTime requires privileges")?;
+        check_as(
+            host.is_privileged(),
+            Cause::Refused,
+            "setMaxCpuTime requires privileges",
+        )?;
         host.clear_result();
         // Only a producer limits CPU time (and a callback or a query: their
         // block contexts are producing ones). A node that applies a block
@@ -1516,14 +1820,20 @@ impl Host for NativeFunctions {
         Ok(())
     }
 
-    fn kv_open(cx: &mut HostContext<'_, Self>, db: u32, prefix: Span, mode: u32) -> HostResult<u32> {
+    fn kv_open(
+        cx: &mut HostContext<'_, Self>,
+        db: u32,
+        prefix: Span,
+        mode: u32,
+    ) -> HostResult<u32> {
         charge_bytes(cx, prefix.len as usize)?;
         let tc = tc_of(cx);
         let (memory, host) = cx.memory_and_host();
         let prefix = memory.slice(prefix)?;
         check_as(
             prefix.len() <= tc.config.borrow().maxKeySize as usize,
-            Cause::Argument, "key is too big",
+            Cause::Argument,
+            "key is too big",
         )?;
         let db = check_open(
             db,
@@ -1553,11 +1863,13 @@ impl Host for NativeFunctions {
         let db = bucket.db;
         check_as(
             new_prefix.len() <= tc.config.borrow().maxKeySize as usize,
-            Cause::Argument, "key is too big",
+            Cause::Argument,
+            "key is too big",
         )?;
         check_as(
             (bucket.mode as u32) & mode == mode,
-            Cause::Refused, "Cannot increase permissions",
+            Cause::Refused,
+            "Cannot increase permissions",
         )?;
         // A subset of an open mode is 0..=3; 0 is refused by `open`.
         let mode = KvMode::from_u32(mode).unwrap_or(KvMode::None);
@@ -1574,11 +1886,16 @@ impl Host for NativeFunctions {
         let tc = tc_of(cx);
         let (memory, host) = cx.memory_and_host();
         let data = memory.slice(data)?;
-        check_as(strict::<Vec<u32>>(data), Cause::Argument, "Expected list of handles")?;
+        check_as(
+            strict::<Vec<u32>>(data),
+            Cause::Argument,
+            "Expected list of handles",
+        )?;
         let handles: Vec<u32> = psio::from_pssz_trusted(data);
         check_as(
             handles.len() <= WasmConfigRow::MAX_HANDLES as usize,
-            Cause::Limit, "Too many handles exported",
+            Cause::Limit,
+            "Too many handles exported",
         )?;
         let mut exported = tc.exported_handles.borrow_mut();
         exported.clear();
@@ -1589,7 +1906,11 @@ impl Host for NativeFunctions {
         Ok(())
     }
 
-    fn import_handles(cx: &mut HostContext<'_, Self>, dest: u32, dest_size: i32) -> HostResult<i64> {
+    fn import_handles(
+        cx: &mut HostContext<'_, Self>,
+        dest: u32,
+        dest_size: i32,
+    ) -> HostResult<i64> {
         let tc = tc_of(cx);
         let host = cx.host_mut();
         let handles = host.buckets.add(
@@ -1630,7 +1951,11 @@ impl Host for NativeFunctions {
             }
         };
         let Some(was) = was else {
-            check_as(flags == 0, Cause::Refused, "kvPut: a database that is not read takes no condition")?;
+            check_as(
+                flags == 0,
+                Cause::Refused,
+                "kvPut: a database that is not read takes no condition",
+            )?;
             kv_put_impl(cx, &tc, handle, key, value, true)?;
             return Ok(-2);
         };
@@ -1659,7 +1984,11 @@ impl Host for NativeFunctions {
         max_rows: u32,
     ) -> HostResult<i64> {
         let tc = tc_of(cx);
-        check_as(max_rows != 0, Cause::Argument, "kvRemoveRange: maxRows is 0")?;
+        check_as(
+            max_rows != 0,
+            Cause::Argument,
+            "kvRemoveRange: maxRows is 0",
+        )?;
         let max_rows = max_rows.min(MAX_REMOVE_ROWS) as usize;
         charge_bytes(cx, lower.len as usize + upper.len as usize)?;
         let (range, bucket) = scan_range(cx, &tc, handle, lower, upper, flags)?;
@@ -1675,7 +2004,11 @@ impl Host for NativeFunctions {
         })?;
         for key in &keys {
             if cx.host().index_service {
-                check_as(cx.charge_gas(crate::index_gas::REMOVE_ROW), Cause::Gas, "the event is out of gas")?;
+                check_as(
+                    cx.charge_gas(crate::index_gas::REMOVE_ROW),
+                    Cause::Gas,
+                    "the event is out of gas",
+                )?;
             }
             charge_bytes(cx, key.len() - bucket.prefix.len())?;
             kv_remove_key(cx, &tc, handle, key)?;
@@ -1707,7 +2040,8 @@ impl Host for NativeFunctions {
             let full_key = bucket.key(memory.slice(key)?);
             check_as(
                 full_key.len() <= tc.config.borrow().maxKeySize as usize,
-                Cause::Argument, "key is too big",
+                Cause::Argument,
+                "key is too big",
             )?;
             tc.block_context
                 .db
@@ -1717,7 +2051,13 @@ impl Host for NativeFunctions {
         let Some(value) = value else {
             return Ok(-1);
         };
-        Ok(deliver(cx, from_offset(&value, offset), value.len(), dest, dest_size)?)
+        Ok(deliver(
+            cx,
+            from_offset(&value, offset),
+            value.len(),
+            dest,
+            dest_size,
+        )?)
     }
 
     fn kv_scan(
@@ -1738,7 +2078,8 @@ impl Host for NativeFunctions {
         let room = (dest_size != 0).then_some(dest_size.unsigned_abs() as usize);
         check_as(
             room.is_none_or(|room| room >= psibase::SCAN_RESULT_FIXED),
-            Cause::Argument, "kvScan: the destination holds no result",
+            Cause::Argument,
+            "kvScan: the destination holds no result",
         )?;
         charge_bytes(cx, lower.len as usize + upper.len as usize)?;
         let (range, bucket) = scan_range(cx, &tc, handle, lower, upper, flags)?;
@@ -1748,7 +2089,10 @@ impl Host for NativeFunctions {
         walk(&tc, &bucket, range, |mut row| {
             let copied = row.value.len().min(max_value as usize);
             let with = size
-                + psibase::scan_row_size(row.key.len() - prefix, (max_value != 0).then_some(copied));
+                + psibase::scan_row_size(
+                    row.key.len() - prefix,
+                    (max_value != 0).then_some(copied),
+                );
             if room.is_some_and(|room| with > room) {
                 // Whole rows as asked: this one is not returned in part
                 found.more = true;
@@ -1770,7 +2114,8 @@ impl Host for NativeFunctions {
             let rows = found.keys.0.len() as u64;
             check_as(
                 cx.charge_gas(rows.saturating_mul(crate::index_gas::SCAN_ROW)),
-                Cause::Gas, "the event is out of gas",
+                Cause::Gas,
+                "the event is out of gas",
             )?;
         }
         let packed = psio::to_pssz(&found);
@@ -1780,9 +2125,17 @@ impl Host for NativeFunctions {
 
     /// Storage billing (gofractally/psibase#2437): what this execution's
     /// writes have added to and removed from the billed databases so far.
-    fn kv_get_storage_usage(cx: &mut HostContext<'_, Self>, dest: u32, dest_size: i32) -> HostResult<i64> {
+    fn kv_get_storage_usage(
+        cx: &mut HostContext<'_, Self>,
+        dest: u32,
+        dest_size: i32,
+    ) -> HostResult<i64> {
         let host = cx.host_mut();
-        check_as(host.is_privileged(), Cause::Refused, "kvGetStorageUsage requires privileges")?;
+        check_as(
+            host.is_privileged(),
+            Cause::Refused,
+            "kvGetStorageUsage requires privileges",
+        )?;
         let packed = psio::to_pssz(&host.tc().storage_usage.get());
         Ok(deliver(cx, &packed, packed.len(), dest, dest_size)?)
     }
@@ -1823,7 +2176,8 @@ impl Host for NativeFunctions {
         );
         check_as(
             valid::<Args>(memory.slice(args)?),
-            Cause::Argument, "Malformed arguments to socketOpen",
+            Cause::Argument,
+            "Malformed arguments to socketOpen",
         )?;
         let bc = &tc.block_context;
         let callbacks = bc.system_context.shared_database.get_callbacks();
@@ -1848,7 +2202,11 @@ impl Host for NativeFunctions {
             check_as(result == -1, Cause::Node, "socket already added")?;
             result = fd;
         }
-        check_as(result != -1, Cause::Node, "socketOpen failed to add a socket")?;
+        check_as(
+            result != -1,
+            Cause::Node,
+            "socketOpen failed to add a socket",
+        )?;
         Ok(result)
     }
 
@@ -1863,7 +2221,8 @@ impl Host for NativeFunctions {
         check_sockets(cx.host(), &db_mode, "write to socket")?;
         check_as(
             db_mode.sockets,
-            Cause::Refused, "Sockets disabled during speculative execution",
+            Cause::Refused,
+            "Sockets disabled during speculative execution",
         )?;
         let bc = &tc.block_context;
         let (Some(sockets), Some(writer)) = (bc.system_context.sockets(), &bc.writer) else {
@@ -1890,7 +2249,8 @@ impl Host for NativeFunctions {
         check_sockets(cx.host(), &db_mode, "write to socket")?;
         check_as(
             db_mode.sockets,
-            Cause::Refused, "Sockets disabled during speculative execution",
+            Cause::Refused,
+            "Sockets disabled during speculative execution",
         )?;
         let bc = &tc.block_context;
         let Some(sockets) = bc.system_context.sockets() else {
@@ -1901,14 +2261,28 @@ impl Host for NativeFunctions {
             .socket_set_flags(fd, mask, value, &sockets, &tc.owned_sockets)?)
     }
 
-    fn read_file(cx: &mut HostContext<'_, Self>, path: Span, dest: u32, dest_size: i32) -> HostResult<i64> {
+    fn read_file(
+        cx: &mut HostContext<'_, Self>,
+        path: Span,
+        dest: u32,
+        dest_size: i32,
+    ) -> HostResult<i64> {
         let tc = tc_of(cx);
         check_as(
             db_mode_of(&tc).is_subjective,
-            Cause::Refused, "Files are only available during subjective execution",
+            Cause::Refused,
+            "Files are only available during subjective execution",
         )?;
-        check_as(cx.host().is_privileged(), Cause::Refused, "Service is not allowed to read files")?;
-        check_as(cx.host().is_local(), Cause::Refused, "Service is not allowed to read files")?;
+        check_as(
+            cx.host().is_privileged(),
+            Cause::Refused,
+            "Service is not allowed to read files",
+        )?;
+        check_as(
+            cx.host().is_local(),
+            Cause::Refused,
+            "Service is not allowed to read files",
+        )?;
         let path = cx.memory().slice(path)?.to_vec();
         // The mounts of the node (`mount.rs`, `psinode/MOUNTS.md`). Every
         // way of not reading the file is the same -1 to the service, as in
@@ -1930,14 +2304,23 @@ impl Host for NativeFunctions {
         if kind != EVENT_KIND_UI {
             tc.fail_if_told()?;
         }
-        check_as(kind < NUM_EVENT_KINDS, Cause::Argument, "unknown kind of event")?;
+        check_as(
+            kind < NUM_EVENT_KINDS,
+            Cause::Argument,
+            "unknown kind of event",
+        )?;
         let db_mode = db_mode_of(&tc);
         check_as(
             !db_mode.is_subjective && db_mode.is_sync && db_mode.index.is_none(),
-            Cause::Refused, "events can only be emitted by a transaction",
+            Cause::Refused,
+            "events can only be emitted by a transaction",
         )?;
         // By size alone: no well-formed event is larger
-        check_as(event.len as usize <= MAX_UI_EVENT_SIZE, Cause::Argument, "event too large")?;
+        check_as(
+            event.len as usize <= MAX_UI_EVENT_SIZE,
+            Cause::Argument,
+            "event too large",
+        )?;
         let (memory, host) = cx.memory_and_host();
         let event = memory.slice(event)?;
         Ok(tc
@@ -1962,7 +2345,8 @@ impl Host for NativeFunctions {
         let db_mode = db_mode_of(&tc);
         check_as(
             !db_mode.is_subjective && db_mode.is_sync && db_mode.index.is_none(),
-            Cause::Refused, "index requests can only be made by a transaction",
+            Cause::Refused,
+            "index requests can only be made by a transaction",
         )?;
         crate::index_threads::check_index_request(thread, gas, key.len, value.len, flags)?;
         // Both spans were held to the caller's memory when the arguments
@@ -1971,7 +2355,11 @@ impl Host for NativeFunctions {
         // (index-refusal-vectors.txt, the `span` lines).
         let (memory, host) = cx.memory_and_host();
         let key = memory.slice(key)?;
-        let value = if flags & 1 != 0 { None } else { Some(memory.slice(value)?) };
+        let value = if flags & 1 != 0 {
+            None
+        } else {
+            Some(memory.slice(value)?)
+        };
         Ok(tc.block_context.emit_index_event(
             host.code.codeNum,
             gas,
@@ -1990,9 +2378,14 @@ impl Host for NativeFunctions {
         let db_mode = db_mode_of(&tc);
         check_as(
             !db_mode.is_subjective && db_mode.is_sync && db_mode.index.is_none(),
-            Cause::Refused, "the gas of index requests is a transaction's",
+            Cause::Refused,
+            "the gas of index requests is a transaction's",
         )?;
-        check_as(cx.host().is_privileged(), Cause::Refused, "indexGasStated requires privileges")?;
+        check_as(
+            cx.host().is_privileged(),
+            Cause::Refused,
+            "indexGasStated requires privileges",
+        )?;
         Ok(tc.block_context.index_gas_stated.get())
     }
 
@@ -2005,7 +2398,8 @@ impl Host for NativeFunctions {
         if cx.host().index_service {
             check_as(
                 cx.charge_gas(u64::from(data.len).saturating_mul(crate::index_gas::SHA256_BYTE)),
-                Cause::Gas, "the event is out of gas",
+                Cause::Gas,
+                "the event is out of gas",
             )?;
         }
         let mut memory = cx.memory();
@@ -2015,7 +2409,12 @@ impl Host for NativeFunctions {
             use sha2_11::Digest;
             sha2_11::Sha256::digest(memory.slice(data)?).into()
         };
-        memory.slice_mut(Span { ptr: out.ptr, len: 32 })?.copy_from_slice(&digest);
+        memory
+            .slice_mut(Span {
+                ptr: out.ptr,
+                len: 32,
+            })?
+            .copy_from_slice(&digest);
         Ok(())
     }
 
@@ -2023,11 +2422,13 @@ impl Host for NativeFunctions {
         let tc = tc_of(cx);
         check_as(
             db_mode_of(&tc).index.is_some(),
-            Cause::Refused, "a root is reported on an index thread only",
+            Cause::Refused,
+            "a root is reported on an index thread only",
         )?;
         check_as(
             tc.block_context.index_cannot_fail.get(),
-            Cause::Refused, "only an index service that cannot fail reports a root",
+            Cause::Refused,
+            "only an index service that cannot fail reports a root",
         )?;
         check_as(root.len == 32, Cause::Argument, "a root is 32 bytes")?;
         let mut value = [0u8; 32];
@@ -2053,7 +2454,11 @@ impl Host for NativeFunctions {
         let tc = tc_of(cx);
         let (memory, host) = cx.memory_and_host();
         let files = files_of(host, &db_mode_of(&tc))?;
-        let done = files.commit(host.code.codeNum, memory.slice(pending)?, memory.slice(name)?);
+        let done = files.commit(
+            host.code.codeNum,
+            memory.slice(pending)?,
+            memory.slice(name)?,
+        );
         Ok(if done { 0 } else { -1 })
     }
 
@@ -2087,7 +2492,11 @@ impl Host for NativeFunctions {
         // asked for.
         const MAX_READ: usize = 8 * 1024 * 1024;
         let tc = tc_of(cx);
-        let length = if dest_size == 0 { MAX_READ } else { (dest_size.unsigned_abs() as usize).min(MAX_READ) };
+        let length = if dest_size == 0 {
+            MAX_READ
+        } else {
+            (dest_size.unsigned_abs() as usize).min(MAX_READ)
+        };
         let data = {
             let (memory, host) = cx.memory_and_host();
             let files = files_of(host, &db_mode_of(&tc))?;
@@ -2109,11 +2518,15 @@ impl Host for NativeFunctions {
         check_sockets(cx.host(), &db_mode, "subscribe a socket")?;
         check_as(
             db_mode.sockets,
-            Cause::Refused, "Sockets disabled during speculative execution",
+            Cause::Refused,
+            "Sockets disabled during speculative execution",
         )?;
         let (memory, _) = cx.memory_and_host();
-        let Some(subscription) = crate::ui_events::parse_subscription(memory.slice(subscription)?) else {
-            return Err(Error::caused(Cause::Argument, "Malformed arguments to socketSubscribe").into());
+        let Some(subscription) = crate::ui_events::parse_subscription(memory.slice(subscription)?)
+        else {
+            return Err(
+                Error::caused(Cause::Argument, "Malformed arguments to socketSubscribe").into(),
+            );
         };
         let system = &tc.block_context.system_context;
         // A node that keeps no events, or serves no sockets
@@ -2183,21 +2596,40 @@ mod config_row_tests {
         let bytes = psio::to_pssz(&row);
         assert_eq!(bytes, [7, 0, 0, 0, 0xe8, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(row.root_service(), None);
-        let verify = |key: &[u8], bytes: &[u8]| verify_index_config_row(key, bytes).map_err(|e| e.what());
+        let verify =
+            |key: &[u8], bytes: &[u8]| verify_index_config_row(key, bytes).map_err(|e| e.what());
         assert_eq!(verify(&key, &bytes), Ok(()));
-        let named = IndexConfigRow { eventRootService: AccountNumber::new(5), ..row.clone() };
+        let named = IndexConfigRow {
+            eventRootService: AccountNumber::new(5),
+            ..row.clone()
+        };
         assert_eq!(named.root_service(), Some(AccountNumber::new(5)));
         assert_eq!(verify(&key, &psio::to_pssz(&named)), Ok(()));
         // Any other length is not the row
-        assert_eq!(verify(&key, &bytes[..12]).unwrap_err(), "IndexConfigRow has invalid format");
+        assert_eq!(
+            verify(&key, &bytes[..12]).unwrap_err(),
+            "IndexConfigRow has invalid format"
+        );
         let mut longer = bytes.clone();
         longer.push(0);
-        assert_eq!(verify(&key, &longer).unwrap_err(), "IndexConfigRow has invalid format");
-        assert_eq!(verify(&[0, 24, 0, 0], &bytes).unwrap_err(), "IndexConfigRow has incorrect key");
+        assert_eq!(
+            verify(&key, &longer).unwrap_err(),
+            "IndexConfigRow has invalid format"
+        );
+        assert_eq!(
+            verify(&[0, 24, 0, 0], &bytes).unwrap_err(),
+            "IndexConfigRow has incorrect key"
+        );
         // A block holds at most 65,535 index requests
-        let most = IndexConfigRow { maxCannotFailEventsPerBlock: 65_535, ..row.clone() };
+        let most = IndexConfigRow {
+            maxCannotFailEventsPerBlock: 65_535,
+            ..row.clone()
+        };
         assert_eq!(verify(&key, &psio::to_pssz(&most)), Ok(()));
-        let over = IndexConfigRow { maxCannotFailEventsPerBlock: 65_536, ..row.clone() };
+        let over = IndexConfigRow {
+            maxCannotFailEventsPerBlock: 65_536,
+            ..row.clone()
+        };
         assert_eq!(
             verify(&key, &psio::to_pssz(&over)).unwrap_err(),
             "maxCannotFailEventsPerBlock is more than the index requests a block may hold"
@@ -2222,8 +2654,10 @@ mod config_row_tests {
             ..ConfigRow::default()
         };
         let (d0, d1) = (ConfigRow::CALL_DEPTH_FLOOR, ConfigRow::CALL_DEPTH_CEILING);
-        let (s0, s1) =
-            (ConfigRow::SERVICES_PER_TRANSACTION_FLOOR, ConfigRow::SERVICES_PER_TRANSACTION_CEILING);
+        let (s0, s1) = (
+            ConfigRow::SERVICES_PER_TRANSACTION_FLOOR,
+            ConfigRow::SERVICES_PER_TRANSACTION_CEILING,
+        );
         assert_eq!(verify(&ConfigRow::default()), Ok(()));
         assert_eq!(verify(&with(Some(d0), Some(s0))), Ok(()));
         assert_eq!(verify(&with(Some(d1), Some(s1))), Ok(()));
@@ -2240,7 +2674,10 @@ mod config_row_tests {
         for services in [0, 1, s0 - 1] {
             assert_eq!(
                 verify(&with(None, Some(services))),
-                Err("maxServicesPerTransaction too small for the transaction that sets it".to_string())
+                Err(
+                    "maxServicesPerTransaction too small for the transaction that sets it"
+                        .to_string()
+                )
             );
         }
         assert_eq!(
@@ -2290,7 +2727,10 @@ mod config_row_tests {
                 writeOnlyAdded: n("writeOnlyAdded"),
                 writeOnlyRemoved: n("writeOnlyRemoved"),
             };
-            let hex: String = psio::to_pssz(&usage).iter().map(|b| format!("{b:02x}")).collect();
+            let hex: String = psio::to_pssz(&usage)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
             assert_eq!(hex, case["bytes"].as_str().unwrap());
         }
     }
@@ -2312,7 +2752,10 @@ mod config_row_tests {
         // and bytes after the row
         let mut longer = canonical.clone();
         longer.push(0);
-        assert_eq!(verify_bytes(&row, &longer), Err("ConfigRow has invalid format".to_string()));
+        assert_eq!(
+            verify_bytes(&row, &longer),
+            Err("ConfigRow has invalid format".to_string())
+        );
         assert_eq!(verify_bytes(&row, &canonical), Ok(()));
     }
 
@@ -2340,9 +2783,13 @@ mod config_row_tests {
     /// such a row is already stored the node reads it: its other members
     /// count and the two are not looked at.
     #[test]
-    fn a_config_row_with_a_removed_storage_member_is_refused_when_written_and_read_without_it_when_stored() {
+    fn a_config_row_with_a_removed_storage_member_is_refused_when_written_and_read_without_it_when_stored(
+    ) {
         let unhex = |text: &str| -> Vec<u8> {
-            (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
+            (0..text.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+                .collect()
         };
         let default = ConfigRow::default();
         // What a stored read is: `Database::kv_get` decodes with this.
@@ -2383,9 +2830,21 @@ mod config_row_tests {
         // Neither set: the same bytes as today's row, and the same row.
         assert_eq!(before(None, None, None), now);
         for (overhead, min_object, bytes) in [
-            (Some(128), None, "178000000000008000000040000020000000e0000017171780000000"),
-            (None, Some(128), "188000000000008000000040000020000000e000001818181880000000"),
-            (Some(64), Some(32), "188000000000008000000040000020000000e000001818181c4000000020000000"),
+            (
+                Some(128),
+                None,
+                "178000000000008000000040000020000000e0000017171780000000",
+            ),
+            (
+                None,
+                Some(128),
+                "188000000000008000000040000020000000e000001818181880000000",
+            ),
+            (
+                Some(64),
+                Some(32),
+                "188000000000008000000040000020000000e000001818181c4000000020000000",
+            ),
         ] {
             let bytes = unhex(bytes);
             assert_eq!(bytes, before(None, overhead, min_object));
@@ -2394,16 +2853,26 @@ mod config_row_tests {
                 Err("ConfigRow has invalid format".to_string()),
                 "{overhead:?} {min_object:?}"
             );
-            assert_eq!(stored(&bytes), Ok(default.clone()), "{overhead:?} {min_object:?}");
+            assert_eq!(
+                stored(&bytes),
+                Ok(default.clone()),
+                "{overhead:?} {min_object:?}"
+            );
         }
         // The members before the two are read from a stored row that has
         // them all.
         let all = before(Some(ConfigRow::CALL_DEPTH_FLOOR), Some(64), Some(32));
         assert_eq!(all[0], 0x18);
-        assert_eq!(verify_bytes(&default, &all), Err("ConfigRow has invalid format".to_string()));
+        assert_eq!(
+            verify_bytes(&default, &all),
+            Err("ConfigRow has invalid format".to_string())
+        );
         assert_eq!(
             stored(&all),
-            Ok(ConfigRow { maxCallDepth: Some(ConfigRow::CALL_DEPTH_FLOOR), ..default.clone() })
+            Ok(ConfigRow {
+                maxCallDepth: Some(ConfigRow::CALL_DEPTH_FLOOR),
+                ..default.clone()
+            })
         );
     }
 }

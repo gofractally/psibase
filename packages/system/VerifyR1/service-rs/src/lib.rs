@@ -22,8 +22,8 @@ pub mod service {
     use p256::ecdsa::{Signature, VerifyingKey};
     use p256::elliptic_curve::scalar::IsHigh;
     use p256::elliptic_curve::PrimeField;
-    use psibase::{ec_point, KeyType};
     use psibase::*;
+    use psibase::{ec_point, KeyType};
 
     fn check(condition: bool, message: &str) {
         if !condition {
@@ -49,14 +49,25 @@ pub mod service {
         };
         // No "hybrid" form (06/07 || X || Y), a third encoding of the same
         // point, and no other prefix.
-        let prefix = if point.len() == 65 { 0x04 } else { 0x02 | (point[0] & 1) };
+        let prefix = if point.len() == 65 {
+            0x04
+        } else {
+            0x02 | (point[0] & 1)
+        };
         check(point[0] == prefix, "invalid public key");
         // The arithmetic accepts any s in [1, n-1].
         check(is_low_s(&proof[32..]), "signature invalid");
         // On the curve, coordinates below the field prime
-        let Ok(key) = VerifyingKey::from_sec1_bytes(point) else { abort_message("invalid public key") };
+        let Ok(key) = VerifyingKey::from_sec1_bytes(point) else {
+            abort_message("invalid public key")
+        };
         // r and s in [1, n-1]
-        let Ok(signature) = Signature::from_slice(&proof) else { abort_message("signature invalid") };
-        check(key.verify_prehash(&transactionHash[..], &signature).is_ok(), "signature invalid");
+        let Ok(signature) = Signature::from_slice(&proof) else {
+            abort_message("signature invalid")
+        };
+        check(
+            key.verify_prehash(&transactionHash[..], &signature).is_ok(),
+            "signature invalid",
+        );
     }
 }

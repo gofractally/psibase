@@ -2,7 +2,6 @@ use crate::bindings::host::auth::api as HostAuth;
 use crate::bindings::host::db::store::{Bucket, Database, DbMode, StorageDuration};
 use crate::bindings::host::types::types::Error;
 
-
 // User logged into each app; persistent so the login survives page loads.
 // The bucket's name, its key (the app) and its value (the account's name as UTF-8) are
 // mirrored by the read-only reader in

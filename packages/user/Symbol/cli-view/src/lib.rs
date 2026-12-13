@@ -66,7 +66,9 @@ pub const APPROVE_FIRST: &str = "Approve the payment in your wallet, then press 
 
 fn redraw() {
     with(|m| {
-        let Some(mut screen) = m.screen.take() else { return };
+        let Some(mut screen) = m.screen.take() else {
+            return;
+        };
         screen.draw(|frame| {
             let area = frame.area();
             let head = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
@@ -167,8 +169,12 @@ async fn load_free(page: Page) {
 /// The page after the one on screen (`forward`), or the one before it.
 async fn turn_free(forward: bool) {
     let page = with(|m| match forward {
-        true if m.free_page.has_next_page => Some(Page::after(FREE_PAGE, m.free_page.end_cursor.clone())),
-        false if m.free_page.has_previous_page => Some(Page::before(FREE_PAGE, m.free_page.start_cursor.clone())),
+        true if m.free_page.has_next_page => {
+            Some(Page::after(FREE_PAGE, m.free_page.end_cursor.clone()))
+        }
+        false if m.free_page.has_previous_page => {
+            Some(Page::before(FREE_PAGE, m.free_page.start_cursor.clone()))
+        }
         _ => None,
     });
     if let Some(page) = page {
@@ -197,14 +203,29 @@ async fn price() {
 }
 
 async fn buy() {
-    let (name, token, most) = with(|m| (m.fields[0].clone(), m.fields[1].clone(), m.quote.as_ref().filter(|q| q.state == api::offer::FOR_SALE).map(|q| q.price_units.clone())));
-    let Some(most) = most else { return say(Err(pcp::Error::new("Enter on the name first: its price"))) };
+    let (name, token, most) = with(|m| {
+        (
+            m.fields[0].clone(),
+            m.fields[1].clone(),
+            m.quote
+                .as_ref()
+                .filter(|q| q.state == api::offer::FOR_SALE)
+                .map(|q| q.price_units.clone()),
+        )
+    });
+    let Some(most) = most else {
+        return say(Err(pcp::Error::new("Enter on the name first: its price")));
+    };
     // No token named: the symbol is kept for later.
     let token = match token.trim() {
         "" => 0,
         text => match text.parse::<u32>() {
             Ok(token) if token != 0 => token,
-            _ => return say(Err(pcp::Error::new("Token: the number of a token you created, or empty"))),
+            _ => {
+                return say(Err(pcp::Error::new(
+                    "Token: the number of a token you created, or empty",
+                )))
+            }
         },
     };
     say(Ok("Buying…".to_string()));
@@ -215,7 +236,9 @@ async fn buy() {
             say(Ok(done.text));
             with(|m| m.quote = None);
         }
-        Err(error) if error.kind() == pcp::kind::NEEDS_USER => say(Err(pcp::Error::new(APPROVE_FIRST))),
+        Err(error) if error.kind() == pcp::kind::NEEDS_USER => {
+            say(Err(pcp::Error::new(APPROVE_FIRST)))
+        }
         Err(error) => say(Err(error)),
     }
     load_free(Page::first(FREE_PAGE)).await;

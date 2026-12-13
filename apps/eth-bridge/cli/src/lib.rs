@@ -7,7 +7,10 @@
 //! SHOWN (to, value, data, a ready command line) for the user's own
 //! Ethereum wallet: nothing here sends it.
 
-use ethbridge_client_api::{self as api, events::ApiHandler as EventsHandler, Batch, Deposit, EthCall, Held, Summary, Withdrawal};
+use ethbridge_client_api::{
+    self as api, events::ApiHandler as EventsHandler, Batch, Deposit, EthCall, Held, Summary,
+    Withdrawal,
+};
 use psibase_client_plugin::term::{self, view::ApiHandler as ViewHandler, Key, Mouse, Screen};
 use psibase_client_plugin::{self as pcp, host, Connection, Page, Remote, Result};
 use ratatui::layout::Rect;
@@ -16,7 +19,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use std::cell::RefCell;
 
-pub const TABS: [&str; 6] = ["Bridge", "Deposit", "Withdraw", "Activity", "Explorer", "Relay"];
+pub const TABS: [&str; 6] = [
+    "Bridge", "Deposit", "Withdraw", "Activity", "Explorer", "Relay",
+];
 const BRIDGE: usize = 0;
 const DEPOSIT: usize = 1;
 const WITHDRAW: usize = 2;
@@ -147,15 +152,20 @@ impl Ui {
             return "Esc close   (send it with your own Ethereum wallet)".to_string();
         }
         if self.detail.is_some() {
-            return "g gather a published signature   x the call that executes it   Esc back".to_string();
+            return "g gather a published signature   x the call that executes it   Esc back"
+                .to_string();
         }
         let tabs = "1-6 screens   r read again   Esc leave";
         match self.tab {
             DEPOSIT => format!("d deposit   {tabs}"),
             WITHDRAW => format!("w withdraw   {tabs}"),
-            ACTIVITY => format!("Tab deposits/withdrawals   ↑↓ a row   c cancel   n older   p newer   {tabs}"),
+            ACTIVITY => format!(
+                "Tab deposits/withdrawals   ↑↓ a row   c cancel   n older   p newer   {tabs}"
+            ),
             EXPLORER => format!("↑↓ a row   Enter a batch   n older   p newer   {tabs}"),
-            RELAY => format!("m make a batch   c collect allocated ETH   p publish a proof   {tabs}"),
+            RELAY => {
+                format!("m make a batch   c collect allocated ETH   p publish a proof   {tabs}")
+            }
             _ => tabs.to_string(),
         }
     }
@@ -193,10 +203,15 @@ fn short(text: &str, keep: usize) -> String {
 
 fn signer_marks(batch: &Batch) -> String {
     (0..3)
-        .map(|i| match (batch.gathered.get(i).copied().unwrap_or(false), batch.published.get(i).copied().unwrap_or(false)) {
-            (true, _) => '●',
-            (false, true) => '◐',
-            _ => '○',
+        .map(|i| {
+            match (
+                batch.gathered.get(i).copied().unwrap_or(false),
+                batch.published.get(i).copied().unwrap_or(false),
+            ) {
+                (true, _) => '●',
+                (false, true) => '◐',
+                _ => '○',
+            }
         })
         .collect()
 }
@@ -204,12 +219,32 @@ fn signer_marks(batch: &Batch) -> String {
 /// One row of a list, as a line.
 pub fn row_text(row: &Row) -> String {
     match row {
-        Row::D(d) => format!("#{:<6} {:>20}  credited {:>20}  proof published by {}", d.id, d.amount_text, d.credited_text, d.publisher),
+        Row::D(d) => format!(
+            "#{:<6} {:>20}  credited {:>20}  proof published by {}",
+            d.id, d.amount_text, d.credited_text, d.publisher
+        ),
         Row::W(w) => {
-            let batch = if w.batch.is_empty() { String::new() } else { format!("  batch {}", w.batch) };
-            format!("#{:<6} {:>20}  {:<22} to {}{batch}", w.id, w.amount_text, w.status_text, short(&w.address, 8))
+            let batch = if w.batch.is_empty() {
+                String::new()
+            } else {
+                format!("  batch {}", w.batch)
+            };
+            format!(
+                "#{:<6} {:>20}  {:<22} to {}{batch}",
+                w.id,
+                w.amount_text,
+                w.status_text,
+                short(&w.address, 8)
+            )
         }
-        Row::B(b) => format!("batch {:<5} {:>20}  {} payment(s)  {}  {}", b.nonce, b.total_text, b.payments.len(), signer_marks(b), b.stage),
+        Row::B(b) => format!(
+            "batch {:<5} {:>20}  {} payment(s)  {}  {}",
+            b.nonce,
+            b.total_text,
+            b.payments.len(),
+            signer_marks(b),
+            b.stage
+        ),
     }
 }
 
@@ -227,7 +262,14 @@ pub fn lines(u: &Ui) -> (Vec<Line<'static>>, Vec<(usize, String)>, Option<(u16, 
     // The tabs (their own hit regions are declared where they are drawn).
     let mut spans = Vec::new();
     for (n, title) in TABS.iter().enumerate() {
-        let style = if n == u.tab { Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD) } else { dim };
+        let style = if n == u.tab {
+            Style::new()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            dim
+        };
         spans.push(Span::styled(format!(" {} {title} ", n + 1), style));
         spans.push(Span::raw(" "));
     }
@@ -235,8 +277,14 @@ pub fn lines(u: &Ui) -> (Vec<Line<'static>>, Vec<(usize, String)>, Option<(u16, 
     let s = u.summary.clone().unwrap_or_default();
     let status = match s.sync.as_str() {
         "live" => Line::styled(format!("  live  ·  block {}", s.block), dim),
-        "read" => Line::styled(format!("  as of block {}  ·  not followed (r reads again)", s.block), dim),
-        "stale" => Line::styled(format!("  STALE, from block {}: {}", s.block, s.reason), warn),
+        "read" => Line::styled(
+            format!("  as of block {}  ·  not followed (r reads again)", s.block),
+            dim,
+        ),
+        "stale" => Line::styled(
+            format!("  STALE, from block {}: {}", s.block, s.reason),
+            warn,
+        ),
         _ => Line::styled("  reading the bridge…", dim),
     };
     out.push(status);
@@ -245,12 +293,17 @@ pub fn lines(u: &Ui) -> (Vec<Line<'static>>, Vec<(usize, String)>, Option<(u16, 
     if let Some(call) = &u.call {
         out.push(Line::styled(call.what.clone(), head));
         out.push(Line::from(""));
-        out.push(Line::from("  Nothing was sent. Send this with your own Ethereum wallet:"));
+        out.push(Line::from(
+            "  Nothing was sent. Send this with your own Ethereum wallet:",
+        ));
         out.push(Line::from(""));
         out.push(Line::from(format!("  chain   {}", call.chain_id)));
         out.push(Line::from(format!("  to      {}", call.to)));
         if !call.value_text.is_empty() {
-            out.push(Line::from(format!("  value   {}  ({} wei)", call.value_text, call.value_wei)));
+            out.push(Line::from(format!(
+                "  value   {}  ({} wei)",
+                call.value_text, call.value_wei
+            )));
         }
         out.push(Line::from(format!("  data    {}", call.data)));
         out.push(Line::from(""));
@@ -261,21 +314,35 @@ pub fn lines(u: &Ui) -> (Vec<Line<'static>>, Vec<(usize, String)>, Option<(u16, 
     }
 
     if let Some(b) = &u.detail {
-        out.push(Line::styled(format!("Batch {}  ·  {}", b.nonce, b.total_text), head));
+        out.push(Line::styled(
+            format!("Batch {}  ·  {}", b.nonce, b.total_text),
+            head,
+        ));
         out.push(Line::from(format!("  {}", b.stage)));
         out.push(Line::from(""));
         for (i, signer) in s.signers.iter().enumerate().take(3) {
-            let state = match (b.gathered.get(i).copied().unwrap_or(false), b.published.get(i).copied().unwrap_or(false)) {
+            let state = match (
+                b.gathered.get(i).copied().unwrap_or(false),
+                b.published.get(i).copied().unwrap_or(false),
+            ) {
                 (true, _) => "gathered",
                 (false, true) => "published: ready to gather",
                 _ => "waiting for the provider",
             };
-            out.push(Line::from(format!("  Signer {}  {:<12} {}  {state}", i + 1, signer.provider, short(&signer.address, 8))));
+            out.push(Line::from(format!(
+                "  Signer {}  {:<12} {}  {state}",
+                i + 1,
+                signer.provider,
+                short(&signer.address, 8)
+            )));
         }
         out.push(Line::from(""));
         for p in &b.payments {
             // As Ethereum will see it: whose a payment is, is not said.
-            out.push(Line::from(format!("  {:>20}  to {}", p.amount_text, p.address)));
+            out.push(Line::from(format!(
+                "  {:>20}  to {}",
+                p.amount_text, p.address
+            )));
         }
         out.push(Line::from(""));
         out.push(Line::styled(format!("  digest {}", b.digest), dim));
@@ -286,13 +353,23 @@ pub fn lines(u: &Ui) -> (Vec<Line<'static>>, Vec<(usize, String)>, Option<(u16, 
                 out.push(Line::styled("  g   Gather a published signature", bold));
             } else {
                 hits.push((out.len(), "x".to_string()));
-                out.push(Line::styled("  x   Show the call that executes it on Ethereum", bold));
+                out.push(Line::styled(
+                    "  x   Show the call that executes it on Ethereum",
+                    bold,
+                ));
             }
         }
         hits.push((out.len(), "Esc".to_string()));
         out.push(Line::styled("  Esc Back", dim));
         out.push(Line::from(""));
-        out.push(Line::styled(format!("  {}", u.message), if u.failed { warn } else { Style::new().fg(Color::Green) }));
+        out.push(Line::styled(
+            format!("  {}", u.message),
+            if u.failed {
+                warn
+            } else {
+                Style::new().fg(Color::Green)
+            },
+        ));
         return (out, hits, cursor);
     }
 
@@ -307,35 +384,67 @@ pub fn lines(u: &Ui) -> (Vec<Line<'static>>, Vec<(usize, String)>, Option<(u16, 
                 if s.paused || s.relay_paused {
                     out.push(Line::styled(format!("  PAUSED  {}", s.relay_reason), warn));
                 }
-                out.push(Line::from(format!("  Signed in as      {}", if s.user.is_empty() { "nobody (reads only)" } else { &s.user })));
+                out.push(Line::from(format!(
+                    "  Signed in as      {}",
+                    if s.user.is_empty() {
+                        "nobody (reads only)"
+                    } else {
+                        &s.user
+                    }
+                )));
                 out.push(Line::from(format!("  Ethereum chain    {}", s.chain_id)));
                 out.push(Line::from(format!("  Vault             {}", s.vault)));
-                out.push(Line::from(format!("  In the vault      {}   (issued here: {})", s.reserve_text, s.liability_text)));
-                out.push(Line::from(format!("  Locked            {}   for withdrawals asked for", s.escrow_text)));
-                out.push(Line::from(format!("  Token             #{}   (eight decimal places: one unit is 10 gwei)", s.token)));
+                out.push(Line::from(format!(
+                    "  In the vault      {}   (issued here: {})",
+                    s.reserve_text, s.liability_text
+                )));
+                out.push(Line::from(format!(
+                    "  Locked            {}   for withdrawals asked for",
+                    s.escrow_text
+                )));
+                out.push(Line::from(format!(
+                    "  Token             #{}   (eight decimal places: one unit is 10 gwei)",
+                    s.token
+                )));
                 out.push(Line::from(format!(
                     "  Deposit fee       {}%   ({}% of it to whoever publishes the proof first)",
                     s.fee_bps as f64 / 100.0,
                     s.publisher_bps as f64 / 100.0
                 )));
-                out.push(Line::from(format!("  Withdrawal fee    {}", s.withdrawal_fee_text)));
-                out.push(Line::from(format!("  Batches           at {} request(s), or after five minutes", s.batch_size)));
+                out.push(Line::from(format!(
+                    "  Withdrawal fee    {}",
+                    s.withdrawal_fee_text
+                )));
+                out.push(Line::from(format!(
+                    "  Batches           at {} request(s), or after five minutes",
+                    s.batch_size
+                )));
                 out.push(Line::from(match s.active_batch.is_empty() {
                     true => "  Outstanding       no batch".to_string(),
                     false => format!("  Outstanding       batch {}", s.active_batch),
                 }));
-                out.push(Line::from(format!("  Finalized slot    {}", s.finalized_slot)));
+                out.push(Line::from(format!(
+                    "  Finalized slot    {}",
+                    s.finalized_slot
+                )));
                 out.push(Line::from(""));
                 out.push(Line::from("  Custody: two of three signers"));
                 for signer in &s.signers {
-                    out.push(Line::from(format!("    {}  {:<12} {}", signer.index + 1, signer.provider, signer.address)));
+                    out.push(Line::from(format!(
+                        "    {}  {:<12} {}",
+                        signer.index + 1,
+                        signer.provider,
+                        signer.address
+                    )));
                 }
             }
         }
         DEPOSIT => {
             out.push(Line::styled("Deposit ETH", head));
             out.push(Line::from("  ETH sent to the vault FOR YOUR ACCOUNT is credited here once Ethereum finalized it"));
-            out.push(Line::from("  and its proof is published on this chain. A plain send to the vault is refused."));
+            out.push(Line::from(
+                "  and its proof is published on this chain. A plain send to the vault is refused.",
+            ));
             out.push(Line::from("  The credit is HELD FOR YOU BY THE BRIDGE: your wallet shows it there, to take into"));
             out.push(Line::from("  your balance or to withdraw from."));
             out.push(Line::from(format!(
@@ -350,19 +459,33 @@ pub fn lines(u: &Ui) -> (Vec<Line<'static>>, Vec<(usize, String)>, Option<(u16, 
                 }
                 _ => {
                     hits.push((out.len(), "d".to_string()));
-                    out.push(Line::styled("  d   Say how much: this shows the transaction for your Ethereum wallet", bold));
+                    out.push(Line::styled(
+                        "  d   Say how much: this shows the transaction for your Ethereum wallet",
+                        bold,
+                    ));
                 }
             }
             out.push(Line::from(""));
-            out.push(Line::styled("  This client holds no Ethereum key and sends nothing to Ethereum.", dim));
+            out.push(Line::styled(
+                "  This client holds no Ethereum key and sends nothing to Ethereum.",
+                dim,
+            ));
         }
         WITHDRAW => {
             out.push(Line::styled("Withdraw ETH", head));
-            out.push(Line::from(format!("  A withdrawal locks the amount and a fee of {}; two of three signers", s.withdrawal_fee_text)));
-            out.push(Line::from("  approve a batch, and the ETH is then allocated to the recipient on Ethereum."));
+            out.push(Line::from(format!(
+                "  A withdrawal locks the amount and a fee of {}; two of three signers",
+                s.withdrawal_fee_text
+            )));
+            out.push(Line::from(
+                "  approve a batch, and the ETH is then allocated to the recipient on Ethereum.",
+            ));
             out.push(Line::from(""));
             out.push(Line::from(match &u.held {
-                Some(held) => format!("  The bridge holds for you   {}   (as of block {})", held.text, held.block),
+                Some(held) => format!(
+                    "  The bridge holds for you   {}   (as of block {})",
+                    held.text, held.block
+                ),
                 None if s.user.is_empty() => "  Sign in to withdraw.".to_string(),
                 None => "  The bridge holds for you   …".to_string(),
             }));
@@ -381,21 +504,34 @@ pub fn lines(u: &Ui) -> (Vec<Line<'static>>, Vec<(usize, String)>, Option<(u16, 
                 }
                 _ => {
                     hits.push((out.len(), "w".to_string()));
-                    out.push(Line::styled("  w   Withdraw: an Ethereum address, then an amount", bold));
+                    out.push(Line::styled(
+                        "  w   Withdraw: an Ethereum address, then an amount",
+                        bold,
+                    ));
                 }
             }
             out.push(Line::from(""));
-            out.push(Line::styled("  A queued withdrawal of yours is cancelled on Activity (4).", dim));
+            out.push(Line::styled(
+                "  A queued withdrawal of yours is cancelled on Activity (4).",
+                dim,
+            ));
         }
         ACTIVITY | EXPLORER => {
             let kind = u.kind().unwrap_or(Kind::Deposits);
             let whose = if u.tab == ACTIVITY { "Your" } else { "All" };
-            out.push(Line::styled(format!("{whose} {}", kind.title().to_lowercase()), head));
+            out.push(Line::styled(
+                format!("{whose} {}", kind.title().to_lowercase()),
+                head,
+            ));
             if u.rows.is_empty() {
                 out.push(Line::styled("  none", dim));
             }
             for (n, row) in u.rows.iter().enumerate() {
-                let style = if n == u.selected { Style::new().add_modifier(Modifier::REVERSED) } else { Style::new() };
+                let style = if n == u.selected {
+                    Style::new().add_modifier(Modifier::REVERSED)
+                } else {
+                    Style::new()
+                };
                 hits.push((out.len(), format!("row:{n}")));
                 out.push(Line::styled(format!("  {}", row_text(row)), style));
             }
@@ -409,15 +545,23 @@ pub fn lines(u: &Ui) -> (Vec<Line<'static>>, Vec<(usize, String)>, Option<(u16, 
             }
             out.push(Line::styled(foot, dim));
             if kind == Kind::Batches {
-                out.push(Line::styled("  ● gathered  ◐ published, ready to gather  ○ waiting for the provider", dim));
+                out.push(Line::styled(
+                    "  ● gathered  ◐ published, ready to gather  ○ waiting for the provider",
+                    dim,
+                ));
             }
         }
         _ => {
             out.push(Line::styled("Keep the bridge moving", head));
-            out.push(Line::from("  Anybody can do these; none needs a custody key."));
+            out.push(Line::from(
+                "  Anybody can do these; none needs a custody key.",
+            ));
             out.push(Line::from(""));
             hits.push((out.len(), "m".to_string()));
-            out.push(Line::styled("  m   Make a batch of the queued withdrawals (when one is due)", bold));
+            out.push(Line::styled(
+                "  m   Make a batch of the queued withdrawals (when one is due)",
+                bold,
+            ));
             match &u.input {
                 Some((Prompt::ClaimRecipient, typed)) => {
                     out.push(Line::from(format!("  Recipient (0x…)   {typed}")));
@@ -425,11 +569,17 @@ pub fn lines(u: &Ui) -> (Vec<Line<'static>>, Vec<(usize, String)>, Option<(u16, 
                 }
                 _ => {
                     hits.push((out.len(), "c".to_string()));
-                    out.push(Line::styled("  c   Collect ETH a batch allocated to a recipient: shows the call", bold));
+                    out.push(Line::styled(
+                        "  c   Collect ETH a batch allocated to a recipient: shows the call",
+                        bold,
+                    ));
                 }
             }
             out.push(Line::from(""));
-            out.push(Line::styled("  Signatures are gathered and a batch is executed from its row on Explorer (5).", dim));
+            out.push(Line::styled(
+                "  Signatures are gathered and a batch is executed from its row on Explorer (5).",
+                dim,
+            ));
             match &u.input {
                 Some((Prompt::ProofFile, typed)) => {
                     out.push(Line::from(format!("  File with the proof   {typed}")));
@@ -444,16 +594,31 @@ pub fn lines(u: &Ui) -> (Vec<Line<'static>>, Vec<(usize, String)>, Option<(u16, 
             out.push(Line::styled("  A proof is one step of a proof source, as JSON in a file: a fact, its witness, and", dim));
             out.push(Line::styled("  for a receipt the Ethereum block (and the batch it completes). It goes to the chain", dim));
             out.push(Line::styled("  with the bridge's action, checked by the relay's validator; a deposit's publisher earns its bounty.", dim));
-            out.push(Line::styled("  That a provider published a signature, and Ethereum's finality, are not in the", dim));
+            out.push(Line::styled(
+                "  That a provider published a signature, and Ethereum's finality, are not in the",
+                dim,
+            ));
             out.push(Line::styled("  bridge's events: r reads them again.", dim));
         }
     }
     out.push(Line::from(""));
     // The message, on as many lines as it needs (a chain's refusal of one
     // step of several says where it stopped and what was published).
-    let width = u.screen.as_ref().map_or(100, |s| s.size().0 as usize).saturating_sub(4).max(20);
+    let width = u
+        .screen
+        .as_ref()
+        .map_or(100, |s| s.size().0 as usize)
+        .saturating_sub(4)
+        .max(20);
     for line in wrapped(&u.message, width) {
-        out.push(Line::styled(format!("  {line}"), if u.failed { warn } else { Style::new().fg(Color::Green) }));
+        out.push(Line::styled(
+            format!("  {line}"),
+            if u.failed {
+                warn
+            } else {
+                Style::new().fg(Color::Green)
+            },
+        ));
     }
     (out, hits, cursor)
 }
@@ -487,7 +652,9 @@ pub fn wrapped(text: &str, width: usize) -> Vec<String> {
 
 fn redraw() {
     with(|u| {
-        let Some(mut screen) = u.screen.take() else { return };
+        let Some(mut screen) = u.screen.take() else {
+            return;
+        };
         let (lines, hits, cursor) = lines(u);
         screen.draw(|frame| {
             let area = frame.area();
@@ -528,7 +695,10 @@ async fn load_summary() {
 
 fn take<T>(u: &mut Ui, page: Connection<T>, row: impl Fn(T) -> Row) {
     u.block = page.block;
-    u.older = page.page_info.has_previous_page.then(|| page.page_info.start_cursor.clone());
+    u.older = page
+        .page_info
+        .has_previous_page
+        .then(|| page.page_info.start_cursor.clone());
     // Read oldest first; shown newest first.
     u.rows = page.edges.into_iter().rev().map(|e| row(e.node)).collect();
     u.selected = u.selected.min(u.rows.len().saturating_sub(1));
@@ -548,9 +718,18 @@ async fn load_list() {
         return;
     };
     let result = match kind {
-        Kind::Deposits => plugin().deposits(page).await.map(|p| with(|u| take(u, p, Row::D))),
-        Kind::Withdrawals => plugin().withdrawals(page).await.map(|p| with(|u| take(u, p, Row::W))),
-        Kind::Batches => plugin().batches(page).await.map(|p| with(|u| take(u, p, Row::B))),
+        Kind::Deposits => plugin()
+            .deposits(page)
+            .await
+            .map(|p| with(|u| take(u, p, Row::D))),
+        Kind::Withdrawals => plugin()
+            .withdrawals(page)
+            .await
+            .map(|p| with(|u| take(u, p, Row::W))),
+        Kind::Batches => plugin()
+            .batches(page)
+            .await
+            .map(|p| with(|u| take(u, p, Row::B))),
     };
     if let Err(error) = result {
         with(|u| u.rows.clear());
@@ -589,7 +768,11 @@ async fn open_tab(tab: usize) {
 
 async fn command(result: Result<api::Receipt>) {
     say(result.map(|r| match r.block {
-        0 => format!("{}  ·  transaction {}…", r.text, r.transaction.chars().take(12).collect::<String>()),
+        0 => format!(
+            "{}  ·  transaction {}…",
+            r.text,
+            r.transaction.chars().take(12).collect::<String>()
+        ),
         block => format!("{}  ·  in block {block}", r.text),
     }));
 }
@@ -614,7 +797,8 @@ async fn typed(prompt: Prompt, text: String) {
             // A view has no file system: the client hands it the bytes of
             // the file the user named, and the plugin is handed the step.
             let step = match term::ask_client().file(text.trim().to_string()).await {
-                Ok(bytes) => String::from_utf8(bytes).map_err(|_| pcp::Error::new("that file is not text: a proof step is JSON")),
+                Ok(bytes) => String::from_utf8(bytes)
+                    .map_err(|_| pcp::Error::new("that file is not text: a proof step is JSON")),
                 Err(error) => Err(error),
             };
             match step {
@@ -624,7 +808,8 @@ async fn typed(prompt: Prompt, text: String) {
                         let count = receipts.len();
                         let mut last = receipts.pop().unwrap_or_default();
                         if count > 1 {
-                            last.text = format!("{count} proofs published; the last: {}", last.text);
+                            last.text =
+                                format!("{count} proofs published; the last: {}", last.text);
                         }
                         last
                     }))
@@ -687,7 +872,9 @@ impl ViewHandler for View {
             match code {
                 "Esc" => with(|u| u.input = None),
                 "Enter" => {
-                    let text = with(|u| u.input.take()).map(|(_, text)| text).unwrap_or_default();
+                    let text = with(|u| u.input.take())
+                        .map(|(_, text)| text)
+                        .unwrap_or_default();
                     typed(prompt, text).await;
                 }
                 "Backspace" => with(|u| {
@@ -721,7 +908,10 @@ impl ViewHandler for View {
                 "Esc" | "q" => with(|u| u.detail = None),
                 "g" => {
                     // The first signer whose signature is published and not gathered.
-                    let ready = (0..3).find(|i| batch.published.get(*i).copied().unwrap_or(false) && !batch.gathered.get(*i).copied().unwrap_or(false));
+                    let ready = (0..3).find(|i| {
+                        batch.published.get(*i).copied().unwrap_or(false)
+                            && !batch.gathered.get(*i).copied().unwrap_or(false)
+                    });
                     match ready {
                         Some(signer) => {
                             say(Ok("Gathering…".to_string()));
@@ -748,7 +938,9 @@ impl ViewHandler for View {
         match code {
             // The top level: Esc leaves (the client shows the landing page).
             "Esc" | "q" => term::client().quit(),
-            "1" | "2" | "3" | "4" | "5" | "6" => open_tab(code.parse::<usize>().unwrap_or(1) - 1).await,
+            "1" | "2" | "3" | "4" | "5" | "6" => {
+                open_tab(code.parse::<usize>().unwrap_or(1) - 1).await
+            }
             "Right" => open_tab((with(|u| u.tab) + 1) % TABS.len()).await,
             "Left" => open_tab((with(|u| u.tab) + TABS.len() - 1) % TABS.len()).await,
             "r" => {
@@ -771,7 +963,9 @@ impl ViewHandler for View {
                 load_list().await;
             }
             "Up" | "k" => with(|u| u.selected = u.selected.saturating_sub(1)),
-            "Down" | "j" => with(|u| u.selected = (u.selected + 1).min(u.rows.len().saturating_sub(1))),
+            "Down" | "j" => {
+                with(|u| u.selected = (u.selected + 1).min(u.rows.len().saturating_sub(1)))
+            }
             row if row.starts_with("row:") => {
                 if let Ok(row) = row[4..].parse::<usize>() {
                     let again = with(|u| {
@@ -821,21 +1015,29 @@ impl ViewHandler for View {
                     load_list().await;
                 }
             }
-            "c" if with(|u| u.tab == ACTIVITY) => {
-                match with(|u| u.rows.get(u.selected).cloned()) {
-                    Some(Row::W(w)) if w.can_cancel => {
-                        say(Ok("Cancelling…".to_string()));
-                        redraw();
-                        command(plugin().cancel(w.id).await).await;
-                    }
-                    Some(Row::W(_)) => say(Err(pcp::Error::new("only a queued withdrawal of your own can be cancelled"))),
-                    _ => say(Err(pcp::Error::new("choose a withdrawal (Tab shows them)"))),
+            "c" if with(|u| u.tab == ACTIVITY) => match with(|u| u.rows.get(u.selected).cloned()) {
+                Some(Row::W(w)) if w.can_cancel => {
+                    say(Ok("Cancelling…".to_string()));
+                    redraw();
+                    command(plugin().cancel(w.id).await).await;
                 }
+                Some(Row::W(_)) => say(Err(pcp::Error::new(
+                    "only a queued withdrawal of your own can be cancelled",
+                ))),
+                _ => say(Err(pcp::Error::new("choose a withdrawal (Tab shows them)"))),
+            },
+            "d" if with(|u| u.tab == DEPOSIT) => {
+                with(|u| u.input = Some((Prompt::DepositAmount, String::new())))
             }
-            "d" if with(|u| u.tab == DEPOSIT) => with(|u| u.input = Some((Prompt::DepositAmount, String::new()))),
-            "w" if with(|u| u.tab == WITHDRAW) => with(|u| u.input = Some((Prompt::WithdrawAddress, String::new()))),
-            "c" if with(|u| u.tab == RELAY) => with(|u| u.input = Some((Prompt::ClaimRecipient, String::new()))),
-            "p" if with(|u| u.tab == RELAY) => with(|u| u.input = Some((Prompt::ProofFile, String::new()))),
+            "w" if with(|u| u.tab == WITHDRAW) => {
+                with(|u| u.input = Some((Prompt::WithdrawAddress, String::new())))
+            }
+            "c" if with(|u| u.tab == RELAY) => {
+                with(|u| u.input = Some((Prompt::ClaimRecipient, String::new())))
+            }
+            "p" if with(|u| u.tab == RELAY) => {
+                with(|u| u.input = Some((Prompt::ProofFile, String::new())))
+            }
             "m" if with(|u| u.tab == RELAY) => {
                 say(Ok("Making a batch…".to_string()));
                 redraw();
@@ -851,7 +1053,9 @@ impl ViewHandler for View {
         // Outside every region: the wheel moves the selection.
         match mouse.kind.as_str() {
             "scroll-up" => with(|u| u.selected = u.selected.saturating_sub(1)),
-            "scroll-down" => with(|u| u.selected = (u.selected + 1).min(u.rows.len().saturating_sub(1))),
+            "scroll-down" => {
+                with(|u| u.selected = (u.selected + 1).min(u.rows.len().saturating_sub(1)))
+            }
             _ => return Ok(()),
         }
         redraw();
@@ -907,7 +1111,19 @@ mod tests {
 
     fn text(u: &Ui) -> (String, Vec<(usize, String)>) {
         let (lines, hits, _) = lines(u);
-        (lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>()).collect::<Vec<_>>().join("\n"), hits)
+        (
+            lines
+                .iter()
+                .map(|l| {
+                    l.spans
+                        .iter()
+                        .map(|s| s.content.as_ref())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            hits,
+        )
     }
 
     fn summary() -> Summary {
@@ -919,70 +1135,193 @@ mod tests {
             chain_id: "1337".into(),
             vault: "0xaa".into(),
             reserve_text: "1.00000000 ETH".into(),
-            signers: vec![api::Signer { index: 0, provider: "prova".into(), address: "0x11".into() }],
+            signers: vec![api::Signer {
+                index: 0,
+                provider: "prova".into(),
+                address: "0x11".into(),
+            }],
             ..Summary::default()
         }
     }
 
     #[test]
     fn the_bridge_screen_says_whether_it_is_live_and_as_of_which_block() {
-        let u = Ui { summary: Some(summary()), ..Ui::default() };
+        let u = Ui {
+            summary: Some(summary()),
+            ..Ui::default()
+        };
         let (text, _) = text(&u);
-        assert!(text.contains("as of block 7") && text.contains("not followed"), "{text}");
-        let live = Ui { summary: Some(Summary { sync: "live".into(), ..summary() }), ..Ui::default() };
+        assert!(
+            text.contains("as of block 7") && text.contains("not followed"),
+            "{text}"
+        );
+        let live = Ui {
+            summary: Some(Summary {
+                sync: "live".into(),
+                ..summary()
+            }),
+            ..Ui::default()
+        };
         assert!(self::text(&live).0.contains("live  ·  block 7"));
         assert!(text.contains("In the vault      1.00000000 ETH"), "{text}");
-        let stale = Ui { summary: Some(Summary { sync: "stale".into(), reason: "the node is away".into(), ..summary() }), ..Ui::default() };
-        assert!(self::text(&stale).0.contains("STALE, from block 7: the node is away"));
+        let stale = Ui {
+            summary: Some(Summary {
+                sync: "stale".into(),
+                reason: "the node is away".into(),
+                ..summary()
+            }),
+            ..Ui::default()
+        };
+        assert!(self::text(&stale)
+            .0
+            .contains("STALE, from block 7: the node is away"));
     }
 
     #[test]
     fn a_long_message_is_shown_whole_on_several_lines() {
         let said = "step 2 of 2: ETH batch is not outstanding; the 1 before it were published";
         let lines = wrapped(said, 40);
-        assert!(lines.len() > 1 && lines.iter().all(|l| l.chars().count() <= 40), "{lines:?}");
+        assert!(
+            lines.len() > 1 && lines.iter().all(|l| l.chars().count() <= 40),
+            "{lines:?}"
+        );
         assert_eq!(lines.join(" "), said);
         assert_eq!(wrapped("", 40), [""]);
-        assert_eq!(wrapped(&"x".repeat(90), 40).iter().map(|l| l.len()).collect::<Vec<_>>(), [40, 40, 10]);
-        let u = Ui { tab: RELAY, message: said.to_string(), failed: true, ..Ui::default() };
-        assert!(text(&u).0.replace('\n', " ").split_whitespace().collect::<Vec<_>>().join(" ").contains("the 1 before it were published"));
+        assert_eq!(
+            wrapped(&"x".repeat(90), 40)
+                .iter()
+                .map(|l| l.len())
+                .collect::<Vec<_>>(),
+            [40, 40, 10]
+        );
+        let u = Ui {
+            tab: RELAY,
+            message: said.to_string(),
+            failed: true,
+            ..Ui::default()
+        };
+        assert!(text(&u)
+            .0
+            .replace('\n', " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains("the 1 before it were published"));
     }
 
     #[test]
     fn every_row_and_every_action_can_be_pointed_at() {
-        let w = |id: &str, can: bool| Row::W(Withdrawal { id: id.into(), can_cancel: can, status_text: "queued".into(), ..Withdrawal::default() });
-        let u = Ui { tab: ACTIVITY, summary: Some(summary()), rows: vec![w("2", true), w("1", false)], selected: 1, ..Ui::default() };
+        let w = |id: &str, can: bool| {
+            Row::W(Withdrawal {
+                id: id.into(),
+                can_cancel: can,
+                status_text: "queued".into(),
+                ..Withdrawal::default()
+            })
+        };
+        let u = Ui {
+            tab: ACTIVITY,
+            summary: Some(summary()),
+            rows: vec![w("2", true), w("1", false)],
+            selected: 1,
+            ..Ui::default()
+        };
         assert_eq!(u.kind(), Some(Kind::Withdrawals));
         let (text, hits) = text(&u);
         assert!(text.contains("Your withdrawals"), "{text}");
         let keys: Vec<&str> = hits.iter().map(|(_, k)| k.as_str()).collect();
         assert_eq!(keys, ["row:0", "row:1"]);
         // The relay's three actions and the deposit's one.
-        let relay = Ui { tab: RELAY, ..Ui::default() };
-        assert_eq!(self::text(&relay).1.iter().map(|(_, k)| k.clone()).collect::<Vec<_>>(), ["m", "c", "p"]);
+        let relay = Ui {
+            tab: RELAY,
+            ..Ui::default()
+        };
+        assert_eq!(
+            self::text(&relay)
+                .1
+                .iter()
+                .map(|(_, k)| k.clone())
+                .collect::<Vec<_>>(),
+            ["m", "c", "p"]
+        );
         // A proof is published from a file the user names: the path is typed where the action was.
-        let typing = Ui { tab: RELAY, input: Some((Prompt::ProofFile, "/tmp/deposit-step.json".to_string())), ..Ui::default() };
+        let typing = Ui {
+            tab: RELAY,
+            input: Some((Prompt::ProofFile, "/tmp/deposit-step.json".to_string())),
+            ..Ui::default()
+        };
         let (text, hits) = self::text(&typing);
-        assert!(text.contains("File with the proof   /tmp/deposit-step.json"), "{text}");
-        assert_eq!(hits.iter().map(|(_, k)| k.clone()).collect::<Vec<_>>(), ["m", "c"]);
-        assert!(Prompt::ProofFile.room() > Prompt::DepositAmount.room(), "a path is longer than an amount");
-        let deposit = Ui { tab: DEPOSIT, ..Ui::default() };
-        assert_eq!(self::text(&deposit).1.iter().map(|(_, k)| k.clone()).collect::<Vec<_>>(), ["d"]);
+        assert!(
+            text.contains("File with the proof   /tmp/deposit-step.json"),
+            "{text}"
+        );
+        assert_eq!(
+            hits.iter().map(|(_, k)| k.clone()).collect::<Vec<_>>(),
+            ["m", "c"]
+        );
+        assert!(
+            Prompt::ProofFile.room() > Prompt::DepositAmount.room(),
+            "a path is longer than an amount"
+        );
+        let deposit = Ui {
+            tab: DEPOSIT,
+            ..Ui::default()
+        };
+        assert_eq!(
+            self::text(&deposit)
+                .1
+                .iter()
+                .map(|(_, k)| k.clone())
+                .collect::<Vec<_>>(),
+            ["d"]
+        );
     }
 
     #[test]
     fn a_withdrawal_is_two_things_typed_and_says_what_the_bridge_holds() {
-        let held = Held { units: "999000".into(), text: "0.00999000 ETH".into(), block: 9 };
-        let u = Ui { tab: WITHDRAW, summary: Some(summary()), held: Some(held), ..Ui::default() };
+        let held = Held {
+            units: "999000".into(),
+            text: "0.00999000 ETH".into(),
+            block: 9,
+        };
+        let u = Ui {
+            tab: WITHDRAW,
+            summary: Some(summary()),
+            held: Some(held),
+            ..Ui::default()
+        };
         let (text, hits) = text(&u);
-        assert!(text.contains("The bridge holds for you   0.00999000 ETH   (as of block 9)"), "{text}");
-        assert_eq!(hits.iter().map(|(_, k)| k.as_str()).collect::<Vec<_>>(), ["w"]);
-        let typing = Ui { tab: WITHDRAW, summary: Some(summary()), to: "0xabc".into(), input: Some((Prompt::WithdrawAmount, "0.0".into())), ..Ui::default() };
+        assert!(
+            text.contains("The bridge holds for you   0.00999000 ETH   (as of block 9)"),
+            "{text}"
+        );
+        assert_eq!(
+            hits.iter().map(|(_, k)| k.as_str()).collect::<Vec<_>>(),
+            ["w"]
+        );
+        let typing = Ui {
+            tab: WITHDRAW,
+            summary: Some(summary()),
+            to: "0xabc".into(),
+            input: Some((Prompt::WithdrawAmount, "0.0".into())),
+            ..Ui::default()
+        };
         let (text, _) = self::text(&typing);
-        assert!(text.contains("To (0x…)        0xabc") && text.contains("Amount of ETH   0.0"), "{text}");
+        assert!(
+            text.contains("To (0x…)        0xabc") && text.contains("Amount of ETH   0.0"),
+            "{text}"
+        );
         // Nothing here says a credit is in the user's balance: it is held by the bridge.
-        let deposit = self::text(&Ui { tab: DEPOSIT, ..Ui::default() }).0;
-        assert!(deposit.contains("HELD FOR YOU BY THE BRIDGE") && !deposit.contains("arrives in your balance"), "{deposit}");
+        let deposit = self::text(&Ui {
+            tab: DEPOSIT,
+            ..Ui::default()
+        })
+        .0;
+        assert!(
+            deposit.contains("HELD FOR YOU BY THE BRIDGE")
+                && !deposit.contains("arrives in your balance"),
+            "{deposit}"
+        );
     }
 
     #[test]
@@ -996,9 +1335,19 @@ mod tests {
             data: "0x13765838".into(),
             command: "cast send 0xaa 0x13765838 --value 100000000000000000".into(),
         };
-        let u = Ui { tab: DEPOSIT, call: Some(call), ..Ui::default() };
+        let u = Ui {
+            tab: DEPOSIT,
+            call: Some(call),
+            ..Ui::default()
+        };
         let (text, _) = text(&u);
-        for part in ["Nothing was sent", "to      0xaa", "value   0.10000000 ETH  (100000000000000000 wei)", "data    0x13765838", "cast send 0xaa"] {
+        for part in [
+            "Nothing was sent",
+            "to      0xaa",
+            "value   0.10000000 ETH  (100000000000000000 wei)",
+            "data    0x13765838",
+            "cast send 0xaa",
+        ] {
             assert!(text.contains(part), "{part} in {text}");
         }
         assert!(u.hint().contains("your own Ethereum wallet"));
@@ -1006,20 +1355,78 @@ mod tests {
 
     #[test]
     fn a_batch_says_what_it_waits_for_and_offers_the_step_that_is_due() {
-        let paid = ethbridge_client_api::Payment { address: "0xbb".into(), amount_text: "0.05000000 ETH".into() };
-        let batch = Batch { nonce: "0".into(), payments: vec![paid], published: vec![true, true, false], gathered: vec![true, false, false], stage: "1 of 2".into(), ..Batch::default() };
+        let paid = ethbridge_client_api::Payment {
+            address: "0xbb".into(),
+            amount_text: "0.05000000 ETH".into(),
+        };
+        let batch = Batch {
+            nonce: "0".into(),
+            payments: vec![paid],
+            published: vec![true, true, false],
+            gathered: vec![true, false, false],
+            stage: "1 of 2".into(),
+            ..Batch::default()
+        };
         assert_eq!(signer_marks(&batch), "●◐○");
-        let u = Ui { tab: EXPLORER, summary: Some(summary()), detail: Some(batch.clone()), ..Ui::default() };
+        let u = Ui {
+            tab: EXPLORER,
+            summary: Some(summary()),
+            detail: Some(batch.clone()),
+            ..Ui::default()
+        };
         // The Explorer is the batches and nothing else: nobody's deposits or withdrawals are listed.
-        assert_eq!((0..4).map(|n| Ui { tab: EXPLORER, activity: n, ..Ui::default() }.kind()).collect::<Vec<_>>(), [Some(Kind::Batches); 4]);
+        assert_eq!(
+            (0..4)
+                .map(|n| Ui {
+                    tab: EXPLORER,
+                    activity: n,
+                    ..Ui::default()
+                }
+                .kind())
+                .collect::<Vec<_>>(),
+            [Some(Kind::Batches); 4]
+        );
         let (text, hits) = text(&u);
         assert!(text.contains("Signer 1  prova"), "{text}");
         // A payment is an amount and an Ethereum address: not a request, not an account.
-        assert!(text.contains("0.05000000 ETH  to 0xbb") && !text.contains("request #"), "{text}");
-        assert_eq!(hits.iter().map(|(_, k)| k.as_str()).collect::<Vec<_>>(), ["g", "Esc"]);
-        let ready = Ui { detail: Some(Batch { ready: true, ..batch.clone() }), ..Ui::default() };
-        assert_eq!(self::text(&ready).1.iter().map(|(_, k)| k.as_str()).collect::<Vec<_>>(), ["x", "Esc"]);
-        let done = Ui { detail: Some(Batch { finalized: true, ready: true, ..batch }), ..Ui::default() };
-        assert_eq!(self::text(&done).1.iter().map(|(_, k)| k.as_str()).collect::<Vec<_>>(), ["Esc"]);
+        assert!(
+            text.contains("0.05000000 ETH  to 0xbb") && !text.contains("request #"),
+            "{text}"
+        );
+        assert_eq!(
+            hits.iter().map(|(_, k)| k.as_str()).collect::<Vec<_>>(),
+            ["g", "Esc"]
+        );
+        let ready = Ui {
+            detail: Some(Batch {
+                ready: true,
+                ..batch.clone()
+            }),
+            ..Ui::default()
+        };
+        assert_eq!(
+            self::text(&ready)
+                .1
+                .iter()
+                .map(|(_, k)| k.as_str())
+                .collect::<Vec<_>>(),
+            ["x", "Esc"]
+        );
+        let done = Ui {
+            detail: Some(Batch {
+                finalized: true,
+                ready: true,
+                ..batch
+            }),
+            ..Ui::default()
+        };
+        assert_eq!(
+            self::text(&done)
+                .1
+                .iter()
+                .map(|(_, k)| k.as_str())
+                .collect::<Vec<_>>(),
+            ["Esc"]
+        );
     }
 }

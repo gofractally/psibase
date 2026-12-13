@@ -152,7 +152,10 @@ fn run() -> i32 {
     );
     println!(
         "state checksums equal: {}; states compared row for row: {}, {} rows {:?}",
-        report.checksums_equal, report.states_compared, report.rows_compared, report.rows_by_database
+        report.checksums_equal,
+        report.states_compared,
+        report.rows_compared,
+        report.rows_by_database
     );
     for tolerated in &report.tolerated {
         println!("differs, not consensus: {tolerated}");

@@ -59,7 +59,10 @@ fn flip(coinbase: &str, hex_index: usize) -> String {
 #[test]
 fn real_blocks_from_both_signers_verify() {
     let p = params();
-    assert_eq!(hex::encode(p.challenge().as_bytes()), DEFAULT_SIGNET_CHALLENGE);
+    assert_eq!(
+        hex::encode(p.challenge().as_bytes()),
+        DEFAULT_SIGNET_CHALLENGE
+    );
     assert_eq!(text(&fixture()["challenge"]), DEFAULT_SIGNET_CHALLENGE);
     let all = blocks();
     assert_eq!(all.len(), 7);
@@ -82,7 +85,10 @@ fn virtual_transactions_match_an_independent_implementation() {
         let txs = signet_txs(&b.header, &b.coinbase, &b.branch, &p).unwrap();
         let mut root = txs.signet_merkle_root;
         root.reverse();
-        assert_eq!(hex::encode(root), text(&b.independent["signet_merkle_root"]));
+        assert_eq!(
+            hex::encode(root),
+            text(&b.independent["signet_merkle_root"])
+        );
         assert_ne!(txs.signet_merkle_root, b.header.merkle_root.to_byte_array());
         assert_eq!(
             txs.to_spend.compute_txid().to_string(),
@@ -147,13 +153,16 @@ fn valid_work_without_a_valid_signature_is_refused() {
 fn tampered_solutions_are_refused() {
     let p = params();
     let b = block(332_644);
-    let ok = |coinbase: &str, branch: &[String]| verify_signet_block(&b.header, coinbase, branch, &p);
+    let ok =
+        |coinbase: &str, branch: &[String]| verify_signet_block(&b.header, coinbase, branch, &p);
     ok(&b.coinbase, &b.branch).unwrap();
     let (at, len) = solution_span(&b.coinbase);
 
     // One bit of the signature's S value.
     let flipped = flip(&b.coinbase, at + len - 8);
-    assert!(ok(&flipped, &b.branch).unwrap_err().starts_with("Coinbase proof"));
+    assert!(ok(&flipped, &b.branch)
+        .unwrap_err()
+        .starts_with("Coinbase proof"));
 
     // The solution is not covered by the signature, but it is covered by the header's Merkle
     // root: any change to it must be presented with the header it belongs to. So test the
@@ -174,22 +183,34 @@ fn tampered_solutions_are_refused() {
     // Hash type other than the one signed.
     let mut other_type = single.coinbase.clone();
     other_type.replace_range(at + len - 4..at + len - 2, "02");
-    assert_eq!(with(other_type).unwrap_err(), "Invalid signet block signature");
+    assert_eq!(
+        with(other_type).unwrap_err(),
+        "Invalid signet block signature"
+    );
     // Not strict DER: a negative R.
     let mut negative = single.coinbase.clone();
     negative.replace_range(at + 14..at + 16, "80");
-    assert_eq!(with(negative).unwrap_err(), "Signet signature is not strict DER");
+    assert_eq!(
+        with(negative).unwrap_err(),
+        "Signet signature is not strict DER"
+    );
     // The solution of another block.
     let other = block(332_639);
     let (other_at, other_len) = solution_span(&other.coinbase);
     assert_eq!(other_len, len);
     let mut swapped = single.coinbase.clone();
-    swapped.replace_range(at..at + len, &other.coinbase[other_at..other_at + other_len]);
+    swapped.replace_range(
+        at..at + len,
+        &other.coinbase[other_at..other_at + other_len],
+    );
     assert_eq!(with(swapped).unwrap_err(), "Invalid signet block signature");
     // Rebuild the commitment around other solutions made from the real scriptSig.
     let tx: bitcoin::Transaction = decode(&single.coinbase, 400_000).unwrap();
     let (_, solution) = split_commitment(tx.output[1].script_pubkey.as_bytes()).unwrap();
-    assert_eq!((solution[0], solution[1], solution[2], solution[74]), (73, 0, 71, 0));
+    assert_eq!(
+        (solution[0], solution[1], solution[2], solution[74]),
+        (73, 0, 71, 0)
+    );
     let script_sig = &solution[1..74];
     let solved = |script_sig: &[u8], witness: &[u8]| {
         let mut push = SIGNET_HEADER.to_vec();
@@ -215,8 +236,14 @@ fn tampered_solutions_are_refused() {
     refused(solved(&script_sig[..72], &[0]));
     refused(solved(&[0], &[0]));
     // Bytes after the witness stack, or no witness stack at all.
-    assert_eq!(solved(script_sig, &[0, 0]).unwrap_err(), "Malformed signet solution");
-    assert_eq!(solved(script_sig, &[]).unwrap_err(), "Malformed signet solution");
+    assert_eq!(
+        solved(script_sig, &[0, 0]).unwrap_err(),
+        "Malformed signet solution"
+    );
+    assert_eq!(
+        solved(script_sig, &[]).unwrap_err(),
+        "Malformed signet solution"
+    );
     // The same signature pushed with OP_PUSHDATA1 is still that signature (no minimal-push rule).
     solved(&[&[0u8, 0x4c][..], &script_sig[1..]].concat(), &[0]).unwrap();
 }
@@ -242,18 +269,29 @@ fn missing_solution_wrong_challenge_and_wrong_proof_are_refused() {
     assert!(split_commitment(&stripped).is_none());
     let mut without = tx.clone();
     without.output[1].script_pubkey = bitcoin::ScriptBuf::from_bytes(stripped.clone());
-    assert_eq!(rebuilt(&without).unwrap_err(), "Signet block has no solution");
+    assert_eq!(
+        rebuilt(&without).unwrap_err(),
+        "Signet block has no solution"
+    );
     // No signet push at all, and no witness commitment at all.
     without.output[1].script_pubkey = bitcoin::ScriptBuf::from_bytes(stripped[..38].to_vec());
-    assert_eq!(rebuilt(&without).unwrap_err(), "Signet block has no solution");
+    assert_eq!(
+        rebuilt(&without).unwrap_err(),
+        "Signet block has no solution"
+    );
     without.output.truncate(1);
-    assert_eq!(rebuilt(&without).unwrap_err(), "Signet block has no witness commitment");
+    assert_eq!(
+        rebuilt(&without).unwrap_err(),
+        "Signet block has no witness commitment"
+    );
     // An empty scriptSig and witness: valid only for a trivially true challenge, which is refused.
     let mut empty = tx.clone();
     let mut script = stripped[..38].to_vec();
     script.extend([6, 0xec, 0xc7, 0xda, 0xa2, 0, 0]);
     empty.output[1].script_pubkey = bitcoin::ScriptBuf::from_bytes(script);
-    assert!(rebuilt(&empty).unwrap_err().starts_with("Signet solution is not"));
+    assert!(rebuilt(&empty)
+        .unwrap_err()
+        .starts_with("Signet solution is not"));
 
     // A different challenge: the same two keys in the other order, and an unrelated key.
     let b = block(332_644);
@@ -268,9 +306,11 @@ fn missing_solution_wrong_challenge_and_wrong_proof_are_refused() {
     assert!(verify_signet_block(&b.header, &b.coinbase, &b.branch, &first).is_err());
     // Requiring both keys refuses a one-signature solution.
     let both = SignetParams::from_challenge(&format!("52{}{}52ae", key(0), key(1))).unwrap();
-    assert!(verify_signet_block(&b.header, &b.coinbase, &b.branch, &both)
-        .unwrap_err()
-        .starts_with("Signet solution is not"));
+    assert!(
+        verify_signet_block(&b.header, &b.coinbase, &b.branch, &both)
+            .unwrap_err()
+            .starts_with("Signet solution is not")
+    );
 
     // Proof for another header, a shortened branch, a sibling changed, a non-coinbase transaction.
     let other = block(332_641);
@@ -279,12 +319,16 @@ fn missing_solution_wrong_challenge_and_wrong_proof_are_refused() {
     let mut changed = b.branch.clone();
     changed[0] = "00".repeat(32);
     assert!(verify_signet_block(&b.header, &b.coinbase, &changed, &p).is_err());
-    assert!(verify_signet_block(&b.header, &b.coinbase, &vec!["00".repeat(32); 33], &p)
-        .unwrap_err()
-        .starts_with("Oversized"));
+    assert!(
+        verify_signet_block(&b.header, &b.coinbase, &vec!["00".repeat(32); 33], &p)
+            .unwrap_err()
+            .starts_with("Oversized")
+    );
     assert!(verify_signet_block(&b.header, &"00".repeat(400_001), &b.branch, &p).is_err());
     let spend = hex::encode(bitcoin::consensus::serialize(
-        &signet_txs(&b.header, &b.coinbase, &b.branch, &p).unwrap().to_sign,
+        &signet_txs(&b.header, &b.coinbase, &b.branch, &p)
+            .unwrap()
+            .to_sign,
     ));
     assert!(verify_signet_block(&b.header, &spend, &b.branch, &p)
         .unwrap_err()
@@ -308,18 +352,21 @@ fn only_bare_multisig_challenges_are_supported() {
     assert!(signet_params("testnet4").is_err());
     let key = &DEFAULT_SIGNET_CHALLENGE[2..70];
     for unsupported in [
-        "51".to_string(),                                      // OP_TRUE
-        format!("{key}ac"),                                    // pay to public key
-        format!("76a914{}88ac", "11".repeat(20)),              // pay to public key hash
-        format!("0020{}", "11".repeat(32)),                    // a witness program
-        format!("51{key}52ae"),                                // key count does not match
-        format!("52{key}51ae"),                                // more signatures than keys
-        format!("51{key}51ae00"),                              // trailing data
-        format!("5121{}51ae", "11".repeat(33)),                // not a curve point
-        format!("51{key}51"),                                  // no OP_CHECKMULTISIG
+        "51".to_string(),                         // OP_TRUE
+        format!("{key}ac"),                       // pay to public key
+        format!("76a914{}88ac", "11".repeat(20)), // pay to public key hash
+        format!("0020{}", "11".repeat(32)),       // a witness program
+        format!("51{key}52ae"),                   // key count does not match
+        format!("52{key}51ae"),                   // more signatures than keys
+        format!("51{key}51ae00"),                 // trailing data
+        format!("5121{}51ae", "11".repeat(33)),   // not a curve point
+        format!("51{key}51"),                     // no OP_CHECKMULTISIG
         "zz".to_string(),
     ] {
-        assert!(SignetParams::from_challenge(&unsupported).is_err(), "{unsupported}");
+        assert!(
+            SignetParams::from_challenge(&unsupported).is_err(),
+            "{unsupported}"
+        );
     }
     assert!(SignetParams::from_challenge(&format!("51{key}51ae")).is_ok());
 }

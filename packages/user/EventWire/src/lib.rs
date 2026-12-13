@@ -147,7 +147,12 @@ pub fn unpack(packed: &[u8]) -> Option<(Audience, &[u8])> {
             if accounts.len() % 8 != 0 {
                 return None;
             }
-            Audience::Accounts(accounts.chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect())
+            Audience::Accounts(
+                accounts
+                    .chunks(8)
+                    .map(|c| u64::from_le_bytes(c.try_into().unwrap()))
+                    .collect(),
+            )
         }
         1 => {
             let key = audience.get(1..33)?;
@@ -172,7 +177,11 @@ mod tests {
 
     #[test]
     fn a_packed_event_reads_back() {
-        for audience in [Audience::Public, Audience::of(&[10, 11]), Audience::of(&[7])] {
+        for audience in [
+            Audience::Public,
+            Audience::of(&[10, 11]),
+            Audience::of(&[7]),
+        ] {
             let packed = pack(&audience, 4, b"hello");
             let (readers, body) = unpack(&packed).unwrap();
             assert_eq!(readers, audience);

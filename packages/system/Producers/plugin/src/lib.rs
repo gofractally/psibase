@@ -179,7 +179,12 @@ impl ProducersPlugin {
         let response = post_graphql_get_json("query { producers { name } }")?;
         let response: ProducersResponse =
             serde_json::from_str(&response).map_err(|e| InvalidResponse(e.to_string()))?;
-        Ok(response.data.producers.into_iter().map(|p| p.name).collect())
+        Ok(response
+            .data
+            .producers
+            .into_iter()
+            .map(|p| p.name)
+            .collect())
     }
 
     fn add_producer_action(name: &str) -> Result<(), Error> {
@@ -205,23 +210,30 @@ impl ProducersPlugin {
             consensus: consensus_data,
         };
 
-        add_action_to_transaction(<Actions::setConsensus as psio::interface::Method>::NAME, &psio::to_pssz(&set_consensus))
+        add_action_to_transaction(
+            <Actions::setConsensus as psio::interface::Method>::NAME,
+            &psio::to_pssz(&set_consensus),
+        )
     }
 }
 
 impl Api for ProducersPlugin {
     fn set_cft_consensus(prods: Vec<String>) -> Result<(), Error> {
         assert!(Client::get_sender() == "config");
-        Self::set_consensus_internal(psibase::ConsensusData::CftConsensus(psibase::CftConsensus {
-            producers: Self::lookup_candidates(&prods)?,
-        }))
+        Self::set_consensus_internal(psibase::ConsensusData::CftConsensus(
+            psibase::CftConsensus {
+                producers: Self::lookup_candidates(&prods)?,
+            },
+        ))
     }
 
     fn set_bft_consensus(prods: Vec<String>) -> Result<(), Error> {
         assert!(Client::get_sender() == "config");
-        Self::set_consensus_internal(psibase::ConsensusData::BftConsensus(psibase::BftConsensus {
-            producers: Self::lookup_candidates(&prods)?,
-        }))
+        Self::set_consensus_internal(psibase::ConsensusData::BftConsensus(
+            psibase::BftConsensus {
+                producers: Self::lookup_candidates(&prods)?,
+            },
+        ))
     }
 
     fn set_producers(prods: Vec<String>) -> Result<(), Error> {
@@ -303,7 +315,9 @@ impl Api for ProducersPlugin {
         assert!(Client::get_sender() == "config");
         add_action_to_transaction(
             <Actions::setMaxProds as psio::interface::Method>::NAME,
-            &psio::to_pssz(&Actions::setMaxProds { maxProds: max_prods }),
+            &psio::to_pssz(&Actions::setMaxProds {
+                maxProds: max_prods,
+            }),
         )
     }
 }

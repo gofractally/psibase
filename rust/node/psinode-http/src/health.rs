@@ -67,13 +67,20 @@ pub struct SystemSources {
 const MEMORY_REUSE_FACTOR: u32 = 100;
 
 impl SystemSources {
-    pub fn new(store: Option<HealthReader>, directory: &Path, threads: ThreadsCell) -> SystemSources {
+    pub fn new(
+        store: Option<HealthReader>,
+        directory: &Path,
+        threads: ThreadsCell,
+    ) -> SystemSources {
         SystemSources {
             store,
             // (perf.rs compares resolved paths)
-            directory: directory.canonicalize().unwrap_or_else(|_| directory.to_path_buf()),
+            directory: directory
+                .canonicalize()
+                .unwrap_or_else(|_| directory.to_path_buf()),
             threads,
-            cpus: std::thread::available_parallelism().map_or(0, |n| n.get().min(u16::MAX as usize) as u16),
+            cpus: std::thread::available_parallelism()
+                .map_or(0, |n| n.get().min(u16::MAX as usize) as u16),
             memory: None,
             segment_buffer: Vec::new(),
         }
@@ -89,7 +96,14 @@ impl SystemSources {
         {
             let start = Instant::now();
             let m = crate::perf::measure_memory(&crate::perf::engine_ranges(), &self.directory)?;
-            let value = [m.database.unwrap_or(0), m.code, m.data, m.wasm_memory, m.wasm_code, m.unclassified];
+            let value = [
+                m.database.unwrap_or(0),
+                m.code,
+                m.data,
+                m.wasm_memory,
+                m.wasm_code,
+                m.unclassified,
+            ];
             self.memory = Some((value, Instant::now(), start.elapsed()));
             Some(value)
         }
@@ -112,7 +126,11 @@ impl Sources for SystemSources {
             http: self.threads.get().map(|t| t.health()).unwrap_or_default(),
             process,
             machine,
-            store: self.store.as_ref().and_then(|r| r.sample()).map(|h| StoreTotals::of(&h)),
+            store: self
+                .store
+                .as_ref()
+                .and_then(|r| r.sample())
+                .map(|h| StoreTotals::of(&h)),
         }
     }
 
@@ -178,7 +196,11 @@ impl Health {
         persist: Option<PersistRecorder>,
     ) -> std::io::Result<Health> {
         let threads: ThreadsCell = Arc::new(OnceLock::new());
-        let sources = SystemSources::new(database.health_reader(), &database.directory(), threads.clone());
+        let sources = SystemSources::new(
+            database.health_reader(),
+            &database.directory(),
+            threads.clone(),
+        );
         let mut health = Self::start_with(
             &directory.join(ring::FILE_NAME),
             span,
@@ -208,7 +230,9 @@ impl Health {
             None => log::info!(target: "psinode", "health: the record is off ({}): no {}",
                 if span == 0 { "health-span = 0" } else { "health-recorder = off" }, ring::FILE_NAME),
             Some(ring::Opened::Existing) => {}
-            Some(ring::Opened::Created) => log::info!(target: "psinode", "health: made {}", path.display()),
+            Some(ring::Opened::Created) => {
+                log::info!(target: "psinode", "health: made {}", path.display())
+            }
             Some(ring::Opened::Replaced(why, aside)) => log::warn!(target: "psinode",
                 "health: {} was not a health ring ({why}); it is now {} and a new file was made",
                 path.display(), aside.display()),
@@ -222,7 +246,9 @@ impl Health {
             executor: OnceLock::new(),
             persist: None,
             store_sizes,
-            stream_idle_ms: std::sync::atomic::AtomicU64::new(crate::websocket::MAX_HEALTH_PENDING_MS),
+            stream_idle_ms: std::sync::atomic::AtomicU64::new(
+                crate::websocket::MAX_HEALTH_PENDING_MS,
+            ),
         })
     }
 
@@ -274,12 +300,14 @@ impl Health {
         ))
     }
     pub fn stream_idle_ms(&self) -> u64 {
-        self.stream_idle_ms.load(std::sync::atomic::Ordering::Relaxed)
+        self.stream_idle_ms
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
     /// For tests: another limit than [`crate::websocket::MAX_HEALTH_PENDING_MS`]
     /// for the streams accepted from now on.
     pub fn set_stream_idle_ms(&self, ms: u64) {
-        self.stream_idle_ms.store(ms, std::sync::atomic::Ordering::Relaxed);
+        self.stream_idle_ms
+            .store(ms, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The server has started: its threads' counters, and the way back
@@ -331,14 +359,16 @@ pub mod sys {
                 rest.split_ascii_whitespace().nth(17)?.parse::<u32>().ok()
             })
             .unwrap_or(0);
-        let io = std::fs::read_to_string("/proc/self/io").ok().and_then(|io| {
-            let field = |name: &str| {
-                io.lines()
-                    .find_map(|line| line.strip_prefix(name))
-                    .and_then(|value| value.trim().parse::<u64>().ok())
-            };
-            Some((field("read_bytes:")?, field("write_bytes:")?))
-        });
+        let io = std::fs::read_to_string("/proc/self/io")
+            .ok()
+            .and_then(|io| {
+                let field = |name: &str| {
+                    io.lines()
+                        .find_map(|line| line.strip_prefix(name))
+                        .and_then(|value| value.trim().parse::<u64>().ok())
+                };
+                Some((field("read_bytes:")?, field("write_bytes:")?))
+            });
         (threads, io)
     }
 
@@ -350,15 +380,24 @@ pub mod sys {
             let pid = libc::getpid();
             let mut task: libc::proc_taskinfo = std::mem::zeroed();
             let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
-            let threads = if libc::proc_pidinfo(pid, libc::PROC_PIDTASKINFO, 0, &mut task as *mut _ as *mut libc::c_void, size)
-                == size
+            let threads = if libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTASKINFO,
+                0,
+                &mut task as *mut _ as *mut libc::c_void,
+                size,
+            ) == size
             {
                 task.pti_threadnum.max(0) as u32
             } else {
                 0
             };
             let mut usage: libc::rusage_info_v2 = std::mem::zeroed();
-            let io = (libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, &mut usage as *mut _ as *mut libc::rusage_info_t) == 0)
+            let io = (libc::proc_pid_rusage(
+                pid,
+                libc::RUSAGE_INFO_V2,
+                &mut usage as *mut _ as *mut libc::rusage_info_t,
+            ) == 0)
                 .then_some((usage.ri_diskio_bytesread, usage.ri_diskio_byteswritten));
             (threads, io)
         }
@@ -402,7 +441,14 @@ pub mod sys {
             meminfo
                 .lines()
                 .find_map(|line| line.strip_prefix(name))
-                .and_then(|value| value.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
+                .and_then(|value| {
+                    value
+                        .trim()
+                        .trim_end_matches("kB")
+                        .trim()
+                        .parse::<u64>()
+                        .ok()
+                })
         };
         let mib = |kb: u64| (kb / 1024).min(u32::MAX as u64) as u32;
         Some((mib(kb("MemTotal:")?), mib(kb("MemAvailable:")?)))
@@ -426,12 +472,17 @@ pub mod sys {
                 return None;
             }
             let mut vm: libc::vm_statistics64 = std::mem::zeroed();
-            let mut count = (std::mem::size_of::<libc::vm_statistics64>() / std::mem::size_of::<libc::integer_t>())
+            let mut count = (std::mem::size_of::<libc::vm_statistics64>()
+                / std::mem::size_of::<libc::integer_t>())
                 as libc::mach_msg_type_number_t;
             #[allow(deprecated)]
             let host = libc::mach_host_self();
-            if libc::host_statistics64(host, libc::HOST_VM_INFO64, &mut vm as *mut _ as *mut libc::integer_t, &mut count)
-                != libc::KERN_SUCCESS
+            if libc::host_statistics64(
+                host,
+                libc::HOST_VM_INFO64,
+                &mut vm as *mut _ as *mut libc::integer_t,
+                &mut count,
+            ) != libc::KERN_SUCCESS
             {
                 return None;
             }
@@ -450,7 +501,10 @@ pub mod sys {
     /// The clock the store stamps segments with, in milliseconds
     /// (psitri's `get_current_time_msec`).
     pub fn store_clock_ms() -> u64 {
-        let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
         #[cfg(target_os = "macos")]
         let clock = libc::CLOCK_MONOTONIC_RAW;
         #[cfg(not(target_os = "macos"))]

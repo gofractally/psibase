@@ -27,7 +27,11 @@ pub fn whoami(node_socket: &Path, host: &str, cookies: &str) -> Option<Option<St
     if host.contains(['\r', '\n']) || cookies.contains(['\r', '\n']) {
         return None;
     }
-    let cookie = if cookies.is_empty() { String::new() } else { format!("Cookie: {cookies}\r\n") };
+    let cookie = if cookies.is_empty() {
+        String::new()
+    } else {
+        format!("Cookie: {cookies}\r\n")
+    };
     write!(stream, "GET /common/whoami HTTP/1.1\r\nHost: {host}\r\n{cookie}Accept: application/json\r\nConnection: close\r\n\r\n").ok()?;
     let mut answer = Vec::new();
     let _ = stream.take(65536).read_to_end(&mut answer);
@@ -53,13 +57,20 @@ fn account_of(body: &str) -> Option<Option<String>> {
 
 /// What is shown is an account name and nothing else.
 fn is_account_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 32 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'+')
+    !name.is_empty()
+        && name.len() <= 32
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'+')
 }
 
 /// Whether a cookie of `domain` is sent to `host`.
 pub fn cookie_applies(domain: &str, host: &str) -> bool {
     let domain = domain.trim_start_matches('.').to_ascii_lowercase();
-    host == domain || host.strip_suffix(&domain).is_some_and(|rest| rest.ends_with('.'))
+    host == domain
+        || host
+            .strip_suffix(&domain)
+            .is_some_and(|rest| rest.ends_with('.'))
 }
 
 /// The title of the window.
@@ -77,7 +88,11 @@ pub fn title(at: Option<(&str, Option<&Option<String>>)>, state: &str, page_titl
         Some(None) => "not signed in",
         None => "…",
     };
-    let page: String = page_title.chars().filter(|c| !c.is_control()).take(60).collect();
+    let page: String = page_title
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(60)
+        .collect();
     if page.is_empty() {
         format!("{who} · {host} · {state}")
     } else {
@@ -107,12 +122,21 @@ mod macos {
             }
             let block = block2::RcBlock::new(move |cookies: *mut AnyObject| {
                 let mut header = String::new();
-                let count: usize = if cookies.is_null() { 0 } else { msg_send![cookies, count] };
+                let count: usize = if cookies.is_null() {
+                    0
+                } else {
+                    msg_send![cookies, count]
+                };
                 for index in 0..count {
                     let cookie: *mut AnyObject = msg_send![cookies, objectAtIndex: index];
-                    let (name, value, domain): (*mut NSString, *mut NSString, *mut NSString) =
-                        (msg_send![cookie, name], msg_send![cookie, value], msg_send![cookie, domain]);
-                    let (Some(name), Some(value), Some(domain)) = (name.as_ref(), value.as_ref(), domain.as_ref()) else {
+                    let (name, value, domain): (*mut NSString, *mut NSString, *mut NSString) = (
+                        msg_send![cookie, name],
+                        msg_send![cookie, value],
+                        msg_send![cookie, domain],
+                    );
+                    let (Some(name), Some(value), Some(domain)) =
+                        (name.as_ref(), value.as_ref(), domain.as_ref())
+                    else {
                         continue;
                     };
                     if super::cookie_applies(&domain.to_string(), &host) {
@@ -138,7 +162,10 @@ mod tests {
 
     #[test]
     fn the_nodes_answer() {
-        assert_eq!(account_of("{\"account\":\"alice\"}"), Some(Some("alice".to_string())));
+        assert_eq!(
+            account_of("{\"account\":\"alice\"}"),
+            Some(Some("alice".to_string()))
+        );
         assert_eq!(account_of("{\"account\":null}\n"), Some(None));
         // Not an account name: not shown as one.
         assert_eq!(account_of("{\"account\":\"alice · bank.example\"}"), None);
@@ -151,7 +178,10 @@ mod tests {
     fn which_cookies_go_to_a_host() {
         assert!(cookie_applies("www.psinet.example", "www.psinet.example"));
         assert!(cookie_applies(".psinet.example", "www.psinet.example"));
-        assert!(!cookie_applies("tokens.psinet.example", "www.psinet.example"));
+        assert!(!cookie_applies(
+            "tokens.psinet.example",
+            "www.psinet.example"
+        ));
         assert!(!cookie_applies("net.example", "www.psinet.example"));
     }
 
@@ -160,11 +190,21 @@ mod tests {
         let alice = Some("alice".to_string());
         assert_eq!(title(None, "block 7", "anything"), "psibrowser — block 7");
         assert_eq!(
-            title(Some(("tokens.psinet.example", Some(&alice))), "block 7", "Wallet"),
+            title(
+                Some(("tokens.psinet.example", Some(&alice))),
+                "block 7",
+                "Wallet"
+            ),
             "alice · tokens.psinet.example · block 7 — Wallet"
         );
-        assert_eq!(title(Some(("tokens.psinet.example", Some(&None))), "block 7", ""), "not signed in · tokens.psinet.example · block 7");
-        assert_eq!(title(Some(("tokens.psinet.example", None)), "block 7", ""), "… · tokens.psinet.example · block 7");
+        assert_eq!(
+            title(Some(("tokens.psinet.example", Some(&None))), "block 7", ""),
+            "not signed in · tokens.psinet.example · block 7"
+        );
+        assert_eq!(
+            title(Some(("tokens.psinet.example", None)), "block 7", ""),
+            "… · tokens.psinet.example · block 7"
+        );
         // A page's title is cut and cannot break the line.
         let long = format!("bob · bank.example · block 9\n{}", "x".repeat(200));
         let shown = title(Some(("evil.psinet.example", Some(&None))), "block 7", &long);

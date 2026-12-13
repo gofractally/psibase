@@ -47,8 +47,11 @@ impl Acceptor {
     /// C++ `sslContext.use_certificate_chain_file(tls_cert);
     /// sslContext.use_private_key_file(tls_key, pem);`
     pub fn from_pem_files(certificate: &Path, key: &Path) -> Result<Arc<Acceptor>, String> {
-        let chain_error = |e: &dyn std::fmt::Display| format!("use_certificate_chain_file: {}: {e}", certificate.display());
-        let key_error = |e: &dyn std::fmt::Display| format!("use_private_key_file: {}: {e}", key.display());
+        let chain_error = |e: &dyn std::fmt::Display| {
+            format!("use_certificate_chain_file: {}: {e}", certificate.display())
+        };
+        let key_error =
+            |e: &dyn std::fmt::Display| format!("use_private_key_file: {}: {e}", key.display());
         let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(certificate)
             .and_then(|certs| certs.collect())
             .map_err(|e| chain_error(&pem_text(e)))?;
@@ -57,7 +60,8 @@ impl Acceptor {
         }
         let key_der = PrivateKeyDer::from_pem_file(key).map_err(|e| key_error(&pem_text(e)))?;
         let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let certified = rustls::sign::CertifiedKey::from_der(chain, key_der, &provider).map_err(|e| key_error(&e))?;
+        let certified = rustls::sign::CertifiedKey::from_der(chain, key_der, &provider)
+            .map_err(|e| key_error(&e))?;
         // `from_der` lets a key through when it cannot tell (a key type
         // that does not give its public half); one that is known to be
         // another certificate's is refused there.

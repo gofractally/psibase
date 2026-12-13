@@ -30,13 +30,20 @@ pub fn write(rows: &[Kept]) -> String {
         .iter()
         .map(|row| json!({ "account": row.account, "nickname": row.nickname, "note": row.note, "addedAt": row.added_at }))
         .collect();
-    let mut text = serde_json::to_string_pretty(&json!({ "format": FORMAT, "version": 1, "contacts": contacts })).unwrap_or_default();
+    let mut text = serde_json::to_string_pretty(
+        &json!({ "format": FORMAT, "version": 1, "contacts": contacts }),
+    )
+    .unwrap_or_default();
     text.push('\n');
     text
 }
 
 fn word(item: &Value, name: &str) -> String {
-    item.get(name).and_then(Value::as_str).unwrap_or_default().trim().to_string()
+    item.get(name)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string()
 }
 
 fn from_json(value: &Value) -> Result<Vec<Entry>, String> {
@@ -44,7 +51,9 @@ fn from_json(value: &Value) -> Result<Vec<Entry>, String> {
         Value::Array(items) => items,
         Value::Object(object) => match object.get("contacts") {
             Some(Value::Array(items)) => items,
-            _ => return Err("That text has no list of contacts in it (no \"contacts\").".to_string()),
+            _ => {
+                return Err("That text has no list of contacts in it (no \"contacts\").".to_string())
+            }
         },
         _ => return Err("That text is not a list of contacts.".to_string()),
     };
@@ -64,8 +73,17 @@ fn from_json(value: &Value) -> Result<Vec<Entry>, String> {
                 note.push_str(&format!("{label}: {more}"));
             }
         }
-        let added_at = item.get("addedAt").or_else(|| item.get("added_at")).and_then(Value::as_u64).unwrap_or(0);
-        entries.push(Entry { account: word(item, "account"), nickname: word(item, "nickname"), note, added_at });
+        let added_at = item
+            .get("addedAt")
+            .or_else(|| item.get("added_at"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        entries.push(Entry {
+            account: word(item, "account"),
+            nickname: word(item, "nickname"),
+            note,
+            added_at,
+        });
     }
     Ok(entries)
 }
@@ -76,7 +94,12 @@ fn from_lines(text: &str) -> Vec<Entry> {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .map(|line| {
             let mut parts = line.splitn(3, ',').map(|part| part.trim().to_string());
-            Entry { account: parts.next().unwrap_or_default(), nickname: parts.next().unwrap_or_default(), note: parts.next().unwrap_or_default(), added_at: 0 }
+            Entry {
+                account: parts.next().unwrap_or_default(),
+                nickname: parts.next().unwrap_or_default(),
+                note: parts.next().unwrap_or_default(),
+                added_at: 0,
+            }
         })
         .collect()
 }
@@ -88,7 +111,10 @@ pub fn read(text: &str) -> Result<Vec<Entry>, String> {
         return Err("There is nothing in that text.".to_string());
     }
     if text.starts_with('{') || text.starts_with('[') {
-        let value: Value = serde_json::from_str(text).map_err(|_| "That text is cut off or was changed: it cannot be read as a list of contacts.".to_string())?;
+        let value: Value = serde_json::from_str(text).map_err(|_| {
+            "That text is cut off or was changed: it cannot be read as a list of contacts."
+                .to_string()
+        })?;
         return from_json(&value);
     }
     Ok(from_lines(text))

@@ -64,7 +64,15 @@ fn precision_of(token_id: u32) -> Result<u8, Error> {
 /// terms are stated: the row then lets either of its two accounts take
 /// from it, which is what lets the user take it back and the escrow pull.
 fn set_aside(token_id: u32, seed_tag: &str, amount: &str, memo: &str) -> Result<(), Error> {
-    wallet::transfer::set_aside(token_id, &Escrow::SERVICE.to_string(), KIND_FUNDING, seed_tag, amount, memo, None)
+    wallet::transfer::set_aside(
+        token_id,
+        &Escrow::SERVICE.to_string(),
+        KIND_FUNDING,
+        seed_tag,
+        amount,
+        memo,
+        None,
+    )
 }
 
 impl Agents for EscrowPlugin {
@@ -84,7 +92,15 @@ impl Agents for EscrowPlugin {
 
 impl Deals for EscrowPlugin {
     #[psibase_plugin::authorized(High)]
-    fn open_deal(seller: String, agent: String, token_id: u32, amount: String, term_seconds: u32, memo: String, seed: u32) -> Result<String, Error> {
+    fn open_deal(
+        seller: String,
+        agent: String,
+        token_id: u32,
+        amount: String,
+        term_seconds: u32,
+        memo: String,
+        seed: u32,
+    ) -> Result<String, Error> {
         let buyer = logic::account(&me()?)?;
         let (seller, agent) = (logic::account(&seller)?, logic::account(&agent)?);
         logic::parties(buyer, seller, agent)?;
@@ -98,7 +114,16 @@ impl Deals for EscrowPlugin {
         // ONE TRANSACTION: the buyer's transfer into its funding row
         // under the seed, then the escrow's pull out of it.
         set_aside(token_id, &logic::seed_tag(seed), &amount, &memo)?;
-        Escrow::add_to_tx().open(seed, agent, seller, token_id, units(units_asked), term, memo_checked, vec![]);
+        Escrow::add_to_tx().open(
+            seed,
+            agent,
+            seller,
+            token_id,
+            units(units_asked),
+            term,
+            memo_checked,
+            vec![],
+        );
         Ok(logic::seed_text(seed))
     }
 
@@ -125,20 +150,48 @@ impl Deals for EscrowPlugin {
     }
 
     #[psibase_plugin::authorized(High)]
-    fn resolve(ticket: String, to_seller: String, to_buyer: String, memo: String) -> Result<(), Error> {
+    fn resolve(
+        ticket: String,
+        to_seller: String,
+        to_buyer: String,
+        memo: String,
+    ) -> Result<(), Error> {
         let ticket = logic::ticket(&ticket)?;
         let precision = read(&ticket)?.precision()?;
-        let (to_seller, to_buyer) = (logic::amount(&to_seller, precision)?, logic::amount(&to_buyer, precision)?);
-        Escrow::add_to_tx().resolve(ticket, units(to_seller), units(to_buyer), logic::memo(&memo)?, vec![]);
+        let (to_seller, to_buyer) = (
+            logic::amount(&to_seller, precision)?,
+            logic::amount(&to_buyer, precision)?,
+        );
+        Escrow::add_to_tx().resolve(
+            ticket,
+            units(to_seller),
+            units(to_buyer),
+            logic::memo(&memo)?,
+            vec![],
+        );
         Ok(())
     }
 
     #[psibase_plugin::authorized(Medium)]
-    fn propose(ticket: String, to_seller: String, to_buyer: String, memo: String) -> Result<(), Error> {
+    fn propose(
+        ticket: String,
+        to_seller: String,
+        to_buyer: String,
+        memo: String,
+    ) -> Result<(), Error> {
         let ticket = logic::ticket(&ticket)?;
         let precision = read(&ticket)?.precision()?;
-        let (to_seller, to_buyer) = (logic::amount(&to_seller, precision)?, logic::amount(&to_buyer, precision)?);
-        Escrow::add_to_tx().propose(ticket, units(to_seller), units(to_buyer), logic::memo(&memo)?, vec![]);
+        let (to_seller, to_buyer) = (
+            logic::amount(&to_seller, precision)?,
+            logic::amount(&to_buyer, precision)?,
+        );
+        Escrow::add_to_tx().propose(
+            ticket,
+            units(to_seller),
+            units(to_buyer),
+            logic::memo(&memo)?,
+            vec![],
+        );
         Ok(())
     }
 
@@ -149,11 +202,25 @@ impl Deals for EscrowPlugin {
     }
 
     #[psibase_plugin::authorized(High)]
-    fn accept(ticket: String, to_seller: String, to_buyer: String, memo: String) -> Result<(), Error> {
+    fn accept(
+        ticket: String,
+        to_seller: String,
+        to_buyer: String,
+        memo: String,
+    ) -> Result<(), Error> {
         let ticket = logic::ticket(&ticket)?;
         let precision = read(&ticket)?.precision()?;
-        let (to_seller, to_buyer) = (logic::amount(&to_seller, precision)?, logic::amount(&to_buyer, precision)?);
-        Escrow::add_to_tx().accept(ticket, units(to_seller), units(to_buyer), logic::memo(&memo)?, vec![]);
+        let (to_seller, to_buyer) = (
+            logic::amount(&to_seller, precision)?,
+            logic::amount(&to_buyer, precision)?,
+        );
+        Escrow::add_to_tx().accept(
+            ticket,
+            units(to_seller),
+            units(to_buyer),
+            logic::memo(&memo)?,
+            vec![],
+        );
         Ok(())
     }
 
@@ -180,7 +247,13 @@ impl Deals for EscrowPlugin {
         if !wallet::queries::acceptance(plan.token)?.accepted {
             wallet::settings::accept_token(plan.token)?;
         }
-        wallet::transfer::withdraw(plan.token, &Escrow::SERVICE.to_string(), KIND_RELEASED, &ticket, &plan.amount)?;
+        wallet::transfer::withdraw(
+            plan.token,
+            &Escrow::SERVICE.to_string(),
+            KIND_RELEASED,
+            &ticket,
+            &plan.amount,
+        )?;
         if plan.finish {
             Escrow::add_to_tx().finish(ticket);
         }
@@ -197,8 +270,13 @@ impl Deals for EscrowPlugin {
         Ok(page
             .rows
             .into_iter()
-            .filter(|r| logic::is_set_aside(&me, &escrow, &r.trustee, &r.beneficiary, r.kind, &r.tag))
-            .map(|r| exports::deals::SetAsideRow { seed: r.tag, amount: r.amount })
+            .filter(|r| {
+                logic::is_set_aside(&me, &escrow, &r.trustee, &r.beneficiary, r.kind, &r.tag)
+            })
+            .map(|r| exports::deals::SetAsideRow {
+                seed: r.tag,
+                amount: r.amount,
+            })
             .collect())
     }
 
@@ -211,7 +289,10 @@ impl Deals for EscrowPlugin {
         let row = page
             .rows
             .into_iter()
-            .find(|r| r.tag == tag && logic::is_set_aside(&me, &escrow, &r.trustee, &r.beneficiary, r.kind, &r.tag))
+            .find(|r| {
+                r.tag == tag
+                    && logic::is_set_aside(&me, &escrow, &r.trustee, &r.beneficiary, r.kind, &r.tag)
+            })
             .ok_or(ErrorType::NothingSetAside)?;
         wallet::transfer::take_back(token_id, &escrow, KIND_FUNDING, &tag, &row.amount, "")
     }

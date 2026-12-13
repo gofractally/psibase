@@ -22,7 +22,11 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(name: &str) -> Scratch {
-        let dir = std::env::temp_dir().join(format!("psinode-rs-integ-cli-{}-{}", name, std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "psinode-rs-integ-cli-{}-{}",
+            name,
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // The directory as the system names it (/private/var/... on macOS)
@@ -52,7 +56,10 @@ impl Drop for Scratch {
 
 /// Runs a command to its end, killing it after `limit`.
 fn finish(mut command: Command, limit: Duration) -> (Option<i32>, String, String) {
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let mut child = spawn::spawn(&mut command);
     let started = Instant::now();
     loop {
@@ -90,8 +97,25 @@ fn help_and_version_are_the_cpp_nodes() {
     command.arg("--help").env("PSINODE_RS_HELP", "1");
     let (code, _, stderr) = finish(command, Duration::from_secs(20));
     assert_eq!(code, Some(1));
-    let rest = stderr.strip_prefix(cpp.as_str()).expect("the C++ help first");
-    for option in ["--status-interval", "--dump-state", "--dump-dbs", "--artifacts", "--reconnect-seconds", "--stop-at-block", "--delta-sync-from", "--trusted-head", "--trusted-genesis", "--delta-sync-threshold", "--delta-sync-host", "--block-proofs", "--block-log-compression", "--block-compression"] {
+    let rest = stderr
+        .strip_prefix(cpp.as_str())
+        .expect("the C++ help first");
+    for option in [
+        "--status-interval",
+        "--dump-state",
+        "--dump-dbs",
+        "--artifacts",
+        "--reconnect-seconds",
+        "--stop-at-block",
+        "--delta-sync-from",
+        "--trusted-head",
+        "--trusted-genesis",
+        "--delta-sync-threshold",
+        "--delta-sync-host",
+        "--block-proofs",
+        "--block-log-compression",
+        "--block-compression",
+    ] {
         assert!(rest.contains(option), "{option}");
     }
     // ... and the thread options of plan T32 (deliberately not in the C++
@@ -99,14 +123,20 @@ fn help_and_version_are_the_cpp_nodes() {
     for option in psinode_options::options::THREAD_OPTIONS {
         assert!(rest.contains(&format!("--{option} ")), "{option}");
     }
-    assert_eq!(rest.lines().filter(|l| l.starts_with("  --")).count(), 14 + 8);
+    assert_eq!(
+        rest.lines().filter(|l| l.starts_with("  --")).count(),
+        14 + 8
+    );
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_psinode-rs"));
     command.arg("-V");
     let (code, stdout, stderr) = finish(command, Duration::from_secs(20));
     // The number is held to the C++ sources by psinode-options/tests/version.rs.
     let version = format!("psinode {}\n", psinode_options::options::VERSION);
-    assert_eq!((code, stdout.as_str(), stderr.as_str()), (Some(1), "", version.as_str()));
+    assert_eq!(
+        (code, stdout.as_str(), stderr.as_str()),
+        (Some(1), "", version.as_str())
+    );
 }
 
 fn unhex(s: &str) -> Vec<u8> {
@@ -121,7 +151,8 @@ fn unhex(s: &str) -> Vec<u8> {
 #[test]
 fn the_corpus_through_the_binary() {
     let fixture: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(fixtures().join("config-corpus.json")).unwrap()).unwrap();
+        serde_json::from_slice(&std::fs::read(fixtures().join("config-corpus.json")).unwrap())
+            .unwrap();
     let scratch = Scratch::new("corpus");
     let binary = scratch.install(Some(fixture["template"].as_str().unwrap()));
     let prefix = scratch.0.join("prefix");
@@ -129,7 +160,8 @@ fn the_corpus_through_the_binary() {
     let datadir = prefix.join("share/psibase");
     let datadir_text = datadir.to_str().unwrap();
 
-    let (mut accepted, mut refused, mut same_message, mut other_message, mut hosts) = (0, 0, 0, 0, 0);
+    let (mut accepted, mut refused, mut same_message, mut other_message, mut hosts) =
+        (0, 0, 0, 0, 0);
     for (n, entry) in fixture["entries"].as_array().unwrap().iter().enumerate() {
         let name = entry["name"].as_str().unwrap();
         let cwd = scratch.0.join(format!("e{n}"));
@@ -140,13 +172,24 @@ fn the_corpus_through_the_binary() {
             std::fs::create_dir_all(full.parent().unwrap()).unwrap();
             let bytes = match content.get("hex") {
                 Some(hex) => unhex(hex.as_str().unwrap()),
-                None => content["text"].as_str().unwrap().replace("@CWD@", cwd_text).into_bytes(),
+                None => content["text"]
+                    .as_str()
+                    .unwrap()
+                    .replace("@CWD@", cwd_text)
+                    .into_bytes(),
             };
             std::fs::write(full, bytes).unwrap();
         }
         let mut command = Command::new(&binary);
-        command.current_dir(&cwd).env("PSINODE_RS_PRINT_CONFIG", "1");
-        for name in ["PSIBASE_PASSPHRASE", "PSIBASE_VM_ENGINE", "PSIBASE_DEBUG_SERVICES", "PSINODE_RS_HELP"] {
+        command
+            .current_dir(&cwd)
+            .env("PSINODE_RS_PRINT_CONFIG", "1");
+        for name in [
+            "PSIBASE_PASSPHRASE",
+            "PSIBASE_VM_ENGINE",
+            "PSIBASE_DEBUG_SERVICES",
+            "PSINODE_RS_HELP",
+        ] {
             command.env_remove(name);
         }
         for arg in entry["argv"].as_array().unwrap() {
@@ -169,19 +212,31 @@ fn the_corpus_through_the_binary() {
                 accepted += 1;
                 if !cpp["host"].is_null() {
                     let ours: serde_json::Value = serde_json::from_str(&normal(&stdout)).unwrap();
-                    assert_eq!(ours["config"]["host"], cpp["host"], "{name}: the host configuration");
+                    assert_eq!(
+                        ours["config"]["host"], cpp["host"],
+                        "{name}: the host configuration"
+                    );
                     hosts += 1;
                 }
             }
             "reject" => {
-                assert_eq!(code, Some(1), "{name}: the C++ refused it ({}); here: {stdout}", cpp["message"]);
+                assert_eq!(
+                    code,
+                    Some(1),
+                    "{name}: the C++ refused it ({}); here: {stdout}",
+                    cpp["message"]
+                );
                 assert_eq!(stdout, "", "{name}");
                 refused += 1;
                 if stderr.starts_with("USAGE: psinode database [OPTIONS]") {
                     continue;
                 }
                 if cpp["message_differs"].is_null() {
-                    assert_eq!(normal(&stderr).trim(), cpp["message"].as_str().unwrap(), "{name}: the message");
+                    assert_eq!(
+                        normal(&stderr).trim(),
+                        cpp["message"].as_str().unwrap(),
+                        "{name}: the message"
+                    );
                     same_message += 1;
                 } else {
                     other_message += 1;
@@ -205,7 +260,10 @@ fn the_corpus_through_the_binary() {
 /// again, it reads the config file it has.
 #[test]
 fn a_node_started_on_the_stock_config() {
-    let template = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../programs/psinode/config.in")).unwrap();
+    let template = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../programs/psinode/config.in"),
+    )
+    .unwrap();
     // The stock file, with a second logger that writes to a file what the
     // console logger writes to standard error.
     let format = template.lines().find(|l| l.starts_with("format")).unwrap();
@@ -238,10 +296,17 @@ fn a_node_started_on_the_stock_config() {
     let log = || std::fs::read_to_string(db.join("node.log")).unwrap_or_default();
 
     let mut child = start(&["--peer", "db/no-such-socket", "--reconnect-seconds", "1"]);
-    wait_for("the node to start", &|| log().contains("Could not open p2p connection"));
+    wait_for("the node to start", &|| {
+        log().contains("Could not open p2p connection")
+    });
     // Stop: SIGTERM, within 5 s, status 0
     let stopping = Instant::now();
-    assert!(Command::new("kill").arg("-TERM").arg(child.id().to_string()).status().unwrap().success());
+    assert!(Command::new("kill")
+        .arg("-TERM")
+        .arg(child.id().to_string())
+        .status()
+        .unwrap()
+        .success());
     let started = Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
@@ -260,7 +325,10 @@ fn a_node_started_on_the_stock_config() {
 
     // The config file is the template (C++: "If the server's config file
     // doesn't exist yet, create it")
-    assert_eq!(std::fs::read_to_string(db.join("config")).unwrap(), template);
+    assert_eq!(
+        std::fs::read_to_string(db.join("config")).unwrap(),
+        template
+    );
     // The store is where the C++ node has it
     assert!(db.join("state").is_dir());
 
@@ -272,9 +340,15 @@ fn a_node_started_on_the_stock_config() {
     for line in &lines {
         let rest = line.strip_prefix('[').unwrap_or_else(|| panic!("{line}"));
         let (time, rest) = rest.split_once("] [").unwrap_or_else(|| panic!("{line}"));
-        assert!(time.len() >= 20 && time.as_bytes()[4] == b'-' && time.as_bytes()[10] == b'T', "{line}");
+        assert!(
+            time.len() >= 20 && time.as_bytes()[4] == b'-' && time.as_bytes()[10] == b'T',
+            "{line}"
+        );
         let (severity, _) = rest.split_once("]: ").unwrap_or_else(|| panic!("{line}"));
-        assert!(["info", "notice", "warning", "error", "critical"].contains(&severity), "{line}");
+        assert!(
+            ["info", "notice", "warning", "error", "critical"].contains(&severity),
+            "{line}"
+        );
     }
     let has = |needle: &str| lines.iter().any(|l| l.ends_with(needle));
     // Every option of the stock file that has no subsystem yet, by name
@@ -287,14 +361,30 @@ fn a_node_started_on_the_stock_config() {
     ] {
         assert!(has(&format!("[warning]: not implemented in psinode-rs yet: {option}")), "{option}\n{text}");
     }
-    assert_eq!(lines.iter().filter(|l| l.contains("not implemented in psinode-rs yet")).count(), 5, "{text}");
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| l.contains("not implemented in psinode-rs yet"))
+            .count(),
+        5,
+        "{text}"
+    );
     // What the C++ node says about its store
     assert!(has("[info]: Storage engine=psitri.big sync=none read-cache=false pinned-cache-MiB=0 cache-policy=disabled (performance qualification pending)"), "{text}");
     assert!(lines.iter().any(|l| l.contains("[info]: Storage size ")));
     // The block id is the C++ BlockId attribute: after the text
-    let head = lines.iter().find(|l| l.contains("Read head block")).unwrap();
+    let head = lines
+        .iter()
+        .find(|l| l.contains("Read head block"))
+        .unwrap();
     let id = head.rsplit(' ').next().unwrap();
-    assert!(id.len() == 64 && id.bytes().all(|c| c.is_ascii_digit() || (b'A'..=b'F').contains(&c)), "{head}");
+    assert!(
+        id.len() == 64
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'A'..=b'F').contains(&c)),
+        "{head}"
+    );
     assert!(has("[info]: Shutdown"), "{text}");
     assert!(!text.contains("recover"), "{text}");
 
@@ -303,13 +393,23 @@ fn a_node_started_on_the_stock_config() {
     // listener is not named this time; the status endpoint answers; the
     // socket is removed when the node stops.
     std::fs::write(db.join("node.log"), "").unwrap();
-    let mut child = start(&["-l", "db/sock", "--status-interval", "1", "--stop-at-block", "1"]);
+    let mut child = start(&[
+        "-l",
+        "db/sock",
+        "--status-interval",
+        "1",
+        "--stop-at-block",
+        "1",
+    ]);
     let status = child.wait().unwrap();
     assert_eq!(status.code(), Some(0));
     let text = log();
     assert!(!text.contains("yet: listen"), "{text}");
     assert!(text.contains("yet: mount"), "{text}");
-    assert!(!db.join("sock").exists(), "the socket is removed when the node stops");
+    assert!(
+        !db.join("sock").exists(),
+        "the socket is removed when the node stops"
+    );
 
     // A service option x-admin does not know stops the node as it stops
     // the C++ node.
@@ -317,5 +417,11 @@ fn a_node_started_on_the_stock_config() {
     let child = start(&["--no-such-option"]);
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(1));
-    assert!(log().lines().any(|l| l.ends_with(": Unknown option: --no-such-option")), "{}", log());
+    assert!(
+        log()
+            .lines()
+            .any(|l| l.ends_with(": Unknown option: --no-such-option")),
+        "{}",
+        log()
+    );
 }

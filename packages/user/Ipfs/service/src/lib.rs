@@ -130,7 +130,17 @@ pub mod tables {
 
     /// The counter: one row.
     #[table(name = "SettingsTable", index = 0)]
-    #[derive(Debug, Default, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Default,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Settings {
         /// The number the next piece of waiting work gets.
         pub next_work: u64,
@@ -143,7 +153,16 @@ pub mod tables {
     /// A chunk's size, count and tier, keyed by the sha-256 of its bytes.
     /// The bytes are not in this row: `CHUNK_DATA`.
     #[table(name = "ChunkTable", index = 1)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Chunk {
         #[primary_key]
         pub hash: Checksum256,
@@ -162,7 +181,16 @@ pub mod tables {
     /// `NODE_LINKS`. `depth` 1: they are chunks; deeper: nodes of the
     /// depth below.
     #[table(name = "NodeTable", index = 2)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Node {
         #[primary_key]
         pub hash: Checksum256,
@@ -187,7 +215,16 @@ pub mod tables {
     /// An uploader's hold on a chunk, node or folder that nothing of its
     /// own names yet: an upload in progress. Counted in `refs`.
     #[table(name = "HoldTable", index = 3)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Hold {
         pub account: AccountNumber,
         /// 0x55: a chunk; 0x70: a node or a folder.
@@ -205,7 +242,16 @@ pub mod tables {
     /// bytes (its content id's digest). Its entries are not in this row:
     /// `FOLDER_DATA`.
     #[table(name = "FolderTable", index = 4)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Folder {
         #[primary_key]
         pub hash: Checksum256,
@@ -223,7 +269,16 @@ pub mod tables {
 
     /// An account's files: the id of its top folder, and nothing else.
     #[table(name = "RootTable", index = 5)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Root {
         #[primary_key]
         pub account: AccountNumber,
@@ -233,7 +288,16 @@ pub mod tables {
     /// Something nothing holds any more, waiting to be released. The
     /// newest is taken first.
     #[table(name = "WorkTable", index = 6)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Work {
         #[primary_key]
         pub seq: u64,
@@ -247,7 +311,16 @@ pub mod tables {
     /// What an app may store in a user's files (`apps.rs`; the design
     /// book's `AppGrant`): written and removed by the user only.
     #[table(name = "AppGrantTable", index = 7)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct AppGrant {
         pub user: AccountNumber,
         pub app: AccountNumber,
@@ -265,7 +338,16 @@ pub mod tables {
     /// decided nothing about that app. Written by this service's own
     /// account only.
     #[table(name = "AppDefaultTable", index = 8)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct AppDefault {
         #[primary_key]
         pub app: AccountNumber,
@@ -274,7 +356,16 @@ pub mod tables {
 
     /// A user ended the network's default grant for an app.
     #[table(name = "AppEndedTable", index = 9)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct AppEnded {
         pub user: AccountNumber,
         pub app: AccountNumber,
@@ -299,7 +390,16 @@ pub mod tables {
 }
 
 /// A chunk as it is put: its bytes, and the hash they must have.
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct ChunkIn {
     pub hash: psibase::Checksum256,
     pub data: Vec<u8>,
@@ -311,7 +411,16 @@ pub struct ChunkIn {
 /// bytes are the Brotli stream of the file is named with `.br` after its
 /// name (`app.js.br`): it is then the entry `app.js`, served by that name
 /// with `Content-Encoding: br`.
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct EntryIn {
     pub name: String,
     pub id: String,
@@ -322,7 +431,16 @@ pub struct EntryIn {
 /// code of the sender's account (`sub` 0) or of its numbered sub-account
 /// `sub` (1: the query service `<account>+1`; 2 and up: index services;
 /// 255: a validator).
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct CodeFile {
     pub sub: u8,
     pub name: String,
@@ -452,7 +570,12 @@ pub mod service {
     /// of the language this is written in, so the action is `mv`.)
     #[action]
     fn mv(fromFolder: String, fromName: String, toFolder: String, toName: String) {
-        store::transfer(get_sender(), &format!("{fromFolder}/{fromName}"), &format!("{toFolder}/{toName}"), true);
+        store::transfer(
+            get_sender(),
+            &format!("{fromFolder}/{fromName}"),
+            &format!("{toFolder}/{toName}"),
+            true,
+        );
     }
 
     /// Copies the file or folder at `from` to `to`: the same id under one
@@ -528,7 +651,15 @@ pub mod service {
     /// Something in `account`'s files changed (`crate::op`). `root`: the
     /// id of the account's top folder after it.
     #[event(history)]
-    pub fn fileLog(account: AccountNumber, op: u8, path: String, to: String, handle: String, root: String) {}
+    pub fn fileLog(
+        account: AccountNumber,
+        op: u8,
+        path: String,
+        to: String,
+        handle: String,
+        root: String,
+    ) {
+    }
 }
 
 #[cfg(test)]

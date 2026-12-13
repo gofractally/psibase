@@ -28,8 +28,8 @@ use crate::blocknet::ConnectionState;
 use crate::node::{hex, other, Node};
 use psibase::{Block, BlockInfo, BlockNum, BlockSignatureInfo, Checksum256, SignedBlock};
 use psinode_native::fork_db::{
-    get_block_num, BlockHeaderState, ConsensusAlgorithm, ForkDb, ForkResult, LightHeaderState, ProducerSet, SnapshotLoader,
-    SnapshotSender, Xid,
+    get_block_num, BlockHeaderState, ConsensusAlgorithm, ForkDb, ForkResult, LightHeaderState,
+    ProducerSet, SnapshotLoader, SnapshotSender, Xid,
 };
 use psinode_native::Error;
 use psinode_net::{
@@ -118,13 +118,20 @@ impl SnapshotStats {
 /// pending at the block, `nextCommits` by a quorum of the set that takes
 /// over. For the `finality` part of a producer change record
 /// (`LIGHT-RECORDS.md`).
-pub fn verify_block_confirm(chain: &ForkDb, state: &BlockHeaderState, aux: &[u8]) -> Result<(), Error> {
-    let commits: BlockConfirm = psibase::exact_pssz(aux).map_err(|e| Error::msg(format!("BlockConfirm: {e}")))?;
+pub fn verify_block_confirm(
+    chain: &ForkDb,
+    state: &BlockHeaderState,
+    aux: &[u8],
+) -> Result<(), Error> {
+    let commits: BlockConfirm =
+        psibase::exact_pssz(aux).map_err(|e| Error::msg(format!("BlockConfirm: {e}")))?;
     if commits.blockNum != state.block_num() {
         return Err(Error::msg("the BlockConfirm is of another block"));
     }
     if state.producers.algorithm != ConsensusAlgorithm::Bft {
-        return Err(Error::msg("a BlockConfirm of a block that is not under BFT"));
+        return Err(Error::msg(
+            "a BlockConfirm of a block that is not under BFT",
+        ));
     }
     crate::bft::verify_msig(
         chain,
@@ -157,10 +164,19 @@ pub fn confirm_counts(aux: &[u8]) -> Result<(BlockNum, usize, Option<usize>), Er
     let text = |e: psio::pssz::PsszError| Error::msg(format!("BlockConfirm: {e}"));
     let view = psio::PsszView::<BlockConfirm>::trusted(aux);
     let num = view.try_field::<0>().map_err(text)?;
-    let num = <[u8; 4]>::try_from(num.bytes()).map_err(|_| Error::msg("BlockConfirm: no block number"))?;
-    let commits = view.try_field::<1>().map_err(text)?.try_len().map_err(text)?;
+    let num = <[u8; 4]>::try_from(num.bytes())
+        .map_err(|_| Error::msg("BlockConfirm: no block number"))?;
+    let commits = view
+        .try_field::<1>()
+        .map_err(text)?
+        .try_len()
+        .map_err(text)?;
     let next = view.try_field::<2>().map_err(text)?;
-    let next_commits = if next.try_has_value().map_err(text)? { Some(next.unwrap().try_len().map_err(text)?) } else { None };
+    let next_commits = if next.try_has_value().map_err(text)? {
+        Some(next.unwrap().try_len().map_err(text)?)
+    } else {
+        None
+    };
     Ok((BlockNum::from_le_bytes(num), commits, next_commits))
 }
 
@@ -176,7 +192,11 @@ pub fn too_many_signatures(block_num: BlockNum) -> String {
 /// An error if the ancestry cannot be had (a state above the irreversible
 /// block is missing on the way; no block the node holds is like that: a
 /// block is taken only onto a state it holds).
-pub fn ancestor_id(chain: &ForkDb, state: &BlockHeaderState, num: BlockNum) -> Result<Checksum256, Error> {
+pub fn ancestor_id(
+    chain: &ForkDb,
+    state: &BlockHeaderState,
+    num: BlockNum,
+) -> Result<Checksum256, Error> {
     if num > state.block_num() {
         return Err(Error::msg("blockNum out of range"));
     }
@@ -185,7 +205,12 @@ pub fn ancestor_id(chain: &ForkDb, state: &BlockHeaderState, num: BlockNum) -> R
         match chain.get_state(&at.info.header.previous) {
             Some(prev) => at = prev.clone(),
             None if at.block_num() - 1 <= chain.commit_index() => return chain.get_block_id(num),
-            None => return Err(Error::msg(format!("the ancestry of block {} is not held", state.block_num()))),
+            None => {
+                return Err(Error::msg(format!(
+                    "the ancestry of block {} is not held",
+                    state.block_num()
+                )))
+            }
         }
     }
     Ok(*at.block_id())
@@ -213,19 +238,36 @@ pub fn verify_block_data(
         return Err(Error::msg("blockNum out of range"));
     }
     if producers.algorithm != ConsensusAlgorithm::Bft {
-        return Err(Error::msg("a BlockConfirm of a block that is not under BFT"));
+        return Err(Error::msg(
+            "a BlockConfirm of a block that is not under BFT",
+        ));
     }
-    if commits > producers.size() || next_commits.unwrap_or(0) > next.map_or(0, |next| next.size()) {
+    if commits > producers.size() || next_commits.unwrap_or(0) > next.map_or(0, |next| next.size())
+    {
         return Err(Error::msg(too_many_signatures(block_num)));
     }
-    let commits: BlockConfirm = psibase::exact_pssz(aux).map_err(|e| Error::msg(format!("BlockConfirm: {e}")))?;
+    let commits: BlockConfirm =
+        psibase::exact_pssz(aux).map_err(|e| Error::msg(format!("BlockConfirm: {e}")))?;
     let revision = |set: &ProducerSet| {
-        set.auth_state.borrow().as_ref().map(|auth| auth.revision.clone()).ok_or_else(|| Error::msg("Auth services not loaded"))
+        set.auth_state
+            .borrow()
+            .as_ref()
+            .map(|auth| auth.revision.clone())
+            .ok_or_else(|| Error::msg("Auth services not loaded"))
     };
     let id = id_of(commits.blockNum)?;
-    crate::bft::verify_msig(chain, false, revision(producers)?, &id, &commits.commits, producers)?;
+    crate::bft::verify_msig(
+        chain,
+        false,
+        revision(producers)?,
+        &id,
+        &commits.commits,
+        producers,
+    )?;
     match (next, &commits.nextCommits) {
-        (Some(next), Some(next_commits)) => crate::bft::verify_msig(chain, false, revision(next)?, &id, next_commits, next),
+        (Some(next), Some(next_commits)) => {
+            crate::bft::verify_msig(chain, false, revision(next)?, &id, next_commits, next)
+        }
         (Some(_), None) => Err(Error::msg("nextCommits required during joint consensus")),
         (None, Some(_)) => Err(Error::msg("Unexpected nextCommits outside joint consensus")),
         (None, None) => Ok(()),
@@ -237,7 +279,11 @@ pub fn verify_block_data(
 /// came with, or the row under its id): the sets are those of that
 /// block's own state, and the id of the block named is taken from that
 /// block's own ancestry ([`ancestor_id`]).
-pub fn verify_block_data_of(chain: &ForkDb, state: &BlockHeaderState, aux: &[u8]) -> Result<BlockNum, Error> {
+pub fn verify_block_data_of(
+    chain: &ForkDb,
+    state: &BlockHeaderState,
+    aux: &[u8],
+) -> Result<BlockNum, Error> {
     verify_block_data(
         chain,
         state.info.header.commitNum,
@@ -287,7 +333,9 @@ pub fn light_verify(
                 psibase::exact_pssz(aux).map_err(|e| Error::msg(format!("BlockConfirm: {e}")))?;
             // (the range a block's data is held to as it arrives:
             // `validate_aux_consensus_data`)
-            if !(commits.blockNum >= info.header.commitNum && commits.blockNum <= info.header.blockNum) {
+            if !(commits.blockNum >= info.header.commitNum
+                && commits.blockNum <= info.header.blockNum)
+            {
                 return Err(Error::msg("blockNum out of range"));
             }
             // (C++: the last pending block with that number.)
@@ -359,11 +407,13 @@ impl Node {
     }
 
     fn peer_state(&self, peer: PeerId) -> Option<ConnectionState> {
-        self.peer_index(peer).map(|index| self.peers[index].state.clone())
+        self.peer_index(peer)
+            .map(|index| self.peers[index].state.clone())
     }
 
     fn peer_sending(&self, peer: PeerId) -> bool {
-        self.peer_index(peer).is_some_and(|index| self.peers[index].sending)
+        self.peer_index(peer)
+            .is_some_and(|index| self.peers[index].sending)
     }
 
     fn set_sending(&mut self, peer: PeerId) {
@@ -376,7 +426,11 @@ impl Node {
 
     /// C++ `recv(HelloRequest)`, the branch "Sending snapshot because the
     /// block log is truncated and the peer is too far behind".
-    pub(crate) fn start_send_fast_forward(&mut self, peer: PeerId, block_num: BlockNum) -> ForkResult<()> {
+    pub(crate) fn start_send_fast_forward(
+        &mut self,
+        peer: PeerId,
+        block_num: BlockNum,
+    ) -> ForkResult<()> {
         log::info!(target: "consensus", "Sending snapshot because the block log is truncated and the peer is too far behind");
         self.set_state(peer, ConnectionState::SendFastForward { block_num });
         if !self.peer_sending(peer) {
@@ -386,10 +440,16 @@ impl Node {
     }
 
     /// C++ `async_send_next(connection, ConnectionStateSendFastForward&)`.
-    pub(crate) fn async_send_next_fast_forward(&mut self, peer: PeerId, block_num: BlockNum) -> ForkResult<()> {
+    pub(crate) fn async_send_next_fast_forward(
+        &mut self,
+        peer: PeerId,
+        block_num: BlockNum,
+    ) -> ForkResult<()> {
         let snapshot_id = self.chain.get_last_snapshot_id()?;
         log::debug!(target: "consensus", "Last snapshot: {}", hex(&snapshot_id));
-        let header_num = self.chain.get_next_light_header_num(block_num, &snapshot_id)?;
+        let header_num = self
+            .chain
+            .get_next_light_header_num(block_num, &snapshot_id)?;
         match header_num {
             Some(header_num) if header_num <= get_block_num(&snapshot_id) => {
                 // Lookup block and discard transactions
@@ -401,7 +461,12 @@ impl Node {
                     signature: stored.block.signature.clone(),
                     auxConsensusData: stored.block.auxConsensusData.clone(),
                 };
-                self.set_state(peer, ConnectionState::SendFastForward { block_num: header_num });
+                self.set_state(
+                    peer,
+                    ConnectionState::SendFastForward {
+                        block_num: header_num,
+                    },
+                );
                 let message = Message::BlockHeader(BlockHeaderMessage {
                     block: psio::pssz::Nested::unchecked(psio::to_pssz(&header)),
                 });
@@ -413,14 +478,23 @@ impl Node {
             _ => {
                 let sender = self.chain.send_snapshot(&snapshot_id)?;
                 self.snapshot.senders.insert(peer, sender);
-                self.set_state(peer, ConnectionState::SendSnapshot { block_id: snapshot_id });
+                self.set_state(
+                    peer,
+                    ConnectionState::SendSnapshot {
+                        block_id: snapshot_id,
+                    },
+                );
                 self.async_send_next(peer)
             }
         }
     }
 
     /// C++ `async_send_next(connection, ConnectionStateSendSnapshot&)`.
-    pub(crate) fn async_send_next_snapshot(&mut self, peer: PeerId, block_id: Checksum256) -> ForkResult<()> {
+    pub(crate) fn async_send_next_snapshot(
+        &mut self,
+        peer: PeerId,
+        block_id: Checksum256,
+    ) -> ForkResult<()> {
         let Some(sender) = self.snapshot.senders.get_mut(&peer) else {
             return Err(other("the snapshot sender of the peer is missing"));
         };
@@ -516,7 +590,12 @@ impl Node {
                 .ok_or_else(|| other("the light header state of the peer is missing"))?;
             let loader = self.chain.start_snapshot(validator, block_id);
             self.snapshot.loaders.insert(peer, loader);
-            self.set_state(peer, ConnectionState::ReceiveSnapshot { block_id: *block_id });
+            self.set_state(
+                peer,
+                ConnectionState::ReceiveSnapshot {
+                    block_id: *block_id,
+                },
+            );
         }
         Ok(())
     }
@@ -527,7 +606,9 @@ impl Node {
     fn note_receiving(&mut self, peer: PeerId) {
         match self.peer_state(peer) {
             Some(ConnectionState::ReceiveFastForward | ConnectionState::ReceiveSnapshot { .. }) => {
-                self.snapshot.receiving_since.insert(peer, crate::clock::now());
+                self.snapshot
+                    .receiving_since
+                    .insert(peer, crate::clock::now());
             }
             _ => {
                 self.snapshot.receiving_since.remove(&peer);
@@ -544,7 +625,11 @@ impl Node {
     }
 
     pub fn receive_idle_deadline(&self) -> Option<std::time::Instant> {
-        self.snapshot.receiving_since.values().min().map(|since| *since + RECEIVE_IDLE)
+        self.snapshot
+            .receiving_since
+            .values()
+            .min()
+            .map(|since| *since + RECEIVE_IDLE)
     }
 
     /// [`Node::on_deadline`] for this timer alone (tests).
@@ -555,8 +640,13 @@ impl Node {
     /// Drops every peer whose transfer has stopped ([`RECEIVE_IDLE`]).
     pub(crate) fn receive_idle_on_deadline(&mut self) {
         let now = crate::clock::now();
-        let stopped: Vec<PeerId> =
-            self.snapshot.receiving_since.iter().filter(|(_, since)| **since + RECEIVE_IDLE <= now).map(|(peer, _)| *peer).collect();
+        let stopped: Vec<PeerId> = self
+            .snapshot
+            .receiving_since
+            .iter()
+            .filter(|(_, since)| **since + RECEIVE_IDLE <= now)
+            .map(|(peer, _)| *peer)
+            .collect();
         for peer in stopped {
             log::warn!(target: "p2p", "[peer {peer}] {TRANSFER_STOPPED}");
             self.stats.peers_disconnected_for_error += 1;
@@ -566,17 +656,28 @@ impl Node {
         }
     }
 
-    pub(crate) fn recv_block_header(&mut self, origin: PeerId, msg: &BlockHeaderMessage) -> ForkResult<()> {
+    pub(crate) fn recv_block_header(
+        &mut self,
+        origin: PeerId,
+        msg: &BlockHeaderMessage,
+    ) -> ForkResult<()> {
         let result = self.recv_block_header_now(origin, msg);
         self.note_receiving(origin);
         result
     }
 
-    fn recv_block_header_now(&mut self, origin: PeerId, msg: &BlockHeaderMessage) -> ForkResult<()> {
-        let block: SignedBlock = psibase::exact_pssz(msg.block.bytes()).map_err(|e| other(format!("block header: {e}")))?;
+    fn recv_block_header_now(
+        &mut self,
+        origin: PeerId,
+        msg: &BlockHeaderMessage,
+    ) -> ForkResult<()> {
+        let block: SignedBlock = psibase::exact_pssz(msg.block.bytes())
+            .map_err(|e| other(format!("block header: {e}")))?;
         self.start_receive_fast_forward(origin, block.block.header.blockNum)?;
         if let Some(ConnectionState::ReceiveFastForward) = self.peer_state(origin) {
-            let Node { chain, snapshot, .. } = self;
+            let Node {
+                chain, snapshot, ..
+            } = self;
             let state = snapshot
                 .validators
                 .get_mut(&origin)
@@ -587,19 +688,29 @@ impl Node {
         Ok(())
     }
 
-    pub(crate) fn recv_snapshot_part(&mut self, origin: PeerId, msg: &SnapshotPartMessage) -> ForkResult<()> {
+    pub(crate) fn recv_snapshot_part(
+        &mut self,
+        origin: PeerId,
+        msg: &SnapshotPartMessage,
+    ) -> ForkResult<()> {
         let result = self.recv_snapshot_part_now(origin, msg);
         self.note_receiving(origin);
         result
     }
 
-    fn recv_snapshot_part_now(&mut self, origin: PeerId, msg: &SnapshotPartMessage) -> ForkResult<()> {
+    fn recv_snapshot_part_now(
+        &mut self,
+        origin: PeerId,
+        msg: &SnapshotPartMessage,
+    ) -> ForkResult<()> {
         self.start_receive_snapshot(origin, &msg.blockId)?;
         if let Some(ConnectionState::ReceiveSnapshot { block_id }) = self.peer_state(origin) {
             if msg.blockId != block_id {
                 return Err(other("Unexpected snapshot blockId"));
             }
-            let Node { chain, snapshot, .. } = self;
+            let Node {
+                chain, snapshot, ..
+            } = self;
             let loader = snapshot
                 .loaders
                 .get_mut(&origin)
@@ -609,7 +720,9 @@ impl Node {
                 msg.db,
                 msg.lowKey.clone(),
                 msg.highKey.clone(),
-                msg.rows.iter().map(|row| (row.key.as_slice(), row.value.as_slice())),
+                msg.rows
+                    .iter()
+                    .map(|row| (row.key.as_slice(), row.value.as_slice())),
             )?;
             snapshot.stats.parts_received += 1;
             snapshot.stats.rows_received += msg.rows.len() as u64;
@@ -694,7 +807,11 @@ impl Node {
         }
     }
 
-    pub(crate) fn recv_snapshot_verify(&mut self, origin: PeerId, msg: &SnapshotVerifyMessage) -> ForkResult<()> {
+    pub(crate) fn recv_snapshot_verify(
+        &mut self,
+        origin: PeerId,
+        msg: &SnapshotVerifyMessage,
+    ) -> ForkResult<()> {
         // (the time is stopped here, before the snapshot is applied)
         self.snapshot.receiving_since.remove(&origin);
         let result = self.recv_snapshot_verify_now(origin, msg);
@@ -704,7 +821,11 @@ impl Node {
         result
     }
 
-    fn recv_snapshot_verify_now(&mut self, origin: PeerId, msg: &SnapshotVerifyMessage) -> ForkResult<()> {
+    fn recv_snapshot_verify_now(
+        &mut self,
+        origin: PeerId,
+        msg: &SnapshotVerifyMessage,
+    ) -> ForkResult<()> {
         let Some(ConnectionState::ReceiveSnapshot { block_id }) = self.peer_state(origin) else {
             if get_block_num(&msg.blockId) > self.chain.commit_index() {
                 log::warn!(target: "consensus", "Unexpected snapshot ignored");
@@ -767,7 +888,10 @@ impl Node {
             .loaders
             .remove(&origin)
             .ok_or_else(|| other("the snapshot loader of the peer is missing"))?;
-        if let Some(head) = self.chain.apply_snapshot(loader, &msg.hash, &msg.signatures)? {
+        if let Some(head) = self
+            .chain
+            .apply_snapshot(loader, &msg.hash, &msg.signatures)?
+        {
             let head_info = self
                 .chain
                 .get_state(&head)

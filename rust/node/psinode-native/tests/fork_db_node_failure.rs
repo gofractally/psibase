@@ -43,7 +43,12 @@ struct Chain {
 
 fn open(name: &str) -> Chain {
     let scratch = Scratch::new(name);
-    let shared = SharedDatabase::open(scratch.path(), &DatabaseConfig::with_sizes(1 << 26), OpenMode::CreateNew).unwrap();
+    let shared = SharedDatabase::open(
+        scratch.path(),
+        &DatabaseConfig::with_sizes(1 << 26),
+        OpenMode::CreateNew,
+    )
+    .unwrap();
     let system_context = Rc::new(SystemContext::new(shared, WasmCache::new(4, None).unwrap()));
     let script: Rc<RefCell<Script>> = Rc::default();
     let script2 = script.clone();
@@ -54,16 +59,28 @@ fn open(name: &str) -> Chain {
             let mut script = script2.borrow_mut();
             let times = script.executed.entry(header.blockNum).or_default();
             *times += 1;
-            assert!(*times <= 50, "block {} was executed {times} times in one test", header.blockNum);
+            assert!(
+                *times <= 50,
+                "block {} was executed {times} times in one test",
+                header.blockNum
+            );
             if let Some(error) = script.fails.get(&psibase::block_id(header)) {
                 return Err(error.clone());
             }
-            Ok(prev.revision.clone().expect("the block before was executed"))
+            Ok(prev
+                .revision
+                .clone()
+                .expect("the block before was executed"))
         }),
     )
     .unwrap();
     db.set_term(1);
-    Chain { db, script, accepted: Rc::default(), _scratch: scratch }
+    Chain {
+        db,
+        script,
+        accepted: Rc::default(),
+        _scratch: scratch,
+    }
 }
 
 /// Blocks 2 to `last` on genesis.
@@ -71,9 +88,22 @@ fn blocks(last: u32) -> Vec<SignedBlock> {
     let mut out = Vec::new();
     let mut previous = GENESIS;
     for num in 2..=last {
-        let header = BlockHeader { previous, blockNum: num, producer: AccountNumber::new(1), term: 1, ..Default::default() };
+        let header = BlockHeader {
+            previous,
+            blockNum: num,
+            producer: AccountNumber::new(1),
+            term: 1,
+            ..Default::default()
+        };
         previous = psibase::block_id(&header);
-        out.push(SignedBlock { block: Block { header, ..Default::default() }, signature: Vec::new(), auxConsensusData: None });
+        out.push(SignedBlock {
+            block: Block {
+                header,
+                ..Default::default()
+            },
+            signature: Vec::new(),
+            auxConsensusData: None,
+        });
     }
     out
 }
@@ -101,14 +131,27 @@ impl Chain {
         self.db.get_head_state().block_num()
     }
     fn executed(&self, num: u32) -> u32 {
-        self.script.borrow().executed.get(&num).copied().unwrap_or(0)
+        self.script
+            .borrow()
+            .executed
+            .get(&num)
+            .copied()
+            .unwrap_or(0)
     }
     /// Block 5 and what builds on it: not invalid, not executed.
     fn assert_untouched(&self, chain: &[SignedBlock]) {
-        assert!(self.db.last_rejected.is_none(), "not a rejected block: {:?}", self.db.last_rejected);
+        assert!(
+            self.db.last_rejected.is_none(),
+            "not a rejected block: {:?}",
+            self.db.last_rejected
+        );
         for block in &chain[3..] {
             let state = self.db.get_state(&id_of(block)).unwrap();
-            assert!(!state.invalid, "block {} is not a bad block", block.block.header.blockNum);
+            assert!(
+                !state.invalid,
+                "block {} is not a bad block",
+                block.block.header.blockNum
+            );
             assert!(state.revision.is_none());
         }
         assert_eq!(self.head_num(), 4);
@@ -117,9 +160,15 @@ impl Chain {
 
 fn kinds() -> Vec<(&'static str, Error)> {
     vec![
-        ("storage", Error::Storage("data file: input/output error".into())),
+        (
+            "storage",
+            Error::Storage("data file: input/output error".into()),
+        ),
         ("engine", Error::Engine("no free instance slot".into())),
-        ("thread", Error::Engine("index thread 2 could not run: no context".into())),
+        (
+            "thread",
+            Error::Engine("index thread 2 could not run: no context".into()),
+        ),
         ("timeout", Error::Timeout),
         ("deferred", Error::Deferred("put off".into())),
     ]
@@ -135,7 +184,10 @@ fn a_block_the_node_could_not_execute_is_not_invalid_and_is_taken_later() {
         let chain = blocks(10);
         let mut c = open(&format!("node-failure-{name}"));
         c.insert_all(&chain);
-        c.script.borrow_mut().fails.insert(id_of(&chain[3]), error.clone());
+        c.script
+            .borrow_mut()
+            .fails
+            .insert(id_of(&chain[3]), error.clone());
         let _ = c.switch();
         c.assert_untouched(&chain);
         assert_eq!(c.executed(5), 1, "{name}");
@@ -157,12 +209,28 @@ fn a_store_that_fails_under_a_block_ends_the_call_with_the_typed_error() {
     let chain = blocks(10);
     let mut c = open("node-failure-store");
     c.insert_all(&chain);
-    c.script.borrow_mut().fails.insert(id_of(&chain[3]), Error::Storage("data file: input/output error".into()));
-    let Err(ForkError::Other(error)) = c.switch() else { panic!("a store that failed is neither a head nor a consensus failure") };
+    c.script.borrow_mut().fails.insert(
+        id_of(&chain[3]),
+        Error::Storage("data file: input/output error".into()),
+    );
+    let Err(ForkError::Other(error)) = c.switch() else {
+        panic!("a store that failed is neither a head nor a consensus failure")
+    };
     assert!(matches!(error, Error::Storage(_)), "{error:?}");
-    assert!(error.to_string().contains("not executed, the store failed: data file: input/output error"), "{error}");
-    let (what, why) = c.db.store_failed().cloned().expect("what the store failed under");
-    assert!(what.starts_with("block 5 ") && what.ends_with(": not executed"), "{what}");
+    assert!(
+        error
+            .to_string()
+            .contains("not executed, the store failed: data file: input/output error"),
+        "{error}"
+    );
+    let (what, why) =
+        c.db.store_failed()
+            .cloned()
+            .expect("what the store failed under");
+    assert!(
+        what.starts_with("block 5 ") && what.ends_with(": not executed"),
+        "{what}"
+    );
     assert_eq!(why, "data file: input/output error");
     assert!(c.db.untaken().is_none() && c.db.refused_for_space().is_none());
     c.assert_untouched(&chain);
@@ -186,23 +254,56 @@ fn a_block_left_untaken_is_tried_again_on_a_schedule() {
         c.insert_all(&chain[..9]);
         c.script.borrow_mut().fails.insert(five, error.clone());
         let began = psinode_native::clock::system_now();
-        assert_eq!(c.switch(), Ok(Some(id_of(&chain[2]))), "{name}: the head is the block before");
+        assert_eq!(
+            c.switch(),
+            Ok(Some(id_of(&chain[2]))),
+            "{name}: the head is the block before"
+        );
         c.assert_untouched(&chain[..9]);
         assert!(c.db.store_failed().is_none());
         let untaken = c.db.untaken().cloned().expect("the block is named");
-        assert_eq!((untaken.id, untaken.block_num, untaken.attempts, untaken.logged), (five, 5, 1, 1), "{name}");
-        assert_eq!((untaken.error.as_str(), untaken.since), (error.to_string().as_str(), began), "{name}");
-        let at = |c: &Chain| c.db.untaken_retry_at().expect("a time").duration_since(psinode_native::clock::now());
+        assert_eq!(
+            (
+                untaken.id,
+                untaken.block_num,
+                untaken.attempts,
+                untaken.logged
+            ),
+            (five, 5, 1, 1),
+            "{name}"
+        );
+        assert_eq!(
+            (untaken.error.as_str(), untaken.since),
+            (error.to_string().as_str(), began),
+            "{name}"
+        );
+        let at = |c: &Chain| {
+            c.db.untaken_retry_at()
+                .expect("a time")
+                .duration_since(psinode_native::clock::now())
+        };
         assert_eq!(at(&c), Untaken::FIRST_WAIT);
         // Called again at once, and again: nothing is executed
         for _ in 0..3 {
             assert_eq!(c.switch(), Ok(None), "{name}");
         }
-        assert_eq!(c.executed(5), 1, "{name}: no second attempt in the same moment");
+        assert_eq!(
+            c.executed(5),
+            1,
+            "{name}: no second attempt in the same moment"
+        );
         // A second later: the second attempt; the next is 2 s away
         advance(Duration::from_secs(1));
         assert_eq!(c.switch(), Ok(None));
-        assert_eq!((c.executed(5), c.db.untaken().unwrap().attempts, c.db.untaken().unwrap().logged), (2, 2, 2), "{name}");
+        assert_eq!(
+            (
+                c.executed(5),
+                c.db.untaken().unwrap().attempts,
+                c.db.untaken().unwrap().logged
+            ),
+            (2, 2, 2),
+            "{name}"
+        );
         assert_eq!(at(&c), Duration::from_secs(2));
         // A block that builds on it arrives: tried again if a second has
         // passed since the last attempt, not before
@@ -212,7 +313,15 @@ fn a_block_left_untaken_is_tried_again_on_a_schedule() {
         assert_eq!(c.executed(5), 2, "{name}: half a second after an attempt");
         advance(Duration::from_millis(600));
         assert_eq!(c.switch(), Ok(None));
-        assert_eq!((c.executed(5), c.db.untaken().unwrap().attempts, c.db.untaken().unwrap().logged), (3, 3, 2), "{name}");
+        assert_eq!(
+            (
+                c.executed(5),
+                c.db.untaken().unwrap().attempts,
+                c.db.untaken().unwrap().logged
+            ),
+            (3, 3, 2),
+            "{name}"
+        );
         // and the same path again is not a reason
         assert_eq!(c.switch(), Ok(None));
         c.insert_all(&more[1..2]);
@@ -255,10 +364,19 @@ fn a_block_that_fails_as_a_block_is_invalid() {
     let chain = blocks(10);
     let mut c = open("block-failure");
     c.insert_all(&chain);
-    c.script.borrow_mut().fails.insert(id_of(&chain[3]), Error::msg("the test says this block is bad"));
+    c.script.borrow_mut().fails.insert(
+        id_of(&chain[3]),
+        Error::msg("the test says this block is bad"),
+    );
     assert_eq!(c.switch(), Ok(Some(id_of(&chain[2]))));
-    assert_eq!(c.db.last_rejected.as_ref().map(|rejected| rejected.0), Some(id_of(&chain[3])));
-    assert!(c.db.get_state(&id_of(&chain[3])).is_none_or(|state| state.invalid));
+    assert_eq!(
+        c.db.last_rejected.as_ref().map(|rejected| rejected.0),
+        Some(id_of(&chain[3]))
+    );
+    assert!(c
+        .db
+        .get_state(&id_of(&chain[3]))
+        .is_none_or(|state| state.invalid));
     assert!(c.db.untaken().is_none() && c.db.store_failed().is_none());
     assert_eq!(c.executed(5), 1);
 }
@@ -273,7 +391,10 @@ fn a_block_left_untaken_is_not_reported_when_the_head_passed_it_on_another_branc
     let chain = blocks(6);
     let mut c = open("node-failure-other-branch");
     c.insert_all(&chain);
-    c.script.borrow_mut().fails.insert(id_of(&chain[3]), Error::Engine("no free instance slot".into()));
+    c.script.borrow_mut().fails.insert(
+        id_of(&chain[3]),
+        Error::Engine("no free instance slot".into()),
+    );
     let _ = c.switch();
     assert_eq!(c.head_num(), 4);
     assert_eq!(c.db.untaken().map(|untaken| untaken.block_num), Some(5));
@@ -281,9 +402,22 @@ fn a_block_left_untaken_is_not_reported_when_the_head_passed_it_on_another_branc
     let mut other = Vec::new();
     let mut previous = id_of(&chain[2]);
     for num in 5..=8 {
-        let header = BlockHeader { previous, blockNum: num, producer: AccountNumber::new(1), term: 2, ..Default::default() };
+        let header = BlockHeader {
+            previous,
+            blockNum: num,
+            producer: AccountNumber::new(1),
+            term: 2,
+            ..Default::default()
+        };
         previous = psibase::block_id(&header);
-        other.push(SignedBlock { block: Block { header, ..Default::default() }, signature: Vec::new(), auxConsensusData: None });
+        other.push(SignedBlock {
+            block: Block {
+                header,
+                ..Default::default()
+            },
+            signature: Vec::new(),
+            auxConsensusData: None,
+        });
     }
     c.db.set_term(2);
     c.insert_all(&other);
@@ -291,8 +425,14 @@ fn a_block_left_untaken_is_not_reported_when_the_head_passed_it_on_another_branc
     // untaken block's height, on the other branch)
     c.switch().unwrap();
     assert_eq!(c.db.get_head_state().block_id(), &id_of(&other[3]));
-    assert_eq!(c.executed(5), 2, "block 5 of the first branch once, that of the other once");
-    let state = c.db.get_state(&id_of(&chain[3])).expect("the block is still held");
+    assert_eq!(
+        c.executed(5),
+        2,
+        "block 5 of the first branch once, that of the other once"
+    );
+    let state =
+        c.db.get_state(&id_of(&chain[3]))
+            .expect("the block is still held");
     assert!(!state.invalid && state.revision.is_none());
     assert!(c.db.untaken().is_none(), "{:?}", c.db.untaken());
     assert!(c.db.untaken_retry_at().is_none());

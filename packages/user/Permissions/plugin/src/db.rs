@@ -1,7 +1,6 @@
 use crate::bindings::exports::permissions::plugin::api::TrustLevel;
 use crate::types::{higher_trust, StoredTrustLevel};
 
-
 use psibase_plugin::host::client::*;
 use psibase_plugin::host::store::{DbMode::*, StorageDuration::*, *};
 

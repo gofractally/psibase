@@ -131,7 +131,8 @@ fn pack_staged_propose(actions: Vec<ImportAction>, auto_exec: bool) -> (String, 
     let inner: Vec<psibase::Action> = actions.into_iter().map(Into::into).collect();
     (
         psibase::services::staged_tx::SERVICE.to_string(),
-        <psibase::services::staged_tx::action_structs::propose as psio::interface::Method>::NAME.to_string(),
+        <psibase::services::staged_tx::action_structs::propose as psio::interface::Method>::NAME
+            .to_string(),
         psio::to_pssz(&psibase::services::staged_tx::action_structs::propose {
             actions: inner,
             auto_exec,
@@ -236,10 +237,20 @@ impl Api for TransactPlugin {
     }
 
     fn add_evidence(claim: ExportClaim, proof: Vec<u8>) -> Result<(), HostTypes::Error> {
-        OpenTx::check_connection(bindings::host::accounts::api::get_current_user()).map_err(ConnectionChanged)?;
-        let service = claim.verify_service.parse().map_err(|_| BadResponse("invalid evidence verifier"))?;
-        OpenTx::add_evidence(psibase::Claim { service, rawData: claim.raw_data.into() }, proof.into())
-            .map_err(|e| BadResponse(e).into())
+        OpenTx::check_connection(bindings::host::accounts::api::get_current_user())
+            .map_err(ConnectionChanged)?;
+        let service = claim
+            .verify_service
+            .parse()
+            .map_err(|_| BadResponse("invalid evidence verifier"))?;
+        OpenTx::add_evidence(
+            psibase::Claim {
+                service,
+                rawData: claim.raw_data.into(),
+            },
+            proof.into(),
+        )
+        .map_err(|e| BadResponse(e).into())
     }
 
     fn set_propose_latch(account: Option<String>) -> Result<(), HostTypes::Error> {
@@ -319,7 +330,8 @@ impl Auth for TransactPlugin {
         let actions: Vec<psibase::Action> = actions.into_iter().map(Into::into).collect();
 
         let now = chrono::Utc::now();
-        let expiration = TimePointSec::from_chrono_floor(now + chrono::Duration::seconds(3)).unwrap();
+        let expiration =
+            TimePointSec::from_chrono_floor(now + chrono::Duration::seconds(3)).unwrap();
         // A login is good once: the node refuses one it has already exchanged
         // for a token (gofractally/psibase#2390). Its expiry is a whole second,
         // so two logins of one account to one app made within the same second

@@ -30,11 +30,19 @@ pub struct Act {
 }
 
 fn of_tokens(action: psibase::Action) -> Act {
-    Act { service: TOKENS.to_string(), method: action.method.to_string(), data: action.rawData }
+    Act {
+        service: TOKENS.to_string(),
+        method: action.method.to_string(),
+        data: action.rawData,
+    }
 }
 
 fn of_bridge(method: &str, data: Vec<u8>) -> Act {
-    Act { service: BRIDGE.to_string(), method: method.to_string(), data }
+    Act {
+        service: BRIDGE.to_string(),
+        method: method.to_string(),
+        data,
+    }
 }
 
 fn memo_of(text: &str) -> Memo {
@@ -43,7 +51,12 @@ fn memo_of(text: &str) -> Memo {
 
 /// `{bridge, user, 16}`: what the bridge holds for an account.
 pub fn deposit(user: AccountNumber) -> Address {
-    Address { trustee: AccountNumber::from_exact(BRIDGE).expect("bridge is an account's name"), beneficiary: user, kind: KIND_DEPOSIT, tag: String::new() }
+    Address {
+        trustee: AccountNumber::from_exact(BRIDGE).expect("bridge is an account's name"),
+        beneficiary: user,
+        kind: KIND_DEPOSIT,
+        tag: String::new(),
+    }
 }
 
 /// `bridge.open(token)`: once for a token of this chain, before its first deposit.
@@ -53,13 +66,31 @@ pub fn open(token: u32) -> Act {
 
 /// `tokens.transfer`: out of the user's balance into their deposit.
 pub fn into_deposit(user: AccountNumber, token: u32, units: u64) -> Act {
-    of_tokens(Tokens::pack().transfer(token, Address::own(user), deposit(user), Quantity::new(units), memo_of(memo::TO_SEND), vec![], 0, 0))
+    of_tokens(Tokens::pack().transfer(
+        token,
+        Address::own(user),
+        deposit(user),
+        Quantity::new(units),
+        memo_of(memo::TO_SEND),
+        vec![],
+        0,
+        0,
+    ))
 }
 
 /// `bridge.send(token, amount, toChain, receiver, days)`.
-pub fn bridge_send(token: u32, units: u64, to_chain: &[u8; 32], receiver: AccountNumber, days: u16) -> Act {
+pub fn bridge_send(
+    token: u32,
+    units: u64,
+    to_chain: &[u8; 32],
+    receiver: AccountNumber,
+    days: u16,
+) -> Act {
     let to_chain: Checksum256 = *to_chain;
-    of_bridge("send", psio::to_pssz(&(token, Quantity::new(units), to_chain, receiver, days)))
+    of_bridge(
+        "send",
+        psio::to_pssz(&(token, Quantity::new(units), to_chain, receiver, days)),
+    )
 }
 
 /// `tokens.accept(token)`: the user holds a balance of the token from now on.
@@ -69,7 +100,16 @@ pub fn accept(token: u32) -> Act {
 
 /// `tokens.transfer`: out of the user's deposit into their balance.
 pub fn out_of_deposit(user: AccountNumber, token: u32, units: u64) -> Act {
-    of_tokens(Tokens::pack().transfer(token, deposit(user), Address::own(user), Quantity::new(units), memo_of(memo::RECEIVED), vec![], 0, 0))
+    of_tokens(Tokens::pack().transfer(
+        token,
+        deposit(user),
+        Address::own(user),
+        Quantity::new(units),
+        memo_of(memo::RECEIVED),
+        vec![],
+        0,
+        0,
+    ))
 }
 
 /// WHAT THE RELAY APP'S PLUGIN PROVED INTO A TRANSACTION, read: the
@@ -85,7 +125,12 @@ pub struct Proven {
 /// Reads the relay app's answer (`relay_client_api::Proven`): the
 /// channel's 32 bytes and the pssz of each claim and of the record.
 /// None: it is not that.
-pub fn proven(channel: &[u8], checkpoint: Option<&[u8]>, events: &[u8], record: &[u8]) -> Option<Proven> {
+pub fn proven(
+    channel: &[u8],
+    checkpoint: Option<&[u8]>,
+    events: &[u8],
+    record: &[u8],
+) -> Option<Proven> {
     Some(Proven {
         channel: channel.try_into().ok()?,
         checkpoint: match checkpoint {
@@ -100,7 +145,16 @@ pub fn proven(channel: &[u8], checkpoint: Option<&[u8]>, events: &[u8], record: 
 /// `bridge.receive(channel, checkpoint, events, record, body)`: alone in
 /// its transaction, which carries the proof. Anyone's to send.
 pub fn receive(proven: &Proven, body: &[u8]) -> Act {
-    of_bridge("receive", psio::to_pssz(&(proven.channel, proven.checkpoint.clone(), proven.events.clone(), proven.record.clone(), body.to_vec())))
+    of_bridge(
+        "receive",
+        psio::to_pssz(&(
+            proven.channel,
+            proven.checkpoint.clone(),
+            proven.events.clone(),
+            proven.record.clone(),
+            body.to_vec(),
+        )),
+    )
 }
 
 /// `bridge.listen(chain)`: the bridge declares to relay the channel it
@@ -120,7 +174,10 @@ pub fn refund(channel: &[u8; 32], seq: u64, body: &[u8]) -> Act {
 /// The body of the notice that says transfer `seq`, whose body is
 /// `body`, was voided: what anybody rebuilds.
 pub fn notice_body(seq: u64, body: &[u8]) -> Vec<u8> {
-    bridge_core::payload::pack_voided(&bridge_core::payload::Voided { seq, bodyHash: psibase::sha256(body) })
+    bridge_core::payload::pack_voided(&bridge_core::payload::Voided {
+        seq,
+        bodyHash: psibase::sha256(body),
+    })
 }
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -129,7 +186,9 @@ const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012
 pub fn body_text(body: &[u8]) -> String {
     let mut out = String::with_capacity(body.len().div_ceil(3) * 4);
     for chunk in body.chunks(3) {
-        let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (chunk[0] as u32) << 16
+            | (*chunk.get(1).unwrap_or(&0) as u32) << 8
+            | *chunk.get(2).unwrap_or(&0) as u32;
         for i in 0..=chunk.len() {
             out.push(B64[(n >> (18 - 6 * i) & 63) as usize] as char);
         }
@@ -169,13 +228,24 @@ fn bytes_of(text: &str, most: usize) -> Option<Vec<u8>> {
 
 /// What a link is: `/receive?from=<chain>&n=<seq>&body=<body>`.
 pub fn link(from_chain: &str, seq: u64, body: &[u8]) -> String {
-    format!("/receive?from={from_chain}&n={seq}&body={}", body_text(body))
+    format!(
+        "/receive?from={from_chain}&n={seq}&body={}",
+        body_text(body)
+    )
 }
 
 /// SEND: one transaction. `opened`: deposits of the token are open at the
 /// bridge already (it was sent before, or it is a wrapped token); where
 /// they are not, `open` goes first.
-pub fn send_actions(user: AccountNumber, token: u32, units: u64, to_chain: &[u8; 32], receiver: AccountNumber, days: u16, opened: bool) -> Vec<Act> {
+pub fn send_actions(
+    user: AccountNumber,
+    token: u32,
+    units: u64,
+    to_chain: &[u8; 32],
+    receiver: AccountNumber,
+    days: u16,
+    opened: bool,
+) -> Vec<Act> {
     let mut actions = Vec::new();
     if !opened {
         actions.push(open(token));
@@ -261,7 +331,11 @@ pub fn chain_id(text: &str) -> Option<[u8; 32]> {
 /// digits and hyphens, 18 at most.
 pub fn is_account_name(text: &str) -> bool {
     let bytes = text.as_bytes();
-    (1..=18).contains(&bytes.len()) && bytes[0].is_ascii_lowercase() && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+    (1..=18).contains(&bytes.len())
+        && bytes[0].is_ascii_lowercase()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }
 
 /// "received from <network>", within the ledger's 80 bytes: the name is

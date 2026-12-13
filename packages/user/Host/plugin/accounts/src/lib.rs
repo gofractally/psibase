@@ -83,10 +83,7 @@ impl ActiveApp for HostAccounts {
 
 impl Admin for HostAccounts {
     fn import_existing(credentials: Vec<Credential>) -> Result<(), Vec<(String, Error)>> {
-        check_caller(
-            &[HOST_APP],
-            "import-existing@host:accounts/admin",
-        );
+        check_caller(&[HOST_APP], "import-existing@host:accounts/admin");
         import::import_existing(credentials)
     }
 
@@ -101,7 +98,10 @@ impl Admin for HostAccounts {
     }
 
     fn adopt_vault_account_for(app: String, account: String) -> Result<(), Error> {
-        check_caller(&["supervisor"], "adopt-vault-account-for@host:accounts/admin");
+        check_caller(
+            &["supervisor"],
+            "adopt-vault-account-for@host:accounts/admin",
+        );
         import::adopt_vault_account(account, &app)
     }
 
@@ -141,10 +141,7 @@ impl Admin for HostAccounts {
     }
 
     fn disconnect(account: String, app: String) {
-        check_caller(
-            &["accounts", HOST_APP],
-            "disconnect@host:accounts/admin",
-        );
+        check_caller(&["accounts", HOST_APP], "disconnect@host:accounts/admin");
         AppsTable::new(&app).disconnect(&account);
     }
 

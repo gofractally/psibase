@@ -43,7 +43,10 @@ impl Target {
             Some((host, port)) => (host, port.parse().ok()?),
             None => (authority, 80),
         };
-        Some(Target { host: format!("transact.{host}"), port })
+        Some(Target {
+            host: format!("transact.{host}"),
+            port,
+        })
     }
 }
 
@@ -73,16 +76,26 @@ fn post(target: &Target, body: &[u8]) -> Result<String, String> {
         target.port,
         body.len()
     );
-    stream.write_all(head.as_bytes()).map_err(|e| e.to_string())?;
+    stream
+        .write_all(head.as_bytes())
+        .map_err(|e| e.to_string())?;
     stream.write_all(body).map_err(|e| e.to_string())?;
     let mut answer = Vec::new();
     let _ = stream.take(4096).read_to_end(&mut answer);
     let text = String::from_utf8_lossy(&answer);
     let status = text.lines().next().unwrap_or("").to_string();
-    if status.split(' ').nth(1).is_some_and(|code| code.starts_with('2')) {
+    if status
+        .split(' ')
+        .nth(1)
+        .is_some_and(|code| code.starts_with('2'))
+    {
         Ok(status)
     } else {
-        Err(if status.is_empty() { "no answer".to_string() } else { status })
+        Err(if status.is_empty() {
+            "no answer".to_string()
+        } else {
+            status
+        })
     }
 }
 
@@ -90,7 +103,10 @@ fn post(target: &Target, body: &[u8]) -> Result<String, String> {
 /// each goes to every peer, on a thread of this module's. `None`: no peer
 /// this can post to.
 pub fn to_peers(peers: &[String]) -> Option<Forwarder> {
-    let targets: Vec<Target> = peers.iter().filter_map(|peer| Target::of_peer(peer)).collect();
+    let targets: Vec<Target> = peers
+        .iter()
+        .filter_map(|peer| Target::of_peer(peer))
+        .collect();
     for peer in peers {
         if Target::of_peer(peer).is_none() {
             eprintln!("psibrowser: transactions are not forwarded to {peer}: only peers over plain http are");
@@ -108,10 +124,16 @@ pub fn to_peers(peers: &[String]) -> Option<Forwarder> {
                     match post(target, &transaction) {
                         Ok(status) => {
                             if std::env::var_os("PSIBROWSER_TRACE").is_some() {
-                                eprintln!("psibrowser: transaction forwarded to {}:{}: {status}", target.host, target.port);
+                                eprintln!(
+                                    "psibrowser: transaction forwarded to {}:{}: {status}",
+                                    target.host, target.port
+                                );
                             }
                         }
-                        Err(e) => eprintln!("psibrowser: transaction not forwarded to {}:{}: {e}", target.host, target.port),
+                        Err(e) => eprintln!(
+                            "psibrowser: transaction not forwarded to {}:{}: {e}",
+                            target.host, target.port
+                        ),
                     }
                 }
             }
@@ -120,7 +142,11 @@ pub fn to_peers(peers: &[String]) -> Option<Forwarder> {
     let tx = Mutex::new(tx);
     Some(Forwarder(Arc::new(move |message: Vec<u8>| {
         if std::env::var_os("PSIBROWSER_TRACE").is_some() {
-            eprintln!("psibrowser: a message for the producers, {} bytes, a transaction: {}", message.len(), transaction_of(&message).is_some());
+            eprintln!(
+                "psibrowser: a message for the producers, {} bytes, a transaction: {}",
+                message.len(),
+                transaction_of(&message).is_some()
+            );
         }
         if let Some(transaction) = transaction_of(&message) {
             if let Ok(tx) = tx.lock() {
@@ -137,19 +163,45 @@ mod tests {
 
     #[test]
     fn where_a_peer_takes_transactions() {
-        let at = |host: &str, port| Some(Target { host: host.to_string(), port });
-        assert_eq!(Target::of_peer("http://psibase.localhost:8080"), at("transact.psibase.localhost", 8080));
-        assert_eq!(Target::of_peer("http://psibase.localhost:8080/"), at("transact.psibase.localhost", 8080));
-        assert_eq!(Target::of_peer("psibase.localhost:8080"), at("transact.psibase.localhost", 8080));
-        assert_eq!(Target::of_peer("http://example.com"), at("transact.example.com", 80));
-        for other in ["https://example.com", "/tmp/socket", "http://", "http://a@b:1", "http://x:notaport"] {
+        let at = |host: &str, port| {
+            Some(Target {
+                host: host.to_string(),
+                port,
+            })
+        };
+        assert_eq!(
+            Target::of_peer("http://psibase.localhost:8080"),
+            at("transact.psibase.localhost", 8080)
+        );
+        assert_eq!(
+            Target::of_peer("http://psibase.localhost:8080/"),
+            at("transact.psibase.localhost", 8080)
+        );
+        assert_eq!(
+            Target::of_peer("psibase.localhost:8080"),
+            at("transact.psibase.localhost", 8080)
+        );
+        assert_eq!(
+            Target::of_peer("http://example.com"),
+            at("transact.example.com", 80)
+        );
+        for other in [
+            "https://example.com",
+            "/tmp/socket",
+            "http://",
+            "http://a@b:1",
+            "http://x:notaport",
+        ] {
             assert_eq!(Target::of_peer(other), None, "{other}");
         }
     }
 
     #[test]
     fn the_transaction_of_a_forwarded_message() {
-        let transaction = SignedTransaction { proofs: vec![vec![1, 2, 3]], ..Default::default() };
+        let transaction = SignedTransaction {
+            proofs: vec![vec![1, 2, 3]],
+            ..Default::default()
+        };
         let message = |service: &str, method: &str| {
             psio::to_pssz(&Action {
                 sender: AccountNumber::default(),
@@ -158,7 +210,10 @@ mod tests {
                 rawData: psio::to_pssz(&(transaction.clone(),)).into(),
             })
         };
-        assert_eq!(transaction_of(&message("r-transact", "recv")), Some(psio::to_pssz(&transaction)));
+        assert_eq!(
+            transaction_of(&message("r-transact", "recv")),
+            Some(psio::to_pssz(&transaction))
+        );
         assert_eq!(transaction_of(&message("r-transact", "other")), None);
         assert_eq!(transaction_of(b"not an action"), None);
     }
@@ -172,13 +227,17 @@ mod captured {
     pub const MESSAGE: &str = "1c00000000549c8fba633108018c95ac26bcac0d51f7fb20000000001c000000040000000400000008000000080000008600000017000000da89126b00000000202f2dc500000c170000007a00000008000000310000001c000000006c9b91d490c204006c9b91d490c204a2ad49b6d30480401c0000000800f8164c6b4d7b0e1c0000000078a7603c2fb90c006c9b91d490c2044aad3a8e26c000001c0000001100f8164c6b4d7b0e005c7da67944fd0400";
 
     pub fn bytes() -> Vec<u8> {
-        (0..MESSAGE.len()).step_by(2).map(|i| u8::from_str_radix(&MESSAGE[i..i + 2], 16).unwrap()).collect()
+        (0..MESSAGE.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&MESSAGE[i..i + 2], 16).unwrap())
+            .collect()
     }
 
     #[test]
     fn a_captured_message_gives_its_transaction() {
         let transaction = transaction_of(&bytes()).expect("a transaction");
-        let signed: SignedTransaction = psio::from_pssz(&transaction).expect("packed as push_transaction takes it");
+        let signed: SignedTransaction =
+            psio::from_pssz(&transaction).expect("packed as push_transaction takes it");
         assert!(signed.proofs.is_empty());
     }
 }

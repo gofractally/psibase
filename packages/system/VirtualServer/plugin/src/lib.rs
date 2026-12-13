@@ -6,7 +6,9 @@ mod query;
 use errors::ErrorType;
 
 use bindings::exports::virtual_server::plugin as Exports;
-use Exports::types::{CpuPricingParams, FuelBalance, FuelQuote, NetPricingParams, NetworkVariables, ServerSpecs};
+use Exports::types::{
+    CpuPricingParams, FuelBalance, FuelQuote, NetPricingParams, NetworkVariables, ServerSpecs,
+};
 use Exports::{
     admin::Guest as Admin, authorized::Guest as Authorized, billing::Guest as Billing,
     transact::Guest as TransactInterface,
@@ -174,7 +176,12 @@ impl Billing for VirtualServerPlugin {
         // An account's fuel is its own: told to the pages that show an
         // account what it has, not to any app.
         assert_caller(
-            &["config", "explorer", "tokens", &host::client::get_receiver()],
+            &[
+                "config",
+                "explorer",
+                "tokens",
+                &host::client::get_receiver(),
+            ],
             "fuel",
         );
         let Some(user) = HostAccounts::api::get_current_user() else {
@@ -203,19 +210,13 @@ impl Billing for VirtualServerPlugin {
     }
 
     fn fill_gas_tank() -> Result<(), Error> {
-        assert_caller(
-            &["config", &host::client::get_receiver()],
-            "fill_gas_tank",
-        );
+        assert_caller(&["config", &host::client::get_receiver()], "fill_gas_tank");
 
         refill_to_capacity(None) // Uses user's current capacity
     }
 
     fn resize_and_fill_gas_tank(new_capacity: String) -> Result<(), Error> {
-        assert_caller(
-            &[&host::client::get_receiver()],
-            "resize_and_fill_gas_tank",
-        );
+        assert_caller(&[&host::client::get_receiver()], "resize_and_fill_gas_tank");
 
         let token_id = get_token()?;
         let capacity = TokensPlugin::helpers::decimal_to_u64(token_id, &new_capacity)?;
@@ -272,10 +273,7 @@ impl Billing for VirtualServerPlugin {
     }
 
     fn donate_gas(user: String, amount: String) -> Result<(), Error> {
-        assert_caller(
-            &[&host::client::get_receiver()],
-            "fill_gas_tank_for",
-        );
+        assert_caller(&[&host::client::get_receiver()], "fill_gas_tank_for");
 
         // Fuel for someone else is one transfer, from the donor's balance into
         // `vserver.<user>.fuel`. The resource service takes no part in it.

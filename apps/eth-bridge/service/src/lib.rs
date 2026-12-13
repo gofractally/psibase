@@ -37,7 +37,16 @@ pub fn held_for(account: AccountNumber) -> Address {
 pub mod tables {
     use super::*;
     #[table(name = "ConfigTable", index = 0)]
-    #[derive(Clone, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Clone,
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Config {
         pub chain_id: u64,
         pub deployment: String,
@@ -62,7 +71,16 @@ pub mod tables {
         fn pk(&self) {}
     }
     #[table(name = "CustodyTable", index = 1)]
-    #[derive(Clone, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Clone,
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Custody {
         #[primary_key]
         pub index: u8,
@@ -72,7 +90,16 @@ pub mod tables {
         pub address: String,
     }
     #[table(name = "DepositTable", index = 2)]
-    #[derive(Clone, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Clone,
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Deposit {
         #[primary_key]
         pub id: u64,
@@ -93,7 +120,16 @@ pub mod tables {
         }
     }
     #[table(name = "RequestTable", index = 3)]
-    #[derive(Clone, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Clone,
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Request {
         #[primary_key]
         pub id: u64,
@@ -116,7 +152,16 @@ pub mod tables {
         }
     }
     #[table(name = "BatchTable", index = 4)]
-    #[derive(Clone, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Clone,
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Batch {
         #[primary_key]
         pub nonce: u64,
@@ -154,15 +199,22 @@ fn audit(c: &Config) {
         "ETH withdrawal escrow mismatch"
     );
     let t = Tokens::call().getToken(c.token).expect("ETH bridge token");
-    assert!(t.issued - t.retired <= c.liability, "Unbacked ETH token supply");
+    assert!(
+        t.issued - t.retired <= c.liability,
+        "Unbacked ETH token supply"
+    );
 }
 fn save(c: &Config) {
     audit(c);
     ConfigTable::read_write().put(c).unwrap();
     // Every action that changes the bridge's totals ends here.
-    Wrapper::emit()
-        .history()
-        .stateChanged(Audience::public(), c.reserve, c.escrow, c.active, c.paused);
+    Wrapper::emit().history().stateChanged(
+        Audience::public(),
+        c.reserve,
+        c.escrow,
+        c.active,
+        c.paused,
+    );
 }
 /// To the account a row is of, and nobody else.
 fn to(owner: AccountNumber) -> Audience {

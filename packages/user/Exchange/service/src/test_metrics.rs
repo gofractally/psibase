@@ -29,7 +29,9 @@ fn cpu_time_ns(_id: u32) -> u64 {
 pub trait TraceRef {
     fn trace(&self) -> &TransactionTrace;
 }
-impl<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>> TraceRef for ChainResult<T> {
+impl<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>> TraceRef
+    for ChainResult<T>
+{
     fn trace(&self) -> &TransactionTrace {
         &self.trace
     }

@@ -60,7 +60,12 @@ fn signs_for_a_sibling_of_its_committed_block(
         for producer in ["b", "c"] {
             node.send(make_commit(&block, producer));
         }
-        assert_eq!(node.node().chain.commit_index(), block.num(), "{}", node.sim.describe());
+        assert_eq!(
+            node.node().chain.commit_index(),
+            block.num(),
+            "{}",
+            node.sim.describe()
+        );
         parent = block.arg();
         chain.push(block);
     }
@@ -79,7 +84,12 @@ fn signs_for_a_sibling_of_its_committed_block(
 
     // View 7, leader d. The honest producers name E with its prepares.
     for producer in ["b", "c"] {
-        node.send(make_view_change_prepared(producer, 7, &e.info(), &["a", "b", "c"]));
+        node.send(make_view_change_prepared(
+            producer,
+            7,
+            &e.info(),
+            &["a", "b", "c"],
+        ));
     }
     assert_eq!(node.node().current_term, 7);
     // d names something it proves nothing about.
@@ -99,7 +109,10 @@ fn signs_for_a_sibling_of_its_committed_block(
     for producer in ["b", "c", "d"] {
         node.send(make_prepare(&b, producer));
     }
-    let result = (prepared || prepared_by(&node, &b.id(), "a"), committed_by(&node, &b.id(), "a"));
+    let result = (
+        prepared || prepared_by(&node, &b.id(), "a"),
+        committed_by(&node, &b.id(), "a"),
+    );
     // What the node signed for E stands whatever it did for B.
     assert!(committed_by(&node, &e.id(), "a"));
     if result == (false, false) {
@@ -129,14 +142,18 @@ fn issue_2450_a_leader_that_names_no_block_does_not_take_a_producer_off_its_comm
 /// #2450, the other branch: the leader names an irreversible block the
 /// node holds no state for, and a term.
 #[test]
-fn issue_2450_a_leader_that_names_a_pruned_block_does_not_take_a_producer_off_its_committed_block() {
+fn issue_2450_a_leader_that_names_a_pruned_block_does_not_take_a_producer_off_its_committed_block()
+{
     for term in [6, u32::MAX] {
         let result = signs_for_a_sibling_of_its_committed_block(2, |node, _, chain| {
             // The first block of view 5 is behind the irreversible block:
             // the node knows its id and has dropped its state.
             let pruned = &chain[0];
             let known = &node.node().chain;
-            assert!(known.get_state(&pruned.id()).is_none(), "the state of the block is still held");
+            assert!(
+                known.get_state(&pruned.id()).is_none(),
+                "the state of the block is still held"
+            );
             assert_eq!(known.get_block_id(pruned.num()).unwrap(), pruned.id());
             (pruned.id(), term)
         });
@@ -160,7 +177,11 @@ fn issue_2450_an_honest_leader_that_names_no_newer_block_has_its_view() {
     node.send(make_view_change("d", 7));
     let block = make_block(&root, "d", 7);
     node.send_block(&block);
-    assert!(prepared_by(&node, &block.id(), "a"), "{}", node.sim.describe());
+    assert!(
+        prepared_by(&node, &block.id(), "a"),
+        "{}",
+        node.sim.describe()
+    );
     assert_eq!(node.head_id(), block.id());
 }
 
@@ -181,7 +202,11 @@ fn bft_a_producer_is_killed_and_restarted_with_its_record() {
     for round in 0..4 {
         // the leader in the even rounds, another producer in the odd ones
         let leader = (0..4).find(|&i| sim.is_leader(i)).expect("a leader");
-        let victim = if round % 2 == 0 { leader } else { (leader + 1) % 4 };
+        let victim = if round % 2 == 0 {
+            leader
+        } else {
+            (leader + 1) % 4
+        };
         sim.crash(victim);
         // three of four are a quorum (after the view change, if it led)
         sim.assert_progress(secs(60), 3);
@@ -210,7 +235,11 @@ fn bft_a_producer_that_lost_its_record_waits_and_rejoins() {
     assert!(sim.node(victim).record_waiting());
     assert!(!sim.node(victim).may_sign_now());
     sim.assert_progress(secs(60), 3);
-    assert!(sim.run_until(secs(900), secs(1), |sim| sim.node(victim).may_sign_now()), "{}", sim.describe());
+    assert!(
+        sim.run_until(secs(900), secs(1), |sim| sim.node(victim).may_sign_now()),
+        "{}",
+        sim.describe()
+    );
     // With it back, another producer can go: the three that are left are a
     // quorum only if it signs.
     let other = 0;
@@ -297,9 +326,18 @@ fn left_fork() -> LeftFork {
     for producer in ["b", "c", "d"] {
         node.send(make_prepare(&block1, producer));
     }
-    let block2 = make_block_trx(&block1, "b", 4, set_producers_trx(&bft(&["a", "b", "c", "d", "e", "f", "g"])));
+    let block2 = make_block_trx(
+        &block1,
+        "b",
+        4,
+        set_producers_trx(&bft(&["a", "b", "c", "d", "e", "f", "g"])),
+    );
     node.send_block(&block2);
-    assert_eq!(node.head_id(), block2.id(), "the test's premise: a is on the block that changes the producers");
+    assert_eq!(
+        node.head_id(),
+        block2.id(),
+        "the test's premise: a is on the block that changes the producers"
+    );
 
     // View 5: nobody of the quorum has seen a block prepared.
     for producer in ["b", "c", "e"] {
@@ -310,8 +348,15 @@ fn left_fork() -> LeftFork {
     for producer in ["b", "c", "e"] {
         node.send(make_prepare(&other1, producer));
     }
-    assert_eq!(node.head_id(), block2.id(), "the test's premise: the view is not ready for a");
-    assert!(node.node().chain.get_state(&other1.id()).is_some(), "c's block is kept");
+    assert_eq!(
+        node.head_id(),
+        block2.id(),
+        "the test's premise: the view is not ready for a"
+    );
+    assert!(
+        node.node().chain.get_state(&other1.id()).is_some(),
+        "c's block is kept"
+    );
     LeftFork {
         node,
         block1,
@@ -334,15 +379,29 @@ fn a_node_on_a_fork_the_producers_left_follows_the_proof_of_irreversibility_in_a
     } = left_fork();
     let irreversible = node.sim.nodes[0].commit_index();
     // (a is not sent the commits themselves)
-    let other2 = make_block_confirming(&other1, "c", 5, make_block_confirm(&other1, &["b", "c", "e"], None));
+    let other2 = make_block_confirming(
+        &other1,
+        "c",
+        5,
+        make_block_confirm(&other1, &["b", "c", "e"], None),
+    );
     node.send_block(&other2);
     assert!(!node.failed());
-    assert_eq!(node.sim.nodes[0].commit_index(), other1.num(), "{}", node.sim.describe());
+    assert_eq!(
+        node.sim.nodes[0].commit_index(),
+        other1.num(),
+        "{}",
+        node.sim.describe()
+    );
     assert!(node.sim.nodes[0].commit_index() > irreversible);
     assert_eq!(node.head_id(), other2.id());
     // The fork it left is dropped.
     for gone in [&block1, &block2] {
-        assert!(node.node().chain.get_state(&gone.id()).is_none(), "block {} of the fork is kept", gone.num());
+        assert!(
+            node.node().chain.get_state(&gone.id()).is_none(),
+            "block {} of the fork is kept",
+            gone.num()
+        );
     }
     // It goes on with the chain.
     let other3 = make_block_committing(&other2, "c", 5, &other1);
@@ -380,10 +439,19 @@ fn a_node_on_a_fork_the_producers_left_is_not_moved_without_a_proof_of_a_quorum(
     let stays = |node: &mut SingleNode, children: &[Checksum256], what: &str| {
         node.sim.run_for(secs(1));
         assert!(!node.failed(), "{what}");
-        assert_eq!(node.head_id(), block2.id(), "{what}: {}", node.sim.describe());
+        assert_eq!(
+            node.head_id(),
+            block2.id(),
+            "{what}: {}",
+            node.sim.describe()
+        );
         assert_eq!(node.sim.nodes[0].commit_index(), irreversible, "{what}");
         for id in children {
-            assert_eq!(node.node().chain.get_block_data(id).unwrap(), None, "{what}: consensus data is stored");
+            assert_eq!(
+                node.node().chain.get_block_data(id).unwrap(),
+                None,
+                "{what}: consensus data is stored"
+            );
         }
     };
 
@@ -400,7 +468,8 @@ fn a_node_on_a_fork_the_producers_left_is_not_moved_without_a_proof_of_a_quorum(
     // one, by its time.)
     let later = |block: &TestBlock, by: i64| {
         let mut block = block.clone();
-        block.block.block.header.time = psibase::BlockTime::from_ticks(block.block.block.header.time.ticks() + by);
+        block.block.block.header.time =
+            psibase::BlockTime::from_ticks(block.block.block.header.time.ticks() + by);
         block
     };
     let mut n = 0;
@@ -414,38 +483,81 @@ fn a_node_on_a_fork_the_producers_left_is_not_moved_without_a_proof_of_a_quorum(
         // (Each is kept, without its proof, so each is one more block of
         // this view and height.)
         n += 1;
-        let fake = later(&make_block_confirming(&other1, "c", 5, make_block_confirm(&other1, signers, None)), n);
+        let fake = later(
+            &make_block_confirming(&other1, "c", 5, make_block_confirm(&other1, signers, None)),
+            n,
+        );
         node.send_block(&fake);
         children.push(fake.id());
         stays(&mut node, &children, what);
         // (The block is taken without the proof, gofractally/psibase#2504;
         // until that rule it was refused.)
-        let held = node.node().chain.get(&fake.id()).unwrap().map(|stored| stored.block.auxConsensusData.clone());
-        assert_eq!(held, Some(None), "{what}: the block is not held, or held with the proof");
+        let held = node
+            .node()
+            .chain
+            .get(&fake.id())
+            .unwrap()
+            .map(|stored| stored.block.auxConsensusData.clone());
+        assert_eq!(
+            held,
+            Some(None),
+            "{what}: the block is not held, or held with the proof"
+        );
     }
 
     // A proof of a quorum for a block that a does not have.
     let unknown = later(&make_block(&other1, "c", 5), 100);
-    let child = make_block_confirming(&unknown, "c", 5, make_block_confirm(&unknown, &["b", "c", "e"], None));
+    let child = make_block_confirming(
+        &unknown,
+        "c",
+        5,
+        make_block_confirm(&unknown, &["b", "c", "e"], None),
+    );
     node.send_block(&child);
     stays(&mut node, &children, "a block on a block it does not have");
     assert!(node.node().chain.get_state(&child.id()).is_none());
 
     // And then the real one moves it.
-    let real = later(&make_block_confirming(&other1, "c", 5, make_block_confirm(&other1, &["b", "c", "e"], None)), 200);
+    let real = later(
+        &make_block_confirming(
+            &other1,
+            "c",
+            5,
+            make_block_confirm(&other1, &["b", "c", "e"], None),
+        ),
+        200,
+    );
     node.send_block(&real);
     children.push(real.id());
     assert!(!node.failed());
-    assert_eq!(node.sim.nodes[0].commit_index(), other1.num(), "{}", node.sim.describe());
+    assert_eq!(
+        node.sim.nodes[0].commit_index(),
+        other1.num(),
+        "{}",
+        node.sim.describe()
+    );
     // The blocks on the irreversible one are kept, none with consensus
     // data but the one that proved it, and the head is one of them.
     for kept in &children {
-        assert!(node.node().chain.get_state(kept).is_some(), "{}", node.sim.describe());
+        assert!(
+            node.node().chain.get_state(kept).is_some(),
+            "{}",
+            node.sim.describe()
+        );
         if *kept != real.id() {
-            assert_eq!(node.node().chain.get_block_data(kept).unwrap(), None, "{}", node.sim.describe());
+            assert_eq!(
+                node.node().chain.get_block_data(kept).unwrap(),
+                None,
+                "{}",
+                node.sim.describe()
+            );
         }
     }
-    assert!(children.contains(&node.head_id()), "the head is none of the blocks held on the irreversible one: {}", node.sim.describe());
+    assert!(
+        children.contains(&node.head_id()),
+        "the head is none of the blocks held on the irreversible one: {}",
+        node.sim.describe()
+    );
 }
 
 /// What a node keeps of forks it is not on. A block is kept only if it is
@@ -475,7 +587,10 @@ fn blocks_outside_the_tree_are_dropped_when_the_chain_passes_them() {
     // Not kept: a block by a producer that does not lead its view.
     let not_the_leader = make_block(&other1, "e", 5);
     node.send_block(&not_the_leader);
-    assert!(node.node().chain.get_state(&not_the_leader.id()).is_none(), "a block that is not by the leader of its view is kept");
+    assert!(
+        node.node().chain.get_state(&not_the_leader.id()).is_none(),
+        "a block that is not by the leader of its view is kept"
+    );
     // Kept, and no head: a block of a view that nobody has entered.
     let far_view = make_block(&other1, "c", 4_000_001);
     node.send_block(&far_view);
@@ -489,13 +604,22 @@ fn blocks_outside_the_tree_are_dropped_when_the_chain_passes_them() {
         node.send(make_commit(&block1, producer));
     }
     assert!(!node.failed());
-    assert_eq!(node.sim.nodes[0].commit_index(), block1.num(), "{}", node.sim.describe());
+    assert_eq!(
+        node.sim.nodes[0].commit_index(),
+        block1.num(),
+        "{}",
+        node.sim.describe()
+    );
     // (they are let go at the next change of the head)
     let block3 = make_block(&block2, "b", 4);
     node.send_block(&block3);
     assert_eq!(node.head_id(), block3.id());
     for block in &kept {
-        assert!(node.node().chain.get_state(&block.id()).is_none(), "block {} of the other fork is kept", block.num());
+        assert!(
+            node.node().chain.get_state(&block.id()).is_none(),
+            "block {} of the other fork is kept",
+            block.num()
+        );
     }
 }
 
@@ -546,7 +670,12 @@ fn a_block_that_ends_a_producer_change_keeps_its_proof_when_every_node_that_has_
     for i in 0..old {
         sim.restart(i, Record::Kept);
         // It has the block, with its proof.
-        assert_eq!(sim.node(i).chain.held_block_has_proof(&ends.blockId), Some(true), "{}", sim.nodes[i].name);
+        assert_eq!(
+            sim.node(i).chain.held_block_has_proof(&ends.blockId),
+            Some(true),
+            "{}",
+            sim.nodes[i].name
+        );
     }
     let e = sim.add("e");
     sim.connect_all();
@@ -554,7 +683,9 @@ fn a_block_that_ends_a_producer_change_keeps_its_proof_when_every_node_that_has_
     let follows = |sim: &Sim, index: usize| {
         let head = sim.nodes[0].head().header.blockNum;
         assert!(
-            sim.nodes[index].head().header.blockNum + 5 >= head && sim.has_peers(index) && head > ends.header.blockNum + 20,
+            sim.nodes[index].head().header.blockNum + 5 >= head
+                && sim.has_peers(index)
+                && head > ends.header.blockNum + 20,
             "{} does not follow the chain: {}",
             sim.nodes[index].name,
             sim.describe()
@@ -593,8 +724,18 @@ fn a_proof_that_comes_with_a_later_copy_of_a_block_is_taken() {
     // c's next block, which says that other1 is irreversible: without the
     // proof, with a proof of two producers, with the proof.
     let without = make_block_committing(&other1, "c", 5, &other1);
-    let forged = make_block_confirming(&other1, "c", 5, make_block_confirm(&other1, &["b", "c"], None));
-    let with = make_block_confirming(&other1, "c", 5, make_block_confirm(&other1, &["b", "c", "e"], None));
+    let forged = make_block_confirming(
+        &other1,
+        "c",
+        5,
+        make_block_confirm(&other1, &["b", "c"], None),
+    );
+    let with = make_block_confirming(
+        &other1,
+        "c",
+        5,
+        make_block_confirm(&other1, &["b", "c", "e"], None),
+    );
     assert_eq!(without.id(), with.id(), "the test's premise: one block");
     assert_eq!(without.id(), forged.id());
     let id = with.id();
@@ -605,13 +746,22 @@ fn a_proof_that_comes_with_a_later_copy_of_a_block_is_taken() {
 
     node.send_block(&forged);
     assert!(!node.failed());
-    assert_eq!(node.node().chain.held_block_has_proof(&id), Some(false), "a proof that does not verify was kept");
+    assert_eq!(
+        node.node().chain.held_block_has_proof(&id),
+        Some(false),
+        "a proof that does not verify was kept"
+    );
     assert_eq!(node.head_id(), block2.id());
     assert_eq!(node.sim.nodes[0].commit_index(), irreversible);
 
     node.send_block(&with);
     assert!(!node.failed());
-    assert_eq!(node.sim.nodes[0].commit_index(), other1.num(), "{}", node.sim.describe());
+    assert_eq!(
+        node.sim.nodes[0].commit_index(),
+        other1.num(),
+        "{}",
+        node.sim.describe()
+    );
     assert_eq!(node.head_id(), id);
     assert_eq!(node.node().chain.held_block_has_proof(&id), Some(true));
 
@@ -619,6 +769,10 @@ fn a_proof_that_comes_with_a_later_copy_of_a_block_is_taken() {
     node.send_block(&without);
     node.send_block(&forged);
     assert!(!node.failed());
-    assert_eq!(node.node().chain.held_block_has_proof(&id), Some(true), "the proof was replaced");
+    assert_eq!(
+        node.node().chain.held_block_has_proof(&id),
+        Some(true),
+        "the proof was replaced"
+    );
     assert_eq!(node.head_id(), id);
 }

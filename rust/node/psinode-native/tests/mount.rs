@@ -69,12 +69,18 @@ impl Drop for TempDirectory {
 fn fifo(path: &Path) {
     let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
     // SAFETY: a NUL-terminated path.
-    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "mkfifo {}", path.display());
+    assert_eq!(
+        unsafe { libc::mkfifo(name.as_ptr(), 0o600) },
+        0,
+        "mkfifo {}",
+        path.display()
+    );
 }
 
 #[test]
 fn shared_cases() {
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../libraries/psibase/native/tests/mount-cases.json");
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../libraries/psibase/native/tests/mount-cases.json");
     let text = fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
     let document: serde_json::Value = serde_json::from_str(&text).unwrap();
     let cases = document["cases"].as_array().unwrap();
@@ -87,16 +93,32 @@ fn shared_cases() {
         for (path, content) in case["files"].as_object().unwrap() {
             dir.write(path, content.as_str().unwrap().as_bytes());
         }
-        for path in case.get("dirs").and_then(|d| d.as_array()).into_iter().flatten() {
+        for path in case
+            .get("dirs")
+            .and_then(|d| d.as_array())
+            .into_iter()
+            .flatten()
+        {
             dir.dir(path.as_str().unwrap());
         }
-        for link in case.get("links").and_then(|d| d.as_array()).into_iter().flatten() {
-            dir.link(link["at"].as_str().unwrap(), link["to"].as_str().unwrap().replace("$ROOT", &root));
+        for link in case
+            .get("links")
+            .and_then(|d| d.as_array())
+            .into_iter()
+            .flatten()
+        {
+            dir.link(
+                link["at"].as_str().unwrap(),
+                link["to"].as_str().unwrap().replace("$ROOT", &root),
+            );
         }
         let mut mounts = Mounts::new();
         for mount in case["mounts"].as_array().unwrap() {
             mounts
-                .mount(&dir.bytes(mount["host"].as_str().unwrap()), mount["at"].as_str().unwrap().as_bytes())
+                .mount(
+                    &dir.bytes(mount["host"].as_str().unwrap()),
+                    mount["at"].as_str().unwrap().as_bytes(),
+                )
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
         }
         let open = case["open"].as_str().unwrap().replace("$ROOT", &root);
@@ -104,8 +126,14 @@ fn shared_cases() {
         let expected = case["rust"].as_str();
         if case["rust"] != case["cpp"] {
             // The only difference there may be: this node refuses.
-            assert!(case["rust"].is_null(), "{name}: the Rust node may only be stricter");
-            assert!(case.get("note").is_some(), "{name}: a difference has to say why");
+            assert!(
+                case["rust"].is_null(),
+                "{name}: the Rust node may only be stricter"
+            );
+            assert!(
+                case.get("note").is_some(),
+                "{name}: a difference has to say why"
+            );
             stricter += 1;
         }
         let same = match (&got, expected) {
@@ -120,10 +148,19 @@ fn shared_cases() {
             ));
         }
     }
-    assert!(failures.is_empty(), "{} of {} cases:\n{}", failures.len(), cases.len(), failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "{} of {} cases:\n{}",
+        failures.len(),
+        cases.len(),
+        failures.join("\n")
+    );
     // The list is not read as empty, and the differences are the known ones.
     assert!(cases.len() >= 77, "{} cases", cases.len());
-    assert_eq!(stricter, 11, "cases where this node refuses what the C++ reads");
+    assert_eq!(
+        stricter, 11,
+        "cases where this node refuses what the C++ reads"
+    );
 }
 
 #[test]
@@ -171,10 +208,22 @@ fn mount_arguments() {
     let host = dir.bytes("");
     let mut mounts = Mounts::new();
     assert!(mounts.is_empty());
-    assert_eq!(mounts.mount(&host, b"relative").unwrap_err(), "Mounted paths must be rooted");
-    assert_eq!(mounts.mount(&host, b"").unwrap_err(), "Mounted paths must be rooted");
-    assert_eq!(mounts.mount(&host, b"/a/../b").unwrap_err(), "Mounted path must not contain . or ..");
-    assert_eq!(mounts.mount(&host, b"/a/./b").unwrap_err(), "Mounted path must not contain . or ..");
+    assert_eq!(
+        mounts.mount(&host, b"relative").unwrap_err(),
+        "Mounted paths must be rooted"
+    );
+    assert_eq!(
+        mounts.mount(&host, b"").unwrap_err(),
+        "Mounted paths must be rooted"
+    );
+    assert_eq!(
+        mounts.mount(&host, b"/a/../b").unwrap_err(),
+        "Mounted path must not contain . or .."
+    );
+    assert_eq!(
+        mounts.mount(&host, b"/a/./b").unwrap_err(),
+        "Mounted path must not contain . or .."
+    );
     assert_eq!(mounts.mount(&host, b"/a\0b").unwrap_err(), "Invalid path");
     assert!(mounts.mount(&dir.bytes("missing"), b"/a").is_err());
     // A refused mount leaves nothing readable.
@@ -212,7 +261,10 @@ fn special_files_are_not_read_and_not_waited_for() {
     let mounts = dir.mounted("one", "/m");
     assert_eq!(mounts.read(b"/m/fifo").unwrap_err(), Refused::NotRegular);
     assert_eq!(mounts.read(b"/m/to-fifo").unwrap_err(), Refused::NotRegular);
-    assert_eq!(mounts.read(b"/m/fifo-dir/two").unwrap_err(), Refused::NotDirectory);
+    assert_eq!(
+        mounts.read(b"/m/fifo-dir/two").unwrap_err(),
+        Refused::NotDirectory
+    );
     assert_eq!(mounts.read(b"/m/socket").unwrap_err(), Refused::NotRegular);
     drop(listener);
     // A device, through a mount of /dev itself: opened, seen not to be a
@@ -235,9 +287,18 @@ fn size_limit() {
     dir.write("over-limit", &[7u8; 1001]);
     let mounts = dir.mounted("", "/");
     assert_eq!(mounts.read_limited(b"/empty", 1000).unwrap(), b"");
-    assert_eq!(mounts.read_limited(b"/at-limit", 1000).unwrap(), vec![7u8; 1000]);
-    assert_eq!(mounts.read_limited(b"/over-limit", 1000).unwrap_err(), Refused::TooLarge);
-    assert_eq!(mounts.read_limited(b"/at-limit", 0).unwrap_err(), Refused::TooLarge);
+    assert_eq!(
+        mounts.read_limited(b"/at-limit", 1000).unwrap(),
+        vec![7u8; 1000]
+    );
+    assert_eq!(
+        mounts.read_limited(b"/over-limit", 1000).unwrap_err(),
+        Refused::TooLarge
+    );
+    assert_eq!(
+        mounts.read_limited(b"/at-limit", 0).unwrap_err(),
+        Refused::TooLarge
+    );
     assert_eq!(mounts.read_limited(b"/empty", 0).unwrap(), b"");
     // The limit of readFile, with a sparse file one byte over it: nothing
     // of it is read into memory.
@@ -350,7 +411,15 @@ fn an_entry_swapped_for_a_link_while_it_is_read() {
                 // `entry`: a file inside, or a link to the secret outside
                 let next = one.join("entry.next");
                 if turn % 2 == 0 {
-                    symlink(if turn % 4 == 0 { "../secret".into() } else { root.join("secret") }, &next).unwrap();
+                    symlink(
+                        if turn % 4 == 0 {
+                            "../secret".into()
+                        } else {
+                            root.join("secret")
+                        },
+                        &next,
+                    )
+                    .unwrap();
                 } else {
                     fs::write(&next, b"inside").unwrap();
                 }
@@ -374,7 +443,8 @@ fn an_entry_swapped_for_a_link_while_it_is_read() {
     });
     let (mut read, mut refused) = (0u32, 0u32);
     let start = std::time::Instant::now();
-    while start.elapsed() < std::time::Duration::from_secs(3) || swaps.load(Ordering::Relaxed) < 200 {
+    while start.elapsed() < std::time::Duration::from_secs(3) || swaps.load(Ordering::Relaxed) < 200
+    {
         for path in [&b"/m/entry"[..], b"/m/dir/file"] {
             match mounts.read(path) {
                 Ok(content) => {
@@ -384,7 +454,10 @@ fn an_entry_swapped_for_a_link_while_it_is_read() {
                 Err(_) => refused += 1,
             }
         }
-        assert!(start.elapsed() < std::time::Duration::from_secs(120), "the swapper does not run");
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(120),
+            "the swapper does not run"
+        );
     }
     stop.store(true, Ordering::Relaxed);
     swapper.join().unwrap();

@@ -3,10 +3,10 @@
 //! What a mount is, how a path is resolved under the mounts and what is
 //! refused: `MOUNTS.md` beside this crate, `psinode_native::mount`.
 
+use crate::settings::Settings;
 use psinode_native::mount::{self, Mounts};
 use psinode_options::options::Options;
 use psinode_options::startup::Startup;
-use crate::settings::Settings;
 use std::os::unix::ffi::OsStrExt;
 
 /// The mounts of the options: each is logged as the C++ node logs it.

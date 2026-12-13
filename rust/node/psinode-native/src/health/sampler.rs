@@ -127,7 +127,11 @@ impl StoreTotals {
             store_size: h.store_bytes,
             // (with no limit the store reports the address space it
             // reserved: not a limit)
-            store_limit: if h.limit_kind == HealthLimitKind::None { 0 } else { h.limit_bytes },
+            store_limit: if h.limit_kind == HealthLimitKind::None {
+                0
+            } else {
+                h.limit_bytes
+            },
             limit_kind: h.limit_kind as u8,
             cannot_grow: h.cannot_grow,
             compactor: h.compactor_running,
@@ -267,7 +271,10 @@ impl Recorder {
         r.head_block_time = n.head_block_time;
         r.irreversible_block = n.irreversible_block;
         r.blocks_applied = sat32(delta(n.blocks_applied, before.node.blocks_applied));
-        r.transactions_applied = sat32(delta(n.transactions_applied, before.node.transactions_applied));
+        r.transactions_applied = sat32(delta(
+            n.transactions_applied,
+            before.node.transactions_applied,
+        ));
         if self.previous.is_some() {
             r.worst_block_us = n.worst_block_us;
             r.worst_block_number = n.worst_block_number;
@@ -277,7 +284,10 @@ impl Recorder {
         r.http_connections = sat16(sample.http.connections);
         r.websockets = n.websockets;
         r.requests = sat32(delta(sample.http.requests, before.http.requests));
-        r.request_time_us = sat32(delta(sample.http.request_time_us, before.http.request_time_us));
+        r.request_time_us = sat32(delta(
+            sample.http.request_time_us,
+            before.http.request_time_us,
+        ));
 
         // process
         let p = &sample.process;
@@ -357,7 +367,8 @@ impl Recorder {
                 // totals to take a difference from)
                 if let Some(b) = before.store.as_ref() {
                     r.store_written = sat32(delta(s.bytes_written, b.bytes_written));
-                    r.store_compacted = sat32(delta(s.compactor_bytes_copied, b.compactor_bytes_copied));
+                    r.store_compacted =
+                        sat32(delta(s.compactor_bytes_copied, b.compactor_bytes_copied));
                     r.mlock_failures = sat16(delta(s.mlock_failures, b.mlock_failures));
                     for kind in 0..OPERATIONS {
                         r.set_operation(kind, sat32(delta(s.operations[kind], b.operations[kind])));
@@ -489,35 +500,37 @@ impl Service {
             busy_ns: AtomicU64::new(0),
             worst_ns: AtomicU64::new(0),
         });
-        let thread = std::thread::Builder::new().name("health".to_string()).spawn({
-            let shared = shared.clone();
-            let path = path.to_path_buf();
-            move || {
-                let mut recorder = Recorder::new();
-                if !enabled {
-                    recorder.turned_off();
+        let thread = std::thread::Builder::new()
+            .name("health".to_string())
+            .spawn({
+                let shared = shared.clone();
+                let path = path.to_path_buf();
+                move || {
+                    let mut recorder = Recorder::new();
+                    if !enabled {
+                        recorder.turned_off();
+                    }
+                    Sampler {
+                        resting: ring.is_none(),
+                        ring,
+                        path,
+                        sources,
+                        clock,
+                        shared,
+                        recorder,
+                        subscribers: Vec::new(),
+                        enabled,
+                        changes: 0,
+                        segments: Vec::new(),
+                        segment_words: Vec::new(),
+                        segments_sent_at: 0,
+                        write_error: None,
+                        seen_ms: started_ms,
+                        clock_back: false,
+                    }
+                    .run((started_ms / 1000 + 1) * 1000)
                 }
-                Sampler {
-                    resting: ring.is_none(),
-                    ring,
-                    path,
-                    sources,
-                    clock,
-                    shared,
-                    recorder,
-                    subscribers: Vec::new(),
-                    enabled,
-                    changes: 0,
-                    segments: Vec::new(),
-                    segment_words: Vec::new(),
-                    segments_sent_at: 0,
-                    write_error: None,
-                    seen_ms: started_ms,
-                    clock_back: false,
-                }
-                .run((started_ms / 1000 + 1) * 1000)
-            }
-        })?;
+            })?;
         Ok((
             Service {
                 shared,
@@ -657,7 +670,11 @@ impl Sampler {
                     if self.resting {
                         // Off and nobody listens: nothing is due until
                         // someone asks.
-                        control = self.shared.wake.wait(control).unwrap_or_else(|e| e.into_inner());
+                        control = self
+                            .shared
+                            .wake
+                            .wait(control)
+                            .unwrap_or_else(|e| e.into_inner());
                         continue;
                     }
                     let now = self.clock.unix_ms();
@@ -671,7 +688,10 @@ impl Sampler {
                     if now >= target_ms {
                         break;
                     }
-                    let wait = self.clock.wait_for(target_ms).max(Duration::from_micros(200));
+                    let wait = self
+                        .clock
+                        .wait_for(target_ms)
+                        .max(Duration::from_micros(200));
                     control = self
                         .shared
                         .wake
@@ -719,7 +739,8 @@ impl Sampler {
                 done(match &self.ring {
                     Some(ring) => reduce::range(ring, &plan).map_err(|e| e.to_string()),
                     // No ring: no records, every bucket is empty.
-                    None => reduce::reduce(&plan, |_, _, _| Ok::<(), std::io::Error>(())).map_err(|e| e.to_string()),
+                    None => reduce::reduce(&plan, |_, _, _| Ok::<(), std::io::Error>(()))
+                        .map_err(|e| e.to_string()),
                 });
             }
             // With the record off the sampler works only for the stream.
@@ -766,8 +787,12 @@ impl Sampler {
         } else {
             self.ring = None;
             match Ring::remove(&self.path) {
-                Ok(_) => log::info!(target: "psinode", "health: recorder turned off: {} was removed", self.path.display()),
-                Err(e) => log::warn!(target: "psinode", "health: recorder turned off, but {} could not be removed: {e}", self.path.display()),
+                Ok(_) => {
+                    log::info!(target: "psinode", "health: recorder turned off: {} was removed", self.path.display())
+                }
+                Err(e) => {
+                    log::warn!(target: "psinode", "health: recorder turned off, but {} could not be removed: {e}", self.path.display())
+                }
             }
             self.send_all(|| frame::notice(frame::NOTICE_OFF));
         }
@@ -786,7 +811,9 @@ impl Sampler {
             sink.close("too slow");
             false
         });
-        self.shared.subscribers.store(self.subscribers.len() as u32, Ordering::Relaxed);
+        self.shared
+            .subscribers
+            .store(self.subscribers.len() as u32, Ordering::Relaxed);
     }
 
     /// A new subscriber: the backfill, the segments, and the notice if
@@ -814,14 +841,19 @@ impl Sampler {
         }
         if ok {
             if let Some(error) = &self.write_error {
-                ok = sink.frame(frame::notice(&format!("{}{error}", frame::NOTICE_WRITE_ERROR)));
+                ok = sink.frame(frame::notice(&format!(
+                    "{}{error}",
+                    frame::NOTICE_WRITE_ERROR
+                )));
             }
         }
         if ok {
             // (connections that ended while nothing was being sent)
             self.subscribers.retain(|s| s.alive());
             self.subscribers.push(sink);
-            self.shared.subscribers.store(self.subscribers.len() as u32, Ordering::Relaxed);
+            self.shared
+                .subscribers
+                .store(self.subscribers.len() as u32, Ordering::Relaxed);
         } else {
             sink.close("too slow");
         }
@@ -833,9 +865,19 @@ impl Sampler {
         let mut sample = self.sources.sample();
         // The stream's own subscribers are WebSockets too (they are not in
         // the node's socket set, which is where the node thread counts).
-        sample.node.websockets = sample.node.websockets.saturating_add(self.subscribers.len() as u32);
-        let record = self.recorder.record(time, &sample, std::mem::take(&mut self.clock_back)).encode();
-        match self.ring.as_ref().map_or(Ok(()), |ring| ring.write(&record)) {
+        sample.node.websockets = sample
+            .node
+            .websockets
+            .saturating_add(self.subscribers.len() as u32);
+        let record = self
+            .recorder
+            .record(time, &sample, std::mem::take(&mut self.clock_back))
+            .encode();
+        match self
+            .ring
+            .as_ref()
+            .map_or(Ok(()), |ring| ring.write(&record))
+        {
             Ok(()) => self.write_error = None,
             Err(e) => {
                 let error = e.to_string();
@@ -853,7 +895,9 @@ impl Sampler {
             return;
         }
         self.send_all(|| frame::record(&record));
-        if self.subscribers.is_empty() || time < self.segments_sent_at + frame::SEGMENTS_EVERY && time >= self.segments_sent_at {
+        if self.subscribers.is_empty()
+            || time < self.segments_sent_at + frame::SEGMENTS_EVERY && time >= self.segments_sent_at
+        {
             return;
         }
         if let Some(now_ms) = self.sources.segments(&mut self.segments) {
@@ -868,7 +912,8 @@ impl Sampler {
                     .all(|(segment, word)| frame::segment_word(segment) == *word);
             if !same {
                 self.segment_words.clear();
-                self.segment_words.extend(self.segments.iter().map(frame::segment_word));
+                self.segment_words
+                    .extend(self.segments.iter().map(frame::segment_word));
                 self.segments_sent_at = time;
                 let bytes = frame::segments(time, now_ms, &self.segments);
                 self.send_all(|| bytes.clone());

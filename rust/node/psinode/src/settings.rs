@@ -154,7 +154,11 @@ pub fn parse_sync(name: &str) -> Result<Durability, String> {
 impl Settings {
     /// `Err` is a message the node logs as an error before it exits with
     /// status 1.
-    pub fn new(options: &Options, startup: &Startup, packages: Option<PathBuf>) -> Result<Settings, String> {
+    pub fn new(
+        options: &Options,
+        startup: &Startup,
+        packages: Option<PathBuf>,
+    ) -> Result<Settings, String> {
         let http = packages.is_some();
         let mut http_listen = Vec::new();
         // x-admin reads these when the C++ node starts and stops the node on
@@ -212,12 +216,14 @@ impl Settings {
                         let addr = |a: &Address, port: u16| -> std::net::SocketAddr {
                             match a {
                                 Address::V4(b) => (std::net::Ipv4Addr::from(*b), port).into(),
-                                Address::V6(b, scope) => std::net::SocketAddr::V6(std::net::SocketAddrV6::new(
-                                    std::net::Ipv6Addr::from(*b),
-                                    port,
-                                    0,
-                                    *scope,
-                                )),
+                                Address::V6(b, scope) => {
+                                    std::net::SocketAddr::V6(std::net::SocketAddrV6::new(
+                                        std::net::Ipv6Addr::from(*b),
+                                        port,
+                                        0,
+                                        *scope,
+                                    ))
+                                }
                             }
                         };
                         match spec {
@@ -261,7 +267,8 @@ impl Settings {
         // `p2p` is x-peers': with it a peer may connect on `/p2p` without
         // being a named user. Without node-local services nobody listens.
         if admin.p2p && !http {
-            not_implemented.push("p2p = on (no HTTP server: no incoming peer connections)".to_string());
+            not_implemented
+                .push("p2p = on (no HTTP server: no incoming peer connections)".to_string());
         }
 
         // C++ `if (!tls_cert.empty()) { use_certificate_chain_file(tls_cert);
@@ -305,7 +312,9 @@ impl Settings {
                 // 0 is taken as 1 (`http.rs` says so in the log). Too many
                 // for the store's sessions is refused, not cut down and
                 // not left to whichever thread starts last.
-                let threads = usize::try_from(options.service_threads).unwrap_or(usize::MAX).max(1);
+                let threads = usize::try_from(options.service_threads)
+                    .unwrap_or(usize::MAX)
+                    .max(1);
                 if http {
                     psinode_http::threads::check_slots(
                         threads.min(1 << 20),
