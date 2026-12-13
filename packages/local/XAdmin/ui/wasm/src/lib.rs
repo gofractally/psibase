@@ -68,8 +68,19 @@ impl Boot for XAdminPlugin {
             })
             .collect();
 
-        let now_plus_120secs = chrono::Utc::now() + chrono::Duration::seconds(120);
-        let expiration = TimePointSec::from_chrono_floor(now_plus_120secs).unwrap();
+        // ONE EXPIRATION FOR ALL OF THEM, FAR AHEAD. The first block names
+        // the hash of every transaction after it (`startBoot`), so none of
+        // them can be built again later with a fresh expiration: its hash
+        // would be another, and the chain would refuse it. The chain does
+        // not hold a boot's transactions to the short window of ordinary
+        // ones (Transact, `check_tapos`: "their expiration is not held to
+        // the hash window"); it only refuses one whose time has passed. Two
+        // minutes was outrun by an install over a slow connection, which
+        // left a chain that could not be finished. A day leaves room for
+        // the slowest upload and for somebody to read a failure and press
+        // "Try again" (ui/src/lib/boot-run.ts).
+        let far_ahead = chrono::Utc::now() + chrono::Duration::hours(24);
+        let expiration = TimePointSec::from_chrono_floor(far_ahead).unwrap();
         let prod = AccountNumber::from_exact(&producer).map_err(|e| e.to_string())?;
 
         let (boot_transactions, groups) = create_boot_transactions(
