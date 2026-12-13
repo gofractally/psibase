@@ -35,11 +35,13 @@ private derivation so their compromise doesn't hurt the root signing keys".
   key, seq), partner, delays, state (`packages/system/AuthSig/include/services/system/AuthSig.hpp:174-200`).
   Accounts' row is the auth service and sequence numbers (`packages/system/Accounts/include/services/system/Accounts.hpp:29-43`).
   No encryption key, no key per app, nothing from the vault.
-- **Sign-up tells the chain exactly those two keys.** The vault's passkey page sends `{ ticket, name, owner, active }`
-  to the sign-up service's finalise address (`packages/user/Vault/ui/src/passkey/page.ts:510-511, 591-607`;
-  `passkey/signup.ts:98-110`); XSignup builds `auth-sig::newAccount(name, owner, active)` in a transaction the
-  SPONSOR signs (`packages/local/XSignup/src/XSignup.cpp:1172-1181, 1207-1237, 1713`). The new account signs
-  nothing at birth except its sign-in (`signup.ts:212-232`, claim `verify-k1`).
+- **Sign-up tells the chain exactly those two keys.** Every new account comes in through an invite. The vault's
+  passkey page, opened from the invite's page, tells that page `{ name, owner, active }`
+  (`packages/user/Vault/ui/src/passkey/page.ts`, `passkey/invite.ts`); the invite's page sends
+  `invite::newAccount(account, owner, active)` with the INVITE'S credential, and Invite calls
+  `auth-sig::newAccount(name, owner, active, partner)` with the inviter as the recovery partner
+  (`packages/user/Invite/src/Invite.cpp`). The new account signs nothing at birth except its sign-in
+  (`passkey/signup.ts` `signedLogin`, claim `verify-k1`).
 - **Those keys are hash-derived (hardened in effect).** `owner = scalar(H(3, root, account, ownerSeq))`,
   `active = scalar(H(4, ownerSecret, account, activeSeq))`, root = `H(1, PRF output)`
   (`packages/user/Vault/ui/src/passkey/account-keys.ts:1-12, 67-109`). No public derivation between them.
@@ -188,7 +190,7 @@ queries  roots(account), rootsOf(accounts <= 64), rootAt(account, version)
 ```
 
 - Why not auth-sig: a system C++ service whose record is "who controls the account"; `newAccount`'s signature is
-  used by XSignup, the CLI and tests; and accounts under another auth service need roots too. Why not Accounts:
+  used by Invite, the CLI and tests; and accounts under another auth service need roots too. Why not Accounts:
   the same. Why not Profiles: a profile is what a person says about themselves and another team's package; a key
   that decides who can read your mail should not sit beside a display name. Why not Chat: the block is general.
 - **Who may set: the account, in a transaction it signs** (`get_sender()`), nobody else, no sponsor path.
@@ -279,9 +281,10 @@ because that frame is under the dock AND under an app's page at its own address,
    made from (3). Replacing roots is never automatic: it is a button on the vault's own page, after the passkey.
 
 - **At sign-up**: the first page a new account lands on (the `ks/arrived` hand-off) has this frame, so the root is
-  on chain seconds after the account exists, paid from the fuel the sponsor gave it. XSignup is not changed: its
-  creation transaction is the sponsor's and cannot speak for the account (`XSignup.cpp:1172-1181`), and a
-  sponsor-set root would let whoever runs sign-up read the account's mail.
+  on chain seconds after the account exists, paid from the fuel the invite gave it. Account creation is not
+  changed: its transaction is the invite credential's and cannot speak for the account
+  (`packages/user/Invite/src/Invite.cpp` `newAccount`), and a root set by whoever made the invite would let them
+  read the account's mail.
 - **Existing accounts**: the first time any device opens the dock (or any app) with the vault unlocked and P in it.
 - How it is authenticated: the transaction's sender is the account and it carries the account's signature; the
   service checks nothing else.
