@@ -1131,6 +1131,18 @@ His rulings since, each in his words:
   root".
 - A PERSON WITH NO HOST: "on chain is an option they report the host as
   the chain if they don't want any other host".
+- THE MODEL RESTATED, which overrides what went before where they
+  differ: "assumption: everyone attempts to have pubkey asociated with
+  blockchain... everyone attempts direct connect... on fallback...
+  everyone can have one or more hosts published on blockchain... these
+  hosts hold their inbox and outbox... and the chain itself hosts an
+  inbox and outbox for every user. The sender picks where they will pin
+  the ipfs data, then can put the notice on the inbox... in fact, it
+  takes a single outbox IPFS link on chain and the user can publish all
+  of their outgoing messages... the inbox takes 1 slot per sender small
+  fee for on chain so not an issue. So I would say use their provider if
+  they give you a free inbox slot, else post to chain for a paid inbox
+  slot."
 - ONE ENTRY FOR AN ACCOUNT, NOT FOR AN APP: "no, one entry per account,
   not per account/app... whoever is coordinating the account organizes
   all apps under one IPFS root. so this should be a feature coordinated
@@ -1138,13 +1150,35 @@ His rulings since, each in his words:
   takes the folder for the app in question and returns just the sub
   folder."
 
-So there are three things: AN ENTRY in the receiver's inbox (one small row
-that says "this account has something for you, here"), ONE FOLDER in the
-sender's outbox for that receiver (a sub-folder for each app, under one
-root, with the receiver named as a guest), and A FETCH by the receiver.
-THE CHAIN IS ONE OF THE HOSTS A PERSON MAY NAME (7): it carries an
-account's inbox and outbox where that account CHOSE it, and nothing of
-anybody's otherwise. Nothing ever falls to the chain by itself.
+THE ORDER OF THINGS, as he gave it:
+
+1. EVERYBODY HAS A KEY ON THE CHAIN (the account's `Account` row, made
+   with the account). Whoever has none cannot be sealed to, and nothing
+   is sent (`no-keys`).
+2. EVERYBODY TRIES A DIRECT CONNECTION FIRST (3). Two people online with
+   a live channel put nothing at a host and nothing on chain.
+3. THE FALLBACK IS AN INBOX AND AN OUTBOX. An account may publish ONE OR
+   MORE HOSTS on the chain; they hold its inbox and its outbox. AND THE
+   CHAIN ITSELF HAS AN INBOX AND AN OUTBOX FOR EVERY ACCOUNT, always,
+   whatever hosts it has.
+4. THE SENDER PICKS WHERE IT PINS what it sends (one of its hosts; or,
+   with no host, the chain's own Files), and then puts A NOTICE in the
+   receiver's inbox. THE SENDER'S RULE FOR WHICH INBOX, his words: "use
+   their provider if they give you a free inbox slot, else post to chain
+   for a paid inbox slot".
+
+So there are three things: A NOTICE in an inbox of the receiver's (one
+small entry, one for each sender, that says "this account has something
+for you, here"), ONE FOLDER for that receiver in the sender's outbox (a
+sub-folder for each app, under one root), and A FETCH by the receiver.
+The chain never carries a message's content unless the sender chose to
+pin in the chain's Files.
+
+WITHDRAWN BY THAT RESTATEMENT, so that nobody reads an older commit as
+current: "one inbox host for an account" and `setInbox`; hiding the
+inbox host and `no-inbox`; "nothing ever falls to the chain" and "a full
+inbox never leads to the chain"; "the chain is a host only for an
+account that named it"; message bodies as rows of a mailbox service.
 
 **It is the account's, and Home runs it.** "Whoever is coordinating the
 account" is HOME in the dock; in a terminal, clpsi plays that part. Called
@@ -1158,15 +1192,19 @@ way: Chat's messages for somebody offline, a file shared with three
 people, an invitation to a room, Mail's letters. What differs is only
 what the app seals inside its sub-folder.
 
-**One inbox host for an account, and its outbox is there too.** An
-account takes its inbox at ONE host: the first of its list in the
-registry unless it names another of the list (`setInbox`). That is the
-only host that takes offers for it; any other host, listed by the account
-or not, answers a post for it exactly as for an account it has never
-heard of, so a post is no test of "does X use host H". The same host
-holds what the account offers (its outbox), and is the `at` of its
-offers. A coordinator looks at that one inbox, not at every host of the
-list.
+**One or more hosts, published, and the chain beside them.** An account's
+hosts are its list in the registry, in its order, AND THE LIST IS
+PUBLISHED: any signed-in account reads it, as it reads the account's
+key. (So the worry that a post could be used to test "does X use host
+H" is gone: it is not a secret. What stays told only to the account and
+the host named: deposits and what was drawn.) EVERY HOST OF THE LIST
+TAKES NOTICES FOR THE ACCOUNT; a host not on the list answers a post for
+it as for an account it has never heard of. A SENDER TRIES THEM IN THE
+ACCOUNT'S OWN ORDER and takes the first free slot (5); the receiver's
+coordinator looks at each of them, and at the chain's inbox, which every
+account has. An account pins its outbox at whichever of its own hosts it
+picks (the first, unless the person says otherwise), and its offers say
+where in `at`.
 
 ### 1. The entry, and the host's doors (feature `inbox`)
 
@@ -1184,7 +1222,7 @@ end to end, not here: the sender is shown "not yet received" until the
 receiver's ack comes back (8).
 
     Offer { from, to,                 // the two accounts, 8 bytes each
-            at: String,               // the domain of the SENDER's inbox host, at most 64 bytes
+            at: String,               // WHERE THE SENDER PINNED: the domain of one of its hosts (at most 64 bytes), or the word `chain` (the chain's Files)
             root: [u8; 36],           // the content id of the folder's top block AS IT IS NOW; all zero only when the folder is empty
             bytes: u64,               // everything that waits under `root`, in bytes; the receiver fetches no more than this
             sequence: u64,            // this sender's count for this receiver: 1, 2, 3...
@@ -1200,22 +1238,79 @@ under A RESERVED LABEL THAT CANNOT BE AN ACCOUNT'S NAME:
 `psibase/coordinator`. (Labels beginning `psibase/` are the platform's;
 an account name has no `/`.) Written `the coordinator's label` below.
 
-**HOW AN OFFER, A CLEAR AND AN INBOX RULE ARE AUTHENTICATED IS PENDING
-THE OWNER.** Two ways are before him: (a) KEY AGREEMENT AND MACs, with
-no signatures at all; (b) THE ACCOUNT'S STATEMENT KEY. THIS TEXT DOES
+**HOW AN OFFER, A CLEAR, AN INBOX RULE AND AN OUTBOX PERMISSION ARE
+AUTHENTICATED IS PENDING THE OWNER.** The two ways are laid out in the
+key design (`APP-KEYS-DESIGN.md` on `claude/app-keys` at e4e68c8976,
+"6D. The coordinator's label"; read, not copied): (a) KEY AGREEMENT, with
+no signature anywhere; (b) THE ACCOUNT'S STATEMENT KEY. THIS TEXT DOES
 NOT SETTLE IT. Wherever it says "signed", "signature", `SignedOffer` or
-"signed order" of these three, read "authenticated by whichever is
-chosen". What is fixed whichever is chosen: NOTHING DERIVED FROM THE
-ENCRYPTION ROOT EVER SIGNS (the first-contact key and its children seal
-and open and do nothing else; the reviewer's caution, taken); the
-authentication is the coordinator's and bound to the reserved label,
-never an app's; and a verifier takes neither the label nor the account
-from the message. What differs, to be worked out when it is chosen:
-under (a) only the two accounts can check an offer, so a HOST CANNOT:
-it would bound a sender by its session alone, could not tell a forged
-entry from a true one (the receiver discards it), and the "reply
-proved by the receiver's own offer" in 5 and the chain service's check
-in 7 need another form; under (b) everything below stands as written.
+"signed order" of these, read "carrying the proof of whichever way is
+chosen". What follows is 6D's, said here so the two texts agree.
+
+FIXED EITHER WAY:
+
+- NO CHILD OF THE FIRST-CONTACT KEY EVER SIGNS. The encryption root
+  opens boxes (and, in (a), agrees); it never signs.
+- THE LABEL'S KEYS are three public children of the account's
+  first-contact key at paths of their own, which anybody computes from
+  the `Account` row: `seal` (the top block is sealed to it), and, used
+  in (a) only, `pair` (two accounts' coordinators agree under it) and
+  `host` (an account's coordinator and a host agree under it). NOTHING
+  NEW IS PUBLISHED for them. So the question this text raised earlier,
+  "a label has no number: what does a verifier check against?", is
+  answered there.
+- ONE OPERATION SET IN THE VAULT (`coord/*`: keys, top-open, session,
+  offer, offer-check, clear, inbox-rule, permit), with no app, label,
+  path, context or digest among its arguments; the vault builds the
+  frame and knows each record's type. Never reached through the broker.
+- THE CHAIN FORM (7) RESTS ON THE TRANSACTION'S SENDER AND ON NOTHING
+  ELSE: a row is `from`'s because `from` sent the transaction. No proof
+  of either way is checked by a chain service (under (a) it could check
+  none), so 7 is the same whichever is chosen.
+
+UNDER (b) everything else below stands as written: the host, the
+receiver's coordinator and anybody else can verify each order from the
+account's row. It needs the `statement` member in the `Account` row.
+
+UNDER (a), what changes, and this text is to be read so:
+
+- A POSTED OFFER CARRIES TWO PROOFS: one under (sender, host), which the
+  receiver's HOST checks with its own key, so it knows WHO POSTED and its
+  caps for a sender hold; and one under (sender, receiver), which the
+  host CANNOT check and keeps beside the offer for the receiver. A
+  session is opened the same way (agreement between the account's
+  `host` key and the host's published key, over the host's nonce), so it
+  cannot be played to another host.
+- A HOST CANNOT FORGE AN OFFER (it has neither account's private half).
+  It can store junk, withhold, or hand back an older true one; the
+  receiver's own check (the proof, `to`, the expiry, the sequence above
+  what it handled, 1) and the ack cover those, as with signatures. THE
+  OFFER HANDED BACK WITH A 409 must be checked by the SENDER before it
+  goes on from that count.
+- A HOST CAN FORGE, AT ITSELF, a clear, an inbox rule, a permission and a
+  session: it makes every proof that only it checks. It gains nothing it
+  could not do by misbehaving (drop an entry, refuse a sender, answer
+  "full"). WHAT IS LOST IS EVIDENCE: an account cannot show it never
+  ordered what the host did, and a host cannot show it was ordered. In
+  particular "the payer signs for the exception" (4) becomes the host's
+  word: a host could claim a permission that makes the pinner pay for a
+  guest. A host bills on its own signed statement already; under (a)
+  the orders behind it cannot be shown.
+- THE REPLY PROOF IN 5 IS LOST in the form written there (a host cannot
+  check the receiver's offer to the sender). Its other form: the
+  receiver's coordinator names to ITS OWN host, by an order that host
+  checks, the accounts it has written to; a post from one of those is
+  not counted against the 50 a day.
+- A leaked `pair` private key of an account lets its holder make offers
+  "from anybody" that THAT account accepts (not others). A terminal
+  handed the decryption master IS then the coordinator in full.
+- Deniability is gained: nothing a coordinator sent proves to an
+  outsider that it sent it.
+- ASKED OF THIS WORK under (a): at each host AN AGREEMENT KEY that is not
+  the key the host signs with (a second key in the `hosts` row, or a
+  public child of an extended one), and an operation in the node's vault
+  that checks a proof (`check(their key, record, proof) -> bool`) and
+  never answers the agreed secret. Not designed further until chosen.
 
 WHY NOT AN APP'S NAME SUCH AS `home` (the reviewer's correction of the
 first proposal, taken):
@@ -1238,16 +1333,16 @@ WHAT USES THE LABEL:
 - the coordinator's SESSION at a host (the inbox and outbox doors take a
   session under the label and no other);
 - its ORDERS (`offer`, `clear`, `inbox-rule`, and the permissions of
-  outbox items), signed by the account's key under the label; the host,
-  the receiver's coordinator and the chain's service each verify against
-  THAT key and no app's, taking the label from nothing in the message.
-  One signing path: when x-files' orders move to the account's statement
-  key these move with the rest, as statements whose app field is the
-  label and whose type is the order's name;
-- the account's SPACE at its inbox host for what the coordinator keeps
+  outbox items), proved by the vault's coordinator operations and by
+  nothing else (how: pending, above). A verifier takes the label from
+  nothing in the message. One path, whichever way is chosen;
+- the account's SPACE, at the host it pins at, for what the coordinator keeps
   (its manifest, the outbox, what it fetched): counted and charged to
   the account in one place;
-- THE TOP BLOCK'S SEAL: to the receiver's key under the label (2).
+- THE TOP BLOCK'S SEAL: to the receiver's `seal` key under the label
+  (2). The vault's `coord/top-open` opens ONLY a block sealed to that
+  key: it is not a general opening the dock could point at an app's
+  block.
 
 **The paths that can produce a signature or a key under the label,
 listed, and where each is closed.** As far as a host can tell, whoever
@@ -1255,11 +1350,11 @@ holds the account's key under the label IS the coordinator. So:
 
 | Path | Today | What is asked |
 |---|---|---|
-| A plugin's call through the broker (`app_pub`, `app_decap`, the signing call): the app is the broker's stamp, never an argument | the stamp is the asking module's account name, so it cannot be the label. NOT VERIFIED BY ME: whether the vault itself would refuse an app string that is not an account name if one reached it | THE VAULT REFUSES, in every operation that takes an app (`app_sig_key`, `app_secret`, the statement signing, the decapsulations), ANY APP THAT IS NOT A VALID ACCOUNT NAME. So even a broker gone wrong cannot ask for the label |
-| THE VAULT'S COORDINATOR OPERATIONS (new): open a session, sign an offer / a clear / an inbox rule / an outbox permission, seal and open a top block | do not exist | ONE SET, WITH THE LABEL FIXED INSIDE THE VAULT AND NEVER AN ARGUMENT, reachable ONLY on the dock's top page's own channel to the vault, never through the broker. Each signs a record of a type the vault knows (it builds the record's frame; it is not handed a digest) |
-| The terminal: clpsi's vault process | is handed roots at login and derives for the app its broker stamps | the same operation set in clpsi's vault process, for the terminal itself and for no app run in it; and the hand-off must carry what derives the label's keys (it is "a third, named item" in the key design's words, not something the decryption master quietly gives) |
-| x-files, at a host | READ IN THE CODE: a session's app must parse as an account name (`account_of`; else 400 "not an account and an app"), and then ANY such name is taken: `app_sig_key` derives the key for whatever number is named; nothing checks that the app exists or who asks | x-files takes a session whose app is not an account name ONLY for this one label, verifies it against the label's published key, and lets the inbox and outbox doors be used by that session alone |
-| The published key a verifier checks against | an account publishes roots from which a host derives an APP's key by the app's number; nothing is published for a label | the account's row gains the coordinator's two public keys (one that signs, one that is sealed to), or a rule to derive them that no account number can collide with: the key design's to choose |
+| A plugin's call through the broker (`app_pub`, `app_decap`, the signing call): the app is the broker's stamp, never an argument | the stamp is the asking module's account name, so it cannot be the label. AND THE VAULT NOW REFUSES ANY APP THAT IS NOT AN ACCOUNT'S NAME in every operation that takes one, before it is opened (built on `claude/app-keys`, 100d39160a, by the key design's account: I have not run it) | that it holds a CLOSED LIST of the `psibase/` labels it knows, not a test of the prefix |
+| THE VAULT'S COORDINATOR OPERATIONS (`coord/*`, the key design's 6D): keys, top-open, session, offer, offer-check, clear, inbox-rule, permit | designed there, not built | ONE SET, WITH THE LABEL FIXED INSIDE THE VAULT AND NEVER AN ARGUMENT, reachable ONLY on the dock's top page's own channel, never through the broker. Each takes a record of a type the vault knows and frames; none takes a digest. The limit 6D states: it is Supervisor's frame that holds the gate, as it holds every app's stamp today |
+| The terminal: clpsi's vault process | is handed roots at login and derives for the app its broker stamps | the same operation set in clpsi's vault process, for the terminal itself and for no app run in it. What 6D says of the hand-off: under (a) a terminal handed the decryption master can act as the coordinator with nothing else handed (a named switch, not a wall); under (b) the statement key is a third item with a wall |
+| x-files, at a host | READ IN THE CODE: a session's app must parse as an account name (`account_of`; else 400 "not an account and an app"), and then ANY such name is taken: `app_sig_key` derives the key for whatever number is named; nothing checks that the app exists or who asks | x-files takes a session whose app is not an account name ONLY where the whole string is exactly `psibase/coordinator`, checks it against the label's key, and lets the inbox and outbox doors be used by that session alone. EVERY OTHER DOOR of x-files (blocks, roots, permissions of an app's space) REFUSES a session under the label except for the coordinator's own space |
+| The published key a verifier checks against | an account publishes roots from which a host derives an APP's key by the app's number | answered by 6D: three public children of the first-contact key (`seal`, `pair`, `host`), computed from the `Account` row, nothing new published; under (b) the row's `statement` member instead of `pair` and `host` |
 
 WHOSE EACH ASK IS: the vault's two (refusing non-account apps; the
 coordinator operations) and the published keys: the key roots' builder
@@ -1288,9 +1383,9 @@ bytes back to the app. No step hands the coordinator a content key or a
 plaintext. WHAT IT DOES LEARN, and it is not nothing: which apps a
 sender wrote in, how many files, their sizes, and when.
 
-| Door at the RECEIVER's inbox host | Who | What |
+| Door at EACH HOST OF THE RECEIVER'S LIST | Who | What |
 |---|---|---|
-| `POST /v1/inbox/<to>` | a session of the SENDER under the coordinator's label | `SignedOffer` → 200. Taken where: this host is `to`'s inbox host; the signature is the sender's key in `home` and `from` is the session's account; `at` is the domain of `from`'s own inbox host (the host reads the registry's rows on chain, hidden or not); `time_ms` is within five minutes of the host's clock and `expires_ms` at most ninety days after it; and `sequence` is GREATER than that of the entry it holds from this sender, which it then REPLACES. Not greater: 409, AND THE ANSWER CARRIES THE `SignedOffer` THE HOST HOLDS, so a sender that lost its count reads its own last offer back and goes on from there. |
+| `POST /v1/inbox/<to>` | a session of the SENDER under the coordinator's label | `SignedOffer` → 200. Taken where: this host is on `to`'s published list; the offer's proof is the sender's coordinator's and `from` is the session's account; `at` is `chain` or the domain of a host on `from`'s published list (the host reads the registry's rows on chain); `time_ms` is within five minutes of the host's clock and `expires_ms` at most ninety days after it; and `sequence` is GREATER than that of the entry it holds from this sender, which it then REPLACES. Not greater: 409, AND THE ANSWER CARRIES THE `SignedOffer` THE HOST HOLDS, so a sender that lost its count reads its own last offer back and goes on from there. |
 | `GET /v1/inbox[?after=<from>]` | a session of the RECEIVER under the coordinator's label | → `Offers { offers: [SignedOffer], more }`, 200 at a time, in the order of the senders' names. Its own inbox and nobody else's. Counted as the receiver's own read (bytes out, a request), like any read of its own. |
 | `POST /v1/inbox/clear` | the RECEIVER's signed order (`Clear { to, host, domain, entries: [(from, sequence)], time_ms }`, at most 200 entries, one signature) | → `Cleared { entries }`. AN ENTRY GOES ONLY IF ITS SEQUENCE IS THE ONE NAMED: an offer that arrived meanwhile has a greater one and stays. Taken once and never after a later one, as a drop is (the host keeps the `time_ms` of the last clear taken for the account). |
 | `POST /v1/inbox/rule` | the RECEIVER's signed order (`InboxRule { to, host, domain, refuse: [account], only: [account], only_these: bool, time_ms }`, each list at most 256) | Replaces the account's rule here (5). Taken only if later than the last; where the host holds NO rule for the account (it lost it), one of any time. `GET /v1/inbox/rule`: its own, to a session of the receiver. |
@@ -1300,7 +1395,9 @@ top block and the next sequence, replacing the entry. AN ACK NEVER EMPTIES
 AN ENTRY: `root` and `bytes` always say the folder as it is, so an offer
 that only raises `acked` carries the same root as the one before and
 loses nothing the receiver has not fetched yet. No ack is sent for an
-offer that only raised `acked`, and an ack alone is never put on chain.
+offer that only raised `acked`. An ack alone is not put on chain where
+a host of the sender's gives a free slot; where none does, it is a paid
+slot like any notice (7), from the "mail on the network" budget.
 
 A session is what a sender needs to post (it is what lets the host bound
 a sender before it checks a signature); the signature is what makes the
@@ -1314,8 +1411,11 @@ posted again inside its five minutes by whatever holds the sender's
 session, and the receiver's host could hand a cleared one back. THE
 RECEIVER'S COORDINATOR GUARDS ITSELF: it refuses any offer past its
 `expires_ms`, and it keeps, for each sender, the highest sequence it has
-handled and the latest `expires_ms` among the offers it handled, and
-clears unfetched any offer not above that sequence. WHERE: in the
+handled, THE ROOT of that offer (so that an offer which only raised
+`acked` is told from one that brought something), and the latest
+`expires_ms` among the offers it has SEEN from that sender, those it
+cleared unfetched too; and it clears unfetched any offer not above that
+sequence. WHERE: in the
 coordinator's own store at the receiver's host (the account's space
 under the coordinator's label), so every device of the account has it and a new device does not
 fetch everything again. WHEN A ROW GOES: when that latest expiry has
@@ -1326,7 +1426,10 @@ THE SENDER'S SIDE OF A LOST ENTRY (a host that lost its `mail` state, see
 AGAIN EVERY OFFER NOT YET ACKED, WITH THE SAME SEQUENCE and a new
 `time_ms`. 409: the host still holds it (or a later one), nothing to do.
 200: it had been lost and is back. The receiver's guard above takes the
-same sequence twice as one.
+same sequence twice as one. SO THAT THIS DOES NOT EAT THE CAPS (5): a
+post answered 409 for the same sequence is NOT COUNTED by the host; the
+coordinator posts again at most ONCE A DAY for a receiver; and NEVER ON
+CHAIN (a row there is not lost by a power failure).
 
 An entry past `expires_ms` is removed by the host: a few of the oldest
 with each post anywhere, and, where a post finds an inbox full, THAT
@@ -1334,11 +1437,14 @@ inbox's expired entries first, before it answers.
 
 ### 2. The outbox: one folder for a receiver, a sub-folder for each app
 
-AN OUTBOX ITEM is a file the sender keeps at its own inbox host, in the
+AN OUTBOX ITEM is a file the sender keeps where it pins (here: at one of
+its own hosts; the chain's Files is in 7), in the
 account's space under the coordinator's label, with GUESTS named on it. For each receiver
 the sender's coordinator keeps ONE FOLDER:
 
-- THE TOP BLOCK, sealed to the receiver's ACCOUNT-LEVEL key (below): a
+- THE TOP BLOCK, sealed to the receiver's ACCOUNT-LEVEL key (below),
+  FILLED UP before it is sealed to the same ladder as on chain (7), so
+  that its size does not count the apps and files for a host: a
   list with one line for each app that has something waiting: the app,
   the content id of the app's sub-folder block (more than one only after
   two devices offered at once, below), and the content ids and sizes of
@@ -1388,6 +1494,18 @@ BUILT FROM ONE DEVICE'S MEMORY:
   MOVED, never before. A device whose post is answered 409 (a later
   offer is held) has nothing to do: the later one was built from a state
   that already had its change in it.
+- ONE TOP BLOCK FOR A SEQUENCE. A top block is sealed, so two devices
+  writing it from one state would make two content ids for one sequence,
+  and one would stay in the outbox, offered to nobody and charged. So
+  the device that sealed the top block PUTS ITS CONTENT ID IN THE
+  MANIFEST (a second root move) BEFORE IT POSTS; a device that finds one
+  there for that sequence posts that one and seals none.
+- EVERY `put` IS IN THE MANIFEST WITH ITS TIME, and every drop the
+  coordinator signs takes ONLY what the MERGED manifest does not name:
+  so one device never drops a file another has just `put` for an offer
+  on its way. A `put` that no offer has named after 24 HOURS is dropped
+  (3A says so to apps); the sweep of unnamed blocks has the same 24
+  hours for the same reason.
 
 AN UPDATE IN ONE APP RE-ROOTS THE WHOLE FOLDER: the app hands the
 coordinator its new sub-folder block; the coordinator writes a new top
@@ -1508,7 +1626,20 @@ receiver's host sees the content id in the entry.
   COVERING EVERY PART OF THE ITEM (every bit of `answered`; a bit is set,
   in the same section as the count, when the read covers the whole part).
   It is the host's knowledge of what it was asked and answered. IT DOES
-  NOT SAY THE BYTES ARRIVED, still less that the guest kept them.
+  NOT SAY THE BYTES ARRIVED, still less that the guest kept them. A bit
+  is set whoever paid for the read, the guest included. The bits are at
+  the store's default durability, so after a host's power loss an item
+  may wait for a guest who will not come again: `delete_fetched` IS
+  TAKEN ONLY WITH AN `expires_ms` THAT IS NOT ZERO.
+- A GUEST ASKS FOR A PART WHOLE. With K × parts requests paid by the
+  pinner, a coordinator that read in small ranges would use them up
+  before it had the file and be refused "without payment". So the
+  coordinator's fetch is one request a part (a cut one asked again from
+  where it stopped: that is what K = 2 is for).
+- THE COUNT AND THE CHARGE ARE IN TWO STORES (the count under `mail`,
+  the month's usage in x-files' own rows) and do not commit together. A
+  stop between them is ACCEPTED EITHER WAY: a read counted and not
+  charged, or charged and not counted, once.
 - AN UPDATE COSTS ONLY WHAT IS NEW, with nothing more built: the new root
   is a new top block (small, with a row of its own); the sub-folder
   blocks and files it lists that the guest already took keep their rows
@@ -1575,11 +1706,16 @@ is made only inside a call a page started, so nothing at the host can
 wake an app, and there is no event as the chain had. HOME LOOKS: when it
 opens and, while its page is open, on its own timer: EVERY 30 SECONDS by
 default (a setting of the person's, 15 seconds to 10 minutes; one small
-request, the receiver's own). A sender who is online and may reach the
+request, the receiver's own, counted like any read of its own: 2,880
+requests a day for a page open all day, a small part of a cent at the
+prices in "Trying it"; and after ten looks that found nothing Home
+looks every 2 minutes until something comes or the person acts). A
+sender who is online and may reach the
 receiver through the dock's peer channel says "look now", and Home looks
-at once. An app is told by `changed` (3A) and never looks itself. At a look Home lists the inbox at the account's
-inbox host (the chain's rows, where the account named the chain, 7), and
-for each offer checks: the signature against the
+at once. An app is told by `changed` (3A) and never looks itself. At a look Home lists the inbox at EACH HOST OF THE ACCOUNT'S LIST and
+its slots in the chain's inbox (7); where one sender has entries in more
+than one of them it takes the one with the greatest sequence and clears
+the others; and for each offer checks: the signature against the
 sender's key under the coordinator's label from the chain; `to`; that it is not past
 `expires_ms`; that its sequence is above what it has handled (1); and
 the refuse list (5). Then, for each sender:
@@ -1598,61 +1734,117 @@ the refuse list (5). Then, for each sender:
    person's list).
 
 WHAT IS FETCHED, AND WHERE IT IS PUT: the top block, which the
-coordinator opens; then every sub-folder block and file it lists that
-the account does not have yet, AS THEY ARE (sealed; the coordinator opens
-none of them), into the coordinator's own store at the receiver's host.
-THEN the entry is cleared and the ack raised (8). So an entry is cleared
-for all of the account's devices only once what it named is where all of
-them read it, and nothing waits on an app being open.
+coordinator opens; then the sub-folder blocks and files it lists, AS THEY
+ARE (sealed; the coordinator opens none of them), into the coordinator's
+own store at the receiver's host, KEPT BY (SENDER, APP): a block is the
+app's to read only because it was FETCHED FROM THAT SENDER UNDER THAT
+APP'S LINE. It is never "found" by its content id among what the account
+already holds: a sender whose top block names, under app A's line, a
+block the receiver has from somebody else (or of its own) gets it
+fetched from the SENDER'S outbox or not at all, so nobody learns "this
+account holds block X" by naming it, and app A is never served a block
+of another line.
 
-HOW MUCH: never more than the offer's `bytes`, which the sender signed; a
-top block whose sizes add up to more is refused, and a file longer than
-the top block says is cut off and refused. FROM AN ACCOUNT THAT IS NOT A
-CONTACT the coordinator fetches by itself only up to a figure (default
-10 MB, a setting of the person's) and asks above it ("<sender> has sent
-240 MB. Fetch it?"). The money is the sender's own to lose; this is about
-a stranger spending the receiver's time, line and storage.
+A TOP BLOCK IS REFUSED WHOLE where a line's app is not an account's
+name, where two lines name one app, or where its sizes add up to more
+than the offer's `bytes`; a file longer than the top block says is cut
+off and refused.
+
+**What the receiver will hold, and what happens above it.** The receiver
+pays for its own copy, so it is the receiver's figures that bound it.
+All are settings of the person's, kept by Home; the defaults are
+proposals:
+
+| Figure | Default | What it bounds |
+|---|---|---|
+| Held unread for ONE SENDER who is a contact, in all | 100 MB | everything of that sender's in the coordinator's store that no app has said `done` for |
+| Held unread for ONE SENDER who is not a contact, in all | 10 MB | the same. "In all, while held": not "an offer", so a stranger cannot send a new 10 MB with every update |
+| Held for ALL non-contacts together | 100 MB | the sum of the line above over every stranger |
+| A held copy for an app the person does not have | kept until the offer's `expires_ms`, then dropped | so nothing is held for ever for an app never opened |
+
+OVER A FIGURE, OR WITH THE RECEIVER'S STORE FULL, NOTHING IS COPIED AND
+THE ENTRY STAYS: uncleared at the inbox and unacked. The sender's outbox
+is then the store, which the sender is already paying for, and the
+sender sees "not yet received". Home says which it is ("<sender> has
+sent 240 MB, more than you keep unread for one person. Fetch it?"; or
+"Your storage at <host> is full: mail is waiting at the senders"). Above
+a figure the person may fetch by saying so, for that once.
+
+A FULL STORE MUST NOT STOP MAIL FROM OTHERS. Mail is fetched SENDER BY
+SENDER, contacts first, and each sender's root stands alone: one that
+does not fit is left at its sender and the next is tried. When room is
+short, STRANGERS' HELD COPIES ARE DROPPED FIRST (those for apps the
+person does not have, oldest first; their entries were never acked for
+those lines, below, so the senders still hold them), and Home says so.
+Clearing an entry and raising an ack need no room, so a full store
+never freezes the inbox.
+
+THE CLEAR AND THE ACK, AND WHEN. For each line of the root the
+coordinator has one of two things to say: TAKEN (everything of the line
+is in its store) or NOT TAKEN (refused over a figure, dropped by the
+person, a line from a stranger for an app the person does not have).
+THE ACK IS A LINE'S, NOT ONLY A ROOT'S (8). And it is raised ONLY AFTER
+THE STORE'S WRITE IS DURABLE: after the ack the sender deletes, so this
+is the one write here that cannot be asked for again. That needs one
+thing of the host, asked for and not built: a store of a block may ask
+to be answered only when the block and its row have reached the disk
+(`durable`); the coordinator stores fetched mail that way and acks on
+that answer. Then the entry is cleared. So an entry is cleared for all
+of the account's devices only once what it named is where all of them
+read it, and nothing waits on an app being open.
 
 HANDING AN APP ITS SUB-FOLDER: the coordinator keeps, for each (sender,
-app), the content id of the sub-folder block it last handed that app.
+app), the content ids of the sub-folder blocks it last handed that app.
 Where the top block's line for the app names another, it tells the app
 "your sub-folder from <sender> changed" (3A), and the app reads its
-sub-folder block and its files, and nothing else, from the coordinator.
+sub-folder blocks and their files, and nothing else, from the
+coordinator.
 
-AN APP THAT IS NOT INSTALLED, OR NOT APPROVED, ON THE RECEIVER'S SIDE:
-the coordinator holds the sub-folder unread and Home shows "<sender> sent
-you something in <app>", with the app's name as the sender's coordinator
-wrote it and not a link it supplied. It is handed over when the person
-opens the app and approves it, or dropped when the person says so. Held
-bytes count to the receiver's own allowance; what is held for apps the
-person does not have is capped (default 10 MB for a sender, the same
-setting) and refused above.
+AN APP THAT IS NOT INSTALLED, OR NOT APPROVED, ON THE RECEIVER'S SIDE.
+FROM A CONTACT: the coordinator holds the line unread (within the
+figures above, until the offer's expiry) and Home shows "<sender> sent
+you something in <app>", the app's name as text and never a link the
+sender supplied. It is handed over when the person opens the app and
+approves it, or dropped when the person says so. FROM AN ACCOUNT THAT IS
+NOT A CONTACT: the line is NOT TAKEN and NOTHING IS SHOWN (a stranger
+does not get to advertise an app in the person's Home); the sender's app
+is told `declined` (3A).
 
 A GUEST REFUSED BY THE SENDER'S HOST for having nothing there (past what
 the pinner pays, 4): the entry stays, and Home says so in words ("mail
 from <sender> is waiting at <host>, which will not send it again without
 payment"), rather than nothing.
 
-HOW THE RECEIVER FINDS THE SENDER'S HOST: THE OFFER SAYS IT (`at`, under
-the sender's signature, and checked by the receiver's host against the
-registry when the offer was taken). It is the sender's inbox host, so a
-reply is posted there with no look-up.
+HOW THE RECEIVER FINDS WHAT WAS SENT: THE NOTICE SAYS WHERE IT IS PINNED
+(`at`: a host of the sender's published list, or `chain`). A notice in
+a host's inbox also carries the folder's root. A notice in the chain's
+inbox carries neither: it says "look at my outbox link", and the
+receiver finds its folder under the sender's one link on chain (7).
 
-HOW THE SENDER FINDS THE RECEIVER'S HOST: THE REGISTRY SAYS IT, TO ANY
-SIGNED-IN ACCOUNT, BY DEFAULT (`inboxOf`). The host an account takes its
-inbox at is readable by signed-in accounts, as the rows of its keys are:
-without that nobody could write to anybody. Nothing else of the list is
-told (the other hosts, the deposit and what was drawn stay with the
-account and the host named). THE PERSON MAY HIDE IT, and the setting says
-in plain words what that does: "People you are not in contact with will
-not be able to write to you while you are offline." Hidden, a sender
-still learns it where the two are in contact already (every offer names
-its sender's host) or the receiver is online and the dock asks it;
-otherwise the sender is told `no-inbox` and NOTHING GOES TO THE CHAIN:
-the chain takes mail only for an account that named it (7). (CHANGED BY
-THE OWNER'S RULING ON THE CHAIN AS A HOST: the earlier wording, in which
-a hidden host sent strangers to the chain, is withdrawn here; the words
-in the Hosts note and page follow when this is built.)
+HOW THE SENDER FINDS THE RECEIVER'S INBOX: THE REGISTRY PUBLISHES THE
+RECEIVER'S HOSTS (`hostsOf`, to any signed-in account), and the chain's
+inbox needs no finding. THE SENDER'S RULE, in order:
+
+1. the receiver's hosts, in the receiver's order: the first that takes
+   the notice (200) is used. THAT IS "A FREE INBOX SLOT": the host took
+   it within its caps (5), and nobody is charged for it;
+2. NO HOST GAVE ONE (the receiver lists none; every one answered "full",
+   which is also what a refusal and a cap look like; none answered in
+   about ten seconds each; none could be verified as the registry's):
+   THE CHAIN'S INBOX, A PAID SLOT (7): one slot for the pair, a small
+   fee, paid by the sender.
+
+No sender is left with nowhere to put a notice, and no waiting or
+retrying is needed: the chain's slot is always there. Home says after
+the fact where a notice went ("sent through <host>", or "sent through
+the network: <fee>"), and the first time for a receiver it is part of
+the one question in 3A.
+
+THE RECEIVER'S REFUSE LIST IS APPLIED BY THE RECEIVER'S COORDINATOR WHEN
+IT READS, FOR A HOST'S INBOX AND THE CHAIN'S ALIKE: a refused sender's
+notice, wherever it lies, is never fetched. So a refused sender who is
+told "full" by the host and pays for the chain's slot HAS GAINED
+NOTHING.
 
 ONE PATH, NO EXCEPTION, AND WHAT THAT COSTS: a host is reached only if the
 person's list has it. Mail from somebody at a host the person has never
@@ -1671,74 +1863,145 @@ and the question is the only gate. WHAT "ALLOW" GIVES, said in the
 question: from then on mail from EVERY sender at that host is fetched
 without asking.
 
-CHANGING THE INBOX HOST MUST NOT STRAND ENTRIES. The receiver's side:
-before the inbox host is changed the coordinator drains the old inbox
-(fetch, store, clear); and THE OLD HOST GOES ON ANSWERING THE RECEIVER'S
-`GET /v1/inbox` AND CLEAR FOR 30 DAYS after it stops being the inbox
-host, taking no new post in that time (it answers senders as for an
+TAKING A HOST OFF THE LIST MUST NOT STRAND ENTRIES. The receiver's side:
+before a host is taken off the coordinator drains its inbox there
+(fetch, store, clear); and THAT HOST GOES ON ANSWERING THE RECEIVER'S
+`GET /v1/inbox` AND CLEAR FOR 30 DAYS after it left the list, taking no
+new post in that time (it answers senders as for an
 unknown account, and they look the host up again), then drops what is
 left. The sender's side: every waiting item and its permission is at the
 new host before the first offer naming the new `at` is posted; the
 offers still out name the old host, which keeps serving their guests
-until the sender clears there.
+until the sender clears there. THE COORDINATOR'S OWN STORE MOVES WITH
+THE HOST IT IS PINNED AT: its manifest, the guard rows, the held lines and what
+apps have not said `done` for are copied to the new host (the library's
+ordinary move of a space, host to host) BEFORE the registry is changed;
+a change is refused by Home while that copy is not whole.
 
 ### 3A. What an app calls (the dock's message passing; PROPOSED shape)
 
 In the style of the dock's calls for hosts outside the network: a page's
 library asks the dock, the dock answers by the page's own number for the
 request, and what the dock does it does as the account, never as the
-app. WHICH APP ASKS IS THE DOCK'S KNOWLEDGE (the frame the message came
-from), NEVER AN ARGUMENT. In common-lib, `dock.pass`; a plugin reaches
-the same calls through its host. Under clpsi the terminal answers them.
+app. In common-lib, `dock.pass`.
+
+**Which app asks: defined for each path, never an argument.**
+
+- A PAGE: the app of THE DOCK'S OWN DIRECT CHILD FRAME that the message
+  came from. A message from any other window (a frame inside an app's
+  frame, a pop-up, another tab) is refused.
+- A PLUGIN: the plugin THAT MADE THE CALL, as the broker stamped it. If
+  app A's plugin calls app B's plugin and B's calls `pass`, the asker is
+  B: A gets only what B's plugin chooses to offer it, and B's mail never
+  lands in A's line.
+- A TERMINAL: the app whose plugin or view clpsi's broker stamped for
+  the call; clpsi answers as the dock does.
+- THIS PATH CARRIES AN APP'S ASK TO THE COORDINATOR AND NEVER A VAULT
+  OPERATION UNDER THE LABEL. It is the one place where a plugin's path
+  and the coordinator meet: what crosses it is the calls below and
+  nothing else, and the coordinator decides what it then does as itself.
 
     // SENDING
     put(to: string[], bytes) -> cid
-        // "Keep this sealed file in my sub-folder for these accounts." At most 1 MiB a call (a larger file is
-        // its parts, as everywhere); `to` at most 64. Nothing is offered yet.
+        // "Keep this sealed file in my line for these accounts." At most 1 MiB a call (a larger file is
+        // its parts, as everywhere); `to` at most 64. Nothing is offered yet. A `put` THAT NO `offer` HAS
+        // NAMED AFTER 24 HOURS IS DROPPED. Where the person has no host and pins in the chain's Files (7):
+        // at most 64 KiB (a setting), else `too-large`.
     mine(to: string) -> [{ folder: cid, files: cid[] }]
         // What the app's line for `to` holds now. More than one only after two devices offered at once.
-    offer(to: string, folder: bytes, files: cid[], replaces: cid[], options?: { expiresDays?, deleteFetched? }) -> { sequence }
-        // "Add this sealed sub-folder block for `to`, with these files under it (each one `put` for `to` before),
-        // in the place of the blocks named in `replaces`" (those `mine` showed it). The coordinator stores the
-        // block, moves its own root (merging, 2), writes the top block, signs the permissions and the offer,
-        // posts it (after its 2 seconds of gathering). An empty `folder`: only take `replaces` out.
-        // Answers when the receiver's host took it, or with a word: `no-inbox` (the receiver named no inbox
-        // host this sender can learn of: nothing is sent), `no-keys`, `held` (inbox full or the host away: it will be tried again; the app is told
-        // by `sent`), `files-full`.
-    sent(listener: ({ to, sequence, state }) => void)
-        // `state`: "posted", "received" (the receiver's ack covers it: the app may now offer a sub-folder
-        // without it), "never-fetched" (it expired).
+    offer(to: string, folder: bytes, files: cid[], replaces: cid[], options?: { expiresDays?, deleteFetched? }) -> { handle: cid }
+        // "Add this sealed sub-folder block for `to`, with these files under it, in the place of the blocks
+        // named in `replaces`." The coordinator stores the block, moves its own root (merging, 2), writes the
+        // top block, has the permissions and the offer proved, posts it (after its 2 seconds of gathering).
+        // An empty `folder`: only take `replaces` out.
+        // CHECKED, each or the call is refused: every one of `files` is a `put` OF THIS APP FOR THIS `to`,
+        // still held; every one of `replaces` is a sub-folder block OF THIS APP'S LINE for this `to`.
+        // THE HANDLE IS THE APP'S OWN: the content id of the sub-folder block it just gave. Never the pair's
+        // sequence, which counts every app's updates between the two accounts.
+        // Answers: the handle; or a word and nothing sent: `asked` (the person is being asked, below; `sent`
+        // will say), `refused` (the person said no), `no-keys`, `files-full`, `over-budget`
+        // (also where the notice would need the chain's paid slot and the app's budget does not cover the
+        // fee), `too-large`. There is no "held": a notice always has somewhere to go (3).
+    sent(listener: ({ to, handle, state }) => void)
+        // `state`: "posted"; "received" (the receiver's coordinator has this sub-folder and its files: the
+        // app may now offer a line without it); "declined" (the receiver did not take this line: the app
+        // may delete or try again later; it is NOT lost by anybody's mistake); "never-fetched" (expired);
+        // "refused" (the person said no to this receiver).
 
     // RECEIVING
     waiting() -> [{ from, accepted: "contact" | "just-now", folders: [{ folder: cid, files: [{ cid, size }] }] }]
         // The app's own sub-folders that changed since it last said `done` (several from one sender only
         // after two of the sender's devices offered at once).
-    changed(listener: ({ from, folder, files }) => void)
+    changed(listener: ({ from, folders }) => void)
         // "Your sub-folder from `from` changed."
     read(from: string, cid, range?) -> bytes
-        // The sub-folder block or one of ITS files, sealed as the sender's app sealed it. Any other content
-        // id: refused, whoever's it is.
+        // A sub-folder block of THIS APP'S LINE FROM `from`, or one of the files it lists, AS FETCHED FROM
+        // THAT SENDER UNDER THAT LINE (3). Any other content id is refused, whoever's it is and wherever
+        // else the account may hold it.
     done(from: string, folder: cid)
         // "I have what I need of that sub-folder in my own store." The coordinator may drop its copy.
 
+AN APP'S DUTY THE COORDINATOR CANNOT CHECK: `replaces` takes the app's
+own blocks out, and the blocks are sealed to the receiver, so the app
+folds two of them into one only from ITS OWN state. An app that names in
+`replaces` a block of its other device that the receiver has not fetched
+loses its own message. It cannot touch another app's line.
+
+**Before the first send to somebody new, Home asks the person. Once.**
+The first time an app offers to an account that is NEITHER A CONTACT NOR
+ONE THAT APP HAS BEEN HANDED MAIL FROM, Home asks, and `offer` answers
+`asked` meanwhile:
+
+    "<app> wants to send to <account>. It will be kept at <where you pin>,
+     and <account> will be told at <their host> (or, if that host has no
+     room for it, through the network itself, for a fee of about <fee>;
+     the network then records for good that you wrote to them)."
+     [Send]  [Not this time]  [Never to <account> from <app>]
+
+- It is asked ONCE for each (app, receiver). For a live app this is the
+  same moment as its own "start a conversation with <account>": ONE
+  QUESTION, AND IT IS HOME'S; the app shows none of its own.
+- It names the host the person's device is about to reach (the first
+  host of the receiver's list: it learns the person's network address
+  and account at that moment), and says what the chain's slot would
+  record and cost. So this is also the question before reaching a host
+  the RECEIVER chose, and the one before a notice goes on chain: not
+  three questions.
+- WHY IT MUST BE ASKED: without it one approved app could offer to fifty
+  strangers in the person's name, use up the account's sending
+  allowance for the day, carry out whatever it holds to any account,
+  and test any account name for "has keys" or "has an inbox".
+- `no-keys` is answered only AFTER the person said "Send": an app
+  learns nothing about an account the person did not agree to write to.
+
 What an app CANNOT do through these: name another app; learn that another
 app has anything waiting; see the top block, the offer, the sender's
-host or a sequence of the pair; reach a host. What the coordinator
-cannot do: open a sub-folder or a file.
+host or the sequence of the pair; be served a block of another line;
+reach a host; send to somebody new without the person. What the
+coordinator cannot do: open a sub-folder or a file.
 
-FUEL AND APPROVAL (issue #2531 of the psibase repository, by number): a
+FUEL AND APPROVAL (issue #2531 of the psibase repository, by number; not
+read here, so what "approval" covers and an app's default budget are
+taken from it when this is built and are NOT DETERMINED in this text): a
 call here is an app's call like any other and falls under the app's
-approval and budget in Home. Posting an offer is no transaction and
-costs no fuel. WHAT IS METERED, FOR THE APP THAT ASKED, and shown with
-its budget: the bytes it has waiting in the outbox (kept bytes, charged
-by the host to the account); the requests to hosts made for it; and its
-guests' reads (Home knows which app each file is of from its own top
-blocks, and the host's statement gives the reads for each file's
-guests). An app over the limit the person set gets `over-budget` from
-`put` and `offer`, and nothing is sent. WHERE THE CHAIN IS A PARTY'S
-HOST (7) a post or a stored block IS a transaction: Home's own, under
-the fuel rules as any transaction, with the budget the person gave the
-app it is for.
+approval and budget in Home. Posting an offer to a host is no
+transaction and costs no fuel. WHAT IS METERED, FOR THE APP THAT ASKED,
+and shown with its budget: the bytes it has waiting in the outbox (kept
+bytes, charged by the host to the account); its guests' reads (Home
+knows which app each file is of from its own manifest; the host's
+statement must then give guests' reads FOR EACH ITEM, not one figure:
+`guest_out` becomes a list by content id); and the requests made for
+it, where a post that carried several apps' updates (the 2 seconds of
+gathering) is counted to each of them in part. NOT IN ANY APP'S BUDGET,
+the account's own: what the receiver's side holds for an app until it
+says `done`, the looks at the inbox, clears and acks. An app over the
+limit the person set gets `over-budget`. WHAT GOES ON CHAIN (7) IS A
+TRANSACTION, Home's own: a paid slot for a notice and a move of the
+outbox link are counted to the app whose send needed them (in parts
+where one transaction served several); blocks pinned in the chain's
+Files to the app that `put` them; and Home's own part (clears, acks,
+the coordinator's store) to the account's "mail on the network" budget,
+a figure of the person's with a default Home proposes.
 
 ### 4. Who pays what
 
@@ -1782,8 +2045,20 @@ ACCOUNT, AND A POST THAT IS REFUSED COUNTS:
   mass sender runs into). NOT COUNTED: A REPLY OR AN ACK, PROVED AS
   SUCH: a post that carries beside it an unexpired `SignedOffer` FROM
   that receiver TO the sender (the one being answered). The host checks
-  that signature as it checks any (the receiver is its own customer),
-  so "they wrote to me first" is shown, not claimed;
+  that as it checks any (the receiver is its own customer), so "they
+  wrote to me first" is shown, not claimed. It lifts ONLY this count,
+  for as long as that offer lives; the bucket above still holds. (Under
+  key agreement a host cannot check it, and its other form is in 1.)
+  A post answered 409 for a sequence the host already holds is not
+  counted either (1);
+- AT THE SENDER'S OWN SIDE, KEPT BY HOME: EACH APP HAS A SHARE of the
+  account's 50 new receivers a day (default 10 an app), so one app
+  cannot take the day from the others; and no app reaches a new
+  receiver without the person's yes (3A);
+- THE BUCKET IS NOT A QUEUE OF OFFERS: Home keeps ONE pending top block
+  for a receiver and posts it when a post is to be had, so an app that
+  used the 30 delays the others by ten seconds at most, and nothing an
+  app sent is dropped for it;
 - an inbox holds at most 1,000 entries (256 KB) FROM SENDERS NOT ON ITS
   `only` LIST; entries from accounts on that list are counted apart (at
   most 256), so strangers cannot crowd out the people an account has
@@ -1792,22 +2067,36 @@ ACCOUNT, AND A POST THAT IS REFUSED COUNTS:
   1): senders it REFUSES (at most 256), and `only` (at most 256): with
   `only_these` set nobody else can post; without it the list still marks
   who is counted apart. A refused sender is answered exactly as for a
-  full inbox. THE COORDINATOR KEEPS THE ACCOUNT'S COPY in its own store
+  full inbox. REFUSING HAS TWO SIZES, and Home offers the smaller first:
+  "<app> from <sender>" (kept by the receiver's COORDINATOR alone: that
+  line is not taken, the sender's app is told `declined`; it costs the
+  host nothing and the host is told nothing), and "everything from
+  <sender>" (the host's refuse list). One app's act does not get the
+  person refused in every app unless the receiver chooses that.
+  THE COORDINATOR KEEPS THE ACCOUNT'S COPY in its own store
   and, when it opens, asks the host for the rule it holds and posts its
   own again where the host has none or an older one: a host that lost
   its `mail` state must not silently let refused senders back;
-- the host takes offers only as the inbox host of the account.
+- the host takes offers only for an account that lists it.
 
-**A FULL INBOX OR A REFUSAL NEVER LEADS TO THE CHAIN.** `inbox-full` (and
-a refusal, which looks the same), a host that is down, a host that does
-not answer: the sender's coordinator HOLDS the offer, the app is told
-`held`, the person sees "not yet delivered", and it is tried again (after
-a minute, then doubling to once a day). It does not publish. Otherwise
-whoever fills an inbox, or a host by going silent, would make every
-honest sender pay a fee and record who they write to; and a refused
-sender would get round the refuse list by one row. THE CHAIN IS USED
-ONLY WHERE AN ACCOUNT NAMED IT AS ITS HOST (7), never as where things
-fall.
+**A host that gives no free slot sends the sender to the chain's paid
+slot (the owner's rule), and what that costs is accepted.** "Full" (and
+a refusal or a cap, which look the same), a host that is down or does
+not answer, no host at all: the sender's coordinator posts the notice
+in the chain's inbox instead (7), for a small fee. SAID PLAINLY, because
+an earlier draft called it a blocker: whoever fills a person's inbox at
+a host, and a host that goes silent, make each honest sender pay that
+fee and put on record that it wrote to that person. The owner's
+judgement: one slot for a sender, a small fee, "not an issue". What
+keeps it small: it is ONE slot for the pair however much is sent (7);
+a slot is taken again only when it has expired; and the receiver's
+host inbox holds a thousand entries, so filling it costs the filler a
+thousand accounts.
+
+WHAT STILL BOUNDS A SENDER ON CHAIN: its slots for different receivers,
+at most 50 new ones a day (the same figure as at a host, kept by the
+chain's service); the fee itself; and the receiver's refuse list, which
+makes a refused sender's paid slot worth nothing.
 
 NOT DETERMINED, and the bound rests on it: WHAT AN INVITATION COSTS.
 Nothing above bounds a person who makes many accounts and posts from
@@ -1816,138 +2105,210 @@ their price or their limit.
 
 Free, and bounded only by the counts above: a sender's posts (each a
 small write under the `mail` root's own writer, not the chain's or the
-other services').
+other services'). THE COUNTERS ARE AT THE STORE'S DEFAULT DURABILITY: a
+host that loses power starts them again from what last reached its disk,
+so a sender may get up to one more day's allowance after it. Accepted.
 
-### 6. What each party learns, and what it does not
+### 6. What each party learns, on each path
 
-- THE RECEIVER'S HOST: that this account has something for this account,
-  when, how often it changes, and how many bytes wait (`bytes` is in the
-  offer); the sender's host; the folder's content id (which says nothing
-  by itself); when the receiver looks and clears; whom the receiver
-  refuses or names (the rule); both parties' network addresses. NOT in
-  which apps, and NOT the content.
-- THE SENDER'S HOST: that the sender keeps these blocks and named this
-  receiver a guest (so: who writes to whom), their sizes and number and
-  when they change; when the receiver fetches, how much, and from which
-  network address. NOT in which apps (every block is in the one space
-  of the coordinator), and NOT the content.
-- THE RECEIVER'S HOME: which apps a sender wrote in, and the sizes. NOT
-  the content (it has no app's key).
-- AN APP: its own sub-folders, and nothing of any other app's.
-- THE SENDER, WITH NO ACK FROM THE RECEIVER: `GET /v1/outbox` shows it
-  what its host answered each guest, and so roughly when a receiver
-  fetched. A receiver cannot fetch from the host without the sender
-  being able to see that it did.
-- So BOTH HOSTS LEARN WHO WRITES TO WHOM, WHEN AND HOW MUCH. Nobody but
-  the two accounts learns in which apps, or what.
-- A HOST THE RECEIVER ALLOWED ONCE (3): from then on it learns the
-  receiver's network address and the moment of every fetch from any
-  sender there.
-- A DIRECT FETCH: neither host learns of the fetch; the introducer learns
-  that the two connected; each side learns the other's network address.
-- THE CHAIN: nothing of a pair neither of whom named it. Where one did:
-  what 7 says, for every node, for good.
-- NOT DONE: hiding the sender from the receiver's host. One entry a
-  sender, the session bound and the refuse list all need the host to know
-  who posts.
+"The pair" is: that this account has something for that account. NOBODY
+BUT THE TWO ACCOUNTS LEARNS IN WHICH APPS, OR WHAT, on any path.
 
-### 7. The chain as a host (the owner: "they report the host as the chain if they don't want any other host")
+HOW THE NOTICE TRAVELS:
 
-AN ACCOUNT THAT WANTS NO OTHER HOST NAMES THE CHAIN. It is the person's
-explicit choice, made in Home, recorded in the Hosts registry as the
-account's inbox host (`setInbox` takes, beside a host of the list, the
-one reserved value that means "this network itself"; `inboxOf` answers
-it like any other, and an offer's `at` is then the reserved word `chain`
-and not a domain). Before it is set Home says what it costs, in these
-words or plainer: "Everything sent to you and by you while you are
-offline will be kept on the network itself. Every node keeps, for good
-and readable by whoever runs one, that you and each person wrote to each
-other, when, and how much. Nobody but the two of you can read what was
-written. Sending costs you network fees."
+| | Direct (both online) | A host's inbox (free slot) | The chain's inbox (paid slot) |
+|---|---|---|---|
+| The receiver's host | nothing | THE PAIR, when, how often it changes, the total `bytes`, where the sender pins, the folder's content id; when the receiver looks and clears; whom it refuses; both network addresses | nothing |
+| The chain (every node, for good, in its history) | nothing | nothing | THE PAIR and when the slot was taken, renewed, acked or cleared. NOT how much, not how often after that |
+| The introducer of the direct channel | that the two connected | nothing | nothing |
+| Each of the two | the other's network address | nothing more | nothing more |
 
-THEN ITS INBOX AND ITS OUTBOX ARE ROWS OF ONE SMALL SERVICE (called
-`mailbox` here), with the same doors in the form of actions:
+WHERE THE CONTENT IS PINNED:
 
-THE INBOX ON CHAIN: one row for each (receiver, sender), the offer and
-nothing else (about 110 bytes without its authentication, 256 at most
-with it), replaced by a greater sequence. The same caps as a host's
-inbox, kept by the service: one row a sender; `expires` at most ninety
-days; at most 1,000 rows for a receiver from senders not on its `only`
-list; a sender's rows for different receivers at most 50 at a time.
-READS ARE DEFAULT DENY: the query service answers a row to `to` and
-`from` and nobody else. The receiver's `clear(from, sequence)` deletes
-it where the sequence is the one named; anybody's `sweep(n)` deletes
-rows past their expiry; every `offer` sweeps a few of that receiver's
-first. THE RECEIVER'S REFUSE AND `only` LISTS ARE NOT PUT ON CHAIN
-(every node would read whom a person refuses): its coordinator applies
-them when it reads its rows, and never fetches a refused sender's.
+| | Sent directly | At a host of the sender's | In the chain's Files (a sender with no host) |
+|---|---|---|---|
+| The sender's host | nothing | that the sender keeps these blocks and which accounts are their guests (THE PAIR; for a group, its members); sizes, number, rhythm; when each guest fetches, how much, from which network address | nothing |
+| The chain (every node, for good) | nothing | only THAT THE SENDER PUBLISHED A NEW OUTBOX LINK, and when, where a receiver on the chain's inbox must see a change (7). Not for whom | the sealed blocks themselves, their sizes (to the padding's step) and times; NOT the receivers (the blocks name no guest, 7). A sealed block on chain can be kept by anybody for the day a key leaks |
+| A host the receiver reaches to fetch | n/a | the receiver's network address and the moment, every time, for every sender there once allowed (3) | nothing: read by query at the receiver's own node |
 
-THE OUTBOX ON CHAIN HOLDS THE SEALED BODY: each block of the sender's
-folder for a receiver (the top block, the apps' sub-folder blocks, the
-files) is a row: its content id, the owner, its guests (the receivers),
-its expiry, and its bytes. THE SENDER PAYS for the transaction and the
-storage. THE SIZE BOUND AND THE PADDING ARE THOSE OF THE CHAIN MAILBOXES
-OF TODAY: a block is at most 16 KiB (Chat's mailbox bound; a larger
-thing is not sent this way, and Home says "too large to send without a
-host"), an account's outbox at most 256 KiB in all, and every block is
-filled up to its step of the "Hide message length" ladder before it is
-sealed (a multiple of 256 bytes up to 4 KiB, then sixteenths of the
-power of two), the sender's setting, default on. Guests READ by query,
-default deny (the owner and the guests); a read is the reader's own
-query at its own node and nobody is billed for it, so "one time" has
-nothing to bound here. REMOVED BY THE SENDER'S CLEAR (on the ack, 8),
-and by anybody's sweep after expiry; WHOEVER'S TRANSACTION DELETES A ROW
-IS CREDITED as the standing rule says: the deleter, with the share to
-everyone.
+AND IN EVERY CASE:
 
-THE FOUR CASES, and what the chain learns in each:
+- THE RECEIVER'S HOME learns which apps a sender wrote in, and the sizes;
+  not the content (it has no app's key). AN APP learns its own
+  sub-folders and nothing of any other app's.
+- THE SENDER, WITH NO ACK: `GET /v1/outbox` at its host shows what each
+  guest was answered, and so roughly when a receiver fetched.
+- WHAT HOSTS CAN STILL GUESS: not the apps' NAMES, but roughly HOW MANY
+  and how busy each is, from the number and rhythm of blocks. The top
+  block is filled up to a ladder (2) so its size does not count them.
+- ON A CHAIN, "LEARNS" MEANS PUBLIC AND PERMANENT: default deny keeps
+  rows from apps and other accounts, NOT from whoever runs a node, and
+  the actions that wrote them stay in the history after the rows go.
+- NOT DONE: hiding the sender from the receiver's host or from the
+  chain's inbox. One slot a sender, the caps and the refuse list all
+  need the sender known.
 
-| Sender | Receiver | The entry | The body | The chain learns |
-|---|---|---|---|---|
-| at a host | at a host | the receiver's host | the sender's host | NOTHING |
-| ON CHAIN | at a host | the receiver's host, `at` = `chain` | rows on chain; the receiver's coordinator reads them by query at its own node (no outside host, no question to ask) | that the sender has these blocks for these guests: THE PAIR, THE SIZES (to the padding's step), THE TIMES |
-| at a host | ON CHAIN | a row on chain (the sender pays that transaction) | the sender's host; the receiver fetches there as any guest does (the question "fetch from this host?" applies) | THE PAIR, THE TIMES, the total `bytes` and the sender's host's name; not the blocks |
-| ON CHAIN | ON CHAIN | a row on chain | rows on chain | all of the above |
+### 7. The chain's inbox and outbox, which every account has
 
-WHAT "LEARNS" MEANS ON A CHAIN, said plainly because it is the whole
-price: default deny keeps the rows from apps and other accounts, NOT
-from whoever runs a node; and the actions that wrote them stay in the
-chain's history on every node after the rows are deleted. The pair, the
-sizes and the times are PUBLIC AND PERMANENT. The content is sealed and
-stays so only as long as the keys do: a body on chain can be kept by
-anybody for the day a key leaks, which a body at a host that deleted it
-cannot.
+The owner: "the chain itself hosts an inbox and outbox for every user...
+it takes a single outbox IPFS link on chain and the user can publish all
+of their outgoing messages... the inbox takes 1 slot per sender small
+fee for on chain so not an issue."
 
-A PERSON WHO WRITES TO SOMEBODY ON CHAIN did not choose the chain: Home
-says so before the first such send ("<receiver> keeps their mail on the
-network itself: that you wrote to them, and when, will be recorded
-there for good") and the person may decline.
+ONE SMALL SERVICE (called `mailbox` here). EVERY ACTION IS TAKEN ONLY
+FROM THE ACCOUNT IT IS ABOUT: a row is an account's because that account
+SENT THE TRANSACTION. No proof of a coordinator's order is checked on
+chain, whichever way of authenticating is chosen (1), and nothing made
+for a HOST is any good on chain: no third party, the receiver's host
+included, can put a pair on chain.
 
-DIRECT DELIVERY STAYS FIRST in every case (3): two people online with a
-live channel put nothing on chain and nothing at a host.
+| Action | Who may send it | What it does |
+|---|---|---|
+| `link(root, at, version)` | the account (the transaction's sender) | THE OUTBOX: the account's ONE row: the content id of its outbox root, where it is pinned (`at`: a host of its list, or `chain`), and a count that only goes up. About 60 bytes, replaced in place |
+| `notify(to, acked, expires)` | `from` = the transaction's sender, nobody for it | THE INBOX: the ONE slot for (to, from): "look at my outbox link", the ack for what `to` sent (8), an expiry of at most ninety days. About 40 bytes. THE SENDER PAYS the fee and the storage. Sent again only to raise `acked` or when it has expired: NOT for each message |
+| `clear(from: [account])` | the receiver | deletes those of its slots. A list, so a day's mail is one transaction; a slot may also be left to expire |
+| `sweep(n)` | anybody | deletes up to n slots past their expiry. Every `notify` sweeps a few of that receiver's first |
 
-WHAT NEVER HAPPENS: a full inbox, a refusal, a silent or absent host
-sending anything to the chain (5). An account with no host that did NOT
-name the chain has no inbox and no outbox: it can be written to and can
-write only directly, while both are online, and Home says so and offers
-the two ways out (a host; or the network itself, with the words above).
+READS ARE DEFAULT DENY for slots: the query service answers a slot to
+`to` and `from` and nobody else. A link is readable by any signed-in
+account: it has to be, and it says nothing but that the account sends.
+WHOEVER'S TRANSACTION DELETES A ROW IS CREDITED as the standing rule
+says: the deleter, with the share to everyone.
+
+**One link, and every outgoing message under it, without the link
+telling who they are for.** The outbox root is a small block, THE
+DIRECTORY: a list of entries (tag, content id of that receiver's top
+block), in the order of the tags. It is pinned where everything else of
+the sender's is, at the read level SIGNED-IN ACCOUNTS (every receiver
+is one; at a host each reader's read of it is a guest's read like any
+other, a few KiB, and nobody not signed in can run up the pinner's
+bill), and it is NOT sealed: it does not need to be, because it says
+nothing readable:
+
+- A TAG is 16 bytes that only the two accounts can compute: derived from
+  the secret the sender's and the receiver's `pair` keys agree on (the
+  label's keys, 1; an agreement, not a signature, so it keeps to "the
+  encryption root never signs" under either way of authenticating), with
+  the two account names and the word `directory` in it. The receiver
+  computes its tag for this sender and looks it up; nobody else can tell
+  which entry is whose, or whether a given account has one.
+- THE NUMBER OF RECEIVERS IS HIDDEN TO A STEP: the list is filled up with
+  entries of random tags and random ids to the next of 8, 16, 32, 64...
+  A directory of 1,024 entries is about 53 KiB; beyond that it is a
+  two-level tree keyed by the tag's first byte.
+- WHAT A RECEIVER FINDS UNDER ITS TAG is exactly the folder of 2: the top
+  block sealed to its `seal` key, the apps' sub-folder blocks, the
+  files, each read as a guest.
+
+WHEN THE LINK ON CHAIN CHANGES, AND WHAT THAT COSTS. A receiver who got
+its notice in A HOST'S INBOX is handed its folder's root in the offer
+itself and never needs the link. So the link is moved ONLY WHEN A
+RECEIVER ON THE CHAIN'S INBOX MUST SEE A CHANGE, and then ONE `link`
+transaction serves every such receiver at once: this is the owner's "a
+single outbox IPFS link ... all of their outgoing messages". Home
+gathers: at most one `link` in a stated time (default one a minute while
+something waits; the person's setting), so a burst of messages to many
+people on the chain path is one small transaction.
+
+HOW A RECEIVER READS THE CHAIN PATH. At a look its coordinator asks its
+own node for its slots; for each, the sender's link; where the link's
+version is above the one it last handled, it fetches the directory from
+where it is pinned, finds its tag, and where the top block there is not
+the one it handled, fetches as in 3. Reading costs the receiver
+nothing on chain. It pays only to `clear` and to ack (below).
+
+THE SEQUENCE OF A PAIR, ON THIS PATH, is inside the receiver's top block
+(sealed), not in the slot: a slot is not rewritten for each message.
+The receiver's guard (1) is the same.
+
+**A sender with no host pins in the chain's own Files.** "The sender
+picks where they will pin." With no host that is the network's own
+Files (the `ipfs` service), and `at` is `chain`:
+
+- the directory, the top blocks, the sub-folder blocks and the files
+  all at the read level SIGNED-IN ACCOUNTS; all but the directory
+  SEALED. Two
+  separate things, as always: any signed-in account may be handed the
+  bytes; only the receiver can read what they say. They are NOT put at
+  the list level with their receivers named, because on chain that list
+  would publish the pair (and a group's members) for good;
+- the sender pays for the storage as for anything it keeps in Files,
+  and is credited when it deletes (the standing rule). Reads are queries
+  at each reader's own node and bill nobody: "one time" has nothing to
+  bound here, and guests are not named;
+- blocks are filled up to the "Hide message length" ladder before they
+  are sealed (the sender's setting, default on), as Chat's and Mail's
+  chain mailboxes do today;
+- WHAT IT COSTS IS THE CHAIN'S PRICE FOR STORAGE, which this text does
+  NOT DETERMINE. Proposed, as settings: Home sends up to 64 KiB a
+  message and 1 MiB in all this way without asking, and above that says
+  "too large to send without a host" and offers the way out; an expiry
+  is always set (ninety days at most) and the coordinator deletes at the
+  ack or the expiry, so nothing of it stays for ever in state. It stays
+  in the chain's history regardless;
+- THE COORDINATOR'S OWN STORE of such an account (its manifest, the
+  guard rows, what was fetched and not yet taken by an app) is in the
+  account's own space in the chain's Files too, sealed to itself, where
+  every device of the account reads it. So the rules of 2 and 3 hold for
+  it unchanged; it costs storage, which is this account's choice of
+  having no host.
+
+WHAT A RECEIVER ON THE CHAIN PATH PAYS: nothing to read. A `clear` (at
+most one a day, or none: slots expire) and the ack. THE RULE "AN ACK
+ALONE IS NEVER PUT ON CHAIN" HOLDS FOR HOSTS AND GIVES WAY HERE: where
+the SENDER has no host that gives the receiver a free slot, the ack is
+the receiver's own `notify` to the sender, a paid slot. Home gathers
+acks (at most one transaction a day for a sender). These are for no one
+app and are paid from the account's "mail on the network" budget (3A);
+when it is used up Home stops clearing and acking on chain, says so,
+and mail stays where it is pinned, unacked.
+
+THE FOUR CASES:
+
+| The receiver's host gave a free slot | The sender pins at | On chain |
+|---|---|---|
+| yes | a host | NOTHING |
+| yes | the chain's Files | the sealed blocks; not for whom |
+| no | a host | the slot (THE PAIR), and the sender's link when it moves |
+| no | the chain's Files | both of the above |
+
+WHAT THE PERSON IS TOLD: a notice that goes through the chain is said
+with its fee and with "the network records for good that you wrote to
+<account>"; the first time for a receiver that is part of the one
+question (3A), and the person may decline, in which case nothing is
+sent and the app is told `refused`. A person with no host is told once,
+when they first send: "You have no host: what you send to people who
+are offline is kept on the network itself, sealed, for a fee, and stays
+in its history."
+
+DIRECT DELIVERY STAYS FIRST in every case (3).
 
 ### 8. When the sender clears its outbox
 
 An item stays until the sender clears it (2). "The receiver cleared its
 entry" is said to the receiver's host, not to the sender. WHAT TELLS THE
 SENDER IT MAY CLEAR IS THE ACK RIDING AN OFFER BACK: `acked` in the
-receiver's offer to the sender ("I have everything of yours up to
-sequence N"). THE ACK IS FOR A ROOT: the receiver's coordinator raises it
-when everything that root named is in its own store (3), however it
-fetched, in its next offer to that sender: with something of its own, or
-with its folder as it stands (`root` unchanged; zero only if it has
-nothing waiting for the sender). On an ack the sender's coordinator
-tells each app whose sub-folder was in that root `received` (3A). An app
-then offers a sub-folder without what was received; the coordinator
-writes the new top block, which `replaces` the old, and drops, by its own
-signed drop, every file that no sub-folder of any receiver lists any
-more (it knows the lists: they are in its own top blocks).
+receiver's offer to the sender ("I have dealt with everything of yours
+up to sequence N"), raised only after the receiver's store has said the
+write is durable (3).
+
+THE ACK IS A LINE'S. One root holds several apps' lines, and they do not
+all fare alike: one is taken, one is over a figure, one is for an app a
+stranger named. So `acked` says the root was DEALT WITH, and the
+receiver's top block back to the sender (sealed to the sender, so the
+hosts learn nothing) says, for that sequence, WHICH LINES WERE NOT
+TAKEN. An offer that carries only that has a top block and so a root
+that is not zero. On an ack the sender's coordinator tells each app
+whose sub-folder was in that root `received`, or `declined` for a line
+not taken (3A). Nobody is told "received" for mail that was dropped,
+and one app's refused line does not hold the others' as "not yet
+received".
+
+An app then offers a line without what was received; the coordinator
+writes the new top block, which `replaces` the old, and drops, by its
+own signed drop, every file that no line of any receiver names any more
+in the MERGED MANIFEST (2: the lists are there; the top blocks it
+cannot open, being sealed to the receivers).
 
 UNTIL THE ACK the person is shown "sent, not yet received": that, and not
 the host's 200, is what tells a person their mail arrived, and it is what
@@ -1983,8 +2344,8 @@ Both would call `dock.pass` (3A) and stop keeping a mailbox of their own.
 
 NO SECOND PATH: when this is built and an app moves onto it, that app's
 own mailbox is REMOVED WHOLE in the same change, and what there is of
-mail on chain is the ONE chain-as-host form of 7, the coordinator's, for
-every app: Chat's `send`, `ack`, `sweep` and its head, body and inbox
+mail on chain is the ONE form of 7 (the `mailbox` service's slot and
+link, the coordinator's), for every app: Chat's `send`, `ack`, `sweep` and its head, body and inbox
 rows; Mail's `send`, `take`, `recall`, `sweep`, its pointer and body
 rows, and the knock family. An app has no chain mailbox of its own and
 nothing reads both.
@@ -2143,53 +2504,81 @@ step and not part of this. The blocks' bytes stay files.
 
 ### Decided, not determined, and still open
 
-DECIDED BY THE OWNER: one entry for a pair of accounts, coordinated by
-Home, each app handed only its sub-folder; who pays a guest's fetch; an
-item stays open until the sender clears; a `mail` top root of its own.
-DECIDED BY THE COORDINATOR: the inbox host is one host, readable by
-signed-in accounts unless hidden (3); the question "fetch from this
-host?" stays for every new host (3).
+DECIDED BY THE OWNER: the order (a key on chain, direct first, then
+inbox and outbox); one or more published hosts; a chain inbox and
+outbox for every account; "use their provider if they give you a free
+inbox slot, else post to chain for a paid inbox slot"; one outbox link
+on chain; one entry for a pair of accounts, coordinated by Home, each
+app handed only its sub-folder; who pays a guest's fetch; an item stays
+open until the sender clears; a `mail` top root of its own.
 
-TAKEN FROM THE REVIEW (`notes/inbox-design-review.md`): the blockers
-(the pinner's bill counted before the send in one section; a full inbox
-never leads to the chain; an ack never empties an entry; the third,
-which app an offer may name, is closed by the owner's ruling: there is
-no app in an offer), every "should fix", and the addendum on storage
-(a to d). FROM CHAT'S BUILDER: two writers, the bucket and batching,
-acks and the caps, direct first, the look, groups, one question for a
-stranger, no second path, a sender with no host. NOT TAKEN, with the
-reason: "at most one open request per part" (the service cannot know
-when a request has ended: the node sends the bytes; the counts raised
-before the send do the same work); dropping the receiver's `clear` on
-chain (kept: it is how the receiver gets the row gone, and its storage
-credited, before its expiry).
+KEPT FROM THE TWO REVIEWS (`notes/inbox-design-review.md`,
+`notes/inbox-design-review-2.md`), being contradicted by nothing above:
+the reserved label and its one operation set; two-layer sealing; the
+pinner's bill counted before the send, capped at K × size; the
+receiver's held-copy figures, with an entry left uncleared above them;
+Home's one question for each (app, new receiver) and each app's share
+of the day's new receivers; app-local handles, the checks on `files`,
+`replaces` and `read`, who the asker is on each path; the ack by line
+and only after a durable write; one top block for a sequence; a `put`
+swept after 24 hours; chain actions taken only in a transaction of the
+account they are about; an expiry on everything on chain.
 
-ASKED OF OTHERS (1): the vault refusing any app that is not an account
-name, and its coordinator operations under the reserved label; the
-label's two published keys; the same operations in clpsi's vault
-process. Of this work: x-files taking that one label for a session.
+WITHDRAWN, by the owner's restatement: one inbox host; hiding it;
+`no-inbox`; "a full inbox never leads to the chain" (the first review's
+second blocker: the owner accepts the small fee, and the per-sender
+caps stay); the chain only for an account that named it; bodies as
+rows of the mailbox service.
 
-NOT DETERMINED: what an invitation costs (5); whether a chain snapshot
-holds node-local state and whether one section may write a named root
-and `subjective` together ("Where it is stored"; the node's facts there
-are for its builder to confirm).
+NOT TAKEN FROM THE REVIEWS, with the reason: "at most one open request
+per part" (the service cannot know when a request ended; the count
+before the send does the work); dropping the receiver's `clear` on
+chain (kept, as a list).
+
+WHAT OF THE HOSTS CODE AS BUILT (c876ec506d, afcdec1a5c, 7eaf4fdafe)
+MUST CHANGE FOR THIS, listed and NOT changed until this text is
+reviewed:
+
+- `hostsOf(account)`: answer THE WHOLE LIST, in order, to any signed-in
+  account (today: the whole list to the account, to others only what
+  was shown plus the inbox host). Somebody not signed in: nothing, as
+  now.
+- `setInbox`, `hideInbox`, `inboxOf`, `myInboxHidden`, and the row's
+  `inbox` and `inbox_hidden`: REMOVED. So are `showHosts`, `myShown` and
+  the row's `shown`: there is nothing left to show or hide of a
+  published list. The plugin's `inbox_of`, `set_inbox`, `hide_inbox`,
+  `show_hosts` go with them; the terminal view's line "Others write to
+  you at ..." becomes the list itself.
+- `deposit` and `drawn`: UNCHANGED (the account and the host named).
+- The `MyHosts` row loses three fields; no event changes.
+- NEW, in another service (`mailbox`), not in Hosts: the chain's slots
+  and links (7).
+
+NOT DETERMINED: what an invitation costs (5); what a transaction and
+storage in the chain's Files cost (7); what #2531's approval covers and
+an app's default budget (3A); whether a chain snapshot holds node-local
+state and whether one section may write a named root and `subjective`
+together ("Where it is stored").
 
 FOR THE OWNER:
 
-1. (Ruled: the chain is a host a person may name, 7.) What that changed
-   and wants his eye: a HIDDEN inbox host no longer sends strangers to
-   the chain; they get `no-inbox`. And the bounds on chain: 16 KiB a
-   block, 256 KiB an outbox.
+1. How offers, clears, rules and permissions are authenticated: key
+   agreement, or the statement key (1; the key design's 6D).
 2. "One time" read as a bound on what the pinner pays (K = 2), with
-   access open until the sender clears: the coordinator's reading of his
-   two sentences.
-3. The figures: the bucket (30, one every 10 seconds), Home's 2 seconds
-   of gathering, 50 receivers a day, 1,000 entries, the look every 30
-   seconds, 30 days of an old inbox host answering, seven days on chain,
-   10 MB from a stranger unasked.
+   access open until the sender clears.
+3. The whole list of an account's hosts readable by every signed-in
+   account: that is what "published on blockchain" is taken to mean,
+   and it tells every signed-in account where a person keeps files.
+4. The figures: the bucket (30, one every 10 seconds), Home's 2 seconds
+   of gathering, one outbox link a minute, 50 new receivers a day and 10
+   an app, 1,000 entries, what a receiver holds unread (100 MB a
+   contact, 10 MB a stranger, 100 MB all strangers), the look every 30
+   seconds, 30 days of a dropped host answering, ninety days on chain,
+   64 KiB a message and 1 MiB in all in the chain's Files.
 
-OPEN FOR THE BUILD: three new signed orders (`offer`, `clear`,
-`inbox-rule`), four fields more on the permit, the dock's `pass` calls.
+OPEN FOR THE BUILD: the orders `offer`, `clear`, `inbox-rule` and four
+fields more on the permit; the dock's `pass` calls; the `mailbox`
+service; at a host, a store answered only when durable.
 
 ## What somebody in the middle can and cannot do
 
@@ -2248,7 +2637,10 @@ read path is as described above.
 
 ## What the node itself limits
 
-`x-files` needs nothing new in the psinode binary. One limit of the binary
+`x-files` AS BUILT needs nothing new in the psinode binary. (What is
+DESIGNED above and not built does ask something of the node: a named top
+root for `mail`, "Where it is stored", and a store answered only when it
+has reached the disk, "Inbox and outbox", 3.) One limit of the binary
 shapes a door: **a local service's answer can hand the node one stretch of
 one stored file** (`X-Psibase-Send-File: <file>;<offset>;<length>`), and
 each block is its own file. So one answer carries the bytes of one block:
