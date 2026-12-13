@@ -160,6 +160,7 @@ fn receipt(applied: host::Applied) -> Receipt {
 /// fails that payment alone: the receipt's `note` says which happened.
 pub async fn in_market(market: Option<&crate::api::Market>, method: &str, args: Vec<u8>) -> Result<Receipt> {
     let mut receipt = match one(method, args.clone()).await {
+        // (The TOKEN LEDGER's words, inside an action of this service: they are the refusal's text only while a callee's text is passed up, the open decision of doc/consensus/host-api.md 15.6.)
         Err(refused) if refused.text().contains(logic::CANCELLED) && market.is_some() => {
             one("assess", psio::to_pssz(&(market.map_or(0, |m| m.id),))).await?;
             one(method, args).await?
@@ -236,6 +237,7 @@ pub async fn withdraw(token: u32, amount: u64, memo: String) -> Result<Receipt> 
     // told where the terms are. Nothing was moved.
     let applied = match tx.submit().await {
         Ok(applied) => applied,
+        // (The TOKEN LEDGER's words, inside an action of this service: they are the refusal's text only while a callee's text is passed up, the open decision of doc/consensus/host-api.md 15.6.)
         Err(refused) if refused.text().contains(logic::NOT_ACCEPTED) => {
             return Err(match crate::token_of(token).await.ok().flatten() {
                 Some(details) => Error::new(logic::accept_to_withdraw(&details)),

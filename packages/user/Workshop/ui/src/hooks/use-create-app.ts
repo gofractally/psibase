@@ -30,6 +30,7 @@ export const useCreateApp = () =>
                 }));
                 return Result.Enum.Created;
             } catch (e) {
+                // (The accounts service's words. They are the refusal's text when `newAccount` is the action that failed; where another service's action made the account, only while a callee's text is passed up: doc/consensus/host-api.md 15.6.)
                 const isExistingAccount =
                     e instanceof Error &&
                     e.message.includes("account already exists");
