@@ -1,0 +1,467 @@
+//! The `setcode` service: the code of accounts, its reference counts, the
+//! staged code and the flags of services. The Rust form of
+//! `../../src/SetCode.cpp`: the same tables, rows, order of checks and
+//! texts. Privileged: it writes the native code tables.
+
+#[psibase::service_tables]
+pub mod tables {
+    use psibase::*;
+
+    #[table(name = "CodeRefCountTable", index = 0)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct CodeRefCountRow {
+        pub codeHash: Checksum256,
+        pub vmType: u8,
+        pub vmVersion: u8,
+        // The number of code rows and staged-code rows that name this code
+        pub numRefs: u32,
+    }
+    impl CodeRefCountRow {
+        #[primary_key]
+        fn pk(&self) -> (Checksum256, u8, u8) {
+            (self.codeHash, self.vmType, self.vmVersion)
+        }
+    }
+
+    #[table(name = "StagedCodeTable", index = 1)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct StagedCodeRow {
+        pub from: AccountNumber,
+        pub service: AccountNumber,
+        pub id: u64,
+        pub codeHash: Checksum256,
+        pub vmType: u8,
+        pub vmVersion: u8,
+    }
+    impl StagedCodeRow {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, u64, AccountNumber) {
+            (self.from, self.id, self.service)
+        }
+    }
+
+    #[table(name = "VerifySequenceTable", index = 2)]
+    #[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct VerifySequenceRow {
+        pub seq: u64,
+    }
+    impl VerifySequenceRow {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+
+    #[table(name = "DefaultVmVersionTable", index = 3)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct DefaultVmVersionRow {
+        pub vmVersion: u8,
+    }
+    impl DefaultVmVersionRow {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+}
+
+/// The UI event of a change of code (C++ `SystemService::CodeChanged`)
+#[allow(non_snake_case)]
+#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack)]
+pub struct CodeChanged {
+    pub service: psibase::AccountNumber,
+    pub codeHash: psibase::Checksum256,
+    pub vmType: u8,
+    pub vmVersion: u8,
+}
+
+/// The merkle event of a change of code (C++ `SystemService::CodeSet`)
+#[allow(non_snake_case)]
+#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack)]
+#[psio(definition_will_not_change)]
+pub struct CodeSet {
+    pub account: psibase::AccountNumber,
+    pub codeHash: psibase::Checksum256,
+    pub vmType: u8,
+    pub vmVersion: u8,
+}
+
+/// The row of `transact` that names the chain's event indexer
+#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack)]
+pub struct EventIndexer {
+    pub service: psibase::AccountNumber,
+}
+
+#[allow(non_snake_case)]
+#[psibase::service(name = "setcode", tables = "tables")]
+pub mod service {
+    use crate::tables::*;
+    use crate::{CodeChanged, CodeSet, EventIndexer};
+    use psibase::services::{events, merkle};
+    use psibase::*;
+
+    const NO_CODE: Checksum256 = [0u8; 32];
+    const CODE_CHANGED_EVENT_BIT: u64 = 1;
+    const CODE_SET_DAYS: u16 = 30;
+    const TRANSACT: AccountNumber = account!("transact");
+    // The place of EventIndexerTable among transact's tables
+    const TRANSACT_EVENT_INDEXER_TABLE: u16 = 5;
+    const EVENT_KIND_UI: u32 = 0;
+
+    fn check(condition: bool, message: &str) {
+        if !condition {
+            abort_message(message)
+        }
+    }
+
+    fn native(mode: KvMode) -> KvHandle {
+        KvHandle::new(DbId::Native, &[], mode)
+    }
+
+    fn code_row(native: &KvHandle, service: AccountNumber) -> Option<CodeRow> {
+        kv_get::<CodeRow, _>(native, &code_key(service)).unwrap()
+    }
+
+    fn new_code_row(service: AccountNumber) -> CodeRow {
+        CodeRow { codeNum: service, flags: 0, codeHash: NO_CODE, vmType: 0, vmVersion: 0 }
+    }
+
+    fn put_code(native: &KvHandle, code_hash: Checksum256, vm_type: u8, vm_version: u8, code: Vec<u8>) {
+        kv_put(
+            native,
+            &code_by_hash_key(&code_hash, vm_type, vm_version),
+            &CodeByHashRow { codeHash: code_hash, vmType: vm_type, vmVersion: vm_version, code },
+        );
+    }
+
+    // Whether the code was already there
+    fn increment_ref_count(refs: &CodeRefCountTable, code_hash: Checksum256, vm_type: u8, vm_version: u8) -> bool {
+        let mut count = refs
+            .get_index_pk()
+            .get(&(code_hash, vm_type, vm_version))
+            .unwrap_or(CodeRefCountRow { codeHash: code_hash, vmType: vm_type, vmVersion: vm_version, numRefs: 0 });
+        count.numRefs = count.numRefs.wrapping_add(1);
+        check(count.numRefs != 0, "Integer overflow");
+        refs.put(&count).unwrap();
+        count.numRefs > 1
+    }
+
+    fn decrement_ref_count(refs: &CodeRefCountTable, native: &KvHandle, code_hash: Checksum256, vm_type: u8, vm_version: u8) {
+        let Some(mut count) = refs.get_index_pk().get(&(code_hash, vm_type, vm_version)) else {
+            abort_message("Missing reference count")
+        };
+        count.numRefs = count.numRefs.wrapping_sub(1);
+        if count.numRefs != 0 {
+            refs.put(&count).unwrap();
+        } else {
+            refs.remove(&count);
+            kv_remove(native, &code_by_hash_key(&code_hash, vm_type, vm_version));
+        }
+    }
+
+    fn increment_verify_seq(flags: u64) {
+        if flags & CodeRow::IS_VERIFY != 0 {
+            let status = kv_get::<StatusRow, _>(&native(KvMode::Read), &status_key()).unwrap().unwrap();
+            if status.consensus.next.is_some_and(|next| next.blockNum != status.current.blockNum) {
+                abort_message("Cannot update verify services while a consensus update is pending");
+            }
+            let table = VerifySequenceTable::read_write();
+            let mut row = table.get_index_pk().get(&()).unwrap_or_default();
+            row.seq += 1;
+            table.put(&row).unwrap();
+        }
+    }
+
+    // The version to record for a deployment. Version 0 in a request means
+    // "whatever this chain's default is": every existing client sends 0.
+    fn resolve_version(vm_type: u8, requested: u8) -> u8 {
+        check(vm_type == 0, "unsupported type or version");
+        if requested == 0 {
+            return DefaultVmVersionTable::read_write()
+                .get_index_pk()
+                .get(&())
+                .map_or(DEFAULT_VM_VERSION, |row| row.vmVersion);
+        }
+        check(requested <= VM_VERSION_PERFORMANCE, "unsupported type or version");
+        requested
+    }
+
+    #[action]
+    fn defaultVmVersion() -> u8 {
+        resolve_version(0, 0)
+    }
+
+    #[action]
+    fn setDefaultVmVersion(vmVersion: u8) {
+        check(get_sender() == get_service(), "only setcode may set the default version");
+        check(vmVersion <= VM_VERSION_PERFORMANCE, "unsupported type or version");
+        DefaultVmVersionTable::read_write().put(&DefaultVmVersionRow { vmVersion }).unwrap();
+    }
+
+    #[action]
+    fn init() {
+        let refs = CodeRefCountTable::read_write();
+        let native = native(KvMode::ReadWrite);
+        let staged = StagedCodeTable::read_write();
+        // clear ref counts table
+        let rows: Vec<CodeRefCountRow> = refs.get_index_pk().iter().collect();
+        for row in rows {
+            refs.remove(&row);
+        }
+        // scan code table and increment ref counts
+        let lower = psio::to_key(&(CODE_TABLE, NATIVE_TABLE_PRIMARY_INDEX));
+        let mut upper = lower.clone();
+        *upper.last_mut().unwrap() += 1;
+        let mut from = lower;
+        let mut flags = 0;
+        loop {
+            let found = kv_scan(&native, &from, &upper, flags, 64, 0);
+            for key in &found.keys.0 {
+                let row: CodeRow = psio::from_pssz(&kv_get_bytes(&native, &key.0).unwrap()).unwrap();
+                increment_ref_count(&refs, row.codeHash, row.vmType, row.vmVersion);
+            }
+            match found.keys.0.last() {
+                Some(last) if found.more => {
+                    from = last.0.clone();
+                    flags = native_raw::SCAN_LOWER_EXCLUDED;
+                }
+                _ => break,
+            }
+        }
+        // scan staged code
+        for row in staged.get_index_pk().iter() {
+            increment_ref_count(&refs, row.codeHash, row.vmType, row.vmVersion);
+        }
+    }
+
+    fn code_changed(row: &CodeRow) {
+        let data = psio::to_pssz(&CodeChanged {
+            service: row.codeNum,
+            codeHash: row.codeHash,
+            vmType: row.vmType,
+            vmVersion: row.vmVersion,
+        });
+        // (a public event: the record is the one a history event has)
+        let packed = pack_history_event(None, CODE_CHANGED_EVENT_BIT, &data);
+        unsafe { native_raw::emitEvent(EVENT_KIND_UI, packed.as_ptr(), packed.len() as u32) }
+    }
+
+    // WHETHER THE ACCOUNT `events` IS THE CHAIN'S EVENT SERVICE: it is the
+    // event indexer `transact` has registered. One row read. The row is
+    // `transact`'s, so the node opens it: this service is privileged.
+    fn events_is_the_chains() -> bool {
+        let base = KvHandle::open_direct(DbId::Service, &[], KvMode::Read);
+        let key = psio::to_key(&(TRANSACT, TRANSACT_EVENT_INDEXER_TABLE, 0u8));
+        kv_get_bytes(&base, &key)
+            .and_then(|row| psio::from_pssz::<EventIndexer>(&row).ok())
+            .is_some_and(|indexer| indexer.service == account!("events"))
+    }
+
+    // The merkle event of a change of code. Called after the code row AND
+    // the code itself are written: the change may be of `merkle`'s or
+    // `events`' own code, which the call below then runs. NOT for the code
+    // of `merkle` and `events` themselves: the emit runs through both.
+    fn prove_code(row: &CodeRow) {
+        if row.codeNum == account!("merkle") || row.codeNum == account!("events") {
+            return;
+        }
+        let native = native(KvMode::Read);
+        let installed =
+            |service: AccountNumber| code_row(&native, service).is_some_and(|code| code.codeHash != NO_CODE);
+        if !installed(account!("merkle"))
+            || !installed(account!("events"))
+            || !events_is_the_chains()
+            || !events::Wrapper::call().merkleOpen()
+        {
+            return;
+        }
+        merkle::Wrapper::call().emit(
+            0,
+            row.codeNum.value.to_le_bytes().to_vec(),
+            psio::to_pssz(&CodeSet {
+                account: row.codeNum,
+                codeHash: row.codeHash,
+                vmType: row.vmType,
+                vmVersion: row.vmVersion,
+            }),
+            CODE_SET_DAYS,
+        );
+    }
+
+    // The consents given with authCode in this transaction that no setCode
+    // has used yet. In memory only: a service's instance lives for one
+    // transaction, and a transaction in which any call fails is undone
+    // whole. A consent is for exactly the code that will run: the account,
+    // the hash of the module, and the VM type and version as recorded.
+    static mut AUTHORIZED_CODE: Vec<(AccountNumber, Checksum256, u8, u8)> = Vec::new();
+
+    #[allow(static_mut_refs)]
+    fn authorized_code() -> &'static mut Vec<(AccountNumber, Checksum256, u8, u8)> {
+        unsafe { &mut AUTHORIZED_CODE }
+    }
+
+    // Uses up the consent for exactly this code, if there is one.
+    fn take_code_auth(service: AccountNumber, code_hash: Checksum256, vm_type: u8, vm_version: u8) -> bool {
+        let wanted = (service, code_hash, vm_type, vm_version);
+        match authorized_code().iter().position(|auth| *auth == wanted) {
+            Some(at) => {
+                authorized_code().remove(at);
+                true
+            }
+            None => false,
+        }
+    }
+
+    #[action]
+    fn authCode(service: AccountNumber, codeHash: Checksum256, vmType: u8, vmVersion: u8) {
+        let sender = get_sender();
+        check(
+            sender == service || (service.is_subaccount() && sender == service.base()),
+            "only the account itself, or the primary account of a sub-account, may authorise its code",
+        );
+        check(codeHash != NO_CODE, "authCode names the hash of the code to be set");
+        authorized_code().push((service, codeHash, vmType, resolve_version(vmType, vmVersion)));
+    }
+
+    #[action]
+    fn setCode(service: AccountNumber, vmType: u8, vmVersion: u8, code: Vec<u8>) {
+        let refs = CodeRefCountTable::read_write();
+        let native = native(KvMode::ReadWrite);
+        let code_hash = if code.is_empty() { NO_CODE } else { sha256(&code) };
+        let vm_version = resolve_version(vmType, vmVersion);
+        // The account itself, or anyone the account gave its consent to for
+        // exactly this code under exactly this VM type and version
+        // (authCode): the consent is used up here.
+        if get_sender() != service {
+            check(
+                take_code_auth(service, code_hash, vmType, vm_version),
+                "sender must match service account, or the account must have authorised this code, with this vmType and vmVersion, (authCode) in this transaction",
+            );
+        }
+
+        let mut account = code_row(&native, service).unwrap_or_else(|| new_code_row(service));
+
+        if vmType == account.vmType && vm_version == account.vmVersion && code_hash == account.codeHash {
+            return;
+        }
+
+        // decrement old reference count
+        if account.codeHash != NO_CODE {
+            decrement_ref_count(&refs, &native, account.codeHash, account.vmType, account.vmVersion);
+        }
+
+        increment_verify_seq(account.flags);
+
+        account.codeHash = code_hash;
+        account.vmType = vmType;
+        account.vmVersion = vm_version;
+        if account.codeHash != NO_CODE || account.flags != 0 {
+            kv_put(&native, &code_key(service), &account);
+        } else {
+            kv_remove(&native, &code_key(service));
+        }
+        code_changed(&account);
+
+        if !code.is_empty() && !increment_ref_count(&refs, code_hash, vmType, vm_version) {
+            put_code(&native, code_hash, vmType, vm_version, code);
+        }
+        prove_code(&account);
+    }
+
+    #[action]
+    fn stageCode(service: AccountNumber, id: u64, vmType: u8, vmVersion: u8, code: Vec<u8>) {
+        let sender = get_sender();
+        let refs = CodeRefCountTable::read_write();
+        let staged = StagedCodeTable::read_write();
+
+        check(!code.is_empty(), "Cannot stage empty code");
+        let vm_version = resolve_version(vmType, vmVersion);
+        let code_hash = sha256(&code);
+
+        let row = StagedCodeRow { from: sender, service, id, codeHash: code_hash, vmType, vmVersion: vm_version };
+        check(
+            staged.get_index_pk().get(&(sender, id, service)).is_none(),
+            "staged code id must be unique",
+        );
+
+        if !increment_ref_count(&refs, code_hash, vmType, vm_version) {
+            put_code(&native(KvMode::ReadWrite), code_hash, vmType, vm_version, code);
+        }
+        staged.put(&row).unwrap();
+    }
+
+    #[action]
+    fn unstageCode(service: AccountNumber, id: u64) {
+        let sender = get_sender();
+        let refs = CodeRefCountTable::read_write();
+        let staged = StagedCodeTable::read_write();
+
+        let Some(row) = staged.get_index_pk().get(&(sender, id, service)) else {
+            abort_message("staged code does not exist")
+        };
+
+        decrement_ref_count(&refs, &native(KvMode::ReadWrite), row.codeHash, row.vmType, row.vmVersion);
+        staged.remove(&row);
+    }
+
+    #[action]
+    fn setCodeStaged(from: AccountNumber, id: u64, vmType: u8, vmVersion: u8, codeHash: Checksum256) {
+        let service = get_sender();
+        let refs = CodeRefCountTable::read_write();
+        let staged_table = StagedCodeTable::read_write();
+        let native = native(KvMode::ReadWrite);
+
+        check(vmType == 0, "unsupported type or version");
+
+        // Verify and remove the staged code record
+        let Some(staged) = staged_table.get_index_pk().get(&(from, id, service)) else {
+            abort_message("staged code does not exist")
+        };
+        // The version was settled when the code was staged. 0 here accepts
+        // it; anything else must name it.
+        check(
+            staged.codeHash == codeHash
+                && staged.vmType == vmType
+                && (vmVersion == 0 || staged.vmVersion == vmVersion),
+            "staged code does not match",
+        );
+        let vm_version = staged.vmVersion;
+        staged_table.remove(&staged);
+
+        let mut account = code_row(&native, service).unwrap_or_else(|| new_code_row(service));
+
+        if vmType == account.vmType && vm_version == account.vmVersion && codeHash == account.codeHash {
+            return;
+        }
+
+        // decrement old reference count
+        if account.codeHash != NO_CODE {
+            decrement_ref_count(&refs, &native, account.codeHash, account.vmType, account.vmVersion);
+        }
+
+        increment_verify_seq(account.flags);
+
+        account.codeHash = codeHash;
+        account.vmType = vmType;
+        account.vmVersion = vm_version;
+        kv_put(&native, &code_key(service), &account);
+        code_changed(&account);
+        prove_code(&account);
+    }
+
+    #[action]
+    fn setFlags(service: AccountNumber, flags: u64) {
+        check(get_sender() == get_service(), "incorrect sender");
+        let native = native(KvMode::ReadWrite);
+        let mut account = code_row(&native, service).unwrap_or_else(|| new_code_row(service));
+        increment_verify_seq(account.flags ^ flags);
+
+        account.flags = flags;
+        if account.codeHash != NO_CODE || account.flags != 0 {
+            kv_put(&native, &code_key(service), &account);
+        } else {
+            kv_remove(&native, &code_key(service));
+        }
+    }
+
+    #[action]
+    fn verifySeq() -> u64 {
+        VerifySequenceTable::read().get_index_pk().get(&()).map_or(0, |row| row.seq)
+    }
+}

@@ -3,21 +3,23 @@ enable_testing()
 function(add_sys_cargo_psibase_test name)
     add_test(
         NAME rs-test-${name}
-        COMMAND ${ROOT_BINARY_DIR}/rust/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/system/${name}/service/Cargo.toml --target-dir ${SYSTEM_WORKSPACE_TARGET} --psitest=${ROOT_BINARY_DIR}/psitest
+        COMMAND ${ROOT_BINARY_DIR}/rust/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/system/${name}/service/Cargo.toml --target-dir ${SYSTEM_WORKSPACE_TARGET} --psitest=${PSIBASE_TESTER_EXECUTABLE}
     )
     # These tests build into one cargo target directory. Two of them run
     # at once (ctest -j) build the same crates there, and one can read an
     # artifact the other is replacing: so one at a time in each directory.
-    set_tests_properties(rs-test-${name} PROPERTIES RESOURCE_LOCK cargo-psibase-system-target)
+    set_tests_properties(rs-test-${name} PROPERTIES RESOURCE_LOCK cargo-psibase-system-target
+        ENVIRONMENT "${PSIBASE_TESTER_ENVIRONMENT}")
 endfunction()
 
 function(add_usr_cargo_psibase_test name)
     add_test(
         NAME rs-test-${name}
-        COMMAND ${ROOT_BINARY_DIR}/rust/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/user/${name}/service/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} --psitest=${ROOT_BINARY_DIR}/psitest
+        COMMAND ${ROOT_BINARY_DIR}/rust/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/user/${name}/service/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} --psitest=${PSIBASE_TESTER_EXECUTABLE}
     )
     # One at a time in the user target directory, for the reason above.
-    set_tests_properties(rs-test-${name} PROPERTIES RESOURCE_LOCK cargo-psibase-user-target)
+    set_tests_properties(rs-test-${name} PROPERTIES RESOURCE_LOCK cargo-psibase-user-target
+        ENVIRONMENT "${PSIBASE_TESTER_ENVIRONMENT}")
 endfunction()
 
 # The step's stamps, scripts and scratch are in the build directory. The
@@ -110,9 +112,10 @@ if(DEFINED IS_WASM)
     # are in the crate of its test service, rly-echo.
     add_test(
         NAME rs-test-Relay
-        COMMAND ${ROOT_BINARY_DIR}/rust/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/user/Relay/test-service/echo/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} --psitest=${ROOT_BINARY_DIR}/psitest
+        COMMAND ${ROOT_BINARY_DIR}/rust/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/user/Relay/test-service/echo/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} --psitest=${PSIBASE_TESTER_EXECUTABLE}
     )
-    set_tests_properties(rs-test-Relay PROPERTIES RESOURCE_LOCK cargo-psibase-user-target)
+    set_tests_properties(rs-test-Relay PROPERTIES RESOURCE_LOCK cargo-psibase-user-target
+        ENVIRONMENT "${PSIBASE_TESTER_ENVIRONMENT}")
     # The exchange holds users' funds: its chain tests (custody against the
     # token ledger, the matcher, margin, stops, the seeded sequence that sums
     # its accounts after every action, the first review's cases) run here.

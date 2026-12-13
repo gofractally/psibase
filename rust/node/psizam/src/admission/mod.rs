@@ -16,20 +16,19 @@
 //! ```
 //! use psizam::admission::{admit, VmOptions};
 //!
-//! // (module (func (export "start") (param i64))
-//! //         (func (export "called") (param i64 i64)))
+//! // (module (func (export "called") (param i64 i64 i64 i32 i32)))
 //! let wasm = [
 //!     0, 97, 115, 109, 1, 0, 0, 0, // header
-//!     1, 10, 2, 96, 1, 126, 0, 96, 2, 126, 126, 0, // types
-//!     3, 3, 2, 0, 1, // functions
-//!     7, 18, 2, 5, 115, 116, 97, 114, 116, 0, 0, 6, 99, 97, 108, 108, 101, 100, 0, 1, // exports
-//!     10, 7, 2, 2, 0, 11, 2, 0, 11, // code
+//!     1, 9, 1, 96, 5, 126, 126, 126, 127, 127, 0, // types
+//!     3, 2, 1, 0, // functions
+//!     7, 10, 1, 6, 99, 97, 108, 108, 101, 100, 0, 0, // exports
+//!     10, 4, 1, 2, 0, 11, // code
 //! ];
 //! let admitted = admit(&wasm, &VmOptions::default()).unwrap();
-//! assert_eq!(admitted.entry_points.start, Some(0));
-//! assert_eq!(admitted.entry_points.called, Some(1));
+//! assert_eq!(admitted.entry_points.start, None);
+//! assert_eq!(admitted.entry_points.called, Some(0));
 //! // The stack cost of each function: its parameters' bytes plus 16.
-//! assert_eq!(admitted.costs, [24, 32]);
+//! assert_eq!(admitted.costs, [48]);
 //!
 //! let refusal = admit(&wasm[..wasm.len() - 1], &VmOptions::default()).unwrap_err();
 //! assert_eq!(refusal.reason, "truncated native WASM declaration");
@@ -50,7 +49,7 @@ mod writer;
 
 use std::fmt;
 
-pub use self::host::{EntryPoints, HostFunction, HOST_FUNCTIONS, LOCAL_HOST_FUNCTIONS};
+pub use self::host::{EntryPoints, HostFunction, DEBUG_HOST_FUNCTION, HOST_FUNCTIONS, LOCAL_HOST_FUNCTIONS};
 pub use self::options::{AboveCeiling, Member, VmOptions};
 
 use self::reader::Fail;
@@ -59,8 +58,12 @@ use self::reader::Fail;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     /// The chain's rule for service code (`admitNativeWasm`, `allowLocal`
-    /// false): what a transaction that sets code is checked with.
+    /// false): what a transaction that sets code is checked with, on a
+    /// chain whose debug status is not set: `writeConsole` is refused.
     Chain,
+    /// The chain's rule on a chain whose debug status is set (host-api.md,
+    /// section 6): the same, with `writeConsole`.
+    DebugChain,
     /// The same, also accepting the host functions of node-local services
     /// (`allowLocal` true). Never for code a transaction puts on chain.
     Local,
@@ -231,7 +234,7 @@ fn run(
 
     let mut entry_points = EntryPoints::default();
     if scope != Scope::Module {
-        host::check_imports(&module, scope == Scope::Local)
+        host::check_imports(&module, scope == Scope::Local, scope != Scope::Chain)
             .map_err(|reason| refuse(Stage::Service, reason))?;
         entry_points =
             host::entry_points(&module).map_err(|reason| refuse(Stage::Service, reason))?;
@@ -351,13 +354,13 @@ mod tests {
             (refusal.stage, refusal.reason.as_str()),
             (Stage::Configuration, "vmVersion is not supported")
         );
-        // A module that is not a service: no start, no called.
+        // A module that is not a service: no called.
         let refusal = admit(&wasm, &options).unwrap_err();
         assert_eq!(
             (refusal.stage, refusal.reason.as_str()),
             (
                 Stage::Service,
-                "native WASM must export start, a function (i64) -> ()"
+                "native WASM must export called, a function (i64, i64, i64, i32, i32) -> ()"
             )
         );
         // Measured without the pair limits.

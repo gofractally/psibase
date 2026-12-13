@@ -312,7 +312,7 @@ fn genesis(transact: Vec<u8>, services: Vec<(&str, u64, Vec<u8>)>) -> SignedTran
         vmVersion: 1,
         code,
     }));
-    let data = GenesisActionData { memo: String::new(), services: all };
+    let data = GenesisActionData { memo: String::new(), services: all, debug: None };
     signed(Transaction {
         tapos: Default::default(),
         actions: vec![Action { rawData: psio::to_pssz(&data), ..Default::default() }],

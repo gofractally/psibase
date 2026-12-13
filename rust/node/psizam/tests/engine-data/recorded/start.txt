@@ -15,7 +15,7 @@ instantiate ok
 init trap:stack_overflow	stack overflow
 state console= retval= calls=0
 ### start | --mode service | host-start.wat | enter:called:0:0 enter:called:0:0
-admit accept functions=3 costs=32ea07b685e982a5
+admit accept functions=3 costs=333f4731228db995
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
@@ -23,14 +23,14 @@ enter:called:0:0 -> ok
 enter:called:0:0 -> ok
 state console=66726f6d2073746172743b66726f6d20746865207374617274206578706f72743b66726f6d66726f6d retval= calls=0
 ### start | --mode service | host-start.wat | stack=20 enter:called:0:0
-admit accept functions=3 costs=32ea07b685e982a5
+admit accept functions=3 costs=333f4731228db995
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
 init trap:stack_overflow	stack overflow
 state console= retval= calls=0
 ### start | --mode service | host-start.wat | stack=0 enter:called:0:0
-admit accept functions=3 costs=32ea07b685e982a5
+admit accept functions=3 costs=333f4731228db995
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
@@ -401,14 +401,14 @@ instantiate ok
 init-budget 2852
 state console= retval= calls=0
 ### start | --mode service | host-start.wat | init-budget
-admit accept functions=3 costs=32ea07b685e982a5
+admit accept functions=3 costs=333f4731228db995
 compile ok
 entries start=1 called=1 serve=0 processTransaction=0
 instantiate ok
 init-budget 32
 state console= retval= calls=0
 ### start | --mode service | host.wat | init-budget
-admit accept functions=9 costs=c6a2747e46430e25
+admit accept functions=9 costs=ec0253369324fe65
 compile ok
 entries start=1 called=1 serve=1 processTransaction=1
 instantiate ok

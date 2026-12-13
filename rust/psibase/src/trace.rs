@@ -74,7 +74,14 @@ pub struct InnerTrace {
 #[serde(rename_all = "camelCase")]
 pub struct TransactionTrace {
     pub action_traces: Vec<ActionTrace>,
+    /// What the transaction failed with: for a service's abort the bytes
+    /// the top-level action's service gave, as they are; for the node's
+    /// own failure the node's text.
     pub error: Option<psio::pssz::RawString>,
+    /// Who failed it (host-api.md, section 4, "what a pusher is handed"):
+    /// 0 a service's abort, otherwise the node's cause code (`causes` of
+    /// host-api.json); none when there is no error.
+    pub cause: Option<u8>,
 }
 
 /// How the note of a trace that is not all there ends: here, and in the
@@ -102,6 +109,7 @@ impl TransactionTrace {
                 error: None,
             }],
             error: self.error.clone(),
+            cause: self.cause,
         }
     }
 

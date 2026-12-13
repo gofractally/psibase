@@ -371,19 +371,10 @@ fn confirms_are_dropped_after_the_retention_except_those_a_change_rests_on() {
 /// each `tag`. (The C++ case installs VerifyK1.wasm and VerifyR1.wasm;
 /// what the code does is not what is tested.)
 fn verify_code(tag: u8) -> Vec<u8> {
-    // (module (memory 1)
-    //   (func (export "start") (param i64))
-    //   (func (export "called") (param i64 i64))
-    //   (func (export "tag") (result i32) (i32.const tag)))
-    let mut code = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
-    // types: (i64), (i64 i64), () -> i32
-    code.extend_from_slice(&[0x01, 0x0e, 0x03, 0x60, 0x01, 0x7e, 0x00, 0x60, 0x02, 0x7e, 0x7e, 0x00, 0x60, 0x00, 0x01, 0x7f]);
-    code.extend_from_slice(&[0x03, 0x04, 0x03, 0x00, 0x01, 0x02]);
-    code.extend_from_slice(&[0x05, 0x03, 0x01, 0x00, 0x01]);
-    code.extend_from_slice(&[0x07, 0x18, 0x03]);
-    code.extend_from_slice(b"\x05start\x00\x00\x06called\x00\x01\x03tag\x00\x02");
-    code.extend_from_slice(&[0x0a, 0x0c, 0x03, 0x02, 0x00, 0x0b, 0x02, 0x00, 0x0b, 0x04, 0x00, 0x41, tag & 0x3f, 0x0b]);
-    code
+    wat::parse_str(format!(
+        r#"(module (memory 1) (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024)) (func (export "called") (param i64 i64 i64 i32 i32)) (func (export "tag") (result i32) (i32.const {tag})))"#
+    ))
+    .unwrap()
 }
 
 /// The verify services change again while a change of them is pending:

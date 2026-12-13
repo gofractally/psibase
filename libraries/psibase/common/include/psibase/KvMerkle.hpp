@@ -26,7 +26,12 @@ namespace psibase
          Item();
          Item(std::span<const char> key, std::span<const char> value);
          void                  fromStream(auto& stream);
-         void                  fromResult(std::uint32_t valueSize);
+         /// Makes the item a key and a value of these sizes, for the caller
+         /// to write ([keyBytes], [valueBytes]): a row is read from where
+         /// it is straight into the item.
+         void                  resize(std::uint32_t keySize, std::uint32_t valueSize);
+         std::span<char>       keyBytes();
+         std::span<char>       valueBytes();
          void                  from(std::span<const char> key, std::span<const char> value);
          void                  nextKey();
          std::span<const char> key() const;

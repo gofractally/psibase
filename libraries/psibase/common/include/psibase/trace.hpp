@@ -32,10 +32,18 @@ namespace psibase
 
    struct TransactionTrace
    {
-      std::vector<ActionTrace>   actionTraces;
+      std::vector<ActionTrace> actionTraces;
+      // What the transaction failed with: for a service's abort the bytes
+      // the top-level action's service gave, as they are; for the node's
+      // own failure the node's text.
       std::optional<std::string> error;
+      // Who failed it (doc/consensus/host-api.md, section 4, "what a pusher
+      // is handed"): 0 a service's abort, otherwise the node's cause code
+      // (`causes` of doc/consensus/host-api.json); none when there is no
+      // error. The Rust twin is TransactionTrace in rust/psibase/src/trace.rs.
+      std::optional<std::uint8_t> cause;
    };
-   PSIO_REFLECT(TransactionTrace, actionTraces, error)
+   PSIO_REFLECT(TransactionTrace, actionTraces, error, cause)
 
    // What stands for a trace that cannot be packed (gofractally/psibase#2409):
    // its outcome (the error, or none) and one action trace, in nobody's

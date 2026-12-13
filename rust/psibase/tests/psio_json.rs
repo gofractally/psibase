@@ -269,9 +269,10 @@ fn a_transaction_trace() {
     // What a node answers a pushed transaction with. `totalTime` is in
     // nanoseconds and bare (it was a string); `error` and `console` are raw
     // strings; an inner trace is a variant.
-    let text = r#"{"actionTraces":[{"action":{"sender":"alice","service":"tokens","method":"credit","rawData":"0102AB"},"rawRetval":"","innerTraces":[{"inner":{"ConsoleTrace":{"console":"hello"}}},{"inner":{"ActionTrace":{"action":{"sender":"tokens","service":"nft","method":"debit","rawData":""},"rawRetval":"01","innerTraces":[],"totalTime":1500,"error":null}}}],"totalTime":123456789,"error":null}],"error":"insufficient balance"}"#;
+    let text = r#"{"actionTraces":[{"action":{"sender":"alice","service":"tokens","method":"credit","rawData":"0102AB"},"rawRetval":"","innerTraces":[{"inner":{"ConsoleTrace":{"console":"hello"}}},{"inner":{"ActionTrace":{"action":{"sender":"tokens","service":"nft","method":"debit","rawData":""},"rawRetval":"01","innerTraces":[],"totalTime":1500,"error":null}}}],"totalTime":123456789,"error":null}],"error":"insufficient balance","cause":0}"#;
     let trace: TransactionTrace = serde_json::from_str(text).unwrap();
     pinned(&trace, text);
+    assert_eq!(trace.cause, Some(0));
     assert_eq!(trace.error_text().as_deref(), Some("insufficient balance"));
     assert_eq!(trace.action_traces[0].total_time.ticks(), 123456789);
 
@@ -286,7 +287,7 @@ fn a_transaction_trace() {
     // A missing optional member is absent.
     assert_eq!(
         reread::<TransactionTrace>(r#"{"actionTraces":[]}"#),
-        r#"{"actionTraces":[],"error":null}"#
+        r#"{"actionTraces":[],"error":null,"cause":null}"#
     );
 }
 

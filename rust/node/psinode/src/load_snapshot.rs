@@ -1177,6 +1177,7 @@ mod tests {
             let mut head = BlockInfo::default();
             head.header.blockNum = num;
             StatusRow {
+                debug: None,
                 chainId: Checksum256::default(),
                 current: BlockHeader::default(),
                 head: Some(head),

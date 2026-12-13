@@ -1,0 +1,24 @@
+# `MockTransact.wasm`: the bare `transact` the consensus simulation boots
+# its chains with (the Rust form of packages/psibase_tests/src/MockTransact.cpp).
+# A workspace of its own, built for wasm32-wasip1; the built module
+# is stored beside this directory, and build.sh rebuilds it.
+[package]
+name = "mock-transact"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+psibase = { path = "../../../../../psibase" }
+psio = { path = "../../../../../../external/psio/rust/psio" }
+
+[workspace]
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+lto = true
+strip = true

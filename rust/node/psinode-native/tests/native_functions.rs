@@ -1,19 +1,17 @@
-//! The native functions, table-driven and differential (plan T09): every
-//! case is a script of native calls run by the conformance service
-//! (`rust/node/psinode-replay/conformance`), and what it must return, or the
-//! error it must end with, is **what the C++ `psinode` answered** for the
-//! same script (`tests/data/conformance-cases.json`, extracted from a
-//! capture by `conformance/extract_cases.py`; `NOTES.md` says how to remake
-//! it).
+//! The host functions, table-driven (plan T09): every case is a script of
+//! host calls run by the conformance service (`rust/node/conformance`), and
+//! what it must return, or the error it must end with, is recorded in
+//! `doc/consensus/host-api-vectors/conformance.json`, which this node
+//! writes (`PSIBASE_WRITE_VECTORS=1`) and every node must answer alike.
+//! The scripts are `tests/data/conformance-scripts.json`: those the C++
+//! `psinode` was first measured with, in the forms of
+//! `doc/consensus/host-api.md`.
 //!
-//! The C++ node ran each script inside a transaction of a real chain. Here
-//! there is no chain: a genesis block with a `transact` that does nothing
-//! (it has to exist: it is the service a chain starts with) and the
-//! conformance service, and each script is a root action in `transaction`
-//! mode on a producing block context, which is how the C++ node first runs
-//! a transaction it is given. A case whose answer depends on the chain
-//! around it is named in `CHAIN_DEPENDENT` with the reason and is only
-//! required to run to the same kind of end.
+//! There is no chain around a case: a genesis block with a `transact` that
+//! does nothing (it has to exist: it is the service a chain starts with)
+//! and the conformance service, and each script is a root action in
+//! `transaction` mode on a producing block context, which is how a node
+//! first runs a transaction it is given.
 
 mod common;
 use common::Scratch;
@@ -32,37 +30,28 @@ use psinode_storage::{DatabaseConfig, OpenMode};
 use std::rc::Rc;
 
 const CONFORMANCE_WASM: &[u8] =
-    include_bytes!("../../psinode-replay/conformance/native-conformance.wasm");
-const CASES: &str = include_str!("data/conformance-cases.json");
+    include_bytes!("../../conformance/native-conformance.wasm");
+/// The same service with `writeConsole`: what a debug chain admits.
+const CONFORMANCE_DEBUG_WASM: &[u8] =
+    include_bytes!("../../conformance/native-conformance-debug.wasm");
+const SCRIPTS: &str = include_str!("data/conformance-scripts.json");
+const MAGIC: &[u8] = b"PSICONF\x02";
 
 /// A `transact` that accepts every call and does nothing.
 const TRANSACT_WAT: &str = r#"
 (module
   (memory 1)
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)))
+  (func (export "called") (param i64 i64 i64 i32 i32)))
 "#;
-
-/// Cases whose answer depends on the chain the C++ node ran them in.
-const CHAIN_DEPENDENT: &[(&str, &str)] = &[
-    (
-        "native: read",
-        "returns the sizes of the chain's status and configuration rows",
-    ),
-    (
-        "call: run mode rpc",
-        "a block was applied: the callee's result came from the block; here the callee runs",
-    ),
-    (
-        "call: run mode callback",
-        "as above",
-    ),
-];
 
 struct Chain {
     _scratch: Scratch,
     system_context: Rc<SystemContext>,
     writer: WriterPtr,
+    /// The cause of the last run's failure: 0 the service's own abort,
+    /// otherwise the node's code (`causes` of host-api.json; a failure
+    /// whose place gave none is the node's, 12). `None`: it succeeded.
+    last_cause: Option<u32>,
     revision: ConstRevisionPtr,
 }
 
@@ -72,6 +61,12 @@ fn conf() -> AccountNumber {
 
 impl Chain {
     fn new(name: &str) -> Chain {
+        Chain::with(name, None, CONFORMANCE_WASM).unwrap_or_else(|e| panic!("genesis: {e}"))
+    }
+
+    /// A chain whose genesis record has this debug status and this code
+    /// for the conformance service, or what its genesis failed with.
+    fn with(name: &str, debug: Option<bool>, conformance: &[u8]) -> Result<Chain, String> {
         let scratch = Scratch::new(name);
         let shared = SharedDatabase::open(
             &scratch.join("node"),
@@ -89,10 +84,11 @@ impl Chain {
             _scratch: scratch,
             system_context,
             writer,
+            last_cause: None,
             revision,
         };
-        chain.genesis();
-        chain
+        chain.genesis(debug, conformance)?;
+        Ok(chain)
     }
 
     fn block(&self) -> Rc<BlockContext> {
@@ -114,7 +110,7 @@ impl Chain {
         self.revision = revision;
     }
 
-    fn genesis(&mut self) {
+    fn genesis(&mut self, debug: Option<bool>, conformance: &[u8]) -> Result<(), String> {
         let transact = wat::parse_str(TRANSACT_WAT).unwrap();
         let service = |name: AccountNumber, flags: u64, code: &[u8]| GenesisService {
             service: name,
@@ -124,6 +120,7 @@ impl Chain {
             code: code.to_vec(),
         };
         let data = GenesisActionData {
+            debug,
             memo: String::new(),
             services: vec![
                 service(psibase::TRANSACTION_SERVICE, CodeRow::IS_PRIVILEGED, &transact),
@@ -131,7 +128,7 @@ impl Chain {
                 service(
                     conf(),
                     CodeRow::ALLOW_SUBJECTIVE_MODE | CodeRow::ALLOW_CALLBACK_MODE,
-                    CONFORMANCE_WASM,
+                    conformance,
                 ),
             ],
         };
@@ -150,8 +147,10 @@ impl Chain {
         };
         let bc = self.block();
         let (trace, result) = bc.push_transaction(trx, false, true);
-        result.unwrap_or_else(|e| panic!("genesis: {e}\n{trace}"));
+        let _ = trace;
+        result.map_err(|e| e.what())?;
         self.finish(bc);
+        Ok(())
     }
 
     /// Gives or takes the conformance service's privilege, as `setcode`
@@ -202,11 +201,21 @@ impl Chain {
             },
         );
         let mut trace = tc.take_trace();
+        self.last_cause = match &result {
+            Ok(()) => None,
+            Err(e) => Some(match e.cause() {
+                Some(cause) => cause as u32,
+                None if tc.service_abort.get() => 0,
+                None => 12,
+            }),
+        };
         match result {
             Ok(()) => session.commit().unwrap(),
             Err(e) => {
                 tc.set_failed();
-                trace.error = Some(e.what().into());
+                psinode_native::error::fail_trace(&mut trace, &e);
+                // The trace says who failed it as the context does
+                assert_eq!(trace.cause.map(u32::from), self.last_cause, "{}", e.what());
                 drop(session);
             }
         }
@@ -228,81 +237,130 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02X}")).collect()
 }
 
-fn console(trace: &TransactionTrace) -> String {
-    let mut out = String::new();
-    for inner in &trace.action_traces[0].inner_traces {
-        if let psibase::InnerTraceEnum::ConsoleTrace(c) = &inner.inner {
-            out.push_str(&String::from_utf8_lossy(&c.console.0));
-        }
-    }
-    out
-}
-
-/// Every case the C++ node answered, in the order it was asked: the error
-/// (which check fires first, with its text) and the return value (what each
-/// call returned and put in the result and key buffers) are the C++ node's.
 #[test]
-fn every_case_ends_as_in_the_cpp_node() {
-    let cases: serde_json::Value = serde_json::from_str(CASES).unwrap();
-    let cases = cases.as_array().unwrap();
-    assert!(cases.len() >= 100, "{} cases", cases.len());
+fn every_case_ends_as_recorded() {
+    let scripts: serde_json::Value = serde_json::from_str(SCRIPTS).unwrap();
+    let scripts = scripts.as_array().unwrap();
+    assert!(scripts.len() >= 100, "{} scripts", scripts.len());
     let mut chain = Chain::new("conformance");
     let mut privileged = false;
-    let (mut equal, mut errors, mut dependent) = (0, 0, 0);
-    let mut failures = Vec::new();
-    for case in cases {
-        let name = case["name"].as_str().unwrap();
-        if case["privileged"].as_bool().unwrap() != privileged {
+    let mut cases = Vec::new();
+    let mut errors = 0;
+    for script in scripts {
+        if script["privileged"].as_bool().unwrap() != privileged {
             privileged = !privileged;
             chain.set_privileged(privileged);
         }
-        let trace = chain.run(unhex(case["data"].as_str().unwrap()));
-        let cpp_error = case["error"].as_str().map(str::to_string);
-        let here_error = trace.error_text();
-        let here_retval = hex(&trace.action_traces[0].raw_retval);
-        let cpp_retval = case["retval"].as_str().unwrap().to_uppercase();
-        if let Some((_, _why)) = CHAIN_DEPENDENT.iter().find(|(n, _)| *n == name) {
-            dependent += 1;
-            if cpp_error.is_some() != here_error.is_some() {
-                failures.push(format!(
-                    "{name}: C++ ended with {cpp_error:?}, here with {here_error:?}"
-                ));
-            }
-            continue;
-        }
-        if cpp_error != here_error {
-            failures.push(format!(
-                "{name}: error: C++ {cpp_error:?} / here {here_error:?}"
-            ));
-            continue;
-        }
-        if cpp_error.is_some() {
-            errors += 1;
-        }
-        // The return value of an action that failed is what it had set
-        // before it failed.
-        if cpp_retval != here_retval {
-            failures.push(format!(
-                "{name}: return value: C++ {cpp_retval} / here {here_retval}"
-            ));
-            continue;
-        }
-        if case["console"].as_str().unwrap() != console(&trace) {
-            failures.push(format!(
-                "{name}: console: C++ {:?} / here {:?}",
-                case["console"],
-                console(&trace)
-            ));
-            continue;
-        }
-        equal += 1;
+        let data = script["data"].as_str().unwrap();
+        let trace = chain.run(unhex(data));
+        let error = trace.error_text();
+        errors += usize::from(error.is_some());
+        // (the return value of an action that failed is what it had set
+        // before it failed)
+        cases.push(serde_json::json!({
+            "name": script["name"],
+            "privileged": privileged,
+            "data": data,
+            "cause": chain.last_cause,
+            "error": error,
+            "retval": hex(&trace.action_traces[0].raw_retval),
+        }));
     }
-    println!(
-        "{} cases: {equal} equal to the C++ node's answer ({errors} of them errors), {dependent} chain-dependent",
-        cases.len()
+    let text = serde_json::to_string_pretty(&serde_json::json!({
+        "what": "Scripts of the host API conformance service (rust/node/conformance: the operations are in the head of its src/lib.rs) and what a node answers for each: the action's return value, or the error it ends with: `cause` is 0 for the service's own abort and otherwise the node's code (`causes` of host-api.json), and `error` is the text, which a release node does not hand out for a node cause. The chain is a genesis block with a transact that does nothing and the service as account conformcap; each script is the arguments of one action conformcap::run sent by conformcap, run as a transaction, in the order given on the one chain (a row a script wrote is there for the next); `privileged` says whether the service's code row has the privileged flag (and isVerify) for it. Written by the Rust node (PSIBASE_WRITE_VECTORS=1).",
+        "cases": cases,
+    }))
+    .unwrap()
+        + "\n";
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../doc/consensus/host-api-vectors/conformance.json");
+    if std::env::var_os("PSIBASE_WRITE_VECTORS").is_some() {
+        std::fs::write(&path, &text).unwrap();
+    }
+    let recorded = std::fs::read_to_string(&path).unwrap_or_default();
+    println!("{} cases, {errors} of them end with an error", cases.len());
+    assert!(
+        recorded == text,
+        "doc/consensus/host-api-vectors/conformance.json is not what the node does (PSIBASE_WRITE_VECTORS=1 writes it)"
     );
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert_eq!(equal + dependent, cases.len());
+}
+
+/// The chain's debug status (host-api.md, section 6): the genesis record's,
+/// copied to the status row, changed by no write; `writeConsole` is
+/// imported by the services of a debug chain only.
+#[test]
+fn write_console_is_imported_on_a_debug_chain_only() {
+    const REFUSED: &str = "native WASM imports env.writeConsole, which only a service of a debug chain may";
+    const FIXED: &str = "the chain's debug status does not change";
+    let word = |data: &mut Vec<u8>, n: u32| data.extend_from_slice(&n.to_le_bytes());
+    let bytes = |data: &mut Vec<u8>, b: &[u8]| {
+        data.extend_from_slice(&(b.len() as u32).to_le_bytes());
+        data.extend_from_slice(b);
+    };
+    // kvOpen native (2), read and write, then one put
+    let put = |key: &[u8], value: &[u8]| {
+        let mut data = MAGIC.to_vec();
+        word(&mut data, 11);
+        word(&mut data, 2);
+        bytes(&mut data, &[]);
+        word(&mut data, 3);
+        word(&mut data, 16);
+        word(&mut data, 0);
+        bytes(&mut data, key);
+        bytes(&mut data, value);
+        word(&mut data, 0);
+        data
+    };
+    let status = |chain: &Chain| -> psibase::StatusRow {
+        let bc = chain.block();
+        bc.db.kv_get(psibase::StatusRow::DB, &psibase::status_key()).unwrap().unwrap()
+    };
+    let status_key = psio::to_key(&psibase::status_key());
+    let code_row = psibase::CodeByHashRow {
+        codeHash: psibase::sha256(CONFORMANCE_DEBUG_WASM),
+        vmType: 0,
+        vmVersion: 1,
+        code: CONFORMANCE_DEBUG_WASM.to_vec(),
+    };
+    let set_code = put(&psio::to_key(&code_row.key()), &psio::to_pssz(&code_row));
+
+    // A genesis service that imports it, on a chain that is not one
+    for debug in [None, Some(false)] {
+        let refused = Chain::with("debug-refused", debug, CONFORMANCE_DEBUG_WASM).err();
+        assert_eq!(refused.as_deref(), Some(REFUSED), "{debug:?}");
+    }
+
+    // A chain that is not a debug chain: the row says so, code that
+    // imports writeConsole is not set, and no write makes it one
+    let mut chain = Chain::new("debug-off");
+    chain.set_privileged(true);
+    assert!(!status(&chain).is_debug());
+    assert_eq!(chain.run(set_code.clone()).error_text().as_deref(), Some(REFUSED));
+    let mut row = status(&chain);
+    assert_eq!(chain.run(put(&status_key, &psio::to_pssz(&row))).error_text(), None);
+    row.debug = Some(false);
+    assert_eq!(chain.run(put(&status_key, &psio::to_pssz(&row))).error_text(), None, "absent is false");
+    row.debug = Some(true);
+    assert_eq!(chain.run(put(&status_key, &psio::to_pssz(&row))).error_text().as_deref(), Some(FIXED));
+    assert!(!status(&chain).is_debug());
+
+    // A debug chain: the genesis service is admitted and writes to the
+    // console, code that imports it is set, and no write ends the status
+    let mut chain = Chain::with("debug-on", Some(true), CONFORMANCE_DEBUG_WASM).unwrap();
+    chain.set_privileged(true);
+    assert!(status(&chain).is_debug());
+    let mut console = MAGIC.to_vec();
+    word(&mut console, 3);
+    bytes(&mut console, b"hello");
+    assert_eq!(chain.run(console).error_text(), None);
+    assert_eq!(chain.run(set_code).error_text(), None);
+    let mut row = status(&chain);
+    assert_eq!(chain.run(put(&status_key, &psio::to_pssz(&row))).error_text(), None);
+    for debug in [None, Some(false)] {
+        row.debug = debug;
+        assert_eq!(chain.run(put(&status_key, &psio::to_pssz(&row))).error_text().as_deref(), Some(FIXED));
+    }
+    assert!(status(&chain).is_debug());
 }
 
 /// What the C++ answers do not cover, because a chain service cannot reach
@@ -312,7 +370,7 @@ fn modes_and_local_checks() {
     let mut chain = Chain::new("modes");
     chain.set_privileged(true);
     let script = |ops: &[(u32, Vec<Arg>)]| {
-        let mut data = b"PSICONF\x01".to_vec();
+        let mut data = MAGIC.to_vec();
         for (op, args) in ops {
             data.extend_from_slice(&op.to_le_bytes());
             for arg in args {
@@ -356,8 +414,8 @@ fn modes_and_local_checks() {
         // is never privileged there: the check "database access disabled
         // during proof verification" behind the privilege check cannot be
         // reached (NOTES.md).
-        ("verify: native", DbMode::verify(), open(2, 1), Some("service 'conformcap' aborted with message: service may not open databases")),
-        ("verify: service", DbMode::verify(), open(0, 1), Some("service 'conformcap' aborted with message: service may not open databases")),
+        ("verify: native", DbMode::verify(), open(2, 1), Some("service may not open databases")),
+        ("verify: service", DbMode::verify(), open(0, 1), Some("service may not open databases")),
         ("verify: clockTimeGet", DbMode::verify(), script(&[(5, vec![U32(0)])]), Some("clockGetTime cannot be called in a deterministic context")),
         ("verify: emitEvent", DbMode::verify(), script(&[(29, vec![U32(0), Bytes(vec![1])])]), Some("events can only be emitted by a transaction")),
         ("rpc: read service", DbMode::rpc(), open(0, 1), None),
@@ -396,10 +454,10 @@ fn modes_and_local_checks() {
         ("rpc: getRandom", DbMode::rpc(), script(&[(6, vec![U32(16)])]), None),
         ("rpc: socketOpen, not local", DbMode::rpc(), script(&[(25, vec![Bytes(vec![])])]), Some("Service is not allowed to open sockets")),
         ("rpc: socketSend, not local", DbMode::rpc(), script(&[(26, vec![U32(3), Bytes(vec![1]), U32(0)])]), Some("Service is not allowed to write to socket")),
-        ("rpc: readFile, not local", DbMode::rpc(), script(&[(28, vec![Bytes(b"/x".to_vec())])]), Some("Service is not allowed to read files")),
+        ("rpc: readFile, not local", DbMode::rpc(), script(&[(28, vec![Bytes(b"/x".to_vec()), U32(64)])]), Some("Service is not allowed to read files")),
         ("rpc: emitEvent", DbMode::rpc(), script(&[(29, vec![U32(0), Bytes(vec![1])])]), Some("events can only be emitted by a transaction")),
         ("speculative: emitEvent", DbMode::speculative(), script(&[(29, vec![U32(0), Bytes(vec![1])])]), None),
-        ("rpc: run mode call", DbMode::rpc(), script(&[(9, vec![Bytes(psio::to_pssz(&Action { sender: conf(), service: conf(), ..Default::default() })), U32(1), U32(0)])]), Some("Can only change run mode in a transaction")),
+        ("rpc: run mode call", DbMode::rpc(), script(&[(9, vec![U32(conf().value as u32), U32((conf().value >> 32) as u32), U32(conf().value as u32), U32((conf().value >> 32) as u32), U32(0), U32(0), Bytes(vec![]), U32(1), U32(0), U32(64)])]), Some("Can only change run mode in a transaction")),
     ];
     let mut failures = Vec::new();
     for (name, mode, data, expected) in &table {
@@ -420,7 +478,7 @@ const STORAGE_BILLING: &str = include_str!("../../../../doc/consensus/vectors/st
 #[test]
 fn storage_usage_is_as_the_vectors_say() {
     fn script(prefix: &[u8], ops: &serde_json::Value) -> Vec<u8> {
-        let mut data = b"PSICONF\x01".to_vec();
+        let mut data = MAGIC.to_vec();
         let word = |data: &mut Vec<u8>, n: u32| data.extend_from_slice(&n.to_le_bytes());
         let bytes = |data: &mut Vec<u8>, b: &[u8]| {
             data.extend_from_slice(&(b.len() as u32).to_le_bytes());
@@ -525,7 +583,7 @@ fn a_stored_config_row_with_the_removed_storage_members_is_read_without_them() {
     }
     // One new row of the service database, key of 16 bytes and value of
     // 25: counted by the curve (41 -> 59), not 64 + max(41, 32).
-    let mut data = b"PSICONF\x01".to_vec();
+    let mut data = MAGIC.to_vec();
     let word = |data: &mut Vec<u8>, n: u32| data.extend_from_slice(&n.to_le_bytes());
     let bytes = |data: &mut Vec<u8>, b: &[u8]| {
         data.extend_from_slice(&(b.len() as u32).to_le_bytes());
@@ -567,7 +625,7 @@ fn a_service_removes_no_row_of_a_table_the_node_alone_writes() {
     };
     // kvOpen native (2), read and write, then one put or one remove
     let script = |key: &[u8], value: Option<&[u8]>| {
-        let mut data = b"PSICONF\x01".to_vec();
+        let mut data = MAGIC.to_vec();
         word(&mut data, 11);
         word(&mut data, 2);
         bytes(&mut data, &[]);
@@ -577,6 +635,7 @@ fn a_service_removes_no_row_of_a_table_the_node_alone_writes() {
         bytes(&mut data, key);
         if let Some(value) = value {
             bytes(&mut data, value);
+            word(&mut data, 0);
         }
         data
     };
@@ -618,7 +677,7 @@ fn a_service_removes_no_row_of_a_table_the_node_alone_writes() {
         }
     }
     // Of a key with no row nothing is asked: it ends as it did before, in
-    // any table (the C++ node's answer in conformance-cases.json, "native:
+    // any table (the answer in conformance.json, "native:
     // notify row is not checked, remove", removes such a key of table 99).
     for (name, key) in [
         ("a commit row that is not there", psio::to_key(&psibase::delta_commit_key(8, producer))),
@@ -711,7 +770,7 @@ fn a_services_writes_to_the_rows_of_attesting_are_as_the_vectors_say() {
         }
         chain.finish(bc);
         // kvOpen native (2) for reading and writing, then the one call
-        let mut data = b"PSICONF\x01".to_vec();
+        let mut data = MAGIC.to_vec();
         word(&mut data, 11);
         word(&mut data, 2);
         bytes(&mut data, &[]);
@@ -722,6 +781,7 @@ fn a_services_writes_to_the_rows_of_attesting_are_as_the_vectors_say() {
                 word(&mut data, 0);
                 bytes(&mut data, &key);
                 bytes(&mut data, &optional(&case["value"]).unwrap());
+                word(&mut data, 0);
             }
             "remove" => {
                 assert!(case["value"].is_null());

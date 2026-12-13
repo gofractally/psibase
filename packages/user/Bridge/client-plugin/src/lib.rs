@@ -294,15 +294,6 @@ fn chain_of(text: &str) -> Result<[u8; 32]> {
 }
 
 
-/// A refusal as the refusing service worded it: a chain's refusal names
-/// the service before its words.
-fn plain(error: Error) -> Error {
-    match error.text().split_once("' aborted with message: ") {
-        Some((service, words)) if service.starts_with("service '") => Error::of(error.kind(), words),
-        _ => error,
-    }
-}
-
 fn decimal(units: u64, precision: u8) -> String {
     tokens_core::decimal::format(units, precision)
 }
@@ -549,7 +540,7 @@ async fn receive_with(from_chain: String, seq: u64, body: String, proof: Option<
     }
     let action = logic::receive(&proven, &body);
     tx.add(action.method, action.data).await?;
-    tx.submit().await.map_err(plain)?;
+    tx.submit().await?;
     Table::<Given>::new().erase(&given).await?;
     emit().transfers_changed();
 
@@ -657,7 +648,7 @@ async fn into_balance(token: u32, units: u64, user: AccountNumber) -> Result<Opt
     let accepting = host::open_transaction().await?;
     match the_wallet().accept_into(accepting.handle(), token, back.clone()).await {
         Ok(said) if said == tokens_client_api::accepting::ADDED => {
-            accepting.submit().await.map_err(plain)?;
+            accepting.submit().await?;
         }
         Ok(said) if said == tokens_client_api::accepting::HELD => accepting.drop().await?,
         Ok(_) => {
@@ -680,7 +671,7 @@ async fn into_balance(token: u32, units: u64, user: AccountNumber) -> Result<Opt
         }
     };
     match the_wallet().request_payment(tx.handle(), token, amount, from, to, take_memo(token).await, None, back).await {
-        Ok(true) => Ok(Some(tx.submit().await.map_err(plain)?)),
+        Ok(true) => Ok(Some(tx.submit().await?)),
         Ok(false) => {
             tx.drop().await?;
             Ok(None)
@@ -729,7 +720,7 @@ async fn take_back_now(to_chain: String, seq: u64) -> Result<Receipt> {
         let tx = host::open_transaction().await?;
         let action = logic::refund(&channel, seq, &row.body);
         tx.add(action.method, action.data).await?;
-        let applied = tx.submit().await.map_err(plain)?;
+        let applied = tx.submit().await?;
         let (id, block) = receipt_of(&applied);
         let (name, amount) = shown(row.token, row.units).await?;
         emit().transfers_changed();
@@ -849,7 +840,7 @@ impl ApiHandler for Bridge {
                 }
             }
         }
-        let applied = tx.submit().await.map_err(plain)?;
+        let applied = tx.submit().await?;
         let (id, block) = receipt_of(&applied);
         let amount = decimal(units, info.precision);
         let name = name_of(&info);

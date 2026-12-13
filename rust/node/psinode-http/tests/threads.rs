@@ -46,6 +46,10 @@ fn node_thread(node: &TestNode) -> (u64, psinode_native::db::SubjectiveStats, u6
     })
 }
 
+/// The node's answer to a query cut off at its limit: the refusal of
+/// host-api.md, section 16, with the node's cause 1.
+const TIMED_OUT: &str = r#"{"cause":"node","error":{"trxId":"","actionIndex":null,"service":null,"method":null,"bytes":"01000000"},"text":"transaction timed out"}"#;
+
 #[test]
 fn a_query_runs_on_the_thread_that_owns_its_connection() {
     // A budget no query of a debug build on a loaded machine exceeds.
@@ -197,7 +201,7 @@ fn the_budget_decides_where_a_query_runs_and_when_it_is_cut_off() {
         stream.write_all(&with_budget(QUERY, "0.001")).unwrap();
         let reply = read_reply(&mut stream).unwrap();
         if reply.status == 500 {
-            assert_eq!(reply.text(), "transaction timed out");
+            assert_eq!(reply.text(), TIMED_OUT);
             timed_out += 1;
         } else {
             // It answered before the clock looked.
@@ -219,7 +223,7 @@ fn the_budget_decides_where_a_query_runs_and_when_it_is_cut_off() {
         stream.write_all(&with_budget(QUERY, "0.002")).unwrap();
         let reply = read_reply(&mut stream).unwrap();
         if reply.status == 500 {
-            assert_eq!(reply.text(), "transaction timed out");
+            assert_eq!(reply.text(), TIMED_OUT);
             timed_out_there += 1;
         } else {
             assert_eq!((reply.status, reply.text().as_str()), (200, ANSWER));

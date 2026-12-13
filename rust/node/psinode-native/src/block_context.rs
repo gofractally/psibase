@@ -30,7 +30,7 @@
 
 use crate::db::{ConstRevisionPtr, Database, OwnedSession, WriterPtr};
 use crate::db_mode::DbMode;
-use crate::error::{check, Error, Result};
+use crate::error::{check, Cause, Error, Result};
 use crate::health::counters::CallbackKind;
 use crate::native_functions::NUM_EVENT_KINDS;
 use crate::prover::Prover;
@@ -73,6 +73,7 @@ fn default_status() -> StatusRow {
         current: BlockHeader::default(),
         head: None,
         consensus: JointConsensus::default(),
+        debug: None,
     }
 }
 
@@ -159,6 +160,9 @@ pub struct BlockContext {
     pub is_producing: Cell<bool>,
     pub is_read_only: bool,
     pub is_genesis_block: Cell<bool>,
+    /// In the genesis block: the debug status of the genesis record, once
+    /// a genesis action has run.
+    pub genesis_debug: Cell<Option<bool>>,
     pub need_genesis_action: Cell<bool>,
     pub started: Cell<bool>,
     pub active: Cell<bool>,
@@ -397,6 +401,7 @@ impl BlockContext {
             is_producing: Cell::new(is_producing),
             is_read_only,
             is_genesis_block: Cell::new(false),
+            genesis_debug: Cell::new(None),
             need_genesis_action: Cell::new(false),
             started: Cell::new(false),
             active: Cell::new(false),
@@ -755,6 +760,7 @@ impl BlockContext {
             return Ok(TransactionTrace {
                 action_traces: Vec::new(),
                 error: None,
+                cause: None,
             });
         }
         let transaction = psibase::Transaction {
@@ -1283,6 +1289,11 @@ impl BlockContext {
         let block_id = head.blockId;
         if self.is_genesis_block.get() {
             status.chainId = block_id;
+            // (the genesis block's services write the row unchecked)
+            check(
+                status.is_debug() == (self.genesis_debug.get() == Some(true)),
+                "the status row's debug is not the genesis record's",
+            )?;
         }
 
         // These values will be replaced at the start of the next block.
@@ -1586,6 +1597,7 @@ impl BlockContext {
         let mut trace = TransactionTrace {
             action_traces: Vec::new(),
             error: None,
+            cause: None,
         };
         let result = (|| -> Result<()> {
             self.check_active()?;
@@ -1624,7 +1636,7 @@ impl BlockContext {
             result
         })();
         if let Err(e) = &result {
-            trace.error = Some(e.what().into());
+            crate::error::fail_trace(&mut trace, &e);
             if let Some(error_context) = error_context {
                 let _ = error_context.call_on_transaction(&id, &trace);
             }
@@ -1658,6 +1670,7 @@ impl BlockContext {
                 TransactionTrace {
                     action_traces: Vec::new(),
                     error: None,
+                    cause: None,
                 },
                 Err(Error::msg(
                     "Subjective data should be set by the block producer",
@@ -1748,6 +1761,7 @@ impl BlockContext {
                 TransactionTrace {
                     action_traces: Vec::new(),
                     error: None,
+                    cause: None,
                 },
                 Err(Error::msg("Missing subjective data")),
             );
@@ -1792,6 +1806,7 @@ impl BlockContext {
         let mut trace = TransactionTrace {
             action_traces: Vec::new(),
             error: None,
+            cause: None,
         };
         let mut reached_commit = false;
         // (Rust only) What the block's buffer of events held before this
@@ -1907,7 +1922,7 @@ impl BlockContext {
             // exception leaving `exec` too: the trace gets the error and the
             // rejection is notified.)
             let _ = reached_commit;
-            trace.error = Some(e.what().into());
+            crate::error::fail_trace(&mut trace, &e);
             // Node-local: for the log's activity line
             // (gofractally/psibase#2401), where the C++ counts it.
             crate::health::counters::node().transaction_failed();
@@ -1940,7 +1955,8 @@ impl BlockContext {
                 *self.deferral.borrow_mut() = Some(why.into());
                 return Err(Error::Deferred(why.into()));
             }
-            return Err(Error::msg(
+            return Err(Error::caused(
+                Cause::Limit,
                 "transaction exceeds the events a block may emit",
             ));
         }
@@ -2048,7 +2064,8 @@ impl BlockContext {
                 *self.deferral.borrow_mut() = Some(why.into());
                 return Err(Error::Deferred(why.into()));
             }
-            return Err(Error::msg(
+            return Err(Error::caused(
+                Cause::Limit,
                 "transaction exceeds the index requests a block may hold",
             ));
         }
@@ -2081,7 +2098,7 @@ impl BlockContext {
             let made = self.cannot_fail_count.get();
             let by_transaction = made - self.cannot_fail_tx_start.get();
             if by_transaction >= per_transaction {
-                return Err(Error::msg(format!(
+                return Err(Error::caused(Cause::Limit, format!(
                     "transaction exceeds maxCannotFailEventsPerTransaction ({per_transaction}): the index requests a transaction may make to the services that cannot fail"
                 )));
             }
@@ -2093,7 +2110,7 @@ impl BlockContext {
                     *self.deferral.borrow_mut() = Some(why.into());
                     return Err(Error::Deferred(why.into()));
                 }
-                return Err(Error::msg(format!(
+                return Err(Error::caused(Cause::Limit, format!(
                     "block exceeds maxCannotFailEventsPerBlock ({per_block}): the index requests a block may make to the services that cannot fail"
                 )));
             }

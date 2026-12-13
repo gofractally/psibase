@@ -96,6 +96,7 @@ fn executor(system_context: Rc<SystemContext>) -> TestExecutor {
             .map_err(psinode_native::Error::from)?;
         let info = BlockInfo::new(block.block.header.clone());
         let mut status = before.unwrap_or(StatusRow {
+            debug: None,
             chainId: info.blockId,
             current: BlockHeader::default(),
             head: None,
@@ -645,6 +646,7 @@ fn join_with(
         // The state: a status row whose head is the snapshot's block.
         let info = BlockInfo::new(source.header(head).clone());
         let status = StatusRow {
+            debug: None,
             chainId: psibase::block_id(source.header(2)),
             current: BlockHeader::default(),
             head: Some(info.clone()),
@@ -1984,6 +1986,7 @@ fn join_inside_a_change(source: &Script, headers: &[SignedBlock]) -> (tempfile::
         }
         let info = BlockInfo::new(source.header(6).clone());
         let status = StatusRow {
+            debug: None,
             chainId: psibase::block_id(source.header(2)),
             current: BlockHeader::default(),
             head: Some(info.clone()),
@@ -2102,6 +2105,7 @@ fn a_joiner_inside_a_change_keeps_the_confirm_its_next_block_needs() {
 fn file_inside_a_change(source: &Script, data: &[(u32, Vec<u8>)]) -> Vec<u8> {
     let info = BlockInfo::new(source.header(6).clone());
     let status = StatusRow {
+        debug: None,
         chainId: psibase::block_id(source.header(2)),
         current: BlockHeader::default(),
         head: Some(info),

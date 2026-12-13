@@ -1015,8 +1015,10 @@ pub fn worker_limit(limits: &Limits, hint: Option<Duration>) -> Option<Duration>
 /// produced, or the same failure in the node's words.
 pub fn timeout_reply(limits: &Arc<Limits>, req: &Request, peer: &Peer, produced: Option<Response>) -> Response {
     produced.unwrap_or_else(|| {
+        // The refusal, as for any run of `serve` that failed
+        let body = crate::handle_request::serve_refusal(&psinode_native::Error::Timeout, false);
         HttpReplyBuilder::detached(limits.clone(), req, peer.secure)
-            .error(500, &psinode_native::Error::Timeout.to_string())
+            .error_with(500, &body, false, "application/json")
     })
 }
 

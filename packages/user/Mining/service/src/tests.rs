@@ -38,9 +38,10 @@ fn memo() -> Memo {
     Memo::new(String::new()).unwrap()
 }
 
-/// A refusal in the service's own words.
+/// A refusal in the service's own words: nothing stands before them.
 fn plain(error: String) -> String {
-    error.strip_prefix("service 'mining' aborted with message: ").map(str::to_string).unwrap_or(error)
+    assert!(!error.contains("aborted with message"), "a refusal is the service's words alone: {error}");
+    error
 }
 
 fn err<T: psio::pssz::PsszUnpack<psio::Pssz> + psio::pssz::PsszPack<psio::Pssz>>(r: ChainResult<T>) -> String {

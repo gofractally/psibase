@@ -49,10 +49,20 @@ namespace psibase
       BlockHeader              current;
       std::optional<BlockInfo> head;
       JointConsensus           consensus;
+      // The chain's debug status, the node's copy of the genesis record's
+      // (GenesisActionData::debug). Absent is false: the node writes it
+      // only when it is set, so the row of a chain that is not a debug
+      // chain has the bytes it had without the member. A write that
+      // changes it is refused.
+      std::optional<bool> debug;
+
+      // Whether this is a debug chain: its services may import
+      // writeConsole.
+      bool isDebug() const { return debug.value_or(false); }
 
       static constexpr auto db = psibase::DbId::native;
       static auto           key() -> KeyPrefixType;
-      PSIO_REFLECT(StatusRow, chainId, current, head, consensus)
+      PSIO_REFLECT(StatusRow, chainId, current, head, consensus, debug)
    };
    using StatusTable = Table<StatusRow, SingletonKey{}>;
 

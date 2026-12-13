@@ -477,7 +477,7 @@ mod tests {
     fn scopes_reach_the_record() {
         let header = psibase::BlockHeader { blockNum: 42, ..Default::default() };
         let id = [0x2a; 32];
-        let trace = psibase::TransactionTrace { action_traces: Vec::new(), error: Some("why".to_string().into()) };
+        let trace = psibase::TransactionTrace { action_traces: Vec::new(), error: Some("why".to_string().into()), cause: Some(12) };
         {
             let _block = scope::block(&header, &id);
             let _trace = scope::scoped("Trace", Value::Trace(std::sync::Arc::new(trace)));

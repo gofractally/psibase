@@ -17,9 +17,9 @@ if(DEFINED IS_WASM AND BUILD_RELEASE_WASM)
     add_test(
         NAME t-Transact-push-callbacks
         WORKING_DIRECTORY ${ROOT_BINARY_DIR}
-        COMMAND ./psitest -v Transact-test.wasm "push_transaction*"
+        COMMAND ${PSIBASE_TESTER_EXECUTABLE} -v Transact-test.wasm "push_transaction*"
     )
     set_tests_properties(t-Transact-push-callbacks PROPERTIES
-        ENVIRONMENT NODE_PATH=dist
+        ENVIRONMENT "NODE_PATH=dist;${PSIBASE_TESTER_ENVIRONMENT}"
         FAIL_REGULAR_EXPRESSION "onTransaction failed;onBlock failed")
 endif()

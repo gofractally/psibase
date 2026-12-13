@@ -29,7 +29,7 @@ members = [
 # psibrowser, a program that links the node and a window (a web view stack
 # that is no part of the node's supply chain, and macOS only so far): its
 # own workspace and lock file too, so `--workspace` here does not build it.
-exclude = ["psinode-difftest/state-dump", "psinode-replay/conformance", "psibrowser"]
+exclude = ["psinode-difftest/state-dump", "conformance", "psibrowser"]
 
 [workspace.package]
 version = "0.29.0"

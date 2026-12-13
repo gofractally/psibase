@@ -1132,10 +1132,10 @@ namespace LocalService
             {
                return {};
             }
-            auto sz = raw::readFile(path.data(), path.size());
-            if (sz == -1)
+            auto body = psibase::readFile(path);
+            if (!body)
                return {};
-            result.body    = getResult();
+            result.body    = std::move(*body);
             result.headers = allowCors(req, AccountNumber{"config"});
             return result;
          }

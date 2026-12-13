@@ -3,12 +3,30 @@
 //! This is the set of raw native functions (wasm imports). They are
 //! available for services to use directly, but we recommend using
 //! the [Wrapped Native Functions](crate::native) instead.
+//!
+//! The table of record is `doc/consensus/host-api.json`; the rules are
+//! `doc/consensus/host-api.md`. Every call that answers with bytes takes a
+//! destination `(dest, dest_size)`, `dest_size` signed: positive, the
+//! caller's own buffer of that size; negative, the node calls this module's
+//! `psibase_alloc` for at most `-dest_size` bytes; zero, the same without
+//! a cap of the caller's. In the last two `dest` must be null.
 
 use crate::DbId;
 
 #[derive(Debug, Clone, Copy)]
 #[repr(transparent)]
 pub struct KvHandle(pub(crate) u32);
+
+/// [kvScan] and [kvRemoveRange]: from the greatest key down.
+pub const SCAN_REVERSE: u32 = 1;
+/// [kvScan] and [kvRemoveRange]: the range does not hold `lower` itself.
+pub const SCAN_LOWER_EXCLUDED: u32 = 2;
+/// [kvScan] and [kvRemoveRange]: the range holds `upper` itself.
+pub const SCAN_UPPER_INCLUDED: u32 = 4;
+/// [kvPut]: write only if no row is there.
+pub const PUT_INSERT_ONLY: u32 = 1;
+/// [kvPut]: write only if a row is there.
+pub const PUT_UPDATE_ONLY: u32 = 2;
 
 impl KvHandle {
     pub const INVALID: KvHandle = KvHandle(u32::MAX);
@@ -25,52 +43,45 @@ pub enum KvMode {
 
 #[link(wasm_import_module = "env")]
 extern "C" {
-    /// Copy `min(dest_size, resultSize - offset)` bytes from
-    /// `result + offset` into `dest` and return `resultSize`
-    ///
-    /// If `offset >= resultSize`, then skip the copy.
-    ///
-    /// Other functions set or clear result. `getResult`, [getKey], and
-    /// [writeConsole] are the only raw functions which leave the current
-    /// result and key intact.
-    pub fn getResult(dest: *mut u8, dest_size: u32, offset: u32) -> u32;
-
-    /// Copy `min(dest_size, key_size)` bytes of the most-recent key into
-    /// dest and return `key_size`
-    ///
-    /// Other functions set or clear the key. [getResult], `getKey`, and
-    /// [writeConsole] are the only raw functions which leave the current
-    /// result and key intact.
-    pub fn getKey(dest: *mut u8, dest_size: u32) -> u32;
+    /// The remainder of the last result of this action that is not a
+    /// database's (a return value or other answer longer than the
+    /// destination it was given): copies from `offset` by the destination
+    /// rule and returns the result's full size. Database reads never set
+    /// or clear it.
+    pub fn getResult(dest: *mut u8, dest_size: i32, offset: u32) -> i64;
 
     /// Write `message` to console
     ///
-    /// Message should be UTF8.
+    /// Message should be UTF8. A DEBUG import: a module that imports it is
+    /// refused on a chain whose debug status is not set, so it is declared
+    /// only when the service is built with the `debug-console` feature.
+    #[cfg(any(feature = "debug-console", not(target_family = "wasm")))]
     pub fn writeConsole(message: *const u8, len: u32);
 
-    /// Abort with `message`
-    ///
-    /// Message should be UTF8.
+    /// Abort with these bytes: the service's error (by the SDK's
+    /// convention a packed variant whose alternative 0 is text). The node
+    /// keeps them as bytes. The action ends; its caller is told.
     pub fn abortMessage(message: *const u8, len: u32) -> !;
 
-    /// Store the currently-executing action into result and return the result size
+    /// Call a service. No packed envelope: the three words and the
+    /// arguments. `sender` other than the calling service is refused
+    /// unless the caller is privileged.
     ///
-    /// The result contains a PSSZ-packed [crate::Action]; use [getResult] to get it.
-    ///
-    /// If the service, while handling action A, calls itself with action B:
-    /// * Before the call to B, `getCurrentAction()` returns A.
-    /// * After the call to B, `getCurrentAction()` returns B.
-    /// * After B returns, `getCurrentAction()` returns A.
-    ///
-    /// Note: The above only applies if the service uses [call].
-    pub fn getCurrentAction() -> u32;
-
-    /// Call a service, store the return value into result, and return the result size
-    ///
-    /// `action` must contain a PSSZ-packed [crate::Action].
-    ///
-    /// Use [getResult] to get result.
-    pub fn call(action: *const u8, len: u32, flags: u64) -> u32;
+    /// Returns the size of the callee's return value, which is written to
+    /// the destination; or `-size - 1` if the callee aborted, its `size`
+    /// bytes of error written to the destination in place of a value. In
+    /// the alloc form (`dest_size <= 0`, `dest` null) a size is in the
+    /// high half and the pointer in the low half.
+    pub fn call(
+        sender: u64,
+        service: u64,
+        method: u64,
+        args: *const u8,
+        args_len: u32,
+        flags: u64,
+        dest: *mut u8,
+        dest_size: i32,
+    ) -> i64;
 
     /// Set the currently-executing action's return value
     pub fn setRetval(retval: *const u8, len: u32);
@@ -110,45 +121,75 @@ extern "C" {
     pub fn kvClose(handle: KvHandle);
 
     pub fn exportHandles(data: *const u8, len: u32);
-    pub fn importHandles() -> u32;
+    /// The handles the caller exported, by the destination rule.
+    pub fn importHandles(dest: *mut u8, dest_size: i32) -> i64;
 
     /// Set a key-value pair
     ///
-    /// If key already exists, then replace the existing value.
-    pub fn kvPut(db: KvHandle, key: *const u8, key_len: u32, value: *const u8, value_len: u32);
+    /// `flags`: 0 any; 1 insert only; 2 update only. Returns the size of
+    /// the value that was there, -1 if there was no row, or -2 where the
+    /// node cannot say (a database the service may write but not read;
+    /// `flags` must then be 0). Nothing is written when `flags` forbids
+    /// it: insert only and a size `>= 0`, update only and -1.
+    pub fn kvPut(
+        db: KvHandle,
+        key: *const u8,
+        key_len: u32,
+        value: *const u8,
+        value_len: u32,
+        flags: u32,
+    ) -> i64;
 
     /// Remove a key-value pair if it exists
     pub fn kvRemove(db: KvHandle, key: *const u8, key_len: u32);
 
-    /// Get a key-value pair, if any
-    ///
-    /// If key exists, then sets result to value and returns size. If key does not
-    /// exist, returns `u32::MAX` and clears result. Use [getResult] to get result.
-    pub fn kvGet(db: KvHandle, key: *const u8, key_len: u32) -> u32;
+    /// Remove the rows [kvScan] would return for the same range and
+    /// flags, in that order, at most `max_rows` of them (0 traps; above
+    /// 1,024 is 1,024). Returns `(more << 32) | removed`.
+    pub fn kvRemoveRange(
+        db: KvHandle,
+        lower: *const u8,
+        lower_len: u32,
+        upper: *const u8,
+        upper_len: u32,
+        flags: u32,
+        max_rows: u32,
+    ) -> i64;
 
-    /// Get the first key-value pair which is greater than or equal to the provided
-    /// key
+    /// Get a row's value
     ///
-    /// If one is found, and the first `match_key_size` bytes of the found key
-    /// matches the provided key, then sets result to value and returns size. Also
-    /// sets key. Otherwise returns `u32::MAX` and clears result. Use [getResult] to get
-    /// result and [getKey] to get found key.
-    pub fn kvGreaterEqual(db: KvHandle, key: *const u8, key_len: u32, match_key_size: u32) -> u32;
+    /// Returns the row's FULL value size, or -1 for no row. Copies
+    /// `min(size - offset, dest_size)` bytes from `offset`. In the alloc
+    /// form (`dest_size <= 0`, `dest` null) returns `(size << 32) | ptr`.
+    pub fn kvGet(
+        db: KvHandle,
+        key: *const u8,
+        key_len: u32,
+        dest: *mut u8,
+        dest_size: i32,
+        offset: u32,
+    ) -> i64;
 
-    /// Get the key-value pair immediately-before provided key
+    /// The rows of `[lower, upper)`, up to `max_rows` (at most 64) and to
+    /// what the destination holds, as one packed [crate::ScanResult].
     ///
-    /// If one is found, and the first `match_key_size` bytes of the found key
-    /// matches the provided key, then sets result to value and returns size.
-    /// Also sets key. Otherwise returns `u32::MAX` and clears result. Use [getResult]
-    /// to get result and [getKey] to get found key.
-    pub fn kvLessThan(db: KvHandle, key: *const u8, key_len: u32, match_key_size: u32) -> u32;
-
-    /// Get the maximum key-value pair which has key as a prefix
-    ///
-    /// If one is found, then sets result to value and returns size. Also sets key.
-    /// Otherwise returns `u32::MAX` and clears result. Use [getResult] to get result
-    /// and [getKey] to get found key.
-    pub fn kvMax(db: KvHandle, key: *const u8, key_len: u32) -> u32;
+    /// `flags`: bit 0 reverse; bit 1 `lower` excluded; bit 2 `upper`
+    /// included. An empty `upper` is the end of the handle's keys. Each
+    /// value is its first `min(size, max_value)` bytes; `max_value` 0 is
+    /// keys only. Returns the packed size, or `(size << 32) | ptr` in the
+    /// alloc form.
+    pub fn kvScan(
+        db: KvHandle,
+        lower: *const u8,
+        lower_len: u32,
+        upper: *const u8,
+        upper_len: u32,
+        flags: u32,
+        dest: *mut u8,
+        dest_size: i32,
+        max_rows: u32,
+        max_value: u32,
+    ) -> i64;
 
     /// Gets the current value of a clock in nanoseconds.
     ///
@@ -178,10 +219,10 @@ extern "C" {
     /// replaces any previous timeout.
     pub fn setMaxCpuTime(ns: u64);
 
-    /// Makes the result the storage use of the current execution so far
-    /// (`StorageUsage`: 32 bytes) and returns its size. Privileged services
-    /// only. See doc/consensus/storage-billing.md.
-    pub fn kvGetStorageUsage() -> u32;
+    /// The storage use of the current execution so far (`StorageUsage`:
+    /// 32 bytes), by the destination rule. Privileged services only. See
+    /// doc/consensus/storage-billing.md.
+    pub fn kvGetStorageUsage(dest: *mut u8, dest_size: i32) -> i64;
 
     pub fn checkoutSubjective();
     pub fn commitSubjective() -> bool;

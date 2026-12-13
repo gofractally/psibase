@@ -49,6 +49,12 @@ async function pushTransaction(transaction, keys, addMsg, clearMsg) {
         console.error(e);
         addMsg("");
         addMsg(e.message);
+        // The node refused it: which top-level action, and who refused.
+        if (e.refusal && e.refusal.actionIndex !== undefined) {
+            addMsg(
+                `refused at action ${e.refusal.actionIndex + 1} (${e.refusal.service}::${e.refusal.method}), cause: ${e.refusal.cause}`
+            );
+        }
         if (e.trace) {
             addMsg("");
             addMsg("trace: " + JSON.stringify(e.trace, null, 4));

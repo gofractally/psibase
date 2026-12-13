@@ -671,6 +671,7 @@ fn rust_callers_pack_what_cpp_packs() {
             service: AccountNumber::default(),
             method: MethodNumber::from("boot"),
             rawData: psio::to_pssz(&GenesisActionData {
+                debug: None,
                 memo: String::new(),
                 services: vec![genesis_service],
             }),

@@ -637,19 +637,17 @@ fn process_mod(
         let begin_protection = if options.recursive {
             quote! {}
         } else {
+            // (the flag is the SDK's, so that an action can lift it:
+            // `psibase::recurse()`)
             quote! {
-                static mut executing: bool = false;
-                if executing {
-                    #psibase_mod::abort_message_bytes(b"Service is not recursive");
-                }
-                executing = true;
+                #psibase_mod::dispatch_enter();
             }
         };
         let end_protection = if options.recursive {
             quote! {}
         } else {
             quote! {
-                executing = false;
+                #psibase_mod::dispatch_leave();
             }
         };
         if options.dispatch.unwrap() {
@@ -663,26 +661,33 @@ fn process_mod(
                     pub use psibase_service;
                     pub use super::#wrapper as Wrapper;
                     #[allow(unused_variables)]
-                    fn dispatch(act: #psio_attr::PsszView<'_, #psibase_mod::Action>) -> #psio_attr::pssz::PsszResult<()> {
-                        use #psibase_mod::ActionPsszAccessors as _;
-                        use #psibase_mod::MethodNumberPsszAccessors as _;
-                        let method = #psibase_mod::MethodNumber::new(act.method().value().get());
-                        let raw_data: &[u8] = act.rawData().bytes();
+                    fn dispatch(method: #psibase_mod::MethodNumber, raw_data: &[u8]) -> #psio_attr::pssz::PsszResult<()> {
                         #dispatch_body
                         Ok(())
                     }
 
-                    pub unsafe fn called(_this_service: u64, sender: u64) {
+                    /// The node's entry: the action's three words, and its
+                    /// arguments where the node placed them through
+                    /// `psibase_alloc`.
+                    pub unsafe fn called(sender: u64, service: u64, method: u64, args: *mut u8, args_len: u32) {
                         #begin_protection
                         // Handles the db service grants are kept until the
                         // outermost dispatch of this instance returns
                         psibase_service::kv_open_dispatch_enter();
                         let prev = #psibase_mod::get_sender();
                         #psibase_mod::set_sender(#psibase_mod::AccountNumber::new(sender));
-                        #psibase_mod::with_current_action(|act| {
-                            dispatch(act)
-                                    .unwrap_or_else(|_| #psibase_mod::abort_message("unpack action data failed"));
-                        });
+                        {
+                            let _running = #psibase_mod::enter_action(sender, service, method, args, args_len);
+                            #psibase_mod::with_current_action(|_, _, method, raw_data| {
+                                // (the text of the C++ dispatch; the detail is the codec's)
+                                dispatch(method, raw_data).unwrap_or_else(|e| {
+                                    #psibase_mod::abort_message(&format!(
+                                        "invalid argument encoding for {}: {}",
+                                        method, e
+                                    ))
+                                });
+                            });
+                        }
                         #psibase_mod::set_sender(prev);
                         psibase_service::kv_open_dispatch_leave();
                         #end_protection
@@ -779,13 +784,8 @@ fn gen_polyfill(psibase_mod: &proc_macro2::TokenStream) -> proc_macro2::TokenStr
             use tester_raw::get_selected_chain;
 
             #[no_mangle]
-            pub unsafe extern "C" fn getResult(dest: *mut u8, dest_size: u32, offset: u32) -> u32 {
-                tester_raw::getResult(dest, dest_size, offset)
-            }
-
-            #[no_mangle]
-            pub unsafe extern "C" fn getKey(dest: *mut u8, dest_size: u32) -> u32 {
-                tester::polyfill::getKey(dest, dest_size)
+            pub unsafe extern "C" fn getResult(_dest: *mut u8, _dest_size: i32, _offset: u32) -> i64 {
+                panic!("getResult not supported in tester");
             }
 
             #[no_mangle]
@@ -819,33 +819,42 @@ fn gen_polyfill(psibase_mod: &proc_macro2::TokenStream) -> proc_macro2::TokenStr
             }
 
             #[no_mangle]
-            pub unsafe extern "C" fn kvGet(db: KvHandle, key: *const u8, key_len: u32) -> u32 {
-                tester::polyfill::kvGet(db, key, key_len)
+            pub unsafe extern "C" fn kvGet(db: KvHandle, key: *const u8, key_len: u32, dest: *mut u8, dest_size: i32, offset: u32) -> i64 {
+                tester::polyfill::kvGet(db, key, key_len, dest, dest_size, offset)
             }
 
             #[no_mangle]
-            pub unsafe extern "C" fn kvGreaterEqual(
+            pub unsafe extern "C" fn kvScan(
                 db: KvHandle,
-                key: *const u8,
-                key_len: u32,
-                match_key_size: u32,
-            ) -> u32 {
-                tester::polyfill::kvGreaterEqual(db, key, key_len, match_key_size)
+                lower: *const u8,
+                lower_len: u32,
+                upper: *const u8,
+                upper_len: u32,
+                flags: u32,
+                dest: *mut u8,
+                dest_size: i32,
+                max_rows: u32,
+                max_value: u32,
+            ) -> i64 {
+                tester::polyfill::kvScan(db, lower, lower_len, upper, upper_len, flags, dest, dest_size, max_rows, max_value)
             }
 
             #[no_mangle]
-            pub unsafe extern "C" fn kvLessThan(db: KvHandle, key: *const u8, key_len: u32, match_key_size: u32) -> u32 {
-                tester::polyfill::kvLessThan(db, key, key_len, match_key_size)
+            pub unsafe extern "C" fn kvRemoveRange(
+                db: KvHandle,
+                lower: *const u8,
+                lower_len: u32,
+                upper: *const u8,
+                upper_len: u32,
+                flags: u32,
+                max_rows: u32,
+            ) -> i64 {
+                tester::polyfill::kvRemoveRange(db, lower, lower_len, upper, upper_len, flags, max_rows)
             }
 
             #[no_mangle]
-            pub unsafe extern "C" fn kvMax(db: KvHandle, key: *const u8, key_len: u32) -> u32 {
-                tester::polyfill::kvMax(db, key, key_len)
-            }
-
-            #[no_mangle]
-            pub unsafe extern "C" fn kvPut(db: KvHandle, key: *const u8, key_len: u32, value: *const u8, value_len: u32) {
-                tester::polyfill::kvPut(db, key, key_len, value, value_len)
+            pub unsafe extern "C" fn kvPut(db: KvHandle, key: *const u8, key_len: u32, value: *const u8, value_len: u32, flags: u32) -> i64 {
+                tester::polyfill::kvPut(db, key, key_len, value, value_len, flags)
             }
 
             #[no_mangle]
@@ -854,16 +863,21 @@ fn gen_polyfill(psibase_mod: &proc_macro2::TokenStream) -> proc_macro2::TokenStr
             }
 
             #[no_mangle]
-            pub unsafe extern "C" fn setRetval(_retval: *const u8, _len: u32) -> u32 {
+            pub unsafe extern "C" fn setRetval(_retval: *const u8, _len: u32) {
                 panic!("setRetval not supported in tester");
             }
             #[no_mangle]
-            pub unsafe extern "C" fn call(action: *const u8, len: u32, flags: u64) -> u32 {
+            pub unsafe extern "C" fn call(
+                _sender: u64,
+                _service: u64,
+                _method: u64,
+                _args: *const u8,
+                _args_len: u32,
+                _flags: u64,
+                _dest: *mut u8,
+                _dest_size: i32,
+            ) -> i64 {
                 panic!("call not supported in tester");
-            }
-            #[no_mangle]
-            pub unsafe extern "C" fn getCurrentAction() -> u32 {
-                panic!("getCurrentAction not supported in tester");
             }
         }
     }

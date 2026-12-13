@@ -1,4 +1,5 @@
 import {
+    type Refusal,
     QualifiedFunctionCallArgs,
     QualifiedPluginId,
     assertTruthy,
@@ -36,7 +37,7 @@ import {
 } from "./live/home-page";
 import { loadGuestSession } from "./guest-session";
 import { type OwnEventsIdentity, ownEventsTokenIs } from "./own-events";
-import { getRecoverableError } from "./plugin/errors";
+import { failureWords, getPushRefusal, getRecoverableError } from "./plugin/errors";
 import { PluginLoader } from "./plugin/plugin-loader";
 import { Plugins } from "./plugin/plugins";
 import { noteFor, warm } from "./plugin/prefetch";
@@ -1745,7 +1746,16 @@ export class Supervisor implements AppInterface {
                 if (e instanceof PromptSignal)
                     throw new Error("needs-user: this needs a question the supervisor cannot ask from here");
                 const err = getRecoverableError(e);
-                if (err) throw new Error(`chain: ${err.message}`);
+                if (err) {
+                    // The chain's refusal crosses to the client plugin as
+                    // one text, `chain: <the service's words>`. Which
+                    // action failed and its bytes stay on the error
+                    // (`refusal`) for a host that wants to say the step.
+                    const failed = new Error(`chain: ${failureWords(err)}`);
+                    const refusal = getPushRefusal(err);
+                    if (refusal) (failed as Error & { refusal?: Refusal }).refusal = refusal;
+                    throw failed;
+                }
                 throw e;
             } finally {
                 this.hostTx = undefined;
@@ -2136,7 +2146,7 @@ export class Supervisor implements AppInterface {
             } else {
                 const err = getRecoverableError(e);
                 result = err
-                    ? new PluginErrorObject(err.producer, err.message)
+                    ? new PluginErrorObject(err.producer, failureWords(err), getPushRefusal(err))
                     : e;
             }
             this.replyToParent(id, result);

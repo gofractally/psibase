@@ -30,6 +30,12 @@ const KNOWN: &[(&str, &str)] = &[
     ),
     ("native push_boot, garbage", "as above"),
     ("native push_boot, no Content-Type", "as above"),
+    (
+        "x-admin /common/tapos/head",
+        "a run of serve that failed is answered with the refusal as JSON \
+         (doc/consensus/host-api.md, section 16); the recording has the words as text",
+    ),
+    ("x-admin /common/chainid", "as above"),
 ];
 
 /// Whether a recorded exchange is a file of the build's own x-admin package:

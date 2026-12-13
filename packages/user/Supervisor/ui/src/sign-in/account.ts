@@ -17,6 +17,7 @@ import { enterParams } from "./enter";
 import { takeSent } from "./switch-sent";
 import { tellVaultChosen } from "./passkey";
 import { clearGuestSession, rootHost } from "../guest-session";
+import { signupFailed } from "./failed";
 import { publicKeyPem, sha256Hex } from "./key-format";
 import {
     ANY_NAME_RULE,
@@ -103,9 +104,7 @@ export const runAccountStep = async (ctx: PageContext) => {
             parsed = {};
         }
         if (!res.ok) {
-            throw new Error(
-                (parsed as { error?: string }).error ?? "Something went wrong. Try again.",
-            );
+            throw new Error(signupFailed(res.status, text));
         }
         return parsed as T;
     };

@@ -275,9 +275,9 @@ void clearDb(DbId db)
 {
    auto key    = std::vector<char>();
    auto handle = kvOpen(db, key, KvMode::readWrite);
-   while (raw::kvGreaterEqual(handle, key.data(), key.size(), 0) != -1)
+   while (auto row = kvGreaterEqualRow(handle, key, 0, 0))
    {
-      key = getKey();
+      key.assign(row->key.begin(), row->key.end());
       kvRemoveRaw(handle, key);
    }
    kvClose(handle);

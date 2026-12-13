@@ -72,6 +72,7 @@ fn status(previous: Checksum256) -> StatusRow {
     let mut head = BlockInfo::default();
     head.header.previous = previous;
     StatusRow {
+        debug: None,
         chainId: [0; 32],
         current: Default::default(),
         head: Some(head),

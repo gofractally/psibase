@@ -166,7 +166,7 @@ the `single` scenario now also records, in `traces.jsonl`, every transaction
 the harness pushes with the node's answer (the trace, or the status and
 text); pushes transactions that fail (a missing service, an auth failure,
 aborts in called services, bad signatures, code over a limit); and deploys
-the native-function conformance service of `../psinode-replay/conformance`
+the native-function conformance service of `../conformance`
 and runs its 114 cases. `--no-conformance` leaves the last two out. The
 stored fixtures below are of a capture made before this.
 

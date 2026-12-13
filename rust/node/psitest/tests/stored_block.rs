@@ -25,8 +25,8 @@ use std::rc::Rc;
 const TRANSACT_WAT: &str = r#"
 (module
   (memory 1)
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)))
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)))
 "#;
 
 /// The stored rows of blocks 2 (genesis) and 3 (empty) of a new chain,
@@ -48,6 +48,7 @@ fn rows_and_last(dir: &std::path::Path) -> (Vec<Vec<u8>>, psibase::Checksum256, 
         bc.start(None, AccountNumber::default(), 0, 0).unwrap();
         if num == 2 {
             let data = GenesisActionData {
+                debug: None,
                 memo: String::new(),
                 services: vec![GenesisService {
                     service: psibase::TRANSACTION_SERVICE,

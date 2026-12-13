@@ -692,7 +692,19 @@ impl Node {
                     Value::Micros(v) => decimal(out, v),
                     Value::ProcessId(v) => decimal(out, v),
                     Value::BlockHeader(header) => log_json(&**header, out),
-                    Value::Trace(trace) => log_json(&**trace, out),
+                    Value::Trace(trace) => {
+                        // A trace with no cause (it did not fail) is written
+                        // without the member, as before there was one: the
+                        // lines of the transactions that succeed are as
+                        // they were.
+                        let from = out.len();
+                        log_json(&**trace, out);
+                        const NO_CAUSE: &[u8] = b",\"cause\":null}";
+                        if trace.cause.is_none() && out[from..].ends_with(NO_CAUSE) {
+                            out.truncate(out.len() - NO_CAUSE.len());
+                            out.push(b'}');
+                        }
+                    }
                 }
             }
             Node::LevelNumber(name) => {

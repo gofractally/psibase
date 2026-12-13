@@ -121,6 +121,7 @@ fn lock_file(tables: &std::path::Path) -> Result<std::fs::File> {
 const NOT_TRIED: &str = "the node did not try the transaction, so nothing was applied";
 
 /// What the resource service says when the account that pays has no fuel.
+// (Its words, inside Transact's run of the transaction: they are the refusal's text only while a callee's text is passed up, the open decision of doc/consensus/host-api.md 15.6.)
 const OUT_OF_FUEL: &str = "insufficient resource balance";
 
 /// That, as a sentence: whose fuel, from the service's own words.
@@ -402,6 +403,10 @@ fn sequence_refusal_of(pushed: &Result<crate::node::PushAnswer>) -> Option<u32> 
     let words = match pushed {
         Err(error) => format!("{error:#}"),
         Ok(crate::node::PushAnswer::NotTried(words)) => words.clone(),
+        // (Accounts' words, inside Transact's own run of the transaction:
+        // they are the refusal's text only while a callee's text is passed
+        // up, the open decision of doc/consensus/host-api.md 15.6.)
+        Ok(crate::node::PushAnswer::Refused(refusal)) => refusal.text.clone(),
         Ok(crate::node::PushAnswer::Answered(reply)) if reply.outcome != "ok" => reply.error.clone().unwrap_or_default(),
         Ok(_) => return None,
     };
@@ -443,8 +448,17 @@ fn outcome_of(pushed: Result<crate::node::PushAnswer>, txid: String, refused_key
         }
     };
     match pushed {
-        // Refused before anything was applied, in a way that is known.
-        Err(error) if format!("{error:#}").contains(refused_key) || format!("{error:#}").contains(OUT_OF_FUEL) => (Err(refusal(&format!("{error:#}"))), None),
+        // REFUSED BY THE NODE (status 500, or a failed trial's `refusal`
+        // in a reply of status 200): nothing was applied. The
+        // service's own words, or the sentence of the node's cause; which
+        // action it was is logged for whoever develops (`step`), and the
+        // plugin is given the words alone, as one text.
+        Ok(PushAnswer::Refused(refused)) => {
+            if let Some(step) = refused.step() {
+                crate::dev_log(&format!("transaction {txid}: refused at {step}"));
+            }
+            (Err(refusal(&refused.words())), None)
+        }
         // Sent, and no word of what became of it: it may still be applied.
         // (Also what the node says when it ends the wait itself: the block
         // was not published, or the node is stopping.)
@@ -1483,7 +1497,7 @@ impl Driver {
                     if let Some(socket) = &self.socket {
                         let _ = socket.send(events::Command::Unsubscribe { sub });
                     }
-                    let text = String::from_utf8_lossy(&body).chars().take(200).collect::<String>();
+                    let text = crate::node::query_refused_words(status, &body);
                     self.sub_failed(&app);
                     self.broker.host_fail(call, &failure(kind::REFUSED, format!("the node refused the query ({status}): {text}")));
                     return;
@@ -3267,6 +3281,7 @@ pub(crate) mod tests {
             block: applied.then(|| crate::node::PushBlock { number: 70, id: "7a".repeat(32) }),
             trace: (outcome != "expired").then(|| serde_json::from_value(serde_json::json!({ "actionTraces": [], "error": error })).unwrap()),
             error: error.map(str::to_string),
+            refusal: None,
         }
     }
 
@@ -3311,6 +3326,28 @@ pub(crate) mod tests {
         assert_eq!(kind_word, kind::HOST);
         assert!(words.contains(said) && words.contains("nothing was applied"), "{words}");
         assert_eq!(applied, None);
+        // REFUSED BY THE NODE (status 500): the service's own sentence, with
+        // no service name before it, kind `chain`; nothing applied.
+        let refused = |action: &str, cause: &str, bytes: &str, text: &str| {
+            PushAnswer::Refused(crate::refusal::PushRefusal::read(&crate::refusal::answer(cause, action, bytes, text)).unwrap())
+        };
+        let credit = r#","actionIndex":1,"service":"tokens","method":"credit""#;
+        let (result, applied) = outcome_of(Ok(refused(credit, "service", "00", "insufficient balance")), "ab".into(), key);
+        assert_eq!(kind_and_text(result), (kind::CHAIN.to_string(), "insufficient balance".to_string()));
+        assert_eq!(applied, None);
+        // The node's own cause: the sentence of its code.
+        let (result, _) = outcome_of(Ok(refused(credit, "node", "01000000", "timeout")), "ab".into(), key);
+        assert_eq!(kind_and_text(result), (kind::CHAIN.to_string(), "The transaction took too long to run.".to_string()));
+        // Outside an action: Transact's refusal of the key, and the payer's fuel.
+        let (result, _) = outcome_of(Ok(refused("", "service", "00", "Authorization for alice -> auth-sig failed")), "ab".into(), key);
+        assert_eq!(kind_and_text(result).0, kind::KEY_REPLACED);
+        let (result, _) = outcome_of(Ok(refused("", "service", "00", "alice has insufficient resource balance")), "ab".into(), key);
+        assert_eq!(kind_and_text(result).0, kind::OUT_OF_FUEL);
+        // A sequence that was used: said as "signed elsewhere".
+        let used = refused("", "service", "00", "transaction sequence 5 is not above the last of alice, 9: this or a later transaction of the account was applied");
+        assert_eq!(sequence_refusal_of(&Ok(refused("", "service", "00", "transaction sequence 5 is not above the last of alice, 9: this or a later transaction of the account was applied"))), Some(9));
+        let (result, _) = outcome_of(Ok(used), "ab".into(), key);
+        assert_eq!(kind_and_text(result), (kind::CHAIN.to_string(), SIGNED_ELSEWHERE.to_string()));
         // The kinds that were told apart before still are.
         let (result, _) = outcome_of(Ok(PushAnswer::Answered(reply("trial_failed", Some("Authorization for alice -> auth-sig failed")))), "ab".into(), key);
         assert_eq!(kind_and_text(result).0, kind::KEY_REPLACED);

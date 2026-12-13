@@ -401,6 +401,7 @@ fn the_trace_comparison_sees_differences() {
     let trace = |root: ActionTrace, error: Option<&str>| TransactionTrace {
         action_traces: vec![root],
         error: error.map(Into::into),
+        cause: error.map(|_| 12),
     };
     let base = trace(
         action("transact", b"", None, vec![action("tokens", b"\x07", None, vec![])]),

@@ -404,7 +404,7 @@ fn finish_trace(tc: &TransactionContext, result: &Result<()>) -> TransactionTrac
         trace.action_traces.push(empty_action_trace());
     }
     if let Err(e) = result {
-        trace.error = Some(e.what().into());
+        crate::error::fail_trace(&mut trace, &e);
     }
     trace
 }
@@ -432,7 +432,7 @@ pub fn run_action(
     };
     let Some(writer) = bc.writer.clone() else {
         return ActionResult {
-            trace: TransactionTrace { action_traces: vec![empty_action_trace()], error: None },
+            trace: TransactionTrace { action_traces: vec![empty_action_trace()], error: None, cause: None },
             token: Err(Error::msg("block context has no writer")),
         };
     };
@@ -540,7 +540,7 @@ pub fn run_continuation(
     usage: Option<&crate::usage_meter::UsageHandle>,
 ) -> TransactionTrace {
     let Some(writer) = bc.writer.clone() else {
-        return TransactionTrace { action_traces: vec![empty_action_trace()], error: None };
+        return TransactionTrace { action_traces: vec![empty_action_trace()], error: None, cause: None };
     };
     let ActionResult { trace, token } = done;
     let tc = TransactionContext::new(bc, Rc::new(SignedTransaction::default()), DbMode::rpc());
@@ -662,7 +662,7 @@ pub fn deliver(
         if let Err(e) = removed {
             report(
                 format!("run {} could not be removed: {e}", row.id),
-                TransactionTrace { action_traces: vec![empty_action_trace()], error: Some(e.to_string().into()) },
+                TransactionTrace { action_traces: vec![empty_action_trace()], error: Some(e.to_string().into()), cause: Some(12) },
             );
         }
     }

@@ -475,19 +475,16 @@ fn a_node_told_of_its_own_set_with_another_id_stays_committed_to_the_first() {
 /// unless the proof is the one of the claim's key.
 const VERIFY_KEYS: &str = r#"
 (module
-  (import "env" "getCurrentAction" (func $size (result i32)))
-  (import "env" "getResult" (func $get (param i32 i32 i32) (result i32)))
   (memory (export "memory") 1)
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
-    (local $n i32) (local $i i32) (local $w i32) (local $proof i32) (local $claim i32)
-    (local.set $n (call $size))
+  ;; (the arguments are placed at 1024)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64) (param $at i32) (param $n i32)
+    (local $i i32) (local $w i32) (local $proof i32) (local $claim i32)
     (if (i32.gt_u (local.get $n) (i32.const 60000)) (then unreachable))
-    (drop (call $get (i32.const 0) (local.get $n) (i32.const 0)))
     (block $done
       (loop $next
         (br_if $done (i32.gt_u (i32.add (local.get $i) (i32.const 4)) (local.get $n)))
-        (local.set $w (i32.load align=1 (local.get $i)))
+        (local.set $w (i32.load align=1 (i32.add (local.get $at) (local.get $i))))
         (if (i32.eq (local.get $w) (i32.const 0xA1A1A1A1)) (then (local.set $proof (i32.or (local.get $proof) (i32.const 1)))))
         (if (i32.eq (local.get $w) (i32.const 0xA2A2A2A2)) (then (local.set $proof (i32.or (local.get $proof) (i32.const 2)))))
         (if (i32.eq (local.get $w) (i32.const 0xB1B1B1B1)) (then (local.set $claim (i32.or (local.get $claim) (i32.const 1)))))

@@ -43,6 +43,7 @@ fn write_block(shared: &SharedDatabase, num: u32) -> Result<(), psinode_native::
     head.header.blockNum = num;
     head.blockId = block_id(num);
     let status = StatusRow {
+        debug: None,
         chainId: block_id(1),
         current: head.header.clone(),
         head: Some(head),

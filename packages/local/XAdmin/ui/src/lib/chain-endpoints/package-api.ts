@@ -3,6 +3,7 @@ import type { ManifestPayload, PackageMeta } from "./package-extraction";
 import { siblingUrl } from "@psibase/common-lib";
 
 import { adminFetch } from "../admin-fetch";
+import { failedStep } from "../failed-answer";
 
 /**
  * Call the preinstall API endpoint
@@ -18,9 +19,7 @@ export async function callPreinstall(meta: PackageMeta): Promise<void> {
     );
 
     if (!response.ok) {
-        throw new Error(
-            `Failed to install package: ${response.status} ${response.statusText}`,
-        );
+        throw new Error(await failedStep("Failed to install package", response));
     }
 }
 
@@ -41,9 +40,7 @@ export async function installManifest(
     );
 
     if (!response.ok) {
-        throw new Error(
-            `Failed to install package: ${response.status} ${response.statusText}`,
-        );
+        throw new Error(await failedStep("Failed to install package", response));
     }
 }
 
@@ -61,8 +58,6 @@ export async function callPostinstall(meta: PackageMeta): Promise<void> {
     );
 
     if (!response.ok) {
-        throw new Error(
-            `Failed to install package: ${response.status} ${response.statusText}`,
-        );
+        throw new Error(await failedStep("Failed to install package", response));
     }
 }

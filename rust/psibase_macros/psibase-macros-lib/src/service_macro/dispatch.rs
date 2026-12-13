@@ -16,7 +16,10 @@ pub fn process_dispatch_body(
     let args_unpacking = if !invoke_struct_args.is_empty() {
         quote! { let args = #psio_mod::from_pssz::<super::#args_mod::#name>(raw_data)?; }
     } else {
-        quote! {}
+        // An action that takes none is given the packed empty list, as
+        // every caller sends it, and nothing else: no bytes and other
+        // bytes are refused, as the C++ dispatch refuses them.
+        quote! { #psio_mod::from_pssz::<()>(raw_data)?; }
     };
 
     let action_invoking = if f.sig.output == ReturnType::Default {
@@ -38,11 +41,21 @@ pub fn process_dispatch_body(
         quote! { else if }
     };
 
+    // Each action is decoded and run in a function of its own, never
+    // inlined: otherwise the frame of `dispatch` holds the arguments and
+    // the return value of EVERY action at once (5 KiB an entry in a
+    // service of thirty actions), and a service that is entered again
+    // while in a call runs out of its stack after two or three entries.
     *dispatch_body = quote! {
         #dispatch_body
         #if_block #method_comparison {
-            #args_unpacking
-            #action_invoking
+            #[inline(never)]
+            fn run(raw_data: &[u8]) -> #psio_mod::pssz::PsszResult<()> {
+                #args_unpacking
+                #action_invoking
+                Ok(())
+            }
+            run(raw_data)?;
         }
     };
 }

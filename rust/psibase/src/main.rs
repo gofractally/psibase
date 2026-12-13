@@ -3242,7 +3242,7 @@ async fn prove_key(args: &ProveKeyArgs) -> Result<(), anyhow::Error> {
     let status = response.status();
     let text = response.text().await?;
     if !status.is_success() {
-        return Err(anyhow!("{}: {}", status, text));
+        return Err(anyhow!("{}: {}", status, psibase::refusal_words(&text)));
     }
     println!("{}", text);
     Ok(())

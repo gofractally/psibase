@@ -1067,6 +1067,7 @@ mod tests {
         header.authCode = Some(Default::default());
         let id = super::block_id(&header);
         let mut row = StatusRow {
+            debug: None,
             chainId: [3u8; 32].into(),
             current: header.clone(),
             head: Some(BlockInfo { header: header.clone(), blockId: id }),

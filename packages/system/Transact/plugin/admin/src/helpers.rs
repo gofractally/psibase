@@ -190,6 +190,10 @@ pub struct PushReply {
     pub trace: Option<psibase::TransactionTrace>,
     #[serde(default)]
     pub error: Option<String>,
+    /// A failed trial: the refusal, the same object a push answered with
+    /// status 500 has as its body (refusal.rs). Absent otherwise.
+    #[serde(default)]
+    pub refusal: Option<crate::refusal::Answer>,
 }
 
 impl PushReply {

@@ -192,15 +192,15 @@ impl Socket for Recorder {
 const LOOP: &str = r#"
 (module
   (memory 1)
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64) (loop (br 0))))
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32) (loop (br 0))))
 "#;
 
 const NOTHING: &str = r#"
 (module
   (memory 1)
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)))
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)))
 "#;
 
 /// Sets its own limit to 80 ms, then never returns.
@@ -208,8 +208,8 @@ const LIMIT_THEN_LOOP: &str = r#"
 (module
   (import "env" "setMaxCpuTime" (func $setMaxCpuTime (param i64)))
   (memory 1)
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
     (call $setMaxCpuTime (i64.const 80000000))
     (loop (br 0))))
 "#;
@@ -220,8 +220,8 @@ const SEND: &str = r#"
   (import "env" "socketSend" (func $socketSend (param i32 i32 i32 i32) (result i32)))
   (memory (export "memory") 1)
   (data (i32.const 16) "hello")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
     (if (call $socketSend (i32.const 2) (i32.const 16) (i32.const 5) (i32.const 0)) (then unreachable))))
 "#;
 
@@ -233,8 +233,8 @@ const SEND_THEN_ABORT: &str = r#"
   (memory (export "memory") 1)
   (data (i32.const 16) "hello")
   (data (i32.const 32) "no")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
     (drop (call $socketSend (i32.const 2) (i32.const 16) (i32.const 5) (i32.const 0)))
     (call $abortMessage (i32.const 32) (i32.const 2))))
 "#;
@@ -245,8 +245,8 @@ const ABORT: &str = r#"
   (import "env" "abortMessage" (func $abortMessage (param i32 i32)))
   (memory (export "memory") 1)
   (data (i32.const 32) "no")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
     (call $abortMessage (i32.const 32) (i32.const 2))))
 "#;
 
@@ -261,8 +261,8 @@ fn set_flags_in_section(mask: u32, value: u32, commit: bool) -> String {
   (import "env" "commitSubjective" (func $commit (result i32)))
   (import "env" "abortSubjective" (func $abort))
   (memory (export "memory") 1)
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
     (call $checkout)
     (if (call $socketSetFlags (i32.const 2) (i32.const {mask}) (i32.const {value})) (then unreachable))
     {end}))
@@ -765,14 +765,14 @@ fn a_failed_context_closes_its_socket_with_the_error() {
     node.install("x-abort", true, ABORT);
     node.install("x-sendab", true, SEND_THEN_ABORT);
     let (socket, result) = serve(&node, "x-abort");
-    let text = "service 'x-abort' aborted with message: no";
+    let text = "no";
     assert_eq!(result, Err(Error::msg(text)));
     assert_eq!(socket.events(), vec![Event::Close(Some(text.to_string()))]);
     remove(&node, &socket);
     // What was sent before the failure stays sent (the reply is the
     // service's; the error only closes).
     let (socket, result) = serve(&node, "x-sendab");
-    let text = "service 'x-sendab' aborted with message: no";
+    let text = "no";
     assert_eq!(result, Err(Error::msg(text)));
     assert_eq!(
         socket.events(),
@@ -1046,11 +1046,11 @@ fn a_socket_of_another_thread_is_reached_by_message() {
 /// is 32 bytes.
 const STORAGE_USAGE: &str = r#"
 (module
-  (import "env" "kvGetStorageUsage" (func $usage (result i32)))
+  (import "env" "kvGetStorageUsage" (func $usage (param i32 i32) (result i64)))
   (memory 1)
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
-    (if (i32.ne (call $usage) (i32.const 32)) (then unreachable))))
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (if (i64.ne (call $usage (i32.const 2048) (i32.const 64)) (i64.const 32)) (then unreachable))))
 "#;
 
 /// Storage billing (gofractally/psibase#2437): any service may import

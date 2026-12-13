@@ -51,10 +51,12 @@ void MockTransact::setVerify(AccountNumber service, std::vector<char> code)
                                         .vmVersion = 0});
 }
 
-extern "C" [[clang::export_name("processTransaction")]] void processTransaction()
+extern "C" [[clang::export_name("processTransaction")]] void processTransaction(
+    const char*   argsPtr,
+    std::uint32_t argsLen)
 {
-   auto top_act                = getCurrentActionView();
-   std::span<const char> packedArgs = top_act->rawData();
+   psibase::EntryArguments given{argsPtr, argsLen};
+   std::span<const char>   packedArgs = given.bytes();
    check(psio::validate_pssz<ProcessTransactionArgs>(packedArgs).ok(),
          "invalid arguments of processTransaction");
    auto args                   = psio::pssz_view<ProcessTransactionArgs>(packedArgs);
@@ -76,11 +78,6 @@ extern "C" [[clang::export_name("processTransaction")]] void processTransaction(
       auto [consensus] = psio::from_pssz<std::tuple<ConsensusData>>(act.rawData());
       MockTransact{}.setConsensus(std::move(consensus));
    }
-}
-
-extern "C" [[clang::export_name("nextTransaction")]] void nextTransaction()
-{
-   setRetval(std::optional<std::uint32_t>());
 }
 
 PSIBASE_DISPATCH(MockTransact)

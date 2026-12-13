@@ -13,22 +13,17 @@ mod psibase_tester_polyfill {
     use psibase::{DbId, KvMode};
     use service::service_wasm_interface::psibase;
 
+    // The host functions of the new host API, as the service macro's own
+    // tester polyfill has them (psibase_macros, gen_polyfill): the two
+    // lists are the same.
     #[no_mangle]
-    pub unsafe extern "C" fn getResult(dest: *mut u8, dest_size: u32, offset: u32) -> u32 {
-        tester_raw::getResult(dest, dest_size, offset)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn getKey(dest: *mut u8, dest_size: u32) -> u32 {
-        tester::polyfill::getKey(dest, dest_size)
+    pub unsafe extern "C" fn getResult(_dest: *mut u8, _dest_size: i32, _offset: u32) -> i64 {
+        panic!("getResult not supported in tester");
     }
 
     #[no_mangle]
     pub unsafe extern "C" fn writeConsole(message: *const u8, len: u32) {
-        print!(
-            "{}",
-            std::str::from_utf8(std::slice::from_raw_parts(message, len as usize)).unwrap()
-        );
+        print!("{}", std::str::from_utf8(std::slice::from_raw_parts(message, len as usize)).unwrap());
     }
 
     #[no_mangle]
@@ -37,32 +32,17 @@ mod psibase_tester_polyfill {
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn kvOpen(
-        db: DbId,
-        key: *const u8,
-        key_len: u32,
-        mode: KvMode,
-    ) -> KvHandle {
+    pub unsafe extern "C" fn kvOpen(db: DbId, key: *const u8, key_len: u32, mode: KvMode) -> KvHandle {
         tester::polyfill::kvOpen(db, key, key_len, mode)
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn psibase_proxy_kv_open(
-        db: DbId,
-        key: *const u8,
-        key_len: u32,
-        mode: KvMode,
-    ) -> KvHandle {
+    pub unsafe extern "C" fn psibase_proxy_kv_open(db: DbId, key: *const u8, key_len: u32, mode: KvMode) -> KvHandle {
         tester::polyfill::kvOpen(db, key, key_len, mode)
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn kvOpenAt(
-        db: KvHandle,
-        key: *const u8,
-        key_len: u32,
-        mode: KvMode,
-    ) -> KvHandle {
+    pub unsafe extern "C" fn kvOpenAt(db: KvHandle, key: *const u8, key_len: u32, mode: KvMode) -> KvHandle {
         tester::polyfill::kvOpenAt(db, key, key_len, mode)
     }
 
@@ -72,44 +52,42 @@ mod psibase_tester_polyfill {
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn kvGet(db: KvHandle, key: *const u8, key_len: u32) -> u32 {
-        tester::polyfill::kvGet(db, key, key_len)
+    pub unsafe extern "C" fn kvGet(db: KvHandle, key: *const u8, key_len: u32, dest: *mut u8, dest_size: i32, offset: u32) -> i64 {
+        tester::polyfill::kvGet(db, key, key_len, dest, dest_size, offset)
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn kvGreaterEqual(
+    pub unsafe extern "C" fn kvScan(
         db: KvHandle,
-        key: *const u8,
-        key_len: u32,
-        match_key_size: u32,
-    ) -> u32 {
-        tester::polyfill::kvGreaterEqual(db, key, key_len, match_key_size)
+        lower: *const u8,
+        lower_len: u32,
+        upper: *const u8,
+        upper_len: u32,
+        flags: u32,
+        dest: *mut u8,
+        dest_size: i32,
+        max_rows: u32,
+        max_value: u32,
+    ) -> i64 {
+        tester::polyfill::kvScan(db, lower, lower_len, upper, upper_len, flags, dest, dest_size, max_rows, max_value)
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn kvLessThan(
+    pub unsafe extern "C" fn kvRemoveRange(
         db: KvHandle,
-        key: *const u8,
-        key_len: u32,
-        match_key_size: u32,
-    ) -> u32 {
-        tester::polyfill::kvLessThan(db, key, key_len, match_key_size)
+        lower: *const u8,
+        lower_len: u32,
+        upper: *const u8,
+        upper_len: u32,
+        flags: u32,
+        max_rows: u32,
+    ) -> i64 {
+        tester::polyfill::kvRemoveRange(db, lower, lower_len, upper, upper_len, flags, max_rows)
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn kvMax(db: KvHandle, key: *const u8, key_len: u32) -> u32 {
-        tester::polyfill::kvMax(db, key, key_len)
-    }
-
-    #[no_mangle]
-    pub unsafe extern "C" fn kvPut(
-        db: KvHandle,
-        key: *const u8,
-        key_len: u32,
-        value: *const u8,
-        value_len: u32,
-    ) {
-        tester::polyfill::kvPut(db, key, key_len, value, value_len)
+    pub unsafe extern "C" fn kvPut(db: KvHandle, key: *const u8, key_len: u32, value: *const u8, value_len: u32, flags: u32) -> i64 {
+        tester::polyfill::kvPut(db, key, key_len, value, value_len, flags)
     }
 
     #[no_mangle]
@@ -118,15 +96,20 @@ mod psibase_tester_polyfill {
     }
 
     #[no_mangle]
-    pub unsafe extern "C" fn setRetval(_retval: *const u8, _len: u32) -> u32 {
+    pub unsafe extern "C" fn setRetval(_retval: *const u8, _len: u32) {
         panic!("setRetval not supported in tester");
     }
     #[no_mangle]
-    pub unsafe extern "C" fn call(_action: *const u8, _len: u32, _flags: u64) -> u32 {
+    pub unsafe extern "C" fn call(
+        _sender: u64,
+        _service: u64,
+        _method: u64,
+        _args: *const u8,
+        _args_len: u32,
+        _flags: u64,
+        _dest: *mut u8,
+        _dest_size: i32,
+    ) -> i64 {
         panic!("call not supported in tester");
-    }
-    #[no_mangle]
-    pub unsafe extern "C" fn getCurrentAction() -> u32 {
-        panic!("getCurrentAction not supported in tester");
     }
 }

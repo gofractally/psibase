@@ -506,6 +506,7 @@ fn a_tree_replaced_or_edited_in_place_takes_what_its_searches_remembered_with_it
             put(&db, id, "old", b"z");
         }
         let status = psibase::StatusRow {
+            debug: None,
             chainId: [0; 32],
             current: Default::default(),
             head: Some(Default::default()),

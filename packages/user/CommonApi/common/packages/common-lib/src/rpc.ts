@@ -5,11 +5,21 @@ import {
     publicKeyPairToDER,
     signDigest,
 } from "./key-conversions";
+import { type Refusal, failedResponse, readRefusal, refusalWords } from "./refusal";
 import { fetchHead, hashTapos } from "./tapos";
 import { requireVerifierFor } from "./verifier";
 
 export class RPCError extends Error {
     trace: any;
+    /**
+     * Set when the answer was a refusal (status 500: a pushed transaction
+     * that was refused, or a query whose run failed): who refused, which
+     * top-level action if any, and the bytes (refusal.ts). The message is
+     * then what a person is shown: the plain words.
+     */
+    refusal?: Refusal;
+    /** The status of the answer that failed, where there was an answer. */
+    status?: number;
 
     constructor(message: any, trace?: any) {
         super(message);
@@ -184,9 +194,21 @@ if (
     };
 }
 
+/**
+ * The response, or for one that is not ok an RPCError. Its message is what
+ * the answer said, for a person: of a refusal (status 500: the run of the
+ * service that was to answer failed; refusal.ts) the plain words, with the
+ * refusal on the error as `refusal`; of any other failed answer (a
+ * service's own error, with its own status) the body as it is. `status` is
+ * the answer's.
+ */
 export async function throwIfError(response: Response) {
     if (!response.ok) {
-        throw new RPCError(await response.text());
+        const said = await failedResponse(response);
+        const error = new RPCError(said.words);
+        error.refusal = said.refusal;
+        error.status = response.status;
+        throw error;
     }
     return response;
 }
@@ -406,6 +428,25 @@ export async function packSignedTransaction(
 }
 
 /**
+ * The error for a push the node refused: `body` is the answer's JSON
+ * (status 500), or the `refusal` object of a reply whose trial failed
+ * (status 200): one object, one reader (refusal.ts). The message is
+ * the service's own words, or the node's (`refusalWords`); `refusal`
+ * has the rest. What is not that object is an error saying so.
+ */
+export function refusedPush(body: string | object): RPCError {
+    let refusal: Refusal;
+    try {
+        refusal = readRefusal(body);
+    } catch (e) {
+        return new RPCError(`The node refused the transaction, and its answer could not be read: ${(e as Error).message}`);
+    }
+    const error = new RPCError(refusalWords(refusal));
+    error.refusal = refusal;
+    return error;
+}
+
+/**
  * The node's reply to a push once the transaction is accepted
  * (packages/system/Transact/PUSH-LEVELS.md). `outcome` is "ok" when `level`
  * was reached; otherwise `level` was not reached and `error` says why.
@@ -420,6 +461,12 @@ export type PushReply = {
     block?: { number: number; id: string } | null;
     trace?: any;
     error?: string | null;
+    /**
+     * A failed trial: the refusal, the same object a push answered with
+     * status 500 has as its body (refusal.ts, `refusalOfReply`).
+     * Absent otherwise.
+     */
+    refusal?: unknown;
 };
 
 /**
@@ -427,22 +474,34 @@ export type PushReply = {
  * is published (`wait_for=block`), so that a query made next reads it; a
  * transaction whose trial fails is answered at once. Returns the reply:
  * `block.number` is the block to read at or after, `trace` is what block
- * production saw. Throws an RPCError (carrying the reply's trace, and the
- * reply as `reply`) when the transaction is not in a block.
+ * production saw. Throws an RPCError when the transaction is not in a
+ * block: for one the node refused (status 500, or a failed trial: status
+ * 200 and a reply with `refusal`) it carries the `refusal` (who refused,
+ * which action, the bytes) and its message is what a person is shown; for
+ * one that was accepted and then not applied it carries the reply's
+ * trace. Whenever there is a reply it is on the error as `reply`.
  */
 export async function pushPackedSignedTransactionToBlock(
     baseUrl: string,
     packed: any,
 ): Promise<PushReply> {
-    const reply: PushReply = await postArrayBufferGetJson(
-        siblingUrl(baseUrl, "transact", "/push_transaction?wait_for=block"),
-        packed,
+    const url = siblingUrl(baseUrl, "transact", "/push_transaction?wait_for=block");
+    const response = await fetch(
+        url,
+        networkFetchOptions(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/octet-stream" },
+            body: packed,
+        }),
     );
+    if (response.status === 500) throw refusedPush(await response.text());
+    const reply: PushReply = await (await throwIfError(response)).json();
     if (reply.outcome !== "ok") {
-        const error = new RPCError(
-            reply.error || "The transaction was not applied.",
-            reply.trace,
-        );
+        const error =
+            reply.refusal === undefined || reply.refusal === null
+                ? new RPCError(reply.error || "The transaction was not applied.", reply.trace)
+                : refusedPush(reply.refusal);
+        error.trace ??= reply.trace;
         (error as any).reply = reply;
         throw error;
     }

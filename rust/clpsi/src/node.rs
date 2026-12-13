@@ -90,6 +90,11 @@ pub struct PushReply {
     /// Present iff `outcome` is not `"ok"`.
     #[serde(default)]
     pub error: Option<String>,
+    /// A failed trial: the refusal, the same object a push answered with
+    /// status 500 has as its body (refusal.rs; doc/consensus/host-api.md,
+    /// section 16). Absent otherwise. The LAST member.
+    #[serde(default)]
+    pub refusal: Option<psibase::PushRefusal>,
 }
 
 /// The level this client pushes at: answered when a block containing the
@@ -101,6 +106,11 @@ pub const PUSH_LEVEL: &str = "block";
 pub enum PushAnswer {
     /// The node looked at the transaction: the reply says what became of it.
     Answered(PushReply),
+    /// The node REFUSED it: who refused, which top-level action, the
+    /// bytes and the words (refusal.rs). Status 500 (nothing was kept for
+    /// it), or the `refusal` of a reply whose trial failed (status 200):
+    /// one object, one reader. Nothing is applied.
+    Refused(crate::refusal::PushRefusal),
     /// The node did NOT look at it, and says so in these words: it was
     /// pushed for a block (`after`) the node's head did not reach in the
     /// node's time, or is too far from, or the node holds nothing for
@@ -200,6 +210,14 @@ impl TaposHead {
 /// account's (`Login failed`), and only then: what "the key was replaced"
 /// is told from.
 pub const KEY_REFUSED: &str = "sign-in refused";
+
+/// The words of a query the node did not answer, as they are put after
+/// "query refused (<status>): " and, for a subscription, "the node refused
+/// the query (<status>): ": the plain words of the failed answer
+/// ([`crate::refusal::failed_words`]), at most 200 characters of them.
+pub fn query_refused_words(status: u16, body: &[u8]) -> String {
+    crate::refusal::failed_words(status, &String::from_utf8_lossy(body)).chars().take(200).collect()
+}
 
 /// What a refusal of `/login` says (gofractally/psibase#2441).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -463,7 +481,8 @@ impl Node {
         let block = stamp_of(reply.headers());
         let body = reply.bytes().await?.to_vec();
         if !status.is_success() {
-            bail!("{service}: query refused ({status}): {}", String::from_utf8_lossy(&body).chars().take(200).collect::<String>());
+            // (The plain words: of a run that failed the refusal's, refusal.rs.)
+            bail!("{service}: query refused ({status}): {}", query_refused_words(status.as_u16(), &body));
         }
         Ok(psibase_client_plugin::stamp::Stamped { body, block })
     }
@@ -542,7 +561,8 @@ impl Node {
             .send()
             .await?;
         if !reply.status().is_success() {
-            bail!("no guest token ({}): {}", reply.status(), reply.text().await.unwrap_or_default());
+            let status = reply.status();
+            bail!("no guest token ({status}): {}", crate::refusal::failed_words(status.as_u16(), &reply.text().await.unwrap_or_default()));
         }
         Ok(reply.json::<LoginReply>().await?.access_token)
     }
@@ -571,7 +591,9 @@ impl Node {
             if status.is_success() {
                 return Ok(reply.json::<LoginReply>().await?.access_token);
             }
-            let text = reply.text().await.unwrap_or_default();
+            // (The plain words: a login the service refuses by aborting is
+            // answered by the node with the refusal as JSON, refusal.rs.)
+            let text = crate::refusal::failed_words(status.as_u16(), &reply.text().await.unwrap_or_default());
             match refusal(&text) {
                 Refusal::AlreadyUsed if again => {
                     again = false;
@@ -618,14 +640,32 @@ impl Node {
             if let Some(words) = ended_by_the_node(text.as_bytes()) {
                 bail!("{words} ({status})");
             }
+            // A REFUSAL OF THE TRANSACTION is status 500: one JSON form,
+            // or the node's words for a refusal inside the push request
+            // itself (refusal.rs reads both). A 500 with no body, or with
+            // JSON of another form, says nothing that can be relied on: it
+            // is an error, with what was wrong.
+            if status.as_u16() == 500 {
+                return match crate::refusal::PushRefusal::read(&text) {
+                    Ok(refusal) => Ok(PushAnswer::Refused(refusal)),
+                    Err(why) => bail!("the node refused the transaction (500), and its answer could not be read: {why}"),
+                };
+            }
             bail!("the node refused the transaction ({status}): {text}");
         }
         let json = reply.headers().get("Content-Type").map_or(false, |ty| ty == "application/json");
         let body = reply.bytes().await?;
-        let reply = match json {
+        let mut reply: PushReply = match json {
             true => serde_json::from_slice(&body).map_err(|e| anyhow!("the node's reply to the push: {e}"))?,
             false => psio::from_pssz::<PushReply>(&body).map_err(|e| anyhow!("the node's reply to the push: {e}"))?,
         };
+        // A FAILED TRIAL carries the same object as a 500's body.
+        if let Some(refusal) = reply.refusal.take() {
+            return match crate::refusal::PushRefusal::of(refusal) {
+                Ok(refusal) => Ok(PushAnswer::Refused(refusal)),
+                Err(why) => bail!("the node refused the transaction, and its answer could not be read: {why}"),
+            };
+        }
         Ok(PushAnswer::Answered(reply))
     }
 
@@ -746,6 +786,7 @@ mod tests {
             block: Some(block.clone()),
             trace: Some(serde_json::from_value(serde_json::json!({ "actionTraces": [], "error": null })).unwrap()),
             error: None,
+            refusal: None,
         };
         let packed: PushReply = psio::from_pssz(&psio::to_pssz(&reply)).unwrap();
         assert_eq!((packed.level.as_str(), packed.outcome.as_str(), packed.block.clone()), ("block", "ok", Some(block.clone())));
@@ -1088,20 +1129,96 @@ mod tests {
         let (node, seen) = node_answering("409 Conflict", said).await;
         match node.push(vec![1, 2, 3], Some(70)).await.unwrap() {
             PushAnswer::NotTried(words) => assert_eq!(words, said),
-            PushAnswer::Answered(_) => panic!("a 409 is not an answer about the transaction"),
+            PushAnswer::Answered(_) | PushAnswer::Refused(_) => panic!("a 409 is not an answer about the transaction"),
         }
         assert_eq!(*seen.lock().unwrap(), ["POST /push_transaction?wait_for=block&after=70 HTTP/1.1"]);
     }
 
     #[tokio::test]
     async fn a_push_with_no_block_to_wait_for_names_none_and_a_refusal_stays_a_refusal() {
-        let (node, seen) = node_answering("500 Internal Server Error", "transaction has expired").await;
-        let error = match node.push(vec![1, 2, 3], None).await {
-            Err(error) => format!("{error:#}"),
-            Ok(_) => panic!("a 500 is an error"),
-        };
-        assert!(error.contains("transaction has expired"), "{error}");
+        // The node's answer for a refusal: status 500, who refused, which
+        // action (none here: the expiry is outside any), the words.
+        let said: &'static str = crate::refusal::answer("service", "", "7472616e73616374696f6e206861732065787069726564", "transaction has expired").leak();
+        let (node, seen) = node_answering("500 Internal Server Error", said).await;
+        match node.push(vec![1, 2, 3], None).await.unwrap() {
+            PushAnswer::Refused(refusal) => {
+                assert_eq!(refusal.words(), "transaction has expired");
+                assert_eq!(refusal.step(), None);
+            }
+            _ => panic!("a 500 with the node's answer is a refusal"),
+        }
         assert_eq!(*seen.lock().unwrap(), ["POST /push_transaction?wait_for=block HTTP/1.1"]);
+    }
+
+    // A QUERY WHOSE RUN FAILED is answered by the node with status 500 and
+    // the refusal as JSON (doc/consensus/host-api.md, section 16); an
+    // older node sends the words as text; a service's own error keeps its
+    // status and body. What is shown, and matched, is the plain words.
+    const SERVE_ABORT: &str = r#"{"cause":"service","error":{"trxId":"","actionIndex":null,"service":null,"method":null,"bytes":"6e6f2073756368207468726561643a2037"},"text":"no such thread: 7"}"#;
+    const SERVE_TIMED_OUT: &str = r#"{"cause":"node","error":{"trxId":"","actionIndex":null,"service":null,"method":null,"bytes":"01000000"},"text":"transaction timed out"}"#;
+    const LOGIN_FAILED: &str = r#"{"cause":"service","error":{"trxId":"","actionIndex":null,"service":null,"method":null,"bytes":"4c6f67696e206661696c6564"},"text":"Login failed"}"#;
+
+    #[tokio::test]
+    async fn a_query_whose_run_failed_is_an_error_in_the_refusals_plain_words() {
+        for (status, body, said) in [
+            // (a) a service's abort, (b) the node's cause with its words
+            ("500 Internal Server Error", SERVE_ABORT, "forum: query refused (500 Internal Server Error): no such thread: 7"),
+            ("500 Internal Server Error", SERVE_TIMED_OUT, "forum: query refused (500 Internal Server Error): transaction timed out"),
+            // (c) an older node: the words as text
+            ("500 Internal Server Error", "no such thread: 7\n", "forum: query refused (500 Internal Server Error): no such thread: 7"),
+            // (d) a service's own error: its body as it is
+            ("400 Bad Request", r#"{"errors":[{"message":"no field x"}]}"#, r#"forum: query refused (400 Bad Request): {"errors":[{"message":"no field x"}]}"#),
+        ] {
+            let (node, _) = node_answering(status, body).await;
+            let error = node.send_query("forum", "application/octet-stream", vec![1]).await.unwrap_err();
+            assert_eq!(error.to_string(), said);
+        }
+        // A subscription's answer is worded by the same function (driver.rs).
+        assert_eq!(query_refused_words(500, SERVE_ABORT.as_bytes()), "no such thread: 7");
+        assert_eq!(query_refused_words(500, "x".repeat(700).as_bytes()).len(), 200);
+    }
+
+    #[tokio::test]
+    async fn a_login_the_service_aborted_is_told_by_the_refusals_words() {
+        let user = AccountNumber::from_exact("alice").unwrap();
+        // The key is not the account's: the object, and an older node's words.
+        for body in [LOGIN_FAILED, "Login failed"] {
+            let (node, _) = node_answering("500 Internal Server Error", body).await;
+            let error = node.login(user, |_| Ok(vec![1])).await.unwrap_err();
+            assert_eq!(error.to_string(), format!("{KEY_REFUSED} (500 Internal Server Error): Login failed"));
+        }
+        // A login already used is sent again, once; then the words are the error's.
+        let used: &'static str = Box::leak(LOGIN_FAILED.replace("Login failed", "Login already used").replace("4c6f67696e206661696c6564", "00").into_boxed_str());
+        let (node, seen) = node_answering("500 Internal Server Error", used).await;
+        let error = node.login(user, |_| Ok(vec![1])).await.unwrap_err();
+        assert_eq!(error.to_string(), "the network did not sign in (500 Internal Server Error): Login already used");
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        // The service's own answer under its own status is passed as it is.
+        let (node, _) = node_answering("401 Unauthorized", "sign-in required").await;
+        assert_eq!(node.login(user, |_| Ok(vec![1])).await.unwrap_err().to_string(), "the network did not sign in (401 Unauthorized): sign-in required");
+    }
+
+    #[tokio::test]
+    async fn a_500_that_is_not_json_is_a_refusal_in_the_nodes_words() {
+        let (node, _) = node_answering("500 Internal Server Error", "transaction has expired").await;
+        match node.push(vec![1, 2, 3], None).await.unwrap() {
+            PushAnswer::Refused(refusal) => {
+                assert_eq!((refusal.words().as_str(), refusal.step(), refusal.trx_id.len()), ("transaction has expired", None, 0));
+            }
+            _ => panic!("a 500 with the node's words is a refusal"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_500_that_is_json_of_another_form_or_empty_is_an_error_saying_so() {
+        for body in ["{}", ""] {
+            let (node, _) = node_answering("500 Internal Server Error", body).await;
+            let error = match node.push(vec![1, 2, 3], None).await {
+                Err(error) => format!("{error:#}"),
+                Ok(_) => panic!("what cannot be read is not a refusal that can be relied on"),
+            };
+            assert!(error.contains("its answer could not be read"), "{error}");
+        }
     }
 
     #[tokio::test]

@@ -218,8 +218,7 @@ pub mod service {
                 {
                     abort_message(&format!("Authorization for {} failed", action.sender));
                 }
-                let act = psio::to_pssz(&action);
-                psibase::call_or_abort(&act, 0);
+                psibase::call_or_abort(action.sender, action.service, action.method, &action.rawData, 0);
             });
 
         emit_update(staged_tx.txid.clone(), StagedTxEvent::EXECUTED);

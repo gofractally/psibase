@@ -2,7 +2,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { beginErrorWords, providerErrorWords } from "../src/common.js";
+import { api, beginErrorWords, failedWords, providerErrorWords } from "../src/common.js";
+// The library's reader of the same answers, which these pages cannot import: held to the same words below.
+import { failedAnswer } from "../../../../user/CommonApi/common/packages/common-lib/src/refusal.ts";
 
 test("each way the provider can send the visitor back has its words; an unknown one a plain line", () => {
     assert.equal(providerErrorWords("other-browser"), "This sign-up was started in another browser; start again here.");
@@ -18,4 +20,58 @@ test("a sign-up that could not be begun: closed, an unknown provider, a bad addr
     assert.match(beginErrorWords(400, "x", "n"), /Start again from the app/);
     assert.equal(beginErrorWords(500, "The service's own words", "n"), "The service's own words");
     assert.equal(beginErrorWords(500, undefined, "n"), "Something went wrong. Try again.");
+});
+
+// A REQUEST THAT FAILED. A run of the service that aborts is answered by the
+// node: status 500 and the refusal as JSON (doc/consensus/host-api.md,
+// section 16); an older node sends the words as text. The service's own
+// errors keep their status and their `{"error", "code"}`.
+const hex = (text) => Buffer.from(text).toString("hex");
+const ABORT = `{"cause":"service","error":{"trxId":"","actionIndex":null,"service":null,"method":null,"bytes":"${hex("the ticket is not known here")}"},"text":"the ticket is not known here"}`;
+const TIMED_OUT = `{"cause":"node","error":{"trxId":"","actionIndex":null,"service":null,"method":null,"bytes":"01000000"},"text":"transaction timed out"}`;
+const OWN = `{"error":"This sign-up was started in another browser.","code":"other-browser"}`;
+
+const asked = async (status, body) => {
+    const real = globalThis.fetch;
+    globalThis.fetch = async () => new Response(body, { status });
+    try {
+        return await api("/ticket/info", { ticket: "t" }).then(
+            (said) => ({ said }),
+            (e) => ({ message: e.message, status: e.status, code: e.code }),
+        );
+    } finally {
+        globalThis.fetch = real;
+    }
+};
+
+test("a run that failed: the page is given the refusal's plain words", async () => {
+    // (a) the service's abort, (b) the node's cause with its words
+    assert.deepEqual(await asked(500, ABORT), { message: "the ticket is not known here", status: 500, code: undefined });
+    assert.deepEqual(await asked(500, TIMED_OUT), { message: "transaction timed out", status: 500, code: undefined });
+    // (c) an older node: the words as text; a page of HTML is not words
+    assert.deepEqual(await asked(500, "the ticket is not known here\n"), { message: "the ticket is not known here", status: 500, code: undefined });
+    assert.equal((await asked(500, "<html>Bad gateway</html>")).message, "Something went wrong. Try again.");
+    assert.equal((await asked(500, "")).message, "Something went wrong. Try again.");
+    // The node's cause with no words, and JSON of another form: the plain line.
+    assert.equal((await asked(500, TIMED_OUT.replace("transaction timed out", ""))).message, "Something went wrong. Try again.");
+    assert.equal((await asked(500, "{}")).message, "Something went wrong. Try again.");
+});
+
+test("the service's own errors are read as before: its words, its code and its status", async () => {
+    // (d)
+    assert.deepEqual(await asked(403, OWN), { message: "This sign-up was started in another browser.", status: 403, code: "other-browser" });
+    assert.deepEqual(await asked(410, `{"error":"expired"}`), { message: "expired", status: 410, code: undefined });
+    assert.deepEqual(await asked(404, "not found"), { message: "Something went wrong. Try again.", status: 404, code: undefined });
+    // The refusal's form under another status is not a refusal.
+    assert.equal((await asked(400, ABORT)).message, "Something went wrong. Try again.");
+    // What the pages then show for it (how.js, name.js) is theirs: the status decides before the words.
+    assert.equal(beginErrorWords(403, "This sign-up was started in another browser.", "net.example"), "net.example isn't creating new accounts right now.");
+    assert.equal(beginErrorWords(500, (await asked(500, ABORT)).message, "n"), "the ticket is not known here");
+    // An answer that is fine is the JSON it holds; one that is not JSON is nothing.
+    assert.deepEqual(await asked(200, `{"ticket":"t"}`), { said: { ticket: "t" } });
+    assert.deepEqual(await asked(200, "ok"), { said: {} });
+});
+
+test("the words are the library's reader's words for a refusal", () => {
+    for (const body of [ABORT, TIMED_OUT, "the ticket is not known here\n"]) assert.equal(failedWords(500, body).words, failedAnswer(500, body).words, body);
 });

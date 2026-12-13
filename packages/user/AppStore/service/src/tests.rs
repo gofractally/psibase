@@ -356,9 +356,12 @@ fn the_queries_give_cards_a_page_and_pictures_and_say_how_each_account_is_contro
 
 // ---- Ratings and reviews -------------------------------------------------
 
-/// What the store said when it refused, without the chain's words around it; "" if it did not refuse.
+/// What the store said when it refused: its own words, with nothing of the
+/// chain's around them (no service name stands before a refusal); "" if it
+/// did not refuse.
 fn said(error: String) -> String {
-    error.strip_prefix("service 'appstore' aborted with message: ").unwrap_or(&error).to_string()
+    assert!(!error.contains("aborted with message"), "a refusal is the service's words alone: {error}");
+    error
 }
 
 fn review(chain: &Chain, who: AccountNumber, app: AccountNumber, stars: u8, text: &str) -> String {

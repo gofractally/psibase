@@ -1,5 +1,5 @@
 use crate::{
-    get_key_bytes, kv_greater_equal_bytes, kv_less_than_bytes, kv_max_bytes, BlockNum,
+    kv_greater_equal_bytes, kv_less_than_bytes, kv_max_bytes, BlockNum,
     BlockTime, EventDb, MethodNumber, RawKey, ServiceWrapper, TableIndex, TableRecord,
 };
 use async_graphql::connection::{query_with, Connection, Edge, EmptyFields};
@@ -260,8 +260,7 @@ impl<Key: KeyPack, Record: TableRecord> TableQuery<Key, Record> {
         }
         let value = kv_greater_equal_bytes(&self.index.db, key, prefix.len() as u32);
 
-        if let Some(value) = value {
-            let found = get_key_bytes();
+        if let Some((found, value)) = value {
             if !found.starts_with(&self.index.prefix) {
                 return None;
             }
@@ -290,8 +289,7 @@ impl<Key: KeyPack, Record: TableRecord> TableQuery<Key, Record> {
             _ => kv_max_bytes(&self.index.db, prefix),
         };
 
-        if let Some(value) = value {
-            let found = get_key_bytes();
+        if let Some((found, value)) = value {
             if !found.starts_with(&self.index.prefix) {
                 return None;
             }
@@ -351,19 +349,20 @@ impl<Key: KeyPack, Record: TableRecord> TableQuery<Key, Record> {
         let mut has_previous_page = false;
         let mut has_next_page = false;
         if let Some(item) = items.first() {
-            if kv_less_than_bytes(&self.index.db, &item.0, self.index.prefix.len() as u32)
-                .is_some()
+            if let Some((found, _)) =
+                kv_less_than_bytes(&self.index.db, &item.0, self.index.prefix.len() as u32)
             {
-                let found_key = RawKey::new(get_key_bytes());
+                let found_key = RawKey::new(found);
                 has_previous_page = orig_begin.is_none() || found_key >= orig_begin.unwrap();
             }
         }
         if let Some(item) = items.last() {
             let mut k = item.0.clone();
             k.push(0);
-            if kv_greater_equal_bytes(&self.index.db, &k, self.index.prefix.len() as u32).is_some()
+            if let Some((found, _)) =
+                kv_greater_equal_bytes(&self.index.db, &k, self.index.prefix.len() as u32)
             {
-                let found_key = RawKey::new(get_key_bytes());
+                let found_key = RawKey::new(found);
                 has_next_page = orig_end.is_none() || found_key < orig_end.unwrap();
             }
         }
@@ -794,8 +793,8 @@ impl<T: DeserializeOwned> EventQuery<T> {
 
     fn sql_query(&self, query: String, params: Vec<String>) -> String {
         if self.debug {
-            println!("[EventQuery] SQL query str: {}", query);
-            println!("[EventQuery] SQL params: {:?}", params);
+            crate::write_console(&format!("[EventQuery] SQL query str: {}\n", query));
+            crate::write_console(&format!("[EventQuery] SQL params: {:?}\n", params));
         }
 
         let json = crate::services::r_events::Wrapper::call()
@@ -803,7 +802,7 @@ impl<T: DeserializeOwned> EventQuery<T> {
         let json_str = String::from_utf8(json).expect("r-events answers with JSON text");
 
         if self.debug {
-            println!("[EventQuery] Raw JSON response: {}", json_str);
+            crate::write_console(&format!("[EventQuery] Raw JSON response: {}\n", json_str));
         }
 
         json_str
@@ -830,7 +829,7 @@ impl<T: DeserializeOwned> EventQuery<T> {
         let json_str = self.sql_query(query, self.params.clone());
         let mut rows: Vec<SqlRow> = serde_json::from_str(&json_str).unwrap_or_else(|e| {
             if self.debug {
-                println!("[EventQuery] Failed to deserialize rows: {}", e);
+                crate::write_console(&format!("[EventQuery] Failed to deserialize rows: {}\n", e));
             }
             crate::abort_message(&format!("Failed to deserialize rows: {}", e))
         });

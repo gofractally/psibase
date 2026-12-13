@@ -15,13 +15,19 @@ use anyhow::anyhow;
 
 /// Write message to console
 ///
-/// Message should be UTF8.
+/// Message should be UTF8. Console output exists only in a service built
+/// with the `debug-console` feature (a debug chain admits such a service,
+/// a release chain refuses it); without the feature this does nothing and
+/// the service does not import `writeConsole`.
 pub fn write_console_bytes(message: &[u8]) {
+    #[cfg(any(feature = "debug-console", not(target_family = "wasm")))]
     unsafe {
         if let Some(first) = message.first() {
             native_raw::writeConsole(first, message.len() as u32);
         }
     }
+    #[cfg(not(any(feature = "debug-console", not(target_family = "wasm"))))]
+    let _ = message;
 }
 
 /// Write message to console
@@ -29,9 +35,7 @@ pub fn write_console(message: &str) {
     write_console_bytes(message.as_bytes());
 }
 
-/// Abort with message
-///
-/// Message should be UTF8.
+/// Abort with these bytes: the service's error, as its caller is given it.
 pub fn abort_message_bytes(message: &[u8]) -> ! {
     unsafe {
         if let Some(first) = message.first() {
@@ -47,99 +51,254 @@ pub fn abort_message(message: &str) -> ! {
     abort_message_bytes(message.as_bytes());
 }
 
-/// Calls a service and returns the size of its result, for
-/// [get_result_bytes].
-///
-/// Where the node gives an abort to the caller, `native_raw::call` returns
-/// `-size(error) - 1` for a call that aborted (gofractally/psibase#2311):
-/// the transaction is failed, and all the caller can still do is abort with
-/// an error of its own. This does that, with no error: nothing of what
-/// happened below is passed up by a service that did not choose to. Every
-/// call in the SDK goes through here.
-pub fn call_or_abort(action: &[u8], flags: u64) -> u32 {
-    let size = unsafe { native_raw::call(action.as_ptr(), action.len() as u32, flags) };
-    if (size as i32) < 0 {
-        abort_message_bytes(&[]);
-    }
-    size
+/// The export the node calls to have this module make room: once for the
+/// arguments of an action before `called`, and once for the answer of a
+/// host call made in the alloc form. `size` is exact and never 0. The
+/// bytes become a `Vec<u8>` of this module ([take]), which frees them.
+#[cfg(target_family = "wasm")]
+#[no_mangle]
+pub extern "C" fn psibase_alloc(size: u32) -> *mut u8 {
+    // A layout of bytes: what `Vec<u8>` frees with
+    let layout = std::alloc::Layout::array::<u8>(size as usize).unwrap();
+    unsafe { std::alloc::alloc(layout) }
 }
 
-/// Get the most-recent result when the size is known in advance
+/// The bytes the node placed through [psibase_alloc]: `size` in the high
+/// half of `answer` and the pointer in the low half.
 ///
-/// Other functions set the result.
-pub fn get_result_bytes(size: u32) -> Vec<u8> {
-    let mut result = Vec::with_capacity(size as usize);
-    if size > 0 {
-        unsafe {
-            let actual_size = native_raw::getResult(result.as_mut_ptr(), size, 0);
-            result.set_len(std::cmp::min(size, actual_size) as usize);
-        }
+/// # Safety
+/// `answer` is what a host call in the alloc form returned, not negative,
+/// and has not been taken before.
+pub unsafe fn take(answer: i64) -> Vec<u8> {
+    let size = (answer >> 32) as usize;
+    if size == 0 {
+        return Vec::new();
     }
-    result
+    Vec::from_raw_parts(answer as u32 as usize as *mut u8, size, size)
 }
 
-/// Get the most-recent key
-///
-/// Other functions set the key.
-pub fn get_key_bytes() -> Vec<u8> {
-    unsafe {
-        let size = native_raw::getKey(std::ptr::null_mut(), 0);
-        let mut result = Vec::with_capacity(size as usize);
-        if size > 0 {
-            native_raw::getKey(result.as_mut_ptr(), size);
-            result.set_len(size as usize);
-        }
-        result
-    }
+/// What a host call wrote into `dest`: its full size `answer`, of which
+/// at most `dest.len()` bytes were written.
+fn written(answer: i64, dest: &[u8]) -> usize {
+    (answer as usize).min(dest.len())
 }
 
-/// Get the currently-executing action.
-///
-/// If the contract, while handling action A, calls itself with action B:
-///    * Before the call to B, [get_current_action] returns A.
-///    * After the call to B, [get_current_action] returns B.
-///    * After B returns, [get_current_action] returns A.
-///
-/// Note: The above only applies if the contract uses [crate::native_raw::call].
-pub fn get_current_action_bytes() -> Vec<u8> {
-    let size;
-    unsafe {
-        size = native_raw::getCurrentAction();
+/// A destination of the caller's own: `dest`, which must not be empty
+/// (a size of 0 asks for the alloc form).
+fn own(dest: &mut [u8]) -> (*mut u8, i32) {
+    assert!(!dest.is_empty() && dest.len() <= i32::MAX as usize);
+    (dest.as_mut_ptr(), dest.len() as i32)
+}
+
+/// What a service does, by default, when a service it called aborts.
+/// `false`: it aborts with no bytes of its own, so nothing of what
+/// happened below is passed up by a service that did not choose to.
+/// `true`: it aborts with the callee's bytes, unchanged.
+pub const PASS_ABORT_ON: bool = cfg!(feature = "pass-abort-on");
+
+/// Calls a service. `Ok` is its return value; `Err` the bytes it aborted
+/// with. After an `Err` the transaction cannot succeed: all the caller can
+/// still do is say what it tells its own caller (abort with bytes of its
+/// own, pass these on, or return).
+pub fn call(
+    sender: crate::AccountNumber,
+    service: crate::AccountNumber,
+    method: crate::MethodNumber,
+    args: &[u8],
+    flags: u64,
+) -> Result<Vec<u8>, Vec<u8>> {
+    let answer = unsafe {
+        native_raw::call(
+            sender.value,
+            service.value,
+            method.value,
+            args.as_ptr(),
+            args.len() as u32,
+            flags,
+            std::ptr::null_mut(),
+            0,
+        )
     };
-    get_result_bytes(size)
+    // The alloc form: a value's size is in the high half. An abort is
+    // negative: `-size - 1` there, the pointer below.
+    if answer >= 0 {
+        Ok(unsafe { take(answer) })
+    } else {
+        let size = (-((answer >> 32) + 1)) as u64;
+        Err(unsafe { take(((size << 32) | (answer as u32 as u64)) as i64) })
+    }
+}
+
+/// [call] into the caller's own buffer: `Ok(size)` the return value's full
+/// size, `Err(size)` the full size of the bytes the callee aborted with;
+/// the first `min(size, dest.len())` bytes are in `dest`. What did not fit
+/// is [get_result_into]'s.
+pub fn call_into(
+    sender: crate::AccountNumber,
+    service: crate::AccountNumber,
+    method: crate::MethodNumber,
+    args: &[u8],
+    flags: u64,
+    dest: &mut [u8],
+) -> Result<usize, usize> {
+    let (ptr, size) = own(dest);
+    let answer = unsafe {
+        native_raw::call(
+            sender.value,
+            service.value,
+            method.value,
+            args.as_ptr(),
+            args.len() as u32,
+            flags,
+            ptr,
+            size,
+        )
+    };
+    if answer >= 0 {
+        Ok(answer as usize)
+    } else {
+        Err((-(answer + 1)) as usize)
+    }
+}
+
+// THE RE-ENTRY GUARD of a service's dispatch (the service macro, unless the
+// service is declared `recursive`): an action is not entered while another
+// action of the same instance runs, "Cannot reenter service", as the C++
+// dispatch has it. An action that means to be called back lifts it with
+// [recurse].
+static mut DISPATCHING: bool = false;
+
+#[doc(hidden)]
+pub fn dispatch_enter() {
+    unsafe {
+        if DISPATCHING {
+            abort_message_bytes(b"Cannot reenter service");
+        }
+        DISPATCHING = true;
+    }
+}
+
+#[doc(hidden)]
+pub fn dispatch_leave() {
+    unsafe { DISPATCHING = false }
+}
+
+/// While this lives the service may be re-entered: what the running action
+/// calls may call an action of this service. The C++ `recurse()`.
+pub struct Recurse(());
+
+/// Lets the service be re-entered until the value returned is dropped:
+/// `let _reentry = psibase::recurse();`
+pub fn recurse() -> Recurse {
+    unsafe { DISPATCHING = false }
+    Recurse(())
+}
+
+impl Drop for Recurse {
+    fn drop(&mut self) {
+        unsafe { DISPATCHING = true }
+    }
+}
+
+/// [call], for a caller that goes on only if the callee returned: on an
+/// abort this service aborts too, by [PASS_ABORT_ON] with the callee's
+/// bytes or with none. Every call the SDK makes for a service goes through
+/// here.
+pub fn call_or_abort(
+    sender: crate::AccountNumber,
+    service: crate::AccountNumber,
+    method: crate::MethodNumber,
+    args: &[u8],
+    flags: u64,
+) -> Vec<u8> {
+    match call(sender, service, method, args, flags) {
+        Ok(value) => value,
+        Err(error) if PASS_ABORT_ON => abort_message_bytes(&error),
+        Err(_) => abort_message_bytes(&[]),
+    }
+}
+
+/// The remainder of the last answer of this action that did not fit its
+/// destination (a return value, handles, a file): from `offset`, into
+/// `dest`. Returns the answer's full size. Database reads have none.
+pub fn get_result_into(dest: &mut [u8], offset: u32) -> usize {
+    let (ptr, size) = own(dest);
+    unsafe { native_raw::getResult(ptr, size, offset) as usize }
+}
+
+/// The action this instance is running: what the node entered `called`
+/// with. Innermost last (a service may be called while it is calling).
+struct Running {
+    sender: u64,
+    service: u64,
+    method: u64,
+    args: Vec<u8>,
+}
+
+thread_local! {
+    static RUNNING: std::cell::RefCell<Vec<Running>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Leaves the action [enter_action] entered, when dropped.
+pub struct RunningAction(());
+
+impl Drop for RunningAction {
+    fn drop(&mut self) {
+        RUNNING.with(|running| running.borrow_mut().pop());
+    }
+}
+
+/// The start of the `called` export: the three words, and the arguments
+/// the node placed through [psibase_alloc] (a null pointer when there are
+/// none). The action is the current one until the guard is dropped.
+///
+/// # Safety
+/// The arguments are those the node entered `called` with, taken once.
+pub unsafe fn enter_action(sender: u64, service: u64, method: u64, args: *mut u8, args_len: u32) -> RunningAction {
+    let args = if args_len == 0 {
+        Vec::new()
+    } else {
+        Vec::from_raw_parts(args, args_len as usize, args_len as usize)
+    };
+    RUNNING.with(|running| running.borrow_mut().push(Running { sender, service, method, args }));
+    RunningAction(())
+}
+
+/// Passes the currently-executing action to `f`: sender, service, method
+/// and the packed arguments. No copy is made.
+///
+/// If the service, while handling action A, calls itself with action B,
+/// then within B this is B, and after B returns it is A again.
+pub fn with_current_action<R>(
+    f: impl FnOnce(crate::AccountNumber, crate::AccountNumber, crate::MethodNumber, &[u8]) -> R,
+) -> R {
+    // The borrow ends before `f` runs: `f` may call this service again
+    let (sender, service, method, args) = RUNNING.with(|running| {
+        let running = running.borrow();
+        let current = running.last().expect("no action is running");
+        (current.sender, current.service, current.method, current.args.as_ptr_range())
+    });
+    // The arguments stay where they are until the action's guard drops,
+    // which is after everything the action runs
+    let args = unsafe { std::slice::from_raw_parts(args.start, args.end.offset_from(args.start) as usize) };
+    f(
+        crate::AccountNumber::new(sender),
+        crate::AccountNumber::new(service),
+        crate::MethodNumber::new(method),
+        args,
+    )
 }
 
 /// Get the currently-executing action.
 ///
-/// This version creates an extra copy of [crate::Action::rawData];
-/// consider using [with_current_action] instead.
-///
-/// If the contract, while handling action A, calls itself with action B:
-///    * Before the call to B, [get_current_action] returns A.
-///    * After the call to B, [get_current_action] returns B.
-///    * After B returns, [get_current_action] returns A.
-///
-/// Note: The above only applies if the contract uses [crate::native_raw::call].
+/// This version copies the arguments; consider [with_current_action].
 pub fn get_current_action() -> crate::Action {
-    let bytes = get_current_action_bytes();
-    psio::from_pssz::<crate::Action>(&bytes[..]).unwrap() // unwrap won't panic
-}
-
-/// Get the currently-executing action and pass it to `f`.
-///
-/// This is more efficient than [get_current_action] since it avoids
-/// creating an extra copy of [crate::Action::rawData].
-///
-/// If the contract, while handling action A, calls itself with action B:
-///    * Before the call to B, [get_current_action] returns A.
-///    * After the call to B, [get_current_action] returns B.
-///    * After B returns, [get_current_action] returns A.
-///
-/// Note: The above only applies if the contract uses [crate::native_raw::call].
-pub fn with_current_action<R, F: Fn(psio::PsszView<'_, crate::Action>) -> R>(f: F) -> R {
-    let bytes = get_current_action_bytes();
-    let act = psio::PsszView::<crate::Action>::new(&bytes[..]).unwrap(); // unwrap won't panic
-    f(act)
+    with_current_action(|sender, service, method, args| crate::Action {
+        sender,
+        service,
+        method,
+        rawData: args.to_vec().into(),
+    })
 }
 
 /// Set the currently-executing action's return value
@@ -160,14 +319,6 @@ pub fn set_method_retval<M: psio::interface::Method>(val: &M::Result) {
         abort_message(&format!("the result of {} has no encoding: {e}", M::NAME))
     });
     unsafe { native_raw::setRetval(bytes.as_ptr(), bytes.len() as u32) };
-}
-
-pub fn get_optional_result_bytes(size: u32) -> Option<Vec<u8>> {
-    if size < u32::MAX {
-        Some(get_result_bytes(size))
-    } else {
-        None
-    }
 }
 
 #[derive(Debug)]
@@ -210,7 +361,8 @@ impl KvHandle {
         })
     }
     pub unsafe fn import_raw(index: u32) -> native_raw::KvHandle {
-        let handles = psio::from_pssz::<Vec<u32>>(&get_result_bytes(native_raw::importHandles())).unwrap();
+        let packed = take(native_raw::importHandles(std::ptr::null_mut(), 0));
+        let handles = psio::from_pssz::<Vec<u32>>(&packed).unwrap();
         native_raw::KvHandle(handles[index as usize])
     }
     pub fn import(index: u32) -> KvHandle {
@@ -224,25 +376,51 @@ impl Drop for KvHandle {
     }
 }
 
-/// Set a key-value pair
-///
-/// If key already exists, then replace the existing value.
-pub fn kv_put_bytes(db: &KvHandle, key: &[u8], value: &[u8]) {
-    unsafe {
-        native_raw::kvPut(
-            db.0,
-            key.as_ptr(),
-            key.len() as u32,
-            value.as_ptr(),
-            value.len() as u32,
-        )
+/// What was there before a [kv_put_bytes]: the old value's size, `None`
+/// if there was no row. On a database the service may write but not read
+/// the node cannot say, and this is [PutWas::Unknown].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PutWas {
+    Row(usize),
+    NoRow,
+    Unknown,
+}
+
+fn put(db: &KvHandle, key: &[u8], value: &[u8], flags: u32) -> PutWas {
+    let was = unsafe {
+        native_raw::kvPut(db.0, key.as_ptr(), key.len() as u32, value.as_ptr(), value.len() as u32, flags)
+    };
+    match was {
+        -1 => PutWas::NoRow,
+        -2 => PutWas::Unknown,
+        size => PutWas::Row(size as usize),
     }
 }
 
 /// Set a key-value pair
 ///
+/// If key already exists, then replace the existing value. Says what was
+/// there, so a caller that needs to know reads nothing first.
+pub fn kv_put_bytes(db: &KvHandle, key: &[u8], value: &[u8]) -> PutWas {
+    put(db, key, value, 0)
+}
+
+/// Set a key-value pair only if the key has no row. Returns whether it
+/// was written.
+pub fn kv_put_new_bytes(db: &KvHandle, key: &[u8], value: &[u8]) -> bool {
+    put(db, key, value, native_raw::PUT_INSERT_ONLY) == PutWas::NoRow
+}
+
+/// Replace a key's value only if the key has a row. Returns whether it
+/// was written.
+pub fn kv_put_existing_bytes(db: &KvHandle, key: &[u8], value: &[u8]) -> bool {
+    matches!(put(db, key, value, native_raw::PUT_UPDATE_ONLY), PutWas::Row(_))
+}
+
+/// Set a key-value pair
+///
 /// If key already exists, then replace the existing value.
-pub fn kv_put<K: KeyPack, V: PsszPack<Pssz>>(db: &KvHandle, key: &K, value: &V) {
+pub fn kv_put<K: KeyPack, V: PsszPack<Pssz>>(db: &KvHandle, key: &K, value: &V) -> PutWas {
     kv_put_bytes(db, &psio::to_key(key), &psio::to_pssz(value))
 }
 
@@ -256,10 +434,37 @@ pub fn kv_remove<K: KeyPack>(db: &KvHandle, key: &K) {
     kv_remove_bytes(db, &psio::to_key(key))
 }
 
+/// Remove the rows of `[lower, upper)` (`flags` as [kv_scan]'s), at most
+/// `max_rows` of them and at most 1,024 a call. Returns how many were
+/// removed and whether the range has more.
+pub fn kv_remove_range(db: &KvHandle, lower: &[u8], upper: &[u8], flags: u32, max_rows: u32) -> (u32, bool) {
+    let answer = unsafe {
+        native_raw::kvRemoveRange(
+            db.0,
+            lower.as_ptr(),
+            lower.len() as u32,
+            upper.as_ptr(),
+            upper.len() as u32,
+            flags,
+            max_rows,
+        )
+    };
+    (answer as u32, answer >> 32 != 0)
+}
+
 /// Get a key-value pair, if any
 pub fn kv_get_bytes(db: &KvHandle, key: &[u8]) -> Option<Vec<u8>> {
-    let size = unsafe { native_raw::kvGet(db.0, key.as_ptr(), key.len() as u32) };
-    get_optional_result_bytes(size)
+    let answer = unsafe { native_raw::kvGet(db.0, key.as_ptr(), key.len() as u32, std::ptr::null_mut(), 0, 0) };
+    (answer >= 0).then(|| unsafe { take(answer) })
+}
+
+/// Get a row's value into the caller's own buffer, from `offset`. Returns
+/// the value's FULL size, `None` for no row; `min(size - offset,
+/// dest.len())` bytes were written.
+pub fn kv_get_into(db: &KvHandle, key: &[u8], dest: &mut [u8], offset: u32) -> Option<usize> {
+    let (ptr, size) = own(dest);
+    let answer = unsafe { native_raw::kvGet(db.0, key.as_ptr(), key.len() as u32, ptr, size, offset) };
+    (answer >= 0).then_some(answer as usize)
 }
 
 /// Get a key-value pair, if any
@@ -274,150 +479,183 @@ pub fn kv_get<V: PsszPack<Pssz> + PsszUnpack<Pssz>, K: KeyPack>(
     }
 }
 
-/// Get the first key-value pair which is greater than or equal to the provided
-/// key
+/// The rows of `[lower, upper)`, relative to the handle's prefix, as are
+/// the keys returned: up to `max_rows` of them (at most 64 a call).
 ///
-/// If one is found, and the first `match_key_size` bytes of the found key
-/// matches the provided key, then returns the value. Use [get_key_bytes] to get
-/// the found key.
-pub fn kv_greater_equal_bytes(db: &KvHandle, key: &[u8], match_key_size: u32) -> Option<Vec<u8>> {
-    kv_greater_equal_value_size(db, key, match_key_size).map(get_result_bytes)
-}
-
-/// Get the value size of the first key-value pair which is greater than or
-/// equal to the provided key.
+/// `flags`: [native_raw::SCAN_REVERSE], [native_raw::SCAN_LOWER_EXCLUDED],
+/// [native_raw::SCAN_UPPER_INCLUDED]. An empty `upper` is the end of the
+/// handle's keys. Each value is its first `min(size, max_value)` bytes
+/// (`value_sizes` has the true sizes); `max_value` 0 is keys only.
 ///
-/// Like [kv_greater_equal_bytes], but returns only the value's size. Use
-/// [get_key_bytes] to read the matched key. Returns `None` when no row matches.
-pub fn kv_greater_equal_value_size(db: &KvHandle, key: &[u8], match_key_size: u32) -> Option<u32> {
-    let size =
-        unsafe { native_raw::kvGreaterEqual(db.0, key.as_ptr(), key.len() as u32, match_key_size) };
-    (size < u32::MAX).then_some(size)
-}
-
-/// Get the first key-value pair which is greater than or equal to the provided
-/// key
-///
-/// If one is found, and the first `match_key_size` bytes of the found key
-/// matches the provided key, then returns the value. Use [get_key_bytes] to get
-/// the found key.
-pub fn kv_greater_equal<K: KeyPack, V: PsszPack<Pssz> + PsszUnpack<Pssz>>(
+/// To go on when `more` is set: forward, `lower` = the last key with
+/// `SCAN_LOWER_EXCLUDED`; in reverse, `upper` = the last key without
+/// `SCAN_UPPER_INCLUDED`.
+pub fn kv_scan(
     db: &KvHandle,
-    key: &K,
-    match_key_size: u32,
-) -> Option<V> {
-    let bytes = kv_greater_equal_bytes(db, &psio::to_key(key), match_key_size);
-    bytes.map(|v| psio::from_pssz::<V>(&v[..]).unwrap())
+    lower: &[u8],
+    upper: &[u8],
+    flags: u32,
+    max_rows: u32,
+    max_value: u32,
+) -> crate::ScanResult {
+    let answer = unsafe {
+        native_raw::kvScan(
+            db.0,
+            lower.as_ptr(),
+            lower.len() as u32,
+            upper.as_ptr(),
+            upper.len() as u32,
+            flags,
+            std::ptr::null_mut(),
+            0,
+            max_rows,
+            max_value,
+        )
+    };
+    let packed = unsafe { take(answer) };
+    // The node's own packing
+    psio::from_pssz(&packed).unwrap_or_else(|_| abort_message("kvScan: not a ScanResult"))
 }
 
-/// Get the key-value pair immediately-before provided key
-///
-/// If one is found, and the first `match_key_size` bytes of the found key
-/// matches the provided key, then returns the value. Use [get_key_bytes] to get
-/// the found key.
-pub fn kv_less_than_bytes(db: &KvHandle, key: &[u8], match_key_size: u32) -> Option<Vec<u8>> {
-    let size =
-        unsafe { native_raw::kvLessThan(db.0, key.as_ptr(), key.len() as u32, match_key_size) };
-    get_optional_result_bytes(size)
-}
-
-/// Get the key-value pair immediately-before provided key
-///
-/// If one is found, and the first `match_key_size` bytes of the found key
-/// matches the provided key, then returns the value. Use [get_key_bytes] to get
-/// the found key.
-pub fn kv_less_than<K: KeyPack, V: PsszPack<Pssz> + PsszUnpack<Pssz>>(
+/// [kv_scan] into the caller's own buffer, which must hold at least
+/// [crate::SCAN_RESULT_FIXED] bytes: the packed [crate::ScanResult] is the
+/// first bytes of `dest`, as many as are returned. Whole rows only; when a
+/// row did not fit, `more` is set and `need` says what would hold it.
+pub fn kv_scan_into(
     db: &KvHandle,
-    key: &K,
-    match_key_size: u32,
-) -> Option<V> {
-    let bytes = kv_less_than_bytes(db, &psio::to_key(key), match_key_size);
-    bytes.map(|v| psio::from_pssz::<V>(&v[..]).unwrap())
-}
-
-/// Get the maximum key-value pair which has key as a prefix
-///
-/// If one is found, then returns the value. Use [get_key_bytes] to get the found key.
-pub fn kv_max_bytes(db: &KvHandle, key: &[u8]) -> Option<Vec<u8>> {
-    let size = unsafe { native_raw::kvMax(db.0, key.as_ptr(), key.len() as u32) };
-    get_optional_result_bytes(size)
-}
-
-/// Get the maximum key-value pair which has key as a prefix
-///
-/// If one is found, then returns the value. Use [get_key_bytes] to get the found key.
-pub fn kv_max<K: KeyPack, V: PsszPack<Pssz> + PsszUnpack<Pssz>>(db: &KvHandle, key: &K) -> Option<V> {
-    let bytes = kv_max_bytes(db, &psio::to_key(key));
-    bytes.map(|v| psio::from_pssz::<V>(&v[..]).unwrap())
+    lower: &[u8],
+    upper: &[u8],
+    flags: u32,
+    dest: &mut [u8],
+    max_rows: u32,
+    max_value: u32,
+) -> usize {
+    let (ptr, size) = own(dest);
+    let answer = unsafe {
+        native_raw::kvScan(
+            db.0,
+            lower.as_ptr(),
+            lower.len() as u32,
+            upper.as_ptr(),
+            upper.len() as u32,
+            flags,
+            ptr,
+            size,
+            max_rows,
+            max_value,
+        )
+    };
+    written(answer, dest)
 }
 
 /// A row a search found: its key (without the handle's prefix) and its value.
 pub type KvRow = (Vec<u8>, Vec<u8>);
 
+/// The one row of a scan that asked for one.
+fn one_row(db: &KvHandle, lower: &[u8], upper: &[u8], flags: u32) -> Option<KvRow> {
+    let mut found = kv_scan(db, lower, upper, flags, 1, u32::MAX);
+    Some((found.keys.0.pop()?.0, found.values.0.pop()?.0))
+}
+
+/// The first key after every key that starts with `prefix`: the end of
+/// the range of those keys. Empty (no bound) when there is no such key.
+pub fn prefix_end(prefix: &[u8]) -> Vec<u8> {
+    let mut end = prefix.to_vec();
+    while let Some(last) = end.last_mut() {
+        if *last < 0xff {
+            *last += 1;
+            return end;
+        }
+        end.pop();
+    }
+    end
+}
+
 /// The first row of `[lower, upper)`, key and value together. An empty
 /// `upper` is no bound: the range runs to the end of the handle's keys.
-///
-/// This and [kv_last] are the searches to write new code with: a search
-/// that hands back the key it found needs no [get_key_bytes] after it.
 pub fn kv_first(db: &KvHandle, lower: &[u8], upper: &[u8]) -> Option<KvRow> {
-    first_within(lower, upper, |key| {
-        let value = kv_greater_equal_bytes(db, key, 0)?;
-        Some((get_key_bytes(), value))
-    })
+    if !upper.is_empty() && lower >= upper {
+        return None;
+    }
+    one_row(db, lower, upper, 0)
 }
 
 /// [kv_first], with the size of the row's value in place of the value: for
 /// a walk that counts rows and copies none of them.
 pub fn kv_first_size(db: &KvHandle, lower: &[u8], upper: &[u8]) -> Option<(Vec<u8>, u32)> {
-    first_within(lower, upper, |key| {
-        let size = kv_greater_equal_value_size(db, key, 0)?;
-        Some((get_key_bytes(), size))
-    })
+    if !upper.is_empty() && lower >= upper {
+        return None;
+    }
+    // One row, and none of its value: the scan says the value's size
+    let mut found = kv_scan(db, lower, upper, 0, 1, 0);
+    Some((found.keys.0.pop()?.0, found.value_sizes.0.pop()?))
 }
 
 /// The last row of `[lower, upper)`, key and value together. An empty
 /// `upper` is no bound: the range runs to the end of the handle's keys.
 pub fn kv_last(db: &KvHandle, lower: &[u8], upper: &[u8]) -> Option<KvRow> {
-    last_within(lower, upper, |below| {
-        let value = match below {
-            Some(key) => kv_less_than_bytes(db, key, 0)?,
-            None => kv_max_bytes(db, &[])?,
-        };
-        Some((get_key_bytes(), value))
-    })
-}
-
-/// [kv_first], given the search for the first row at or after a key.
-fn first_within<V>(
-    lower: &[u8],
-    upper: &[u8],
-    at_or_after: impl FnOnce(&[u8]) -> Option<(Vec<u8>, V)>,
-) -> Option<(Vec<u8>, V)> {
     if !upper.is_empty() && lower >= upper {
         return None;
     }
-    at_or_after(lower).filter(|(key, _)| upper.is_empty() || key.as_slice() < upper)
+    one_row(db, lower, upper, native_raw::SCAN_REVERSE)
 }
 
-/// [kv_last], given the search for the last row before a key, or the last
-/// row of all for `None`.
-fn last_within(
-    lower: &[u8],
-    upper: &[u8],
-    before: impl FnOnce(Option<&[u8]>) -> Option<KvRow>,
-) -> Option<KvRow> {
-    if !upper.is_empty() && lower >= upper {
+/// The first row at or after `key` whose key starts with the first
+/// `match_key_size` bytes of `key`: its key and its value.
+pub fn kv_greater_equal_bytes(db: &KvHandle, key: &[u8], match_key_size: u32) -> Option<KvRow> {
+    let prefix = key.get(..match_key_size as usize)?;
+    kv_first(db, key, &prefix_end(prefix))
+}
+
+/// [kv_greater_equal_bytes], the value unpacked.
+pub fn kv_greater_equal<K: KeyPack, V: PsszPack<Pssz> + PsszUnpack<Pssz>>(
+    db: &KvHandle,
+    key: &K,
+    match_key_size: u32,
+) -> Option<V> {
+    let (_, value) = kv_greater_equal_bytes(db, &psio::to_key(key), match_key_size)?;
+    Some(psio::from_pssz::<V>(&value[..]).unwrap())
+}
+
+/// The last row before `key` whose key starts with the first
+/// `match_key_size` bytes of `key`: its key and its value.
+pub fn kv_less_than_bytes(db: &KvHandle, key: &[u8], match_key_size: u32) -> Option<KvRow> {
+    let prefix = key.get(..match_key_size as usize)?;
+    if key.is_empty() {
+        // Nothing is before the empty key (and an empty upper is no bound)
         return None;
     }
-    before((!upper.is_empty()).then_some(upper)).filter(|(key, _)| key.as_slice() >= lower)
+    kv_last(db, prefix, key)
+}
+
+/// [kv_less_than_bytes], the value unpacked.
+pub fn kv_less_than<K: KeyPack, V: PsszPack<Pssz> + PsszUnpack<Pssz>>(
+    db: &KvHandle,
+    key: &K,
+    match_key_size: u32,
+) -> Option<V> {
+    let (_, value) = kv_less_than_bytes(db, &psio::to_key(key), match_key_size)?;
+    Some(psio::from_pssz::<V>(&value[..]).unwrap())
+}
+
+/// The last row whose key starts with `key`: its key and its value.
+pub fn kv_max_bytes(db: &KvHandle, key: &[u8]) -> Option<KvRow> {
+    kv_last(db, key, &prefix_end(key))
+}
+
+/// [kv_max_bytes], the value unpacked.
+pub fn kv_max<K: KeyPack, V: PsszPack<Pssz> + PsszUnpack<Pssz>>(db: &KvHandle, key: &K) -> Option<V> {
+    let (_, value) = kv_max_bytes(db, &psio::to_key(key))?;
+    Some(psio::from_pssz::<V>(&value[..]).unwrap())
 }
 
 /// What the writes of the current execution have added to and removed from
 /// the billed databases so far. Privileged services only (the transaction
 /// service reads it before and after a transaction's actions).
 pub fn kv_get_storage_usage() -> crate::StorageUsage {
-    let size = unsafe { native_raw::kvGetStorageUsage() };
-    psio::from_pssz(&get_result_bytes(size)).unwrap() // 32 bytes, always
+    let mut packed = [0u8; 32];
+    unsafe { native_raw::kvGetStorageUsage(packed.as_mut_ptr(), packed.len() as i32) };
+    psio::from_pssz(&packed).unwrap() // 32 bytes, always
 }
 
 /// Sets the CPU timer to expire after the current transaction/query/callback
@@ -546,51 +784,3 @@ pub fn socket_set_flags(fd: i32, mask: u32, value: u32) -> Result<(), anyhow::Er
     }
 }
 
-#[cfg(test)]
-mod range_search_tests {
-    use super::{first_within, last_within, KvRow};
-    use std::collections::BTreeMap;
-    use std::ops::Bound::{Excluded, Included, Unbounded};
-
-    /// Every pair of bounds over a small set of keys, against the range of
-    /// an ordered map.
-    #[test]
-    fn first_and_last_are_the_ends_of_the_range() {
-        let keys: Vec<Vec<u8>> = vec![
-            vec![], vec![0], vec![0, 0], vec![1], vec![1, 0], vec![1, 255], vec![2], vec![255], vec![255, 255],
-        ];
-        for present in 0u32..(1 << keys.len()) {
-            // Not every subset: enough of them
-            if present % 7 != 0 && present != (1 << keys.len()) - 1 {
-                continue;
-            }
-            let rows: BTreeMap<Vec<u8>, Vec<u8>> = keys
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| present & (1 << i) != 0)
-                .map(|(i, key)| (key.clone(), vec![i as u8]))
-                .collect();
-            let row = |(k, v): (&Vec<u8>, &Vec<u8>)| -> KvRow { (k.clone(), v.clone()) };
-            for lower in &keys {
-                for upper in &keys {
-                    let want: Vec<KvRow> = if !upper.is_empty() && lower >= upper {
-                        vec![]
-                    } else if upper.is_empty() {
-                        rows.range((Included(lower.clone()), Unbounded)).map(row).collect()
-                    } else {
-                        rows.range((Included(lower.clone()), Excluded(upper.clone()))).map(row).collect()
-                    };
-                    let first = first_within(lower, upper, |key| {
-                        rows.range((Included(key.to_vec()), Unbounded)).next().map(row)
-                    });
-                    let last = last_within(lower, upper, |below| match below {
-                        Some(key) => rows.range((Unbounded, Excluded(key.to_vec()))).next_back().map(row),
-                        None => rows.iter().next_back().map(row),
-                    });
-                    assert_eq!(first.as_ref(), want.first(), "first of {lower:?}..{upper:?} in {present:b}");
-                    assert_eq!(last.as_ref(), want.last(), "last of {lower:?}..{upper:?} in {present:b}");
-                }
-            }
-        }
-    }
-}

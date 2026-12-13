@@ -101,6 +101,8 @@ export const fromBase64Url = (text: string): Uint8Array<ArrayBuffer> => {
     return out;
 };
 
+import { failedAnswer } from "../../../../../user/CommonApi/common/packages/common-lib/src/refusal.ts";
+
 // ------------------------------------------------------------------ the state
 
 const record = (v: unknown): Record<string, unknown> | undefined =>
@@ -361,7 +363,12 @@ export interface Passkeys {
 
 type Fetch = (address: string, init?: RequestInit) => Promise<Response>;
 
-/** The node's own words for a request it refused (`{"error"}`), or the status if it sent none. */
+/**
+ * The node's own words for a request it refused: its own error
+ * (`{"error"}`); for a run that failed (status 500) the refusal's words
+ * (common-lib refusal.ts); words sent as text; or the status if it sent
+ * none.
+ */
 const refusal = async (reply: Response): Promise<AdminLoginError> => {
     const text = await reply.text().catch(() => "");
     let said: unknown;
@@ -370,12 +377,13 @@ const refusal = async (reply: Response): Promise<AdminLoginError> => {
     } catch {
         said = undefined;
     }
+    const { words } = failedAnswer(reply.status, text);
     return new AdminLoginError(
         reply.status,
         typeof said === "string" && said
             ? said
-            : text.trim() && text.length < 300 && !text.includes("<")
-              ? text.trim()
+            : words && words.length < 300 && !words.includes("<")
+              ? words
               : `The node refused the request (${reply.status}).`,
     );
 };

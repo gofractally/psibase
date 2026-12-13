@@ -66,7 +66,7 @@ impl Read for Db {
 
 impl Store for Db {
     fn put(&mut self, key: &[u8], value: &[u8]) {
-        kv_put_bytes(&self.handle, &self.full(key), value)
+        kv_put_bytes(&self.handle, &self.full(key), value);
     }
     fn remove(&mut self, key: &[u8]) {
         kv_remove_bytes(&self.handle, &self.full(key))
@@ -91,8 +91,8 @@ pub mod service {
 
     /// The block's time, in seconds. One field of the header, read where it lies.
     fn now() -> u32 {
-        let action = psio::to_pssz(&Transact::pack_from(get_service()).currentBlock());
-        let header = get_result_bytes(call_or_abort(&action, 0));
+        let act = Transact::pack_from(get_service()).currentBlock();
+        let header = call_or_abort(act.sender, act.service, act.method, &act.rawData, 0);
         use psibase::BlockHeaderPsszAccessors;
         let time = psio::PsszView::<BlockHeader>::trusted(&header).time();
         let micros = i64::from_le_bytes(time.bytes()[..8].try_into().unwrap());

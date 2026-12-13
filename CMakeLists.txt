@@ -58,6 +58,60 @@ endif()
 set(USER_WORKSPACE_TARGET ${CMAKE_CURRENT_BINARY_DIR}/packages/user/target)
 set(SYSTEM_WORKSPACE_TARGET ${CMAKE_CURRENT_BINARY_DIR}/packages/system/target)
 
+# The tester: the program that runs test modules (t-*, rs-test-*) and the
+# schema generators of the package build.
+#
+#   -DPSIBASE_TESTER=rust   psitest-rs, of the Rust node workspace (rust/node)
+#   -DPSIBASE_TESTER=cpp    psitest (programs/psitest)
+#
+# Everything that runs the tester runs ${PSIBASE_TESTER_EXECUTABLE} and
+# depends on the target psibase-tester; a test adds
+# ${PSIBASE_TESTER_ENVIRONMENT} to its environment. Nothing names psitest or
+# psitest-rs directly, and nothing is copied: psitest-rs runs from the cargo
+# target directory, where no packages are beside it, so its tests are told
+# where the build's packages are (PSIBASE_DATADIR).
+#
+# With rust, psitest (C++) is not part of `all`, is not installed, and its
+# own tests are not registered.
+set(PSIBASE_TESTER rust CACHE STRING "The tester the build and its tests run: rust (psitest-rs) or cpp (psitest)")
+set_property(CACHE PSIBASE_TESTER PROPERTY STRINGS rust cpp)
+if(NOT PSIBASE_TESTER MATCHES "^(rust|cpp)$")
+    message(FATAL_ERROR "PSIBASE_TESTER is '${PSIBASE_TESTER}': it is rust (psitest-rs) or cpp (psitest)")
+endif()
+
+# The Rust node workspace's tools (psinode-rs, psinode-replay, psitest-rs) are
+# built by one cargo command into one target directory. The ctest entry
+# rust-node-build-node (rust/CMakeLists.txt) runs the same command: built
+# with other packages or features, cargo would link psitest-rs again each
+# time the other command ran, and everything made with it would be made
+# again.
+set(PSIBASE_RUST_NODE_TARGET ${CMAKE_CURRENT_BINARY_DIR}/rust/rust-node-target)
+set(PSIBASE_RUST_NODE_BUILD_COMMAND
+    cargo build -r --locked --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/rust/node/Cargo.toml
+        --target-dir ${PSIBASE_RUST_NODE_TARGET}
+        -p psinode -p psinode-replay -p psitest --features psinode/crash-points)
+
+if(PSIBASE_TESTER STREQUAL "rust")
+    set(PSIBASE_TESTER_EXECUTABLE ${PSIBASE_RUST_NODE_TARGET}/release/psitest-rs)
+    set(PSIBASE_TESTER_ENVIRONMENT PSIBASE_DATADIR=${CMAKE_CURRENT_BINARY_DIR}/share/psibase)
+    # Cargo is asked every time (it alone knows every input) and leaves the
+    # program as it is when nothing changed, so nothing made with it is made
+    # again.
+    add_custom_target(psibase-tester
+        COMMAND ${PSIBASE_RUST_NODE_BUILD_COMMAND}
+        BYPRODUCTS ${PSIBASE_TESTER_EXECUTABLE}
+        COMMENT "Building psitest-rs (the Rust node workspace)"
+        VERBATIM
+    )
+    install(PROGRAMS ${PSIBASE_TESTER_EXECUTABLE} TYPE BIN COMPONENT Tester)
+else()
+    set(PSIBASE_TESTER_EXECUTABLE ${CMAKE_CURRENT_BINARY_DIR}/psitest)
+    set(PSIBASE_TESTER_ENVIRONMENT)
+    add_custom_target(psibase-tester)
+    add_dependencies(psibase-tester psitest)
+endif()
+message(STATUS "psibase tester: ${PSIBASE_TESTER} (${PSIBASE_TESTER_EXECUTABLE})")
+
 add_subdirectory(native)
 add_subdirectory(rust)
 file(APPEND ${CMAKE_BINARY_DIR}/CTestTestfile.cmake "subdirs(\"native\" \"rust\")\n")
@@ -443,7 +497,7 @@ if(DEFINED WASI_SDK_PREFIX)
 
     ExternalProject_Add(wasm
         SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/wasm
-        DEPENDS ${wasm-deps} wasm-botan wasm-secp256k1 wasm-bearssl wasm-blst wasm-catch2 psitest
+        DEPENDS ${wasm-deps} wasm-botan wasm-secp256k1 wasm-bearssl wasm-blst wasm-catch2 psibase-tester
         BINARY_DIR wasm
         INSTALL_COMMAND ""
         BUILD_ALWAYS 1
@@ -470,7 +524,8 @@ if(DEFINED WASI_SDK_PREFIX)
             -DCMAKE_INSTALL_PREFIX=${CMAKE_INSTALL_PREFIX}
             -DCMAKE_INSTALL_INCLUDEDIR=${CMAKE_INSTALL_DATADIR}/wasi-sysroot/include
             -DCMAKE_INSTALL_LIBDIR=${CMAKE_INSTALL_DATADIR}/wasi-sysroot/lib
-            -DPSITEST_EXECUTABLE=$<TARGET_FILE:psitest>
+            -DPSIBASE_TESTER=${PSIBASE_TESTER}
+            -DPSIBASE_TESTER_EXECUTABLE=${PSIBASE_TESTER_EXECUTABLE}
             -DPSIBASE_PSIO_SOURCE_DIR=${PSIBASE_PSIO_SOURCE_DIR}
             -DPSIBASE_WASM_DEPS_DIR=${PSIBASE_WASM_DEPS_DIR}
             -DUSER_WORKSPACE_TARGET=${USER_WORKSPACE_TARGET}
@@ -1747,8 +1802,8 @@ add_custom_command(
     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/rust/release/cargo-psibase build
         --manifest-path ${INVITE_PQL_MANIFEST}
         --target-dir ${USER_WORKSPACE_TARGET}
-        --psitest ${CMAKE_CURRENT_BINARY_DIR}/psitest
-    DEPENDS cargo-psibase psitest ${INVITE_PQL_INPUTS}
+        --psitest ${PSIBASE_TESTER_EXECUTABLE}
+    DEPENDS cargo-psibase ${PSIBASE_TESTER_EXECUTABLE} psibase-tester ${INVITE_PQL_INPUTS}
     VERBATIM
 )
 add_custom_target(InvitePql DEPENDS ${INVITE_PQL_WASM} ${INVITE_PQL_SCHEMA})
@@ -2272,7 +2327,7 @@ endfunction()
 
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
-    Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Forum Chat KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle Nft Nop Minimal Packages Permissions Producers Profiles Relay RelayTest SingleProd TestDefault HttpServer Registry
+    Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Forum Chat KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle Nft Nop Minimal Packages Permissions Producers Profiles Provider Relay RelayTest SingleProd TestDefault HttpServer Registry
     Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault BtcWallet Config
     XAdmin XBasic XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
@@ -2344,6 +2399,7 @@ install(
           ${SERVICE_DIR}/KeyRoots.psi
           ${SERVICE_DIR}/KeyNotes.psi
           ${SERVICE_DIR}/Contacts.psi
+          ${SERVICE_DIR}/Provider.psi
           ${SERVICE_DIR}/Registry.psi
           ${SERVICE_DIR}/ReservedNames.psi
           ${SERVICE_DIR}/SetCode.psi

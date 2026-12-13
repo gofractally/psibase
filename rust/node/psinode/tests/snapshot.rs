@@ -381,7 +381,7 @@ fn corruptions() -> Vec<Corruption> {
                 row.value[at] ^= 1;
                 None
             },
-            reason: "Signature verification failed: service 'verify-k1' aborted with message: signature invalid",
+            reason: "Signature verification failed: signature invalid",
         },
         Corruption {
             name: "every header of the block log removed",
@@ -472,7 +472,7 @@ fn corrupted_snapshot_files_are_refused_and_leave_the_database_as_it_was() {
         if corruption.name == "one bit of a state signature" {
             assert_eq!(
                 notes(),
-                vec!["Signature verification failed: service 'verify-k1' aborted with message: signature invalid".to_string()]
+                vec!["Signature verification failed: signature invalid".to_string()]
             );
         }
         assert_empty(dir.path(), system_context, &shared, corruption.name);
@@ -1396,7 +1396,7 @@ fn a_changed_transfer_is_refused() {
                     }
                 }
             },
-            "service 'verify-k1' aborted with message: signature invalid",
+            "signature invalid",
         ),
         (
             "the signatures removed",
@@ -1429,7 +1429,7 @@ fn a_changed_transfer_is_refused() {
                     }
                 }
             },
-            "service 'verify-k1' aborted with message: signature invalid",
+            "signature invalid",
         ),
         (
             "the header that announces the first producers withheld",
@@ -1481,7 +1481,7 @@ fn a_changed_transfer_is_refused() {
                 }
                 panic!("no header with a proof");
             },
-            "service 'verify-k1' aborted with message: signature invalid",
+            "signature invalid",
         ),
     ];
     let mut cases: Vec<(&str, Change, String)> = cases.into_iter().map(|(name, change, reason)| (name, change, reason.to_string())).collect();

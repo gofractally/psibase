@@ -375,7 +375,9 @@ fn exit_with_notices(code: i32) -> ! {
 const SERVICE_POLYFILL: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/service_wasi_polyfill.wasm"));
 
-const SERVICE_EXPORTS: &[&str] = &["start", "called", "verify", "serve", "recv", "close"];
+// (the exports of doc/consensus/host-api.json)
+const SERVICE_EXPORTS: &[&str] =
+    &["psibase_alloc", "start", "called", "serve", "processTransaction", "recv", "close"];
 const TESTER_EXPORTS: &[&str] = &["_start"];
 
 /// Build, test, and deploy psibase services
