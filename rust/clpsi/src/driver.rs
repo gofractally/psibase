@@ -1497,7 +1497,7 @@ impl Driver {
                     if let Some(socket) = &self.socket {
                         let _ = socket.send(events::Command::Unsubscribe { sub });
                     }
-                    let text = String::from_utf8_lossy(&body).chars().take(200).collect::<String>();
+                    let text = crate::node::query_refused_words(status, &body);
                     self.sub_failed(&app);
                     self.broker.host_fail(call, &failure(kind::REFUSED, format!("the node refused the query ({status}): {text}")));
                     return;

@@ -37,6 +37,12 @@
 //! is tolerant of both on purpose. [`PushRefusal::read`] is the one place both are
 //! taken.
 //!
+//! EVERY QUERY IS SUCH A RUN: the node answers a failed run of any
+//! service's `serve` (GraphQL, pql, REST, `/login`, `/guest-login`) with
+//! the same status 500 and object. [`failed_words`] gives the plain words
+//! of a failed answer of any status, for whatever shows or matches them;
+//! a service's own error (its own status and body) is given as it is.
+//!
 //! THE TYPE ON THE WIRE, one for JSON and for the packed reply, is
 //! section 16's and is not restated here: `psibase::PushRefusal` and
 //! `psibase::PushRefusalError` (rust/psibase/src/rpc.rs). This file reads
@@ -161,12 +167,20 @@ impl PushRefusal {
         }
     }
 
-    /// What a person is shown. A service's refusal: its own words, as they
-    /// are. The node's: the sentence of its code; for a code not known
-    /// here, the text the node gave.
+    /// What a person is shown (as common-lib's `refusalWords`). A
+    /// service's refusal: its own words, as they are. The node's: the
+    /// node's own words where it gave any; else the sentence of its code.
+    /// The bare name of the cause ("timeout": what section 16 has the
+    /// node write where it kept no words) is not words of its own: the
+    /// sentence is shown for it.
     pub fn words(&self) -> String {
-        if let Some(code) = self.node_cause() {
-            if let Some((_, _, words)) = NODE_CAUSES.iter().find(|(known, _, _)| *known == code) {
+        if self.cause == Cause::Node {
+            let known = self.node_cause().and_then(|code| NODE_CAUSES.iter().find(|(known, _, _)| *known == code));
+            let said = self.text.trim();
+            if !said.is_empty() && known.map_or(true, |(_, name, _)| *name != said) {
+                return self.text.clone();
+            }
+            if let Some((_, _, words)) = known {
                 return words.to_string();
             }
         }
@@ -189,6 +203,20 @@ impl PushRefusal {
             _ => format!("action {}", index + 1),
         })
     }
+}
+
+/// A FAILED ANSWER'S WORDS, for every caller that shows or matches them
+/// (as common-lib's `failedAnswer`). Status 500 and the refusal (the
+/// object, or words that are not JSON): [`PushRefusal::words`] of it.
+/// Anything else (another status: a service's own error; a 500 whose body
+/// is empty or is JSON of another form): the body as it is, trimmed.
+pub fn failed_words(status: u16, body: &str) -> String {
+    if status == 500 {
+        if let Ok(refusal) = PushRefusal::read(body) {
+            return refusal.words();
+        }
+    }
+    body.trim().to_string()
 }
 
 #[cfg(test)]
@@ -286,10 +314,15 @@ mod tests {
     }
 
     #[test]
-    fn the_nodes_cause_is_the_sentence_of_its_code() {
-        let timeout = PushRefusal::read(&answer("node", CREDIT, "01000000", "timeout")).unwrap();
+    fn the_nodes_cause_is_the_nodes_words_and_with_none_the_sentence_of_its_code() {
+        let timeout = PushRefusal::read(&answer("node", CREDIT, "01000000", "transaction timed out")).unwrap();
         assert_eq!(timeout.node_cause(), Some(1));
-        assert_eq!(timeout.words(), "The transaction took too long to run.");
+        assert_eq!(timeout.words(), "transaction timed out");
+        // No words (empty, blank, or the cause's bare name): the sentence.
+        for none in ["", " ", "timeout"] {
+            assert_eq!(PushRefusal::read(&answer("node", CREDIT, "01000000", none)).unwrap().words(), "The transaction took too long to run.");
+        }
+        assert_eq!(PushRefusal::read(&answer("node", CREDIT, "e7000000", "")).unwrap().words(), "The node could not run the transaction.");
         // A code this build does not know: the node's text.
         let new = PushRefusal::read(&answer("node", CREDIT, "e7000000", "something new")).unwrap();
         assert_eq!(new.node_cause(), Some(231));
@@ -312,6 +345,27 @@ mod tests {
         ] {
             assert!(PushRefusal::read(body).is_err(), "{body}");
         }
+    }
+
+    // A QUERY WHOSE RUN FAILED: the node's bodies (psinode-http
+    // `serve_refusal`; the second is its tests' own, verbatim).
+    const QUERY_ABORT: &str = r#"{"cause":"service","error":{"trxId":"","actionIndex":null,"service":null,"method":null,"bytes":"4c6f67696e206661696c6564"},"text":"Login failed"}"#;
+    const QUERY_TIMED_OUT: &str = r#"{"cause":"node","error":{"trxId":"","actionIndex":null,"service":null,"method":null,"bytes":"01000000"},"text":"transaction timed out"}"#;
+
+    #[test]
+    fn a_failed_answers_words_are_the_refusals_plain_words_or_the_services_own_body() {
+        // (a) a service's abort, (b) the node's cause with its words
+        assert_eq!(failed_words(500, QUERY_ABORT), "Login failed");
+        assert_eq!(failed_words(500, QUERY_TIMED_OUT), "transaction timed out");
+        assert_eq!(failed_words(500, &QUERY_TIMED_OUT.replace("transaction timed out", "")), "The transaction took too long to run.");
+        // (c) an older node: the words as text
+        assert_eq!(failed_words(500, "Login failed\n"), "Login failed");
+        // (d) a service's own error: its body as it is, whatever its status
+        assert_eq!(failed_words(401, "sign-in required\n"), "sign-in required");
+        assert_eq!(failed_words(404, r#"{"error":"no such thing"}"#), r#"{"error":"no such thing"}"#);
+        assert_eq!(failed_words(400, QUERY_ABORT), QUERY_ABORT);
+        assert_eq!(failed_words(500, r#"{"errors":[{"message":"x"}]}"#), r#"{"errors":[{"message":"x"}]}"#);
+        assert_eq!(failed_words(500, ""), "");
     }
 
     // A FAILED `serve` RUN (section 16): today the words as text; as the
@@ -363,7 +417,7 @@ mod tests {
         // The node's code: a u32, low byte first.
         let node = PushRefusal::read(REAL_NODE).unwrap();
         assert_eq!((node.bytes.as_slice(), node.node_cause(), node.text.as_str()), (&[10u8, 0, 0, 0][..], Some(10), "unknown service account: alice"));
-        assert_eq!(node.words(), "The transaction calls a service that has no code, or an entry its code does not have.");
+        assert_eq!(node.words(), "unknown service account: alice");
         assert_eq!(node.step().as_deref(), Some("action 2 (alice::nop)"));
         // RTransact's own: the members of the action are null.
         let sequence = PushRefusal::read(REAL_SEQUENCE).unwrap();

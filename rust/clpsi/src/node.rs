@@ -211,6 +211,14 @@ impl TaposHead {
 /// is told from.
 pub const KEY_REFUSED: &str = "sign-in refused";
 
+/// The words of a query the node did not answer, as they are put after
+/// "query refused (<status>): " and, for a subscription, "the node refused
+/// the query (<status>): ": the plain words of the failed answer
+/// ([`crate::refusal::failed_words`]), at most 200 characters of them.
+pub fn query_refused_words(status: u16, body: &[u8]) -> String {
+    crate::refusal::failed_words(status, &String::from_utf8_lossy(body)).chars().take(200).collect()
+}
+
 /// What a refusal of `/login` says (gofractally/psibase#2441).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
@@ -473,7 +481,8 @@ impl Node {
         let block = stamp_of(reply.headers());
         let body = reply.bytes().await?.to_vec();
         if !status.is_success() {
-            bail!("{service}: query refused ({status}): {}", String::from_utf8_lossy(&body).chars().take(200).collect::<String>());
+            // (The plain words: of a run that failed the refusal's, refusal.rs.)
+            bail!("{service}: query refused ({status}): {}", query_refused_words(status.as_u16(), &body));
         }
         Ok(psibase_client_plugin::stamp::Stamped { body, block })
     }
@@ -552,7 +561,8 @@ impl Node {
             .send()
             .await?;
         if !reply.status().is_success() {
-            bail!("no guest token ({}): {}", reply.status(), reply.text().await.unwrap_or_default());
+            let status = reply.status();
+            bail!("no guest token ({status}): {}", crate::refusal::failed_words(status.as_u16(), &reply.text().await.unwrap_or_default()));
         }
         Ok(reply.json::<LoginReply>().await?.access_token)
     }
@@ -581,7 +591,9 @@ impl Node {
             if status.is_success() {
                 return Ok(reply.json::<LoginReply>().await?.access_token);
             }
-            let text = reply.text().await.unwrap_or_default();
+            // (The plain words: a login the service refuses by aborting is
+            // answered by the node with the refusal as JSON, refusal.rs.)
+            let text = crate::refusal::failed_words(status.as_u16(), &reply.text().await.unwrap_or_default());
             match refusal(&text) {
                 Refusal::AlreadyUsed if again => {
                     again = false;
@@ -1136,6 +1148,54 @@ mod tests {
             _ => panic!("a 500 with the node's answer is a refusal"),
         }
         assert_eq!(*seen.lock().unwrap(), ["POST /push_transaction?wait_for=block HTTP/1.1"]);
+    }
+
+    // A QUERY WHOSE RUN FAILED is answered by the node with status 500 and
+    // the refusal as JSON (doc/consensus/host-api.md, section 16); an
+    // older node sends the words as text; a service's own error keeps its
+    // status and body. What is shown, and matched, is the plain words.
+    const SERVE_ABORT: &str = r#"{"cause":"service","error":{"trxId":"","actionIndex":null,"service":null,"method":null,"bytes":"6e6f2073756368207468726561643a2037"},"text":"no such thread: 7"}"#;
+    const SERVE_TIMED_OUT: &str = r#"{"cause":"node","error":{"trxId":"","actionIndex":null,"service":null,"method":null,"bytes":"01000000"},"text":"transaction timed out"}"#;
+    const LOGIN_FAILED: &str = r#"{"cause":"service","error":{"trxId":"","actionIndex":null,"service":null,"method":null,"bytes":"4c6f67696e206661696c6564"},"text":"Login failed"}"#;
+
+    #[tokio::test]
+    async fn a_query_whose_run_failed_is_an_error_in_the_refusals_plain_words() {
+        for (status, body, said) in [
+            // (a) a service's abort, (b) the node's cause with its words
+            ("500 Internal Server Error", SERVE_ABORT, "forum: query refused (500 Internal Server Error): no such thread: 7"),
+            ("500 Internal Server Error", SERVE_TIMED_OUT, "forum: query refused (500 Internal Server Error): transaction timed out"),
+            // (c) an older node: the words as text
+            ("500 Internal Server Error", "no such thread: 7\n", "forum: query refused (500 Internal Server Error): no such thread: 7"),
+            // (d) a service's own error: its body as it is
+            ("400 Bad Request", r#"{"errors":[{"message":"no field x"}]}"#, r#"forum: query refused (400 Bad Request): {"errors":[{"message":"no field x"}]}"#),
+        ] {
+            let (node, _) = node_answering(status, body).await;
+            let error = node.send_query("forum", "application/octet-stream", vec![1]).await.unwrap_err();
+            assert_eq!(error.to_string(), said);
+        }
+        // A subscription's answer is worded by the same function (driver.rs).
+        assert_eq!(query_refused_words(500, SERVE_ABORT.as_bytes()), "no such thread: 7");
+        assert_eq!(query_refused_words(500, "x".repeat(700).as_bytes()).len(), 200);
+    }
+
+    #[tokio::test]
+    async fn a_login_the_service_aborted_is_told_by_the_refusals_words() {
+        let user = AccountNumber::from_exact("alice").unwrap();
+        // The key is not the account's: the object, and an older node's words.
+        for body in [LOGIN_FAILED, "Login failed"] {
+            let (node, _) = node_answering("500 Internal Server Error", body).await;
+            let error = node.login(user, |_| Ok(vec![1])).await.unwrap_err();
+            assert_eq!(error.to_string(), format!("{KEY_REFUSED} (500 Internal Server Error): Login failed"));
+        }
+        // A login already used is sent again, once; then the words are the error's.
+        let used: &'static str = Box::leak(LOGIN_FAILED.replace("Login failed", "Login already used").replace("4c6f67696e206661696c6564", "00").into_boxed_str());
+        let (node, seen) = node_answering("500 Internal Server Error", used).await;
+        let error = node.login(user, |_| Ok(vec![1])).await.unwrap_err();
+        assert_eq!(error.to_string(), "the network did not sign in (500 Internal Server Error): Login already used");
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        // The service's own answer under its own status is passed as it is.
+        let (node, _) = node_answering("401 Unauthorized", "sign-in required").await;
+        assert_eq!(node.login(user, |_| Ok(vec![1])).await.unwrap_err().to_string(), "the network did not sign in (401 Unauthorized): sign-in required");
     }
 
     #[tokio::test]
