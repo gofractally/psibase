@@ -15,7 +15,37 @@ export const localPath = (value) => (typeof value === "string" && value.startsWi
 
 export const TICKET = /^[A-Za-z0-9_-]{16,128}$/;
 
-/** A request of this host, answered in JSON. Throws with the service's words, or plain ones. */
+const PLAIN = "Something went wrong. Try again.";
+
+/**
+ * What a failed answer said, from its status and its body's text.
+ * - The service's own error, whatever its status: `{"error": words, "code"}`.
+ * - Status 500 and THE REFUSAL (doc/consensus/host-api.md, section 16): the
+ *   run that was to answer failed, and the node says who failed it and in
+ *   what words, `{"cause": "service" | "node", "error": {...}, "text": words}`.
+ *   The words are `text`.
+ * - Status 500 and words that are not JSON (a node that does not build that
+ *   object): the words, unless they are a page.
+ * - Anything else: a plain line.
+ * These pages are served as they are written and import no library, so this
+ * is not common-lib's reader (refusal.ts, `failedAnswer`); the test holds the
+ * two to the same words (test/words.test.mjs).
+ */
+export const failedWords = (status, body) => {
+    const text = typeof body === "string" ? body.trim() : "";
+    let said;
+    try {
+        said = JSON.parse(text);
+    } catch {
+        return status === 500 && text && text.length <= 500 && !text.includes("<") ? { words: text } : { words: PLAIN };
+    }
+    if (typeof said !== "object" || said === null) return { words: PLAIN };
+    if (typeof said.error === "string") return { words: said.error || PLAIN, code: said.code };
+    if (status === 500 && (said.cause === "service" || said.cause === "node") && typeof said.text === "string" && said.text.trim()) return { words: said.text };
+    return { words: PLAIN, code: said.code };
+};
+
+/** A request of this host, answered in JSON. Throws with the service's words (of a run that failed, the refusal's), or plain ones. */
 export const api = async (path, body) => {
     let reply;
     try {
@@ -29,14 +59,17 @@ export const api = async (path, body) => {
     } catch {
         throw new Error("Could not reach the network. Try again.");
     }
-    let said = {};
+    const answer = await reply.text().catch(() => "");
+    if (!reply.ok) {
+        const failed = failedWords(reply.status, answer);
+        throw Object.assign(new Error(failed.words), { status: reply.status, code: failed.code });
+    }
     try {
-        said = await reply.json();
+        return JSON.parse(answer);
     } catch {
         // Not JSON: only the status says anything.
+        return {};
     }
-    if (!reply.ok) throw Object.assign(new Error(typeof said.error === "string" ? said.error : "Something went wrong. Try again."), { status: reply.status, code: said.code });
-    return said;
 };
 
 export const notice = (text) => {
