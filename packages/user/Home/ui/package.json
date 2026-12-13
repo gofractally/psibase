@@ -2,8 +2,14 @@
     "name": "@psibase/home-ui",
     "private": true,
     "version": "0.0.0",
+    "psibase": {
+        "account": "home",
+        "title": "Home",
+        "devPort": 5304
+    },
     "scripts": {
-        "dev": "vite",
+        "dev": "vite --mode dummy",
+        "deploy": "node ../../../ui-loop/deploy.mjs",
         "build": "node ../../../if-build-needed.mjs 'tsc -b --noEmit && yarn lint && vite build'",
         "lint": "eslint .",
         "preview": "vite preview",

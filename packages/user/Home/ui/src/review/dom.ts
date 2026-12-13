@@ -1,0 +1,27 @@
+// Elements, the short way (as src/main.ts makes them).
+type Kid = Node | string | false | null | undefined;
+
+export const h = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string | boolean | ((event: Event) => void)> = {}, ...kids: Kid[]): HTMLElementTagNameMap[K] => {
+    const node = document.createElement(tag);
+    for (const [name, value] of Object.entries(attrs)) {
+        if (typeof value === "function") node.addEventListener(name.replace(/^on/, ""), value);
+        else if (value === true) node.setAttribute(name, "");
+        else if (value !== false) node.setAttribute(name, value);
+    }
+    node.append(...kids.filter((kid): kid is Node | string => kid !== false && kid !== null && kid !== undefined));
+    return node;
+};
+
+/** Puts these in `parent`, in place of what it holds. */
+export const put = (parent: HTMLElement, ...kids: Kid[]) => parent.replaceChildren(...kids.filter((kid): kid is Node | string => kid !== false && kid !== null && kid !== undefined));
+
+export const why = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+const HUES: Record<string, number> = { psitube: 4, chat: 152, forum: 262, mail: 40, appstore: 210, home: 232 };
+
+/** An app's or an account's mark: a letter on its colour (as the dock draws one that has no icon). */
+export const mark = (name: string, label: string, cls = "mark"): HTMLElement => {
+    const node = h("span", { class: cls, "aria-hidden": "true" }, (label[0] ?? "?").toUpperCase());
+    node.style.setProperty("--h", String(HUES[name] ?? 210));
+    return node;
+};

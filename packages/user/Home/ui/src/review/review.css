@@ -1,0 +1,74 @@
+/* What the screens under review add to the dock's own sheet (src/dock.css): the pieces the dock does not have yet. */
+.page { max-width: 640px; margin: 0 auto; padding: 32px 24px 60px; }
+body[data-width="narrow"] .page { padding: 16px 16px 40px; }
+.page h1 { margin: 0 0 6px; }
+.page .lead { margin: 0 0 18px; color: var(--dim); max-width: 62ch; }
+.back { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; margin: 0 0 8px -6px; padding: 0 6px; border: 0; border-radius: 8px; background: none; color: var(--acc); }
+body[data-width="narrow"] .back { min-height: 44px; }
+.dimmed { color: var(--dim); }
+.bad { color: var(--warn); }
+.good { color: var(--ok); }
+.wait { height: 64px; border-radius: 14px; background: var(--hi); margin-bottom: 10px; animation: wait 1.2s ease-in-out infinite alternate; }
+@keyframes wait { from { opacity: .45; } to { opacity: 1; } }
+.failed { margin: 40px auto; max-width: 420px; padding: 18px; border: 1px solid var(--warn); border-radius: 14px; text-align: center; }
+
+/* A SWITCH: on or off, 44 pt to press on a phone. */
+.switch { flex: none; position: relative; width: 44px; height: 26px; border: 0; border-radius: 13px; background: var(--track); padding: 0; }
+.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: transform .15s; box-shadow: 0 1px 3px #0005; }
+.switch[aria-checked="true"] { background: var(--ok); }
+.switch[aria-checked="true"]::after { transform: translateX(18px); }
+.switch:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+body[data-width="narrow"] .switch { width: 51px; height: 31px; border-radius: 16px; margin: 6px 0; }
+body[data-width="narrow"] .switch::after { width: 25px; height: 25px; }
+body[data-width="narrow"] .switch[aria-checked="true"]::after { transform: translateX(20px); }
+
+/* ONE SERVER: its switch, what it is and what it learns, and what can be done with it. */
+.server { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 12px; border-top: 1px solid var(--line); }
+.server:first-child { border-top: 0; }
+.server .what b { font-weight: 600; overflow-wrap: anywhere; }
+.server .what small { display: block; font-size: 12.5px; }
+.server .acts { display: flex; gap: 4px; align-items: center; }
+.server .result { grid-column: 2 / 4; font-size: 13px; }
+.server.off .what { opacity: .6; }
+.tag { display: inline-block; margin-left: 6px; padding: 0 7px; border: 1px solid var(--line); border-radius: 9px; font-size: 11.5px; color: var(--dim); white-space: nowrap; vertical-align: 1px; }
+.mini { min-width: 32px; height: 32px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: none; color: var(--text); }
+.mini:hover { background: var(--hi); }
+.mini[disabled] { opacity: .35; }
+body[data-width="narrow"] .server { grid-template-columns: auto minmax(0, 1fr); }
+body[data-width="narrow"] .server .acts { grid-column: 1 / 3; justify-content: flex-end; }
+body[data-width="narrow"] .server .result { grid-column: 1 / 3; font-size: 15px; }
+body[data-width="narrow"] .server .what small { font-size: 14px; }
+body[data-width="narrow"] .mini { min-width: 44px; height: 44px; }
+.setting { display: flex; gap: 12px; align-items: center; padding: 12px; }
+.setting .what { flex: 1; min-width: 0; }
+.setting small { display: block; font-size: 12.5px; }
+body[data-width="narrow"] .setting small { font-size: 14px; }
+.learn { margin: 0; padding: 12px 12px 12px 30px; }
+.learn li { margin: 6px 0; }
+.learn b { font-weight: 600; }
+
+/* THE DOCK'S OWN SHEET over its page: from under the bar, down. */
+#sheet-back { position: absolute; inset: 0; z-index: 6; background: rgba(10, 14, 20, .55); }
+#sheet { position: absolute; z-index: 7; left: 50%; top: 0; width: min(520px, 100%); transform: translateX(-50%); padding: 16px 18px; background: var(--card); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 16px 16px; box-shadow: var(--shadow); }
+#sheet h2 { margin: 0 0 6px; font-size: 18px; }
+#sheet label { display: block; margin: 12px 0 4px; color: var(--dim); font-size: 13px; }
+#sheet input[type="text"], #sheet input[type="password"] { width: 100%; height: 38px; padding: 0 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--hi); color: var(--text); font: inherit; }
+body[data-width="narrow"] #sheet input[type="text"], body[data-width="narrow"] #sheet input[type="password"] { height: 44px; font-size: 17px; }
+body[data-width="narrow"] #sheet label { font-size: 15px; }
+
+/* AN APP AS THE STORE LISTS IT, on the dock's own page. */
+.listing { border: 1px solid var(--line); border-radius: 14px; background: var(--card); padding: 16px; }
+.listing .top { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+.listing .mark { width: 64px; height: 64px; border-radius: 16px; font-size: 28px; }
+.listing h1 { margin: 0; font-size: 22px; }
+.listing .facts { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 2px; color: var(--dim); font-size: 13px; }
+.listing .about { margin: 14px 0 0; white-space: pre-wrap; }
+.listing .go { margin-left: auto; }
+body[data-width="narrow"] .listing .go { margin-left: 0; width: 100%; }
+body[data-width="narrow"] .listing .go .press { display: block; width: 100%; }
+body[data-width="narrow"] .listing .facts { font-size: 15px; }
+/* WHERE A LINK POINTS: said by the dock, above whatever it shows instead. */
+.dest { margin: 0 0 16px; padding: 14px 16px; border: 1px solid var(--acc); border-radius: 14px; background: var(--card); }
+.dest p { margin: 0 0 4px; }
+.dest .to { display: inline-block; margin: 4px 0; padding: 2px 8px; border-radius: 8px; background: var(--hi); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; overflow-wrap: anywhere; }
+.signin { border: 0; }

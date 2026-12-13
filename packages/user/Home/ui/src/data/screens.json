@@ -1,0 +1,12 @@
+{
+    "screens": [
+        { "id": "connections", "title": "Settings › Connections", "path": "/#settings/connections", "scenarios": ["typical", "tested", "relay-only", "host-no-relay", "none", "slow", "error"] },
+        { "id": "connections-add", "title": "Connections: add a server of my own", "path": "/#settings/connections?sheet=add", "scenarios": ["typical"] },
+        { "id": "settings", "title": "Where it is reached from: Settings, under the account", "path": "/#settings", "scenarios": ["typical"] },
+        { "id": "arrive", "title": "A link to an app that is not installed", "path": "/@psitube/watch/x7Kq2", "scenarios": ["typical", "installed", "unknown-app", "slow", "error"] },
+        { "id": "out-arrive", "title": "Not signed in: a link to an app that is not installed", "path": "/@psitube/watch/x7Kq2", "scenarios": ["signed-out"] },
+        { "id": "out-app", "title": "Not signed in: a link into another app", "path": "/@chat/room/42", "scenarios": ["signed-out"] },
+        { "id": "out-home", "title": "Not signed in: Home", "path": "/", "scenarios": ["signed-out"] },
+        { "id": "out-store", "title": "Not signed in: the App Store", "path": "/@appstore/app/psitube", "scenarios": ["signed-out"] }
+    ]
+}

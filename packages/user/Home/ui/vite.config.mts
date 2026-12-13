@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import { type Plugin, defineConfig } from "vite";
 
+import { uiLoop } from "../../../ui-loop/vite";
 import {
     createPsibaseConfig,
     createSharedViteConfig,
@@ -69,6 +70,9 @@ export default defineConfig((config) => ({
         createSharedViteConfig({ manualChunks: {} }),
         createPsibaseConfig(config, { appDirectory }),
         homeWorker(),
+        // The data layer of the screens under review (src/data), and the dummy server, which draws
+        // src/review/review.ts in place of the dock (packages/user/UI-LOOP.md). Home is the dock: no stand-in bar.
+        uiLoop(config, { appDirectory, dock: false, review: "/src/review/review.ts" }),
     ],
     build: {
         minify: true,
