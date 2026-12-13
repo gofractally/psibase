@@ -136,6 +136,27 @@ message is marked delivered on that device's `Ack`; else mailbox. A message is n
 account, except that a direct send with no `Ack` within 10 s is re-sent by mailbox (the receiver drops the duplicate id).
 Own other devices: direct when connected (reconciliation makes them equal); not mailed.
 
+AS BUILT (stage C; `client-plugin/src/direct.rs`, `own.rs`; the page's `ui/src/rtc/live.ts`). Every frame is an
+envelope of the published message schema (MESSAGE-SCHEMA.md): `hello`, `proof`, then `mail`, `part`, `ack`,
+`typing`, `state`, and the two calls of reconciliation (`sync: summary -> have`, `fetch: want -> fetched`, paired
+with `Pairing`). What stage C decided:
+- A message goes direct only when EVERY recipient account has a verified channel to this device; a group with one
+  member away goes by the mailbox, whole. `ConvInfo.direct` says which, and the conversation's head says "Direct".
+- Each account's `ack` takes it out of the message's recipients; no `ack` in 10 s (`ACK_MS`), or the channel
+  closing, sends the SAME envelope to the rest by the mailbox (or leaves it `waiting` if it is too large for it).
+- Mail that came over a channel owes no delivered receipt (the `ack` is it). A read receipt is a sealed mail
+  like any other and goes over the channel when there is one: delivered and read cost no transaction.
+- A channel is made only with an account the user KNOWS (a conversation that is not a request, or the user's own
+  account). An introduction from anybody else is dropped, and the sender learns nothing.
+- A hello is said: to the user's own account when the page starts (and again after a connection to an own device
+  ended); to an account whose conversation is opened, that a message is being sent to, or that the dock says is
+  here (`presence`), at most once in 30 s. A hello said to everybody means "this page just started": the device
+  that hears it drops whatever connection it had to that device, at any stage, and begins again.
+- The plugin outlives a page. The page says `intro_state(up)` at every start, and the plugin forgets the
+  connections of the page before.
+- Nothing is sent to say goodbye (`Bye` is read, never sent): the other side learns from the channel closing,
+  from the connection's state, or from the 10 s without an `ack`.
+
 Attachment caps (step 1): a whole `Sealed` is at most 256 KiB over a direct channel and 16 KiB in the mailbox.
 A message too large for the mailbox waits in the outbox ("waiting for <name> to come online") until a direct
 channel exists. Larger files are deferred to a later step (Files).
@@ -151,11 +172,22 @@ no transaction, nothing stored; (b) FALLBACK: `chat::signal(to, data)` — a tra
 readable only by the named accounts (data ≤ 1900 bytes; an Intro larger than that is sent in parts).
 The device with the lower device id makes the offer; a stale or replayed offer cannot complete the Hello/Proof.
 
+AS BUILT: an introduction is the schema's sealed `intro` and travels as every other blob of Chat's does, by the
+plugin's `peer_send` event and `peer_in` method (the page's `peer.ts` and `dock.peer`); there is no second pair
+of calls for it. A hello to an account goes to every instance of it; the offer and the answer go to the ONE
+instance the hello came from. With the fallback (the page said `intro_state(false)`: it is not in the dock) a
+hello is sent ONLY together with a message (the `signal` action rides in the message's transaction): nothing is
+spent to find out whether somebody is there, and the user's own devices are not looked for.
+
 ### ICE servers
 
 `ice_servers()` (page): async, returns `{ stun: string[], turn: [{ urls, username, credential, expires }] }`; today
 empty lists; the future node endpoint is ONE constant (`/common/ice-servers`, not fetched while the constant
 `ICE_FROM_NODE` is false). Empty = host candidates only. The UI says "direct" or "relayed" from getStats.
+
+AS BUILT: the servers are `dock.peer.iceServers()` and nothing else (common-lib's `ICE_SERVERS_LIVE`, false today);
+the page has no list of its own. `Rtc.route(account)` is "direct" or "relayed" from the candidate pair in use;
+the head of a conversation says "Relayed" in place of "Direct" where a server carries a member's channel.
 
 ## Calls
 
@@ -173,6 +205,23 @@ store key (AES-256-GCM, AAD = table | key). Messages are kept in chunks per conv
 deleted-for-me, accepted requests, pins: one last-writer-wins map `key -> { value, stamp: (lamport, device), deleted }`
 (merge commutative, associative, idempotent). Two devices of one account that have a verified channel reconcile
 message ids and state entries and then push live changes.
+
+AS BUILT (stage C). WHEN A MESSAGE WAS READ is state: `seen/<conv>/<message>` = the time, 8 bytes, and THE
+EARLIEST TIME HOLDS whichever device wrote it and in whatever order they merge (`chat-core::state`; it replaces
+the per-conversation `read/` mark). `mark_read` writes one for each message newly seen and sends a read receipt
+only for those; `seen_at(conv, id)` reads it. Unread counts are counted again from these entries.
+Reconciliation is a pull, the same both ways: at a verified channel to an own device each side asks, space by
+space, "this is what I hold" (`sync`); the other answers with its ids where they differ and with nothing where
+they do not; what is lacking is asked for (`fetch`) and comes as the ORIGINAL sealed envelopes (`mail`, in parts
+where large) or as `state` frames. The spaces: the conversations (2), the groups' logs and pictures (3), and
+per conversation its state (1) and its messages (0). After that each device sends the other, as it happens,
+every envelope it sends or receives and every state entry it writes.
+WHAT CONVERGES: conversations (groups with their logs and pictures), messages of both directions with their
+attachments, when each was read, drafts, accepted requests, declined (blocked) ones, deleted-for-me, acknowledged
+safety changes. WHAT DOES NOT: reactions and the delivered/read marks under one's own messages that were made
+before the two devices met (they travel live only: receipts are not kept as envelopes); the place of a message
+that arrives late (it is appended, not put in by its time). On the chain's fallback there is no own-device
+connection at all.
 
 ## Who is who
 
@@ -218,13 +267,14 @@ Conversations and messages
 - `set_group_picture(conv, bytes, mime)`: ANY MEMBER (as `rename_group`); `bytes` 1 to 8192, `mime` one of `image/webp|image/jpeg|image/png` (the view makes it small first); one transaction (none in a group of the user alone); the same picture again is nothing. `remove_group_picture(conv)`: any member; nothing where there is none. `group_picture(conv) -> { hash, mime, bytes }`: the picture `ConvLine.picture` names (the plugin checked the bytes against the signed log); refused for a request and where there is none here.
 - `accept_request(conv)`; `decline_request(conv)` (deletes it here; what comes for it later is dropped); `acknowledge_safety(conv)`
 - `people(filter) -> [{ account, nickname, name, avatar, state: "ready"|"no-key"|"no-account", me }]`, at most 50: the user's own account first (`me`; where `filter` is empty, part of its name, or the beginning of "notes to self"); the accounts of the user's own (non-request) conversations whose name contains `filter`; the account `filter` stands for in Contacts (`nickname` = `filter` when that is not the account's name; only where Chat is allowed there, see `contacts_lookup` / `people_in_contacts`); and THE ACCOUNT OF EXACTLY THAT NAME, whatever it is. `state` is the chain's word (`accountsOf` of Chat's own query service, no other app asked): `ready` (chat keys), `no-key` (the account exists and never opened Chat: it can be written to, and waits), `no-account` (only for the typed name, and not where Contacts knows it as a nickname).
-Carriers (the page reports, the plugin decides). DECLARED, NOT BUILT: each of these methods answers the error "not built yet" and none of these events is emitted.
-- to the page (events): `rtc_offer { cid, account, device }` (make an offer), `rtc_answer { cid, account, device, sdp }` (take this offer, make an answer), `rtc_accept { cid, sdp }` (take this answer), `rtc_send { cid, bytes }`, `rtc_close { cid }`, `intro_send { to: [account], provider, bytes }`
-- from the page: `rtc_local(cid, sdp)` (the offer/answer it made, ICE gathered), `rtc_open(cid, fp_local, fp_remote)`, `rtc_frame(cid, bytes)`, `rtc_closed(cid)`, `rtc_failed(cid)`, `intro_state(up)`, `intro_frame(bytes)`, `presence(accounts: [{ account, online }])`, `typing(conv, on)`
+Carriers (the page reports, the plugin decides). BUILT (stage C).
+- to the page (events): `rtc_offer { cid, account, device }` (make an offer), `rtc_answer { cid, account, device, sdp }` (take this offer, make an answer), `rtc_accept { cid, sdp }` (take this answer), `rtc_send { cid, bytes }`, `rtc_close { cid }`; `cid` is 8 bytes as 16 hex digits. Introductions leave by `peer_send { to, instance, bytes }` like every blob for `dock.peer`.
+- from the page: `rtc_local(cid, sdp)` (the offer/answer it made, ICE gathered), `rtc_open(cid, fp_local, fp_remote)`, `rtc_frame(cid, bytes)`, `rtc_closed(cid)`, `rtc_failed(cid)`, `intro_state(up)` (at every start of the page), `presence(accounts: [{ account, online }])` (at most 64; also the plugin's turn to say hello again), `typing(conv, on)`. Introductions arrive by `peer_in(from, instance, bytes)`.
+- reads: `channels() -> [{ cid, account, device, own, verified, via: "provider"|"chain", intro_out, intro_in, verified_ms }]` (the connections as they are, with the bytes of introductions each took); `seen_at(conv, id) -> ms` (0: not read); `ConvInfo.direct`; `ConvLine.online` / `Member.online` (a verified channel, or the dock said so in the last 90 s); `status().introducer` ("provider", "chain", or "none" before the page said).
 Calls (media is the page's; who may ring whom, state and verification are the plugin's). DECLARED, NOT BUILT, as above.
 - `call_start(conv, video) -> call`; `call_accept(call)`; `call_decline(call)`; `call_hangup(call)`; `call_sdp(call, cid, kind, sdp, fp_local, fp_remote)`
 - events: `call { call, conv, from, video, state: "ringing-out"|"ringing-in"|"connecting"|"active"|"ended", reason, verified, peers: [{ account, cid, verified }] }`, `call_sdp { call, cid, kind, sdp }`
-Events that ARE emitted: `changed { conv }` (read that conversation's line and thread again; an empty `conv`: the list), `status` (what `status()` answers changed), `sync_wanted` (call `sync()`). Declared only: `typing { conv, account, on }`.
+Events that ARE emitted: `changed { conv }` (read that conversation's line and thread again; an empty `conv`: the list), `status` (what `status()` answers changed), `sync_wanted` (call `sync()`), `typing { conv, account, on }` (said over a verified channel by a member of the conversation; never by the chain).
 
 ### The client plugin as built (stages B and D): decisions
 
@@ -253,7 +303,7 @@ before the seed). Everything else is sealed: `Pin` (pinned keys, every version s
 line and counters), `Ops` (a group's signed log), `Chunk` (messages, 32 to a chunk), `Loc` (message id -> its
 place), `Env` (the sealed envelope of every message taken, by sender and id: the replay set, and what own-device
 reconciliation will serve), `Attach` (attachment bytes), `Pic` (a group's picture bytes, by group and SHA-256; only bytes a signed operation of the group's log names), `State` (the last-writer-wins map: `accept/`, `block/`,
-`draft/`, `read/`, `safety/`, `del/`), `Held` (envelopes waiting for a group's operations, at most 64), `Outbox`
+`draft/`, `seen/`, `safety/`, `del/`), `Held` (envelopes waiting for a group's operations, at most 64), `Outbox`
 (what is `sending`, `waiting` or `failed`, and what is held unsealed for a recipient's first chat key), `Meta` (receipts owed). A sealed row's key is the first 16 bytes of
 SHA-256("psibase chat/1/rowkey" | store key | table | 0 | the row's own key), so the host sees neither accounts
 nor conversation ids, and its value is `store::seal_row` (AES-256-GCM, a random nonce, AAD = table | key). With
@@ -307,14 +357,16 @@ picker says "can be added after they open Chat".
 
 The carrier seam (`carrier.rs`), for the direct carriers and calls. `carrier::route(&OutRow) -> Route`
 (`Mailbox` | `Wait(why)`) decides which carrier takes a sealed message; a direct carrier adds `Route::Direct`
-there. A carrier reports with `engine::carried(id, Carried::Sent | Delivered(account) | Failed(why))`, hands what
-it received to `engine::place(identity, bytes, max)` (the same pipeline, `wire::MAX_SEALED` for a channel), and
-calls `engine::offer_waiting()` when a channel opens to get the `waiting` messages. `carrier::mailbox` /
+there. A carrier reports with `engine::carried(id, Carried::Sent | Failed(why))`; the direct carrier with
+`engine::acked(id, account)` and `engine::unacked(id)`. What a carrier received goes to
+`engine::place_from(identity, bytes, carrier, source)` (the same pipeline; `source` is the mailbox, a peer's
+channel, or an own device's), and `engine::offer_waiting()` hands over the `waiting` messages when a channel
+is verified. `carrier::mailbox` /
 `send_args` / `ack_args` / `set_keys_args` are the chain carrier.
 
-Known limits. Own-device reconciliation is not built: every message is sealed with a slot for the sender's own
-key, but the mail is addressed to the others only, so a second device of the account sees what it receives and
-not what the first sent, and state is per device. A group log longer than 128 operations reaches a new
+Known limits. Two devices of one account become equal only while both are open and connected (see "Local store
+and own-device state" for what does and does not converge): the mail is addressed to the others only, so a
+device that was closed learns what the other sent when the two next meet. A group log longer than 128 operations reaches a new
 member in parts; a part whose author joined after operation 128 is held until the earlier part is applied. A
 group operation signed at a key version this device never saw and the chain no longer has cannot be verified.
 

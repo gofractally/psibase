@@ -132,7 +132,10 @@ live only. It documents what answers what; it promises no answer.
 - A call is never queued: an envelope with an `id` is refused on the mailbox path.
 
 Chat declares `knock: knock -> welcome`, `call: call-offer -> call-answer`, `sync: summary -> have`,
-`fetch: want -> fetched`. Only `knock` is in use: the others are for the direct channel, which is not built.
+`fetch: want -> fetched`. In use: `knock` (through the dock), and `sync` and `fetch` over a data channel between
+two devices of one account (`client-plugin/src/direct.rs`: each device asks the other what it holds of a space
+and then for what it lacks; a `have` list longer than one frame goes on in plain `have` frames after the reply).
+`call` is for the calls, which are not built.
 
 On the app side: `dock.peer.send` / `dock.peer.call` in the page library
 (`CommonApi/common/packages/common-lib/src/dock.ts`); in Rust, `Pairing` (`message_calls.rs`), which is
@@ -174,7 +177,8 @@ Open:
 
 ## 10. Not done
 
-- Direct channels are not built, so every channel type and every call but `knock` is a declaration.
+- Calls are not built, so `call`, `call-offer`, `call-answer`, `call-bind` are declarations. Every other channel
+  type is sent and taken by the direct carrier (DESIGN.md, "Transport": as built).
 - Chat's CLI view decodes nothing yet; `describe` exists and is tested for it.
 - The stable id and name of one's own instances (§8).
 - The room line is a type with sign and verify; nothing sends one.
