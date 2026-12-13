@@ -227,7 +227,8 @@ impl KeyRoots {
         }
         let (answers, differing) = (Table::<api::RememberedAnswer>::new(), Table::<api::DifferingAnswer>::new());
         let (held_answer, held_other) = (answers.get(&key).await?, differing.get(&key).await?);
-        if held_answer.as_ref().is_some_and(|a| a.answer == bytes) || held_other.as_ref().is_some_and(|d| d.answer == bytes) {
+        let dismissed = Table::<api::DismissedAnswer>::new().get(&key).await?;
+        if held_answer.as_ref().is_some_and(|a| a.answer == bytes) || held_other.as_ref().is_some_and(|d| d.answer == bytes) || dismissed.as_ref().is_some_and(|d| d.answer == bytes) {
             return Ok(());
         }
         // (Only under the account's published key that this device uses: a changed one is the panel's matter first.)
@@ -255,6 +256,8 @@ impl KeyRoots {
                     }
                 }
             }
+            // (The key the person dismissed, said again in other bytes: not listed again.)
+            api::Taken::Differs(other) if dismissed.as_ref().is_some_and(|d| d.is(&other)) => {}
             api::Taken::Differs(other) => {
                 differing.put(&other).await?;
                 Table::<api::ChangedSeen>::new().put(&api::ChangedSeen { account: account.into(), app: app.into() }).await?;
@@ -414,7 +417,7 @@ impl ApiHandler for KeyRoots {
                     let Ok(read) = account_now(&row.account, api::SERVICE).await else { continue };
                     match (api::decide(&row.account, api::SERVICE, &read, held.as_ref()), held) {
                         (Ok((answer, _)), Some(held)) if answer.state == key_state::CHANGED => {
-                            found.push(Changed { account: row.account.clone(), app: String::new(), was: api::fingerprint(&held.first_contact), now: api::fingerprint(&read.first_contact) })
+                            found.push(Changed { account: row.account.clone(), app: String::new(), was: api::fingerprint(&held.first_contact), now: api::fingerprint(&read.first_contact), answer: false })
                         }
                         // The chain holds the remembered key again (or it was adopted): no longer one that changed.
                         (Ok(_), _) => seen.erase(&key).await?,
@@ -431,7 +434,7 @@ impl ApiHandler for KeyRoots {
                     if read.state == key_state::KEY && other.first_contact == read.first_contact {
                         let child = api::first_contact_key(&read.first_contact, &row.app).map(|key| key.to_vec()).unwrap_or_default();
                         let was = if read.kind != 0 { read.key.clone() } else { held_app.as_ref().map_or(child, |held| held.key.clone()) };
-                        found.push(Changed { account: row.account.clone(), app: row.app.clone(), was: api::fingerprint(&was), now: api::fingerprint(&other.key) });
+                        found.push(Changed { account: row.account.clone(), app: row.app.clone(), was: api::fingerprint(&was), now: api::fingerprint(&other.key), answer: true });
                         continue;
                     }
                     if read.state == key_state::KEY {
@@ -440,7 +443,7 @@ impl ApiHandler for KeyRoots {
                 }
                 match (decided(&row.account, &row.app, &read, held.as_ref(), held_app.as_ref()), held_app) {
                     (Ok((answer, _, _)), Some(held_app)) if answer.state == key_state::CHANGED && answer.changed == 2 => {
-                        found.push(Changed { account: row.account.clone(), app: row.app.clone(), was: api::fingerprint(&held_app.key), now: api::fingerprint(&read.key) })
+                        found.push(Changed { account: row.account.clone(), app: row.app.clone(), was: api::fingerprint(&held_app.key), now: api::fingerprint(&read.key), answer: false })
                     }
                     // (The ACCOUNT's key changed since: that is another row's, written when `key_of` next finds it.)
                     (Ok((answer, _, _)), _) if answer.state == key_state::CHANGED => {}
@@ -487,6 +490,19 @@ impl ApiHandler for KeyRoots {
         Ok(adopted)
     }
 
+    async fn dismiss_key(&self, account: String, app: String, now: String) -> Result<bool> {
+        own_view()?;
+        let key = (account, app);
+        let differing = Table::<api::DifferingAnswer>::new();
+        // (The very answer the person was shown the fingerprint of, or nothing.)
+        let Some(other) = differing.get(&key).await?.filter(|other| api::fingerprint(&other.key) == now) else { return Ok(false) };
+        Table::<api::DismissedAnswer>::new().put(&other.into()).await?;
+        differing.erase(&key).await?;
+        // (The note that something changed here goes when `changed_keys` next finds nothing that did: the app's
+        // published row may have changed as well, and that is still listed.)
+        Ok(true)
+    }
+
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
         Ok(())
     }
@@ -505,7 +521,7 @@ impl ApiHandler for KeyRoots {
 
 psibase_client_plugin::export! {
     interfaces: [api::api::Tag],
-    tables: [Remembered, RememberedApp, api::ChangedSeen, api::AskedBy, api::RememberedAnswer, api::DifferingAnswer, api::AskMade],
+    tables: [Remembered, RememberedApp, api::ChangedSeen, api::AskedBy, api::RememberedAnswer, api::DifferingAnswer, api::AskMade, api::DismissedAnswer],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&KeyRoots, &m.method, &m.body).await
     },

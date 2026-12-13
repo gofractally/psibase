@@ -269,6 +269,10 @@ pub struct Changed {
     pub app: String,
     pub was: String,
     pub now: String,
+    /// It is the account's OWN ANSWER that differs from the key in use
+    /// ([`changed::ANSWER`]), not what the chain holds: the one kind the
+    /// person can also DISMISS ([`Api::dismiss_key`](api)).
+    pub answer: bool,
 }
 
 /// The most changed keys one `changed_keys` answers.
@@ -363,6 +367,35 @@ pub struct DifferingAnswer {
     pub block: u32,
 }
 psibase_client_plugin::table!(DifferingAnswer as "DifferingAnswer", persistent, (String, String), |row| (row.account.clone(), row.app.clone()));
+
+/// A DIFFERING ANSWER THE PERSON DISMISSED in the account's panel: not
+/// adopted, and no longer listed. The same key said again by that
+/// account for that app (under the same published key) is dropped
+/// without being listed again, and these very bytes are not taken to the
+/// vault again. One for an (account, app): the last one dismissed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct DismissedAnswer {
+    pub account: String,
+    pub app: String,
+    pub kind: u8,
+    pub key: Vec<u8>,
+    pub first_contact: Vec<u8>,
+    pub answer: Vec<u8>,
+}
+psibase_client_plugin::table!(DismissedAnswer as "DismissedAnswer", persistent, (String, String), |row| (row.account.clone(), row.app.clone()));
+
+impl DismissedAnswer {
+    /// Whether `other` says the key this one dismissed.
+    pub fn is(&self, other: &DifferingAnswer) -> bool {
+        (self.kind, &self.key, &self.first_contact) == (other.kind, &other.key, &other.first_contact)
+    }
+}
+
+impl From<DifferingAnswer> for DismissedAnswer {
+    fn from(d: DifferingAnswer) -> Self {
+        DismissedAnswer { account: d.account, app: d.app, kind: d.kind, key: d.key, first_contact: d.first_contact, answer: d.answer }
+    }
+}
 
 impl From<DifferingAnswer> for RememberedAnswer {
     fn from(d: DifferingAnswer) -> Self {
@@ -726,5 +759,15 @@ interface! {
         /// whose fingerprint (`now`) they were shown. From the directory's
         /// own view only: no app's plugin can adopt a key.
         fn adopt_key(account: String, app: String, now: String) -> bool;
+
+        /// THE PERSON'S OTHER PRESS there, on an account's own ANSWER
+        /// that differs ([`Changed::answer`]): NOT ADOPTED, and no longer
+        /// listed. The key in use stays in use (`key_of` answers it
+        /// again), and the same differing key from that account for that
+        /// app is not listed again. True: the answer whose fingerprint
+        /// (`now`) they were shown was dismissed. A key the CHAIN holds
+        /// that changed cannot be dismissed. From the directory's own
+        /// view only.
+        fn dismiss_key(account: String, app: String, now: String) -> bool;
     }
 }

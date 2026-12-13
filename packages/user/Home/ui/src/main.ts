@@ -1187,7 +1187,7 @@ const otherRows = (): KeyRow[] => (who && rows ? rows.filter((row) => row.other)
  * `key_of`). Until the person says so here, NOTHING IS SEALED TO THE NEW KEY OR THE OLD ONE: an app that asks for
  * the key is told it changed. The press is the person's own; not pressing is "do not use it".
  */
-type ChangedKey = { account: string; app: string; was: string; now: string };
+type ChangedKey = { account: string; app: string; was: string; now: string; answer: boolean };
 const KEY_ROOTS_APP = "key-roots";
 const FINGERPRINT = /^[0-9a-f]{4}(?: [0-9a-f]{4}){3}$/;
 let changedKeys: ChangedKey[] = [];
@@ -1212,7 +1212,7 @@ const changedOf = (said: unknown): ChangedKey[] => {
         ? (answer as ChangedKey[])
               .filter((k) => typeof k?.account === "string" && /^[a-z][a-z0-9-]{0,17}$/.test(k.account) && typeof k.app === "string" && (k.app === "" || /^[a-z][a-z0-9-]{0,17}$/.test(k.app)) && FINGERPRINT.test(String(k.was)) && FINGERPRINT.test(String(k.now)))
               .slice(0, 128)
-              .map((k) => ({ account: k.account, app: k.app, was: k.was, now: k.now }))
+              .map((k) => ({ account: k.account, app: k.app, was: k.was, now: k.now, answer: k.answer === true && k.app !== "" }))
         : [];
 };
 const readChangedKeys = () => {
@@ -1237,18 +1237,24 @@ const readChangedKeys = () => {
     );
 };
 /** THE PERSON'S PRESS on "Use the new key" of one of them (`pressed`: the browser's word that a person made it). */
-const adoptChangedKey = (id: string, pressed: boolean) => {
+const adoptChangedKey = (id: string, pressed: boolean) => settleChangedKey(id, pressed, "adopt_key", "Not changed");
+/**
+ * THE PERSON'S PRESS on "Dismiss" of one that is the account's own answer (not what the chain holds): it is not
+ * adopted and no longer listed; the key in use stays in use, and the same key said again is not listed again.
+ */
+const dismissChangedKey = (id: string, pressed: boolean) => settleChangedKey(id, pressed, "dismiss_key", "Not dismissed");
+const settleChangedKey = (id: string, pressed: boolean, method: "adopt_key" | "dismiss_key", not: string) => {
     const as = who;
     const key = changedKeys.find((k) => changedId(k) === id);
-    if (pressed !== true || !as || !carry || apart !== undefined || changedBusy || !key) return;
+    if (pressed !== true || !as || !carry || apart !== undefined || changedBusy || !key || (method === "dismiss_key" && !key.answer)) return;
     changedBusy = id;
     drawPanels();
     void carry
-        .ask(KEY_ROOTS_APP, "adopt_key", { account: key.account, app: key.app, now: key.now })
+        .ask(KEY_ROOTS_APP, method, { account: key.account, app: key.app, now: key.now })
         .then(
             // (`false`: it is no longer the key that was shown, or nothing was held: the list is read again below.)
-            (adopted) => void (changedSaid = adopted === true ? "" : "Not changed: the key is no longer the one shown. Look again."),
-            (why: unknown) => void (changedSaid = `Not changed: ${String((why as Error)?.message ?? why)}`.slice(0, 200)),
+            (done) => void (changedSaid = done === true ? "" : `${not}: the key is no longer the one shown. Look again.`),
+            (why: unknown) => void (changedSaid = `${not}: ${String((why as Error)?.message ?? why)}`.slice(0, 200)),
         )
         .finally(() => {
             if (who !== as) return;
@@ -1268,9 +1274,20 @@ const changedKeysList = (): Node[] => {
     if (!changedKeys.length) return said.length ? [el("div", { class: "head", id: "me-changed-keys" }, el("span", {}, "Keys that changed")), ...said] : [];
     return [
         el("div", { class: "head", id: "me-changed-keys" }, el("span", {}, "Keys that changed")),
-        ...changedKeys.map((key) => {
+        ...changedKeys.flatMap((key) => {
             const whose = key.app ? `${key.account}'s key in ${key.app}` : `${key.account}'s key`;
-            return el(
+            const busy: Record<string, string> = changedBusy === changedId(key) ? { disabled: "" } : {};
+            // (Only the account's own answer can be dismissed: a key the chain holds that changed stays until it is settled.)
+            const dismiss = key.answer
+                ? [
+                      el(
+                          "button",
+                          { class: "item", type: "button", "data-dismiss-key": changedId(key), ...busy },
+                          el("div", {}, `${whose} — Dismiss`, el("small", {}, `Keep the key this device uses for ${key.account} in ${key.app}, and do not show this one again.`)),
+                      ),
+                  ]
+                : [];
+            return [el(
                 "button",
                 { class: "item", type: "button", "data-changed-key": changedId(key), ...(changedBusy === changedId(key) ? { disabled: "" } : {}) },
                 el(
@@ -1283,7 +1300,7 @@ const changedKeysList = (): Node[] => {
                         `${whose} has changed since you last wrote to them. This happens when they start again with another passkey; it also happens when someone else controls their account. Until you choose, nothing is sent to them privately from this device. Before: ${key.was}. Now: ${key.now}. Press only if you are sure it is theirs (ask them, by another way, to read you the second line).`,
                     ),
                 ),
-            );
+            ), ...dismiss];
         }),
         ...(changedMore ? [el("div", { class: "item", id: "me-changed-keys-more", role: "status" }, el("small", {}, MORE_CHANGED))] : []),
         ...said,
@@ -1843,7 +1860,7 @@ document.addEventListener("keydown", (event) => {
 
 document.addEventListener("click", (event) => {
     const target = event.target as Element;
-    const t = target.closest<HTMLElement>("[data-open],[data-do],[data-switch],[data-continue],[data-star],[data-add],[data-cat],[data-remove-key],[data-changed-key]");
+    const t = target.closest<HTMLElement>("[data-open],[data-do],[data-switch],[data-continue],[data-star],[data-add],[data-cat],[data-remove-key],[data-changed-key],[data-dismiss-key]");
     // (A press anywhere else than in what the bar opened closes it.)
     if (!t) return void (panel && !target.closest(".panel") && closePanel());
     // THE ONE PRESS that enters this device's supervisor as the account (the dock's note, `apart`): a round at the
@@ -1895,6 +1912,7 @@ document.addEventListener("click", (event) => {
     if (t.dataset.removeKey !== undefined) return removeKeyRow(t.dataset.removeKey, event.isTrusted === true);
     // THE PERSON'S OWN PRESS on a changed key: the one thing that lets this device use it.
     if (t.dataset.changedKey !== undefined) return adoptChangedKey(t.dataset.changedKey, event.isTrusted === true);
+    if (t.dataset.dismissKey !== undefined) return dismissChangedKey(t.dataset.dismissKey, event.isTrusted === true);
     switch (t.dataset.do) {
         case "publish-keys":
             // THE PERSON'S OWN PRESS, as the browser says it (a click a script made is not one): the one thing that
