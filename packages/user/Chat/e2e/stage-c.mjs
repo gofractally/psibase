@@ -280,14 +280,16 @@ const gateOf = async (d) => (await F(d)?.locator('[data-testid^="gate-"]').first
 const explorer = async (query) => (await (await fetch(`${originOf("explorer")}/graphql`, { method: "POST", headers: { "Content-Type": "application/graphql" }, body: query })).json()).data;
 // (What says a block holds no transaction: Home's peer.mjs measured it on this chain. A block's size less its
 // header's is 105 or 106 bytes with none, and at least 168 with one.)
-const EMPTY_BODY = 106;
+// (On the node of head, measured 2026-12-13 over 700 blocks of the scratch chain: 109 to 112 bytes with no transaction, 128
+// for the newest block while it is the head, at least 323 with one. The node's own periodic block is 174.)
+const EMPTY_BODY = 128;
 const blocks = async (n) => (await explorer(`{ blocks(last: ${n}) { edges { node { size headerSize header { blockNum } } } } }`)).blocks.edges.map((e) => ({ num: e.node.header.blockNum, body: e.node.size - e.node.headerSize }));
 /**
  * THE NODE'S OWN PERIODIC BLOCK is no transaction: every 256th block (the numbers that are 2 above a multiple of 256) has a
  * body of exactly 168 bytes whoever does or does not push anything (seen on this chain from block 1282 on, 33 of them in a
  * row before any of this was installed). A measured window that happens to span one made nothing.
  */
-const NODE_BLOCK_BODY = 168;
+const NODE_BLOCK_BODY = 174;
 const hasTransaction = (x) => x.body > EMPTY_BODY && !(x.num % 256 === 2 && x.body === NODE_BLOCK_BODY);
 const quietChain = () => until("six empty blocks in a row", async () => ((await blocks(6)).every((x) => !hasTransaction(x)) ? true : undefined), 120000, 1000);
 

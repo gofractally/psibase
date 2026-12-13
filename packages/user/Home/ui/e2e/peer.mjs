@@ -45,7 +45,9 @@ const explorer = async (query) => (await (await fetch(`${originOf("explorer")}/g
 // this chain, and at least 168 in every block that holds one (measured over 400 blocks of the scratch chain,
 // 2026-12-12: 378 of 105/106 bytes, the other 22 from 168 to 1.7 MB). So: a block whose body is at most
 // `EMPTY_BODY` bytes holds none. (A packed transaction alone is more than the difference.)
-const EMPTY_BODY = 106;
+// (On the node of head, measured 2026-12-13 over 700 blocks of the scratch chain: 109 to 112 bytes with no transaction, 128
+// for the newest block while it is the head, at least 323 with one. The node's own periodic block is 174.)
+const EMPTY_BODY = 128;
 const blocks = async (n) => (await explorer(`{ blocks(last: ${n}) { edges { node { size headerSize header { blockNum } } } } }`)).blocks.edges.map((e) => ({ num: e.node.header.blockNum, body: e.node.size - e.node.headerSize }));
 const fuel = (device) => device.page.evaluate(() => window.__home.fuelNow());
 const peerOfDock = (device) => device.page.evaluate(() => window.__home.peer);

@@ -41,6 +41,28 @@ const byAddress = async (d) => {
         return f && !f.isDetached() && (await f.evaluate(() => document.readyState).catch(() => "")) ? f : undefined;
     }, 60000, 50);
 };
+/**
+ * AN APP THAT IS NOT IN THE DOCK IS NOT FRAMED AT ALL (since head's rule: only an installed app is framed, and no app
+ * from this device's copy of the list). The dock opened at its address: once the store has answered, no frame of it.
+ * Also whether one was there at any moment on the way (polled).
+ */
+const noFrame = async (d) => {
+    await d.page.goto("about:blank");
+    await d.page.goto(`${originOf("home")}/@${APP}`, { waitUntil: "commit" });
+    let seen = false;
+    const end = Date.now() + 30000;
+    for (;;) {
+        if (appFrame(d, APP)) seen = true;
+        if ((await home(d)).store?.read === true) break;
+        if (Date.now() > end) throw new Error("the store did not answer");
+        await sleep(20);
+    }
+    for (let i = 0; i < 60; i++) {
+        if (appFrame(d, APP)) seen = true;
+        await sleep(20);
+    }
+    return { seen, frames: (await home(d)).frames ?? [] };
+};
 const mic = (frame) => frame.evaluate(() => document.featurePolicy?.allowsFeature("microphone"));
 /** The same, once the store has answered this page (a frame made from the device's old list is made again by then). */
 const settledMic = async (d) => {
@@ -128,17 +150,16 @@ try {
     const written = pushes(a);
     await bar.locator('[data-do="ring-ok"]').click();
     must(!(await bar.isVisible()), "OK: the bar goes");
-    const gone = await settledMic(a);
+    const gone = await noFrame(a);
     const said = await home(a);
     must(!said.store.apps.includes(APP), `${APP} is no longer in ${name}'s dock`, said.store.apps.join(" "));
-    must(gone.mic === false, `TAKEN OUT OF THE DOCK: opened by its address, ${APP}'s frame may NOT ask for the microphone`, `microphone allowed: ${gone.mic}`);
-    must((await gone.frame.evaluate(async () => (await import("/common/common-lib.js")).dock.ring.allowed())) === false, "it may not ring");
+    must(!gone.seen && !gone.frames.includes(APP), `TAKEN OUT OF THE DOCK: opened by its address, ${APP} is not framed at all (so it has no microphone and cannot ring)`, `a frame was seen: ${gone.seen}; frames: ${gone.frames.join(" ")}`);
     must(!(said.reach ?? []).includes(APP), "and is not reached while closed", JSON.stringify(said.reach));
     must(!(APP in (said.settings.values.media ?? {})) && !(APP in (said.settings.values.ring ?? {})) && !(APP in (said.settings.values.reach ?? {})) && said.settings.synced === true, "THE SETTINGS FILE NO LONGER HOLDS ITS ENTRIES: the removal withdrew them, written to her files", JSON.stringify({ media: said.settings.values.media, ring: said.settings.values.ring, reach: said.settings.values.reach, synced: said.settings.synced }));
     must(written - before === 2, "two transactions in all: the App Store's removal, and the settings without the app's entries", `${written - before} pushed`);
-    // (The device that still has the old list on it: its frame is made anew once the store has answered.)
-    const late = await settledMic(stale);
-    must(late.mic === false, "a device that still had the old list: once the store has answered, the frame it has may not ask either", `microphone allowed: ${late.mic}`);
+    // (The device that still has the old list on it: the dock waits for the store's answer before it frames.)
+    const late = await noFrame(stale);
+    must(!late.seen && !late.frames.includes(APP), "a device that still had the old list: no frame of it is made there either, at any moment", `a frame was seen: ${late.seen}; frames: ${late.frames.join(" ")}`);
     if (out) await a.page.screenshot({ path: `${out}/removed-by-address.png` });
 
     // ---- 4. Put back.
