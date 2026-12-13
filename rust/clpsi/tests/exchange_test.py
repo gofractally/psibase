@@ -1075,11 +1075,7 @@ def main():
         check(is_public('exchange') is False, 'at the end of the test http.isPublic(exchange) is false')
         print('\n%d checks passed' % wt.checks)
     finally:
-        for user in wt.USERS:
-            try:
-                user.clpsi('vault', 'stop', ok=False)
-            except Exception:
-                pass
+        wt.stop_vaults()
         if '--keep' not in sys.argv:
             wt.stop()
 
