@@ -10,7 +10,7 @@
 
 use hosts_client_api::Host as Row;
 use ipfs_client_plugin::__dispatcher as plugin;
-use ipfs_client_plugin::api::hosts::{state, FileKey, Hello, Opening, Seen};
+use ipfs_client_plugin::api::hosts::{state, FileKey, Hello, HostFile, Opening, Seen};
 use key_roots_client_api::keys::{self, KIND_ENC, KIND_SIG};
 use key_roots_client_api::{number_of, state as roots_state, Entry};
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
@@ -202,6 +202,8 @@ fn every_call() -> Vec<(&'static str, Vec<u8>)> {
         ("host_seen", psio::to_pssz(&(DOMAIN.to_string(), Vec::<u8>::new(), vec![1u8; 8]))),
         ("seal_keys", psio::to_pssz(&(1u32,))),
         ("open_keys", psio::to_pssz(&(vec![vec![1u8; 80]],))),
+        ("tree_seal", psio::to_pssz(&(Vec::<HostFile>::new(),))),
+        ("tree_open", psio::to_pssz(&(vec![1u8; 80],))),
     ]
 }
 
@@ -380,4 +382,33 @@ fn content_keys_are_fresh_and_only_the_accounts_vault_in_this_app_opens_their_bo
     assert_eq!(opened, vec![made[0].key.clone(), Vec::new(), Vec::new(), made[2].key.clone()]);
     assert_eq!(world.decapped, 3, "what is not a box is not put to the vault");
     assert!(world.view("seal_keys", psio::to_pssz(&(0u32,))).is_err() && world.view("seal_keys", psio::to_pssz(&(257u32,))).is_err());
+}
+
+#[test]
+fn the_tree_is_one_sealed_block_only_the_account_opens() {
+    let mut world = World::start();
+    let file = |path: &str, size: u64| HostFile { path: path.into(), size, cid: "bafkreitest".into(), sealed_key: vec![7; 97], parts: if size == 0 { vec![] } else { vec![wire::cid_bytes(0x55, &[size as u8; 32])] }, time_ms: NOW };
+    let seal = |world: &mut World, files: Vec<HostFile>| world.view("tree_seal", psio::to_pssz(&(files,))).map(|b| psio::from_pssz::<Option<Vec<u8>>>(&b).unwrap());
+    let block = seal(&mut world, vec![file("video/holiday.mov", 9), file("a.txt", 0), file("notes.md", 3)]).unwrap().unwrap();
+    // The host sees a box: none of the names is in it.
+    assert!(!block.windows(7).any(|w| w == b"holiday") && !block.windows(5).any(|w| w == b"a.txt"));
+    let files: Option<Vec<HostFile>> = psio::from_pssz(&world.view("tree_open", psio::to_pssz(&(block.clone(),))).unwrap()).unwrap();
+    assert_eq!(files.unwrap().iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), vec!["a.txt", "notes.md", "video/holiday.mov"], "in the order of their paths");
+    // Changed by one bit on the way: not a tree. Bytes that are no box: not a tree.
+    let mut bent = block.clone();
+    *bent.last_mut().unwrap() ^= 1;
+    for not in [bent, vec![1, 2, 3]] {
+        let files: Option<Vec<HostFile>> = psio::from_pssz(&world.view("tree_open", psio::to_pssz(&(not,))).unwrap()).unwrap();
+        assert_eq!(files, None);
+    }
+    // A box of the account's that is not a tree (a file key's box) does not open as one.
+    let made: Option<Vec<FileKey>> = psio::from_pssz(&world.view("seal_keys", psio::to_pssz(&(1u32,))).unwrap()).unwrap();
+    let files: Option<Vec<HostFile>> = psio::from_pssz(&world.view("tree_open", psio::to_pssz(&(made.unwrap()[0].sealed.clone(),))).unwrap()).unwrap();
+    assert_eq!(files, None);
+    // What is not a tree is not sealed: a path twice, a path that leaves, parts that are no ids.
+    assert!(seal(&mut world, vec![file("a", 1), file("a", 2)]).is_err());
+    for bad in ["", "/a", "a//b", "../a", "a/./b"] {
+        assert!(seal(&mut world, vec![file(bad, 1)]).is_err(), "{bad:?}");
+    }
+    assert!(seal(&mut world, vec![HostFile { parts: vec![vec![1, 2]], ..file("a", 1) }]).is_err());
 }

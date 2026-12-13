@@ -1,6 +1,6 @@
 //! Files at a host: `api::hosts` says what and who may call; this is how.
 
-use crate::api::hosts::{state, ApiHandler, FileKey, Hello, Opening, Seen, MAX_KEYS};
+use crate::api::hosts::{state, ApiHandler, FileKey, Hello, HostFile, Opening, Seen, MAX_KEYS};
 use hosts_client_api as registry;
 use key_roots_client_api::{self as roots, keys, NoKeys};
 use psibase_client_plugin::host::{self, DecapItem, SignItem};
@@ -243,5 +243,38 @@ impl ApiHandler for Hosts {
                 None => Vec::new(),
             })
             .collect())
+    }
+
+    async fn tree_seal(&self, files: Vec<HostFile>) -> Result<Option<Vec<u8>>> {
+        let user = own_page()?;
+        let mut files: Vec<wire::TreeFile> = files.into_iter().map(|f| wire::TreeFile { path: f.path, size: f.size, cid: f.cid, sealed_key: f.sealed_key, parts: f.parts, time_ms: f.time_ms }).collect();
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        let tree = wire::Tree { version: wire::VERSION, files };
+        if let Some(fault) = wire::tree_fault(&tree) {
+            return Err(Error::new(fault));
+        }
+        let mine = match own_keys(&user).await? {
+            Ok(mine) => mine,
+            Err(NoKeys::NoRoots) => return Ok(None),
+            Err(no) => return Err(Error::new(format!("{no}"))),
+        };
+        let sealed = mine.seal(wire::context::TREE, &psio::to_pssz(&tree), &random()?).map_err(|no| Error::new(format!("{no}")))?;
+        if sealed.len() > wire::MAX_BLOCK {
+            return Err(Error::new("too many files for one host in this version: the list of them is over 1 MiB"));
+        }
+        Ok(Some(sealed))
+    }
+
+    async fn tree_open(&self, block: Vec<u8>) -> Result<Option<Vec<HostFile>>> {
+        let user = own_page()?;
+        let Ok((eph, boxed)) = keys::split_sealed(&block) else { return Ok(None) };
+        let mine = own_keys(&user).await?.map_err(|no| Error::new(format!("{no}")))?;
+        let mut secrets = host::app_decap(mine.enc.to_vec(), vec![DecapItem { eph: eph.to_vec(), context: wire::context::TREE.to_vec() }]).await?;
+        let Some(plain) = secrets.pop().and_then(|secret| roots::open_box(&secret, wire::context::TREE, boxed)) else { return Ok(None) };
+        let Ok(tree) = psio::from_pssz::<wire::Tree>(&plain) else { return Ok(None) };
+        if wire::tree_fault(&tree).is_some() {
+            return Ok(None);
+        }
+        Ok(Some(tree.files.into_iter().map(|f| HostFile { path: f.path, size: f.size, cid: f.cid, sealed_key: f.sealed_key, parts: f.parts, time_ms: f.time_ms }).collect()))
     }
 }

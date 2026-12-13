@@ -16,6 +16,9 @@
 //! 3. `seal_keys`: fresh content keys, each with its box sealed to the
 //!    person's own encryption key in this app.
 //! 4. `open_keys`: the content keys of boxes, opened by the person's vault.
+//! 5. `tree_seal` / `tree_open`: the list of the account's files at a host
+//!    (a pssz record), sealed to the account and opened by its vault. The
+//!    host stores it as one block it cannot read.
 //!
 //! WHO MAY CALL: THE FILES APP'S OWN PAGE, AND NOBODY ELSE. Another app's
 //! plugin, another app's page, the host: refused, each method, before
@@ -108,6 +111,22 @@ pub struct FileKey {
     pub sealed: Vec<u8>,
 }
 
+/// A file of the account's tree at a host (`xfiles_wire::TreeFile`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct HostFile {
+    /// `folder/name`.
+    pub path: String,
+    pub size: u64,
+    /// The content id of the file's PLAIN bytes (text): the same wherever
+    /// the file is kept.
+    pub cid: String,
+    /// `FileKey.sealed`; empty: stored unsealed (the host can read it).
+    pub sealed_key: Vec<u8>,
+    /// The content ids (binary) of its blocks at the host, in order.
+    pub parts: Vec<Vec<u8>>,
+    pub time_ms: u64,
+}
+
 /// The most keys one `seal_keys` or `open_keys` handles.
 pub const MAX_KEYS: usize = 256;
 
@@ -139,5 +158,14 @@ interface! {
         /// The content key of each box; empty for one that is not a box
         /// of this account in this app.
         fn open_keys(sealed: Vec<Vec<u8>>) -> Vec<Vec<u8>>;
+        /// THE ACCOUNT'S TREE AT A HOST, as the one block to store there:
+        /// the files (put in the order of their paths; a path twice is an
+        /// error) as a pssz record, sealed to the account's own key in
+        /// this app. At most 1,048,576 bytes sealed (some thousands of
+        /// files): more is an error. None: the account has no key roots.
+        fn tree_seal(files: Vec<HostFile>) -> Option<Vec<u8>>;
+        /// The files of a tree block. None: it is not this account's tree
+        /// (not a box of its key in this app, or not a tree).
+        fn tree_open(block: Vec<u8>) -> Option<Vec<HostFile>>;
     }
 }
