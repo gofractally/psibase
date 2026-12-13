@@ -921,14 +921,6 @@ fn paid_in_advance(chain: psibase::Chain) -> Result<(), psibase::Error> {
     Wrapper::push_from(&chain, ALICE)
         .claim(BOB, app, 202612, 1_000, Checksum256::from([8u8; 32]))
         .get()?;
-    let month = ClaimTable::with_service(HOSTS)
-        .get_index_pk()
-        .get(&(ALICE, BOB, app, 202612))
-        .unwrap();
-    assert_eq!(
-        (month.amount, month.statement),
-        (5_000, Checksum256::from([8u8; 32]))
-    );
     assert_eq!(
         ClaimedTable::with_service(HOSTS)
             .get_index_pk()
@@ -1107,6 +1099,76 @@ fn paid_in_advance(chain: psibase::Chain) -> Result<(), psibase::Error> {
     Wrapper::push_from(&chain, BOB).cancelNotice(ALICE).get()?;
     assert!(error!(Wrapper::push_from(&chain, BOB).takeBack(ALICE)).contains("give notice first"));
     assert_eq!(held(token, &at), 2_000);
+
+    // ---- THE RECORD OF A CLAIM IS ITS EVENT, with the app, the month and the statement's digest, and `drawn`
+    // is read from the events: by app and month, the latest month first, of THIS host on THIS account. (No
+    // row is kept of a claim: S4 of the landing review.) A second host draws from bob, and from a second
+    // account, and alice draws from bob against another month.
+    let chat = account!("chat");
+    for (payer, amount) in [(BOB, 500u64), (ALICE, 100u64)] {
+        Tokens::push_from(&chain, payer)
+            .transfer(
+                token,
+                Address::own(payer),
+                deposits::address(HOSTS, payer, CAROL),
+                amount.into(),
+                "".into(),
+                vec![],
+                0,
+                0,
+            )
+            .get()?;
+        Wrapper::push_from(&chain, payer)
+            .setCap(CAROL, amount)
+            .get()?;
+    }
+    Wrapper::push_from(&chain, CAROL)
+        .claim(BOB, chat, 202611, 300, Checksum256::from([9u8; 32]))
+        .get()?;
+    Wrapper::push_from(&chain, CAROL)
+        .claim(ALICE, app, 202612, 100, Checksum256::from([6u8; 32]))
+        .get()?;
+    Wrapper::push_from(&chain, ALICE)
+        .claim(BOB, app, 202701, 700, Checksum256::from([5u8; 32]))
+        .get()?;
+    chain.start_block();
+    let drawn_of = |asker: AccountNumber, account: &str, host: &str| {
+        ask(
+            &chain,
+            Some(asker),
+            &format!(
+                r#"query {{ drawn(account: "{account}", host: "{host}") {{ host account app period amount statement }} }}"#
+            ),
+        )["drawn"]
+            .clone()
+    };
+    for asker in [BOB, ALICE] {
+        assert_eq!(
+            drawn_of(asker, "bob", "alice"),
+            serde_json::json!([
+                // (Earlier in this test alice drew 9,300 against 2027-02 and 1,000 against 2027-01; the 700 of
+                // just now are added to that month, and the statement named last is the month's.)
+                { "host": "alice", "account": "bob", "app": app.to_string(), "period": 202702, "amount": "9300", "statement": "07".repeat(32) },
+                { "host": "alice", "account": "bob", "app": app.to_string(), "period": 202701, "amount": "1700", "statement": "05".repeat(32) },
+                { "host": "alice", "account": "bob", "app": app.to_string(), "period": 202612, "amount": "5000", "statement": "08".repeat(32) },
+            ]),
+            "alice's claims on bob, and nobody else's"
+        );
+    }
+    assert_eq!(
+        drawn_of(CAROL, "bob", "carol"),
+        serde_json::json!([{ "host": "carol", "account": "bob", "app": "chat", "period": 202611, "amount": "300", "statement": "09".repeat(32) }])
+    );
+    assert_eq!(
+        drawn_of(ALICE, "alice", "carol"),
+        serde_json::json!([{ "host": "carol", "account": "alice", "app": app.to_string(), "period": 202612, "amount": "100", "statement": "06".repeat(32) }])
+    );
+    assert!(refused(
+        &chain,
+        Some(ALICE),
+        r#"query { drawn(account: "bob", host: "carol") { amount } }"#
+    )
+    .contains("told only to the account and to the host"));
     Ok(())
 }
 

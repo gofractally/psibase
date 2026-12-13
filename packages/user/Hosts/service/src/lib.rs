@@ -419,48 +419,13 @@ pub mod tables {
         fn pk(&self) {}
     }
 
-    /// What a host has drawn from one account's deposit against one month
-    /// of one app's use, and the statement it named when it last did.
-    #[table(name = "ClaimTable", index = 9)]
-    #[derive(
-        Default,
-        Debug,
-        Clone,
-        psio::PsszPack,
-        psio::PsszUnpack,
-        psio::PsszView,
-        psio::ToPsszSchema,
-        psio::JsonText,
-        psio::Serde,
-    )]
-    pub struct ClaimRow {
-        pub host: AccountNumber,
-        pub account: AccountNumber,
-        pub app: AccountNumber,
-        /// Year * 100 + month.
-        pub period: u32,
-        /// All it has drawn against this month.
-        pub amount: u64,
-        /// The digest of the host's signed statement of that month (what
-        /// its key signed), as the host gave it with its last claim.
-        pub statement: psibase::Checksum256,
-        pub time: u32,
-    }
-    impl ClaimRow {
-        #[primary_key]
-        pub fn pk(&self) -> (AccountNumber, AccountNumber, AccountNumber, u32) {
-            (self.host, self.account, self.app, self.period)
-        }
-        #[secondary_key(1)]
-        pub fn by_account(&self) -> (AccountNumber, AccountNumber, AccountNumber, u32) {
-            (self.account, self.host, self.app, self.period)
-        }
-    }
+    // (NO ROW IS KEPT OF A CLAIM. A claim cannot be taken back, so from the moment it is made it is a finished
+    // record: the `claimed` event carries all of it.)
 
     /// All a host has ever drawn from one account. A host's node reads
     /// this row by itself: what the account still owes is what it used
     /// less this.
-    #[table(name = "ClaimedTable", index = 10)]
+    #[table(name = "ClaimedTable", index = 9)]
     #[derive(
         Default,
         Debug,
@@ -491,7 +456,7 @@ pub mod tables {
     /// `cap` and `lower`; only a claim writes `period` and `drawn`. NO
     /// ROW, OR A CAP OF NOTHING: THE HOST DRAWS NOTHING, and its node
     /// counts nothing as paid in advance (`deposits::counted`).
-    #[table(name = "CapTable", index = 12)]
+    #[table(name = "CapTable", index = 11)]
     #[derive(
         Default,
         Debug,
@@ -544,7 +509,7 @@ pub mod tables {
     /// SO (`amount`), less what the host draws meanwhile. What it pays in
     /// after the notice is not under the notice: it stays until a notice
     /// given after it has run out (`deposits::freed`).
-    #[table(name = "NoticeTable", index = 11)]
+    #[table(name = "NoticeTable", index = 10)]
     #[derive(
         Default,
         Debug,
@@ -770,17 +735,27 @@ pub mod service {
     pub fn candidacy(host: AccountNumber, state: u8, time: u32) {}
 
     /// `host` drew `amount` from what `account` paid it in advance, for
-    /// `app`'s use in `period`, naming the statement it signed. `month`:
-    /// all it has drawn against that month; `total`: all it ever drew from
-    /// this account. (A DEPOSIT has no event here: it is the account's own
-    /// transfer in the token ledger, to the deposit's address.)
+    /// `app`'s use in `period` (year * 100 + month), naming `statement`:
+    /// the digest of the statement of that month its key signed. `total`:
+    /// all it ever drew from this account. THIS EVENT IS THE WHOLE RECORD
+    /// OF A CLAIM: no row is kept of one (a claim cannot be taken back, so
+    /// it is finished when it is made). What was drawn against one month
+    /// is the sum of its events. PRIVATE, as every event here: the chain's
+    /// event reader answers it to this service and its query service
+    /// only, and the query service tells it to the two of them (`drawn`).
+    /// (A DEPOSIT has no event here: it is the account's own transfer in
+    /// the token ledger, to the deposit's address.)
     #[event(history)]
+    #[allow(clippy::too_many_arguments)]
     pub fn claimed(
         host: AccountNumber,
         account: AccountNumber,
         amount: u64,
         total: u64,
         time: u32,
+        app: AccountNumber,
+        period: u32,
+        statement: psibase::Checksum256,
     ) {
     }
 
@@ -1336,10 +1311,12 @@ pub mod service {
     /// a host take from anywhere else. What a host lets an account use beyond its deposit
     /// (its credit limit) is the host's own risk. NOTHING ON CHAIN CHECKS
     /// THE AMOUNT AGAINST THE STATEMENT: the chain does not see the
-    /// statement. The claim is public, with the month and the digest, so
-    /// the account (which holds the statement) and anyone it shows it to
-    /// can compare; the account's remedy for a claim it disputes is that
-    /// record, its review, and leaving.
+    /// statement. The claim is recorded with the app, the month and the
+    /// digest (the `claimed` event; told to the account and the host, and
+    /// read by whoever runs a node), so the account (which holds the
+    /// statement) and anyone it shows it to can compare; the account's
+    /// remedy for a claim it disputes is that record, its review, and
+    /// leaving.
     #[action]
     fn claim(
         account: AccountNumber,
@@ -1385,24 +1362,6 @@ pub mod service {
             0,
             0,
         );
-        let claims = ClaimTable::new();
-        let mut month = claims
-            .get_index_pk()
-            .get(&(host, account, app, period))
-            .unwrap_or(ClaimRow {
-                host,
-                account,
-                app,
-                period,
-                ..Default::default()
-            });
-        month.amount = month
-            .amount
-            .checked_add(amount)
-            .unwrap_or_else(|| abort_message("too much"));
-        month.statement = statement.clone();
-        month.time = time;
-        claims.put(&month).unwrap();
         let totals = ClaimedTable::new();
         let mut all = totals
             .get_index_pk()
@@ -1417,9 +1376,9 @@ pub mod service {
             .checked_add(amount)
             .unwrap_or_else(|| abort_message("too much"));
         totals.put(&all).unwrap();
-        Wrapper::emit()
-            .history()
-            .claimed(host, account, amount, all.total, time);
+        Wrapper::emit().history().claimed(
+            host, account, amount, all.total, time, app, period, statement,
+        );
     }
 
     /// THE SENDER'S CAP FOR `host`: the most that host may draw from the

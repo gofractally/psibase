@@ -15,6 +15,11 @@ site-store = "files"
 data = [
     { src = "../client-plugin/dist", dst = "/" },
 ]
+postinstall = [
+    # A claim is kept as its `claimed` event and nothing else; `drawn` reads
+    # the claims of one host (column 0) on one account (column 1).
+    { sender = "hosts", service = "events", method = "addCompositeIndex", data = { db = 0, service = "hosts", event = "claimed", column = 0, second = 1 } },
+]
 
 [dependencies]
 psio.workspace = true

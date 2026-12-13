@@ -666,30 +666,68 @@ mod service {
             })
         }
 
-        /// The claims of `host` on `account`'s deposit, the latest month
-        /// first, at most 48. TOLD ONLY TO THE TWO OF THEM: a claim names
+        /// The claims of `host` on `account`'s deposit by app and month,
+        /// the latest month first, at most 48 (from its latest 400 claims,
+        /// read from the `claimed` events: no row is kept of a claim).
+        /// TOLD ONLY TO THE TWO OF THEM: a claim names
         /// the app, the month and the statement, so that the account can
         /// hold it against the statement it has, and show it to whom it
         /// likes.
         fn drawn(&self, account: String, host: String) -> Answer<Vec<ClaimNode>> {
             let (who, at) = (account_of(&account)?, account_of(&host)?);
             self.party(who, at)?;
-            let zero = AccountNumber::new(0);
-            let mut rows: Vec<ClaimNode> = ClaimTable::with_service(HOSTS)
-                .get_index_pk()
-                .range((at, who, zero, 0u32)..)
-                .take_while(|c| c.host == at && c.account == who)
-                .take(MAX_SCAN)
-                .map(|c| ClaimNode {
-                    host: c.host.to_string(),
-                    account: c.account.to_string(),
-                    app: c.app.to_string(),
-                    period: c.period,
-                    amount: c.amount.to_string(),
-                    statement: hex(c.statement.as_ref()),
-                    time: c.time,
-                })
-                .collect();
+            // THE CLAIMS ARE EVENTS (`claimed`), not rows: the latest `MAX_SCAN` of this host on this account,
+            // the newest first, put together by app and month. (Private events: the chain's reader answers
+            // them to this service, and this service to the two of them, above.)
+            let json = psibase::services::r_events::Wrapper::call().sqlQuery(
+                format!(
+                    "SELECT app, period, amount, statement, time FROM \"history.hosts.claimed\" \
+                     WHERE host = ? AND account = ? ORDER BY ROWID DESC LIMIT {MAX_SCAN}"
+                ),
+                vec![at.to_string().into(), who.to_string().into()],
+            );
+            let claims: Vec<serde_json::Value> = serde_json::from_slice(&json).unwrap_or_default();
+            let number = |value: &serde_json::Value| {
+                value
+                    .as_u64()
+                    .or_else(|| value.as_str().and_then(|text| text.parse::<u64>().ok()))
+            };
+            let mut rows: Vec<ClaimNode> = Vec::new();
+            let mut sums: Vec<u64> = Vec::new();
+            for claim in &claims {
+                let (Some(app), Some(period), Some(amount), Some(statement), Some(time)) = (
+                    claim["app"].as_str(),
+                    number(&claim["period"]).and_then(|n| u32::try_from(n).ok()),
+                    number(&claim["amount"]),
+                    claim["statement"].as_str(),
+                    number(&claim["time"]).and_then(|n| u32::try_from(n).ok()),
+                ) else {
+                    return Err("a claim's record cannot be read".to_string());
+                };
+                match rows
+                    .iter()
+                    .position(|row| row.app == app && row.period == period)
+                {
+                    // (An earlier claim against the same month: its amount is added; the statement and
+                    // the time are those of the latest, which came first.)
+                    Some(at) => sums[at] = sums[at].saturating_add(amount),
+                    None => {
+                        sums.push(amount);
+                        rows.push(ClaimNode {
+                            host: host.clone(),
+                            account: account.clone(),
+                            app: app.to_string(),
+                            period,
+                            amount: String::new(),
+                            statement: statement.to_ascii_lowercase(),
+                            time,
+                        });
+                    }
+                }
+            }
+            for (row, sum) in rows.iter_mut().zip(&sums) {
+                row.amount = sum.to_string();
+            }
             rows.sort_by(|a, b| b.period.cmp(&a.period).then(a.app.cmp(&b.app)));
             rows.truncate(MAX_PAGE);
             Ok(rows)

@@ -14,6 +14,9 @@ services = ["hosts"]
 
 [package.metadata.psibase.dependencies]
 Accounts = "0.29.0"
+# (the `claimed` events are read back for the two parties, and found by host and account: the index below)
+Events = "0.29.0"
+EventsService = "0.29.0"
 HttpServer = "0.29.0"
 Ipfs = "0.29.0"
 Producers = "0.29.0"

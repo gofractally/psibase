@@ -451,13 +451,30 @@ The plugin: `hosts_of(account)` for any app's plugin, signed in;
 (`clpsi call` counts as the app's page). The page that edits the list (not
 built here) is to say, where the list is edited: "Signed-in accounts can see this list."
 
-**The events' shape is to be final when this lands.** `claimed` lost
-fields on this branch (app, period, statement, month), and the chain's
+**The events' shape is to be final when this lands.** The chain's
 package service refuses a package whose event has FEWER fields than the
 installed one ("fields were removed"). Nothing of Hosts was ever
-released, so no chain holds the old shape; but once Hosts is on a real
+released, so no chain holds an older shape; but once Hosts is on a real
 chain an event's fields can only be added to. No event field is to be
 changed again on this branch without the coordinator being told.
+
+**A claim is its event, and no row** (the landing review's S4, ordered by
+the coordinator). `claimed(host, account, amount, total, time, app,
+period, statement)` is the whole record of a claim: the app, the month it
+is against and the digest of the statement the host's key signed are in
+it. A claim cannot be taken back, so it is a finished record when it is
+made, and by the owner's rule a finished record is an event and not a
+row: `ClaimTable` (a row for every app and month a host named, never
+deleted) is gone, and the three tables after it moved down one number
+(`Claimed` 9, `Notice` 10, `Cap` 11; a Hosts database of before is not
+carried). `drawn(account, host)` reads the events (the host's latest 400
+claims on that account, found by the index on (host, account) the
+package asks the event reader for when it is installed), adds up each
+(app, month) and gives the statement named last. The events are PRIVATE
+(`#[event(history)]` with no `public`): the chain's event reader answers
+them to `hosts` and `r-hosts` only, its `/sql` door to a node's
+administrator only, and `r-hosts` tells them to the account and the host
+(`party`). Nothing pushes them to anybody.
 
 **What this means for the apps.** Whatever finds a person through their
 host (Profiles' "Hosts" on a profile, Chat's introductions, the inbox)
@@ -466,7 +483,7 @@ signed in to gets nothing.
 
 **The honest limit.** This hides an account's deposits and what was drawn
 from apps and from other accounts. IT DOES NOT HIDE THEM FROM WHOEVER RUNS A NODE: the rows
-(`MyHosts`, `Claim`, `Claimed`, `Notice`) are chain state, read by any node
+(`MyHosts`, `Claimed`, `Notice`, `Cap`) are chain state, read by any node
 whatever this service answers, and the events (`claimed`, `notice`,
 `tookBack`) still say which account paid which host how much in all.
 Hiding that needs the amounts off chain or blinded, which is another
