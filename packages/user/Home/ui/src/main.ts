@@ -63,6 +63,7 @@ import { HOST_WAIT_MS, MAX_HOST_ANSWER, devPorts, hostFetchInit, hostRequest, ho
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
 import { brand } from "./brand";
 import { pwa } from "./pwa";
+import { settingsUi } from "./settings/mount";
 // (The app store: what the dock makes of its answers. Who asks is below, "the store".)
 import { type DockApp, type StoreCard, DOCK_KEY, STORE_APP, cardOf, cardsOf, categoriesOf, categoryLabel, dockOf, keepDock, keptDock, namedOf, pageOf, searchOf, storePage } from "./store";
 
@@ -1319,6 +1320,7 @@ const appearanceRow = () => {
 
 const mePanel = (): (Node | string)[] => {
     if (!who) return [];
+    // (NOT REACHED since Settings is a full frame, src/settings: left as it was so that claude/chat and claude/hosts merge cleanly. Delete this view, with reachRows, mediaRows and hostRows, once they have.)
     if (view === "settings")
         return [
             el("div", { class: "head" }, el("span", {}, "Settings"), el("button", { class: "link", type: "button", "data-do": "me-main" }, "Back")),
@@ -1356,6 +1358,7 @@ const mePanel = (): (Node | string)[] => {
         // A NEW ACCOUNT is made by an invite, and the Invite app makes one: its first page. (A network without it: no row.)
         ...(isListed(INVITE_APP) ? [el("button", { class: "item dim", type: "button", id: "me-new-account", "data-open": INVITE_APP, "data-path": "/" }, "＋ Create a new account")] : []),
         el("div", { class: "rule" }),
+        el("button", { class: "item", type: "button", "data-do": "me-activity" }, "Activity"),
         ...(isListed(PROFILE_APP) ? [el("button", { class: "item", type: "button", "data-open": PROFILE_APP }, "Profile")] : []),
         el("button", { class: "item", type: "button", "data-do": "manage" }, "Account & keys"),
         el("button", { class: "item", type: "button", "data-do": "me-settings" }, "Settings"),
@@ -1440,10 +1443,33 @@ const drawPanels = () => {
         section.replaceChildren(...holder.childNodes);
         if (key) [...section.querySelectorAll<HTMLElement>("button, a")].find((b) => ["data-open", "data-do", "data-star", "data-switch"].map((name) => `${name}=${b.getAttribute(name) ?? ""}`).join("|") === key)?.focus({ preventScroll: true });
     }
+    settingsUi.draw();
 };
 
 // (A row of pwa.ts would now read differently: an install became possible, a new build is ready.)
 pwa.onChange(() => drawPanels());
+
+// SETTINGS AND ACTIVITY, Home's own frame on the stage (src/settings/mount.ts): what it asks of the dock.
+settingsUi.bind({
+    who: () => who ?? undefined,
+    network: () => networkLabel(),
+    settings: () => settings,
+    synced: () => synced,
+    choose: (appearance) => choose(appearance),
+    apps: () => apps,
+    iconOf: (app) => (appOf(app) as App | undefined)?.icon ?? icons[app],
+    seen: () => peer.seen(),
+    granted: () => peer.sync(),
+    forgetPlaces: () => {
+        for (const app of Object.keys(desk.routes)) if (app !== active) delete desk.routes[app];
+        save();
+    },
+    active: () => active,
+    usable: () => apart === undefined,
+    showDesktop: () => showDesktop(true),
+    installRows: () => pwa.rows("settings"),
+    favourites: () => openPanel("net", "all"),
+});
 
 document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && panel) closePanel();
@@ -1549,7 +1575,9 @@ document.addEventListener("click", (event) => {
         case "net-main":
             return openPanel("net");
         case "me-settings":
-            return openPanel("me", "settings");
+        case "me-activity":
+            closePanel();
+            return settingsUi.open(t.dataset.do === "me-settings" ? "settings" : "activity");
         case "me-main":
             return openPanel("me");
         case "look-dark":

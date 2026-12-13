@@ -4,7 +4,7 @@
 // the system colours from lighter at the top to the colour itself (src/settings/settings.css).
 import { data } from "@/data";
 
-import { h } from "./dom";
+import { h, hueOf } from "./dom";
 import { LUCIDE } from "./lucide";
 
 const NAMES = {
@@ -64,7 +64,6 @@ export const tile = (name: IconName, colour: Colour, size = ""): HTMLElement => 
     return box;
 };
 
-const HUES: Record<string, number> = { psitube: 4, chat: 152, forum: 262, mail: 40, appstore: 210, home: 232, ipfs: 205 };
 const listed = new Map<string, Promise<string | null>>();
 
 /**
@@ -75,7 +74,7 @@ export const appTile = (app: string, label: string, size = ""): HTMLElement => {
     const box = document.createElement("span");
     box.className = `tile app${size ? ` ${size}` : ""}`;
     box.setAttribute("aria-hidden", "true");
-    box.style.setProperty("--h", String(HUES[app] ?? 210));
+    box.style.setProperty("--h", String(hueOf(app)));
     box.textContent = (label[0] ?? "?").toUpperCase();
     if (!listed.has(app))
         listed.set(

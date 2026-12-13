@@ -1,0 +1,5 @@
+/* HOME'S OWN FRAME ON THE STAGE (mount.ts): Settings and Activity, where an app's page would be. While it is open the
+   dock's own page under it is not drawn. */
+#own-stage[hidden] { display: none; }
+#own-stage:focus { outline: none; }
+body[data-own] #desktop, body[data-own] #welcome { display: none; }

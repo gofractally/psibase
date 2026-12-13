@@ -1,8 +1,10 @@
-// THE LIVE DATA LAYER of the screens under review: not wired yet. Each method of `Data` (api.ts) is to be answered
-// here (the session and the store: what src/main.ts and src/store.ts already do; connections: the host's /v1/ice
-// and the account's settings file); until one is, calling it says so. The screens are reviewed with `dummy.ts`.
+// THE LIVE DATA LAYER: what the dock's own Settings frame (src/settings/mount.ts) reads and writes. Each hook of
+// `Data` (api.ts) is answered by exactly one of two files: src/settings/real.ts, from what the dock holds today (the
+// account's settings in its sealed file, the dock's list of apps), or src/settings/stubs.ts, which answers nothing
+// and says who is to build it. The screens are reviewed with `dummy.ts`.
+import { settingsHost } from "../settings/host";
+import { realHooks } from "../settings/real";
+import { stubs } from "../settings/stubs";
 import type { Data } from "./api";
 
-export const data = new Proxy({} as Data, {
-    get: (_, method) => () => Promise.reject(new Error(`Home cannot do this yet (${String(method)} is not wired to the network).`)),
-});
+export const data: Data = { ...stubs, ...realHooks(settingsHost) };

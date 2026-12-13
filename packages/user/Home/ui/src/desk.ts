@@ -12,6 +12,7 @@
 
 /** An account's name, and so a label of a host name: nothing else is made into an address. */
 import { type Approved, cleanApproved } from "./hosts-core";
+import { type ActivityKeep, type SpendSetting, cleanKeep, cleanSpend } from "./settings/spend-core";
 
 const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
 export const isApp = (name: unknown): name is string => typeof name === "string" && ACCOUNT.test(name) && !name.endsWith("-");
@@ -340,6 +341,10 @@ export interface HomeSettings {
      * here. An app that is not named has none.
      */
     hosts?: Approved;
+    /** FUEL LIMITS, "SHOW APPS' DESCRIPTIONS BEFORE I APPROVE", AND HOW LONG ACTIVITY IS KEPT (src/settings/spend-core.ts; Settings, src/settings). */
+    spend?: SpendSetting;
+    describe_first?: boolean;
+    activity?: ActivityKeep;
 }
 /** The apps whose frame may ask for the camera and microphone until the account says otherwise: `chat` (calls), and no other. */
 export const MEDIA_DEFAULT: readonly string[] = ["chat"];
@@ -372,6 +377,9 @@ export const cleanSettings = (values: Record<string, unknown>): Partial<HomeSett
     ...(cleanReach(values.reach) ? { reach: cleanReach(values.reach) } : {}),
     ...(cleanReach(values.media) ? { media: cleanReach(values.media) } : {}),
     ...(cleanApproved(values.hosts, isApp) ? { hosts: cleanApproved(values.hosts, isApp) } : {}),
+    ...(cleanSpend(values.spend, isApp) ? { spend: cleanSpend(values.spend, isApp) } : {}),
+    ...(typeof values.describe_first === "boolean" ? { describe_first: values.describe_first } : {}),
+    ...(cleanKeep(values.activity) ? { activity: cleanKeep(values.activity) } : {}),
 });
 
 /**
