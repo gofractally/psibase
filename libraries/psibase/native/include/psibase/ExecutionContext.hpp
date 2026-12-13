@@ -44,6 +44,12 @@ namespace psibase
       /// code they needed had just been abandoned at the bound
       /// (WasmCache::speculativeCompileRetry).
       std::uint64_t compilesNotRetried = 0;
+      /// Compiles that were still queued when something came to wait for
+      /// them without limit, and were put before the queued compiles that
+      /// nothing waits for (WasmCache::awaitCompile). Counted where the
+      /// queue is the node's own; 0 over an engine with compile threads of
+      /// its own.
+      std::uint64_t compilesBroughtForward = 0;
    };
 
    class NativeAotCache;
@@ -214,6 +220,18 @@ namespace psibase
       /// Returns true once no compile of this code is in flight; false if
       /// one still is after `limit`. Without a limit, waits, and the compile
       /// waited for is one that runs to completion.
+      ///
+      /// What waits without a limit is a block being applied, or the history
+      /// index of one, at the first execution of the code: the node stands
+      /// still until the module is there. So a compile that is waited for
+      /// this way and has not begun is put before the queued compiles that
+      /// nothing waits for (behind those that were waited for earlier), and
+      /// begins when the next compile thread is free. The compiles it passes
+      /// are of code nothing has executed yet. This orders the node's work
+      /// and nothing else: every module is compiled, and no result depends
+      /// on the order. A wait with a limit (a speculative run's) moves
+      /// nothing. Where the engine has compile threads of its own (LLVM
+      /// AOT) the queue is the engine's and is not reordered.
       bool awaitCompile(const Checksum256&                      hash,
                         const VMOptions&                        options,
                         std::uint8_t                            vmVersion,

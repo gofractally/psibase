@@ -206,6 +206,9 @@ namespace psibase
          // The compile thread is out of the compiler and the job is no
          // longer in flight.
          bool done = false;
+         // Something waits for the module without limit (await). While the
+         // job is queued it stands before the jobs nothing waits for.
+         bool awaited = false;
       };
       // As the LLVM AOT adapter's own queue: beyond this, code waits for
       // its first execution.
@@ -271,6 +274,8 @@ namespace psibase
       std::list<std::pair<Key, GivenUp>>                            givenUp;
       std::map<Key, std::list<std::pair<Key, GivenUp>>::iterator> givenUpIndex;
       std::atomic<std::uint64_t>                                    notRetried{0};
+      // WasmCacheStats::compilesBroughtForward.
+      std::atomic<std::uint64_t> broughtForward{0};
 
       WasmCacheImpl(const vm::Engine* engine, std::shared_ptr<vm::Cache> cache)
           : engine(engine), cache(std::move(cache))
@@ -321,6 +326,22 @@ namespace psibase
       {
          job.wanted = true;
          job.deadline.reset();
+      }
+
+      // With `mutex` held. Something has come to wait without limit for this
+      // compile. If it has not begun it goes before the queued compiles
+      // that nothing waits for, and behind those waited for earlier, which
+      // are always the first of the queue (WasmCache::awaitCompile says
+      // why). One that has begun is where it is.
+      void bringForward(const std::shared_ptr<Job>& job)
+      {
+         if (job->awaited)
+            return;
+         auto at = std::find(jobs.begin(), jobs.end(), job);
+         if (at == jobs.end())
+            return;
+         job->awaited = true;
+         ++broughtForward;
       }
 
       // With `mutex` held: the compile's bound has passed.
@@ -629,7 +650,10 @@ namespace psibase
             // The caller is going to have the module however long it takes.
             forget(key);
             if (auto it = inFlight.find(key); it != inFlight.end())
+            {
                want(*it->second);
+               bringForward(it->second);
+            }
             compileDone.wait(lock, done);
             return true;
          }
@@ -712,7 +736,8 @@ namespace psibase
    WasmCacheStats WasmCache::stats() const
    {
       auto result               = impl->cache->stats();
-      result.compilesNotRetried = impl->notRetried.load();
+      result.compilesNotRetried     = impl->notRetried.load();
+      result.compilesBroughtForward = impl->broughtForward.load();
       return result;
    }
 

@@ -34,6 +34,7 @@
 #include <psibase/NativeVM.hpp>
 #include <psizam/debug/debug.hpp>
 #include <rapidjson/document.h>
+#include <set>
 #include <thread>
 #include "HostOfATest.hpp"
 #include "TempDirectory.hpp"
@@ -3579,6 +3580,124 @@ TEST_CASE("An engine whose compiler cannot be stopped compiles on after the boun
    third = over.compileForSpeculativeRun(hash, wasm, {}, 0);
    CHECK(third.start == Start::ready);
    CHECK(third.wait == Wait::finished);
+}
+
+TEST_CASE("A queued compile that a block comes to wait for goes before those nothing waits for")
+{
+   // The node's own compile queue (WasmCache over an engine whose
+   // compileAhead compiles before it returns), with a compiler that records
+   // the order in which compiles begin and ends one whenever the test says.
+   // Any engine: nothing is compiled.
+   struct Ordered : psibase::vm::Cache
+   {
+      std::mutex                mutex;
+      std::condition_variable   changed;
+      std::size_t               permits = 0;  // compiles that may end
+      std::vector<std::uint8_t> begun;        // hash[0] of each compile, in the order they began
+      std::set<std::uint8_t>    modules;
+
+      std::vector<std::span<const char>> span() const override { return {}; }
+      void compileAhead(const psibase::Checksum256& hash,
+                        std::span<const char>,
+                        const psibase::VMOptions&,
+                        std::uint8_t) override
+      {
+         std::unique_lock lock{mutex};
+         begun.push_back(hash[0]);
+         changed.notify_all();
+         changed.wait(lock, [&] { return permits != 0; });
+         --permits;
+         modules.insert(hash[0]);
+      }
+      bool contains(const psibase::Checksum256& hash,
+                    const psibase::VMOptions&,
+                    std::uint8_t) const override
+      {
+         std::lock_guard lock{const_cast<std::mutex&>(mutex)};
+         return modules.count(hash[0]) != 0;
+      }
+      // Lets one compile end: the thread it frees takes what stands first.
+      void endOne()
+      {
+         {
+            std::lock_guard lock{mutex};
+            ++permits;
+         }
+         changed.notify_all();
+      }
+      // What had begun once `count` compiles had.
+      std::vector<std::uint8_t> begunWhen(std::size_t count)
+      {
+         std::unique_lock lock{mutex};
+         REQUIRE(changed.wait_for(lock, std::chrono::seconds(60),
+                                  [&] { return begun.size() >= count; }));
+         return begun;
+      }
+   };
+   using Start = psibase::WasmCache::CompileStart;
+   auto                    engine = std::make_shared<Ordered>();
+   psibase::WasmCache      cache{psibase::vm::selected(), engine};
+   const std::vector<char> wasm{0, 'a', 's', 'm'};
+   auto                    hash = [](std::uint8_t number)
+   {
+      psibase::Checksum256 result{};
+      result[0] = number;
+      return result;
+   };
+   // Until the cache reports that many compiles brought forward: the only
+   // sign there is that a thread has reached its wait.
+   auto broughtForward = [&](std::uint64_t count)
+   {
+      for (int i = 0; i < 60000 && cache.stats().compilesBroughtForward < count; ++i)
+         std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      return cache.stats().compilesBroughtForward;
+   };
+
+   // A block that is applied stores code: as many compiles as the queue has
+   // threads begin and are held, and six more are queued behind them.
+   const auto threads = psibase::WasmCache::maxSpeculativeCompiles;
+   for (std::uint8_t i = 0; i < threads; ++i)
+      CHECK(cache.compileInBackground(hash(1 + i), wasm, {}, 0) == Start::started);
+   CHECK(engine->begunWhen(threads).size() == threads);
+   for (std::uint8_t number = 10; number <= 15; ++number)
+      CHECK(cache.compileInBackground(hash(number), wasm, {}, 0) == Start::started);
+
+   // The first execution of the last of them, then of one from the middle:
+   // each waits, without limit, for a compile that has not begun.
+   std::atomic<int> returned{0};
+   std::thread      last{[&] { returned += cache.awaitCompile(hash(15), {}, 0) ? 1 : 0; }};
+   REQUIRE(broughtForward(1) == 1);
+   std::thread middle{[&] { returned += cache.awaitCompile(hash(13), {}, 0) ? 1 : 0; }};
+   REQUIRE(broughtForward(2) == 2);
+   // A wait with a limit moves nothing, whether its compile is queued or
+   // has begun.
+   CHECK_FALSE(cache.awaitCompile(hash(11), {}, 0, std::chrono::nanoseconds(0)));
+   CHECK_FALSE(cache.awaitCompile(hash(1), {}, 0, std::chrono::nanoseconds(0)));
+   CHECK(cache.stats().compilesBroughtForward == 2);
+   CHECK(engine->begunWhen(threads).size() == threads);
+
+   // One compile ends at a time, and the thread it frees takes the next:
+   // first what is waited for, in the order the waits came, then the rest
+   // in the order they were queued.
+   std::size_t count = threads;
+   for (std::uint8_t expected : {15, 13, 10, 11, 12, 14})
+   {
+      engine->endOne();
+      const auto begun = engine->begunWhen(++count);
+      REQUIRE(begun.size() == count);
+      CHECK(unsigned(begun.back()) == unsigned(expected));
+   }
+   for (std::size_t i = 0; i < threads; ++i)
+      engine->endOne();
+   last.join();
+   middle.join();
+   CHECK(returned == 2);
+   cache.finishCompiles();
+   for (std::uint8_t number : {1, 2, 3, 4, 10, 11, 12, 13, 14, 15})
+      CHECK(cache.contains(hash(number), {}, 0));
+   // Every compile ran once, and nothing was moved but what was waited for.
+   CHECK(engine->begunWhen(0).size() == threads + 6);
+   CHECK(cache.stats().compilesBroughtForward == 2);
 }
 
 TEST_CASE("A speculative run's limit measures its execution, not the compiles it waits for")
