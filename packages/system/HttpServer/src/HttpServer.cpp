@@ -134,10 +134,32 @@ namespace SystemService
       // on that app's origin. The service that answers is not that app, so
       // it may not set a cookie there, and it may not send the browser
       // somewhere else in the app's name.
-      void filterProxiedReply(HttpReply& result)
+      //
+      // And it is data for that app's page, never a document or code on
+      // that app's origin (http_detail::proxiedDataTypes, where the reason
+      // is): an answer of another kind is not delivered, and every answer
+      // carries the node's own marks (http_detail::proxiedReplyHeaders),
+      // which are put in `own`.
+      void filterProxiedReply(HttpReply& result, std::vector<HttpHeader>& own)
       {
-         std::erase_if(result.headers, [](const auto& h) { return h.matches("Set-Cookie"); });
+         std::erase_if(result.headers,
+                       [](const auto& h)
+                       {
+                          return h.matches("Set-Cookie") || h.matches("Content-Security-Policy") ||
+                                 h.matches("X-Content-Type-Options");
+                       });
          auto status = static_cast<std::uint16_t>(result.status);
+         auto refuse = [&](HttpStatus with, std::string_view msg)
+         {
+            auto hdrs = allowCors();
+            hdrs.push_back({"Cache-Control", "no-store"});
+            result = HttpReply{.status      = with,
+                               .contentType = "application/json",
+                               .body        = std::vector(msg.begin(), msg.end()),
+                               .headers     = std::move(hdrs)};
+         };
+         // A reply whose body is a record of rows has one, wherever it is
+         bool hasBody = !result.body.empty() || HttpHeader::get(result.headers, psibase::sendRowsHeader).has_value();
          // (304 Not Modified is not a redirect: it answers a conditional
          // request, names no other address, and the browser then uses the
          // copy it has. Turned into 502, every picture a page loads through
@@ -145,14 +167,22 @@ namespace SystemService
          // second time the browser asked for it. Seen 2026-12-10.)
          if (status >= 300 && status < 400 && status != 304)
          {
-            std::string_view msg = R"({"error":"the service answered with a redirect, which a proxied request does not follow"})";
-            auto             hdrs = allowCors();
-            hdrs.push_back({"Cache-Control", "no-store"});
-            result = HttpReply{.status      = HttpStatus::badGateway,
-                               .contentType = "application/json",
-                               .body        = std::vector(msg.begin(), msg.end()),
-                               .headers     = std::move(hdrs)};
+            refuse(HttpStatus::badGateway,
+                   R"({"error":"the service answered with a redirect, which a proxied request does not follow"})");
          }
+         else if (hasBody && !http_detail::isProxiedDataType(result.contentType))
+         {
+            // An error's words are kept, as words: most services say why
+            // they refuse in a few words sent as text/html. Anything else
+            // of a kind that is not data is not delivered.
+            if (status >= 400)
+               result.contentType = "text/plain";
+            else
+               refuse(HttpStatus::forbidden,
+                      R"({"error":"a reply through /proxy/ is data for the page that asks: the service answered with a document, a script or a type that is not known, which is not delivered on another host"})");
+         }
+         for (auto& header : http_detail::proxiedReplyHeaders(result.contentType))
+            own.push_back(std::move(header));
       }
 
       // `own`: headers of the node's own that no service may set, added
@@ -164,7 +194,7 @@ namespace SystemService
                          std::vector<HttpHeader> own     = {})
       {
          if (proxied)
-            filterProxiedReply(result);
+            filterProxiedReply(result, own);
          for (const auto& header : result.headers)
          {
             if (!std::ranges::binary_search(allowedHeaders, header.name))
@@ -330,6 +360,11 @@ namespace SystemService
    namespace
    {
       constexpr auto supervisorService = AccountNumber{"supervisor"};
+      // Hosts whose own pages ask nothing through `/proxy/`, and that hold
+      // what is every app's rather than one app's: nothing is answered
+      // there under that prefix. (The node's own `x-` hosts are not served
+      // by this service at all.)
+      constexpr AccountNumber hostsWithoutProxy[] = {supervisorService};
       constexpr auto transactService   = AccountNumber{"transact"};
       constexpr auto signInPath        = "/sign-in.html";
 
@@ -1024,6 +1059,40 @@ namespace SystemService
           (req.target.starts_with(HttpServer::commonApiPrefix) ? HttpServer::commonApiService
                                                                : service_opt.value());
 
+      // What is not asked through `/proxy/` at all (the route is below,
+      // where the request is handed on; this is first so that nothing
+      // else answers such a request, a redirect to the sign-in page
+      // included). A reply there is data for a page's script or a
+      // picture: a browser that is loading anything else is refused
+      // before any service is asked. And the hosts that hold what is
+      // every app's (hostsWithoutProxy) answer nothing there.
+      if (std::string_view{req.target}.starts_with("/proxy/"))
+      {
+         auto refuse = [&](HttpStatus status, std::string_view msg)
+         {
+            auto hdrs = allowCors();
+            hdrs.push_back({"Cache-Control", "no-store"});
+            sendReplyImpl(HttpServer::service, sock,
+                          {.status      = status,
+                           .contentType = "application/json",
+                           .body        = std::vector(msg.begin(), msg.end()),
+                           .headers     = std::move(hdrs)},
+                          true);
+         };
+         if (std::ranges::contains(hostsWithoutProxy, *service_opt))
+         {
+            refuse(HttpStatus::notFound,
+                   R"({"error":"this host answers nothing through /proxy/"})");
+            return;
+         }
+         if (!http_detail::proxiedDestinationAllowed(req))
+         {
+            refuse(HttpStatus::forbidden,
+                   R"({"error":"/proxy/ answers data to a page's script, and pictures: not a page, a frame, a script, a style or a worker"})");
+            return;
+         }
+      }
+
       // No app code runs for a request that nobody can be billed for. And an
       // app's page is for an account: someone who has only a passkey (a
       // guest) or only a visitor identity is sent to the sign-in page, where
@@ -1193,7 +1262,8 @@ namespace SystemService
                           {.status      = HttpStatus::notFound,
                            .contentType = "application/json",
                            .body        = std::vector(msg.begin(), msg.end()),
-                           .headers     = allowCors()});
+                           .headers     = allowCors()},
+                          true);
          };
          std::string_view rest = std::string_view{req.target}.substr(proxyPrefix.size());
          std::string_view name = rest.substr(0, rest.find_first_of("/?"));
@@ -1324,7 +1394,8 @@ namespace SystemService
          {
             sendReplyImpl(server, sock,
                           {.status = HttpStatus::ok,
-                           .headers = http_detail::defaultPreflightHeaders()});
+                           .headers = http_detail::defaultPreflightHeaders()},
+                          proxied);
          }
          else
          {
@@ -1333,7 +1404,8 @@ namespace SystemService
                           {.status      = HttpStatus::notFound,
                            .contentType = "text/html",
                            .body        = std::vector(msg.begin(), msg.end()),
-                           .headers     = allowCors()});
+                           .headers     = allowCors()},
+                          proxied);
          }
       }
    }  // serve()
