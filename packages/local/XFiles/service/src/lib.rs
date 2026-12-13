@@ -842,6 +842,10 @@ pub mod service {
         wire::state::NOT_SET_UP,
         "this node's owner has not said which host it is",
     );
+    const NO_RELAY_SECRET: (&str, &str) = (
+        wire::state::NO_RELAY_SECRET,
+        "this host has no relay set up: no administrator has typed the relay's secret into the node's vault",
+    );
     const LOCKED: (&str, &str) = (wire::state::LOCKED, "this host cannot sign now: its node's vault is locked, or the node has none yet (an administrator signs in at the node's admin page; after every start of the node)");
 
     fn text(status: u16, message: &str) -> Option<HttpReply> {
@@ -1086,10 +1090,11 @@ pub mod service {
         }
 
         /// HMAC-SHA1 of `bytes` under the secret an admin typed in at a label (the relay's scheme, which
-        /// the vault does not compute: the relay holds the same secret). None also where there is no secret.
-        pub fn mac_sha1(label: &str, bytes: &[u8]) -> Option<[u8; 20]> {
-            let secret = wire::vault::secret(&mut Node, label).ok()??;
-            Some(wire::hmac_sha1(&secret, bytes))
+        /// the vault does not compute: the relay holds the same secret). `Err`: the vault is locked or not
+        /// there. `Ok(None)`: it is open and holds no secret at the label. The two are different answers.
+        pub fn mac_sha1(label: &str, bytes: &[u8]) -> Result<Option<[u8; 20]>, String> {
+            let secret = wire::vault::secret(&mut Node, label)?;
+            Ok(secret.map(|secret| wire::hmac_sha1(&secret, bytes)))
         }
     }
 
@@ -2145,9 +2150,12 @@ pub mod service {
         if urls.is_empty() {
             return refused(404, wire::state::NO_RELAY, "this host runs no relay");
         }
-        // (Locked, or its operator gave the vault no secret for the relay: no credential is made.)
-        if vault::mac_sha1(vault::RELAY, b"").is_none() {
-            return unready(LOCKED);
+        // (The vault locked, or open with no secret for the relay: no credential is made, and which of the two
+        // is said.)
+        match vault::mac_sha1(vault::RELAY, b"") {
+            Err(_) => return unready(LOCKED),
+            Ok(None) => return unready(NO_RELAY_SECRET),
+            Ok(Some(_)) => {}
         }
         let owes = owed(&usage(who, now));
         if owes.over() {
@@ -2179,10 +2187,10 @@ pub mod service {
         let expires_ms = now + wire::ICE_MS;
         let username =
             wire::ice_username(expires_ms, &who.account.to_string(), &who.app.to_string());
-        let Some(credential) = vault::mac_sha1(vault::RELAY, username.as_bytes())
-            .map(|mac| wire::ice_credential_of(&mac))
-        else {
-            return unready(LOCKED);
+        let credential = match vault::mac_sha1(vault::RELAY, username.as_bytes()) {
+            Ok(Some(mac)) => wire::ice_credential_of(&mac),
+            Ok(None) => return unready(NO_RELAY_SECRET),
+            Err(_) => return unready(LOCKED),
         };
         packed(&wire::Ice {
             urls,

@@ -156,6 +156,7 @@ sessions open in one app; one more ends the oldest.
 | `unknown-feature` (400) | the request uses something of a later version (`?t=` at the read door) | (a client that sent it falls back) |
 | `too-often` (429) | relay credentials asked for more than 30 times in an hour | (nothing: the last ones are still good) |
 | `no-relay` (404) | `GET /ice` at a host that runs no relay | (nothing: a host without a relay is a host) |
+| `no-relay-secret` (503) | `GET /ice` at a host that names a relay, whose node's vault is open and holds no secret for it (`x-files.relay`, typed in by an administrator). Not `locked`: unlocking changes nothing | "This host has no relay set up." |
 
 `/challenge`, `/session` and `POST /root` answer so. `/ping` always answers;
 `/whoami` then names its account with no domains and `block` 0 (it proves nothing by itself: the challenge does); the doors
@@ -560,6 +561,10 @@ stand-in, its row and both doors are deleted. Nothing takes their place:
 a host is unlocked by unlocking its node, and its key is the one the
 node's vault made. A host registered before that publishes its new key
 (`hosts.setKey`); the old one verifies nothing.
+**An x-files database of before that is not carried over**: the row went,
+two tables took other numbers and the configuration row lost its key
+field. A host of before installs anew (its accounts' blocks are stored
+again by their clients; nothing but scratch hosts existed).
 
 **A rotation is the vault's, in two steps of an administrator** (`prepare`,
 `activate`), and the host follows it without being told:
@@ -591,7 +596,7 @@ its own caller in words.
 | `POST /challenge`, `POST /session` | 503, `X-Files-State: locked`, `Retry-After`: no new session opens |
 | `POST /root` | 503 `locked`: no root moves (the counter-signature is the host's) |
 | `GET /statement` | 503 `locked` |
-| `GET /ice` | 503 `locked`; the same while the vault is open and holds no `x-files.relay` |
+| `GET /ice` | 503 `locked`. (With the vault OPEN and no `x-files.relay` in it: 503 `no-relay-secret`, a word of its own) |
 | blocks, reads, `/stats`, `/account`, permissions, for a session already open | answered: they need no key |
 | `GET /config`, the operator's | answered: `locked: true`, `vault` the vault's own words, `key` empty, `published: false` |
 
@@ -625,7 +630,8 @@ its own caller in words.
   unlocked, locked, unlocked again with the same key; a key on chain that
   is not the vault's is not "published"), one the relay credential (no
   secret in the vault, a secret under another label, the secret set, the
-  vault locked, the secret changed, the secret removed), and every other
+  vault locked, the secret changed, the secret removed; no secret answers
+  `no-relay-secret` and a locked vault `locked`, never the same), and every other
   chain test opens its sessions with the key of the test vault, read from
   `GET /config`. The key is new with every chain: no test expects a fixed
   one. Each of the two shown failing against: "locked" always answered

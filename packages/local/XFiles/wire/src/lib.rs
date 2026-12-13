@@ -126,9 +126,14 @@ pub mod state {
     /// Its owner has not said which host account it is.
     pub const NOT_SET_UP: &str = "not-set-up";
     pub const NO_CHAIN: &str = "no-chain";
-    /// Its signing key is not in the node's memory (the key is never on
-    /// its disk): its operator has not given it since the node started.
+    /// It cannot sign now: its node's vault is locked (as after every
+    /// start, until an administrator signs in), or the node has none yet.
     pub const LOCKED: &str = "locked";
+    /// 503 at `/v1/ice`: the host names a relay and its node's vault is
+    /// open, but no administrator has typed the relay's secret into it,
+    /// so no credential can be made. NOT `locked`: unlocking changes
+    /// nothing here.
+    pub const NO_RELAY_SECRET: &str = "no-relay-secret";
     /// 429: what the account has used and the host has not drawn for is
     /// more than it has paid in advance plus what this host lets an account
     /// run up

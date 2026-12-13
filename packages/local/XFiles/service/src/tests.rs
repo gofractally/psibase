@@ -4092,7 +4092,7 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
     let none = ask(&chain, AT, "GET", "/ice", vec![], &alice);
     assert_eq!(
         (none.status, header(&none, "X-Files-State").as_deref()),
-        (503, Some(wire::state::LOCKED))
+        (503, Some(wire::state::NO_RELAY_SECRET))
     );
     // (THE CREDENTIAL ITSELF, made with that secret, is `the_relay_credential_is_made_with_the_vaults_secret`.)
     let who: wire::WhoAmI =
@@ -4267,11 +4267,16 @@ fn the_relay_credential_is_made_with_the_vaults_secret(
     let bob = open(&chain, &vault, &key, BOB, 2);
     let set = ask(&chain, "x-files.\0", "POST", "/config", br#"{"account":"hosta","relay":["stun:turn.psibase.io:3478","turn:turn.psibase.io:3478?transport=udp","turns:turn.psibase.io:5349?transport=tcp"]}"#.to_vec(), &[]);
     assert_eq!(set.status, 200, "{}", says(&set));
+    // (NO SECRET IS ITS OWN ANSWER, `no-relay-secret`: not `locked`, which unlocking would mend.)
     let refused = |what: &str| {
         let none = ask(&chain, AT, "GET", "/ice", vec![], &alice);
         assert_eq!(
-            (none.status, header(&none, "X-Files-State").as_deref()),
-            (503, Some(wire::state::LOCKED)),
+            (
+                none.status,
+                header(&none, "X-Files-State").as_deref(),
+                says(&none).contains("no relay set up")
+            ),
+            (503, Some(wire::state::NO_RELAY_SECRET), true),
             "{what}: {}",
             says(&none)
         );
@@ -4352,8 +4357,15 @@ fn the_relay_credential_is_made_with_the_vaults_secret(
         again.credential,
         wire::ice_credential(SECRET.as_bytes(), &again.username)
     );
-    // TAKEN AWAY: none.
+    // TAKEN AWAY: none, and said as that (the vault is open).
     chain.set_vault_secret("x-files.relay", b"");
+    let none = ask(&chain, AT, "GET", "/ice", vec![], &bob);
+    assert_eq!(
+        (none.status, header(&none, "X-Files-State").as_deref()),
+        (503, Some(wire::state::NO_RELAY_SECRET))
+    );
+    // AND LOCKED WITH NO SECRET IS `locked`: the vault cannot be asked whether it holds one.
+    chain.lock_vault();
     let none = ask(&chain, AT, "GET", "/ice", vec![], &bob);
     assert_eq!(
         (none.status, header(&none, "X-Files-State").as_deref()),
