@@ -277,16 +277,28 @@ x-signup: its provider secrets under `x-signup.*`.
 
 ## 8. Before a key is set
 
-A node whose chain is not booted and whose vault is `none` or `locked`
-opens its listeners as configured and answers on them only x-admin's host
-(the setup page and the sign-in), 503 for every other host; no
-transaction, no peer (decided by the owner, 2026-12-13; neither node has
-a separate admin listener). A passkey needs https or localhost in the
-browser, so the first sign-in is over the node's TLS listener or a tunnel
-to loopback. First start: sign in (the vault is
+The owner, 2026-12-13: "any node that needs a key should not do anything
+until it has that key, and all nodes need a key to authenticate to the
+servers they download from."
+
+So every node has a key: `node.identity`, which it proves to the peers it
+connects to and which they prove to it (#2529; not built: today a peer
+says a random node id and nothing is signed). A producer has
+`node.block-signing` besides. There is no node that needs no key, and no
+headless follower.
+
+A node whose vault is `none` or `locked` opens its listeners as configured
+and answers on them only x-admin's host (the setup page and the sign-in),
+503 for every other host; no transaction, no peer, no sync (neither node
+has a separate admin listener). A passkey needs https or localhost in the
+browser, so the sign-in is over the node's TLS listener or a tunnel to
+loopback.
+
+First start of a node that is to boot a chain: sign in (the vault is
 made), boot with the vault's block-signing claim as the producer's key,
-then the listeners open. A chain is never left with a producer on
-`auth-any`.
+then the node serves. A chain is never left with a producer on `auth-any`.
+First start of a node that is to follow: sign in (the vault is made), then
+it connects to its peers with its identity.
 
 ## 9. Development and tests
 
@@ -314,12 +326,18 @@ then the listeners open. A chain is never left with a producer on
 - psitest answers the vault call with a fixed test master, so chain tests
   of a node-local service sign and open without a node.
 
-## 10. A locked node after a restart (decided)
+## 10. A locked node after a restart
 
-It syncs, validates and serves what needs no key. It does not produce
-(its slots are missed), does not sign answers, and services answer
-"locked" for what needs the vault. The admin page shows it first. The
-vault stays unlocked when the admin signs out: it must, for blocks.
+It does nothing but answer x-admin's host until an admin signs in: it has
+no key, so it does not connect to peers, does not sync, does not serve,
+does not produce (section 8; this replaces the earlier answer that a
+locked node syncs and serves reads, which the owner's sentence of section
+8 overrules). The admin page is what it shows. Every restart of every
+node therefore needs one passkey touch before the node is back; a
+producer's slots are missed until then.
+
+The vault stays unlocked when the admin signs out: it must, for blocks
+and for the node's peers.
 
 ## 11. What moves
 
@@ -376,12 +394,10 @@ for it (the node's own two keys need only `sign` and `spki`).
 
 1. Key agreement for a service (x-files orders), if the owner chooses it:
    its own label and a method that keeps the shared secret inside.
-2. A node that only follows a chain. Today peers are not authenticated,
-   so a follower needs no key to sync, and a locked node syncs (section
-   10). With the node identity of #2529 every node has a key
-   (`node.identity`) and proves it to its peers; then a follower needs
-   its vault unlocked to connect, and "syncs while locked" must be
-   squared with that. Asked of the owner.
+2. What a peer does with a node's identity once it is proven: which
+   identities a node accepts (any that proves its key; those an admin
+   lists; those registered on chain), and what an unknown one is
+   answered. #2529; the owner's to say.
 3. The development secret's refusals when `listen` or `host` change while
    the node runs (`PUT /config`). Proposed: while a development unlock
    lasts, a change over HTTP that would make the node public is refused
