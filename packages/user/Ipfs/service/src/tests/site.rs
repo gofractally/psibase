@@ -792,7 +792,7 @@ fn the_ids_of_named_plugin_files_of_sites_are_answered_in_one_request_and_nothin
 
 /// A file whose address names its content is kept by a browser without
 /// asking again: `?v=<its id>`, or a bundler's hashed name under `assets`
-/// THAT THE SITE'S BUILD LISTED in `_immutable` (the shape of a name alone
+/// THAT THE SITE'S BUILD LISTED in `_immutable.txt` (the shape of a name alone
 /// is not enough: a file somebody named by hand can have it).
 /// Everything else of a site is asked about each time, the page first.
 #[psibase::test_case(packages("Ipfs"))]
@@ -821,7 +821,7 @@ fn a_file_whose_address_names_its_content_is_kept_without_asking_again(
         // that is not shaped like a hashed name under `assets` counts for
         // nothing, nor does one that names no file.
         (
-            "_immutable",
+            "_immutable.txt",
             b"assets/index-B7hKq2Lx.js\nassets/style.DZ46Nki3.css\r\n\nassets/logo.png\nmodule.wasm\nindex.html\nassets/gone-B7hKq2Lx\n",
         ),
     ];
@@ -849,12 +849,7 @@ fn a_file_whose_address_names_its_content_is_kept_without_asking_again(
         assert_eq!(cache(target), "no-cache", "{target}");
     }
     // The list is a setting, not a page of the site.
-    let setting = get(&chain, "alice", "/_immutable");
-    assert_eq!(
-        (setting.status, setting.contentType.as_str()),
-        (200, "text/html"),
-        "the single page answers in its place"
-    );
+    assert_eq!(get(&chain, "alice", "/_immutable.txt").status, 404);
     // The page sent in place of a path that names nothing is never kept, whatever the path looks like.
     assert_eq!(cache("/assets/gone-B7hKq2Lx"), "no-cache");
     // `?v=<id>`: kept when it is the id of what is sent, in either case of letters; not for another id.

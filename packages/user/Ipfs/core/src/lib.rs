@@ -990,7 +990,7 @@ pub mod compress {
     ];
     /// A site's settings (SITES.md) are read by the query service itself,
     /// which does not decompress: stored as they are.
-    pub const READ_BY_THE_SERVICE: &[&str] = &["_spa", "_csp"];
+    pub const READ_BY_THE_SERVICE: &[&str] = &["_spa", "_csp", "_immutable.txt"];
     /// A file is stored compressed only if that saves at least this much
     /// of it, in percent.
     pub const LEAST_SAVING: u64 = 5;
@@ -1194,6 +1194,7 @@ pub mod compress {
             }
             // The settings of a site are read by the service, which does not decompress.
             assert!(!candidate("_csp") && !candidate("/site/_spa") && candidate("_csp.txt"));
+            assert!(!candidate("/site/_immutable.txt"));
             // A candidate that does not compress is stored as it is; one that does, compressed.
             let mut seed = 0x2545_f491_4f6c_dd1du64;
             let noise: Vec<u8> = (0..100_000)
