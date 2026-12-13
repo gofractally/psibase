@@ -831,7 +831,7 @@ impl ApiHandler for Files {
 
 psibase_client_plugin::export! {
     interfaces: [api::api::Tag, api::events::api::Tag, api::local::api::Tag, api::local::events::api::Tag, api::apps::api::Tag, api::apps::events::api::Tag, api::hosts::api::Tag],
-    tables: [EntryRow, UploadRow, UploadChunks, apps::GrantAsked, apps::GrantDeclined],
+    tables: [EntryRow, UploadRow, UploadChunks, apps::GrantAsked, apps::GrantDeclined, xfiles_client::RootSeen],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         match api::api_dispatch(&Files, &m.method, &m.body).await {
             // The files of the device, through the host; the commands.

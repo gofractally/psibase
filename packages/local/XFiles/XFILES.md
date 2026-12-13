@@ -153,9 +153,9 @@ Everything below is about the session's own (account, app) and nothing else.
 |---|---|
 | `POST /block/<cid>` | the block's bytes → 201 stored, 200 stored already, 400 the bytes are not the id's, 413 over 1 MiB, 507 over the account's quota. |
 | `GET /block/<cid>` | → the bytes, if this account stored it here; else 404. With `Range: bytes=a-b`, those bytes (206). 429 `over-allowance` when nothing is left (below). (The node sends the file itself.) |
-| `POST /delete/<cid>` | → 200, or 404. The file goes when no account keeps it. |
+| `POST /drop` | `SignedDrop { drop: { account, app, host, domain, sequence, cids, time_ms }, signature }` → `Dropped { blocks }`: THE ACCOUNT'S SIGNED ORDER that it no longer keeps these blocks (below). 403 where the signature is not the account's key in the app; 409 where `sequence` is not the root the host holds now. There is no deleting on a session alone. A file goes when no account keeps it. |
 | `GET /blocks[?after=<cid>]` | → `BlockList { blocks: [{ cid, size, read }], more }`, 1,000 at a time. |
-| `POST /permission` | `Permit { cids, read, readers }` → `Permitted { blocks }`: who may read these files of the account's from now on (below). |
+| `POST /permission` | `SignedPermit { order: { account, app, host, domain, time_ms, permit: Permit { cids, read, readers } }, signature }` → `Permitted { blocks }`: who may read these files of the account's from now on (below). THE ACCOUNT'S SIGNED ORDER, taken within five minutes of its time; a session alone changes no permission. |
 | `GET /statement[?period=YYYYMM]` | → `SignedStatement` (below). |
 | `GET /statements` | → `Periods { periods }`: the months a statement can be asked for. |
 | `GET /ice` | → `Ice { urls, username, credential, expires_ms, refresh_ms }` (below); 404 `no-relay` where the host runs none. |
@@ -188,7 +188,7 @@ Every block an account keeps here has a read permission, one of three
 
 **Every block is stored at level 3 with an empty list: the owner alone.**
 That is what a sealed file is and stays. The owner changes it, and changes
-it back, with `POST /permission`: `Permit { cids, read, readers }` (up to
+it back, with `POST /permission`: a signed `Permit { cids, read, readers }` (up to
 1,000 ids; `readers` only at level 3, at most 64 accounts, the whole list
 each time, replacing the one before; the owner need not be on it).
 
@@ -474,6 +474,79 @@ root updates, permissions, statements and a block kept already do not
 stop. A client asks `GET /stats` (`owed`, `grace`, `balance`, `quota`,
 `bytes`) BEFORE it writes and says "full" in its own words.
 
+## What an app's page may ask of its plugin, and what the plugin's own code may do
+
+Two different callers reach the shared crate (`xfiles-client`), and THE
+DIFFERENCE IS STRUCTURAL, not a setting either could change:
+
+- **A page** reaches only the eleven methods `hosts_handler!` exports
+  (`xfiles_client::page`). The gate is built in and is not the exporting
+  app's choice: the app's OWN page, on a chain of calls that page started;
+  another app's page or plugin, the host, a call with no page: refused,
+  each method, before anything is read or made. This is the surface of
+  **Files** acting on the person's own files.
+- **An app's own plugin code** (Chat's history, Mail's attachments) links
+  the crate and calls its Rust functions (`store`, `logs`, `files`,
+  `sign_drop`, `sign_permit`, `host_root`). No page reaches them: a page
+  reaches only what that app's plugin chooses to export as its own
+  methods. They ask the person nothing: the person already pressed in
+  that app (deleted a message, left a chat), and a log that rewrites and
+  drops its own segments is the app's logic.
+
+| Page method | Takes from the page | Checks | Signs / returns | Asks the person |
+|---|---|---|---|---|
+| `host_hello(domain)` | a domain | shape | a challenge with the plugin's nonce (2 minutes) | no |
+| `host_listed(domain)` | a domain | shape | the accounts that claim it in the Hosts registry | no |
+| `host_open(domain, answer)` | the node's answer | the nonce, once; the registry row of the account the node names lists the domain; the answer is signed by the key in that row | signs `Session` (30 minutes, this host, this app) | no |
+| `host_seen(domain, sent, ack)` | the host's answer for a root | both signatures; not older than the device has seen (`went-back`); `ack` empty ("no root here") only where the device never saw one | a verdict; remembers the sequence | no |
+| `seal_keys(count)` | a count (1..256) | | fresh content keys with their boxes | no |
+| `open_keys([sealed])` | ONE box | one a call | that file's content key | after 120 keys in ten minutes, once (below) |
+| `tree_open(block)` | a block | it is this account's list | the list of files | no |
+| `tree_root(domain, last, tree, files)` | the new list; the host's last answer and the block of the list it names | `last` (both signatures, not stale); `tree` is the very block it names; the plugin OPENS THE OLD LIST ITSELF | seals the new list, signs `Root` for the block IT made | where a file that was kept is no longer kept (deleted, or replaced by other content): names the files and the host |
+| `drop_body(domain, last, tree, cids)` | block ids | as above; NONE of the ids is a part of a listed file, a listed file's own id, or the list | signs `Drop` at the root it checked | no (it drops nothing the list names) |
+| `permit_body(domain, last, tree, path, read, readers)` | a path of the list, a level, accounts | as above; the file is in the list; the id is the plugin's own reading of it | signs `PermitOrder` | for "anyone, the owner pays": names the file, the host, and that the person pays for every read |
+| `host_statement(domain, body)` | a host's statement | the host's signature; its own numbers | the numbers | no |
+
+The questions are `host::ask`: drawn by the client (the supervisor, the
+dock, the terminal), never by the page, with the plugin's words.
+
+**What a Files page that runs hostile code can and cannot do** (a preview
+that runs script; it IS the own page, so the gate passes). It can read
+the list, open the files the person could open (a key a file: see the
+number below), store new files, add to the list, and move a file to
+another name. It cannot, without the person pressing a question it did
+not draw: stop keeping a file (the plugin sees that the new list lost
+it), delete a kept file's blocks at the host (the host takes only a
+signed order, and the plugin signs none for a listed block), make a file
+public at the person's cost, or pass an old root to do any of those
+(`stale`). It cannot get a root signed for a block of its choosing: it
+hands a list and the plugin seals it. What still leaves the page, if it
+may talk to anybody, are the bytes it could read: that is the page's
+allowed destinations (`Who may call a host`).
+
+**Why 120 keys in ten minutes** (`page::OPEN_FREELY`). A folder shown
+with thumbnails opens one key for each file shown, and two full screens
+of them are well under 120: looking around asks nothing. A bulk action
+over more files asks ONCE, and "Go on" holds for ten minutes however many
+files the action opens. It does not stop hostile code in the page from
+reading files; it keeps it from taking every key at once without a
+question the person did not cause.
+
+**What a page of another app can cause** (an app whose plugin uses the
+Rust store for its own space, with no page methods of this crate
+exported): ONLY WHAT THAT APP'S PLUGIN EXPOSES AS ITS OWN METHODS. If
+Chat's plugin exports "delete this message", a Chat page that runs
+hostile code can delete messages, as it could without a host; it holds
+no session token, no content key and no signing call, and cannot name a
+block, a root or a permission.
+
+**Two devices and a drop.** A `Drop` is signed at the root sequence the
+signer looked at, and the host takes it only while that is its root.
+After another device moved the root the host answers 409 and drops
+nothing; the client reads the root again, takes out of what waits
+whatever the new root names, and signs anew. THE HOST NEVER WORKS OUT
+"what is unnamed now": it cannot read the list.
+
 ## Many writers, logs for each device, and what a host sees
 
 NOTHING HERE IS NEW AT THE HOST, AND NO FROZEN LAYOUT CHANGES. It is how
@@ -514,13 +587,23 @@ and does not look into them (it gives the app each block's place, `log |
 device | index`, to bind into the seal). An append is: the open segment's
 new block, then the root. Blocks no manifest names any more (the open
 segment's earlier copies, a replaced snapshot) are deleted after the
-root move that drops them, and their room comes back at once.
+root move that drops them, by the account's signed order (`POST /drop`).
+A log does not sign an order at every append: superseded blocks wait
+until 16 of them do (eight appends) or a segment closes, so up to that
+many blocks cost room meanwhile, and their room comes back when the order
+is taken.
 
-**Memory against going back**: a reader keeps, for (host, account, app),
-the highest root sequence and each log's closed segment ids it has seen;
-a root with a lower sequence, or a log that lost a closed segment, is
-refused with the typed state `went-back`. A NEW device has no memory: a
-host can hand it an older root the account did sign. Stated, not solved.
+**Memory against going back**: THE PLUGIN remembers, on the device (its
+own persistent table `XFilesRootSeen`, for the account and the host; the
+app is the plugin's), the highest root sequence it has seen the host
+hold. A host that then answers an older root, or "you keep nothing here",
+is refused with the typed state `went-back`, and NO ROOT IS SIGNED on top
+of that: in particular never a second "first" root. A caller that merely
+holds an older root than the device has seen (another tab, another store)
+is told `stale` and reads again. An app's logs keep, beside it, each
+log's closed segment ids (`logs::Memory`, the app's row): a log that lost
+a closed segment is `went-back` too. A NEW device has no memory: a host
+can hand it an older root the account did sign. Stated, not solved.
 
 **What a host sees, plainly.** For each block: its size, when it was
 stored, read and deleted, and from which address; that the (account, app)

@@ -17,10 +17,10 @@ use xfiles_wire as wire;
 mod chat_hosts {
     xfiles_client_api::hosts_interface!("chat.hosts");
 }
-xfiles_client::hosts_handler!(Hosts, chat_hosts::ApiHandler, xfiles_client::own_page);
+xfiles_client::hosts_handler!(Hosts, chat_hosts::ApiHandler);
 psibase_client_plugin::export! {
     interfaces: [chat_hosts::api::Tag],
-    tables: [],
+    tables: [xfiles_client::RootSeen],
     dispatch: |m: psibase_client_plugin::Incoming| async move { chat_hosts::api_dispatch(&Hosts, &m.method, &m.body).await },
 }
 use __dispatcher as plugin;

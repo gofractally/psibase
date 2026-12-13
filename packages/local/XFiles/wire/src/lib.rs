@@ -49,6 +49,9 @@ pub mod feature {
     /// `GET /v1/account`: what the account uses at the host in every app,
     /// answered to a session of any of its apps.
     pub const ACCOUNT: &str = "account";
+    /// A permission and a deletion are taken only as the account's signed
+    /// order (`PermitOrder`, `Drop`), never on a session alone.
+    pub const ORDERS: &str = "orders";
     /// STUN/TURN addresses and short-lived credentials (listed only where
     /// the node's owner configured a relay).
     pub const ICE: &str = "ice";
@@ -81,6 +84,10 @@ pub mod context {
     pub const FILE_KEY: &[u8] = b"x-files.FileKey.v1";
     /// An account's tree at a host (`Tree`), sealed to the account itself.
     pub const TREE: &[u8] = b"x-files.Tree.v1";
+    /// Who may read the account's blocks (`PermitOrder`).
+    pub const PERMIT: &[u8] = b"x-files.Permit.v1";
+    /// Blocks the account no longer keeps (`Drop`).
+    pub const DROP: &[u8] = b"x-files.Drop.v1";
 }
 
 /// The most a session may last.
@@ -663,6 +670,81 @@ pub struct Permit {
     /// before). Empty otherwise.
     pub readers: Vec<String>,
 }
+/// THE ACCOUNT'S SIGNED WORD FOR A PERMISSION (`context::PERMIT`): the
+/// host changes who may read only on this, never on a session alone. So
+/// what holds a session (a page) cannot make a file public: the key that
+/// signs is the vault's, asked by the plugin.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct PermitOrder {
+    pub account: String,
+    pub app: String,
+    pub host: String,
+    pub domain: String,
+    /// When it was signed: taken within `CLOCK_SKEW_MS` of the host's clock.
+    pub time_ms: u64,
+    pub permit: Permit,
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct SignedPermit {
+    pub order: PermitOrder,
+    pub signature: Vec<u8>,
+}
+pub fn permit_digest(order: &PermitOrder) -> [u8; 32] {
+    sha256(&psio::to_pssz(order))
+}
+
+/// `POST /v1/drop`: THE ACCOUNT'S SIGNED WORD THAT IT NO LONGER KEEPS
+/// THESE BLOCKS (`context::DROP`). A host deletes an account's block only
+/// on this, never on a session alone. `sequence` is the root the account
+/// looked at when it signed (0: it has none here): the host takes the
+/// order only while that is still its root. After another device moved
+/// the root the order is refused (409) and the client reads again and
+/// decides again; THE HOST NEVER WORKS OUT WHAT IS UNNAMED (it cannot
+/// read the list).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Drop {
+    pub account: String,
+    pub app: String,
+    pub host: String,
+    pub domain: String,
+    pub sequence: u64,
+    /// Content ids (36 bytes each), at most `LIST_PAGE`.
+    pub cids: Vec<Vec<u8>>,
+    pub time_ms: u64,
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct SignedDrop {
+    pub drop: Drop,
+    pub signature: Vec<u8>,
+}
+pub fn drop_digest(drop: &Drop) -> [u8; 32] {
+    sha256(&psio::to_pssz(drop))
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Dropped {
+    /// How many of them were the account's and are gone.
+    pub blocks: u32,
+}
+
+/// THE HOST'S CHECK OF A SIGNED ORDER (a permission, a drop): it is this
+/// session's account and app, for this host at this name, signed by the
+/// account's key in the app under the order's own label.
+#[allow(clippy::too_many_arguments)]
+pub fn check_order(named: (&str, &str, &str, &str), me: &str, domain: &str, account: &str, app: &str, chain_id: &[u8; 32], app_sig_key: &[u8; 33], label: &[u8], digest: &[u8; 32], signature: &[u8]) -> Result<(), &'static str> {
+    let (of_account, of_app, of_host, of_domain) = named;
+    if of_host != me || of_domain != domain {
+        return Err("this order is for another host");
+    }
+    if of_account != account || of_app != app {
+        return Err("this order is another account's");
+    }
+    let (Some(account), Some(app)) = (number_of(account), number_of(app)) else { return Err("not an account and an app") };
+    if !keys::verify_for(app_sig_key, &keys::Scope { chain_id: *chain_id, account, app }, label, digest, signature) {
+        return Err("the order is not signed by this account's key in this app");
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Permitted {
     /// How many of them are the account's and are now as asked.

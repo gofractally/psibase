@@ -64,11 +64,10 @@ export class FakeHost {
         }
         const expires = this.tokens.get(request.token ?? "");
         if (!expires || expires <= this.now()) return words(401, "sign in to this host");
-        const block = /^\/(block|delete)\/(.+)$/.exec(request.path);
+        const block = /^\/(block)\/(.+)$/.exec(request.path);
         if (block) {
             const cid = cidFromText(block[2]);
             if (!cid) return words(400, "not a content id");
-            if (block[1] === "delete") return this.blocks.delete(block[2]) ? words(200, "") : words(404, "");
             if (request.method === "GET") {
                 const have = this.blocks.get(block[2]);
                 return have ? { status: 200, state: "", body: have } : words(404, "");
@@ -88,8 +87,19 @@ export class FakeHost {
             this.root = { record: update.record, countersigned: this.key };
             return { status: 200, state: "", body: enc(this.root) };
         }
+        if (request.path === "/drop") {
+            // Only the account's signed order, made at the root this host still holds: never "whatever is unnamed".
+            const order = dec<{ drop?: { sequence: number; cids: string[] }; by?: string }>(request.body!);
+            if (!order.drop || !order.by) return words(400, "not a signed drop");
+            if (order.drop.sequence !== (this.root?.record.sequence ?? 0)) return words(409, "the root moved since this was signed: read it again");
+            let blocks = 0;
+            for (const cid of order.drop.cids) if (this.blocks.delete(cid)) blocks++;
+            return { status: 200, state: "", body: enc({ blocks }) };
+        }
         if (request.path === "/permission") {
-            const ask = dec<{ cids: string[]; read: number; readers: string[] }>(request.body!);
+            // (Only the account's signed order: here, one that says who made it.)
+            const ask = dec<{ cids: string[]; read: number; readers: string[]; by?: string }>(request.body!);
+            if (!ask.by) return words(400, "not a signed permission");
             const mine = ask.cids.filter((cid) => this.blocks.has(cid));
             for (const cid of mine) {
                 if (ask.read === 3 && ask.readers.length === 0) this.permitted.delete(cid);
@@ -154,22 +164,55 @@ export class FakeKeys implements HostKeys {
         if (got.countersigned !== at.key) return "the host's signature of the root is not by the key it published";
         return got;
     }
-    async root(domain: string, last: Uint8Array, root: Uint8Array, bytes: number, files: number) {
-        const at = this.at(domain);
-        let sequence = 1;
-        if (last.length) {
-            const got = this.check(domain, last);
-            if (typeof got === "string") throw new Error(got);
-            sequence = got.record.sequence + 1;
+    /** What the client asked the person, and what they answer (true: yes). */
+    questions: string[] = [];
+    answer = true;
+    /** The last update of each domain this device saw the host hold (what "went back" is told against). */
+    remembered = new Map<string, number>();
+    private current(domain: string, last: Uint8Array, tree: Uint8Array): { sequence: number; files: HostFile[] } {
+        const before = this.remembered.get(domain) ?? 0;
+        if (!last.length) {
+            if (before > 0) throw new Error("stale: this device has seen a later root: read it again");
+            return { sequence: 0, files: [] };
         }
-        this.signed.push(`root ${sequence} ${domain}`);
-        return enc({ record: { account: this.user, host: at.account, domain, root: root.length ? cidText(root) : "", sequence, bytes, files } satisfies RootRecord });
+        const got = this.check(domain, last);
+        if (typeof got === "string") throw new Error(got);
+        if (got.record.sequence < before) throw new Error("stale: this device has seen a later root: read it again");
+        if (!got.record.root) return { sequence: got.record.sequence, files: [] };
+        const files = this.openTree(tree);
+        if (!files) throw new Error("this is not the list the root names");
+        return { sequence: got.record.sequence, files };
+    }
+    async treeRoot(domain: string, last: Uint8Array, tree: Uint8Array, files: HostFile[]) {
+        const at = this.at(domain);
+        const { sequence, files: old } = this.current(domain, last, tree);
+        const gone = old.filter((was) => was.size > 0 && !files.some((is) => is.cid === was.cid));
+        if (gone.length) {
+            this.questions.push(`${gone.every((was) => files.some((is) => is.path === was.path)) ? "Replace at" : "Delete from"} ${domain}? ${gone.map((f) => f.path).join(", ")}`);
+            if (!this.answer) throw new Error("declined: you did not approve it");
+        }
+        if (!this.rooted) return null;
+        const block = enc({ tree: this.user, files: files.map((f) => ({ ...f, sealedKey: hex(f.sealedKey), parts: f.parts.map(hex) })) });
+        this.signed.push(`root ${sequence + 1} ${domain}`);
+        const update = enc({ record: { account: this.user, host: at.account, domain, root: cidText(await rawCid(block)), sequence: sequence + 1, bytes: files.reduce((sum, f) => sum + f.size, 0), files: files.length } satisfies RootRecord });
+        return { block, update };
+    }
+    async dropBody(domain: string, last: Uint8Array, tree: Uint8Array, cids: Uint8Array[]) {
+        const { sequence, files } = this.current(domain, last, tree);
+        const named = new Set(files.flatMap((f) => [...f.parts.map(cidText), f.cid]));
+        if (cids.some((c) => named.has(cidText(c)))) throw new Error("a block the list of files names is not dropped: the file is deleted first");
+        this.signed.push(`drop ${sequence} ${domain}`);
+        return enc({ drop: { sequence, cids: cids.map(cidText) }, by: this.user });
     }
     async seen(domain: string, sent: Uint8Array, ack: Uint8Array): Promise<Seen> {
+        const no = (why: string, state = "not-verified"): Seen => ({ state, why, root: new Uint8Array(), sequence: 0, bytes: 0, files: 0, hostBytes: 0 });
+        const before = this.remembered.get(domain) ?? 0;
+        if (!ack.length && !sent.length) return before > 0 ? no(`${domain} says you keep nothing there, and this device has seen update ${before} from it`, "went-back") : { ...no("", "ok") };
         const got = this.check(domain, ack);
-        const no = (why: string): Seen => ({ state: "not-verified", why, root: new Uint8Array(), sequence: 0, bytes: 0, files: 0, hostBytes: 0 });
         if (typeof got === "string") return no(got);
         if (sent.length && JSON.stringify(dec<{ record: RootRecord }>(sent).record) !== JSON.stringify(got.record)) return no("the host answered for another update");
+        if (got.record.sequence < before) return no(`${domain} answers update ${got.record.sequence}, and this device has seen update ${before} from it`, "went-back");
+        this.remembered.set(domain, got.record.sequence);
         return { state: "ok", why: "", root: got.record.root ? cidFromText(got.record.root)! : new Uint8Array(), sequence: got.record.sequence, bytes: got.record.bytes, files: got.record.files, hostBytes: 0 };
     }
     async sealKeys(count: number) {
@@ -189,12 +232,15 @@ export class FakeKeys implements HostKeys {
             }
         });
     }
-    async treeSeal(files: HostFile[]) {
-        if (!this.rooted) return null;
-        return enc({ tree: this.user, files: files.map((f) => ({ ...f, sealedKey: hex(f.sealedKey), parts: f.parts.map(hex) })) });
-    }
-    async permitBody(cids: Uint8Array[], read: number, readers: string[]) {
-        return enc({ cids: cids.map(cidText), read, readers });
+    async permitBody(domain: string, last: Uint8Array, tree: Uint8Array, path: string, read: number, readers: string[]) {
+        const file = this.current(domain, last, tree).files.find((f) => f.path === path);
+        if (!file) throw new Error(`${path} is not in your files at ${domain}`);
+        if (read === 1) {
+            this.questions.push(`Make ${path} public? YOU PAY ${this.at(domain).account} for every read by anybody`);
+            if (!this.answer) throw new Error("declined: you did not approve it");
+        }
+        this.signed.push(`permit ${read} ${path}`);
+        return enc({ cids: [file.cid], read, readers, by: this.user });
     }
     async statement(domain: string, body: Uint8Array): Promise<Statement> {
         const said = dec<{ host: string; domain: string; period: number; closed: boolean; bytes: number; blocks: number; charge: number; signedBy: string }>(body);
@@ -204,6 +250,9 @@ export class FakeKeys implements HostKeys {
         return { ...none, state: "ok", period: said.period, closed: said.closed, bytes: said.bytes, blocks: said.blocks, charge: said.charge };
     }
     async treeOpen(block: Uint8Array) {
+        return this.openTree(block);
+    }
+    private openTree(block: Uint8Array): HostFile[] | null {
         try {
             const got = dec<{ tree: string; files: (Omit<HostFile, "sealedKey" | "parts"> & { sealedKey: string; parts: string[] })[] }>(block);
             if (got.tree !== this.user) return null;

@@ -27,7 +27,9 @@ pub mod logs;
 pub mod store;
 
 pub use xfiles_client_api as api;
-use api::{state, FileKey, Hello, HostFile, Opening, Seen, Statement, MAX_KEYS};
+pub use api::RootSeen;
+use api::{state, FileKey, Hello, HostFile, Opening, Seen, Statement, TreeRoot, MAX_KEYS};
+use psibase_client_plugin::table::Table;
 use hosts_client_api as registry;
 use key_roots_client_api::{self as roots, keys, NoKeys};
 use psibase_client_plugin::host::{self, DecapItem, SignItem};
@@ -203,6 +205,23 @@ pub async fn host_open(domain: String, answer: Vec<u8>) -> Result<Opening> {
     Ok(Opening { state: state::OK.into(), why: String::new(), host: claimed, expires_ms: session.expires_ms, body: psio::to_pssz(&wire::SessionRequest { session, signature }) })
 }
 
+/// The last root sequence this device saw this host hold for the account.
+pub async fn remembered(user: &str, domain: &str) -> Result<u64> {
+    Ok(Table::<RootSeen>::new().get(&(user.to_string(), domain.to_string())).await?.map_or(0, |row| row.sequence))
+}
+
+fn stale(domain: &str) -> Error {
+    Error::of(state::STALE, format!("this device has seen a later root from {domain} than the one given: read it again"))
+}
+
+fn went_back(domain: &str, seen: u64, now: u64) -> Error {
+    let says = if now == 0 { "says you keep nothing there".to_string() } else { format!("answers update {now}") };
+    Error::of(state::WENT_BACK, format!("{domain} {says}, and this device has seen update {seen} from it: the host went back, and nothing is signed on top of that"))
+}
+
+/// IN-PLUGIN (an app's own plugin code; no page reaches it): a signed
+/// update of the root to `root`, whatever block that is. A page gets a
+/// root signed only through `page::tree_root`.
 pub async fn host_root(domain: String, last: Vec<u8>, root: Vec<u8>, bytes: u64, files: u32) -> Result<Vec<u8>> {
     let user = user()?;
     let at = verified(&user, &domain)?;
@@ -210,10 +229,20 @@ pub async fn host_root(domain: String, last: Vec<u8>, root: Vec<u8>, bytes: u64,
         return Err(Error::new("the root is not a content id"));
     }
     let mine = own_keys(&user).await?.map_err(|no| Error::new(format!("{no}")))?;
+    let before = remembered(&user, &domain).await?;
     let (sequence, previous) = if last.is_empty() {
+        // NEVER A SECOND "FIRST" ROOT, and never a second update N: what the caller holds must be the latest this
+        // device has seen. Otherwise it reads the host's root again (and a host that then answers the older one,
+        // or none, is told apart there: `host_seen`).
+        if before > 0 {
+            return Err(stale(&domain));
+        }
         (1, vec![0u8; 32])
     } else {
         let last = checked(&last, &user, &domain, &at, &mine).map_err(Error::new)?;
+        if last.root.sequence < before {
+            return Err(stale(&domain));
+        }
         (last.root.sequence + 1, wire::root_digest(&last.root).to_vec())
     };
     let record = wire::Root { account: user, app: host::service(), host: at.host, domain, root, sequence, bytes, files, time_ms: rt::now_ms(), previous };
@@ -228,11 +257,20 @@ pub async fn host_root(domain: String, last: Vec<u8>, root: Vec<u8>, bytes: u64,
 pub async fn host_seen(domain: String, sent: Vec<u8>, ack: Vec<u8>) -> Result<Seen> {
     let user = user()?;
     let at = verified(&user, &domain)?;
+    let before = remembered(&user, &domain).await?;
+    let back = |now: u64| Seen { state: state::WENT_BACK.into(), why: went_back(&domain, before, now).to_string(), ..Seen::default() };
+    if ack.is_empty() && sent.is_empty() {
+        // "You have no root here": so only where this device never saw one.
+        return Ok(if before > 0 { back(0) } else { Seen { state: state::OK.into(), ..Seen::default() } });
+    }
     let mine = own_keys(&user).await?.map_err(|no| Error::new(format!("{no}")))?;
     let ack = match checked(&ack, &user, &domain, &at, &mine) {
         Ok(ack) => ack,
         Err(why) => return Ok(unseen(why)),
     };
+    if ack.root.sequence < before {
+        return Ok(back(ack.root.sequence));
+    }
     if !sent.is_empty() {
         let Ok(sent) = psio::from_pssz::<wire::RootUpdate>(&sent) else { return Ok(unseen("not the update that was sent")) };
         if let Err(why) = wire::check_ack(&ack, &sent, &at.key) {
@@ -240,6 +278,9 @@ pub async fn host_seen(domain: String, sent: Vec<u8>, ack: Vec<u8>) -> Result<Se
         }
     }
     let r = ack.root;
+    if r.sequence > before {
+        Table::<RootSeen>::new().put(&RootSeen { user, domain, sequence: r.sequence }).await?;
+    }
     Ok(Seen { state: state::OK.into(), why: String::new(), root: r.root, sequence: r.sequence, bytes: r.bytes, files: r.files, time_ms: r.time_ms, host_time_ms: ack.host_time_ms, host_bytes: ack.host_bytes })
 }
 
@@ -328,8 +369,21 @@ pub async fn tree_open(block: Vec<u8>) -> Result<Option<Vec<HostFile>>> {
     Ok(Some(tree.files.into_iter().map(|f| HostFile { path: f.path, size: f.size, cid: f.cid, sealed_key: f.sealed_key, parts: f.parts, time_ms: f.time_ms }).collect()))
 }
 
-pub async fn permit_body(cids: Vec<Vec<u8>>, read: u8, readers: Vec<String>) -> Result<Vec<u8>> {
-    user()?;
+async fn sign_order(user: &str, label: &[u8], digest: [u8; 32]) -> Result<Vec<u8>> {
+    let mine = own_keys(user).await?.map_err(|no| Error::new(format!("{no}")))?;
+    let mut signatures = host::app_sign(mine.sig.to_vec(), vec![SignItem { digest: digest.to_vec(), context: label.to_vec() }]).await?;
+    if signatures.len() != 1 {
+        return Err(Error::new("the vault answered something else"));
+    }
+    Ok(signatures.remove(0))
+}
+
+/// IN-PLUGIN: the account's signed word for who may read these blocks
+/// (`SignedPermit` bytes). No question is asked here: the app's own
+/// plugin code decides. A page reaches only `page::permit_body`.
+pub async fn sign_permit(domain: String, cids: Vec<Vec<u8>>, read: u8, readers: Vec<String>) -> Result<Vec<u8>> {
+    let user = user()?;
+    let at = verified(&user, &domain)?;
     if cids.len() > wire::LIST_PAGE {
         return Err(Error::new("at most 1,000 files at a time"));
     }
@@ -345,7 +399,32 @@ pub async fn permit_body(cids: Vec<Vec<u8>>, read: u8, readers: Vec<String>) -> 
     if readers.iter().any(|reader| roots::number_of(reader).is_none()) {
         return Err(Error::new("not an account"));
     }
-    Ok(psio::to_pssz(&wire::Permit { cids, read, readers }))
+    let order = wire::PermitOrder { account: user.clone(), app: host::service(), host: at.host, domain, time_ms: rt::now_ms(), permit: wire::Permit { cids, read, readers } };
+    let signature = sign_order(&user, wire::context::PERMIT, wire::permit_digest(&order)).await?;
+    Ok(psio::to_pssz(&wire::SignedPermit { order, signature }))
+}
+
+/// IN-PLUGIN: the account's signed word that it no longer keeps these
+/// blocks (`SignedDrop` bytes), made at root `sequence` (0: none). No
+/// question is asked and nothing is checked against a list: an app's own
+/// plugin code manages its own space (a log's rewritten segment, a
+/// message the person deleted in that app). A page reaches only
+/// `page::drop_body`, which signs for unnamed blocks alone.
+pub async fn sign_drop(domain: String, sequence: u64, cids: Vec<Vec<u8>>) -> Result<Vec<u8>> {
+    let user = user()?;
+    let at = verified(&user, &domain)?;
+    if cids.len() > wire::LIST_PAGE || cids.iter().any(|cid| wire::cid_parts(cid).is_none()) {
+        return Err(Error::new("at most 1,000 content ids at a time"));
+    }
+    let drop = wire::Drop { account: user.clone(), app: host::service(), host: at.host, domain, sequence, cids, time_ms: rt::now_ms() };
+    let signature = sign_order(&user, wire::context::DROP, wire::drop_digest(&drop)).await?;
+    Ok(psio::to_pssz(&wire::SignedDrop { drop, signature }))
+}
+
+/// The files that were kept and that `new` no longer keeps: a path of
+/// `old` whose content (its content id) no file of `new` has.
+pub fn lost<'a>(old: &'a [HostFile], new: &[HostFile]) -> Vec<&'a HostFile> {
+    old.iter().filter(|was| was.size > 0 && !new.iter().any(|is| is.cid == was.cid)).collect()
 }
 
 pub async fn host_statement(domain: String, body: Vec<u8>) -> Result<Statement> {
@@ -386,56 +465,223 @@ pub async fn host_statement(domain: String, body: Vec<u8>) -> Result<Statement> 
     })
 }
 
-/// The handler of an app's `<app>.hosts` interface: `$gate` (a
-/// `fn() -> Result<()>`) is asked before every method.
+/// WHAT AN APP'S PAGE MAY ASK (the methods `hosts_handler!` exports). The
+/// gate is not the exporter's choice: every one is the app's OWN PAGE, on
+/// a chain of calls that page started, and nobody else. What a page could
+/// do harm with is asked of the person BY THE CLIENT (`host::ask`: drawn
+/// by the supervisor, the dock or the terminal, never by the page):
+/// content that stops being kept, a file made public at the person's
+/// cost, and keys opened in bulk. The functions of this crate outside
+/// this module are for an app's own plugin code and ask nothing.
+pub mod page {
+    use super::*;
+
+    /// How many content keys a page is given in ten minutes before the
+    /// person is asked. WHY 120: a folder shown with thumbnails opens one
+    /// key a file shown, and two full screens of them are well under it,
+    /// so looking around never asks; a bulk action over more files than
+    /// that asks ONCE (the answer holds for ten minutes, however many
+    /// files the action then opens). It does not stop a page that runs
+    /// hostile code from reading files; it keeps it from taking every
+    /// key at once without the person seeing a question they did not
+    /// cause.
+    pub const OPEN_FREELY: usize = 120;
+    const OPEN_WINDOW_MS: u64 = 10 * 60 * 1000;
+
+    #[derive(Default)]
+    struct Opened {
+        /// When each key of the window was opened.
+        at: std::collections::VecDeque<u64>,
+        /// The person said "go on" at this time.
+        allowed: u64,
+    }
+    thread_local! {
+        static OPENED: RefCell<BTreeMap<String, Opened>> = RefCell::new(BTreeMap::new());
+    }
+
+    /// The person's answer to a question the client draws. Their "no" is a failure of kind `declined`.
+    async fn press(title: String, text: String, yes: &str) -> Result<()> {
+        if host::ask(host::Question { title, text, choices: vec![yes.to_string(), "Cancel".to_string()] }).await? != 0 {
+            return Err(Error::of(kind::DECLINED, "you did not approve it"));
+        }
+        Ok(())
+    }
+
+    fn names(files: &[&HostFile]) -> String {
+        let mut shown: Vec<String> = files.iter().take(5).map(|f| f.path.clone()).collect();
+        if files.len() > 5 {
+            shown.push(format!("and {} more", files.len() - 5));
+        }
+        shown.join(", ")
+    }
+
+    /// The list the host holds now, opened by the plugin itself: `last`
+    /// checked (both signatures, not older than this device has seen) and
+    /// `tree` the very block it names.
+    async fn current(domain: &str, last: &[u8], tree: &[u8]) -> Result<(u64, Vec<HostFile>)> {
+        let user = user()?;
+        let at = verified(&user, domain)?;
+        let before = remembered(&user, domain).await?;
+        if last.is_empty() {
+            if before > 0 {
+                return Err(stale(domain));
+            }
+            if !tree.is_empty() {
+                return Err(Error::new("a list without the root that names it"));
+            }
+            return Ok((0, Vec::new()));
+        }
+        let mine = own_keys(&user).await?.map_err(|no| Error::new(format!("{no}")))?;
+        let ack = checked(last, &user, domain, &at, &mine).map_err(Error::new)?;
+        if ack.root.sequence < before {
+            return Err(stale(domain));
+        }
+        if ack.root.root.is_empty() {
+            return Ok((ack.root.sequence, Vec::new()));
+        }
+        if wire::cid_bytes(wire::CODEC_RAW, &wire::sha256(tree)) != ack.root.root {
+            return Err(Error::new("this is not the list the root names"));
+        }
+        let files = super::tree_open(tree.to_vec()).await?.ok_or_else(|| Error::new("the root names a list that is not this account's"))?;
+        Ok((ack.root.sequence, files))
+    }
+
+    pub async fn host_hello(domain: String) -> Result<Hello> {
+        own_page()?;
+        super::host_hello(domain).await
+    }
+    pub async fn host_listed(domain: String) -> Result<Vec<String>> {
+        own_page()?;
+        super::host_listed(domain).await
+    }
+    pub async fn host_open(domain: String, answer: Vec<u8>) -> Result<Opening> {
+        own_page()?;
+        super::host_open(domain, answer).await
+    }
+    pub async fn host_seen(domain: String, sent: Vec<u8>, ack: Vec<u8>) -> Result<Seen> {
+        own_page()?;
+        super::host_seen(domain, sent, ack).await
+    }
+    pub async fn seal_keys(count: u32) -> Result<Option<Vec<FileKey>>> {
+        own_page()?;
+        super::seal_keys(count).await
+    }
+    pub async fn tree_open(block: Vec<u8>) -> Result<Option<Vec<HostFile>>> {
+        own_page()?;
+        super::tree_open(block).await
+    }
+    pub async fn host_statement(domain: String, body: Vec<u8>) -> Result<Statement> {
+        own_page()?;
+        super::host_statement(domain, body).await
+    }
+
+    pub async fn open_keys(sealed: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>> {
+        own_page()?;
+        if sealed.len() != 1 {
+            return Err(Error::new("one file's key at a time: the file being opened"));
+        }
+        let user = user()?;
+        let now = rt::now_ms();
+        let over = OPENED.with(|o| {
+            let mut o = o.borrow_mut();
+            let mine = o.entry(user.clone()).or_default();
+            while mine.at.front().is_some_and(|at| now.saturating_sub(*at) > OPEN_WINDOW_MS) {
+                mine.at.pop_front();
+            }
+            mine.at.len() >= OPEN_FREELY && now.saturating_sub(mine.allowed) > OPEN_WINDOW_MS
+        });
+        if over {
+            let app = host::service();
+            press(format!("Go on opening files in {app}?"), format!("{app} has opened {OPEN_FREELY} of your sealed files in the last ten minutes. Go on only if you asked for it (a download of many files, a large folder)."), "Go on").await?;
+            OPENED.with(|o| o.borrow_mut().entry(user.clone()).or_default().allowed = rt::now_ms());
+        }
+        let keys = super::open_keys(sealed).await?;
+        OPENED.with(|o| o.borrow_mut().entry(user).or_default().at.push_back(now));
+        Ok(keys)
+    }
+
+    pub async fn tree_root(domain: String, last: Vec<u8>, tree: Vec<u8>, files: Vec<HostFile>) -> Result<Option<TreeRoot>> {
+        own_page()?;
+        let (_, old) = current(&domain, &last, &tree).await?;
+        let gone = lost(&old, &files);
+        if !gone.is_empty() {
+            let replaced = gone.iter().all(|was| files.iter().any(|is| is.path == was.path));
+            let (title, yes) = if replaced { (format!("Replace at {domain}?"), "Replace") } else { (format!("Delete from {domain}?"), "Delete") };
+            press(title, format!("{} will no longer be kept at {domain}: {}. This cannot be undone.", if gone.len() == 1 { "This file" } else { "These files" }, names(&gone)), yes).await?;
+        }
+        let Some(block) = super::tree_seal(files.clone()).await? else { return Ok(None) };
+        let root = wire::cid_bytes(wire::CODEC_RAW, &wire::sha256(&block));
+        let update = super::host_root(domain, last, root, files.iter().map(|f| f.size).sum(), files.len() as u32).await?;
+        Ok(Some(TreeRoot { block, update }))
+    }
+
+    pub async fn drop_body(domain: String, last: Vec<u8>, tree: Vec<u8>, cids: Vec<Vec<u8>>) -> Result<Vec<u8>> {
+        own_page()?;
+        let (sequence, files) = current(&domain, &last, &tree).await?;
+        let named = |cid: &Vec<u8>| files.iter().any(|f| f.parts.contains(cid) || wire::cid_from_text(&f.cid).as_ref() == Some(cid));
+        if cids.iter().any(named) {
+            return Err(Error::new("a block the list of files names is not dropped: the file is deleted first"));
+        }
+        // (The list's own block is the root's: the host would refuse to lose it, and the plugin does not sign it.)
+        if !tree.is_empty() && cids.contains(&wire::cid_bytes(wire::CODEC_RAW, &wire::sha256(&tree))) {
+            return Err(Error::new("the list of files itself is not dropped"));
+        }
+        super::sign_drop(domain, sequence, cids).await
+    }
+
+    pub async fn permit_body(domain: String, last: Vec<u8>, tree: Vec<u8>, path: String, read: u8, readers: Vec<String>) -> Result<Vec<u8>> {
+        own_page()?;
+        let (_, files) = current(&domain, &last, &tree).await?;
+        let file = files.iter().find(|f| f.path == path).ok_or_else(|| Error::new(format!("{path} is not in your files at {domain}")))?;
+        let cid = wire::cid_from_text(&file.cid).ok_or_else(|| Error::new("the file's content id is not one"))?;
+        if read == wire::read::PUBLIC {
+            let at = verified(&user()?, &domain)?;
+            press(format!("Make {path} public?"), format!("Anyone, with no sign-in, will be able to read {path} ({} bytes) from {} at {domain}. YOU PAY {} for every read by anybody, for as long as it stays public.", file.size, at.host, at.host), "Make public").await?;
+        }
+        super::sign_permit(domain, vec![cid], read, readers).await
+    }
+}
+
+/// The handler of an app's `<app>.hosts` interface: every method is
+/// `page::*`, gated to the app's own page. There is no way to export
+/// them under another gate.
 #[macro_export]
 macro_rules! hosts_handler {
-    ($vis:vis $Name:ident, $Handler:path, $gate:expr) => {
+    ($vis:vis $Name:ident, $Handler:path) => {
         $vis struct $Name;
         impl $Handler for $Name {
             async fn host_hello(&self, domain: String) -> $crate::Result<$crate::api::Hello> {
-                ($gate)()?;
-                $crate::host_hello(domain).await
+                $crate::page::host_hello(domain).await
             }
             async fn host_listed(&self, domain: String) -> $crate::Result<Vec<String>> {
-                ($gate)()?;
-                $crate::host_listed(domain).await
+                $crate::page::host_listed(domain).await
             }
             async fn host_open(&self, domain: String, answer: Vec<u8>) -> $crate::Result<$crate::api::Opening> {
-                ($gate)()?;
-                $crate::host_open(domain, answer).await
-            }
-            async fn host_root(&self, domain: String, last: Vec<u8>, root: Vec<u8>, bytes: u64, files: u32) -> $crate::Result<Vec<u8>> {
-                ($gate)()?;
-                $crate::host_root(domain, last, root, bytes, files).await
+                $crate::page::host_open(domain, answer).await
             }
             async fn host_seen(&self, domain: String, sent: Vec<u8>, ack: Vec<u8>) -> $crate::Result<$crate::api::Seen> {
-                ($gate)()?;
-                $crate::host_seen(domain, sent, ack).await
+                $crate::page::host_seen(domain, sent, ack).await
             }
             async fn seal_keys(&self, count: u32) -> $crate::Result<Option<Vec<$crate::api::FileKey>>> {
-                ($gate)()?;
-                $crate::seal_keys(count).await
+                $crate::page::seal_keys(count).await
             }
             async fn open_keys(&self, sealed: Vec<Vec<u8>>) -> $crate::Result<Vec<Vec<u8>>> {
-                ($gate)()?;
-                $crate::open_keys(sealed).await
-            }
-            async fn tree_seal(&self, files: Vec<$crate::api::HostFile>) -> $crate::Result<Option<Vec<u8>>> {
-                ($gate)()?;
-                $crate::tree_seal(files).await
+                $crate::page::open_keys(sealed).await
             }
             async fn tree_open(&self, block: Vec<u8>) -> $crate::Result<Option<Vec<$crate::api::HostFile>>> {
-                ($gate)()?;
-                $crate::tree_open(block).await
+                $crate::page::tree_open(block).await
             }
-            async fn permit_body(&self, cids: Vec<Vec<u8>>, read: u8, readers: Vec<String>) -> $crate::Result<Vec<u8>> {
-                ($gate)()?;
-                $crate::permit_body(cids, read, readers).await
+            async fn tree_root(&self, domain: String, last: Vec<u8>, tree: Vec<u8>, files: Vec<$crate::api::HostFile>) -> $crate::Result<Option<$crate::api::TreeRoot>> {
+                $crate::page::tree_root(domain, last, tree, files).await
+            }
+            async fn drop_body(&self, domain: String, last: Vec<u8>, tree: Vec<u8>, cids: Vec<Vec<u8>>) -> $crate::Result<Vec<u8>> {
+                $crate::page::drop_body(domain, last, tree, cids).await
+            }
+            async fn permit_body(&self, domain: String, last: Vec<u8>, tree: Vec<u8>, path: String, read: u8, readers: Vec<String>) -> $crate::Result<Vec<u8>> {
+                $crate::page::permit_body(domain, last, tree, path, read, readers).await
             }
             async fn host_statement(&self, domain: String, body: Vec<u8>) -> $crate::Result<$crate::api::Statement> {
-                ($gate)()?;
-                $crate::host_statement(domain, body).await
+                $crate::page::host_statement(domain, body).await
             }
         }
     };

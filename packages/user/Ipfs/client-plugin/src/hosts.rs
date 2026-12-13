@@ -3,4 +3,4 @@
 
 pub use xfiles_client::SESSION_MS;
 
-xfiles_client::hosts_handler!(pub Hosts, crate::api::hosts::ApiHandler, xfiles_client::own_page);
+xfiles_client::hosts_handler!(pub Hosts, crate::api::hosts::ApiHandler);

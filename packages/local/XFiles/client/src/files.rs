@@ -160,8 +160,17 @@ impl<T: Transport> Files<T> {
                 )
             })?
         };
+        // What waits to be dropped is looked at again against THIS list: whatever it names stays.
+        let files = &self.files;
+        self.store.garbage.retain(|cid| {
+            *cid != now.root
+                && !files.iter().any(|f| {
+                    f.parts.contains(cid) || wire::cid_from_text(&f.cid).as_ref() == Some(cid)
+                })
+        });
         self.top = now.root;
         self.fresh = true;
+        let _ = self.store.flush().await;
         Ok(())
     }
 

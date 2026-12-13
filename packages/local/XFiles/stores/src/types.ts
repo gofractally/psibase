@@ -78,7 +78,7 @@ export interface Store {
 /** A state a place can be in that is not a failure of the person's: the page says it in plain words. */
 export class StoreState extends Error {
     constructor(
-        /** "no-roots" | "not-verified" | "catching-up" | "not-set-up" | "no-vault" | "not-approved" | "not-a-host" | "over-quota" */
+        /** "no-roots" | "not-verified" | "catching-up" | "not-set-up" | "no-vault" | "not-approved" | "not-a-host" | "over-quota" | "changed" | "declined" (the person did not approve it) | "went-back" (the host answers an older root, or none, than this device has seen) */
         readonly state: string,
         message: string,
     ) {

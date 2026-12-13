@@ -7,7 +7,7 @@
 //! The app seals (`Seal`): this crate has no key for an app's blocks.
 
 use crate::logs::{self, Log, Manifest, Memory, Segment};
-use crate::{host_hello, host_open, host_root, host_seen};
+use crate::{host_hello, host_open, host_root, host_seen, sign_drop};
 use psibase_client_plugin::host::{self, OutsideRequest};
 use psibase_client_plugin::{Error, Result};
 use xfiles_client_api::state;
@@ -108,6 +108,10 @@ pub struct Store<T: Transport> {
     token: Vec<u8>,
     last: RootNow,
     read: bool,
+    /// Blocks put down to be dropped, not yet gone (`delete`, `flush`).
+    pub garbage: Vec<Vec<u8>>,
+    /// How many wait before the order for them is signed and sent (1: at once).
+    pub drop_at: usize,
 }
 
 fn fault(domain: &str, doing: &str, answer: &wire::EnvelopedAnswer) -> Error {
@@ -139,7 +143,7 @@ impl<T: Transport> Store<T> {
             return Err(fault(domain, "opening a session", &answer));
         }
         let session: wire::SessionAnswer = psio::from_pssz(&answer.body).map_err(|_| Error::new("the node's session is not one"))?;
-        Ok(Store { domain: domain.to_string(), host: opening.host, transport, token: session.token, last: RootNow::default(), read: false })
+        Ok(Store { domain: domain.to_string(), host: opening.host, transport, token: session.token, last: RootNow::default(), read: false, garbage: Vec::new(), drop_at: 1 })
     }
 
     async fn call(&self, method: &str, path: String, body: Vec<u8>, range: String) -> Result<wire::EnvelopedAnswer> {
@@ -184,25 +188,69 @@ impl<T: Transport> Store<T> {
         Ok((answer.body, size))
     }
 
-    /// Deletes blocks nothing names any more: their room comes back at
-    /// once. One that is gone already is not a failure.
-    pub async fn delete(&self, cids: &[Vec<u8>]) -> Result<()> {
+    /// BLOCKS NOTHING NAMES ANY MORE are put down to be dropped. They go
+    /// with the account's signed order (`sign_drop`: one signature for
+    /// all that wait), sent at once, or when `drop_at` of them wait (a log
+    /// that rewrites its open segment at every append does not sign a
+    /// drop for each). Until then they cost room, never a record.
+    pub async fn delete(&mut self, cids: &[Vec<u8>]) -> Result<()> {
         for cid in cids {
-            let answer = self.call("POST", format!("/delete/{}", wire::cid_text(cid)), Vec::new(), String::new()).await?;
-            if answer.status != 200 && answer.status != 404 {
-                return Err(fault(&self.domain, "deleting a block", &answer));
+            if !self.garbage.contains(cid) {
+                self.garbage.push(cid.clone());
             }
         }
+        if self.garbage.len() >= self.drop_at {
+            self.flush().await?;
+        }
         Ok(())
+    }
+
+    /// Sends the order for what waits: how many blocks went. THE ORDER IS
+    /// MADE AT THE ROOT THIS STORE LAST READ and the host takes it only
+    /// while that is its root. After another device moved the root
+    /// nothing is dropped (0): the caller reads the root again, takes out
+    /// of `garbage` whatever the new root names, and the order is signed
+    /// anew. Nobody ever drops "whatever is unnamed now" on the host's
+    /// reckoning.
+    pub async fn flush(&mut self) -> Result<u32> {
+        if self.garbage.is_empty() || !self.read {
+            return Ok(0);
+        }
+        let mut gone = 0;
+        while !self.garbage.is_empty() {
+            let batch: Vec<Vec<u8>> = self.garbage.iter().take(wire::LIST_PAGE).cloned().collect();
+            let order = sign_drop(self.domain.clone(), self.last.sequence, batch.clone()).await?;
+            let answer = self.call("POST", "/drop".into(), order, String::new()).await?;
+            if answer.status == 409 {
+                self.read = false;
+                return Ok(gone);
+            }
+            if answer.status != 200 {
+                return Err(fault(&self.domain, "dropping blocks", &answer));
+            }
+            gone += psio::from_pssz::<wire::Dropped>(&answer.body).map_or(0, |d| d.blocks);
+            self.garbage.retain(|cid| !batch.contains(cid));
+        }
+        Ok(gone)
     }
 
     /// The root the host holds now, both signatures checked.
     pub async fn root(&mut self) -> Result<RootNow> {
         let answer = self.call("GET", "/root".into(), Vec::new(), String::new()).await?;
         self.last = match answer.status {
-            404 => RootNow::default(),
+            404 => {
+                // "No root here" is believed only where this device never saw one (the plugin's own table).
+                let seen = host_seen(self.domain.clone(), Vec::new(), Vec::new()).await?;
+                if seen.state != state::OK {
+                    return Err(Error::of(kind::WENT_BACK, seen.why));
+                }
+                RootNow::default()
+            }
             200 => {
                 let seen = host_seen(self.domain.clone(), Vec::new(), answer.body.clone()).await?;
+                if seen.state == state::WENT_BACK {
+                    return Err(Error::of(kind::WENT_BACK, seen.why));
+                }
                 if seen.state != state::OK {
                     return Err(Error::of(kind::NOT_VERIFIED, format!("{} answered a root that does not check: {}", self.domain, seen.why)));
                 }
@@ -227,7 +275,15 @@ impl<T: Transport> Store<T> {
         if !self.read {
             self.root().await?;
         }
-        let update = host_root(self.domain.clone(), self.last.ack.clone(), root.to_vec(), bytes, files).await?;
+        let update = match host_root(self.domain.clone(), self.last.ack.clone(), root.to_vec(), bytes, files).await {
+            Ok(update) => update,
+            // (This device has seen a later root than this store read: as if the host had refused it.)
+            Err(error) if word(&error) == state::STALE => {
+                self.read = false;
+                return Ok(Moved::Stale);
+            }
+            Err(error) => return Err(error),
+        };
         let answer = self.call("POST", "/root".into(), update.clone(), String::new()).await?;
         if answer.status == 409 {
             self.read = false;
@@ -275,6 +331,12 @@ pub struct Appended {
     pub closed: bool,
 }
 
+/// How many superseded blocks of a log wait before the order to drop them
+/// is signed (an append supersedes two: the open segment's earlier copy
+/// and the earlier manifest): one more signature every eight appends, not
+/// one an append. Up to that many blocks cost room meanwhile.
+pub const DROP_AT: usize = 16;
+
 /// THE LOGS OF AN APP AT A HOST, for one device.
 pub struct Logs<T: Transport, S: Seal> {
     pub store: Store<T>,
@@ -295,6 +357,8 @@ pub type Extra = Option<(Vec<u8>, Vec<Vec<u8>>)>;
 
 impl<T: Transport, S: Seal> Logs<T, S> {
     pub fn new(store: Store<T>, seal: S, device: &str, close_at: usize) -> Self {
+        let mut store = store;
+        store.drop_at = DROP_AT;
         Logs { store, seal, device: device.to_string(), close_at, manifest: Manifest { version: logs::VERSION, ..Manifest::default() }, open: Vec::new(), opened: false }
     }
 
@@ -310,8 +374,16 @@ impl<T: Transport, S: Seal> Logs<T, S> {
             psio::from_pssz::<Manifest>(&plain).ok().filter(|m| m.version == logs::VERSION).ok_or_else(|| Error::of(kind::NOT_VERIFIED, "the top block is not this app's manifest"))?
         };
         logs::remember(memory, now.sequence, &manifest).map_err(|back| Error::of(kind::WENT_BACK, back.0))?;
+        // What waits to be dropped is looked at again against THIS root: whatever it names stays.
+        let named = logs::named(&manifest);
+        self.store.garbage.retain(|cid| !named.contains(cid) && *cid != now.root);
         self.manifest = manifest;
         Ok(now)
+    }
+
+    /// Drops now what waits to be dropped (an app calls it when it is idle, or after the person deleted something).
+    pub async fn flush(&mut self) -> Result<u32> {
+        self.store.flush().await
     }
 
     /// The sequence of the root whose manifest this is.
@@ -430,8 +502,12 @@ impl<T: Transport, S: Seal> Logs<T, S> {
                     }
                     gone.sort();
                     gone.dedup();
-                    // (A delete that fails costs room, never a record: it is not this append's failure.)
+                    // (A drop that fails or waits costs room, never a record: it is not this append's failure.
+                    // The order is signed when `DROP_AT` blocks wait, and when a segment closes.)
                     let _ = self.store.delete(&gone).await;
+                    if closes {
+                        let _ = self.store.flush().await;
+                    }
                     let records = united.logs.iter().find(|l| l.device == self.device).map_or(0, Log::records);
                     self.manifest = united;
                     if closes {

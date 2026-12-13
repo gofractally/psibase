@@ -10,7 +10,7 @@
 
 use hosts_client_api::Host as Row;
 use ipfs_client_plugin::__dispatcher as plugin;
-use ipfs_client_plugin::api::hosts::{state, FileKey, Hello, HostFile, Opening, Seen, Statement};
+use ipfs_client_plugin::api::hosts::{state, FileKey, Hello, HostFile, Opening, Seen, Statement, TreeRoot};
 use key_roots_client_api::keys::{self, KIND_ENC, KIND_SIG};
 use key_roots_client_api::{number_of, state as roots_state, Entry};
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
@@ -64,6 +64,11 @@ struct World {
     decapped: usize,
     vault_fails: Option<&'static str>,
     next: u64,
+    /// What the CLIENT asked the person (title | text), and what they answer: 0 the first choice (yes), 1 Cancel.
+    asked: Vec<String>,
+    answer: u32,
+    /// The plugin's own tables on this device.
+    tables: psibase_client_plugin::store::Store,
 }
 
 fn secrets(seed: u8, account: &str) -> (keys::Xprv, keys::Xprv) {
@@ -79,7 +84,7 @@ impl World {
     fn start() -> World {
         broker::reset();
         broker::set_now(NOW);
-        let mut world = World { registry: BTreeMap::new(), rooted: BTreeMap::new(), signed: Vec::new(), decapped: 0, vault_fails: None, next: 10 };
+        let mut world = World { registry: BTreeMap::new(), rooted: BTreeMap::new(), signed: Vec::new(), decapped: 0, vault_fails: None, next: 10, asked: Vec::new(), answer: 0, tables: Default::default() };
         world.registry.insert("hosta".into(), (vec![DOMAIN.into()], A.key()));
         world.registry.insert("hostb".into(), (vec!["b.example".into()], B.key()));
         world.rooted.insert("alice".into(), 1);
@@ -156,6 +161,20 @@ impl World {
                         let out: Vec<Vec<u8>> = a.items.iter().map(|item| keys::decapsulate(&secret, &Self::scope("ipfs"), &item.context, item.eph.as_slice().try_into().unwrap()).unwrap().to_vec()).collect();
                         psio::to_pssz(&out)
                     }
+                    (HOST, "ask") => {
+                        let a: args::ask = psio::from_pssz(&envelope.body).unwrap();
+                        assert_eq!(a.question.choices.len(), 2);
+                        self.asked.push(format!("{} | {} | {}", a.question.title, a.question.text, a.question.choices[0]));
+                        psio::to_pssz(&self.answer)
+                    }
+                    (HOST, "table_get") => {
+                        let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
+                        psio::to_pssz(&self.tables.get(&a.table, &a.key))
+                    }
+                    (HOST, "table_apply") => {
+                        let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
+                        psio::to_pssz(&self.tables.apply(&a.writes))
+                    }
                     (HOST, "subscribe") => continue,
                     (to, method) => panic!("the plugin asked {to} for {method}"),
                 };
@@ -190,8 +209,16 @@ impl World {
         let hello = self.hello(domain);
         self.open(domain, node.answer(&hello, NOW, 9))
     }
-    fn root(&mut self, domain: &str, last: &[u8], root: &[u8], bytes: u64, files: u32) -> Result<Vec<u8>, String> {
-        self.view("host_root", psio::to_pssz(&(domain.to_string(), last.to_vec(), root.to_vec(), bytes, files))).map(|b| psio::from_pssz::<Vec<u8>>(&b).unwrap())
+    /// The page hands the new list; the plugin opens the old one (`tree`, the block `last` names) itself.
+    fn tree_root(&mut self, domain: &str, last: &[u8], tree: &[u8], files: Vec<HostFile>) -> Result<TreeRoot, String> {
+        self.view("tree_root", psio::to_pssz(&(domain.to_string(), last.to_vec(), tree.to_vec(), files))).map(|b| psio::from_pssz::<Option<TreeRoot>>(&b).unwrap().expect("key roots"))
+    }
+    /// A list made the root, the host's answer seen: (the host's ack, the list's block).
+    fn settle(&mut self, node: &Node, last: &[u8], tree: &[u8], files: Vec<HostFile>) -> (Vec<u8>, Vec<u8>) {
+        let made = self.tree_root(DOMAIN, last, tree, files).unwrap();
+        let ack = node.ack(&made.update, 0);
+        assert_eq!(self.seen(DOMAIN, &made.update, &ack).state, state::OK);
+        (ack, made.block)
     }
     fn seen(&mut self, domain: &str, sent: &[u8], ack: &[u8]) -> Seen {
         psio::from_pssz(&self.view("host_seen", psio::to_pssz(&(domain.to_string(), sent.to_vec(), ack.to_vec()))).unwrap()).unwrap()
@@ -203,13 +230,13 @@ fn every_call() -> Vec<(&'static str, Vec<u8>)> {
         ("host_hello", psio::to_pssz(&(DOMAIN.to_string(),))),
         ("host_open", psio::to_pssz(&(DOMAIN.to_string(), vec![1u8; 8]))),
         ("host_listed", psio::to_pssz(&(DOMAIN.to_string(),))),
-        ("host_root", psio::to_pssz(&(DOMAIN.to_string(), Vec::<u8>::new(), Vec::<u8>::new(), 0u64, 0u32))),
+        ("tree_root", psio::to_pssz(&(DOMAIN.to_string(), Vec::<u8>::new(), Vec::<u8>::new(), Vec::<HostFile>::new()))),
+        ("drop_body", psio::to_pssz(&(DOMAIN.to_string(), Vec::<u8>::new(), Vec::<u8>::new(), vec![wire::cid_bytes(0x55, &[6; 32])]))),
         ("host_seen", psio::to_pssz(&(DOMAIN.to_string(), Vec::<u8>::new(), vec![1u8; 8]))),
         ("seal_keys", psio::to_pssz(&(1u32,))),
         ("open_keys", psio::to_pssz(&(vec![vec![1u8; 80]],))),
-        ("tree_seal", psio::to_pssz(&(Vec::<HostFile>::new(),))),
         ("tree_open", psio::to_pssz(&(vec![1u8; 80],))),
-        ("permit_body", psio::to_pssz(&(vec![wire::cid_bytes(0x55, &[6; 32])], 1u8, Vec::<String>::new()))),
+        ("permit_body", psio::to_pssz(&(DOMAIN.to_string(), Vec::<u8>::new(), Vec::<u8>::new(), "a.txt".to_string(), 1u8, Vec::<String>::new()))),
         ("host_statement", psio::to_pssz(&(DOMAIN.to_string(), vec![1u8; 8]))),
     ]
 }
@@ -234,7 +261,7 @@ fn only_the_files_apps_own_page_may_call_and_nothing_is_made_for_anyone_else() {
             assert!(refused.contains("own page only"), "{from} on {origin} calling {method}: {refused}");
         }
     }
-    assert_eq!((world.signed.len(), world.decapped), (signed, 0), "the vault was asked nothing for them");
+    assert_eq!((world.signed.len(), world.decapped, world.asked.len()), (signed, 0, 0), "the vault was asked nothing for them, and the person nothing");
 }
 
 #[test]
@@ -311,7 +338,7 @@ fn nothing_is_signed_for_a_domain_the_chain_does_not_bind_to_the_node() {
     }
     assert!(world.signed.is_empty(), "the vault signed nothing in all of this");
     // And with none of it verified, no root is signed for the domain either.
-    assert!(world.root(DOMAIN, &[], &[], 0, 0).unwrap_err().contains("not been verified"));
+    assert!(world.tree_root(DOMAIN, &[], &[], vec![]).unwrap_err().contains("not been verified"));
 }
 
 #[test]
@@ -335,9 +362,10 @@ fn a_root_update_is_built_here_in_sequence_and_the_hosts_answer_is_checked_again
     let mut world = World::start();
     assert_eq!(world.meet(DOMAIN, &A).state, state::OK);
     let key = sig_key(1, "alice", "ipfs");
-    let cid = wire::cid_bytes(0x55, &[6; 32]);
-    // The first: sequence 1, linked to nothing.
-    let first = world.root(DOMAIN, &[], &cid, 5000, 2).unwrap();
+    // The first: sequence 1, linked to nothing. THE PAGE NAMES NO ROOT: it hands the list, the plugin seals it and
+    // signs for the block it made itself.
+    let made = world.tree_root(DOMAIN, &[], &[], vec![file("a.txt", 5000, 1), file("b.txt", 0, 2)]).unwrap();
+    let (first, cid) = (made.update.clone(), wire::cid_bytes(0x55, &wire::sha256(&made.block)));
     let update: wire::RootUpdate = psio::from_pssz(&first).unwrap();
     assert_eq!(update.root, wire::Root { account: "alice".into(), app: "ipfs".into(), host: "hosta".into(), domain: DOMAIN.into(), root: cid.clone(), sequence: 1, bytes: 5000, files: 2, time_ms: NOW, previous: vec![0; 32] });
     assert_eq!(wire::check_root(&update, None, "hosta", DOMAIN, "alice", "ipfs", &CHAIN, &key), Ok(()));
@@ -346,8 +374,6 @@ fn a_root_update_is_built_here_in_sequence_and_the_hosts_answer_is_checked_again
     assert_eq!(wire::check_root(&update, None, "hostb", DOMAIN, "alice", "ipfs", &CHAIN, &key), Err("this update is for another host"));
     // The host's answer: checked.
     let ack = A.ack(&first, 5000);
-    let seen = world.seen(DOMAIN, &first, &ack);
-    assert_eq!((seen.state.as_str(), seen.sequence, seen.root.clone(), seen.host_bytes), (state::OK, 1, cid.clone(), 5000), "{}", seen.why);
     // Countersigned by a key that is not the one on chain (somebody between): refused.
     let forged = Node { account: "hosta", secret: [3; 32] }.ack(&first, 5000);
     assert!(world.seen(DOMAIN, &first, &forged).why.contains("not by the key it published"));
@@ -359,18 +385,120 @@ fn a_root_update_is_built_here_in_sequence_and_the_hosts_answer_is_checked_again
     let mut invented: wire::RootUpdate = update.clone();
     invented.root.root = wire::cid_bytes(0x55, &[8; 32]);
     assert!(world.seen(DOMAIN, &[], &A.ack(&psio::to_pssz(&invented), 5000)).why.contains("not signed by this account"));
-    // An answer to another update than the one sent: refused.
-    let second = world.root(DOMAIN, &ack, &[], 0, 0).unwrap();
-    assert!(world.seen(DOMAIN, &second, &ack).why.contains("another update"));
-    // The second follows the first as the host answered it.
-    let next: wire::RootUpdate = psio::from_pssz(&second).unwrap();
+    let seen = world.seen(DOMAIN, &first, &ack);
+    assert_eq!((seen.state.as_str(), seen.sequence, seen.root.clone(), seen.host_bytes), (state::OK, 1, cid.clone(), 5000), "{}", seen.why);
+    // The second follows the first as the host answered it; an answer to another update than the one sent: refused.
+    let second = world.tree_root(DOMAIN, &ack, &made.block, vec![file("a.txt", 5000, 1), file("b.txt", 0, 2), file("c.txt", 7, 3)]).unwrap();
+    assert!(world.seen(DOMAIN, &second.update, &ack).why.contains("another update"));
+    let next: wire::RootUpdate = psio::from_pssz(&second.update).unwrap();
     assert_eq!((next.root.sequence, next.root.previous.clone()), (2, wire::root_digest(&update.root).to_vec()));
     assert_eq!(wire::check_root(&next, Some(&update.root), "hosta", DOMAIN, "alice", "ipfs", &CHAIN, &key), Ok(()));
-    // Built on a last root that does not check: nothing is signed.
+    // Built on a last root that does not check, or with a list that is not the one the root names: nothing is signed.
     let signed = world.signed.len();
-    assert!(world.root(DOMAIN, &forged, &cid, 1, 1).is_err());
-    assert!(world.root(DOMAIN, &[], &[1, 2, 3], 1, 1).unwrap_err().contains("not a content id"));
+    assert!(world.tree_root(DOMAIN, &forged, &made.block, vec![]).is_err());
+    assert!(world.tree_root(DOMAIN, &ack, &[1, 2, 3], vec![]).unwrap_err().contains("not the list the root names"));
+    assert_eq!((world.signed.len(), world.asked.len()), (signed, 0));
+}
+
+/// A file of the list: `n` names its content.
+fn file(path: &str, size: u64, n: u8) -> HostFile {
+    HostFile { path: path.into(), size, cid: wire::cid_text(&wire::cid_bytes(0x55, &[n; 32])), sealed_key: vec![7; 97], parts: if size == 0 { vec![] } else { vec![wire::cid_bytes(0x55, &[n + 100; 32])] }, time_ms: NOW }
+}
+
+#[test]
+fn what_the_files_page_cannot_do_without_the_person_pressing_what_the_client_draws() {
+    // THE FILES PAGE RUNNING HOSTILE CODE (a preview that runs script): it passes the own-page gate. What it then
+    // cannot do alone: stop keeping a file, make one public at the person's cost, or take every key at once.
+    let mut world = World::start();
+    assert_eq!(world.meet(DOMAIN, &A).state, state::OK);
+    let (ack, tree) = world.settle(&A, &[], &[], vec![file("a.txt", 10, 1), file("docs/b.txt", 20, 2), file("c.txt", 30, 3)]);
+    assert!(world.asked.is_empty(), "storing files asks nothing");
+
+    // ---- DELETING: a list that no longer keeps a file is signed only after the person's press, which names the
+    // ---- files and the host. "Cancel": nothing is signed.
+    let signed = world.signed.len();
+    world.answer = 1;
+    let refused = world.tree_root(DOMAIN, &ack, &tree, vec![file("a.txt", 10, 1)]).unwrap_err();
+    assert!(refused.contains("declined"), "{refused}");
     assert_eq!(world.signed.len(), signed);
+    assert_eq!(world.asked.len(), 1);
+    assert!(world.asked[0].starts_with(&format!("Delete from {DOMAIN}?")) && world.asked[0].contains("docs/b.txt") && world.asked[0].contains("c.txt") && world.asked[0].ends_with("| Delete"), "{}", world.asked[0]);
+    // An empty list (everything gone) is the same question, not a way round it.
+    assert!(world.tree_root(DOMAIN, &ack, &tree, vec![]).unwrap_err().contains("declined"));
+    // Other content under the same name is a replacement, and asked as one.
+    assert!(world.tree_root(DOMAIN, &ack, &tree, vec![file("a.txt", 10, 9), file("docs/b.txt", 20, 2), file("c.txt", 30, 3)]).unwrap_err().contains("declined"));
+    assert!(world.asked[2].starts_with(&format!("Replace at {DOMAIN}?")) && world.asked[2].contains("a.txt"), "{}", world.asked[2]);
+    assert_eq!(world.signed.len(), signed);
+    // A file added, and a file moved to another name (the same content is still kept), ask nothing.
+    let asked = world.asked.len();
+    world.tree_root(DOMAIN, &ack, &tree, vec![file("a.txt", 10, 1), file("docs/b.txt", 20, 2), file("c.txt", 30, 3), file("d.txt", 40, 4)]).unwrap();
+    world.tree_root(DOMAIN, &ack, &tree, vec![file("a.txt", 10, 1), file("docs/b.txt", 20, 2), file("renamed.txt", 30, 3)]).unwrap();
+    assert_eq!(world.asked.len(), asked);
+    // The person presses Delete: signed, and the host takes it.
+    world.answer = 0;
+    let (ack2, tree2) = world.settle(&A, &ack, &tree, vec![file("a.txt", 10, 1), file("docs/b.txt", 20, 2)]);
+
+    // ---- DROPPING BLOCKS: the plugin signs the order only for blocks the list the host holds now does not name.
+    let drop = |world: &mut World, last: &[u8], tree: &[u8], cids: Vec<Vec<u8>>| world.view("drop_body", psio::to_pssz(&(DOMAIN.to_string(), last.to_vec(), tree.to_vec(), cids))).map(|b| psio::from_pssz::<Vec<u8>>(&b).unwrap());
+    let part = |n: u8| wire::cid_bytes(0x55, &[n + 100; 32]);
+    let signed = world.signed.len();
+    assert!(drop(&mut world, &ack2, &tree2, vec![part(3), part(1)]).unwrap_err().contains("not dropped"), "a part of a listed file");
+    assert!(drop(&mut world, &ack2, &tree2, vec![wire::cid_bytes(0x55, &[2; 32])]).unwrap_err().contains("not dropped"), "a listed file's own id (the block others read it by)");
+    assert!(drop(&mut world, &ack2, &tree2, vec![wire::cid_bytes(0x55, &wire::sha256(&tree2))]).unwrap_err().contains("itself"));
+    // With an older root and its list (where the file was not yet kept): refused, the device has seen a later one.
+    assert!(drop(&mut world, &[], &[], vec![part(1)]).unwrap_err().contains("stale"));
+    assert_eq!(world.signed.len(), signed);
+    // The deleted file's part, and the list before: dropped, by an order made at the root the plugin checked.
+    let order: wire::SignedDrop = psio::from_pssz(&drop(&mut world, &ack2, &tree2, vec![part(3), wire::cid_bytes(0x55, &wire::sha256(&tree))]).unwrap()).unwrap();
+    assert_eq!((order.drop.sequence, order.drop.host.as_str(), order.drop.domain.as_str(), order.drop.account.as_str(), order.drop.app.as_str(), order.drop.cids.len()), (2, "hosta", DOMAIN, "alice", "ipfs", 2));
+    assert_eq!(wire::check_order((&order.drop.account, &order.drop.app, &order.drop.host, &order.drop.domain), "hosta", DOMAIN, "alice", "ipfs", &CHAIN, &sig_key(1, "alice", "ipfs"), wire::context::DROP, &wire::drop_digest(&order.drop), &order.signature), Ok(()));
+    assert_eq!(world.signed.last().unwrap().0, wire::context::DROP.to_vec());
+
+    // ---- PUBLIC, I PAY: asked with the file's name, the host and that the person pays for every read.
+    let permit = |world: &mut World, path: &str, read: u8, readers: &[&str]| world.view("permit_body", psio::to_pssz(&(DOMAIN.to_string(), ack2.clone(), tree2.clone(), path.to_string(), read, readers.iter().map(|r| r.to_string()).collect::<Vec<_>>()))).map(|b| psio::from_pssz::<Vec<u8>>(&b).unwrap());
+    let (signed, asked) = (world.signed.len(), world.asked.len());
+    world.answer = 1;
+    assert!(permit(&mut world, "docs/b.txt", wire::read::PUBLIC, &[]).unwrap_err().contains("declined"));
+    let question = world.asked.last().unwrap().clone();
+    assert!(question.starts_with("Make docs/b.txt public?") && question.contains("hosta") && question.contains(DOMAIN) && question.contains("YOU PAY hosta for every read by anybody") && question.ends_with("| Make public"), "{question}");
+    assert_eq!((world.signed.len(), world.asked.len()), (signed, asked + 1));
+    world.answer = 0;
+    let order: wire::SignedPermit = psio::from_pssz(&permit(&mut world, "docs/b.txt", wire::read::PUBLIC, &[]).unwrap()).unwrap();
+    // The id is the plugin's own reading of the list, not the page's word.
+    assert_eq!(order.order.permit, wire::Permit { cids: vec![wire::cid_bytes(0x55, &[2; 32])], read: wire::read::PUBLIC, readers: vec![] });
+    assert_eq!(wire::check_order((&order.order.account, &order.order.app, &order.order.host, &order.order.domain), "hosta", DOMAIN, "alice", "ipfs", &CHAIN, &sig_key(1, "alice", "ipfs"), wire::context::PERMIT, &wire::permit_digest(&order.order), &order.signature), Ok(()));
+    // A list of accounts, and taking it back: signed, no question (nobody else pays, and nothing is lost).
+    let asked = world.asked.len();
+    let order: wire::SignedPermit = psio::from_pssz(&permit(&mut world, "a.txt", wire::read::LIST, &["bob"]).unwrap()).unwrap();
+    assert_eq!((order.order.permit.read, order.order.permit.readers.clone()), (wire::read::LIST, vec!["bob".to_string()]));
+    assert_eq!(world.asked.len(), asked);
+    assert!(permit(&mut world, "nothing.txt", wire::read::PUBLIC, &[]).unwrap_err().contains("not in your files"));
+    assert!(permit(&mut world, "a.txt", 0, &[]).unwrap_err().contains("who may read"));
+    assert!(permit(&mut world, "a.txt", wire::read::LIST, &["Not A Name"]).unwrap_err().contains("not an account"));
+}
+
+#[test]
+fn a_host_that_goes_back_gets_nothing_signed_on_top() {
+    let mut world = World::start();
+    assert_eq!(world.meet(DOMAIN, &A).state, state::OK);
+    let (ack1, tree1) = world.settle(&A, &[], &[], vec![file("a.txt", 10, 1)]);
+    let (ack2, _tree2) = world.settle(&A, &ack1, &tree1, vec![file("a.txt", 10, 1), file("b.txt", 20, 2)]);
+    let signed = world.signed.len();
+    // "You keep nothing here": not believed by a device that saw update 2, and NO SECOND FIRST ROOT is signed.
+    let none = world.seen(DOMAIN, &[], &[]);
+    assert_eq!(none.state, state::WENT_BACK, "{}", none.why);
+    assert!(world.tree_root(DOMAIN, &[], &[], vec![file("z.txt", 1, 9)]).unwrap_err().contains("stale"));
+    // An older root the account did sign, answered again: told as going back, and nothing is signed on it.
+    let old = world.seen(DOMAIN, &[], &ack1);
+    assert_eq!(old.state, state::WENT_BACK);
+    assert!(old.why.contains("update 1") && old.why.contains("update 2"), "{}", old.why);
+    assert!(world.tree_root(DOMAIN, &ack1, &tree1, vec![file("a.txt", 10, 1), file("z.txt", 1, 9)]).unwrap_err().contains("stale"));
+    assert_eq!((world.signed.len(), world.asked.len()), (signed, 0));
+    // The root it did last see is still good. And the memory outlives the plugin's run (its own persistent table).
+    assert_eq!(world.seen(DOMAIN, &[], &ack2).state, state::OK);
+    // A device that never saw this host has nothing to tell it by: it takes "none" (stated, not solved here).
+    world.tables = Default::default();
+    assert_eq!(world.seen(DOMAIN, &[], &[]).state, state::OK);
 }
 
 #[test]
@@ -384,18 +512,41 @@ fn content_keys_are_fresh_and_only_the_accounts_vault_in_this_app_opens_their_bo
     // A box of another app's (sealed to alice's key in `chat`) and bytes that are no box, among them.
     let chat = keys::app_public(&secrets(1, "alice").0.public().unwrap(), number_of("chat").unwrap()).unwrap();
     let foreign = keys::seal_to(&chat, &World::scope("chat"), wire::context::FILE_KEY, &[1; 32], &[2; 32]).unwrap();
-    let boxes = vec![made[0].sealed.clone(), foreign, vec![1, 2, 3], made[2].sealed.clone()];
-    let opened: Vec<Vec<u8>> = psio::from_pssz(&world.view("open_keys", psio::to_pssz(&(boxes,))).unwrap()).unwrap();
-    assert_eq!(opened, vec![made[0].key.clone(), Vec::new(), Vec::new(), made[2].key.clone()]);
-    assert_eq!(world.decapped, 3, "what is not a box is not put to the vault");
+    // ONE FILE'S KEY A CALL (the file being opened): never a list of them.
+    let open = |world: &mut World, sealed: Vec<Vec<u8>>| world.view("open_keys", psio::to_pssz(&(sealed,))).map(|b| psio::from_pssz::<Vec<Vec<u8>>>(&b).unwrap());
+    assert!(open(&mut world, vec![made[0].sealed.clone(), made[2].sealed.clone()]).unwrap_err().contains("one file's key at a time"));
+    assert_eq!(open(&mut world, vec![made[0].sealed.clone()]).unwrap(), vec![made[0].key.clone()]);
+    assert_eq!(open(&mut world, vec![foreign]).unwrap(), vec![Vec::<u8>::new()]);
+    assert_eq!(open(&mut world, vec![vec![1, 2, 3]]).unwrap(), vec![Vec::<u8>::new()]);
+    assert_eq!(world.decapped, 2, "what is not a box is not put to the vault");
+    // MANY KEYS: after 120 in ten minutes the person is asked by the client, once; "Cancel" opens no more, "Go on"
+    // holds for the action (ten minutes) however many files it opens.
+    for _ in 3..120 {
+        open(&mut world, vec![made[1].sealed.clone()]).unwrap();
+    }
+    assert!(world.asked.is_empty(), "looking around a folder asks nothing");
+    world.answer = 1;
+    assert!(open(&mut world, vec![made[1].sealed.clone()]).unwrap_err().contains("declined"));
+    assert!(world.asked[0].starts_with("Go on opening files in ipfs?") && world.asked[0].contains("120"), "{}", world.asked[0]);
+    world.answer = 0;
+    for _ in 0..300 {
+        assert_eq!(open(&mut world, vec![made[1].sealed.clone()]).unwrap(), vec![made[1].key.clone()]);
+    }
+    assert_eq!(world.asked.len(), 2, "asked once for the whole action");
+    // Ten quiet minutes later it is as at first.
+    broker::set_now(NOW + 11 * 60 * 1000);
+    open(&mut world, vec![made[1].sealed.clone()]).unwrap();
+    assert_eq!(world.asked.len(), 2);
+    broker::set_now(NOW);
     assert!(world.view("seal_keys", psio::to_pssz(&(0u32,))).is_err() && world.view("seal_keys", psio::to_pssz(&(257u32,))).is_err());
 }
 
 #[test]
 fn the_tree_is_one_sealed_block_only_the_account_opens() {
     let mut world = World::start();
-    let file = |path: &str, size: u64| HostFile { path: path.into(), size, cid: "bafkreitest".into(), sealed_key: vec![7; 97], parts: if size == 0 { vec![] } else { vec![wire::cid_bytes(0x55, &[size as u8; 32])] }, time_ms: NOW };
-    let seal = |world: &mut World, files: Vec<HostFile>| world.view("tree_seal", psio::to_pssz(&(files,))).map(|b| psio::from_pssz::<Option<Vec<u8>>>(&b).unwrap());
+    assert_eq!(world.meet(DOMAIN, &A).state, state::OK);
+    let file = |path: &str, size: u64| file(path, size, size as u8);
+    let seal = |world: &mut World, files: Vec<HostFile>| world.tree_root(DOMAIN, &[], &[], files).map(|made| Some(made.block));
     let block = seal(&mut world, vec![file("video/holiday.mov", 9), file("a.txt", 0), file("notes.md", 3)]).unwrap().unwrap();
     // The host sees a box: none of the names is in it.
     assert!(!block.windows(7).any(|w| w == b"holiday") && !block.windows(5).any(|w| w == b"a.txt"));
@@ -461,15 +612,6 @@ fn a_statement_is_shown_only_as_the_verified_hosts_signed_word_about_this_accoun
     }
     // A host that was not verified in this run has no word to show.
     assert!(world.view("host_statement", psio::to_pssz(&("other.example".to_string(), made(&A, "alice", |_| {})))).unwrap_err().contains("not been verified"));
-    // The record that says who may read files is made here, and nothing is signed for it or for a statement.
-    let cid = wire::cid_bytes(0x55, &[6; 32]);
-    let permit = |world: &mut World, cids: Vec<Vec<u8>>, read: u8, readers: &[&str]| world.view("permit_body", psio::to_pssz(&(cids, read, readers.iter().map(|r| r.to_string()).collect::<Vec<_>>())));
-    let body: Vec<u8> = psio::from_pssz(&permit(&mut world, vec![cid.clone()], wire::read::LIST, &["bob"]).unwrap()).unwrap();
-    assert_eq!(psio::from_pssz::<wire::Permit>(&body).unwrap(), wire::Permit { cids: vec![cid.clone()], read: wire::read::LIST, readers: vec!["bob".into()] });
-    assert!(permit(&mut world, vec![vec![1u8, 2, 3]], wire::read::PUBLIC, &[]).unwrap_err().contains("not a content id"));
-    assert!(permit(&mut world, vec![cid.clone()], 0, &[]).unwrap_err().contains("who may read"));
-    assert!(permit(&mut world, vec![cid.clone()], wire::read::PUBLIC, &["bob"]).unwrap_err().contains("only the list level"));
-    assert!(permit(&mut world, vec![cid.clone()], wire::read::LIST, &["Not A Name"]).unwrap_err().contains("not an account"));
     assert_eq!(world.signed.len(), signed_before);
 }
 

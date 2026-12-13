@@ -11,7 +11,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { describe, expect, it } from "vitest";
 
-import { fileCid } from "./cid";
+import { cidFromText, fileCid, rawCid } from "./cid";
 import { DeviceStore, MemoryDir } from "./device-store";
 import { type HostFile, type HostKeys, HostStore, type Opening, SEALED_PART, type Seen, type Statement } from "./host-store";
 import { measure, quality } from "./ping";
@@ -83,10 +83,19 @@ const keysOf = (helper: Helper): HostKeys => ({
         const got = await helper.ask<Opening & { body: string }>({ do: "open", domain, answer: hex(answer), host: row?.account ?? "", key: row?.hostKey ?? "", domains: row?.domains ?? [] });
         return { ...got, body: unhex(got.body) };
     },
-    async root(domain, last, root, bytes, files) {
-        return unhex((await helper.ask<{ body: string }>({ do: "root", domain, last: hex(last), root: hex(root), bytes, files })).body);
+    // (This stand-in for the plugin asks nobody and checks no list: what the plugin checks and asks is proven in
+    // the plugin's own tests. Here the orders are real and the node checks them.)
+    async treeRoot(domain, last, _tree, files) {
+        const block = unhex((await helper.ask<{ block: string }>({ do: "treeSeal", files: files.map((f) => ({ ...f, sealedKey: hex(f.sealedKey), parts: f.parts.map(hex) })) })).block);
+        const update = unhex((await helper.ask<{ body: string }>({ do: "root", domain, last: hex(last), root: hex(await rawCid(block)), bytes: files.reduce((sum, f) => sum + f.size, 0), files: files.length })).body);
+        return { block, update };
+    },
+    async dropBody(domain, last, _tree, cids) {
+        const sequence = last.length ? (await helper.ask<{ sequence: number }>({ do: "seen", domain, sent: "", ack: hex(last) })).sequence : 0;
+        return unhex((await helper.ask<{ body: string }>({ do: "dropBody", domain, sequence, cids: cids.map(hex) })).body);
     },
     async seen(domain, sent, ack): Promise<Seen> {
+        if (!ack.length && !sent.length) return { state: "ok", why: "", root: new Uint8Array(), sequence: 0, bytes: 0, files: 0, hostBytes: 0 };
         const got = await helper.ask<Seen & { root: string }>({ do: "seen", domain, sent: hex(sent), ack: hex(ack) });
         return { ...got, root: unhex(got.root) };
     },
@@ -96,11 +105,11 @@ const keysOf = (helper: Helper): HostKeys => ({
     async openKeys(sealed) {
         return (await helper.ask<string[]>({ do: "openKeys", sealed: sealed.map(hex) })).map(unhex);
     },
-    async treeSeal(files) {
-        return unhex((await helper.ask<{ block: string }>({ do: "treeSeal", files: files.map((f) => ({ ...f, sealedKey: hex(f.sealedKey), parts: f.parts.map(hex) })) })).block);
-    },
-    async permitBody(cids, read, readers) {
-        return unhex((await helper.ask<{ body: string }>({ do: "permitBody", cids: cids.map(hex), read, readers })).body);
+    async permitBody(domain, _last, tree, path, read, readers) {
+        const got = await helper.ask<{ files: { path: string; cid: string }[] | null }>({ do: "treeOpen", block: hex(tree) });
+        const file = got.files?.find((f) => f.path === path);
+        if (!file) throw new Error(`${path} is not in the list`);
+        return unhex((await helper.ask<{ body: string }>({ do: "permitBody", domain, cids: [hex(cidFromText(file.cid)!)], read, readers })).body);
     },
     async statement(domain, body) {
         return helper.ask<Statement>({ do: "statement", domain, body: hex(body) });
@@ -401,7 +410,8 @@ describe.skipIf(!live)("a walk against two running hosts", () => {
                     const secret = hex(crypto.getRandomValues(new Uint8Array(24)));
                     const urls = [`stun:turn.${OUTSIDE}:3478`, `turn:turn.${OUTSIDE}:3478?transport=udp`];
                     try {
-                        const set = owner("/config", { account: "hostb", relay: { urls, secret } });
+                        owner("/unlock", { secret: readFileSync(env.WALK_HOSTB_KEY_FILE!, "utf8").trim(), relay_secret: secret });
+                        const set = owner("/config", { account: "hostb", relay: urls });
                         expect(set.relay).toEqual(urls);
                         expect(JSON.stringify(set)).not.toContain(secret);
                         const ice = (await hostB.ice())!;
@@ -417,7 +427,7 @@ describe.skipIf(!live)("a walk against two running hosts", () => {
                         expect((await hostB.statement()).relayBytes).toBe(123456);
                         say.push(`relay of ${OUTSIDE}: credential for ${ice.username} good for ${Math.round((ice.expiresMs - Date.now()) / 60000)} min, the same the relay computes; 123456 relay bytes reported once and in the statement`);
                     } finally {
-                        owner("/config", { account: "hostb", relay: { urls: [] } });
+                        owner("/config", { account: "hostb", relay: [] });
                     }
                     expect(await hostB.ice()).toBeNull();
                 }
@@ -434,7 +444,8 @@ describe.skipIf(!live)("a walk against two running hosts", () => {
                         push([{ sender: "hostb", service: "hosts", method: "register", data: { cpu_price: listing.cpuPrice, net_price: netPrice, storage_price: listing.storagePrice, credit_limit: creditLimit } }]);
                     };
                     try {
-                        owner("/config", { account: "hostb", relay: { urls: [url], secret } });
+                        owner("/unlock", { secret: readFileSync(env.WALK_HOSTB_KEY_FILE!, "utf8").trim(), relay_secret: secret });
+                        owner("/config", { account: "hostb", relay: [url] });
                         const ice = (await hostB.ice())!;
                         // TWO BROWSER PEERS, CONNECTED ONLY THROUGH THE RELAY, with the credential the node gave.
                         const call = pair(ice.username, ice.credential, 2);
@@ -469,7 +480,7 @@ describe.skipIf(!live)("a walk against two running hosts", () => {
                     } finally {
                         register(listing.netPrice, listing.creditLimit);
                         owner("/grace", { account });
-                        owner("/config", { account: "hostb", relay: { urls: [] } });
+                        owner("/config", { account: "hostb", relay: [] });
                         await new Promise((r) => setTimeout(r, 2500));
                     }
                 }

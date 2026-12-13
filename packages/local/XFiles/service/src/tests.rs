@@ -319,8 +319,23 @@ fn blocks_and_roots(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
 
     // The same bytes stored by two accounts are one file; it stays while either keeps it.
     assert_eq!(ask(&chain, AT, "POST", &format!("/block/{}", cid(&one)), one.clone(), &bob).status, 201);
-    assert_eq!(ask(&chain, AT, "POST", &format!("/delete/{}", cid(&one)), vec![], &alice).status, 200);
+    // A BLOCK IS DELETED ONLY ON THE ACCOUNT'S SIGNED ORDER, made at the root the host still holds: the session
+    // alone deletes nothing (the old door is gone), another account's signature is refused, and so is an order
+    // signed at a root that has moved since (the account looks again; the host never works out what to drop).
+    let raw = |bytes: &[u8]| wire::cid_bytes(wire::CODEC_RAW, &wire::sha256(bytes));
+    let drop_order = |cids: Vec<Vec<u8>>, sequence: u64, signer: AccountNumber| {
+        let drop = wire::Drop { account: "alice".into(), app: APP.into(), host: "hosta".into(), domain: DOMAIN.into(), sequence, cids, time_ms: now_ms(&chain) };
+        let signature = vault.sign(signer, APP, wire::context::DROP, &wire::drop_digest(&drop));
+        psio::to_pssz(&wire::SignedDrop { drop, signature })
+    };
+    let dropped = |reply: HttpReply| psio::from_pssz::<wire::Dropped>(&reply.body).unwrap().blocks;
     assert_eq!(ask(&chain, AT, "POST", &format!("/delete/{}", cid(&one)), vec![], &alice).status, 404);
+    assert_eq!(ask(&chain, AT, "POST", "/drop", drop_order(vec![raw(&one)], 0, BOB), &alice).status, 403);
+    assert_eq!(ask(&chain, AT, "POST", "/drop", drop_order(vec![raw(&one)], 0, ALICE), &bob).status, 403);
+    assert_eq!(ask(&chain, AT, "POST", "/drop", drop_order(vec![raw(&one)], 7, ALICE), &alice).status, 409);
+    assert_eq!(ask(&chain, AT, "GET", &format!("/block/{}", cid(&one)), vec![], &alice).status, 200, "nothing was deleted by any of those");
+    assert_eq!(dropped(ask(&chain, AT, "POST", "/drop", drop_order(vec![raw(&one)], 0, ALICE), &alice)), 1);
+    assert_eq!(dropped(ask(&chain, AT, "POST", "/drop", drop_order(vec![raw(&one)], 0, ALICE), &alice)), 0);
     assert_eq!(ask(&chain, AT, "GET", &format!("/block/{}", cid(&one)), vec![], &alice).status, 404);
     assert_eq!(ask(&chain, AT, "GET", &format!("/block/{}", cid(&one)), vec![], &bob).status, 200);
     assert_eq!(ask(&chain, AT, "POST", &format!("/block/{}", cid(&one)), one.clone(), &alice).status, 201);
@@ -363,7 +378,7 @@ fn blocks_and_roots(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
     assert_eq!((stats.account.as_str(), stats.app.as_str(), stats.bytes, stats.blocks, stats.files), ("alice", APP, one.len() as u64 + 70_000, 2, 2));
     assert_eq!((stats.storage_price, stats.net_price, stats.cpu_price, stats.credit_limit), (3_000, 2, 1, 4));
     assert_eq!(stats.root.as_ref().map(|a| a.root.sequence), Some(2));
-    assert!(stats.bytes_in >= (one.len() * 2 + 70_000) as u64 && stats.bytes_out == one.len() as u64 && stats.requests > 5, "{stats:?}");
+    assert!(stats.bytes_in >= (one.len() * 2 + 70_000) as u64 && stats.bytes_out == 2 * one.len() as u64 && stats.requests > 5, "{stats:?}");
     assert!(stats.period > 202000 && stats.block > 0);
     // THE ACCOUNT IN EVERY APP, for a session of any one of its apps: the same owed, grace and balance as the stats.
     let whole: wire::AccountUse = psio::from_pssz(&ask(&chain, AT, "GET", "/account", vec![], &alice).body).unwrap();
@@ -477,13 +492,36 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
     // Its owner reads it by this door too, in the owner's own count.
     assert_eq!(read(&at, "bytes=0-", &alice).status, 206);
     assert_eq!((stats(&alice).bytes_out, stats(&alice).public_out), (1000, 0));
-    let permit_reply = |cids: Vec<Vec<u8>>, level: u8, readers: &[&str], token: &[u8]| ask(&chain, AT, "POST", "/permission", psio::to_pssz(&wire::Permit { cids, read: level, readers: readers.iter().map(|r| r.to_string()).collect() }), token);
+    // A permission is the account's signed order (here signed by whoever the session is).
+    let order = |cids: Vec<Vec<u8>>, level: u8, readers: &[&str], signer: AccountNumber, time_ms: u64| {
+        let order = wire::PermitOrder { account: signer.to_string(), app: APP.into(), host: "hosta".into(), domain: DOMAIN.into(), time_ms, permit: wire::Permit { cids, read: level, readers: readers.iter().map(|r| r.to_string()).collect() } };
+        let signature = vault.sign(signer, APP, wire::context::PERMIT, &wire::permit_digest(&order));
+        psio::to_pssz(&wire::SignedPermit { order, signature })
+    };
+    let permit_reply = |cids: Vec<Vec<u8>>, level: u8, readers: &[&str], token: &[u8]| ask(&chain, AT, "POST", "/permission", order(cids, level, readers, if token == &bob[..] { BOB } else { ALICE }, now_ms(&chain)), token);
     let permit = |cids: Vec<Vec<u8>>, level: u8, readers: &[&str], token: &[u8]| psio::from_pssz::<wire::Permitted>(&permit_reply(cids, level, readers, token).body).unwrap().blocks;
     let all: Vec<Vec<u8>> = leaves.iter().map(|leaf| wire::cid_bytes(wire::CODEC_RAW, &wire::sha256(leaf))).chain([file_id.clone()]).collect();
     use wire::read::{LIST, PUBLIC, SIGNED_IN};
     // Only its owner sets it, signed in; the level is one of the three; only the list level has a list.
     assert_eq!(permit(all.clone(), PUBLIC, &[], &bob), 0, "not his");
     assert_eq!(permit_reply(all.clone(), PUBLIC, &[], &[]).status, 401);
+    // A SESSION ALONE CHANGES NOTHING: the bare permission, an order signed by another account's key, an order
+    // for another host, and one signed long ago are each refused.
+    assert_eq!(ask(&chain, AT, "POST", "/permission", psio::to_pssz(&wire::Permit { cids: all.clone(), read: PUBLIC, readers: vec![] }), &alice).status, 400);
+    assert_eq!(ask(&chain, AT, "POST", "/permission", order(all.clone(), PUBLIC, &[], ALICE, now_ms(&chain)), &bob).status, 403);
+    let forged = {
+        let order = wire::PermitOrder { account: "alice".into(), app: APP.into(), host: "hosta".into(), domain: DOMAIN.into(), time_ms: now_ms(&chain), permit: wire::Permit { cids: all.clone(), read: PUBLIC, readers: vec![] } };
+        let signature = vault.sign(BOB, APP, wire::context::PERMIT, &wire::permit_digest(&order));
+        psio::to_pssz(&wire::SignedPermit { order, signature })
+    };
+    assert_eq!(ask(&chain, AT, "POST", "/permission", forged, &alice).status, 403);
+    let elsewhere = {
+        let order = wire::PermitOrder { account: "alice".into(), app: APP.into(), host: "hostb".into(), domain: DOMAIN.into(), time_ms: now_ms(&chain), permit: wire::Permit { cids: all.clone(), read: PUBLIC, readers: vec![] } };
+        let signature = vault.sign(ALICE, APP, wire::context::PERMIT, &wire::permit_digest(&order));
+        psio::to_pssz(&wire::SignedPermit { order, signature })
+    };
+    assert_eq!(ask(&chain, AT, "POST", "/permission", elsewhere, &alice).status, 403);
+    assert_eq!(ask(&chain, AT, "POST", "/permission", order(all.clone(), PUBLIC, &[], ALICE, now_ms(&chain) - wire::CLOCK_SKEW_MS - 60_000), &alice).status, 403);
     assert_eq!(permit_reply(all.clone(), 0, &[], &alice).status, 400);
     assert_eq!(permit_reply(all.clone(), 4, &[], &alice).status, 400);
     assert_eq!(permit_reply(all.clone(), PUBLIC, &["bob"], &alice).status, 400);

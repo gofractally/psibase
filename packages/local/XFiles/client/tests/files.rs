@@ -169,8 +169,11 @@ async fn walk() -> Result<String> {
 
     // ---- TWO DEVICES WRITE AT ONCE: each holds the list it read; different paths, and the same path
     a.write("w/from-a", &bytes_of(500, 7), true, NOW).await?;
+    // (b is ANOTHER DEVICE here: its own tables, so nothing on it knows that a wrote.)
+    played::device(1);
     let before = NODE.with(|n| n.borrow().requests.len());
     b.write("w/from-b", &bytes_of(700, 8), true, NOW).await?;
+    played::device(0);
     let moves = NODE.with(|n| {
         n.borrow().requests[before..]
             .iter()
@@ -200,6 +203,31 @@ async fn walk() -> Result<String> {
         c.read("w/same").await? == bytes_of(50, 10)
             && c.read("w/from-b").await? == bytes_of(700, 8),
         "and both read",
+    )?;
+    // ON ONE DEVICE a store with an older picture is caught before anything is signed (the device has seen a later
+    // root): it reads again and writes, with one root signed.
+    let (before, signed) = (
+        NODE.with(|n| n.borrow().requests.len()),
+        played::SIGNED.with(|s| *s.borrow()),
+    );
+    b.write("w/again", &bytes_of(10, 11), false, NOW).await?;
+    a.write("w/again2", &bytes_of(10, 12), false, NOW).await?;
+    check(
+        NODE.with(|n| {
+            n.borrow().requests[before..]
+                .iter()
+                .filter(|r| *r == "POST /root")
+                .count()
+        }) == 2,
+        "no refused move reached the host",
+    )?;
+    b.remove("w/again").await?;
+    a.remove("w/again2").await?;
+    let _ = signed;
+    // IN-PLUGIN CODE ASKS THE PERSON NOTHING (an app's plugin manages its own space; the person pressed in that app).
+    check(
+        played::ASKED.with(|asked| asked.borrow().is_empty()),
+        "no question was drawn for a delete made by the plugin's own code",
     )?;
     // ---- nothing is kept that the list does not name
     let named: usize = c.list().await?.iter().map(|f| f.parts.len()).sum::<usize>() + 1;
@@ -236,7 +264,7 @@ impl t::ApiHandler for Plugin {
 }
 psibase_client_plugin::export! {
     interfaces: [t::api::Tag],
-    tables: [],
+    tables: [xfiles_client::RootSeen],
     dispatch: |m: psibase_client_plugin::Incoming| async move { t::api_dispatch(&Plugin, &m.method, &m.body).await },
 }
 use __dispatcher as plugin;

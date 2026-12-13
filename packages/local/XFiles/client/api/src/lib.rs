@@ -70,7 +70,36 @@ pub mod state {
     /// The person's vault is not open on this device, or is another
     /// passkey's: `why` is the host's kind (`vault-locked`, …).
     pub const NO_VAULT: &str = "no-vault";
+    /// The host answers an older root than this device has seen from it,
+    /// or none where there was one: nothing is signed on top of that.
+    pub const WENT_BACK: &str = "went-back";
+    /// What the caller holds as the host's last root is older than this
+    /// device has seen from that host (another device, or another store
+    /// in this one, moved it): read the root again. Not the host's fault
+    /// until the host itself answers the older one (`WENT_BACK`).
+    pub const STALE: &str = "stale";
 }
+
+/// A new list of files, sealed, and the signed update that makes it the
+/// account's root at a host.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct TreeRoot {
+    /// The list's block: to store at the host before the update is sent.
+    pub block: Vec<u8>,
+    /// `RootUpdate` bytes: to `POST …/v1/root`.
+    pub update: Vec<u8>,
+}
+
+/// The last root of the account's this device saw a host hold (in the
+/// plugin's own persistent table on this device): what "the host went
+/// back" is told against.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct RootSeen {
+    pub user: String,
+    pub domain: String,
+    pub sequence: u64,
+}
+::psibase_client_plugin::table!(RootSeen as "XFilesRootSeen", persistent, (String, String), |row| (row.user.clone(), row.domain.clone()));
 
 /// The question to put to a host.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -205,41 +234,49 @@ macro_rules! hosts_interface {
         /// what is checked. A nonce is used once: ask `host_hello` again
         /// for another session.
         fn host_open(domain: String, answer: Vec<u8>) -> $crate::Opening;
-        /// A signed update of the account's root at a host verified in
-        /// this run of the plugin: the bytes to `POST …/root`. `last`:
-        /// the root as the host last answered it (`RootAck` bytes; empty:
-        /// there is none). `root`: the new root's content id (binary), or
-        /// empty.
-        fn host_root(domain: String, last: Vec<u8>, root: Vec<u8>, bytes: u64, files: u32) -> Vec<u8>;
         /// Checks a root the host answered (`RootAck` bytes): signed by
-        /// this account, countersigned by the host's key on chain.
-        /// `sent`: the update it answers (`host_root`'s bytes), or empty
-        /// for a root read back.
+        /// this account, countersigned by the host's key on chain, and
+        /// NOT OLDER than the last this device saw from this host
+        /// (`state::WENT_BACK`). `sent`: the update it answers
+        /// (`tree_root`'s), or empty for a root read back. `ack` empty:
+        /// the host says the account has no root there, which is so only
+        /// where this device never saw one.
         fn host_seen(domain: String, sent: Vec<u8>, ack: Vec<u8>) -> $crate::Seen;
         /// `count` fresh content keys with their boxes. None: the account
         /// has no key roots.
         fn seal_keys(count: u32) -> Option<Vec<$crate::FileKey>>;
-        /// The content key of each box; empty for one that is not a box
-        /// of this account in this app.
+        /// THE CONTENT KEY OF ONE FILE: one box a call (the file being
+        /// opened), empty where it is not a box of this account in this
+        /// app. After `OPEN_FREELY` keys in ten minutes the person is asked
+        /// (by the client, not the page) before more are opened.
         fn open_keys(sealed: Vec<Vec<u8>>) -> Vec<Vec<u8>>;
-        /// THE ACCOUNT'S TREE AT A HOST, as the one block to store there:
-        /// the files (put in the order of their paths; a path twice is an
-        /// error) as a pssz record, sealed to the account's own key in
-        /// this app. At most 1,048,576 bytes sealed (some thousands of
-        /// files): more is an error. None: the account has no key roots.
-        fn tree_seal(files: Vec<$crate::HostFile>) -> Option<Vec<u8>>;
         /// The files of a tree block. None: it is not this account's tree
         /// (not a box of its key in this app, or not a tree).
         fn tree_open(block: Vec<u8>) -> Option<Vec<$crate::HostFile>>;
-        /// The bytes to `POST …/v1/permission`: WHO MAY READ these files
-        /// of the account's (content ids, binary; at most 1,000; a file
-        /// by its top block): `read` 1 anyone, with no sign-in, AND THE
-        /// ACCOUNT PAYS FOR THEIR READS; 2 anyone signed in at the host
-        /// (the reader pays); 3 the accounts in `readers` and the owner
-        /// (at most 64; none: the owner alone). NOTHING IS SIGNED: the
-        /// host takes it on the session. An id or a name that is not one
-        /// is an error.
-        fn permit_body(cids: Vec<Vec<u8>>, read: u8, readers: Vec<String>) -> Vec<u8>;
+        /// THE ACCOUNT'S NEW LIST OF FILES AT A HOST, sealed, and the
+        /// signed update that makes it the root. `last`: the root as the
+        /// host last answered it (`RootAck` bytes; empty: none). `tree`:
+        /// the block of the list that root names (empty: none). The plugin
+        /// opens that list ITSELF and compares: where a file that was kept
+        /// is no longer kept by the new list (deleted, or replaced by
+        /// other content), THE PERSON IS ASKED by the client, naming the
+        /// files and the host, before anything is signed. None: the
+        /// account has no key roots.
+        fn tree_root(domain: String, last: Vec<u8>, tree: Vec<u8>, files: Vec<$crate::HostFile>) -> Option<$crate::TreeRoot>;
+        /// The account's signed word that it no longer keeps these blocks
+        /// (`SignedDrop` bytes, to `POST …/v1/drop`). Signed ONLY for
+        /// blocks the list the host holds now (`last`, `tree`, as in
+        /// `tree_root`) does not name: a part of a listed file is refused.
+        fn drop_body(domain: String, last: Vec<u8>, tree: Vec<u8>, cids: Vec<Vec<u8>>) -> Vec<u8>;
+        /// WHO MAY READ ONE FILE of the list the host holds now (`last`,
+        /// `tree`): the account's signed word (`SignedPermit` bytes, to
+        /// `POST …/v1/permission`). `read` 1 anyone, with no sign-in, AND
+        /// THE ACCOUNT PAYS FOR THEIR READS: the person is asked by the
+        /// client first, with the file's name, the host, and that they pay
+        /// for every read. 2 anyone signed in at the host (the reader
+        /// pays); 3 the accounts in `readers` and the owner (at most 64;
+        /// none: the owner alone).
+        fn permit_body(domain: String, last: Vec<u8>, tree: Vec<u8>, path: String, read: u8, readers: Vec<String>) -> Vec<u8>;
         /// A HOST'S SIGNED STATEMENT of what this account used in a month
         /// (`…/v1/statement`, the bytes as they came), CHECKED: about this
         /// account in this app at the host verified for `domain`, signed

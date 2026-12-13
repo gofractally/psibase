@@ -185,7 +185,24 @@ fn main() {
                 Some(a) => json!({ "status": a.status, "state": a.state, "size": a.size, "body": wire::hex(&a.body) }),
                 None => json!({ "status": 0 }),
             },
-            "permitBody" => json!({ "body": wire::hex(&psio::to_pssz(&wire::Permit { cids: c["cids"].as_array().map(|a| a.iter().map(&h).collect()).unwrap_or_default(), read: c["read"].as_u64().unwrap_or(3) as u8, readers: c["readers"].as_array().map(|a| a.iter().filter_map(|r| r.as_str().map(str::to_string)).collect()).unwrap_or_default() })) }),
+            // The account's signed orders (this stand-in asks nobody: the plugin's presses are tested in the plugin).
+            "permitBody" => match verified.get(&domain) {
+                None => json!({ "error": "this host has not been verified" }),
+                Some(at) => {
+                    let permit = wire::Permit { cids: c["cids"].as_array().map(|a| a.iter().map(&h).collect()).unwrap_or_default(), read: c["read"].as_u64().unwrap_or(3) as u8, readers: c["readers"].as_array().map(|a| a.iter().filter_map(|r| r.as_str().map(str::to_string)).collect()).unwrap_or_default() };
+                    let order = wire::PermitOrder { account: user.clone(), app: app.clone(), host: at.0.clone(), domain: domain.clone(), time_ms: now_ms(), permit };
+                    let signature = keys::sign_for(&sig_secret, &scope, wire::context::PERMIT, &wire::permit_digest(&order)).unwrap().to_vec();
+                    json!({ "body": wire::hex(&psio::to_pssz(&wire::SignedPermit { order, signature })) })
+                }
+            },
+            "dropBody" => match verified.get(&domain) {
+                None => json!({ "error": "this host has not been verified" }),
+                Some(at) => {
+                    let drop = wire::Drop { account: user.clone(), app: app.clone(), host: at.0.clone(), domain: domain.clone(), sequence: c["sequence"].as_u64().unwrap_or(0), cids: c["cids"].as_array().map(|a| a.iter().map(&h).collect()).unwrap_or_default(), time_ms: now_ms() };
+                    let signature = keys::sign_for(&sig_secret, &scope, wire::context::DROP, &wire::drop_digest(&drop)).unwrap().to_vec();
+                    json!({ "body": wire::hex(&psio::to_pssz(&wire::SignedDrop { drop, signature })) })
+                }
+            },
             // What a relay computes for a user name from the secret it shares with the node.
             "relayPassword" => json!({ "credential": wire::ice_credential(c["secret"].as_str().unwrap_or_default().as_bytes(), c["username"].as_str().unwrap_or_default()), "user": wire::ice_user(c["username"].as_str().unwrap_or_default()) }),
             // FOR A TEST OF SOMEBODY IN THE MIDDLE: an answer to `hello` as a node WITHOUT the host's key would

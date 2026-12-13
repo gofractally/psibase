@@ -9,18 +9,19 @@ import type { HostFile, HostKeys, Opening, Seen, Statement } from "./host-store"
 type Hex = string;
 type N = number | string;
 type WireFile = { path: string; size: N; cid: string; sealed_key: Hex; parts: Hex[]; time_ms: N };
+const wireFile = (f: HostFile): WireFile => ({ path: f.path, size: f.size, cid: f.cid, sealed_key: toHex(f.sealedKey), parts: f.parts.map(toHex), time_ms: f.time });
 
 export type HostMethods = {
     host_listed: { args: { domain: string }; result: string[] };
     host_hello: { args: { domain: string }; result: { body: Hex } };
     host_open: { args: { domain: string; answer: Hex }; result: { state: string; why: string; host: string; body: Hex; expires_ms: N } };
-    host_root: { args: { domain: string; last: Hex; root: Hex; bytes: number; files: number }; result: Hex };
+    tree_root: { args: { domain: string; last: Hex; tree: Hex; files: WireFile[] }; result: { block: Hex; update: Hex } | null };
+    drop_body: { args: { domain: string; last: Hex; tree: Hex; cids: Hex[] }; result: Hex };
     host_seen: { args: { domain: string; sent: Hex; ack: Hex }; result: { state: string; why: string; root: Hex; sequence: N; bytes: N; files: number; time_ms: N; host_time_ms: N; host_bytes: N } };
     seal_keys: { args: { count: number }; result: { key: Hex; sealed: Hex }[] | null };
     open_keys: { args: { sealed: Hex[] }; result: Hex[] };
-    tree_seal: { args: { files: WireFile[] }; result: Hex | null };
     tree_open: { args: { block: Hex }; result: WireFile[] | null };
-    permit_body: { args: { cids: Hex[]; read: number; readers: string[] }; result: Hex };
+    permit_body: { args: { domain: string; last: Hex; tree: Hex; path: string; read: number; readers: string[] }; result: Hex };
     host_statement: {
         args: { domain: string; body: Hex };
         result: { state: string; why: string; period: number; closed: boolean; bytes: N; blocks: number; byte_ms: N; bytes_in: N; bytes_out: N; public_out: N; relay_bytes: N; requests: N; storage_price: N; net_price: N; charge: N; root_sequence: N; grace: N; balance: N | null; unlimited: boolean; owed: N; digest: Hex };
@@ -44,8 +45,12 @@ export const pluginKeys = (plugin: HostsPlugin, app: string): HostKeys => ({
         const got = await plugin.call("host_open", { domain, answer: toHex(answer) });
         return { state: got.state, why: got.why, host: got.host, body: bytes(got.body), expires: num(got.expires_ms) };
     },
-    async root(domain, last, root, size, files) {
-        return bytes(await plugin.call("host_root", { domain, last: toHex(last), root: toHex(root), bytes: size, files }));
+    async treeRoot(domain, last, tree, files) {
+        const got = await plugin.call("tree_root", { domain, last: toHex(last), tree: toHex(tree), files: files.map(wireFile) });
+        return got === null ? null : { block: bytes(got.block), update: bytes(got.update) };
+    },
+    async dropBody(domain, last, tree, cids) {
+        return bytes(await plugin.call("drop_body", { domain, last: toHex(last), tree: toHex(tree), cids: cids.map(toHex) }));
     },
     async seen(domain, sent, ack): Promise<Seen> {
         const got = await plugin.call("host_seen", { domain, sent: toHex(sent), ack: toHex(ack) });
@@ -58,14 +63,8 @@ export const pluginKeys = (plugin: HostsPlugin, app: string): HostKeys => ({
     async openKeys(sealed) {
         return (await plugin.call("open_keys", { sealed: sealed.map(toHex) })).map(bytes);
     },
-    async treeSeal(files) {
-        const got = await plugin.call("tree_seal", {
-            files: files.map((f) => ({ path: f.path, size: f.size, cid: f.cid, sealed_key: toHex(f.sealedKey), parts: f.parts.map(toHex), time_ms: f.time })),
-        });
-        return got === null ? null : bytes(got);
-    },
-    async permitBody(cids, read, readers) {
-        return bytes(await plugin.call("permit_body", { cids: cids.map(toHex), read, readers }));
+    async permitBody(domain, last, tree, path, read, readers) {
+        return bytes(await plugin.call("permit_body", { domain, last: toHex(last), tree: toHex(tree), path, read, readers }));
     },
     async statement(domain, body): Promise<Statement> {
         const s = await plugin.call("host_statement", { domain, body: toHex(body) });

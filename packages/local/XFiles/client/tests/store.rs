@@ -70,15 +70,26 @@ async fn walk() -> Result<String> {
     a.append(vec![record(2, 300)], None, &mut seen_a, first_holds).await?;
     let (requests, bytes, signatures) = cost(before);
     let steady = format!("a later append of 300 bytes (open segment of 2 records): {requests:?}, {bytes} bytes sent, {signatures} signature(s)");
-    check(NODE.with(|n| n.borrow().blocks.len()) == 2, "the open segment's earlier copy and the earlier top block are deleted")?;
+    // The open segment's earlier copy and the earlier top block wait to be dropped (one signed order for many, not
+    // one an append); dropped now, on one more signature, the host holds the two blocks the manifest names.
+    check(NODE.with(|n| n.borrow().blocks.len()) == 4 && a.store.garbage.len() == 2, "two superseded blocks wait")?;
+    let before = mark();
+    check(a.flush().await? == 2, "the order drops both")?;
+    let (requests, _, signatures) = cost(before);
+    check(requests == ["POST /drop"] && signatures == 1 && NODE.with(|n| n.borrow().blocks.len()) == 2, "one request, one signature")?;
 
     // ---- TWO WRITERS AT ONCE: b read the root before a wrote again; b's move is refused, united and taken
+    // (b is ANOTHER DEVICE here: its own tables, so nothing on it knows that a wrote.)
+    played::device(1);
     b.refresh(&mut seen_b).await?;
+    played::device(0);
     a.append(vec![record(3, 300)], None, &mut seen_a, first_holds).await?;
+    played::device(1);
     let before = mark();
     let theirs = b.append(vec![record(100, 50), record(101, 50)], Some((b"snapshot-2".to_vec(), Vec::new())), &mut seen_b, first_holds).await?;
     let (requests, _, signatures) = cost(before);
     check(requests.iter().filter(|r| *r == "POST /root").count() == 2 && signatures == 2, "one refused move, one taken")?;
+    played::device(0);
     check(theirs.sequence == 4, "b's root follows a's")?;
     check(b.manifest.logs.iter().map(|l| (l.device.as_str(), l.records())).collect::<Vec<_>>() == [("aaaa", 3), ("bbbb", 2)], "the union has both logs, nothing of either lost")?;
     // a writes on with an older picture and an extra entry that does not hold against b's: united again
@@ -116,8 +127,16 @@ async fn walk() -> Result<String> {
     });
     let back = b.refresh(&mut seen_b).await;
     check(back.as_ref().err().map(word) == Some(kind::WENT_BACK), "an older root is refused, typed")?;
+    // The memory is THE DEVICE'S (the plugin's own table), not one log's: a log begun now on this device is refused too.
     let fresh = Logs::new(Store::open(DOMAIN, Wire).await?, Bound, "cccc", 2000).refresh(&mut Memory::default()).await;
-    check(fresh.is_ok(), "(a new device has no memory: it takes the older root; stated, not solved)")?;
+    check(fresh.as_ref().err().map(word) == Some(kind::WENT_BACK), "the device remembers, whatever the app's own memory says")?;
+    // ...and a host that says "you have no root here" is not believed, and no second first root is signed.
+    let held = NODE.with(|n| n.borrow_mut().root.take());
+    NODE.with(|n| n.borrow_mut().old = None);
+    let signed_before = mark().2;
+    let none = Logs::new(Store::open(DOMAIN, Wire).await?, Bound, "dddd", 2000).append(vec![record(1, 10)], None, &mut Memory::default(), first_holds).await;
+    check(none.as_ref().err().map(word) == Some(kind::WENT_BACK) && mark().2 == signed_before + 1, "no root is signed on top of a host that forgot (the one signature is the session's)")?;
+    NODE.with(|n| n.borrow_mut().root = held);
     NODE.with(|n| {
         n.borrow_mut().old = None;
         n.borrow_mut().blocks = now_blocks;
@@ -134,7 +153,11 @@ async fn walk() -> Result<String> {
     check(again.records == records_before + 1, "the same record appended again is there once")?;
 
     // ---- nothing is kept that no manifest names: the blocks at the host are exactly the manifest's and the top
+    // (What waits is dropped: each device looks at the root again first, and keeps whatever it names.)
+    a.refresh(&mut seen_a).await?;
+    a.flush().await?;
     b.refresh(&mut seen_b).await?;
+    b.flush().await?;
     let named = logs::named(&b.manifest).len() + 1;
     check(NODE.with(|n| n.borrow().blocks.len()) == named, "no block is left that nothing names")?;
     Ok(format!("{first}\n{steady}"))
@@ -155,7 +178,7 @@ impl t::ApiHandler for Plugin {
 }
 psibase_client_plugin::export! {
     interfaces: [t::api::Tag],
-    tables: [],
+    tables: [xfiles_client::RootSeen],
     dispatch: |m: psibase_client_plugin::Incoming| async move { t::api_dispatch(&Plugin, &m.method, &m.body).await },
 }
 use __dispatcher as plugin;

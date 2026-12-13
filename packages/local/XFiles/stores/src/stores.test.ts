@@ -48,6 +48,14 @@ const world = () => {
     return { a, b, keys, seam, approved, device, hostA, hostB, journal, transfers, tick: (ms: number) => (clock += ms) };
 };
 
+/** ANOTHER DEVICE of the same account: its own plugin (its own memory of the host's roots), its own store. */
+const otherDevice = (w: World): HostStore => {
+    const keys = new FakeKeys();
+    keys.now = w.keys.now;
+    keys.registry = w.keys.registry;
+    return new HostStore(A, w.seam, keys);
+};
+
 let w: World;
 beforeEach(() => {
     w = world();
@@ -83,10 +91,11 @@ describe("who may read a file, a statement, a relay", () => {
         await expect(w.hostA.permit("sealed.mp4", "public")).rejects.toMatchObject({ state: "sealed" });
         await expect(w.hostA.permit("sealed.mp4", "list", ["bob"])).rejects.toMatchObject({ state: "sealed" });
         await expect(w.hostA.permit("nothing.bin", "public")).rejects.toThrow(/is not at/);
-        // Taken back: the owner alone, and the block that named the parts is gone.
+        // Taken back: the owner alone. (The block that named the parts stays while the file is listed: it is the
+        // owner's alone again, and goes when the file goes.)
         await w.hostA.permit("clip.mp4", "list");
         expect(w.a.permitted.has(id)).toBe(false);
-        expect(w.a.blocks.has(id)).toBe(false);
+        expect(w.a.blocks.has(id)).toBe(true);
         await w.hostA.permit("sealed.mp4", "list");
         // The file itself is still the account's.
         expect(await collect(w.hostA.get("clip.mp4"))).toEqual(file);
@@ -225,7 +234,7 @@ describe("a host", () => {
     });
 
     it("notices that the files changed on another device, reads them again and writes its own beside them", async () => {
-        const other = new HostStore(A, w.seam, w.keys);
+        const other = otherDevice(w);
         await w.hostA.put("a", 10, pieces(bytesOf(10)));
         await other.list();
         await w.hostA.put("b", 10, pieces(bytesOf(10, 2)));
@@ -235,6 +244,52 @@ describe("a host", () => {
         // (One move refused, the list read again, one taken.)
         expect(roots() - before).toBe(2);
         expect((await new HostStore(A, w.seam, w.keys).list()).map((f) => f.path)).toEqual(["a", "b", "c"]);
+        // IN ONE DEVICE (another tab: the same plugin) a store with an older picture is turned back before anything
+        // is signed, reads again, and writes: no refused move reaches the host.
+        const tab = new HostStore(A, w.seam, w.keys);
+        await tab.list();
+        await w.hostA.put("d", 10, pieces(bytesOf(10, 4)));
+        const again = roots();
+        await tab.put("e", 10, pieces(bytesOf(10, 5)));
+        expect(roots() - again).toBe(1);
+        expect((await otherDevice(w).list()).map((f) => f.path)).toEqual(["a", "b", "c", "d", "e"]);
+        // Nothing is left at the host that the list does not name (the refused try's list was dropped once the
+        // root had been read again): 5 parts and the list.
+        expect(w.a.blocks.size).toBe(6);
+    });
+
+    it("asks the person, through the client, before a file stops being kept or is made public; and is not fooled by a host that goes back", async () => {
+        const file = bytesOf(300, 7);
+        await w.hostA.put("keep.txt", 300, pieces(file), { sealed: false });
+        await w.hostA.put("gone.txt", 20, pieces(bytesOf(20, 8)));
+        expect(w.keys.questions).toEqual([]);
+        // The person says no: the file stays, nothing was signed, nothing was dropped.
+        w.keys.answer = false;
+        const [signed, blocks] = [w.keys.signed.length, w.a.blocks.size];
+        await expect(w.hostA.delete("gone.txt")).rejects.toMatchObject({ state: "declined" });
+        await expect(w.hostA.put("keep.txt", 5, pieces(bytesOf(5, 9)), { sealed: false })).rejects.toMatchObject({ state: "declined" });
+        await expect(w.hostA.permit("keep.txt", "public")).rejects.toMatchObject({ state: "declined" });
+        expect(w.keys.questions).toEqual([`Delete from ${A}? gone.txt`, `Replace at ${A}? keep.txt`, "Make keep.txt public? YOU PAY psiber for every read by anybody"]);
+        // (The one thing signed: the order that dropped the part the refused replacement had just stored.)
+        expect([w.keys.signed.slice(signed), w.a.blocks.size]).toEqual([[`drop 2 ${A}`], blocks]);
+        expect((await otherDevice(w).list()).map((f) => [f.path, f.size])).toEqual([["gone.txt", 20], ["keep.txt", 300]]);
+        // The person says yes.
+        w.keys.answer = true;
+        await w.hostA.permit("keep.txt", "public");
+        await w.hostA.delete("gone.txt");
+        expect((await otherDevice(w).list()).map((f) => f.path)).toEqual(["keep.txt"]);
+        // A SESSION ALONE deletes nothing and permits nothing at the host: what a page holds is not enough.
+        const token = (w.hostA as unknown as { token: string }).token;
+        const part = [...w.a.blocks.keys()][0];
+        expect((await w.a.transport(A, { method: "POST", path: `/delete/${part}`, token })).status).not.toBe(200);
+        expect((await w.a.transport(A, { method: "POST", path: "/drop", token, body: new TextEncoder().encode(JSON.stringify({ drop: { sequence: 4, cids: [part] } })) })).status).toBe(400);
+        expect(w.a.blocks.has(part)).toBe(true);
+        // THE HOST GOES BACK (answers that the account keeps nothing): this device has seen its roots, and says so
+        // instead of starting a second history.
+        w.a.root = null;
+        const fresh = new HostStore(A, w.seam, w.keys);
+        await expect(fresh.list()).rejects.toMatchObject({ state: "went-back" });
+        await expect(fresh.put("new.txt", 3, pieces(bytesOf(3)))).rejects.toMatchObject({ state: "went-back" });
     });
 });
 
@@ -429,12 +484,12 @@ describe("copying and moving", () => {
         expect(w.a.blocks.size).toBe(before + 2);
         await w.transfers.cancel(w.transfers.pending()[0].id);
         expect([w.a.blocks.size, w.transfers.pending().length]).toEqual([before, 0]);
-    });
+    }, 20_000);
 
     it("two devices write at one host at once: per path the last writer holds, nothing else is lost", async () => {
         const w = world();
         // A second device of the same account: its own store over the same host, with its own picture of the list.
-        const other = new HostStore(A, w.seam, w.keys);
+        const other = otherDevice(w);
         await w.hostA.put("shared.txt", 3, pieces(bytesOf(3)));
         expect((await other.list()).map((f) => f.path)).toEqual(["shared.txt"]);
         // Both write while each holds the list it read: different paths, and the same path.

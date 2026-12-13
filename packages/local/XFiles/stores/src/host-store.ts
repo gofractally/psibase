@@ -29,15 +29,26 @@ export type Seen = { state: string; why: string; root: Uint8Array; sequence: num
 export interface HostKeys {
     hello(domain: string): Promise<Uint8Array>;
     open(domain: string, answer: Uint8Array): Promise<Opening>;
-    root(domain: string, last: Uint8Array, root: Uint8Array, bytes: number, files: number): Promise<Uint8Array>;
+    /**
+     * The new list sealed, and the signed update that makes it the root. `last`: the host's last answer for the
+     * root; `tree`: the block of the list it names. The plugin opens that list itself, and where a file that was
+     * kept is no longer kept the person is asked BY THE CLIENT (not by this page) before anything is signed
+     * (refused: an error whose text says "declined"). null: the account has no key roots.
+     */
+    treeRoot(domain: string, last: Uint8Array, tree: Uint8Array, files: HostFile[]): Promise<{ block: Uint8Array; update: Uint8Array } | null>;
+    /** The account's signed order to drop blocks: signed only for blocks the list the host holds now does not name. */
+    dropBody(domain: string, last: Uint8Array, tree: Uint8Array, cids: Uint8Array[]): Promise<Uint8Array>;
+    /** `ack` empty: the host says there is no root (believed only where this device never saw one). */
     seen(domain: string, sent: Uint8Array, ack: Uint8Array): Promise<Seen>;
     /** null: the account has no key roots. */
     sealKeys(count: number): Promise<{ key: Uint8Array; sealed: Uint8Array }[] | null>;
     openKeys(sealed: Uint8Array[]): Promise<Uint8Array[]>;
-    treeSeal(files: HostFile[]): Promise<Uint8Array | null>;
     treeOpen(block: Uint8Array): Promise<HostFile[] | null>;
-    /** The body of `POST /permission`: who may read these files (`READ`), and for a list, which accounts. */
-    permitBody(cids: Uint8Array[], read: number, readers: string[]): Promise<Uint8Array>;
+    /**
+     * The account's signed order for who may read ONE file of the list the host holds now (`READ`; for a list,
+     * which accounts). Public (the owner pays for every read) is asked of the person by the client first.
+     */
+    permitBody(domain: string, last: Uint8Array, tree: Uint8Array, path: string, read: number, readers: string[]): Promise<Uint8Array>;
     /** The app these keys are the account's in (the app of every session they open): "ipfs" for Files. */
     readonly app: string;
     /** A host's signed statement, checked against the host's key on chain. */
@@ -170,6 +181,10 @@ export class HostStore implements Store {
     private files: HostFile[] | null = null;
     private lastAck: Uint8Array = NONE;
     private rootCid: Uint8Array = NONE;
+    /** The block of the list the root names, as the host holds it: what the plugin opens to see what a change loses. */
+    private treeBlock: Uint8Array = NONE;
+    /** Blocks nothing names, not yet dropped (the root had moved when the order was made): tried again next time. */
+    private waiting: Uint8Array[] = [];
 
     constructor(
         readonly domain: string,
@@ -226,17 +241,24 @@ export class HostStore implements Store {
         if (this.files) return this.files;
         const answer = await this.call("GET", "/root");
         if (answer.status === 404) {
+            // "You keep nothing here" is believed only where this device never saw a root from this host.
+            const none = await this.keys.seen(this.domain, NONE, NONE);
+            if (none.state !== "ok") throw new StoreState(none.state, none.why);
             this.lastAck = NONE;
             this.rootCid = NONE;
+            this.treeBlock = NONE;
             return (this.files = []);
         }
         if (answer.status !== 200) throw refusal(this.domain, answer, "reading the root");
         const seen = await this.keys.seen(this.domain, NONE, answer.body);
+        if (seen.state === "went-back") throw new StoreState("went-back", seen.why);
         if (seen.state !== "ok") throw new StoreState("not-verified", `${this.domain} answered a root that does not check: ${seen.why}`);
         this.lastAck = answer.body;
         this.rootCid = seen.root;
+        this.treeBlock = NONE;
         if (seen.root.length === 0) return (this.files = []);
         const block = await this.block(seen.root);
+        this.treeBlock = block;
         const files = await this.keys.treeOpen(block);
         if (!files) throw new StoreState("not-verified", `${this.domain} holds a list of files that is not this account's`);
         return (this.files = files);
@@ -272,23 +294,59 @@ export class HostStore implements Store {
         await this.drop(resume.parts.filter((c) => !kept.has(c)).flatMap((c) => cidFromText(c) ?? []));
     }
 
+    /**
+     * Blocks the list no longer names are dropped by the account's signed order, which the plugin makes only for
+     * blocks the list THE HOST HOLDS NOW does not name, at that root. Where the root moved meanwhile (another
+     * device) nothing is dropped: they wait, and are looked at again against the list read next. A block that
+     * stays costs space, never a file.
+     */
     private async drop(cids: Uint8Array[]): Promise<void> {
-        // What the new list no longer names. A part that stays (a host that did not answer) costs space, never a file.
-        for (const cid of cids) await this.call("POST", `/delete/${cidText(cid)}`).catch(() => undefined);
+        const all = new Map([...this.waiting, ...cids].map((c) => [cidText(c), c]));
+        this.waiting = [...all.values()];
+        if (!this.files || all.size === 0) return;
+        const named = new Set(this.files.flatMap((f) => [...f.parts.map(cidText), f.cid]));
+        if (this.rootCid.length) named.add(cidText(this.rootCid));
+        const unnamed = this.waiting.filter((c) => !named.has(cidText(c)));
+        this.waiting = [];
+        if (unnamed.length === 0) return;
+        try {
+            const answer = await this.call("POST", "/drop", await this.keys.dropBody(this.domain, this.lastAck, this.treeBlock, unnamed));
+            if (answer.status === 409) {
+                this.files = null;
+                this.waiting = unnamed;
+            }
+        } catch {
+            this.waiting = unnamed;
+        }
     }
 
     /** Stores the new list and moves the root to it: one signed update, checked. */
     private async commit(files: HostFile[], dropped: Uint8Array[]): Promise<void> {
         const sorted = [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-        const block = await this.keys.treeSeal(sorted);
-        if (!block) throw new StoreState("no-roots", "this account has published no key roots");
+        // The plugin seals the list and signs for the block it made: this page names no root. Where the change stops
+        // keeping a file, the person is asked by the client first.
+        let made: { block: Uint8Array; update: Uint8Array } | null;
+        try {
+            made = await this.keys.treeRoot(this.domain, this.lastAck, this.treeBlock, sorted);
+        } catch (error) {
+            const said = error instanceof Error ? error.message : String(error);
+            if (/\bstale\b/.test(said)) {
+                // This device has seen a later root than the one this store read (another tab, another store).
+                this.files = null;
+                throw new StoreState("changed", "your files at this host changed: try again");
+            }
+            if (/\bdeclined\b/.test(said)) throw new StoreState("declined", "you did not approve it");
+            throw error;
+        }
+        if (!made) throw new StoreState("no-roots", "this account has published no key roots");
+        const { block, update } = made;
         const cid = await this.store(block);
-        const update = await this.keys.root(this.domain, this.lastAck, cid, sorted.reduce((sum, f) => sum + f.size, 0), sorted.length);
         const answer = await this.call("POST", "/root", update);
         if (answer.status === 409) {
-            // The root moved elsewhere (another device): what is here is read again; the caller tries again.
+            // The root moved elsewhere (another device): what is here is read again; the caller tries again. (The
+            // list just stored waits to be dropped until the root has been read again.)
             this.files = null;
-            await this.drop([cid]);
+            this.waiting.push(cid);
             throw new StoreState("changed", "your files at this host changed on another device: try again");
         }
         if (answer.status !== 200) throw refusal(this.domain, answer, "updating the root");
@@ -297,6 +355,7 @@ export class HostStore implements Store {
         const old = this.rootCid;
         this.lastAck = answer.body;
         this.rootCid = cid;
+        this.treeBlock = block;
         this.files = sorted;
         const kept = new Set(sorted.flatMap((f) => f.parts.map(cidText)));
         kept.add(cidText(cid));
@@ -438,7 +497,9 @@ export class HostStore implements Store {
             const old = files.find((f) => f.path === path);
             if (!file && !old) return;
             try {
-                await this.commit([...files.filter((f) => f.path !== path), ...(file ? [file] : [])], old ? old.parts : []);
+                // What the file's going drops: its parts, and (a file others could read) the block that named them.
+                const top = old && old.parts.length > 1 ? cidFromText(old.cid) : null;
+                await this.commit([...files.filter((f) => f.path !== path), ...(file ? [file] : [])], old ? [...old.parts, ...(top ? [top] : [])] : []);
                 return;
             } catch (error) {
                 if (!(error instanceof StoreState && error.state === "changed") || attempt >= 5) throw error;
@@ -510,12 +571,16 @@ export class HostStore implements Store {
             top = made.cid;
         }
         if (!top) throw new Error(`${path} is empty`);
-        const answer = await this.call("POST", "/permission", await this.keys.permitBody([top], READ[level], readers), true);
+        const order = await this.keys.permitBody(this.domain, this.lastAck, this.treeBlock, path, READ[level], readers).catch((error: unknown) => {
+            if (/\bdeclined\b/.test(error instanceof Error ? error.message : String(error))) throw new StoreState("declined", "you did not approve it");
+            throw error;
+        });
+        const answer = await this.call("POST", "/permission", order, true);
         if (answer.status !== 200) throw refusal(this.domain, answer, "saying who may read the file");
         const set = num((JSON.parse(text(answer.body)) as { blocks?: unknown }).blocks);
-        // (The owner alone again: the block that named the parts is not kept, and may be gone already.)
-        if (alone && file.parts.length > 1) await this.call("POST", `/delete/${cidText(top)}`).catch(() => undefined);
-        else if (set !== 1) throw new Error(`${this.domain} does not hold ${path}`);
+        // (The owner alone again: the block that named the parts may be gone already. It stays while the file is
+        // listed, and goes with the file.)
+        if (!(alone && file.parts.length > 1) && set !== 1) throw new Error(`${this.domain} does not hold ${path}`);
         return file.cid;
     }
 

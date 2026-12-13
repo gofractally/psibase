@@ -902,7 +902,7 @@ pub mod service {
             block_ms: head.as_ref().map_or(0, |h| h.block_ms),
             features: {
                 use wire::feature::*;
-                let mut features: Vec<String> = [BLOCKS, ROOTS, PERMISSIONS, RANGE, ALLOWANCE, STATEMENT, ACCOUNT, ENVELOPE, WRITE_BOUND].iter().map(|f| f.to_string()).collect();
+                let mut features: Vec<String> = [BLOCKS, ROOTS, PERMISSIONS, RANGE, ALLOWANCE, STATEMENT, ACCOUNT, ENVELOPE, WRITE_BOUND, ORDERS].iter().map(|f| f.to_string()).collect();
                 if config.as_ref().is_some_and(|c| !c.relay_urls.is_empty()) {
                     features.push(ICE.to_string());
                 }
@@ -1183,8 +1183,30 @@ pub mod service {
     // ---- who may read a file, and reading it ---------------------------------
 
     /// `POST /v1/permission` (`wire::Permit`).
-    fn serve_permission(request: &HttpRequest, who: &Who) -> Option<HttpReply> {
-        let Ok(ask) = psio::from_pssz::<wire::Permit>(&request.body) else { return text(400, "not a permission") };
+    /// The account's key in the app, the chain and this host's names: what a signed order is checked against.
+    fn order_checks(request: &HttpRequest, who: &Who, now: u64) -> Result<(String, String, [u8; 32], [u8; 33]), Option<HttpReply>> {
+        let config = config().ok_or_else(|| unready(NOT_SET_UP))?;
+        let head = head(now).map_err(unready)?;
+        let domain = domain_of(request).ok_or_else(|| text(400, "not a domain of x-files"))?;
+        let (key, _) = app_sig_key(who.account, who.app).map_err(|why| text(403, why))?;
+        Ok((config.account.to_string(), domain, head.chain_id, key))
+    }
+
+    fn serve_permission(request: &HttpRequest, who: &Who, now: u64) -> Option<HttpReply> {
+        // ONLY THE ACCOUNT'S SIGNED ORDER changes who may read: a session alone (what a page holds) does not.
+        let Ok(signed) = psio::from_pssz::<wire::SignedPermit>(&request.body) else { return text(400, "not a signed permission") };
+        let (me, domain, chain_id, key) = match order_checks(request, who, now) {
+            Ok(checks) => checks,
+            Err(reply) => return reply,
+        };
+        let o = &signed.order;
+        if let Err(why) = wire::check_order((&o.account, &o.app, &o.host, &o.domain), &me, &domain, &who.account.to_string(), &who.app.to_string(), &chain_id, &key, wire::context::PERMIT, &wire::permit_digest(o), &signed.signature) {
+            return text(403, why);
+        }
+        if o.time_ms.abs_diff(now) > wire::CLOCK_SKEW_MS {
+            return text(403, "this order was signed too long ago");
+        }
+        let ask = signed.order.permit;
         if ask.cids.len() > wire::LIST_PAGE {
             return text(413, "at most 1,000 at a time");
         }
@@ -1420,45 +1442,71 @@ pub mod service {
         text(answer.0, answer.1)
     }
 
-    fn serve_delete(who: &Who, id: &str, now: u64) -> Option<HttpReply> {
-        let Some(cid) = wire::cid_from_text(id) else { return text(400, "not a content id this host stores") };
-        let (_, digest) = wire::cid_parts(&cid)?;
-        let key = (who.account, who.app, Checksum256::from(digest));
-        let mut found = false;
-        let mut last = false;
+    /// `POST /v1/drop`: the account's signed word that it no longer keeps these blocks. Taken only while the
+    /// root it was signed at is still the account's root here.
+    fn serve_drop(request: &HttpRequest, who: &Who, now: u64) -> Option<HttpReply> {
+        let Ok(signed) = psio::from_pssz::<wire::SignedDrop>(&request.body) else { return text(400, "not a signed drop") };
+        let (me, domain, chain_id, key) = match order_checks(request, who, now) {
+            Ok(checks) => checks,
+            Err(reply) => return reply,
+        };
+        let d = &signed.drop;
+        if let Err(why) = wire::check_order((&d.account, &d.app, &d.host, &d.domain), &me, &domain, &who.account.to_string(), &who.app.to_string(), &chain_id, &key, wire::context::DROP, &wire::drop_digest(d), &signed.signature) {
+            return text(403, why);
+        }
+        if d.cids.len() > wire::LIST_PAGE {
+            return text(413, "at most 1,000 at a time");
+        }
+        let mut digests = Vec::with_capacity(d.cids.len());
+        for cid in &d.cids {
+            let Some((_, digest)) = wire::cid_parts(cid) else { return text(400, "not a content id this host stores") };
+            digests.push(digest);
+        }
+        let mut stale = false;
+        let mut dropped = 0u32;
+        let mut unpinned: Vec<[u8; 32]> = Vec::new();
         subjective_tx! {
-            let pins = PinTable::new();
-            let mut row = touch(who, now);
-            row.requests += 1;
-            found = false;
-            last = false;
-            if let Some(pin) = pins.get_index_pk().get(&key) {
-                found = true;
-                pins.erase(&key);
-                row.bytes = row.bytes.saturating_sub(pin.size as u64);
-                row.blocks = row.blocks.saturating_sub(1);
+            stale = false;
+            dropped = 0;
+            unpinned = Vec::new();
+            // The root the order was signed at is still the root: otherwise the account looks again.
+            let at = RootTable::new().get_index_pk().get(&(who.account, who.app)).and_then(|row| psio::from_pssz::<wire::RootAck>(&row.ack).ok()).map_or(0, |ack| ack.root.sequence);
+            if at != d.sequence {
+                stale = true;
+            } else {
+                let pins = PinTable::new();
                 let blocks = BlockTable::new();
-                if let Some(mut block) = blocks.get_index_pk().get(&Checksum256::from(digest)) {
-                    block.pins = block.pins.saturating_sub(1);
-                    if block.pins == 0 {
-                        blocks.erase(&block.digest);
-                        last = true;
-                    } else {
-                        blocks.put(&block).unwrap();
+                let mut row = touch(who, now);
+                row.requests += 1;
+                for digest in &digests {
+                    let key = (who.account, who.app, Checksum256::from(*digest));
+                    if let Some(pin) = pins.get_index_pk().get(&key) {
+                        pins.erase(&key);
+                        dropped += 1;
+                        row.bytes = row.bytes.saturating_sub(pin.size as u64);
+                        row.blocks = row.blocks.saturating_sub(1);
+                        if let Some(mut block) = blocks.get_index_pk().get(&Checksum256::from(*digest)) {
+                            block.pins = block.pins.saturating_sub(1);
+                            if block.pins == 0 {
+                                blocks.erase(&block.digest);
+                                unpinned.push(*digest);
+                            } else {
+                                blocks.put(&block).unwrap();
+                            }
+                        }
                     }
                 }
+                UsageTable::new().put(&row).unwrap();
             }
-            UsageTable::new().put(&row).unwrap();
         }
-        // The row first, then the file: a file with no row is only lost space.
-        if last {
-            files::remove(&digest);
+        if stale {
+            return text(409, "the root moved since this was signed: read it again");
         }
-        if found {
-            text(200, "deleted")
-        } else {
-            text(404, "no such block of yours")
+        // The rows first, then the files: a file with no row is only lost space.
+        for digest in &unpinned {
+            files::remove(digest);
         }
+        packed(&wire::Dropped { blocks: dropped })
     }
 
     fn serve_blocks(request: &HttpRequest, who: &Who) -> Option<HttpReply> {
@@ -1607,7 +1655,7 @@ pub mod service {
             _ if path.starts_with("/read/") => return serve_read(&request, &path["/read/".len()..], now),
             _ => {}
         }
-        let known = ["/stats", "/account", "/blocks", "/root", "/permission", "/statement", "/statements", "/ice"].contains(&path) || path.starts_with("/block/") || path.starts_with("/delete/");
+        let known = ["/stats", "/account", "/blocks", "/root", "/permission", "/drop", "/statement", "/statements", "/ice"].contains(&path) || path.starts_with("/block/");
         if !known {
             return None;
         }
@@ -1617,12 +1665,12 @@ pub mod service {
             "/account" if request.method == "GET" => serve_account(&who, now),
             "/blocks" if request.method == "GET" => serve_blocks(&request, &who),
             "/root" => serve_root(&request, &who, now),
-            "/permission" if request.method == "POST" => serve_permission(&request, &who),
+            "/permission" if request.method == "POST" => serve_permission(&request, &who, now),
+            "/drop" if request.method == "POST" => serve_drop(&request, &who, now),
             "/statement" if request.method == "GET" => serve_statement(&request, &who, now),
             "/statements" if request.method == "GET" => serve_statements(&who, now),
             "/ice" if request.method == "GET" => serve_ice(&who, now),
             _ if path.starts_with("/block/") => serve_block(&request, &who, &path["/block/".len()..], now),
-            _ if path.starts_with("/delete/") && request.method == "POST" => serve_delete(&who, &path["/delete/".len()..], now),
             _ => text(405, "not a way to ask this"),
         }
     }
