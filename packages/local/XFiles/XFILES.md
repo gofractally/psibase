@@ -1132,9 +1132,11 @@ most 64 readers. It gains three fields:
     expires_ms: u64       // 0: never. Past it nobody but the owner reads them, and with `delete_fetched` they are deleted
 
 and the host keeps one small row for each (content id, guest):
-`Taken { owner, app, cid, guest, drawn, got }`. "The outbox" is the
-permissions with `once` set: `GET /v1/outbox` lists the owner's own, each
-guest's row with it, so a sender sees at its own host who has taken what.
+`Taken { owner, app, cid, guest, served }`, where `served` is one bit for
+each part of the file: set when that part has been sent to that guest
+whole. "The outbox" is the permissions with `once` set: `GET /v1/outbox`
+lists the owner's own, each guest's row with it, so a sender sees at its
+own host who has been served what.
 
 AN OUTBOX ITEM IS HELD BY ITS PERMISSION, NOT BY THE APP'S ROOT: the
 sender's manifest need not name it, the host keeps it while the permission
@@ -1149,26 +1151,30 @@ sender's host and its operators hold the bytes and cannot read them. NOT
 CHOSEN: "anyone who knows the content id may read" (the public level): the
 receiver's host sees the content id in the entry.
 
-**"One time", made exact.** Per guest, per content id on the permission (a
-file by its top block, or one block). `drawn` counts the bytes the host has
-sent that guest of that file. THE OWNER PAYS FOR A GUEST'S READS OF A FILE
-UNTIL `drawn` REACHES THE FILE'S SIZE: one whole download, in as many
-requests and ranges as it takes. So:
+**"One time", made exact.** THE OWNER, on a download cut halfway: "I think
+it stays open until the sender clears their outbox". So:
 
-- a download cut halfway is RESUMED and never refused: the rest is still
-  inside the one time;
-- bytes past the file's size (a second download, a range read twice) are
-  no longer the owner's: they are the guest's own (4);
-- `got`: the guest's signed word "I have these" (`POST /v1/got`, the
-  content ids, one signature, nobody asked). It ends the guest's one time
-  at once whatever was drawn, and is what "fetched" means for deleting.
-  Without it a file counts as fetched 24 hours after `drawn` reached its
-  size;
+- AN OUTBOX ITEM STAYS FETCHABLE BY ITS NAMED GUESTS UNTIL THE SENDER
+  CLEARS IT (takes the guest off, or drops the item), or its
+  delete-after-fetch or its expiry removes it. Nothing else closes it: no
+  confirmation is asked of a guest and no window runs out. A download cut
+  halfway is resumed whenever the guest comes back;
+- "ONE TIME" IS ABOUT WHO PAYS, not about access (the coordinator's
+  reading of the ruling, the default here): THE PINNER IS BILLED AT MOST
+  ONE SIZE'S WORTH OF BYTES FOR EACH GUEST FOR EACH ITEM. Exactly: a part
+  of the file is the pinner's to pay the first time it is sent to that
+  guest whole (its bit in `served`), and a part cut short is the pinner's
+  until it has once gone whole. Every byte of a part sent that guest
+  AGAIN is the guest's own to pay (4), or refused where the guest has
+  nothing at that host: never the pinner's;
+- "FETCHED" means: THE GUEST HAS BEEN SERVED EVERY PART OF THE ITEM AT
+  LEAST ONCE (every bit of `served` is set). That is the host's own
+  knowledge; it does not say the guest kept the bytes;
 - AN UPDATE GIVES ONE FRESH DOWNLOAD OF ONLY WHAT IS NEW, with nothing
   more built: the new root is a new top block (a new content id: small,
-  a fresh one time), and the files it lists that the guest already took
-  keep their rows. The receiver's app fetches the top block and then only
-  the content ids it does not have.
+  with a row of its own), and the files it lists that the guest was
+  already served keep their rows. The receiver's app fetches the top
+  block and then only the content ids it does not have.
 
 WHAT THE PINNER IS EXPOSED TO, in bytes: the sum over its outbox items of
 size × guests, and no more, whatever a guest does. For one 1 MB message to
@@ -1176,9 +1182,11 @@ size × guests, and no more, whatever a guest does. For one 1 MB message to
 "Trying it"); the rows are 64 bytes each and count as the owner's.
 
 **Deleting after the fetch.** With `delete_fetched` the host deletes a file
-when every guest named for it has it (`got`, or the 24 hours), and in any
-case at `expires_ms`; the rows go with it. WHO THE DELETER IS: the pinner.
-The host deletes on the pinner's own signed word given in advance (the
+when every guest named for it has been served all of it, and in any case
+at `expires_ms`; the rows go with it. A sender who wants a guest to be
+able to come back for it (a second device, a lost copy) does not set it,
+and clears by hand on the ack (8). WHO THE DELETER IS: the pinner. The
+host deletes on the pinner's own signed word given in advance (the
 permission); it is the pinner's kept bytes that fall from that moment, and
 the host takes nothing for doing it. (At a host there is no credit to pay
 out: keeping is charged by the month and deleting ends the charge. The
@@ -1255,7 +1263,7 @@ read it.
 | The outbox item at the sender's host | the sender (the account that pinned it), from its deposit there, as for anything it stores | its allowance |
 | The entry at the receiver's host (256 bytes) and the post | NOBODY IS CHARGED. It is not counted to the receiver's allowance, and a sender needs no deposit at a host it only posts to | the caps in 5: that is the whole bound, and why they are hard |
 | A guest's FETCH at the sender's host | THE PINNER, one time for each guest (2). The guest is known by its session at that host (`/v1/as`) and needs no deposit there | size × guests |
-| A guest's reads past its one time, or when the pinner is over its own allowance | the guest, out of what that host lets any account run up without a deposit (the host's `credit_limit`, its "free grace"); refused over it | the host's figure |
+| A guest's reads of a part it was already served, or when the pinner is over its own allowance | the guest, out of what that host lets any account run up without a deposit (the host's `credit_limit`, its "free grace"); refused over it | the host's figure |
 
 THE HOST'S CHOICE (a setting of the node, `guest_reads`): `pinner` (THE
 DEFAULT: as the table says) or `grace`: the host does not bill the pinner
@@ -1329,24 +1337,23 @@ this sender wrote to this receiver, and when, for good. An app says so
 before the first such send ("<receiver> has no host you can write to;
 this will be recorded on the network").
 
-### 8. When the sender's copy goes
+### 8. When the sender clears its outbox
 
-"The receiver cleared its entry" is said to the receiver's host, not to
-the sender. What tells the sender's side is the ACK, in whichever of its
-two forms reached it:
+An item stays until the sender clears it (2). "The receiver cleared its
+entry" is said to the receiver's host, not to the sender. WHAT TELLS THE
+SENDER IT MAY CLEAR IS THE ACK RIDING AN OFFER BACK: `acked` in any offer
+the receiver makes to the sender ("I have everything of yours up to
+sequence N"), with a reply or with nothing (`root` all zero). The
+receiver's app sends it when what it fetched is in its own store, however
+it fetched (directly, or from the host). On an `acked` that covers a
+message all of whose guests have acked, the sender's app drops the item
+(its own signed drop) and the folder's next top block no longer lists it.
 
-- fetched FROM THE SENDER'S HOST: the guest's signed `got` there (2). With
-  `delete_fetched` the host deletes the file when every guest has it,
-  with nothing more for the sender to do; without it the sender's app
-  sees the same in `GET /v1/outbox` and drops what it chooses;
-- fetched DIRECTLY from the sender: the host saw nothing. The receiver
-  says it in `acked` of any offer it makes to the sender ("I have
-  everything of yours up to sequence N", with a reply or with `root` all
-  zero), and where it can reach the sender's host it says `got` there too.
-  The sender's app, on an `acked` that covers a message all of whose
-  guests have it, drops the item itself (its own signed drop);
-- and A TIME: `expires_ms` on the permission, the same figure the offer
-  carries. Past it the item is gone whatever was said.
+Without an ack: `GET /v1/outbox` shows the sender what each guest has been
+served, which an app may show ("delivered to the host's knowledge") but
+does not clear on; `delete_fetched`, where the sender set it, removes the
+item once all were served; and `expires_ms`, the same figure the offer
+carries, removes it whatever was said.
 
 ### 9. What would move onto this (A LIST; nothing is moved)
 
@@ -1376,9 +1383,10 @@ OPEN:
 1. Whether the question "fetch from this host?" is acceptable for every
    new host, or mail needs a narrower rule (3).
 2. Two more statement types beside session, root, permit, drop: `offer`
-   and `clear`; and a third, `got`, at the sender's host.
-3. The 24 hours after which a fully drawn file counts as fetched with no
-   `got` (2): a figure, proposed.
+   and `clear`.
+3. "One time" read as a bound on what the pinner pays, with access open
+   until the sender clears: the coordinator's reading of the owner's two
+   sentences, to be confirmed by him.
 
 ## What somebody in the middle can and cannot do
 
