@@ -399,6 +399,21 @@ interface! {
         fn people_in_contacts(filter: String) -> Vec<Person>;
 
         // ---- declared, not built: every one answers `NOT_BUILT` ----
+        /// THE PEER INTRODUCER (`dock.peer`), which only the page reaches:
+        /// what arrived there for this app, from `instance` of `from`
+        /// (the node's words). An envelope of Chat's message schema; one
+        /// that is not, or of a type that does not ride that carrier, is
+        /// dropped.
+        fn peer_in(from: String, instance: String, bytes: Vec<u8>);
+        /// The accounts that knocked: "X wants to write to you" and nothing
+        /// else (a knock has no content). Kept until this plugin stops.
+        fn knocks() -> Vec<String>;
+        /// The knocks to send now: one for each account a message is held
+        /// for (it has no chat key) that was not knocked at yet. The page
+        /// sends each through `dock.peer` and says `knock_sent`.
+        fn knocks_out() -> Vec<PeerOut>;
+        /// The node took the knock for `to`: it is not sent again.
+        fn knock_sent(to: String);
         fn typing(conv: String, on: bool);
         fn rtc_local(cid: String, sdp: String);
         fn rtc_open(cid: String, fp_local: Vec<u8>, fp_remote: Vec<u8>);
@@ -416,6 +431,16 @@ interface! {
     }
 }
 
+/// Something for the page to send through `dock.peer`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct PeerOut {
+    pub to: String,
+    /// The one instance of `to` it is for; empty: all of them.
+    pub instance: String,
+    /// An envelope of Chat's message schema.
+    pub bytes: Vec<u8>,
+}
+
 pub mod events {
     use super::*;
     interface! {
@@ -427,6 +452,13 @@ pub mod events {
             fn status();
             /// Work waits for a transaction: call `sync()`.
             fn sync_wanted();
+            /// Send this through `dock.peer` (`instance` empty: to every
+            /// instance of `to`).
+            fn peer_send(to: String, instance: String, bytes: Vec<u8>);
+            /// What `knocks()` answers changed: `from` knocked.
+            fn knock(from: String);
+            /// What `knocks_out()` answers changed.
+            fn knock_wanted();
 
             // ---- declared for the carriers and calls; not emitted yet ----
             fn typing(conv: String, account: String, on: bool);

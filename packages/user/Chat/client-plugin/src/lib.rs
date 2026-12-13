@@ -1018,6 +1018,27 @@ impl ApiHandler for Chat {
     async fn rtc_failed(&self, _cid: String) -> Result<()> {
         not_built()
     }
+    async fn peer_in(&self, from: String, instance: String, bytes: Vec<u8>) -> Result<()> {
+        let user = me()?;
+        engine::peer_in(account(&user)?, account(&from)?, &instance, &bytes).await
+    }
+    async fn knocks(&self) -> Result<Vec<String>> {
+        me()?;
+        Ok(with(|core| core.knocks.iter().map(|from| engine::name(*from)).collect()))
+    }
+    async fn knocks_out(&self) -> Result<Vec<api::PeerOut>> {
+        me()?;
+        // (Locked: nothing is held, so there is nobody to knock at.)
+        let Ok(identity) = identity() else { return Ok(Vec::new()) };
+        let _guard = lock().await;
+        engine::knocks_out(&identity).await
+    }
+    async fn knock_sent(&self, to: String) -> Result<()> {
+        me()?;
+        let identity = identity()?;
+        let _guard = lock().await;
+        engine::knock_sent(&identity, account(&to)?).await
+    }
     async fn intro_state(&self, _up: bool) -> Result<()> {
         not_built()
     }

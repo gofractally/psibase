@@ -20,7 +20,9 @@ use crate::store::{self, code, AttMeta, ChunkRow, ConvRow, DueRow, DueRows, Held
 use chat_client_api::{self as api, events};
 use chat_core::group::{self, Applied, Group, GroupError};
 use chat_core::keys::{valid_key, Key};
+use chat_core::clear;
 use chat_core::receive::{receive, Lookup, Membership, Received, Reject};
+use chat_core::schema::{self, Carrier, ChatWire, Messages};
 use chat_core::seal::{self, OpenError};
 use chat_core::state::StateMap;
 use chat_core::wire::{self, Account, Body, GroupOps, GroupPicture, Message, PictureRef, Sealed, SignedOp, What};
@@ -99,6 +101,12 @@ pub struct Core {
     stalled: bool,
     /// Transactions this instance made that were applied.
     pub transactions: u32,
+    /// The accounts that knocked since this plugin started ("X wants to
+    /// write to you"): kept in memory only, so that an account with no
+    /// chat key, which has no store here yet, is told too.
+    pub knocks: BTreeSet<Account>,
+    /// The knocks made and not yet said to be sent: what each signed.
+    knocking: BTreeMap<Account, wire::KnockSigned>,
 }
 
 thread_local! {
@@ -595,7 +603,7 @@ pub enum Placed {
 pub async fn process(mail: Option<u64>, bytes: &[u8]) {
     let Ok(identity) = identity() else { return };
     let guard = lock().await;
-    let placed = place(&identity, bytes, wire::MAX_MAILBOX).await;
+    let placed = place(&identity, bytes, Carrier::Mailbox).await;
     match placed {
         Ok(placed) => {
             if let Placed::Dropped(why) = placed {
@@ -629,10 +637,24 @@ fn rules(identity: &Identity, sealed: &Sealed) -> Received {
     })
 }
 
-/// Runs the receive rules on one packed envelope from any carrier (`max`:
-/// the carrier's limit) and applies what they accept. Under the lock.
-pub async fn place(identity: &Identity, bytes: &[u8], max: usize) -> Result<Placed> {
-    let Ok(sealed) = seal::unpack(bytes, max) else { return Ok(Placed::Dropped("not an envelope")) };
+/// Runs the receive rules on one envelope of Chat's message schema that
+/// came by `carrier` and holds mail, and applies what they accept. Under
+/// the lock. THE ENVELOPE FIRST (`schema::open`): Chat's own, a type of
+/// the schema that rides this carrier, sealed exactly where declared, and
+/// no call's half where things are kept. Anything else is dropped: a bare
+/// packed `Sealed`, which is what the mailbox carried before the schema,
+/// is not an envelope and is dropped (and acknowledged) like any other.
+pub async fn place(identity: &Identity, bytes: &[u8], carrier: Carrier) -> Result<Placed> {
+    let sealed = match schema::open(carrier, bytes) {
+        Ok((ChatWire::Mail(sealed), _)) => sealed,
+        Ok(_) => return Ok(Placed::Dropped("not mail")),
+        Err(schema::Refused::TooLarge) => return Ok(Placed::Dropped("more bytes than its carrier takes")),
+        Err(schema::Refused::WrongCarrier(_)) => return Ok(Placed::Dropped("a type that does not come by this carrier")),
+        Err(schema::Refused::Message(_)) => return Ok(Placed::Dropped("not an envelope of Chat's message schema")),
+    };
+    if sealed.suite != wire::SUITE_P256 {
+        return Ok(Placed::Dropped("a suite this build does not have"));
+    }
     let from = sealed.from;
     let me = with(|core| core.me);
     if with(|core| core.pin(from).is_none()) {
@@ -1128,7 +1150,7 @@ fn retry_held<'a>(identity: &'a Identity) -> Pin<Box<dyn Future<Output = Result<
         for row in held {
             store::erase::<store::Held>(identity, &store::key_held(&row.bytes)).await?;
             // (One that still has no place is held again by `place`.)
-            if let Err(error) = place(identity, &row.bytes, wire::MAX_SEALED).await {
+            if let Err(error) = place(identity, &row.bytes, Carrier::Mailbox).await {
                 pcp::log(&format!("chat: a held envelope could not be placed: {error}"));
             }
         }
@@ -1150,7 +1172,123 @@ fn seal_packed(identity: &Identity, to: &[Account], message: &Message) -> Result
         seal::SealError::BadKey(account) => Error::new(format!("the chat key of {} is not a key", name(account))),
         _ => Error::new("that cannot be sealed for these recipients"),
     })?;
-    wire::pack(&sealed).map_err(|_| too_large())
+    // NEVER SEALED TO ANY OTHER KEY: every slot is for a recipient's PINNED
+    // chat key or the user's own. A recipient with no pinned key has no
+    // slot, and `send_body` does not come here for one (it holds the
+    // message and knocks).
+    debug_assert!(sealed.slots.iter().all(|slot| slot.to == me || with(|core| core.pin_at(slot.to, slot.version).is_some())));
+    schema::pack(&ChatWire::Mail(sealed)).map_err(|_| too_large())
+}
+
+// ------------------------------------------------------------------ knocks
+
+/// The key of the state entry that says `to` was knocked at: its value is
+/// what the knock signed (`KnockSigned`, packed), which its welcome answers.
+fn knock_key(to: Account) -> String {
+    format!("knock/{}", name(to))
+}
+
+/// THE KNOCKS TO SEND NOW. An account with no chat key cannot be sealed
+/// to, so what was written for it WAITS ON THIS DEVICE (`code::HELD`) and
+/// the account is sent ONE thing: a `knock`, clear, signed, with no
+/// content ("X wants to write to you"). One for each such account, once
+/// (the state map says it was sent, on every device of this account).
+/// It goes through `dock.peer` only, which the page reaches: never to the
+/// chain's mailbox, which keeps sealed mail only.
+pub async fn knocks_out(identity: &Identity) -> Result<Vec<api::PeerOut>> {
+    let (me, version) = with(|core| (core.me, core.my_version()));
+    if version == 0 {
+        return Ok(Vec::new());
+    }
+    let wanted: BTreeSet<Account> = with(|core| {
+        core.outbox.values().filter(|out| out.state == code::HELD).flat_map(|out| out.to.iter().copied()).filter(|to| *to != me && core.pin(*to).is_none() && !core.flag(&knock_key(*to))).collect()
+    });
+    let mut out = Vec::new();
+    for to in wanted {
+        let signed = match with(|core| core.knocking.get(&to).cloned()) {
+            Some(signed) => signed,
+            None => wire::KnockSigned { from: me, from_version: version, to, at_ms: pcp::now_ms(), nonce: rand::bytes::<16>()? },
+        };
+        let knock = clear::make_knock(identity, me, version, to, signed.at_ms, signed.nonce);
+        // (One half of the call `knock`: the welcome that answers it carries its number.)
+        let id = u64::from_le_bytes(signed.nonce[..8].try_into().expect("8 bytes")).max(1);
+        let Ok(bytes) = ChatWire::Knock(knock).pack_call(id) else { continue };
+        with(|core| core.knocking.insert(to, signed));
+        out.push(api::PeerOut { to: name(to), instance: String::new(), bytes });
+    }
+    Ok(out)
+}
+
+/// The node took the knock for `to`.
+pub async fn knock_sent(identity: &Identity, to: Account) -> Result<()> {
+    let Some(signed) = with(|core| core.knocking.remove(&to)) else { return Ok(()) };
+    let packed = wire::pack(&signed).map_err(|_| Error::new("a knock is fixed-size"))?;
+    set_state(identity, &knock_key(to), Some(&packed)).await
+}
+
+/// The key row of `account` at `version`, as the chain has it now.
+async fn chain_pin(account: Account, version: u32) -> Result<Option<PinnedKey>> {
+    let Some(row) = chain_keys(&[account]).await?.remove(0) else { return Ok(None) };
+    let (Ok(enc), Ok(sign)) = (Key::try_from(&row.enc_key[..]), Key::try_from(&row.sign_key[..])) else { return Ok(None) };
+    Ok((row.version == version && valid_key(&enc) && valid_key(&sign)).then_some(PinnedKey { account, version, enc, sign }))
+}
+
+/// What arrived through `dock.peer` from `instance` of `from` (the node's
+/// words, which the dock passed on). The envelope first; then:
+/// - a `knock`: verified against its sender's key row on the chain, it is
+///   noted ("`from` wants to write to you": there is nothing else in it)
+///   and, where this account HAS a chat key, answered with a `welcome` to
+///   the instance that knocked;
+/// - a `welcome`: verified as the answer to this account's own knock, the
+///   chain's row is pinned and what was held for that account is released;
+/// - an `intro`: with the direct carrier.
+pub async fn peer_in(me: Account, from: Account, instance: &str, bytes: &[u8]) -> Result<()> {
+    let (message, id) = match schema::open(Carrier::Peer, bytes) {
+        Ok(opened) => opened,
+        Err(refused) => {
+            pcp::log(&format!("chat: from {} through the introducer, dropped: {refused:?}", name(from)));
+            return Ok(());
+        }
+    };
+    match message {
+        ChatWire::Knock(knock) => {
+            let Some(sender) = chain_pin(from, knock.knock.from_version).await? else { return Ok(()) };
+            if let Err(error) = clear::verify_knock(&knock, from, me, &sender, pcp::now_ms()) {
+                pcp::log(&format!("chat: a knock of {} was refused: {error:?}", name(from)));
+                return Ok(());
+            }
+            if with(|core| core.knocks.insert(from)) {
+                emit().knock(name(from));
+            }
+            // An account that has a key says so, to the one instance that asked.
+            let ready = with(|core| core.identity.clone().filter(|_| core.me == me && core.my_version() > 0).map(|identity| (identity, core.my_version())));
+            if let (Some((identity, version)), Some(id)) = (ready, id) {
+                let welcome = clear::make_welcome(&identity, me, version, &knock, pcp::now_ms());
+                if let Ok(bytes) = ChatWire::Welcome(welcome).pack_call(id) {
+                    emit().peer_send(name(from), instance.to_string(), bytes);
+                }
+            }
+        }
+        ChatWire::Welcome(welcome) => {
+            let Ok(identity) = identity() else { return Ok(()) };
+            let _guard = lock().await;
+            let asked = with(|core| core.knocking.get(&from).cloned().or_else(|| core.state.as_ref().and_then(|state| state.get(&knock_key(from))).and_then(|value| wire::unpack::<wire::KnockSigned>(value).ok())));
+            let Some(asked) = asked else { return Ok(()) };
+            let Some(sender) = chain_pin(from, welcome.welcome.from_version).await? else { return Ok(()) };
+            if let Err(error) = clear::verify_welcome(&welcome, &asked, &sender, pcp::now_ms()) {
+                pcp::log(&format!("chat: a welcome of {} was refused: {error:?}", name(from)));
+                return Ok(());
+            }
+            // THE CHAIN'S ROW is what is pinned (the welcome only says "look now").
+            take_key(&identity, from, sender.version, &sender.enc, &sender.sign).await?;
+            if release_held(&identity).await? {
+                want_sync();
+            }
+        }
+        // Introductions come with the direct carrier.
+        _ => {}
+    }
+    Ok(())
 }
 
 /// Why a held message waits, for the user.
@@ -1192,6 +1330,8 @@ pub async fn send_body(identity: &Identity, conv: &Id, body: Body, to: Vec<Accou
         store::put::<store::Outbox>(identity, &out.id, &store::pack(&out)).await?;
         let id = out.id;
         with(|core| core.outbox.insert(id, out));
+        // The page knocks at each of them, once (`knocks_out`).
+        emit().knock_wanted();
         return Ok((id, code::WAITING, held_note(&keyless)));
     }
     let bytes = seal_packed(identity, &to, &message)?;
@@ -1459,7 +1599,7 @@ async fn take_work(identity: &Identity) -> Result<Vec<Item>> {
             let body = Body::Receipt(wire::Receipt { delivered: row.delivered.clone(), read: row.read.clone() });
             let message = Message { id: rand::bytes::<16>()?, conv: row.conv, sent_ms: pcp::now_ms(), body };
             let Ok(sealed) = seal::seal(identity, me, version, &[pin, identity.pinned(me, version)], &message, &rand::bytes::<64>()?) else { continue };
-            let Ok(packed) = wire::pack(&sealed) else { continue };
+            let Ok(packed) = schema::pack(&ChatWire::Mail(sealed)) else { continue };
             sends += 1;
             bytes += packed.len();
             items.push(Item::Receipt(row, packed));

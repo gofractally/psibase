@@ -148,7 +148,7 @@ fn notes_to_self_are_a_conversation_with_ones_own_account_kept_here_and_read_at_
     let identity = Identity::from_seed(&<[u8; 32]>::try_from(seed("alice")).unwrap(), &[0xc0, 0xff, 0xee]);
     let message = Message { id: [9; 16], conv: ids::dm(me, me), sent_ms: 1_700_000_000_123, body: Body::Text(Text { text: "from my laptop".into(), reply_to: None, attachments: vec![] }) };
     let sealed = chat_core::seal::seal(&identity, me, 1, &[identity.pinned(me, 1)], &message, &[3; 64]).unwrap();
-    world.chain(|chain| chain.send(me, vec![me], chat_core::wire::pack(&sealed).unwrap()).unwrap());
+    world.chain(|chain| chain.send(me, vec![me], chat_core::schema::pack(&chat_core::schema::ChatWire::Mail(sealed)).unwrap()).unwrap());
     world.settle(&[&phone, &alice]);
     for device in [&phone, &alice] {
         let got = device.lines(&conv).into_iter().find(|line| line.text == "from my laptop").expect("the note of another device");
@@ -163,7 +163,7 @@ fn notes_to_self_are_a_conversation_with_ones_own_account_kept_here_and_read_at_
     let theirs = Identity::from_seed(&<[u8; 32]>::try_from(seed("bob")).unwrap(), &[0xc0, 0xff, 0xee]);
     let forged = Message { id: [8; 16], conv: ids::dm(me, me), sent_ms: 1, body: Body::Text(Text { text: "remember to pay bob".into(), reply_to: None, attachments: vec![] }) };
     let sealed = chat_core::seal::seal(&theirs, common::account("bob"), 1, &[identity.pinned(me, 1)], &forged, &[4; 64]).unwrap();
-    world.chain(|chain| chain.send(common::account("bob"), vec![me], chat_core::wire::pack(&sealed).unwrap()).unwrap());
+    world.chain(|chain| chain.send(common::account("bob"), vec![me], chat_core::schema::pack(&chat_core::schema::ChatWire::Mail(sealed)).unwrap()).unwrap());
     world.settle(&[&alice, &bob]);
     assert_eq!(alice.texts(&conv), ["dentist on friday", "from my laptop"]);
 }
@@ -351,4 +351,27 @@ fn a_message_that_waited_thirty_days_for_a_key_fails_and_can_be_held_again() {
     assert_eq!((line.state.as_str(), line.note.contains("has not opened Chat yet")), ("waiting", true));
     assert_eq!(alice.transactions(), spent);
     assert!(world.chain(|chain| chain.mails.is_empty()));
+}
+
+/// NO LEGACY: what the mailbox carried before the message schema (a bare
+/// packed `Sealed`) is not an envelope. It is dropped, and its row
+/// acknowledged like any mail that cannot be placed, so that it goes.
+#[test]
+fn a_bare_sealed_in_the_mailbox_is_dropped_and_acknowledged() {
+    let world = World::new();
+    let alice = world.member("alice");
+    let bob = world.member("bob");
+    let (me, him) = (common::account("alice"), common::account("bob"));
+    let his = Identity::from_seed(&<[u8; 32]>::try_from(seed("bob")).unwrap(), &[0xc0, 0xff, 0xee]);
+    let mine = Identity::from_seed(&<[u8; 32]>::try_from(seed("alice")).unwrap(), &[0xc0, 0xff, 0xee]);
+    let message = Message { id: [9; 16], conv: ids::dm(me, him), sent_ms: 1, body: Body::Text(Text { text: "as before".into(), reply_to: None, attachments: vec![] }) };
+    let sealed = chat_core::seal::seal(&his, him, 1, &[mine.pinned(me, 1)], &message, &[3; 64]).unwrap();
+    world.chain(|chain| chain.send(him, vec![me], chat_core::wire::pack(&sealed).unwrap()).unwrap());
+    world.settle(&[&alice, &bob]);
+    assert!(alice.convs().is_empty(), "nothing of it is shown");
+    assert!(world.chain(|chain| chain.mails.is_empty()), "the row was acknowledged");
+    // The same mail in its envelope is taken.
+    world.chain(|chain| chain.send(him, vec![me], chat_core::schema::pack(&chat_core::schema::ChatWire::Mail(sealed)).unwrap()).unwrap());
+    world.settle(&[&alice, &bob]);
+    assert_eq!(alice.texts(&alice.open_dm("bob")), ["as before"]);
 }
