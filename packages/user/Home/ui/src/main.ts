@@ -52,7 +52,7 @@ import { type Asked, type Carrier, type PageId, CARRIES, startCarrier } from "./
 // (The one list of what each app is called: read as text, as it is written.)
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 
-import { type Desk, type HomeSettings, type Named, HOME_SETTINGS, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass } from "./desk";
+import { type Desk, type HomeSettings, type Named, HOME_SETTINGS, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, leftTheList, opened, originOf, parse, read, said, widthClass } from "./desk";
 import "./dock.css";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
@@ -556,6 +556,39 @@ const noteCards = (cards: readonly StoreCard[]) => {
     }
 };
 
+/**
+ * NOTHING OF AN APP THAT LEFT THE ACCOUNT'S LIST STAYS LOADED (the list was just read again: `readDock`). The person
+ * removed it in the store (here, or on another device), or the dock had framed it from this device's stale copy of
+ * the list before the store answered. Its frame is taken away at once (the page stops; its channels to the supervisor
+ * are closed: `forget`), with what was on top of it or opened for it (an approval page it asked for or was asked
+ * for, a window of another network), and the desk keeps nothing of it. IF IT WAS IN FRONT the person is where an
+ * address naming it would bring them now: through `show`, so the store's page of it (or the dock's plain line).
+ */
+const dropGone = () => {
+    const front = active && !mayShow(active) ? { app: active, path: desk.routes[active] } : undefined;
+    const gone = leftTheList(desk, frames.keys(), mayShow);
+    if (!gone.length && !front) return;
+    if (asking && (!mayShow(asking.app) || !mayShow(asking.askerApp))) endAsking(true);
+    if ((wanted && !mayShow(wanted.app)) || (outside && !mayShow(outside.app))) closeOutside();
+    for (const app of gone) {
+        const frame = frames.get(app);
+        if (frame) {
+            forget(frame);
+            frame.remove();
+            frames.delete(app);
+        }
+        titles.delete(app);
+        heights.delete(app);
+        greeted.delete(app);
+        silent.delete(app);
+    }
+    save();
+    if (front) {
+        active = undefined;
+        show(front.app, front.path, false);
+    }
+};
+
 /** The account's own apps, asked of the store. False: the store did not answer. */
 const readDock = async (): Promise<boolean> => {
     const as = who;
@@ -566,6 +599,7 @@ const readDock = async (): Promise<boolean> => {
         noteCards(cards);
         apps = dockOf(cards, CANDIDATES);
         dockRead = true;
+        dropGone();
         try {
             localStorage.setItem(DOCK_KEY, keepDock(localStorage.getItem(DOCK_KEY), as, apps));
         } catch {
