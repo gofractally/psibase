@@ -1,9 +1,10 @@
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { FakeHost, FakeKeys } from "./testing/fake-host";
-import { CHUNK, fileCid } from "./cid";
+import { CHUNK, cidText, fileCid, rawCid } from "./cid";
 import { DeviceStore, MemoryDir } from "./device-store";
-import { HostStore, READ, SEALED_PART, readAddress } from "./host-store";
+import { type HostFile, HostStore, READ, SEALED_PART, readAddress } from "./host-store";
 import { NotAllowed, Seam } from "./seam";
 import { NameTaken, Transfers, alsoAt, freeName, memoryJournal, readBack } from "./transfer";
 import { toHex as toHexOf } from "./hex";
@@ -455,6 +456,47 @@ describe("copying and moving", () => {
         expect((await new HostStore(A, w.seam, w.keys).list()).map((f) => f.path)).toEqual(["from-b.bin", "p.bin", "q.bin", "r.bin", "shared.txt", "x.bin", "y.bin", "z.bin"]);
     });
 
+    it("writes the blocks the vectors name and reads what the Rust store writes (../vectors/files-v1.json)", async () => {
+        // The Rust store's test (client/tests/files.rs) is held to the same file: a block has the id the vector
+        // names only if it is byte for byte the block the other store wrote.
+        const vectors = JSON.parse(readFileSync(new URL("../../vectors/files-v1.json", import.meta.url), "utf8")) as { key: string; cases: { name: string; size: number; seed: number; part: number; cid: string; parts: string[] }[] };
+        const key = Uint8Array.from(vectors.key.match(/../g)!.map((h) => parseInt(h, 16)));
+        const w = world();
+        w.keys.sealKeys = async () => [{ key, sealed: new Uint8Array([7]) }];
+        w.keys.openKeys = async (sealed) => sealed.map(() => key);
+        const filesOf = (store: HostStore) => (store as unknown as { tree(): Promise<HostFile[]> }).tree();
+        for (const c of vectors.cases) {
+            const bytes = bytesOf(c.size, c.seed);
+            const path = `v/${c.name}`;
+            if (c.part === 0 || c.part === CHUNK) {
+                // What this store's own writer writes.
+                await w.hostA.put(path, c.size, pieces(bytes), { sealed: c.part > 0 });
+            } else {
+                // As the Rust store writes it (parts of less than 1 MiB): sealed here the same way, put at the host, named.
+                const aes = await crypto.subtle.importKey("raw", key as BufferSource, "AES-GCM", false, ["encrypt"]);
+                const parts: Uint8Array[] = [];
+                for (let index = 0, at = 0; at < c.size; index++, at += c.part - 16) {
+                    const iv = new Uint8Array(12);
+                    new DataView(iv.buffer).setUint32(8, index);
+                    const block = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: new TextEncoder().encode("x-files.part.v1") }, aes, bytes.subarray(at, Math.min(c.size, at + c.part - 16)) as BufferSource));
+                    const cid = await rawCid(block);
+                    w.a.blocks.set(cidText(cid), block);
+                    parts.push(cid);
+                }
+                const file: HostFile = { path, size: c.size, cid: await fileCid(bytes), sealedKey: new Uint8Array([7]), parts, time: 1 };
+                await (w.hostA as unknown as { change(path: string, file: HostFile): Promise<void> }).change(path, file);
+            }
+            const file = (await filesOf(w.hostA)).find((f) => f.path === path)!;
+            expect([c.name, file.cid, file.parts.map(cidText)]).toEqual([c.name, c.cid, c.parts]);
+            // Read by another device, whole and across a part's edge, whatever the size of the writer's parts.
+            const other = new HostStore(A, w.seam, w.keys);
+            expect(await fileCid(await collect(other.get(path)))).toBe(c.cid);
+            const edge = c.part > 0 ? c.part - 16 : CHUNK;
+            const [from, to] = [Math.min(Math.max(0, edge - 100), c.size - 1), Math.min(edge + 4000, c.size - 1)];
+            expect(await other.read(path, from, to)).toEqual(bytes.subarray(from, to + 1));
+        }
+    });
+
     it("reads a part of the account's own sealed file: only the parts that hold it", async () => {
         const w = world();
         const file = bytesOf(2 * SEALED_PART + 999, 9);
@@ -463,7 +505,7 @@ describe("copying and moving", () => {
         const before = gets();
         const [from, to] = [SEALED_PART - 5, SEALED_PART + 20];
         expect(await w.hostA.read("big.bin", from, to)).toEqual(file.subarray(from, to + 1));
-        expect(gets() - before).toBe(2);
+        expect(gets() - before).toBe(3); // one byte of the first part (how long a part is), then the two parts that hold the bytes
         expect(await w.hostA.read("big.bin", file.length - 3, file.length + 100)).toEqual(file.subarray(file.length - 3));
     });
 });

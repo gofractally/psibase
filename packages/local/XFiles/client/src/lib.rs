@@ -22,6 +22,7 @@
 //! refused (`xfiles_wire::check_session`). (3) The host accounts every
 //! request to (account, the session's app).
 
+pub mod files;
 pub mod logs;
 pub mod store;
 
@@ -259,6 +260,20 @@ pub async fn seal_keys(count: u32) -> Result<Option<Vec<FileKey>>> {
         out.push(FileKey { key: key.to_vec(), sealed });
     }
     Ok(Some(out))
+}
+
+/// A GIVEN content key in its box sealed to the person (`seal_keys` makes
+/// the key itself): for going on with a file whose key is held already.
+/// A key seals ONE file's parts, never two files'.
+pub async fn seal_key(key: [u8; 32]) -> Result<Option<FileKey>> {
+    let user = user()?;
+    let mine = match own_keys(&user).await? {
+        Ok(mine) => mine,
+        Err(NoKeys::NoRoots) => return Ok(None),
+        Err(no) => return Err(Error::new(format!("{no}"))),
+    };
+    let sealed = mine.seal(wire::context::FILE_KEY, &key, &random()?).map_err(|no| Error::new(format!("{no}")))?;
+    Ok(Some(FileKey { key: key.to_vec(), sealed }))
 }
 
 pub async fn open_keys(sealed: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>> {

@@ -6802,10 +6802,13 @@ dependencies = [
 name = "xfiles-client"
 version = "0.29.0"
 dependencies = [
+ "aes-gcm",
  "hosts-client-api",
+ "ipfs-core",
  "key-roots-client-api",
  "psibase_client_plugin",
  "psio",
+ "serde_json",
  "xfiles-client-api",
  "xfiles-wire",
 ]

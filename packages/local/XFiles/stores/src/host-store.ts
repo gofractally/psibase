@@ -449,15 +449,19 @@ export class HostStore implements Store {
 
     /**
      * BYTES `from`..`to` (inclusive) OF ONE OF THE ACCOUNT'S OWN FILES, sealed or not: only the parts that hold
-     * them are fetched and opened. For a file this library stored (its parts are of one size, the last shorter).
+     * them are fetched and opened.
      */
     async read(path: string, from: number, to: number): Promise<Uint8Array> {
         const file = (await this.tree()).find((f) => f.path === path);
         if (!file) throw new Error(`${path} is not at ${this.domain}`);
-        const unit = file.sealedKey.length ? SEALED_PART : CHUNK;
-        if (file.parts.length !== Math.ceil(file.size / unit)) throw new Error(`${path} was not stored in even parts: read it whole`);
         const last = Math.min(to, file.size - 1);
         if (!(from >= 0 && from <= last)) return new Uint8Array();
+        // The size of a part is asked of the first (one byte of it): every part but the last is of that size,
+        // whoever wrote the file (this library's sealed parts are 1 MiB; the Rust store's, from a plugin, less).
+        const first = await this.call("GET", `/block/${cidText(file.parts[0])}`, undefined, false, "bytes=0-0");
+        const whole = first.size ?? (first.status === 200 ? first.body.length : 0);
+        if ((first.status !== 200 && first.status !== 206) || !whole) throw refusal(this.domain, first, "asking for a part");
+        const unit = whole - (file.sealedKey.length ? 16 : 0);
         let key: CryptoKey | null = null;
         if (file.sealedKey.length) {
             const [opened] = await this.keys.openKeys([file.sealedKey]);
