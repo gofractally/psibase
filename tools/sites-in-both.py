@@ -54,7 +54,8 @@ def main():
         if n: in_sites.append(a)
         if files: in_files.append(a)
         if s: settings.append(a)
-        if n and files: both.append(a)
+        # A proxy with no file rows counts too: `sites` then answers for the account from another's files, first.
+        if (n or c["proxy"]) and files: both.append(a)
         if (n or files or s) and not quiet:
             print(f"{a:12} sites rows {n:4}  sites settings {','.join(s) or '-':18} files site {'yes' if files else 'no'}")
     print(f"{len(accounts)} accounts asked; in sites: {len(in_sites)} ({rows_total} rows); with sites settings: {len(settings)}; in files: {len(in_files)}; IN BOTH: {len(both)} {both}")
