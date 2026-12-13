@@ -305,15 +305,21 @@ A plugin's transaction passes four places, and the first three each run `consent
 `key-roots` is in `DENIED` (consent.ts:390), so nothing can carry its actions today. THE CHANGE, in the same
 form as the fuel prefix:
 
-- A new field `publish: number` on `SubmitRequest`, `HostTransaction` and `Claims` (and through `remote.ts`,
-  which carries the request between frames): HOW MANY TRAILING ACTIONS THE HOST ADDED. Absent is 0. The broker
-  never sets it and no plugin can: it is added in `host.ts` between building `actions` and the first check, so
-  all three checks and the last comparison see one list that already has it.
+- NO COUNT IS CARRIED. A count would be the sender's claim. Each of the three checks FINDS the suffix itself,
+  from the packed bytes: it walks back from the last action while the action is `key-roots`'s and its method is
+  `publishAccount` or `publishAppKey`. That run is the suffix; it is then held to the pinned shape below, or the
+  transaction is refused. The host adds the actions in `host.ts` between building `actions` and the first check,
+  so all three checks and the last comparison see one list that already has them; `SubmitRequest` and
+  `HostTransaction` gain no field.
 - `checkHostTransaction` sets the suffix aside exactly where it sets the prefix aside:
-  `rest = actions.slice(fuel, actions.length - publish)`, and `rest` must not be empty (a publication never
+  `rest = actions.slice(fuel, actions.length - suffix.length)`, and `rest` must not be empty (a publication never
   travels alone by this path). EVERY branch reads `rest` only, so each keeps its rule untouched: OWN ("every one
   is the page's"), STANDING ("every one is s's"), JOINED, and the file store's pinned shape
-  (`appFolderShape(rest, page)`: "the LAST is setAppPath" is the last of `rest`).
+  (`appFolderShape(rest, page)`: "the LAST is setAppPath" is the last of `rest`). No suffix is recognised for a
+  page of `key-roots` itself (its own page sends its own actions as OWN, whole).
+- WHO PUT THE ACTIONS THERE IS NOT WHAT THE CHECK RESTS ON, as with fuel ("whatever is marked as fuel must
+  conform"): whatever ends a transaction and is a `key-roots` publish action must be the shape, for this page's
+  app, with the vault's own key. Something else that managed to add one could only publish the true key early.
 - THE SUFFIX'S PINNED SHAPE, from the bytes alone:
   - at most 1 `publishAccount` and then at most 4 `publishAppKey`, in that order, every one `key-roots`'s, sent
     by the user (the check already requires every action's sender to be the user);
@@ -326,7 +332,7 @@ form as the fuel prefix:
     for a transaction with a suffix: the first of an account, and the first of an app.
   - not with `confirm`; not from the network's terminal page (its rule stays "the named app's own actions and
     the fuel prefix, nothing else"); from the dock as from the app's own page (the app is the channel's).
-  - `rest` holds no action of `key-roots` (it could not: denied).
+  - `rest` holds no action of `key-roots` (the branches already refuse it: denied).
 - `DENIED` is unchanged. The suffix is not "an action of key-roots allowed"; it is a shape, as fuel is.
 
 ### What happens to the person's transaction
@@ -344,8 +350,20 @@ form as the fuel prefix:
   their retry goes without it.
 - THE PERSON'S TRANSACTION FAILS (for its own reasons or that one): the publication STAYS PENDING. Nothing is
   sent a second time by the host (`hostSubmit` sends one transaction for one request, and that stays).
-- IT APPLIES: the host marks the entries `same` after the next read of the row, not on the receipt (the action
-  may have done nothing).
+- IT APPLIES: the host reads the rows ONCE after the receipt's block (the floor it already keeps) and marks each
+  entry by what the row HOLDS, never by the receipt: the action may have done nothing.
+- THE ROW HOLDS ANOTHER KEY THAN THIS VAULT MAKES. The transaction succeeded and nothing was written; that must
+  not pass in silence. It is found at that read, and at the read before appending on any later page:
+  - the plugin is told: `app_publish` answers `other-passkey`, and `app_decap` with that key as `expected` fails
+    with the kind `other-passkey`, as today;
+  - the host remembers `other` for a day (as the roots marker does) and tells every open page's dock, which shows
+    it where the account is shown; HOME'S ACCOUNT PANEL says it in full, per row (the account's, and each app's):
+    "The keys published for your account were not made with this device's passkey. People who write to you
+    privately seal to those keys, so private messages cannot be read on this device. Sign in with the passkey
+    you first used on this network. If you have only ever had one passkey, someone else has acted as your
+    account: change your account's key now." The panel reads it through the same host door as its press; it
+    offers no replacement until question 9 is answered (a remove of an app's row is the account's own to send).
+  - nothing is retried: a different key is not pending.
 - WHO PAYS: the person. The fuel of one to five small actions in a transaction they were sending anyway, and
   the storage of the rows (about 100 bytes each; at most 1 + 64 an account).
 
