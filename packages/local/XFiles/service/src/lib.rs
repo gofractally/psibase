@@ -504,22 +504,42 @@ mod files {
         fn fileAppend(name: *const u8, name_len: u32, data: *const u8, data_len: u32) -> i32;
         fn fileCommit(pending: *const u8, pending_len: u32, name: *const u8, name_len: u32) -> i32;
         fn fileRemove(name: *const u8, name_len: u32, pending: u32) -> i32;
-        fn fileSize(name: *const u8, name_len: u32, pending: u32) -> u32;
-        fn fileRead(name: *const u8, name_len: u32, offset: u64, length: u32) -> u32;
+        /// The file's size; -1: no such file.
+        fn fileSize(name: *const u8, name_len: u32, pending: u32) -> i64;
+        /// The file's bytes from `offset` into `dest`, whose room is the
+        /// length asked for; their number, or -1: no such file.
+        fn fileRead(
+            name: *const u8,
+            name_len: u32,
+            offset: u64,
+            dest: *mut u8,
+            dest_size: i32,
+        ) -> i64;
     }
 
-    /// A whole block's bytes (at most 1 MiB).
-    pub fn read(digest: &[u8; 32]) -> Option<Vec<u8>> {
-        let name = name('b', digest);
+    /// At most `length` bytes of the file `name` from `at`. (A destination
+    /// has room: one of none would ask the node to place the bytes itself.)
+    fn part(name: &str, at: u64, length: usize) -> Option<Vec<u8>> {
+        let mut out = vec![0u8; length.max(1)];
         let n = unsafe {
             fileRead(
                 name.as_ptr(),
                 name.len() as u32,
-                0,
-                xfiles_wire::MAX_BLOCK as u32,
+                at,
+                out.as_mut_ptr(),
+                out.len() as i32,
             )
         };
-        (n != u32::MAX).then(|| psibase::get_result_bytes(n))
+        if n < 0 {
+            return None;
+        }
+        out.truncate((n as usize).min(length));
+        Some(out)
+    }
+
+    /// A whole block's bytes (at most 1 MiB).
+    pub fn read(digest: &[u8; 32]) -> Option<Vec<u8>> {
+        part(&name('b', digest), 0, xfiles_wire::MAX_BLOCK)
     }
 
     /// Part of a stored file by its name (what a reply has the node send: `<name>;<at>;<length>`).
@@ -533,8 +553,7 @@ mod files {
         if length > xfiles_wire::MAX_BLOCK as u64 {
             return None;
         }
-        let n = unsafe { fileRead(name.as_ptr(), name.len() as u32, at, length as u32) };
-        (n != u32::MAX).then(|| psibase::get_result_bytes(n))
+        part(name, at, length as usize)
     }
 
     pub fn name(kind: char, digest: &[u8; 32]) -> String {
@@ -543,11 +562,7 @@ mod files {
 
     pub fn size(name: &str) -> Option<u64> {
         let n = unsafe { fileSize(name.as_ptr(), name.len() as u32, 0) };
-        if n == u32::MAX {
-            return None;
-        }
-        let bytes = psibase::get_result_bytes(n);
-        Some(u64::from_le_bytes(bytes.get(..8)?.try_into().ok()?))
+        (n >= 0).then_some(n as u64)
     }
 
     /// Writes a whole block under its name, if it is not there yet.

@@ -176,8 +176,8 @@ pub mod service {
 
     /// The block being made: its number, and its time in seconds.
     fn block() -> (u32, u32) {
-        let action = psio::to_pssz(&Transact::pack_from(get_service()).currentBlock());
-        let header = get_result_bytes(call_or_abort(&action, 0));
+        let act = Transact::pack_from(get_service()).currentBlock();
+        let header = call_or_abort(act.sender, act.service, act.method, &act.rawData, 0);
         use psibase::BlockHeaderPsszAccessors;
         let view = psio::PsszView::<BlockHeader>::trusted(&header);
         let micros = i64::from_le_bytes(view.time().bytes()[..8].try_into().unwrap());
