@@ -129,7 +129,7 @@ pub fn lines(m: &Model, me: &str) -> Vec<String> {
         out.push(format!("{}  ({} by {}, {}x{}, {})", video.title, clock(video.duration_ms), video.owner, video.width, video.height, size(video.bytes)));
         out.push(format!("  Kept at: {} (as the channel said it; checked against the registry before it is reached)", video.hosts.join(", ")));
         out.push(format!("  {}", who_pays(video, me)));
-        out.push("  A terminal plays no video. In the page, with \"Share video with other viewers\" on, parts".to_string());
+        out.push("  A terminal plays no video. In the page, with \"Share video with other viewers\" on, segments".to_string());
         out.push("  come from other viewers and are not charged by the host; it is off until you turn it on.".to_string());
     }
     out
