@@ -157,9 +157,10 @@ fn an_interrupter_stops_its_own_store_and_no_other() {
 #[test]
 fn the_host_function_table_is_the_admission_table() {
     let imports = host_imports::<Double>().unwrap();
-    // (31 and 8, the two lists of `doc/consensus/host-api.json` in its
-    // order: the chain's end with `sha256` and the three of index requests)
-    assert_eq!(imports.len(), 39);
+    // (31 and 9, the two lists of `doc/consensus/host-api.json` in its
+    // order: the chain's end with `sha256` and the three of index requests;
+    // the node-local ones end with `vault`)
+    assert_eq!(imports.len(), 40);
     assert_eq!(imports.iter().filter(|i| !i.local).count(), 31);
     let names: Vec<&str> = imports.iter().map(|i| i.name).collect();
     assert_eq!(names[0], "getResult");
@@ -599,6 +600,45 @@ fn artifacts_are_stored_loaded_and_discarded_when_damaged() {
     assert_eq!(artifacts.load(&[3; 32]).unwrap(), b"on disk");
     artifacts.remove(&[3; 32]);
     assert!(artifacts.load(&[3; 32]).is_none());
+
+    // The directory is this user's alone and so is each record: the C++
+    // node, which shares the directory, takes nothing else.
+    use std::os::unix::fs::PermissionsExt;
+    let mode =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    let set = |path: &std::path::Path, mode: u32| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+    };
+    artifacts.store(&[4; 32], b"private");
+    let record = dir.join("04".repeat(32));
+    assert_eq!(mode(&dir), 0o700);
+    assert_eq!(mode(&record), 0o600);
+    // A record of an earlier build (0644: nobody else could write it) is
+    // taken and given the mode
+    set(&record, 0o644);
+    assert_eq!(artifacts.load(&[4; 32]).unwrap(), b"private");
+    assert_eq!(mode(&record), 0o600);
+    // One that others can write is not executed: it is erased
+    set(&record, 0o666);
+    assert!(artifacts.load(&[4; 32]).is_none());
+    assert!(!record.exists());
+    // Nor is a link followed
+    artifacts.store(&[5; 32], b"elsewhere");
+    std::os::unix::fs::symlink(dir.join("05".repeat(32)), dir.join("06".repeat(32))).unwrap();
+    assert!(artifacts.load(&[6; 32]).is_none());
+
+    // A directory of an earlier build (0755) is given the mode; one that
+    // others can write is not used at all, to read or to write
+    set(&dir, 0o755);
+    let artifacts = ArtifactCache::in_directory(&dir);
+    assert_eq!(artifacts.load(&[5; 32]).unwrap(), b"elsewhere");
+    assert_eq!(mode(&dir), 0o700);
+    set(&dir, 0o777);
+    let artifacts = ArtifactCache::in_directory(&dir);
+    assert!(artifacts.load(&[5; 32]).is_none());
+    artifacts.store(&[7; 32], b"not written");
+    assert!(!dir.join("07".repeat(32)).exists());
+    assert_eq!(mode(&dir), 0o777);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
