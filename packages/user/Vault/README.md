@@ -249,6 +249,78 @@ old vault; two passkeys; a sign-up started again; seal and open: the round
 trip, another device, another app, name or account, a changed file, a caller
 that is not the host, a locked vault, the limits).
 
+## Key roots: an account's key in every app (ruled 2026-12-12)
+
+**What it is.** An account has two ROOTS, each an extended key on secp256k1
+(a key and a 32-byte chain code): one that things are sealed to (`enc`), one
+that signs messages (`sig`). Their PUBLIC halves (65 bytes each) are
+published once, for the account and not for any app, in the service
+`key-roots`. From a public root and an app's account number ANYBODY derives
+the account's public key in that app (BIP32 public derivation, the number as
+a path of three non-hardened steps): an account can be written to in an app
+it has never opened. The vault alone derives the matching private key. The
+formulas, the suite (`psibase-k1-hkdf-sha256-aes256gcm-v1`) and its
+domain-separation strings are at the top of `ui/src/key-roots.ts`; the same
+bytes are made by `rust/psibase_app_keys`; both are held to BIP32's test
+vectors and to one file of shared vectors (`rust/psibase_app_keys/vectors/`).
+
+**Where the roots come from.** From P, the vault secret from the passkey, by
+a hardened step of their own (`K(P, 8 | 9, counter)` then HMAC-SHA-512 under
+`psibase/key-root/v1`): apart from the account's signing keys (which come
+from the passkey's root by other steps) and from every app's secret. Nothing
+can be computed from a root toward a signing key or the other way. They are
+made each time they are needed and stored nowhere. A vault whose V is not P
+and whose passkey has not been used here since has no roots yet (`locked`
+with `passkey: true`), exactly as it has no settings key.
+
+**THE RULE: A PRIVATE KEY OF A ROOT OR OF AN APP NEVER LEAVES THE VAULT.**
+Public derivation has a price: the published root plus ANY ONE app's private
+key gives the root's private key, and with it the account's key in every app
+(`key-roots.test.ts`, "WHAT IT COSTS", does the subtraction). So an app is
+given OPERATIONS, never a key:
+
+| `ks/` operation (Supervisor's `host` only, `keystore.ts`) | answers |
+|---|---|
+| `ks/roots { account }` | the two public roots (what the platform publishes) |
+| `ks/app-public { account, app, roots }` | anybody's two public keys in `app`, from roots read from the directory; `roots: null` (the directory's "no roots") is refused with the code `no-roots`, and nothing is ever answered in a root's place |
+| `ks/app-decap { account, app, items: [{ eph, context }] }` | for each one-time key, the secret of ITS box: an HKDF output bound to the network, the account, the app, both keys and the context. Never the shared point |
+| `ks/app-sign { account, app, items: [{ digest, context }] }` | ECDSA signatures over a hash that has the network, the account, the app and the context in it: never a signature of anything else |
+
+`context` (at most 256 bytes) is the caller's label: the app's message type
+and its schema's version. `expected` (the app's public key the caller made
+from the chain's row) turns "this device's passkey is not the one the roots
+were made with" into `expected-public-key-mismatch` (the "other passkey"
+state; the bridge between passkeys is still not built). At most 256 items a
+call. Nobody is asked anything. WHICH APP is Supervisor's word: for a
+client plugin's host call (`host::vault_decap`, `host::vault_sign`) it is
+the app whose plugin the broker stamped.
+
+**NO GRANT CARRIES A ROOT OR AN APP'S KEY** (tested: the grant is still
+version 1 with the fields it had). What follows, and is said plainly: IN A
+BROWSER THAT KEEPS THIS ORIGIN'S STORAGE APART UNDER EACH SITE, THE VAULT'S
+FRAME UNDER ANOTHER SITE'S PAGE CANNOT DO THE PRIVATE OPERATIONS. It answers
+`not-here` with `partition: true` to `ks/roots`, `ks/app-decap` and
+`ks/app-sign`, under an app's own address and under the dock alike (the
+dock's frame holds `home`'s grant; it already serves no other app's sealed
+data there: `key-roots-ops.test.ts`, "AS IT IS TODAY"). `ks/app-public`
+needs no secret and works everywhere, so a note can be SEALED from such a
+page; it cannot be opened or signed there. The only places that have P in
+such a browser are the vault's own pages. What carries the operation there
+is the owner's to choose and is NOT BUILT: (a) the dock's grant, and only
+it, carrying the two root private keys (root-equivalent material in one
+partition, the dock's, in this origin's non-exportable storage: a change to
+the rule above); (b) the browser's Storage Access API in the frame (a
+question to the person in some browsers; not what the tree's partitioned
+test kit can exercise); (c) a visit to the vault's page for each batch. In a
+browser that shares storage (Chromium: the only one any walk of this tree
+runs in) the frame works on the vault's own storage and all of it works.
+
+**Tests.** `src/key-roots.test.ts` (BIP32 vectors 1 to 4; the properties;
+what it costs; the shared vectors), `src/key-roots-ops.test.ts` (two
+devices; another app; another label; another passkey; a locked vault; who
+may ask; never a private key in an answer or a grant; the partitioned
+frame).
+
 ## What the vault depends on outside its own origin
 
 The vault's pages ask their own host for these things, and nothing else:
