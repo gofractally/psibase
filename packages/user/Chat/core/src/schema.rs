@@ -87,6 +87,9 @@ pub enum Carrier {
     Channel,
     /// A direct channel before that: only the handshake.
     Handshake,
+    /// What a verified channel's `part`s were put together to: mail only,
+    /// as large as a `Sealed` may be.
+    Parts,
     /// A public room's log.
     Room,
 }
@@ -98,7 +101,7 @@ impl Carrier {
     pub fn takes(self, message: &ChatWire) -> bool {
         use ChatWire::*;
         match self {
-            Carrier::Mailbox => matches!(message, Mail(_)),
+            Carrier::Mailbox | Carrier::Parts => matches!(message, Mail(_)),
             Carrier::Signal => matches!(message, Intro(_) | Part(_)),
             Carrier::Peer => matches!(message, Intro(_) | Knock(_) | Welcome(_)),
             Carrier::Handshake => matches!(message, Hello(_) | Proof(_)),
@@ -114,6 +117,7 @@ impl Carrier {
             Carrier::Signal => crate::wire::MAX_SIGNAL,
             Carrier::Peer => 4096,
             Carrier::Channel | Carrier::Handshake => MAX_FRAME,
+            Carrier::Parts => MAX_SEALED + 64,
             Carrier::Room => MAX_ROOM_NAME + MAX_ROOM_TEXT + 256,
         }
     }

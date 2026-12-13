@@ -210,3 +210,42 @@ fn a_row_opens_only_under_its_table_its_key_and_its_store_key() {
     assert_eq!(seal_row(key, "t", &[0; 1025], b"v", &[1; 12]), Err(StoreError::TooLarge));
     assert_eq!(seal_row(key, "t", b"k", &vec![0; 1024 * 1024], &[1; 12]), Err(StoreError::TooLarge));
 }
+
+fn seen(key: &str, at: u64, lamport: u64, device: u8) -> Entry {
+    entry(key, &at.to_le_bytes(), lamport, device, false)
+}
+
+#[test]
+fn the_earliest_read_time_of_a_message_holds_whichever_device_wrote_it_and_in_any_order() {
+    let key = "seen/00112233445566778899aabbccddeeff/ffeeddccbbaa99887766554433221100";
+    // Device 2 read it first (time 1000) but stamped it LATER than device 1's reading at 5000.
+    let late = seen(key, 5_000, 3, 1);
+    let early = seen(key, 1_000, 9, 2);
+    let earlier_still = seen(key, 400, 1, 3);
+    let tomb = entry(key, b"", 50, 1, true);
+    let junk = entry(key, b"abc", 60, 1, false);
+    let all = [late.clone(), early.clone(), earlier_still.clone(), tomb.clone(), junk.clone()];
+    let mut rng = Rng(7);
+    for _ in 0..50 {
+        let mut order = all.to_vec();
+        rng.shuffle(&mut order);
+        let map = merged(&[&order]);
+        assert_eq!(map.seen(key), Some(400), "the earliest holds, not the last written: {order:?}");
+    }
+    // Without the earliest: the next earliest; a tombstone or what is no time never wins over a time.
+    assert_eq!(merged(&[&[tomb.clone(), late.clone(), junk.clone(), early.clone()]]).seen(key), Some(1_000));
+    assert_eq!(merged(&[&[tomb.clone(), junk.clone()]]).seen(key), None);
+    // Reading again later on this device changes nothing, and `set` answers the entry that holds.
+    let mut map = StateMap::new([4; 16]);
+    map.merge(&[early.clone()]);
+    let held = map.set(key, &9_999u64.to_le_bytes()).unwrap();
+    assert_eq!((map.seen(key), held), (Some(1_000), early.clone()));
+    // An earlier reading here does hold.
+    map.set(key, &10u64.to_le_bytes()).unwrap();
+    assert_eq!(map.seen(key), Some(10));
+    // Two devices that exchange everything agree (the snapshot is the same), and any other key is last-writer-wins as before.
+    let a = merged(&[&[late.clone(), entry("draft/x", b"one", 1, 1, false)], &[early.clone(), entry("draft/x", b"two", 2, 2, false)]]);
+    let b = merged(&[&[early, entry("draft/x", b"two", 2, 2, false)], &[late, entry("draft/x", b"one", 1, 1, false)]]);
+    assert_eq!(a.snapshot(), b.snapshot());
+    assert_eq!((a.seen(key), a.get("draft/x")), (Some(1_000), Some(&b"two"[..])));
+}

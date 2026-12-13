@@ -5,6 +5,16 @@
 //! Merge is commutative, associative and idempotent, so devices exchange
 //! entries in any order, any number of times, and end up equal. A delete
 //! leaves a tombstone, so it wins over older values elsewhere.
+//!
+//! ONE CLASS OF KEYS IS NOT LAST-WRITER-WINS: `seen/...`, WHEN A MESSAGE
+//! WAS READ. Its value is a time (8 bytes, milliseconds, little endian) and
+//! THE EARLIEST TIME HOLDS, whichever device wrote it and whenever: a
+//! person reads a message once, on whichever of their devices was first,
+//! and a clock that counts from that reading (a message that deletes itself
+//! some time after it was read) must start once across all of them. Such
+//! an entry is never deleted (a tombstone loses to any time). It is still
+//! one total order on the entries of a key, so the merge keeps all three
+//! properties.
 
 use crate::keys::digest;
 use crate::wire::{self, Entry, MAX_STATE_KEY, MAX_STATE_VALUE};
@@ -18,7 +28,29 @@ pub const DOMAIN_STATE: &[u8] = b"psibase chat/1/state";
 /// then device), then the content (which only matters if a broken device
 /// uses a stamp twice).
 pub fn compare(a: &Entry, b: &Entry) -> Ordering {
+    if is_seen(&a.key) && is_seen(&b.key) {
+        // The earlier time is the GREATER entry (it is the one kept); what
+        // is no time at all (a tombstone, a value of another length) is
+        // below every time. Then the stamp, so that the order is total.
+        let rank = |e: &Entry| seen_at(e).map_or(0, |at| u64::MAX - at.min(u64::MAX - 1));
+        return (rank(a), a.lamport, &a.device, a.deleted, &a.value).cmp(&(rank(b), b.lamport, &b.device, b.deleted, &b.value));
+    }
     (a.lamport, &a.device, a.deleted, &a.value).cmp(&(b.lamport, &b.device, b.deleted, &b.value))
+}
+
+/// The keys whose EARLIEST value holds: when a message was read.
+pub const SEEN: &str = "seen/";
+
+pub fn is_seen(key: &str) -> bool {
+    key.starts_with(SEEN)
+}
+
+/// The time a `seen/` entry says; none for a tombstone or a value that is no time.
+pub fn seen_at(entry: &Entry) -> Option<u64> {
+    if entry.deleted {
+        return None;
+    }
+    <[u8; 8]>::try_from(&entry.value[..]).ok().map(u64::from_le_bytes)
 }
 
 /// A well-formed entry, in its one form: a lamport of at least 1, the key
@@ -99,11 +131,23 @@ impl StateMap {
         self.write(Entry { key: key.to_string(), value: Vec::new(), lamport: 0, device: self.device, deleted: true })
     }
 
+    /// (For a `seen/` key the entry that HOLDS is returned: the earlier
+    /// time, if this map had one already.)
     fn write(&mut self, mut entry: Entry) -> Option<Entry> {
         entry.lamport = self.clock.checked_add(1)?;
         let entry = check(&entry)?;
         self.merge(std::slice::from_ref(&entry));
-        Some(entry)
+        self.map.get(&entry.key).cloned()
+    }
+
+    /// The entry of a key as it is, a tombstone included.
+    pub fn entry_of(&self, key: &str) -> Option<&Entry> {
+        self.map.get(key)
+    }
+
+    /// When the message of a `seen/` key was first read, on any device.
+    pub fn seen(&self, key: &str) -> Option<u64> {
+        self.map.get(key).and_then(seen_at)
     }
 
     /// Merges entries from anywhere (another device, the disk). Returns

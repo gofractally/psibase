@@ -479,10 +479,17 @@ pub struct CallBindSigned {
 
 pub const SPACE_MESSAGES: u8 = 0;
 pub const SPACE_STATE: u8 = 1;
+pub const SPACE_CONVS: u8 = 2;
+pub const SPACE_GROUPS: u8 = 3;
 
-/// A set of ids two devices of one account make equal: the messages of a
-/// conversation (`SPACE_MESSAGES`), or the digests of the state entries
-/// (`SPACE_STATE`, `conv` zero).
+/// A set of ids two devices of one account make equal:
+/// - `SPACE_MESSAGES`: the messages of the conversation `conv`;
+/// - `SPACE_STATE`: the digests of the state entries about the
+///   conversation `conv` (zero: those about none);
+/// - `SPACE_CONVS` (`conv` zero): the ids of the conversations a device
+///   has, so that each learns which spaces to ask about;
+/// - `SPACE_GROUPS` (`conv` zero): one id for each group, of the group and
+///   the head of its log (asking for one is asking for that log).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 #[psio(definition_will_not_change)]
 pub struct Space {
