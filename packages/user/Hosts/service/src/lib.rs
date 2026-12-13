@@ -235,28 +235,16 @@ pub mod tables {
         }
     }
 
-    /// An account's hosts, the one it prefers first.
+    /// An account's hosts, the one it prefers first. PUBLISHED: the whole
+    /// list, in its order, is answered to any signed-in account (the query
+    /// service's `hostsOf`); these hosts hold the account's inbox and
+    /// outbox, and one who writes to it tries them in this order.
     #[table(name = "MyHostsTable", index = 4)]
     #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct MyHosts {
         #[primary_key]
         pub account: AccountNumber,
         pub hosts: Vec<AccountNumber>,
-        /// Those of `hosts` the account chose to let anybody see
-        /// (`showHosts`). NONE UNTIL IT SAYS SO: which hosts an account
-        /// keeps its files at is told only to the account and, each of
-        /// itself, to those hosts (the query service's `hostsOf`).
-        pub shown: Vec<AccountNumber>,
-        /// THE HOST THE ACCOUNT TAKES ITS INBOX AT (`inbox`, or the first
-        /// of `hosts`) is told to any signed-in account (somebody who
-        /// writes to this one has to post there), as the rows of its keys
-        /// are, UNLESS THIS IS SET (`hideInbox`): then an account that is
-        /// not in contact with this one cannot write to it while it is
-        /// offline. Nothing goes to the chain instead.
-        pub inbox_hidden: bool,
-        /// The host of `hosts` the account takes its inbox at, where it
-        /// named one (`setInbox`). None: the first of `hosts`.
-        pub inbox: Option<AccountNumber>,
     }
 
     /// How many accounts chose `host`: `listed` anywhere in their list,
@@ -771,64 +759,7 @@ pub mod service {
         if hosts.is_empty() {
             table.erase(&account);
         } else {
-            // (What was shown stays shown while it is listed; a host new to the list is not shown.)
-            // (Whether the inbox's host is hidden is the account's choice and stays as it was.)
-            let was = table.get_index_pk().get(&account);
-            let inbox_hidden = was.as_ref().is_some_and(|row| row.inbox_hidden);
-            // (The inbox's host stays the one named while it is listed; taken off the list, it is the first again.)
-            let inbox = was.as_ref().and_then(|row| row.inbox).filter(|host| hosts.contains(host));
-            let shown = was.map(|row| row.shown).unwrap_or_default().into_iter().filter(|host| hosts.contains(host)).collect();
-            table.put(&MyHosts { account, hosts, shown, inbox_hidden, inbox }).unwrap();
-        }
-    }
-
-    /// Which of the sender's hosts ANYBODY may see it lists: each one of
-    /// its list, none twice. Empty: none (as it is until this is called).
-    /// The whole choice is replaced.
-    #[action]
-    fn showHosts(hosts: Vec<AccountNumber>) {
-        let account = get_sender();
-        let table = MyHostsTable::new();
-        let Some(mut row) = table.get_index_pk().get(&account) else { abort_message("you list no hosts") };
-        for (i, host) in hosts.iter().enumerate() {
-            check(!hosts[..i].contains(host), "a host is shown once");
-            check(row.hosts.contains(host), "only a host of your list is shown");
-        }
-        if row.shown != hosts {
-            row.shown = hosts;
-            table.put(&row).unwrap();
-        }
-    }
-
-    /// WHICH HOST OF ITS LIST THE SENDER TAKES ITS INBOX AT: the one host
-    /// that takes what other accounts offer it. `None`: the first of the
-    /// list (as it is until this is called).
-    #[action]
-    fn setInbox(host: Option<AccountNumber>) {
-        let account = get_sender();
-        let table = MyHostsTable::new();
-        let Some(mut row) = table.get_index_pk().get(&account) else { abort_message("you list no hosts") };
-        if let Some(host) = host {
-            check(row.hosts.contains(&host), "the inbox is at a host of your list");
-        }
-        if row.inbox != host {
-            row.inbox = host;
-            table.put(&row).unwrap();
-        }
-    }
-
-    /// Whether the host the sender takes its inbox at is HIDDEN from
-    /// other signed-in accounts. Not hidden until it says so. Hidden: an
-    /// account that is not in contact with the sender cannot write to it
-    /// while it is offline; nothing goes to the chain instead.
-    #[action]
-    fn hideInbox(hidden: bool) {
-        let account = get_sender();
-        let table = MyHostsTable::new();
-        let Some(mut row) = table.get_index_pk().get(&account) else { abort_message("you list no hosts") };
-        if row.inbox_hidden != hidden {
-            row.inbox_hidden = hidden;
-            table.put(&row).unwrap();
+            table.put(&MyHosts { account, hosts }).unwrap();
         }
     }
 

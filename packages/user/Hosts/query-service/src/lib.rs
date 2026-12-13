@@ -289,15 +289,6 @@ mod service {
                 None => Err("sign in: that is told only to the account and to the host".to_string()),
             }
         }
-
-        /// The host an account takes its inbox at: the one it named
-        /// (`setInbox`), or the first of its list; None where that one is
-        /// not a registered host now (no other host stands in for it: a
-        /// post must not land where the account does not look).
-        fn inbox(row: &MyHosts) -> Option<AccountNumber> {
-            let host = row.inbox.or(row.hosts.first().copied())?;
-            HostTable::with_service(HOSTS).get_index_pk().get(&host).map(|_| host)
-        }
     }
 
     #[psio::graphql_object]
@@ -414,48 +405,18 @@ mod service {
         }
 
         /// `account`'s hosts, the one it prefers first; only those that
-        /// are registered hosts now. TOLD WHOLE ONLY TO THE ACCOUNT
-        /// ITSELF. A host of the list is told that it is in it (itself,
-        /// and no other host). Anybody else, signed in or not, is told
-        /// only the hosts the account chose to show (`showHosts`): none,
-        /// until it does; and, WHERE THE ASKER IS SIGNED IN, the host the
-        /// account takes its inbox at (`inboxOf`) unless it hid that.
+        /// are registered hosts now. PUBLISHED: THE WHOLE LIST, IN ITS
+        /// ORDER, TO ANY SIGNED-IN ACCOUNT (these hosts hold the
+        /// account's inbox and outbox; one who writes to it tries them in
+        /// this order). Nobody not signed in is told anything.
         fn hostsOf(&self, account: String) -> Vec<String> {
+            if self.user.is_none() {
+                return Vec::new();
+            }
             let Ok(account) = AccountNumber::from_exact(&account) else { return Vec::new() };
             let hosts = HostTable::with_service(HOSTS);
             let Some(row) = MyHostsTable::with_service(HOSTS).get_index_pk().get(&account) else { return Vec::new() };
-            let own = self.user == Some(account);
-            let inbox = Self::inbox(&row).filter(|_| self.user.is_some() && !row.inbox_hidden);
-            row.hosts
-                .iter()
-                .filter(|host| own || row.shown.contains(host) || self.user == Some(**host) || inbox == Some(**host))
-                .filter(|host| hosts.get_index_pk().get(host).is_some())
-                .map(|host| host.to_string())
-                .collect()
-        }
-
-        /// THE HOST `account` TAKES ITS INBOX AT: the one of its list it
-        /// named, or the first. Told to ANY SIGNED-IN ACCOUNT (one
-        /// who writes to it has to post there), unless the account hid it
-        /// (`hideInbox`): then only to the account itself and to that
-        /// host. Nobody not signed in is told. None: no host, or not told
-        /// (the two are answered alike).
-        fn inboxOf(&self, account: String) -> Option<String> {
-            let account = AccountNumber::from_exact(&account).ok()?;
-            let asker = self.user?;
-            let row = MyHostsTable::with_service(HOSTS).get_index_pk().get(&account)?;
-            let inbox = Self::inbox(&row)?;
-            (!row.inbox_hidden || asker == account || asker == inbox).then(|| inbox.to_string())
-        }
-
-        /// Whether the asker hid the host it takes its inbox at.
-        fn myInboxHidden(&self) -> bool {
-            self.user.and_then(|user| MyHostsTable::with_service(HOSTS).get_index_pk().get(&user)).is_some_and(|row| row.inbox_hidden)
-        }
-
-        /// Which of its hosts the asker lets anybody see.
-        fn myShown(&self) -> Vec<String> {
-            self.user.and_then(|user| MyHostsTable::with_service(HOSTS).get_index_pk().get(&user)).map(|row| row.shown.iter().map(|host| host.to_string()).collect()).unwrap_or_default()
+            row.hosts.iter().filter(|host| hosts.get_index_pk().get(host).is_some()).map(|host| host.to_string()).collect()
         }
 
         /// The asker's own list.

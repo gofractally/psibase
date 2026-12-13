@@ -208,69 +208,29 @@ fn my_hosts(chain: psibase::Chain) -> Result<(), psibase::Error> {
     Wrapper::push_from(&chain, dave).setMyHosts(vec![CAROL, BOB]).get()?;
     assert_eq!([chosen(&chain, ALICE), chosen(&chain, BOB), chosen(&chain, CAROL)], [(0, 1), (1, 2), (1, 2)]);
 
-    // (Carol hides the host she takes her inbox at for now: what that is and who is told it is tested below.)
-    assert!(error!(Wrapper::push_from(&chain, HOSTS).hideInbox(true)).contains("you list no hosts"));
-    Wrapper::push_from(&chain, CAROL).hideInbox(true).get()?;
     let data = ask(&chain, Some(dave), r#"query { myHosts hostsOf(account: "carol") byPrimary: hosts(sort: "primary") { hosts { account primary listed } } byListed: hosts(sort: "listed") { hosts { account } } }"#);
     assert_eq!(data["myHosts"], serde_json::json!(["carol", "bob"]));
-    // WHICH HOSTS AN ACCOUNT LISTS IS ITS OWN TO SAY. Carol's list is bob, alice, carol: she is told all of it;
-    // dave (another account) and nobody (not signed in) are told nothing; a host of the list is told only that
-    // it is in it.
-    assert_eq!(data["hostsOf"], serde_json::json!([]), "another account is told nothing of a list not shown");
+    // AN ACCOUNT'S HOSTS ARE PUBLISHED: the whole list, in its order, to any signed-in account (one who writes
+    // to it tries them in that order). Carol's list is bob, alice, carol: she, another account, a host of the
+    // list and a host not of it are all told the same; NOBODY NOT SIGNED IN IS TOLD ANYTHING.
+    let whole = serde_json::json!(["bob", "alice", "carol"]);
+    assert_eq!(data["hostsOf"], whole, "another signed-in account is told the whole list");
     let carols = r#"query { hostsOf(account: "carol") }"#;
-    assert_eq!(ask(&chain, Some(CAROL), carols)["hostsOf"], serde_json::json!(["bob", "alice", "carol"]));
-    assert_eq!(ask(&chain, None, carols)["hostsOf"], serde_json::json!([]), "nor is anybody not signed in");
-    assert_eq!(ask(&chain, Some(BOB), carols)["hostsOf"], serde_json::json!(["bob"]), "a host of the list is told it is in it, and no other");
-    assert_eq!(ask(&chain, Some(ALICE), carols)["hostsOf"], serde_json::json!(["alice"]));
-    // She shows one: everybody is told that one, in the list's order with what they were told already.
-    assert!(error!(Wrapper::push_from(&chain, CAROL).showHosts(vec![dave])).contains("only a host of your list"));
-    assert!(error!(Wrapper::push_from(&chain, CAROL).showHosts(vec![ALICE, ALICE])).contains("shown once"));
-    assert!(error!(Wrapper::push_from(&chain, HOSTS).showHosts(vec![])).contains("you list no hosts"));
-    Wrapper::push_from(&chain, CAROL).showHosts(vec![ALICE]).get()?;
-    assert_eq!(ask(&chain, Some(dave), carols)["hostsOf"], serde_json::json!(["alice"]));
-    assert_eq!(ask(&chain, None, carols)["hostsOf"], serde_json::json!(["alice"]));
-    assert_eq!(ask(&chain, Some(BOB), carols)["hostsOf"], serde_json::json!(["bob", "alice"]));
-    assert_eq!(ask(&chain, Some(CAROL), r#"query { myShown }"#)["myShown"], serde_json::json!(["alice"]));
-    // A host taken off the list is no longer shown, and one put back is not shown again by that.
-    Wrapper::push_from(&chain, CAROL).setMyHosts(vec![BOB, CAROL]).get()?;
+    assert_eq!(ask(&chain, Some(CAROL), carols)["hostsOf"], whole);
+    assert_eq!(ask(&chain, Some(BOB), carols)["hostsOf"], whole);
+    assert_eq!(ask(&chain, Some(ALICE), carols)["hostsOf"], whole);
+    assert_eq!(ask(&chain, None, carols)["hostsOf"], serde_json::json!([]), "nobody not signed in is told");
+    // The order is the account's and follows its list; an account with no list, or no such account: none.
+    Wrapper::push_from(&chain, CAROL).setMyHosts(vec![CAROL, BOB]).get()?;
+    assert_eq!(ask(&chain, Some(dave), carols)["hostsOf"], serde_json::json!(["carol", "bob"]));
     Wrapper::push_from(&chain, CAROL).setMyHosts(vec![BOB, ALICE, CAROL]).get()?;
-    assert_eq!(ask(&chain, Some(dave), carols)["hostsOf"], serde_json::json!([]));
-
-    // THE HOST AN ACCOUNT TAKES ITS INBOX AT (the first of its list) IS TOLD TO ANY SIGNED-IN ACCOUNT, since
-    // one who writes to it has to post there, UNLESS THE ACCOUNT HID IT. Hidden (carol's is, from above, and
-    // changing the list did not undo that): only she and that host are told; nobody not signed in ever is.
-    let inbox = r#"query { inboxOf(account: "carol") }"#;
-    assert_eq!(ask(&chain, Some(CAROL), r#"query { myInboxHidden }"#)["myInboxHidden"], true);
-    assert_eq!(ask(&chain, Some(dave), inbox)["inboxOf"], serde_json::Value::Null, "hidden: another account is not told");
-    assert_eq!(ask(&chain, Some(ALICE), inbox)["inboxOf"], serde_json::Value::Null, "nor a host of the list that is not the inbox's");
-    assert_eq!(ask(&chain, None, inbox)["inboxOf"], serde_json::Value::Null);
-    assert_eq!(ask(&chain, Some(CAROL), inbox)["inboxOf"], "bob");
-    assert_eq!(ask(&chain, Some(BOB), inbox)["inboxOf"], "bob");
-    // Not hidden (as it is until an account says otherwise: dave never said anything).
-    Wrapper::push_from(&chain, CAROL).hideInbox(false).get()?;
-    assert_eq!(ask(&chain, Some(dave), inbox)["inboxOf"], "bob");
-    assert_eq!(ask(&chain, Some(ALICE), inbox)["inboxOf"], "bob");
-    assert_eq!(ask(&chain, None, inbox)["inboxOf"], serde_json::Value::Null, "nobody not signed in is told");
-    assert_eq!(ask(&chain, Some(ALICE), r#"query { inboxOf(account: "dave") }"#)["inboxOf"], "carol", "dave's first host, with nothing said by him");
-    assert_eq!(ask(&chain, Some(ALICE), r#"query { inboxOf(account: "alice") }"#)["inboxOf"], serde_json::Value::Null, "an account with no list has none");
-    // SHE NAMES ANOTHER HOST OF HER LIST FOR HER INBOX: that one is told, and only a host of the list can be.
-    assert!(error!(Wrapper::push_from(&chain, CAROL).setInbox(Some(dave))).contains("a host of your list"));
-    Wrapper::push_from(&chain, CAROL).setInbox(Some(ALICE)).get()?;
-    assert_eq!(ask(&chain, Some(dave), inbox)["inboxOf"], "alice");
-    assert_eq!(ask(&chain, Some(dave), carols)["hostsOf"], serde_json::json!(["alice"]));
-    // Taken off the list, it is the first again; and so it is when she says "the first".
-    Wrapper::push_from(&chain, CAROL).setMyHosts(vec![BOB, CAROL]).get()?;
-    assert_eq!(ask(&chain, Some(dave), inbox)["inboxOf"], "bob");
-    Wrapper::push_from(&chain, CAROL).setMyHosts(vec![BOB, ALICE, CAROL]).get()?;
-    Wrapper::push_from(&chain, CAROL).setInbox(Some(CAROL)).get()?;
-    Wrapper::push_from(&chain, CAROL).setInbox(None).get()?;
-    assert_eq!(ask(&chain, Some(dave), inbox)["inboxOf"], "bob");
-    // The list's answer follows: a signed-in account is told the inbox's host and nothing else of the list;
-    // nobody not signed in is told nothing.
-    assert_eq!(ask(&chain, Some(dave), carols)["hostsOf"], serde_json::json!(["bob"]));
-    assert_eq!(ask(&chain, None, carols)["hostsOf"], serde_json::json!([]));
-    Wrapper::push_from(&chain, CAROL).hideInbox(true).get()?;
-    assert_eq!(ask(&chain, Some(dave), carols)["hostsOf"], serde_json::json!([]));
+    assert_eq!(ask(&chain, Some(dave), carols)["hostsOf"], whole);
+    assert_eq!(ask(&chain, Some(dave), r#"query { hostsOf(account: "alice") }"#)["hostsOf"], serde_json::json!([]));
+    assert_eq!(ask(&chain, Some(dave), r#"query { hostsOf(account: "No Such") }"#)["hostsOf"], serde_json::json!([]));
+    // What is gone is refused: there is nothing to show or hide of a published list, and no one inbox host.
+    for gone in ["myShown", "myInboxHidden", r#"inboxOf(account: "carol")"#] {
+        assert!(!refused(&chain, Some(CAROL), &format!("query {{ {gone} }}")).is_empty(), "{gone} is answered no more");
+    }
     assert_eq!(data["byPrimary"]["hosts"], serde_json::json!([{ "account": "bob", "primary": 1, "listed": 2 }, { "account": "carol", "primary": 1, "listed": 2 }, { "account": "alice", "primary": 0, "listed": 1 }]));
 
     // A host leaves: the lists are not rewritten; it is not shown in them,

@@ -373,46 +373,41 @@ they are exact.
 
 ---
 
-### Who is told what of an account (default deny, built 2026-12-13)
+### Who is told what of an account (built 2026-12-13)
 
-What the query service (`hosts+1`) answers about ONE ACCOUNT is refused
-unless the asker has a reason to know:
+What the query service (`hosts+1`) answers about ONE ACCOUNT:
 
-| Question | The account itself | The host named | Anybody else, signed in or not |
-|---|---|---|---|
-| `deposit(account, host)`: where it pays, what was drawn in all, its notice | answered | answered | REFUSED |
-| `drawn(account, host)`: per app and month, the amount and the statement digest | answered | answered | REFUSED |
-| `hostsOf(account)`: which hosts it lists | the whole list | only that it is itself in it | the hosts the account chose to show (`showHosts`): NONE until it does; and, to a SIGNED-IN asker, the inbox's host (next line) |
-| `inboxOf(account)`: THE ONE HOST IT TAKES ITS INBOX AT | answered | answered to that host | ANSWERED TO ANY SIGNED-IN ACCOUNT unless the account hid it (`hideInbox`); never to somebody not signed in |
+| Question | The account itself | The host named | Any other signed-in account | Somebody not signed in |
+|---|---|---|---|---|
+| `deposit(account, host)`: where it pays, what was drawn in all, its notice | answered | answered | REFUSED | REFUSED |
+| `drawn(account, host)`: per app and month, the amount and the statement digest | answered | answered | REFUSED | REFUSED |
+| `hostsOf(account)`: which hosts it lists | THE WHOLE LIST, IN ITS ORDER | the whole list | the whole list | NOTHING (an empty list) |
 
 A request another app's page passed on is answered as nobody. Reviews stay
 public: that is what they are for. The counts a host is listed by
 (`primary`, `listed`) stay public: they name no account.
 
-`showHosts(hosts)` (the plugin's `show_hosts`, the Hosts app's own page,
-or the person's own terminal, only) is the account's choice of which hosts of its list anybody may see.
-A host taken off the list is no longer shown; one added is not shown by
-being added.
+**An account's hosts are PUBLISHED (2026-12-13, the owner: "everyone can
+have one or more hosts published on blockchain... these hosts hold their
+inbox and outbox"; XFILES.md, "Inbox and outbox").** One who writes to an
+account while it is offline tries its hosts in the list's order, and
+uses the first that gives it a free inbox slot; where none does, the
+notice goes to the chain's own inbox, which every account has. So the
+list has to be readable by any account that may write, and it is: whole,
+in order, to every signed-in account, as the rows of an account's keys
+are. Only the hosts that are registered hosts now are answered. There is
+NO one "inbox host", NOTHING to show or hide of the list, and no choice
+that makes an account unreachable: what was built for those earlier the
+same day (`showHosts`, `setInbox`, `hideInbox`, `inboxOf`, `myShown`,
+`myInboxHidden`, and the row's `shown`, `inbox`, `inbox_hidden`) is
+REMOVED, not kept beside this. A person who does not want a host known
+lists none (and is written to on chain), or keeps that host as an extra
+on a device. Nothing of deposits is told by this.
 
-**The inbox's host (2026-12-13, the coordinator's decision for the
-owner's inbox design; XFILES.md, "Inbox and outbox").** Somebody who
-writes to an account has to post to its host, so ONE host of an account
-is told to every signed-in account, as the rows of its keys are: the one
-it takes its inbox at, which is the first of its list unless it names
-another of the list (`setInbox(host)`; `None`: the first again; a host
-taken off the list is no longer it). Where that host is not a registered
-host now the answer is none: no other host of the list stands in, since a
-post must not land where the account does not look. THE ACCOUNT MAY HIDE
-IT (`hideInbox(true)`): then it is told to the account and to that host
-only, and the page that offers the choice says what it does: "People you
-are not in contact with will not be able to write to you while you are
-offline." (Nothing goes to the chain instead: the chain takes mail only
-for an account that NAMED it as its host, which is the owner's ruling
-and is designed, not built, in XFILES.md, "The chain as a host";
-`setInbox` will take that one reserved value when it is.) Nothing else of the list, and
-nothing of deposits, is told by this. The plugin: `inbox_of(account)` for
-any app's plugin; `set_inbox`, `hide_inbox` for the Hosts app's own page, or the person's
-own terminal (`clpsi call` counts as the app's page).
+The plugin: `hosts_of(account)` for any app's plugin, signed in;
+`set_my_hosts` for the Hosts app's own page, or the person's own terminal
+(`clpsi call` counts as the app's page). The page that edits the list (not
+built here) is to say, where the list is edited: "Signed-in accounts can see this list."
 
 **The events' shape is to be final when this lands.** `claimed` lost
 fields on this branch (app, period, statement, month), and the chain's
@@ -422,14 +417,13 @@ released, so no chain holds the old shape; but once Hosts is on a real
 chain an event's fields can only be added to. No event field is to be
 changed again on this branch without the coordinator being told.
 
-**What this costs.** Whatever finds a person through their host has to be
-shown that host: the proposals below that read `hostsOf(peer)[0]` (Profiles'
-"Hosts" on a profile, Chat's introductions) now see a peer's host only
-where the peer chose to show it, or, signed in, the peer's inbox host
-unless hidden.
+**What this means for the apps.** Whatever finds a person through their
+host (Profiles' "Hosts" on a profile, Chat's introductions, the inbox)
+reads `hostsOf(peer)` signed in and gets the list; a page nobody is
+signed in to gets nothing.
 
-**The honest limit.** This hides an account's dealings from apps and from
-other accounts. IT DOES NOT HIDE THEM FROM WHOEVER RUNS A NODE: the rows
+**The honest limit.** This hides an account's deposits and what was drawn
+from apps and from other accounts. IT DOES NOT HIDE THEM FROM WHOEVER RUNS A NODE: the rows
 (`MyHosts`, `Claim`, `Claimed`, `Notice`) are chain state, read by any node
 whatever this service answers, and the events (`claimed`, `notice`,
 `tookBack`) still say which account paid which host how much in all.

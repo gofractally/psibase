@@ -70,15 +70,12 @@ interface! {
         /// The accounts that claim `domain` (at most 20). More than one
         /// may: the one whose key the node at the domain signs with is it.
         fn claimants(domain: String) -> Vec<String>;
-        /// An account's public, ordered list of hosts (`account` empty:
-        /// the signed-in account's). The first is its first choice.
+        /// An account's published, ordered list of hosts (`account`
+        /// empty: the signed-in account's): the whole list, to any
+        /// signed-in account. The first is its first choice. These hosts
+        /// hold its inbox and outbox: one who writes to it while it is
+        /// offline tries them in this order.
         fn hosts_of(account: String) -> Vec<String>;
-        /// The host `account` takes its inbox at (the one of its list it
-        /// named, or the first):
-        /// where somebody who writes to it posts. Told to any signed-in
-        /// account unless `account` hid it (`hide_inbox`). None: it has
-        /// no host, or it is not told; the two are answered alike.
-        fn inbox_of(account: String) -> Option<String>;
     }
 }
 
@@ -120,20 +117,9 @@ interface! {
     /// Each answers the transaction's id.
     pub trait Own = "hosts.own" {
         /// Replaces the account's list of hosts, in this order (at most
-        /// `MAX_MY_HOSTS`, none twice; empty: no list). The list is told
-        /// to the account alone until it shows some of it (`show_hosts`).
+        /// `MAX_MY_HOSTS`, none twice; empty: no list). The list is
+        /// PUBLISHED: any signed-in account is told all of it.
         fn set_my_hosts(hosts: Vec<String>) -> String;
-        /// Which hosts of the account's list anybody may see it lists
-        /// (each of the list, none twice; empty: none). Replaces the choice.
-        fn show_hosts(hosts: Vec<String>) -> String;
-        /// Which host of the account's list it takes its inbox at (empty:
-        /// the first of the list).
-        fn set_inbox(host: String) -> String;
-        /// Whether the host the account takes its inbox at is hidden from
-        /// other signed-in accounts (it is not, until this says so).
-        /// Hidden: somebody not in contact with the account cannot write
-        /// to it while it is offline; nothing goes to the chain instead.
-        fn hide_inbox(hidden: bool) -> String;
         /// The account's one review of `host` (1 to 5 stars); sending
         /// again replaces it.
         fn post_review(host: String, stars: u8, text: String) -> String;

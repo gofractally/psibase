@@ -36,10 +36,9 @@ fn the_screen_says_each_state_in_words() {
     assert!(text.contains("(no listing)") && text.contains("no domain") && text.contains("no reviews yet"));
     assert!(text.contains("It has published no key: it cannot be verified"));
     assert!(text.contains("Look up a host: x\n  x is not a registered host."));
-    // Where others write to the account: said under the list, in both states.
-    assert!(text.contains("Nobody can write to you at a host"), "{text}");
-    let at = flat(&Model { inbox: Some("nordhost".into()), ..two });
-    assert!(at.contains("Others write to you at nordhost.") && !at.contains("Nobody can write"), "{at}");
+    // What the list is for, and who is told it: said under the list, and only where there is one.
+    assert!(text.contains("This list is published: signed-in accounts are told it.") && text.contains("tries these hosts in this order, and the network itself after them."), "{text}");
+    assert!(!flat(&Model { mine: Some(vec![]), ..Model::default() }).contains("published"));
 }
 
 #[test]

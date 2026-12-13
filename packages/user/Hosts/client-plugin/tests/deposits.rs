@@ -25,9 +25,6 @@ fn the_plugin_packs_what_the_service_unpacks() {
     // The account's own list and its review.
     let list: hosts::action_structs::setMyHosts = psio::from_pssz(&my_hosts_action(&["hostb".to_string(), "hosta".to_string()]).unwrap()).unwrap();
     assert_eq!(list.hosts, vec![account("hostb"), account("hosta")]);
-    // (What is shown is packed as the list is: `showHosts` takes the same one argument.)
-    let shown: hosts::action_structs::showHosts = psio::from_pssz(&my_hosts_action(&["hostb".to_string()]).unwrap()).unwrap();
-    assert_eq!(shown.hosts, vec![account("hostb")]);
     assert!(my_hosts_action(&["hosta".to_string(), "hosta".to_string()]).is_err());
     assert!(my_hosts_action(&(0..6).map(|i| format!("host{i}")).collect::<Vec<_>>()).is_err());
     let review: hosts::action_structs::review = psio::from_pssz(&review_action("hostb", 4, "steady").unwrap()).unwrap();
@@ -74,9 +71,6 @@ fn only_the_hosts_apps_own_page_changes_a_deposit() {
         assert!(call(from, origin, 5, "set_notice", psio::to_pssz(&(0u32,)), &mut submitted).is_err());
         assert!(call(from, origin, 5, "claim", psio::to_pssz(&("alice".to_string(), "ipfs".to_string(), 202612u32, "1".to_string(), vec![7u8; 32])), &mut submitted).is_err());
         assert!(call(from, origin, 5, "set_my_hosts", psio::to_pssz(&(vec!["hostb".to_string()],)), &mut submitted).is_err());
-        assert!(call(from, origin, 5, "show_hosts", psio::to_pssz(&(vec!["hostb".to_string()],)), &mut submitted).is_err());
-        assert!(call(from, origin, 5, "hide_inbox", psio::to_pssz(&(true,)), &mut submitted).is_err());
-        assert!(call(from, origin, 5, "set_inbox", psio::to_pssz(&("hostb".to_string(),)), &mut submitted).is_err());
         assert!(call(from, origin, 5, "post_review", psio::to_pssz(&("hostb".to_string(), 5u8, "good".to_string())), &mut submitted).is_err());
     }
     assert!(submitted.is_empty(), "nothing was submitted for anybody else");
@@ -87,11 +81,12 @@ fn only_the_hosts_apps_own_page_changes_a_deposit() {
     call("hosts/view", "hosts", 8, "claim", psio::to_pssz(&("alice".to_string(), "ipfs".to_string(), 202612u32, "25000".to_string(), vec![7u8; 32])), &mut submitted).unwrap();
     assert!(call("hosts/view", "hosts", 9, "set_notice", psio::to_pssz(&(91u32 * 86_400,)), &mut submitted).is_err());
     call("hosts/view", "hosts", 10, "set_my_hosts", psio::to_pssz(&(vec!["hostb".to_string()],)), &mut submitted).unwrap();
-    call("hosts/view", "hosts", 13, "show_hosts", psio::to_pssz(&(vec!["hostb".to_string()],)), &mut submitted).unwrap();
-    call("hosts/view", "hosts", 14, "hide_inbox", psio::to_pssz(&(true,)), &mut submitted).unwrap();
-    call("hosts/view", "hosts", 15, "set_inbox", psio::to_pssz(&("hostb".to_string(),)), &mut submitted).unwrap();
+    // What is gone is not a call: there is nothing to show or hide of a published list.
+    for (method, body) in [("show_hosts", psio::to_pssz(&(vec!["hostb".to_string()],))), ("hide_inbox", psio::to_pssz(&(true,))), ("set_inbox", psio::to_pssz(&("hostb".to_string(),))), ("inbox_of", psio::to_pssz(&("alice".to_string(),)))] {
+        assert!(call("hosts/view", "hosts", 13, method, body, &mut submitted).is_err(), "{method}");
+    }
     call("hosts/view", "hosts", 11, "post_review", psio::to_pssz(&("hostb".to_string(), 5u8, "good".to_string())), &mut submitted).unwrap();
     call("hosts/view", "hosts", 12, "remove_review", host.clone(), &mut submitted).unwrap();
-    assert_eq!(submitted.iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(), ["giveNotice", "takeBack", "claim", "setMyHosts", "showHosts", "hideInbox", "setInbox", "review", "removeReview"]);
+    assert_eq!(submitted.iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(), ["giveNotice", "takeBack", "claim", "setMyHosts", "review", "removeReview"]);
     assert_eq!(submitted[0].1, host_action("hostb").unwrap());
 }

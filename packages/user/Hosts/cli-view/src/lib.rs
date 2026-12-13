@@ -26,9 +26,6 @@ pub struct Model {
     pub failed: Option<String>,
     /// Which of them is shown in full.
     pub chosen: usize,
-    /// The host the account takes its inbox at, as the registry answers
-    /// it to the account itself; None: it has none.
-    pub inbox: Option<String>,
     /// The account name being typed, and what looking it up answered.
     pub typed: String,
     pub found: Option<Host>,
@@ -86,10 +83,8 @@ pub fn lines(m: &Model) -> Vec<String> {
             for (i, host) in mine.iter().enumerate() {
                 out.push(format!("{} {}", if i == m.chosen { ">" } else { " " }, row(host)));
             }
-            out.push(match &m.inbox {
-                Some(host) => format!("  Others write to you at {host}. Signed-in accounts are told that, unless you hid it on the Hosts page."),
-                None => "  Nobody can write to you at a host: the one you take your inbox at is not a registered host now.".to_string(),
-            });
+            out.push("  This list is published: signed-in accounts are told it. One who writes to you while you are offline".to_string());
+            out.push("  tries these hosts in this order, and the network itself after them.".to_string());
             if let Some(host) = mine.get(m.chosen) {
                 out.push(String::new());
                 out.extend(detail(host).into_iter().map(|line| format!("  {line}")));
@@ -156,15 +151,9 @@ async fn load() {
             Err(error) => return with(|s| s.model.failed = Some(error.text().to_string())),
         }
     }
-    // (Asked as the account itself, which is always told its own.)
-    let inbox = match plugin().inbox_of(host::user()).await {
-        Ok(inbox) => inbox,
-        Err(error) => return with(|s| s.model.failed = Some(error.text().to_string())),
-    };
     with(|s| {
         s.model.failed = None;
         s.model.mine = Some(mine);
-        s.model.inbox = inbox;
     });
 }
 
