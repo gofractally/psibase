@@ -70,8 +70,8 @@ impl Chain for OnChain {
     fn now(&self) -> u32 {
         // The block's header as `transact` gives it, of which one field
         // is read where it lies (as the token service does).
-        let action = psio::to_pssz(&Transact::pack_from(psibase::get_service()).currentBlock());
-        let header = psibase::get_result_bytes(psibase::call_or_abort(&action, 0));
+        let act = Transact::pack_from(psibase::get_service()).currentBlock();
+        let header = psibase::call_or_abort(act.sender, act.service, act.method, &act.rawData, 0);
         use psibase::BlockHeaderPsszAccessors;
         let time = psio::PsszView::<psibase::BlockHeader>::trusted(&header).time();
         let micros = i64::from_le_bytes(time.bytes()[..8].try_into().unwrap());
