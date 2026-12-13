@@ -4,7 +4,7 @@ import { CircleAlert, Trash, Upload } from "lucide-react";
 import { useEffect, useMemo } from "react";
 import z from "zod";
 
-import { siblingUrl } from "@psibase/common-lib";
+import { proxyUrl } from "@psibase/common-lib";
 
 import { useNetworkLogoHash } from "@/hooks/use-network-logo-hash";
 import { useRemoveLogo, useSetLogo } from "@/hooks/use-set-logo";
@@ -61,8 +61,10 @@ export const Branding = () => {
         },
     });
 
+    // Through this page's own host, as every page asks for the logo: a
+    // page does not ask another app's host (the browser then gets no image).
     const logoSrc = logoHash
-        ? siblingUrl(null, "branding", `/network_logo?v=${logoHash}`)
+        ? proxyUrl("branding", `/network_logo?v=${logoHash}`)
         : "";
 
     const handleLogoChange = (e: React.ChangeEvent<HTMLInputElement>) => {

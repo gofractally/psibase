@@ -74,7 +74,7 @@ const HOSTILE_SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="
 const BOTH = Buffer.concat([RED, HOSTILE_PAGE]);
 
 const A = `nb${rand()}`;
-const NAME = `walk${rand()}net`.slice(0, 12);
+const NAME = `wk${rand()}`;
 const TOKENS = originOf("tokens");
 const LOGO = `${TOKENS}/proxy/branding/network_logo`;
 
@@ -345,7 +345,7 @@ await step(
         check(inFiles.status === 200, `Files answers ${inFiles.status} for /@branding/site/plugin.wasm`);
         // The package as it is installed.
         const names = execFileSync("unzip", ["-Z1", `${BUILD}/share/psibase/packages/Branding.psi`]).toString().split("\n");
-        check(!names.some((n) => n.startsWith("data/")) && names.includes("site/branding/plugin.wasm"), `the package Branding carries ${names.filter((n) => /^(data|site)\//.test(n)).join(", ")}`);
+        check(!names.some((n) => n.startsWith("data/")) && names.some((n) => n === "site/branding/plugin.wasm" || n === "site/branding/plugin.wasm.br"), `the package Branding carries ${names.filter((n) => /^(data|site)\//.test(n)).join(", ")}`);
         const meta = JSON.parse(execFileSync("unzip", ["-p", `${BUILD}/share/psibase/packages/Branding.psi`, "meta.json"]).toString());
         return `sites holds no row for branding; the plugin is /@branding/site/plugin.wasm; the package depends on ${meta.depends.map((d) => d.name).join(", ")}`;
     },
@@ -370,16 +370,55 @@ await step(
         await page.locator("#icon-upload").setInputFiles([{ name: "logo.png", mimeType: "image/png", buffer: HOSTILE_PAGE }]);
         const refused = await until("the page to say something of the file", async () => (await notes()).find((t) => /decode|Failed/i.test(t)), 30000);
         check(pushed.length === 0, "a page called logo.png was sent in a transaction");
+        await until("the page's note to go", async () => (await notes()).length === 0, 30000);
         // An image: the page draws it again as its own image and hands it to the plugin.
         await page.locator("#icon-upload").setInputFiles([{ name: "logo.png", mimeType: "image/png", buffer: RED }]);
         const outcome = await until("the page to say what became of the image", async () => (await notes()).find((t) => /Uploaded icon|Failed uploading|staged|proposed|Proposed/i.test(t)), 60000);
         context.off("request", onRequest);
         await shot("6-config-branding");
-        const now = await answer(LOGO);
-        const said = await page.evaluate(async () => (await (await fetch("/proxy/branding/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: "{ logo logoId }" })).json()).data);
         check(ran.length === 0, `something ran (${ran.join(", ")})`);
         check(!/Failed/i.test(outcome), `the page said "${outcome.replace(/\s+/g, " ")}"`);
-        return `a page called logo.png: "${refused.replace(/\s+/g, " ")}"; an image: "${outcome.replace(/\s+/g, " ")}" (${pushed.length} transaction(s) sent); the logo's address now answers ${now.status} ${now.headers["content-type"] ?? ""}, the service says ${JSON.stringify(said)}`;
+        // What was sent: one transaction that PROPOSES, as this account, what the branding account would do. What
+        // it proposes is the branding service's own action, and no action of `sites` or of the file store.
+        const staged = await page.evaluate(async (who) => {
+            const r = await fetch("/proxy/staged-tx/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: `{ getStagedByProposer(proposer: "${who}", last: 1) { edges { node { id txid actionList { actions { sender service method } } } } } }` });
+            return { status: r.status, text: await r.text() };
+        }, A);
+        let proposal;
+        try {
+            proposal = JSON.parse(staged.text).data.getStagedByProposer.edges[0].node;
+        } catch {
+            throw new Error(`the proposal could not be read: ${staged.status} ${staged.text.slice(0, 200)}`);
+        }
+        const actions = proposal.actionList.actions.map((a) => `${a.sender} => ${a.service}::${a.method}`);
+        // (A method's name is kept as a number, which is read back in small letters.)
+        check(actions.length === 1 && actions[0].toLowerCase() === "branding => branding::setlogo", `the page proposed: ${actions.join("; ")}`);
+        const unset = await answer(LOGO);
+        check(unset.status === 404, `a proposal alone set the logo (${unset.status})`);
+        // The network agrees (here: its one producer accepts the proposal), and the logo is the image the page drew.
+        const accepted = push([{ sender: "prod", service: "staged-tx", method: "accept", data: { id: proposal.id, txid: proposal.txid } }]);
+        check(accepted === "", `the proposal could not be accepted: ${accepted.slice(0, 300)}`);
+        const now = await until("the logo's address to answer with an image", async () => {
+            const got = await answer(LOGO);
+            return got.status === 200 ? got : undefined;
+        }, 20000);
+        check(/^image\/(png|jpeg|webp)$/.test(now.headers["content-type"]) && now.headers["content-security-policy"] === "sandbox; default-src 'none'", `after the proposal was accepted the logo is ${now.headers["content-type"]}; ${now.headers["content-security-policy"]}`);
+        // The Config page shows it (through its own host, by its content id), and offers to remove it.
+        await page.goto(`${CONFIG}/branding`);
+        await carryOn(p, A, async () => hostIs("config") && (await page.locator("#icon-upload").count()) === 1, 90000);
+        const shown = await until("the Config page to draw the logo", async () => {
+            const got = await page.evaluate(() => {
+                const img = document.querySelector('img[alt="Network icon"]');
+                return img && img.complete && img.naturalWidth > 0 ? img.getAttribute("src") : undefined;
+            });
+            return got;
+        }, 30000);
+        const said = await page.evaluate(async () => (await (await fetch("/proxy/branding/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: "{ logoId }" })).json()).data.logoId);
+        check(shown.endsWith(`/network_logo?v=${said}`), `the Config page draws ${shown}; the logo's id is ${said}`);
+        check((await page.getByRole("button", { name: "Remove" }).count()) === 1, "the Config page does not offer to remove the logo");
+        check(violations.length === 0 && ran.length === 0, `a content policy stopped the logo, or something ran: ${violations.concat(ran).join(" | ")}`);
+        await shot("6-config-branding-set");
+        return `a page called logo.png: "${refused.replace(/\s+/g, " ")}"; an image: "${outcome.replace(/\s+/g, " ")}", which proposed ${actions[0]}; accepted by the producer, the logo is ${now.headers["content-type"]} (${now.body.length} bytes) and the Config page draws ${new URL(shown, CONFIG).pathname}`;
     },
     false,
 );
