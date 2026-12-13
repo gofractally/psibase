@@ -2176,8 +2176,8 @@ psibase_package(
     # Contacts, Profiles.
     # AppStore: Home's welcome and its dock ask the store's client plugin, so
     # a development chain has the store from its boot. Everything the AppStore
-    # package depends on (Accounts AuthDelegate AuthSig Events HttpServer Ipfs
-    # Profiles Transact) is in this set already.
+    # package depends on (Accounts AuthDelegate AuthSig Events EventsService
+    # HttpServer Ipfs Profiles Transact) is in this set already.
     PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db Merkle Relay
                     Docs DiffAdjust Evaluations Events Exchange Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore
