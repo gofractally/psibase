@@ -671,6 +671,37 @@ notice says the other devices are not getting what this one writes.
   3 requests to the first screen, then one per segment it reads.
 - THE VAULT: one signature per root (`app_sign`, no question to the person), one `app_secret` at open.
 
+### What Chat needs of the hosts' store library (it builds none of this itself)
+
+The store library (the Hosts work: x-files' client crates and `@psibase/host-stores`) today has resumable and
+ranged reads of files; it is getting an append API, merge on concurrent writers and a Rust store. Chat's logic is
+its client plugin (Rust, the same wasm in the browser and under clpsi), so CHAT USES THE RUST STORE EVERYWHERE and
+the TypeScript one nowhere. What this design asks of it:
+
+1. A SESSION FOR THE APP `chat` opened by the plugin with no page asking (`host_hello` / `host_open`), for the
+   person's first listed host, with the two-way verification done by the library.
+2. NAMED LOGS, append only: `append(log, record bytes)` where the log's name is the device's id; the library keeps
+   the open segment (regrown under a new content id), closes it at a size the app gives (256 KiB) or an age, and
+   never changes a closed one. Segments as independent sealed blocks.
+3. SEALING BY THE APP'S KEY AND PLACE: either the app hands over bytes it sealed itself, or the library seals
+   with a key and associated data the app supplies for each block (Chat's own-device key and the block's place);
+   the library must not need a key of its own for Chat's blocks. Padding: left to the app, or the same ladder as
+   "Hide message length" with a closed segment filled to its size.
+4. THE ROOT MOVED BY MERGE AND RETRY on a stale sequence, the merge being a union of each log's segment list
+   (and, for the app's one extra entry, the snapshot: an app-supplied "which of two holds").
+5. THE HOST'S COUNTER-SIGNATURE HANDED BACK to the caller for the root that contains a given append (Chat
+   acknowledges mail on the chain only after it): "this record is in a root the host signed", as an answer.
+6. READING: the manifest; a log's segments from a given record count on, newest first; one block whole or a
+   range of it; and a cheap "has the root moved since sequence N" for the 30 s look.
+7. MEMORY AGAINST GOING BACK: the highest sequence and the segment ids seen per log, kept by the library in the
+   device's own tables, and a typed refusal when a host answers with less.
+8. DELETING BLOCKS no manifest names any more (after a segment is rewritten or a snapshot replaces another),
+   with the room given back.
+9. ROOM: what is used and granted, asked BEFORE a write, and a typed "full" (Chat shows it as `files-full`, in
+   Mail's words).
+10. FROM A PLUGIN: requests to a host outside the network's domain go by whatever way the platform rules (Home's
+    approval path in the dock; clpsi's `outside` list in a terminal): the library hides which.
+
 ### Open decisions (the owner's)
 
 1. No host: keep today's channel reconciliation for such accounts (two ways for devices to become equal, one
