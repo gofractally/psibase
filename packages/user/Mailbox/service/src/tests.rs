@@ -719,6 +719,231 @@ fn a_clear_takes_the_receivers_own_expired_slots(
     Ok(())
 }
 
+/// One action sent straight to the service with `data` as its packed arguments, whatever they are: the
+/// error it ended with ("" for none).
+fn raw(chain: &Chain, sender: AccountNumber, method: &str, data: Vec<u8>) -> String {
+    let mut transaction = Transaction {
+        tapos: Default::default(),
+        actions: vec![Action {
+            sender,
+            service: MAILBOX,
+            method: MethodNumber::from(method),
+            rawData: data.into(),
+        }],
+        claims: vec![],
+    };
+    chain.fill_tapos(&mut transaction, 2);
+    let trace = chain.push(&SignedTransaction {
+        transaction: psio::pssz::Nested::new(&transaction).unwrap(),
+        proofs: Default::default(),
+        subjectiveData: None,
+    });
+    trace
+        .error
+        .map(|error| error.to_string())
+        .unwrap_or_default()
+}
+
+/// What the page and the plugin never send, sent straight to the service.
+#[psibase::test_case(packages("Mailbox"))]
+fn what_only_a_script_would_send(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let mut chain = chain;
+    chain.set_auto_block_start(false);
+    people(&chain);
+    let mut clock = T0;
+    clock += 1;
+    at(&chain, clock);
+    // NO EVENTS. The service declares none (so it has no way to emit one), and after everything below
+    // it has no row in the database events are written to.
+    let schema = <Wrapper as psibase::ToServiceSchema>::schema();
+    assert!(schema.history.is_empty() && schema.merkle.is_empty());
+    assert_eq!(schema.actions.len(), 4, "link, notify, clear, sweep");
+    let written = |chain: &Chain| {
+        let prefix = psio::to_key(&MAILBOX);
+        chain
+            .database_rows(DbId::WriteOnly)
+            .iter()
+            .filter(|(key, _)| key.starts_with(&prefix))
+            .count()
+    };
+    assert_eq!(written(&chain), 0);
+
+    // A ROOT OF ANOTHER LENGTH THAN 36 BYTES is no `link`: 35 and 37 bytes, each packed as the 36 are (a
+    // byte of size, the root, the host's account), are refused and write nothing. The 36 so packed are taken.
+    let packed = |length: usize| {
+        let mut data = vec![(length + 8) as u8];
+        data.extend(std::iter::repeat(7u8).take(length));
+        data.extend(BOB.value.to_le_bytes());
+        data
+    };
+    assert_eq!(
+        packed(36),
+        psio::to_pssz(&crate::action_structs::link {
+            root: [7; 36],
+            at: BOB
+        })
+    );
+    for length in [0, 35, 37, 72] {
+        assert_ne!(
+            raw(&chain, ALICE, "link", packed(length)),
+            "",
+            "{length} bytes"
+        );
+        assert_eq!(link_of(ALICE), None, "{length} bytes");
+    }
+    assert_ne!(raw(&chain, ALICE, "link", vec![]), "");
+    assert_eq!(raw(&chain, ALICE, "link", packed(36)), "");
+    assert_eq!(link_of(ALICE).unwrap().root, [7; 36]);
+    let v = link_of(ALICE).unwrap().version;
+
+    // THE SAME SLOT NAMED TWICE IN ONE CLEAR: deleted once, and the second naming is of a slot that is
+    // not there (nothing happens). So is one named with a version that clears and one that does not.
+    let far = clock + 100_000;
+    Wrapper::push_from(&chain, ALICE).notify(BOB, far).get()?;
+    Wrapper::push_from(&chain, CAROL).notify(BOB, far).get()?;
+    let named = |from, version| Handled { from, version };
+    Wrapper::push_from(&chain, BOB)
+        .clear(vec![named(ALICE, v), named(ALICE, v), named(ALICE, 0)])
+        .get()?;
+    assert_eq!(slots(), vec![(BOB, CAROL)]);
+    clock += 1;
+    at(&chain, clock);
+    Wrapper::push_from(&chain, ALICE).notify(BOB, far).get()?;
+    // Below the link's version first, then at it: the first does nothing, the second clears.
+    Wrapper::push_from(&chain, BOB)
+        .clear(vec![
+            named(ALICE, v - 1),
+            named(ALICE, v),
+            named(CAROL, 0),
+            named(CAROL, 0),
+        ])
+        .get()?;
+    assert_eq!(slots(), vec![]);
+
+    // After a link, notifies, clears and a sweep: still nothing written where events go.
+    Wrapper::push_from(&chain, DAVE).sweep(64).get()?;
+    assert_eq!(written(&chain), 0);
+    Ok(())
+}
+
+/// `mySlots` BY PAGES, AT ITS LIMITS: a page is 100 slots at most whatever is asked for, and ends after
+/// 400 rows read, expired ones among them (they are read and not given).
+#[psibase::test_case(packages("Mailbox"))]
+fn the_limits_of_a_page_of_slots(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let mut chain = chain;
+    chain.set_auto_block_start(false);
+    people(&chain);
+    let mut clock = T0;
+    clock += 1;
+    at(&chain, clock);
+    // 415 senders, in the order of the key (an account's number, not its name's letters).
+    let mut senders: Vec<AccountNumber> = (0..415)
+        .map(|i| {
+            let letter = |n: usize| (b'a' + (n % 26) as u8) as char;
+            AccountNumber::from_exact(&format!(
+                "u{}{}{}",
+                letter(i / 676),
+                letter(i / 26),
+                letter(i)
+            ))
+            .unwrap()
+        })
+        .collect();
+    senders.sort_by_key(|sender| sender.value);
+    for (i, sender) in senders.iter().enumerate() {
+        if i % 40 == 0 {
+            clock += 1;
+            at(&chain, clock);
+        }
+        chain.new_account(*sender).unwrap();
+    }
+    clock += 1;
+    at(&chain, clock);
+    let t = clock;
+    for (i, sender) in senders.iter().enumerate() {
+        if i % 40 == 0 {
+            clock += 1;
+            at(&chain, clock);
+        }
+        Wrapper::push_from(&chain, *sender)
+            .notify(BOB, t + 1000)
+            .get()?;
+    }
+    let names = |page: &serde_json::Value| -> Vec<String> {
+        page["slots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|slot| slot["from"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let name = |i: usize| senders[i].to_string();
+
+    // ALL LIVE: 500 asked for, 100 given, the first hundred by the key; and the page after it.
+    let page = ask(
+        &chain,
+        Some(BOB),
+        r#"query { mySlots(first: 500) { slots { from } hasNextPage endCursor } }"#,
+    )["mySlots"]
+        .clone();
+    assert_eq!(names(&page), (0..100).map(name).collect::<Vec<_>>());
+    assert_eq!(
+        (page["hasNextPage"].clone(), page["endCursor"].clone()),
+        (true.into(), name(99).into())
+    );
+    let page = ask(&chain, Some(BOB), &format!(r#"query {{ mySlots(first: 4000000000, after: "{}") {{ slots {{ from }} hasNextPage }} }}"#, name(99)))["mySlots"].clone();
+    assert_eq!(names(&page), (100..200).map(name).collect::<Vec<_>>());
+    // None asked for is the same hundred; `first: 0` is one.
+    let page = ask(&chain, Some(BOB), r#"query { mySlots { slots { from } } }"#)["mySlots"].clone();
+    assert_eq!(names(&page).len(), 100);
+    let page = ask(
+        &chain,
+        Some(BOB),
+        r#"query { mySlots(first: 0) { slots { from } hasNextPage } }"#,
+    )["mySlots"]
+        .clone();
+    assert_eq!(
+        (names(&page), page["hasNextPage"].clone()),
+        (vec![name(0)], true.into())
+    );
+
+    // THE LAST FIVE STAY LIVE; THE 410 BEFORE THEM EXPIRE and nobody sweeps. A page reads 400 rows, gives
+    // none of them, and says where it stopped; the page after it reads the other ten and gives the five.
+    for sender in &senders[410..] {
+        Wrapper::push_from(&chain, *sender)
+            .notify(BOB, t + 100_000)
+            .get()?;
+    }
+    clock = t + 2000;
+    at(&chain, clock);
+    assert_eq!(slots().len(), 415, "expired and still rows");
+    let page = ask(
+        &chain,
+        Some(BOB),
+        r#"query { mySlots { slots { from } hasNextPage endCursor } }"#,
+    )["mySlots"]
+        .clone();
+    assert_eq!(
+        page,
+        serde_json::json!({ "slots": [], "hasNextPage": true, "endCursor": name(399) })
+    );
+    let page = ask(
+        &chain,
+        Some(BOB),
+        &format!(
+            r#"query {{ mySlots(after: "{}") {{ slots {{ from }} hasNextPage endCursor }} }}"#,
+            name(399)
+        ),
+    )["mySlots"]
+        .clone();
+    assert_eq!(names(&page), (410..415).map(name).collect::<Vec<_>>());
+    assert_eq!(
+        (page["hasNextPage"].clone(), page["endCursor"].clone()),
+        (false.into(), name(414).into())
+    );
+    Ok(())
+}
+
 /// WHAT THE ROWS ARE BILLED AS, measured (the node's count, `psibase::storage_cost`): the figure the
 /// consent words say. A slot is two rows: the row and its entry in the index by expiry.
 #[psibase::test_case(packages("Mailbox"))]

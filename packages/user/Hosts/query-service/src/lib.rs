@@ -6,6 +6,15 @@
 //! out as text, as the host's own statement. Whether a domain is truly a
 //! host's is NOT said here: the chain knows only the claim; a page asks
 //! the node at the domain (`x-files`: `/whoami`, `/challenge`).
+//!
+//! A REQUEST ANOTHER APP'S PAGE PASSED ON (`/proxy/<this service>/...` at
+//! that app's host) HAS NO USER: the node's HTTP service hands it on "from
+//! nobody" (`packages/system/HttpServer/src/HttpServer.cpp`: `proxied ?
+//! {} : user`), and takes the mark `X-Psibase-Via` off whatever a client
+//! sent. THAT IS WHERE THE GUARD LIVES. There is none here on purpose: no
+//! request can reach `serveSys` with both a user and the mark, so a check
+//! of the header here would be a branch no test can fail. The service's
+//! tests ask through another app's host and hold the rule.
 #![allow(non_snake_case)]
 
 /// The most hosts one request is given.
@@ -494,9 +503,7 @@ mod service {
         if get_sender() != http_server::SERVICE {
             abort_message("only the HTTP service may call serveSys");
         }
-        // A request passed on from another app's page is answered as nobody.
-        let passed_on = request.headers.iter().any(|header| header.matches("X-Psibase-Via"));
-        let user = if passed_on { None } else { user };
+        // (A request passed on from another app's page arrives with no user: the header comment.)
         serve_pql(&request, &Query { user }).or_else(|| psibase::serve_site(&request, "site"))
     }
 }

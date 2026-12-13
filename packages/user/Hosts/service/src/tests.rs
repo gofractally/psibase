@@ -56,6 +56,20 @@ fn refused(chain: &Chain, user: Option<AccountNumber>, query: &str) -> String {
     reply["errors"].to_string()
 }
 
+/// The same question ASKED THROUGH ANOTHER APP'S HOST (`/proxy/hosts/...` at `through`, where `user` is signed
+/// in): what another app's page can do with its user's session. The node hands it on as a request from nobody.
+fn passed_on(chain: &Chain, through: AccountNumber, user: AccountNumber, query: &str) -> serde_json::Value {
+    let session = chain.login(user, through).unwrap();
+    let body = HttpBody::graphql(query);
+    let reply = chain
+        .http(&HttpRequest { host: format!("{through}.psibase.io"), method: "POST".into(), target: format!("/proxy/{HOSTS}/graphql").into(), contentType: body.contentType, body: body.body, headers: vec![HttpHeader::new("Authorization", &format!("Bearer {session}"))] })
+        .unwrap();
+    assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
+    let reply: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+    assert!(reply.get("errors").is_none(), "{reply}");
+    reply["data"].clone()
+}
+
 fn people(chain: &Chain) {
     for who in [ALICE, BOB, CAROL] {
         chain.new_account(who).unwrap();
@@ -220,6 +234,11 @@ fn my_hosts(chain: psibase::Chain) -> Result<(), psibase::Error> {
     assert_eq!(ask(&chain, Some(BOB), carols)["hostsOf"], whole);
     assert_eq!(ask(&chain, Some(ALICE), carols)["hostsOf"], whole);
     assert_eq!(ask(&chain, None, carols)["hostsOf"], serde_json::json!([]), "nobody not signed in is told");
+    // A REQUEST ANOTHER APP'S PAGE PASSED ON IS ANSWERED AS NOBODY, whoever is signed in at that app: carol's
+    // own list, asked for through another app's host with her session there, is not told; nor is "my hosts".
+    let through = passed_on(&chain, account!("accounts"), CAROL, r#"query { myHosts hostsOf(account: "carol") }"#);
+    assert_eq!((&through["hostsOf"], &through["myHosts"]), (&serde_json::json!([]), &serde_json::json!([])));
+    assert_eq!(ask(&chain, Some(CAROL), r#"query { myHosts }"#)["myHosts"], whole, "asked directly she is told");
     // The order is the account's and follows its list; an account with no list, or no such account: none.
     Wrapper::push_from(&chain, CAROL).setMyHosts(vec![CAROL, BOB]).get()?;
     assert_eq!(ask(&chain, Some(dave), carols)["hostsOf"], serde_json::json!(["carol", "bob"]));
