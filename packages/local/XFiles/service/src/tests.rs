@@ -347,6 +347,20 @@ fn blocks_and_roots(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
     assert_eq!((whole.owed, whole.grace, whole.balance, whole.storage_price), (stats.owed.unwrap(), stats.grace.unwrap(), stats.balance, 3_000));
     assert!(whole.apps.iter().map(|a| a.charge).sum::<u64>() <= whole.owed + 1);
     assert_eq!(ask(&chain, AT, "GET", "/account", vec![], &[0u8; 32]).status, 401);
+    // THE SAME IN AN ENVELOPE (a client that can say no header): the token in the body, the door's own status,
+    // state word and, for a part, the whole's size in the answer; the envelope's door is not asked through itself.
+    let enveloped = |asked: wire::Enveloped| -> wire::EnvelopedAnswer {
+        let reply = ask(&chain, AT, "POST", "/as", psio::to_pssz(&asked), &[]);
+        assert_eq!(reply.status, 200, "{}", says(&reply));
+        psio::from_pssz(&reply.body).unwrap()
+    };
+    let through = enveloped(wire::Enveloped { token: alice.to_vec(), method: "GET".into(), path: "/stats".into(), ..Default::default() });
+    assert_eq!((through.status, psio::from_pssz::<wire::Stats>(&through.body).unwrap().bytes), (200, stats.bytes));
+    let no_session = enveloped(wire::Enveloped { method: "GET".into(), path: "/stats".into(), ..Default::default() });
+    assert_eq!(no_session.status, 401);
+    let part = enveloped(wire::Enveloped { token: alice.to_vec(), method: "GET".into(), path: format!("/block/{}", wire::cid_text(&wire::cid_bytes(0x55, &wire::sha256(&one)))), range: "bytes=2-5".into(), ..Default::default() });
+    assert_eq!((part.status, part.body.as_slice(), part.size), (206, &one[2..6], Some(one.len() as u64)));
+    assert_eq!(ask(&chain, AT, "POST", "/as", psio::to_pssz(&wire::Enveloped { method: "POST".into(), path: "/as".into(), ..Default::default() }), &[]).status, 400);
     let his: wire::Stats = psio::from_pssz(&ask(&chain, AT, "GET", "/stats", vec![], &bob).body).unwrap();
     assert_eq!((his.bytes, his.blocks, his.root.is_none()), (one.len() as u64, 1, true));
 
@@ -539,6 +553,10 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
     // The answer says what was used and what the host allows (no balance: this node reads no deposits).
     assert_eq!((header(&refused, "X-Files-Owed"), header(&refused, "X-Files-Grace"), header(&refused, "X-Files-Balance")), (Some((used + 1).to_string()), Some(used.to_string()), None));
     assert_eq!(read(&format!("/block/{}", cid(&leaves[1])), "", &alice).status, 429);
+    // AND NOTHING NEW IS STORED for it (the same bound).
+    let fresh = b"one more block, while nothing is left".to_vec();
+    let refused_write = ask(&chain, AT, "POST", &format!("/block/{}", cid(&fresh)), fresh.clone(), &alice);
+    assert_eq!((refused_write.status, header(&refused_write, "X-Files-State").as_deref()), (429, Some(wire::state::OVER_ALLOWANCE)));
     assert_eq!(read(&at, "bytes=0-", &bob).status, 429, "signed in or not: a public file is its owner's to pay");
     assert_eq!(stats(&alice).public_out, read_so_far + 2000 + 1, "a refused read is not counted");
     // ---- THE NODE'S ADMINISTRATOR SETS WHAT ONE ACCOUNT MAY RUN UP: more, less, nothing, or no limit at all
@@ -574,8 +592,8 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
     assert_eq!(permit(vec![file_id.clone()], SIGNED_IN, &[], &alice), 1);
     assert_eq!(read(&at, "bytes=0-", &bob).status, 206);
     assert_eq!(permit(vec![file_id.clone()], PUBLIC, &[], &alice), 1);
-    // Nothing is deleted, and storing, permissions and the statement do not stop.
-    assert_eq!(ask(&chain, AT, "POST", &format!("/block/{}", cid(b"more")), b"more".to_vec(), &alice).status, 201);
+    // Nothing is deleted, and permissions and the statement do not stop; storing does, as reading does.
+    assert_eq!(ask(&chain, AT, "POST", &format!("/block/{}", cid(b"more")), b"more".to_vec(), &alice).status, 429);
     assert_eq!(ask(&chain, AT, "GET", "/statement", vec![], &alice).status, 200);
     // ---- PAID IN ADVANCE: her deposit for this host, in the token ledger on chain, is what she has beside the
     // host's own figure. The node reads the ledger's row itself.

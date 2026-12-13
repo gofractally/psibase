@@ -270,6 +270,17 @@ mod files {
         (n != u32::MAX).then(|| psibase::get_result_bytes(n))
     }
 
+    /// Part of a stored file by its name (what a reply has the node send: `<name>;<at>;<length>`).
+    pub fn read_part(sent: &str) -> Option<Vec<u8>> {
+        let mut words = sent.split(';');
+        let (name, at, length) = (words.next()?, words.next()?.parse::<u64>().ok()?, words.next()?.parse::<u64>().ok()?);
+        if length > xfiles_wire::MAX_BLOCK as u64 {
+            return None;
+        }
+        let n = unsafe { fileRead(name.as_ptr(), name.len() as u32, at, length as u32) };
+        (n != u32::MAX).then(|| psibase::get_result_bytes(n))
+    }
+
     pub fn name(kind: char, digest: &[u8; 32]) -> String {
         format!("{kind}{}", xfiles_wire::hex(digest))
     }
@@ -856,7 +867,7 @@ pub mod service {
             block_ms: head.as_ref().map_or(0, |h| h.block_ms),
             features: {
                 use wire::feature::*;
-                let mut features: Vec<String> = [BLOCKS, ROOTS, PERMISSIONS, RANGE, ALLOWANCE, STATEMENT, ACCOUNT].iter().map(|f| f.to_string()).collect();
+                let mut features: Vec<String> = [BLOCKS, ROOTS, PERMISSIONS, RANGE, ALLOWANCE, STATEMENT, ACCOUNT, ENVELOPE, WRITE_BOUND].iter().map(|f| f.to_string()).collect();
                 if config.as_ref().is_some_and(|c| c.relay_urls.is_some()) {
                     features.push(ICE.to_string());
                 }
@@ -1329,6 +1340,14 @@ pub mod service {
         }
         let size = request.body.len() as u32;
         let quota = config().map_or(DEFAULT_QUOTA, |c| c.quota);
+        // THE SAME BOUND AS READS: nothing new is stored for an account that owes more than it has paid in
+        // advance and than this host lets it run up. (A block it keeps already is answered as stored.)
+        if PinTable::read().get_index_pk().get(&key).is_none() {
+            let owes = owed(&usage(who, now));
+            if owes.over() {
+                return over_allowance(owes);
+            }
+        }
         let mut answer = (201, "stored");
         // The file first: a block whose row says it is here is here.
         if !files::store(&digest, &request.body) {
@@ -1481,6 +1500,46 @@ pub mod service {
         if request.method == "OPTIONS" {
             return Some(HttpReply { status: 200, contentType: String::new(), body: Vec::new().into(), headers: cors() });
         }
+        // ONE REQUEST IN AN ENVELOPE (`wire::Enveloped`): answered as the request itself, the answer in an envelope.
+        if request.path() == format!("{}/as", wire::PATH) {
+            if request.method != "POST" {
+                return text(405, "POST /v1/as");
+            }
+            let Ok(asked) = psio::from_pssz::<wire::Enveloped>(&request.body) else { return text(400, "not an enveloped request") };
+            let door = asked.path.split('?').next().unwrap_or_default();
+            if !asked.path.starts_with('/') || door == "/as" || !(asked.method == "GET" || asked.method == "POST") || !(asked.token.is_empty() || asked.token.len() == 32) {
+                return text(400, "not a request of this version");
+            }
+            let mut headers = Vec::new();
+            if !asked.token.is_empty() {
+                headers.push(HttpHeader::new("authorization", &format!("Bearer {}", wire::hex(&asked.token))));
+            }
+            if !asked.range.is_empty() {
+                headers.push(HttpHeader::new("range", &asked.range));
+            }
+            if asked.json {
+                headers.push(HttpHeader::new("accept", "application/json"));
+            }
+            let inner = HttpRequest { host: request.host.clone(), method: asked.method, target: format!("{}{}", wire::PATH, asked.path).into(), contentType: "application/octet-stream".into(), headers, body: asked.body.into() };
+            let Some(reply) = answer(inner, socket) else { return text(404, "not a door of this version") };
+            let header = |name: &str| reply.headers.iter().find(|h| h.name.eq_ignore_ascii_case(name)).map(|h| String::from_utf8_lossy(h.value.as_ref()).to_string());
+            let size = header("Content-Range").and_then(|range| range.rsplit('/').next().and_then(|n| n.parse().ok()));
+            // (Where the node would send a stored block's bytes itself, they are read here: an envelope carries them.)
+            let body = match header("X-Psibase-Send-File") {
+                Some(sent) => match files::read_part(&sent) {
+                    Some(bytes) => bytes,
+                    None => return text(500, "could not read the block"),
+                },
+                None => reply.body.to_vec(),
+            };
+            let out = wire::EnvelopedAnswer { status: reply.status, state: header("X-Files-State").unwrap_or_default(), size, body };
+            return Some(HttpReply { status: 200, contentType: "application/octet-stream".into(), body: psio::to_pssz(&out).into(), headers: cors() });
+        }
+        answer(request, socket)
+    }
+
+    /// Every door but the envelope's.
+    fn answer(request: HttpRequest, socket: Option<i32>) -> Option<HttpReply> {
         AS_JSON.with(|j| j.set(request.get_header("accept").is_some_and(|accept| accept.contains("application/json"))));
         let whole = request.path().to_string();
         let now = now_ms();

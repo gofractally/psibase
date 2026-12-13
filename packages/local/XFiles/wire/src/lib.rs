@@ -40,6 +40,12 @@ pub mod feature {
     pub const ALLOWANCE: &str = "allowance";
     /// Signed statements of use, month by month.
     pub const STATEMENT: &str = "statement";
+    /// `POST /v1/as`: one request in an envelope, the session's token in
+    /// the body (for a client that can set no header: a client plugin).
+    pub const ENVELOPE: &str = "envelope";
+    /// Storing a block is refused, as reads are, while the account owes
+    /// more than it has paid in advance plus what the host lets it run up.
+    pub const WRITE_BOUND: &str = "write-bound";
     /// `GET /v1/account`: what the account uses at the host in every app,
     /// answered to a session of any of its apps.
     pub const ACCOUNT: &str = "account";
@@ -296,6 +302,37 @@ pub struct RootAck {
     /// The bytes of the account's blocks in this app, as the host counts.
     pub host_bytes: u64,
     pub host_signature: Vec<u8>,
+}
+
+/// `POST /v1/as`: ONE REQUEST OF THIS VERSION IN AN ENVELOPE, for a client
+/// that can say no header of its own (a client plugin's request to an
+/// outside host carries none). What the headers would have said is here:
+/// the session's token (never in an address), the part asked for, the
+/// form of the answer. The node answers it exactly as the request itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Enveloped {
+    /// 32 bytes, or empty for a door that needs no session.
+    pub token: Vec<u8>,
+    /// `GET` or `POST`.
+    pub method: String,
+    /// The door under `/v1`, beginning with `/` (never `/as`).
+    pub path: String,
+    /// `bytes=<first>-<last>`, or empty.
+    pub range: String,
+    /// The answer's record as JSON; else its bytes.
+    pub json: bool,
+    pub body: Vec<u8>,
+}
+
+/// The answer to an `Enveloped`: always sent with status 200; the door's
+/// own status, its `X-Files-State` word and, for a part, the whole's
+/// size, are here.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct EnvelopedAnswer {
+    pub status: u16,
+    pub state: String,
+    pub size: Option<u64>,
+    pub body: Vec<u8>,
 }
 
 /// One app's part of `AccountUse`: what the account keeps and has used

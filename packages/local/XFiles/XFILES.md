@@ -66,7 +66,7 @@ preflight) before each.
 Three rules keep v1 itself open:
 
 1. **`/v1/whoami` lists `features`** (`xfiles_wire::feature`): `blocks`,
-   `roots`, `permissions`, `range`, `allowance`, `statement`, `account`, and `ice`
+   `roots`, `permissions`, `range`, `allowance`, `statement`, `account`, `envelope`, `write-bound`, and `ice`
    where the owner configured a relay. A client uses a door only if its word is
    listed. New doors come with new words; a word is never reused. Reserved
    and not served: `receipts`, `mirror`, `host-keys`, `charge`, `ticket`,
@@ -160,6 +160,7 @@ Everything below is about the session's own (account, app) and nothing else.
 | `GET /ice` | → `Ice { urls, username, credential, expires_ms, refresh_ms }` (below); 404 `no-relay` where the host runs none. |
 | `GET /root` | → the stored `RootAck`, or 404. |
 | `POST /root` | `RootUpdate { root, signature }` → `RootAck`; 409 if it is not the next. |
+| `POST /as` | ONE REQUEST IN AN ENVELOPE (feature `envelope`), for a client that can say no header: a client plugin's request to an outside host carries none (`OUTSIDE-HOSTS.md`), so the session's token cannot ride in `Authorization` and a part cannot be asked with `Range`. Body: `Enveloped { token (32 bytes or none), method, path (a door under /v1, never /as), range, json, body }`; the token is never in an address. → always 200 with `EnvelopedAnswer { status, state, size, body }`: the door's own status, its `X-Files-State` word, for a part the whole's size, and the door's own answer. Answered exactly as the request itself would be. The platform caps such an exchange at 1 MiB each way, so through an envelope a block is at most 1 MiB less the envelope (keep blocks to 1,040,000 bytes). |
 | `GET /account` | → `AccountUse { account, apps: [AppUse { app, bytes, blocks, period, bytes_in, bytes_out, public_out, relay_bytes, requests, byte_ms, charge }], storage_price, net_price, quota, owed, grace, balance, unlimited, block }`: THE ACCOUNT AT THIS HOST IN EVERY APP (at most 64), answered to a session of ANY of the account's apps (feature `account`), so that one page shows all an account uses here. It names the apps the account uses at this host and their totals, and no file of any: an app the person opened a session with learns that much about the others. Not signed. |
 | `GET /stats` | → `Stats { account, app, bytes, blocks, files, root, storage_price, net_price, cpu_price, credit_limit, period, bytes_in, bytes_out, requests, byte_ms, block, quota, charge, public_out, relay_bytes, balance, owed }`. What is left before reads stop is `balance + grace - owed` (`owed`: all the account has used at the host, in every app and month, that the host has not drawn for). Prices are the host's row on chain; `storage_price` is per GB for thirty days. Not signed: for showing. The signed word is the statement. |
 
@@ -422,6 +423,75 @@ read.
 `{counted, counted_before, not_ours}`. The first `POST` makes the node's key (random, made on the node,
 never leaves it; it is the node's key, no person's). The owner then publishes
 it: `hosts.setKey(key)`.
+
+## Storing is bound as reading is (feature `write-bound`)
+
+`POST /block/<cid>` of a block the account does not keep yet is refused
+with 429 `over-allowance` (the same headers) while `owed > balance +
+grace`; an account the administrator carries is never refused. Deleting,
+root updates, permissions, statements and a block kept already do not
+stop. A client asks `GET /stats` (`owed`, `grace`, `balance`, `quota`,
+`bytes`) BEFORE it writes and says "full" in its own words.
+
+## Many writers, logs for each device, and what a host sees
+
+NOTHING HERE IS NEW AT THE HOST, AND NO FROZEN LAYOUT CHANGES. It is how
+clients use the two things a host gives an (account, app): blocks by
+content id, and ONE root moved by compare-and-swap (`sequence` = last + 1,
+`previous` = the last's digest; anything else is 409). The root and its
+block are PER (ACCOUNT, APP): an app's root names that app's own top
+block and nothing of another app's. Files' top block is its sealed tree
+(`Tree`); an app with its own layout (Chat's history) makes its own top
+block THE ROOT and re-seals nothing of Files'. Such an app's blocks are
+not "a folder in Files": they are that app's space at the host, which
+Files can show the size of (`GET /account`) and not the content.
+
+**Moving the root with two writers** (`xfiles-client`, `store`; the
+TypeScript store does the same for Files' tree): a writer that is refused
+(409) reads the root again, MERGES, and asks again, at most 6 times with a
+short random wait. The merge:
+
+- Files' tree: PER PATH, THE LAST WRITER HOLDS. A change is "this path is
+  now this file" or "this path is gone", applied to the tree as it is at
+  the host when the change is written; every other path is kept as the
+  other writer left it. Two devices replacing the same path: the one
+  whose root move is taken last holds, the other's parts are deleted.
+- Logs (below): A UNION. A log's closed segments only ever grow; of two
+  lists one is the beginning of the other or the merge is refused
+  (`regressed`); the open segment is its own device's; the app's one
+  extra entry (a snapshot) is chosen by a rule the app supplies.
+
+**Logs for each device** (`xfiles-client`, `logs`; the layout is
+`Manifest`, pssz, in that crate, and it is the app's top block):
+`{ version, logs: [{ device, closed: [block ids], open: block id or none,
+records }], extra: bytes }`. A device appends only to its own log. The
+last segment is OPEN: it is one block, stored again under a new content
+id as it grows, and CLOSED when it reaches the size the app gives
+(Chat: 256 KiB); closed segments never change. THE APP SEALS: the library
+is handed bytes and hands them back; it has no key for an app's blocks
+and does not look into them (it gives the app each block's place, `log |
+device | index`, to bind into the seal). An append is: the open segment's
+new block, then the root. Blocks no manifest names any more (the open
+segment's earlier copies, a replaced snapshot) are deleted after the
+root move that drops them, and their room comes back at once.
+
+**Memory against going back**: a reader keeps, for (host, account, app),
+the highest root sequence and each log's closed segment ids it has seen;
+a root with a lower sequence, or a log that lost a closed segment, is
+refused with the typed state `went-back`. A NEW device has no memory: a
+host can hand it an older root the account did sign. Stated, not solved.
+
+**What a host sees, plainly.** For each block: its size, when it was
+stored, read and deleted, and from which address; that the (account, app)
+wrote it. For a log: that one block is replaced by a slightly larger one
+at each append (so THE TIMES AND THE SIZES OF APPENDS, and so roughly the
+rhythm of a conversation, unless the app pads and batches), how many
+closed segments there are and when each closed, how many devices write
+(one growing block each), and each root move. It never sees a record, a
+name, or which blocks belong together beyond what timing says. Padding
+is the app's (Chat pads to a ladder and fills a closed segment).
+
+**The cost of an append** is in `Trying it`, measured.
 
 ## What this service reads and writes on the node
 
