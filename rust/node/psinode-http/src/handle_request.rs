@@ -595,6 +595,21 @@ impl HttpReplyBuilder {
         }
     }
 
+    /// The node's own answer to a failed run of `serve`, made readable by
+    /// the sibling page that asked (as `fix_sibling_cors` makes a
+    /// service's answer): the service did not get to say who may read its
+    /// answer, and without this a browser gives the page no status and no
+    /// body, only its own error. Nobody else is named: no wildcard.
+    pub fn failure_for_sibling(&self, res: &mut Response) {
+        if self.sibling_origin.is_empty() {
+            return;
+        }
+        res.headers
+            .set("Access-Control-Allow-Origin", self.sibling_origin.as_bytes());
+        res.headers.set("Access-Control-Allow-Credentials", "true");
+        res.headers.insert("Vary", "Origin");
+    }
+
     fn set_cors(&self, res: &mut Response, allow_cors: bool) {
         if allow_cors {
             res.headers.set("Access-Control-Allow-Origin", "*");
@@ -859,7 +874,9 @@ impl HttpSocket {
         // (`HttpConfig::validate_host_config`) is the caller's doing, not a
         // failure of the node: 403.
         let status = if message.starts_with(HOST_CONFIG_REFUSED) { 403 } else { 500 };
-        self.send_outcome(Outcome::Response(self.builder.error(status, message)));
+        let mut response = self.builder.error(status, message);
+        self.builder.failure_for_sibling(&mut response);
+        self.send_outcome(Outcome::Response(response));
     }
 
     /// The node's own answer to a request no service answered.
@@ -877,7 +894,9 @@ impl HttpSocket {
             // A run of `serve` that failed: who failed it and with what
             Some(message) if !message.starts_with(HOST_CONFIG_REFUSED) && self.refusal.borrow().is_some() => {
                 let body = self.refusal.borrow_mut().take().expect("checked");
-                self.send_outcome(Outcome::Response(self.builder.error_with(500, &body, false, "application/json")));
+                let mut response = self.builder.error_with(500, &body, false, "application/json");
+                self.builder.failure_for_sibling(&mut response);
+                self.send_outcome(Outcome::Response(response));
             }
             message => self.auto_close_impl(
                 message

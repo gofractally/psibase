@@ -319,4 +319,29 @@ fn an_answer_is_stamped_with_the_block_it_was_read_at_and_says_only_if_it_waited
     assert_eq!(stamp(&parked.0), (None, None));
     assert_eq!(parked.0.header(EXPOSE), Some(WAITED_HEADER));
     assert_eq!(counters(&status), [1, 1, 0, 0, 1, 0]);
+    // That answer can be read by the page that asked when it is a page of
+    // another host of this network (a browser gives a page nothing of an
+    // answer that does not name it): the page is named, with credentials,
+    // and nobody else is. A page of elsewhere, and a request that names no
+    // page, are told nothing.
+    let from = |origin: &str| {
+        let fields = if origin.is_empty() { String::new() } else { format!("Origin: {origin}\r\n") };
+        let raw = format!(
+            "GET {QUERY} HTTP/1.1\r\nHost: {}\r\n{fields}{BEARER}Content-Length: 0\r\n\r\n",
+            host("tokens")
+        );
+        timed(&node, raw.as_bytes()).0
+    };
+    let sibling = format!("http://{}", host("supervisor"));
+    let answer = from(&sibling);
+    assert_eq!(answer.status, 500, "{}", answer.text());
+    assert_eq!(answer.header("Content-Type"), Some("application/json"));
+    assert_eq!(answer.header("Access-Control-Allow-Origin"), Some(sibling.as_str()));
+    assert_eq!(answer.header("Access-Control-Allow-Credentials"), Some("true"));
+    for other in ["http://elsewhere.example", ""] {
+        let answer = from(other);
+        assert_eq!(answer.status, 500, "{}", answer.text());
+        assert_eq!(answer.header("Access-Control-Allow-Origin"), None, "{other}");
+        assert_eq!(answer.header("Access-Control-Allow-Credentials"), None, "{other}");
+    }
 }
