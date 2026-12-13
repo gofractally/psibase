@@ -830,6 +830,13 @@ namespace LocalService
          adminPage = adminUrl(listen, adminOpts.hosts);
          open<AdminOptionsTable>().put(adminOpts);
       }
+      // Before anything is forgotten: the reset is refused on a node whose
+      // vault is made (AdminLogin::resetRefusal says why).
+      if (resetPasskey)
+      {
+         if (auto refusal = AdminLogin::resetRefusal())
+            abortMessage(*refusal);
+      }
       auto loginMessage = AdminLogin::onStart(resetPasskey);
       // A node that can be reached over TCP has a passkey or the means to
       // enrol one, or it does not start. The reset comes first: with no
