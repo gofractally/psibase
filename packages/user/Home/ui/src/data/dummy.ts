@@ -1,28 +1,28 @@
-// THE DUMMY DATA LAYER: made-up servers, addresses, apps and reviews. Scenarios: typical · tested (every server
-// has been tested: two answered, one did not) · relay-only · host-no-relay (the host offers no relay) · none (no
-// host and no server of the person's own) · installed (the app of the link is installed already: after Install) ·
-// unknown-app (the store has no such app) · signed-out · slow · error.
+// THE DUMMY DATA LAYER: made-up servers, addresses, apps and reviews. Scenarios: typical (the host relays; two
+// servers of the person's own, one off) · tested (both were tested: one answered, one refused the password) ·
+// relay-only · host-no-relay (no host of the list offers a relay) · host-refused (the host stopped its relay: more
+// is used there than is paid ahead plus what it lets run up) · host-down · none (no server of the person's own) ·
+// not-kept (the list could not be written to the account's files) · installed (the app of the link is one of the
+// person's already) · unknown-app (the store has no such app) · signed-out · slow · error.
 import { act, answer, is, wait } from "../../../../../shared-ui/lib/dummy";
 
-import type { Connections, Data, RelayServer, Session, StoreApp, TestResult } from "./api";
+import type { Data, HostRelay, Relays, Session, StoreApp, TestVerdict } from "./api";
 
-const HOST = "Psiber";
-const servers: RelayServer[] = is("none")
-    ? []
-    : [
-          { id: "h-stun", kind: "stun", address: "stun.psiber.psinet.example:3478", source: "host", hostName: HOST, on: true, hasLogin: false, price: "" },
-          ...(is("host-no-relay") ? [] : [{ id: "h-turn", kind: "turn", address: "turn.psiber.psinet.example:3478", source: "host", hostName: HOST, on: true, hasLogin: false, price: "0.05 PSI per GB passed" } as RelayServer]),
-          { id: "m-1", kind: "stun", address: "stun.home.example:3478", source: "mine", hostName: "", on: true, hasLogin: false, price: "" },
-          { id: "m-2", kind: "turn", address: "turn.home.example:5349", source: "mine", hostName: "", on: false, hasLogin: true, price: "" },
-      ];
-let relayOnly = is("relay-only");
-const connections = (): Connections => ({ servers: servers.map((s) => ({ ...s })), relayOnly, host: is("none") ? null : { name: HOST, domain: "psiber.psinet.example", offersRelay: !is("host-no-relay") } });
-
-const TESTS: Record<string, TestResult> = {
-    "h-stun": { ok: true, ms: 19, sawAddress: "203.0.113.7", words: "" },
-    "h-turn": { ok: true, ms: 24, sawAddress: "203.0.113.7", words: "" },
-    "m-1": { ok: true, ms: 41, sawAddress: "203.0.113.7", words: "" },
-    "m-2": { ok: false, ms: null, sawAddress: null, words: "It did not accept the name and password." },
+let relays: Relays = {
+    servers: is("none")
+        ? []
+        : [
+              { url: "stun:stun.home.example:3478", username: "", credential: "", on: true },
+              { url: "turn:relay.home.example:5349?transport=tcp", username: "alice", credential: "x", on: is("tested") },
+          ],
+    first: "host",
+    relayOnly: is("relay-only"),
+};
+const host = (): HostRelay =>
+    is("host-no-relay") ? { name: null, offered: false, failure: null } : is("host-refused") ? { name: "Psiber", offered: true, failure: "no-allowance" } : is("host-down") ? { name: "Psiber", offered: true, failure: "host-unreachable" } : { name: "Psiber", offered: true, failure: null };
+const TESTS: Record<string, TestVerdict> = {
+    "stun:stun.home.example:3478": { ok: true, words: "It answered: it sees you at 203.0.113.7." },
+    "turn:relay.home.example:5349?transport=tcp": { ok: false, words: "It answered, and refused the username or password." },
 };
 
 let account: string | null = is("signed-out") ? null : "alice";
@@ -51,26 +51,23 @@ export const data: Data = {
         const found = APPS.find((a) => a.account === name);
         if (found) found.installed = true;
     },
-    connections: () => answer(connections),
-    saveConnections: async (next) => {
+    relays: () => answer(() => ({ relays: { ...relays, servers: relays.servers.map((s) => ({ ...s })) }, host: host(), synced: !is("not-kept") }), { sure: true }),
+    setRelays: async (next) => {
         await wait(120);
-        servers.sort((a, b) => next.order.indexOf(a.id) - next.order.indexOf(b.id));
-        for (const server of servers) server.on = next.on[server.id] ?? server.on;
-        relayOnly = next.relayOnly;
+        relays = next;
     },
-    addServer: async (server) => {
-        await wait(200);
-        const added: RelayServer = { id: `m-${Date.now()}`, kind: server.kind, address: server.address, source: "mine", hostName: "", on: true, hasLogin: !!server.username, price: "" };
-        servers.push(added);
-        return added;
-    },
-    removeServer: async (id) => {
-        await wait(100);
-        servers.splice(servers.findIndex((s) => s.id === id), 1);
+    addRelay: async (typed) => {
+        await wait(150);
+        const url = typed.url.trim().toLowerCase();
+        if (!/^(stun|turns?):[a-z0-9.-]+(:[0-9]{1,5})?(\?transport=(udp|tcp))?$/.test(url)) return { ok: false, why: url ? "The address must start with stun:, turn: or turns:." : "Type a server's address, such as turn:relay.example.com:3478." };
+        if (relays.servers.some((s) => s.url === url)) return { ok: false, why: "That server is in your list already." };
+        if (!url.startsWith("stun:") && (!typed.username.trim() || !typed.credential)) return { ok: false, why: "A relay (turn:) needs the username and the password its operator gave you." };
+        relays = { ...relays, servers: [...relays.servers, { url, username: typed.username.trim(), credential: typed.credential, on: true }] };
+        return { ok: true };
     },
     tests: () => answer(() => (is("tested") ? { ...TESTS } : {}), { sure: true }),
-    testServer: async (id) => {
+    testRelay: async (url) => {
         await wait(is("slow") ? 2500 : 600);
-        return TESTS[id] ?? { ok: false, ms: null, sawAddress: null, words: "It did not answer in 5 seconds." };
+        return TESTS[url] ?? { ok: false, words: "No answer in time: check the address and the port." };
     },
 };

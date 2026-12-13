@@ -1,190 +1,124 @@
-// SETTINGS > CONNECTIONS (the dock's own page). The servers that help two devices connect directly: the host's
-// own and any the person adds. Each has a switch; they are tried in the order shown; "relay only" hides this
-// device's address from the other side; Test contacts one server, on a press; and what each kind of server learns
-// is said in plain words. Everything shown comes through src/data.
-import { type Connections, type RelayServer, type ServerKind, type TestResult, data } from "@/data";
+// "CONNECTIONS", A SECTION OF HOME'S SETTINGS, drawn as the dock has it on claude/chat (Home ui src/main.ts
+// `connectionsPanel`, src/relays.ts): inside the account's panel, which drops from under the bar, with "Back" to
+// Settings. Not a page of its own. What it holds: what the person's host offers, the person's own STUN and TURN
+// servers (empty until they type one; each with its switch, Test and Remove), a form to add one, which is tried
+// first, and "Relay only". Nothing here contacts a server but the press on "Test".
+// The words are that panel's. What is new here is the host's line, said by what the host answered (the built
+// panel has one line for it until the host's door is read). Everything shown comes through src/data.
+import { type HostRelay, type Relays, type TestVerdict, data } from "@/data";
 
 import { h, put, why } from "./dom";
 
-const KIND: Record<ServerKind, string> = { stun: "finds your address", turn: "relay" };
-const LEARNS: Record<ServerKind, string> = {
-    stun: "Learns your internet address, and that you are about to connect. Not who with, and nothing you send.",
-    turn: "Learns your internet address, the address of who you connect to, when, and how much is sent. It cannot read any of it.",
-};
+type Go = (to: string) => void;
 
-const resultWords = (result: TestResult): HTMLElement =>
-    result.ok
-        ? h("span", { class: "good" }, `Answered in ${result.ms} ms.`, result.sawAddress ? ` It saw you at ${result.sawAddress}.` : "")
-        : h("span", { class: "bad" }, result.words || "It did not answer.");
+const WHAT_IT_MEANS = "A STUN server learns the address your device is seen at. A TURN relay sees the addresses of the people you call and how much is sent, never what is said: that stays sealed between the two devices.";
 
-export const connectionsPage = (stage: HTMLElement, sheet: string | null, go: (to: string) => void) => {
-    let now: Connections | undefined;
-    const results = new Map<string, TestResult | "testing">();
-    let said = "";
-    const page = h("section", { class: "page" });
-    stage.replaceChildren(page);
+/** What the person's host offers, in a line. */
+const hostWords = (host: HostRelay): string =>
+    host.failure === "no-allowance"
+        ? `${host.name} has stopped its relay for you: you have used more there than you paid ahead plus what it lets you run up. Nothing is deleted. Pay ahead in Resources and it goes on.`
+        : host.failure === "host-unreachable"
+          ? `${host.name} did not answer, so its relay is not used now. Your own servers are.`
+          : host.offered
+            ? `${host.name} relays for you where two devices cannot reach each other. What it carries is counted as transfer, at ${host.name}'s price. Its pass lasts an hour and is renewed by itself.`
+            : "Your host offers no relay yet.";
 
-    const save = async () => {
-        if (!now) return;
-        try {
-            await data.saveConnections({ order: now.servers.map((s) => s.id), on: Object.fromEntries(now.servers.map((s) => [s.id, s.on])), relayOnly: now.relayOnly });
-            said = "";
-        } catch (error) {
-            said = why(error);
-        }
+export const connectionsPanel = async (panel: HTMLElement, go: Go) => {
+    const head = h("div", { class: "head" }, h("span", {}, "Connections"), h("button", { class: "link", type: "button", onclick: () => go("settings") }, "Back"));
+    put(panel, head, h("p", { class: "said" }, "…"));
+    let now: { relays: Relays; host: HostRelay; synced: boolean };
+    let tests: Record<string, TestVerdict | "testing">;
+    try {
+        [now, tests] = await Promise.all([data.relays(), data.tests()]);
+    } catch (error) {
+        return put(panel, head, h("p", { class: "said", role: "alert" }, why(error)), h("button", { class: "item", type: "button", onclick: () => void connectionsPanel(panel, go) }, "Try again"));
+    }
+    let fault = "";
+    const set = (relays: Relays) => {
+        now = { ...now, relays };
         draw();
+        void data.setRelays(relays).catch((error) => ((fault = why(error)), draw()));
     };
-    const move = (from: number, to: number) => {
-        if (!now || to < 0 || to >= now.servers.length) return;
-        now.servers.splice(to, 0, ...now.servers.splice(from, 1));
-        draw();
-        void save();
-    };
-    const test = async (server: RelayServer) => {
-        results.set(server.id, "testing");
-        draw();
-        results.set(server.id, await data.testServer(server.id).catch((error): TestResult => ({ ok: false, ms: null, sawAddress: null, words: why(error) })));
-        draw();
-    };
-
-    const row = (server: RelayServer, i: number, count: number): HTMLElement => {
-        const result = results.get(server.id);
-        return h(
-            "div",
-            { class: `server${server.on ? "" : " off"}` },
-            h("button", { class: "switch", type: "button", role: "switch", "aria-checked": String(server.on), "aria-label": `Use ${server.address}`, onclick: () => ((server.on = !server.on), draw(), void save()) }),
-            h(
-                "div",
-                { class: "what" },
-                h("b", {}, server.source === "host" ? `${server.hostName} · ${KIND[server.kind]}` : server.address),
-                h("span", { class: "tag" }, server.source === "host" ? "from your host" : `mine · ${KIND[server.kind]}`),
-                h("small", { class: "dimmed" }, server.source === "host" ? `${server.address}${server.price ? ` · billed by ${server.hostName}: ${server.price}` : " · not billed"}` : server.hasLogin ? "signs in with the name and password you gave" : "no sign-in"),
-                h("small", { class: "dimmed" }, LEARNS[server.kind]),
-            ),
-            h(
-                "div",
-                { class: "acts" },
-                h("button", { class: "mini", type: "button", disabled: result === "testing", onclick: () => void test(server) }, result === "testing" ? "Testing…" : "Test"),
-                h("button", { class: "mini", type: "button", "aria-label": "Try it earlier", disabled: i === 0, onclick: () => move(i, i - 1) }, "↑"),
-                h("button", { class: "mini", type: "button", "aria-label": "Try it later", disabled: i === count - 1, onclick: () => move(i, i + 1) }, "↓"),
-                server.source === "mine" &&
-                    h("button", { class: "mini", type: "button", "aria-label": `Remove ${server.address}`, onclick: () => void data.removeServer(server.id).then(load) }, "✕"),
-            ),
-            result && result !== "testing" && h("div", { class: "result" }, resultWords(result)),
-        );
-    };
-
-    const addSheet = (): HTMLElement[] => {
-        let kind: ServerKind = "stun";
-        const address = h("input", { type: "text", id: "server-address", placeholder: "stun.example.org:3478", autocomplete: "off", spellcheck: "false" });
-        const user = h("input", { type: "text", id: "server-user", autocomplete: "off" });
-        const pass = h("input", { type: "password", id: "server-pass", autocomplete: "off" });
-        const login = h("div", { hidden: true }, h("label", { for: "server-user" }, "Name"), user, h("label", { for: "server-pass" }, "Password"), pass);
-        const fault = h("p", { class: "bad", hidden: true });
-        const seg = h("div", { class: "seg", role: "radiogroup", "aria-label": "What it does" });
-        const drawSeg = () =>
-            seg.replaceChildren(
-                ...(["stun", "turn"] as const).map((k) =>
-                    h("button", { type: "button", role: "radio", "aria-checked": String(kind === k), onclick: () => ((kind = k), (login.hidden = k !== "turn"), drawSeg()) }, k === "stun" ? "Finds my address (STUN)" : "Relay (TURN)"),
-                ),
-            );
-        drawSeg();
-        const add = async () => {
-            const at = address.value.trim();
-            if (!/^[a-z0-9.-]+(:\d{1,5})?$/i.test(at)) {
-                fault.hidden = false;
-                fault.textContent = "Give the server's address as name:port, for example stun.example.org:3478.";
-                return;
-            }
-            await data.addServer({ kind, address: at, username: user.value, password: pass.value });
-            go("settings/connections");
-        };
-        return [
-            h("div", { id: "sheet-back", onclick: () => go("settings/connections") }),
-            h(
-                "div",
-                { id: "sheet", role: "dialog", "aria-label": "Add a server" },
-                h("h2", {}, "Add a server of your own"),
-                h("p", { class: "dimmed" }, "Any STUN or TURN server you trust. It is contacted from this device whenever an app connects you to somebody, and it learns what its kind learns (below). Psinet does not check it."),
-                seg,
-                h("label", { for: "server-address" }, "Address"),
-                address,
-                login,
-                fault,
-                h("div", { class: "row" }, h("button", { class: "press", type: "button", onclick: () => void add() }, "Add"), h("button", { class: "press quiet", type: "button", onclick: () => go("settings/connections") }, "Cancel")),
-                h("p", { class: "hint" }, "Kept with your settings, sealed, in your own files: the same on all your devices."),
-            ),
-        ];
-    };
-
+    const field = (id: string, label: string, cls = "") => h("input", { id, type: "text", class: cls, "aria-label": label, placeholder: label, autocomplete: "off", autocapitalize: "none", spellcheck: "false" });
     const draw = () => {
-        const head = [h("button", { class: "back", type: "button", onclick: () => go("settings") }, "‹ Settings"), h("h1", {}, "Connections")];
-        if (!now) return;
-        const { servers, host } = now;
-        const anyRelay = servers.some((s) => s.kind === "turn" && s.on);
-        put(page, 
-            ...head,
+        const { relays, host, synced } = now;
+        const flip = (label: string, small: string, on: boolean, press: () => void) =>
+            h("button", { class: "item switch-row", type: "button", role: "switch", "aria-checked": String(on), onclick: press }, h("div", {}, label, h("small", {}, small)), h("span", { class: `switch${on ? " on" : ""}`, "aria-hidden": "true" }));
+        put(
+            panel,
+            head,
+            h("p", { class: "said" }, "Calls and direct messages go straight between two devices. Where the devices cannot reach each other, a server helps: a STUN server tells a device its address, a TURN relay passes the sealed data on."),
+            h("div", { class: "head" }, h("span", {}, "Your host")),
+            h("p", { class: "said", id: "relay-host" }, hostWords(host)),
+            h("div", { class: "head" }, h("span", {}, "Your own servers")),
+            ...(relays.servers.length
+                ? relays.servers.map((server) => {
+                      const test = tests[server.url];
+                      const what = server.url.startsWith("stun:") ? "STUN" : `Relay, as ${server.username}`;
+                      const result = test === "testing" ? "Testing…" : test ? test.words : server.on ? "On" : "Off: used by nothing";
+                      const urlLine = h("span", { class: "relay-url" }, server.url);
+                      const row = flip("", `${what}. ${result}`, server.on, () => set({ ...relays, servers: relays.servers.map((s) => (s.url === server.url ? { ...s, on: !s.on } : s)) }));
+                      row.firstElementChild!.prepend(urlLine);
+                      const small = row.querySelector("small")!;
+                      if (test && test !== "testing" && test.ok !== null) small.className = test.ok ? "relay-ok" : "relay-bad";
+                      const run = async () => {
+                          tests = { ...tests, [server.url]: "testing" };
+                          draw();
+                          tests = { ...tests, [server.url]: await data.testRelay(server.url) };
+                          draw();
+                      };
+                      return h(
+                          "div",
+                          { class: "relay-row" },
+                          row,
+                          h("div", { class: "relay-acts" }, h("button", { class: "link", type: "button", disabled: test === "testing", onclick: () => void run() }, "Test"), h("button", { class: "link", type: "button", "aria-label": `Remove ${server.url}`, onclick: () => set({ ...relays, servers: relays.servers.filter((s) => s.url !== server.url) }) }, "Remove")),
+                      );
+                  })
+                : [h("p", { class: "said" }, "None. Nothing is preset: add a server only if you or someone you trust runs one, or you have an account with one.")]),
             h(
-                "p",
-                { class: "lead" },
-                "Chat, calls and Mail between your own devices connect two devices directly when they can. These servers help: one kind tells a device its own address, the other passes everything along when two devices cannot reach each other.",
+                "form",
+                {
+                    class: "relay-form",
+                    autocomplete: "off",
+                    onsubmit: (event) => {
+                        event.preventDefault();
+                        const value = (id: string) => (panel.querySelector(`#${id}`) as HTMLInputElement).value;
+                        void data.addRelay({ url: value("relay-url"), username: value("relay-user"), credential: value("relay-pass") }).then(async (added) => {
+                            if (!added.ok) return void ((fault = added.why), draw());
+                            fault = "";
+                            now = await data.relays();
+                            draw();
+                        });
+                    },
+                },
+                field("relay-url", "turn:relay.example.com:3478"),
+                field("relay-user", "Username (for a relay)"),
+                field("relay-pass", "Password (for a relay)", "secret"),
+                h("p", { class: "relay-error", role: "alert" }, fault),
+                h("button", { class: "relay-add", type: "submit" }, "Add server"),
             ),
-            h("h2", { class: "list-head" }, "Tried in this order"),
-            servers.length
-                ? h("div", { class: "rows-card" }, ...servers.map((server, i) => row(server, i, servers.length)))
-                : h("p", { class: "dimmed" }, "No server is set. Two devices on the same network still find each other; otherwise a message waits in your mailbox until the other side fetches it, and calls do not connect."),
-            host && !host.offersRelay ? h("p", { class: "hint" }, `${host.name}, your first host, offers no relay. With no relay of your own, two devices that cannot reach each other directly do not connect.`) : false,
-            !host ? h("p", { class: "hint" }, "You have chosen no host. A host can offer both kinds of server; hosts are chosen in the Hosts app.") : false,
-            h("div", { class: "row" }, h("button", { class: "press quiet", type: "button", onclick: () => go("settings/connections?sheet=add") }, "Add a server of my own")),
-            said ? h("p", { class: "bad" }, said) : false,
-            h("h2", { class: "list-head", style: "margin-top:28px" }, "Your address"),
-            h(
-                "div",
-                { class: "rows-card" },
+            h("p", { class: "said" }, WHAT_IT_MEANS, " Adding a server sends it nothing; it is used when a call or a direct connection is made, and when you press Test."),
+            relays.servers.length > 0 &&
                 h(
                     "div",
-                    { class: "setting" },
+                    { class: "choice" },
+                    h("span", {}, "Try first"),
                     h(
                         "div",
-                        { class: "what" },
-                        h("b", {}, "Relay only"),
-                        h("small", { class: "dimmed" }, "Connect only through a relay. Whoever you connect to then sees the relay's address and not yours. Connections can be a little slower, and a host bills what it relays."),
-                        now.relayOnly && !anyRelay ? h("small", { class: "bad" }, "No relay is switched on: with this on, nothing will connect directly.") : false,
+                        { class: "seg", role: "radiogroup", "aria-label": "Try first" },
+                        h("button", { type: "button", role: "radio", "aria-checked": String(relays.first === "host"), onclick: () => set({ ...relays, first: "host" }) }, "My host's relay"),
+                        h("button", { type: "button", role: "radio", "aria-checked": String(relays.first === "own"), onclick: () => set({ ...relays, first: "own" }) }, "My own servers"),
                     ),
-                    h("button", { class: "switch", type: "button", role: "switch", "aria-checked": String(now.relayOnly), "aria-label": "Relay only", onclick: () => ((now!.relayOnly = !now!.relayOnly), draw(), void save()) }),
                 ),
+            h("div", { class: "rule" }),
+            flip(
+                "Relay only",
+                relays.relayOnly ? "Your address is never shown to the other side. Where no relay answers, calls and direct connections are not made" : "Off: devices connect directly where they can, and each side then sees the other's address",
+                relays.relayOnly,
+                () => set({ ...relays, relayOnly: !relays.relayOnly }),
             ),
-            h("h2", { class: "list-head", style: "margin-top:28px" }, "What each kind learns"),
-            h(
-                "div",
-                { class: "rows-card" },
-                h(
-                    "ul",
-                    { class: "learn" },
-                    h("li", {}, h("b", {}, "Finds your address (STUN). "), LEARNS.stun),
-                    h("li", {}, h("b", {}, "Relay (TURN). "), LEARNS.turn, " What passes through is sealed between the two devices."),
-                    h("li", {}, h("b", {}, "The other side. "), "Sees your internet address when you connect directly, unless Relay only is on."),
-                    h("li", {}, h("b", {}, "Test. "), "Contacts that one server from this device, when you press it and not before."),
-                ),
-            ),
-            ...(sheet === "add" ? addSheet() : []),
+            h("p", { class: "said" }, synced ? "Kept in your files, sealed with your passkey: the same wherever you sign in." : "Not in your files yet: they could not be written now. Your servers are never kept on a device, so until then they last only while this page is open."),
         );
     };
-
-    const load = async () => {
-        put(page, h("button", { class: "back", type: "button", onclick: () => go("settings") }, "‹ Settings"), h("h1", {}, "Connections"), h("div", { class: "wait" }), h("div", { class: "wait" }), h("div", { class: "wait" }));
-        try {
-            const [connections, tests] = await Promise.all([data.connections(), data.tests()]);
-            now = connections;
-            for (const [id, result] of Object.entries(tests)) results.set(id, result);
-            draw();
-        } catch (error) {
-            put(page, 
-                h("button", { class: "back", type: "button", onclick: () => go("settings") }, "‹ Settings"),
-                h("h1", {}, "Connections"),
-                h("div", { class: "failed", role: "alert" }, h("p", {}, why(error)), h("button", { class: "press quiet", type: "button", onclick: () => void load() }, "Try again")),
-            );
-        }
-    };
-    void load();
+    draw();
 };

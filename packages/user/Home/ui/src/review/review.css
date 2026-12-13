@@ -12,49 +12,35 @@ body[data-width="narrow"] .back { min-height: 44px; }
 @keyframes wait { from { opacity: .45; } to { opacity: 1; } }
 .failed { margin: 40px auto; max-width: 420px; padding: 18px; border: 1px solid var(--warn); border-radius: 14px; text-align: center; }
 
-/* A SWITCH: on or off, 44 pt to press on a phone. */
-.switch { flex: none; position: relative; width: 44px; height: 26px; border: 0; border-radius: 13px; background: var(--track); padding: 0; }
-.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: transform .15s; box-shadow: 0 1px 3px #0005; }
-.switch[aria-checked="true"] { background: var(--ok); }
-.switch[aria-checked="true"]::after { transform: translateX(18px); }
-.switch:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
-body[data-width="narrow"] .switch { width: 51px; height: 31px; border-radius: 16px; margin: 6px 0; }
-body[data-width="narrow"] .switch::after { width: 25px; height: 25px; }
-body[data-width="narrow"] .switch[aria-checked="true"]::after { transform: translateX(20px); }
-
-/* ONE SERVER: its switch, what it is and what it learns, and what can be done with it. */
-.server { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 12px; border-top: 1px solid var(--line); }
-.server:first-child { border-top: 0; }
-.server .what b { font-weight: 600; overflow-wrap: anywhere; }
-.server .what small { display: block; font-size: 12.5px; }
-.server .acts { display: flex; gap: 4px; align-items: center; }
-.server .result { grid-column: 2 / 4; font-size: 13px; }
-.server.off .what { opacity: .6; }
-.tag { display: inline-block; margin-left: 6px; padding: 0 7px; border: 1px solid var(--line); border-radius: 9px; font-size: 11.5px; color: var(--dim); white-space: nowrap; vertical-align: 1px; }
-.mini { min-width: 32px; height: 32px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: none; color: var(--text); }
-.mini:hover { background: var(--hi); }
-.mini[disabled] { opacity: .35; }
-body[data-width="narrow"] .server { grid-template-columns: auto minmax(0, 1fr); }
-body[data-width="narrow"] .server .acts { grid-column: 1 / 3; justify-content: flex-end; }
-body[data-width="narrow"] .server .result { grid-column: 1 / 3; font-size: 15px; }
-body[data-width="narrow"] .server .what small { font-size: 14px; }
-body[data-width="narrow"] .mini { min-width: 44px; height: 44px; }
-.setting { display: flex; gap: 12px; align-items: center; padding: 12px; }
-.setting .what { flex: 1; min-width: 0; }
-.setting small { display: block; font-size: 12.5px; }
-body[data-width="narrow"] .setting small { font-size: 14px; }
-.learn { margin: 0; padding: 12px 12px 12px 30px; }
-.learn li { margin: 6px 0; }
-.learn b { font-weight: 600; }
-
-/* THE DOCK'S OWN SHEET over its page: from under the bar, down. */
-#sheet-back { position: absolute; inset: 0; z-index: 6; background: rgba(10, 14, 20, .55); }
-#sheet { position: absolute; z-index: 7; left: 50%; top: 0; width: min(520px, 100%); transform: translateX(-50%); padding: 16px 18px; background: var(--card); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 16px 16px; box-shadow: var(--shadow); }
-#sheet h2 { margin: 0 0 6px; font-size: 18px; }
-#sheet label { display: block; margin: 12px 0 4px; color: var(--dim); font-size: 13px; }
-#sheet input[type="text"], #sheet input[type="password"] { width: 100%; height: 38px; padding: 0 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--hi); color: var(--text); font: inherit; }
-body[data-width="narrow"] #sheet input[type="text"], body[data-width="narrow"] #sheet input[type="password"] { height: 44px; font-size: 17px; }
-body[data-width="narrow"] #sheet label { font-size: 15px; }
+/* "CONNECTIONS" in the account's panel. A COPY of the rules claude/chat's src/dock.css has for it (`connectionsPanel`), for the review
+   only: when that sheet is on this branch these are deleted here. */
+.said { padding: 4px 9px 8px; margin: 0; color: var(--dim); }
+.relay-row { border-radius: 8px; }
+.relay-row .relay-url { display: block; overflow-wrap: anywhere; font-variant-ligatures: none; }
+.relay-row small.relay-ok { color: var(--text); }
+.relay-row small.relay-bad { color: var(--text); font-weight: 600; }
+.relay-acts { display: flex; justify-content: flex-end; gap: 4px; padding: 0 4px 4px; }
+.relay-acts .link[disabled] { opacity: .5; }
+.relay-form { display: flex; flex-direction: column; gap: 6px; padding: 6px 9px 8px; }
+.relay-form input { width: 100%; min-height: 32px; padding: 4px 9px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--text); font: inherit; }
+.relay-form input.secret { -webkit-text-security: disc; }
+.relay-form input::placeholder { color: var(--dim); }
+.relay-error { margin: 0; min-height: 0; color: var(--text); font-weight: 600; }
+.relay-error:empty { display: none; }
+.relay-add { min-height: 32px; border: 0; border-radius: 9px; background: var(--acc); color: var(--on-acc); font-weight: 600; }
+.switch-row { text-align: left; }
+.switch-row > div { flex: 1; min-width: 0; }
+.switch { flex: none; position: relative; width: 36px; height: 22px; border-radius: 11px; background: var(--line); transition: background .15s; }
+.switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: var(--bar); box-shadow: 0 0 0 1px var(--line); transition: transform .15s; }
+.switch.on { background: var(--acc); }
+.switch.on::after { transform: translateX(14px); }
+body[data-width="narrow"] .said { padding: 4px 10px 10px; font-size: 15px; }
+body[data-width="narrow"] .relay-form input, body[data-width="narrow"] .relay-add { min-height: 44px; font-size: 17px; }
+body[data-width="narrow"] .relay-acts .link { min-height: 44px; min-width: 44px; font-size: 15px; }
+body[data-width="narrow"] .switch { width: 51px; height: 31px; border-radius: 16px; }
+body[data-width="narrow"] .switch::after { width: 27px; height: 27px; }
+body[data-width="narrow"] .switch.on::after { transform: translateX(20px); }
+@media (prefers-reduced-motion: reduce) { .switch, .switch::after { transition: none; } }
 
 /* AN APP AS THE STORE LISTS IT, on the dock's own page. */
 .listing { border: 1px solid var(--line); border-radius: 14px; background: var(--card); padding: 16px; }
@@ -72,3 +58,15 @@ body[data-width="narrow"] .listing .facts { font-size: 15px; }
 .dest p { margin: 0 0 4px; }
 .dest .to { display: inline-block; margin: 4px 0; padding: 2px 8px; border-radius: 8px; background: var(--hi); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; overflow-wrap: anywhere; }
 .signin { border: 0; }
+
+/* The dock's own line over the App Store's page, while it keeps the place the person was going to (as #carried of the dock on claude/dock-front). */
+.carried { display: flex; align-items: center; gap: 10px; padding: 8px 14px; background: var(--card); border-bottom: 1px solid var(--line); color: var(--dim); font-size: 13.5px; }
+.carried p { margin: 0; min-width: 0; flex: 1; }
+.carried b { color: var(--text); font-weight: 600; }
+.carried code, .framed code { font: 12.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); background: var(--hi); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; word-break: break-all; }
+.carried .press { flex: none; white-space: nowrap; }
+body[data-width="narrow"] .carried { flex-wrap: wrap; font-size: 15px; }
+body[data-width="narrow"] .carried .press { min-height: 44px; margin-left: auto; }
+.framed { margin: 40px auto; max-width: 460px; padding: 28px 18px; border: 1px dashed var(--line); border-radius: 14px; text-align: center; }
+.framed .mark { width: 56px; height: 56px; border-radius: 14px; font-size: 24px; margin: 0 auto 10px; display: grid; place-items: center; }
+.framed p { margin: 4px 0; }

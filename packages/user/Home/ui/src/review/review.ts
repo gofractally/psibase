@@ -3,13 +3,13 @@
 // (index.html) and with the dock's own sheet (src/dock.css): the bar here is a picture of the bar, enough to judge
 // the pages under it. Nothing of this folder is in a live build.
 //
-// Where a screen is: `/#settings`, `/#settings/connections` (the dock's own pages have no address of their own yet:
-// these are stand-ins), `/@<app>/<path>` as the dock reads it, `/` the landing page.
+// Where a screen is: `/#settings`, `/#settings/connections` (the account's panel and its Connections section have
+// no address in the dock: these are the review's stand-ins), `/@<app>/<path>` as the dock reads it, `/` the landing page.
 import { type Session, data } from "@/data";
 
 import "../dock.css";
 import { arrivePage, landingPage, storePage } from "./arrive";
-import { connectionsPage } from "./connections";
+import { connectionsPanel } from "./connections";
 import { h, mark } from "./dom";
 import "./review.css";
 
@@ -36,16 +36,17 @@ const bar = (session: Session, here: { app: string; name: string } | null) => {
 };
 
 /** The account's panel on its Settings page, as the dock drops it from under the bar. */
-const settingsPanel = (open: boolean) => {
+const settingsPanel = (open: boolean, connections: boolean) => {
     const panel = $("panel-me");
     panel.classList.toggle("open", open);
     document.body.toggleAttribute("data-panel", open);
     if (!open) return;
+    if (connections) return void connectionsPanel(panel, go);
     panel.replaceChildren(
         h("div", { class: "head" }, h("span", {}, "Settings"), h("button", { class: "link", type: "button", onclick: () => go("") }, "Back")),
         h("div", { class: "choice" }, h("span", {}, "Appearance"), h("div", { class: "seg", role: "radiogroup" }, ...["Dark", "Auto", "Light"].map((look) => h("button", { type: "button", role: "radio", "aria-checked": String(look === "Auto") }, look))), h("small", {}, "Every app follows this.")),
         h("div", { class: "rule" }),
-        h("button", { class: "item", type: "button", onclick: () => go("settings/connections") }, h("span", { class: "grow" }, h("span", { class: "name" }, "Connections"), h("small", {}, "The servers that help your devices connect")), h("span", { class: "dim", "aria-hidden": "true" }, "›")),
+        h("button", { class: "item", type: "button", onclick: () => go("settings/connections") }, h("span", { class: "grow" }, h("span", { class: "name" }, "Connections"), h("small", {}, "1 server of your own")), h("span", { class: "dim", "aria-hidden": "true" }, "›")),
         h("button", { class: "item", type: "button" }, h("span", { class: "grow" }, h("span", { class: "name" }, "Apps"), h("small", {}, "What each app may use and contact")), h("span", { class: "dim", "aria-hidden": "true" }, "›")),
     );
 };
@@ -53,23 +54,20 @@ const settingsPanel = (open: boolean) => {
 const draw = async () => {
     const session = await data.session();
     const signedIn = () => void draw();
-    const [place, question = ""] = location.hash.replace(/^#/, "").split("?");
-    const asked = new URLSearchParams(question);
+    const [place] = location.hash.replace(/^#/, "").split("?");
     const app = location.pathname.match(/^\/@([a-z0-9-]+)(\/.*)?$/);
     for (const id of ["welcome", "desktop"]) $(id).hidden = true;
-    settingsPanel(place === "settings");
-    if (place === "settings/connections") {
-        bar(session, null);
-        return connectionsPage(stage, asked.get("sheet"), go);
-    }
+    settingsPanel(place === "settings" || place === "settings/connections", place === "settings/connections");
     if (app && app[1] === "appstore") {
         bar(session, { app: "appstore", name: "App Store" });
         const one = (app[2] ?? "").match(/^\/app\/([a-z0-9-]+)/);
         return one ? storePage(stage, session, one[1], go, signedIn) : landingPage(stage, session, go, signedIn);
     }
     if (app) {
-        bar(session, { app: "appstore", name: "App Store" });
-        return arrivePage(stage, session, app[1], app[2] ?? "/", go, signedIn);
+        bar(session, null);
+        // (`?from=<app>`: the review's way to say that another app's page asked for it, where the dock knows it by the frame.)
+        const from = new URLSearchParams(location.search).get("from") ?? undefined;
+        return arrivePage(stage, session, app[1], `${app[2] ?? "/"}`, from, go, signedIn, (at, name) => bar(session, { app: at, name }));
     }
     bar(session, null);
     return landingPage(stage, session, go, signedIn);
