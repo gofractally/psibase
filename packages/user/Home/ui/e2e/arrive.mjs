@@ -233,13 +233,11 @@ try {
         `the sign-up ends in the vault's window, in Home at /?welcome=${inviter}&invite=<id>`,
         made.landed,
     );
-    // (`next`: where the visitor was going when they chose to sign up, where the sign-up service kept it: written as
-    // one value, every byte but letters, digits and -._~/ percent-encoded. SEEN 2026-12-13: a sign-up begun signed
-    // out at the dock's address of an app arrives with NO `next`, while one begun at the front page carries `www/`
-    // and one begun at the dock's accounts page `home/` (home.mjs). Held here: nothing, or this visitor's own place.)
-    const next = landed.searchParams.get("next");
-    hold(next === null || (next === `home/@${APP}${PLACE}` && /&next=[A-Za-z0-9._~\/%-]+$/.test(landed.search)), `the arrival names no place but the one this visitor was going to (next: ${next === null ? "none" : next})`, made.landed);
-    if (next === null) console.log(`note the arrival carries no next: the place asked for before the sign-up (/@${APP}${PLACE}) is not carried through it`);
+    // `next`: WHERE THE VISITOR WAS GOING when they chose to sign up, as the sign-up service kept it: the dock's own
+    // address of the app and the place, WITHOUT ITS FRAGMENT (a fragment is never sent to a server, and the service
+    // cuts one that is written into the value). One value, every byte but letters, digits and -._~/ percent-encoded.
+    const carriedNext = `home/@${APP}${PLACE.split("#")[0]}`;
+    hold(landed.searchParams.get("next") === carriedNext && landed.search.endsWith(`&next=${carriedNext.replace(/[^A-Za-z0-9._~/-]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`)}`), `the arrival carries where the visitor was going, without the fragment: next=${carriedNext}`, made.landed);
     await page.waitForFunction((who) => window.__home?.account === who, name, { timeout: T }).catch(() => {});
     let d = await dock();
     hold(d.account === name, "the dock there is the new account's", d.account);

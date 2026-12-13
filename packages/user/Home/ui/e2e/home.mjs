@@ -213,9 +213,11 @@ const landed = (s, who, where) => {
 };
 /**
  * The invite's own record on the chain, asked as the account through the dock's host (as the dock asks it), and
- * WHETHER IT MADE `who` and whether it made `other`. Which account an invite made is told to its inviter alone
- * (gofractally/psibase#2532): the record this page is given names no account (`account` is ""), and the page asks
- * instead whether the invite made an account IT names (`made(id, account)`).
+ * what that host is told of WHETHER IT MADE `who` and whether it made `other`. Which account an invite made is told
+ * to its inviter alone (gofractally/psibase#2532): the record this page is given names no account (`account` is "").
+ * Whether it made an account is answered to that account's OWN SESSION with the invite service (and to the inviter);
+ * a request through the dock's host carries no session, and is told no of everybody. The dock therefore asks the
+ * invite app's plugin, as the account (`made_me`): that it was told yes is what the welcome starting shows.
  */
 const inviteRecord = (tab, id, who, other) =>
     tab.evaluate(
@@ -300,10 +302,11 @@ await step(p, `${A} signs up and ARRIVES IN THE WELCOME: the sign-up ends in Hom
     // and not to the address (which anybody can write).
     const record = await inviteRecord(page, invite, A, inviter);
     check(record?.state === "used" && record.inviter === inviter, `the invite ${invite} on the chain: ${JSON.stringify(record)}; the address named ${inviter}`);
-    // THE NEW ACCOUNT IS NOT THE INVITER, and is not told which account the invite made; asked whether it made ${A},
-    // the service says yes, and of another account (the inviter itself) it says no.
+    // THE NEW ACCOUNT IS NOT THE INVITER, and is not told which account the invite made. And a request through the
+    // dock's host, which is nobody's session, is told "no" of whether it made ${A} as of anybody: the yes that
+    // started this welcome came by the invite app's plugin, asked as ${A}.
     check(record.account === "", `${A} is not the invite's inviter and was told which account it made: ${JSON.stringify(record)}`);
-    check(record.mine === true && record.others === false, `asked whether invite ${invite} made ${A}, and whether it made ${inviter}: ${JSON.stringify(record)}`);
+    check(record.mine === false && record.others === false, `asked through the dock's host whether invite ${invite} made ${A}, and whether it made ${inviter}: ${JSON.stringify(record)}`);
     const s = await seen(page);
     check(s.account === A && s.welcome?.inviter === inviter && s.welcome.invite === invite && s.welcome.at === 0 && s.welcome.step?.app === "profiles", `the dock's welcome: ${JSON.stringify(s.welcome)}`);
     const page1 = `${originOf("profiles")}/welcome.html?inviter=${inviter}&invite=${invite}`;
@@ -325,7 +328,7 @@ await step(p, `${A} signs up and ARRIVES IN THE WELCOME: the sign-up ends in Hom
     const missing = p.log.filter((l) => /\[http 404\].*https:\/\/home\./.test(l));
     check(missing.length === 0, `the dock's page asked for what is not there: ${missing.join(" | ")}`);
     await shot("1-welcome");
-    return `arrived at ${arrived.pathname}${arrived.search}; "${title}", "${from}" (the chain: invite ${invite}, used, paid by ${record.inviter}; it made ${A}: ${record.mine}; which account it made, told to ${A}: "${record.account}")`;
+    return `arrived at ${arrived.pathname}${arrived.search}; "${title}", "${from}" (the chain: invite ${invite}, used, paid by ${record.inviter}; which account it made, told to ${A}: "${record.account}"; whether it made ${A}, told to a request with no session: ${record.mine})`;
 });
 
 await step(p, `"Not now" on each page of the welcome goes on to the next and takes that page away; after the last the itinerary is OVER: the landing page with ${A}'s apps and no frame, nothing was signed, nothing of it is kept, a reload starts none, and Profile then opens at its own first page`, async () => {
