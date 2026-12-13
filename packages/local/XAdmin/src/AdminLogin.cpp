@@ -13,7 +13,11 @@
 #include <services/local/NodeVault.hpp>
 #include <services/local/XAdmin.hpp>
 #include <services/local/XDb.hpp>
+#include <services/system/AuthSig.hpp>
 #include <services/system/RTransact.hpp>
+#include <services/system/Transact.hpp>
+
+#include <charconv>
 
 #include <algorithm>
 #include <array>
@@ -1403,12 +1407,6 @@ namespace LocalService::AdminLogin
          std::string seq;
          PSIO_REFLECT(ClaimedKey, key, seq)
       };
-      struct ClaimedKeys
-      {
-         ClaimedKey owner;
-         ClaimedKey active;
-         PSIO_REFLECT(ClaimedKeys, owner, active)
-      };
       constexpr std::size_t maxClaimedKey = 200;
 
       std::optional<ClaimedKey> claimedKey(const psio::json_value* value)
@@ -1431,24 +1429,66 @@ namespace LocalService::AdminLogin
          return ClaimedKey{k, n};
       }
 
-      // WAITING ON THE NODE BRANCH (gofractally/psibase#2529): THE ONE
-      // PLACE that says how a claim is asked of the node's vault. The
-      // method is `claim-account`; `name` is the account; `text` is JSON,
-      // {"owner":{"key","seq"},"active":{"key","seq"}}; the touch is as for
-      // `approve`. The reply's `bytes` are the signed transaction. If the
-      // node session defines the method's members otherwise, this function
-      // and nothing else changes.
+      // What `claim-account` is given, packed, as the request's `bytes`
+      // (rust/node/psinode-vault, `ClaimKeys`): the two keys as auth-sig
+      // takes them, and the transaction's header.
+      struct ClaimKeys
+      {
+         SystemService::AuthSig::KeySpec owner;
+         SystemService::AuthSig::KeySpec active;
+         Tapos                           tapos;
+         PSIO_REFLECT(ClaimKeys, owner, active, tapos)
+      };
+
+      SystemService::AuthSig::KeySpec keySpecOf(const ClaimedKey& key)
+      {
+         SystemService::AuthSig::KeySpec spec;
+         for (std::size_t i = 0; i + 1 < key.key.size(); i += 2)
+         {
+            auto digit = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
+            spec.key.data.push_back(
+                static_cast<unsigned char>(digit(key.key[i]) << 4 | digit(key.key[i + 1])));
+         }
+         std::from_chars(key.seq.data(), key.seq.data() + key.seq.size(), spec.seq);
+         return spec;
+      }
+
+      // THE HEADER OF THE CLAIM, from the chain's head as this node has it
+      // (gofractally/psibase#2512): SEQUENCED, since a person's touch and a
+      // push by the page come between signing and the block. Its sequence
+      // is the head's time in seconds (the account has sent nothing: it
+      // had no key), and it is good for 120 blocks after the head. Nothing
+      // on a node with no chain.
+      std::optional<Tapos> claimTapos()
+      {
+         auto mode   = KvMode::read;
+         auto native = Native::Tables{
+             to<XDb>().open(DbId::native, std::span<const char>(), mode), mode};
+         auto status = native.open<StatusTable>().get({});
+         if (!status || !status->head)
+            return {};
+         auto [index, suffix] = to<SystemService::Transact>().headTapos();
+         Tapos tapos;
+         tapos.expiration = std::chrono::time_point_cast<Seconds>(status->head->header.time);
+         tapos.refBlockSuffix = suffix;
+         tapos.flags          = Tapos::sequenced_flag;
+         tapos.refBlockIndex  = index;
+         return tapos;
+      }
+
+      // How a claim is asked of the node's vault (VAULT.md; psinode-vault
+      // `claim_account`): the method, the account in `name`, the packed
+      // keys and header in `bytes`, the touch as for `approve`. The reply's
+      // `bytes` are the packed SignedTransaction.
       NodeVault::Request claimAccountRequest(const std::vector<char>& acting,
                                              std::string              account,
-                                             const ClaimedKeys&       keys,
+                                             const ClaimKeys&         keys,
                                              std::vector<char>        nonce,
                                              std::vector<char>        box)
       {
-         auto request = touched("claim-account", acting, std::move(nonce), std::move(box));
-         request.name = std::move(account);
-         std::vector<char> text;
-         psio::to_ijson(keys, text);
-         request.text.assign(text.begin(), text.end());
+         auto request  = touched("claim-account", acting, std::move(nonce), std::move(box));
+         request.name  = std::move(account);
+         request.bytes = psio::to_pssz(keys);
          return request;
       }
 
@@ -1503,8 +1543,14 @@ namespace LocalService::AdminLogin
             return fail(HttpStatus::forbidden,
                         "This session's passkey does not unlock the node's vault, so it cannot "
                         "have it sign for an account");
-         auto reply = vaultCall(claimAccountRequest(acting, account, ClaimedKeys{*owner, *active},
-                                                    bytesFrom(*nonce), bytesFrom(*box)));
+         // The header is this node's to give: it reads the chain.
+         auto tapos = claimTapos();
+         if (!tapos)
+            return fail(HttpStatus::conflict,
+                        "this node has no chain yet: there is no account to be claimed");
+         auto reply = vaultCall(claimAccountRequest(
+             acting, account, ClaimKeys{keySpecOf(*owner), keySpecOf(*active), *tapos},
+             bytesFrom(*nonce), bytesFrom(*box)));
          // The vault's own words
          if (reply.error)
             return fail(HttpStatus::forbidden, *reply.error);
