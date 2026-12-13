@@ -26,10 +26,12 @@ test("an offer goes to a peer of the same video and to no other video's", () => 
 
 test("an answer goes back to the offerer alone", () => {
     const t = rooms();
-    const [a, b] = [end(), end()];
+    const [a, b, c] = [end(), end(), end()];
     t.take(a, "v", announce("A"));
+    t.take(c, "v", announce("C"));
     t.take(b, "v", announce("B", ["o1"]));
     t.take(a, "v", { action: "announce", info_hash: "H", peer_id: "A", to_peer_id: "B", offer_id: "o1", answer: { type: "answer", sdp: "answer sdp" } });
+    assert.ok(![...a.got, ...c.got].some((m) => m.answer), "and to nobody else in the room");
     assert.deepEqual(b.got.at(-1), { action: "announce", info_hash: "H", peer_id: "A", offer_id: "o1", answer: { type: "answer", sdp: "answer sdp" } });
     t.take(a, "v", { action: "announce", info_hash: "H", peer_id: "A", to_peer_id: "nobody", offer_id: "o1", answer: { type: "answer", sdp: "x" } });
     assert.equal(t.said.dropped, 1);

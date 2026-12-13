@@ -17,6 +17,10 @@ fn row(id: u64, owner: &str) -> Value {
     })
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn answer(data: Value) -> String {
     json!({ "data": data }).to_string()
 }
@@ -37,6 +41,35 @@ fn a_record_is_read_whole_or_not_at_all() {
     let video = read_video(7, &answer(json!({ "video": row(7, "alice") }))).unwrap().unwrap();
     assert_eq!((video.id, video.owner.as_str(), video.title.as_str(), video.bytes, video.read), (7, "alice", "Video 7", 7_521_747, 2));
     assert_eq!((video.manifest.len(), video.thumbnail.len(), video.description.len(), video.hosts.len()), (36, 0, 36, 1));
+    // EVERY member, each from its own place in the answer (no two alike here, so one read for another shows).
+    let mut other = vec![1u8, 0x55, 0x12, 0x20];
+    other.extend([7u8; 32]);
+    let mut all = row(7, "alice");
+    all["thumbnail"] = json!(hex(&other));
+    all["hosts"] = json!(["hosta", "hostb"]);
+    all["width"] = json!(1280);
+    all["height"] = json!(720);
+    all["durationMs"] = json!(61_000);
+    let mut block = vec![1u8, 0x55, 0x12, 0x20];
+    block.extend([9u8; 32]);
+    assert_eq!(
+        read_video(7, &answer(json!({ "video": all }))).unwrap().unwrap(),
+        psitube_client_plugin::api::Video {
+            id: 7,
+            owner: "alice".into(),
+            title: "Video 7".into(),
+            manifest: block.clone(),
+            thumbnail: other,
+            description: block,
+            hosts: vec!["hosta".into(), "hostb".into()],
+            duration_ms: 61_000,
+            width: 1280,
+            height: 720,
+            bytes: 7_521_747,
+            read: 2,
+            published: 2_000_000_000,
+        }
+    );
     assert_eq!(read_video(7, &answer(json!({ "video": null }))).unwrap(), None);
     // Not the video that was asked for.
     assert!(read_video(8, &answer(json!({ "video": row(7, "alice") }))).is_err());
