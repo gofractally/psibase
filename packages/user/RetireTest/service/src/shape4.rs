@@ -8,7 +8,15 @@ pub mod service {
 
     /// Table 0 with another row type: `count` was a u32
     #[table(name = "KeptTable", index = 0)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Kept {
         #[primary_key]
         pub id: u32,
@@ -17,7 +25,12 @@ pub mod service {
 
     #[action]
     fn touch(id: u32) {
-        KeptTable::new().put(&Kept { id, count: "1".into() }).unwrap();
+        KeptTable::new()
+            .put(&Kept {
+                id,
+                count: "1".into(),
+            })
+            .unwrap();
     }
 
     #[action]

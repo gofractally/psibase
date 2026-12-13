@@ -20,11 +20,20 @@ fn knocks(peer: &Peer) -> Vec<String> {
     peer.call("knocks", ())
 }
 fn peer_in(peer: &Peer, from: &str, bytes: &[u8]) {
-    peer.done("peer_in", (from.to_string(), INSTANCE.to_string(), bytes.to_vec()));
+    peer.done(
+        "peer_in",
+        (from.to_string(), INSTANCE.to_string(), bytes.to_vec()),
+    );
 }
 /// What the plugin asked its page to send through `dock.peer`.
 fn peer_sends(peer: &Peer) -> Vec<(String, String, Vec<u8>)> {
-    peer.on(|host| host.events.iter().filter(|(name, _)| name == "peer_send").map(|(_, body)| psio::from_pssz::<(String, String, Vec<u8>)>(body).unwrap()).collect())
+    peer.on(|host| {
+        host.events
+            .iter()
+            .filter(|(name, _)| name == "peer_send")
+            .map(|(_, body)| psio::from_pssz::<(String, String, Vec<u8>)>(body).unwrap())
+            .collect()
+    })
 }
 
 #[test]
@@ -42,18 +51,37 @@ fn a_recipient_without_a_key_gets_only_a_clear_knock_once_and_nothing_is_sealed_
     assert_eq!(out.len(), 1);
     assert_eq!((out[0].to.as_str(), out[0].instance.as_str()), ("dave", ""));
     let header = open_envelope(&out[0].bytes).unwrap();
-    assert_eq!((header.app.as_str(), header.r#type.as_str(), header.sealed), ("chat", "knock", false));
-    assert!(header.id.is_some(), "a knock is the request of the call `knock`");
+    assert_eq!(
+        (header.app.as_str(), header.r#type.as_str(), header.sealed),
+        ("chat", "knock", false)
+    );
+    assert!(
+        header.id.is_some(),
+        "a knock is the request of the call `knock`"
+    );
     // NO CONTENT: who, to whom, when, a nonce, a signature; nothing of what was written.
     let knock: Knock = psio::from_pssz(&header.body).unwrap();
-    assert_eq!((knock.knock.from, knock.knock.to, knock.knock.from_version), (account("alice"), account("dave"), 1));
-    assert_eq!(header.body.len(), psio::to_pssz(&KnockSigned::default()).len() + 64);
+    assert_eq!(
+        (knock.knock.from, knock.knock.to, knock.knock.from_version),
+        (account("alice"), account("dave"), 1)
+    );
+    assert_eq!(
+        header.body.len(),
+        psio::to_pssz(&KnockSigned::default()).len() + 64
+    );
     assert!(!out[0].bytes.windows(6).any(|w| w == b"secret"));
     // NOTHING WAS SEALED TO ANY KEY and nothing went to the mailbox: no mail on the chain, no transaction of a send.
     assert!(world.chain(|chain| chain.mails.is_empty()));
-    assert!(alice.applied().iter().flatten().all(|method| method != "send"));
+    assert!(alice
+        .applied()
+        .iter()
+        .flatten()
+        .all(|method| method != "send"));
     // The mailbox would not take it either: it keeps sealed mail only.
-    assert!(matches!(schema::open(Carrier::Mailbox, &out[0].bytes), Err(schema::Refused::WrongCarrier("knock"))));
+    assert!(matches!(
+        schema::open(Carrier::Mailbox, &out[0].bytes),
+        Err(schema::Refused::WrongCarrier("knock"))
+    ));
 
     // Until the page says the node took it, it is the same knock; after, there is none: ONE per (sender, recipient).
     assert_eq!(knocks_out(&alice), out);
@@ -79,13 +107,20 @@ fn a_knock_tells_an_account_with_no_key_who_wants_to_write_and_a_welcome_release
 
     // DAVE HAS NEVER SIGNED IN SINCE ACCOUNTS HAVE KEY ROOTS: nothing is open here, and nothing could be sealed
     // to him. He is told who, and there is nothing else to tell.
-    let dave = Peer::start(&world.chain, "dave", psibase_client_plugin::store::Store::default());
+    let dave = Peer::start(
+        &world.chain,
+        "dave",
+        psibase_client_plugin::store::Store::default(),
+    );
     peer_in(&dave, "alice", &knock);
     assert_eq!(knocks(&dave), ["alice"]);
     assert_eq!(dave.heard("knock"), 1);
     // (Again: still one.)
     peer_in(&dave, "alice", &knock);
-    assert_eq!((knocks(&dave), dave.heard("knock")), (vec!["alice".to_string()], 1));
+    assert_eq!(
+        (knocks(&dave), dave.heard("knock")),
+        (vec!["alice".to_string()], 1)
+    );
     // He has no roots: he answers nothing.
     assert_eq!(peer_sends(&dave), []);
 
@@ -93,19 +128,49 @@ fn a_knock_tells_an_account_with_no_key_who_wants_to_write_and_a_welcome_release
     // envelope; a sealed type sent clear; a type that does not ride the introducer.
     let carol = world.member("carol");
     world.account("erin");
-    let erin = Peer::start(&world.chain, "erin", psibase_client_plugin::store::Store::default());
+    let erin = Peer::start(
+        &world.chain,
+        "erin",
+        psibase_client_plugin::store::Store::default(),
+    );
     peer_in(&erin, "carol", &knock);
     peer_in(&erin, "alice", &knock);
     let mut header = open_envelope(&knock).unwrap();
     let last = header.body.len() - 70;
     header.body[last] ^= 1;
     let changed = psio::to_pssz(&header);
-    let dave2 = Peer::start(&world.chain, "dave", psibase_client_plugin::store::Store::default());
+    let dave2 = Peer::start(
+        &world.chain,
+        "dave",
+        psibase_client_plugin::store::Store::default(),
+    );
     peer_in(&dave2, "alice", &changed);
     peer_in(&dave2, "alice", b"not an envelope");
-    peer_in(&dave2, "alice", &psio::to_pssz(&MessageEnvelope { r#type: "mail".into(), ..open_envelope(&knock).unwrap() }));
-    peer_in(&dave2, "alice", &psio::to_pssz(&MessageEnvelope { sealed: true, ..open_envelope(&knock).unwrap() }));
-    peer_in(&dave2, "alice", &schema::pack(&ChatWire::Typing(chat_core::wire::Typing { conv: [0; 16], on: true })).unwrap());
+    peer_in(
+        &dave2,
+        "alice",
+        &psio::to_pssz(&MessageEnvelope {
+            r#type: "mail".into(),
+            ..open_envelope(&knock).unwrap()
+        }),
+    );
+    peer_in(
+        &dave2,
+        "alice",
+        &psio::to_pssz(&MessageEnvelope {
+            sealed: true,
+            ..open_envelope(&knock).unwrap()
+        }),
+    );
+    peer_in(
+        &dave2,
+        "alice",
+        &schema::pack(&ChatWire::Typing(chat_core::wire::Typing {
+            conv: [0; 16],
+            on: true,
+        }))
+        .unwrap(),
+    );
     assert_eq!((knocks(&erin), knocks(&dave2)), (vec![], vec![]));
     drop(carol);
 
@@ -116,9 +181,15 @@ fn a_knock_tells_an_account_with_no_key_who_wants_to_write_and_a_welcome_release
     peer_in(&dave, "alice", &knock);
     let sends = peer_sends(&dave);
     assert_eq!(sends.len(), 1);
-    assert_eq!((sends[0].0.as_str(), sends[0].1.as_str()), ("alice", INSTANCE));
+    assert_eq!(
+        (sends[0].0.as_str(), sends[0].1.as_str()),
+        ("alice", INSTANCE)
+    );
     let welcome = open_envelope(&sends[0].2).unwrap();
-    assert_eq!((welcome.r#type.as_str(), welcome.sealed, welcome.id), ("welcome", false, open_envelope(&knock).unwrap().id));
+    assert_eq!(
+        (welcome.r#type.as_str(), welcome.sealed, welcome.id),
+        ("welcome", false, open_envelope(&knock).unwrap().id)
+    );
 
     // ALICE takes the welcome: the CHAIN's row is pinned, and what waited is sealed to it and goes.
     assert_eq!(alice.line(&conv, &id).state, "waiting");
@@ -131,5 +202,9 @@ fn a_knock_tells_an_account_with_no_key_who_wants_to_write_and_a_welcome_release
     let theirs = dave.open_dm("alice");
     assert_eq!(dave.texts(&theirs), ["hello dave"]);
     // What went to the mailbox was sealed mail in its envelope, to dave's pinned key.
-    assert!(alice.applied().iter().flatten().any(|method| method == "send"));
+    assert!(alice
+        .applied()
+        .iter()
+        .flatten()
+        .any(|method| method == "send"));
 }

@@ -39,19 +39,43 @@ pub const MAX_PENDING: usize = 64;
 /// an envelope may name, and no type is the request of one call and the
 /// reply of another (which half an envelope is, is read from its type).
 pub fn well_formed(schema: &MessageSchema) -> Result<(), String> {
-    let named = |name: &str| schema.messages.iter().any(|of| of.inside.is_empty() && of.name == name);
+    let named = |name: &str| {
+        schema
+            .messages
+            .iter()
+            .any(|of| of.inside.is_empty() && of.name == name)
+    };
     for (index, call) in schema.calls.iter().enumerate() {
         if !named(&call.request) || !named(&call.reply) {
-            return Err(format!("the call \"{}\" names a type the schema does not have", call.name));
+            return Err(format!(
+                "the call \"{}\" names a type the schema does not have",
+                call.name
+            ));
         }
         if call.request == call.reply {
-            return Err(format!("the call \"{}\" has one type for its request and its reply", call.name));
+            return Err(format!(
+                "the call \"{}\" has one type for its request and its reply",
+                call.name
+            ));
         }
-        if schema.calls.iter().any(|other| other.reply == call.request || other.request == call.reply) {
-            return Err(format!("a type of the call \"{}\" is a request in one call and a reply in another", call.name));
+        if schema
+            .calls
+            .iter()
+            .any(|other| other.reply == call.request || other.request == call.reply)
+        {
+            return Err(format!(
+                "a type of the call \"{}\" is a request in one call and a reply in another",
+                call.name
+            ));
         }
-        if schema.calls[..index].iter().any(|other| other.name == call.name || other.request == call.request) {
-            return Err(format!("the call \"{}\" is declared twice, or its request is another call's", call.name));
+        if schema.calls[..index]
+            .iter()
+            .any(|other| other.name == call.name || other.request == call.request)
+        {
+            return Err(format!(
+                "the call \"{}\" is declared twice, or its request is another call's",
+                call.name
+            ));
         }
     }
     Ok(())
@@ -66,12 +90,23 @@ pub enum Half {
 
 /// What `name` is in `M`'s calls.
 pub fn half<M: Messages>(name: &str) -> Option<Half> {
-    M::calls().iter().find_map(|(call, request, reply)| if *request == name { Some(Half::Request(call)) } else if *reply == name { Some(Half::Reply) } else { None })
+    M::calls().iter().find_map(|(call, request, reply)| {
+        if *request == name {
+            Some(Half::Request(call))
+        } else if *reply == name {
+            Some(Half::Reply)
+        } else {
+            None
+        }
+    })
 }
 
 /// The reply type of the call whose request is `request`.
 pub fn reply_of<M: Messages>(request: &str) -> Option<&'static str> {
-    M::calls().iter().find(|(_, of, _)| *of == request).map(|(_, _, reply)| *reply)
+    M::calls()
+        .iter()
+        .find(|(_, of, _)| *of == request)
+        .map(|(_, _, reply)| *reply)
 }
 
 /// Whether an envelope may go to a mailbox: a call's half may not.
@@ -107,7 +142,11 @@ pub enum Heard<M> {
     /// One way.
     Message(M),
     /// A request to answer with [`Pairing::answer`] and this number.
-    Request { id: u64, call: &'static str, request: M },
+    Request {
+        id: u64,
+        call: &'static str,
+        request: M,
+    },
     /// One reply to a request of ours, from the peer it was heard from:
     /// also kept for [`Pairing::replies`].
     Reply { id: u64, reply: M },
@@ -138,15 +177,26 @@ impl<M: Messages + Clone, A: Clone + Eq, P: Clone + Eq + Hash> Pairing<M, A, P> 
     /// `first`: where the numbers start (something the other end cannot
     /// guess is not needed: a reply is matched with who sent it too).
     pub fn new(first: u64) -> Self {
-        Pairing { next: first.max(1), asked: HashMap::new(), owed: HashMap::new() }
+        Pairing {
+            next: first.max(1),
+            asked: HashMap::new(),
+            owed: HashMap::new(),
+        }
     }
 
     /// A request to `to` (`only`: one instance of it; None: all of them):
     /// its number and the envelope to send now. The replies come to
     /// [`Pairing::heard`] and are listed by [`Pairing::replies`]. Refused
     /// for a type that is no call's request.
-    pub fn ask(&mut self, to: A, only: Option<P>, request: &M, now: u64) -> Result<(u64, Vec<u8>), CallError> {
-        let reply = reply_of::<M>(request.name()).ok_or_else(|| MessageError::NotACall(request.name().to_string()))?;
+    pub fn ask(
+        &mut self,
+        to: A,
+        only: Option<P>,
+        request: &M,
+        now: u64,
+    ) -> Result<(u64, Vec<u8>), CallError> {
+        let reply = reply_of::<M>(request.name())
+            .ok_or_else(|| MessageError::NotACall(request.name().to_string()))?;
         self.expire(now);
         if self.asked.len() >= MAX_PENDING {
             return Err(CallError::Busy);
@@ -154,15 +204,32 @@ impl<M: Messages + Clone, A: Clone + Eq, P: Clone + Eq + Hash> Pairing<M, A, P> 
         let id = self.next;
         self.next = self.next.wrapping_add(1).max(1);
         let bytes = request.pack_call(id)?;
-        self.asked.insert(id, Asked { reply, until: now + CALL_MS, to, only, replies: Vec::new() });
+        self.asked.insert(
+            id,
+            Asked {
+                reply,
+                until: now + CALL_MS,
+                to,
+                only,
+                replies: Vec::new(),
+            },
+        );
         Ok((id, bytes))
     }
 
     /// An envelope from the instance `from` of `account`.
-    pub fn heard(&mut self, account: A, from: P, bytes: &[u8], now: u64) -> Result<Heard<M>, CallError> {
+    pub fn heard(
+        &mut self,
+        account: A,
+        from: P,
+        bytes: &[u8],
+        now: u64,
+    ) -> Result<Heard<M>, CallError> {
         self.expire(now);
         let (message, id) = M::open_with_id(bytes)?;
-        let Some(id) = id else { return Ok(Heard::Message(message)) };
+        let Some(id) = id else {
+            return Ok(Heard::Message(message));
+        };
         match half::<M>(message.name()) {
             Some(Half::Request(call)) => {
                 let key = (from, id);
@@ -171,7 +238,11 @@ impl<M: Messages + Clone, A: Clone + Eq, P: Clone + Eq + Hash> Pairing<M, A, P> 
                 }
                 let reply = reply_of::<M>(message.name()).expect("a request has a reply");
                 self.owed.insert(key, (reply, now + CALL_MS));
-                Ok(Heard::Request { id, call, request: message })
+                Ok(Heard::Request {
+                    id,
+                    call,
+                    request: message,
+                })
             }
             Some(Half::Reply) => match self.asked.get_mut(&id) {
                 Some(asked)
@@ -185,7 +256,9 @@ impl<M: Messages + Clone, A: Clone + Eq, P: Clone + Eq + Hash> Pairing<M, A, P> 
                 }
                 _ => Err(CallError::Unsolicited),
             },
-            None => Err(CallError::Message(MessageError::NotACall(message.name().to_string()))),
+            None => Err(CallError::Message(MessageError::NotACall(
+                message.name().to_string(),
+            ))),
         }
     }
 
@@ -212,13 +285,20 @@ impl<M: Messages + Clone, A: Clone + Eq, P: Clone + Eq + Hash> Pairing<M, A, P> 
     /// The app is done with the request `id`: its replies, each with who
     /// sent it. A reply that comes after is unsolicited.
     pub fn close(&mut self, id: u64) -> Vec<(P, M)> {
-        self.asked.remove(&id).map_or_else(Vec::new, |asked| asked.replies)
+        self.asked
+            .remove(&id)
+            .map_or_else(Vec::new, |asked| asked.replies)
     }
 
     /// What has waited [`CALL_MS`] is over: `(id, replies)` of each request
     /// of ours that ended.
     pub fn expire(&mut self, now: u64) -> Vec<(u64, Vec<(P, M)>)> {
-        let over: Vec<u64> = self.asked.iter().filter(|(_, asked)| asked.until <= now).map(|(id, _)| *id).collect();
+        let over: Vec<u64> = self
+            .asked
+            .iter()
+            .filter(|(_, asked)| asked.until <= now)
+            .map(|(id, _)| *id)
+            .collect();
         self.owed.retain(|_, (_, until)| *until > now);
         over.into_iter().map(|id| (id, self.close(id))).collect()
     }

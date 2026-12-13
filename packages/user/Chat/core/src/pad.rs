@@ -44,14 +44,22 @@ pub struct Malformed;
 
 /// The length that `n` bytes (the count and the bytes) are padded to.
 pub fn bucket(n: usize) -> usize {
-    let step = if n <= PAD_FINE { PAD_STEP } else { 1usize << (n.ilog2() - PAD_PER_DOUBLING.ilog2()) };
+    let step = if n <= PAD_FINE {
+        PAD_STEP
+    } else {
+        1usize << (n.ilog2() - PAD_PER_DOUBLING.ilog2())
+    };
     n.max(1).div_ceil(step) * step
 }
 
 /// The bytes as they are sealed: counted, and with `hidden` padded to
 /// their bucket.
 pub fn frame(packed: &[u8], hidden: bool) -> Vec<u8> {
-    let whole = if hidden { bucket(4 + packed.len()) } else { 4 + packed.len() };
+    let whole = if hidden {
+        bucket(4 + packed.len())
+    } else {
+        4 + packed.len()
+    };
     let mut out = Vec::with_capacity(whole);
     out.extend_from_slice(&(packed.len() as u32).to_le_bytes());
     out.extend_from_slice(packed);
@@ -63,8 +71,13 @@ pub fn frame(packed: &[u8], hidden: bool) -> Vec<u8> {
 pub fn unframe(inside: &[u8]) -> Result<&[u8], Malformed> {
     let count = inside.get(..4).ok_or(Malformed)?;
     let length = u32::from_le_bytes(count.try_into().expect("four bytes")) as usize;
-    let end = length.checked_add(4).filter(|end| *end <= inside.len()).ok_or(Malformed)?;
-    if inside.len() != end && (inside.len() != bucket(end) || inside[end..].iter().any(|byte| *byte != 0)) {
+    let end = length
+        .checked_add(4)
+        .filter(|end| *end <= inside.len())
+        .ok_or(Malformed)?;
+    if inside.len() != end
+        && (inside.len() != bucket(end) || inside[end..].iter().any(|byte| *byte != 0))
+    {
         return Err(Malformed);
     }
     Ok(&inside[4..end])
@@ -78,22 +91,37 @@ mod tests {
     /// `core/src/pack.rs`: n (the count and the bytes) -> its bucket.
     #[test]
     fn the_ladder_by_fixed_numbers_the_same_as_chainmails() {
-        assert_eq!([1, 252, 253, 4092, 4093, 5000, 70000].map(bucket), [256, 256, 256, 4096, 4096, 5120, 73728]);
+        assert_eq!(
+            [1, 252, 253, 4092, 4093, 5000, 70000].map(bucket),
+            [256, 256, 256, 4096, 4096, 5120, 73728]
+        );
         // (As a frame of that many bytes: the count's four are added first.)
-        assert_eq!([1, 252, 253, 4092, 4093, 5000, 70000].map(|n| frame(&vec![7; n], true).len()), [256, 256, 512, 4096, 4352, 5120, 73728]);
+        assert_eq!(
+            [1, 252, 253, 4092, 4093, 5000, 70000].map(|n| frame(&vec![7; n], true).len()),
+            [256, 256, 512, 4096, 4352, 5120, 73728]
+        );
     }
 
     #[test]
     fn what_is_sealed_has_a_buckets_length_and_only_exact_padding_is_taken() {
         // The ladder: 256 up to 4 KiB, then sixteen buckets for each doubling.
         assert_eq!([1, 256, 257, 4096].map(bucket), [256, 256, 512, 4096]);
-        assert_eq!([4097, 8191, 8192, 8193, 16385, 65537].map(bucket), [4352, 8192, 8192, 8704, 17408, 69632]);
+        assert_eq!(
+            [4097, 8191, 8192, 8193, 16385, 65537].map(bucket),
+            [4352, 8192, 8192, 8704, 17408, 69632]
+        );
         assert_eq!(bucket(1_015_808), 1_015_808);
         let mut last = 0;
         for n in 1..300_000usize {
             let b = bucket(n);
-            assert!(b >= n && b >= last, "a bucket holds its length and the ladder never goes down ({n})");
-            assert!(b - n < 256 || (b - n) * 16 <= n, "at most 255 bytes or 1/16 more ({n} -> {b})");
+            assert!(
+                b >= n && b >= last,
+                "a bucket holds its length and the ladder never goes down ({n})"
+            );
+            assert!(
+                b - n < 256 || (b - n) * 16 <= n,
+                "at most 255 bytes or 1/16 more ({n} -> {b})"
+            );
             assert_eq!(bucket(b), b, "a bucket is its own");
             last = b;
         }
@@ -116,19 +144,35 @@ mod tests {
         let mut dirty = good.clone();
         *dirty.last_mut().unwrap() = 1;
         assert_eq!(unframe(&dirty), Err(Malformed), "padding that is not zeros");
-        assert_eq!(unframe(&good[..good.len() - 1]), Err(Malformed), "neither the bytes nor a bucket");
+        assert_eq!(
+            unframe(&good[..good.len() - 1]),
+            Err(Malformed),
+            "neither the bytes nor a bucket"
+        );
         let mut longer = good.clone();
         longer.resize(512, 0);
-        assert_eq!(unframe(&longer), Err(Malformed), "a larger bucket than the bytes need");
+        assert_eq!(
+            unframe(&longer),
+            Err(Malformed),
+            "a larger bucket than the bytes need"
+        );
         let mut one_more = frame(&[9; 100], false);
         one_more.push(0);
-        assert_eq!(unframe(&one_more), Err(Malformed), "one zero after the bytes is no padding");
+        assert_eq!(
+            unframe(&one_more),
+            Err(Malformed),
+            "one zero after the bytes is no padding"
+        );
         let mut lying = good.clone();
         lying[..4].copy_from_slice(&1000u32.to_le_bytes());
         assert_eq!(unframe(&lying), Err(Malformed), "a count beyond the bytes");
         let mut short = frame(&[9; 100], false);
         short[..4].copy_from_slice(&50u32.to_le_bytes());
-        assert_eq!(unframe(&short), Err(Malformed), "a count short of the bytes, with what follows not zeros");
+        assert_eq!(
+            unframe(&short),
+            Err(Malformed),
+            "a count short of the bytes, with what follows not zeros"
+        );
         assert_eq!(unframe(&[1, 0]), Err(Malformed));
     }
 }

@@ -114,7 +114,11 @@ impl PinnedKey {
     /// Whose key, in which app, on which network: what a box's secret and
     /// a signature are bound to.
     pub fn scope(&self) -> app_keys::Scope {
-        app_keys::Scope { chain_id: self.chain, account: self.account, app: app() }
+        app_keys::Scope {
+            chain_id: self.chain,
+            account: self.account,
+            app: app(),
+        }
     }
 }
 
@@ -128,18 +132,30 @@ pub struct ToSign {
 
 impl ToSign {
     pub fn of(name: &str, digest: [u8; 32]) -> ToSign {
-        ToSign { context: context(name), digest }
+        ToSign {
+            context: context(name),
+            digest,
+        }
     }
     /// Under the context the type had at the version `since`.
     pub fn at(name: &str, since: u32, digest: [u8; 32]) -> ToSign {
-        ToSign { context: context_at(name, since), digest }
+        ToSign {
+            context: context_at(name, since),
+            digest,
+        }
     }
 }
 
 /// Whether `sig` is the signature of `signer`, in Chat, over `what`. A
 /// signature with s in the upper half is refused.
 pub fn verify(signer: &PinnedKey, what: &ToSign, sig: &Sig) -> bool {
-    app_keys::verify_for(&signer.sign, &signer.scope(), &what.context, &what.digest, sig)
+    app_keys::verify_for(
+        &signer.sign,
+        &signer.scope(),
+        &what.context,
+        &what.digest,
+        sig,
+    )
 }
 
 /// Whether the bytes are a point of the curve in compressed form.

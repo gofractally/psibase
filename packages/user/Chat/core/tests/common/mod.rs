@@ -10,7 +10,10 @@ use chat_core::hello;
 use chat_core::keys::{self, PinnedKey, Sig, ToSign};
 use chat_core::receive::{self, Lookup, Membership, Received};
 use chat_core::seal::{self, Kind, MySlot, OpenError, SealError};
-use chat_core::wire::{Account, Body, Knock, Message, Op, Proof, RoomLine, Sealed, SignedHello, SignedOp, Text, Welcome, What};
+use chat_core::wire::{
+    Account, Body, Knock, Message, Op, Proof, RoomLine, Sealed, SignedHello, SignedOp, Text,
+    Welcome, What,
+};
 use chat_core::Id;
 use psibase_app_keys as app_keys;
 use std::cell::RefCell;
@@ -30,7 +33,12 @@ pub struct Who {
 impl Who {
     /// The vault of `account` with the secret `p`, whose roots are at `version`, on the network `chain`.
     pub fn of(account: Account, version: u32, p: [u8; 32], chain: [u8; 32]) -> Who {
-        Who { account, version, p, chain }
+        Who {
+            account,
+            version,
+            p,
+            chain,
+        }
     }
     fn root(&self, kind: u8) -> app_keys::Xprv {
         app_keys::root_private(&self.p, &self.chain, self.account, kind).unwrap()
@@ -40,16 +48,35 @@ impl Who {
     }
     /// The account's keys in Chat as anybody derives them from its published roots.
     pub fn pin(&self) -> PinnedKey {
-        let public = |kind| app_keys::app_public(&self.root(kind).public().unwrap(), keys::app()).unwrap();
-        PinnedKey { account: self.account, version: self.version, enc: public(app_keys::KIND_ENC), sign: public(app_keys::KIND_SIG), chain: self.chain }
+        let public =
+            |kind| app_keys::app_public(&self.root(kind).public().unwrap(), keys::app()).unwrap();
+        PinnedKey {
+            account: self.account,
+            version: self.version,
+            enc: public(app_keys::KIND_ENC),
+            sign: public(app_keys::KIND_SIG),
+            chain: self.chain,
+        }
     }
     /// THE VAULT SIGNS.
     pub fn sign(&self, what: &ToSign) -> Sig {
-        app_keys::sign_for(&self.secret_key(app_keys::KIND_SIG), &self.pin().scope(), &what.context, &what.digest).unwrap()
+        app_keys::sign_for(
+            &self.secret_key(app_keys::KIND_SIG),
+            &self.pin().scope(),
+            &what.context,
+            &what.digest,
+        )
+        .unwrap()
     }
     /// THE VAULT ANSWERS a box's secret: for a one-time key and a context.
     pub fn decap(&self, eph: &[u8; 33], context: &[u8]) -> [u8; 32] {
-        app_keys::decapsulate(&self.secret_key(app_keys::KIND_ENC), &self.pin().scope(), context, eph).unwrap()
+        app_keys::decapsulate(
+            &self.secret_key(app_keys::KIND_ENC),
+            &self.pin().scope(),
+            context,
+            eph,
+        )
+        .unwrap()
     }
     pub fn secret(&self, slot: &MySlot) -> [u8; 32] {
         self.decap(&slot.eph, &slot.context)
@@ -67,48 +94,101 @@ impl Who {
     }
     /// Another device of the account: the same passkey, so the same vault secret.
     pub fn other_device(&self) -> Who {
-        Who { account: self.account, version: self.version, p: self.p, chain: self.chain }
+        Who {
+            account: self.account,
+            version: self.version,
+            p: self.p,
+            chain: self.chain,
+        }
     }
     /// The same person on another network.
     pub fn on_chain(&self, chain: [u8; 32]) -> Who {
-        Who { account: self.account, version: self.version, p: self.p, chain }
+        Who {
+            account: self.account,
+            version: self.version,
+            p: self.p,
+            chain,
+        }
     }
     /// SOMEBODY ELSE'S VAULT in the name of `account` at `version`: what a
     /// forger has (its own secret; not the keys the account published).
     pub fn claiming(&self, account: Account, version: u32) -> Who {
-        Who { account, version, p: self.p, chain: self.chain }
+        Who {
+            account,
+            version,
+            p: self.p,
+            chain: self.chain,
+        }
     }
     /// The same keys said to be of another version of the account's roots.
     pub fn at_version(&self, version: u32) -> Who {
-        Who { account: self.account, version, p: self.p, chain: self.chain }
+        Who {
+            account: self.account,
+            version,
+            p: self.p,
+            chain: self.chain,
+        }
     }
     /// The same account after its roots were replaced (another passkey): the next version.
     pub fn replaced(&self, n: u8) -> Who {
-        Who { account: self.account, version: self.version + 1, p: [n; 32], chain: self.chain }
+        Who {
+            account: self.account,
+            version: self.version + 1,
+            p: [n; 32],
+            chain: self.chain,
+        }
     }
 }
 
 /// A person: vault secret [n; 32], account 1000 + n, roots at version 1.
 pub fn who(n: u8) -> Who {
-    Who { account: 1000 + n as u64, version: 1, p: [n; 32], chain: CHAIN }
+    Who {
+        account: 1000 + n as u64,
+        version: 1,
+        p: [n; 32],
+        chain: CHAIN,
+    }
 }
 
 /// `seal::seal` and the sender's signature: mail.
-pub fn seal(by: &Who, recipients: &[PinnedKey], message: &Message, random: &[u8; 64]) -> Result<Sealed, SealError> {
+pub fn seal(
+    by: &Who,
+    recipients: &[PinnedKey],
+    message: &Message,
+    random: &[u8; 64],
+) -> Result<Sealed, SealError> {
     seal_as(by, recipients, message, random, Kind::Mail)
 }
 
 /// (Hidden: padded to its bucket, as everything is unless its sender chose otherwise for the chain.)
-pub fn seal_as(by: &Who, recipients: &[PinnedKey], message: &Message, random: &[u8; 64], kind: Kind) -> Result<Sealed, SealError> {
+pub fn seal_as(
+    by: &Who,
+    recipients: &[PinnedKey],
+    message: &Message,
+    random: &[u8; 64],
+    kind: Kind,
+) -> Result<Sealed, SealError> {
     seal_how(by, recipients, message, random, kind, true)
 }
 
 /// Mail with no zeros: what a sender who turned "Hide message length" off keeps on the chain.
-pub fn seal_shown(by: &Who, recipients: &[PinnedKey], message: &Message, random: &[u8; 64]) -> Result<Sealed, SealError> {
+pub fn seal_shown(
+    by: &Who,
+    recipients: &[PinnedKey],
+    message: &Message,
+    random: &[u8; 64],
+) -> Result<Sealed, SealError> {
     seal_how(by, recipients, message, random, Kind::Mail, false)
 }
 
-pub fn seal_how(by: &Who, recipients: &[PinnedKey], message: &Message, random: &[u8; 64], kind: Kind, hidden: bool) -> Result<Sealed, SealError> {
+pub fn seal_how(
+    by: &Who,
+    recipients: &[PinnedKey],
+    message: &Message,
+    random: &[u8; 64],
+    kind: Kind,
+    hidden: bool,
+) -> Result<Sealed, SealError> {
     let (mut sealed, what) = seal::seal(&by.pin(), recipients, message, random, kind, hidden)?;
     sealed.sig = by.sign(&what);
     Ok(sealed)
@@ -124,7 +204,12 @@ pub fn open(me: &Who, sealed: &Sealed, sender: &PinnedKey) -> Result<Message, Op
     open_as(me, sealed, sender, Kind::Mail)
 }
 
-pub fn open_as(me: &Who, sealed: &Sealed, sender: &PinnedKey, kind: Kind) -> Result<Message, OpenError> {
+pub fn open_as(
+    me: &Who,
+    sealed: &Sealed,
+    sender: &PinnedKey,
+    kind: Kind,
+) -> Result<Message, OpenError> {
     let slot = seal::check(me.account, sealed, sender, kind)?;
     seal::finish(sealed, &slot, &me.secret(&slot))
 }
@@ -152,19 +237,37 @@ pub fn make_op(group: &Group, by: &Who, at_ms: u64, what: What) -> SignedOp {
 
 /// An operation as it is, signed by `by` in the name of `signer` at `version`.
 pub fn sign_op(by: &Who, op: Op, signer: Account, version: u32) -> SignedOp {
-    let mut signed = SignedOp { op, by: signer, by_version: version, sig: [0; 64] };
+    let mut signed = SignedOp {
+        op,
+        by: signer,
+        by_version: version,
+        sig: [0; 64],
+    };
     signed.sig = by.sign(&group::to_sign(&signed).unwrap());
     signed
 }
 
-pub fn make_hello(by: &Who, device: Id, nonce: [u8; 32], fp_local: [u8; 32], fp_remote: [u8; 32]) -> SignedHello {
-    let (mut signed, what) = hello::make_hello(by.account, by.version, device, nonce, fp_local, fp_remote);
+pub fn make_hello(
+    by: &Who,
+    device: Id,
+    nonce: [u8; 32],
+    fp_local: [u8; 32],
+    fp_remote: [u8; 32],
+) -> SignedHello {
+    let (mut signed, what) =
+        hello::make_hello(by.account, by.version, device, nonce, fp_local, fp_remote);
     signed.sig = by.sign(&what);
     signed
 }
 
-pub fn make_proof(by: &Who, mine: &chat_core::wire::Hello, theirs: &chat_core::wire::Hello) -> Proof {
-    Proof { sig: by.sign(&hello::make_proof(mine, theirs)) }
+pub fn make_proof(
+    by: &Who,
+    mine: &chat_core::wire::Hello,
+    theirs: &chat_core::wire::Hello,
+) -> Proof {
+    Proof {
+        sig: by.sign(&hello::make_proof(mine, theirs)),
+    }
 }
 
 pub fn make_knock(by: &Who, to: Account, at_ms: u64, nonce: [u8; 16]) -> Knock {
@@ -179,8 +282,16 @@ pub fn make_welcome(by: &Who, knock: &Knock, at_ms: u64) -> Welcome {
     welcome
 }
 
-pub fn make_room_line(by: &Who, room: &str, id: Id, at_ms: u64, text: &str, reply_to: Option<Id>) -> Result<RoomLine, clear::ClearError> {
-    let (mut line, what) = clear::make_room_line(room, id, by.account, by.version, at_ms, text, reply_to)?;
+pub fn make_room_line(
+    by: &Who,
+    room: &str,
+    id: Id,
+    at_ms: u64,
+    text: &str,
+    reply_to: Option<Id>,
+) -> Result<RoomLine, clear::ClearError> {
+    let (mut line, what) =
+        clear::make_room_line(room, id, by.account, by.version, at_ms, text, reply_to)?;
     line.sig = by.sign(&what);
     Ok(line)
 }
@@ -198,7 +309,11 @@ pub fn text(conv: Id, id: u8, s: &str) -> Message {
         id: [id; 16],
         conv,
         sent_ms: 1_700_000_000_000 + id as u64,
-        body: Body::Text(Text { text: s.to_string(), reply_to: None, attachments: vec![] }),
+        body: Body::Text(Text {
+            text: s.to_string(),
+            reply_to: None,
+            attachments: vec![],
+        }),
     }
 }
 

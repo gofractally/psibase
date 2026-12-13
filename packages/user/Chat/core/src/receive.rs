@@ -80,7 +80,12 @@ pub enum Received {
 /// THE FIRST STEP for one incoming envelope for account `me`: its sender
 /// has pinned keys here, its signature verifies under them, and it has a
 /// slot for this account. What the account's vault is then asked.
-pub fn check(me: Account, sealed: &Sealed, lookup: &impl Lookup, kind: Kind) -> Result<MySlot, Reject> {
+pub fn check(
+    me: Account,
+    sealed: &Sealed,
+    lookup: &impl Lookup,
+    kind: Kind,
+) -> Result<MySlot, Reject> {
     let sender = lookup.pin(sealed.from).ok_or(Reject::UnknownSender)?;
     seal::check(me, sealed, &sender, kind).map_err(Reject::Open)
 }
@@ -91,7 +96,13 @@ pub fn check(me: Account, sealed: &Sealed, lookup: &impl Lookup, kind: Kind) -> 
 /// For an accepted `Body::Group` the caller applies the operations with
 /// `Group::apply`, which checks each; this function only decides whether
 /// the sender may bring them.
-pub fn finish(me: Account, sealed: &Sealed, slot: &MySlot, secret: &[u8; 32], lookup: &impl Lookup) -> Received {
+pub fn finish(
+    me: Account,
+    sealed: &Sealed,
+    slot: &MySlot,
+    secret: &[u8; 32],
+    lookup: &impl Lookup,
+) -> Received {
     match rules(me, sealed, slot, secret, lookup) {
         Ok(Some(message)) => Received::Accepted(message),
         Ok(None) => Received::Duplicate,
@@ -99,7 +110,13 @@ pub fn finish(me: Account, sealed: &Sealed, slot: &MySlot, secret: &[u8; 32], lo
     }
 }
 
-fn rules(me: Account, sealed: &Sealed, slot: &MySlot, secret: &[u8; 32], lookup: &impl Lookup) -> Result<Option<Message>, Reject> {
+fn rules(
+    me: Account,
+    sealed: &Sealed,
+    slot: &MySlot,
+    secret: &[u8; 32],
+    lookup: &impl Lookup,
+) -> Result<Option<Message>, Reject> {
     let from = sealed.from;
     let message = seal::finish(sealed, slot, secret).map_err(Reject::Open)?;
     if lookup.seen(from, &message.id) {

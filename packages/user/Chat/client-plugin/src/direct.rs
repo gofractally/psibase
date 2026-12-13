@@ -48,9 +48,9 @@
 //!     ([`crate::own`]): the calls `sync` (`summary` -> `have`) and `fetch`
 //!     (`want` -> `fetched`), paired by `Pairing`, and `state` frames.
 
+use crate::calls;
 use crate::engine::{self, changed, emit, hex, keyring, lock, name, with, Placed, Source};
 use crate::keyring::Keyring;
-use crate::calls;
 use crate::own;
 use crate::rand;
 use crate::store::{code, OutRow};
@@ -60,7 +60,9 @@ use chat_core::receive::Received;
 use chat_core::recon::{self, Collector};
 use chat_core::schema::{self, Carrier, ChatWire, Messages};
 use chat_core::seal::{self, Kind};
-use chat_core::wire::{self, Account, Body, Entry, Hello, Intro, IntroWhat, Message, Sdp, Sealed, Space, StateEntries};
+use chat_core::wire::{
+    self, Account, Body, Entry, Hello, Intro, IntroWhat, Message, Sdp, Sealed, Space, StateEntries,
+};
 use chat_core::{conv, hello, Id};
 use psibase_client_plugin::message_calls::{Heard, Pairing};
 use psibase_client_plugin::{self as pcp, host, Error, Result};
@@ -157,14 +159,20 @@ fn d<R>(f: impl FnOnce(&mut Direct) -> R) -> R {
 }
 
 fn cid_of(text: &str) -> Result<Cid> {
-    psio::hex::from_hex(text).ok().and_then(|bytes| Cid::try_from(bytes).ok()).ok_or_else(|| Error::new("a connection's id is 16 hex digits"))
+    psio::hex::from_hex(text)
+        .ok()
+        .and_then(|bytes| Cid::try_from(bytes).ok())
+        .ok_or_else(|| Error::new("a connection's id is 16 hex digits"))
 }
 
 /// Everything is forgotten (Chat was opened anew, or closed). Nothing is said.
 pub fn forget() {
     d(|direct| {
         let up = direct.up;
-        *direct = Direct { up, ..Direct::default() };
+        *direct = Direct {
+            up,
+            ..Direct::default()
+        };
     });
 }
 
@@ -180,19 +188,40 @@ pub fn introducer() -> &'static str {
 }
 
 fn verified(account: Account) -> Vec<Cid> {
-    d(|direct| direct.sessions.iter().filter(|(_, session)| session.account == account && session.stage == Stage::Verified).map(|(cid, _)| *cid).collect())
+    d(|direct| {
+        direct
+            .sessions
+            .iter()
+            .filter(|(_, session)| session.account == account && session.stage == Stage::Verified)
+            .map(|(cid, _)| *cid)
+            .collect()
+    })
 }
 
 /// Whether every one of these accounts has a verified channel to at least
 /// one of its devices (and there is one at all).
 pub fn routable(to: &[Account]) -> bool {
-    !to.is_empty() && d(|direct| to.iter().all(|account| direct.sessions.values().any(|session| session.account == *account && session.stage == Stage::Verified)))
+    !to.is_empty()
+        && d(|direct| {
+            to.iter().all(|account| {
+                direct
+                    .sessions
+                    .values()
+                    .any(|session| session.account == *account && session.stage == Stage::Verified)
+            })
+        })
 }
 
 /// Whether the account is here: a verified channel, or the page said so lately.
 pub fn online(account: Account) -> bool {
     let now = pcp::now_ms();
-    routable(&[account]) || d(|direct| direct.present.get(&account).is_some_and(|(online, at)| *online && now.saturating_sub(*at) < PRESENCE_FRESH_MS))
+    routable(&[account])
+        || d(|direct| {
+            direct
+                .present
+                .get(&account)
+                .is_some_and(|(online, at)| *online && now.saturating_sub(*at) < PRESENCE_FRESH_MS)
+        })
 }
 
 pub fn channels() -> Vec<api::Channel> {
@@ -231,7 +260,9 @@ fn send_mail(cid: &Cid, bytes: &[u8]) {
         return emit().rtc_send(hex(cid), bytes.to_vec());
     }
     match parts::split(bytes, wire::MAX_PART_BYTES) {
-        Ok(all) => all.into_iter().for_each(|part| frame(cid, &ChatWire::Part(part))),
+        Ok(all) => all
+            .into_iter()
+            .for_each(|part| frame(cid, &ChatWire::Part(part))),
         Err(_) => pcp::log("chat: an envelope too large for a channel was not sent"),
     }
 }
@@ -248,7 +279,9 @@ pub fn carry(out: &OutRow) {
     let id = out.id;
     pcp::spawn(async move {
         let _ = host::sleep(ACK_MS as u32).await;
-        let Ok(keyring) = keyring() else { return Ok(()) };
+        let Ok(keyring) = keyring() else {
+            return Ok(());
+        };
         let _guard = lock().await;
         engine::unacked(&keyring, &id).await
     });
@@ -270,7 +303,9 @@ fn state_frames(entries: &[Entry]) -> Vec<ChatWire> {
     for entry in entries {
         let weight = entry.key.len() + entry.value.len() + 64;
         if !some.is_empty() && (some.len() >= wire::MAX_FRAME_ENTRIES || size + weight > 15_000) {
-            frames.push(ChatWire::State(StateEntries { entries: std::mem::take(&mut some) }));
+            frames.push(ChatWire::State(StateEntries {
+                entries: std::mem::take(&mut some),
+            }));
             size = 0;
         }
         size += weight;
@@ -299,9 +334,19 @@ pub fn push_state(entries: &[Entry]) {
 /// `typing(conv, on)`: to the verified channels of the conversation's other members.
 pub fn typing(conv: &Id, on: bool) {
     let others: Vec<Account> = with(|core| match core.groups.get(conv) {
-        Some(group) if group.is_member(core.me) => group.members().iter().copied().filter(|account| *account != core.me).collect(),
+        Some(group) if group.is_member(core.me) => group
+            .members()
+            .iter()
+            .copied()
+            .filter(|account| *account != core.me)
+            .collect(),
         Some(_) => Vec::new(),
-        None => core.convs.get(conv).filter(|row| !row.request && row.peer != core.me).map(|row| vec![row.peer]).unwrap_or_default(),
+        None => core
+            .convs
+            .get(conv)
+            .filter(|row| !row.request && row.peer != core.me)
+            .map(|row| vec![row.peer])
+            .unwrap_or_default(),
     });
     for account in others {
         for cid in verified(account) {
@@ -315,23 +360,58 @@ pub fn typing(conv: &Id, on: bool) {
 /// Seals one introduction for `account` and hands it to the introducer:
 /// the dock's (to `instance`; "": every instance of the account), or the
 /// chain's signal where `chain`. How many bytes it was.
-async fn send_intro(keyring: &Keyring, account: Account, instance: &str, chain: bool, to_device: Option<Id>, cid: Cid, what: IntroWhat) -> Result<usize> {
+async fn send_intro(
+    keyring: &Keyring,
+    account: Account,
+    instance: &str,
+    chain: bool,
+    to_device: Option<Id>,
+    cid: Cid,
+    what: IntroWhat,
+) -> Result<usize> {
     let (mine, device) = (keyring.me, with(|core| core.device));
     let me = mine.account;
-    let pin = if account == me { Some(mine) } else { with(|core| core.pin(account)) };
+    let pin = if account == me {
+        Some(mine)
+    } else {
+        with(|core| core.pin(account))
+    };
     let pin = pin.ok_or_else(|| Error::new("no key is pinned for that account"))?;
-    let body = Body::Intro(Intro { from_device: device, to_device, cid, what });
-    let message = Message { id: rand::bytes::<16>()?, conv: conv::dm(me, account), sent_ms: pcp::now_ms(), body };
-    let (mut sealed, what) = seal::seal(&mine, &[pin], &message, &rand::bytes::<64>()?, Kind::Intro, true).map_err(|_| Error::new("the introduction could not be sealed"))?;
+    let body = Body::Intro(Intro {
+        from_device: device,
+        to_device,
+        cid,
+        what,
+    });
+    let message = Message {
+        id: rand::bytes::<16>()?,
+        conv: conv::dm(me, account),
+        sent_ms: pcp::now_ms(),
+        body,
+    };
+    let (mut sealed, what) = seal::seal(
+        &mine,
+        &[pin],
+        &message,
+        &rand::bytes::<64>()?,
+        Kind::Intro,
+        true,
+    )
+    .map_err(|_| Error::new("the introduction could not be sealed"))?;
     sealed.sig = keyring.sign(&what).await?;
-    let bytes = schema::pack(&ChatWire::Intro(sealed)).map_err(|_| Error::new("the introduction is too large"))?;
+    let bytes = schema::pack(&ChatWire::Intro(sealed))
+        .map_err(|_| Error::new("the introduction is too large"))?;
     let size = bytes.len();
     if chain {
         let datas = if size <= wire::MAX_SIGNAL {
             vec![bytes]
         } else {
-            let all = parts::split(&bytes, wire::SIGNAL_PART_BYTES).map_err(|_| Error::new("the introduction is too large for the chain's signal"))?;
-            all.into_iter().map(|part| schema::pack(&ChatWire::Part(part))).collect::<std::result::Result<Vec<_>, _>>().map_err(|_| Error::new("the introduction is too large for the chain's signal"))?
+            let all = parts::split(&bytes, wire::SIGNAL_PART_BYTES)
+                .map_err(|_| Error::new("the introduction is too large for the chain's signal"))?;
+            all.into_iter()
+                .map(|part| schema::pack(&ChatWire::Part(part)))
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|_| Error::new("the introduction is too large for the chain's signal"))?
         };
         with(|core| core.signals.push((account, datas)));
         engine::want_sync();
@@ -354,8 +434,13 @@ pub(crate) fn peer_out(account: Account, instance: &str, bytes: Vec<u8>) -> Resu
         emit().peer_send(name(account), instance.to_string(), bytes);
         return Ok(());
     }
-    let all = parts::split(&bytes, wire::PEER_PART_BYTES).map_err(|_| Error::new("that is too large for the introducer"))?;
-    let packed = all.into_iter().map(|part| schema::pack(&ChatWire::Part(part))).collect::<std::result::Result<Vec<_>, _>>().map_err(|_| Error::new("that is too large for the introducer"))?;
+    let all = parts::split(&bytes, wire::PEER_PART_BYTES)
+        .map_err(|_| Error::new("that is too large for the introducer"))?;
+    let packed = all
+        .into_iter()
+        .map(|part| schema::pack(&ChatWire::Part(part)))
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|_| Error::new("that is too large for the introducer"))?;
     for part in packed {
         emit().peer_send(name(account), instance.to_string(), part);
     }
@@ -364,7 +449,18 @@ pub(crate) fn peer_out(account: Account, instance: &str, bytes: Vec<u8>) -> Resu
 
 /// The verified channels to `account`: to that one device of it, or to all.
 pub(crate) fn channels_to(account: Account, device: Option<Id>) -> Vec<Cid> {
-    d(|direct| direct.sessions.iter().filter(|(_, session)| session.account == account && session.stage == Stage::Verified && device.is_none_or(|device| session.device == device)).map(|(cid, _)| *cid).collect())
+    d(|direct| {
+        direct
+            .sessions
+            .iter()
+            .filter(|(_, session)| {
+                session.account == account
+                    && session.stage == Stage::Verified
+                    && device.is_none_or(|device| session.device == device)
+            })
+            .map(|(cid, _)| *cid)
+            .collect()
+    })
 }
 
 /// One packed envelope, at most a frame, over a verified channel.
@@ -378,15 +474,26 @@ pub(crate) fn introducer_up() -> bool {
 }
 
 fn count_out(account: Account, cid: Option<&Cid>, bytes: usize) {
-    d(|direct| match cid.and_then(|cid| direct.sessions.get_mut(cid)) {
-        Some(session) => session.intro_out += bytes as u32,
-        None => direct.loose.entry(account).or_default().0 += bytes as u32,
-    });
+    d(
+        |direct| match cid.and_then(|cid| direct.sessions.get_mut(cid)) {
+            Some(session) => session.intro_out += bytes as u32,
+            None => direct.loose.entry(account).or_default().0 += bytes as u32,
+        },
+    );
 }
 
 /// Connections that never were verified are given up.
 fn sweep(now: u64) {
-    let stale: Vec<Cid> = d(|direct| direct.sessions.iter().filter(|(_, session)| session.stage != Stage::Verified && now.saturating_sub(session.at_ms) > SESSION_MS).map(|(cid, _)| *cid).collect());
+    let stale: Vec<Cid> = d(|direct| {
+        direct
+            .sessions
+            .iter()
+            .filter(|(_, session)| {
+                session.stage != Stage::Verified && now.saturating_sub(session.at_ms) > SESSION_MS
+            })
+            .map(|(cid, _)| *cid)
+            .collect()
+    });
     for cid in stale {
         d(|direct| direct.sessions.remove(&cid));
         emit().rtc_close(hex(&cid));
@@ -420,7 +527,15 @@ pub async fn intro_state(up: bool) -> Result<()> {
 /// What was on its way over channels that are gone goes by the mailbox
 /// (`account`: only what went to that account; none: everything).
 async fn fall_back(keyring: &Keyring, account: Option<Account>) -> Result<()> {
-    let ids: Vec<Id> = with(|core| core.outbox.values().filter(|out| out.state == code::DIRECT && account.is_none_or(|account| out.to.contains(&account))).map(|out| out.id).collect());
+    let ids: Vec<Id> = with(|core| {
+        core.outbox
+            .values()
+            .filter(|out| {
+                out.state == code::DIRECT && account.is_none_or(|account| out.to.contains(&account))
+            })
+            .map(|out| out.id)
+            .collect()
+    });
     for id in ids {
         engine::unacked(keyring, &id).await?;
     }
@@ -432,15 +547,21 @@ async fn fall_back(keyring: &Keyring, account: Option<Account>) -> Result<()> {
 /// user's own account, which reaches every other dock it is open in. (Not
 /// by the chain's signal: a transaction at every start is not worth it.)
 pub async fn announce() -> Result<()> {
-    let Ok(keyring) = keyring() else { return Ok(()) };
-    if with(|core| core.my_version()) == 0 || d(|direct| direct.up != Some(true) || std::mem::replace(&mut direct.announced, true)) {
+    let Ok(keyring) = keyring() else {
+        return Ok(());
+    };
+    if with(|core| core.my_version()) == 0
+        || d(|direct| direct.up != Some(true) || std::mem::replace(&mut direct.announced, true))
+    {
         return Ok(());
     }
     let me = with(|core| core.me);
     let _guard = lock().await;
     match send_intro(&keyring, me, "", false, None, [0; 8], IntroWhat::Hello).await {
         Ok(size) => count_out(me, None, size),
-        Err(error) => pcp::log(&format!("chat: this account's other devices were not said hello to: {error}")),
+        Err(error) => pcp::log(&format!(
+            "chat: this account's other devices were not said hello to: {error}"
+        )),
     }
     Ok(())
 }
@@ -452,21 +573,41 @@ pub async fn announce() -> Result<()> {
 /// so where the introducer is the chain's signal the hello may ride in
 /// that transaction; otherwise the fallback sends nothing.
 pub async fn want(accounts: &[Account], spend: bool) -> Result<()> {
-    let Ok(keyring) = keyring() else { return Ok(()) };
-    let Some(up) = d(|direct| direct.up) else { return Ok(()) };
+    let Ok(keyring) = keyring() else {
+        return Ok(());
+    };
+    let Some(up) = d(|direct| direct.up) else {
+        return Ok(());
+    };
     if (!up && !spend) || with(|core| core.my_version()) == 0 {
         return Ok(());
     }
     let now = pcp::now_ms();
     sweep(now);
     let me = with(|core| core.me);
-    let known: Vec<Account> = with(|core| accounts.iter().copied().filter(|account| *account != me && core.known(*account)).collect());
+    let known: Vec<Account> = with(|core| {
+        accounts
+            .iter()
+            .copied()
+            .filter(|account| *account != me && core.known(*account))
+            .collect()
+    });
     let targets: Vec<Account> = d(|direct| {
         let room = MAX_SESSIONS.saturating_sub(direct.sessions.len());
         known
             .into_iter()
-            .filter(|account| !direct.sessions.values().any(|session| session.account == *account))
-            .filter(|account| direct.helloed.get(account).is_none_or(|at| now.saturating_sub(*at) >= HELLO_EVERY_MS))
+            .filter(|account| {
+                !direct
+                    .sessions
+                    .values()
+                    .any(|session| session.account == *account)
+            })
+            .filter(|account| {
+                direct
+                    .helloed
+                    .get(account)
+                    .is_none_or(|at| now.saturating_sub(*at) >= HELLO_EVERY_MS)
+            })
             .take(room)
             .collect()
     });
@@ -475,11 +616,17 @@ pub async fn want(accounts: &[Account], spend: bool) -> Result<()> {
     }
     let _guard = lock().await;
     let keyless = engine::pin_missing(&keyring, &targets).await?;
-    for account in targets.into_iter().filter(|account| !keyless.contains(account)) {
+    for account in targets
+        .into_iter()
+        .filter(|account| !keyless.contains(account))
+    {
         d(|direct| direct.helloed.insert(account, now));
         match send_intro(&keyring, account, "", !up, None, [0; 8], IntroWhat::Hello).await {
             Ok(size) => count_out(account, None, size),
-            Err(error) => pcp::log(&format!("chat: {} was not said hello to: {error}", name(account))),
+            Err(error) => pcp::log(&format!(
+                "chat: {} was not said hello to: {error}",
+                name(account)
+            )),
         }
     }
     Ok(())
@@ -492,14 +639,21 @@ pub async fn presence(said: Vec<(Account, bool)>) -> Result<()> {
     let moved = d(|direct| {
         let mut moved = false;
         for (account, online) in &said {
-            moved |= direct.present.insert(*account, (*online, now)).is_none_or(|(was, _)| was != *online);
+            moved |= direct
+                .present
+                .insert(*account, (*online, now))
+                .is_none_or(|(was, _)| was != *online);
         }
         moved
     });
     if moved {
         changed(&[0; 16]);
     }
-    let here: Vec<Account> = said.into_iter().filter(|(_, online)| *online).map(|(account, _)| account).collect();
+    let here: Vec<Account> = said
+        .into_iter()
+        .filter(|(_, online)| *online)
+        .map(|(account, _)| account)
+        .collect();
     want(&here, false).await?;
     // (And this account's other devices, where a connection to one ended since they were last said hello to.)
     announce().await
@@ -508,12 +662,40 @@ pub async fn presence(said: Vec<(Account, bool)>) -> Result<()> {
 /// An introduction of the chain's signal: whole, or one part of one.
 pub async fn signal_in(from: Account, data: &[u8]) -> Result<()> {
     match schema::open(Carrier::Signal, data) {
-        Ok((ChatWire::Intro(sealed), _)) => intro_in(from, "", sealed, Kind::Intro.of(schema::version_of(data)), data.len(), true).await,
+        Ok((ChatWire::Intro(sealed), _)) => {
+            intro_in(
+                from,
+                "",
+                sealed,
+                Kind::Intro.of(schema::version_of(data)),
+                data.len(),
+                true,
+            )
+            .await
+        }
         Ok((ChatWire::Part(part), _)) => {
-            let whole = d(|direct| direct.signal_parts.entry(from).or_insert_with(|| Assembler::new(2)).push(part));
-            let Ok(Some(whole)) = whole else { return Ok(()) };
+            let whole = d(|direct| {
+                direct
+                    .signal_parts
+                    .entry(from)
+                    .or_insert_with(|| Assembler::new(2))
+                    .push(part)
+            });
+            let Ok(Some(whole)) = whole else {
+                return Ok(());
+            };
             match ChatWire::open_with_id(&whole) {
-                Ok((ChatWire::Intro(sealed), None)) if whole.len() <= wire::MAX_FRAME => intro_in(from, "", sealed, Kind::Intro.of(schema::version_of(&whole)), whole.len(), true).await,
+                Ok((ChatWire::Intro(sealed), None)) if whole.len() <= wire::MAX_FRAME => {
+                    intro_in(
+                        from,
+                        "",
+                        sealed,
+                        Kind::Intro.of(schema::version_of(&whole)),
+                        whole.len(),
+                        true,
+                    )
+                    .await
+                }
                 _ => Ok(()),
             }
         }
@@ -536,19 +718,59 @@ pub async fn peer_part(from: Account, instance: &str, part: wire::Part) -> Resul
         if direct.peer_parts.len() >= MAX_PART_SENDERS && !direct.peer_parts.contains_key(&key) {
             direct.peer_parts.clear();
         }
-        direct.peer_parts.entry(key).or_insert_with(|| Assembler::new(2)).push(part)
+        direct
+            .peer_parts
+            .entry(key)
+            .or_insert_with(|| Assembler::new(2))
+            .push(part)
     });
-    let Ok(Some(whole)) = whole else { return Ok(()) };
+    let Ok(Some(whole)) = whole else {
+        return Ok(());
+    };
     if whole.len() > wire::MAX_FRAME {
         return Ok(());
     }
     let via = || calls::Via::Peer(instance.to_string());
     match ChatWire::open_with_id(&whole) {
-        Ok((ChatWire::Intro(sealed), None)) => intro_in(from, instance, sealed, Kind::Intro.of(schema::version_of(&whole)), whole.len(), false).await,
+        Ok((ChatWire::Intro(sealed), None)) => {
+            intro_in(
+                from,
+                instance,
+                sealed,
+                Kind::Intro.of(schema::version_of(&whole)),
+                whole.len(),
+                false,
+            )
+            .await
+        }
         // (A call's offer or answer: sealed and signed as a whole, like an introduction.)
-        Ok((ChatWire::CallOffer(sealed), None)) => calls::signal_in(from, via(), sealed, Kind::CallOffer.of(schema::version_of(&whole))).await,
-        Ok((ChatWire::CallAnswer(sealed), None)) => calls::signal_in(from, via(), sealed, Kind::CallAnswer.of(schema::version_of(&whole))).await,
-        Ok((ChatWire::Call(sealed), None)) => calls::signal_in(from, via(), sealed, Kind::Call.of(schema::version_of(&whole))).await,
+        Ok((ChatWire::CallOffer(sealed), None)) => {
+            calls::signal_in(
+                from,
+                via(),
+                sealed,
+                Kind::CallOffer.of(schema::version_of(&whole)),
+            )
+            .await
+        }
+        Ok((ChatWire::CallAnswer(sealed), None)) => {
+            calls::signal_in(
+                from,
+                via(),
+                sealed,
+                Kind::CallAnswer.of(schema::version_of(&whole)),
+            )
+            .await
+        }
+        Ok((ChatWire::Call(sealed), None)) => {
+            calls::signal_in(
+                from,
+                via(),
+                sealed,
+                Kind::Call.of(schema::version_of(&whole)),
+            )
+            .await
+        }
         _ => Ok(()),
     }
 }
@@ -559,8 +781,17 @@ pub async fn peer_part(from: Account, instance: &str, part: wire::Part) -> Resul
 /// knows; its signature verifies under that account's PINNED key; it opens
 /// with this account's key; it is of the conversation of the two; it is
 /// fresh, not seen before, and for this device.
-pub async fn intro_in(from: Account, instance: &str, sealed: Sealed, kind: Kind, size: usize, chain: bool) -> Result<()> {
-    let Ok(keyring) = keyring() else { return Ok(()) };
+pub async fn intro_in(
+    from: Account,
+    instance: &str,
+    sealed: Sealed,
+    kind: Kind,
+    size: usize,
+    chain: bool,
+) -> Result<()> {
+    let Ok(keyring) = keyring() else {
+        return Ok(());
+    };
     let _guard = lock().await;
     let (me, device) = with(|core| (core.me, core.device));
     if sealed.from != from || sealed.suite != wire::SUITE_ROOTS {
@@ -578,7 +809,10 @@ pub async fn intro_in(from: Account, instance: &str, sealed: Sealed, kind: Kind,
     let slot = match engine::check_again(&keyring, &sealed, kind).await? {
         Ok(slot) => slot,
         Err(reject) => {
-            pcp::log(&format!("chat: an introduction said to be of {} was dropped: {reject:?}", name(from)));
+            pcp::log(&format!(
+                "chat: an introduction said to be of {} was dropped: {reject:?}",
+                name(from)
+            ));
             return Ok(());
         }
     };
@@ -586,13 +820,21 @@ pub async fn intro_in(from: Account, instance: &str, sealed: Sealed, kind: Kind,
     let message = match engine::finish(&sealed, &slot, &secret) {
         Received::Accepted(message) => message,
         other => {
-            pcp::log(&format!("chat: an introduction said to be of {} was dropped: {other:?}", name(from)));
+            pcp::log(&format!(
+                "chat: an introduction said to be of {} was dropped: {other:?}",
+                name(from)
+            ));
             return Ok(());
         }
     };
-    let Body::Intro(intro) = message.body else { return Ok(()) };
+    let Body::Intro(intro) = message.body else {
+        return Ok(());
+    };
     let now = pcp::now_ms();
-    if now.abs_diff(message.sent_ms) > INTRO_FRESH_MS || intro.from_device == device || intro.to_device.is_some_and(|to| to != device) {
+    if now.abs_diff(message.sent_ms) > INTRO_FRESH_MS
+        || intro.from_device == device
+        || intro.to_device.is_some_and(|to| to != device)
+    {
         return Ok(());
     }
     let replay = d(|direct| {
@@ -610,11 +852,19 @@ pub async fn intro_in(from: Account, instance: &str, sealed: Sealed, kind: Kind,
     }
     sweep(now);
     let theirs = intro.from_device;
-    let existing: Option<(Cid, Stage, u64)> = d(|direct| direct.sessions.iter().find(|(_, session)| session.account == from && session.device == theirs).map(|(cid, session)| (*cid, session.stage, session.at_ms)));
-    d(|direct| match existing.and_then(|(cid, _, _)| direct.sessions.get_mut(&cid)) {
-        Some(session) => session.intro_in += size as u32,
-        None => direct.loose.entry(from).or_default().1 += size as u32,
+    let existing: Option<(Cid, Stage, u64)> = d(|direct| {
+        direct
+            .sessions
+            .iter()
+            .find(|(_, session)| session.account == from && session.device == theirs)
+            .map(|(cid, session)| (*cid, session.stage, session.at_ms))
     });
+    d(
+        |direct| match existing.and_then(|(cid, _, _)| direct.sessions.get_mut(&cid)) {
+            Some(session) => session.intro_in += size as u32,
+            None => direct.loose.entry(from).or_default().1 += size as u32,
+        },
+    );
     match intro.what {
         IntroWhat::Hello => {
             if from != me {
@@ -624,10 +874,16 @@ pub async fn intro_in(from: Account, instance: &str, sealed: Sealed, kind: Kind,
                 // A hello to everybody from a device there is a connection to, verified or still being made:
                 // its page started again (it says hello to everybody once at each start, and to an account at
                 // most once in `HELLO_EVERY_MS`), and whatever there was went with the page before it.
-                Some((cid, _, _)) if intro.to_device.is_none() => drop_session(&keyring, &cid).await?,
+                Some((cid, _, _)) if intro.to_device.is_none() => {
+                    drop_session(&keyring, &cid).await?
+                }
                 // One addressed here is the answer to this device's own hello: the connection being made
                 // stands, unless it has stood for a while without getting anywhere.
-                Some((cid, stage, at)) if stage != Stage::Verified && now.saturating_sub(at) > STALE_MS => drop_session(&keyring, &cid).await?,
+                Some((cid, stage, at))
+                    if stage != Stage::Verified && now.saturating_sub(at) > STALE_MS =>
+                {
+                    drop_session(&keyring, &cid).await?
+                }
                 Some(_) => return Ok(()),
                 None => {}
             }
@@ -641,7 +897,17 @@ pub async fn intro_in(from: Account, instance: &str, sealed: Sealed, kind: Kind,
                 emit().rtc_offer(hex(&cid), name(from), hex(&theirs));
             } else if intro.to_device.is_none() {
                 // It offers: it is told that this device is here, and which it is.
-                match send_intro(&keyring, from, instance, chain, Some(theirs), [0; 8], IntroWhat::Hello).await {
+                match send_intro(
+                    &keyring,
+                    from,
+                    instance,
+                    chain,
+                    Some(theirs),
+                    [0; 8],
+                    IntroWhat::Hello,
+                )
+                .await
+                {
                     Ok(size) => count_out(from, None, size),
                     Err(error) => pcp::log(&format!("chat: a hello was not answered: {error}")),
                 }
@@ -655,15 +921,29 @@ pub async fn intro_in(from: Account, instance: &str, sealed: Sealed, kind: Kind,
             if let Some((cid, _, _)) = existing {
                 drop_session(&keyring, &cid).await?;
             }
-            if d(|direct| direct.sessions.len() >= MAX_SESSIONS || direct.sessions.contains_key(&intro.cid)) {
+            if d(|direct| {
+                direct.sessions.len() >= MAX_SESSIONS || direct.sessions.contains_key(&intro.cid)
+            }) {
                 return Ok(());
             }
-            open_session(intro.cid, from, theirs, instance, chain, Stage::Answering, now);
+            open_session(
+                intro.cid,
+                from,
+                theirs,
+                instance,
+                chain,
+                Stage::Answering,
+                now,
+            );
             emit().rtc_answer(hex(&intro.cid), name(from), hex(&theirs), sdp);
         }
         IntroWhat::Answer(Sdp { sdp }) => {
             let ours = d(|direct| {
-                let session = direct.sessions.get_mut(&intro.cid).filter(|session| session.account == from && session.device == theirs && session.stage == Stage::Offered)?;
+                let session = direct.sessions.get_mut(&intro.cid).filter(|session| {
+                    session.account == from
+                        && session.device == theirs
+                        && session.stage == Stage::Offered
+                })?;
                 session.stage = Stage::Answered;
                 Some(())
             });
@@ -680,7 +960,15 @@ pub async fn intro_in(from: Account, instance: &str, sealed: Sealed, kind: Kind,
     Ok(())
 }
 
-fn open_session(cid: Cid, account: Account, device: Id, instance: &str, chain: bool, stage: Stage, now: u64) {
+fn open_session(
+    cid: Cid,
+    account: Account,
+    device: Id,
+    instance: &str,
+    chain: bool,
+    stage: Stage,
+    now: u64,
+) {
     d(|direct| {
         let (out, heard) = direct.loose.remove(&account).unwrap_or_default();
         let first = u64::from_le_bytes(cid).max(1);
@@ -711,7 +999,9 @@ fn open_session(cid: Cid, account: Account, device: Id, instance: &str, chain: b
 /// A connection is over: the page closes it, what was on its way over it
 /// goes by the mailbox, and the lists say who is (not) connected. Under the lock.
 async fn drop_session(keyring: &Keyring, cid: &Cid) -> Result<()> {
-    let Some(session) = d(|direct| direct.sessions.remove(cid)) else { return Ok(()) };
+    let Some(session) = d(|direct| direct.sessions.remove(cid)) else {
+        return Ok(());
+    };
     emit().rtc_close(hex(cid));
     gone(keyring, session.account, session.stage == Stage::Verified).await
 }
@@ -733,9 +1023,23 @@ async fn gone(keyring: &Keyring, account: Account, was_verified: bool) -> Result
 /// The offer or the answer the page made for `cid`, with its candidates.
 pub async fn rtc_local(cid: &str, sdp: String) -> Result<()> {
     let cid = cid_of(cid)?;
-    let Ok(keyring) = keyring() else { return Ok(()) };
+    let Ok(keyring) = keyring() else {
+        return Ok(());
+    };
     let _guard = lock().await;
-    let Some((account, device, instance, chain, stage)) = d(|direct| direct.sessions.get(&cid).map(|session| (session.account, session.device, session.instance.clone(), session.chain, session.stage))) else { return Ok(()) };
+    let Some((account, device, instance, chain, stage)) = d(|direct| {
+        direct.sessions.get(&cid).map(|session| {
+            (
+                session.account,
+                session.device,
+                session.instance.clone(),
+                session.chain,
+                session.stage,
+            )
+        })
+    }) else {
+        return Ok(());
+    };
     let (what, next) = match stage {
         Stage::Offering => (IntroWhat::Offer(Sdp { sdp }), Stage::Offered),
         Stage::Answering => (IntroWhat::Answer(Sdp { sdp }), Stage::Answered),
@@ -743,12 +1047,20 @@ pub async fn rtc_local(cid: &str, sdp: String) -> Result<()> {
     };
     match send_intro(&keyring, account, &instance, chain, Some(device), cid, what).await {
         Ok(size) => {
-            d(|direct| direct.sessions.get_mut(&cid).map(|session| session.stage = next));
+            d(|direct| {
+                direct
+                    .sessions
+                    .get_mut(&cid)
+                    .map(|session| session.stage = next)
+            });
             count_out(account, Some(&cid), size);
             Ok(())
         }
         Err(error) => {
-            pcp::log(&format!("chat: a connection to {} was given up: {error}", name(account)));
+            pcp::log(&format!(
+                "chat: a connection to {} was given up: {error}",
+                name(account)
+            ));
             drop_session(&keyring, &cid).await
         }
     }
@@ -758,14 +1070,32 @@ pub async fn rtc_local(cid: &str, sdp: String) -> Result<()> {
 /// two DTLS fingerprints the page read from the descriptions it applied.
 pub async fn rtc_open(cid: &str, fp_local: Vec<u8>, fp_remote: Vec<u8>) -> Result<()> {
     let cid = cid_of(cid)?;
-    let Ok(keyring) = keyring() else { return Ok(()) };
+    let Ok(keyring) = keyring() else {
+        return Ok(());
+    };
     let _guard = lock().await;
-    let ready = d(|direct| direct.sessions.get(&cid).is_some_and(|session| matches!(session.stage, Stage::Offered | Stage::Answered)));
-    let (Ok(fp_local), Ok(fp_remote), true) = (<[u8; 32]>::try_from(fp_local), <[u8; 32]>::try_from(fp_remote), ready) else {
+    let ready = d(|direct| {
+        direct
+            .sessions
+            .get(&cid)
+            .is_some_and(|session| matches!(session.stage, Stage::Offered | Stage::Answered))
+    });
+    let (Ok(fp_local), Ok(fp_remote), true) = (
+        <[u8; 32]>::try_from(fp_local),
+        <[u8; 32]>::try_from(fp_remote),
+        ready,
+    ) else {
         return drop_session(&keyring, &cid).await;
     };
     let device = with(|core| core.device);
-    let (mut signed, what) = hello::make_hello(keyring.me.account, keyring.me.version, device, rand::bytes::<32>()?, fp_local, fp_remote);
+    let (mut signed, what) = hello::make_hello(
+        keyring.me.account,
+        keyring.me.version,
+        device,
+        rand::bytes::<32>()?,
+        fp_local,
+        fp_remote,
+    );
     signed.sig = keyring.sign(&what).await?;
     d(|direct| {
         if let Some(session) = direct.sessions.get_mut(&cid) {
@@ -779,13 +1109,17 @@ pub async fn rtc_open(cid: &str, fp_local: Vec<u8>, fp_remote: Vec<u8>) -> Resul
 
 pub async fn rtc_closed(cid: &str) -> Result<()> {
     let cid = cid_of(cid)?;
-    let Some(session) = d(|direct| direct.sessions.remove(&cid)) else { return Ok(()) };
+    let Some(session) = d(|direct| direct.sessions.remove(&cid)) else {
+        return Ok(());
+    };
     if session.account == with(|core| core.me) {
         // A connection to this account's other device ended on its own (it was not replaced by that device's
         // hello): the account's devices are said hello to again at the page's next turn (`presence`).
         d(|direct| direct.announced = false);
     }
-    let Ok(keyring) = keyring() else { return Ok(()) };
+    let Ok(keyring) = keyring() else {
+        return Ok(());
+    };
     let _guard = lock().await;
     gone(&keyring, session.account, session.stage == Stage::Verified).await
 }
@@ -793,7 +1127,9 @@ pub async fn rtc_closed(cid: &str) -> Result<()> {
 /// One frame of the channel `cid`.
 pub async fn rtc_frame(cid: &str, bytes: Vec<u8>) -> Result<()> {
     let cid = cid_of(cid)?;
-    let Ok(keyring) = keyring() else { return Ok(()) };
+    let Ok(keyring) = keyring() else {
+        return Ok(());
+    };
     let _guard = lock().await;
     match d(|direct| direct.sessions.get(&cid).map(|session| session.stage)) {
         Some(Stage::Hello) => handshake(&keyring, &cid, &bytes).await,
@@ -805,9 +1141,23 @@ pub async fn rtc_frame(cid: &str, bytes: Vec<u8>) -> Result<()> {
 
 /// BEFORE THE CHANNEL IS VERIFIED: `hello` and `proof`, and nothing else.
 async fn handshake(keyring: &Keyring, cid: &Cid, bytes: &[u8]) -> Result<()> {
-    let Some((account, device, mine, theirs)) = d(|direct| direct.sessions.get(cid).and_then(|session| Some((session.account, session.device, session.mine.clone()?, session.theirs.clone())))) else { return Ok(()) };
+    let Some((account, device, mine, theirs)) = d(|direct| {
+        direct.sessions.get(cid).and_then(|session| {
+            Some((
+                session.account,
+                session.device,
+                session.mine.clone()?,
+                session.theirs.clone(),
+            ))
+        })
+    }) else {
+        return Ok(());
+    };
     let refuse = |why: String| {
-        pcp::log(&format!("chat: the channel to {} was not verified and is closed: {why}", name(account)));
+        pcp::log(&format!(
+            "chat: the channel to {} was not verified and is closed: {why}",
+            name(account)
+        ));
     };
     match schema::open(Carrier::Handshake, bytes) {
         Ok((ChatWire::Hello(signed), None)) => {
@@ -815,7 +1165,9 @@ async fn handshake(keyring: &Keyring, cid: &Cid, bytes: &[u8]) -> Result<()> {
                 return Ok(());
             }
             if signed.hello.device != device {
-                refuse("its hello is of another device than the one that was introduced".to_string());
+                refuse(
+                    "its hello is of another device than the one that was introduced".to_string(),
+                );
                 return drop_session(keyring, cid).await;
             }
             // (A version of its roots this device has not pinned yet: the chain's are read, once.)
@@ -832,13 +1184,25 @@ async fn handshake(keyring: &Keyring, cid: &Cid, bytes: &[u8]) -> Result<()> {
                 refuse(format!("{error:?}"));
                 return drop_session(keyring, cid).await;
             }
-            let proof = wire::Proof { sig: keyring.sign(&hello::make_proof(&mine, &signed.hello)).await? };
-            d(|direct| direct.sessions.get_mut(cid).map(|session| session.theirs = Some(signed.hello)));
+            let proof = wire::Proof {
+                sig: keyring
+                    .sign(&hello::make_proof(&mine, &signed.hello))
+                    .await?,
+            };
+            d(|direct| {
+                direct
+                    .sessions
+                    .get_mut(cid)
+                    .map(|session| session.theirs = Some(signed.hello))
+            });
             frame(cid, &ChatWire::Proof(proof));
             Ok(())
         }
         Ok((ChatWire::Proof(proof), None)) => {
-            let ok = theirs.as_ref().and_then(|theirs| with(|core| core.pin_at(account, theirs.version)).map(|pin| hello::verify_proof(&mine, theirs, &proof, &pin)));
+            let ok = theirs.as_ref().and_then(|theirs| {
+                with(|core| core.pin_at(account, theirs.version))
+                    .map(|pin| hello::verify_proof(&mine, theirs, &proof, &pin))
+            });
             match ok {
                 Some(Ok(())) => now_verified(keyring, cid, account).await,
                 other => {
@@ -860,7 +1224,10 @@ async fn now_verified(keyring: &Keyring, cid: &Cid, account: Account) -> Result<
             session.stage = Stage::Verified;
             session.verified_ms = now;
             if account == me {
-                session.queue.push_back(Space { kind: wire::SPACE_CONVS, conv: [0; 16] });
+                session.queue.push_back(Space {
+                    kind: wire::SPACE_CONVS,
+                    conv: [0; 16],
+                });
             }
         }
     });
@@ -877,23 +1244,42 @@ async fn now_verified(keyring: &Keyring, cid: &Cid, account: Account) -> Result<
 
 /// A frame of a verified channel.
 async fn channel(keyring: &Keyring, cid: &Cid, bytes: &[u8]) -> Result<()> {
-    let Some((account, device)) = d(|direct| direct.sessions.get(cid).map(|session| (session.account, session.device))) else { return Ok(()) };
+    let Some((account, device)) = d(|direct| {
+        direct
+            .sessions
+            .get(cid)
+            .map(|session| (session.account, session.device))
+    }) else {
+        return Ok(());
+    };
     let me = with(|core| core.me);
     let own = account == me;
     let (message, call) = match schema::open(Carrier::Channel, bytes) {
         Ok(opened) => opened,
         Err(refused) => {
-            pcp::log(&format!("chat: a frame of {} was dropped: {refused:?}", name(account)));
+            pcp::log(&format!(
+                "chat: a frame of {} was dropped: {refused:?}",
+                name(account)
+            ));
             return Ok(());
         }
     };
     if call.is_some() {
         // The calls are the reconciliation of one account's devices.
-        return if own { called(keyring, cid, device, bytes).await } else { Ok(()) };
+        return if own {
+            called(keyring, cid, device, bytes).await
+        } else {
+            Ok(())
+        };
     }
     match message {
         ChatWire::Mail(_) => mail(keyring, cid, account, bytes, Carrier::Channel).await,
-        ChatWire::Part(part) => match d(|direct| direct.sessions.get_mut(cid).map(|session| session.parts.push(part))) {
+        ChatWire::Part(part) => match d(|direct| {
+            direct
+                .sessions
+                .get_mut(cid)
+                .map(|session| session.parts.push(part))
+        }) {
             Some(Ok(Some(whole))) => mail(keyring, cid, account, &whole, Carrier::Parts).await,
             _ => Ok(()),
         },
@@ -906,7 +1292,10 @@ async fn channel(keyring: &Keyring, cid: &Cid, bytes: &[u8]) -> Result<()> {
         ChatWire::Typing(typing) if !own => {
             let member = with(|core| match core.groups.get(&typing.conv) {
                 Some(group) => group.is_member(account) && group.is_member(me),
-                None => typing.conv == conv::dm(me, account) && core.convs.get(&typing.conv).is_some_and(|row| !row.request),
+                None => {
+                    typing.conv == conv::dm(me, account)
+                        && core.convs.get(&typing.conv).is_some_and(|row| !row.request)
+                }
             });
             if member {
                 emit().typing(hex(&typing.conv), name(account), typing.on);
@@ -917,25 +1306,60 @@ async fn channel(keyring: &Keyring, cid: &Cid, bytes: &[u8]) -> Result<()> {
         ChatWire::State(entries) if own => engine::merge_state(keyring, &entries.entries).await,
         // A CALL'S SIGNAL: sealed and signed as it is through the introducer (one form on every carrier), from
         // the account this channel is verified to be of.
-        ChatWire::CallOffer(sealed) if !own => calls::signal_in(account, calls::Via::Channel, sealed, Kind::CallOffer.of(schema::version_of(bytes))).await,
-        ChatWire::CallAnswer(sealed) if !own => calls::signal_in(account, calls::Via::Channel, sealed, Kind::CallAnswer.of(schema::version_of(bytes))).await,
-        ChatWire::Call(sealed) => calls::signal_in(account, calls::Via::Channel, sealed, Kind::Call.of(schema::version_of(bytes))).await,
+        ChatWire::CallOffer(sealed) if !own => {
+            calls::signal_in(
+                account,
+                calls::Via::Channel,
+                sealed,
+                Kind::CallOffer.of(schema::version_of(bytes)),
+            )
+            .await
+        }
+        ChatWire::CallAnswer(sealed) if !own => {
+            calls::signal_in(
+                account,
+                calls::Via::Channel,
+                sealed,
+                Kind::CallAnswer.of(schema::version_of(bytes)),
+            )
+            .await
+        }
+        ChatWire::Call(sealed) => {
+            calls::signal_in(
+                account,
+                calls::Via::Channel,
+                sealed,
+                Kind::Call.of(schema::version_of(bytes)),
+            )
+            .await
+        }
         _ => Ok(()),
     }
 }
 
 /// Mail a verified channel brought: placed like any mail. From another
 /// account it is acknowledged ON THE CHANNEL (no receipt, no transaction).
-async fn mail(keyring: &Keyring, cid: &Cid, account: Account, bytes: &[u8], carrier: Carrier) -> Result<()> {
+async fn mail(
+    keyring: &Keyring,
+    cid: &Cid,
+    account: Account,
+    bytes: &[u8],
+    carrier: Carrier,
+) -> Result<()> {
     let own = account == with(|core| core.me);
-    let source = if own { Source::Own } else { Source::Peer(account) };
+    let source = if own {
+        Source::Own
+    } else {
+        Source::Peer(account)
+    };
     let (placed, id) = engine::place_from(keyring, bytes, carrier, source).await?;
     if let Placed::Dropped(why) = placed {
         if why != engine::COPY {
             pcp::log(&format!("chat: mail of a channel was dropped: {why}"));
         }
     }
-    let has = matches!(placed, Placed::Stored | Placed::Held) || placed == Placed::Dropped(engine::COPY);
+    let has =
+        matches!(placed, Placed::Stored | Placed::Held) || placed == Placed::Dropped(engine::COPY);
     if let (false, true, Some(id)) = (own, has, id) {
         frame(cid, &ChatWire::Ack(wire::Ack { ids: vec![id] }));
     }
@@ -946,7 +1370,12 @@ async fn mail(keyring: &Keyring, cid: &Cid, account: Account, bytes: &[u8], carr
 
 fn ask(cid: &Cid, device: Id, request: &ChatWire) -> Option<u64> {
     let (me, now) = (with(|core| core.me), pcp::now_ms());
-    match d(|direct| direct.sessions.get_mut(cid).map(|session| session.pairing.ask(me, Some(device), request, now))) {
+    match d(|direct| {
+        direct
+            .sessions
+            .get_mut(cid)
+            .map(|session| session.pairing.ask(me, Some(device), request, now))
+    }) {
         Some(Ok((id, bytes))) => {
             emit().rtc_send(hex(cid), bytes);
             Some(id)
@@ -957,7 +1386,12 @@ fn ask(cid: &Cid, device: Id, request: &ChatWire) -> Option<u64> {
 
 fn answer(cid: &Cid, device: Id, id: u64, reply: &ChatWire) {
     let now = pcp::now_ms();
-    if let Some(Ok(bytes)) = d(|direct| direct.sessions.get_mut(cid).map(|session| session.pairing.answer(device, id, reply, now))) {
+    if let Some(Ok(bytes)) = d(|direct| {
+        direct
+            .sessions
+            .get_mut(cid)
+            .map(|session| session.pairing.answer(device, id, reply, now))
+    }) {
         emit().rtc_send(hex(cid), bytes);
     }
 }
@@ -974,22 +1408,43 @@ async fn pump(keyring: &Keyring, cid: &Cid) -> Result<()> {
             }
             Some((session.queue.pop_front()?, session.device))
         });
-        let Some((space, device)) = next else { return Ok(()) };
+        let Some((space, device)) = next else {
+            return Ok(());
+        };
         let mine = own::ids(keyring, space).await?;
-        ask(cid, device, &ChatWire::Summary(recon::summary(space, &mine)));
+        ask(
+            cid,
+            device,
+            &ChatWire::Summary(recon::summary(space, &mine)),
+        );
     }
 }
 
 /// One half of a call from the other device of this account.
 async fn called(keyring: &Keyring, cid: &Cid, device: Id, bytes: &[u8]) -> Result<()> {
     let (me, now) = (with(|core| core.me), pcp::now_ms());
-    let Some(heard) = d(|direct| direct.sessions.get_mut(cid).map(|session| session.pairing.heard(me, device, bytes, now))) else { return Ok(()) };
+    let Some(heard) = d(|direct| {
+        direct
+            .sessions
+            .get_mut(cid)
+            .map(|session| session.pairing.heard(me, device, bytes, now))
+    }) else {
+        return Ok(());
+    };
     match heard {
         // `sync`: "this is what I hold of that space". Answered with what is held here where that differs,
         // and with nothing where it is the same.
-        Ok(Heard::Request { id, request: ChatWire::Summary(summary), .. }) => {
+        Ok(Heard::Request {
+            id,
+            request: ChatWire::Summary(summary),
+            ..
+        }) => {
             let mine = own::ids(keyring, summary.space).await?;
-            let listed: &[Id] = if recon::matches(&summary, &mine) { &[] } else { &mine };
+            let listed: &[Id] = if recon::matches(&summary, &mine) {
+                &[]
+            } else {
+                &mine
+            };
             let mut frames = recon::have_frames(summary.space, listed).into_iter();
             if let Some(first) = frames.next() {
                 answer(cid, device, id, &ChatWire::Have(first));
@@ -1001,22 +1456,53 @@ async fn called(keyring: &Keyring, cid: &Cid, device: Id, bytes: &[u8]) -> Resul
             Ok(())
         }
         // `fetch`: "send me these". What is held goes as it is (mail, state entries), then the count.
-        Ok(Heard::Request { id, request: ChatWire::Want(want), .. }) => {
+        Ok(Heard::Request {
+            id,
+            request: ChatWire::Want(want),
+            ..
+        }) => {
             let (sent, missing) = serve(keyring, cid, &want).await?;
-            answer(cid, device, id, &ChatWire::Fetched(wire::Fetched { space: want.space, sent, missing }));
+            answer(
+                cid,
+                device,
+                id,
+                &ChatWire::Fetched(wire::Fetched {
+                    space: want.space,
+                    sent,
+                    missing,
+                }),
+            );
             Ok(())
         }
-        Ok(Heard::Reply { id, reply: ChatWire::Have(have) }) => {
-            d(|direct| direct.sessions.get_mut(cid).map(|session| session.collecting = Some(id)));
+        Ok(Heard::Reply {
+            id,
+            reply: ChatWire::Have(have),
+        }) => {
+            d(|direct| {
+                direct
+                    .sessions
+                    .get_mut(cid)
+                    .map(|session| session.collecting = Some(id))
+            });
             have_frame(keyring, cid, have).await
         }
-        Ok(Heard::Reply { id, reply: ChatWire::Fetched(_) }) => {
-            d(|direct| direct.sessions.get_mut(cid).map(|session| session.pairing.close(id)));
+        Ok(Heard::Reply {
+            id,
+            reply: ChatWire::Fetched(_),
+        }) => {
+            d(|direct| {
+                direct
+                    .sessions
+                    .get_mut(cid)
+                    .map(|session| session.pairing.close(id))
+            });
             pump(keyring, cid).await
         }
         Ok(_) => Ok(()),
         Err(error) => {
-            pcp::log(&format!("chat: a call's half from this account's other device was dropped: {error:?}"));
+            pcp::log(&format!(
+                "chat: a call's half from this account's other device was dropped: {error:?}"
+            ));
             Ok(())
         }
     }
@@ -1042,11 +1528,18 @@ async fn have_frame(keyring: &Keyring, cid: &Cid, have: wire::Have) -> Result<()
             }
         }
     });
-    let Some(((space, theirs), device)) = whole else { return Ok(()) };
+    let Some(((space, theirs), device)) = whole else {
+        return Ok(());
+    };
     if space.kind == wire::SPACE_CONVS {
         // Every conversation either device has is asked about.
         let spaces = own::spaces(&theirs);
-        d(|direct| direct.sessions.get_mut(cid).map(|session| session.queue.extend(spaces)));
+        d(|direct| {
+            direct
+                .sessions
+                .get_mut(cid)
+                .map(|session| session.queue.extend(spaces))
+        });
     } else {
         let lacking = own::lacking(keyring, space, &theirs).await?;
         for want in recon::want_frames(space, &lacking) {
@@ -1072,7 +1565,15 @@ async fn serve(keyring: &Keyring, cid: &Cid, want: &wire::Want) -> Result<(u32, 
             }
         }
         wire::SPACE_STATE => {
-            let entries: Vec<Entry> = with(|core| core.state.as_ref().map(|state| want.ids.iter().filter_map(|digest| state.entry(digest).cloned()).collect())).unwrap_or_default();
+            let entries: Vec<Entry> = with(|core| {
+                core.state.as_ref().map(|state| {
+                    want.ids
+                        .iter()
+                        .filter_map(|digest| state.entry(digest).cloned())
+                        .collect()
+                })
+            })
+            .unwrap_or_default();
             sent = entries.len() as u32;
             missing = want.ids.len() as u32 - sent;
             for message in state_frames(&entries) {
@@ -1094,4 +1595,3 @@ async fn serve(keyring: &Keyring, cid: &Cid, want: &wire::Want) -> Result<(u32, 
     }
     Ok((sent, missing))
 }
-

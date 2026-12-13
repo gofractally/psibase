@@ -4,19 +4,29 @@ use chat_core::group::Group;
 use chat_core::receive::{Received, Reject};
 use chat_core::seal::OpenError;
 use chat_core::wire::{
-    Body, Create, Entry, GroupOps, Intro, IntroWhat, Members, Message, Missed, Own, React, Sdp, What,
+    Body, Create, Entry, GroupOps, Intro, IntroWhat, Members, Message, Missed, Own, React, Sdp,
+    What,
 };
 use common::*;
 
 const SALT: [u8; 16] = [0x5A; 16];
 
 fn msg(conv: [u8; 16], id: u8, body: Body) -> Message {
-    Message { id: [id; 16], conv, sent_ms: 5, body }
+    Message {
+        id: [id; 16],
+        conv,
+        sent_ms: 5,
+        body,
+    }
 }
 
 fn group_of(w: &World, admin: &Who, members: &[&Who]) -> Group {
     let mut g = Group::new(conv::group(admin.account, &SALT));
-    let what = What::Create(Create { name: "g".into(), members: members.iter().map(|m| m.account).collect(), salt: SALT });
+    let what = What::Create(Create {
+        name: "g".into(),
+        members: members.iter().map(|m| m.account).collect(),
+        salt: SALT,
+    });
     let op = make_op(&g, &admin, 1, what);
     g.apply(&op, w.key_of()).unwrap();
     g
@@ -30,10 +40,25 @@ fn a_direct_message_from_a_pinned_sender_is_accepted() {
     let sealed = seal(&alice, &[bob.pin(), alice.pin()], &m, &rnd(1)).unwrap();
     assert_eq!(receive(&bob, &sealed, &w), Received::Accepted(m.clone()));
     // A reaction, a receipt-like body and a missed call in the same conversation too.
-    let r = msg(m.conv, 2, Body::React(React { target: m.id, emoji: "👍".into(), on: true }));
+    let r = msg(
+        m.conv,
+        2,
+        Body::React(React {
+            target: m.id,
+            emoji: "👍".into(),
+            on: true,
+        }),
+    );
     let sealed = seal(&alice, &[bob.pin()], &r, &rnd(2)).unwrap();
     assert_eq!(receive(&bob, &sealed, &w), Received::Accepted(r));
-    let r = msg(m.conv, 3, Body::Missed(Missed { call: [8; 16], video: true }));
+    let r = msg(
+        m.conv,
+        3,
+        Body::Missed(Missed {
+            call: [8; 16],
+            video: true,
+        }),
+    );
     let sealed = seal(&alice, &[bob.pin()], &r, &rnd(3)).unwrap();
     assert_eq!(receive(&bob, &sealed, &w), Received::Accepted(r));
 }
@@ -44,7 +69,9 @@ fn replay_the_same_id_a_second_time_is_a_duplicate() {
     let w = World::knowing(&[&alice, &bob]);
     let m = text(conv::dm(alice.account, bob.account), 1, "hi");
     let sealed = seal(&alice, &[bob.pin()], &m, &rnd(1)).unwrap();
-    let Received::Accepted(got) = receive(&bob, &sealed, &w) else { panic!() };
+    let Received::Accepted(got) = receive(&bob, &sealed, &w) else {
+        panic!()
+    };
     w.seen.borrow_mut().insert((alice.account, got.id));
     // The same bytes again (mailbox after direct), and the same message sealed again.
     assert_eq!(receive(&bob, &sealed, &w), Received::Duplicate);
@@ -69,11 +96,17 @@ fn a_direct_message_whose_conversation_is_not_the_pairs_is_rejected() {
     // Alice writes to bob "in" the conversation of bob and carol.
     let m = text(conv::dm(bob.account, carol.account), 1, "carol says hi");
     let sealed = seal(&alice, &[bob.pin()], &m, &rnd(1)).unwrap();
-    assert_eq!(receive(&bob, &sealed, &w), Received::Rejected(Reject::UnknownConversation));
+    assert_eq!(
+        receive(&bob, &sealed, &w),
+        Received::Rejected(Reject::UnknownConversation)
+    );
     // ... or in bob's notes to himself.
     let m = text(conv::dm(bob.account, bob.account), 1, "note");
     let sealed = seal(&alice, &[bob.pin()], &m, &rnd(1)).unwrap();
-    assert_eq!(receive(&bob, &sealed, &w), Received::Rejected(Reject::UnknownConversation));
+    assert_eq!(
+        receive(&bob, &sealed, &w),
+        Received::Rejected(Reject::UnknownConversation)
+    );
 }
 
 #[test]
@@ -83,10 +116,19 @@ fn nothing_is_accepted_from_an_unpinned_sender_a_forger_or_for_another_account()
     let sealed = seal(&alice, &[bob.pin()], &m, &rnd(1)).unwrap();
     // Bob has not pinned alice.
     let w = World::knowing(&[&bob]);
-    assert_eq!(receive(&bob, &sealed, &w), Received::Rejected(Reject::UnknownSender));
+    assert_eq!(
+        receive(&bob, &sealed, &w),
+        Received::Rejected(Reject::UnknownSender)
+    );
     let w = World::knowing(&[&alice, &bob, &carol]);
     // Mallory as alice.
-    let forged = seal(&mallory.claiming(alice.account, 1), &[bob.pin()], &m, &rnd(1)).unwrap();
+    let forged = seal(
+        &mallory.claiming(alice.account, 1),
+        &[bob.pin()],
+        &m,
+        &rnd(1),
+    )
+    .unwrap();
     assert_eq!(
         receive(&bob, &forged, &w),
         Received::Rejected(Reject::Open(OpenError::BadSignature))
@@ -108,7 +150,11 @@ fn nothing_is_accepted_from_an_unpinned_sender_a_forger_or_for_another_account()
 fn a_copy_of_my_own_message_from_another_device_is_accepted_in_the_conversation_it_was_sealed_to() {
     let (alice, bob, carol) = (who(1), who(2), who(3));
     let w = World::knowing(&[&alice, &bob, &carol]);
-    let m = text(conv::dm(alice.account, bob.account), 1, "sent from my phone");
+    let m = text(
+        conv::dm(alice.account, bob.account),
+        1,
+        "sent from my phone",
+    );
     let sealed = seal(&alice, &[bob.pin(), alice.pin()], &m, &rnd(1)).unwrap();
     assert_eq!(receive(&alice, &sealed, &w), Received::Accepted(m));
     // A note to myself.
@@ -128,20 +174,40 @@ fn a_copy_of_my_own_message_from_another_device_is_accepted_in_the_conversation_
 fn own_state_is_accepted_from_this_account_only() {
     let (alice, bob) = (who(1), who(2));
     let w = World::knowing(&[&alice, &bob]);
-    let entry = Entry { key: "read/x".into(), value: vec![1], lamport: 1, device: [1; 16], deleted: false };
-    let own = |conv| msg(conv, 1, Body::Own(Own { entries: vec![entry.clone()] }));
+    let entry = Entry {
+        key: "read/x".into(),
+        value: vec![1],
+        lamport: 1,
+        device: [1; 16],
+        deleted: false,
+    };
+    let own = |conv| {
+        msg(
+            conv,
+            1,
+            Body::Own(Own {
+                entries: vec![entry.clone()],
+            }),
+        )
+    };
     let me = conv::dm(alice.account, alice.account);
     let sealed = seal(&alice, &[alice.pin()], &own(me), &rnd(1)).unwrap();
     assert_eq!(receive(&alice, &sealed, &w), Received::Accepted(own(me)));
     // Bob sends alice "her" state: in her own conversation, or in theirs.
     for conv in [me, conv::dm(alice.account, bob.account)] {
         let sealed = seal(&bob, &[alice.pin()], &own(conv), &rnd(1)).unwrap();
-        assert_eq!(receive(&alice, &sealed, &w), Received::Rejected(Reject::NotOwn));
+        assert_eq!(
+            receive(&alice, &sealed, &w),
+            Received::Rejected(Reject::NotOwn)
+        );
     }
     // Her own, outside her own conversation.
     let other = conv::dm(alice.account, bob.account);
     let sealed = seal(&alice, &[alice.pin(), bob.pin()], &own(other), &rnd(1)).unwrap();
-    assert_eq!(receive(&alice, &sealed, &w), Received::Rejected(Reject::NotOwn));
+    assert_eq!(
+        receive(&alice, &sealed, &w),
+        Received::Rejected(Reject::NotOwn)
+    );
 }
 
 #[test]
@@ -149,7 +215,16 @@ fn an_introduction_is_accepted_from_its_account_and_to_oneself_only_from_oneself
     let (alice, bob) = (who(1), who(2));
     let w = World::knowing(&[&alice, &bob]);
     let intro = |conv, what| {
-        msg(conv, 1, Body::Intro(Intro { from_device: [1; 16], to_device: Some([2; 16]), cid: [3; 8], what }))
+        msg(
+            conv,
+            1,
+            Body::Intro(Intro {
+                from_device: [1; 16],
+                to_device: Some([2; 16]),
+                cid: [3; 8],
+                what,
+            }),
+        )
     };
     let offer = IntroWhat::Offer(Sdp { sdp: "v=0".into() });
     // Bob introduces a device to alice.
@@ -164,7 +239,10 @@ fn an_introduction_is_accepted_from_its_account_and_to_oneself_only_from_oneself
     // Bob poses as a device of alice's.
     let m = intro(me, offer);
     let sealed = seal(&bob, &[alice.pin()], &m, &rnd(1)).unwrap();
-    assert_eq!(receive(&alice, &sealed, &w), Received::Rejected(Reject::WrongConversation));
+    assert_eq!(
+        receive(&alice, &sealed, &w),
+        Received::Rejected(Reject::WrongConversation)
+    );
 }
 
 #[test]
@@ -182,26 +260,40 @@ fn a_group_message_is_accepted_from_a_member_and_rejected_from_a_removed_member_
     // A stranger who learned the group's id.
     let m = text(gid, 2, "from mallory");
     let sealed = seal(&mallory, &[bob.pin()], &m, &rnd(1)).unwrap();
-    assert_eq!(receive(&bob, &sealed, &w), Received::Rejected(Reject::NotMember));
+    assert_eq!(
+        receive(&bob, &sealed, &w),
+        Received::Rejected(Reject::NotMember)
+    );
 
     // Alice removes carol; bob has applied it.
-    let what = What::Remove(Members { members: vec![carol.account] });
+    let what = What::Remove(Members {
+        members: vec![carol.account],
+    });
     let op = make_op(&g, &alice, 9, what);
     g.apply(&op, w.key_of()).unwrap();
     w.groups.insert(gid, g.clone());
     let m = text(gid, 3, "from carol, removed");
     let sealed = seal(&carol, &[alice.pin(), bob.pin()], &m, &rnd(1)).unwrap();
-    assert_eq!(receive(&bob, &sealed, &w), Received::Rejected(Reject::NotMember));
+    assert_eq!(
+        receive(&bob, &sealed, &w),
+        Received::Rejected(Reject::NotMember)
+    );
     // Her membership operations neither.
     let stale = Group::new(gid);
     let op = make_op(&stale, &carol, 9, What::Leave);
     let m = msg(gid, 4, Body::Group(GroupOps { ops: vec![op] }));
     let sealed = seal(&carol, &[bob.pin()], &m, &rnd(1)).unwrap();
-    assert_eq!(receive(&bob, &sealed, &w), Received::Rejected(Reject::NotMember));
+    assert_eq!(
+        receive(&bob, &sealed, &w),
+        Received::Rejected(Reject::NotMember)
+    );
     // A group nobody told this device about.
     let m = text([0x77; 16], 5, "which group?");
     let sealed = seal(&alice, &[bob.pin()], &m, &rnd(1)).unwrap();
-    assert_eq!(receive(&bob, &sealed, &w), Received::Rejected(Reject::UnknownConversation));
+    assert_eq!(
+        receive(&bob, &sealed, &w),
+        Received::Rejected(Reject::UnknownConversation)
+    );
 }
 
 #[test]
@@ -209,12 +301,25 @@ fn a_new_member_accepts_the_whole_log_from_a_member_and_not_a_log_the_sender_is_
     let (alice, bob, dave, mallory) = (who(1), who(2), who(4), who(66));
     let everyone = World::knowing(&[&alice, &bob, &dave, &mallory]);
     let mut g = group_of(&everyone, &alice, &[&bob]);
-    let op = make_op(&g, &bob, 2, What::Add(Members { members: vec![dave.account] }));
+    let op = make_op(
+        &g,
+        &bob,
+        2,
+        What::Add(Members {
+            members: vec![dave.account],
+        }),
+    );
     g.apply(&op, everyone.key_of()).unwrap();
 
     // Dave knows nothing of the group. Bob sends him the whole log.
     let w = World::knowing(&[&alice, &bob, &dave, &mallory]);
-    let m = msg(*g.id(), 1, Body::Group(GroupOps { ops: g.log().to_vec() }));
+    let m = msg(
+        *g.id(),
+        1,
+        Body::Group(GroupOps {
+            ops: g.log().to_vec(),
+        }),
+    );
     let sealed = seal(&bob, &[dave.pin()], &m, &rnd(1)).unwrap();
     assert_eq!(receive(&dave, &sealed, &w), Received::Accepted(m.clone()));
 
@@ -225,19 +330,37 @@ fn a_new_member_accepts_the_whole_log_from_a_member_and_not_a_log_the_sender_is_
         Received::Rejected(Reject::UnknownConversation)
     );
     // Only the tail of the log, to one who has none of it.
-    let tail = msg(*g.id(), 2, Body::Group(GroupOps { ops: g.log()[1..].to_vec() }));
+    let tail = msg(
+        *g.id(),
+        2,
+        Body::Group(GroupOps {
+            ops: g.log()[1..].to_vec(),
+        }),
+    );
     let sealed = seal(&bob, &[dave.pin()], &tail, &rnd(1)).unwrap();
     assert_eq!(
         receive(&dave, &sealed, &w),
         Received::Rejected(Reject::UnknownConversation)
     );
     // Operations of another group than the message's conversation, or none.
-    let wrong = msg([0x44; 16], 3, Body::Group(GroupOps { ops: g.log().to_vec() }));
+    let wrong = msg(
+        [0x44; 16],
+        3,
+        Body::Group(GroupOps {
+            ops: g.log().to_vec(),
+        }),
+    );
     let sealed = seal(&bob, &[dave.pin()], &wrong, &rnd(1)).unwrap();
-    assert_eq!(receive(&dave, &sealed, &w), Received::Rejected(Reject::BadOps));
+    assert_eq!(
+        receive(&dave, &sealed, &w),
+        Received::Rejected(Reject::BadOps)
+    );
     let none = msg(*g.id(), 4, Body::Group(GroupOps { ops: vec![] }));
     let sealed = seal(&bob, &[dave.pin()], &none, &rnd(1)).unwrap();
-    assert_eq!(receive(&dave, &sealed, &w), Received::Rejected(Reject::BadOps));
+    assert_eq!(
+        receive(&dave, &sealed, &w),
+        Received::Rejected(Reject::BadOps)
+    );
     // A log with a forged operation inside.
     let mut forged = g.log().to_vec();
     forged[1].sig[0] ^= 1;
@@ -260,10 +383,24 @@ fn notes_to_self_are_accepted_from_my_own_account_only_and_only_where_they_were_
     // Every kind of line of a conversation: a text, a reaction to it, a receipt-like body.
     let note = text(notes, 1, "call the dentist");
     let sealed = seal(&alice, &[alice.pin()], &note, &rnd(1)).unwrap();
-    assert_eq!(receive(&alice, &sealed, &w), Received::Accepted(note.clone()));
-    let react = msg(notes, 2, Body::React(React { target: note.id, emoji: "✅".into(), on: true }));
+    assert_eq!(
+        receive(&alice, &sealed, &w),
+        Received::Accepted(note.clone())
+    );
+    let react = msg(
+        notes,
+        2,
+        Body::React(React {
+            target: note.id,
+            emoji: "✅".into(),
+            on: true,
+        }),
+    );
     let sealed_react = seal(&alice, &[alice.pin()], &react, &rnd(2)).unwrap();
-    assert_eq!(receive(&alice, &sealed_react, &w), Received::Accepted(react));
+    assert_eq!(
+        receive(&alice, &sealed_react, &w),
+        Received::Accepted(react)
+    );
     // A second copy is a duplicate.
     w.seen.borrow_mut().insert((alice.account, note.id));
     assert_eq!(receive(&alice, &sealed, &w), Received::Duplicate);
@@ -271,17 +408,35 @@ fn notes_to_self_are_accepted_from_my_own_account_only_and_only_where_they_were_
     // Bob cannot write into alice's notes: his envelope, sealed to her, is not of that conversation.
     let forged = text(notes, 3, "buy bob a present");
     let sealed = seal(&bob, &[alice.pin()], &forged, &rnd(3)).unwrap();
-    assert_eq!(receive(&alice, &sealed, &w), Received::Rejected(Reject::UnknownConversation));
+    assert_eq!(
+        receive(&alice, &sealed, &w),
+        Received::Rejected(Reject::UnknownConversation)
+    );
     // ... nor by signing as himself an envelope that says it is from her.
     let mut lying = seal(&bob, &[alice.pin()], &forged, &rnd(4)).unwrap();
     lying.from = alice.account;
-    assert_eq!(receive(&alice, &lying, &w), Received::Rejected(Reject::Open(OpenError::BadSignature)));
+    assert_eq!(
+        receive(&alice, &lying, &w),
+        Received::Rejected(Reject::Open(OpenError::BadSignature))
+    );
     // And her own notes are not sent to bob's device as a message of the two: it has no slot there.
     let sealed = seal(&alice, &[alice.pin()], &note, &rnd(5)).unwrap();
-    assert_eq!(receive(&bob, &sealed, &w), Received::Rejected(Reject::Open(OpenError::NotForMe)));
+    assert_eq!(
+        receive(&bob, &sealed, &w),
+        Received::Rejected(Reject::Open(OpenError::NotForMe))
+    );
     // A message she sealed to bob too, claiming the notes: bob's device refuses it (not the pair's conversation).
-    let sealed = seal(&alice, &[bob.pin(), alice.pin()], &text(notes, 6, "x"), &rnd(6)).unwrap();
-    assert_eq!(receive(&bob, &sealed, &w), Received::Rejected(Reject::UnknownConversation));
+    let sealed = seal(
+        &alice,
+        &[bob.pin(), alice.pin()],
+        &text(notes, 6, "x"),
+        &rnd(6),
+    )
+    .unwrap();
+    assert_eq!(
+        receive(&bob, &sealed, &w),
+        Received::Rejected(Reject::UnknownConversation)
+    );
 }
 
 /// A group of one: its creator's own messages are accepted by her other device once it has the log.
@@ -292,7 +447,13 @@ fn a_message_in_a_group_of_one_is_accepted_from_its_only_member() {
     let g = group_of(&w, &alice, &[]);
     let id = *g.id();
     // The log itself, sealed to herself: a device that has no log yet takes it.
-    let log = msg(id, 1, Body::Group(GroupOps { ops: g.log().to_vec() }));
+    let log = msg(
+        id,
+        1,
+        Body::Group(GroupOps {
+            ops: g.log().to_vec(),
+        }),
+    );
     let sealed = seal(&alice, &[alice.pin()], &log, &rnd(1)).unwrap();
     assert_eq!(receive(&alice, &sealed, &w), Received::Accepted(log));
     w.groups.insert(id, g);
@@ -301,7 +462,10 @@ fn a_message_in_a_group_of_one_is_accepted_from_its_only_member() {
     assert_eq!(receive(&alice, &sealed, &w), Received::Accepted(m));
     // Bob is not in it: what he seals to her as of that group is refused.
     let sealed = seal(&bob, &[alice.pin()], &text(id, 3, "hi"), &rnd(3)).unwrap();
-    assert_eq!(receive(&alice, &sealed, &w), Received::Rejected(Reject::NotMember));
+    assert_eq!(
+        receive(&alice, &sealed, &w),
+        Received::Rejected(Reject::NotMember)
+    );
 }
 
 /// A group's picture: its operation with its bytes, from a member only.
@@ -313,31 +477,84 @@ fn a_picture_is_taken_from_a_member_of_the_group_and_waits_or_is_refused_from_an
     let g = group_of(&w, &alice, &[&bob]);
     let id = *g.id();
     let bytes = b"a picture".to_vec();
-    let op = make_op(&g, &alice, 5, What::Picture(PictureRef::of(&bytes, "image/webp")));
-    let m = msg(id, 1, Body::Picture(GroupPicture { op: op.clone(), bytes: bytes.clone() }));
+    let op = make_op(
+        &g,
+        &alice,
+        5,
+        What::Picture(PictureRef::of(&bytes, "image/webp")),
+    );
+    let m = msg(
+        id,
+        1,
+        Body::Picture(GroupPicture {
+            op: op.clone(),
+            bytes: bytes.clone(),
+        }),
+    );
     // Bob has no log of the group yet: it waits for it (the caller holds what is of an unknown conversation).
     let sealed = seal(&alice, &[bob.pin()], &m, &rnd(1)).unwrap();
-    assert_eq!(receive(&bob, &sealed, &w), Received::Rejected(Reject::UnknownConversation));
+    assert_eq!(
+        receive(&bob, &sealed, &w),
+        Received::Rejected(Reject::UnknownConversation)
+    );
     // With the group: taken from a member.
     w.groups.insert(id, g.clone());
     assert_eq!(receive(&bob, &sealed, &w), Received::Accepted(m.clone()));
     // Not from somebody who is not in it, whatever operation she signs or forwards.
-    let hers = make_op(&g, &mallory, 6, What::Picture(PictureRef::of(&bytes, "image/webp")));
+    let hers = make_op(
+        &g,
+        &mallory,
+        6,
+        What::Picture(PictureRef::of(&bytes, "image/webp")),
+    );
     for op in [hers, op.clone()] {
-        let m = msg(id, 2, Body::Picture(GroupPicture { op, bytes: bytes.clone() }));
+        let m = msg(
+            id,
+            2,
+            Body::Picture(GroupPicture {
+                op,
+                bytes: bytes.clone(),
+            }),
+        );
         let sealed = seal(&mallory, &[bob.pin()], &m, &rnd(2)).unwrap();
-        assert_eq!(receive(&bob, &sealed, &w), Received::Rejected(Reject::NotMember));
+        assert_eq!(
+            receive(&bob, &sealed, &w),
+            Received::Rejected(Reject::NotMember)
+        );
     }
     // An operation of another group than the message's conversation; and never in a conversation of two.
     let (other, _) = (group_of(&w, &alice, &[&bob]), ());
-    let stray = make_op(&Group::new([0x44; 16]), &alice, 7, What::Picture(PictureRef::of(&bytes, "image/webp")));
-    let m = msg(id, 3, Body::Picture(GroupPicture { op: stray, bytes: bytes.clone() }));
+    let stray = make_op(
+        &Group::new([0x44; 16]),
+        &alice,
+        7,
+        What::Picture(PictureRef::of(&bytes, "image/webp")),
+    );
+    let m = msg(
+        id,
+        3,
+        Body::Picture(GroupPicture {
+            op: stray,
+            bytes: bytes.clone(),
+        }),
+    );
     let sealed = seal(&alice, &[bob.pin()], &m, &rnd(3)).unwrap();
-    assert_eq!(receive(&bob, &sealed, &w), Received::Rejected(Reject::BadOps));
+    assert_eq!(
+        receive(&bob, &sealed, &w),
+        Received::Rejected(Reject::BadOps)
+    );
     let _ = other;
     let dm = conv::dm(alice.account, bob.account);
-    let in_dm = make_op(&Group::new(dm), &alice, 8, What::Picture(PictureRef::of(&bytes, "image/webp")));
+    let in_dm = make_op(
+        &Group::new(dm),
+        &alice,
+        8,
+        What::Picture(PictureRef::of(&bytes, "image/webp")),
+    );
     let m = msg(dm, 4, Body::Picture(GroupPicture { op: in_dm, bytes }));
     let sealed = seal(&alice, &[bob.pin()], &m, &rnd(4)).unwrap();
-    assert_eq!(receive(&bob, &sealed, &w), Received::Rejected(Reject::BadOps));
+    assert_eq!(
+        receive(&bob, &sealed, &w),
+        Received::Rejected(Reject::BadOps)
+    );
 }

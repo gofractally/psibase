@@ -22,17 +22,22 @@ use crate::direct;
 use crate::files;
 use crate::keyring::{self, Keyring};
 use crate::rand;
-use crate::store::{self, code, AttMeta, ChunkRow, ConvRow, DueRow, DueRows, HeldRow, Msg, OpRow, OutRow, PicRow, PinRow, Reacted, StateRow, CHUNK};
+use crate::store::{
+    self, code, AttMeta, ChunkRow, ConvRow, DueRow, DueRows, HeldRow, Msg, OpRow, OutRow, PicRow,
+    PinRow, Reacted, StateRow, CHUNK,
+};
 use chat_client_api::{self as api, events};
+use chat_core::clear;
 use chat_core::group::{self, Applied, Group, GroupError};
 use chat_core::keys::{valid_key, APP};
-use chat_core::clear;
+use chat_core::order;
 use chat_core::receive::{self, Lookup, Membership, Received, Reject};
 use chat_core::schema::{self, Carrier, ChatWire, Messages};
 use chat_core::seal::{self, Kind, MySlot, OpenError};
-use chat_core::order;
 use chat_core::state::{self, StateMap};
-use chat_core::wire::{self, Account, Body, GroupOps, GroupPicture, Message, PictureRef, Sealed, SignedOp, What};
+use chat_core::wire::{
+    self, Account, Body, GroupOps, GroupPicture, Message, PictureRef, Sealed, SignedOp, What,
+};
 use chat_core::{conv, Id, PinnedKey};
 use chat_wire::limits::{MAX_ACK, MAX_BODY};
 use key_roots_client_api as roots;
@@ -143,35 +148,62 @@ pub fn with<R>(f: impl FnOnce(&mut Core) -> R) -> R {
 impl Core {
     /// The version of the user's own key roots that Chat is open with; 0: it is not open.
     pub fn my_version(&self) -> u32 {
-        self.keyring.as_ref().map_or(0, |keyring| keyring.me.version)
+        self.keyring
+            .as_ref()
+            .map_or(0, |keyring| keyring.me.version)
     }
     pub fn pin(&self, account: Account) -> Option<PinnedKey> {
         self.pins.get(&account).and_then(|all| all.last().copied())
     }
     pub fn pin_at(&self, account: Account, version: u32) -> Option<PinnedKey> {
-        self.pins.get(&account).and_then(|all| all.iter().find(|pin| pin.version == version).copied())
+        self.pins
+            .get(&account)
+            .and_then(|all| all.iter().find(|pin| pin.version == version).copied())
     }
     pub fn pending(&self) -> u32 {
-        (self.acks.len() + self.due.len() + self.signals.len() + self.outbox.values().filter(|out| out.state == code::SENDING).count()) as u32
+        (self.acks.len()
+            + self.due.len()
+            + self.signals.len()
+            + self
+                .outbox
+                .values()
+                .filter(|out| out.state == code::SENDING)
+                .count()) as u32
     }
     /// Whether a first message from `peer` is shown as a conversation and
     /// not as a request: the user opened or accepted the conversation of
     /// the two, or is in a group with it that is not itself a request.
     pub fn known(&self, peer: Account) -> bool {
         let dm = conv::dm(self.me, peer);
-        if self.convs.get(&dm).is_some_and(|row| !row.request) || self.flag(&state_key("accept", &dm)) {
+        if self.convs.get(&dm).is_some_and(|row| !row.request)
+            || self.flag(&state_key("accept", &dm))
+        {
             return true;
         }
-        self.convs.values().any(|row| row.group && !row.request && !row.left && self.groups.get(&row.id).is_some_and(|group| group.is_member(peer)))
+        self.convs.values().any(|row| {
+            row.group
+                && !row.request
+                && !row.left
+                && self
+                    .groups
+                    .get(&row.id)
+                    .is_some_and(|group| group.is_member(peer))
+        })
     }
     /// A group's picture as its log names it, where its bytes are on this
     /// device. None: it has none, or the bytes never came (or were not
     /// what the log names): a view draws the generated one.
     pub fn picture(&self, conv: &Id) -> Option<PictureRef> {
-        self.groups.get(conv).and_then(|group| group.picture()).filter(|picture| self.pictures.contains(&(*conv, picture.hash))).cloned()
+        self.groups
+            .get(conv)
+            .and_then(|group| group.picture())
+            .filter(|picture| self.pictures.contains(&(*conv, picture.hash)))
+            .cloned()
     }
     pub fn flag(&self, key: &str) -> bool {
-        self.state.as_ref().is_some_and(|state| state.get(key).is_some())
+        self.state
+            .as_ref()
+            .is_some_and(|state| state.get(key).is_some())
     }
     fn note_pending(&mut self) {
         if self.pending_since == 0 {
@@ -190,7 +222,10 @@ pub fn hex(bytes: &[u8]) -> String {
 }
 
 pub fn id_of(text: &str) -> Result<Id> {
-    psio::hex::from_hex(text).ok().and_then(|bytes| <Id>::try_from(bytes).ok()).ok_or_else(|| Error::new("an id is 32 hex digits"))
+    psio::hex::from_hex(text)
+        .ok()
+        .and_then(|bytes| <Id>::try_from(bytes).ok())
+        .ok_or_else(|| Error::new("an id is 32 hex digits"))
 }
 
 pub fn name(account: Account) -> String {
@@ -198,11 +233,15 @@ pub fn name(account: Account) -> String {
 }
 
 pub fn account(name: &str) -> Result<Account> {
-    AccountNumber::from_exact(name).map(|account| account.value).map_err(|_| Error::new(format!("{name} is not an account")))
+    AccountNumber::from_exact(name)
+        .map(|account| account.value)
+        .map_err(|_| Error::new(format!("{name} is not an account")))
 }
 
 pub fn keyring() -> Result<Rc<Keyring>> {
-    with(|core| core.keyring.clone()).ok_or_else(|| Error::new("Chat is not open on this device (what stands in the way is `status().keys`)"))
+    with(|core| core.keyring.clone()).ok_or_else(|| {
+        Error::new("Chat is not open on this device (what stands in the way is `status().keys`)")
+    })
 }
 
 pub(crate) fn emit() -> events::api::Proxy<Notify> {
@@ -291,15 +330,34 @@ pub async fn chain_accounts(accounts: &[Account]) -> Result<Vec<Known>> {
     let chain = chain()?;
     for some in accounts.chunks(roots::MAX_ACCOUNTS) {
         let names: Vec<String> = some.iter().map(|account| name(*account)).collect();
-        let entries = roots::api::Proxy(Remote::new(roots::SERVICE)).roots_of(names).await?;
+        let entries = roots::api::Proxy(Remote::new(roots::SERVICE))
+            .roots_of(names)
+            .await?;
         if entries.len() != some.len() {
-            return Err(Error::new("the key roots directory's answer: not the accounts that were asked for"));
+            return Err(Error::new(
+                "the key roots directory's answer: not the accounts that were asked for",
+            ));
         }
         for (account, entry) in some.iter().zip(&entries) {
             rows.push(match entry.keys(APP, &chain) {
-                Ok(keys) => Known { exists: true, keys: Some(PinnedKey { account: *account, version: keys.version, enc: keys.enc, sign: keys.sig, chain }) },
-                Err(roots::NoKeys::NoAccount) => Known { exists: false, keys: None },
-                Err(_) => Known { exists: true, keys: None },
+                Ok(keys) => Known {
+                    exists: true,
+                    keys: Some(PinnedKey {
+                        account: *account,
+                        version: keys.version,
+                        enc: keys.enc,
+                        sign: keys.sig,
+                        chain,
+                    }),
+                },
+                Err(roots::NoKeys::NoAccount) => Known {
+                    exists: false,
+                    keys: None,
+                },
+                Err(_) => Known {
+                    exists: true,
+                    keys: None,
+                },
             });
         }
     }
@@ -308,7 +366,11 @@ pub async fn chain_accounts(accounts: &[Account]) -> Result<Vec<Known>> {
 
 /// The keys in Chat of these accounts as the chain has their roots now, in the order asked.
 pub async fn chain_keys(accounts: &[Account]) -> Result<Vec<Option<PinnedKey>>> {
-    Ok(chain_accounts(accounts).await?.into_iter().map(|known| known.keys).collect())
+    Ok(chain_accounts(accounts)
+        .await?
+        .into_iter()
+        .map(|known| known.keys)
+        .collect())
 }
 
 // -------------------------------------------------------------------- pins
@@ -331,15 +393,28 @@ pub enum Pinned {
 /// (`chain_keys`): pins them on first use, follows a later version of the
 /// account's roots (its conversations are then `safety_changed`), and
 /// REFUSES a lower one. Under the lock.
-pub(crate) async fn take_row(keyring: &Keyring, account: Account, row: &PinnedKey) -> Result<Pinned> {
-    if row.account != account || row.version == 0 || row.chain != keyring.me.chain || !valid_key(&row.enc) || !valid_key(&row.sign) {
+pub(crate) async fn take_row(
+    keyring: &Keyring,
+    account: Account,
+    row: &PinnedKey,
+) -> Result<Pinned> {
+    if row.account != account
+        || row.version == 0
+        || row.chain != keyring.me.chain
+        || !valid_key(&row.enc)
+        || !valid_key(&row.sign)
+    {
         return Ok(Pinned::Refused);
     }
     let (pin, version) = (*row, row.version);
     let outcome = with(|core| {
         let all = core.pins.entry(account).or_default();
         if let Some(held) = all.iter().find(|held| held.version == version) {
-            return if *held == pin { Pinned::Same } else { Pinned::Refused };
+            return if *held == pin {
+                Pinned::Same
+            } else {
+                Pinned::Refused
+            };
         }
         match all.last() {
             None => {
@@ -373,13 +448,29 @@ async fn safety_changed(keyring: &Keyring, account: Account) -> Result<()> {
     let convs: Vec<Id> = with(|core| {
         core.convs
             .values()
-            .filter(|row| if row.group { core.groups.get(&row.id).is_some_and(|group| group.is_member(account)) } else { row.peer == account })
+            .filter(|row| {
+                if row.group {
+                    core.groups
+                        .get(&row.id)
+                        .is_some_and(|group| group.is_member(account))
+                } else {
+                    row.peer == account
+                }
+            })
             .map(|row| row.id)
             .collect()
     });
     for id in convs {
         with(|core| core.convs.get_mut(&id).map(|row| row.safety = true));
-        let line = Msg { id: rand::bytes::<16>()?, from: account, sent_ms: pcp::now_ms(), kind: code::SAFETY, text: name(account), state: code::SENT, ..Msg::default() };
+        let line = Msg {
+            id: rand::bytes::<16>()?,
+            from: account,
+            sent_ms: pcp::now_ms(),
+            kind: code::SAFETY,
+            text: name(account),
+            state: code::SENT,
+            ..Msg::default()
+        };
         append(keyring, &id, line, &[], false).await?;
         changed(&id);
     }
@@ -390,7 +481,13 @@ async fn safety_changed(keyring: &Keyring, account: Account) -> Result<()> {
 /// Answers those that still have none: accounts that have published no key
 /// roots (yet).
 pub async fn pin_missing(keyring: &Keyring, accounts: &[Account]) -> Result<Vec<Account>> {
-    let mut missing: Vec<Account> = with(|core| accounts.iter().copied().filter(|account| core.pin(*account).is_none()).collect());
+    let mut missing: Vec<Account> = with(|core| {
+        accounts
+            .iter()
+            .copied()
+            .filter(|account| core.pin(*account).is_none())
+            .collect()
+    });
     missing.sort_unstable();
     missing.dedup();
     if missing.is_empty() {
@@ -402,7 +499,12 @@ pub async fn pin_missing(keyring: &Keyring, accounts: &[Account]) -> Result<Vec<
             take_row(keyring, *account, row).await?;
         }
     }
-    Ok(with(|core| missing.into_iter().filter(|account| core.pin(*account).is_none()).collect()))
+    Ok(with(|core| {
+        missing
+            .into_iter()
+            .filter(|account| core.pin(*account).is_none())
+            .collect()
+    }))
 }
 
 /// For a group's members: every one must have published its key roots.
@@ -411,7 +513,10 @@ pub async fn pin_missing(keyring: &Keyring, accounts: &[Account]) -> Result<Vec<
 /// nothing would be counted as one, so it is added after it has signed in.)
 pub async fn ensure_pins(keyring: &Keyring, accounts: &[Account]) -> Result<()> {
     match pin_missing(keyring, accounts).await?.first() {
-        Some(account) => Err(Error::new(format!("{} has not signed in yet: an account can be added to a group after it has", name(*account)))),
+        Some(account) => Err(Error::new(format!(
+            "{} has not signed in yet: an account can be added to a group after it has",
+            name(*account)
+        ))),
         None => Ok(()),
     }
 }
@@ -424,7 +529,10 @@ pub async fn must_exist(keyring: &Keyring, account: Account) -> Result<()> {
     }
     let known = chain_accounts(&[account]).await?.remove(0);
     if !known.exists {
-        return Err(Error::new(format!("there is no account named {}", name(account))));
+        return Err(Error::new(format!(
+            "there is no account named {}",
+            name(account)
+        )));
     }
     if let Some(row) = known.keys {
         take_row(keyring, account, &row).await?;
@@ -454,19 +562,42 @@ async fn write_chunk(keyring: &Keyring, conv: &Id, n: u32, chunk: &ChunkRow) -> 
 
 /// A message's number in its conversation.
 pub async fn loc(keyring: &Keyring, conv: &Id, id: &Id) -> Result<Option<u32>> {
-    Ok(store::get::<store::Loc>(keyring, &store::key_loc(conv, id)).await?.and_then(|plain| plain.try_into().ok()).map(u32::from_le_bytes))
+    Ok(store::get::<store::Loc>(keyring, &store::key_loc(conv, id))
+        .await?
+        .and_then(|plain| plain.try_into().ok())
+        .map(u32::from_le_bytes))
 }
 
 pub async fn find(keyring: &Keyring, conv: &Id, id: &Id) -> Result<Option<Msg>> {
-    let Some(seq) = loc(keyring, conv, id).await? else { return Ok(None) };
-    Ok(read_chunk(keyring, conv, seq / CHUNK).await?.messages.into_iter().nth((seq % CHUNK) as usize).filter(|msg| msg.id == *id))
+    let Some(seq) = loc(keyring, conv, id).await? else {
+        return Ok(None);
+    };
+    Ok(read_chunk(keyring, conv, seq / CHUNK)
+        .await?
+        .messages
+        .into_iter()
+        .nth((seq % CHUNK) as usize)
+        .filter(|msg| msg.id == *id))
 }
 
 /// Changes a stored message. False: it is not here, or `change` left it as it was.
-pub async fn update(keyring: &Keyring, conv: &Id, id: &Id, change: impl FnOnce(&mut Msg) -> bool) -> Result<bool> {
-    let Some(seq) = loc(keyring, conv, id).await? else { return Ok(false) };
+pub async fn update(
+    keyring: &Keyring,
+    conv: &Id,
+    id: &Id,
+    change: impl FnOnce(&mut Msg) -> bool,
+) -> Result<bool> {
+    let Some(seq) = loc(keyring, conv, id).await? else {
+        return Ok(false);
+    };
     let mut chunk = read_chunk(keyring, conv, seq / CHUNK).await?;
-    let Some(msg) = chunk.messages.get_mut((seq % CHUNK) as usize).filter(|msg| msg.id == *id) else { return Ok(false) };
+    let Some(msg) = chunk
+        .messages
+        .get_mut((seq % CHUNK) as usize)
+        .filter(|msg| msg.id == *id)
+    else {
+        return Ok(false);
+    };
     if !change(msg) {
         return Ok(false);
     }
@@ -478,12 +609,22 @@ pub async fn update(keyring: &Keyring, conv: &Id, id: &Id, change: impl FnOnce(&
 /// sender's time, or the moment this account first received it where that
 /// was earlier (`at/`), then its id. The same on every device of the account.
 fn place_of(core: &Core, conv: &Id, msg: &Msg) -> order::Place {
-    order::place(msg.sent_ms, core.state.as_ref().and_then(|state| state.time(&at_key(conv, &msg.id))), &msg.id)
+    order::place(
+        msg.sent_ms,
+        core.state
+            .as_ref()
+            .and_then(|state| state.time(&at_key(conv, &msg.id))),
+        &msg.id,
+    )
 }
 
 /// The line with this number in its conversation.
 async fn line_at(keyring: &Keyring, conv: &Id, seq: u32) -> Result<Option<Msg>> {
-    Ok(read_chunk(keyring, conv, seq / CHUNK).await?.messages.into_iter().nth((seq % CHUNK) as usize))
+    Ok(read_chunk(keyring, conv, seq / CHUNK)
+        .await?
+        .messages
+        .into_iter()
+        .nth((seq % CHUNK) as usize))
 }
 
 /// THE TIME A MESSAGE MADE NOW SAYS: now; at least a millisecond after
@@ -496,7 +637,17 @@ async fn line_at(keyring: &Keyring, conv: &Id, seq: u32) -> Result<Option<Msg>> 
 /// moment like any line's that says a later time (`arrived`).
 async fn send_time(keyring: &Keyring, conv: &Id) -> Result<u64> {
     let count = with(|core| core.convs.get(conv).map_or(0, |row| row.count));
-    let newest = if count == 0 { 0 } else { read_chunk(keyring, conv, (count - 1) / CHUNK).await?.messages.iter().map(|msg| msg.sent_ms).max().unwrap_or(0) };
+    let newest = if count == 0 {
+        0
+    } else {
+        read_chunk(keyring, conv, (count - 1) / CHUNK)
+            .await?
+            .messages
+            .iter()
+            .map(|msg| msg.sent_ms)
+            .max()
+            .unwrap_or(0)
+    };
     Ok(with(|core| {
         core.sent_last = pcp::now_ms().max(core.sent_last + 1);
         core.sent_last.max(newest.saturating_add(1))
@@ -515,8 +666,15 @@ pub fn time_of(conv: &Id, msg: &Msg) -> u64 {
 /// line that arrives late (from the mailbox after direct ones, or from
 /// another device of the account) goes in among what is here, and the
 /// lines after it move up by one. `unread`: it counts as one.
-async fn append(keyring: &Keyring, conv: &Id, msg: Msg, attachments: &[Vec<u8>], unread: bool) -> Result<()> {
-    let count = with(|core| core.convs.get(conv).map(|row| row.count)).ok_or_else(|| Error::new("no such conversation"))?;
+async fn append(
+    keyring: &Keyring,
+    conv: &Id,
+    msg: Msg,
+    attachments: &[Vec<u8>],
+    unread: bool,
+) -> Result<()> {
+    let count = with(|core| core.convs.get(conv).map(|row| row.count))
+        .ok_or_else(|| Error::new("no such conversation"))?;
     let new = with(|core| place_of(core, conv, &msg));
     // From the end backwards: the lines that come after it (newest first), and what is before it in its chunk.
     let mut after: Vec<Msg> = Vec::new();
@@ -541,14 +699,26 @@ async fn append(keyring: &Keyring, conv: &Id, msg: Msg, attachments: &[Vec<u8>],
         before.clear();
     }
     for (index, bytes) in attachments.iter().enumerate() {
-        store::put::<store::Attach>(keyring, &store::key_attach(conv, &msg.id, index as u32), bytes).await?;
+        store::put::<store::Attach>(
+            keyring,
+            &store::key_attach(conv, &msg.id, index as u32),
+            bytes,
+        )
+        .await?;
     }
     store::put::<store::Loc>(keyring, &store::key_loc(conv, &msg.id), &seq.to_le_bytes()).await?;
     for (moved, held) in after.iter().enumerate() {
-        store::put::<store::Loc>(keyring, &store::key_loc(conv, &held.id), &(seq + 1 + moved as u32).to_le_bytes()).await?;
+        store::put::<store::Loc>(
+            keyring,
+            &store::key_loc(conv, &held.id),
+            &(seq + 1 + moved as u32).to_le_bytes(),
+        )
+        .await?;
     }
     // (The last line the list shows is the last text or missed call: this one, unless one comes after it.)
-    let last = !after.iter().any(|held| !held.deleted && (held.kind == code::TEXT || held.kind == code::CALL));
+    let last = !after
+        .iter()
+        .any(|held| !held.deleted && (held.kind == code::TEXT || held.kind == code::CALL));
     with(|core| {
         if let Some(row) = core.convs.get_mut(conv) {
             row.count = count + 1;
@@ -556,7 +726,11 @@ async fn append(keyring: &Keyring, conv: &Id, msg: Msg, attachments: &[Vec<u8>],
             row.last_at_ms = row.last_at_ms.max(new.0);
             match msg.kind {
                 code::TEXT if last => {
-                    row.last_text = if msg.text.is_empty() && !msg.attachments.is_empty() { "Attachment".to_string() } else { preview(&msg.text) };
+                    row.last_text = if msg.text.is_empty() && !msg.attachments.is_empty() {
+                        "Attachment".to_string()
+                    } else {
+                        preview(&msg.text)
+                    };
                     row.last_from = msg.from;
                 }
                 code::CALL if last => {
@@ -578,7 +752,15 @@ async fn append(keyring: &Keyring, conv: &Id, msg: Msg, attachments: &[Vec<u8>],
     all.push(msg);
     all.extend(after);
     for (index, part) in all.chunks(CHUNK as usize).enumerate() {
-        write_chunk(keyring, conv, seq / CHUNK + index as u32, &ChunkRow { messages: part.to_vec() }).await?;
+        write_chunk(
+            keyring,
+            conv,
+            seq / CHUNK + index as u32,
+            &ChunkRow {
+                messages: part.to_vec(),
+            },
+        )
+        .await?;
     }
     save_conv(keyring, conv).await
 }
@@ -586,7 +768,12 @@ async fn append(keyring: &Keyring, conv: &Id, msg: Msg, attachments: &[Vec<u8>],
 /// Takes a line out of its conversation (the lines after it move down by
 /// one); what is kept by its id (attachments, its envelope) stays. The line.
 async fn take_out(keyring: &Keyring, conv: &Id, id: &Id) -> Result<Option<Msg>> {
-    let (Some(seq), Some(count)) = (loc(keyring, conv, id).await?, with(|core| core.convs.get(conv).map(|row| row.count))) else { return Ok(None) };
+    let (Some(seq), Some(count)) = (
+        loc(keyring, conv, id).await?,
+        with(|core| core.convs.get(conv).map(|row| row.count)),
+    ) else {
+        return Ok(None);
+    };
     let first = seq / CHUNK;
     let mut all: Vec<Msg> = Vec::new();
     for n in first..count.div_ceil(CHUNK) {
@@ -598,13 +785,26 @@ async fn take_out(keyring: &Keyring, conv: &Id, id: &Id) -> Result<Option<Msg>> 
     }
     let msg = all.remove(at);
     for (index, part) in all.chunks(CHUNK as usize).enumerate() {
-        write_chunk(keyring, conv, first + index as u32, &ChunkRow { messages: part.to_vec() }).await?;
+        write_chunk(
+            keyring,
+            conv,
+            first + index as u32,
+            &ChunkRow {
+                messages: part.to_vec(),
+            },
+        )
+        .await?;
     }
     if (count - 1) % CHUNK == 0 {
         store::erase::<store::Chunk>(keyring, &store::key_chunk(conv, (count - 1) / CHUNK)).await?;
     }
     for (index, held) in all.iter().enumerate().skip(at) {
-        store::put::<store::Loc>(keyring, &store::key_loc(conv, &held.id), &(first * CHUNK + index as u32).to_le_bytes()).await?;
+        store::put::<store::Loc>(
+            keyring,
+            &store::key_loc(conv, &held.id),
+            &(first * CHUNK + index as u32).to_le_bytes(),
+        )
+        .await?;
     }
     store::erase::<store::Loc>(keyring, &store::key_loc(conv, id)).await?;
     with(|core| {
@@ -623,16 +823,39 @@ async fn take_out(keyring: &Keyring, conv: &Id, id: &Id) -> Result<Option<Msg>> 
 /// earlier: `at/`): if it no longer stands between its neighbours, it is
 /// taken out and put in again where it belongs. Whether it moved.
 async fn put_again(keyring: &Keyring, conv: &Id, id: &Id) -> Result<bool> {
-    let (Some(seq), Some(count)) = (loc(keyring, conv, id).await?, with(|core| core.convs.get(conv).map(|row| row.count))) else { return Ok(false) };
-    let Some(msg) = line_at(keyring, conv, seq).await?.filter(|msg| msg.id == *id) else { return Ok(false) };
+    let (Some(seq), Some(count)) = (
+        loc(keyring, conv, id).await?,
+        with(|core| core.convs.get(conv).map(|row| row.count)),
+    ) else {
+        return Ok(false);
+    };
+    let Some(msg) = line_at(keyring, conv, seq)
+        .await?
+        .filter(|msg| msg.id == *id)
+    else {
+        return Ok(false);
+    };
     let here = with(|core| place_of(core, conv, &msg));
-    let below = if seq > 0 { line_at(keyring, conv, seq - 1).await? } else { None };
-    let above = if seq + 1 < count { line_at(keyring, conv, seq + 1).await? } else { None };
-    let stands = with(|core| below.is_none_or(|held| place_of(core, conv, &held) <= here) && above.is_none_or(|held| here <= place_of(core, conv, &held)));
+    let below = if seq > 0 {
+        line_at(keyring, conv, seq - 1).await?
+    } else {
+        None
+    };
+    let above = if seq + 1 < count {
+        line_at(keyring, conv, seq + 1).await?
+    } else {
+        None
+    };
+    let stands = with(|core| {
+        below.is_none_or(|held| place_of(core, conv, &held) <= here)
+            && above.is_none_or(|held| here <= place_of(core, conv, &held))
+    });
     if stands {
         return Ok(false);
     }
-    let Some(msg) = take_out(keyring, conv, id).await? else { return Ok(false) };
+    let Some(msg) = take_out(keyring, conv, id).await? else {
+        return Ok(false);
+    };
     append(keyring, conv, msg, &[], false).await?;
     Ok(true)
 }
@@ -644,7 +867,9 @@ async fn put_again(keyring: &Keyring, conv: &Id, id: &Id) -> Result<bool> {
 async fn arrived(keyring: &Keyring, conv: &Id, id: &Id, sent_ms: u64) -> Result<()> {
     if let Some(now) = order::clamp(sent_ms, pcp::now_ms()) {
         // (Never a moment before the newest line here stands at: this device's clock may have been set back.)
-        let moment = now.max(with(|core| core.convs.get(conv).map_or(0, |row| row.last_at_ms)));
+        let moment = now.max(with(|core| {
+            core.convs.get(conv).map_or(0, |row| row.last_at_ms)
+        }));
         set_state(keyring, &at_key(conv, id), Some(&moment.to_le_bytes())).await?;
     }
     Ok(())
@@ -658,7 +883,16 @@ pub async fn ensure_dm(keyring: &Keyring, peer: Account, by_me: bool) -> Result<
             return (id, row.request, false);
         }
         let request = !by_me && !core.known(peer);
-        core.convs.insert(id, ConvRow { id, peer, title: name(peer), request, ..ConvRow::default() });
+        core.convs.insert(
+            id,
+            ConvRow {
+                id,
+                peer,
+                title: name(peer),
+                request,
+                ..ConvRow::default()
+            },
+        );
         (id, request, true)
     });
     if made {
@@ -737,7 +971,12 @@ pub fn call_key(conv: &Id, call: &Id) -> String {
 pub async fn call_log(keyring: &Keyring, conv: &Id, call: &Id, log: wire::CallLog) -> Result<()> {
     let key = call_key(conv, call);
     let rank = |log: &wire::CallLog| (log.outcome, log.secs);
-    let held = with(|core| core.state.as_ref().and_then(|state| state.entry_of(&key)).and_then(state::call_log));
+    let held = with(|core| {
+        core.state
+            .as_ref()
+            .and_then(|state| state.entry_of(&key))
+            .and_then(state::call_log)
+    });
     if held.as_ref().is_some_and(|held| rank(held) >= rank(&log)) {
         return Ok(());
     }
@@ -751,7 +990,14 @@ pub async fn call_log(keyring: &Keyring, conv: &Id, call: &Id, log: wire::CallLo
 /// The line of a call, from its state entry: put in at the time it rang,
 /// or, where it stands already, made to say what the entry says now.
 async fn call_line(keyring: &Keyring, conv: &Id, call: &Id) -> Result<()> {
-    let Some(log) = with(|core| core.state.as_ref().and_then(|state| state.entry_of(&call_key(conv, call))).and_then(state::call_log)) else { return Ok(()) };
+    let Some(log) = with(|core| {
+        core.state
+            .as_ref()
+            .and_then(|state| state.entry_of(&call_key(conv, call)))
+            .and_then(state::call_log)
+    }) else {
+        return Ok(());
+    };
     let me = with(|core| core.me);
     if !with(|core| core.convs.contains_key(conv)) {
         // (A conversation of two that is not on this device yet: it is made, as the account's own.)
@@ -760,7 +1006,10 @@ async fn call_line(keyring: &Keyring, conv: &Id, call: &Id) -> Result<()> {
         }
         ensure_dm(keyring, log.peer, true).await?;
     }
-    let (note, text) = (call_word(log.outcome).to_string(), format!("{} {}", if log.video { "video" } else { "voice" }, log.secs));
+    let (note, text) = (
+        call_word(log.outcome).to_string(),
+        format!("{} {}", if log.video { "video" } else { "voice" }, log.secs),
+    );
     if loc(keyring, conv, call).await?.is_some() {
         let (n, t) = (note.clone(), text.clone());
         update(keyring, conv, call, move |msg| {
@@ -771,14 +1020,32 @@ async fn call_line(keyring: &Keyring, conv: &Id, call: &Id) -> Result<()> {
         })
         .await?;
         let last = with(|core| core.convs.get(conv).map(|row| row.count)).unwrap_or(0);
-        if last > 0 && line_at(keyring, conv, last - 1).await?.is_some_and(|msg| msg.id == *call) {
-            with(|core| core.convs.get_mut(conv).map(|row| row.last_text = call_said(&note).to_string()));
+        if last > 0
+            && line_at(keyring, conv, last - 1)
+                .await?
+                .is_some_and(|msg| msg.id == *call)
+        {
+            with(|core| {
+                core.convs
+                    .get_mut(conv)
+                    .map(|row| row.last_text = call_said(&note).to_string())
+            });
             save_conv(keyring, conv).await?;
         }
         return Ok(());
     }
-    let line = Msg { id: *call, from: log.from, sent_ms: log.at_ms, kind: code::CALL, state: code::SENT, note, text, ..Msg::default() };
-    let unread = counts_unread(&line) && line.from != me && !with(|core| core.flag(&seen_key(conv, call)));
+    let line = Msg {
+        id: *call,
+        from: log.from,
+        sent_ms: log.at_ms,
+        kind: code::CALL,
+        state: code::SENT,
+        note,
+        text,
+        ..Msg::default()
+    };
+    let unread =
+        counts_unread(&line) && line.from != me && !with(|core| core.flag(&seen_key(conv, call)));
     append(keyring, conv, line, &[], unread).await
 }
 
@@ -804,14 +1071,26 @@ pub fn at_key(conv: &Id, id: &Id) -> String {
 /// of a message that went over a channel is the channel's `ack`, which is
 /// no envelope that could be kept and handed on.
 pub fn tick_key(conv: &Id, id: &Id, account: Account, read: bool) -> String {
-    format!("{}{}/{}/{}", if read { state::READ_BY } else { state::GOT }, hex(conv), hex(id), name(account))
+    format!(
+        "{}{}/{}/{}",
+        if read { state::READ_BY } else { state::GOT },
+        hex(conv),
+        hex(id),
+        name(account)
+    )
 }
 
 /// The key of a REACTION: `react/<conv>/<message>/<account>/<emoji>`; its
 /// value a packed `wire::Reacted` (put or taken back, and when its author
 /// did so). WHAT ITS AUTHOR SAID LAST HOLDS.
 pub fn react_key(conv: &Id, id: &Id, by: Account, emoji: &str) -> String {
-    format!("{}{}/{}/{}/{emoji}", state::REACT, hex(conv), hex(id), name(by))
+    format!(
+        "{}{}/{}/{}/{emoji}",
+        state::REACT,
+        hex(conv),
+        hex(id),
+        name(by)
+    )
 }
 
 /// What a key of a tick or a reaction names after its conversation: the
@@ -831,7 +1110,11 @@ pub fn del_key(conv: &Id, id: &Id) -> String {
 /// The conversation a state entry is about (the 32 hex digits after its
 /// first `/`); zero: none. Which reconciliation space it is in.
 pub fn conv_of_key(key: &str) -> Id {
-    key.split('/').nth(1).filter(|part| part.len() == 32).and_then(|part| id_of(part).ok()).unwrap_or([0; 16])
+    key.split('/')
+        .nth(1)
+        .filter(|part| part.len() == 32)
+        .and_then(|part| id_of(part).ok())
+        .unwrap_or([0; 16])
 }
 
 /// How many of the newest messages of a conversation are looked at to count the unread ones again.
@@ -841,7 +1124,10 @@ const UNREAD_WINDOW: u32 = 512;
 /// device: the messages of others (among the newest [`UNREAD_WINDOW`])
 /// that have no `seen/` entry.
 async fn recount_unread(keyring: &Keyring, conv: &Id) -> Result<()> {
-    let Some((count, me)) = with(|core| core.convs.get(conv).map(|row| (row.count, core.me))) else { return Ok(()) };
+    let Some((count, me)) = with(|core| core.convs.get(conv).map(|row| (row.count, core.me)))
+    else {
+        return Ok(());
+    };
     let mut unread = 0;
     let mut chunk = (u32::MAX, ChunkRow::default());
     for seq in count.saturating_sub(UNREAD_WINDOW)..count {
@@ -855,7 +1141,11 @@ async fn recount_unread(keyring: &Keyring, conv: &Id) -> Result<()> {
             }
         }
     }
-    let moved = with(|core| core.convs.get_mut(conv).is_some_and(|row| std::mem::replace(&mut row.unread, unread) != unread));
+    let moved = with(|core| {
+        core.convs
+            .get_mut(conv)
+            .is_some_and(|row| std::mem::replace(&mut row.unread, unread) != unread)
+    });
     if moved {
         save_conv(keyring, conv).await?;
     }
@@ -868,28 +1158,51 @@ async fn recount_unread(keyring: &Keyring, conv: &Id) -> Result<()> {
 /// here, a request accepted there is accepted here, a conversation declined
 /// there goes here, what was read there is read here. Under the lock.
 pub async fn merge_state(keyring: &Keyring, entries: &[wire::Entry]) -> Result<()> {
-    let changed_entries = with(|core| core.state.as_mut().map(|state| state.merge(entries))).unwrap_or_default();
+    let changed_entries =
+        with(|core| core.state.as_mut().map(|state| state.merge(entries))).unwrap_or_default();
     let mut touched: BTreeSet<Id> = BTreeSet::new();
     let mut recount: BTreeSet<Id> = BTreeSet::new();
     for entry in changed_entries {
-        store::put::<store::State>(keyring, entry.key.as_bytes(), &store::pack(&StateRow { entry: entry.clone() })).await?;
+        store::put::<store::State>(
+            keyring,
+            entry.key.as_bytes(),
+            &store::pack(&StateRow {
+                entry: entry.clone(),
+            }),
+        )
+        .await?;
         let conv = conv_of_key(&entry.key);
         let what = entry.key.split('/').next().unwrap_or_default();
         match what {
             "del" if !entry.deleted => {
-                if let Some(id) = entry.key.split('/').nth(2).and_then(|part| id_of(part).ok()) {
+                if let Some(id) = entry
+                    .key
+                    .split('/')
+                    .nth(2)
+                    .and_then(|part| id_of(part).ok())
+                {
                     erase_message(keyring, &conv, &id).await?;
                     recount.insert(conv);
                 }
             }
             "accept" if !entry.deleted => {
-                if with(|core| core.convs.get_mut(&conv).map(|row| std::mem::replace(&mut row.request, false))) == Some(true) {
+                if with(|core| {
+                    core.convs
+                        .get_mut(&conv)
+                        .map(|row| std::mem::replace(&mut row.request, false))
+                }) == Some(true)
+                {
                     save_conv(keyring, &conv).await?;
                 }
             }
             "block" if !entry.deleted => forget_conv(keyring, &conv).await?,
             "safety" if !entry.deleted => {
-                if with(|core| core.convs.get_mut(&conv).map(|row| std::mem::replace(&mut row.safety, false))) == Some(true) {
+                if with(|core| {
+                    core.convs
+                        .get_mut(&conv)
+                        .map(|row| std::mem::replace(&mut row.safety, false))
+                }) == Some(true)
+                {
                     save_conv(keyring, &conv).await?;
                 }
             }
@@ -900,25 +1213,40 @@ pub async fn merge_state(keyring: &Keyring, entries: &[wire::Entry]) -> Result<(
             "got" | "readby" if !entry.deleted => {
                 if let Some((id, by, _)) = parts_of(&entry.key) {
                     let me = with(|core| core.me);
-                    update(keyring, &conv, &id, |msg| receipt_in(msg, me, by, what == "readby")).await?;
+                    update(keyring, &conv, &id, |msg| {
+                        receipt_in(msg, me, by, what == "readby")
+                    })
+                    .await?;
                 }
             }
             // A REACTION as its author last said it.
             "react" => {
-                if let (Some((id, by, emoji)), Some(said)) = (parts_of(&entry.key), state::reacted(&entry)) {
+                if let (Some((id, by, emoji)), Some(said)) =
+                    (parts_of(&entry.key), state::reacted(&entry))
+                {
                     update(keyring, &conv, &id, |msg| react_in(msg, by, emoji, said.on)).await?;
                 }
             }
             // WHAT BECAME OF A CALL, as another device of mine says it (the greater word holds): its line.
             "call" => {
-                if let Some(id) = entry.key.split('/').nth(2).and_then(|part| id_of(part).ok()) {
+                if let Some(id) = entry
+                    .key
+                    .split('/')
+                    .nth(2)
+                    .and_then(|part| id_of(part).ok())
+                {
                     call_line(keyring, &conv, &id).await?;
                     recount.insert(conv);
                 }
             }
             // A line first arrived, on another device of mine, earlier than it says or than it did here: its place.
             "at" => {
-                if let Some(id) = entry.key.split('/').nth(2).and_then(|part| id_of(part).ok()) {
+                if let Some(id) = entry
+                    .key
+                    .split('/')
+                    .nth(2)
+                    .and_then(|part| id_of(part).ok())
+                {
                     put_again(keyring, &conv, &id).await?;
                 }
             }
@@ -939,7 +1267,9 @@ pub async fn merge_state(keyring: &Keyring, entries: &[wire::Entry]) -> Result<(
 /// was seen (it was deleted for me, here or on another device of mine).
 /// Whether it was here.
 pub async fn erase_message(keyring: &Keyring, conv: &Id, id: &Id) -> Result<bool> {
-    let Some(msg) = find(keyring, conv, id).await? else { return Ok(false) };
+    let Some(msg) = find(keyring, conv, id).await? else {
+        return Ok(false);
+    };
     if msg.deleted {
         return Ok(true);
     }
@@ -947,7 +1277,15 @@ pub async fn erase_message(keyring: &Keyring, conv: &Id, id: &Id) -> Result<bool
         store::erase::<store::Attach>(keyring, &store::key_attach(conv, id, index as u32)).await?;
     }
     update(keyring, conv, id, |msg| {
-        *msg = Msg { id: msg.id, from: msg.from, sent_ms: msg.sent_ms, kind: msg.kind, state: msg.state, deleted: true, ..Msg::default() };
+        *msg = Msg {
+            id: msg.id,
+            from: msg.from,
+            sent_ms: msg.sent_ms,
+            kind: msg.kind,
+            state: msg.state,
+            deleted: true,
+            ..Msg::default()
+        };
         true
     })
     .await?;
@@ -966,11 +1304,17 @@ pub async fn erase_message(keyring: &Keyring, conv: &Id, id: &Id) -> Result<bool
 /// Everything of a conversation on this device goes (its request was
 /// declined, here or on another device of mine).
 pub async fn forget_conv(keyring: &Keyring, conv: &Id) -> Result<()> {
-    let Some(row) = with(|core| core.convs.get(conv).cloned()) else { return Ok(()) };
+    let Some(row) = with(|core| core.convs.get(conv).cloned()) else {
+        return Ok(());
+    };
     for n in 0..row.count.div_ceil(CHUNK) {
         for msg in read_chunk(keyring, conv, n).await?.messages {
             for index in 0..msg.attachments.len() {
-                store::erase::<store::Attach>(keyring, &store::key_attach(conv, &msg.id, index as u32)).await?;
+                store::erase::<store::Attach>(
+                    keyring,
+                    &store::key_attach(conv, &msg.id, index as u32),
+                )
+                .await?;
             }
             store::erase::<store::Loc>(keyring, &store::key_loc(conv, &msg.id)).await?;
             store::put::<store::Env>(keyring, &store::key_env(msg.from, &msg.id), &[]).await?;
@@ -987,29 +1331,52 @@ pub async fn forget_conv(keyring: &Keyring, conv: &Id) -> Result<()> {
 }
 
 pub async fn save_due(keyring: &Keyring) -> Result<()> {
-    let rows = with(|core| DueRows { rows: core.due.clone() });
+    let rows = with(|core| DueRows {
+        rows: core.due.clone(),
+    });
     store::put::<store::Meta>(keyring, store::META_DUE, &store::pack(&rows)).await
 }
 
 /// Notes receipts owed to `to` for messages of `conv`.
-pub async fn owe(keyring: &Keyring, conv: &Id, to: Account, delivered: &[Id], read: &[Id]) -> Result<()> {
+pub async fn owe(
+    keyring: &Keyring,
+    conv: &Id,
+    to: Account,
+    delivered: &[Id],
+    read: &[Id],
+) -> Result<()> {
     if delivered.is_empty() && read.is_empty() {
         return Ok(());
     }
     // WHERE A VERIFIED CHANNEL TO THAT ACCOUNT IS OPEN the receipt goes over it, now, with no transaction
     // (as any message does: acknowledged on the channel, or mailed if it is not within ten seconds).
     if direct::routable(&[to]) && with(|core| core.my_version()) != 0 {
-        for (delivered, read) in delivered.chunks(wire::MAX_RECEIPT_IDS).map(|ids| (ids, &[][..])).chain(read.chunks(wire::MAX_RECEIPT_IDS).map(|ids| (&[][..], ids))) {
-            let body = Body::Receipt(wire::Receipt { delivered: delivered.to_vec(), read: read.to_vec() });
+        for (delivered, read) in delivered
+            .chunks(wire::MAX_RECEIPT_IDS)
+            .map(|ids| (ids, &[][..]))
+            .chain(read.chunks(wire::MAX_RECEIPT_IDS).map(|ids| (&[][..], ids)))
+        {
+            let body = Body::Receipt(wire::Receipt {
+                delivered: delivered.to_vec(),
+                read: read.to_vec(),
+            });
             send_body(keyring, conv, body, vec![to], false).await?;
         }
         return Ok(());
     }
     with(|core| {
-        let at = match core.due.iter().position(|row| row.conv == *conv && row.to == to) {
+        let at = match core
+            .due
+            .iter()
+            .position(|row| row.conv == *conv && row.to == to)
+        {
             Some(at) => at,
             None => {
-                core.due.push(DueRow { conv: *conv, to, ..DueRow::default() });
+                core.due.push(DueRow {
+                    conv: *conv,
+                    to,
+                    ..DueRow::default()
+                });
                 core.due.len() - 1
             }
         };
@@ -1108,7 +1475,15 @@ pub async fn process_with(mail: Option<u64>, bytes: &[u8], secrets: &Secrets) {
     let Ok(keyring) = keyring() else { return };
     let guard = lock().await;
     let mut id = None;
-    let placed = place_inner(&keyring, bytes, Carrier::Mailbox, Source::Mailbox, &mut id, secrets).await;
+    let placed = place_inner(
+        &keyring,
+        bytes,
+        Carrier::Mailbox,
+        Source::Mailbox,
+        &mut id,
+        secrets,
+    )
+    .await;
     match placed {
         Ok(placed) => {
             if let Placed::Dropped(why) = placed {
@@ -1132,18 +1507,45 @@ pub async fn process_with(mail: Option<u64>, bytes: &[u8], secrets: &Secrets) {
 /// THE FIRST STEP of the receive rules, which asks no vault: the envelope's
 /// signature under its sender's pinned keys, then this account's slot.
 pub(crate) fn check(sealed: &Sealed, kind: Kind) -> std::result::Result<MySlot, Reject> {
-    with(|core| receive::check(core.me, sealed, &Look { core, from: sealed.from, from_version: sealed.from_version }, kind))
+    with(|core| {
+        receive::check(
+            core.me,
+            sealed,
+            &Look {
+                core,
+                from: sealed.from,
+                from_version: sealed.from_version,
+            },
+            kind,
+        )
+    })
 }
 
 /// THE SECOND STEP, with the secret the vault gave for the slot: the
 /// envelope is opened and the rules decide.
 pub(crate) fn finish(sealed: &Sealed, slot: &MySlot, secret: &[u8; 32]) -> Received {
-    with(|core| receive::finish(core.me, sealed, slot, secret, &Look { core, from: sealed.from, from_version: sealed.from_version }))
+    with(|core| {
+        receive::finish(
+            core.me,
+            sealed,
+            slot,
+            secret,
+            &Look {
+                core,
+                from: sealed.from,
+                from_version: sealed.from_version,
+            },
+        )
+    })
 }
 
 /// [`check`]; where the envelope names a version of its sender's roots
 /// that is not pinned here, the sender's roots are read again, once.
-pub(crate) async fn check_again(keyring: &Keyring, sealed: &Sealed, kind: Kind) -> Result<std::result::Result<MySlot, Reject>> {
+pub(crate) async fn check_again(
+    keyring: &Keyring,
+    sealed: &Sealed,
+    kind: Kind,
+) -> Result<std::result::Result<MySlot, Reject>> {
     let slot = check(sealed, kind);
     if !matches!(slot, Err(Reject::Open(OpenError::WrongKeyVersion))) {
         return Ok(slot);
@@ -1156,8 +1558,12 @@ pub(crate) async fn check_again(keyring: &Keyring, sealed: &Sealed, kind: Kind) 
 
 fn why_rejected(reject: Reject) -> &'static str {
     match reject {
-        Reject::Open(OpenError::BadSignature) => "its signature does not verify under the sender's pinned key",
-        Reject::Open(OpenError::WrongKeyVersion) => "it names a version of its sender's key roots that is not pinned",
+        Reject::Open(OpenError::BadSignature) => {
+            "its signature does not verify under the sender's pinned key"
+        }
+        Reject::Open(OpenError::WrongKeyVersion) => {
+            "it names a version of its sender's key roots that is not pinned"
+        }
         Reject::Open(OpenError::NotForMe) => "it has no slot for this account",
         Reject::Open(_) => "it does not open",
         Reject::UnknownSender => "its sender has published no key roots",
@@ -1177,7 +1583,9 @@ pub async fn ahead(keyring: &Keyring, bodies: &[&[u8]]) -> Result<Secrets> {
     let sealed: Vec<(Sealed, Kind)> = bodies
         .iter()
         .filter_map(|bytes| match schema::open(Carrier::Mailbox, bytes) {
-            Ok((ChatWire::Mail(sealed), _)) if sealed.suite == wire::SUITE_ROOTS => Some((sealed, Kind::Mail.of(schema::version_of(bytes)))),
+            Ok((ChatWire::Mail(sealed), _)) if sealed.suite == wire::SUITE_ROOTS => {
+                Some((sealed, Kind::Mail.of(schema::version_of(bytes))))
+            }
             _ => None,
         })
         .collect();
@@ -1199,7 +1607,11 @@ pub async fn ahead(keyring: &Keyring, bodies: &[&[u8]]) -> Result<Secrets> {
         return Ok(Secrets::new());
     }
     let secrets = keyring.secrets(&slots.iter().collect::<Vec<_>>()).await?;
-    Ok(slots.into_iter().zip(secrets).map(|(slot, secret)| ((slot.eph, slot.context), secret)).collect())
+    Ok(slots
+        .into_iter()
+        .zip(secrets)
+        .map(|(slot, secret)| ((slot.eph, slot.context), secret))
+        .collect())
 }
 
 /// Runs the receive rules on one envelope of Chat's message schema that
@@ -1213,25 +1625,45 @@ pub async fn ahead(keyring: &Keyring, bodies: &[&[u8]]) -> Result<Secrets> {
 /// not read, by no path. THEN THE SIGNATURE, under the sender's pinned
 /// keys; only then is the vault asked for this account's slot.
 pub async fn place(keyring: &Keyring, bytes: &[u8], carrier: Carrier) -> Result<Placed> {
-    Ok(place_from(keyring, bytes, carrier, Source::Mailbox).await?.0)
+    Ok(place_from(keyring, bytes, carrier, Source::Mailbox)
+        .await?
+        .0)
 }
 
 /// [`place`], saying where the envelope came from. Also the id of the
 /// message it holds, where its sender's signature verified and it opened
 /// (what a channel's `Ack` names).
-pub async fn place_from(keyring: &Keyring, bytes: &[u8], carrier: Carrier, source: Source) -> Result<(Placed, Option<Id>)> {
+pub async fn place_from(
+    keyring: &Keyring,
+    bytes: &[u8],
+    carrier: Carrier,
+    source: Source,
+) -> Result<(Placed, Option<Id>)> {
     let mut id = None;
     let placed = place_inner(keyring, bytes, carrier, source, &mut id, &Secrets::new()).await?;
     Ok((placed, id))
 }
 
-async fn place_inner(keyring: &Keyring, bytes: &[u8], carrier: Carrier, source: Source, accepted: &mut Option<Id>, secrets: &Secrets) -> Result<Placed> {
+async fn place_inner(
+    keyring: &Keyring,
+    bytes: &[u8],
+    carrier: Carrier,
+    source: Source,
+    accepted: &mut Option<Id>,
+    secrets: &Secrets,
+) -> Result<Placed> {
     let sealed = match schema::open(carrier, bytes) {
         Ok((ChatWire::Mail(sealed), _)) => sealed,
         Ok(_) => return Ok(Placed::Dropped("not mail")),
-        Err(schema::Refused::TooLarge) => return Ok(Placed::Dropped("more bytes than its carrier takes")),
-        Err(schema::Refused::WrongCarrier(_)) => return Ok(Placed::Dropped("a type that does not come by this carrier")),
-        Err(schema::Refused::Message(_)) => return Ok(Placed::Dropped("not an envelope of Chat's message schema")),
+        Err(schema::Refused::TooLarge) => {
+            return Ok(Placed::Dropped("more bytes than its carrier takes"))
+        }
+        Err(schema::Refused::WrongCarrier(_)) => {
+            return Ok(Placed::Dropped("a type that does not come by this carrier"))
+        }
+        Err(schema::Refused::Message(_)) => {
+            return Ok(Placed::Dropped("not an envelope of Chat's message schema"))
+        }
     };
     if sealed.suite != wire::SUITE_ROOTS {
         return Ok(Placed::Dropped("a suite this build does not have"));
@@ -1239,7 +1671,9 @@ async fn place_inner(keyring: &Keyring, bytes: &[u8], carrier: Carrier, source: 
     let from = sealed.from;
     let me = with(|core| core.me);
     if matches!(source, Source::Peer(account) if account != from) {
-        return Ok(Placed::Dropped("over a channel, mail that the account at its other end did not seal"));
+        return Ok(Placed::Dropped(
+            "over a channel, mail that the account at its other end did not seal",
+        ));
     }
     if !pin_missing(keyring, &[from]).await?.is_empty() {
         return Ok(Placed::Dropped("its sender has published no key roots"));
@@ -1247,7 +1681,8 @@ async fn place_inner(keyring: &Keyring, bytes: &[u8], carrier: Carrier, source: 
     // THE FIRST STEP: no vault is asked about an envelope its sender did not sign.
     // (AS THE KIND ITS ENVELOPE'S HEADER NAMES: mail a sender at schema version 2 or 3 sealed is `chat/mail/2`,
     // the packed message itself; from version 4 it is `chat/mail/4`, a frame. Never a guess from the bytes.)
-    let slot = match check_again(keyring, &sealed, Kind::Mail.of(schema::version_of(bytes))).await? {
+    let slot = match check_again(keyring, &sealed, Kind::Mail.of(schema::version_of(bytes))).await?
+    {
         Ok(slot) => slot,
         Err(reject) => return Ok(Placed::Dropped(why_rejected(reject))),
     };
@@ -1266,8 +1701,14 @@ async fn place_inner(keyring: &Keyring, bytes: &[u8], carrier: Carrier, source: 
                 // pinned here yet: theirs are pinned, and it is tried again.
                 again = false;
                 match seal::finish(&sealed, &slot, &secret).ok() {
-                    Some(Message { body: Body::Group(ops), .. }) => pin_authors(keyring, &ops.ops).await?,
-                    Some(Message { body: Body::Picture(picture), .. }) => pin_authors(keyring, std::slice::from_ref(&picture.op)).await?,
+                    Some(Message {
+                        body: Body::Group(ops),
+                        ..
+                    }) => pin_authors(keyring, &ops.ops).await?,
+                    Some(Message {
+                        body: Body::Picture(picture),
+                        ..
+                    }) => pin_authors(keyring, std::slice::from_ref(&picture.op)).await?,
                     _ => {}
                 }
             }
@@ -1291,24 +1732,50 @@ async fn place_inner(keyring: &Keyring, bytes: &[u8], carrier: Carrier, source: 
     }
     if with(|core| core.flag(&del_key(&conv, &message.id))) {
         store::put::<store::Env>(keyring, &env, &[]).await?;
-        return Ok(Placed::Dropped("it was deleted on another device of this account"));
+        return Ok(Placed::Dropped(
+            "it was deleted on another device of this account",
+        ));
     }
     // THE USER'S OTHER OPEN DEVICES get what this one takes (not what one of them brought).
     // (Not a receipt or a reaction: what those say is state, which those devices get as state.)
-    if source != Source::Own && !matches!(message.body, Body::Intro(_) | Body::Own(_) | Body::Receipt(_) | Body::React(_)) {
+    if source != Source::Own
+        && !matches!(
+            message.body,
+            Body::Intro(_) | Body::Own(_) | Body::Receipt(_) | Body::React(_)
+        )
+    {
         direct::push_own(bytes);
     }
     // The other account of a conversation of two.
-    let peer = if from == me { sealed.slots.iter().map(|slot| slot.to).find(|to| conv::dm(me, *to) == conv) } else { Some(from) };
+    let peer = if from == me {
+        sealed
+            .slots
+            .iter()
+            .map(|slot| slot.to)
+            .find(|to| conv::dm(me, *to) == conv)
+    } else {
+        Some(from)
+    };
     let is_group = with(|core| core.groups.contains_key(&conv));
     let keep = match &message.body {
         Body::Text(text) => {
             if !is_group {
-                let Some(peer) = peer else { return Ok(Placed::Dropped("it is of no conversation here")) };
+                let Some(peer) = peer else {
+                    return Ok(Placed::Dropped("it is of no conversation here"));
+                };
                 ensure_dm(keyring, peer, from == me).await?;
             }
             // (A copy of what another device of mine sent: who it went to, from its signed slots.)
-            let to: Vec<Account> = if from == me { sealed.slots.iter().map(|slot| slot.to).filter(|to| *to != me).collect() } else { Vec::new() };
+            let to: Vec<Account> = if from == me {
+                sealed
+                    .slots
+                    .iter()
+                    .map(|slot| slot.to)
+                    .filter(|to| *to != me)
+                    .collect()
+            } else {
+                Vec::new()
+            };
             incoming_text(keyring, from, &message, text, source, to).await?;
             true
         }
@@ -1319,10 +1786,25 @@ async fn place_inner(keyring: &Keyring, bytes: &[u8], carrier: Carrier, source: 
                 return Ok(Placed::Dropped("a missed call of this account's own"));
             }
             if !is_group {
-                let Some(peer) = peer else { return Ok(Placed::Dropped("it is of no conversation here")) };
+                let Some(peer) = peer else {
+                    return Ok(Placed::Dropped("it is of no conversation here"));
+                };
                 ensure_dm(keyring, peer, false).await?;
             }
-            call_log(keyring, &conv, &missed.call, wire::CallLog { from, video: missed.video, outcome: wire::call_outcome::MISSED, at_ms: message.sent_ms.min(pcp::now_ms()), secs: 0, peer: if is_group { 0 } else { from } }).await?;
+            call_log(
+                keyring,
+                &conv,
+                &missed.call,
+                wire::CallLog {
+                    from,
+                    video: missed.video,
+                    outcome: wire::call_outcome::MISSED,
+                    at_ms: message.sent_ms.min(pcp::now_ms()),
+                    secs: 0,
+                    peer: if is_group { 0 } else { from },
+                },
+            )
+            .await?;
             true
         }
         // (A call's signal comes in its own envelopes, live: never as mail.)
@@ -1332,7 +1814,17 @@ async fn place_inner(keyring: &Keyring, bytes: &[u8], carrier: Carrier, source: 
                 return Ok(Placed::Dropped("a reaction with no emoji"));
             }
             // (When its author said it: by the author's clock, and never later than now.)
-            if react(keyring, &conv, &said.target, from, &said.emoji, said.on, message.sent_ms.min(pcp::now_ms())).await? {
+            if react(
+                keyring,
+                &conv,
+                &said.target,
+                from,
+                &said.emoji,
+                said.on,
+                message.sent_ms.min(pcp::now_ms()),
+            )
+            .await?
+            {
                 changed(&conv);
             }
             false
@@ -1350,8 +1842,32 @@ async fn place_inner(keyring: &Keyring, bytes: &[u8], carrier: Carrier, source: 
             }
             false
         }
-        Body::Group(GroupOps { ops }) => return placed_ops(keyring, &conv, from, source != Source::Own, ops, None, &env, bytes).await,
-        Body::Picture(GroupPicture { op, bytes: picture }) => return placed_ops(keyring, &conv, from, source != Source::Own, std::slice::from_ref(op), Some(picture), &env, bytes).await,
+        Body::Group(GroupOps { ops }) => {
+            return placed_ops(
+                keyring,
+                &conv,
+                from,
+                source != Source::Own,
+                ops,
+                None,
+                &env,
+                bytes,
+            )
+            .await
+        }
+        Body::Picture(GroupPicture { op, bytes: picture }) => {
+            return placed_ops(
+                keyring,
+                &conv,
+                from,
+                source != Source::Own,
+                std::slice::from_ref(op),
+                Some(picture),
+                &env,
+                bytes,
+            )
+            .await
+        }
         // Introductions and own-device state come with the direct carrier.
         Body::Intro(_) | Body::Own(_) => false,
     };
@@ -1362,7 +1878,16 @@ async fn place_inner(keyring: &Keyring, bytes: &[u8], carrier: Carrier, source: 
 /// Membership operations that an accepted envelope brought, and with a
 /// `Body::Picture` the bytes its one operation names.
 #[allow(clippy::too_many_arguments)]
-async fn placed_ops(keyring: &Keyring, conv: &Id, from: Account, here: bool, ops: &[SignedOp], picture: Option<&Vec<u8>>, env: &[u8], bytes: &[u8]) -> Result<Placed> {
+async fn placed_ops(
+    keyring: &Keyring,
+    conv: &Id,
+    from: Account,
+    here: bool,
+    ops: &[SignedOp],
+    picture: Option<&Vec<u8>>,
+    env: &[u8],
+    bytes: &[u8],
+) -> Result<Placed> {
     let done = apply_ops(keyring, conv, from, here, ops).await?;
     if done.gap {
         // Operations before these are missing here.
@@ -1389,8 +1914,14 @@ async fn placed_ops(keyring: &Keyring, conv: &Id, from: Account, here: bool, ops
 /// size it says. Anything else is dropped, and the group shows its
 /// generated picture until the right bytes come.
 async fn take_picture(keyring: &Keyring, conv: &Id, op: &SignedOp, bytes: &[u8]) -> Result<()> {
-    let What::Picture(named) = &op.op.what else { return Ok(()) };
-    let in_log = with(|core| core.groups.get(conv).is_some_and(|group| group.log().get(op.op.seq as usize) == Some(op)));
+    let What::Picture(named) = &op.op.what else {
+        return Ok(());
+    };
+    let in_log = with(|core| {
+        core.groups
+            .get(conv)
+            .is_some_and(|group| group.log().get(op.op.seq as usize) == Some(op))
+    });
     if !in_log || bytes.len() > wire::MAX_PICTURE_BYTES || !named.names(bytes) {
         pcp::log("chat: a group picture's bytes were dropped: no operation of the group's log here names them");
         return Ok(());
@@ -1401,15 +1932,34 @@ async fn take_picture(keyring: &Keyring, conv: &Id, op: &SignedOp, bytes: &[u8])
 }
 
 /// Keeps a picture's bytes (the caller has checked that `named` names them).
-pub async fn keep_picture(keyring: &Keyring, conv: &Id, named: &PictureRef, bytes: &[u8]) -> Result<()> {
-    let row = PicRow { conv: *conv, hash: named.hash, mime: named.mime.clone(), bytes: bytes.to_vec() };
-    store::put::<store::Pic>(keyring, &store::key_pic(conv, &named.hash), &store::pack(&row)).await?;
+pub async fn keep_picture(
+    keyring: &Keyring,
+    conv: &Id,
+    named: &PictureRef,
+    bytes: &[u8],
+) -> Result<()> {
+    let row = PicRow {
+        conv: *conv,
+        hash: named.hash,
+        mime: named.mime.clone(),
+        bytes: bytes.to_vec(),
+    };
+    store::put::<store::Pic>(
+        keyring,
+        &store::key_pic(conv, &named.hash),
+        &store::pack(&row),
+    )
+    .await?;
     with(|core| core.pictures.insert((*conv, named.hash)));
     Ok(())
 }
 
 /// The bytes of a picture of the group that are on this device.
-pub async fn picture_bytes(keyring: &Keyring, conv: &Id, hash: &[u8; 32]) -> Result<Option<PicRow>> {
+pub async fn picture_bytes(
+    keyring: &Keyring,
+    conv: &Id,
+    hash: &[u8; 32],
+) -> Result<Option<PicRow>> {
     match store::get::<store::Pic>(keyring, &store::key_pic(conv, hash)).await? {
         Some(plain) => Ok(Some(store::unpack(&plain)?)),
         None => Ok(None),
@@ -1418,7 +1968,13 @@ pub async fn picture_bytes(keyring: &Keyring, conv: &Id, hash: &[u8; 32]) -> Res
 
 /// Everything of a group's pictures on this device goes (its request was declined).
 pub async fn forget_pictures(keyring: &Keyring, conv: &Id) -> Result<()> {
-    let held: Vec<[u8; 32]> = with(|core| core.pictures.iter().filter(|held| held.0 == *conv).map(|held| held.1).collect());
+    let held: Vec<[u8; 32]> = with(|core| {
+        core.pictures
+            .iter()
+            .filter(|held| held.0 == *conv)
+            .map(|held| held.1)
+            .collect()
+    });
     for hash in held {
         store::erase::<store::Pic>(keyring, &store::key_pic(conv, &hash)).await?;
         with(|core| core.pictures.remove(&(*conv, hash)));
@@ -1426,14 +1982,24 @@ pub async fn forget_pictures(keyring: &Keyring, conv: &Id) -> Result<()> {
     Ok(())
 }
 
-async fn incoming_text(keyring: &Keyring, from: Account, message: &Message, text: &wire::Text, source: Source, to: Vec<Account>) -> Result<()> {
+async fn incoming_text(
+    keyring: &Keyring,
+    from: Account,
+    message: &Message,
+    text: &wire::Text,
+    source: Source,
+    to: Vec<Account>,
+) -> Result<()> {
     let conv = message.conv;
     if loc(keyring, &conv, &message.id).await?.is_some() {
         return Ok(());
     }
     let me = with(|core| core.me);
     let reply_preview = match &text.reply_to {
-        Some(target) => find(keyring, &conv, target).await?.filter(|msg| !msg.deleted).map(|msg| preview(&msg.text)),
+        Some(target) => find(keyring, &conv, target)
+            .await?
+            .filter(|msg| !msg.deleted)
+            .map(|msg| preview(&msg.text)),
         None => None,
     };
     if source != Source::Own {
@@ -1447,9 +2013,21 @@ async fn incoming_text(keyring: &Keyring, from: Account, message: &Message, text
         text: text.text.clone(),
         reply_to: text.reply_to,
         reply_preview,
-        attachments: text.attachments.iter().map(|a| AttMeta { name: a.name.clone(), mime: a.mime.clone(), size: a.bytes.len() as u32 }).collect(),
+        attachments: text
+            .attachments
+            .iter()
+            .map(|a| AttMeta {
+                name: a.name.clone(),
+                mime: a.mime.clone(),
+                size: a.bytes.len() as u32,
+            })
+            .collect(),
         // (A note to myself that another device of mine wrote: there is nobody else to read it.)
-        state: if conv == conv::dm(me, me) { code::READ } else { code::SENT },
+        state: if conv == conv::dm(me, me) {
+            code::READ
+        } else {
+            code::SENT
+        },
         to,
         ..Msg::default()
     };
@@ -1461,7 +2039,10 @@ async fn incoming_text(keyring: &Keyring, from: Account, message: &Message, text
     append(keyring, &conv, line, &bytes, unread).await?;
     // A receipt is never sent for a conversation that is still a request. NOR FOR WHAT A CHANNEL BROUGHT: the
     // channel's own `Ack` says it is stored here, and what another device of mine brought it has answered for.
-    if source == Source::Mailbox && from != me && !with(|core| core.convs.get(&conv).is_none_or(|row| row.request)) {
+    if source == Source::Mailbox
+        && from != me
+        && !with(|core| core.convs.get(&conv).is_none_or(|row| row.request))
+    {
         owe(keyring, &conv, from, &[message.id], &[]).await?;
     }
     changed(&conv);
@@ -1475,12 +2056,28 @@ async fn incoming_text(keyring: &Keyring, from: Account, message: &Message, text
 /// the user's to that account is nobody's; one for a message that is NOT
 /// here (yet: another device of mine sent it) is kept, and is under the
 /// message when it comes ([`dress`]). Whether the line changed. Under the lock.
-pub async fn tick(keyring: &Keyring, conv: &Id, id: &Id, account: Account, read: bool, at_ms: u64) -> Result<bool> {
+pub async fn tick(
+    keyring: &Keyring,
+    conv: &Id,
+    id: &Id,
+    account: Account,
+    read: bool,
+    at_ms: u64,
+) -> Result<bool> {
     let me = with(|core| core.me);
-    if find(keyring, conv, id).await?.is_some_and(|msg| msg.from != me || !msg.to.contains(&account)) {
+    if find(keyring, conv, id)
+        .await?
+        .is_some_and(|msg| msg.from != me || !msg.to.contains(&account))
+    {
         return Ok(false);
     }
-    if !set_state(keyring, &tick_key(conv, id, account, read), Some(&at_ms.to_le_bytes())).await? {
+    if !set_state(
+        keyring,
+        &tick_key(conv, id, account, read),
+        Some(&at_ms.to_le_bytes()),
+    )
+    .await?
+    {
         return Ok(false);
     }
     update(keyring, conv, id, |msg| receipt_in(msg, me, account, read)).await
@@ -1491,8 +2088,17 @@ pub async fn tick(keyring: &Keyring, conv: &Id, id: &Id, account: Account, read:
 /// back is taken back whichever was heard first, on every device), and
 /// done to the message here if this is the last said. Whether the line
 /// changed. Under the lock.
-pub async fn react(keyring: &Keyring, conv: &Id, target: &Id, by: Account, emoji: &str, on: bool, at_ms: u64) -> Result<bool> {
-    let value = wire::pack(&wire::Reacted { at_ms, on }).map_err(|_| Error::new("a reaction is fixed-size"))?;
+pub async fn react(
+    keyring: &Keyring,
+    conv: &Id,
+    target: &Id,
+    by: Account,
+    emoji: &str,
+    on: bool,
+    at_ms: u64,
+) -> Result<bool> {
+    let value = wire::pack(&wire::Reacted { at_ms, on })
+        .map_err(|_| Error::new("a reaction is fixed-size"))?;
     if !set_state(keyring, &react_key(conv, target, by, emoji), Some(&value)).await? {
         return Ok(false);
     }
@@ -1501,9 +2107,19 @@ pub async fn react(keyring: &Keyring, conv: &Id, target: &Id, by: Account, emoji
 
 /// A reaction of the user's own, now: later than anything a device of the
 /// account wrote down for it before (a device whose clock ran ahead).
-pub async fn react_mine(keyring: &Keyring, conv: &Id, target: &Id, emoji: &str, on: bool) -> Result<bool> {
+pub async fn react_mine(
+    keyring: &Keyring,
+    conv: &Id,
+    target: &Id,
+    emoji: &str,
+    on: bool,
+) -> Result<bool> {
     let me = with(|core| core.me);
-    let held = with(|core| core.state.as_ref().and_then(|state| state.said(&react_key(conv, target, me, emoji))));
+    let held = with(|core| {
+        core.state
+            .as_ref()
+            .and_then(|state| state.said(&react_key(conv, target, me, emoji)))
+    });
     let at = pcp::now_ms().max(held.map_or(0, |said| said.at_ms.saturating_add(1)));
     react(keyring, conv, target, me, emoji, on, at).await
 }
@@ -1513,7 +2129,9 @@ pub async fn react_mine(keyring: &Keyring, conv: &Id, target: &Id, emoji: &str, 
 /// message itself came here): the ticks under a message of the user's own,
 /// and the reactions as their authors last said them.
 fn dress(core: &Core, conv: &Id, msg: &mut Msg) {
-    let Some(known) = core.state.as_ref() else { return };
+    let Some(known) = core.state.as_ref() else {
+        return;
+    };
     if msg.from == core.me {
         for to in msg.to.clone() {
             if known.time(&tick_key(conv, &msg.id, to, true)).is_some() {
@@ -1540,7 +2158,9 @@ pub fn react_in(msg: &mut Msg, by: Account, emoji: &str, on: bool) -> bool {
     let changed = react_one(msg, by, emoji, on);
     if changed {
         msg.reactions.sort_by(|a, b| a.emoji.cmp(&b.emoji));
-        msg.reactions.iter_mut().for_each(|reacted| reacted.by.sort_unstable());
+        msg.reactions
+            .iter_mut()
+            .for_each(|reacted| reacted.by.sort_unstable());
     }
     changed
 }
@@ -1549,7 +2169,10 @@ fn react_one(msg: &mut Msg, by: Account, emoji: &str, on: bool) -> bool {
     if msg.deleted {
         return false;
     }
-    let at = msg.reactions.iter().position(|reacted| reacted.emoji == emoji);
+    let at = msg
+        .reactions
+        .iter()
+        .position(|reacted| reacted.emoji == emoji);
     match (at, on) {
         (Some(at), true) if msg.reactions[at].by.contains(&by) => false,
         (Some(at), true) => {
@@ -1557,7 +2180,10 @@ fn react_one(msg: &mut Msg, by: Account, emoji: &str, on: bool) -> bool {
             true
         }
         (None, true) if msg.reactions.len() < 64 => {
-            msg.reactions.push(Reacted { emoji: emoji.to_string(), by: vec![by] });
+            msg.reactions.push(Reacted {
+                emoji: emoji.to_string(),
+                by: vec![by],
+            });
             true
         }
         (Some(at), false) if msg.reactions[at].by.contains(&by) => {
@@ -1593,7 +2219,9 @@ fn receipt_in(msg: &mut Msg, me: Account, from: Account, read: bool) -> bool {
     } else {
         msg.state
     };
-    if state > msg.state && msg.state != code::FAILED || msg.state == code::FAILED && state != code::FAILED {
+    if state > msg.state && msg.state != code::FAILED
+        || msg.state == code::FAILED && state != code::FAILED
+    {
         msg.state = state;
         msg.note.clear();
         any = true;
@@ -1621,7 +2249,12 @@ fn accounts_of(ops: &[SignedOp]) -> Vec<Account> {
 /// Pins, from the chain, the keys of the accounts a log names that have
 /// none pinned here. One that has published no key roots is passed over.
 async fn pin_authors(keyring: &Keyring, ops: &[SignedOp]) -> Result<()> {
-    let missing: Vec<Account> = with(|core| accounts_of(ops).into_iter().filter(|account| core.pin(*account).is_none()).collect());
+    let missing: Vec<Account> = with(|core| {
+        accounts_of(ops)
+            .into_iter()
+            .filter(|account| core.pin(*account).is_none())
+            .collect()
+    });
     let rows = chain_keys(&missing).await?;
     for (account, row) in missing.iter().zip(&rows) {
         if let Some(row) = row {
@@ -1632,14 +2265,27 @@ async fn pin_authors(keyring: &Keyring, ops: &[SignedOp]) -> Result<()> {
 }
 
 fn op_line(op: &SignedOp) -> (&'static str, String) {
-    let names = |accounts: &[Account]| accounts.iter().map(|account| name(*account)).collect::<Vec<_>>().join(" ");
+    let names = |accounts: &[Account]| {
+        accounts
+            .iter()
+            .map(|account| name(*account))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
     match &op.op.what {
         What::Create(create) => (api::group_note::CREATED, create.name.clone()),
         What::Add(members) => (api::group_note::ADDED, names(&members.members)),
         What::Remove(members) => (api::group_note::REMOVED, names(&members.members)),
         What::Leave => (api::group_note::LEFT, String::new()),
         What::Rename(rename) => (api::group_note::RENAMED, rename.name.clone()),
-        What::Picture(picture) => (api::group_note::PICTURE, if picture.is_none() { String::new() } else { hex(&picture.hash) }),
+        What::Picture(picture) => (
+            api::group_note::PICTURE,
+            if picture.is_none() {
+                String::new()
+            } else {
+                hex(&picture.hash)
+            },
+        ),
     }
 }
 
@@ -1659,16 +2305,24 @@ struct OpsDone {
 /// what changed and writes a line for each. Under the lock.
 /// `here`: they reach the account on this device (not from another device of the user's, which wrote down
 /// when they arrived).
-async fn apply_ops(keyring: &Keyring, conv: &Id, from: Account, here: bool, ops: &[SignedOp]) -> Result<OpsDone> {
+async fn apply_ops(
+    keyring: &Keyring,
+    conv: &Id,
+    from: Account,
+    here: bool,
+    ops: &[SignedOp],
+) -> Result<OpsDone> {
     pin_authors(keyring, ops).await?;
     let me = with(|core| core.me);
-    let mut group = with(|core| core.groups.get(conv).cloned()).unwrap_or_else(|| Group::new(*conv));
+    let mut group =
+        with(|core| core.groups.get(conv).cloned()).unwrap_or_else(|| Group::new(*conv));
     let old_len = group.log().len();
     let mut done = OpsDone::default();
     let mut first: Option<usize> = None;
     let mut lines = Vec::new();
     for op in ops {
-        let applied = with(|core| group.apply(op, |account, version| core.pin_at(account, version)));
+        let applied =
+            with(|core| group.apply(op, |account, version| core.pin_at(account, version)));
         match applied {
             Ok(Applied::New { .. }) => {
                 first = Some(first.map_or(op.op.seq as usize, |at| at.min(op.op.seq as usize)));
@@ -1677,14 +2331,21 @@ async fn apply_ops(keyring: &Keyring, conv: &Id, from: Account, here: bool, ops:
             Ok(Applied::Replaced { dropped, .. }) => {
                 first = Some(first.map_or(op.op.seq as usize, |at| at.min(op.op.seq as usize)));
                 lines.push(op.clone());
-                done.redo.extend(dropped.into_iter().filter(|dropped| dropped.by == me).map(|dropped| dropped.op.what));
+                done.redo.extend(
+                    dropped
+                        .into_iter()
+                        .filter(|dropped| dropped.by == me)
+                        .map(|dropped| dropped.op.what),
+                );
             }
             Ok(Applied::Duplicate) => {}
             Err(GroupError::Gap) => {
                 done.gap = true;
                 break;
             }
-            Err(error) => pcp::log(&format!("chat: a group operation was not applied: {error:?}")),
+            Err(error) => pcp::log(&format!(
+                "chat: a group operation was not applied: {error:?}"
+            )),
         }
     }
     let Some(first) = first else { return Ok(done) };
@@ -1696,15 +2357,29 @@ async fn apply_ops(keyring: &Keyring, conv: &Id, from: Account, here: bool, ops:
     done.any = true;
     let log = group.log();
     for (seq, op) in log.iter().enumerate().skip(first) {
-        let row = OpRow { conv: *conv, seq: seq as u32, op: op.clone() };
-        store::put::<store::Ops>(keyring, &store::key_ops(conv, seq as u32), &store::pack(&row)).await?;
+        let row = OpRow {
+            conv: *conv,
+            seq: seq as u32,
+            op: op.clone(),
+        };
+        store::put::<store::Ops>(
+            keyring,
+            &store::key_ops(conv, seq as u32),
+            &store::pack(&row),
+        )
+        .await?;
     }
     for seq in log.len()..old_len {
         store::erase::<store::Ops>(keyring, &store::key_ops(conv, seq as u32)).await?;
     }
     with(|core| {
         let request = !had && from != me && !core.known(from);
-        let row = core.convs.entry(*conv).or_insert_with(|| ConvRow { id: *conv, group: true, request, ..ConvRow::default() });
+        let row = core.convs.entry(*conv).or_insert_with(|| ConvRow {
+            id: *conv,
+            group: true,
+            request,
+            ..ConvRow::default()
+        });
         row.title = group.name().to_string();
         row.left = !group.is_member(me);
         row.ops = group.log().len() as u32;
@@ -1719,7 +2394,16 @@ async fn apply_ops(keyring: &Keyring, conv: &Id, from: Account, here: bool, ops:
             if here {
                 arrived(keyring, conv, &id, op.op.at_ms).await?;
             }
-            let line = Msg { id, from: op.by, sent_ms: op.op.at_ms, kind: code::GROUP, text, state: code::SENT, note: note.to_string(), ..Msg::default() };
+            let line = Msg {
+                id,
+                from: op.by,
+                sent_ms: op.op.at_ms,
+                kind: code::GROUP,
+                text,
+                state: code::SENT,
+                note: note.to_string(),
+                ..Msg::default()
+            };
             append(keyring, conv, line, &[], false).await?;
         }
     }
@@ -1755,22 +2439,40 @@ pub async fn author(keyring: &Keyring, conv: &Id, what: What) -> Result<()> {
     }
     // The same check every receiver makes, before anything is kept.
     let mut after = group.clone();
-    match after.apply(&op, |account, at| (account == me && at == version).then_some(mine)) {
+    match after.apply(&op, |account, at| {
+        (account == me && at == version).then_some(mine)
+    }) {
         Ok(Applied::New { .. }) => {}
         Ok(_) => return Err(Error::new(refusal(GroupError::Invalid))),
         Err(error) => return Err(Error::new(refusal(error))),
     }
-    let added: Vec<Account> = after.members().iter().copied().filter(|account| *account != me && !before.contains(account)).collect();
-    let others: Vec<Account> = before.iter().copied().filter(|account| *account != me).collect();
+    let added: Vec<Account> = after
+        .members()
+        .iter()
+        .copied()
+        .filter(|account| *account != me && !before.contains(account))
+        .collect();
+    let others: Vec<Account> = before
+        .iter()
+        .copied()
+        .filter(|account| *account != me)
+        .collect();
     // Nobody is added, and nothing is sent, unless every recipient has published its key roots.
     ensure_pins(keyring, &[&added[..], &others[..]].concat()).await?;
     // A PICTURE GOES WITH ITS BYTES, which the caller kept before authoring (`keep_picture`).
     let body = match &op.op.what {
         What::Picture(named) if !named.is_none() => {
-            let row = picture_bytes(keyring, conv, &named.hash).await?.ok_or_else(|| Error::new("the picture's bytes are not on this device"))?;
-            Body::Picture(GroupPicture { op: op.clone(), bytes: row.bytes })
+            let row = picture_bytes(keyring, conv, &named.hash)
+                .await?
+                .ok_or_else(|| Error::new("the picture's bytes are not on this device"))?;
+            Body::Picture(GroupPicture {
+                op: op.clone(),
+                bytes: row.bytes,
+            })
         }
-        _ => Body::Group(GroupOps { ops: vec![op.clone()] }),
+        _ => Body::Group(GroupOps {
+            ops: vec![op.clone()],
+        }),
     };
     apply_ops(keyring, conv, me, true, std::slice::from_ref(&op)).await?;
     // (A group of the user alone: the operation is kept here and there is nobody to send it to.)
@@ -1779,7 +2481,14 @@ pub async fn author(keyring: &Keyring, conv: &Id, what: What) -> Result<()> {
     }
     if !added.is_empty() {
         for part in after.log().chunks(wire::MAX_OPS) {
-            send_body(keyring, conv, Body::Group(GroupOps { ops: part.to_vec() }), added.clone(), false).await?;
+            send_body(
+                keyring,
+                conv,
+                Body::Group(GroupOps { ops: part.to_vec() }),
+                added.clone(),
+                false,
+            )
+            .await?;
         }
         // And the group's picture as it is now, after the log that names it: a message of its own, so that
         // neither the log nor the picture is pushed over what the mailbox takes by the other.
@@ -1789,7 +2498,17 @@ pub async fn author(keyring: &Keyring, conv: &Id, what: What) -> Result<()> {
                 _ => [0; 32],
             };
             if let Some(row) = picture_bytes(keyring, conv, &hash).await? {
-                send_body(keyring, conv, Body::Picture(GroupPicture { op: current.clone(), bytes: row.bytes }), added, false).await?;
+                send_body(
+                    keyring,
+                    conv,
+                    Body::Picture(GroupPicture {
+                        op: current.clone(),
+                        bytes: row.bytes,
+                    }),
+                    added,
+                    false,
+                )
+                .await?;
             }
         }
     }
@@ -1804,7 +2523,9 @@ async fn reissue(keyring: &Keyring, conv: &Id, redo: Vec<What>) -> Result<()> {
             continue;
         }
         if let Err(error) = author(keyring, conv, what).await {
-            pcp::log(&format!("chat: an operation that lost a fork was not issued again: {error}"));
+            pcp::log(&format!(
+                "chat: an operation that lost a fork was not issued again: {error}"
+            ));
         }
     }
     Ok(())
@@ -1817,14 +2538,26 @@ async fn hold(keyring: &Keyring, bytes: &[u8]) -> Result<()> {
         if core.held.iter().any(|held| held.bytes == bytes) {
             return None;
         }
-        core.held.push_back(HeldRow { at_ms: pcp::now_ms(), bytes: bytes.to_vec() });
-        Some(if core.held.len() > MAX_HELD { core.held.pop_front() } else { None })
+        core.held.push_back(HeldRow {
+            at_ms: pcp::now_ms(),
+            bytes: bytes.to_vec(),
+        });
+        Some(if core.held.len() > MAX_HELD {
+            core.held.pop_front()
+        } else {
+            None
+        })
     });
-    let Some(evicted) = evicted else { return Ok(()) };
+    let Some(evicted) = evicted else {
+        return Ok(());
+    };
     if let Some(evicted) = evicted {
         store::erase::<store::Held>(keyring, &store::key_held(&evicted.bytes)).await?;
     }
-    let row = HeldRow { at_ms: pcp::now_ms(), bytes: bytes.to_vec() };
+    let row = HeldRow {
+        at_ms: pcp::now_ms(),
+        bytes: bytes.to_vec(),
+    };
     store::put::<store::Held>(keyring, &store::key_held(bytes), &store::pack(&row)).await
 }
 
@@ -1836,7 +2569,9 @@ fn retry_held<'a>(keyring: &'a Keyring) -> Pin<Box<dyn Future<Output = Result<()
             store::erase::<store::Held>(keyring, &store::key_held(&row.bytes)).await?;
             // (One that still has no place is held again by `place`.)
             if let Err(error) = place(keyring, &row.bytes, Carrier::Mailbox).await {
-                pcp::log(&format!("chat: a held envelope could not be placed: {error}"));
+                pcp::log(&format!(
+                    "chat: a held envelope could not be placed: {error}"
+                ));
             }
         }
         Ok(())
@@ -1854,7 +2589,13 @@ const SETTINGS_TABLE: &str = "settings-file";
 /// not what this account's key sealed.
 async fn settings_in_files(keyring: &Keyring) -> Option<store::SettingsFile> {
     let sealed = files::read(api::SETTINGS_FILE).await.ok().flatten()?;
-    let plain = chat_core::store::open_row(keyring.store_key(), SETTINGS_TABLE, api::SETTINGS_FILE.as_bytes(), &sealed).ok()?;
+    let plain = chat_core::store::open_row(
+        keyring.store_key(),
+        SETTINGS_TABLE,
+        api::SETTINGS_FILE.as_bytes(),
+        &sealed,
+    )
+    .ok()?;
     store::unpack::<store::SettingsFile>(&plain).ok()
 }
 
@@ -1863,8 +2604,19 @@ async fn settings_in_files(keyring: &Keyring) -> Option<store::SettingsFile> {
 /// (`api::files_room`), so where Chat has no room in Files yet, Files puts
 /// its own question; without it SAVING ASKS NOTHING and says why it could
 /// not. A refusal is in plain words.
-pub async fn settings_to_files(keyring: &Keyring, file: &store::SettingsFile, ask: bool) -> Result<ipfs_client_api::apps::Usage> {
-    let sealed = chat_core::store::seal_row(keyring.store_key(), SETTINGS_TABLE, api::SETTINGS_FILE.as_bytes(), &store::pack(file), &rand::bytes::<12>()?).map_err(|_| Error::new("the settings could not be sealed"))?;
+pub async fn settings_to_files(
+    keyring: &Keyring,
+    file: &store::SettingsFile,
+    ask: bool,
+) -> Result<ipfs_client_api::apps::Usage> {
+    let sealed = chat_core::store::seal_row(
+        keyring.store_key(),
+        SETTINGS_TABLE,
+        api::SETTINGS_FILE.as_bytes(),
+        &store::pack(file),
+        &rand::bytes::<12>()?,
+    )
+    .map_err(|_| Error::new("the settings could not be sealed"))?;
     let need = sealed.len() as u64;
     let usage = if ask {
         files::make_room(need, "your settings").await?
@@ -1878,7 +2630,14 @@ pub async fn settings_to_files(keyring: &Keyring, file: &store::SettingsFile, as
         }
         usage
     };
-    files::write(api::SETTINGS_FILE.to_string(), sealed, &usage, need, "your settings").await?;
+    files::write(
+        api::SETTINGS_FILE.to_string(),
+        sealed,
+        &usage,
+        need,
+        "your settings",
+    )
+    .await?;
     Ok(usage)
 }
 
@@ -1900,14 +2659,22 @@ pub fn hide_length() -> bool {
 /// setting off: then the mailbox is handed the same message sealed again
 /// with no zeros (both signed by the vault in one call). A message too
 /// large for the mailbox even so only ever goes device to device.
-async fn seal_for(keyring: &Keyring, to: &[Account], message: &Message) -> Result<(Vec<u8>, Vec<u8>)> {
+async fn seal_for(
+    keyring: &Keyring,
+    to: &[Account],
+    message: &Message,
+) -> Result<(Vec<u8>, Vec<u8>)> {
     if hide_length() || direct::routable(to) {
         let hidden = seal_packed(keyring, to, message, true).await?;
         return Ok((hidden.clone(), hidden));
     }
     let mut both = seal_each(keyring, to, message, &[true, false]).await?;
     let (shown, hidden) = (both.pop().expect("two"), both.pop().expect("two"));
-    Ok(if shown.len() > MAX_BODY { (hidden.clone(), hidden) } else { (hidden, shown) })
+    Ok(if shown.len() > MAX_BODY {
+        (hidden.clone(), hidden)
+    } else {
+        (hidden, shown)
+    })
 }
 
 /// Whether the sealed bytes of a packed `mail` envelope say no more of its
@@ -1917,7 +2684,8 @@ pub(crate) fn hides(bytes: &[u8]) -> bool {
     match schema::open(Carrier::Parts, bytes) {
         Ok((ChatWire::Mail(sealed), _)) => {
             let inside = sealed.text.len().saturating_sub(16);
-            chat_core::pad::bucket(inside) == inside || chat_core::pad::bucket(inside) > seal::room(sealed.slots.len())
+            chat_core::pad::bucket(inside) == inside
+                || chat_core::pad::bucket(inside) > seal::room(sealed.slots.len())
         }
         _ => true,
     }
@@ -1928,11 +2696,22 @@ pub(crate) fn hides(bytes: &[u8]) -> bool {
 /// asks the vault as opening any mail does. None: it is not mail this
 /// account sealed.
 async fn sealed_again(keyring: &Keyring, bytes: &[u8], hidden: bool) -> Result<Option<Vec<u8>>> {
-    let Ok((ChatWire::Mail(sealed), _)) = schema::open(Carrier::Parts, bytes) else { return Ok(None) };
+    let Ok((ChatWire::Mail(sealed), _)) = schema::open(Carrier::Parts, bytes) else {
+        return Ok(None);
+    };
     let mine = keyring.me;
-    let Ok(slot) = seal::check(mine.account, &sealed, &mine, Kind::Mail.of(schema::version_of(bytes))) else { return Ok(None) };
+    let Ok(slot) = seal::check(
+        mine.account,
+        &sealed,
+        &mine,
+        Kind::Mail.of(schema::version_of(bytes)),
+    ) else {
+        return Ok(None);
+    };
     let secret = keyring.secret(&slot).await?;
-    let Ok(message) = seal::finish(&sealed, &slot, &secret) else { return Ok(None) };
+    let Ok(message) = seal::finish(&sealed, &slot, &secret) else {
+        return Ok(None);
+    };
     let to: Vec<Account> = sealed.slots.iter().map(|slot| slot.to).collect();
     seal_packed(keyring, &to, &message, hidden).await.map(Some)
 }
@@ -1940,29 +2719,65 @@ async fn sealed_again(keyring: &Keyring, bytes: &[u8], hidden: bool) -> Result<O
 /// `message`, sealed to the pinned keys of `to` and to the user's own
 /// (the slot of its other devices), signed by the account's vault, packed.
 /// `hidden`: filled up to its bucket's length.
-pub(crate) async fn seal_packed(keyring: &Keyring, to: &[Account], message: &Message, hidden: bool) -> Result<Vec<u8>> {
-    Ok(seal_each(keyring, to, message, &[hidden]).await?.pop().expect("one"))
+pub(crate) async fn seal_packed(
+    keyring: &Keyring,
+    to: &[Account],
+    message: &Message,
+    hidden: bool,
+) -> Result<Vec<u8>> {
+    Ok(seal_each(keyring, to, message, &[hidden])
+        .await?
+        .pop()
+        .expect("one"))
 }
 
 /// [`seal_packed`] once for each of `how`, signed by the vault together.
-async fn seal_each(keyring: &Keyring, to: &[Account], message: &Message, how: &[bool]) -> Result<Vec<Vec<u8>>> {
+async fn seal_each(
+    keyring: &Keyring,
+    to: &[Account],
+    message: &Message,
+    how: &[bool],
+) -> Result<Vec<Vec<u8>>> {
     let mine = keyring.me;
-    let too_large = || Error::new("that is too large to send: a message and its attachments are at most 256 KiB");
-    let mut recipients: Vec<PinnedKey> = with(|core| to.iter().filter(|account| **account != mine.account).filter_map(|account| core.pin(*account)).collect());
+    let too_large = || {
+        Error::new("that is too large to send: a message and its attachments are at most 256 KiB")
+    };
+    let mut recipients: Vec<PinnedKey> = with(|core| {
+        to.iter()
+            .filter(|account| **account != mine.account)
+            .filter_map(|account| core.pin(*account))
+            .collect()
+    });
     recipients.push(mine);
     let mut made = Vec::new();
     for hidden in how {
-        made.push(seal::seal(&mine, &recipients, message, &rand::bytes::<64>()?, Kind::Mail, *hidden).map_err(|error| match error {
-            seal::SealError::TooLarge => too_large(),
-            seal::SealError::BadKey(account) => Error::new(format!("the key of {} in Chat is not a key", name(account))),
-            _ => Error::new("that cannot be sealed for these recipients"),
-        })?);
+        made.push(
+            seal::seal(
+                &mine,
+                &recipients,
+                message,
+                &rand::bytes::<64>()?,
+                Kind::Mail,
+                *hidden,
+            )
+            .map_err(|error| match error {
+                seal::SealError::TooLarge => too_large(),
+                seal::SealError::BadKey(account) => {
+                    Error::new(format!("the key of {} in Chat is not a key", name(account)))
+                }
+                _ => Error::new("that cannot be sealed for these recipients"),
+            })?,
+        );
     }
     // NEVER SEALED TO ANY OTHER KEY: every slot is for a recipient's PINNED
     // key in Chat or the user's own. A recipient with no pinned key has no
     // slot, and `send_body` does not come here for one (it holds the
     // message and knocks).
-    debug_assert!(made.iter().all(|(sealed, _)| sealed.slots.iter().all(|slot| slot.to == mine.account || with(|core| core.pin_at(slot.to, slot.version).is_some()))));
+    debug_assert!(made.iter().all(|(sealed, _)| sealed
+        .slots
+        .iter()
+        .all(|slot| slot.to == mine.account
+            || with(|core| core.pin_at(slot.to, slot.version).is_some()))));
     let whats: Vec<_> = made.iter().map(|(_, what)| what.clone()).collect();
     let sigs = keyring.sign_all(&whats).await?;
     made.into_iter()
@@ -1992,35 +2807,59 @@ fn knock_key(to: Account) -> String {
 pub async fn knocks_out(keyring: &Keyring) -> Result<Vec<api::PeerOut>> {
     let (me, version) = (keyring.me.account, keyring.me.version);
     let wanted: BTreeSet<Account> = with(|core| {
-        core.outbox.values().filter(|out| out.state == code::HELD).flat_map(|out| out.to.iter().copied()).filter(|to| *to != me && core.pin(*to).is_none() && !core.flag(&knock_key(*to))).collect()
+        core.outbox
+            .values()
+            .filter(|out| out.state == code::HELD)
+            .flat_map(|out| out.to.iter().copied())
+            .filter(|to| *to != me && core.pin(*to).is_none() && !core.flag(&knock_key(*to)))
+            .collect()
     });
     let mut out = Vec::new();
     for to in wanted {
         let signed = match with(|core| core.knocking.get(&to).cloned()) {
             Some(signed) => signed,
-            None => wire::KnockSigned { from: me, from_version: version, to, at_ms: pcp::now_ms(), nonce: rand::bytes::<16>()? },
+            None => wire::KnockSigned {
+                from: me,
+                from_version: version,
+                to,
+                at_ms: pcp::now_ms(),
+                nonce: rand::bytes::<16>()?,
+            },
         };
         let (mut knock, what) = clear::make_knock(me, version, to, signed.at_ms, signed.nonce);
         knock.sig = keyring.sign(&what).await?;
         // (One half of the call `knock`: the welcome that answers it carries its number.)
         let id = u64::from_le_bytes(signed.nonce[..8].try_into().expect("8 bytes")).max(1);
-        let Ok(bytes) = ChatWire::Knock(knock).pack_call(id) else { continue };
+        let Ok(bytes) = ChatWire::Knock(knock).pack_call(id) else {
+            continue;
+        };
         with(|core| core.knocking.insert(to, signed));
-        out.push(api::PeerOut { to: name(to), instance: String::new(), bytes });
+        out.push(api::PeerOut {
+            to: name(to),
+            instance: String::new(),
+            bytes,
+        });
     }
     Ok(out)
 }
 
 /// The node took the knock for `to`.
 pub async fn knock_sent(keyring: &Keyring, to: Account) -> Result<()> {
-    let Some(signed) = with(|core| core.knocking.remove(&to)) else { return Ok(()) };
+    let Some(signed) = with(|core| core.knocking.remove(&to)) else {
+        return Ok(());
+    };
     let packed = wire::pack(&signed).map_err(|_| Error::new("a knock is fixed-size"))?;
-    set_state(keyring, &knock_key(to), Some(&packed)).await.map(|_| ())
+    set_state(keyring, &knock_key(to), Some(&packed))
+        .await
+        .map(|_| ())
 }
 
 /// The keys in Chat of `account` at `version` of its roots, as the chain has them now.
 async fn chain_pin(account: Account, version: u32) -> Result<Option<PinnedKey>> {
-    Ok(chain_keys(&[account]).await?.remove(0).filter(|row| row.version == version && valid_key(&row.enc) && valid_key(&row.sign)))
+    Ok(chain_keys(&[account])
+        .await?
+        .remove(0)
+        .filter(|row| row.version == version && valid_key(&row.enc) && valid_key(&row.sign)))
 }
 
 /// What arrived through `dock.peer` from `instance` of `from` (the node's
@@ -2036,7 +2875,10 @@ pub async fn peer_in(me: Account, from: Account, instance: &str, bytes: &[u8]) -
     let (message, id) = match schema::open(Carrier::Peer, bytes) {
         Ok(opened) => opened,
         Err(refused) => {
-            pcp::log(&format!("chat: from {} through the introducer, dropped: {refused:?}", name(from)));
+            pcp::log(&format!(
+                "chat: from {} through the introducer, dropped: {refused:?}",
+                name(from)
+            ));
             return Ok(());
         }
     };
@@ -2048,9 +2890,14 @@ pub async fn peer_in(me: Account, from: Account, instance: &str, bytes: &[u8]) -
     }
     match message {
         ChatWire::Knock(knock) => {
-            let Some(sender) = chain_pin(from, knock.knock.from_version).await? else { return Ok(()) };
+            let Some(sender) = chain_pin(from, knock.knock.from_version).await? else {
+                return Ok(());
+            };
             if let Err(error) = clear::verify_knock(&knock, from, me, &sender, pcp::now_ms()) {
-                pcp::log(&format!("chat: a knock of {} was refused: {error:?}", name(from)));
+                pcp::log(&format!(
+                    "chat: a knock of {} was refused: {error:?}",
+                    name(from)
+                ));
                 return Ok(());
             }
             if with(|core| core.knocks.insert(from)) {
@@ -2059,7 +2906,8 @@ pub async fn peer_in(me: Account, from: Account, instance: &str, bytes: &[u8]) -
             // An account whose Chat is open says so, to the one instance that asked.
             let ready = with(|core| core.keyring.clone().filter(|_| core.me == me));
             if let (Some(keyring), Some(id)) = (ready, id) {
-                let (mut welcome, what) = clear::make_welcome(me, keyring.me.version, &knock, pcp::now_ms());
+                let (mut welcome, what) =
+                    clear::make_welcome(me, keyring.me.version, &knock, pcp::now_ms());
                 welcome.sig = keyring.sign(&what).await?;
                 if let Ok(bytes) = ChatWire::Welcome(welcome).pack_call(id) {
                     emit().peer_send(name(from), instance.to_string(), bytes);
@@ -2067,13 +2915,27 @@ pub async fn peer_in(me: Account, from: Account, instance: &str, bytes: &[u8]) -
             }
         }
         ChatWire::Welcome(welcome) => {
-            let Ok(keyring) = keyring() else { return Ok(()) };
+            let Ok(keyring) = keyring() else {
+                return Ok(());
+            };
             let _guard = lock().await;
-            let asked = with(|core| core.knocking.get(&from).cloned().or_else(|| core.state.as_ref().and_then(|state| state.get(&knock_key(from))).and_then(|value| wire::unpack::<wire::KnockSigned>(value).ok())));
+            let asked = with(|core| {
+                core.knocking.get(&from).cloned().or_else(|| {
+                    core.state
+                        .as_ref()
+                        .and_then(|state| state.get(&knock_key(from)))
+                        .and_then(|value| wire::unpack::<wire::KnockSigned>(value).ok())
+                })
+            });
             let Some(asked) = asked else { return Ok(()) };
-            let Some(sender) = chain_pin(from, welcome.welcome.from_version).await? else { return Ok(()) };
+            let Some(sender) = chain_pin(from, welcome.welcome.from_version).await? else {
+                return Ok(());
+            };
             if let Err(error) = clear::verify_welcome(&welcome, &asked, &sender, pcp::now_ms()) {
-                pcp::log(&format!("chat: a welcome of {} was refused: {error:?}", name(from)));
+                pcp::log(&format!(
+                    "chat: a welcome of {} was refused: {error:?}",
+                    name(from)
+                ));
                 return Ok(());
             }
             // WHAT THE CHAIN HAS is what is pinned (the welcome only says "look now").
@@ -2082,11 +2944,45 @@ pub async fn peer_in(me: Account, from: Account, instance: &str, bytes: &[u8]) -
                 want_sync();
             }
         }
-        ChatWire::Intro(sealed) => direct::intro_in(from, instance, sealed, Kind::Intro.of(schema::version_of(bytes)), bytes.len(), false).await?,
+        ChatWire::Intro(sealed) => {
+            direct::intro_in(
+                from,
+                instance,
+                sealed,
+                Kind::Intro.of(schema::version_of(bytes)),
+                bytes.len(),
+                false,
+            )
+            .await?
+        }
         // A call's signal: sealed and signed like an introduction, and nothing in it is acted on before that is checked.
-        ChatWire::CallOffer(sealed) => calls::signal_in(from, calls::Via::Peer(instance.to_string()), sealed, Kind::CallOffer.of(schema::version_of(bytes))).await?,
-        ChatWire::CallAnswer(sealed) => calls::signal_in(from, calls::Via::Peer(instance.to_string()), sealed, Kind::CallAnswer.of(schema::version_of(bytes))).await?,
-        ChatWire::Call(sealed) => calls::signal_in(from, calls::Via::Peer(instance.to_string()), sealed, Kind::Call.of(schema::version_of(bytes))).await?,
+        ChatWire::CallOffer(sealed) => {
+            calls::signal_in(
+                from,
+                calls::Via::Peer(instance.to_string()),
+                sealed,
+                Kind::CallOffer.of(schema::version_of(bytes)),
+            )
+            .await?
+        }
+        ChatWire::CallAnswer(sealed) => {
+            calls::signal_in(
+                from,
+                calls::Via::Peer(instance.to_string()),
+                sealed,
+                Kind::CallAnswer.of(schema::version_of(bytes)),
+            )
+            .await?
+        }
+        ChatWire::Call(sealed) => {
+            calls::signal_in(
+                from,
+                calls::Via::Peer(instance.to_string()),
+                sealed,
+                Kind::Call.of(schema::version_of(bytes)),
+            )
+            .await?
+        }
         // A piece of an introduction that is larger than the introducer passes at once.
         ChatWire::Part(part) => direct::peer_part(from, instance, part).await?,
         _ => {}
@@ -2097,7 +2993,14 @@ pub async fn peer_in(me: Account, from: Account, instance: &str, bytes: &[u8]) -
 /// Why a held message waits, for the user.
 pub fn held_note(keyless: &[Account]) -> String {
     let names: Vec<String> = keyless.iter().map(|account| name(*account)).collect();
-    format!("Waiting for {} to sign in. This waits on this device and is sent when they do.", names.iter().map(|name| format!("@{name}")).collect::<Vec<_>>().join(", "))
+    format!(
+        "Waiting for {} to sign in. This waits on this device and is sent when they do.",
+        names
+            .iter()
+            .map(|name| format!("@{name}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
 }
 
 /// Makes `body` a message of `conv` to `to` (the OTHER accounts of the
@@ -2115,9 +3018,20 @@ pub fn held_note(keyless: &[Account]) -> String {
 /// - Otherwise it is sealed to `to` and the user's own slot and kept in
 ///   the outbox and the envelope table: `code::SENDING`, which
 ///   `engine::flush` then carries, or `WAITING` where no carrier takes it.
-pub async fn send_body(keyring: &Keyring, conv: &Id, body: Body, to: Vec<Account>, shown: bool) -> Result<(Id, u8, String, u64)> {
+pub async fn send_body(
+    keyring: &Keyring,
+    conv: &Id,
+    body: Body,
+    to: Vec<Account>,
+    shown: bool,
+) -> Result<(Id, u8, String, u64)> {
     let me = keyring.me.account;
-    let message = Message { id: rand::bytes::<16>()?, conv: *conv, sent_ms: send_time(keyring, conv).await?, body };
+    let message = Message {
+        id: rand::bytes::<16>()?,
+        conv: *conv,
+        sent_ms: send_time(keyring, conv).await?,
+        body,
+    };
     // (What a receipt or a reaction says reaches the user's other devices as state, not as this envelope.)
     let for_own = !matches!(message.body, Body::Receipt(_) | Body::React(_));
     if to.is_empty() {
@@ -2130,8 +3044,20 @@ pub async fn send_body(keyring: &Keyring, conv: &Id, body: Body, to: Vec<Account
     }
     let keyless = pin_missing(keyring, &to).await?;
     if !keyless.is_empty() {
-        let bytes = wire::pack(&message).map_err(|_| Error::new("that is too large to send: a message and its attachments are at most 256 KiB"))?;
-        let out = OutRow { id: message.id, conv: *conv, to, bytes, state: code::HELD, shown, at_ms: message.sent_ms };
+        let bytes = wire::pack(&message).map_err(|_| {
+            Error::new(
+                "that is too large to send: a message and its attachments are at most 256 KiB",
+            )
+        })?;
+        let out = OutRow {
+            id: message.id,
+            conv: *conv,
+            to,
+            bytes,
+            state: code::HELD,
+            shown,
+            at_ms: message.sent_ms,
+        };
         store::put::<store::Outbox>(keyring, &out.id, &store::pack(&out)).await?;
         let id = out.id;
         with(|core| core.outbox.insert(id, out));
@@ -2140,7 +3066,15 @@ pub async fn send_body(keyring: &Keyring, conv: &Id, body: Body, to: Vec<Account
         return Ok((id, code::WAITING, held_note(&keyless), message.sent_ms));
     }
     let (kept, bytes) = seal_for(keyring, &to, &message).await?;
-    let mut out = OutRow { id: message.id, conv: *conv, to, bytes, state: code::SENDING, shown, at_ms: message.sent_ms };
+    let mut out = OutRow {
+        id: message.id,
+        conv: *conv,
+        to,
+        bytes,
+        state: code::SENDING,
+        shown,
+        at_ms: message.sent_ms,
+    };
     store::put::<store::Env>(keyring, &store::key_env(me, &out.id), &kept).await?;
     let (state, note) = routed(keyring, &mut out).await?;
     store::put::<store::Outbox>(keyring, &out.id, &store::pack(&out)).await?;
@@ -2164,7 +3098,9 @@ pub async fn send_body(keyring: &Keyring, conv: &Id, body: Body, to: Vec<Account
 async fn routed(keyring: &Keyring, out: &mut OutRow) -> Result<(u8, String)> {
     let mut direct = direct::routable(&out.to);
     if direct && !hides(&out.bytes) {
-        match store::get::<store::Env>(keyring, &store::key_env(keyring.me.account, &out.id)).await? {
+        match store::get::<store::Env>(keyring, &store::key_env(keyring.me.account, &out.id))
+            .await?
+        {
             Some(kept) if hides(&kept) => out.bytes = kept,
             _ => direct = false,
         }
@@ -2190,7 +3126,10 @@ async fn routed(keyring: &Keyring, out: &mut OutRow) -> Result<(u8, String)> {
 
 /// A held message that will not go: its line says why, and `retry` holds it again.
 async fn fail_held(keyring: &Keyring, out: OutRow, why: String) -> Result<()> {
-    let failed = OutRow { state: code::HELD_FAILED, ..out };
+    let failed = OutRow {
+        state: code::HELD_FAILED,
+        ..out
+    };
     store::put::<store::Outbox>(keyring, &failed.id, &store::pack(&failed)).await?;
     let (id, conv, shown) = (failed.id, failed.conv, failed.shown);
     with(|core| core.outbox.insert(id, failed));
@@ -2218,7 +3157,13 @@ async fn fail_held(keyring: &Keyring, out: OutRow, why: String) -> Result<()> {
 /// (`catch_up`), by `sync`, when the account answers a knock (`welcome`),
 /// and when the conversation is opened.
 pub async fn release_held(keyring: &Keyring) -> Result<bool> {
-    let held: Vec<OutRow> = with(|core| core.outbox.values().filter(|out| out.state == code::HELD).cloned().collect());
+    let held: Vec<OutRow> = with(|core| {
+        core.outbox
+            .values()
+            .filter(|out| out.state == code::HELD)
+            .cloned()
+            .collect()
+    });
     if held.is_empty() || with(|core| core.my_version()) == 0 {
         return Ok(false);
     }
@@ -2228,17 +3173,32 @@ pub async fn release_held(keyring: &Keyring) -> Result<bool> {
     let now = pcp::now_ms();
     let mut ready = false;
     for out in held {
-        let waits: Vec<Account> = out.to.iter().copied().filter(|account| keyless.contains(account)).collect();
+        let waits: Vec<Account> = out
+            .to
+            .iter()
+            .copied()
+            .filter(|account| keyless.contains(account))
+            .collect();
         if !waits.is_empty() {
             if now.saturating_sub(out.at_ms) >= api::HELD_MS {
                 let names: Vec<String> = waits.iter().map(|account| name(*account)).collect();
-                fail_held(keyring, out, format!("{} did not sign in in 30 days, so this was never sent", names.join(", "))).await?;
+                fail_held(
+                    keyring,
+                    out,
+                    format!(
+                        "{} did not sign in in 30 days, so this was never sent",
+                        names.join(", ")
+                    ),
+                )
+                .await?;
             }
             continue;
         }
         let sealed = match wire::unpack::<Message>(&out.bytes) {
             Ok(message) => seal_for(keyring, &out.to, &message).await,
-            Err(_) => Err(Error::new("the message kept on this device is not what was written")),
+            Err(_) => Err(Error::new(
+                "the message kept on this device is not what was written",
+            )),
         };
         let bytes = match sealed {
             // (The vault is not to be had now: the message stays held, for the next look.)
@@ -2250,7 +3210,11 @@ pub async fn release_held(keyring: &Keyring) -> Result<bool> {
             }
         };
         let (kept, bytes) = bytes;
-        let mut row = OutRow { bytes, state: code::SENDING, ..out };
+        let mut row = OutRow {
+            bytes,
+            state: code::SENDING,
+            ..out
+        };
         store::put::<store::Env>(keyring, &store::key_env(me, &row.id), &kept).await?;
         let (state, note) = routed(keyring, &mut row).await?;
         store::put::<store::Outbox>(keyring, &row.id, &store::pack(&row)).await?;
@@ -2275,7 +3239,9 @@ pub async fn release_held(keyring: &Keyring) -> Result<bool> {
 /// [`release_held`], from anything that is not itself about to flush:
 /// what became ready is said to a view (`sync_wanted`).
 pub async fn recheck_held() -> Result<()> {
-    let Ok(keyring) = keyring() else { return Ok(()) };
+    let Ok(keyring) = keyring() else {
+        return Ok(());
+    };
     if !with(|core| core.outbox.values().any(|out| out.state == code::HELD)) {
         return Ok(());
     }
@@ -2292,11 +3258,20 @@ pub async fn recheck_held() -> Result<()> {
 
 /// Whether something of `conv` is held for an account's key roots.
 pub fn holds(conv: &Id) -> bool {
-    with(|core| core.outbox.values().any(|out| out.conv == *conv && out.state == code::HELD))
+    with(|core| {
+        core.outbox
+            .values()
+            .any(|out| out.conv == *conv && out.state == code::HELD)
+    })
 }
 
 /// A line of the user's own, appended as it is sent. Under the lock.
-pub async fn append_own(keyring: &Keyring, conv: &Id, line: Msg, attachments: &[Vec<u8>]) -> Result<()> {
+pub async fn append_own(
+    keyring: &Keyring,
+    conv: &Id,
+    line: Msg,
+    attachments: &[Vec<u8>],
+) -> Result<()> {
     // (It says a later time than now where it was raised above the newest line: `send_time`.)
     arrived(keyring, conv, &line.id, line.sent_ms).await?;
     append(keyring, conv, line, attachments, false).await
@@ -2305,7 +3280,9 @@ pub async fn append_own(keyring: &Keyring, conv: &Id, line: Msg, attachments: &[
 /// What became of a message a carrier took: its state moves, and it
 /// leaves the outbox (or stays there as `failed`, for `retry`).
 pub async fn carried(id: Id, how: Carried) -> Result<()> {
-    let Ok(keyring) = keyring() else { return Ok(()) };
+    let Ok(keyring) = keyring() else {
+        return Ok(());
+    };
     let _guard = lock().await;
     let Some(out) = with(|core| {
         core.flying.remove(&id);
@@ -2319,7 +3296,9 @@ pub async fn carried(id: Id, how: Carried) -> Result<()> {
             store::erase::<store::Outbox>(&keyring, &id).await?;
             out.shown
                 && update(&keyring, &out.conv, &id, |msg| {
-                    let rises = msg.state == code::SENDING || msg.state == code::WAITING || msg.state == code::FAILED;
+                    let rises = msg.state == code::SENDING
+                        || msg.state == code::WAITING
+                        || msg.state == code::FAILED;
                     if rises {
                         msg.state = code::SENT;
                         msg.note.clear();
@@ -2329,7 +3308,10 @@ pub async fn carried(id: Id, how: Carried) -> Result<()> {
                 .await?
         }
         Carried::Failed(why) => {
-            let failed = OutRow { state: code::FAILED, ..out.clone() };
+            let failed = OutRow {
+                state: code::FAILED,
+                ..out.clone()
+            };
             store::put::<store::Outbox>(&keyring, &id, &store::pack(&failed)).await?;
             with(|core| core.outbox.insert(id, failed));
             out.shown
@@ -2350,7 +3332,13 @@ pub async fn carried(id: Id, how: Carried) -> Result<()> {
 /// Offers what waits for a carrier again (a direct channel was verified):
 /// what is `WAITING` and can go over the channels now, goes. Under the lock.
 pub async fn offer_waiting(keyring: &Keyring) -> Result<()> {
-    let waiting: Vec<OutRow> = with(|core| core.outbox.values().filter(|out| out.state == code::WAITING).cloned().collect());
+    let waiting: Vec<OutRow> = with(|core| {
+        core.outbox
+            .values()
+            .filter(|out| out.state == code::WAITING)
+            .cloned()
+            .collect()
+    });
     for mut out in waiting {
         let (state, note) = routed(keyring, &mut out).await?;
         if out.state == code::WAITING {
@@ -2381,7 +3369,18 @@ pub async fn offer_waiting(keyring: &Keyring) -> Result<()> {
 /// when every account it went to has it, and the message leaves the outbox
 /// when nobody is left to carry it to. Under the lock.
 pub async fn acked(keyring: &Keyring, id: &Id, account: Account) -> Result<()> {
-    let Some(mut out) = with(|core| core.outbox.get(id).filter(|out| out.to.contains(&account) && out.state != code::HELD && out.state != code::HELD_FAILED).cloned()) else { return Ok(()) };
+    let Some(mut out) = with(|core| {
+        core.outbox
+            .get(id)
+            .filter(|out| {
+                out.to.contains(&account)
+                    && out.state != code::HELD
+                    && out.state != code::HELD_FAILED
+            })
+            .cloned()
+    }) else {
+        return Ok(());
+    };
     out.to.retain(|to| *to != account);
     if out.to.is_empty() {
         with(|core| {
@@ -2405,7 +3404,14 @@ pub async fn acked(keyring: &Keyring, id: &Id, account: Account) -> Result<()> {
 /// acknowledge it (a receiver that has it drops the second copy by its id);
 /// one too large for the mailbox waits for a channel again. Under the lock.
 pub async fn unacked(keyring: &Keyring, id: &Id) -> Result<()> {
-    let Some(mut out) = with(|core| core.outbox.get(id).filter(|out| out.state == code::DIRECT).cloned()) else { return Ok(()) };
+    let Some(mut out) = with(|core| {
+        core.outbox
+            .get(id)
+            .filter(|out| out.state == code::DIRECT)
+            .cloned()
+    }) else {
+        return Ok(());
+    };
     // WHAT WENT OVER THE CHANNEL WAS FILLED UP, as everything device to device is. Where the person turned
     // "Hide message length" off, what the mailbox keeps is the same message SEALED AGAIN with no zeros. (Where
     // the vault does not answer now, it goes as it is: longer, never less hidden.)
@@ -2413,7 +3419,10 @@ pub async fn unacked(keyring: &Keyring, id: &Id) -> Result<()> {
         match sealed_again(keyring, &out.bytes, false).await {
             Ok(Some(shown)) => out.bytes = shown,
             Ok(None) => {}
-            Err(error) => pcp::log(&format!("chat: a message goes by the mailbox filled up, as it went direct: {}", error.text())),
+            Err(error) => pcp::log(&format!(
+                "chat: a message goes by the mailbox filled up, as it went direct: {}",
+                error.text()
+            )),
         }
     }
     let (state, note) = match carrier::route(&out, false) {
@@ -2445,7 +3454,9 @@ pub async fn unacked(keyring: &Keyring, id: &Id) -> Result<()> {
 /// go over its channel instead, now that there is one. Under the lock.
 pub async fn receipts_over(keyring: &Keyring, account: Account) -> Result<()> {
     let mine: Vec<DueRow> = with(|core| {
-        let (mine, rest): (Vec<DueRow>, Vec<DueRow>) = std::mem::take(&mut core.due).into_iter().partition(|row| row.to == account);
+        let (mine, rest): (Vec<DueRow>, Vec<DueRow>) = std::mem::take(&mut core.due)
+            .into_iter()
+            .partition(|row| row.to == account);
         core.due = rest;
         mine
     });
@@ -2473,10 +3484,15 @@ enum Item {
 
 fn actions(item: &Item) -> Vec<(&'static str, Vec<u8>)> {
     match item {
-        Item::Signal(to, parts) => parts.iter().map(|data| ("signal", carrier::signal_args(*to, data))).collect(),
+        Item::Signal(to, parts) => parts
+            .iter()
+            .map(|data| ("signal", carrier::signal_args(*to, data)))
+            .collect(),
         Item::Ack(ids) => vec![("ack", carrier::ack_args(ids))],
         Item::Receipt(due, body) => vec![("send", carrier::send_args(&[due.to], body))],
-        Item::Message(id) => with(|core| core.outbox.get(id).map(carrier::mailbox)).unwrap_or_default(),
+        Item::Message(id) => {
+            with(|core| core.outbox.get(id).map(carrier::mailbox)).unwrap_or_default()
+        }
     }
 }
 
@@ -2529,11 +3545,30 @@ async fn take_work(keyring: &Keyring) -> Result<Vec<Item>> {
         let mut receipts = Vec::new();
         for row in due {
             let allowed = with(|core| core.convs.get(&row.conv).is_some_and(|conv| !conv.request));
-            let Some(pin) = with(|core| core.pin(row.to)).filter(|_| allowed) else { continue };
-            let body = Body::Receipt(wire::Receipt { delivered: row.delivered.clone(), read: row.read.clone() });
-            let message = Message { id: rand::bytes::<16>()?, conv: row.conv, sent_ms: pcp::now_ms(), body };
+            let Some(pin) = with(|core| core.pin(row.to)).filter(|_| allowed) else {
+                continue;
+            };
+            let body = Body::Receipt(wire::Receipt {
+                delivered: row.delivered.clone(),
+                read: row.read.clone(),
+            });
+            let message = Message {
+                id: rand::bytes::<16>()?,
+                conv: row.conv,
+                sent_ms: pcp::now_ms(),
+                body,
+            };
             // (By the mailbox: filled up or not as the person set.)
-            let Ok((sealed, what)) = seal::seal(&mine, &[pin, mine], &message, &rand::bytes::<64>()?, Kind::Mail, hide_length()) else { continue };
+            let Ok((sealed, what)) = seal::seal(
+                &mine,
+                &[pin, mine],
+                &message,
+                &rand::bytes::<64>()?,
+                Kind::Mail,
+                hide_length(),
+            ) else {
+                continue;
+            };
             receipts.push((row, sealed, what));
         }
         let whats: Vec<_> = receipts.iter().map(|(_, _, what)| what.clone()).collect();
@@ -2550,16 +3585,25 @@ async fn take_work(keyring: &Keyring) -> Result<Vec<Item>> {
         };
         for ((row, mut sealed, _), sig) in receipts.into_iter().zip(signed) {
             sealed.sig = sig;
-            let Ok(packed) = schema::pack(&ChatWire::Mail(sealed)) else { continue };
+            let Ok(packed) = schema::pack(&ChatWire::Mail(sealed)) else {
+                continue;
+            };
             sends += 1;
             bytes += packed.len();
             items.push(Item::Receipt(row, packed));
         }
         // In the order they were written (several can wait at once: what was held for an account's key roots).
         let ready: Vec<(Id, usize, usize)> = with(|core| {
-            let mut ready: Vec<&OutRow> = core.outbox.values().filter(|out| out.state == code::SENDING && !core.flying.contains(&out.id)).collect();
+            let mut ready: Vec<&OutRow> = core
+                .outbox
+                .values()
+                .filter(|out| out.state == code::SENDING && !core.flying.contains(&out.id))
+                .collect();
             ready.sort_by_key(|out| out.at_ms);
-            ready.into_iter().map(|out| (out.id, carrier::mailbox(out).len(), out.bytes.len())).collect()
+            ready
+                .into_iter()
+                .map(|out| (out.id, carrier::mailbox(out).len(), out.bytes.len()))
+                .collect()
         });
         for (id, count, size) in ready {
             if sends > 0 && (sends + count > MAX_SENDS || bytes + size * count > MAX_TX_BYTES) {
@@ -2593,8 +3637,14 @@ async fn still_there(ids: &[u64]) -> Result<Vec<u64>> {
     let mut there = Vec::new();
     let mut after: Option<String> = None;
     for _ in 0..MAX_INBOX_PAGES {
-        let page = answers::read_inbox(&ask(answers::inbox(&user, after.as_deref(), false)).await?)?;
-        there.extend(page.mails.iter().map(|mail| mail.id).filter(|id| ids.contains(id)));
+        let page =
+            answers::read_inbox(&ask(answers::inbox(&user, after.as_deref(), false)).await?)?;
+        there.extend(
+            page.mails
+                .iter()
+                .map(|mail| mail.id)
+                .filter(|id| ids.contains(id)),
+        );
         if !page.more || page.end.is_none() {
             break;
         }
@@ -2680,7 +3730,9 @@ pub async fn flush() -> Result<u32> {
                                 carried(id, Carried::Sent).await?;
                             }
                         }
-                        Err(error) if error.kind() == kind::CHAIN => made += refused(&keyring, item, &error).await?,
+                        Err(error) if error.kind() == kind::CHAIN => {
+                            made += refused(&keyring, item, &error).await?
+                        }
                         Err(error) => put_back(&keyring, vec![item], &error).await?,
                     }
                 }
@@ -2697,7 +3749,13 @@ pub async fn flush() -> Result<u32> {
             break;
         }
     }
-    with(|core| core.pending_since = if core.pending() == 0 { 0 } else { core.pending_since });
+    with(|core| {
+        core.pending_since = if core.pending() == 0 {
+            0
+        } else {
+            core.pending_since
+        }
+    });
     if made > 0 {
         status_changed();
     }
@@ -2710,7 +3768,9 @@ async fn put_back(keyring: &Keyring, items: Vec<Item>, why: &Error) -> Result<()
             Item::Ack(ids) => with(|core| core.acks.extend(ids)),
             // (An introduction is of the moment: it is not tried again.)
             Item::Signal(..) => {}
-            Item::Receipt(due, _) => owe(keyring, &due.conv, due.to, &due.delivered, &due.read).await?,
+            Item::Receipt(due, _) => {
+                owe(keyring, &due.conv, due.to, &due.delivered, &due.read).await?
+            }
             Item::Message(id) => carried(id, Carried::Failed(why.text().to_string())).await?,
         }
     }
@@ -2756,8 +3816,22 @@ pub async fn sync() -> Result<u32> {
 pub fn close(state: &'static str) {
     let changed = with(|core| {
         let changed = core.keyring.is_some() || core.keys != state;
-        let (user, me, epoch, started, knocks) = (std::mem::take(&mut core.user), core.me, core.epoch + 1, core.started, std::mem::take(&mut core.knocks));
-        *core = Core { user, me, epoch, started, knocks, keys: state, ..Core::default() };
+        let (user, me, epoch, started, knocks) = (
+            std::mem::take(&mut core.user),
+            core.me,
+            core.epoch + 1,
+            core.started,
+            std::mem::take(&mut core.knocks),
+        );
+        *core = Core {
+            user,
+            me,
+            epoch,
+            started,
+            knocks,
+            keys: state,
+            ..Core::default()
+        };
         changed
     });
     direct::forget();
@@ -2806,11 +3880,20 @@ async fn load(user: String, me: Account, keyring: Rc<Keyring>) -> Result<()> {
     let chain = keyring.me.chain;
 
     let devices = pcp::Table::<store::Device>::new();
-    let device: Id = match devices.get(&user).await?.and_then(|row| Id::try_from(row.id).ok()) {
+    let device: Id = match devices
+        .get(&user)
+        .await?
+        .and_then(|row| Id::try_from(row.id).ok())
+    {
         Some(id) => id,
         None => {
             let id = rand::bytes::<16>()?;
-            devices.put(&store::Device { user: user.clone(), id: id.to_vec() }).await?;
+            devices
+                .put(&store::Device {
+                    user: user.clone(),
+                    id: id.to_vec(),
+                })
+                .await?;
             id
         }
     };
@@ -2819,7 +3902,13 @@ async fn load(user: String, me: Account, keyring: Rc<Keyring>) -> Result<()> {
     let mut pins: BTreeMap<Account, Vec<PinnedKey>> = BTreeMap::new();
     for plain in store::scan::<store::Pin>(&keyring).await? {
         let row: PinRow = store::unpack(&plain)?;
-        pins.entry(row.account).or_default().push(PinnedKey { account: row.account, version: row.version, enc: row.enc, sign: row.sign, chain });
+        pins.entry(row.account).or_default().push(PinnedKey {
+            account: row.account,
+            version: row.version,
+            enc: row.enc,
+            sign: row.sign,
+            chain,
+        });
     }
     // The user's own keys at this version of its roots: what verifies its own group operations.
     let mine = keyring.me;
@@ -2832,8 +3921,18 @@ async fn load(user: String, me: Account, keyring: Rc<Keyring>) -> Result<()> {
         new
     };
     if new {
-        let pin = PinRow { account: me, version: mine.version, enc: mine.enc, sign: mine.sign };
-        store::put::<store::Pin>(&keyring, &store::key_pin(me, mine.version), &store::pack(&pin)).await?;
+        let pin = PinRow {
+            account: me,
+            version: mine.version,
+            enc: mine.enc,
+            sign: mine.sign,
+        };
+        store::put::<store::Pin>(
+            &keyring,
+            &store::key_pin(me, mine.version),
+            &store::pack(&pin),
+        )
+        .await?;
     }
     for all in pins.values_mut() {
         all.sort_by_key(|pin| pin.version);
@@ -2848,9 +3947,15 @@ async fn load(user: String, me: Account, keyring: Rc<Keyring>) -> Result<()> {
         log.sort_by_key(|row| row.seq);
         let mut group = Group::new(id);
         for row in &log {
-            let key = |account: Account, version: u32| pins.get(&account).and_then(|all| all.iter().find(|pin| pin.version == version)).copied();
+            let key = |account: Account, version: u32| {
+                pins.get(&account)
+                    .and_then(|all| all.iter().find(|pin| pin.version == version))
+                    .copied()
+            };
             if group.apply(&row.op, key).is_err() {
-                pcp::log("chat: a kept group operation does not apply any more; the log ends before it");
+                pcp::log(
+                    "chat: a kept group operation does not apply any more; the log ends before it",
+                );
                 break;
             }
         }
@@ -2903,8 +4008,32 @@ async fn load(user: String, me: Account, keyring: Rc<Keyring>) -> Result<()> {
     direct::forget();
     calls::forget();
     with(|core| {
-        let (epoch, started, knocks) = (core.epoch + 1, core.started, std::mem::take(&mut core.knocks));
-        *core = Core { user, me, keyring: Some(keyring.clone()), keys: api::keys::READY, epoch, started, knocks, device, pins, groups, pictures, convs, state: Some(state), held: held.into(), outbox, due, settings, settings_at, ..Core::default() };
+        let (epoch, started, knocks) = (
+            core.epoch + 1,
+            core.started,
+            std::mem::take(&mut core.knocks),
+        );
+        *core = Core {
+            user,
+            me,
+            keyring: Some(keyring.clone()),
+            keys: api::keys::READY,
+            epoch,
+            started,
+            knocks,
+            device,
+            pins,
+            groups,
+            pictures,
+            convs,
+            state: Some(state),
+            held: held.into(),
+            outbox,
+            due,
+            settings,
+            settings_at,
+            ..Core::default()
+        };
         if core.pending() != 0 {
             core.note_pending();
         }
@@ -2916,13 +4045,19 @@ async fn load(user: String, me: Account, keyring: Rc<Keyring>) -> Result<()> {
 /// are compared with the chain's rows, and the inbox is read to its end, a
 /// page at a time (following `hasNextPage`, not the number of rows).
 pub async fn catch_up() -> Result<()> {
-    let Ok(keyring) = keyring() else { return Ok(()) };
+    let Ok(keyring) = keyring() else {
+        return Ok(());
+    };
     let (epoch, user, me) = with(|core| (core.epoch, core.user.clone(), core.me));
     let current = || with(|core| core.epoch == epoch && core.keyring.is_some());
     // THE ACCOUNT'S OWN ROOTS FIRST: if they are not the ones Chat was opened under any more (the account was
     // recovered with another passkey, elsewhere), what this device holds is of keys nobody seals to. Chat is
     // opened again under the chain's: the vault says whether this device's passkey is theirs.
-    if let Some(mine) = chain_keys(&[me]).await?.remove(0).filter(|mine| *mine != keyring.me) {
+    if let Some(mine) = chain_keys(&[me])
+        .await?
+        .remove(0)
+        .filter(|mine| *mine != keyring.me)
+    {
         match Keyring::open(mine).await {
             Ok(keyring) => load(user, me, Rc::new(keyring)).await?,
             Err(error) => close(keyring::refused(&error).unwrap_or(api::keys::NONE)),
@@ -2932,7 +4067,13 @@ pub async fn catch_up() -> Result<()> {
     }
     {
         let _guard = lock().await;
-        let pinned: Vec<Account> = with(|core| core.pins.keys().copied().filter(|account| *account != me).collect());
+        let pinned: Vec<Account> = with(|core| {
+            core.pins
+                .keys()
+                .copied()
+                .filter(|account| *account != me)
+                .collect()
+        });
         let rows = chain_keys(&pinned).await?;
         for (account, row) in pinned.iter().zip(&rows) {
             if let Some(row) = row {
@@ -2949,7 +4090,15 @@ pub async fn catch_up() -> Result<()> {
         }
         let page = answers::read_inbox(&ask(answers::inbox(&user, after.as_deref(), true)).await?)?;
         // (The vault is asked ONCE for the whole page.)
-        let secrets = ahead(&keyring, &page.mails.iter().map(|mail| &mail.body[..]).collect::<Vec<_>>()).await?;
+        let secrets = ahead(
+            &keyring,
+            &page
+                .mails
+                .iter()
+                .map(|mail| &mail.body[..])
+                .collect::<Vec<_>>(),
+        )
+        .await?;
         for mail in &page.mails {
             if !current() {
                 return Ok(());
@@ -2972,7 +4121,9 @@ pub async fn catch_up() -> Result<()> {
 /// One of the service's live events, as a subscriber is sent it.
 pub async fn on_event(body: &[u8]) -> Result<()> {
     use chat_wire::events::Event;
-    let Some((service, index, data)) = event_wire::unpack_body(body) else { return Ok(()) };
+    let Some((service, index, data)) = event_wire::unpack_body(body) else {
+        return Ok(());
+    };
     if service != account(api::SERVICE)? {
         return Ok(());
     }
@@ -3050,10 +4201,23 @@ mod tests {
     /// the page hands it again when Chat is open (ui/src/peer.ts).
     #[test]
     fn what_comes_through_the_introducer_before_chat_is_open_is_refused_and_not_dropped() {
-        assert!(keyring().is_err(), "Chat is open in a test that never opened it");
-        let part = schema::pack(&ChatWire::Part(wire::Part { id: [7; 16], index: 0, count: 2, bytes: vec![1, 2, 3] })).unwrap();
-        let refused = at_once(peer_in(1, 2, "0123456789abcdef", &part)).expect_err("a piece of a call's offer was taken (dropped) while Chat is not open");
-        assert!(format!("{refused:?}").to_lowercase().contains("not open"), "{refused:?}");
+        assert!(
+            keyring().is_err(),
+            "Chat is open in a test that never opened it"
+        );
+        let part = schema::pack(&ChatWire::Part(wire::Part {
+            id: [7; 16],
+            index: 0,
+            count: 2,
+            bytes: vec![1, 2, 3],
+        }))
+        .unwrap();
+        let refused = at_once(peer_in(1, 2, "0123456789abcdef", &part))
+            .expect_err("a piece of a call's offer was taken (dropped) while Chat is not open");
+        assert!(
+            format!("{refused:?}").to_lowercase().contains("not open"),
+            "{refused:?}"
+        );
     }
 
     /// What is not a message of Chat at all is dropped as before: there is nothing to keep.

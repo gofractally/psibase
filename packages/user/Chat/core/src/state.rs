@@ -43,7 +43,13 @@ pub const DOMAIN_STATE: &[u8] = b"psibase chat/1/state";
 /// broken device uses a stamp twice).
 pub fn compare(a: &Entry, b: &Entry) -> Ordering {
     // (Two entries that are compared are of one key; the rank is of the class of each all the same.)
-    (rank(a), a.lamport, &a.device, a.deleted, &a.value).cmp(&(rank(b), b.lamport, &b.device, b.deleted, &b.value))
+    (rank(a), a.lamport, &a.device, a.deleted, &a.value).cmp(&(
+        rank(b),
+        b.lamport,
+        &b.device,
+        b.deleted,
+        &b.value,
+    ))
 }
 
 /// What an entry's value says, as a number of which the GREATER holds: an
@@ -56,7 +62,9 @@ fn rank(entry: &Entry) -> u64 {
     } else if is_latest(&entry.key) {
         reacted(entry).map_or(0, |said| said.at_ms.saturating_add(1))
     } else if entry.key.starts_with(CALL) {
-        call_log(entry).map_or(0, |log| ((log.outcome as u64) << 32 | log.secs as u64).saturating_add(1))
+        call_log(entry).map_or(0, |log| {
+            ((log.outcome as u64) << 32 | log.secs as u64).saturating_add(1)
+        })
     } else {
         0
     }
@@ -87,7 +95,9 @@ pub fn call_log(entry: &Entry) -> Option<wire::CallLog> {
     if entry.deleted {
         return None;
     }
-    wire::unpack::<wire::CallLog>(&entry.value).ok().filter(|log| (1..=wire::call_outcome::ANSWERED).contains(&log.outcome))
+    wire::unpack::<wire::CallLog>(&entry.value)
+        .ok()
+        .filter(|log| (1..=wire::call_outcome::ANSWERED).contains(&log.outcome))
 }
 
 pub fn is_earliest(key: &str) -> bool {
@@ -103,7 +113,9 @@ pub fn time_of(entry: &Entry) -> Option<u64> {
     if entry.deleted {
         return None;
     }
-    <[u8; 8]>::try_from(&entry.value[..]).ok().map(u64::from_le_bytes)
+    <[u8; 8]>::try_from(&entry.value[..])
+        .ok()
+        .map(u64::from_le_bytes)
 }
 
 /// What a [`LATEST`] entry says; none for a tombstone or a value that is no [`Reacted`].
@@ -117,7 +129,8 @@ pub fn reacted(entry: &Entry) -> Option<Reacted> {
 /// A well-formed entry, in its one form: a lamport of at least 1, the key
 /// and the value within their bounds, no value on a tombstone.
 pub fn check(entry: &Entry) -> Option<Entry> {
-    if entry.lamport == 0 || entry.key.len() > MAX_STATE_KEY || entry.value.len() > MAX_STATE_VALUE {
+    if entry.lamport == 0 || entry.key.len() > MAX_STATE_KEY || entry.value.len() > MAX_STATE_VALUE
+    {
         return None;
     }
     let mut clean = entry.clone();
@@ -131,7 +144,10 @@ pub fn check(entry: &Entry) -> Option<Entry> {
 /// SHA-256("psibase chat/1/state" | pssz(Entry)). For an entry `check` passed;
 /// panics for one over its wire bounds.
 pub fn entry_digest(entry: &Entry) -> Id {
-    let hash = digest(DOMAIN_STATE, &wire::pack(entry).expect("a checked entry is within its bounds"));
+    let hash = digest(
+        DOMAIN_STATE,
+        &wire::pack(entry).expect("a checked entry is within its bounds"),
+    );
     let mut out = [0u8; 16];
     out.copy_from_slice(&hash[..16]);
     out
@@ -156,7 +172,12 @@ pub struct StateMap {
 impl StateMap {
     /// `device`: the stable id of this device, the tie-breaker in stamps.
     pub fn new(device: Id) -> StateMap {
-        StateMap { device, clock: 0, map: BTreeMap::new(), by_digest: BTreeMap::new() }
+        StateMap {
+            device,
+            clock: 0,
+            map: BTreeMap::new(),
+            by_digest: BTreeMap::new(),
+        }
     }
 
     /// The lamport clock: the highest stamp seen or made.
@@ -166,7 +187,10 @@ impl StateMap {
 
     /// The live value: none when absent or deleted.
     pub fn get(&self, key: &str) -> Option<&[u8]> {
-        self.map.get(key).filter(|e| !e.deleted).map(|e| e.value.as_slice())
+        self.map
+            .get(key)
+            .filter(|e| !e.deleted)
+            .map(|e| e.value.as_slice())
     }
 
     /// Every entry, tombstones included, by key.
@@ -184,12 +208,24 @@ impl StateMap {
     /// Sets a value here. Returns the entry to push to the other devices;
     /// none if the key or the value is over its bound.
     pub fn set(&mut self, key: &str, value: &[u8]) -> Option<Entry> {
-        self.write(Entry { key: key.to_string(), value: value.to_vec(), lamport: 0, device: self.device, deleted: false })
+        self.write(Entry {
+            key: key.to_string(),
+            value: value.to_vec(),
+            lamport: 0,
+            device: self.device,
+            deleted: false,
+        })
     }
 
     /// Deletes here, leaving a tombstone.
     pub fn delete(&mut self, key: &str) -> Option<Entry> {
-        self.write(Entry { key: key.to_string(), value: Vec::new(), lamport: 0, device: self.device, deleted: true })
+        self.write(Entry {
+            key: key.to_string(),
+            value: Vec::new(),
+            lamport: 0,
+            device: self.device,
+            deleted: true,
+        })
     }
 
     /// (For a key of a class the entry that HOLDS is returned: the earlier
@@ -218,7 +254,10 @@ impl StateMap {
 
     /// The entries whose key begins with `prefix`, tombstones included, by key.
     pub fn prefix<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = &'a Entry> + 'a {
-        self.map.range(prefix.to_string()..).take_while(move |(key, _)| key.starts_with(prefix)).map(|(_, entry)| entry)
+        self.map
+            .range(prefix.to_string()..)
+            .take_while(move |(key, _)| key.starts_with(prefix))
+            .map(|(_, entry)| entry)
     }
 
     /// Merges entries from anywhere (another device, the disk). Returns
@@ -241,7 +280,8 @@ impl StateMap {
                 }
                 self.by_digest.remove(&entry_digest(current));
             }
-            self.by_digest.insert(entry_digest(&entry), entry.key.clone());
+            self.by_digest
+                .insert(entry_digest(&entry), entry.key.clone());
             self.map.insert(entry.key.clone(), entry.clone());
             changed.push(entry);
         }

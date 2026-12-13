@@ -174,7 +174,10 @@ impl Xpub {
 
 impl Xprv {
     pub fn public(&self) -> Result<Xpub> {
-        Ok(Xpub { key: compressed(&(ProjectivePoint::GENERATOR * scalar(&self.key)?)), chain_code: self.chain_code })
+        Ok(Xpub {
+            key: compressed(&(ProjectivePoint::GENERATOR * scalar(&self.key)?)),
+            chain_code: self.chain_code,
+        })
     }
 }
 
@@ -232,16 +235,28 @@ fn ckd_pub_with(parent: &ProjectivePoint, i: &[u8; 64]) -> Result<Xpub> {
     }
     let mut chain_code = [0u8; 32];
     chain_code.copy_from_slice(&i[32..]);
-    Ok(Xpub { key: compressed(&child), chain_code })
+    Ok(Xpub {
+        key: compressed(&child),
+        chain_code,
+    })
 }
 
 /// BIP32 CKDpriv. A VAULT'S ALONE.
 pub fn ckd_priv(parent: &Xprv, index: u32) -> Result<Xprv> {
     let k = scalar(&parent.key)?;
     let mut i = if index >= HARDENED {
-        hmac512(&parent.chain_code, &[&[0u8], &parent.key, &index.to_be_bytes()])
+        hmac512(
+            &parent.chain_code,
+            &[&[0u8], &parent.key, &index.to_be_bytes()],
+        )
     } else {
-        hmac512(&parent.chain_code, &[&compressed(&(ProjectivePoint::GENERATOR * k)), &index.to_be_bytes()])
+        hmac512(
+            &parent.chain_code,
+            &[
+                &compressed(&(ProjectivePoint::GENERATOR * k)),
+                &index.to_be_bytes(),
+            ],
+        )
     };
     let out = ckd_priv_with(&k, &i);
     i.fill(0);
@@ -255,7 +270,10 @@ fn ckd_priv_with(parent: &Scalar, i: &[u8; 64]) -> Result<Xprv> {
     }
     let mut chain_code = [0u8; 32];
     chain_code.copy_from_slice(&i[32..]);
-    Ok(Xprv { key: child.to_bytes().into(), chain_code })
+    Ok(Xprv {
+        key: child.to_bytes().into(),
+        chain_code,
+    })
 }
 
 /// The three child indexes that are an app: its account number's bits
@@ -264,7 +282,11 @@ pub fn app_path(app: u64) -> Result<[u32; 3]> {
     if app == 0 {
         return Err(Error::InvalidInput);
     }
-    Ok([(app >> 42) as u32, ((app >> 21) & 0x1f_ffff) as u32, (app & 0x1f_ffff) as u32])
+    Ok([
+        (app >> 42) as u32,
+        ((app >> 21) & 0x1f_ffff) as u32,
+        (app & 0x1f_ffff) as u32,
+    ])
 }
 
 /// THE ACCOUNT'S PUBLIC KEY IN AN APP, from a root the chain holds for
@@ -303,7 +325,13 @@ fn checked(scope: &Scope, context: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn kem_secret(z: &[u8; 32], scope: &Scope, eph: &[u8; 33], app_key: &[u8; 33], context: &[u8]) -> Result<[u8; 32]> {
+fn kem_secret(
+    z: &[u8; 32],
+    scope: &Scope,
+    eph: &[u8; 33],
+    app_key: &[u8; 33],
+    context: &[u8],
+) -> Result<[u8; 32]> {
     checked(scope, context)?;
     let mut info = Vec::with_capacity(KEM_DOMAIN.len() + 16 + 66 + context.len());
     info.extend_from_slice(KEM_DOMAIN);
@@ -313,7 +341,9 @@ fn kem_secret(z: &[u8; 32], scope: &Scope, eph: &[u8; 33], app_key: &[u8; 33], c
     info.extend_from_slice(app_key);
     info.extend_from_slice(context);
     let mut out = [0u8; 32];
-    Hkdf::<Sha256>::new(Some(&scope.chain_id), z).expand(&info, &mut out).map_err(|_| Error::InvalidInput)?;
+    Hkdf::<Sha256>::new(Some(&scope.chain_id), z)
+        .expand(&info, &mut out)
+        .map_err(|_| Error::InvalidInput)?;
     Ok(out)
 }
 
@@ -328,7 +358,12 @@ fn shared(secret: &Scalar, at: &ProjectivePoint) -> [u8; 32] {
 /// `app_key` (the account's public key in the app). `ephemeral`: 32 fresh
 /// random bytes, used once. `context`: the app's label for what is sealed
 /// (its message type and schema version).
-pub fn encapsulate(app_key: &[u8; 33], scope: &Scope, context: &[u8], ephemeral: &[u8; 32]) -> Result<([u8; 33], [u8; 32])> {
+pub fn encapsulate(
+    app_key: &[u8; 33],
+    scope: &Scope,
+    context: &[u8],
+    ephemeral: &[u8; 32],
+) -> Result<([u8; 33], [u8; 32])> {
     let to = point(app_key)?;
     let e = scalar(ephemeral)?;
     let eph = compressed(&(ProjectivePoint::GENERATOR * e));
@@ -340,11 +375,22 @@ pub fn encapsulate(app_key: &[u8; 33], scope: &Scope, context: &[u8], ephemeral:
 
 /// THE RECEIVER'S HALF, in a vault: the same secret from the app's
 /// PRIVATE key. `eph` is checked to be a point of the curve.
-pub fn decapsulate(app_secret: &[u8; 32], scope: &Scope, context: &[u8], eph: &[u8; 33]) -> Result<[u8; 32]> {
+pub fn decapsulate(
+    app_secret: &[u8; 32],
+    scope: &Scope,
+    context: &[u8],
+    eph: &[u8; 33],
+) -> Result<[u8; 32]> {
     let d = scalar(app_secret)?;
     let from = point(eph)?;
     let mut z = shared(&d, &from);
-    let secret = kem_secret(&z, scope, eph, &compressed(&(ProjectivePoint::GENERATOR * d)), context);
+    let secret = kem_secret(
+        &z,
+        scope,
+        eph,
+        &compressed(&(ProjectivePoint::GENERATOR * d)),
+        context,
+    );
     z.fill(0);
     secret
 }
@@ -392,7 +438,9 @@ pub fn app_secret(root: &Xprv, scope: &Scope, context: &[u8]) -> Result<[u8; 32]
 
 fn box_key(secret: &[u8; 32]) -> ([u8; 32], [u8; 12]) {
     let mut okm = [0u8; 44];
-    Hkdf::<Sha256>::new(None, secret).expand(SEAL_DOMAIN, &mut okm).expect("44 bytes are within HKDF's bound");
+    Hkdf::<Sha256>::new(None, secret)
+        .expand(SEAL_DOMAIN, &mut okm)
+        .expect("44 bytes are within HKDF's bound");
     let mut key = [0u8; 32];
     key.copy_from_slice(&okm[..32]);
     let mut nonce = [0u8; 12];
@@ -408,7 +456,13 @@ pub fn box_seal(secret: &[u8; 32], context: &[u8], plaintext: &[u8]) -> Result<V
         return Err(Error::InvalidInput);
     }
     let (mut key, nonce) = box_key(secret);
-    let sealed = Aes256Gcm::new_from_slice(&key).expect("32 bytes").encrypt(Nonce::from_slice(&nonce), Payload { msg: plaintext, aad: context });
+    let sealed = Aes256Gcm::new_from_slice(&key).expect("32 bytes").encrypt(
+        Nonce::from_slice(&nonce),
+        Payload {
+            msg: plaintext,
+            aad: context,
+        },
+    );
     key.fill(0);
     sealed.map_err(|_| Error::InvalidInput)
 }
@@ -421,13 +475,25 @@ pub fn box_open(secret: &[u8; 32], context: &[u8], sealed: &[u8]) -> Result<Vec<
         return Err(Error::InvalidInput);
     }
     let (mut key, nonce) = box_key(secret);
-    let opened = Aes256Gcm::new_from_slice(&key).expect("32 bytes").decrypt(Nonce::from_slice(&nonce), Payload { msg: sealed, aad: context });
+    let opened = Aes256Gcm::new_from_slice(&key).expect("32 bytes").decrypt(
+        Nonce::from_slice(&nonce),
+        Payload {
+            msg: sealed,
+            aad: context,
+        },
+    );
     key.fill(0);
     opened.map_err(|_| Error::NotOpened)
 }
 
 /// `eph || box`: a note sealed to the account's key in an app.
-pub fn seal_to(app_key: &[u8; 33], scope: &Scope, context: &[u8], plaintext: &[u8], ephemeral: &[u8; 32]) -> Result<Vec<u8>> {
+pub fn seal_to(
+    app_key: &[u8; 33],
+    scope: &Scope,
+    context: &[u8],
+    plaintext: &[u8],
+    ephemeral: &[u8; 32],
+) -> Result<Vec<u8>> {
     let (eph, mut secret) = encapsulate(app_key, scope, context, ephemeral)?;
     let sealed = box_seal(&secret, context, plaintext);
     secret.fill(0);
@@ -474,7 +540,12 @@ pub fn signed_digest(scope: &Scope, context: &[u8], digest: &[u8; 32]) -> Result
 }
 
 /// In a vault: r || s, 64 bytes, low S, RFC 6979.
-pub fn sign_for(app_secret: &[u8; 32], scope: &Scope, context: &[u8], digest: &[u8; 32]) -> Result<[u8; 64]> {
+pub fn sign_for(
+    app_secret: &[u8; 32],
+    scope: &Scope,
+    context: &[u8],
+    digest: &[u8; 32],
+) -> Result<[u8; 64]> {
     scalar(app_secret)?;
     let message = signed_digest(scope, context, digest)?;
     let key = SigningKey::from_slice(app_secret).map_err(|_| Error::InvalidKey)?;
@@ -485,12 +556,25 @@ pub fn sign_for(app_secret: &[u8; 32], scope: &Scope, context: &[u8], digest: &[
 
 /// By anybody: whether `signature` is the account's, in the app, for
 /// `context`, over `digest`. A high S is refused.
-pub fn verify_for(app_key: &[u8; 33], scope: &Scope, context: &[u8], digest: &[u8; 32], signature: &[u8]) -> bool {
-    let Ok(message) = signed_digest(scope, context, digest) else { return false };
+pub fn verify_for(
+    app_key: &[u8; 33],
+    scope: &Scope,
+    context: &[u8],
+    digest: &[u8; 32],
+    signature: &[u8],
+) -> bool {
+    let Ok(message) = signed_digest(scope, context, digest) else {
+        return false;
+    };
     if point(app_key).is_err() || signature.len() != 64 {
         return false;
     }
-    let (Ok(key), Ok(signature)) = (VerifyingKey::from_sec1_bytes(app_key), Signature::from_slice(signature)) else { return false };
+    let (Ok(key), Ok(signature)) = (
+        VerifyingKey::from_sec1_bytes(app_key),
+        Signature::from_slice(signature),
+    ) else {
+        return false;
+    };
     signature.normalize_s().is_none() && key.verify_prehash(&message, &signature).is_ok()
 }
 
@@ -511,6 +595,8 @@ pub mod hazmat {
     }
     /// Any 32 bytes, taken modulo the order: for making a key in a test.
     pub fn reduce(bytes: &[u8; 32]) -> [u8; 32] {
-        <Scalar as Reduce<U256>>::reduce_bytes(&(*bytes).into()).to_bytes().into()
+        <Scalar as Reduce<U256>>::reduce_bytes(&(*bytes).into())
+            .to_bytes()
+            .into()
     }
 }

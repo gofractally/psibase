@@ -24,7 +24,11 @@ pub fn summary(space: Space, ids: &[Id]) -> Summary {
             *x ^= b;
         }
     }
-    Summary { space, count: ids.len() as u32, xor }
+    Summary {
+        space,
+        count: ids.len() as u32,
+        xor,
+    }
 }
 
 /// Whether the other side's summary is that of these ids: nothing to do.
@@ -36,10 +40,20 @@ pub fn matches(theirs: &Summary, mine: &[Id]) -> bool {
 /// Always at least one frame (an empty set is an empty list).
 pub fn have_frames(space: Space, newest_first: &[Id]) -> Vec<Have> {
     let ids = &newest_first[..newest_first.len().min(MAX_RECON_IDS)];
-    let mut frames: Vec<Have> =
-        ids.chunks(MAX_IDS_PER_FRAME).map(|c| Have { space, more: true, ids: c.to_vec() }).collect();
+    let mut frames: Vec<Have> = ids
+        .chunks(MAX_IDS_PER_FRAME)
+        .map(|c| Have {
+            space,
+            more: true,
+            ids: c.to_vec(),
+        })
+        .collect();
     if frames.is_empty() {
-        frames.push(Have { space, more: true, ids: Vec::new() });
+        frames.push(Have {
+            space,
+            more: true,
+            ids: Vec::new(),
+        });
     }
     frames.last_mut().expect("at least one frame").more = false;
     frames
@@ -47,7 +61,12 @@ pub fn have_frames(space: Space, newest_first: &[Id]) -> Vec<Have> {
 
 /// The ids to ask for, as frames.
 pub fn want_frames(space: Space, ids: &[Id]) -> Vec<Want> {
-    ids.chunks(MAX_IDS_PER_FRAME).map(|c| Want { space, ids: c.to_vec() }).collect()
+    ids.chunks(MAX_IDS_PER_FRAME)
+        .map(|c| Want {
+            space,
+            ids: c.to_vec(),
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,7 +124,15 @@ pub fn diff(mine_newest_first: &[Id], theirs: &[Id]) -> Diff {
     let their: BTreeSet<&Id> = theirs.iter().collect();
     let window = &mine_newest_first[..mine_newest_first.len().min(MAX_RECON_IDS)];
     Diff {
-        want: theirs.iter().filter(|id| !mine.contains(id)).copied().collect(),
-        push: window.iter().filter(|id| !their.contains(id)).copied().collect(),
+        want: theirs
+            .iter()
+            .filter(|id| !mine.contains(id))
+            .copied()
+            .collect(),
+        push: window
+            .iter()
+            .filter(|id| !their.contains(id))
+            .copied()
+            .collect(),
     }
 }

@@ -44,7 +44,9 @@ pub fn quoted(text: &str) -> String {
 /// One page of `user`'s inbox, oldest first. `bodies`: with each mail's
 /// body (without: only what is there).
 pub fn inbox(user: &str, after: Option<&str>, bodies: bool) -> String {
-    let after = after.map(|cursor| format!(", after: {}", quoted(cursor))).unwrap_or_default();
+    let after = after
+        .map(|cursor| format!(", after: {}", quoted(cursor)))
+        .unwrap_or_default();
     let body = if bodies { " body" } else { "" };
     format!(
         "query {{ inbox(user: {}, first: {INBOX_PAGE}{after}) {{ edges {{ node {{ id from sent expires size{body} }} }} pageInfo {{ hasNextPage endCursor }} }} }}",
@@ -54,7 +56,10 @@ pub fn inbox(user: &str, after: Option<&str>, bodies: bool) -> String {
 
 /// One mail of `user`'s inbox, by its id.
 pub fn mail(user: &str, id: u64) -> String {
-    format!("query {{ mail(user: {}, id: {id}) {{ id from sent expires size body }} }}", quoted(user))
+    format!(
+        "query {{ mail(user: {}, id: {id}) {{ id from sent expires size body }} }}",
+        quoted(user)
+    )
 }
 
 /// What a subscription asks: nothing that is kept.
@@ -65,9 +70,19 @@ pub const PULSE: &str = "query { headBlock }";
 /// The data of a GraphQL answer; a refusal is the failure, in the
 /// service's words.
 pub fn data(answer: &[u8]) -> Result<Value> {
-    let mut answer: Value = serde_json::from_slice(answer).map_err(|e| Error::new(format!("the chat service's answer: {e}")))?;
-    if let Some(error) = answer.get("errors").and_then(Value::as_array).and_then(|errors| errors.first()) {
-        return Err(Error::new(error.get("message").and_then(Value::as_str).map_or_else(|| error.to_string(), str::to_string)));
+    let mut answer: Value = serde_json::from_slice(answer)
+        .map_err(|e| Error::new(format!("the chat service's answer: {e}")))?;
+    if let Some(error) = answer
+        .get("errors")
+        .and_then(Value::as_array)
+        .and_then(|errors| errors.first())
+    {
+        return Err(Error::new(
+            error
+                .get("message")
+                .and_then(Value::as_str)
+                .map_or_else(|| error.to_string(), str::to_string),
+        ));
     }
     match answer.get_mut("data").map(Value::take) {
         Some(data) if !data.is_null() => Ok(data),
@@ -78,15 +93,22 @@ pub fn data(answer: &[u8]) -> Result<Value> {
 /// A number of an answer: a number, or text where JSON's number would not hold it.
 fn number(value: &Value, name: &str) -> Result<u64> {
     let field = &value[name];
-    field.as_u64().or_else(|| field.as_str().and_then(|text| text.parse().ok())).ok_or_else(|| Error::new(format!("the chat service's answer: {name} is not a number")))
+    field
+        .as_u64()
+        .or_else(|| field.as_str().and_then(|text| text.parse().ok()))
+        .ok_or_else(|| Error::new(format!("the chat service's answer: {name} is not a number")))
 }
 
 fn text(value: &Value, name: &str) -> Result<String> {
-    value[name].as_str().map(str::to_string).ok_or_else(|| Error::new(format!("the chat service's answer: {name} is not text")))
+    value[name]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| Error::new(format!("the chat service's answer: {name} is not text")))
 }
 
 fn bytes(value: &Value, name: &str) -> Result<Vec<u8>> {
-    psio::hex::from_hex(&text(value, name)?).map_err(|_| Error::new(format!("the chat service's answer: {name} is not hex")))
+    psio::hex::from_hex(&text(value, name)?)
+        .map_err(|_| Error::new(format!("the chat service's answer: {name} is not hex")))
 }
 
 fn mail_row(value: &Value) -> Result<MailRow> {
@@ -97,7 +119,11 @@ fn mail_row(value: &Value) -> Result<MailRow> {
         expires: number(value, "expires")? as u32,
         size: number(value, "size")? as u32,
         // (Not asked for where only the ids are wanted.)
-        body: if value["body"].is_null() { Vec::new() } else { bytes(value, "body")? },
+        body: if value["body"].is_null() {
+            Vec::new()
+        } else {
+            bytes(value, "body")?
+        },
     })
 }
 
@@ -105,9 +131,14 @@ fn mail_row(value: &Value) -> Result<MailRow> {
 pub fn read_inbox(answer: &[u8]) -> Result<InboxPage> {
     let data = data(answer)?;
     let page = &data["inbox"];
-    let edges = page["edges"].as_array().ok_or_else(|| Error::new("the chat service's answer: inbox has no edges"))?;
+    let edges = page["edges"]
+        .as_array()
+        .ok_or_else(|| Error::new("the chat service's answer: inbox has no edges"))?;
     Ok(InboxPage {
-        mails: edges.iter().map(|edge| mail_row(&edge["node"])).collect::<Result<_>>()?,
+        mails: edges
+            .iter()
+            .map(|edge| mail_row(&edge["node"]))
+            .collect::<Result<_>>()?,
         more: page["pageInfo"]["hasNextPage"].as_bool().unwrap_or(false),
         end: page["pageInfo"]["endCursor"].as_str().map(str::to_string),
     })

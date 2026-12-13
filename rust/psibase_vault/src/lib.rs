@@ -505,30 +505,54 @@ impl Vault {
                 let file = held.sealed(&r.name, &r.passphrase, &r.entropy)?;
                 let bytes = held.public()?;
                 self.roots.insert(r.name.clone(), held);
-                Ok(Reply { file, bytes, ..Reply::default() })
+                Ok(Reply {
+                    file,
+                    bytes,
+                    ..Reply::default()
+                })
             }
             method::ROOTS_OPEN => {
                 let held = roots::Roots::opened(&r.name, &r.passphrase, &r.file)?;
                 let bytes = held.public()?;
                 self.roots.insert(r.name.clone(), held);
-                Ok(Reply { bytes, ..Reply::default() })
+                Ok(Reply {
+                    bytes,
+                    ..Reply::default()
+                })
             }
             method::ROOTS_REWRAP => {
                 if r.text.is_empty() {
                     return Err("a passphrase to keep the key roots under is needed".to_string());
                 }
                 let held = roots::Roots::opened(&r.name, &r.passphrase, &r.file)?;
-                Ok(Reply { file: held.sealed(&r.name, &r.text, &r.entropy)?, ..Reply::default() })
+                Ok(Reply {
+                    file: held.sealed(&r.name, &r.text, &r.entropy)?,
+                    ..Reply::default()
+                })
             }
             method::ROOTS_FORGET => {
                 self.roots.remove(&r.name);
                 Ok(Reply::default())
             }
             method::APP_DECAP | method::APP_SIGN | method::APP_SECRET => {
-                let held = self.roots.get(&r.name).ok_or_else(|| format!("{}: sign in to {} through the browser (`clpsi login`), or unlock its key", roots::fault::LOCKED, r.name))?;
-                let asked: roots::Use = psio::from_pssz(&r.bytes).map_err(|e| format!("{}: {e}", roots::fault::BAD))?;
-                let answers = if r.method == method::APP_SECRET { held.secret(&asked)? } else { held.used(r.method == method::APP_SIGN, &asked)? };
-                Ok(Reply { bytes: psio::to_pssz(&answers), ..Reply::default() })
+                let held = self.roots.get(&r.name).ok_or_else(|| {
+                    format!(
+                        "{}: sign in to {} through the browser (`clpsi login`), or unlock its key",
+                        roots::fault::LOCKED,
+                        r.name
+                    )
+                })?;
+                let asked: roots::Use =
+                    psio::from_pssz(&r.bytes).map_err(|e| format!("{}: {e}", roots::fault::BAD))?;
+                let answers = if r.method == method::APP_SECRET {
+                    held.secret(&asked)?
+                } else {
+                    held.used(r.method == method::APP_SIGN, &asked)?
+                };
+                Ok(Reply {
+                    bytes: psio::to_pssz(&answers),
+                    ..Reply::default()
+                })
             }
             other => Err(format!("the vault has no `{other}`")),
         }

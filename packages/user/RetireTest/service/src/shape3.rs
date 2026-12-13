@@ -4,7 +4,15 @@ pub mod service {
     use psibase::*;
 
     #[table(name = "KeptTable", index = 0)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Kept {
         #[primary_key]
         pub id: u32,
@@ -15,7 +23,15 @@ pub mod service {
     /// deletes rows: table 1 is live, and table 2 of the release before
     /// never had any.)
     #[table(name = "NewTable", index = 1)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct New {
         #[primary_key]
         pub owner: AccountNumber,
@@ -26,7 +42,12 @@ pub mod service {
     fn touch(id: u32) {
         let table = KeptTable::new();
         let count = table.get_index_pk().get(&id).map_or(0, |row| row.count);
-        table.put(&Kept { id, count: count + 1 }).unwrap();
+        table
+            .put(&Kept {
+                id,
+                count: count + 1,
+            })
+            .unwrap();
     }
 
     #[action]
@@ -36,6 +57,11 @@ pub mod service {
 
     #[action]
     fn set(value: u64) {
-        NewTable::new().put(&New { owner: get_sender(), value }).unwrap();
+        NewTable::new()
+            .put(&New {
+                owner: get_sender(),
+                value,
+            })
+            .unwrap();
     }
 }

@@ -146,7 +146,12 @@ pub enum Mode {
     /// A new message: the name being typed, whom the plugin offers for it,
     /// which of them is chosen, and whether the plugin was asked about
     /// what is typed now.
-    New { typed: String, people: Vec<api::Person>, at: usize, asked: bool },
+    New {
+        typed: String,
+        people: Vec<api::Person>,
+        at: usize,
+        asked: bool,
+    },
 }
 
 /// Everything that is shown.
@@ -188,16 +193,27 @@ pub enum Input {
     Status,
     SyncWanted,
     Knock,
-    Typing { conv: String, account: String, on: bool },
+    Typing {
+        conv: String,
+        account: String,
+        on: bool,
+    },
     Call(api::CallInfo),
     /// `send_text` answered.
-    Sent { conv: String, text: String, result: Result<String> },
+    Sent {
+        conv: String,
+        text: String,
+        result: Result<String>,
+    },
 }
 
 /// A call that is started and not waited for.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Job {
-    Send { conv: String, text: String },
+    Send {
+        conv: String,
+        text: String,
+    },
     MarkRead(String),
     Sync,
     /// The client's own sign-in screen, then Chat again.
@@ -253,15 +269,23 @@ fn thread_of(shown: &mut Screenful) -> Option<&mut Thread> {
 
 /// Reads the list, who knocked and the calls again.
 async fn reload_list(shown: &mut Screenful, plugin: &impl Plugin) {
-    let keep = shown.lines.get(shown.selected).map(|line| line.conv.clone());
+    let keep = shown
+        .lines
+        .get(shown.selected)
+        .map(|line| line.conv.clone());
     match plugin.conversations(Page::first(LIST_PAGE)).await {
         Ok(page) => {
-            shown.more = page.page_info.has_next_page.then(|| page.page_info.end_cursor.clone());
+            shown.more = page
+                .page_info
+                .has_next_page
+                .then(|| page.page_info.end_cursor.clone());
             shown.lines = page.edges.into_iter().map(|edge| edge.node).collect();
             // (The requests above the conversations, as on the page; each in the plugin's order.)
             shown.lines.sort_by_key(|line| !line.request);
             let last = shown.lines.len().saturating_sub(1);
-            shown.selected = keep.and_then(|conv| shown.lines.iter().position(|line| line.conv == conv)).unwrap_or(shown.selected.min(last));
+            shown.selected = keep
+                .and_then(|conv| shown.lines.iter().position(|line| line.conv == conv))
+                .unwrap_or(shown.selected.min(last));
         }
         Err(error) => fail(shown, &error),
     }
@@ -269,27 +293,50 @@ async fn reload_list(shown: &mut Screenful, plugin: &impl Plugin) {
         shown.knocks = knocks;
     }
     if let Ok(calls) = plugin.calls().await {
-        shown.calls = calls.into_iter().filter(|call| call.state != api::call_state::ENDED).collect();
+        shown.calls = calls
+            .into_iter()
+            .filter(|call| call.state != api::call_state::ENDED)
+            .collect();
     }
 }
 
 async fn more_conversations(shown: &mut Screenful, plugin: &impl Plugin) {
-    let Some(cursor) = shown.more.clone() else { return };
+    let Some(cursor) = shown.more.clone() else {
+        return;
+    };
     match plugin.conversations(Page::after(LIST_PAGE, cursor)).await {
         Ok(page) => {
-            shown.more = page.page_info.has_next_page.then(|| page.page_info.end_cursor.clone());
-            shown.lines.extend(page.edges.into_iter().map(|edge| edge.node));
+            shown.more = page
+                .page_info
+                .has_next_page
+                .then(|| page.page_info.end_cursor.clone());
+            shown
+                .lines
+                .extend(page.edges.into_iter().map(|edge| edge.node));
             shown.lines.sort_by_key(|line| !line.request);
         }
         Err(error) => fail(shown, &error),
     }
 }
 
-async fn read_thread(plugin: &impl Plugin, conv: &str, newest: u32) -> Result<(api::ConvInfo, Vec<api::MessageLine>, Option<String>)> {
+async fn read_thread(
+    plugin: &impl Plugin,
+    conv: &str,
+    newest: u32,
+) -> Result<(api::ConvInfo, Vec<api::MessageLine>, Option<String>)> {
     let info = plugin.conversation(conv.to_string()).await?;
-    let page = plugin.messages(conv.to_string(), Page::last(newest)).await?;
-    let earlier = page.page_info.has_previous_page.then(|| page.page_info.start_cursor.clone());
-    Ok((info, page.edges.into_iter().map(|edge| edge.node).collect(), earlier))
+    let page = plugin
+        .messages(conv.to_string(), Page::last(newest))
+        .await?;
+    let earlier = page
+        .page_info
+        .has_previous_page
+        .then(|| page.page_info.start_cursor.clone());
+    Ok((
+        info,
+        page.edges.into_iter().map(|edge| edge.node).collect(),
+        earlier,
+    ))
 }
 
 /// Opens a conversation: it is read, and marked read unless it is a request.
@@ -299,8 +346,18 @@ async fn open_thread(shown: &mut Screenful, plugin: &impl Plugin, conv: String, 
             if !info.request {
                 out.jobs.push(Job::MarkRead(conv));
             }
-            let input = if draw::writable(&info) { info.draft.clone() } else { String::new() };
-            shown.mode = Mode::Thread(Thread { info, messages, earlier, input, ..Default::default() });
+            let input = if draw::writable(&info) {
+                info.draft.clone()
+            } else {
+                String::new()
+            };
+            shown.mode = Mode::Thread(Thread {
+                info,
+                messages,
+                earlier,
+                input,
+                ..Default::default()
+            });
         }
         Err(error) => fail(shown, &error),
     }
@@ -308,12 +365,19 @@ async fn open_thread(shown: &mut Screenful, plugin: &impl Plugin, conv: String, 
 
 /// Reads the conversation on the screen again. What is typed stays.
 async fn reload_thread(shown: &mut Screenful, plugin: &impl Plugin, out: &mut Out) {
-    let Some(thread) = thread_of(shown) else { return };
-    let (conv, newest) = (thread.info.conv.clone(), thread.messages.last().map(|line| line.id.clone()));
+    let Some(thread) = thread_of(shown) else {
+        return;
+    };
+    let (conv, newest) = (
+        thread.info.conv.clone(),
+        thread.messages.last().map(|line| line.id.clone()),
+    );
     let count = (thread.messages.len() as u32).clamp(THREAD_PAGE, pcp::page::MAX_PAGE);
     match read_thread(plugin, &conv, count).await {
         Ok((info, messages, earlier)) => {
-            let Some(thread) = thread_of(shown) else { return };
+            let Some(thread) = thread_of(shown) else {
+                return;
+            };
             // (Every change of it while it is on the screen is read: said once for each new last line.)
             if !info.request && messages.last().map(|line| &line.id) != newest.as_ref() {
                 out.jobs.push(Job::MarkRead(conv));
@@ -329,13 +393,26 @@ async fn reload_thread(shown: &mut Screenful, plugin: &impl Plugin, out: &mut Ou
 }
 
 async fn earlier_messages(shown: &mut Screenful, plugin: &impl Plugin) {
-    let Some(thread) = thread_of(shown) else { return };
-    let (Some(cursor), conv) = (thread.earlier.clone(), thread.info.conv.clone()) else { return };
-    match plugin.messages(conv, Page::before(THREAD_PAGE, cursor)).await {
+    let Some(thread) = thread_of(shown) else {
+        return;
+    };
+    let (Some(cursor), conv) = (thread.earlier.clone(), thread.info.conv.clone()) else {
+        return;
+    };
+    match plugin
+        .messages(conv, Page::before(THREAD_PAGE, cursor))
+        .await
+    {
         Ok(page) => {
-            let Some(thread) = thread_of(shown) else { return };
-            thread.earlier = page.page_info.has_previous_page.then(|| page.page_info.start_cursor.clone());
-            let mut messages: Vec<api::MessageLine> = page.edges.into_iter().map(|edge| edge.node).collect();
+            let Some(thread) = thread_of(shown) else {
+                return;
+            };
+            thread.earlier = page
+                .page_info
+                .has_previous_page
+                .then(|| page.page_info.start_cursor.clone());
+            let mut messages: Vec<api::MessageLine> =
+                page.edges.into_iter().map(|edge| edge.node).collect();
             messages.append(&mut thread.messages);
             thread.messages = messages;
         }
@@ -363,7 +440,9 @@ async fn start(shown: &mut Screenful, plugin: &impl Plugin, out: &mut Out) {
                 out.jobs.push(Job::Sync);
             }
         }
-        Err(error) if error.kind() == pcp::kind::NOT_SIGNED_IN => shown.status = api::Status::default(),
+        Err(error) if error.kind() == pcp::kind::NOT_SIGNED_IN => {
+            shown.status = api::Status::default()
+        }
         Err(error) => shown.trouble = said(&error),
     }
     shown.opened = true;
@@ -389,18 +468,36 @@ fn typed(text: &mut String, key: &Key) -> bool {
 async fn ask_people(shown: &mut Screenful, plugin: &impl Plugin, typed: String) {
     let filter = typed.trim().trim_start_matches('@').to_string();
     match plugin.people(filter).await {
-        Ok(people) => shown.mode = Mode::New { typed, people, at: 0, asked: true },
+        Ok(people) => {
+            shown.mode = Mode::New {
+                typed,
+                people,
+                at: 0,
+                asked: true,
+            }
+        }
         Err(error) => {
-            shown.mode = Mode::New { typed, people: Vec::new(), at: 0, asked: false };
+            shown.mode = Mode::New {
+                typed,
+                people: Vec::new(),
+                at: 0,
+                asked: false,
+            };
             fail(shown, &error);
         }
     }
 }
 
 async fn on_key(shown: &mut Screenful, plugin: &impl Plugin, key: Key, out: &mut Out) {
-    let code = if key.code == " " { "Space" } else { key.code.as_str() };
+    let code = if key.code == " " {
+        "Space"
+    } else {
+        key.code.as_str()
+    };
     if shown.help {
-        let page = draw::room(shown, shown.cols, shown.rows).saturating_sub(1).max(1);
+        let page = draw::room(shown, shown.cols, shown.rows)
+            .saturating_sub(1)
+            .max(1);
         let most = draw::max_up(shown, shown.cols, shown.rows);
         match code {
             "Down" | "j" => shown.help_up = (shown.help_up + 1).min(most),
@@ -446,20 +543,24 @@ async fn on_key(shown: &mut Screenful, plugin: &impl Plugin, key: Key, out: &mut
                 }
                 ("n", _) => ask_people(shown, plugin, String::new()).await,
                 ("Enter", Some(line)) => open_thread(shown, plugin, line.conv, out).await,
-                ("a", Some(line)) if line.request => match plugin.accept_request(line.conv.clone()).await {
-                    Ok(()) => {
-                        open_thread(shown, plugin, line.conv, out).await;
-                        reload_list_behind(shown, plugin).await;
+                ("a", Some(line)) if line.request => {
+                    match plugin.accept_request(line.conv.clone()).await {
+                        Ok(()) => {
+                            open_thread(shown, plugin, line.conv, out).await;
+                            reload_list_behind(shown, plugin).await;
+                        }
+                        Err(error) => fail(shown, &error),
                     }
-                    Err(error) => fail(shown, &error),
-                },
-                ("d", Some(line)) if line.request => match plugin.decline_request(line.conv).await {
-                    Ok(()) => {
-                        reload_list(shown, plugin).await;
-                        say(shown, "Request deleted.");
+                }
+                ("d", Some(line)) if line.request => {
+                    match plugin.decline_request(line.conv).await {
+                        Ok(()) => {
+                            reload_list(shown, plugin).await;
+                            say(shown, "Request deleted.");
+                        }
+                        Err(error) => fail(shown, &error),
                     }
-                    Err(error) => fail(shown, &error),
-                },
+                }
                 _ => {}
             }
         }
@@ -477,17 +578,24 @@ async fn on_key(shown: &mut Screenful, plugin: &impl Plugin, key: Key, out: &mut
                 "q" if !writable => reload_list(shown, plugin).await,
                 "PageUp" | "PageDown" | "Up" | "Down" => {
                     shown.mode = Mode::Thread(thread);
-                    let page = draw::room(shown, shown.cols, shown.rows).saturating_sub(1).max(1) as isize;
+                    let page = draw::room(shown, shown.cols, shown.rows)
+                        .saturating_sub(1)
+                        .max(1) as isize;
                     let up = thread_of(shown).map_or(0, |thread| thread.up);
-                    if matches!(code, "PageUp" | "Up") && up >= draw::max_up(shown, shown.cols, shown.rows) {
+                    if matches!(code, "PageUp" | "Up")
+                        && up >= draw::max_up(shown, shown.cols, shown.rows)
+                    {
                         earlier_messages(shown, plugin).await;
                     }
-                    scroll(shown, match code {
-                        "PageUp" => page,
-                        "PageDown" => -page,
-                        "Up" => 1,
-                        _ => -1,
-                    });
+                    scroll(
+                        shown,
+                        match code {
+                            "PageUp" => page,
+                            "PageDown" => -page,
+                            "Up" => 1,
+                            _ => -1,
+                        },
+                    );
                 }
                 "r" if key.ctrl => {
                     shown.mode = Mode::Thread(thread);
@@ -532,12 +640,34 @@ async fn on_key(shown: &mut Screenful, plugin: &impl Plugin, key: Key, out: &mut
                 }
             }
         }
-        Mode::New { typed: mut name, people, at, asked } => {
-            let offered: Vec<&api::Person> = people.iter().filter(|person| person.state != api::person::NO_ACCOUNT).collect();
+        Mode::New {
+            typed: mut name,
+            people,
+            at,
+            asked,
+        } => {
+            let offered: Vec<&api::Person> = people
+                .iter()
+                .filter(|person| person.state != api::person::NO_ACCOUNT)
+                .collect();
             match code {
                 "Esc" => {}
-                "Up" => shown.mode = Mode::New { typed: name, at: at.saturating_sub(1), people, asked },
-                "Down" => shown.mode = Mode::New { typed: name, at: (at + 1).min(offered.len().saturating_sub(1)), people, asked },
+                "Up" => {
+                    shown.mode = Mode::New {
+                        typed: name,
+                        at: at.saturating_sub(1),
+                        people,
+                        asked,
+                    }
+                }
+                "Down" => {
+                    shown.mode = Mode::New {
+                        typed: name,
+                        at: (at + 1).min(offered.len().saturating_sub(1)),
+                        people,
+                        asked,
+                    }
+                }
                 "Enter" => match offered.get(at).map(|person| person.account.clone()) {
                     // (Nobody is offered: the plugin is asked about what is typed, and the screen says what it said.)
                     None => ask_people(shown, plugin, name).await,
@@ -545,11 +675,21 @@ async fn on_key(shown: &mut Screenful, plugin: &impl Plugin, key: Key, out: &mut
                         Ok(conv) => {
                             open_thread(shown, plugin, conv, out).await;
                             if !matches!(shown.mode, Mode::Thread(_)) {
-                                shown.mode = Mode::New { typed: name, people, at, asked };
+                                shown.mode = Mode::New {
+                                    typed: name,
+                                    people,
+                                    at,
+                                    asked,
+                                };
                             }
                         }
                         Err(error) => {
-                            shown.mode = Mode::New { typed: name, people, at, asked };
+                            shown.mode = Mode::New {
+                                typed: name,
+                                people,
+                                at,
+                                asked,
+                            };
                             fail(shown, &error);
                         }
                     },
@@ -558,7 +698,12 @@ async fn on_key(shown: &mut Screenful, plugin: &impl Plugin, key: Key, out: &mut
                     if typed(&mut name, &key) {
                         ask_people(shown, plugin, name).await;
                     } else {
-                        shown.mode = Mode::New { typed: name, people, at, asked };
+                        shown.mode = Mode::New {
+                            typed: name,
+                            people,
+                            at,
+                            asked,
+                        };
                     }
                 }
             }
@@ -579,17 +724,19 @@ pub async fn act(shown: &mut Screenful, plugin: &impl Plugin, input: Input) -> O
     match input {
         Input::Start => start(shown, plugin, &mut out).await,
         Input::Key(key) => on_key(shown, plugin, key, &mut out).await,
-        Input::Changed(conv) if ready(shown) => match thread_of(shown).map(|thread| thread.info.conv.clone()) {
-            Some(open) if conv.is_empty() || conv == open => {
-                // (Somebody whose message came has stopped writing it.)
-                if let Some(thread) = thread_of(shown) {
-                    thread.typing.clear();
+        Input::Changed(conv) if ready(shown) => {
+            match thread_of(shown).map(|thread| thread.info.conv.clone()) {
+                Some(open) if conv.is_empty() || conv == open => {
+                    // (Somebody whose message came has stopped writing it.)
+                    if let Some(thread) = thread_of(shown) {
+                        thread.typing.clear();
+                    }
+                    reload_thread(shown, plugin, &mut out).await;
                 }
-                reload_thread(shown, plugin, &mut out).await;
+                Some(_) => {}
+                None => reload_list_behind(shown, plugin).await,
             }
-            Some(_) => {}
-            None => reload_list_behind(shown, plugin).await,
-        },
+        }
         Input::Changed(_) => {}
         Input::Status => match plugin.status().await {
             Ok(status) => {
@@ -600,7 +747,8 @@ pub async fn act(shown: &mut Screenful, plugin: &impl Plugin, input: Input) -> O
                 }
                 if !ready(shown) {
                     // (Chat closed: what was read is not shown any more.)
-                    (shown.mode, shown.lines, shown.more, shown.selected) = (Mode::List, Vec::new(), None, 0);
+                    (shown.mode, shown.lines, shown.more, shown.selected) =
+                        (Mode::List, Vec::new(), None, 0);
                 } else if shown.status.pending > 0 {
                     out.jobs.push(Job::Sync);
                 }
@@ -635,7 +783,9 @@ pub async fn act(shown: &mut Screenful, plugin: &impl Plugin, input: Input) -> O
                 Err(error) => {
                     // (Refused before it was kept anywhere: what was typed is given back.)
                     fail(shown, &error);
-                    if let Some(thread) = thread_of(shown).filter(|thread| open && thread.input.is_empty()) {
+                    if let Some(thread) =
+                        thread_of(shown).filter(|thread| open && thread.input.is_empty())
+                    {
                         thread.input = text;
                     }
                 }
@@ -670,12 +820,25 @@ pub fn hint(shown: &Screenful) -> &'static str {
         return "Up/Down scroll   any other key: back";
     }
     if draw::gate(shown).is_some() {
-        return if signed_out(shown) { "s sign in   ? help   q leave" } else { "r try again   ? help   q leave" };
+        return if signed_out(shown) {
+            "s sign in   ? help   q leave"
+        } else {
+            "r try again   ? help   q leave"
+        };
     }
     match &shown.mode {
-        Mode::List if shown.lines.get(shown.selected).is_some_and(|line| line.request) => "Enter read   a accept   d delete   n new message   r read again   ? help   q leave",
+        Mode::List
+            if shown
+                .lines
+                .get(shown.selected)
+                .is_some_and(|line| line.request) =>
+        {
+            "Enter read   a accept   d delete   n new message   r read again   ? help   q leave"
+        }
         Mode::List => "Enter open   n new message   r read again   ? help   q leave",
-        Mode::Thread(thread) if thread.info.request => "a accept   d delete   PgUp/PgDn scroll   Esc back",
+        Mode::Thread(thread) if thread.info.request => {
+            "a accept   d delete   PgUp/PgDn scroll   Esc back"
+        }
         Mode::Thread(thread) if thread.info.left => "PgUp/PgDn scroll   Esc back",
         Mode::Thread(_) => "Enter send   PgUp/PgDn scroll   Ctrl+R read again   Esc back",
         Mode::New { .. } => "Enter open   Up/Down choose   Esc back",
@@ -713,7 +876,10 @@ fn redraw() {
         let shown = view.shown.clone();
         screen.draw(|frame| {
             let area = frame.area();
-            frame.render_widget(Paragraph::new(draw::draw(&shown, area.width, area.height)), area);
+            frame.render_widget(
+                Paragraph::new(draw::draw(&shown, area.width, area.height)),
+                area,
+            );
         });
         view.screen = Some(screen);
         Some(hint(&view.shown))
@@ -813,7 +979,11 @@ impl ViewHandler for Handler {
             "scroll-down" => "Down",
             _ => return Ok(()),
         };
-        happened(Input::Key(Key { code: code.to_string(), ..Default::default() })).await;
+        happened(Input::Key(Key {
+            code: code.to_string(),
+            ..Default::default()
+        }))
+        .await;
         Ok(())
     }
 
@@ -860,7 +1030,13 @@ impl EventsHandler for Handler {
     async fn rtc_offer(&self, _cid: String, _account: String, _device: String) -> Result<()> {
         Ok(())
     }
-    async fn rtc_answer(&self, _cid: String, _account: String, _device: String, _sdp: String) -> Result<()> {
+    async fn rtc_answer(
+        &self,
+        _cid: String,
+        _account: String,
+        _device: String,
+        _sdp: String,
+    ) -> Result<()> {
         Ok(())
     }
     async fn rtc_accept(&self, _cid: String, _sdp: String) -> Result<()> {
@@ -875,7 +1051,13 @@ impl EventsHandler for Handler {
     async fn call_offer(&self, _call: String, _leg: String, _account: String) -> Result<()> {
         Ok(())
     }
-    async fn call_answer(&self, _call: String, _leg: String, _account: String, _sdp: String) -> Result<()> {
+    async fn call_answer(
+        &self,
+        _call: String,
+        _leg: String,
+        _account: String,
+        _sdp: String,
+    ) -> Result<()> {
         Ok(())
     }
     async fn call_accept(&self, _call: String, _leg: String, _sdp: String) -> Result<()> {

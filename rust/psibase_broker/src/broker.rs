@@ -2407,30 +2407,74 @@ impl Broker {
         let secret = call.method == APP_SECRET;
         let checked = (|| -> std::result::Result<AppKeyCall, String> {
             if call.kind != Kind::Plugin {
-                return Err(failure(kind::HOST, format!("{}: only an app's plugin has its user's key in the app used", call.method)));
+                return Err(failure(
+                    kind::HOST,
+                    format!(
+                        "{}: only an app's plugin has its user's key in the app used",
+                        call.method
+                    ),
+                ));
             }
             if self.user.is_empty() {
                 return Err(failure(kind::NOT_SIGNED_IN, "sign in first"));
             }
-            let bad = |e: psio::pssz::PsszError| failure(kind::HOST, format!("{}: bad arguments: {e}", call.method));
+            let bad = |e: psio::pssz::PsszError| {
+                failure(kind::HOST, format!("{}: bad arguments: {e}", call.method))
+            };
             if secret {
                 let a: args::app_secret = psio::from_pssz(&call.body).map_err(bad)?;
-                if let Some(fault) = psibase_client_plugin::host::app_secret_fault(&a.expected, &a.context) {
+                if let Some(fault) =
+                    psibase_client_plugin::host::app_secret_fault(&a.expected, &a.context)
+                {
                     return Err(failure(kind::HOST, format!("{}: {fault}", call.method)));
                 }
-                return Ok(AppKeyCall { call: id, user: self.user.clone(), app: call.app.clone(), sign: false, secret: true, expected: a.expected, items: vec![(Vec::new(), a.context)] });
+                return Ok(AppKeyCall {
+                    call: id,
+                    user: self.user.clone(),
+                    app: call.app.clone(),
+                    sign: false,
+                    secret: true,
+                    expected: a.expected,
+                    items: vec![(Vec::new(), a.context)],
+                });
             }
             let (expected, items): (Vec<u8>, Vec<(Vec<u8>, Vec<u8>)>) = if sign {
                 let a: args::app_sign = psio::from_pssz(&call.body).map_err(bad)?;
-                (a.expected, a.items.into_iter().map(|item| (item.digest, item.context)).collect())
+                (
+                    a.expected,
+                    a.items
+                        .into_iter()
+                        .map(|item| (item.digest, item.context))
+                        .collect(),
+                )
             } else {
                 let a: args::app_decap = psio::from_pssz(&call.body).map_err(bad)?;
-                (a.expected, a.items.into_iter().map(|item| (item.eph, item.context)).collect())
+                (
+                    a.expected,
+                    a.items
+                        .into_iter()
+                        .map(|item| (item.eph, item.context))
+                        .collect(),
+                )
             };
-            if let Some(fault) = psibase_client_plugin::host::app_request_fault(sign, &expected, items.iter().map(|(value, context)| (&value[..], &context[..]))) {
+            if let Some(fault) = psibase_client_plugin::host::app_request_fault(
+                sign,
+                &expected,
+                items
+                    .iter()
+                    .map(|(value, context)| (&value[..], &context[..])),
+            ) {
                 return Err(failure(kind::HOST, format!("{}: {fault}", call.method)));
             }
-            Ok(AppKeyCall { call: id, user: self.user.clone(), app: call.app.clone(), sign, secret: false, expected, items })
+            Ok(AppKeyCall {
+                call: id,
+                user: self.user.clone(),
+                app: call.app.clone(),
+                sign,
+                secret: false,
+                expected,
+                items,
+            })
         })();
         if call.notification {
             // Nobody to answer: nothing is asked of a vault for it.
@@ -5258,11 +5302,20 @@ mod tests {
     use psibase_client_plugin::host::{DecapItem, SignItem, MAX_APP_CONTEXT, MAX_APP_ITEMS};
 
     fn decap_item() -> DecapItem {
-        DecapItem { eph: vec![2; 33], context: b"note/1".to_vec() }
+        DecapItem {
+            eph: vec![2; 33],
+            context: b"note/1".to_vec(),
+        }
     }
 
     fn decap(request: u64, expected: Vec<u8>, items: Vec<DecapItem>) -> Envelope {
-        Envelope { to: "host".into(), method: APP_DECAP.into(), request, body: psio::to_pssz(&(expected, items)), ..Envelope::default() }
+        Envelope {
+            to: "host".into(),
+            method: APP_DECAP.into(),
+            request,
+            body: psio::to_pssz(&(expected, items)),
+            ..Envelope::default()
+        }
     }
 
     /// What `plugin` was answered for its request `local`, as text (an error's sentence).
@@ -5273,7 +5326,8 @@ mod tests {
     }
 
     #[test]
-    fn a_keys_use_is_for_the_app_whose_plugin_asked_by_the_brokers_stamp_and_nothing_the_plugin_says_changes_it() {
+    fn a_keys_use_is_for_the_app_whose_plugin_asked_by_the_brokers_stamp_and_nothing_the_plugin_says_changes_it(
+    ) {
         let mut broker = Broker::new("alice", "c");
         let notes = Fake::default();
         // The plugin of `notes` LIES about who it is: `from` says chat's plugin, and `origin` chat's view.
@@ -5281,16 +5335,59 @@ mod tests {
         lie.from = "chat".into();
         lie.origin = Some("chat/view".into());
         notes.send_next(lie);
-        notes.send_next(Envelope { to: "host".into(), method: APP_SIGN.into(), request: 2, body: psio::to_pssz(&(Vec::<u8>::new(), vec![SignItem { digest: vec![9; 32], context: b"signed/1".to_vec() }])), ..Envelope::default() });
+        notes.send_next(Envelope {
+            to: "host".into(),
+            method: APP_SIGN.into(),
+            request: 2,
+            body: psio::to_pssz(&(
+                Vec::<u8>::new(),
+                vec![SignItem {
+                    digest: vec![9; 32],
+                    context: b"signed/1".to_vec(),
+                }],
+            )),
+            ..Envelope::default()
+        });
         broker.add_plugin("notes", Box::new(notes.clone()));
         let calls = broker.pump();
-        assert_eq!(calls.iter().map(|c| (c.app.as_str(), c.from.as_str(), c.method.as_str())).collect::<Vec<_>>(), [("notes", "notes", APP_DECAP), ("notes", "notes", APP_SIGN)]);
+        assert_eq!(
+            calls
+                .iter()
+                .map(|c| (c.app.as_str(), c.from.as_str(), c.method.as_str()))
+                .collect::<Vec<_>>(),
+            [("notes", "notes", APP_DECAP), ("notes", "notes", APP_SIGN)]
+        );
         let asked = broker.app_keys(calls[0].id).unwrap();
-        assert_eq!(asked, AppKeyCall { call: calls[0].id, user: "alice".into(), app: "notes".into(), sign: false, secret: false, expected: vec![3; 33], items: vec![(vec![2; 33], b"note/1".to_vec())] });
+        assert_eq!(
+            asked,
+            AppKeyCall {
+                call: calls[0].id,
+                user: "alice".into(),
+                app: "notes".into(),
+                sign: false,
+                secret: false,
+                expected: vec![3; 33],
+                items: vec![(vec![2; 33], b"note/1".to_vec())]
+            }
+        );
         let signed = broker.app_keys(calls[1].id).unwrap();
-        assert_eq!((signed.app.as_str(), signed.user.as_str(), signed.sign, signed.items.len()), ("notes", "alice", true, 1));
+        assert_eq!(
+            (
+                signed.app.as_str(),
+                signed.user.as_str(),
+                signed.sign,
+                signed.items.len()
+            ),
+            ("notes", "alice", true, 1)
+        );
         // The arguments have no member that is an app or an account: there is nothing to name another with.
-        assert_eq!(psio::from_pssz::<args::app_decap>(&calls[0].body).unwrap().items.len(), 1);
+        assert_eq!(
+            psio::from_pssz::<args::app_decap>(&calls[0].body)
+                .unwrap()
+                .items
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -5301,8 +5398,14 @@ mod tests {
         notes.send_next(request("host", "query", 2));
         broker.add_plugin("notes", Box::new(notes.clone()));
         let calls = broker.pump();
-        assert!(broker.app_keys(calls[0].id + 100).is_err(), "not a call of the broker's");
-        assert!(broker.app_keys(calls[1].id).is_err(), "a host call that is not a key's use");
+        assert!(
+            broker.app_keys(calls[0].id + 100).is_err(),
+            "not a call of the broker's"
+        );
+        assert!(
+            broker.app_keys(calls[1].id).is_err(),
+            "a host call that is not a key's use"
+        );
         assert!(broker.app_keys(calls[0].id).is_ok());
         assert!(broker.app_keys(calls[0].id).unwrap_err().contains("once"));
         // Answered (or given up): no longer wanted.
@@ -5319,38 +5422,136 @@ mod tests {
         let item = decap_item;
         let cases: Vec<(Envelope, &str)> = vec![
             (decap(1, vec![], vec![]), "nothing to do: no items"),
-            (decap(2, vec![], vec![item(); MAX_APP_ITEMS + 1]), "at most 256 items"),
-            (decap(3, vec![], vec![DecapItem { context: vec![], ..item() }]), "a context is 1 to 256 bytes"),
-            (decap(4, vec![], vec![DecapItem { context: vec![7; MAX_APP_CONTEXT + 1], ..item() }]), "a context is 1 to 256 bytes"),
-            (decap(5, vec![], vec![DecapItem { eph: vec![2; 32], ..item() }]), "one-time key is 33 bytes"),
+            (
+                decap(2, vec![], vec![item(); MAX_APP_ITEMS + 1]),
+                "at most 256 items",
+            ),
+            (
+                decap(
+                    3,
+                    vec![],
+                    vec![DecapItem {
+                        context: vec![],
+                        ..item()
+                    }],
+                ),
+                "a context is 1 to 256 bytes",
+            ),
+            (
+                decap(
+                    4,
+                    vec![],
+                    vec![DecapItem {
+                        context: vec![7; MAX_APP_CONTEXT + 1],
+                        ..item()
+                    }],
+                ),
+                "a context is 1 to 256 bytes",
+            ),
+            (
+                decap(
+                    5,
+                    vec![],
+                    vec![DecapItem {
+                        eph: vec![2; 32],
+                        ..item()
+                    }],
+                ),
+                "one-time key is 33 bytes",
+            ),
             // ONE bad item among good ones: the whole request is refused, nothing is done for the others.
-            (decap(6, vec![], vec![item(), DecapItem { eph: vec![2; 34], ..item() }, item()]), "one-time key is 33 bytes"),
-            (decap(7, vec![1; 32], vec![item()]), "the expected key is 33 bytes, or empty"),
-            (Envelope { to: "host".into(), method: APP_SIGN.into(), request: 8, body: psio::to_pssz(&(Vec::<u8>::new(), vec![SignItem { digest: vec![9; 33], context: b"s/1".to_vec() }])), ..Envelope::default() }, "a digest is 32 bytes"),
-            (Envelope { to: "host".into(), method: APP_DECAP.into(), request: 9, body: vec![1, 2, 3], ..Envelope::default() }, "bad arguments"),
+            (
+                decap(
+                    6,
+                    vec![],
+                    vec![
+                        item(),
+                        DecapItem {
+                            eph: vec![2; 34],
+                            ..item()
+                        },
+                        item(),
+                    ],
+                ),
+                "one-time key is 33 bytes",
+            ),
+            (
+                decap(7, vec![1; 32], vec![item()]),
+                "the expected key is 33 bytes, or empty",
+            ),
+            (
+                Envelope {
+                    to: "host".into(),
+                    method: APP_SIGN.into(),
+                    request: 8,
+                    body: psio::to_pssz(&(
+                        Vec::<u8>::new(),
+                        vec![SignItem {
+                            digest: vec![9; 33],
+                            context: b"s/1".to_vec(),
+                        }],
+                    )),
+                    ..Envelope::default()
+                },
+                "a digest is 32 bytes",
+            ),
+            (
+                Envelope {
+                    to: "host".into(),
+                    method: APP_DECAP.into(),
+                    request: 9,
+                    body: vec![1, 2, 3],
+                    ..Envelope::default()
+                },
+                "bad arguments",
+            ),
         ];
         for (envelope, _) in &cases {
             notes.send_next(envelope.clone());
         }
         // The bounds themselves are taken.
-        notes.send_next(decap(20, vec![3; 33], vec![DecapItem { context: vec![7; MAX_APP_CONTEXT], ..item() }; MAX_APP_ITEMS]));
+        notes.send_next(decap(
+            20,
+            vec![3; 33],
+            vec![
+                DecapItem {
+                    context: vec![7; MAX_APP_CONTEXT],
+                    ..item()
+                };
+                MAX_APP_ITEMS
+            ],
+        ));
         broker.add_plugin("notes", Box::new(notes.clone()));
         let calls = broker.pump();
         assert_eq!(calls.len(), 1, "only the one within bounds came out");
-        assert_eq!(broker.app_keys(calls[0].id).unwrap().items.len(), MAX_APP_ITEMS);
+        assert_eq!(
+            broker.app_keys(calls[0].id).unwrap().items.len(),
+            MAX_APP_ITEMS
+        );
         for (envelope, why) in &cases {
             let said = said_no(&notes, envelope.request);
-            assert!(said.starts_with("host: app_") && said.contains(why), "{}: {said}", envelope.request);
+            assert!(
+                said.starts_with("host: app_") && said.contains(why),
+                "{}: {said}",
+                envelope.request
+            );
         }
         assert_eq!(broker.counters.refused, cases.len() as u64);
     }
 
     fn secret(request: u64, expected: Vec<u8>, context: &[u8]) -> Envelope {
-        Envelope { to: "host".into(), method: APP_SECRET.into(), request, body: psio::to_pssz(&(expected, context.to_vec())), ..Envelope::default() }
+        Envelope {
+            to: "host".into(),
+            method: APP_SECRET.into(),
+            request,
+            body: psio::to_pssz(&(expected, context.to_vec())),
+            ..Envelope::default()
+        }
     }
 
     #[test]
-    fn an_apps_own_secret_is_asked_for_the_app_whose_plugin_asks_within_bounds_by_a_plugin_and_once() {
+    fn an_apps_own_secret_is_asked_for_the_app_whose_plugin_asks_within_bounds_by_a_plugin_and_once(
+    ) {
         let mut broker = Broker::new("alice", "c");
         let (notes, view) = (Fake::default(), Fake::default());
         // (It says it is chat's plugin: the app is the broker's stamp.)
@@ -5360,9 +5561,24 @@ mod tests {
         notes.send_next(lie);
         let cases = [
             (secret(2, vec![], b""), "a context is 1 to 256 bytes"),
-            (secret(3, vec![], &[7; MAX_APP_CONTEXT + 1]), "a context is 1 to 256 bytes"),
-            (secret(4, vec![1; 32], b"store/1"), "the expected key is 33 bytes, or empty"),
-            (Envelope { to: "host".into(), method: APP_SECRET.into(), request: 5, body: vec![1, 2, 3], ..Envelope::default() }, "bad arguments"),
+            (
+                secret(3, vec![], &[7; MAX_APP_CONTEXT + 1]),
+                "a context is 1 to 256 bytes",
+            ),
+            (
+                secret(4, vec![1; 32], b"store/1"),
+                "the expected key is 33 bytes, or empty",
+            ),
+            (
+                Envelope {
+                    to: "host".into(),
+                    method: APP_SECRET.into(),
+                    request: 5,
+                    body: vec![1, 2, 3],
+                    ..Envelope::default()
+                },
+                "bad arguments",
+            ),
         ];
         for (envelope, _) in &cases {
             notes.send_next(envelope.clone());
@@ -5374,14 +5590,38 @@ mod tests {
         broker.add_plugin("notes", Box::new(notes.clone()));
         broker.add_view("notes", Box::new(view.clone()));
         let calls = broker.pump();
-        assert_eq!(calls.iter().map(|c| (c.app.as_str(), c.method.as_str())).collect::<Vec<_>>(), [("notes", APP_SECRET), ("notes", APP_SECRET)]);
+        assert_eq!(
+            calls
+                .iter()
+                .map(|c| (c.app.as_str(), c.method.as_str()))
+                .collect::<Vec<_>>(),
+            [("notes", APP_SECRET), ("notes", APP_SECRET)]
+        );
         let asked = broker.app_keys(calls[0].id).unwrap();
-        assert_eq!(asked, AppKeyCall { call: calls[0].id, user: "alice".into(), app: "notes".into(), sign: false, secret: true, expected: vec![3; 33], items: vec![(vec![], b"store/1".to_vec())] });
+        assert_eq!(
+            asked,
+            AppKeyCall {
+                call: calls[0].id,
+                user: "alice".into(),
+                app: "notes".into(),
+                sign: false,
+                secret: true,
+                expected: vec![3; 33],
+                items: vec![(vec![], b"store/1".to_vec())]
+            }
+        );
         assert!(broker.app_keys(calls[0].id).unwrap_err().contains("once"));
-        assert_eq!(broker.app_keys(calls[1].id).unwrap().items[0].1.len(), MAX_APP_CONTEXT);
+        assert_eq!(
+            broker.app_keys(calls[1].id).unwrap().items[0].1.len(),
+            MAX_APP_CONTEXT
+        );
         for (envelope, why) in &cases {
             let said = said_no(&notes, envelope.request);
-            assert!(said.starts_with("host: app_secret") && said.contains(why), "{}: {said}", envelope.request);
+            assert!(
+                said.starts_with("host: app_secret") && said.contains(why),
+                "{}: {said}",
+                envelope.request
+            );
         }
         assert!(said_no(&view, 1).contains("only an app's plugin"));
         let mut nobody = Broker::new("", "c");
@@ -5393,7 +5633,8 @@ mod tests {
     }
 
     #[test]
-    fn a_view_has_no_key_to_ask_for_nor_has_anybody_when_nobody_is_signed_in_and_a_notification_asks_nothing() {
+    fn a_view_has_no_key_to_ask_for_nor_has_anybody_when_nobody_is_signed_in_and_a_notification_asks_nothing(
+    ) {
         let mut broker = Broker::new("alice", "c");
         let (view, notes) = (Fake::default(), Fake::default());
         view.send_next(decap(1, vec![], vec![decap_item()]));

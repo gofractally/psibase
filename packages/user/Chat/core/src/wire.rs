@@ -275,7 +275,9 @@ pub struct Entry {
 /// the reaction is put or taken back, and when its author did so (the
 /// author's clock, never later than when this account first heard of it).
 /// The latest `at_ms` holds.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText,
+)]
 #[psio(definition_will_not_change)]
 pub struct Reacted {
     pub at_ms: u64,
@@ -294,7 +296,12 @@ pub struct SignedOp {
 
 impl Default for SignedOp {
     fn default() -> Self {
-        SignedOp { op: Op::default(), by: 0, by_version: 0, sig: [0; 64] }
+        SignedOp {
+            op: Op::default(),
+            by: 0,
+            by_version: 0,
+            sig: [0; 64],
+        }
     }
 }
 
@@ -364,11 +371,17 @@ impl PictureRef {
     }
     /// What names `bytes`.
     pub fn of(bytes: &[u8], mime: &str) -> PictureRef {
-        PictureRef { hash: crate::keys::digest(b"", bytes), mime: mime.to_string(), size: bytes.len() as u32 }
+        PictureRef {
+            hash: crate::keys::digest(b"", bytes),
+            mime: mime.to_string(),
+            size: bytes.len() as u32,
+        }
     }
     /// Whether `bytes` are the picture this names.
     pub fn names(&self, bytes: &[u8]) -> bool {
-        !self.is_none() && bytes.len() == self.size as usize && crate::keys::digest(b"", bytes) == self.hash
+        !self.is_none()
+            && bytes.len() == self.size as usize
+            && crate::keys::digest(b"", bytes) == self.hash
     }
 }
 
@@ -615,7 +628,21 @@ pub const SPACE_GROUPS: u8 = 3;
 ///   has, so that each learns which spaces to ask about;
 /// - `SPACE_GROUPS` (`conv` zero): one id for each group, of the group and
 ///   the head of its log (asking for one is asking for that log).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+)]
 #[psio(definition_will_not_change)]
 pub struct Space {
     pub kind: u8,

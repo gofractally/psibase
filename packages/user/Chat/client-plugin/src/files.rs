@@ -62,7 +62,11 @@ pub fn size(bytes: u64) -> String {
         0..=1023 => format!("{bytes} bytes"),
         1024..=1_048_575 => format!("{} KB", bytes.div_ceil(1024)),
         _ if bytes % MIB == 0 => format!("{} MB", bytes / MIB),
-        _ => format!("{}.{} MB", bytes / MIB, ((bytes % MIB) * 10).div_ceil(MIB).min(9)),
+        _ => format!(
+            "{}.{} MB",
+            bytes / MIB,
+            ((bytes % MIB) * 10).div_ceil(MIB).min(9)
+        ),
     }
 }
 
@@ -89,7 +93,10 @@ pub fn plain(error: Error, usage: &Usage, need: u64, what: &str) -> Error {
     let text = error.text().to_string();
     let has = |words: &str| text.contains(words);
     // (The node's own words go to the log, for whoever looks into it; the person reads Chat's.)
-    pcp::log(&format!("chat: Files refused {what} ({}): {text}", error.kind()));
+    pcp::log(&format!(
+        "chat: Files refused {what} ({}): {text}",
+        error.kind()
+    ));
     match error.kind() {
         kind::NEEDS_USER => own(failure::FILES_ASKED, format!("Files is asking whether Chat may keep files for you. Answer there, then save {what} again.")),
         kind::DECLINED => own(failure::FILES_DECLINED, format!("You did not let Chat keep files for you, so it cannot keep {what} there. You can allow it again in Files, under Apps.")),
@@ -109,11 +116,18 @@ fn proxy() -> files::api::Proxy<Remote> {
 
 /// What Chat uses of the room the person gave it. Asks nobody.
 pub async fn usage() -> Result<Usage> {
-    proxy().app_usage(files::tier::FILES).await.map_err(|error| plain(error, &Usage::default(), 0, "your settings"))
+    proxy()
+        .app_usage(files::tier::FILES)
+        .await
+        .map_err(|error| plain(error, &Usage::default(), 0, "your settings"))
 }
 
 pub fn space_of(usage: &Usage) -> api::Space {
-    api::Space { granted: usage.granted, quota: usage.quota, used: usage.used }
+    api::Space {
+        granted: usage.granted,
+        quota: usage.quota,
+        used: usage.used,
+    }
 }
 
 /// Makes sure `need` more bytes fit BEFORE anything is written: asks for a first grant (Files' own question)
@@ -123,7 +137,10 @@ pub async fn make_room(need: u64, what: &str) -> Result<Usage> {
     match room(&now, need) {
         Room::Fits => Ok(now),
         Room::Ask(bytes) => {
-            let granted = proxy().app_request(files::tier::FILES, bytes).await.map_err(|error| plain(error, &now, need, what))?;
+            let granted = proxy()
+                .app_request(files::tier::FILES, bytes)
+                .await
+                .map_err(|error| plain(error, &now, need, what))?;
             // (The person may have given less than was asked for.)
             match room(&granted, need) {
                 Room::Fits => Ok(granted),
@@ -141,8 +158,17 @@ pub async fn read(path: &str) -> Result<Option<Vec<u8>>> {
 }
 
 /// One file of Chat's folder: one transaction. A refusal is in Chat's words.
-pub async fn write(path: String, bytes: Vec<u8>, usage: &Usage, need: u64, what: &str) -> Result<()> {
-    proxy().app_write(path, bytes).await.map_err(|error| plain(error, usage, need, what))
+pub async fn write(
+    path: String,
+    bytes: Vec<u8>,
+    usage: &Usage,
+    need: u64,
+    what: &str,
+) -> Result<()> {
+    proxy()
+        .app_write(path, bytes)
+        .await
+        .map_err(|error| plain(error, usage, need, what))
 }
 
 #[cfg(test)]
@@ -155,10 +181,50 @@ mod tests {
         assert_eq!(ask_for(0, 4 * MIB), FIRST);
         assert_eq!(ask_for(15 * MIB, 4 * MIB), 24 * MIB);
         assert_eq!(ask_for(0, 100 * MIB + 1), 104 * MIB);
-        assert_eq!(room(&Usage { granted: false, quota: 0, used: 0 }, MIB), Room::Ask(FIRST));
-        assert_eq!(room(&Usage { granted: true, quota: MIB, used: 0 }, MIB), Room::Fits);
-        assert_eq!(room(&Usage { granted: true, quota: MIB, used: 1 }, MIB), Room::Short(1));
-        assert_eq!(room(&Usage { granted: true, quota: MIB, used: MIB }, 4 * MIB + 64), Room::Short(4 * MIB + 64));
+        assert_eq!(
+            room(
+                &Usage {
+                    granted: false,
+                    quota: 0,
+                    used: 0
+                },
+                MIB
+            ),
+            Room::Ask(FIRST)
+        );
+        assert_eq!(
+            room(
+                &Usage {
+                    granted: true,
+                    quota: MIB,
+                    used: 0
+                },
+                MIB
+            ),
+            Room::Fits
+        );
+        assert_eq!(
+            room(
+                &Usage {
+                    granted: true,
+                    quota: MIB,
+                    used: 1
+                },
+                MIB
+            ),
+            Room::Short(1)
+        );
+        assert_eq!(
+            room(
+                &Usage {
+                    granted: true,
+                    quota: MIB,
+                    used: MIB
+                },
+                4 * MIB + 64
+            ),
+            Room::Short(4 * MIB + 64)
+        );
     }
 
     #[test]
@@ -172,7 +238,11 @@ mod tests {
 
     #[test]
     fn every_refusal_of_files_is_said_in_plain_words_and_never_as_it_came() {
-        let usage = Usage { granted: true, quota: 2 * MIB, used: MIB + MIB / 2 };
+        let usage = Usage {
+            granted: true,
+            quota: 2 * MIB,
+            used: MIB + MIB / 2,
+        };
         let said = |error: Error| plain(error, &usage, MIB, "your settings");
         let raw = [
             Error::new("Transaction error: service 'ipfs' aborted with message: that would take the app's folder over the quota you gave it"),
@@ -183,11 +253,26 @@ mod tests {
             Error::new("Transaction error: not enough resources"),
             Error::new("something nobody thought of"),
         ];
-        let kinds = [failure::FILES_FULL, failure::FILES_DECLINED, failure::FILES_DECLINED, failure::FILES_ASKED, "", "", ""];
+        let kinds = [
+            failure::FILES_FULL,
+            failure::FILES_DECLINED,
+            failure::FILES_DECLINED,
+            failure::FILES_ASKED,
+            "",
+            "",
+            "",
+        ];
         for (error, kind) in raw.into_iter().zip(kinds) {
             let plain = said(error);
             assert_eq!(parts(&plain).0, kind, "{}", plain.text());
-            for word in ["aborted", "service '", "Transaction error", "quota you gave", "grant-chat", "setAppPath"] {
+            for word in [
+                "aborted",
+                "service '",
+                "Transaction error",
+                "quota you gave",
+                "grant-chat",
+                "setAppPath",
+            ] {
                 assert!(!plain.text().contains(word), "{}", plain.text());
             }
         }

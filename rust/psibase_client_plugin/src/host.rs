@@ -367,7 +367,11 @@ pub const MAX_APP_CONTEXT: usize = 256;
 /// [`MAX_APP_ITEMS`] items; `expected` empty or 33 bytes; a one-time key
 /// of 33 bytes, or a digest of 32; a context of 1 to [`MAX_APP_CONTEXT`]
 /// bytes. `value`: each item's one-time key or digest.
-pub fn app_request_fault<'a>(sign: bool, expected: &[u8], items: impl ExactSizeIterator<Item = (&'a [u8], &'a [u8])>) -> Option<String> {
+pub fn app_request_fault<'a>(
+    sign: bool,
+    expected: &[u8],
+    items: impl ExactSizeIterator<Item = (&'a [u8], &'a [u8])>,
+) -> Option<String> {
     if !expected.is_empty() && expected.len() != 33 {
         return Some("the expected key is 33 bytes, or empty".to_string());
     }
@@ -379,10 +383,19 @@ pub fn app_request_fault<'a>(sign: bool, expected: &[u8], items: impl ExactSizeI
     }
     for (value, context) in items {
         if value.len() != if sign { 32 } else { 33 } {
-            return Some(if sign { "a digest is 32 bytes" } else { "a box's one-time key is 33 bytes" }.to_string());
+            return Some(
+                if sign {
+                    "a digest is 32 bytes"
+                } else {
+                    "a box's one-time key is 33 bytes"
+                }
+                .to_string(),
+            );
         }
         if context.is_empty() || context.len() > MAX_APP_CONTEXT {
-            return Some(format!("a context is 1 to {MAX_APP_CONTEXT} bytes: the message type and its version"));
+            return Some(format!(
+                "a context is 1 to {MAX_APP_CONTEXT} bytes: the message type and its version"
+            ));
         }
     }
     None
@@ -435,7 +448,9 @@ pub fn app_secret_fault(expected: &[u8], context: &[u8]) -> Option<String> {
         return Some("the expected key is 33 bytes, or empty".to_string());
     }
     if context.is_empty() || context.len() > MAX_APP_CONTEXT {
-        return Some(format!("a context is 1 to {MAX_APP_CONTEXT} bytes: what the secret is for and its version"));
+        return Some(format!(
+            "a context is 1 to {MAX_APP_CONTEXT} bytes: what the secret is for and its version"
+        ));
     }
     None
 }

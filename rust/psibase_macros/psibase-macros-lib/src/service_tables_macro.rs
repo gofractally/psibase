@@ -133,11 +133,17 @@ fn retired_tables(items: &[Item]) -> Vec<u16> {
         match expr {
             syn::Expr::Reference(reference) => literals(&reference.expr, out),
             syn::Expr::Array(array) => array.elems.iter().for_each(|elem| literals(elem, out)),
-            syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(int), .. }) => match int.base10_parse::<u16>() {
+            syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Int(int),
+                ..
+            }) => match int.base10_parse::<u16>() {
                 Ok(number) => out.push(number),
                 Err(_) => emit_error!(int, "a table number is a u16"),
             },
-            other => emit_error!(other, "RETIRED_TABLES is a list of table numbers written out: `&[0, 3]`"),
+            other => emit_error!(
+                other,
+                "RETIRED_TABLES is a list of table numbers written out: `&[0, 3]`"
+            ),
         }
     }
     let mut out = Vec::new();

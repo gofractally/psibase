@@ -105,11 +105,17 @@ table!(ProviderMirror as "Provider", transient, String, |row| row.account.clone(
 
 /// The account's preferred provider, from the mirror or from the node.
 async fn read_provider(account: &str) -> Result<String> {
-    let name = AccountNumber::from_exact(account).map_err(|_| Error::new(format!("{account} is not an account")))?.to_string();
+    let name = AccountNumber::from_exact(account)
+        .map_err(|_| Error::new(format!("{account} is not an account")))?
+        .to_string();
     let now = pcp::now_ms();
     let table = Table::<ProviderMirror>::new();
     if let Some(held) = table.get(&name).await? {
-        let fresh = if held.origin.is_empty() && held.account == host::user() { NONE_OF_MINE_FRESH_MS } else { FRESH_MS };
+        let fresh = if held.origin.is_empty() && held.account == host::user() {
+            NONE_OF_MINE_FRESH_MS
+        } else {
+            FRESH_MS
+        };
         if now.saturating_sub(held.read_at) < fresh {
             return Ok(held.origin);
         }
@@ -126,12 +132,20 @@ async fn read_provider(account: &str) -> Result<String> {
     let asked = format!(r#"query {{ provider(account: "{name}") }}"#);
     let read = match host::read(asked.clone()).await {
         Ok(read) => read,
-        Err(_) => pcp::stamp::Stamped { body: host::query(asked).await?.into_bytes(), block: None },
+        Err(_) => pcp::stamp::Stamped {
+            body: host::query(asked).await?.into_bytes(),
+            block: None,
+        },
     };
-    let text = String::from_utf8(read.body).map_err(|_| Error::new("the profiles service's answer is not text"))?;
-    let answer: Answer = serde_json::from_str(&text).map_err(|e| Error::new(format!("the profiles service's answer: {e}")))?;
+    let text = String::from_utf8(read.body)
+        .map_err(|_| Error::new("the profiles service's answer is not text"))?;
+    let answer: Answer = serde_json::from_str(&text)
+        .map_err(|e| Error::new(format!("the profiles service's answer: {e}")))?;
     let Some(data) = answer.data else {
-        return Err(Error::new(format!("the profiles service refused the query: {}", answer.errors.unwrap_or_default())));
+        return Err(Error::new(format!(
+            "the profiles service refused the query: {}",
+            answer.errors.unwrap_or_default()
+        )));
     };
     // (An answer of an earlier block than what is held is dropped, as a profile's is.)
     if let Some(held) = table.get(&name).await? {
@@ -139,15 +153,30 @@ async fn read_provider(account: &str) -> Result<String> {
             return Ok(held.origin);
         }
     }
-    table.put(&ProviderMirror { account: name, origin: data.provider.clone(), read_at: now, block: read.block }).await?;
+    table
+        .put(&ProviderMirror {
+            account: name,
+            origin: data.provider.clone(),
+            read_at: now,
+            block: read.block,
+        })
+        .await?;
     Ok(data.provider)
 }
 
 /// Whether `origin` has the form the service takes (its `valid_provider`
 /// is the judge; this says the plain mistakes before a transaction is made).
 fn provider_form(origin: &str) -> bool {
-    let rest = origin.strip_prefix("https://").or_else(|| origin.strip_prefix("http://"));
-    origin.len() <= 128 && rest.is_some_and(|rest| !rest.is_empty() && !rest.bytes().any(|c| matches!(c, b'/' | b'?' | b'#' | b'@' | b' ') || c.is_ascii_uppercase()))
+    let rest = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"));
+    origin.len() <= 128
+        && rest.is_some_and(|rest| {
+            !rest.is_empty()
+                && !rest.bytes().any(|c| {
+                    matches!(c, b'/' | b'?' | b'#' | b'@' | b' ') || c.is_ascii_uppercase()
+                })
+        })
 }
 
 /// For how long an answer that says the SIGNED-IN USER has NO profile is
@@ -764,7 +793,14 @@ impl ApiHandler for Profiles {
         transaction.add("setProvider", psio::to_pssz(&(origin.clone(),)));
         let applied = transaction.submit().await?;
         // Held as of the block it was applied in, as the profile is.
-        Table::<ProviderMirror>::new().put(&ProviderMirror { account: user, origin, read_at: pcp::now_ms(), block: applied.block.clone() }).await?;
+        Table::<ProviderMirror>::new()
+            .put(&ProviderMirror {
+                account: user,
+                origin,
+                read_at: pcp::now_ms(),
+                block: applied.block.clone(),
+            })
+            .await?;
         emit().profile_changed();
         Ok(applied.id)
     }

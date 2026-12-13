@@ -82,9 +82,13 @@ pub enum CallError {
 pub fn sdp_fingerprint(sdp: &str) -> Option<[u8; 32]> {
     let mut found: Option<[u8; 32]> = None;
     for line in sdp.lines() {
-        let Some(rest) = line.trim_end().strip_prefix("a=fingerprint:") else { continue };
+        let Some(rest) = line.trim_end().strip_prefix("a=fingerprint:") else {
+            continue;
+        };
         let mut words = rest.split_ascii_whitespace();
-        let (Some(hash), Some(value), None) = (words.next(), words.next(), words.next()) else { return None };
+        let (Some(hash), Some(value), None) = (words.next(), words.next(), words.next()) else {
+            return None;
+        };
         if !hash.eq_ignore_ascii_case("sha-256") {
             return None;
         }
@@ -114,7 +118,12 @@ fn fingerprint_of(sdp: &str) -> Result<[u8; 32], CallError> {
 
 /// The offer of this device: its description, and the fingerprint it names.
 pub fn make_offer(video: bool, join: bool, sdp: String) -> Result<CallOffer, CallError> {
-    Ok(CallOffer { video, join, fp: fingerprint_of(&sdp)?, sdp })
+    Ok(CallOffer {
+        video,
+        join,
+        fp: fingerprint_of(&sdp)?,
+        sdp,
+    })
 }
 
 /// An offer that arrived (its envelope's signature verified already).
@@ -132,7 +141,12 @@ pub fn make_answer(video: bool, offer_fp: [u8; 32], sdp: String) -> Result<CallA
     if fp == offer_fp {
         return Err(CallError::Reflected);
     }
-    Ok(CallAnswer { video, fp, offer_fp, sdp })
+    Ok(CallAnswer {
+        video,
+        fp,
+        offer_fp,
+        sdp,
+    })
 }
 
 /// An answer that arrived, against the fingerprint this device signed in
@@ -154,7 +168,12 @@ pub fn check_answer(answer: &CallAnswer, my_fp: &[u8; 32]) -> Result<(), CallErr
 /// the fingerprint this device signed (in its offer or its answer),
 /// `signed_theirs` the one the other account signed; `local` and `remote`
 /// are what the page read from the descriptions the connection uses.
-pub fn check_connection(signed_mine: &[u8; 32], signed_theirs: &[u8; 32], local: &[u8; 32], remote: &[u8; 32]) -> Result<(), CallError> {
+pub fn check_connection(
+    signed_mine: &[u8; 32],
+    signed_theirs: &[u8; 32],
+    local: &[u8; 32],
+    remote: &[u8; 32],
+) -> Result<(), CallError> {
     if local != signed_mine || remote != signed_theirs {
         return Err(CallError::WrongFingerprint);
     }

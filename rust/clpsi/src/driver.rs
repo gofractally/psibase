@@ -2566,16 +2566,30 @@ impl Driver {
             // led here gave or keeps is tried, silently, and the vault
             // asked again; nobody is asked a passphrase for this.
             "app_decap" | "app_sign" | "app_secret" => {
-                let asked = self.broker.app_keys(id).map_err(|why| anyhow!("{}", failure(kind::HOST, why)))?;
-                let of_the_vault = crate::appkeys::asked_of_the_vault(&asked).map_err(|why| anyhow!("{why}"))?;
+                let asked = self
+                    .broker
+                    .app_keys(id)
+                    .map_err(|why| anyhow!("{}", failure(kind::HOST, why)))?;
+                let of_the_vault =
+                    crate::appkeys::asked_of_the_vault(&asked).map_err(|why| anyhow!("{why}"))?;
                 let op = crate::appkeys::op(&asked);
                 let mut said = self.vault.app_keys(&asked.user, op, &of_the_vault);
-                if said.as_ref().is_err_and(|error| crate::appkeys::locked(&format!("{error:#}"))) {
+                if said
+                    .as_ref()
+                    .is_err_and(|error| crate::appkeys::locked(&format!("{error:#}")))
+                {
                     if let Some(key) = self.key.clone() {
-                        let own = self.whose(call.root).and_then(|seat| self.terminals.get(&seat));
+                        let own = self
+                            .whose(call.root)
+                            .and_then(|seat| self.terminals.get(&seat));
                         let given = own.and_then(|terminal| terminal.passphrase.clone());
-                        let kept = own.map(|terminal| terminal.kept.of(&key)).unwrap_or_default();
-                        if given.is_some_and(|passphrase| self.vault.unlock(&key, &passphrase).is_ok()) || crate::keep::unlock_with(&self.vault, &key, &kept) {
+                        let kept = own
+                            .map(|terminal| terminal.kept.of(&key))
+                            .unwrap_or_default();
+                        if given
+                            .is_some_and(|passphrase| self.vault.unlock(&key, &passphrase).is_ok())
+                            || crate::keep::unlock_with(&self.vault, &key, &kept)
+                        {
                             said = self.vault.app_keys(&asked.user, op, &of_the_vault);
                         }
                     }

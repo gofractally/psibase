@@ -64,13 +64,28 @@ pub fn valid_provider(origin: &str) -> bool {
     if origin.len() > MAX_PROVIDER {
         return false;
     }
-    let Some(rest) = origin.strip_prefix("https://").or_else(|| origin.strip_prefix("http://")) else {
+    let Some(rest) = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"))
+    else {
         return false;
     };
     let (host, port) = match rest.strip_prefix('[') {
         Some(v6) => match v6.split_once(']') {
-            Some((address, after)) if !address.is_empty() && address.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase() || c == b':') => {
-                (None, match after.strip_prefix(':') { Some(port) => Some(port), None if after.is_empty() => None, None => return false })
+            Some((address, after))
+                if !address.is_empty()
+                    && address
+                        .bytes()
+                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase() || c == b':') =>
+            {
+                (
+                    None,
+                    match after.strip_prefix(':') {
+                        Some(port) => Some(port),
+                        None if after.is_empty() => None,
+                        None => return false,
+                    },
+                )
             }
             _ => return false,
         },
@@ -80,13 +95,25 @@ pub fn valid_provider(origin: &str) -> bool {
         },
     };
     if let Some(host) = host {
-        let label = |l: &str| !l.is_empty() && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-');
+        let label = |l: &str| {
+            !l.is_empty()
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        };
         if host.is_empty() || !host.split('.').all(label) {
             return false;
         }
     }
     match port {
-        Some(port) => !port.is_empty() && port.len() <= 5 && !port.starts_with('0') && port.bytes().all(|c| c.is_ascii_digit()) && port.parse::<u32>().is_ok_and(|p| p <= 65535),
+        Some(port) => {
+            !port.is_empty()
+                && port.len() <= 5
+                && !port.starts_with('0')
+                && port.bytes().all(|c| c.is_ascii_digit())
+                && port.parse::<u32>().is_ok_and(|p| p <= 65535)
+        }
         None => true,
     }
 }
@@ -134,14 +161,23 @@ pub mod service {
         if !crate::valid_provider(&origin) {
             abort_message("not a node's origin");
         }
-        table.put(&Provider { account: caller, origin }).unwrap();
+        table
+            .put(&Provider {
+                account: caller,
+                origin,
+            })
+            .unwrap();
     }
 
     /// The account's preferred provider; EMPTY: it has named none.
     #[action]
     #[allow(non_snake_case)]
     fn getProvider(account: AccountNumber) -> String {
-        ProviderTable::read().get_index_pk().get(&account).map(|row| row.origin).unwrap_or_default()
+        ProviderTable::read()
+            .get_index_pk()
+            .get(&account)
+            .map(|row| row.origin)
+            .unwrap_or_default()
     }
 
     #[action]

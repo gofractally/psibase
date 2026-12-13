@@ -57,12 +57,14 @@
 #[psibase::service(name = "chat+1")]
 #[allow(non_snake_case)]
 mod service {
-    use chat::tables::{BanTable, BodyTable, FeaturedTable, InboxTable, MailHead, MailTable, MemberTable, RoomTable};
+    use chat::tables::{
+        BanTable, BodyTable, FeaturedTable, InboxTable, MailHead, MailTable, MemberTable, RoomTable,
+    };
     use chat_wire::limits::{a_room_name, name_byte, ROOM_NAME_MAX};
-    use std::ops::Bound;
     use psibase::services::http_server;
     use psibase::*;
     use psio::graphql::{Connection, Edge, PageInfo};
+    use std::ops::Bound;
 
     const CHAT: AccountNumber = chat::SERVICE;
 
@@ -146,7 +148,10 @@ mod service {
         if !a_room_name(name) {
             return None;
         }
-        RoomTable::with_service(CHAT).get_index_pk().get(name).map(room_of)
+        RoomTable::with_service(CHAT)
+            .get_index_pk()
+            .get(name)
+            .map(room_of)
     }
 
     /// The rows of one page: `first`, held to the most a page has.
@@ -156,7 +161,11 @@ mod service {
 
     /// One page of a list whose rows are all returned: up to `limit` of
     /// `rows` (which begin after the cursor), each with its cursor.
-    fn page<T>(limit: usize, after: bool, mut rows: impl Iterator<Item = (String, T)>) -> Connection<T> {
+    fn page<T>(
+        limit: usize,
+        after: bool,
+        mut rows: impl Iterator<Item = (String, T)>,
+    ) -> Connection<T> {
         let mut edges: Vec<Edge<T>> = Vec::new();
         let mut more = false;
         while let Some((cursor, node)) = rows.next() {
@@ -184,7 +193,10 @@ mod service {
     /// A cursor that is a room's name, or a place between names: text a
     /// name can begin with, not empty.
     fn name_cursor(after: &Option<String>) -> Answer<()> {
-        if after.as_deref().is_some_and(|cursor| cursor.is_empty() || !name_text(cursor)) {
+        if after
+            .as_deref()
+            .is_some_and(|cursor| cursor.is_empty() || !name_text(cursor))
+        {
             return Err(NOT_A_CURSOR.to_string());
         }
         Ok(())
@@ -193,7 +205,11 @@ mod service {
     /// One page of the rooms whose names begin with `prefix`, in the order
     /// of their names: one range of the rooms' own key. A cursor is a
     /// room's name.
-    fn rooms_from(prefix: &str, first: Option<i32>, after: Option<String>) -> Answer<Connection<Room>> {
+    fn rooms_from(
+        prefix: &str,
+        first: Option<i32>,
+        after: Option<String>,
+    ) -> Answer<Connection<Room>> {
         name_cursor(&after)?;
         // A cursor before the prefix's range begins nothing sooner than the range.
         let start = match &after {
@@ -202,7 +218,10 @@ mod service {
         };
         let rooms = RoomTable::with_service(CHAT);
         let index = rooms.get_index_pk();
-        let rows = index.range((start, Bound::Unbounded)).take_while(|row| row.name.starts_with(prefix)).map(|row| (row.name.clone(), room_of(row)));
+        let rows = index
+            .range((start, Bound::Unbounded))
+            .take_while(|row| row.name.starts_with(prefix))
+            .map(|row| (row.name.clone(), room_of(row)));
         Ok(page(page_size(first), after.is_some(), rows))
     }
 
@@ -216,7 +235,10 @@ mod service {
     fn accounts_after(after: &Option<String>) -> Answer<Option<AccountNumber>> {
         Ok(match after {
             None => Some(AccountNumber::MIN),
-            Some(cursor) => id_of(cursor).ok_or(NOT_A_CURSOR)?.checked_add(1).map(AccountNumber::new),
+            Some(cursor) => id_of(cursor)
+                .ok_or(NOT_A_CURSOR)?
+                .checked_add(1)
+                .map(AccountNumber::new),
         })
     }
 
@@ -252,12 +274,16 @@ mod service {
         if cursor.len() != 16 {
             return None;
         }
-        Some(u64::from_be_bytes(psio::hex::from_hex(cursor).ok()?.try_into().ok()?))
+        Some(u64::from_be_bytes(
+            psio::hex::from_hex(cursor).ok()?.try_into().ok()?,
+        ))
     }
 
     fn status() -> Option<StatusRow> {
         let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
-        kv_get::<StatusRow, _>(&native, &status_key()).ok().flatten()
+        kv_get::<StatusRow, _>(&native, &status_key())
+            .ok()
+            .flatten()
     }
 
     struct Query {
@@ -271,7 +297,9 @@ mod service {
     impl Query {
         fn check_user(&self, user: AccountNumber) -> Answer<()> {
             if self.user != Some(user) {
-                return Err(format!("permission denied: this is answered to '{user}' only, signed in to chat"));
+                return Err(format!(
+                    "permission denied: this is answered to '{user}' only, signed in to chat"
+                ));
             }
             Ok(())
         }
@@ -282,7 +310,14 @@ mod service {
                 return None;
             }
             let body = BodyTable::with_service(CHAT).get_index_pk().get(&head.id)?;
-            Some(Mail { id: head.id, from: head.from, sent: head.sent, expires: head.expires, size: head.size, body: psio::hex::to_hex_lower(&body.body) })
+            Some(Mail {
+                id: head.id,
+                from: head.from,
+                sent: head.sent,
+                expires: head.expires,
+                size: head.size,
+                body: psio::hex::to_hex_lower(&body.body),
+            })
         }
     }
 
@@ -312,7 +347,12 @@ mod service {
         /// looked at, which may be an expired row that was left out, so a
         /// page can be short or even empty and still have a next page.
         /// Follow `hasNextPage`, not the number of rows.
-        fn inbox(&self, user: AccountNumber, first: Option<i32>, after: Option<String>) -> Answer<Connection<Mail>> {
+        fn inbox(
+            &self,
+            user: AccountNumber,
+            first: Option<i32>,
+            after: Option<String>,
+        ) -> Answer<Connection<Mail>> {
             self.check_user(user)?;
             let limit = first.map_or(DEFAULT_ROWS, |first| (first.max(0) as usize).min(MAX_ROWS));
             let start = match &after {
@@ -334,13 +374,19 @@ mod service {
                     }
                     if let Some(head) = mails.get_index_pk().get(&row.id) {
                         let size = head.size as usize;
-                        if !chat::expired(head.expires, self.now) && !edges.is_empty() && bytes + size > MAX_PAGE_BYTES {
+                        if !chat::expired(head.expires, self.now)
+                            && !edges.is_empty()
+                            && bytes + size > MAX_PAGE_BYTES
+                        {
                             more = true;
                             break;
                         }
                         if let Some(mail) = self.mail_of(head) {
                             bytes += size;
-                            edges.push(Edge { cursor: cursor(row.id), node: mail });
+                            edges.push(Edge {
+                                cursor: cursor(row.id),
+                                node: mail,
+                            });
                         }
                     }
                     last_seen = Some(row.id);
@@ -360,10 +406,17 @@ mod service {
         /// run out. The user only.
         fn mail(&self, user: AccountNumber, id: u64) -> Answer<Option<Mail>> {
             self.check_user(user)?;
-            if InboxTable::with_service(CHAT).get_index_pk().get(&(user, id)).is_none() {
+            if InboxTable::with_service(CHAT)
+                .get_index_pk()
+                .get(&(user, id))
+                .is_none()
+            {
                 return Ok(None);
             }
-            Ok(MailTable::with_service(CHAT).get_index_pk().get(&id).and_then(|head| self.mail_of(head)))
+            Ok(MailTable::with_service(CHAT)
+                .get_index_pk()
+                .get(&id)
+                .and_then(|head| self.mail_of(head)))
         }
 
         /// The room of this name; none if there is none.
@@ -386,7 +439,11 @@ mod service {
         /// first. Paged as `rooms`; a cursor is a place in the order (16
         /// hex digits, then a name), not a room, and a room whose count
         /// changes between two pages can be met twice or missed.
-        fn featuredRooms(&self, first: Option<i32>, after: Option<String>) -> Answer<Connection<Room>> {
+        fn featuredRooms(
+            &self,
+            first: Option<i32>,
+            after: Option<String>,
+        ) -> Answer<Connection<Room>> {
             self.featured(first, after)
         }
 
@@ -394,7 +451,12 @@ mod service {
         /// `z`, the digits and `-`; empty: every room), in the order of
         /// their names. Titles and descriptions are not searched.
         /// Paged as `rooms`.
-        fn searchRooms(&self, prefix: String, first: Option<i32>, after: Option<String>) -> Answer<Connection<Room>> {
+        fn searchRooms(
+            &self,
+            prefix: String,
+            first: Option<i32>,
+            after: Option<String>,
+        ) -> Answer<Connection<Room>> {
             if !name_text(&prefix) {
                 return Err("a prefix is at most 32 characters of a room name".to_string());
             }
@@ -406,19 +468,33 @@ mod service {
         /// `rooms`; a cursor is an account's number as 16 hex digits.
         /// (Empty for the network's own room: who is in it is who is
         /// connected, which the chain does not keep.)
-        fn roomMembers(&self, name: String, first: Option<i32>, after: Option<String>) -> Answer<Connection<RoomAccount>> {
+        fn roomMembers(
+            &self,
+            name: String,
+            first: Option<i32>,
+            after: Option<String>,
+        ) -> Answer<Connection<RoomAccount>> {
             self.room_accounts(name, first, after, false)
         }
 
         /// The accounts banned from the room: as `roomMembers`.
-        fn roomBans(&self, name: String, first: Option<i32>, after: Option<String>) -> Answer<Connection<RoomAccount>> {
+        fn roomBans(
+            &self,
+            name: String,
+            first: Option<i32>,
+            after: Option<String>,
+        ) -> Answer<Connection<RoomAccount>> {
             self.room_accounts(name, first, after, true)
         }
 
         /// Whether `account` is banned from the room; false for a room
         /// that does not exist.
         fn isBanned(&self, name: String, account: AccountNumber) -> bool {
-            room_exists(&name) && BanTable::with_service(CHAT).get_index_pk().get(&(name, account)).is_some()
+            room_exists(&name)
+                && BanTable::with_service(CHAT)
+                    .get_index_pk()
+                    .get(&(name, account))
+                    .is_some()
         }
 
         /// The rooms `user` joined (those it made among them; never the
@@ -429,7 +505,12 @@ mod service {
         /// this page looked at (a room's name), which may be of a room
         /// that was closed and is left out, so a page can be short and
         /// still have a next page. Follow `hasNextPage`.
-        fn myRooms(&self, user: AccountNumber, first: Option<i32>, after: Option<String>) -> Answer<Connection<Room>> {
+        fn myRooms(
+            &self,
+            user: AccountNumber,
+            first: Option<i32>,
+            after: Option<String>,
+        ) -> Answer<Connection<Room>> {
             self.rooms_of(user, first, after)
         }
     }
@@ -438,26 +519,53 @@ mod service {
     // source: psio takes one `graphql_object` block, so these are methods
     // the block's fields call.
     impl Query {
-        fn room_accounts(&self, name: String, first: Option<i32>, after: Option<String>, banned: bool) -> Answer<Connection<RoomAccount>> {
+        fn room_accounts(
+            &self,
+            name: String,
+            first: Option<i32>,
+            after: Option<String>,
+            banned: bool,
+        ) -> Answer<Connection<RoomAccount>> {
             let start = accounts_after(&after)?;
             let limit = page_size(first);
             let (Some(start), true) = (start, room_exists(&name)) else {
                 return Ok(page(limit, after.is_some(), std::iter::empty()));
             };
             let range = (name.clone(), start)..=(name.clone(), AccountNumber::MAX);
-            let node = |account: AccountNumber| (account_cursor(account), RoomAccount { room: name.clone(), account });
+            let node = |account: AccountNumber| {
+                (
+                    account_cursor(account),
+                    RoomAccount {
+                        room: name.clone(),
+                        account,
+                    },
+                )
+            };
             Ok(if banned {
                 let bans = BanTable::with_service(CHAT);
                 let index = bans.get_index_pk();
-                page(limit, after.is_some(), index.range(range).map(|row| node(row.account)))
+                page(
+                    limit,
+                    after.is_some(),
+                    index.range(range).map(|row| node(row.account)),
+                )
             } else {
                 let members = MemberTable::with_service(CHAT);
                 let index = members.get_index_pk();
-                page(limit, after.is_some(), index.range(range).map(|row| node(row.account)))
+                page(
+                    limit,
+                    after.is_some(),
+                    index.range(range).map(|row| node(row.account)),
+                )
             })
         }
 
-        fn rooms_of(&self, user: AccountNumber, first: Option<i32>, after: Option<String>) -> Answer<Connection<Room>> {
+        fn rooms_of(
+            &self,
+            user: AccountNumber,
+            first: Option<i32>,
+            after: Option<String>,
+        ) -> Answer<Connection<Room>> {
             self.check_user(user)?;
             name_cursor(&after)?;
             let limit = page_size(first);
@@ -470,13 +578,20 @@ mod service {
             let mut last_seen = None;
             let members = MemberTable::with_service(CHAT);
             let index = members.get_index::<(AccountNumber, String)>(1);
-            for (scanned, row) in index.range((start, Bound::Unbounded)).take_while(|row| row.account == user).enumerate() {
+            for (scanned, row) in index
+                .range((start, Bound::Unbounded))
+                .take_while(|row| row.account == user)
+                .enumerate()
+            {
                 if edges.len() == limit || scanned == MAX_SCAN {
                     more = true;
                     break;
                 }
                 if let Some(node) = room(&row.room) {
-                    edges.push(Edge { cursor: row.room.clone(), node });
+                    edges.push(Edge {
+                        cursor: row.room.clone(),
+                        node,
+                    });
                 }
                 last_seen = Some(row.room);
             }
@@ -497,34 +612,63 @@ mod service {
             let order = FeaturedTable::with_service(CHAT);
             let rooms = RoomTable::with_service(CHAT);
             let index = order.get_index_pk();
-            let rows = index.range((start, Bound::Unbounded)).filter_map(|row| Some((featured_cursor(&row), room_of(rooms.get_index_pk().get(&row.name)?))));
+            let rows = index.range((start, Bound::Unbounded)).filter_map(|row| {
+                Some((
+                    featured_cursor(&row),
+                    room_of(rooms.get_index_pk().get(&row.name)?),
+                ))
+            });
             Ok(page(page_size(first), after.is_some(), rows))
         }
     }
 
     fn room_exists(name: &String) -> bool {
-        a_room_name(name) && RoomTable::with_service(CHAT).get_index_pk().get(name).is_some()
+        a_room_name(name)
+            && RoomTable::with_service(CHAT)
+                .get_index_pk()
+                .get(name)
+                .is_some()
     }
 
     #[action]
     #[allow(unused_variables)]
-    fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
-        assert_eq!(get_sender(), http_server::SERVICE, "permission denied: only 'http-server' may call serveSys");
+    fn serveSys(
+        request: HttpRequest,
+        socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
+        assert_eq!(
+            get_sender(),
+            http_server::SERVICE,
+            "permission denied: only 'http-server' may call serveSys"
+        );
 
         // A session of another host is told what anybody is told. (A request
         // another app's page passed on through the node has no user at all
         // by the time it is here: the top of this file, WHERE THE WALL IS.)
         let root = http_server::Wrapper::call().rootHost(request.host.clone());
         let root = root.to_string_lossy();
-        let user = request.host.eq_ignore_ascii_case(&format!("chat.{root}")).then_some(user).flatten();
+        let user = request
+            .host
+            .eq_ignore_ascii_case(&format!("chat.{root}"))
+            .then_some(user)
+            .flatten();
 
         // Who is asking and at which block are decided once, above.
         // `POST /pql` and `GET /pql-schema` are the queries; anything else
         // is a file of the site, which is kept in Files (the folder `site`).
         let status = status();
-        let now = status.as_ref().map_or(0, |status| (status.current.time.ticks() / 1_000_000) as u32);
-        let head_block = status.and_then(|status| status.head).map_or(0, |head| head.header.blockNum);
-        let root = Query { user, now, head_block };
+        let now = status
+            .as_ref()
+            .map_or(0, |status| (status.current.time.ticks() / 1_000_000) as u32);
+        let head_block = status
+            .and_then(|status| status.head)
+            .map_or(0, |head| head.header.blockNum);
+        let root = Query {
+            user,
+            now,
+            head_block,
+        };
         serve_pql(&request, &root).or_else(|| psibase::serve_site(&request, "site"))
     }
 }

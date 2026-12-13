@@ -46,7 +46,12 @@ pub fn split(whole: &[u8], chunk: usize) -> Result<Vec<Part>, PartError> {
     Ok(whole
         .chunks(chunk)
         .enumerate()
-        .map(|(index, bytes)| Part { id, index: index as u16, count: count as u16, bytes: bytes.to_vec() })
+        .map(|(index, bytes)| Part {
+            id,
+            index: index as u16,
+            count: count as u16,
+            bytes: bytes.to_vec(),
+        })
         .collect())
 }
 
@@ -68,7 +73,10 @@ pub struct Assembler {
 impl Assembler {
     /// `max_pending`: how many incomplete sets are kept (at least 1).
     pub fn new(max_pending: usize) -> Assembler {
-        Assembler { max_pending: max_pending.max(1), pending: Vec::new() }
+        Assembler {
+            max_pending: max_pending.max(1),
+            pending: Vec::new(),
+        }
     }
 
     /// Incomplete sets held.
@@ -104,7 +112,11 @@ impl Assembler {
                 if self.pending.len() >= self.max_pending {
                     self.pending.remove(0);
                 }
-                self.pending.push(Pending { id: part.id, chunks: vec![None; count], bytes: 0 });
+                self.pending.push(Pending {
+                    id: part.id,
+                    chunks: vec![None; count],
+                    bytes: 0,
+                });
                 self.pending.len() - 1
             }
         };

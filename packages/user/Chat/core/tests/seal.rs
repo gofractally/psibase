@@ -1,8 +1,8 @@
 mod common;
 use chat_core::conv;
 use chat_core::keys;
-use chat_core::seal::{to_sign, unpack, verify, Kind, OpenError, SealError};
 use chat_core::keys::PinnedKey;
+use chat_core::seal::{to_sign, unpack, verify, Kind, OpenError, SealError};
 use chat_core::wire::{self, Attachment, Body, Message, Sealed, Text, MAX_MAILBOX, MAX_SLOTS};
 use common::*;
 
@@ -20,7 +20,11 @@ fn a_message_to_one_account_round_trips_through_bytes() {
 #[test]
 fn the_senders_own_slot_opens_on_its_other_device() {
     let (alice, bob) = (who(1), who(2));
-    let msg = text(conv::dm(alice.account, bob.account), 7, "for my other devices too");
+    let msg = text(
+        conv::dm(alice.account, bob.account),
+        7,
+        "for my other devices too",
+    );
     let sealed = seal(&alice, &[bob.pin(), alice.pin()], &msg, &rnd(1)).unwrap();
     // Another device of alice: the same passkey, so the same vault and the same keys.
     let device2 = alice.other_device();
@@ -46,7 +50,11 @@ fn an_attachment_round_trips_and_the_envelope_is_over_the_mailbox_limit() {
     let (alice, bob) = (who(1), who(2));
     let mut msg = text(conv::dm(alice.account, bob.account), 7, "a picture");
     if let Body::Text(t) = &mut msg.body {
-        t.attachments.push(Attachment { name: "a.png".into(), mime: "image/png".into(), bytes: vec![0xAB; 100_000] });
+        t.attachments.push(Attachment {
+            name: "a.png".into(),
+            mime: "image/png".into(),
+            bytes: vec![0xAB; 100_000],
+        });
         t.reply_to = Some([4; 16]);
     }
     let sealed = seal(&alice, &[bob.pin()], &msg, &rnd(1)).unwrap();
@@ -60,34 +68,55 @@ fn an_attachment_round_trips_and_the_envelope_is_over_the_mailbox_limit() {
 fn seal_refuses_no_recipient_too_many_a_repeated_one_a_bad_key_and_an_oversize_message() {
     let alice = who(1);
     let msg = text([9; 16], 3, "x");
-    assert_eq!(seal(&alice, &[], &msg, &rnd(1)), Err(SealError::NoRecipients));
+    assert_eq!(
+        seal(&alice, &[], &msg, &rnd(1)),
+        Err(SealError::NoRecipients)
+    );
     let many: Vec<_> = (0..=MAX_SLOTS as u8).map(|n| who(n + 1).pin()).collect();
-    assert_eq!(seal(&alice, &many, &msg, &rnd(1)), Err(SealError::TooManyRecipients));
+    assert_eq!(
+        seal(&alice, &many, &msg, &rnd(1)),
+        Err(SealError::TooManyRecipients)
+    );
     assert_eq!(
         seal(&alice, &[alice.pin(), alice.pin()], &msg, &rnd(1)),
         Err(SealError::DuplicateRecipient(alice.account))
     );
     let mut bad = who(2).pin();
     bad.enc = [7; 33];
-    assert_eq!(seal(&alice, &[bad], &msg, &rnd(1)), Err(SealError::BadKey(bad.account)));
+    assert_eq!(
+        seal(&alice, &[bad], &msg, &rnd(1)),
+        Err(SealError::BadKey(bad.account))
+    );
     let mut big = text([9; 16], 3, "x");
     if let Body::Text(Text { attachments, .. }) = &mut big.body {
         for _ in 0..2 {
-            attachments.push(Attachment { name: "a".into(), mime: "b".into(), bytes: vec![1; 200_000] });
+            attachments.push(Attachment {
+                name: "a".into(),
+                mime: "b".into(),
+                bytes: vec![1; 200_000],
+            });
         }
     }
-    assert_eq!(seal(&alice, &[alice.pin()], &big, &rnd(1)), Err(SealError::TooLarge));
+    assert_eq!(
+        seal(&alice, &[alice.pin()], &big, &rnd(1)),
+        Err(SealError::TooLarge)
+    );
 }
 
 #[test]
-fn fresh_random_gives_a_fresh_ephemeral_key_nonce_and_ciphertext_and_sealing_is_deterministic_in_its_inputs() {
+fn fresh_random_gives_a_fresh_ephemeral_key_nonce_and_ciphertext_and_sealing_is_deterministic_in_its_inputs(
+) {
     let (alice, bob) = (who(1), who(2));
     let msg = text(conv::dm(alice.account, bob.account), 7, "same text");
     let a = seal(&alice, &[bob.pin()], &msg, &rnd(1)).unwrap();
     let b = seal(&alice, &[bob.pin()], &msg, &rnd(2)).unwrap();
     let a2 = seal(&alice, &[bob.pin()], &msg, &rnd(1)).unwrap();
     assert_eq!(a, a2);
-    assert_ne!(a.slots[0].wrapped[..33], b.slots[0].wrapped[..33], "the slot's one-time key");
+    assert_ne!(
+        a.slots[0].wrapped[..33],
+        b.slots[0].wrapped[..33],
+        "the slot's one-time key"
+    );
     assert_ne!(a.nonce, b.nonce);
     assert_ne!(a.text, b.text);
     assert_ne!(a.slots[0].wrapped, b.slots[0].wrapped);
@@ -126,7 +155,11 @@ fn tamper_any_flipped_byte_of_any_field_is_a_bad_signature() {
     assert_eq!(try_open(&s), Err(OpenError::BadSignature), "nonce");
     let mut s = sealed.clone();
     s.slots[0].wrapped[5] ^= 1;
-    assert_eq!(try_open(&s), Err(OpenError::BadSignature), "the slot's one-time key");
+    assert_eq!(
+        try_open(&s),
+        Err(OpenError::BadSignature),
+        "the slot's one-time key"
+    );
     let mut s = sealed.clone();
     s.slots[0].wrapped[80] ^= 1;
     assert_eq!(try_open(&s), Err(OpenError::BadSignature), "slot");
@@ -174,7 +207,10 @@ fn tamper_from_names_another_account_or_version() {
     // `from_version` changed: not the pinned version, whatever the signature.
     let mut s = sealed.clone();
     s.from_version = 2;
-    assert_eq!(open(&bob, &s, &alice.pin()), Err(OpenError::WrongKeyVersion));
+    assert_eq!(
+        open(&bob, &s, &alice.pin()),
+        Err(OpenError::WrongKeyVersion)
+    );
     // The receiver pinned version 2 with the same keys: then the signature decides.
     let mut pin2 = alice.pin();
     pin2.version = 2;
@@ -210,20 +246,32 @@ fn tamper_by_the_sender_itself_is_caught_by_the_aead_not_only_the_signature() {
     let mut s = sealed.clone();
     s.slots[0].wrapped[..33].copy_from_slice(&[0xFF; 33]);
     resign(&mut s, &alice);
-    assert_eq!(chat_core::seal::check(bob.account, &s, &alice.pin(), Kind::Mail), Err(OpenError::Tampered), "one-time key not a point");
+    assert_eq!(
+        chat_core::seal::check(bob.account, &s, &alice.pin(), Kind::Mail),
+        Err(OpenError::Tampered),
+        "one-time key not a point"
+    );
     // A whole slot of another envelope of hers to him: its secret is the
     // slot's, but the content key in it is another message's.
     let mut s = sealed.clone();
     s.slots[0] = other.slots[0].clone();
     resign(&mut s, &alice);
-    assert_eq!(try_open(&s), Err(OpenError::Tampered), "another envelope's slot");
+    assert_eq!(
+        try_open(&s),
+        Err(OpenError::Tampered),
+        "another envelope's slot"
+    );
     // A slot added: the header the content is bound to changed.
     let mut s = sealed.clone();
     let mut extra = s.slots[0].clone();
     extra.to = 77;
     s.slots.push(extra);
     resign(&mut s, &alice);
-    assert_eq!(try_open(&s), Err(OpenError::Tampered), "slots are bound to the content");
+    assert_eq!(
+        try_open(&s),
+        Err(OpenError::Tampered),
+        "slots are bound to the content"
+    );
     // Too many slots.
     let mut s = sealed.clone();
     while s.slots.len() <= MAX_SLOTS {
@@ -237,7 +285,8 @@ fn tamper_by_the_sender_itself_is_caught_by_the_aead_not_only_the_signature() {
 /// n - s, n the order of secp256k1: the other s of the same signature.
 fn high_s(sig: &[u8; 64]) -> [u8; 64] {
     const N: [u8; 32] = [
-        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE, 0xBA, 0xAE, 0xDC, 0xE6, 0xAF, 0x48, 0xA0, 0x3B, 0xBF, 0xD2, 0x5E, 0x8C, 0xD0, 0x36,
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0xFE, 0xBA, 0xAE, 0xDC, 0xE6, 0xAF, 0x48, 0xA0, 0x3B, 0xBF, 0xD2, 0x5E, 0x8C, 0xD0, 0x36,
         0x41, 0x41,
     ];
     let mut out = *sig;
@@ -265,7 +314,10 @@ fn a_signature_with_s_in_the_upper_half_is_refused() {
     assert_ne!(forged.sig, sealed.sig);
     assert_eq!(high_s(&forged.sig), sealed.sig);
     assert!(!keys::verify(&alice.pin(), &what, &forged.sig));
-    assert_eq!(open(&bob, &forged, &alice.pin()), Err(OpenError::BadSignature));
+    assert_eq!(
+        open(&bob, &forged, &alice.pin()),
+        Err(OpenError::BadSignature)
+    );
 }
 
 /// THE CONTEXT: what was signed and sealed as mail is neither as an introduction.
@@ -275,15 +327,30 @@ fn an_envelope_of_one_kind_neither_verifies_nor_opens_as_another() {
     let msg = text(conv::dm(alice.account, bob.account), 7, "hello bob");
     let mail = seal_as(&alice, &[bob.pin()], &msg, &rnd(1), Kind::Mail).unwrap();
     let intro = seal_as(&alice, &[bob.pin()], &msg, &rnd(1), Kind::Intro).unwrap();
-    assert_eq!(open_as(&bob, &mail, &alice.pin(), Kind::Mail), Ok(msg.clone()));
-    assert_eq!(open_as(&bob, &intro, &alice.pin(), Kind::Intro), Ok(msg.clone()));
-    assert_eq!(open_as(&bob, &mail, &alice.pin(), Kind::Intro), Err(OpenError::BadSignature));
-    assert_eq!(open_as(&bob, &intro, &alice.pin(), Kind::Mail), Err(OpenError::BadSignature));
+    assert_eq!(
+        open_as(&bob, &mail, &alice.pin(), Kind::Mail),
+        Ok(msg.clone())
+    );
+    assert_eq!(
+        open_as(&bob, &intro, &alice.pin(), Kind::Intro),
+        Ok(msg.clone())
+    );
+    assert_eq!(
+        open_as(&bob, &mail, &alice.pin(), Kind::Intro),
+        Err(OpenError::BadSignature)
+    );
+    assert_eq!(
+        open_as(&bob, &intro, &alice.pin(), Kind::Mail),
+        Err(OpenError::BadSignature)
+    );
     // ... and were the sender to sign the mail again as an introduction,
     // its slots still open only as mail's.
     let mut again = mail.clone();
     again.sig = alice.sign(&to_sign(&again, Kind::Intro).unwrap());
-    assert_eq!(open_as(&bob, &again, &alice.pin(), Kind::Intro), Err(OpenError::Tampered));
+    assert_eq!(
+        open_as(&bob, &again, &alice.pin(), Kind::Intro),
+        Err(OpenError::Tampered)
+    );
 }
 
 /// THE NETWORK: the same account and passkey on another network has other
@@ -295,7 +362,10 @@ fn an_envelope_of_one_network_is_nothing_on_another() {
     let (alice2, bob2) = (alice.on_chain(other), bob.on_chain(other));
     assert_ne!(alice.pin().sign, alice2.pin().sign);
     assert_ne!(bob.pin().enc, bob2.pin().enc);
-    assert_eq!(open(&bob2, &sealed, &alice2.pin()), Err(OpenError::BadSignature));
+    assert_eq!(
+        open(&bob2, &sealed, &alice2.pin()),
+        Err(OpenError::BadSignature)
+    );
     // The right keys said to be of the other network: the signature is bound to the network.
     let mut moved = alice.pin();
     moved.chain = other;
@@ -308,7 +378,10 @@ fn an_envelope_of_one_network_is_nothing_on_another() {
 fn wrong_recipient_an_account_without_a_slot_gets_not_for_me() {
     let (alice, _bob, sealed) = sample();
     let carol = who(3);
-    assert_eq!(open(&carol, &sealed, &alice.pin()), Err(OpenError::NotForMe));
+    assert_eq!(
+        open(&carol, &sealed, &alice.pin()),
+        Err(OpenError::NotForMe)
+    );
 }
 
 #[test]
@@ -316,19 +389,37 @@ fn wrong_recipient_a_slot_for_the_account_but_another_key_does_not_open() {
     let (alice, bob, sealed) = sample();
     // Somebody who claims bob's account with other keys.
     let impostor = who(50);
-    assert_eq!(open(&impostor.claiming(bob.account, 1), &sealed, &alice.pin()), Err(OpenError::Tampered));
+    assert_eq!(
+        open(&impostor.claiming(bob.account, 1), &sealed, &alice.pin()),
+        Err(OpenError::Tampered)
+    );
     // Bob after his roots were replaced (another passkey): the slot was
     // sealed to the keys before, which his vault no longer has.
-    assert_eq!(open(&bob.replaced(9), &sealed, &alice.pin()), Err(OpenError::Tampered));
+    assert_eq!(
+        open(&bob.replaced(9), &sealed, &alice.pin()),
+        Err(OpenError::Tampered)
+    );
 }
 
 #[test]
 fn wrong_signer_mallory_claiming_to_be_alice_is_a_bad_signature() {
     let (alice, bob, mallory) = (who(1), who(2), who(66));
     let msg = text(conv::dm(alice.account, bob.account), 7, "send me the money");
-    let forged = seal(&mallory.claiming(alice.account, 1), &[bob.pin()], &msg, &rnd(1)).unwrap();
-    assert_eq!(open(&bob, &forged, &alice.pin()), Err(OpenError::BadSignature));
-    assert_eq!(verify(&forged, &alice.pin(), Kind::Mail), Err(OpenError::BadSignature));
+    let forged = seal(
+        &mallory.claiming(alice.account, 1),
+        &[bob.pin()],
+        &msg,
+        &rnd(1),
+    )
+    .unwrap();
+    assert_eq!(
+        open(&bob, &forged, &alice.pin()),
+        Err(OpenError::BadSignature)
+    );
+    assert_eq!(
+        verify(&forged, &alice.pin(), Kind::Mail),
+        Err(OpenError::BadSignature)
+    );
 }
 
 #[test]
@@ -371,15 +462,28 @@ fn a_message_sealed_to_the_sender_alone_opens_for_the_sender_and_nobody_else() {
     let sealed = seal(&alice, &[alice.pin()], &note, &rnd(1)).unwrap();
     assert_eq!(sealed.slots.len(), 1);
     // Through bytes, on another device of the account (the same passkey).
-    let back = chat_core::seal::unpack(&chat_core::wire::pack(&sealed).unwrap(), chat_core::wire::MAX_MAILBOX).unwrap();
+    let back = chat_core::seal::unpack(
+        &chat_core::wire::pack(&sealed).unwrap(),
+        chat_core::wire::MAX_MAILBOX,
+    )
+    .unwrap();
     let device2 = alice.other_device();
     assert_eq!(open(&device2, &back, &alice.pin()), Ok(note.clone()));
     assert_eq!(open(&bob, &back, &alice.pin()), Err(OpenError::NotForMe));
     // The sender is one recipient, not two: its key is listed once.
-    assert_eq!(seal(&alice, &[alice.pin(), alice.pin()], &note, &rnd(1)), Err(SealError::DuplicateRecipient(alice.account)));
+    assert_eq!(
+        seal(&alice, &[alice.pin(), alice.pin()], &note, &rnd(1)),
+        Err(SealError::DuplicateRecipient(alice.account))
+    );
     // The conversation of an account with itself is nobody else's.
-    assert_ne!(conv::dm(alice.account, alice.account), conv::dm(alice.account, bob.account));
-    assert_ne!(conv::dm(alice.account, alice.account), conv::dm(bob.account, bob.account));
+    assert_ne!(
+        conv::dm(alice.account, alice.account),
+        conv::dm(alice.account, bob.account)
+    );
+    assert_ne!(
+        conv::dm(alice.account, alice.account),
+        conv::dm(bob.account, bob.account)
+    );
 }
 
 // ------------------------------------------------- what was sealed before
@@ -419,20 +523,41 @@ fn mail_of_the_suite_before_is_refused_without_a_key_or_a_vault() {
         from: alice.account,
         from_version: 1,
         eph: alice.pin().enc,
-        slots: vec![OldSlot { to: bob.account, version: 1, wrapped: [7; 48] }, OldSlot { to: alice.account, version: 1, wrapped: [8; 48] }],
+        slots: vec![
+            OldSlot {
+                to: bob.account,
+                version: 1,
+                wrapped: [7; 48],
+            },
+            OldSlot {
+                to: alice.account,
+                version: 1,
+                wrapped: [8; 48],
+            },
+        ],
         nonce: [1; 12],
         text: vec![9; 64],
         sig: [3; 64],
     };
     for version in [1u32, 2] {
-        let bytes = psio::to_pssz(&MessageEnvelope { app: "chat".into(), r#type: "mail".into(), version, sealed: true, body: psio::to_pssz(&old), id: None });
+        let bytes = psio::to_pssz(&MessageEnvelope {
+            app: "chat".into(),
+            r#type: "mail".into(),
+            version,
+            sealed: true,
+            body: psio::to_pssz(&old),
+            id: None,
+        });
         match schema::open(Carrier::Mailbox, &bytes) {
             // (Its bytes are not an envelope of this suite's layout ...)
             Err(_) => {}
             // (... or they are, by accident of the layout: then the suite byte refuses it.)
             Ok((ChatWire::Mail(sealed), _)) => {
                 assert_eq!(sealed.suite, 1);
-                assert_eq!(chat_core::seal::check(bob.account, &sealed, &alice.pin(), Kind::Mail), Err(OpenError::Malformed));
+                assert_eq!(
+                    chat_core::seal::check(bob.account, &sealed, &alice.pin(), Kind::Mail),
+                    Err(OpenError::Malformed)
+                );
             }
             Ok(_) => panic!("old mail read as something else"),
         }
@@ -455,24 +580,79 @@ fn hidden_a_text_of_1_and_of_60_characters_are_the_same_length_and_shown_they_ar
     let (alice, bob) = (who(1), who(2));
     let conv = conv::dm(alice.account, bob.account);
     let to = [bob.pin(), alice.pin()];
-    let (one, sixty) = (text(conv, 7, "k"), text(conv, 8, &"The ferry leaves the north quay at seven; bring the blue one."[..60]));
-    let react = Message { id: [3; 16], conv, sent_ms: 9, body: Body::React(wire::React { target: [7; 16], emoji: "+".into(), on: true }) };
-    let receipt = Message { id: [4; 16], conv, sent_ms: 9, body: Body::Receipt(wire::Receipt { delivered: vec![[7; 16]], read: vec![[7; 16], [8; 16]] }) };
-    let hidden: Vec<Sealed> = [&one, &sixty, &react, &receipt].iter().map(|m| seal(&alice, &to, m, &rnd(1)).unwrap()).collect();
-    assert!(hidden.iter().all(|sealed| inside(sealed) == 256), "{:?}", hidden.iter().map(inside).collect::<Vec<_>>());
-    assert!(hidden.iter().all(|sealed| wire::pack(sealed).unwrap().len() == wire::pack(&hidden[0]).unwrap().len()));
-    let shown: Vec<Sealed> = [&one, &sixty].iter().map(|m| seal_shown(&alice, &to, m, &rnd(1)).unwrap()).collect();
-    assert_eq!(inside(&shown[1]) - inside(&shown[0]), 59, "shown, sixty characters are 59 bytes more than one");
-    assert_eq!(inside(&shown[0]), 4 + wire::pack(&one).unwrap().len(), "the count and the packed message, and nothing else");
+    let (one, sixty) = (
+        text(conv, 7, "k"),
+        text(
+            conv,
+            8,
+            &"The ferry leaves the north quay at seven; bring the blue one."[..60],
+        ),
+    );
+    let react = Message {
+        id: [3; 16],
+        conv,
+        sent_ms: 9,
+        body: Body::React(wire::React {
+            target: [7; 16],
+            emoji: "+".into(),
+            on: true,
+        }),
+    };
+    let receipt = Message {
+        id: [4; 16],
+        conv,
+        sent_ms: 9,
+        body: Body::Receipt(wire::Receipt {
+            delivered: vec![[7; 16]],
+            read: vec![[7; 16], [8; 16]],
+        }),
+    };
+    let hidden: Vec<Sealed> = [&one, &sixty, &react, &receipt]
+        .iter()
+        .map(|m| seal(&alice, &to, m, &rnd(1)).unwrap())
+        .collect();
+    assert!(
+        hidden.iter().all(|sealed| inside(sealed) == 256),
+        "{:?}",
+        hidden.iter().map(inside).collect::<Vec<_>>()
+    );
+    assert!(hidden
+        .iter()
+        .all(|sealed| wire::pack(sealed).unwrap().len() == wire::pack(&hidden[0]).unwrap().len()));
+    let shown: Vec<Sealed> = [&one, &sixty]
+        .iter()
+        .map(|m| seal_shown(&alice, &to, m, &rnd(1)).unwrap())
+        .collect();
+    assert_eq!(
+        inside(&shown[1]) - inside(&shown[0]),
+        59,
+        "shown, sixty characters are 59 bytes more than one"
+    );
+    assert_eq!(
+        inside(&shown[0]),
+        4 + wire::pack(&one).unwrap().len(),
+        "the count and the packed message, and nothing else"
+    );
     // A long text: the next buckets (a multiple of 256 up to 4 KiB; of 1/16 of the power of two above).
     let long = text(conv, 9, &"word ".repeat(1200));
     let packed = wire::pack(&long).unwrap().len();
-    assert_eq!(inside(&seal(&alice, &to, &long, &rnd(2)).unwrap()), pad::bucket(4 + packed));
+    assert_eq!(
+        inside(&seal(&alice, &to, &long, &rnd(2)).unwrap()),
+        pad::bucket(4 + packed)
+    );
     assert_eq!(pad::bucket(4 + packed) % 256, 0);
     // ONE READER takes both, and they are the same message.
-    for (message, sealed) in [(&one, &hidden[0]), (&sixty, &hidden[1]), (&one, &shown[0]), (&sixty, &shown[1])] {
+    for (message, sealed) in [
+        (&one, &hidden[0]),
+        (&sixty, &hidden[1]),
+        (&one, &shown[0]),
+        (&sixty, &shown[1]),
+    ] {
         assert_eq!(open(&bob, sealed, &alice.pin()).as_ref(), Ok(message));
-        assert_eq!(open(&alice.other_device(), sealed, &alice.pin()).as_ref(), Ok(message));
+        assert_eq!(
+            open(&alice.other_device(), sealed, &alice.pin()).as_ref(),
+            Ok(message)
+        );
     }
 }
 
@@ -488,18 +668,33 @@ fn a_message_too_large_for_its_bucket_is_sealed_as_it_is_and_one_that_fits_is_pa
         id: [1; 16],
         conv,
         sent_ms: 1,
-        body: Body::Text(Text { text: String::new(), reply_to: None, attachments: vec![Attachment { name: "a".into(), mime: "x/y".into(), bytes: vec![7; bytes] }] }),
+        body: Body::Text(Text {
+            text: String::new(),
+            reply_to: None,
+            attachments: vec![Attachment {
+                name: "a".into(),
+                mime: "x/y".into(),
+                bytes: vec![7; bytes],
+            }],
+        }),
     };
     let largest = with(wire::MAX_ATTACHMENT_BYTES);
     let sealed = seal(&alice, &[bob.pin(), alice.pin()], &largest, &rnd(1)).unwrap();
     let packed = wire::pack(&largest).unwrap().len();
-    assert!(pad::bucket(4 + packed) > chat_core::seal::room(2), "its bucket ({}) is more than an envelope holds", pad::bucket(4 + packed));
+    assert!(
+        pad::bucket(4 + packed) > chat_core::seal::room(2),
+        "its bucket ({}) is more than an envelope holds",
+        pad::bucket(4 + packed)
+    );
     assert_eq!(inside(&sealed), 4 + packed);
     assert!(wire::pack(&sealed).unwrap().len() <= wire::MAX_SEALED);
     assert_eq!(open(&bob, &sealed, &alice.pin()), Ok(largest));
     let fits = with(240 * 1024);
     let sealed = seal(&alice, &[bob.pin(), alice.pin()], &fits, &rnd(1)).unwrap();
-    assert_eq!(inside(&sealed), pad::bucket(4 + wire::pack(&fits).unwrap().len()));
+    assert_eq!(
+        inside(&sealed),
+        pad::bucket(4 + wire::pack(&fits).unwrap().len())
+    );
     assert_eq!(inside(&sealed), 253_952);
     assert_eq!(open(&bob, &sealed, &alice.pin()), Ok(fits));
 }
@@ -523,9 +718,31 @@ fn a_frame_that_is_not_exact_is_malformed_though_its_sender_signed_it() {
     lying[..4].copy_from_slice(&((packed.len() + 1) as u32).to_le_bytes());
     let mut one_more = pad::frame(&packed, false);
     one_more.push(0);
-    assert_eq!(open(&bob, &seal_inside(&alice, &[bob.pin()], &good, 4), &alice.pin()), Ok(msg.clone()), "(the test's own sealing is the crate's)");
-    for (inside, why) in [(dirty, "padding that is not zeros"), (larger, "a larger bucket"), (lying, "a count that lies"), (one_more, "one zero after the bytes"), (packed.clone(), "the packed message with no frame")] {
-        assert_eq!(open(&bob, &seal_inside(&alice, &[bob.pin()], &inside, 4), &alice.pin()), Err(OpenError::Malformed), "{why}");
+    assert_eq!(
+        open(
+            &bob,
+            &seal_inside(&alice, &[bob.pin()], &good, 4),
+            &alice.pin()
+        ),
+        Ok(msg.clone()),
+        "(the test's own sealing is the crate's)"
+    );
+    for (inside, why) in [
+        (dirty, "padding that is not zeros"),
+        (larger, "a larger bucket"),
+        (lying, "a count that lies"),
+        (one_more, "one zero after the bytes"),
+        (packed.clone(), "the packed message with no frame"),
+    ] {
+        assert_eq!(
+            open(
+                &bob,
+                &seal_inside(&alice, &[bob.pin()], &inside, 4),
+                &alice.pin()
+            ),
+            Err(OpenError::Malformed),
+            "{why}"
+        );
     }
 }
 
@@ -544,14 +761,58 @@ fn seal_inside(by: &Who, recipients: &[PinnedKey], inside: &[u8], since: u32) ->
         .iter()
         .enumerate()
         .map(|(index, r)| {
-            let wrapped = psibase_app_keys::seal_to(&r.enc, &r.scope(), &context, &content_key, &[0x30 + index as u8; 32]).unwrap();
-            Slot { to: r.account, version: r.version, wrapped: wrapped.try_into().unwrap() }
+            let wrapped = psibase_app_keys::seal_to(
+                &r.enc,
+                &r.scope(),
+                &context,
+                &content_key,
+                &[0x30 + index as u8; 32],
+            )
+            .unwrap();
+            Slot {
+                to: r.account,
+                version: r.version,
+                wrapped: wrapped.try_into().unwrap(),
+            }
         })
         .collect();
-    let aad = keys::digest(b"", &wire::pack(&SealedHeader { suite: wire::SUITE_ROOTS, from: from.account, from_version: from.version, slots: slots.clone() }).unwrap());
-    let text = aes_gcm::Aes256Gcm::new_from_slice(&content_key).unwrap().encrypt(aes_gcm::Nonce::from_slice(&nonce), Payload { msg: inside, aad: &aad }).unwrap();
-    let mut sealed = Sealed { suite: wire::SUITE_ROOTS, from: from.account, from_version: from.version, slots, nonce, text, sig: [0; 64] };
-    sealed.sig = by.sign(&keys::ToSign::at("mail", since, keys::digest(chat_core::seal::DOMAIN_SEALED, &wire::pack(&sealed).unwrap())));
+    let aad = keys::digest(
+        b"",
+        &wire::pack(&SealedHeader {
+            suite: wire::SUITE_ROOTS,
+            from: from.account,
+            from_version: from.version,
+            slots: slots.clone(),
+        })
+        .unwrap(),
+    );
+    let text = aes_gcm::Aes256Gcm::new_from_slice(&content_key)
+        .unwrap()
+        .encrypt(
+            aes_gcm::Nonce::from_slice(&nonce),
+            Payload {
+                msg: inside,
+                aad: &aad,
+            },
+        )
+        .unwrap();
+    let mut sealed = Sealed {
+        suite: wire::SUITE_ROOTS,
+        from: from.account,
+        from_version: from.version,
+        slots,
+        nonce,
+        text,
+        sig: [0; 64],
+    };
+    sealed.sig = by.sign(&keys::ToSign::at(
+        "mail",
+        since,
+        keys::digest(
+            chat_core::seal::DOMAIN_SEALED,
+            &wire::pack(&sealed).unwrap(),
+        ),
+    ));
     sealed
 }
 
@@ -567,28 +828,82 @@ fn mail_sealed_before_version_4_still_opens_and_only_as_what_its_envelope_says()
     use psibase_client_plugin::message::MessageEnvelope;
     let (alice, bob) = (who(1), who(2));
     let msg = text(conv::dm(alice.account, bob.account), 7, "sealed last week");
-    let old = seal_inside(&alice, &[bob.pin(), alice.pin()], &wire::pack(&msg).unwrap(), 2);
+    let old = seal_inside(
+        &alice,
+        &[bob.pin(), alice.pin()],
+        &wire::pack(&msg).unwrap(),
+        2,
+    );
     for version in [2u32, 3] {
         // As the mailbox has it: an envelope whose header says the version its sender packed it by.
-        let bytes = psio::to_pssz(&MessageEnvelope { app: "chat".into(), r#type: "mail".into(), version, sealed: true, body: wire::pack(&old).unwrap(), id: None });
-        let Ok((ChatWire::Mail(sealed), None)) = schema::open(Carrier::Mailbox, &bytes) else { panic!("mail of version {version} is not taken") };
+        let bytes = psio::to_pssz(&MessageEnvelope {
+            app: "chat".into(),
+            r#type: "mail".into(),
+            version,
+            sealed: true,
+            body: wire::pack(&old).unwrap(),
+            id: None,
+        });
+        let Ok((ChatWire::Mail(sealed), None)) = schema::open(Carrier::Mailbox, &bytes) else {
+            panic!("mail of version {version} is not taken")
+        };
         let kind = Kind::Mail.of(schema::version_of(&bytes));
         assert_eq!((kind.since(), kind.framed()), (2, false));
         assert_eq!(open_as(&bob, &sealed, &alice.pin(), kind), Ok(msg.clone()));
-        assert_eq!(open_as(&alice.other_device(), &sealed, &alice.pin(), kind), Ok(msg.clone()));
+        assert_eq!(
+            open_as(&alice.other_device(), &sealed, &alice.pin(), kind),
+            Ok(msg.clone())
+        );
     }
     // The same bytes in an envelope that says version 4 (or as this code seals): not its sender's signature.
-    assert_eq!(open_as(&bob, &old, &alice.pin(), Kind::Mail.of(4)), Err(OpenError::BadSignature));
-    assert_eq!(open_as(&bob, &old, &alice.pin(), Kind::Mail), Err(OpenError::BadSignature));
+    assert_eq!(
+        open_as(&bob, &old, &alice.pin(), Kind::Mail.of(4)),
+        Err(OpenError::BadSignature)
+    );
+    assert_eq!(
+        open_as(&bob, &old, &alice.pin(), Kind::Mail),
+        Err(OpenError::BadSignature)
+    );
     // And the other way: mail of version 4 in an envelope that says 3.
     let new = seal(&alice, &[bob.pin(), alice.pin()], &msg, &rnd(1)).unwrap();
-    assert_eq!((Kind::Mail.since(), Kind::Mail.framed(), Kind::Mail.of(9).since()), (4, true, 4));
-    assert_eq!(open_as(&bob, &new, &alice.pin(), Kind::Mail.of(3)), Err(OpenError::BadSignature));
-    assert_eq!(open_as(&bob, &new, &alice.pin(), Kind::Mail.of(4)), Ok(msg.clone()));
+    assert_eq!(
+        (
+            Kind::Mail.since(),
+            Kind::Mail.framed(),
+            Kind::Mail.of(9).since()
+        ),
+        (4, true, 4)
+    );
+    assert_eq!(
+        open_as(&bob, &new, &alice.pin(), Kind::Mail.of(3)),
+        Err(OpenError::BadSignature)
+    );
+    assert_eq!(
+        open_as(&bob, &new, &alice.pin(), Kind::Mail.of(4)),
+        Ok(msg.clone())
+    );
     // What this code packs says version 4.
-    assert_eq!(schema::version_of(&schema::pack(&ChatWire::Mail(new)).unwrap()), 4);
+    assert_eq!(
+        schema::version_of(&schema::pack(&ChatWire::Mail(new)).unwrap()),
+        4
+    );
     assert_eq!(schema::version_of(b"not an envelope"), 0);
     // A call's signal of version 3 is `chat/call/3`; a clear type's context never moved.
-    assert_eq!((Kind::Call.of(3).since(), Kind::CallOffer.of(2).since(), Kind::Intro.of(3).since()), (3, 3, 2));
-    assert_eq!((keys::since("knock"), keys::since("hello"), keys::since("mail"), keys::since("call")), (2, 2, 4, 4));
+    assert_eq!(
+        (
+            Kind::Call.of(3).since(),
+            Kind::CallOffer.of(2).since(),
+            Kind::Intro.of(3).since()
+        ),
+        (3, 3, 2)
+    );
+    assert_eq!(
+        (
+            keys::since("knock"),
+            keys::since("hello"),
+            keys::since("mail"),
+            keys::since("call")
+        ),
+        (2, 2, 4, 4)
+    );
 }

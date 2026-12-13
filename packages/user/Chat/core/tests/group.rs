@@ -2,7 +2,10 @@ mod common;
 use chat_core::conv;
 use chat_core::group::{fold, op_hash, Applied, Group, GroupError};
 use chat_core::seal::OpenError;
-use chat_core::wire::{self, Body, Create, GroupOps, GroupPicture, Members, Message, Name, PictureRef, SignedOp, What, MAX_PICTURE_BYTES};
+use chat_core::wire::{
+    self, Body, Create, GroupOps, GroupPicture, Members, Message, Name, PictureRef, SignedOp, What,
+    MAX_PICTURE_BYTES,
+};
 use common::*;
 
 const SALT: [u8; 16] = [0x5A; 16];
@@ -18,11 +21,15 @@ fn create(by: &Who, members: &[&Who], name: &str) -> (Group, SignedOp) {
     (group, op)
 }
 fn add(g: &Group, by: &Who, members: &[&Who]) -> SignedOp {
-    let what = What::Add(Members { members: members.iter().map(|m| m.account).collect() });
+    let what = What::Add(Members {
+        members: members.iter().map(|m| m.account).collect(),
+    });
     make_op(&g, &by, 2000, what)
 }
 fn remove(g: &Group, by: &Who, members: &[&Who]) -> SignedOp {
-    let what = What::Remove(Members { members: members.iter().map(|m| m.account).collect() });
+    let what = What::Remove(Members {
+        members: members.iter().map(|m| m.account).collect(),
+    });
     make_op(&g, &by, 3000, what)
 }
 fn rename(g: &Group, by: &Who, name: &str, at_ms: u64) -> SignedOp {
@@ -40,15 +47,26 @@ fn create_add_remove_leave_rename_fold_to_the_expected_group() {
     assert_eq!(g.head(), None);
     assert_eq!(
         g.apply(&op, w.key_of()),
-        Ok(Applied::New { audience: vec![alice.account, bob.account] })
+        Ok(Applied::New {
+            audience: vec![alice.account, bob.account]
+        })
     );
-    assert_eq!((g.name(), g.admin(), g.members()), ("friends", Some(alice.account), &[alice.account, bob.account][..]));
+    assert_eq!(
+        (g.name(), g.admin(), g.members()),
+        (
+            "friends",
+            Some(alice.account),
+            &[alice.account, bob.account][..]
+        )
+    );
 
     // Any member adds.
     let op = add(&g, &bob, &[&carol, &dave]);
     assert_eq!(
         g.apply(&op, w.key_of()),
-        Ok(Applied::New { audience: vec![alice.account, bob.account, carol.account, dave.account] })
+        Ok(Applied::New {
+            audience: vec![alice.account, bob.account, carol.account, dave.account]
+        })
     );
     // Any member renames.
     let op = rename(&g, &carol, "best friends", 1);
@@ -58,7 +76,9 @@ fn create_add_remove_leave_rename_fold_to_the_expected_group() {
     let op = remove(&g, &alice, &[&dave]);
     assert_eq!(
         g.apply(&op, w.key_of()),
-        Ok(Applied::New { audience: vec![alice.account, bob.account, carol.account, dave.account] })
+        Ok(Applied::New {
+            audience: vec![alice.account, bob.account, carol.account, dave.account]
+        })
     );
     assert!(!g.is_member(dave.account));
     // The admin leaves: the longest-standing member is the admin.
@@ -108,21 +128,32 @@ fn an_operation_out_of_sequence_or_with_another_prev_is_refused() {
     let mut op = c.op.clone();
     op.seq = 1;
     op.prev = g.head().unwrap().1;
-    assert_eq!(g.apply(&sign_op(&alice, op, alice.account, 1), w.key_of()), Err(GroupError::BadCreate));
+    assert_eq!(
+        g.apply(&sign_op(&alice, op, alice.account, 1), w.key_of()),
+        Err(GroupError::BadCreate)
+    );
     let fresh = Group::new(*g.id());
     let first = rename(&fresh, &alice, "x", 1);
-    assert_eq!(fresh.clone().apply(&first, w.key_of()), Err(GroupError::BadCreate));
+    assert_eq!(
+        fresh.clone().apply(&first, w.key_of()),
+        Err(GroupError::BadCreate)
+    );
     assert_eq!(fold(&[], w.key_of()), Err(GroupError::Empty));
 }
 
 #[test]
-fn a_group_id_is_derived_from_its_creator_so_it_cannot_be_a_1_to_1_conversation_or_another_creators() {
+fn a_group_id_is_derived_from_its_creator_so_it_cannot_be_a_1_to_1_conversation_or_another_creators(
+) {
     let (alice, bob, mallory) = (who(1), who(2), who(66));
     let w = World::knowing(&[&alice, &bob, &mallory]);
     // Mallory wants a "group" whose id is the conversation of alice and bob.
     let target = conv::dm(alice.account, bob.account);
     let mut g = Group::new(target);
-    let what = What::Create(Create { name: "x".into(), members: vec![bob.account], salt: SALT });
+    let what = What::Create(Create {
+        name: "x".into(),
+        members: vec![bob.account],
+        salt: SALT,
+    });
     let op = make_op(&g, &mallory, 1, what.clone());
     assert_eq!(g.apply(&op, w.key_of()), Err(GroupError::BadCreate));
     // Or alice's group id, with herself as creator.
@@ -138,13 +169,25 @@ fn a_non_members_operation_is_refused() {
     let (mut g, c) = create(&alice, &[&bob], "g");
     g.apply(&c, w.key_of()).unwrap();
     let before = g.clone();
-    assert_eq!(g.apply(&add(&g, &mallory, &[&mallory]), w.key_of()), Err(GroupError::NotMember));
-    assert_eq!(g.apply(&rename(&g, &mallory, "mine", 1), w.key_of()), Err(GroupError::NotMember));
-    assert_eq!(g.apply(&leave(&g, &mallory), w.key_of()), Err(GroupError::NotMember));
+    assert_eq!(
+        g.apply(&add(&g, &mallory, &[&mallory]), w.key_of()),
+        Err(GroupError::NotMember)
+    );
+    assert_eq!(
+        g.apply(&rename(&g, &mallory, "mine", 1), w.key_of()),
+        Err(GroupError::NotMember)
+    );
+    assert_eq!(
+        g.apply(&leave(&g, &mallory), w.key_of()),
+        Err(GroupError::NotMember)
+    );
     assert_eq!(g, before);
     // One who left is not a member any more.
     g.apply(&leave(&g, &bob), w.key_of()).unwrap();
-    assert_eq!(g.apply(&add(&g, &bob, &[&carol]), w.key_of()), Err(GroupError::NotMember));
+    assert_eq!(
+        g.apply(&add(&g, &bob, &[&carol]), w.key_of()),
+        Err(GroupError::NotMember)
+    );
 }
 
 #[test]
@@ -153,13 +196,28 @@ fn a_remove_by_a_member_who_is_not_the_admin_is_refused() {
     let w = World::knowing(&[&alice, &bob, &carol]);
     let (mut g, c) = create(&alice, &[&bob, &carol], "g");
     g.apply(&c, w.key_of()).unwrap();
-    assert_eq!(g.apply(&remove(&g, &bob, &[&carol]), w.key_of()), Err(GroupError::NotAdmin));
-    assert_eq!(g.apply(&remove(&g, &bob, &[&alice]), w.key_of()), Err(GroupError::NotAdmin));
+    assert_eq!(
+        g.apply(&remove(&g, &bob, &[&carol]), w.key_of()),
+        Err(GroupError::NotAdmin)
+    );
+    assert_eq!(
+        g.apply(&remove(&g, &bob, &[&alice]), w.key_of()),
+        Err(GroupError::NotAdmin)
+    );
     assert_eq!(g.members().len(), 3);
     // The admin: not itself (that is Leave), not a stranger, not nobody.
-    assert_eq!(g.apply(&remove(&g, &alice, &[&alice]), w.key_of()), Err(GroupError::Invalid));
-    assert_eq!(g.apply(&remove(&g, &alice, &[&who(9)]), w.key_of()), Err(GroupError::Invalid));
-    assert_eq!(g.apply(&remove(&g, &alice, &[]), w.key_of()), Err(GroupError::Invalid));
+    assert_eq!(
+        g.apply(&remove(&g, &alice, &[&alice]), w.key_of()),
+        Err(GroupError::Invalid)
+    );
+    assert_eq!(
+        g.apply(&remove(&g, &alice, &[&who(9)]), w.key_of()),
+        Err(GroupError::Invalid)
+    );
+    assert_eq!(
+        g.apply(&remove(&g, &alice, &[]), w.key_of()),
+        Err(GroupError::Invalid)
+    );
     assert!(g.apply(&remove(&g, &alice, &[&carol]), w.key_of()).is_ok());
 }
 
@@ -178,17 +236,37 @@ fn the_cap_is_32_members_a_33rd_is_refused() {
     let (mut g, c) = create(&people[0], &refs[1..32], "full");
     g.apply(&c, w.key_of()).unwrap();
     assert_eq!(g.members().len(), 32);
-    assert_eq!(g.apply(&add(&g, &people[1], &[&people[32]]), w.key_of()), Err(GroupError::Full));
+    assert_eq!(
+        g.apply(&add(&g, &people[1], &[&people[32]]), w.key_of()),
+        Err(GroupError::Full)
+    );
     // After one leaves there is room for one, not two.
     g.apply(&leave(&g, &people[5]), w.key_of()).unwrap();
-    assert_eq!(g.apply(&add(&g, &people[1], &[&people[32], &people[33]]), w.key_of()), Err(GroupError::Full));
-    assert!(g.apply(&add(&g, &people[1], &[&people[32]]), w.key_of()).is_ok());
+    assert_eq!(
+        g.apply(
+            &add(&g, &people[1], &[&people[32], &people[33]]),
+            w.key_of()
+        ),
+        Err(GroupError::Full)
+    );
+    assert!(g
+        .apply(&add(&g, &people[1], &[&people[32]]), w.key_of())
+        .is_ok());
     assert_eq!(g.members().len(), 32);
     // Adding one who is a member, or the same one twice.
     g.apply(&leave(&g, &people[6]), w.key_of()).unwrap();
-    assert_eq!(g.apply(&add(&g, &people[1], &[&people[2]]), w.key_of()), Err(GroupError::Invalid));
+    assert_eq!(
+        g.apply(&add(&g, &people[1], &[&people[2]]), w.key_of()),
+        Err(GroupError::Invalid)
+    );
     g.apply(&leave(&g, &people[7]), w.key_of()).unwrap();
-    assert_eq!(g.apply(&add(&g, &people[1], &[&people[33], &people[33]]), w.key_of()), Err(GroupError::Invalid));
+    assert_eq!(
+        g.apply(
+            &add(&g, &people[1], &[&people[33], &people[33]]),
+            w.key_of()
+        ),
+        Err(GroupError::Invalid)
+    );
 }
 
 #[test]
@@ -206,12 +284,17 @@ fn an_operation_signed_with_a_wrong_key_or_altered_after_signing_is_refused() {
     assert_eq!(g.apply(&forged, w.key_of()), Err(GroupError::BadSignature));
     // Bob's operation with its content changed.
     let mut altered = add(&g, &bob, &[&carol]);
-    altered.op.what = What::Add(Members { members: vec![mallory.account] });
+    altered.op.what = What::Add(Members {
+        members: vec![mallory.account],
+    });
     assert_eq!(g.apply(&altered, w.key_of()), Err(GroupError::BadSignature));
     // Bob's operation relabelled as alice's (to make a Remove the admin's).
     let mut relabelled = add(&g, &bob, &[&carol]);
     relabelled.by = alice.account;
-    assert_eq!(g.apply(&relabelled, w.key_of()), Err(GroupError::BadSignature));
+    assert_eq!(
+        g.apply(&relabelled, w.key_of()),
+        Err(GroupError::BadSignature)
+    );
     // A key version the receiver has no pin for.
     let unknown = make_op(&g, &bob.at_version(7), 1, What::Leave);
     assert_eq!(g.apply(&unknown, w.key_of()), Err(GroupError::UnknownKey));
@@ -249,11 +332,15 @@ fn two_operations_for_one_seq_the_same_one_stands_on_both_sides_whatever_the_ord
         if op_hash(&b1) < op_hash(&c1) {
             bob_wins += 1;
             assert_eq!(r1, Err(GroupError::LostFork));
-            assert!(matches!(r2, Ok(Applied::Replaced { ref dropped, .. }) if dropped == &vec![c1.clone()]));
+            assert!(
+                matches!(r2, Ok(Applied::Replaced { ref dropped, .. }) if dropped == &vec![c1.clone()])
+            );
             assert!(matches!(r3, Ok(Applied::New { .. })));
             assert_eq!(one.name(), "bob's second");
         } else {
-            assert!(matches!(r1, Ok(Applied::Replaced { ref dropped, .. }) if dropped == &vec![b1.clone(), b2.clone()]));
+            assert!(
+                matches!(r1, Ok(Applied::Replaced { ref dropped, .. }) if dropped == &vec![b1.clone(), b2.clone()])
+            );
             assert_eq!(r2, Err(GroupError::LostFork));
             assert_eq!(r3, Err(GroupError::PrevMismatch));
             assert_eq!(one.name(), "carol's name");
@@ -264,7 +351,10 @@ fn two_operations_for_one_seq_the_same_one_stands_on_both_sides_whatever_the_ord
             assert_eq!(one, two);
         }
     }
-    assert!(bob_wins > 0 && bob_wins < 12, "both outcomes were exercised: {bob_wins}");
+    assert!(
+        bob_wins > 0 && bob_wins < 12,
+        "both outcomes were exercised: {bob_wins}"
+    );
 }
 
 #[test]
@@ -282,7 +372,10 @@ fn at_one_seq_the_admins_operation_stands_over_a_members_whatever_the_hashes() {
         assert_eq!(one.apply(&hers, w.key_of()), Err(GroupError::LostFork));
         let mut two = base.clone();
         two.apply(&hers, w.key_of()).unwrap();
-        assert!(matches!(two.apply(&removal, w.key_of()), Ok(Applied::Replaced { .. })));
+        assert!(matches!(
+            two.apply(&removal, w.key_of()),
+            Ok(Applied::Replaced { .. })
+        ));
         assert_eq!(one, two);
         assert!(!one.is_member(carol.account));
     }
@@ -300,7 +393,13 @@ fn a_removed_member_has_no_slot_in_later_messages_and_cannot_open_them() {
     assert!(open(&carol, &before, &alice.pin()).is_ok());
 
     g.apply(&remove(&g, &alice, &[&carol]), w.key_of()).unwrap();
-    let after = seal(&alice, &pins(&g), &text(*g.id(), 2, "without carol"), &rnd(2)).unwrap();
+    let after = seal(
+        &alice,
+        &pins(&g),
+        &text(*g.id(), 2, "without carol"),
+        &rnd(2),
+    )
+    .unwrap();
     assert!(after.slots.iter().all(|s| s.to != carol.account));
     assert_eq!(open(&carol, &after, &alice.pin()), Err(OpenError::NotForMe));
     assert!(open(&bob, &after, &alice.pin()).is_ok());
@@ -308,7 +407,10 @@ fn a_removed_member_has_no_slot_in_later_messages_and_cannot_open_them() {
     // the envelope is signed, and the content key is another.
     let mut spliced = after.clone();
     spliced.slots.push(before.slots[2].clone());
-    assert_eq!(open(&carol, &spliced, &alice.pin()), Err(OpenError::BadSignature));
+    assert_eq!(
+        open(&carol, &spliced, &alice.pin()),
+        Err(OpenError::BadSignature)
+    );
 }
 
 /// A GROUP OF ONE: a Create that names nobody else is a group whose only
@@ -319,22 +421,41 @@ fn a_group_is_created_by_its_creator_alone_holds_messages_and_grows_later() {
     let (alice, bob, carol) = (who(1), who(2), who(3));
     let w = World::knowing(&[&alice, &bob, &carol]);
     let (mut g, op) = create(&alice, &[], "just me");
-    assert_eq!(g.apply(&op, w.key_of()), Ok(Applied::New { audience: vec![alice.account] }));
-    assert_eq!((g.name(), g.admin(), g.members()), ("just me", Some(alice.account), &[alice.account][..]));
+    assert_eq!(
+        g.apply(&op, w.key_of()),
+        Ok(Applied::New {
+            audience: vec![alice.account]
+        })
+    );
+    assert_eq!(
+        (g.name(), g.admin(), g.members()),
+        ("just me", Some(alice.account), &[alice.account][..])
+    );
     assert_eq!(fold(g.log(), w.key_of()).unwrap(), g);
     let pins = |g: &Group| g.members().iter().map(|a| w.pins[a]).collect::<Vec<_>>();
 
     // A message in it has one slot, the creator's own: another device of hers opens it, nobody else does.
     let alone = text(*g.id(), 1, "a list for later");
     let sealed = seal(&alice, &pins(&g), &alone, &rnd(1)).unwrap();
-    assert_eq!(sealed.slots.iter().map(|s| s.to).collect::<Vec<_>>(), [alice.account]);
+    assert_eq!(
+        sealed.slots.iter().map(|s| s.to).collect::<Vec<_>>(),
+        [alice.account]
+    );
     assert_eq!(open(&alice, &sealed, &alice.pin()), Ok(alone));
     assert_eq!(open(&bob, &sealed, &alice.pin()), Err(OpenError::NotForMe));
 
     // Nobody but the member writes its log; she adds people later, and what follows is sealed to them too.
-    assert_eq!(g.clone().apply(&add(&g, &bob, &[&bob]), w.key_of()), Err(GroupError::NotMember));
+    assert_eq!(
+        g.clone().apply(&add(&g, &bob, &[&bob]), w.key_of()),
+        Err(GroupError::NotMember)
+    );
     let op = add(&g, &alice, &[&bob, &carol]);
-    assert_eq!(g.apply(&op, w.key_of()), Ok(Applied::New { audience: vec![alice.account, bob.account, carol.account] }));
+    assert_eq!(
+        g.apply(&op, w.key_of()),
+        Ok(Applied::New {
+            audience: vec![alice.account, bob.account, carol.account]
+        })
+    );
     assert_eq!(g.members(), [alice.account, bob.account, carol.account]);
     let later = text(*g.id(), 2, "welcome");
     let sealed2 = seal(&alice, &pins(&g), &later, &rnd(2)).unwrap();
@@ -354,7 +475,12 @@ fn a_group_is_created_by_its_creator_alone_holds_messages_and_grows_later() {
 // ------------------------------------------------------------ the picture
 
 fn picture(g: &Group, by: &Who, bytes: &[u8], at_ms: u64) -> SignedOp {
-    make_op(&g, &by, at_ms, What::Picture(PictureRef::of(bytes, "image/webp")))
+    make_op(
+        &g,
+        &by,
+        at_ms,
+        What::Picture(PictureRef::of(bytes, "image/webp")),
+    )
 }
 
 #[test]
@@ -366,22 +492,39 @@ fn any_member_sets_the_picture_the_fold_gives_the_last_one_and_it_can_be_taken_a
     assert_eq!(g.picture(), None);
     // A member who is not the admin sets it; the audience is the members.
     let first = picture(&g, &bob, b"first picture", 10);
-    assert_eq!(g.apply(&first, w.key_of()), Ok(Applied::New { audience: vec![alice.account, bob.account] }));
-    assert_eq!(g.picture(), Some(&PictureRef::of(b"first picture", "image/webp")));
+    assert_eq!(
+        g.apply(&first, w.key_of()),
+        Ok(Applied::New {
+            audience: vec![alice.account, bob.account]
+        })
+    );
+    assert_eq!(
+        g.picture(),
+        Some(&PictureRef::of(b"first picture", "image/webp"))
+    );
     assert_eq!(g.picture_op().map(|op| op.by), Some(bob.account));
     // Something else in between leaves it.
     let op = rename(&g, &alice, "named", 11);
     g.apply(&op, w.key_of()).unwrap();
-    assert_eq!(g.picture().map(|p| p.hash), Some(PictureRef::of(b"first picture", "image/webp").hash));
+    assert_eq!(
+        g.picture().map(|p| p.hash),
+        Some(PictureRef::of(b"first picture", "image/webp").hash)
+    );
     // The admin changes it: the last one stands.
     let second = picture(&g, &alice, b"second picture", 12);
     g.apply(&second, w.key_of()).unwrap();
-    assert_eq!(g.picture(), Some(&PictureRef::of(b"second picture", "image/webp")));
+    assert_eq!(
+        g.picture(),
+        Some(&PictureRef::of(b"second picture", "image/webp"))
+    );
     assert_eq!(g.picture_op().map(|op| op.by), Some(alice.account));
     // The bytes an operation names are known by their hash and size; others are not.
     assert!(g.names_picture(b"first picture") && g.names_picture(b"second picture"));
     assert!(!g.names_picture(b"second pictur3") && !g.names_picture(b""));
-    assert!(g.picture().unwrap().names(b"second picture") && !g.picture().unwrap().names(b"first picture"));
+    assert!(
+        g.picture().unwrap().names(b"second picture")
+            && !g.picture().unwrap().names(b"first picture")
+    );
     // The same log folds to the same picture anywhere.
     assert_eq!(fold(g.log(), w.key_of()).unwrap().picture(), g.picture());
     // Taken away.
@@ -397,20 +540,57 @@ fn a_non_member_cannot_set_the_picture_and_one_over_its_bounds_is_refused() {
     let w = World::knowing(&[&alice, &bob, &carol]);
     let (mut g, c) = create(&alice, &[&bob], "g");
     g.apply(&c, w.key_of()).unwrap();
-    assert_eq!(g.apply(&picture(&g, &carol, b"mine", 5), w.key_of()), Err(GroupError::NotMember));
+    assert_eq!(
+        g.apply(&picture(&g, &carol, b"mine", 5), w.key_of()),
+        Err(GroupError::NotMember)
+    );
     // A removed member cannot either.
     let op = remove(&g, &alice, &[&bob]);
     g.apply(&op, w.key_of()).unwrap();
-    assert_eq!(g.apply(&picture(&g, &bob, b"still mine", 6), w.key_of()), Err(GroupError::NotMember));
+    assert_eq!(
+        g.apply(&picture(&g, &bob, b"still mine", 6), w.key_of()),
+        Err(GroupError::NotMember)
+    );
     assert_eq!(g.picture(), None);
     // Over the bound, of no kind a picture may be, or half "none".
-    let refused = |what: PictureRef| g.clone().apply(&make_op(&g, &alice, 7, What::Picture(what)), w.key_of());
-    let good = PictureRef { hash: [7; 32], mime: "image/jpeg".into(), size: MAX_PICTURE_BYTES as u32 };
+    let refused = |what: PictureRef| {
+        g.clone()
+            .apply(&make_op(&g, &alice, 7, What::Picture(what)), w.key_of())
+    };
+    let good = PictureRef {
+        hash: [7; 32],
+        mime: "image/jpeg".into(),
+        size: MAX_PICTURE_BYTES as u32,
+    };
     assert!(refused(good.clone()).is_ok());
-    assert_eq!(refused(PictureRef { size: MAX_PICTURE_BYTES as u32 + 1, ..good.clone() }), Err(GroupError::Invalid));
-    assert_eq!(refused(PictureRef { mime: "text/html".into(), ..good.clone() }), Err(GroupError::Invalid));
-    assert_eq!(refused(PictureRef { mime: "image/svg+xml".into(), ..good.clone() }), Err(GroupError::Invalid));
-    assert_eq!(refused(PictureRef { size: 0, ..good.clone() }), Err(GroupError::Invalid));
+    assert_eq!(
+        refused(PictureRef {
+            size: MAX_PICTURE_BYTES as u32 + 1,
+            ..good.clone()
+        }),
+        Err(GroupError::Invalid)
+    );
+    assert_eq!(
+        refused(PictureRef {
+            mime: "text/html".into(),
+            ..good.clone()
+        }),
+        Err(GroupError::Invalid)
+    );
+    assert_eq!(
+        refused(PictureRef {
+            mime: "image/svg+xml".into(),
+            ..good.clone()
+        }),
+        Err(GroupError::Invalid)
+    );
+    assert_eq!(
+        refused(PictureRef {
+            size: 0,
+            ..good.clone()
+        }),
+        Err(GroupError::Invalid)
+    );
     assert!(refused(PictureRef::none()).is_ok());
     // A signed operation whose picture was altered after signing does not verify.
     let mut altered = picture(&g, &alice, b"a", 8);
@@ -427,20 +607,30 @@ fn two_pictures_for_one_seq_converge_on_the_same_one_whatever_the_order() {
     let (mut g, c) = create(&alice, &[&bob, &carol], "g");
     g.apply(&c, w.key_of()).unwrap();
     // Two members who are not the admin set a picture at once.
-    let (b, k) = (picture(&g, &bob, b"bob's", 20), picture(&g, &carol, b"carol's", 20));
+    let (b, k) = (
+        picture(&g, &bob, b"bob's", 20),
+        picture(&g, &carol, b"carol's", 20),
+    );
     let (mut one, mut two) = (g.clone(), g.clone());
     let _ = one.apply(&b, w.key_of());
     let _ = one.apply(&k, w.key_of());
     let _ = two.apply(&k, w.key_of());
     let _ = two.apply(&b, w.key_of());
     assert_eq!(one, two);
-    let winner = if op_hash(&b) < op_hash(&k) { &b"bob's"[..] } else { &b"carol's"[..] };
+    let winner = if op_hash(&b) < op_hash(&k) {
+        &b"bob's"[..]
+    } else {
+        &b"carol's"[..]
+    };
     assert!(one.picture().unwrap().names(winner));
     assert_eq!(one.log().len(), 2);
     // The admin's stands over a member's.
     let a = picture(&g, &alice, b"alice's", 20);
     for device in [&mut one, &mut two] {
-        assert!(matches!(device.apply(&a, w.key_of()), Ok(Applied::Replaced { .. })));
+        assert!(matches!(
+            device.apply(&a, w.key_of()),
+            Ok(Applied::Replaced { .. })
+        ));
     }
     assert_eq!(one, two);
     assert!(one.picture().unwrap().names(b"alice's"));
@@ -466,16 +656,41 @@ fn what_was_packed_before_pictures_existed_packs_the_same_and_a_picture_fits_the
         #[psio(max = 128)]
         ops: Vec<SignedOp>,
     }
-    let before = psio::to_pssz(&GroupOpsBefore { ops: g.log().to_vec() });
-    assert_eq!(psio::from_pssz::<GroupOps>(&before).unwrap(), GroupOps { ops: g.log().to_vec() });
-    assert_eq!(psio::to_pssz(&GroupOps { ops: g.log().to_vec() }), before);
+    let before = psio::to_pssz(&GroupOpsBefore {
+        ops: g.log().to_vec(),
+    });
+    assert_eq!(
+        psio::from_pssz::<GroupOps>(&before).unwrap(),
+        GroupOps {
+            ops: g.log().to_vec()
+        }
+    );
+    assert_eq!(
+        psio::to_pssz(&GroupOps {
+            ops: g.log().to_vec()
+        }),
+        before
+    );
     // And `Body`'s alternatives before the new one keep theirs: a group message packs with selector 3.
     assert_eq!(psio::to_pssz(&Body::Group(GroupOps { ops: vec![] }))[0], 3);
 
     // A picture of the most bytes, with its operation, sealed to a full group, is within the mailbox.
     let bytes = vec![0xA5u8; MAX_PICTURE_BYTES];
-    let op = make_op(&g, &alice, 9, What::Picture(PictureRef::of(&bytes, "image/webp")));
-    let message = Message { id: [1; 16], conv: *g.id(), sent_ms: 9, body: Body::Picture(GroupPicture { op: op.clone(), bytes: bytes.clone() }) };
+    let op = make_op(
+        &g,
+        &alice,
+        9,
+        What::Picture(PictureRef::of(&bytes, "image/webp")),
+    );
+    let message = Message {
+        id: [1; 16],
+        conv: *g.id(),
+        sent_ms: 9,
+        body: Body::Picture(GroupPicture {
+            op: op.clone(),
+            bytes: bytes.clone(),
+        }),
+    };
     let everyone: Vec<Who> = (1..=32).map(who).collect();
     let pins: Vec<_> = everyone.iter().map(|w| w.pin()).collect();
     let sealed = seal(&alice, &pins, &message, &rnd(3)).unwrap();
@@ -483,6 +698,12 @@ fn what_was_packed_before_pictures_existed_packs_the_same_and_a_picture_fits_the
     assert!(packed.len() <= wire::MAX_MAILBOX, "{} bytes", packed.len());
     assert!(packed.len() > MAX_PICTURE_BYTES + 32 * 60);
     // One byte more than the bound does not pack.
-    let over = Message { body: Body::Picture(GroupPicture { op, bytes: vec![0; MAX_PICTURE_BYTES + 1] }), ..message };
+    let over = Message {
+        body: Body::Picture(GroupPicture {
+            op,
+            bytes: vec![0; MAX_PICTURE_BYTES + 1],
+        }),
+        ..message
+    };
     assert!(wire::pack(&over).is_err());
 }

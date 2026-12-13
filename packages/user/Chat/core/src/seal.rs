@@ -15,7 +15,10 @@
 
 use crate::keys::{self, digest, PinnedKey, ToSign};
 use crate::pad;
-use crate::wire::{self, Account, Message, Sealed, SealedHeader, Slot, WireError, MAX_SEALED, MAX_SLOTS, SLOT_BOX, SUITE_ROOTS};
+use crate::wire::{
+    self, Account, Message, Sealed, SealedHeader, Slot, WireError, MAX_SEALED, MAX_SLOTS, SLOT_BOX,
+    SUITE_ROOTS,
+};
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use hkdf::Hkdf;
@@ -58,11 +61,26 @@ pub struct Kind {
 
 #[allow(non_upper_case_globals)]
 impl Kind {
-    pub const Mail: Kind = Kind { what: What::Mail, since: keys::FRAMED };
-    pub const Intro: Kind = Kind { what: What::Intro, since: keys::FRAMED };
-    pub const CallOffer: Kind = Kind { what: What::CallOffer, since: keys::FRAMED };
-    pub const CallAnswer: Kind = Kind { what: What::CallAnswer, since: keys::FRAMED };
-    pub const Call: Kind = Kind { what: What::Call, since: keys::FRAMED };
+    pub const Mail: Kind = Kind {
+        what: What::Mail,
+        since: keys::FRAMED,
+    };
+    pub const Intro: Kind = Kind {
+        what: What::Intro,
+        since: keys::FRAMED,
+    };
+    pub const CallOffer: Kind = Kind {
+        what: What::CallOffer,
+        since: keys::FRAMED,
+    };
+    pub const CallAnswer: Kind = Kind {
+        what: What::CallAnswer,
+        since: keys::FRAMED,
+    };
+    pub const Call: Kind = Kind {
+        what: What::Call,
+        since: keys::FRAMED,
+    };
 }
 
 impl Kind {
@@ -83,7 +101,10 @@ impl Kind {
     /// This type as an envelope whose header names the schema version
     /// `version` has it.
     pub fn of(self, version: u32) -> Kind {
-        Kind { what: self.what, since: keys::since_at(self.name(), version) }
+        Kind {
+            what: self.what,
+            since: keys::since_at(self.name(), version),
+        }
     }
 
     /// The version of the schema that defined it.
@@ -138,7 +159,12 @@ pub fn slot_context(kind: Kind, from: Account) -> Vec<u8> {
 }
 
 fn header_aad(sealed: &Sealed) -> Result<[u8; 32], WireError> {
-    let header = SealedHeader { suite: sealed.suite, from: sealed.from, from_version: sealed.from_version, slots: sealed.slots.clone() };
+    let header = SealedHeader {
+        suite: sealed.suite,
+        from: sealed.from,
+        from_version: sealed.from_version,
+        slots: sealed.slots.clone(),
+    };
     Ok(digest(b"", &wire::pack(&header)?))
 }
 
@@ -147,7 +173,11 @@ fn header_aad(sealed: &Sealed) -> Result<[u8; 32], WireError> {
 pub fn to_sign(sealed: &Sealed, kind: Kind) -> Result<ToSign, WireError> {
     let mut unsigned = sealed.clone();
     unsigned.sig = [0u8; 64];
-    Ok(ToSign::at(kind.name(), kind.since(), digest(DOMAIN_SEALED, &wire::pack(&unsigned)?)))
+    Ok(ToSign::at(
+        kind.name(),
+        kind.since(),
+        digest(DOMAIN_SEALED, &wire::pack(&unsigned)?),
+    ))
 }
 
 /// Seals `message` from `from` (the sender's own pinned key: its account
@@ -170,7 +200,14 @@ pub fn to_sign(sealed: &Sealed, kind: Kind) -> Result<ToSign, WireError> {
 /// so it only ever goes device to device) is sealed without zeros rather
 /// than refused. `kind` is sealed as this code defines it, whatever
 /// version it was read at.
-pub fn seal(from: &PinnedKey, recipients: &[PinnedKey], message: &Message, random: &[u8; SEAL_RANDOM], kind: Kind, hidden: bool) -> Result<(Sealed, ToSign), SealError> {
+pub fn seal(
+    from: &PinnedKey,
+    recipients: &[PinnedKey],
+    message: &Message,
+    random: &[u8; SEAL_RANDOM],
+    kind: Kind,
+    hidden: bool,
+) -> Result<(Sealed, ToSign), SealError> {
     let kind = kind.of(keys::SCHEMA_VERSION);
     if recipients.is_empty() {
         return Err(SealError::NoRecipients);
@@ -189,9 +226,11 @@ pub fn seal(from: &PinnedKey, recipients: &[PinnedKey], message: &Message, rando
 
     let hk = Hkdf::<Sha256>::new(Some(&digest(SALT_RANDOM, &plain[..])), random);
     let mut content_key = Zeroizing::new([0u8; 32]);
-    hk.expand(b"key", &mut *content_key).expect("32 bytes is a valid HKDF length");
+    hk.expand(b"key", &mut *content_key)
+        .expect("32 bytes is a valid HKDF length");
     let mut nonce = [0u8; 12];
-    hk.expand(b"nonce", &mut nonce).expect("12 bytes is a valid HKDF length");
+    hk.expand(b"nonce", &mut nonce)
+        .expect("12 bytes is a valid HKDF length");
 
     let context = slot_context(kind, from.account);
     let mut slots = Vec::with_capacity(recipients.len());
@@ -201,7 +240,11 @@ pub fn seal(from: &PinnedKey, recipients: &[PinnedKey], message: &Message, rando
         let mut wrapped = None;
         for counter in 0u8..=255 {
             let mut ephemeral = Zeroizing::new([0u8; 32]);
-            hk.expand_multi_info(&[b"eph", &(index as u16).to_le_bytes(), &[counter]], &mut *ephemeral).expect("32 bytes is a valid HKDF length");
+            hk.expand_multi_info(
+                &[b"eph", &(index as u16).to_le_bytes(), &[counter]],
+                &mut *ephemeral,
+            )
+            .expect("32 bytes is a valid HKDF length");
             match app_keys::seal_to(&r.enc, &r.scope(), &context, &content_key[..], &ephemeral) {
                 Ok(sealed) => {
                     wrapped = Some(sealed);
@@ -212,14 +255,36 @@ pub fn seal(from: &PinnedKey, recipients: &[PinnedKey], message: &Message, rando
                 Err(_) => return Err(SealError::BadKey(r.account)),
             }
         }
-        let wrapped: [u8; SLOT_BOX] = wrapped.and_then(|sealed| sealed.try_into().ok()).ok_or(SealError::BadKey(r.account))?;
-        slots.push(Slot { to: r.account, version: r.version, wrapped });
+        let wrapped: [u8; SLOT_BOX] = wrapped
+            .and_then(|sealed| sealed.try_into().ok())
+            .ok_or(SealError::BadKey(r.account))?;
+        slots.push(Slot {
+            to: r.account,
+            version: r.version,
+            wrapped,
+        });
     }
 
-    let mut sealed = Sealed { suite: SUITE_ROOTS, from: from.account, from_version: from.version, slots, nonce, text: Vec::new(), sig: [0u8; 64] };
+    let mut sealed = Sealed {
+        suite: SUITE_ROOTS,
+        from: from.account,
+        from_version: from.version,
+        slots,
+        nonce,
+        text: Vec::new(),
+        sig: [0u8; 64],
+    };
     let aad = header_aad(&sealed).map_err(|_| SealError::TooLarge)?;
     let cipher = Aes256Gcm::new_from_slice(&*content_key).expect("32-byte key");
-    sealed.text = cipher.encrypt(Nonce::from_slice(&nonce), Payload { msg: &plain[..], aad: &aad }).map_err(|_| SealError::TooLarge)?;
+    sealed.text = cipher
+        .encrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: &plain[..],
+                aad: &aad,
+            },
+        )
+        .map_err(|_| SealError::TooLarge)?;
     let what = to_sign(&sealed, kind).map_err(|_| SealError::TooLarge)?;
     Ok((sealed, what))
 }
@@ -275,25 +340,55 @@ pub struct MySlot {
 /// is checked under `sender` (the pinned keys of `sealed.from`), then this
 /// account's slot is found. Nothing is asked of a vault, and nothing is
 /// decrypted, for an envelope the signature does not cover.
-pub fn check(me: Account, sealed: &Sealed, sender: &PinnedKey, kind: Kind) -> Result<MySlot, OpenError> {
+pub fn check(
+    me: Account,
+    sealed: &Sealed,
+    sender: &PinnedKey,
+    kind: Kind,
+) -> Result<MySlot, OpenError> {
     verify(sealed, sender, kind)?;
-    let slot = sealed.slots.iter().find(|s| s.to == me).ok_or(OpenError::NotForMe)?;
+    let slot = sealed
+        .slots
+        .iter()
+        .find(|s| s.to == me)
+        .ok_or(OpenError::NotForMe)?;
     // (A one-time key that is no point of the curve: no vault is asked about it.)
     let (eph, boxed) = app_keys::split_sealed(&slot.wrapped).map_err(|_| OpenError::Tampered)?;
-    Ok(MySlot { eph, context: slot_context(kind, sealed.from), boxed: boxed.to_vec(), framed: kind.framed() })
+    Ok(MySlot {
+        eph,
+        context: slot_context(kind, sealed.from),
+        boxed: boxed.to_vec(),
+        framed: kind.framed(),
+    })
 }
 
 /// THE SECOND STEP: with the secret the account's vault gave for the
 /// slot's one-time key and context, the content key is taken out of the
 /// slot's box and the content is opened.
 pub fn finish(sealed: &Sealed, slot: &MySlot, secret: &[u8; 32]) -> Result<Message, OpenError> {
-    let content_key = Zeroizing::new(app_keys::box_open(secret, &slot.context, &slot.boxed).map_err(|_| OpenError::Tampered)?);
+    let content_key = Zeroizing::new(
+        app_keys::box_open(secret, &slot.context, &slot.boxed).map_err(|_| OpenError::Tampered)?,
+    );
     let aad = header_aad(sealed).map_err(|_| OpenError::Malformed)?;
     let cipher = Aes256Gcm::new_from_slice(&content_key[..]).map_err(|_| OpenError::Tampered)?;
-    let plain = Zeroizing::new(cipher.decrypt(Nonce::from_slice(&sealed.nonce), Payload { msg: &sealed.text, aad: &aad }).map_err(|_| OpenError::Tampered)?);
+    let plain = Zeroizing::new(
+        cipher
+            .decrypt(
+                Nonce::from_slice(&sealed.nonce),
+                Payload {
+                    msg: &sealed.text,
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| OpenError::Tampered)?,
+    );
     // (An envelope of before version 4 is the packed message itself: its kind said so, and the kind is what the
     // signature and this slot's secret were checked under.)
-    let packed = if slot.framed { pad::unframe(&plain[..]).map_err(|_| OpenError::Malformed)? } else { &plain[..] };
+    let packed = if slot.framed {
+        pad::unframe(&plain[..]).map_err(|_| OpenError::Malformed)?
+    } else {
+        &plain[..]
+    };
     wire::unpack::<Message>(packed).map_err(|e| match e {
         WireError::TooLarge => OpenError::TooLarge,
         WireError::Malformed => OpenError::Malformed,

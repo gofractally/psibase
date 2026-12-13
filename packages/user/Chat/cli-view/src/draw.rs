@@ -97,7 +97,10 @@ pub fn wrap(text: &str, cols: usize) -> Vec<String> {
                 // The word alone is longer than a line.
                 let (mut head, mut rest) = (String::new(), String::new());
                 for c in word.chars() {
-                    if rest.is_empty() && (head.is_empty() || width(&head) + width(c.encode_utf8(&mut [0; 4])) <= cols) {
+                    if rest.is_empty()
+                        && (head.is_empty()
+                            || width(&head) + width(c.encode_utf8(&mut [0; 4])) <= cols)
+                    {
                         head.push(c);
                     } else {
                         rest.push(c);
@@ -116,14 +119,30 @@ pub fn wrap(text: &str, cols: usize) -> Vec<String> {
 }
 
 fn wrapped(text: &str, cols: usize, style: Style) -> Lines {
-    wrap(text, cols).into_iter().map(|line| styled(line, style)).collect()
+    wrap(text, cols)
+        .into_iter()
+        .map(|line| styled(line, style))
+        .collect()
 }
 
 // ------------------------------------------------------------------ time
 // (UTC: a view has no time zone of its own. The help says so.)
 
 const DAY_MS: u64 = 86_400_000;
-const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
 
 /// (year, month 1 to 12, day) of a moment.
 fn date(ms: u64) -> (i64, usize, i64) {
@@ -226,7 +245,11 @@ pub fn state_said(line: &api::MessageLine) -> String {
 /// What a call's line says: what became of it for this account, and of one that was answered how long it was.
 pub fn call_said(line: &api::MessageLine) -> String {
     let (kind, secs) = line.text.split_once(' ').unwrap_or((&line.text, ""));
-    let (call, capital) = if kind == "video" { ("video call", "Video call") } else { ("call", "Call") };
+    let (call, capital) = if kind == "video" {
+        ("video call", "Video call")
+    } else {
+        ("call", "Call")
+    };
     match line.note.as_str() {
         api::call_note::ANSWERED => format!("{capital}, {}", lasted(secs.parse().unwrap_or(0))),
         api::call_note::MISSED => format!("Missed {call}"),
@@ -252,9 +275,16 @@ fn accounts(names: &[&str]) -> String {
 
 /// A line of the conversation's own: a call, a change of a group, changed safety info.
 pub fn system_said(line: &api::MessageLine) -> String {
-    let who = if line.mine { "You".to_string() } else { account(&line.from) };
+    let who = if line.mine {
+        "You".to_string()
+    } else {
+        account(&line.from)
+    };
     let text = clean(&line.text, false);
-    let names: Vec<&str> = text.split([' ', ',']).filter(|name| !name.is_empty()).collect();
+    let names: Vec<&str> = text
+        .split([' ', ','])
+        .filter(|name| !name.is_empty())
+        .collect();
     match (line.kind.as_str(), line.note.as_str()) {
         (api::kind::CALL, _) => call_said(line),
         (api::kind::SAFETY, _) => format!("The safety info of {} changed", account(&line.from)),
@@ -263,7 +293,9 @@ pub fn system_said(line: &api::MessageLine) -> String {
         (_, api::group_note::ADDED) => format!("{who} added {}", accounts(&names)),
         (_, api::group_note::REMOVED) => format!("{who} removed {}", accounts(&names)),
         (_, api::group_note::LEFT) => format!("{who} left the group"),
-        (_, api::group_note::PICTURE) if text.is_empty() => format!("{who} removed the group’s picture"),
+        (_, api::group_note::PICTURE) if text.is_empty() => {
+            format!("{who} removed the group’s picture")
+        }
         (_, api::group_note::PICTURE) => format!("{who} changed the group’s picture"),
         _ => text,
     }
@@ -277,10 +309,20 @@ pub fn gate(shown: &Screenful) -> Option<(String, Vec<String>)> {
         return Some(("Opening Chat…".to_string(), Vec::new()));
     }
     if !shown.trouble.is_empty() {
-        return Some(("Chat could not start".to_string(), vec![shown.trouble.clone(), again]));
+        return Some((
+            "Chat could not start".to_string(),
+            vec![shown.trouble.clone(), again],
+        ));
     }
     if shown.status.user.is_empty() {
-        return Some(("Sign in to use Chat".to_string(), vec!["Messages are sealed to your account, so Chat needs to know whose they are.".to_string(), "Press s to sign in.".to_string()]));
+        return Some((
+            "Sign in to use Chat".to_string(),
+            vec![
+                "Messages are sealed to your account, so Chat needs to know whose they are."
+                    .to_string(),
+                "Press s to sign in.".to_string(),
+            ],
+        ));
     }
     Some(match shown.status.keys.as_str() {
         api::keys::READY => return None,
@@ -361,12 +403,32 @@ impl Parts {
 /// The calls that ring here and who knocked: said on every screen, since nothing else of them is in a terminal.
 fn notices(shown: &Screenful, cols: usize) -> Lines {
     let mut out = Lines::new();
-    for call in shown.calls.iter().filter(|call| call.state == api::call_state::RINGING_IN) {
-        let whose = shown.lines.iter().find(|line| line.conv == call.conv && call.group).map(|line| format!(" in {}", clean(&line.title, false))).unwrap_or_default();
-        out.extend(wrapped(&format!("{} is calling{whose}: answer in the browser", account(&call.from)), cols, bold()));
+    for call in shown
+        .calls
+        .iter()
+        .filter(|call| call.state == api::call_state::RINGING_IN)
+    {
+        let whose = shown
+            .lines
+            .iter()
+            .find(|line| line.conv == call.conv && call.group)
+            .map(|line| format!(" in {}", clean(&line.title, false)))
+            .unwrap_or_default();
+        out.extend(wrapped(
+            &format!(
+                "{} is calling{whose}: answer in the browser",
+                account(&call.from)
+            ),
+            cols,
+            bold(),
+        ));
     }
     for from in &shown.knocks {
-        out.extend(wrapped(&format!("{} wants to write to you.", account(from)), cols, bold()));
+        out.extend(wrapped(
+            &format!("{} wants to write to you.", account(from)),
+            cols,
+            bold(),
+        ));
     }
     out
 }
@@ -375,7 +437,11 @@ fn message_lines(shown: &Screenful, cols: usize) -> Lines {
     if shown.message.is_empty() {
         return vec![plain("")];
     }
-    wrapped(&shown.message, cols, if shown.failed { bold() } else { dim() })
+    wrapped(
+        &shown.message,
+        cols,
+        if shown.failed { bold() } else { dim() },
+    )
 }
 
 fn head(title: String, aside: String, cols: usize) -> Line<'static> {
@@ -394,12 +460,26 @@ fn gate_parts(title: String, said: Vec<String>, cols: usize) -> Parts {
         body.extend(wrapped(&paragraph, cols, Style::new()));
         body.push(plain(""));
     }
-    Parts { top: vec![head("Chat".to_string(), String::new(), cols), plain("")], body, bottom: Vec::new(), focus: Focus::Top }
+    Parts {
+        top: vec![head("Chat".to_string(), String::new(), cols), plain("")],
+        body,
+        bottom: Vec::new(),
+        focus: Focus::Top,
+    }
 }
 
 fn list_parts(shown: &Screenful, cols: usize) -> Parts {
-    let unread: u32 = shown.lines.iter().filter(|line| !line.request).map(|line| line.unread).sum();
-    let aside = if unread > 0 { format!("{}   {unread} unread", account(&shown.status.user)) } else { account(&shown.status.user) };
+    let unread: u32 = shown
+        .lines
+        .iter()
+        .filter(|line| !line.request)
+        .map(|line| line.unread)
+        .sum();
+    let aside = if unread > 0 {
+        format!("{}   {unread} unread", account(&shown.status.user))
+    } else {
+        account(&shown.status.user)
+    };
     let mut top = vec![head("Chat".to_string(), aside, cols)];
     top.extend(notices(shown, cols));
     top.push(plain(""));
@@ -409,7 +489,11 @@ fn list_parts(shown: &Screenful, cols: usize) -> Parts {
     let requests = shown.lines.iter().filter(|line| line.request).count();
     if requests > 0 {
         body.push(styled(format!("Requests {requests}"), bold()));
-        body.extend(wrapped("From people who are not in your contacts. They are not told whether you read this.", cols, dim()));
+        body.extend(wrapped(
+            "From people who are not in your contacts. They are not told whether you read this.",
+            cols,
+            dim(),
+        ));
     }
     // (A narrow terminal gives the names less, so that some of the last line is always seen.)
     // (A third of it: an account name of ten characters is whole at 40 columns.)
@@ -425,20 +509,46 @@ fn list_parts(shown: &Screenful, cols: usize) -> Parts {
             Some(from) if line.group => format!("{}: ", account(from)),
             _ => String::new(),
         };
-        let marks = format!("{}{}", if line.safety_changed { "[safety info changed] " } else { "" }, if line.waiting { "[waiting] " } else { "" });
+        let marks = format!(
+            "{}{}",
+            if line.safety_changed {
+                "[safety info changed] "
+            } else {
+                ""
+            },
+            if line.waiting { "[waiting] " } else { "" }
+        );
         let mut end = list_time(line.last_at_ms, shown.now_ms);
         if line.request {
             end = format!("{end} request");
         } else if line.unread > 0 {
-            end = format!("{end} ({})", if line.unread > 99 { "99+".to_string() } else { line.unread.to_string() });
+            end = format!(
+                "{end} ({})",
+                if line.unread > 99 {
+                    "99+".to_string()
+                } else {
+                    line.unread.to_string()
+                }
+            );
         }
         let end = end.trim().to_string();
         let room = cols.saturating_sub(width(&end) + 1);
         let title = cut(&title, names);
         let pad = " ".repeat(names.saturating_sub(width(&title)));
-        let text = cut(&format!("{} {title}{pad} {marks}{from}{}", if n == shown.selected { ">" } else { " " }, clean(&line.last_text, false)), room);
+        let text = cut(
+            &format!(
+                "{} {title}{pad} {marks}{from}{}",
+                if n == shown.selected { ">" } else { " " },
+                clean(&line.last_text, false)
+            ),
+            room,
+        );
         let gap = " ".repeat(room.saturating_sub(width(&text)) + 1);
-        let mut style = if line.unread > 0 || line.request { bold() } else { Style::new() };
+        let mut style = if line.unread > 0 || line.request {
+            bold()
+        } else {
+            Style::new()
+        };
         if n == shown.selected {
             style = style.add_modifier(Modifier::REVERSED);
             focus = Focus::Row(body.len());
@@ -446,12 +556,21 @@ fn list_parts(shown: &Screenful, cols: usize) -> Parts {
         body.push(styled(format!("{text}{gap}{end}"), style));
     }
     if shown.lines.is_empty() {
-        body.extend(wrapped("No conversations yet. Start one with n: new message.", cols, dim()));
+        body.extend(wrapped(
+            "No conversations yet. Start one with n: new message.",
+            cols,
+            dim(),
+        ));
     }
     if shown.more.is_some() {
         body.push(styled("Down: earlier conversations", dim()));
     }
-    Parts { top, body, bottom: message_lines(shown, cols), focus }
+    Parts {
+        top,
+        body,
+        bottom: message_lines(shown, cols),
+        focus,
+    }
 }
 
 fn is_picture(mime: &str) -> bool {
@@ -468,17 +587,35 @@ pub fn thread_lines(shown: &Screenful, thread: &Thread, cols: usize) -> Lines {
     for line in &thread.messages {
         if line.sent_ms / DAY_MS != day {
             day = line.sent_ms / DAY_MS;
-            out.push(styled(format!("── {} ──", day_name(line.sent_ms, shown.now_ms)), dim()));
+            out.push(styled(
+                format!("── {} ──", day_name(line.sent_ms, shown.now_ms)),
+                dim(),
+            ));
         }
         let time = clock(line.sent_ms);
         if line.kind != api::kind::TEXT {
-            out.extend(wrapped(&format!("{}  {time}", system_said(line)), cols, dim()));
+            out.extend(wrapped(
+                &format!("{}  {time}", system_said(line)),
+                cols,
+                dim(),
+            ));
             continue;
         }
-        let who = if line.mine { "You".to_string() } else { account(&line.from) };
-        let state = if line.mine { state_said(line) } else { String::new() };
+        let who = if line.mine {
+            "You".to_string()
+        } else {
+            account(&line.from)
+        };
+        let state = if line.mine {
+            state_said(line)
+        } else {
+            String::new()
+        };
         let short = state.is_empty() || width(&who) + width(&time) + width(&state) + 5 <= cols;
-        let mut spans = vec![Span::styled(cut(&who, cols.saturating_sub(7)), bold()), Span::styled(format!("  {time}"), dim())];
+        let mut spans = vec![
+            Span::styled(cut(&who, cols.saturating_sub(7)), bold()),
+            Span::styled(format!("  {time}"), dim()),
+        ];
         if short && !state.is_empty() {
             spans.push(Span::styled(format!(" · {state}"), dim()));
         }
@@ -487,7 +624,10 @@ pub fn thread_lines(shown: &Screenful, thread: &Thread, cols: usize) -> Lines {
             out.extend(wrapped(&state, cols, dim()));
         }
         if line.reply_to.is_some() {
-            let quoted = line.reply_preview.as_deref().map_or("A message".to_string(), |text| clean(text, false));
+            let quoted = line
+                .reply_preview
+                .as_deref()
+                .map_or("A message".to_string(), |text| clean(text, false));
             out.push(styled(cut(&format!("│ {quoted}"), cols), dim()));
         }
         if !line.text.is_empty() {
@@ -496,7 +636,18 @@ pub fn thread_lines(shown: &Screenful, thread: &Thread, cols: usize) -> Lines {
         // (Of a request the text only: what is attached is neither shown nor asked for before it is accepted.)
         if !thread.info.request {
             for file in &line.attachments {
-                out.push(plain(if is_picture(&file.mime) { "[picture]".to_string() } else { cut(&format!("[file: {}, {}]", clean(&file.name, false), size_of(file.size)), cols) }));
+                out.push(plain(if is_picture(&file.mime) {
+                    "[picture]".to_string()
+                } else {
+                    cut(
+                        &format!(
+                            "[file: {}, {}]",
+                            clean(&file.name, false),
+                            size_of(file.size)
+                        ),
+                        cols,
+                    )
+                }));
             }
         }
         if !line.reactions.is_empty() {
@@ -504,7 +655,17 @@ pub fn thread_lines(shown: &Screenful, thread: &Thread, cols: usize) -> Lines {
                 .reactions
                 .iter()
                 .map(|reaction| {
-                    let by: Vec<String> = reaction.by.iter().map(|by| if *by == shown.status.user { "You".to_string() } else { account(by) }).collect();
+                    let by: Vec<String> = reaction
+                        .by
+                        .iter()
+                        .map(|by| {
+                            if *by == shown.status.user {
+                                "You".to_string()
+                            } else {
+                                account(by)
+                            }
+                        })
+                        .collect();
                     format!("{} {}", clean(&reaction.emoji, false), by.join(", "))
                 })
                 .collect();
@@ -525,9 +686,21 @@ pub fn writable(info: &api::ConvInfo) -> bool {
 fn thread_parts(shown: &Screenful, thread: &Thread, cols: usize) -> Parts {
     let info = &thread.info;
     let user = shown.status.user.as_str();
-    let peer = info.members.iter().find(|member| member.account != user).map(|member| member.account.as_str());
+    let peer = info
+        .members
+        .iter()
+        .find(|member| member.account != user)
+        .map(|member| member.account.as_str());
     let notes = !info.group && info.members.iter().all(|member| member.account == user);
-    let title = if notes { clean(&info.title, false) } else { title_of(info.group, if info.group { None } else { peer }, &info.title) };
+    let title = if notes {
+        clean(&info.title, false)
+    } else {
+        title_of(
+            info.group,
+            if info.group { None } else { peer },
+            &info.title,
+        )
+    };
     let mut aside: Vec<String> = Vec::new();
     if info.group {
         aside.push(format!("{} members", info.members.len()));
@@ -557,13 +730,19 @@ fn thread_parts(shown: &Screenful, thread: &Thread, cols: usize) -> Parts {
     } else if info.left {
         banner("You are no longer in this group. What was said while you were is kept here.");
     } else if notes {
-        banner("Notes to self: only you read these. They are kept on this device and sent to nobody.");
+        banner(
+            "Notes to self: only you read these. They are kept on this device and sent to nobody.",
+        );
     } else if info.group && info.members.len() == 1 {
         banner("Only you are in this group. What you write is kept on this device; people you add later see what is written after they join.");
     }
     if !thread.typing.is_empty() {
         let who: Vec<&str> = thread.typing.iter().map(String::as_str).collect();
-        banner(&format!("{} {} typing…", accounts(&who), if who.len() == 1 { "is" } else { "are" }));
+        banner(&format!(
+            "{} {} typing…",
+            accounts(&who),
+            if who.len() == 1 { "is" } else { "are" }
+        ));
     }
     if writable(info) {
         // (The end of what is typed is what is seen.)
@@ -576,24 +755,71 @@ fn thread_parts(shown: &Screenful, thread: &Thread, cols: usize) -> Parts {
             }
             tail.insert(0, *c);
         }
-        bottom.push(Line::from(vec![Span::styled("> ", bold()), Span::raw(format!("{tail}_"))]));
+        bottom.push(Line::from(vec![
+            Span::styled("> ", bold()),
+            Span::raw(format!("{tail}_")),
+        ]));
     }
     bottom.extend(message_lines(shown, cols));
-    Parts { top, body: thread_lines(shown, thread, cols), bottom, focus: Focus::FromEnd(thread.up) }
+    Parts {
+        top,
+        body: thread_lines(shown, thread, cols),
+        bottom,
+        focus: Focus::FromEnd(thread.up),
+    }
 }
 
-fn new_parts(shown: &Screenful, typed: &str, people: &[api::Person], at: usize, asked: bool, cols: usize) -> Parts {
-    let top = vec![head("New message".to_string(), account(&shown.status.user), cols), plain(""), Line::from(vec![Span::styled("To: ", bold()), Span::raw(format!("{}_", cut(&clean(typed, false), cols.saturating_sub(6))))]), plain("")];
+fn new_parts(
+    shown: &Screenful,
+    typed: &str,
+    people: &[api::Person],
+    at: usize,
+    asked: bool,
+    cols: usize,
+) -> Parts {
+    let top = vec![
+        head("New message".to_string(), account(&shown.status.user), cols),
+        plain(""),
+        Line::from(vec![
+            Span::styled("To: ", bold()),
+            Span::raw(format!(
+                "{}_",
+                cut(&clean(typed, false), cols.saturating_sub(6))
+            )),
+        ]),
+        plain(""),
+    ];
     let mut body = Lines::new();
     let mut focus = Focus::Top;
-    let rows: Vec<&api::Person> = people.iter().filter(|person| person.state != api::person::NO_ACCOUNT).collect();
+    let rows: Vec<&api::Person> = people
+        .iter()
+        .filter(|person| person.state != api::person::NO_ACCOUNT)
+        .collect();
     for (n, person) in rows.iter().enumerate() {
-        let words = if person.me { api::NOTES_TITLE.to_string() } else if person.nickname.is_empty() { clean(&person.name, false) } else { clean(&person.nickname, false) };
-        let text = format!("{} {}{}", if n == at { ">" } else { " " }, account(&person.account), if words.is_empty() { String::new() } else { format!("  {words}") });
+        let words = if person.me {
+            api::NOTES_TITLE.to_string()
+        } else if person.nickname.is_empty() {
+            clean(&person.name, false)
+        } else {
+            clean(&person.nickname, false)
+        };
+        let text = format!(
+            "{} {}{}",
+            if n == at { ">" } else { " " },
+            account(&person.account),
+            if words.is_empty() {
+                String::new()
+            } else {
+                format!("  {words}")
+            }
+        );
         if n == at {
             focus = Focus::Row(body.len());
         }
-        body.push(styled(cut(&text, cols), if n == at { reversed() } else { Style::new() }));
+        body.push(styled(
+            cut(&text, cols),
+            if n == at { reversed() } else { Style::new() },
+        ));
         if person.me {
             body.push(styled("  For you alone, kept on this device", dim()));
         } else if person.state == api::person::NO_KEY {
@@ -605,14 +831,26 @@ fn new_parts(shown: &Screenful, typed: &str, people: &[api::Person], at: usize, 
         }
     }
     let typed = clean(typed.trim(), false);
-    if let Some(gone) = people.iter().find(|person| person.state == api::person::NO_ACCOUNT) {
+    if let Some(gone) = people
+        .iter()
+        .find(|person| person.state == api::person::NO_ACCOUNT)
+    {
         body.extend(wrapped(&format!("No such account: nobody on this network has the account name “{}”. Check the spelling; an account name is typed exactly.", clean(&gone.account, false)), cols, Style::new()));
     } else if asked && rows.is_empty() && !typed.is_empty() {
-        body.extend(wrapped(&format!("\"{typed}\" cannot be an account name, and nobody you talk to matches it."), cols, Style::new()));
+        body.extend(wrapped(
+            &format!("\"{typed}\" cannot be an account name, and nobody you talk to matches it."),
+            cols,
+            Style::new(),
+        ));
     } else if typed.is_empty() && rows.is_empty() {
         body.extend(wrapped("Type the account name of the person.", cols, dim()));
     }
-    Parts { top, body, bottom: message_lines(shown, cols), focus }
+    Parts {
+        top,
+        body,
+        bottom: message_lines(shown, cols),
+        focus,
+    }
 }
 
 fn parts(shown: &Screenful, cols: usize) -> Parts {
@@ -621,7 +859,15 @@ fn parts(shown: &Screenful, cols: usize) -> Parts {
         for line in HELP {
             body.extend(wrapped(line, cols, Style::new()));
         }
-        return Parts { top: vec![head("Chat".to_string(), "help".to_string(), cols), plain("")], body, bottom: Vec::new(), focus: Focus::FromTop(shown.help_up) };
+        return Parts {
+            top: vec![
+                head("Chat".to_string(), "help".to_string(), cols),
+                plain(""),
+            ],
+            body,
+            bottom: Vec::new(),
+            focus: Focus::FromTop(shown.help_up),
+        };
     }
     if let Some((title, said)) = gate(shown) {
         return gate_parts(title, said, cols);
@@ -629,7 +875,12 @@ fn parts(shown: &Screenful, cols: usize) -> Parts {
     match &shown.mode {
         Mode::List => list_parts(shown, cols),
         Mode::Thread(thread) => thread_parts(shown, thread, cols),
-        Mode::New { typed, people, at, asked } => new_parts(shown, typed, people, *at, *asked, cols),
+        Mode::New {
+            typed,
+            people,
+            at,
+            asked,
+        } => new_parts(shown, typed, people, *at, *asked, cols),
     }
 }
 

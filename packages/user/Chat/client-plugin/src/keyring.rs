@@ -29,8 +29,8 @@ use chat_client_api as api;
 use chat_core::keys::{self, PinnedKey, Sig, StoreKey, ToSign};
 use chat_core::seal::MySlot;
 use psibase_client_plugin::host::{self, DecapItem, SignItem, MAX_APP_ITEMS};
-use zeroize::Zeroizing;
 use psibase_client_plugin::{kind, Error, Result};
+use zeroize::Zeroizing;
 
 /// What Chat holds of the account while it is open on this device.
 pub struct Keyring {
@@ -68,8 +68,13 @@ impl Keyring {
     /// where it derives the same public key: another passkey is
     /// `other-passkey`, not a key that opens nothing.
     pub async fn open(me: PinnedKey) -> Result<Keyring> {
-        let secret = Zeroizing::new(secret_of(host::app_secret(me.enc.to_vec(), keys::STORE_CONTEXT.to_vec()).await?)?);
-        Ok(Keyring { me, store: StoreKey::from_secret(&secret) })
+        let secret = Zeroizing::new(secret_of(
+            host::app_secret(me.enc.to_vec(), keys::STORE_CONTEXT.to_vec()).await?,
+        )?);
+        Ok(Keyring {
+            me,
+            store: StoreKey::from_secret(&secret),
+        })
     }
 
     pub fn store_key(&self) -> &[u8; 32] {
@@ -80,16 +85,28 @@ impl Keyring {
     pub async fn sign_all(&self, what: &[ToSign]) -> Result<Vec<Sig>> {
         let mut signed = Vec::with_capacity(what.len());
         for some in what.chunks(MAX_APP_ITEMS) {
-            let items = some.iter().map(|what| SignItem { digest: what.digest.to_vec(), context: what.context.clone() }).collect();
-            let answers = host::app_sign(self.me.sign.to_vec(), items).await.map_err(note)?;
+            let items = some
+                .iter()
+                .map(|what| SignItem {
+                    digest: what.digest.to_vec(),
+                    context: what.context.clone(),
+                })
+                .collect();
+            let answers = host::app_sign(self.me.sign.to_vec(), items)
+                .await
+                .map_err(note)?;
             if answers.len() != some.len() {
                 return Err(Error::new("the vault's answer is not a signature for each"));
             }
             for (what, answer) in some.iter().zip(answers) {
-                let sig = Sig::try_from(answer).map_err(|_| Error::new("the vault's answer is not a signature"))?;
+                let sig = Sig::try_from(answer)
+                    .map_err(|_| Error::new("the vault's answer is not a signature"))?;
                 // (What the vault signed is checked as anybody checks it, before it goes anywhere.)
                 if !keys::verify(&self.me, what, &sig) {
-                    return Err(Error::new(format!("the vault's signature does not verify under the keys {} published", name(self.me.account))));
+                    return Err(Error::new(format!(
+                        "the vault's signature does not verify under the keys {} published",
+                        name(self.me.account)
+                    )));
                 }
                 signed.push(sig);
             }
@@ -107,8 +124,16 @@ impl Keyring {
     pub async fn secrets(&self, slots: &[&MySlot]) -> Result<Vec<[u8; 32]>> {
         let mut secrets = Vec::with_capacity(slots.len());
         for some in slots.chunks(MAX_APP_ITEMS) {
-            let items = some.iter().map(|slot| DecapItem { eph: slot.eph.to_vec(), context: slot.context.clone() }).collect();
-            let answers = host::app_decap(self.me.enc.to_vec(), items).await.map_err(note)?;
+            let items = some
+                .iter()
+                .map(|slot| DecapItem {
+                    eph: slot.eph.to_vec(),
+                    context: slot.context.clone(),
+                })
+                .collect();
+            let answers = host::app_decap(self.me.enc.to_vec(), items)
+                .await
+                .map_err(note)?;
             if answers.len() != some.len() {
                 return Err(Error::new("the vault's answer is not a secret for each"));
             }

@@ -16,7 +16,9 @@ pub struct PackageSource {
 
 /// Tables that a service's schema left out, as they were last declared.
 /// `types` is the document that the tables' types resolve in.
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde,
+)]
 pub struct DroppedTables {
     pub types: psio::pssz::schema_ir::Schema,
     pub database: crate::DatabaseMap,

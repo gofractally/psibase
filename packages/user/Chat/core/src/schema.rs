@@ -41,8 +41,9 @@
 //! is declared nowhere the dock would time it.
 
 use crate::wire::{
-    Ack, Fetched, Have, Knock, Message, Part, Proof, RoomLine, Sealed, SignedHello, StateEntries, Summary, Typing, Want, Welcome, WireError, MAX_FRAME,
-    MAX_CALL, MAX_PART_BYTES, MAX_ROOM_NAME, MAX_ROOM_TEXT, MAX_SEALED,
+    Ack, Fetched, Have, Knock, Message, Part, Proof, RoomLine, Sealed, SignedHello, StateEntries,
+    Summary, Typing, Want, Welcome, WireError, MAX_CALL, MAX_FRAME, MAX_PART_BYTES, MAX_ROOM_NAME,
+    MAX_ROOM_TEXT, MAX_SEALED,
 };
 pub use psibase_client_plugin::message::{MessageError, MessageSchema, Messages};
 
@@ -121,7 +122,10 @@ impl Carrier {
             // (A `part` here is a piece of an `intro` that is larger than the introducer passes at once: what the
             // pieces make is opened as an `intro`, sealed and signed, or it is nothing.)
             // (A call's signals are sealed and signed like an introduction: they come through the introducer too.)
-            Carrier::Peer => matches!(message, Intro(_) | Knock(_) | Welcome(_) | Part(_) | Call(_) | CallOffer(_) | CallAnswer(_)),
+            Carrier::Peer => matches!(
+                message,
+                Intro(_) | Knock(_) | Welcome(_) | Part(_) | Call(_) | CallOffer(_) | CallAnswer(_)
+            ),
             Carrier::Handshake => matches!(message, Hello(_) | Proof(_)),
             Carrier::Channel => !matches!(message, Knock(_) | Welcome(_) | RoomLine(_) | Intro(_)),
             Carrier::Room => matches!(message, RoomLine(_)),
@@ -185,7 +189,9 @@ pub fn open(carrier: Carrier, bytes: &[u8]) -> Result<(ChatWire, Option<u64>), R
         return Err(Refused::WrongCarrier(message.name()));
     }
     if id.is_some() && carrier.stores() {
-        return Err(Refused::Message(MessageError::NotACall(message.name().to_string())));
+        return Err(Refused::Message(MessageError::NotACall(
+            message.name().to_string(),
+        )));
     }
     Ok((message, id))
 }

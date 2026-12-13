@@ -21,7 +21,10 @@
 
 use crate::conv;
 use crate::keys::{self, digest, PinnedKey, ToSign};
-use crate::wire::{self, Account, Op, PictureRef, SignedOp, What, MAX_GROUP_NAME, MAX_MEMBERS, MAX_PICTURE_BYTES, PICTURE_MIMES};
+use crate::wire::{
+    self, Account, Op, PictureRef, SignedOp, What, MAX_GROUP_NAME, MAX_MEMBERS, MAX_PICTURE_BYTES,
+    PICTURE_MIMES,
+};
 use crate::Id;
 
 pub const DOMAIN_OP: &[u8] = b"psibase chat/2/op";
@@ -66,7 +69,10 @@ pub enum Applied {
     New { audience: Vec<Account> },
     /// It took the place of the operation at its seq; `dropped` is that
     /// operation and all that followed it.
-    Replaced { dropped: Vec<SignedOp>, audience: Vec<Account> },
+    Replaced {
+        dropped: Vec<SignedOp>,
+        audience: Vec<Account>,
+    },
     /// Already in the log.
     Duplicate,
 }
@@ -100,7 +106,10 @@ pub fn op_hash(op: &SignedOp) -> [u8; 32] {
 pub fn to_sign(op: &SignedOp) -> Option<ToSign> {
     let mut unsigned = op.clone();
     unsigned.sig = [0u8; 64];
-    Some(ToSign::of(OP, digest(DOMAIN_OP, &wire::pack(&unsigned).ok()?)))
+    Some(ToSign::of(
+        OP,
+        digest(DOMAIN_OP, &wire::pack(&unsigned).ok()?),
+    ))
 }
 
 fn distinct(list: &[Account]) -> bool {
@@ -119,7 +128,10 @@ fn transition(id: &Id, state: &State, op: &SignedOp) -> Result<State, GroupError
             if op.op.seq != 0 || conv::group(by, &create.salt) != *id {
                 return Err(GroupError::BadCreate);
             }
-            if create.name.len() > MAX_GROUP_NAME || !distinct(&create.members) || create.members.contains(&by) {
+            if create.name.len() > MAX_GROUP_NAME
+                || !distinct(&create.members)
+                || create.members.contains(&by)
+            {
                 return Err(GroupError::Invalid);
             }
             if create.members.len() + 1 > MAX_MEMBERS {
@@ -140,7 +152,9 @@ fn transition(id: &Id, state: &State, op: &SignedOp) -> Result<State, GroupError
     match &op.op.what {
         What::Create(_) => unreachable!(),
         What::Add(add) => {
-            if add.members.is_empty() || !distinct(&add.members) || add.members.iter().any(|a| state.members.contains(a))
+            if add.members.is_empty()
+                || !distinct(&add.members)
+                || add.members.iter().any(|a| state.members.contains(a))
             {
                 return Err(GroupError::Invalid);
             }
@@ -178,7 +192,8 @@ fn transition(id: &Id, state: &State, op: &SignedOp) -> Result<State, GroupError
             let valid = if picture.is_none() {
                 *picture == PictureRef::none()
             } else {
-                picture.size as usize <= MAX_PICTURE_BYTES && PICTURE_MIMES.contains(&picture.mime.as_str())
+                picture.size as usize <= MAX_PICTURE_BYTES
+                    && PICTURE_MIMES.contains(&picture.mime.as_str())
             };
             if !valid {
                 return Err(GroupError::Invalid);
@@ -202,7 +217,12 @@ fn audience(before: &State, after: &State) -> Vec<Account> {
 impl Group {
     /// A group nothing is known of yet but its id.
     pub fn new(id: Id) -> Group {
-        Group { id, log: Vec::new(), hashes: Vec::new(), state: State::default() }
+        Group {
+            id,
+            log: Vec::new(),
+            hashes: Vec::new(),
+            state: State::default(),
+        }
     }
 
     pub fn id(&self) -> &Id {
@@ -225,7 +245,11 @@ impl Group {
     /// `Picture` of the log, unless that one took it away. None: the group
     /// has no picture (a view draws its generated one).
     pub fn picture_op(&self) -> Option<&SignedOp> {
-        self.log.iter().rev().find(|op| matches!(op.op.what, What::Picture(_))).filter(|op| self.picture_of(op).is_some())
+        self.log
+            .iter()
+            .rev()
+            .find(|op| matches!(op.op.what, What::Picture(_)))
+            .filter(|op| self.picture_of(op).is_some())
     }
     fn picture_of<'a>(&self, op: &'a SignedOp) -> Option<&'a PictureRef> {
         match &op.op.what {
@@ -239,11 +263,15 @@ impl Group {
     }
     /// Whether an operation of the log names `bytes` as a picture of the group (the current one, or an earlier).
     pub fn names_picture(&self, bytes: &[u8]) -> bool {
-        self.log.iter().any(|op| matches!(&op.op.what, What::Picture(picture) if picture.names(bytes)))
+        self.log
+            .iter()
+            .any(|op| matches!(&op.op.what, What::Picture(picture) if picture.names(bytes)))
     }
     /// The seq and the hash of the last operation.
     pub fn head(&self) -> Option<(u32, [u8; 32])> {
-        self.hashes.last().map(|h| ((self.hashes.len() - 1) as u32, *h))
+        self.hashes
+            .last()
+            .map(|h| ((self.hashes.len() - 1) as u32, *h))
     }
     /// The whole log: what an Add sends to the new member.
     pub fn log(&self) -> &[SignedOp] {
@@ -265,7 +293,8 @@ impl Group {
         }
         let mut state = State::default();
         for op in &self.log[..seq] {
-            state = transition(&self.id, &state, op).expect("the log holds applied operations only");
+            state =
+                transition(&self.id, &state, op).expect("the log holds applied operations only");
         }
         state
     }
@@ -309,7 +338,11 @@ impl Group {
         let standing = &self.log[seq];
         let new_admin = before.admin == Some(op.by);
         let standing_admin = before.admin == Some(standing.by);
-        let wins = if new_admin != standing_admin { new_admin } else { hash < self.hashes[seq] };
+        let wins = if new_admin != standing_admin {
+            new_admin
+        } else {
+            hash < self.hashes[seq]
+        };
         if !wins {
             return Err(GroupError::LostFork);
         }
@@ -327,14 +360,28 @@ impl Group {
     /// signed for [`to_sign`] of it. It is not applied: the author applies
     /// it as every receiver does.
     pub fn make_op(&self, by: Account, by_version: u32, at_ms: u64, what: What) -> SignedOp {
-        let op = Op { group: self.id, seq: self.log.len() as u32, prev: self.hash_before(self.log.len()), at_ms, what };
-        SignedOp { op, by, by_version, sig: [0u8; 64] }
+        let op = Op {
+            group: self.id,
+            seq: self.log.len() as u32,
+            prev: self.hash_before(self.log.len()),
+            at_ms,
+            what,
+        };
+        SignedOp {
+            op,
+            by,
+            by_version,
+            sig: [0u8; 64],
+        }
     }
 }
 
 /// The group of a whole log, from its Create on. Every operation must
 /// apply as new.
-pub fn fold(log: &[SignedOp], key_of: impl Fn(Account, u32) -> Option<PinnedKey>) -> Result<Group, GroupError> {
+pub fn fold(
+    log: &[SignedOp],
+    key_of: impl Fn(Account, u32) -> Option<PinnedKey>,
+) -> Result<Group, GroupError> {
     let first = log.first().ok_or(GroupError::Empty)?;
     let mut group = Group::new(first.op.group);
     for op in log {

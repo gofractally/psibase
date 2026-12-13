@@ -49,7 +49,11 @@ pub type Place = (u64, u64, Id);
 /// what the account's state holds as the moment it first arrived (only
 /// there for a line whose sender's clock ran ahead).
 pub fn place(sent_ms: u64, arrived: Option<u64>, id: &Id) -> Place {
-    (arrived.map_or(sent_ms, |arrived| arrived.min(sent_ms)), sent_ms, *id)
+    (
+        arrived.map_or(sent_ms, |arrived| arrived.min(sent_ms)),
+        sent_ms,
+        *id,
+    )
 }
 
 /// What is to be written down for a line of somebody else's that arrives
@@ -65,7 +69,10 @@ pub fn clamp(sent_ms: u64, now: u64) -> Option<u64> {
 /// the first that does not come after `new`, so a line that belongs at the
 /// end costs one look.
 pub fn after(newest_first: impl IntoIterator<Item = Place>, new: &Place) -> usize {
-    newest_first.into_iter().take_while(|held| held > new).count()
+    newest_first
+        .into_iter()
+        .take_while(|held| held > new)
+        .count()
 }
 
 #[cfg(test)]
@@ -78,7 +85,12 @@ mod tests {
 
     #[test]
     fn a_line_is_placed_by_its_senders_time_and_then_by_its_id() {
-        let thread = [place(10, None, &id(1)), place(20, None, &id(2)), place(20, None, &id(5)), place(30, None, &id(3))];
+        let thread = [
+            place(10, None, &id(1)),
+            place(20, None, &id(2)),
+            place(20, None, &id(5)),
+            place(30, None, &id(3)),
+        ];
         let newest_first = || thread.iter().rev().copied();
         // At the end: one look.
         assert_eq!(after(newest_first(), &place(31, None, &id(0))), 0);
@@ -113,7 +125,13 @@ mod tests {
 
     #[test]
     fn two_devices_that_take_the_same_lines_in_different_orders_hold_one_thread() {
-        let lines = [place(40, None, &id(4)), place(10, None, &id(1)), place(30, Some(25), &id(3)), place(20, None, &id(2)), place(20, None, &id(0))];
+        let lines = [
+            place(40, None, &id(4)),
+            place(10, None, &id(1)),
+            place(30, Some(25), &id(3)),
+            place(20, None, &id(2)),
+            place(20, None, &id(0)),
+        ];
         let put = |order: &[usize]| {
             let mut thread: Vec<Place> = Vec::new();
             for at in order {
@@ -125,6 +143,9 @@ mod tests {
         let one = put(&[0, 1, 2, 3, 4]);
         assert_eq!(one, put(&[4, 3, 2, 1, 0]));
         assert_eq!(one, put(&[2, 0, 4, 1, 3]));
-        assert_eq!(one.iter().map(|place| place.2[0]).collect::<Vec<_>>(), [1, 0, 2, 3, 4]);
+        assert_eq!(
+            one.iter().map(|place| place.2[0]).collect::<Vec<_>>(),
+            [1, 0, 2, 3, 4]
+        );
     }
 }
