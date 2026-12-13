@@ -15,7 +15,9 @@
 //!     ACCOUNT, so it reaches every instance (every open dock) of it: that
 //!     is how a person's own devices, and the several devices of somebody
 //!     else, are found. What follows is addressed to the ONE instance the
-//!     hello came from;
+//!     hello came from. One that is larger than the introducer passes at
+//!     once (4096 bytes: an offer with many candidates) goes as the
+//!     schema's `part`s and is put together on the other side;
 //!   - or, ONLY WHERE THE PAGE SAYS THERE IS NO INTRODUCER
 //!     (`intro_state(false)`: it is not in the dock), by the chain's
 //!     `signal` (THE LABELLED FALLBACK: a transaction each, parts above
@@ -78,10 +80,10 @@ pub const INTRO_FRESH_MS: u64 = 5 * 60_000;
 pub const PRESENCE_FRESH_MS: u64 = 90_000;
 /// The most connections at once.
 pub const MAX_SESSIONS: usize = 16;
+/// From how many senders pieces of introductions are kept at once.
+const MAX_PART_SENDERS: usize = 32;
 /// The most requests of a reconciliation that wait at once.
 const SYNC_WINDOW: usize = 12;
-/// The most bytes the dock's introducer passes (`dock.peer`).
-const PEER_MAX: usize = 4096;
 
 pub type Cid = [u8; 8];
 
@@ -136,6 +138,8 @@ struct Direct {
     present: BTreeMap<Account, (bool, u64)>,
     /// Parts of introductions that come as signals, by sender.
     signal_parts: BTreeMap<Account, Assembler>,
+    /// Parts of introductions that come through the dock's introducer, by sender and its instance.
+    peer_parts: BTreeMap<(Account, String), Assembler>,
     /// The introductions seen (replays are dropped).
     seen: VecDeque<Id>,
     /// Bytes of introductions that belong to no connection yet: (out, in).
@@ -327,10 +331,17 @@ async fn send_intro(identity: &Identity, account: Account, instance: &str, chain
         };
         with(|core| core.signals.push((account, datas)));
         engine::want_sync();
-    } else {
-        if size > PEER_MAX {
-            return Err(Error::new(format!("the introduction is {size} bytes: more than the introducer passes")));
+    } else if size > wire::MAX_PEER {
+        // AN INTRODUCTION WITH MANY CANDIDATES (a machine with several interfaces; a server's candidates) is
+        // larger than the introducer passes at once. It is NOT dropped and nothing is cut out of it: it goes as
+        // the schema's `part`s, each within what the introducer passes, and the other side puts them together
+        // and opens the whole as the sealed, signed `intro` it is (`peer_part`).
+        let all = parts::split(&bytes, wire::PEER_PART_BYTES).map_err(|_| Error::new("the introduction is too large for the introducer"))?;
+        let packed = all.into_iter().map(|part| schema::pack(&ChatWire::Part(part))).collect::<std::result::Result<Vec<_>, _>>().map_err(|_| Error::new("the introduction is too large for the introducer"))?;
+        for part in packed {
+            emit().peer_send(name(account), instance.to_string(), part);
         }
+    } else {
         emit().peer_send(name(account), instance.to_string(), bytes);
     }
     Ok(size)
@@ -474,6 +485,30 @@ pub async fn signal_in(from: Account, data: &[u8]) -> Result<()> {
                 _ => Ok(()),
             }
         }
+        _ => Ok(()),
+    }
+}
+
+/// A PIECE OF AN INTRODUCTION through the dock's introducer, from
+/// `instance` of `from` (the node's words). Pieces are kept only for the
+/// user's own account and accounts the user knows, by where they came
+/// from; what they make is taken only if it is an `intro` envelope no
+/// larger than a frame, and then it is an introduction like any other:
+/// nothing in it is acted on before its signature verifies.
+pub async fn peer_part(from: Account, instance: &str, part: wire::Part) -> Result<()> {
+    if identity().is_err() || !with(|core| from == core.me || core.known(from)) {
+        return Ok(());
+    }
+    let whole = d(|direct| {
+        let key = (from, instance.to_string());
+        if direct.peer_parts.len() >= MAX_PART_SENDERS && !direct.peer_parts.contains_key(&key) {
+            direct.peer_parts.clear();
+        }
+        direct.peer_parts.entry(key).or_insert_with(|| Assembler::new(2)).push(part)
+    });
+    let Ok(Some(whole)) = whole else { return Ok(()) };
+    match ChatWire::open_with_id(&whole) {
+        Ok((ChatWire::Intro(sealed), None)) if whole.len() <= wire::MAX_FRAME => intro_in(from, instance, sealed, whole.len(), false).await,
         _ => Ok(()),
     }
 }
