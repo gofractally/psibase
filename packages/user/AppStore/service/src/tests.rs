@@ -1292,9 +1292,10 @@ fn building(chain: &Chain) -> u64 {
         .blockNum as u64
 }
 
-/// `myAppsStamp(account)`: the number of the block in which the account
-/// last changed which apps it has (added one, removed one, hid a pre-added
-/// one or took it back); 0 if it never did. Anybody may ask, signed in or
+/// `myAppsStamp(account)`: the number of the block in which the list the
+/// account sees last changed: by its own act (it added an app, removed one,
+/// hid a pre-added one or took it back) or because the apps everybody has
+/// were set anew (`setPreAdded`). Anybody may ask, signed in or
 /// not, of any account: a block number says nothing of WHICH apps (a hash
 /// of the list would let anybody test a guess of it). A page that kept the
 /// list asks this one number to know whether what it kept is still so
@@ -1323,12 +1324,16 @@ fn anybody_reads_the_block_of_an_accounts_last_change_to_its_apps_and_nothing_el
         );
         got
     };
-    // Never changed (the pre-added apps are everybody's with no row), and an account that is not there.
-    assert_eq!((stamp("alice"), stamp("bob"), stamp("nobody")), (0, 0, 0));
+    // An account that never changed its apps, and one that is not there:
+    // the block the pre-added apps, which are everybody's with no row, were
+    // last set in (here, by the package).
+    let base = stamp("nobody");
+    assert_eq!((stamp("alice"), stamp("bob")), (base, base));
 
     // Adding: the block the add is in.
     chain.start_block();
     let added = building(&chain);
+    assert!(added > base);
     Wrapper::push_from(&chain, alice).add(todo).get()?;
     chain.finish_block();
     assert!(added > 0);
@@ -1389,6 +1394,34 @@ fn anybody_reads_the_block_of_an_accounts_last_change_to_its_apps_and_nothing_el
         ask(&chain, Some(alice), "query { myApps }")["data"]["myApps"],
         serde_json::json!(["tokens", "ipfs", "appstore", "profiles", "vserver", "contacts"])
     );
+
+    // THE APPS EVERYBODY HAS CHANGE: every account's list did, with no act
+    // of its own, and every account's stamp says so.
+    chain.start_block();
+    let set = building(&chain);
+    Wrapper::push_from(&chain, STORE)
+        .setPreAdded(vec![tokens, todo])
+        .get()?;
+    chain.finish_block();
+    assert!(set > shown);
+    assert_eq!(
+        (stamp("alice"), stamp("bob"), stamp("nobody")),
+        (set, set, set)
+    );
+    // The same apps set again are no change.
+    chain.start_block();
+    Wrapper::push_from(&chain, STORE)
+        .setPreAdded(vec![tokens, todo])
+        .get()?;
+    chain.finish_block();
+    assert_eq!((stamp("alice"), stamp("bob")), (set, set));
+    // And an account's own change after that is still its own alone.
+    chain.start_block();
+    let hid = building(&chain);
+    Wrapper::push_from(&chain, bob).remove(tokens).get()?;
+    chain.finish_block();
+    assert!(hid > set);
+    assert_eq!((stamp("alice"), stamp("bob")), (set, hid));
     Ok(())
 }
 
