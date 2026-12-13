@@ -58,7 +58,9 @@ mod tests {
                 .filter(|h| h.matches("Location"))
                 .map(|h| {
                     let to = h.value.to_string_lossy().into_owned();
-                    to.split_once("//").map(|(_, rest)| rest.to_string()).unwrap_or(to)
+                    to.split_once("//")
+                        .map(|(_, rest)| rest.to_string())
+                        .unwrap_or(to)
                 })
                 .collect();
             let kept: Vec<String> = reply

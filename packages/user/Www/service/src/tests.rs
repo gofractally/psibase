@@ -173,42 +173,88 @@ mod tests {
             .unwrap()
     }
     fn header(reply: &psibase::HttpReply, name: &str) -> Vec<String> {
-        reply.headers.iter().filter(|h| h.matches(name)).map(|h| h.value.to_string_lossy().into_owned()).collect()
+        reply
+            .headers
+            .iter()
+            .filter(|h| h.matches(name))
+            .map(|h| h.value.to_string_lossy().into_owned())
+            .collect()
     }
     /// Temporary and not kept, to `to`'s host with the path and query asked.
     fn assert_redirected(reply: &psibase::HttpReply, to: &str, target: &str, what: &str) {
         assert_eq!(reply.status, 307, "{what}: status");
-        assert_eq!(header(reply, "Cache-Control"), vec!["no-store"], "{what}: Cache-Control");
+        assert_eq!(
+            header(reply, "Cache-Control"),
+            vec!["no-store"],
+            "{what}: Cache-Control"
+        );
         let location = header(reply, "Location");
         assert_eq!(location.len(), 1, "{what}: one Location");
-        assert!(location[0].ends_with(&format!("//{to}.psibase.io{target}")), "{what}: Location is {}", location[0]);
+        assert!(
+            location[0].ends_with(&format!("//{to}.psibase.io{target}")),
+            "{what}: Location is {}",
+            location[0]
+        );
     }
 
     #[psibase::test_case(packages("Www"))]
-    fn a_host_with_a_redirect_row_is_redirected_temporarily_and_a_changed_row_is_seen_at_once(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    fn a_host_with_a_redirect_row_is_redirected_temporarily_and_a_changed_row_is_seen_at_once(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
         use psibase::services::http_server;
         let (old, a, b) = (account!("oldname"), account!("appa"), account!("appb"));
         for account in [old, a, b] {
             chain.new_account(account)?;
         }
-        http_server::Wrapper::push_from(&chain, old).setRedirect(a).get()?;
+        http_server::Wrapper::push_from(&chain, old)
+            .setRedirect(a)
+            .get()?;
         chain.finish_block();
 
         // The path and the query are kept; GET, HEAD and POST alike (307
         // keeps the method); `/common/...` too: the row comes first.
-        assert_redirected(&asked(&chain, "oldname.psibase.io", "GET", "/x/y?q=1&r=2"), "appa", "/x/y?q=1&r=2", "GET");
-        assert_redirected(&asked(&chain, "oldname.psibase.io", "HEAD", "/"), "appa", "/", "HEAD");
-        assert_redirected(&asked(&chain, "oldname.psibase.io", "POST", "/graphql"), "appa", "/graphql", "POST");
-        assert_redirected(&asked(&chain, "oldname.psibase.io", "GET", "/common/chainid"), "appa", "/common/chainid", "/common");
+        assert_redirected(
+            &asked(&chain, "oldname.psibase.io", "GET", "/x/y?q=1&r=2"),
+            "appa",
+            "/x/y?q=1&r=2",
+            "GET",
+        );
+        assert_redirected(
+            &asked(&chain, "oldname.psibase.io", "HEAD", "/"),
+            "appa",
+            "/",
+            "HEAD",
+        );
+        assert_redirected(
+            &asked(&chain, "oldname.psibase.io", "POST", "/graphql"),
+            "appa",
+            "/graphql",
+            "POST",
+        );
+        assert_redirected(
+            &asked(&chain, "oldname.psibase.io", "GET", "/common/chainid"),
+            "appa",
+            "/common/chainid",
+            "/common",
+        );
 
         // The row is changed: the next request goes to the new place.
-        http_server::Wrapper::push_from(&chain, old).setRedirect(b).get()?;
+        http_server::Wrapper::push_from(&chain, old)
+            .setRedirect(b)
+            .get()?;
         chain.finish_block();
-        assert_redirected(&asked(&chain, "oldname.psibase.io", "GET", "/x?y=1"), "appb", "/x?y=1", "after the row changed");
+        assert_redirected(
+            &asked(&chain, "oldname.psibase.io", "GET", "/x?y=1"),
+            "appb",
+            "/x?y=1",
+            "after the row changed",
+        );
 
         // The row is cleared: the host answers for itself again (it has
         // nothing: not a redirect).
-        http_server::Wrapper::push_from(&chain, old).clearRedirect().get()?;
+        http_server::Wrapper::push_from(&chain, old)
+            .clearRedirect()
+            .get()?;
         chain.finish_block();
         let reply = asked(&chain, "oldname.psibase.io", "GET", "/common/chainid");
         assert_eq!(reply.status, 200, "after the row was cleared");
@@ -217,18 +263,37 @@ mod tests {
     }
 
     #[psibase::test_case(packages("Www"))]
-    fn the_bare_root_host_is_redirected_temporarily_to_the_front_page_and_a_new_front_page_is_seen_at_once(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    fn the_bare_root_host_is_redirected_temporarily_to_the_front_page_and_a_new_front_page_is_seen_at_once(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
         use psibase::services::http_server;
         // Until one is set, the front page is `www`.
-        assert_redirected(&asked(&chain, "psibase.io", "GET", "/"), "www", "/", "the root host");
-        assert_redirected(&asked(&chain, "psibase.io", "GET", "/a/b?c=d"), "www", "/a/b?c=d", "the root host, a path");
+        assert_redirected(
+            &asked(&chain, "psibase.io", "GET", "/"),
+            "www",
+            "/",
+            "the root host",
+        );
+        assert_redirected(
+            &asked(&chain, "psibase.io", "GET", "/a/b?c=d"),
+            "www",
+            "/a/b?c=d",
+            "the root host, a path",
+        );
 
         // The network chooses another (only the http service may).
         let front = account!("frontapp");
         chain.new_account(front)?;
-        http_server::Wrapper::push_from(&chain, http_server::SERVICE).setFrontPage(front).get()?;
+        http_server::Wrapper::push_from(&chain, http_server::SERVICE)
+            .setFrontPage(front)
+            .get()?;
         chain.finish_block();
-        assert_redirected(&asked(&chain, "psibase.io", "GET", "/a/b?c=d"), "frontapp", "/a/b?c=d", "after the front page changed");
+        assert_redirected(
+            &asked(&chain, "psibase.io", "GET", "/a/b?c=d"),
+            "frontapp",
+            "/a/b?c=d",
+            "after the front page changed",
+        );
         Ok(())
     }
 
@@ -255,7 +320,11 @@ mod tests {
     fn assert_landing_page(page: &psibase::HttpReply) {
         assert_eq!(page.status, 200, "the front page");
         assert_eq!(page.contentType, "text/html", "the front page's type");
-        assert_eq!(header(page, "Psibase-Site-Version").len(), 1, "answered by Files");
+        assert_eq!(
+            header(page, "Psibase-Site-Version").len(),
+            1,
+            "answered by Files"
+        );
     }
 
     /// What `sites` holds of `account`: its file rows, and its settings.
@@ -279,13 +348,31 @@ mod tests {
         assert_landing_page(&page);
         // The policy is the file `_csp` of the site, word for word, with
         // the network's host where the file says `{{root}}`.
-        let policy = include_str!("../../site-settings/_csp").trim_end().replace("{{root}}", "psibase.io");
-        assert_eq!(header(&page, "Content-Security-Policy"), vec![policy], "the policy");
+        let policy = include_str!("../../site-settings/_csp")
+            .trim_end()
+            .replace("{{root}}", "psibase.io");
+        assert_eq!(
+            header(&page, "Content-Security-Policy"),
+            vec![policy],
+            "the policy"
+        );
         // The file itself is a setting, not a page of the site.
-        assert_eq!(browsed(&chain, "www.psibase.io", "/_csp").status, 404, "the policy file is not served");
+        assert_eq!(
+            browsed(&chain, "www.psibase.io", "/_csp").status,
+            404,
+            "the policy file is not served"
+        );
         // The client plugin and the terminal view are files of the site.
-        for path in ["/client/client-plugin.wasm", "/cli/cli.wasm", "/signing.html"] {
-            assert_eq!(browsed(&chain, "www.psibase.io", path).status, 200, "{path}");
+        for path in [
+            "/client/client-plugin.wasm",
+            "/cli/cli.wasm",
+            "/signing.html",
+        ] {
+            assert_eq!(
+                browsed(&chain, "www.psibase.io", path).status,
+                200,
+                "{path}"
+            );
         }
 
         // `sites` has no file and no setting of www's.
@@ -309,7 +396,12 @@ mod tests {
     ) -> Result<(), psibase::Error> {
         let reply = asked(&chain, "network.psibase.io", "GET", "/signing.html?case=1");
         assert_redirected(&reply, "www", "/signing.html?case=1", "the network's name");
-        assert_redirected(&asked(&chain, "network.psibase.io", "GET", "/"), "www", "/", "the network's name, its front page");
+        assert_redirected(
+            &asked(&chain, "network.psibase.io", "GET", "/"),
+            "www",
+            "/",
+            "the network's name, its front page",
+        );
         // Followed, it is the landing page.
         assert_landing_page(&browsed(&chain, "www.psibase.io", "/"));
 
@@ -322,5 +414,4 @@ mod tests {
         );
         Ok(())
     }
-
 }
