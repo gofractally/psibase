@@ -30,7 +30,7 @@ Limits are constants in `chat-wire::limits`; the numbers here are the proposal.
 ```
 Room      { name: String (slug, 3..32, the key), title: String ≤64, description: String ≤160,
             picture: Vec<u8> (Files content id or empty), accent: u16,
-            owner: AccountNumber, private: bool, announce: bool, slow: u32 (seconds, 0 = off, ≤ 3600),
+            owner: AccountNumber, private: bool, announce: bool, slow: u32 (seconds, 0 = off, ≤ 3600), timer: u32, keep, newcomer (sections 13, 14),
             requests: bool, defaults: u32 (member permission bits), epoch: u32 (private: the key's number),
             created: u32, members: u32 (public rooms; 0 for private), admins: u16, bans: u32, log_next: u64,
             log_first: u64, keeper: Option<AccountNumber> }
@@ -91,7 +91,7 @@ All abort with a sentence that says what was missing. `[right]` = the sender mus
 |---|---|---|
 | `createRoom(name, title, description, picture, accent, private, keeper)` | anyone with chat keys | makes the room; the sender is the owner; public: the sender is its first member |
 | `editRoom(name, title, description, picture, accent)` | [INFO] | |
-| `setModes(name, announce, slow, defaults)` | [INFO] | |
+| `setModes(name, announce, slow, defaults, timer, keep, newcomer)` | [INFO] | |
 | `setRequests(name, on)` | [INVITE] | |
 | `setPrivate(name, private)` | owner | public → private drops the member rows as they are swept (the list stops being kept); private → public starts empty |
 | `setAdmin(name, account, rights, title)` | [ADMINS], rule above | makes or changes an admin; `rights == 0` removes |
@@ -142,7 +142,7 @@ changed, request changed, link changed. A private room's events carry the room a
 
 ```
 RoomLine { room: String, epoch: u32, id: [u8; 16], author: AccountNumber, author_version: u32,
-           at_ms: u64, topic: u32 (0 = the room itself), body: LineBody, sig: [u8; 64] }
+           at_ms: u64, expire: u32 (section 13), topic: u32 (0 = the room itself), body: LineBody, sig: [u8; 64] }
 LineBody = Text   { text ≤ 4000, reply_to: Option<[u8;16]>, mentions: Vec<AccountNumber> ≤ 16, media: Vec<MediaRef> ≤ 4 }
          | React  { to: [u8;16], emoji ≤ 16 bytes, on: bool }
          | Edit   { of: [u8;16], text }
@@ -263,3 +263,91 @@ name exists. Going back is not offered.
 
 Built so far: the registry of DESIGN.md's stage G (rooms with text names, one admin list, bans, the default room
 row), which step 1 replaces.
+
+## 13. Self-deleting messages (owner's ruling; rooms, small groups and direct chats alike)
+
+**The chat's timer.** Off, or a number of seconds from 5 up to 4 weeks (`timer: u32`, 0 = off).
+- Room: `Room.timer`, on chain, set with `setModes` by [INFO]; in the admin log.
+- Small group: one more operation in the group's signed log, `What::Timer(u32)`, by any member (as the name and
+  the picture are).
+- Direct chat: a signed, sealed message `Body::Timer(u32)` from either side; the later `at_ms` holds.
+
+**The message's own timer.** Every line and message carries `expire: u32` seconds (0 = none of its own). A sender
+may choose SHORTER than the chat's timer, never longer. The rule is one function in chat-core, used by everyone:
+
+    life = the smallest of the non-zero values among (the chat's timer at the line's time, the line's `expire`)
+    end  = at_ms + life            (no non-zero value: the line does not end)
+
+So a line that asks for longer than the chat allows is not refused, it simply lives the chat's time: nothing
+depends on a race between a timer change and a line in flight. A change of the chat's timer binds lines sent
+after it and never revives or shortens what was already sent.
+
+**The clock runs from SEND time** (working default; the owner has not ruled against "from when read"). That is
+what lets every holder act at the same moment without talking to each other:
+- a client refuses a line at or past its end on arrival, and deletes the row (text, media, thumbnails, the search
+  entry) when the end comes, whether or not it was read; a short line "a message ended" is NOT left behind;
+- a relaying device or node refuses to pass, serve as history, or keep it;
+- the mailbox: the sender sets the mail's `ttl` so the row's expiry IS that end (never later; the 30-day cap still
+  applies and is the smaller of the two). The expiry index clears it, and whoever clears it is credited the
+  storage;
+- a provider holding history (section 14) holds a line no longer than its batch, and a batch never outlives the
+  longest life in it once the chat has a timer.
+
+A reader who was away longer than the life of a message never sees it. The settings say so, and say this:
+**"This removes the message from devices that follow the rule. It cannot force another device to delete, and it
+cannot stop someone copying it first."**
+
+## 14. History limits (rooms)
+
+Two settings of a room, on chain, set by [INFO], in the admin log:
+
+    keep:     All | Days(n) | Count(n)          how much history the room keeps at all
+    newcomer: Nothing | Last(n) | AllKept       how much of the kept history one who joins is given
+
+**Batches.** A room's lines are grouped by day: `batch = at_ms / 86 400 000`. In a private room each batch has
+its own key, and the keys form a one-way chain per epoch:
+
+    C(e, d+1) = HKDF(C(e, d), "chat room chain")        the chain key of the next day
+    B(e, d)   = HKDF(C(e, d), "chat room batch")        seals the lines of day d
+
+Holding `C(e, d)` gives every later day and no earlier one. That is what makes the limits more than a promise
+between honest clients:
+- **Past the limit, a member drops the batch and its key**: it advances its stored chain key to the oldest day it
+  may keep and deletes the lines before it. `Days(n)`: batches older than `n` days. `Count(n)`: lines beyond the
+  newest `n` are deleted one by one, and the chain advances past any day left empty.
+- **A newcomer is given `C(e, d)` for the oldest day it is allowed** and nothing earlier: `Nothing` = today's key
+  as of joining; `Last(n)` = the day holding the n-th newest line; `AllKept` = the oldest kept day. It cannot
+  derive what came before, whoever later sends it old sealed lines.
+- A new epoch (after a ban) starts a new chain; the old epoch's chain is kept, advanced, and dropped by the same
+  rule.
+- **A provider** keeping history for the room keeps it as sealed files, one per (room, epoch, day), pinned in
+  Files; past the limit the file is unpinned (the one who unpins is credited). The provider never has a key.
+
+A public room has no keys (its lines are clear): there the limits are what honest devices and relaying nodes
+keep and serve: past `keep` they delete; to a newcomer's `history` call they answer only what `newcomer` allows.
+
+**Pinned messages** are exempt from the history limit and NOT from their own timer (default, flagged): a pin is a
+standing line that carries the pinned line whole, and standing lines are re-sealed into the current batch, so a
+newcomer can read a pin whose day it has no key for; when the pinned line's own end comes it goes like any other.
+
+Honest wording in the room's settings: **"Members' devices and the room's providers drop history past this limit,
+and new members are never given the keys to it. Nobody can force another device to delete what it already has."**
+
+Small groups and direct chats have timers (section 13) and no history limit in this design.
+
+## 15. What proves sections 13 and 14
+
+- an ended line is refused on arrival and removed at its end by the client, and refused by the node-side check
+  (the same chat-core function, called as a relaying node would);
+- shorter-not-longer: a line asking for more than the chat's timer lives the chat's time; one asking for less
+  lives its own; a timer change does not touch lines already sent;
+- the mailbox row's expiry equals the timer's end (chain test on `send`'s `ttl` as the plugin sets it; a walk that
+  reads the row's `expires`);
+- a newcomer's key hand-off respects `newcomer`: with `Nothing` and `Last(n)` the earlier day's sealed lines do
+  not open with what it was given;
+- at the limit the batch key is gone: after the advance, a stored sealed line of the dropped day no longer opens
+  on that device;
+- a pin survives the limit and ends with its own timer.
+
+Added open decisions: (10) timer from send (default) or from read; (11) pins exempt from the limit but not from
+their timer; (12) whether small groups and direct chats should have history limits too; (13) batch length (a day).
