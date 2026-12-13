@@ -77,7 +77,7 @@ test("only a page of its own may take the tab somewhere without a press: a frame
 
 // ---------------------------------------------------------------------
 // THE PEER INTRODUCER, as a page has it (`dock.peer`, src/dock.ts `peerOf`).
-const { peerOf, peerHeard, PeerError, PEER_MAX_BYTES, ICE_SERVERS_LIVE, ICE_SERVERS_PATH } = await import("../src/dock.ts");
+const { peerOf, peerHeard, PeerError, PEER_MAX_BYTES, ICE_SERVERS_LIVE } = await import("../src/dock.ts");
 
 const inDock = { account: "alice", supervisor: true, carries: ["seal", "peer"] };
 /** A page's introducer over a made-up dock: what it posted, and the dock's answers fed back. */
@@ -247,10 +247,55 @@ test("peer: a call hears every reply, each with who sent it, and is over when th
     await refused(bad.replies, "bad-arguments");
 });
 
-test("peer: the ICE servers are empty lists today, and no node is asked (one constant says where it will be)", async () => {
+test("peer: the ICE servers are the dock's answer, asked each time, each part taken only if well made", async () => {
+    // (No host is asked yet: the dock's answer holds only what the person added themselves.)
     assert.equal(ICE_SERVERS_LIVE, false);
-    assert.equal(ICE_SERVERS_PATH, "/common/ice-servers");
-    assert.deepEqual(await peerPage().peer.iceServers(), { stun: [], turn: [] });
+    const { peer, posted, said, settle } = peerPage();
+    const first = peer.iceServers();
+    await settle();
+    assert.deepEqual(posted, [{ type: "peer", op: "ice", id: 1 }]);
+    said({ type: "peer-reply", id: 1, ok: true, value: { stun: [], turn: [], relayOnly: false, hostFailure: null } });
+    assert.deepEqual(await first, { stun: [], turn: [], relayOnly: false, hostFailure: null });
+    // Asked again for the next connection: nothing is kept.
+    const second = peer.iceServers();
+    await settle();
+    assert.equal(posted.length, 2);
+    said({
+        type: "peer-reply",
+        id: 2,
+        ok: true,
+        value: {
+            stun: ["stun:stun.example.com", 7, "x".repeat(300)],
+            turn: [
+                { urls: "turn:relay.example.com", username: "me", credential: "secret", expires: 0, from: "own" },
+                { urls: ["turn:host.example.com"], username: "u", credential: "c", expires: 1900000000, from: "host" },
+                { urls: "turn:relay.example.com", username: "me", credential: "secret", expires: 0, from: "elsewhere" },
+                { urls: "turn:relay.example.com", username: "me", expires: 0, from: "own" },
+                null,
+            ],
+            relayOnly: true,
+            hostFailure: "no-allowance",
+            more: 1,
+        },
+    });
+    assert.deepEqual(await second, {
+        stun: ["stun:stun.example.com"],
+        turn: [
+            { urls: "turn:relay.example.com", username: "me", credential: "secret", expires: 0, from: "own" },
+            { urls: ["turn:host.example.com"], username: "u", credential: "c", expires: 1900000000, from: "host" },
+        ],
+        relayOnly: true,
+        hostFailure: "no-allowance",
+    });
+    // A dock that says something else entirely: empty, never a throw from the shape.
+    const third = peer.iceServers();
+    await settle();
+    said({ type: "peer-reply", id: 3, ok: true, value: "nothing" });
+    assert.deepEqual(await third, { stun: [], turn: [], relayOnly: false, hostFailure: null });
+    const fourth = peer.iceServers();
+    await settle();
+    said({ type: "peer-reply", id: 4, ok: false, code: "signed-out", message: "nobody is signed in" });
+    await refused(fourth, "signed-out");
 });
 
 // ---------------------------------------------------------------------

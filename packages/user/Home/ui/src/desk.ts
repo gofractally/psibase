@@ -11,6 +11,8 @@
 // is in the middle of. An account never sees another's.
 
 /** An account's name, and so a label of a host name: nothing else is made into an address. */
+import { type Relays, cleanRelays } from "./relays";
+
 const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
 export const isApp = (name: unknown): name is string => typeof name === "string" && ACCOUNT.test(name) && !name.endsWith("-");
 
@@ -332,6 +334,12 @@ export interface HomeSettings {
      * site. An app that is not named has the default (`MEDIA_DEFAULT`).
      */
     media?: Record<string, boolean>;
+    /**
+     * THE PERSON'S OWN STUN AND TURN SERVERS, the order between them and the host's, and "relay only" (relays.ts).
+     * Not there: none, the host's first, not relay only. A relay's password is in here: the settings are sealed
+     * in the account's files, and of the dock's settings only the preferences are told to other pages.
+     */
+    relays?: Relays;
 }
 /** The apps whose frame may ask for the camera and microphone until the account says otherwise: `chat` (calls), and no other. */
 export const MEDIA_DEFAULT: readonly string[] = ["chat"];
@@ -363,6 +371,7 @@ export const cleanSettings = (values: Record<string, unknown>): Partial<HomeSett
     ...(Array.isArray(values.favourites) ? { favourites: [...new Set(values.favourites.filter(isApp))].slice(0, MAX_FAVS) } : {}),
     ...(cleanReach(values.reach) ? { reach: cleanReach(values.reach) } : {}),
     ...(cleanReach(values.media) ? { media: cleanReach(values.media) } : {}),
+    ...(cleanRelays(values.relays) ? { relays: cleanRelays(values.relays) } : {}),
 });
 
 /**
