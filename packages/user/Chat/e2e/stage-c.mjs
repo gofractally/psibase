@@ -82,7 +82,20 @@ const chat = (query, token) => {
     if (answer.errors?.length) throw new Error(`chat's query service: ${answer.errors[0].message}`);
     return answer.data;
 };
-const keysOf = (account) => chat(`{ keys(account: "${account}") { account version encKey signKey setAt } }`).keys;
+/** The account's key roots as the chain has them (the service key-roots, asked as nobody): Chat keeps no key of its own. */
+const tokensEver = new Set();
+const keysOf = (account) => {
+    // (The key roots are read by a signed-in account: any token a device of this walk was seen to send.)
+    for (const d of devices) for (const t of [d.chatToken, ...(d.seenTokens ?? [])]) if (t) tokensEver.add(t);
+    let last = "no device has signed in yet";
+    for (const token of [...tokensEver].reverse()) {
+        const out = execFileSync("/usr/bin/curl", ["-s", "--resolve", `${new URL(originOf("key-roots")).host}:127.0.0.1`, `${originOf("key-roots")}/graphql`, "-H", "Content-Type: application/graphql", "-H", `Authorization: ${token}`, "-d", `{ roots(account: "${account}") { state roots { version encRoot sigRoot setAt } } }`], { encoding: "utf8" });
+        const answer = JSON.parse(out);
+        if (!answer.errors?.length) return answer.data.roots?.roots ?? null;
+        last = answer.errors[0].message;
+    }
+    throw new Error(`key-roots: ${last}`);
+};
 /**
  * The mails in the account's inbox on the chain, asked AS THE ACCOUNT: with a token the device's own host sent the
  * node (the host's requests for chat are made in its worker, which this walk cannot watch, so the tokens seen for
@@ -415,11 +428,11 @@ const addContact = async (d, name) => {
 try {
     // ================================================================ the accounts
     for (const [d, name] of [[A, alice], [B, bob]])
-        await step(`0: ${name} signs up and opens Chat (the chat key is made and published)`, async () => {
+        await step(`0: ${name} signs up and opens Chat (its keys in Chat come from its key roots; nothing is made or published for Chat)`, async () => {
             await signUp(d, name);
             const f = await openChat(d);
             await until("the empty list", () => f.locator('[data-testid="list-empty"]').isVisible(), 30000);
-            hold(keysOf(name)?.version === 1, "the chain has no chat key of the account");
+            hold(keysOf(name)?.version >= 1, "the chain has no key roots of the account");
         });
     await step(`0: ${alice} and ${bob} add each other in the Contacts app`, async () => {
         await addContact(A, bob);
@@ -463,6 +476,8 @@ try {
         hold(atA.via === "provider" && atB.via === "provider" && atA.cid === atB.cid && !atA.own, `the channels: ${JSON.stringify([atA, atB])}`);
         const status = await chatSays(A, "status");
         hold(status.introducer === "provider", `introducer: ${status.introducer}`);
+        // (The channel is up sooner than three blocks are made now that the first open reads no file: the meter watches at least three.)
+        await sleep(Math.max(0, 4000 - (Date.now() - start)));
         measured.connect = await done();
         measured.introBytes = { [A.label]: { out: atA.intro_out, in: atA.intro_in }, [B.label]: { out: atB.intro_out, in: atB.intro_in } };
         const inbox1 = [inboxOf(A).length, inboxOf(B).length];
@@ -618,7 +633,7 @@ try {
         const own = await until("a verified channel between her two devices", async () => (await channelsOf(A2)).find((c) => c.own && c.verified), 90000, 100);
         measured.ownVerified = Date.now() - t0;
         hold(own.account === alice, JSON.stringify(own));
-        return `${measured.ownVerified} ms from opening Chat on the new device to a verified channel to the first (the first open there: the seed is read from the account's Files and opened by the vault); ${JSON.stringify({ intro_out: own.intro_out, intro_in: own.intro_in })} bytes of introductions`;
+        return `${measured.ownVerified} ms from opening Chat on the new device to a verified channel to the first (the first open there: the vault gives the store key and the account's key in Chat is checked against its roots); ${JSON.stringify({ intro_out: own.intro_out, intro_in: own.intro_in })} bytes of introductions`;
     });
     await step(`C5: the new device has her conversation with ${bob}: the messages of both directions in the first device's order, nothing unread, the picture, and the draft`, async () => {
         const t0 = Date.now();
