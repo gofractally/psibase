@@ -182,6 +182,20 @@ namespace SystemService
                refuse(HttpStatus::forbidden,
                       R"({"error":"a reply through /proxy/ is data for the page that asks: the service answered with a document, a script or a type that is not known, which is not delivered on another host"})");
          }
+         // What is delivered to a picture element alone must not be given
+         // from a browser's cache to a request of another kind for the
+         // same address: the browser is told that the answer depends on
+         // what the request is for. (One Vary header: a second would
+         // replace the service's own.)
+         if (http_detail::isProxiedPictureOnlyType(result.contentType))
+         {
+            auto vary = std::ranges::find_if(result.headers,
+                                             [](const auto& h) { return h.matches("Vary"); });
+            if (vary == result.headers.end())
+               own.push_back({"Vary", "Sec-Fetch-Dest"});
+            else if (vary->value != "*")
+               vary->value += ", Sec-Fetch-Dest";
+         }
          for (auto& header : http_detail::proxiedReplyHeaders(result.contentType))
             own.push_back(std::move(header));
       }
