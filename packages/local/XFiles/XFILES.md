@@ -628,6 +628,55 @@ every address of its token unless the token is made unrecallable); a
 deposit is safe from everyone else: only the Hosts service takes out of
 it, on the host's claim or the account's taking back.
 
+**A session ends when the account's key roots change.** The session's row
+keeps the version of the roots its statement was checked under, and every
+request reads the account's roots on chain (one row): another version, and
+the token is a session no more (401; the client signs a new statement,
+with the key of now). So an account that replaces its keys is rid, at
+every host, of whoever held the old ones at once, not within the hour.
+
+**Old review items that stay as they are at landing, each with its
+reason** (the coordinator rules on these):
+- H3, the question before a file is made public is the Files page's, not
+  the plugin's or Home's: only the app's own page reaches the call
+  (`own_page`), the order is signed in the plugin and the token never
+  reaches the page. A question drawn by Home for a plugin (`host::ask`)
+  is the next piece; until then script running INSIDE the Files page
+  could make a file public with no question.
+- M2, each read is one write on the payer's row: that row is the bill. A
+  host that wants fewer writes batches them; not built.
+- M6, `claimants` answers the first 20 accounts that claim a domain:
+  twenty throwaway registrations can crowd the real host out, and then
+  Home asks nothing and allows nothing (it fails closed: a nuisance, not
+  a way in). Mending it is Home asking `claims(host, domain)` for each of
+  the account's own hosts, which needs a call the Hosts plugin does not
+  have.
+- M7, two of a host's levers: (a) a host may lengthen its notice, up to
+  ninety days, after an account has paid in and before it gives notice;
+  the notice in force is told to the account (`deposit.noticeSecs`), and
+  what is at risk is the wait, never the money (the cap bounds what is
+  drawn each month). A lengthening that holds only after the old notice
+  has run is the mend; it needs a pending figure as the cap's lowering
+  has. (b) `setKey` takes any 33 bytes and has no event: a key that is
+  no key makes the host unverifiable to every client, which is the
+  host's own loss.
+- M9 (S6), a file's bytes cross from the page to the plugin as hex text:
+  that is the form bytes have in every call a page makes of a plugin
+  (the shared protocol, `common-lib/src/client-plugin.ts`), four
+  megabytes a part at most. Handing a buffer over is a change in the
+  supervisor's call path, not in this app.
+- M11, `/v1/account` tells a session of one app the account's use under
+  every app at this host: it is the account's own figure (what it may
+  run up is one figure for all its apps), told to the account's own
+  sessions only. An app the person runs thus learns which other apps of
+  theirs keep things at this host, and how much.
+- M15, a review needs no use of the host: the registry cannot see use
+  (it is at the host's node). A review tied to a deposit drawn on is the
+  mend, and it is a design of its own.
+- The `is_live` clause in the copy rule cannot be failed by a test alone:
+  a pin that is not live is always kept with `open` 2 and is not among
+  the rows that rule reads. It stays as a second guard.
+
 **A rotation is the vault's, in two steps of an administrator** (`prepare`,
 `activate`), and the host follows it without being told:
 - every signature asks the epoch first and is made by the key of that

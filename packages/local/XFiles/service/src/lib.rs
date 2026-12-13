@@ -183,6 +183,10 @@ pub mod tables {
         pub exp_ms: u64,
         /// When it was opened, by this node's clock.
         pub made_ms: u64,
+        /// The version of the account's key roots its statement was checked under. THE SESSION ENDS WHEN THE
+        /// ACCOUNT'S ROOTS CHANGE (`bearer`): an account that replaces its keys is rid, at this host, of
+        /// whoever held the old ones, at once and not when the session would have run out.
+        pub roots: u32,
     }
     impl Session {
         /// An account's sessions in an app, the oldest first.
@@ -1177,7 +1181,12 @@ pub mod service {
             return None;
         }
         let row = SessionTable::read().get_index_pk().get(&id_of(&token))?;
-        (row.exp_ms > now).then_some(Who {
+        // (One row of the chain read at each request: the roots the account has now.)
+        let roots = on_chain::<_, key_roots::tables::RootsTable>(KEY_ROOTS)
+            .get_index_pk()
+            .get(&row.account)
+            .map(|roots| roots.version);
+        (row.exp_ms > now && roots == Some(row.roots)).then_some(Who {
             account: row.account,
             app: row.app,
         })
@@ -2026,7 +2035,7 @@ pub mod service {
                         spare -= 1;
                     }
                 }
-                sessions.put(&Session { id: id_of(&token), account, app, exp_ms: expires_ms, made_ms: now }).unwrap();
+                sessions.put(&Session { id: id_of(&token), account, app, exp_ms: expires_ms, made_ms: now, roots: roots_version }).unwrap();
             }
         }
         if !fresh {

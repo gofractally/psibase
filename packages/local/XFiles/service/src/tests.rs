@@ -1023,6 +1023,30 @@ fn sessions(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
         ask(&chain, AT, "GET", "/stats", vec![], &short_token).status,
         401
     );
+
+    // A SESSION ENDS WHEN THE ACCOUNT'S KEY ROOTS CHANGE (M14 of the review: it went on for up to an hour, for
+    // reads and stores). Alice and bob each have a session; alice replaces her roots (any other valid pair:
+    // here the pair of another seed). Hers is a session no more, at once; bob's is untouched; and a statement
+    // signed by her key of before opens nothing.
+    let hers = open(&chain, &vault, &key, ALICE, 8);
+    let his = open(&chain, &vault, &key, BOB, 9);
+    assert_eq!(ask(&chain, AT, "GET", "/stats", vec![], &hers).status, 200);
+    let (enc, sig) = vault.roots(CAROL);
+    key_roots::Wrapper::push_from(&chain, ALICE)
+        .set(1, keys::SUITE, enc, sig)
+        .get()
+        .unwrap();
+    chain.start_block();
+    assert_eq!(
+        ask(&chain, AT, "GET", "/stats", vec![], &hers).status,
+        401,
+        "the session of the keys that were replaced"
+    );
+    assert_eq!(ask(&chain, AT, "GET", "/stats", vec![], &his).status, 200);
+    let again = challenge(&chain, &key, 10);
+    let old_key = statement(&chain, &vault, ALICE, &again);
+    let reply = ask(&chain, AT, "POST", "/session", psio::to_pssz(&old_key), &[]);
+    assert_eq!(reply.status, 403, "{}", says(&reply));
     Ok(())
 }
 
