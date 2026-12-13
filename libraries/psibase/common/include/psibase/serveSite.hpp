@@ -28,8 +28,18 @@ namespace psibase
       std::optional<HttpReply> serveSite(AccountNumber account,
                                          std::string   folder,
                                          HttpRequest   request);
+
+      /// As `serveSite`, files only: the folder's single-page setting
+      /// (`_spa`) is not used, so a path that names no file is the site's
+      /// 404 and never its `index.html`. What the http service asks where
+      /// an account's registered server has no answer.
+      std::optional<HttpReply> serveSiteFiles(AccountNumber account,
+                                              std::string   folder,
+                                              HttpRequest   request);
    };
-   PSIO_REFLECT(IpfsSiteInterface, method(serveSite, account, folder, request))
+   PSIO_REFLECT(IpfsSiteInterface,
+                method(serveSite, account, folder, request),
+                method(serveSiteFiles, account, folder, request))
 
    /// Serve an app's static files from a folder of its files in the file store
    ///

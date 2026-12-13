@@ -938,6 +938,17 @@ mod service {
         site::serve(account, &folder, &request)
     }
 
+    /// As `serveSite`, files only: the folder's single-page setting
+    /// (`_spa`) is not used, so a path that names no file is the site's
+    /// 404 and never its `index.html`. For the http service, where an
+    /// account's registered server has no answer (HttpServer.cpp,
+    /// `siteFallbackApplies`): the files, policies and headers are the
+    /// folder's, exactly as `serveSite` sends them.
+    #[action]
+    fn serveSiteFiles(account: AccountNumber, folder: String, request: HttpRequest) -> Option<HttpReply> {
+        site::serve_as(account, &folder, &request, false)
+    }
+
     #[action]
     #[allow(unused_variables)]
     fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {

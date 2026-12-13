@@ -16,9 +16,17 @@ answered otherwise now.
 2. **The `sites` service**: where there is no registered server, or the
    registered server has no answer. As before. `sites` stays functional
    until apps have moved.
-3. **The folder `site` of the account's files in `ipfs`**: only where the
-   account has NO registered server and `sites` has nothing at that path
-   for it (no answer, or its 404).
+3. **The folder `site` of the account's files in `ipfs`**, where `sites`
+   has nothing at that path for the account (no answer, or its 404):
+   - an account with NO registered server: the folder as a site
+     (`serveSite`: its files, its index pages, and with `_spa` its
+     `index.html` for a path that names no file);
+   - an account WITH a registered server that had no answer: the folder's
+     FILES ONLY (`serveSiteFiles`). A path that names a file, or a
+     folder's index, is that file, with the folder's own headers (`_csp`,
+     `_csp-paths`, caching). A path that names nothing is 404 and never
+     the document: a mistyped `/graphql` or a missing JSON answer is never
+     an HTML 200. `/common/...` is not answered on this path either.
 4. **Not found**, as before: for a page load, the "Nothing here yet" page
    (which now says to put an `index.html` in the site folder, and links to
    `https://ipfs.<network>/@<account>/site/`); otherwise a plain 404.
@@ -51,9 +59,12 @@ must remove those rows in the step that moves it.
 
 ### An app with a server of its own names its folder
 
-An account with a registered server gets NO `site` folder behind its back.
-Its server serves its pages from the folder of its files that IT names, by
-one call:
+An account's registered server answers first, with its own headers. Where
+it has no answer, the FILES of the folder `site` are served (3 above): that
+is enough for an app whose site is files at fixed addresses (a plugin, a
+page, its scripts). A server that wants single-page routing (`_spa`), or
+its pages from another folder, serves them itself from the folder of its
+files that IT names, by one call:
 
     Rust   psibase::serve_site(&request, "site")          -> Option<HttpReply>
     C++    psibase::serveSite(request, "site")            -> std::optional<HttpReply>
