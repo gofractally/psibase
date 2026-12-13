@@ -345,7 +345,10 @@ pub mod tables {
     }
 
     /// An account has said it will take back what it paid a host in
-    /// advance: it may, from `until`.
+    /// advance: from `until` it may take back WHAT WAS THERE WHEN IT SAID
+    /// SO (`amount`), less what the host draws meanwhile. What it pays in
+    /// after the notice is not under the notice: it stays until a notice
+    /// given after it has run out (`deposits::freed`).
     #[table(name = "NoticeTable", index = 11)]
     #[derive(Default, Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Notice {
@@ -353,6 +356,10 @@ pub mod tables {
         pub host: AccountNumber,
         pub given: u32,
         pub until: u32,
+        /// The deposit when notice was given.
+        pub amount: u64,
+        /// All the host had drawn from this account when notice was given.
+        pub claimed: u64,
     }
     impl Notice {
         #[primary_key]
@@ -390,6 +397,27 @@ pub mod deposits {
     pub const DEFAULT_NOTICE: u32 = 7 * 86_400;
     /// The longest notice a host may ask: ninety days.
     pub const MAX_NOTICE: u32 = 90 * 86_400;
+
+    /// WHAT A NOTICE LETS THE ACCOUNT TAKE BACK when it has run out: what
+    /// was deposited when it was given (`noticed`), less all the host has
+    /// drawn since (`claimed_now - claimed_then`: the host draws from what
+    /// is under notice first). Never what was paid in after the notice.
+    pub fn freed(noticed: u64, claimed_then: u64, claimed_now: u64) -> u64 {
+        noticed.saturating_sub(claimed_now.saturating_sub(claimed_then))
+    }
+
+    /// WHAT OF A DEPOSIT IS PAID IN ADVANCE AS FAR AS THE HOST CAN RELY ON
+    /// IT: all of it where no notice is given; with a notice, only what the
+    /// notice does not free. From the moment notice is given, what is
+    /// under it is money that leaves: the host still draws what is owed
+    /// from it until the notice runs out, and lets nothing new be used
+    /// against it.
+    pub fn relied_on(balance: u64, notice: Option<(u64, u64)>, claimed_now: u64) -> u64 {
+        match notice {
+            None => balance,
+            Some((noticed, claimed_then)) => balance.saturating_sub(freed(noticed, claimed_then, claimed_now)),
+        }
+    }
 
     /// Where what `account` paid `host` in advance is.
     pub fn address(service: AccountNumber, account: AccountNumber, host: AccountNumber) -> Address {
@@ -873,18 +901,23 @@ pub mod service {
         Wrapper::emit().history().claimed(host, account, app, period, amount, statement, month.amount, all.total, time);
     }
 
-    /// The sender will take back what it paid `host` in advance: it may
-    /// from the end of the host's notice, counted from now. Until then the
-    /// host still draws what the account uses.
+    /// The sender will take back what it has paid `host` in advance: it
+    /// may from the end of the host's notice, counted from now. Until then
+    /// the host still draws what the account owes it. THE NOTICE IS FOR
+    /// WHAT IS DEPOSITED NOW: an account with nothing deposited gives
+    /// none, and what it pays in afterwards is not freed by it.
     #[action]
     fn giveNotice(host: AccountNumber) {
         let account = get_sender();
         check(NoticeTable::read().get_index_pk().get(&(account, host)).is_none(), "notice is given already");
+        let amount = psibase::services::tokens::Wrapper::call().getEscrow(token(), deposit_of(account, host)).amount.value;
+        check(amount > 0, "nothing is deposited with this host");
+        let claimed = ClaimedTable::read().get_index_pk().get(&(host, account)).map_or(0, |c| c.total);
         let time = now();
         // (An account that is no host any more keeps nobody waiting.)
         let wait = HostTable::read().get_index_pk().get(&host).map_or(0, |row| row.notice_secs.unwrap_or(crate::deposits::DEFAULT_NOTICE));
         let until = time.saturating_add(wait);
-        NoticeTable::new().put(&Notice { account, host, given: time, until }).unwrap();
+        NoticeTable::new().put(&Notice { account, host, given: time, until, amount, claimed }).unwrap();
         Wrapper::emit().history().notice(account, host, until, time);
     }
 
@@ -897,8 +930,9 @@ pub mod service {
         Wrapper::emit().history().notice(account, host, 0, now());
     }
 
-    /// The sender takes back all that is left of what it paid `host` in
-    /// advance, its notice having run out.
+    /// The sender takes back what its notice was for and the host has not
+    /// drawn (`deposits::freed`), the notice having run out. What it paid
+    /// in after the notice stays, until another notice has run out.
     #[action]
     fn takeBack(host: AccountNumber) {
         let account = get_sender();
@@ -906,7 +940,8 @@ pub mod service {
         let time = now();
         check(time >= given.until, "the notice has not run out");
         let tokens = psibase::services::tokens::Wrapper::call();
-        let left = tokens.getEscrow(token(), deposit_of(account, host)).amount.value;
+        let claimed = ClaimedTable::read().get_index_pk().get(&(host, account)).map_or(0, |c| c.total);
+        let left = tokens.getEscrow(token(), deposit_of(account, host)).amount.value.min(crate::deposits::freed(given.amount, given.claimed, claimed));
         if left > 0 {
             tokens.transfer(token(), deposit_of(account, host), psibase::services::tokens::Address::own(account), left.into(), "deposit taken back".into(), vec![], 0, 0);
         }

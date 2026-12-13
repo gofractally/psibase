@@ -793,15 +793,22 @@ pub mod service {
         row.bytes_in as u128 + row.bytes_out as u128 + row.public_out as u128 + row.relay_bytes as u128
     }
 
-    /// What `account` has paid this host in advance and the host has not
-    /// drawn: the row of the deposit's address in the token ledger, read
-    /// by this node itself. None: deposits are not set up on this network.
+    /// What `account` has paid this host in advance, the host has not
+    /// drawn, AND THE HOST CAN RELY ON: the row of the deposit's address in
+    /// the token ledger, less what a notice the account gave will free
+    /// (`hosts::deposits::relied_on`: from the moment notice is given,
+    /// what is under it is money that leaves, and nothing new is used
+    /// against it). Read by this node itself, each time. None: deposits
+    /// are not set up on this network.
     fn balance_of(me: AccountNumber, account: AccountNumber) -> Option<u64> {
         use psibase::services::tokens;
         let token = on_chain::<_, hosts::tables::ConfigTable>(HOSTS).get_index_pk().get(&())?.token;
         let key = tokens::address_key(token, &hosts::deposits::address(HOSTS, account, me))?;
         let ledger = KvHandle::open_direct(DbId::Service, &psio::to_key(&(tokens::Wrapper::SERVICE, tokens::ADDRESS_TABLE)), KvMode::Read);
-        Some(psibase::kv_get_bytes(&ledger, &key).and_then(|row| psio::from_pssz::<tokens::AddressRow>(&row).ok()).map_or(0, |row| row.amount))
+        let balance = psibase::kv_get_bytes(&ledger, &key).and_then(|row| psio::from_pssz::<tokens::AddressRow>(&row).ok()).map_or(0, |row| row.amount);
+        let notice = on_chain::<_, hosts::tables::NoticeTable>(HOSTS).get_index_pk().get(&(account, me)).map(|n| (n.amount, n.claimed));
+        let claimed = on_chain::<_, hosts::tables::ClaimedTable>(HOSTS).get_index_pk().get(&(me, account)).map_or(0, |c| c.total);
+        Some(hosts::deposits::relied_on(balance, notice, claimed))
     }
 
     /// WHAT BOUNDS WHAT AN ACCOUNT CAN USE HERE (and so what its public

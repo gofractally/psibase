@@ -420,9 +420,10 @@ pub struct Stats {
     pub public_out: u64,
     /// Bytes the host's relay carried for this account this period.
     pub relay_bytes: u64,
-    /// What the account has paid this host in advance and the host has
-    /// not drawn: its deposit on chain, now. None: deposits are not set up
-    /// on this network.
+    /// What the account has paid this host in advance, the host has not
+    /// drawn, and no notice of the account's will free: its deposit on
+    /// chain, now, less what is under a notice. None: deposits are not set
+    /// up on this network.
     pub balance: Option<u64>,
     /// What THIS account may run up before it must have paid: the host's
     /// `credit_limit`, or the figure the node's administrator set for this

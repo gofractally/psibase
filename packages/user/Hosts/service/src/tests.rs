@@ -341,6 +341,9 @@ fn paid_in_advance(chain: psibase::Chain) -> Result<(), psibase::Error> {
 
     // TAKING IT BACK: by notice, and the host's published wait. Meanwhile the host still draws.
     assert!(error!(Wrapper::push_from(&chain, BOB).takeBack(ALICE)).contains("give notice first"));
+    // A NOTICE IS FOR WHAT IS DEPOSITED: with nothing there, none is given (so none can be kept ready for a
+    // deposit made later).
+    assert!(error!(Wrapper::push_from(&chain, CAROL).giveNotice(ALICE)).contains("nothing is deposited"));
     assert!(error!(Wrapper::push_from(&chain, ALICE).setNotice(deposits::MAX_NOTICE + 1)).contains("ninety days"));
     Wrapper::push_from(&chain, ALICE).setNotice(3_600).get()?;
     Wrapper::push_from(&chain, BOB).giveNotice(ALICE).get()?;
@@ -355,6 +358,24 @@ fn paid_in_advance(chain: psibase::Chain) -> Result<(), psibase::Error> {
     Wrapper::push_from(&chain, BOB).takeBack(ALICE).get()?;
     assert_eq!((held(token, &at), own(BOB, token)), (0, 44_000));
     assert!(NoticeTable::with_service(HOSTS).get_index_pk().get(&(BOB, ALICE)).is_none());
+    // WHAT IS PAID IN AFTER A NOTICE IS NOT FREED BY IT. The review's case: notice first, the deposit later,
+    // use against it, and all of it taken back in the block before the host claims. Now: the notice frees what
+    // was there when it was given, less what the host drew since; the later deposit stays for the host to draw.
+    Tokens::push_from(&chain, BOB).transfer(token, Address::own(BOB), at.clone(), 1_000.into(), "".into(), vec![], 0, 0).get()?;
+    Wrapper::push_from(&chain, BOB).giveNotice(ALICE).get()?;
+    let given = NoticeTable::with_service(HOSTS).get_index_pk().get(&(BOB, ALICE)).unwrap();
+    assert_eq!((given.amount, given.claimed), (1_000, 6_000));
+    Tokens::push_from(&chain, BOB).transfer(token, Address::own(BOB), at.clone(), 9_000.into(), "".into(), vec![], 0, 0).get()?;
+    assert_eq!(deposits::relied_on(10_000, Some((given.amount, given.claimed)), 6_000), 9_000, "what the host can rely on: the later deposit");
+    Wrapper::push_from(&chain, ALICE).claim(BOB, app, 202702, 300, digest.clone()).get()?;
+    chain.start_block_after(MicroSeconds::from_ticks((deposits::MAX_NOTICE as i64 + 1) * 1_000_000));
+    let before = own(BOB, token);
+    Wrapper::push_from(&chain, BOB).takeBack(ALICE).get()?;
+    assert_eq!((own(BOB, token) - before, held(token, &at)), (700, 9_000), "the noticed 1,000 less the 300 drawn; the 9,000 paid in later stay");
+    assert!(error!(Wrapper::push_from(&chain, BOB).takeBack(ALICE)).contains("give notice first"));
+    Wrapper::push_from(&chain, ALICE).claim(BOB, app, 202702, 9_000, digest.clone()).get()?;
+    assert_eq!(held(token, &at), 0);
+    assert_eq!((deposits::freed(1_000, 0, 0), deposits::freed(1_000, 5, 2_000), deposits::relied_on(500, None, 9), deposits::relied_on(500, Some((800, 0)), 0)), (1_000, 0, 500, 0));
     // A notice taken back: the deposit stays where it is.
     Tokens::push_from(&chain, BOB).transfer(token, Address::own(BOB), at.clone(), 2_000.into(), "".into(), vec![], 0, 0).get()?;
     Wrapper::push_from(&chain, BOB).giveNotice(ALICE).get()?;

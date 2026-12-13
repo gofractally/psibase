@@ -152,8 +152,11 @@ mod service {
         noticeSecs: u32,
         /// When the account gave notice (seconds), 0: it has not.
         noticeGiven: u32,
-        /// From when it may take the rest back, 0: no notice.
+        /// From when it may take back what the notice is for, 0: no notice.
         noticeUntil: u32,
+        /// What the notice is for: the deposit when it was given, less what the host has drawn since. What was
+        /// paid in after the notice is not in it. "0": no notice.
+        noticeFrees: String,
         /// The address in the token ledger a deposit is paid to, by the
         /// account's own transfer: trustee, kind and tag (the beneficiary
         /// is the account).
@@ -429,6 +432,7 @@ mod service {
                 noticeSecs: HostTable::with_service(HOSTS).get_index_pk().get(&at).map_or(0, |row| row.notice_secs.unwrap_or(hosts::deposits::DEFAULT_NOTICE)),
                 noticeGiven: notice.as_ref().map_or(0, |n| n.given),
                 noticeUntil: notice.as_ref().map_or(0, |n| n.until),
+                noticeFrees: notice.as_ref().map_or(0, |n| hosts::deposits::freed(n.amount, n.claimed, ClaimedTable::with_service(HOSTS).get_index_pk().get(&(at, who)).map_or(0, |c| c.total))).to_string(),
                 trustee: HOSTS.to_string(),
                 kind: hosts::deposits::KIND_DEPOSIT as u32,
                 tag: address.tag,

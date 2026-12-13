@@ -659,6 +659,7 @@ copy kept from an earlier request.
 | `hosts` | `ConfigTable` (8) | (the one row) | the token deposits are in |
 | `hosts` | `ClaimedTable` (10) | (the configured host account, the account) | all this host has drawn from the account: what it still owes |
 | `tokens` | address rows (3) | `tokens::address_key(token, {hosts, account, 16, host})` | the account's deposit with this host: `tokens::AddressRow.amount` |
+| `hosts` | `NoticeTable` (11) | (the account, the configured host account) | a notice the account gave: what it frees is not counted as paid in advance |
 
 It calls one service: `x-admin.checkAuth`, for the operator's doors. It sends no
 transaction and writes nothing to the chain.

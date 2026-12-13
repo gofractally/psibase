@@ -159,7 +159,14 @@ per claim.** Built in the `hosts` service and read by `x-files`:
 - **Taking it back**: `giveNotice(host)`, then `takeBack(host)` once the
   host's published wait is over (`setNotice`, at most ninety days; seven if
   the host set none; the wait is fixed when notice is given). Meanwhile the
-  host still draws what the account uses. `cancelNotice` keeps the deposit.
+  host still draws what the account owes. `cancelNotice` keeps the deposit.
+  **A notice is for what is deposited when it is given**: none is given
+  with nothing deposited, and `takeBack` returns that amount less what the
+  host drew since; what is paid in after the notice stays until a later
+  notice has run out. **And the host does not rely on what is under a
+  notice**: `x-files` reads the notice with the balance and counts as paid
+  in advance only what the notice will not free (`deposits::relied_on`), so
+  nothing new is used against money that is leaving.
 - **The grace is the host's own risk.** A host serves an account down to
   `balance + grace` (its `credit_limit`, or its administrator's figure for
   that account, including "no limit") and can only ever collect what was

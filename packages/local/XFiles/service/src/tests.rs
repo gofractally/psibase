@@ -767,6 +767,27 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
     assert_eq!((spent.status, header(&spent, "X-Files-Owed"), header(&spent, "X-Files-Balance"), header(&spent, "X-Files-Grace")), (429, Some((allowed + 51).to_string()), Some("50".to_string()), Some(allowed.to_string())));
     // The host cannot draw more than is there, whatever she owes.
     assert!(hosts::Wrapper::push_from(&chain, HOSTA).claim(ALICE, account!("ipfs"), stated.statement.period, 51, Checksum256::from([0u8; 32])).get().is_err());
+    // A NOTICE, AND WHAT THE HOST RELIES ON (`hosts::deposits::relied_on`). She pays in 1,000: she reads. She
+    // gives notice: what is under the notice is money that leaves, so nothing new is used against it, and she
+    // is at her limit again. What she pays in AFTER the notice is not freed by it: the host relies on that.
+    let pay = |amount: u64| {
+        Tokens::push_from(&chain, ALICE).transfer(token, Address::own(ALICE), hosts::deposits::address(hosts::Wrapper::SERVICE, ALICE, HOSTA), amount.into(), "".into(), vec![], 0, 0).get().unwrap();
+        chain.start_block();
+    };
+    pay(1_000);
+    assert_eq!(stats(&alice).balance, Some(1_050));
+    assert_eq!(read(&at, "bytes=0-0", &[]).status, 206);
+    hosts::Wrapper::push_from(&chain, ALICE).giveNotice(HOSTA).get().unwrap();
+    chain.start_block();
+    assert_eq!(stats(&alice).balance, Some(0), "all of it is under the notice");
+    let leaving = read(&at, "bytes=0-0", &[]);
+    assert_eq!((leaving.status, header(&leaving, "X-Files-Balance")), (429, Some("0".to_string())));
+    pay(300);
+    assert_eq!(stats(&alice).balance, Some(300), "paid in after the notice: relied on");
+    assert_eq!(read(&at, "bytes=0-0", &[]).status, 206);
+    hosts::Wrapper::push_from(&chain, ALICE).cancelNotice(HOSTA).get().unwrap();
+    chain.start_block();
+    assert_eq!(stats(&alice).balance, Some(1_350), "the notice taken back: all of it again");
     // The host raises what it allows, in its listing: she reads again.
     hosts::Wrapper::push_from(&chain, HOSTA).register(1, 2, 3_000, 4).get().unwrap();
     chain.start_block();
