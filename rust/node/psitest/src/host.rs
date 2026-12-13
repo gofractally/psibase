@@ -177,7 +177,7 @@ fn set_trace(state: &mut State, trace: &TransactionTrace) -> HostResult<u32> {
 
 fn set_error(trace: &mut TransactionTrace, error: &Error) {
     if trace.error.is_none() {
-        trace.error = Some(error.what().into());
+        psinode_native::error::fail_trace(trace, error);
     }
 }
 
@@ -197,6 +197,7 @@ fn run_action(
     let mut trace = TransactionTrace {
         action_traces: Vec::new(),
         error: None,
+        cause: None,
     };
     let exec = |bc: &Rc<BlockContext>, trace: &mut TransactionTrace| {
         let tc = TransactionContext::new(bc, Rc::new(SignedTransaction::default()), db_mode);
@@ -218,7 +219,7 @@ fn run_action(
         Ok(())
     })();
     if let Err(e) = result {
-        trace.error = Some(e.what().into());
+        psinode_native::error::fail_trace(&mut trace, &e);
     }
     // (The C++ makes the action's trace before anything runs.)
     if trace.action_traces.is_empty() {
@@ -238,6 +239,7 @@ fn push_transaction(
     let mut trace = TransactionTrace {
         action_traces: Vec::new(),
         error: None,
+        cause: None,
     };
     let start_time = Instant::now();
     let id = psibase::sha256(signed.transaction.bytes());
@@ -267,7 +269,7 @@ fn push_transaction(
             let (proof_trace, result) = proof_bc.verify_proof(&shared, i, None, &[0u8; 32]);
             trace.action_traces.extend(proof_trace.action_traces);
             if let Err(e) = result {
-                trace.error = Some(e.what().into());
+                psinode_native::error::fail_trace(&mut trace, &e);
                 log_transaction("Transaction signature verification failed", &id, &trace);
                 return Err(e);
             }
@@ -291,7 +293,7 @@ fn push_transaction(
                 // (Only what `exec` itself runs is logged: the two checks
                 // before it leave no trace of an execution.)
                 if exec_trace.error.is_some() {
-                    trace.error = Some(e.what().into());
+                    psinode_native::error::fail_trace(&mut trace, &e);
                     log_transaction("Transaction failed", &id, &trace);
                 }
                 Err(e)
@@ -375,7 +377,7 @@ fn http_request(
         let result = tc.exec_serve(action);
         let mut trace = tc.take_trace();
         if let Err(e) = &result {
-            trace.error = Some(e.what().into());
+            psinode_native::error::fail_trace(&mut trace, &e);
         }
         *socket.trace.borrow_mut() = trace;
         let end_exec_time = Instant::now();

@@ -30,7 +30,7 @@ fn chain(k: u32) -> ActionTrace {
 }
 
 fn deep_trace(k: u32) -> TransactionTrace {
-    TransactionTrace { action_traces: vec![chain(k)], error: Some("error".to_string().into()) }
+    TransactionTrace { action_traces: vec![chain(k)], error: Some("error".to_string().into()), cause: Some(12) }
 }
 
 #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack)]

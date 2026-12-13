@@ -162,6 +162,7 @@ fn empty_trace() -> TransactionTrace {
     TransactionTrace {
         action_traces: Vec::new(),
         error: None,
+        cause: None,
     }
 }
 
@@ -243,7 +244,12 @@ impl TransactionContext {
 
     /// Takes the trace out (C++: the caller's `TransactionTrace&`).
     pub fn take_trace(&self) -> TransactionTrace {
-        std::mem::replace(&mut *self.transaction_trace.borrow_mut(), empty_trace())
+        let mut trace = std::mem::replace(&mut *self.transaction_trace.borrow_mut(), empty_trace());
+        // For `error::fail_trace`: the failure, if there is one, is a
+        // service's own abort
+        let failed = trace.action_traces.iter().any(|action| action.error.is_some());
+        trace.cause = (failed && self.service_abort.get()).then_some(0);
+        trace
     }
 
     fn rc(&self) -> Rc<TransactionContext> {

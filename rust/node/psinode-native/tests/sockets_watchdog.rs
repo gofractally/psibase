@@ -765,14 +765,14 @@ fn a_failed_context_closes_its_socket_with_the_error() {
     node.install("x-abort", true, ABORT);
     node.install("x-sendab", true, SEND_THEN_ABORT);
     let (socket, result) = serve(&node, "x-abort");
-    let text = "service 'x-abort' aborted with message: no";
+    let text = "no";
     assert_eq!(result, Err(Error::msg(text)));
     assert_eq!(socket.events(), vec![Event::Close(Some(text.to_string()))]);
     remove(&node, &socket);
     // What was sent before the failure stays sent (the reply is the
     // service's; the error only closes).
     let (socket, result) = serve(&node, "x-sendab");
-    let text = "service 'x-sendab' aborted with message: no";
+    let text = "no";
     assert_eq!(result, Err(Error::msg(text)));
     assert_eq!(
         socket.events(),

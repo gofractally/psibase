@@ -271,7 +271,7 @@ fn refused(result: Result<Vec<u8>, String>, text: &str) {
 fn refused_by(service: &str, result: Result<Vec<u8>, String>, text: &str) {
     let error = result.expect_err(text);
     assert!(
-        error == format!("service '{service}' aborted with message: {text}"),
+        error == format!("{text}"),
         "{error:?} is not the refusal {text:?}"
     );
 }
@@ -754,7 +754,7 @@ fn the_small_services_answer() {
                     },
                 )
                 .expect_err("arguments of an action that takes none");
-            let start = format!("service '{service}' aborted with message: invalid argument encoding for {}: ", MethodNumber::from(method));
+            let start = format!("invalid argument encoding for {}: ", MethodNumber::from(method));
             assert!(error.starts_with(&start), "{service}::{method} {bytes:?}: {error}");
         }
     }
@@ -1108,8 +1108,8 @@ fn producers_its_rows_checks_and_texts() {
     // unregCand: not while it is, or is to become, a producer
     let error = pr(&mut chain, "alice", "unregCand", Vec::new()).unwrap_err();
     assert!(
-        error == "service 'producers' aborted with message: Cannot unregister: account is an active producer"
-            || error == "service 'producers' aborted with message: Cannot unregister: account is scheduled to become a producer",
+        error == "Cannot unregister: account is an active producer"
+            || error == "Cannot unregister: account is scheduled to become a producer",
         "{error}"
     );
     assert_eq!(pr(&mut chain, "bob", "regCandidate", candidate("b:1", &Claim::default(), b"")), nothing);
@@ -1178,7 +1178,7 @@ fn transact_refused(result: Result<Vec<Vec<u8>>, String>, text: &str) {
 fn transact_refused_by(service: &str, result: Result<Vec<Vec<u8>>, String>, text: &str) {
     let error = result.expect_err(text);
     assert!(
-        error == format!("service '{service}' aborted with message: {text}"),
+        error == format!("{text}"),
         "{error:?} is not the refusal {text:?}"
     );
 }
@@ -1247,7 +1247,7 @@ fn transact_runs_the_transactions_of_blocks() {
     transact_refused(push(&bc, tapos_of(&chain, 5), Vec::new()), "transaction has no actions");
     // Authority: the sender's auth service is asked
     let error = push(&bc, tapos_of(&chain, 5), vec![action("nobody", "accounts", "getAuthOf", psio::to_pssz(&(account("alice"),)))]).unwrap_err();
-    assert_eq!(error, "service 'transact' aborted with message: Authorization for nobody -> accounts::getauthof failed");
+    assert_eq!(error, "Authorization for nobody -> accounts::getauthof failed");
     // Work a sender left undone
     transact_refused(
         push(&bc, tapos_of(&chain, 7), vec![action("alice", "transact", "setWork", psio::to_pssz(&(true,)))]),
@@ -1262,7 +1262,7 @@ fn transact_runs_the_transactions_of_blocks() {
     let error = push(&bc, sequenced.clone(), vec![nothing.clone()]).unwrap_err();
     assert_eq!(
         error,
-        "service 'accounts' aborted with message: transaction sequence 1 is not above the last of alice, 1: this or a later transaction of the account was applied"
+        "transaction sequence 1 is not above the last of alice, 1: this or a later transaction of the account was applied"
     );
     sequenced.expiration = TimePointSec::from_ticks(0);
     transact_refused(push(&bc, sequenced.clone(), vec![nothing.clone()]), "transaction sequence must be above 0");
@@ -1285,7 +1285,7 @@ fn transact_runs_the_transactions_of_blocks() {
         vec![action("alice", "transact", "runAs", psio::to_pssz(&(as_nobody, Vec::<psibase::ServiceMethod>::new())))],
     )
     .unwrap_err();
-    assert_eq!(error, "service 'transact' aborted with message: runAs: caller is not authorized");
+    assert_eq!(error, "runAs: caller is not authorized");
     // auth-delg: an account's authority is its owner's, and its owner's
     // owner's
     let as_ = |sender: &str| action(sender, "accounts", "getAuthOf", psio::to_pssz(&(account(sender),)));
@@ -1604,11 +1604,11 @@ fn auth_sig_keys_and_the_states_of_an_account() {
     let ok: Result<Vec<u8>, String> = Ok(Vec::new());
     let unauthorized = |method: &str, service: &str| {
         Err::<Vec<u8>, String>(format!(
-            "service 'transact' aborted with message: Authorization for {USER} -> {service}::{} failed",
+            "Authorization for {USER} -> {service}::{} failed",
             MethodNumber::from(method)
         ))
     };
-    let refused = |text: &str| Err::<Vec<u8>, String>(format!("service 'auth-sig' aborted with message: {text}"));
+    let refused = |text: &str| Err::<Vec<u8>, String>(format!("{text}"));
     let record = |chain: &mut Chain, now: &mut i64, run: &mut dyn FnMut(&mut Chain, &mut i64, Action, &[&Key]) -> Result<Vec<u8>, String>| -> AuthRecord {
         let answer = run(chain, now, action("alice", "auth-sig", "getRecord", psio::to_pssz(&(account(USER),))), &[]).unwrap();
         psio::from_pssz::<Option<AuthRecord>>(&answer).unwrap().unwrap()
@@ -2035,21 +2035,21 @@ fn the_sdks_agree() {
     };
     // What is fixed whatever the SDK
     assert_eq!(line("nothing 00"), "ok ");
-    assert_eq!(line("nothing no bytes"), "refused service 'sdkconform' aborted with message: invalid argument encoding for nothing: <detail>");
-    assert_eq!(line("nothing junk"), "refused service 'sdkconform' aborted with message: invalid argument encoding for nothing: <detail>");
-    assert_eq!(line("echo junk"), "refused service 'sdkconform' aborted with message: invalid argument encoding for echo: <detail>");
-    assert_eq!(line("unknown"), "refused service 'sdkconform' aborted with message: unknown service action: nosuchmethod");
-    assert_eq!(line("unknown junk"), "refused service 'sdkconform' aborted with message: unknown service action: nosuchmethod");
-    assert_eq!(line("callSelf"), "refused service 'sdkconform' aborted with message: Cannot reenter service");
+    assert_eq!(line("nothing no bytes"), "refused invalid argument encoding for nothing: <detail>");
+    assert_eq!(line("nothing junk"), "refused invalid argument encoding for nothing: <detail>");
+    assert_eq!(line("echo junk"), "refused invalid argument encoding for echo: <detail>");
+    assert_eq!(line("unknown"), "refused unknown service action: nosuchmethod");
+    assert_eq!(line("unknown junk"), "refused unknown service action: nosuchmethod");
+    assert_eq!(line("callSelf"), "refused Cannot reenter service");
     // Re-entry is refused before the method is looked at, and the method
     // before its arguments
-    assert_eq!(line("reenter unknown"), "refused service 'sdkconform' aborted with message: Cannot reenter service");
-    assert_eq!(line("reenter junk"), "refused service 'sdkconform' aborted with message: Cannot reenter service");
-    assert_eq!(line("reenter allowed unknown"), "refused service 'sdkconform' aborted with message: unknown service action: nosuchmethod");
-    assert_eq!(line("reenter allowed junk"), "refused service 'sdkconform' aborted with message: invalid argument encoding for echo: <detail>");
+    assert_eq!(line("reenter unknown"), "refused Cannot reenter service");
+    assert_eq!(line("reenter junk"), "refused Cannot reenter service");
+    assert_eq!(line("reenter allowed unknown"), "refused unknown service action: nosuchmethod");
+    assert_eq!(line("reenter allowed junk"), "refused invalid argument encoding for echo: <detail>");
     assert_eq!(line("reenter allowed nothing"), "ok ");
-    assert_eq!(line("fail"), "refused service 'sdkconform' aborted with message: my own text");
-    assert_eq!(line("check false"), "refused service 'sdkconform' aborted with message: the check's text");
+    assert_eq!(line("fail"), "refused my own text");
+    assert_eq!(line("check false"), "refused the check's text");
     assert_eq!(line("status"), "ok, 13 bytes");
     assert_eq!(line("range 0..4294967295 reverse=false limit=0"), format!("ok {}", rust.iter().find_map(|l| l.strip_prefix("byOwner nobody: ok ")).unwrap()));
     assert_eq!(line("putExisting none"), "ok 00");

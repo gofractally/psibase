@@ -667,6 +667,7 @@ fn speculate(
         return Ok(TransactionTrace {
             action_traces: Vec::new(),
             error: Some("proofs and claims must have same size".into()),
+            cause: Some(12),
         });
     }
     let time = next.map(|header| header.time);
@@ -744,7 +745,7 @@ fn speculative_run(
     let mut trace = tc.take_trace();
     if let Err(e) = result {
         tc.set_failed();
-        trace.error = Some(e.what().into());
+        psinode_native::error::fail_trace(&mut trace, &e);
     }
     Ok(trace)
 }

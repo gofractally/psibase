@@ -6,9 +6,9 @@
 //! fails with the C++ text: the order is observable through which error a
 //! failing call reports, and the text through traces. A failure written
 //! `abort_message` goes through the service-abort path (it sets
-//! `service_abort`, and its text is prefixed `service 'X' aborted with
-//! message: `); a failure written `check` is the node's and is never handed
-//! to a caller (plan 2.6).
+//! `service_abort`; its text is the service's bytes with nothing put
+//! before them); a failure written `check` is the node's and is never
+//! handed to a caller (plan 2.6).
 //!
 //! `NOTES.md` lists every function with its C++ source lines.
 
@@ -743,11 +743,9 @@ impl NativeFunctions {
 
     /// C++ `NativeFunctions::abortMessage`: the error a service's abort is.
     fn abort(&self, tc: &TransactionContext, text: &[u8]) -> Error {
-        let message = format!(
-            "service '{}' aborted with message: {}",
-            self.code.codeNum,
-            String::from_utf8_lossy(text)
-        );
+        // The service's bytes as they are: nothing is put before them
+        // (host-api.md, section 4). Who it was is in the action's trace.
+        let message = String::from_utf8_lossy(text).into_owned();
         // For the call that reached this service (NativeFunctions::call)
         tc.service_abort.set(true);
         *tc.abort_error.borrow_mut() = text.to_vec();

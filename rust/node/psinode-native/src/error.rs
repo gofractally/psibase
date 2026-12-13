@@ -120,6 +120,20 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Writes a failure into a transaction's trace: the text, and who failed
+/// it (`TransactionTrace::cause`): the node's cause code, or 0 when the
+/// trace was taken from a context whose top-level service aborted
+/// (`TransactionContext::take_trace` marks it).
+pub fn fail_trace(trace: &mut psibase::TransactionTrace, error: &Error) {
+    let service = trace.cause == Some(0);
+    trace.error = Some(error.what().into());
+    trace.cause = Some(match error.cause() {
+        Some(cause) => cause as u32 as u8,
+        None if service => 0,
+        None => Cause::Node as u32 as u8,
+    });
+}
+
 impl Error {
     pub fn msg(text: impl Into<String>) -> Error {
         Error::Other(text.into().into())

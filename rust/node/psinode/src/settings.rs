@@ -159,10 +159,10 @@ impl Settings {
         let mut http_listen = Vec::new();
         // x-admin reads these when the C++ node starts and stops the node on
         // one it does not know; so does this.
-        // With services the words are the ones the C++ node logs when
+        // With services the words are the ones the node logs when
         // x-admin's `startSession` aborts.
         let admin = AdminOptions::of(&options.service).map_err(|e| match http {
-            true => format!("service 'x-admin' aborted with message: {e}"),
+            true => format!("service 'x-admin' failed to start: {e}"),
             false => e,
         })?;
         // A key of the config file that nobody knows does not stop the

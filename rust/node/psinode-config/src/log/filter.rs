@@ -665,6 +665,7 @@ mod tests {
         let trace = psibase::TransactionTrace {
             action_traces: vec![],
             error: None,
+            cause: None,
         };
         let with_trace = record().with("Trace", Value::Trace(std::sync::Arc::new(trace)));
         assert!(Filter::parse("TraceConsole").unwrap().matches(&with_trace));

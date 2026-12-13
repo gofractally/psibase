@@ -200,6 +200,7 @@ impl HttpSocket {
             trace: RefCell::new(TransactionTrace {
                 action_traces: Vec::new(),
                 error: None,
+                cause: None,
             }),
             query_times: Cell::new(None),
             request: RefCell::new(RequestInfo::default()),
@@ -231,6 +232,7 @@ impl HttpSocket {
             TransactionTrace {
                 action_traces: Vec::new(),
                 error: None,
+                cause: None,
             },
         );
         let mut record = Record::new(Level::Info, "Handled HTTP request");
@@ -353,6 +355,7 @@ fn empty_trace() -> TransactionTrace {
     TransactionTrace {
         action_traces: Vec::new(),
         error: None,
+        cause: None,
     }
 }
 

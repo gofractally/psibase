@@ -213,7 +213,9 @@ impl Chain {
             Ok(()) => session.commit().unwrap(),
             Err(e) => {
                 tc.set_failed();
-                trace.error = Some(e.what().into());
+                psinode_native::error::fail_trace(&mut trace, &e);
+                // The trace says who failed it as the context does
+                assert_eq!(trace.cause.map(u32::from), self.last_cause, "{}", e.what());
                 drop(session);
             }
         }

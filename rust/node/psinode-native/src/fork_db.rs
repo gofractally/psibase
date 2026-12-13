@@ -4932,6 +4932,7 @@ impl ForkDb {
             let trace = TransactionTrace {
                 action_traces: Vec::new(),
                 error: Some(error.into()),
+                cause: Some(12),
             };
             bc.call_on_transaction(&id, &trace)?;
             return Ok(None);

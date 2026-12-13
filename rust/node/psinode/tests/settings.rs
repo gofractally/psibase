@@ -210,7 +210,7 @@ fn defaults_and_empty_values_are_not_named() {
     // (with services, in the words of the C++ node's log when x-admin aborts)
     assert_eq!(
         Settings::new(&options, &startup, Some(scratch.0.join("packages"))).err().unwrap(),
-        "service 'x-admin' aborted with message: Unknown option: --stat"
+        "service 'x-admin' failed to start: Unknown option: --stat"
     );
     // --admin-reset-passkey is x-admin's own: it passes
     let (options, startup) = read(&scratch, &["db", "--admin-reset-passkey"]);

@@ -266,6 +266,7 @@ fn empty_trace() -> TransactionTrace {
     TransactionTrace {
         action_traces: Vec::new(),
         error: None,
+        cause: None,
     }
 }
 
@@ -732,10 +733,12 @@ impl Node {
         let mut trace = empty_trace();
         if self.self_ == AccountNumber::default() {
             trace.error = Some("no producer name set".to_string().into());
+            trace.cause = Some(12);
             return Ok(trace);
         }
         if self.chain.get_block_context().is_some() {
             trace.error = Some("chain is already booted".to_string().into());
+            trace.cause = Some(12);
             return Ok(trace);
         }
         let interval = self.production.block_interval.as_micros() as i64;
@@ -756,6 +759,7 @@ impl Node {
         if !bc.need_genesis_action.get() {
             self.chain.abort_block();
             trace.error = Some("chain is already booted".to_string().into());
+            trace.cause = Some(12);
             return Ok(trace);
         }
         for trx in transactions {
@@ -764,6 +768,7 @@ impl Node {
                 // That state is empty, so there are no proof services installed.
                 self.chain.abort_block();
                 trace.error = Some("Transactions in boot block may not have proofs".to_string().into());
+                trace.cause = Some(12);
                 return Ok(trace);
             }
             let (t, result) = bc.push_transaction(trx, true, true);
@@ -842,6 +847,7 @@ impl Node {
             }
             None => {
                 trace.error = Some("Failed to produce boot block".to_string().into());
+                trace.cause = Some(12);
                 Ok(trace)
             }
         }

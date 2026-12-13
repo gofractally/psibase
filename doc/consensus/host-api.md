@@ -206,6 +206,12 @@ instance's current action. Database reads never set or clear it.
   node never reads the schema.
 - What a pusher is handed: `{ cause: service | node, bytes }`; for `node` the bytes are the
   node's fixed code. A service cannot forge a node cause.
+  IN THE TRACE (built; not yet seen by the owner): `TransactionTrace` has a third member
+  after `error`, `cause: optional<u8>`: none when there is no error, 0 for a service's abort,
+  otherwise the node's cause code (`causes` in the table). `error` is then the top-level
+  service's bytes as they are (the node puts nothing before them: the words
+  "service 'x' aborted with message: " are gone in every build; who aborted is the action of
+  the trace), or the node's text for a node cause.
 - TRANSACT words every transaction's failure:
   `{ trxId, actionIndex, service, method, error }`, `error` being the failing action's bytes,
   typed by that service's schema; a failure outside an action (authorization, expiry,

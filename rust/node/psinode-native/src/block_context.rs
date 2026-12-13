@@ -760,6 +760,7 @@ impl BlockContext {
             return Ok(TransactionTrace {
                 action_traces: Vec::new(),
                 error: None,
+                cause: None,
             });
         }
         let transaction = psibase::Transaction {
@@ -1596,6 +1597,7 @@ impl BlockContext {
         let mut trace = TransactionTrace {
             action_traces: Vec::new(),
             error: None,
+            cause: None,
         };
         let result = (|| -> Result<()> {
             self.check_active()?;
@@ -1634,7 +1636,7 @@ impl BlockContext {
             result
         })();
         if let Err(e) = &result {
-            trace.error = Some(e.what().into());
+            crate::error::fail_trace(&mut trace, &e);
             if let Some(error_context) = error_context {
                 let _ = error_context.call_on_transaction(&id, &trace);
             }
@@ -1668,6 +1670,7 @@ impl BlockContext {
                 TransactionTrace {
                     action_traces: Vec::new(),
                     error: None,
+                    cause: None,
                 },
                 Err(Error::msg(
                     "Subjective data should be set by the block producer",
@@ -1758,6 +1761,7 @@ impl BlockContext {
                 TransactionTrace {
                     action_traces: Vec::new(),
                     error: None,
+                    cause: None,
                 },
                 Err(Error::msg("Missing subjective data")),
             );
@@ -1802,6 +1806,7 @@ impl BlockContext {
         let mut trace = TransactionTrace {
             action_traces: Vec::new(),
             error: None,
+            cause: None,
         };
         let mut reached_commit = false;
         // (Rust only) What the block's buffer of events held before this
@@ -1917,7 +1922,7 @@ impl BlockContext {
             // exception leaving `exec` too: the trace gets the error and the
             // rejection is notified.)
             let _ = reached_commit;
-            trace.error = Some(e.what().into());
+            crate::error::fail_trace(&mut trace, &e);
             // Node-local: for the log's activity line
             // (gofractally/psibase#2401), where the C++ counts it.
             crate::health::counters::node().transaction_failed();

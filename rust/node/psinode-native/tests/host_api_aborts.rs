@@ -230,7 +230,7 @@ fn depth(levels: u64) -> u64 {
 fn a_caller_that_aborts_ends_with_a_services_abort() {
     let chain = Chain::new("aborts-own");
     let error = chain.error_of(ABORTS);
-    assert!(error.contains("aborted with message"), "{error}");
+    assert_eq!(error, "no");
     assert!(!error.starts_with(WENT_ON), "{error}");
 }
 
@@ -261,7 +261,7 @@ fn an_abort_passes_through_an_instance_that_is_entered_again() {
     let chain = Chain::new("aborts-reentry");
     for levels in [1, 2, 3, 4, 5] {
         let error = chain.error_of(depth(levels) | ABORTS);
-        assert!(error.contains("aborted with message"), "{levels}: {error}");
+        assert_eq!(error, "no", "{levels}");
         assert!(!error.starts_with(WENT_ON), "{levels}: {error}");
         // The chain is as it was: the next run starts clean.
     }
@@ -278,5 +278,5 @@ fn a_return_in_the_middle_of_reentry_ends_with_the_nodes_cause() {
     }
     // And the instances are usable by the next transaction
     let error = chain.error_of(depth(4) | ABORTS);
-    assert!(error.contains("aborted with message"), "{error}");
+    assert_eq!(error, "no");
 }
