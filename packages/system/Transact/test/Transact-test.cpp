@@ -677,10 +677,22 @@ TEST_CASE("A pushed transaction is included only after its speculative run has p
                      t.makeTransaction({accounts.setAuthServ(AuthAny::service)}))});
       CHECK(refused.status == HttpStatus::internalServerError);
       // (Transact's refusal, its abort inside the request: the answer is
-      // the node's, the words, and not the refusal object of a push that
-      // this service refuses itself.)
-      CHECK(refused.contentType != "application/json");
-      CHECK(!std::string{refused.body.begin(), refused.body.end()}.starts_with("{"));
+      // the node's for a failed run of serve, the same object as a push
+      // this service refuses itself, with no id and no action
+      // (doc/consensus/host-api.md, section 16).)
+      {
+         const std::string body{refused.body.begin(), refused.body.end()};
+         INFO(body);
+         REQUIRE(refused.contentType == "application/json");
+         auto refusal = psio::from_json<PushRefusal>(body);
+         CHECK(refusal.cause == "service");
+         CHECK(refusal.error.trxId.empty());
+         CHECK(!refusal.error.actionIndex);
+         CHECK(!refusal.error.service);
+         CHECK(!refusal.error.method);
+         CHECK(!refusal.text.empty());
+         CHECK(refusal.error.bytes == hexOfBytes(refusal.text));
+      }
       // Sent by an existing account and reading the new one: accepted, and
       // dropped when its speculative run fails.
       auto secondReply = push(t.signTransaction(t.makeTransaction({system.getAuthOf(bob)})));
