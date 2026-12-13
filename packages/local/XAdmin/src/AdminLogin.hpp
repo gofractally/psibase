@@ -25,6 +25,13 @@ namespace LocalService::AdminLogin
    /// derived from it is in the message.
    std::optional<std::pair<psibase::LogMessage::Severity, std::string>> onStart(bool reset);
 
+   /// Asked BEFORE onStart when the node was started with the reset
+   /// option: why it must not start, or nothing if it may. The passkey is
+   /// what opens the node's vault; once the vault is made (its state is
+   /// not `none`), forgetting the passkey would lose every key and secret
+   /// in it. Nothing has been forgotten when this is asked.
+   std::optional<std::string> resetRefusal();
+
    /// For a node that listens on a TCP address, asked after onStart: why
    /// it must not start, as a message for the operator, or nothing if it
    /// may. It may if a passkey is enrolled, or if the environment holds a
