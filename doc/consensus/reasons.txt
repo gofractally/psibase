@@ -20,3 +20,4 @@ fe382257bf182da80b568dc8716b0026124dd0ab none, it adds candidate_key_preimage an
 #                                                                                                            C++ twin: a85819002de9d5c66aa7731b8007ebc151fbb521
 # C++ only, "Consensus-twin: none" in its message, nothing to record:
 #   247d95a9cd0be9da1beebb306159eb92c359e0bd  the set a delta join is taking has a constructor of its own (a compile fix for libstdc++)
+7c6eed90a4a41980728ea0dab07b4352c227928d the JSON body of a node's answer to a failed run of serve: an HTTP answer, not consensus; Rust leads, the C++ node follows
