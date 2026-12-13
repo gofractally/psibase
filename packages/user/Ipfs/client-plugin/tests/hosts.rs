@@ -52,7 +52,7 @@ impl Node {
     }
     /// What it answers to a root update it takes.
     fn ack(&self, update: &[u8], host_bytes: u64) -> Vec<u8> {
-        let update: wire::RootUpdate = psio::from_pssz(update).unwrap();
+        let update: wire::RootOrder = psio::from_pssz(update).unwrap();
         let host_time_ms = NOW + 5;
         let host_signature = wire::host_sign(
             &self.secret,
@@ -745,7 +745,7 @@ fn a_root_update_is_built_here_in_sequence_and_the_hosts_answer_is_checked_again
         made.update.clone(),
         wire::cid_bytes(0x55, &wire::sha256(&made.block)),
     );
-    let update: wire::RootUpdate = psio::from_pssz(&first).unwrap();
+    let update: wire::RootOrder = psio::from_pssz(&first).unwrap();
     assert_eq!(
         update.root,
         wire::Root {
@@ -797,7 +797,7 @@ fn a_root_update_is_built_here_in_sequence_and_the_hosts_answer_is_checked_again
         state::NOT_VERIFIED
     );
     // A root the account never signed, handed back with the host's real signature: refused.
-    let mut invented: wire::RootUpdate = update.clone();
+    let mut invented: wire::RootOrder = update.clone();
     invented.root.root = wire::cid_bytes(0x55, &[8; 32]);
     assert!(world
         .seen(DOMAIN, &[], &A.ack(&psio::to_pssz(&invented), 5000))
@@ -832,7 +832,7 @@ fn a_root_update_is_built_here_in_sequence_and_the_hosts_answer_is_checked_again
         .seen(DOMAIN, &second.update, &ack)
         .why
         .contains("another update"));
-    let next: wire::RootUpdate = psio::from_pssz(&second.update).unwrap();
+    let next: wire::RootOrder = psio::from_pssz(&second.update).unwrap();
     assert_eq!(
         (next.root.sequence, next.root.previous.clone()),
         (2, wire::root_digest(&update.root).to_vec())

@@ -158,6 +158,12 @@ fn main() {
                         Err(why) => return json!({ "error": why }),
                     }
                 };
+                let ids = |of: &Value| -> Vec<Vec<u8>> {
+                    of.as_array()
+                        .map(|all| all.iter().map(h).collect())
+                        .unwrap_or_default()
+                };
+                let (adopt, release) = (ids(&c["adopt"]), ids(&c["release"]));
                 let record = wire::Root {
                     account: user.clone(),
                     app: app.clone(),
@@ -169,6 +175,9 @@ fn main() {
                     files: c["files"].as_u64().unwrap() as u32,
                     time_ms: now_ms(),
                     previous,
+                    blocks: c["blocks"].as_u64().unwrap_or(0),
+                    set: h(&c["set"]),
+                    delta: wire::live::delta_digest(&adopt, &release).to_vec(),
                 };
                 let signature = keys::sign_for(
                     &sig_secret,
@@ -178,7 +187,7 @@ fn main() {
                 )
                 .unwrap()
                 .to_vec();
-                json!({ "body": wire::hex(&psio::to_pssz(&wire::RootUpdate { root: record, signature })) })
+                json!({ "body": wire::hex(&psio::to_pssz(&wire::RootOrder { root: record, adopt, release, signature })) })
             })(),
             "seen" => (|| {
                 let no = |why: &str| json!({ "state": "not-verified", "why": why, "root": "", "sequence": 0, "bytes": 0, "files": 0, "hostBytes": 0 });
@@ -191,7 +200,7 @@ fn main() {
                 };
                 let sent = h(&c["sent"]);
                 if !sent.is_empty() {
-                    let Ok(sent) = psio::from_pssz::<wire::RootUpdate>(&sent) else {
+                    let Ok(sent) = psio::from_pssz::<wire::RootOrder>(&sent) else {
                         return no("not the update that was sent");
                     };
                     if let Err(why) = wire::check_ack(&ack, &sent, &at.1) {

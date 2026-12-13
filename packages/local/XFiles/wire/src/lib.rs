@@ -29,6 +29,13 @@ pub mod feature {
     pub const BLOCKS: &str = "blocks";
     /// Countersigned root updates.
     pub const ROOTS: &str = "roots";
+    /// THE LIVE SET (`live`): a root update is an order that also says
+    /// which stored blocks it adopts and which it releases; the host
+    /// frees by itself what no root adopted within its window.
+    pub const LIVE_SET: &str = "live-set";
+    /// A host built for tests: its window may be under `live::MIN_WINDOW_MS`.
+    /// No client stores anything that matters at such a host.
+    pub const TEST_WINDOW: &str = "test-window";
     /// Who may read each file, set by its owner: anyone, anyone signed
     /// in, or the accounts on a list (`read`, `POST /v1/permission`,
     /// `GET /v1/read/...`).
@@ -81,14 +88,16 @@ pub const SERVICE: &str = "x-files";
 /// What begins the bytes a host signs in answer to a challenge.
 pub const CHALLENGE_TAG: &[u8] = b"psibase/x-files/challenge/v1";
 /// What begins the bytes a host signs when it takes a root update.
-pub const ACK_TAG: &[u8] = b"psibase/x-files/root-ack/v1";
+pub const ACK_TAG: &[u8] = b"psibase/x-files/root-ack/v2";
+/// What begins the bytes `Root::delta` is the hash of.
+pub const DELTA_TAG: &[u8] = b"psibase/x-files/root-delta/v1";
 
 /// The context labels of the account's signatures and boxes: a record's
 /// type and version. A signature for one is a signature for no other, and
 /// for nothing else the account's key in the app ever signs.
 pub mod context {
     pub const SESSION: &[u8] = b"x-files.Session.v1";
-    pub const ROOT: &[u8] = b"x-files.Root.v1";
+    pub const ROOT: &[u8] = b"x-files.Root.v2";
     /// A file's content key, sealed to the account's own key in the app.
     pub const FILE_KEY: &[u8] = b"x-files.FileKey.v1";
     /// An account's tree at a host (`Tree`), sealed to the account itself.
@@ -139,6 +148,23 @@ pub mod state {
     /// that id there that this reader may read (not on its list, or not
     /// there at all: the two are answered alike).
     pub const NOT_LISTED: &str = "not-listed";
+    /// 422 at `POST /v1/root`: the order adopts a block this account has
+    /// not stored here in this app (or whose window passed). The answer's
+    /// body is `live::Missing`. Said alike for a block nobody stored and
+    /// for one only another account stored.
+    pub const NOT_STORED: &str = "not-stored";
+    /// 422: the order releases a block that is not live for this account
+    /// in this app; or a permission names one.
+    pub const NOT_LIVE: &str = "not-live";
+    /// 422: after the order the host's live set would not be the one the
+    /// root says it names (`Root::blocks`, `Root::set`), or the root's
+    /// own block would not be live.
+    pub const MISMATCH: &str = "mismatch";
+    /// 413: more than `live::ORDER_IDS` ids in one order.
+    pub const TOO_MANY: &str = "too-many";
+    /// THE CLIENT'S OWN, never a host's answer: the host publishes a
+    /// window under `live::MIN_WINDOW_MS` and nothing is stored there.
+    pub const WINDOW_TOO_SHORT: &str = "window-too-short";
     /// 400: the request uses something of a later version (`?t=` at
     /// `/v1/read/...`) that this node does not serve.
     pub const UNKNOWN_FEATURE: &str = "unknown-feature";
@@ -227,6 +253,9 @@ pub struct WhoAmI {
     pub block_ms: u64,
     /// What this host can do (`feature`).
     pub features: Vec<String>,
+    /// THE WINDOW (`live`): how long a block this host took stays without
+    /// a root update adopting it, in milliseconds.
+    pub window_ms: u64,
 }
 
 /// `POST /challenge`, the body.
@@ -308,11 +337,25 @@ pub struct Root {
     pub time_ms: u64,
     /// [`root_digest`] of the update before; 32 zero bytes for the first.
     pub previous: Vec<u8>,
+    /// HOW MANY BLOCKS THE ROOT NAMES, its own block among them (`live`).
+    pub blocks: u64,
+    /// [`live::set_of`] those blocks (32 bytes).
+    pub set: Vec<u8>,
+    /// [`live::delta_digest`] of the order's `adopt` and `release`: the
+    /// account's signature of the root is its signature of the two lists.
+    pub delta: Vec<u8>,
 }
 
+/// `POST /v1/root`: THE ACCOUNT'S ONE SIGNED ORDER. "My root is now
+/// `root`; of the blocks I stored here I ADOPT these, which it names; I
+/// RELEASE these, which it names no longer." Taken whole or not at all.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct RootUpdate {
+pub struct RootOrder {
     pub root: Root,
+    /// Content ids (36 bytes each); with `release` at most `live::ORDER_IDS`.
+    pub adopt: Vec<Vec<u8>>,
+    pub release: Vec<Vec<u8>>,
+    /// The account's, over [`root_digest`] (`context::ROOT`).
     pub signature: Vec<u8>,
 }
 
@@ -1188,6 +1231,20 @@ pub struct BlockRef {
     /// by no root on purpose and goes by its own rules. Always false
     /// until a host has an outbox.
     pub held: bool,
+    /// A root update adopted it (`live`): it stays until one releases it.
+    pub live: bool,
+    /// For a block that is not live: when the host frees it, by the
+    /// host's clock, unless a root update adopts it or it is stored
+    /// again first. 0 for a live block.
+    pub free_at_ms: u64,
+}
+
+/// What `POST /v1/block/<cid>` answers with 200 and 201.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct StoredBlock {
+    pub live: bool,
+    /// As `BlockRef::free_at_ms`.
+    pub free_at_ms: u64,
 }
 
 /// `GET /blocks`.
@@ -1198,6 +1255,118 @@ pub struct BlockList {
     /// The host's clock at this answer: what `stored_ms` is compared
     /// with. A device's own clock is never used for it.
     pub now_ms: u64,
+}
+
+/// THE LIVE SET (`XFILES.md`, "The live set"). The host keeps, for an
+/// account in an app, which of its blocks are LIVE: adopted by a root
+/// update and not released since. A block that was stored and is not live
+/// is freed by the host when its window passes.
+pub mod live {
+    use super::*;
+
+    /// The most ids in one order, `adopt` and `release` together.
+    pub const ORDER_IDS: usize = 2048;
+    /// A host's window unless its operator set another.
+    pub const WINDOW_MS: u64 = 24 * 3_600_000;
+    /// No host's window is under this, and no client stores where it is
+    /// (but a host built for tests: `feature::TEST_WINDOW`).
+    pub const MIN_WINDOW_MS: u64 = 3_600_000;
+    /// The most ids a `not-stored` answer names.
+    pub const MISSING_NAMED: usize = 64;
+
+    /// Whether a host may have this window (the host's own check, and the
+    /// client's of what a host publishes).
+    pub fn window_ok(window_ms: u64, test_host: bool) -> bool {
+        window_ms >= if test_host { 1 } else { MIN_WINDOW_MS }
+    }
+
+    /// The body of a `not-stored` answer.
+    #[derive(
+        Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText,
+    )]
+    pub struct Missing {
+        /// The ids of `adopt` that are not stored blocks of the account
+        /// in the app, at most `MISSING_NAMED`.
+        pub cids: Vec<Vec<u8>>,
+    }
+
+    /// One block's part in a set value. A block is its DIGEST here (a pin
+    /// is kept by digest): an id that is not a content id has no part.
+    pub fn mark(cid: &[u8]) -> Option<[u8; 32]> {
+        cid_parts(cid).map(|(_, digest)| mark_of(&digest))
+    }
+    pub fn mark_of(digest: &[u8; 32]) -> [u8; 32] {
+        sha256(digest)
+    }
+    /// A block joins or leaves a set: the same step either way.
+    pub fn toggle(set: &mut [u8; 32], mark: &[u8; 32]) {
+        for (a, b) in set.iter_mut().zip(mark) {
+            *a ^= b;
+        }
+    }
+    /// THE SET VALUE of these blocks: the XOR of their marks, whatever
+    /// their order. The empty set's is 32 zero bytes. `None`: an id that
+    /// is not a content id. NOT EVIDENCE FOR A THIRD PARTY (whoever picks
+    /// the ids can make two sets with one value): it is how an account and
+    /// its host notice at once that they disagree.
+    pub fn set_of<'a>(cids: impl IntoIterator<Item = &'a Vec<u8>>) -> Option<[u8; 32]> {
+        let mut set = [0u8; 32];
+        for cid in cids {
+            toggle(&mut set, &mark(cid)?);
+        }
+        Some(set)
+    }
+
+    /// What a root update signs of its two lists.
+    pub fn delta_digest(adopt: &[Vec<u8>], release: &[Vec<u8>]) -> [u8; 32] {
+        tagged(
+            DELTA_TAG,
+            &[
+                &psio::to_pssz(&adopt.to_vec()),
+                &psio::to_pssz(&release.to_vec()),
+            ],
+        )
+    }
+
+    /// THE TWO LISTS OF A ROOT UPDATE, from what the root before names
+    /// (`old`) and what the new one names (`new`): adopt = new less old,
+    /// release = old less new, each in the order of the ids, each id once.
+    pub fn delta(old: &[Vec<u8>], new: &[Vec<u8>]) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+        use std::collections::BTreeSet;
+        let old: BTreeSet<&Vec<u8>> = old.iter().collect();
+        let new: BTreeSet<&Vec<u8>> = new.iter().collect();
+        (
+            new.difference(&old).map(|cid| (*cid).clone()).collect(),
+            old.difference(&new).map(|cid| (*cid).clone()).collect(),
+        )
+    }
+
+    /// WHY AN ORDER'S LISTS ARE NOT ONES, before anything is looked up:
+    /// the status and the word. `Ok`: the digests of `adopt` and of
+    /// `release`.
+    #[allow(clippy::type_complexity)]
+    pub fn lists(order: &RootOrder) -> Result<(Vec<[u8; 32]>, Vec<[u8; 32]>), (u16, &'static str)> {
+        if order.adopt.len() + order.release.len() > ORDER_IDS {
+            return Err((413, state::TOO_MANY));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut digests = |cids: &[Vec<u8>]| -> Result<Vec<[u8; 32]>, (u16, &'static str)> {
+            cids.iter()
+                .map(|cid| match cid_parts(cid) {
+                    Some((_, digest)) if seen.insert(digest) => Ok(digest),
+                    _ => Err((400, "")),
+                })
+                .collect()
+        };
+        let adopt = digests(&order.adopt)?;
+        let release = digests(&order.release)?;
+        if order.root.set.len() != 32
+            || order.root.delta != delta_digest(&order.adopt, &order.release)
+        {
+            return Err((400, ""));
+        }
+        Ok((adopt, release))
+    }
 }
 
 /// THE SWEEP OF BLOCKS NO ROOT NAMES (`XFILES.md`, "The sweep of blocks no
@@ -1517,7 +1686,7 @@ pub fn check_session(
 /// THE HOST'S CHECK OF A ROOT UPDATE against the last one it took
 /// (`last`: its statement; None: there is none).
 pub fn check_root(
-    update: &RootUpdate,
+    update: &RootOrder,
     last: Option<&Root>,
     me: &str,
     domain: &str,
@@ -1569,7 +1738,7 @@ pub fn check_root(
 /// THE CLIENT'S CHECK OF WHAT THE HOST ANSWERED TO AN UPDATE: it is the
 /// update that was sent, and the host's signature over it is by the key
 /// of its row on chain.
-pub fn check_ack(ack: &RootAck, sent: &RootUpdate, key: &[u8]) -> Result<(), &'static str> {
+pub fn check_ack(ack: &RootAck, sent: &RootOrder, key: &[u8]) -> Result<(), &'static str> {
     if ack.root != sent.root || ack.signature != sent.signature {
         return Err("the host answered for another update");
     }

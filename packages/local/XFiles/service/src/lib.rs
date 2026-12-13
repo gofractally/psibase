@@ -47,6 +47,13 @@ pub mod tables {
         /// The relay this host runs beside the node, if any: its addresses
         /// (`stun:`, `turn:`, `turns:`).
         pub relay_urls: Vec<String>,
+        /// THE WINDOW (`wire::live`): how long a block stays here with no
+        /// root update adopting it. 0: `wire::live::WINDOW_MS`.
+        pub window_ms: u64,
+        /// A HOST FOR TESTS: its window may be under an hour, and it says
+        /// so to everybody (`feature::TEST_WINDOW`), so that no client
+        /// stores anything that matters here.
+        pub test_window: bool,
     }
     impl Config {
         #[primary_key]
@@ -160,15 +167,45 @@ pub mod tables {
         /// The accounts on its list, beside the owner.
         pub readers: Vec<AccountNumber>,
         /// When this pin was made, by this node's clock: when the account
-        /// first stored the block in this app. NOT CHANGED by storing the
-        /// same block again or by a change of who may read it. The list
-        /// answers it; the account's sweep counts its 24 hours from it.
+        /// first stored the block in this app.
         pub stored_ms: u64,
+        /// `u64::MAX`: LIVE, a root update adopted it and none released it
+        /// since. Otherwise STORED: the node frees it at this time, by its
+        /// own clock, unless a root update adopts it or the account stores
+        /// it again first (`wire::live`).
+        pub due_ms: u64,
     }
     impl Pin {
         #[primary_key]
         pub fn pk(&self) -> (AccountNumber, AccountNumber, Checksum256) {
             (self.account, self.app, self.digest.clone())
+        }
+        pub fn is_live(&self) -> bool {
+            self.due_ms == u64::MAX
+        }
+        /// As a list answers it: 0 for a live block.
+        pub fn free_at_ms(&self) -> u64 {
+            if self.is_live() {
+                0
+            } else {
+                self.due_ms
+            }
+        }
+        /// An account's pins in an app, those due first (the live ones last).
+        #[secondary_key(1)]
+        pub fn by_free(&self) -> (AccountNumber, AccountNumber, u64, Checksum256) {
+            (self.account, self.app, self.due_ms, self.digest.clone())
+        }
+        /// Every account's pins, those due first.
+        #[secondary_key(2)]
+        pub fn by_due(&self) -> (u64, AccountNumber, AccountNumber, Checksum256) {
+            (self.due_ms, self.account, self.app, self.digest.clone())
+        }
+        /// Who keeps a block: looked at when an account adopts by its id
+        /// a block it did not send (`service::readable`).
+        #[secondary_key(3)]
+        pub fn by_digest(&self) -> (Checksum256, AccountNumber, AccountNumber) {
+            (self.digest.clone(), self.account, self.app)
         }
     }
 
@@ -227,6 +264,10 @@ pub mod tables {
         pub public_out: u64,
         /// Bytes the host's relay carried for it.
         pub relay_bytes: u64,
+        /// THE LIVE SET (`wire::live`): how many of its blocks are live,
+        /// and their set value (32 bytes; empty: of no block).
+        pub live: u64,
+        pub set: Vec<u8>,
     }
     impl Usage {
         #[primary_key]
@@ -447,32 +488,6 @@ pub mod tables {
             (self.account, self.app)
         }
     }
-
-    /// WHEN THE LAST DROP TAKEN for an account in an app was signed
-    /// (`Drop.time_ms`): only a later one is taken, so an old order played
-    /// again deletes nothing stored since.
-    #[table(name = "DropSeenTable", index = 15, db = "Subjective")]
-    #[derive(
-        Debug,
-        Clone,
-        Default,
-        psio::PsszPack,
-        psio::PsszUnpack,
-        psio::ToPsszSchema,
-        psio::JsonText,
-        psio::Serde,
-    )]
-    pub struct DropSeen {
-        pub account: AccountNumber,
-        pub app: AccountNumber,
-        pub time_ms: u64,
-    }
-    impl DropSeen {
-        #[primary_key]
-        fn pk(&self) -> (AccountNumber, AccountNumber) {
-            (self.account, self.app)
-        }
-    }
 }
 
 /// The quota an account has where the node's owner set none: 1 GiB.
@@ -482,6 +497,9 @@ pub const DEFAULT_QUOTA: u64 = 1 << 30;
 pub const MAX_SESSIONS: usize = 16;
 /// The most expired rows one request clears away (`UsedTable`).
 pub const SWEEP: usize = 8;
+/// The most blocks of one account in one app freed in one request because
+/// their window passed (`service::touch`).
+pub const FREE_AT_ONCE: usize = 256;
 /// The most challenges this node signs in one second, for everybody
 /// together. A challenge is the one thing a stranger can have the host
 /// sign; beyond this it is answered 429 for the price of two reads.
@@ -565,7 +583,9 @@ mod files {
         (n >= 0).then_some(n as u64)
     }
 
-    /// Writes a whole block under its name, if it is not there yet.
+    /// Writes a whole block under its name, if it is not there yet (ONE
+    /// COPY, however many accounts keep it; the owner: "the client should
+    /// *think* it uploaded twice, but the server should still dedup").
     pub fn store(digest: &[u8; 32], data: &[u8]) -> bool {
         let final_name = name('b', digest);
         if size(&final_name).is_some() {
@@ -612,8 +632,8 @@ fn account_of(name: &str) -> Option<AccountNumber> {
 pub mod service {
     use crate::tables::*;
     use crate::{
-        account_of, files, DEFAULT_QUOTA, MAX_CHALLENGES_A_SECOND, MAX_SESSIONS, RELAY_SEEN_MS,
-        REMOVING_MS, SWEEP,
+        account_of, files, DEFAULT_QUOTA, FREE_AT_ONCE, MAX_CHALLENGES_A_SECOND, MAX_SESSIONS,
+        RELAY_SEEN_MS, REMOVING_MS, SWEEP,
     };
     use psibase::services::x_admin::Wrapper as XAdmin;
     use psibase::*;
@@ -765,6 +785,36 @@ pub mod service {
     thread_local! {
         /// The request being answered asked for `application/json`.
         static AS_JSON: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+        /// Blocks whose last pin went while this request was answered: their files are removed when it has
+        /// been (`retire`, which looks at each block's row again and removes nothing that has a pin).
+        static FREED: core::cell::RefCell<Vec<[u8; 32]>> = const { core::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// THE WINDOW of this host (`wire::live`).
+    fn window_ms() -> u64 {
+        config().map_or(wire::live::WINDOW_MS, |c| {
+            if c.window_ms == 0 {
+                wire::live::WINDOW_MS
+            } else {
+                c.window_ms
+            }
+        })
+    }
+
+    /// A pin of the block went (INSIDE A WRITE): its count goes down, and with the last its file is to go.
+    fn unpin(blocks: &BlockTable, digest: &Checksum256) {
+        if let Some(mut block) = blocks.get_index_pk().get(digest) {
+            // (The row stays, with no pin, until its file is gone: `retire`.)
+            let (kept, last) = wire::keep::unpin(wire::keep::Kept {
+                pins: block.pins,
+                removing_ms: block.removing_ms,
+            });
+            block.pins = kept.pins;
+            blocks.put(&block).unwrap();
+            if last {
+                FREED.with(|freed| freed.borrow_mut().push(crate::digest_of(digest)));
+            }
+        }
     }
 
     /// A record: pssz, or (to `Accept: application/json`) the same record
@@ -1108,8 +1158,48 @@ pub mod service {
     /// The same, INSIDE A WRITE: a month that ended is written down as it
     /// ended (`PeriodTable`), with the host's prices as the chain has them
     /// now and the account's last root. The caller puts the row.
+    ///
+    /// AND THE HOST FREES BY ITSELF HERE: every block of the account in the
+    /// app that was stored, never adopted by a root update, and whose time
+    /// has passed goes first, EACH AT ITS OWN TIME (the row is brought to
+    /// that time, the block's bytes leave it, and it goes on), so what the
+    /// account is charged for the block ends at `free_at_ms` whenever this
+    /// runs. Every change of a usage row goes through here, so no row is
+    /// ever brought past a block's time with the block still in it (but
+    /// where more than `FREE_AT_ONCE` are due at once: the rest go at the
+    /// next request, and what was counted past their time is taken off
+    /// again, within the month).
     fn touch(who: &Who, now: u64) -> Usage {
-        let stored = stored_usage(who, now);
+        let mut row = stored_usage(who, now);
+        let pins = PinTable::new();
+        let zero = Checksum256::from([0u8; 32]);
+        let last = Checksum256::from([0xffu8; 32]);
+        let due: Vec<Pin> = pins
+            .get_index_by_free()
+            .range((who.account, who.app, 0, zero)..=(who.account, who.app, now, last))
+            .take(FREE_AT_ONCE)
+            .collect();
+        if !due.is_empty() {
+            let blocks = BlockTable::new();
+            for pin in due {
+                if pin.due_ms >= row.at_ms {
+                    row = step(who, row, pin.due_ms);
+                } else {
+                    row.byte_ms = row
+                        .byte_ms
+                        .saturating_sub(pin.size as u128 * (row.at_ms - pin.due_ms) as u128);
+                }
+                row.bytes = row.bytes.saturating_sub(pin.size as u64);
+                row.blocks = row.blocks.saturating_sub(1);
+                pins.erase(&pin.pk());
+                unpin(&blocks, &pin.digest);
+            }
+        }
+        step(who, row, now)
+    }
+
+    /// The row brought to `now` INSIDE A WRITE, months that ended written down.
+    fn step(who: &Who, stored: Usage, now: u64) -> Usage {
         if stored.period >= period_of(now) {
             return advance(stored, now, |_| {});
         }
@@ -1388,6 +1478,10 @@ pub mod service {
             quota: Option<u64>,
             /// The relay's addresses; `[]` ends it. Absent: as before. (Its secret is given at `/unlock`.)
             relay: Option<Vec<String>>,
+            /// THE WINDOW (`wire::live`), in milliseconds; absent: as before. Never under an hour, but on a
+            /// host for tests (`test_window`), which then says so in `/v1/whoami`.
+            window_ms: Option<u64>,
+            test_window: Option<bool>,
         }
         if request.method == "POST" {
             let Ok(set) = serde_json::from_slice::<Set>(&request.body) else {
@@ -1409,10 +1503,19 @@ pub mod service {
                     return text(400, "a relay's addresses begin with stun:, turn: or turns:");
                 }
             }
+            let mut window_refused = false;
             subjective_tx! {
                 let table = ConfigTable::new();
                 let old = table.get_index_pk().get(&()).unwrap_or_default();
-                table.put(&Config { account, key: old.key, quota: set.quota.unwrap_or(if old.quota == 0 { DEFAULT_QUOTA } else { old.quota }), relay_urls: set.relay.clone().unwrap_or(old.relay_urls) }).unwrap();
+                let test_window = set.test_window.unwrap_or(old.test_window);
+                let window = set.window_ms.unwrap_or(old.window_ms);
+                window_refused = window != 0 && !wire::live::window_ok(window, test_window);
+                if !window_refused {
+                    table.put(&Config { account, key: old.key, quota: set.quota.unwrap_or(if old.quota == 0 { DEFAULT_QUOTA } else { old.quota }), relay_urls: set.relay.clone().unwrap_or(old.relay_urls), window_ms: window, test_window }).unwrap();
+                }
+            }
+            if window_refused {
+                return text(400, "a host's window is an hour or more: under that, blocks of a slow upload are freed before their root update (a host for tests sets \"test_window\": true, and says so to every client)");
             }
         } else if request.method != "GET" {
             return text(405, "GET or POST /config");
@@ -1423,6 +1526,8 @@ pub mod service {
             "key": config.as_ref().map(|c| wire::hex(&c.key)).unwrap_or_default(),
             "quota": config.as_ref().map(|c| c.quota).unwrap_or(DEFAULT_QUOTA),
             "relay": config.as_ref().map(|c| c.relay_urls.clone()).unwrap_or_default(),
+            "window_ms": window_ms(),
+            "test_window": config.as_ref().is_some_and(|c| c.test_window),
             // Whether the key is in the node's memory now. (No secret is ever answered.)
             "locked": vault::locked(),
         });
@@ -1584,6 +1689,7 @@ pub mod service {
                     ENVELOPE,
                     WRITE_BOUND,
                     ORDERS,
+                    LIVE_SET,
                 ]
                 .iter()
                 .map(|f| f.to_string())
@@ -1591,8 +1697,12 @@ pub mod service {
                 if config.as_ref().is_some_and(|c| !c.relay_urls.is_empty()) {
                     features.push(ICE.to_string());
                 }
+                if config.as_ref().is_some_and(|c| c.test_window) {
+                    features.push(TEST_WINDOW.to_string());
+                }
                 features
             },
+            window_ms: window_ms(),
         })
     }
 
@@ -2119,15 +2229,21 @@ pub mod service {
         let mut blocks = 0u32;
         let mut stale = false;
         let mut old = false;
+        let mut not_live = false;
         subjective_tx! {
             blocks = 0;
             stale = false;
             old = false;
+            // A PERMISSION IS FOR A BLOCK A ROOT NAMES: one that was stored and not adopted goes by itself
+            // when its time passes, and nobody is let read what nothing keeps.
+            not_live = ask.cids.iter().filter_map(|cid| wire::cid_parts(cid)).any(|(_, digest)| PinTable::read().get_index_pk().get(&(who.account, who.app, Checksum256::from(digest))).is_some_and(|pin| !pin.is_live()));
             // The root the order was signed at is still the root, and no later order was taken: an order is
             // taken once, in the order it was signed, and one played again changes nothing.
             let at = RootTable::new().get_index_pk().get(&(who.account, who.app)).and_then(|row| psio::from_pssz::<wire::RootAck>(&row.ack).ok()).map_or(0, |ack| ack.root.sequence);
             let seen = PermitSeenTable::new();
-            if at != sequence {
+            if not_live {
+                // (Refused below, whole: nothing of the order is taken.)
+            } else if at != sequence {
                 stale = true;
             } else if seen.get_index_pk().get(&(who.account, who.app)).is_some_and(|last| time_ms <= last.time_ms) {
                 old = true;
@@ -2144,6 +2260,9 @@ pub mod service {
                     }
                 }
             }
+        }
+        if not_live {
+            return refused(422, wire::state::NOT_LIVE, "a permission is for a block a root of yours names: adopt it with a root update first");
         }
         if stale {
             return text(409, "the root moved since this was signed: read it again");
@@ -2480,6 +2599,8 @@ pub mod service {
             remove_marked(&digest, now);
         }
         let mut answer = (201, "stored");
+        let mut stored = wire::StoredBlock::default();
+        let window = window_ms();
         // The file first: a block whose row says it is here is here.
         if !files::store(&digest, &request.body) {
             return text(500, "could not store the block");
@@ -2491,13 +2612,20 @@ pub mod service {
             row.bytes_in += size as u64;
             let blocks = BlockTable::new();
             let kept = blocks.get_index_pk().get(&id).map(|r| wire::keep::Kept { pins: r.pins, removing_ms: r.removing_ms });
-            if pins.get_index_pk().get(&key).is_some() {
+            if let Some(mut pin) = pins.get_index_pk().get(&key) {
                 answer = (200, "stored already");
+                // STORED AGAIN BEFORE ITS TIME: its time is counted anew. (A live block has none.)
+                if !pin.is_live() {
+                    pin.due_ms = now + window;
+                    pins.put(&pin).unwrap();
+                }
+                stored = wire::StoredBlock { live: pin.is_live(), free_at_ms: pin.free_at_ms() };
             } else if row.bytes + size as u64 > quota {
                 answer = (507, "this would be more than this host keeps for one account");
             } else if let Some(kept) = wire::keep::pin(kept) {
                 answer = (201, "stored");
-                pins.put(&Pin { account: who.account, app: who.app, digest: digest.into(), codec, size, read: wire::read::LIST, readers: Vec::new(), stored_ms: now }).unwrap();
+                pins.put(&Pin { account: who.account, app: who.app, digest: digest.into(), codec, size, read: wire::read::LIST, readers: Vec::new(), stored_ms: now, due_ms: now + window }).unwrap();
+                stored = wire::StoredBlock { live: false, free_at_ms: now + window };
                 blocks.put(&Stored { digest: id.clone(), pins: kept.pins, size, removing_ms: 0 }).unwrap();
                 row.bytes += size as u64;
                 row.blocks += 1;
@@ -2521,99 +2649,13 @@ pub mod service {
                 }
             }
         }
-        text(answer.0, answer.1)
-    }
-
-    /// `POST /v1/drop`: the account's signed word that it no longer keeps these blocks. Taken only while the
-    /// root it was signed at is still the account's root here.
-    fn serve_drop(request: &HttpRequest, who: &Who, now: u64) -> Option<HttpReply> {
-        let Ok(signed) = psio::from_pssz::<wire::SignedDrop>(&request.body) else {
-            return text(400, "not a signed drop");
-        };
-        let (me, domain, chain_id, key) = match order_checks(request, who, now) {
-            Ok(checks) => checks,
-            Err(reply) => return reply,
-        };
-        let d = &signed.drop;
-        if let Err(why) = wire::check_order(
-            (&d.account, &d.app, &d.host, &d.domain),
-            &me,
-            &domain,
-            &who.account.to_string(),
-            &who.app.to_string(),
-            &chain_id,
-            &key,
-            wire::context::DROP,
-            &wire::drop_digest(d),
-            &signed.signature,
-        ) {
-            return text(403, why);
+        if answer.0 > 201 {
+            return text(answer.0, answer.1);
         }
-        if d.time_ms.abs_diff(now) > wire::CLOCK_SKEW_MS {
-            return text(403, "this order was signed too long ago");
-        }
-        if d.cids.len() > wire::LIST_PAGE {
-            return text(413, "at most 1,000 at a time");
-        }
-        let mut digests = Vec::with_capacity(d.cids.len());
-        for cid in &d.cids {
-            let Some((_, digest)) = wire::cid_parts(cid) else {
-                return text(400, "not a content id this host stores");
-            };
-            digests.push(digest);
-        }
-        let mut stale = false;
-        let mut old = false;
-        let mut dropped = 0u32;
-        let mut unpinned: Vec<[u8; 32]> = Vec::new();
-        subjective_tx! {
-            stale = false;
-            old = false;
-            dropped = 0;
-            unpinned = Vec::new();
-            // The root the order was signed at is still the root: otherwise the account looks again.
-            let at = RootTable::new().get_index_pk().get(&(who.account, who.app)).and_then(|row| psio::from_pssz::<wire::RootAck>(&row.ack).ok()).map_or(0, |ack| ack.root.sequence);
-            let seen = DropSeenTable::new();
-            if at != d.sequence {
-                stale = true;
-            } else if seen.get_index_pk().get(&(who.account, who.app)).is_some_and(|last| d.time_ms <= last.time_ms) {
-                // An order is taken once, in the order it was signed: one played again deletes nothing stored since.
-                old = true;
-            } else {
-                seen.put(&DropSeen { account: who.account, app: who.app, time_ms: d.time_ms }).unwrap();
-                let pins = PinTable::new();
-                let blocks = BlockTable::new();
-                let mut row = touch(who, now);
-                row.requests += 1;
-                for digest in &digests {
-                    let key = (who.account, who.app, Checksum256::from(*digest));
-                    if let Some(pin) = pins.get_index_pk().get(&key) {
-                        pins.erase(&key);
-                        dropped += 1;
-                        row.bytes = row.bytes.saturating_sub(pin.size as u64);
-                        row.blocks = row.blocks.saturating_sub(1);
-                        if let Some(mut block) = blocks.get_index_pk().get(&Checksum256::from(*digest)) {
-                            // (The row stays, with no pin, until its file is gone: `retire`.)
-                            let (kept, last) = wire::keep::unpin(wire::keep::Kept { pins: block.pins, removing_ms: block.removing_ms });
-                            block.pins = kept.pins;
-                            blocks.put(&block).unwrap();
-                            if last {
-                                unpinned.push(*digest);
-                            }
-                        }
-                    }
-                }
-                UsageTable::new().put(&row).unwrap();
-            }
-        }
-        if stale {
-            return text(409, "the root moved since this was signed: read it again");
-        }
-        if old {
-            return text(409, "a drop signed later was already taken: sign again");
-        }
-        retire(&unpinned, now);
-        packed(&wire::Dropped { blocks: dropped })
+        packed(&stored).map(|mut reply| {
+            reply.status = answer.0;
+            reply
+        })
     }
 
     fn serve_blocks(request: &HttpRequest, who: &Who, now: u64) -> Option<HttpReply> {
@@ -2647,6 +2689,8 @@ pub mod service {
                 stored_ms: pin.stored_ms,
                 // (No outbox here yet: nothing is held by a permission.)
                 held: false,
+                live: pin.is_live(),
+                free_at_ms: pin.free_at_ms(),
             });
         }
         packed(&list)
@@ -2670,7 +2714,7 @@ pub mod service {
         if request.method != "POST" {
             return text(405, "GET or POST /root");
         }
-        let Ok(update) = psio::from_pssz::<wire::RootUpdate>(&request.body) else {
+        let Ok(order) = psio::from_pssz::<wire::RootOrder>(&request.body) else {
             return text(400, "not a root update");
         };
         let Some(config) = config() else {
@@ -2687,36 +2731,233 @@ pub mod service {
             Ok(found) => found,
             Err(why) => return text(403, why),
         };
-        // The root's block is one the account keeps here.
-        if let Some((_, digest)) = wire::cid_parts(&update.root.root) {
-            if PinTable::read()
-                .get_index_pk()
-                .get(&(who.account, who.app, Checksum256::from(digest)))
-                .is_none()
-            {
-                return text(409, "store the root's block first");
-            }
-        }
+        let (adopt, release) = match wire::live::lists(&order) {
+            Ok(lists) => lists,
+            Err((413, word)) => return refused(413, word, "at most 2,048 blocks are adopted and released in one root update: a larger change is several, each a root of its own"),
+            Err(_) => return text(400, "the update's lists are not ones: each a content id, each once, and the two the root signs"),
+        };
         if vault::locked() {
             return unready(LOCKED);
         }
-        let mut answer: Result<wire::RootAck, &'static str> = Err("not taken");
+        let mut taken = Taken::Stale("not taken");
         subjective_tx! {
             let table = RootTable::new();
             let last = table.get_index_pk().get(&(who.account, who.app)).and_then(|row| psio::from_pssz::<wire::RootAck>(&row.ack).ok());
-            answer = wire::check_root(&update, last.as_ref().map(|a| &a.root), &config.account.to_string(), &domain, &who.account.to_string(), &who.app.to_string(), &head.chain_id, &key).and_then(|_| {
-                let row = usage(who, now);
-                let host_signature = vault::sign(vault::HOST, &vault::Statement::RootAck { root: &update.root, signature: &update.signature, host_time_ms: now, host_bytes: row.bytes }).ok_or("this node could not sign")?;
-                Ok(wire::RootAck { root: update.root.clone(), signature: update.signature.clone(), host_time_ms: now, host_bytes: row.bytes, host_signature })
+            taken = match wire::check_root(&order, last.as_ref().map(|a| &a.root), &config.account.to_string(), &domain, &who.account.to_string(), &who.app.to_string(), &head.chain_id, &key) {
+                Err(why) => Taken::Stale(why),
+                Ok(()) => {
+                    // (Blocks whose time passed go first: an update cannot adopt one of them.)
+                    let mut row = touch(who, now);
+                    let taken = take_order(who, now, &order, &adopt, &release, &mut row, &table);
+                    UsageTable::new().put(&row).unwrap();
+                    taken
+                }
+            };
+        }
+        match taken {
+            Taken::Ack(ack) => packed(&*ack),
+            Taken::Stale(why) => text(409, why),
+            Taken::NotStored(cids) => {
+                let mut reply = packed(&wire::live::Missing { cids })?;
+                reply.status = 422;
+                reply.headers.push(HttpHeader::new("X-Files-State", wire::state::NOT_STORED));
+                Some(reply)
+            }
+            Taken::NotLive => refused(422, wire::state::NOT_LIVE, "the update releases a block that is not one of your live blocks here: read what this host keeps for you and sign again"),
+            Taken::Mismatch(why) => refused(422, wire::state::MISMATCH, why),
+            Taken::Full => text(507, "this would be more than this host keeps for one account"),
+        }
+    }
+
+    /// What became of a root update.
+    enum Taken {
+        Ack(Box<wire::RootAck>),
+        /// 409: not the next, not signed, or this node could not sign.
+        Stale(&'static str),
+        /// 422 `not-stored`, with the ids (at most `MISSING_NAMED`).
+        NotStored(Vec<Vec<u8>>),
+        NotLive,
+        Mismatch(&'static str),
+        /// 507: the blocks adopted by id would take the account over what this host keeps for one.
+        Full,
+    }
+
+    /// How many pins of one block are looked at for one the asker may read.
+    const COPY_LOOKS: usize = 64;
+
+    /// A BLOCK THE ACCOUNT DID NOT SEND, ADOPTED BY ITS ID (the owner: "if
+    /// the user asks you to pin a CID you already have that should count as
+    /// an upload"; and: "you can only pin that which you have auth to
+    /// read"): its size, if this host keeps it and SOME ACCOUNT'S PIN OF IT
+    /// LETS THE ASKER READ IT TODAY, by the very rule of the read door
+    /// (anybody; anybody signed in; on that pin's list, in that pin's app).
+    /// None for every other id, kept here or not: the caller answers both as
+    /// "not stored", and nobody learns by guessing ids what a host keeps.
+    fn readable(pins: &PinTable, who: &Who, digest: &[u8; 32]) -> Option<u32> {
+        let id = Checksum256::from(*digest);
+        let none = AccountNumber::new(0);
+        let may = pins
+            .get_index_by_digest()
+            .range((id.clone(), none, none)..)
+            .take_while(|pin| pin.digest == id)
+            .take(COPY_LOOKS)
+            .any(|pin| match pin.read {
+                wire::read::PUBLIC | wire::read::SIGNED_IN => true,
+                _ => pin.app == who.app && pin.readers.contains(&who.account),
             });
-            if let Ok(ack) = &answer {
-                table.put(&RootRow { account: who.account, app: who.app, sequence: ack.root.sequence, ack: psio::to_pssz(ack) }).unwrap();
+        let kept = BlockTable::new()
+            .get_index_pk()
+            .get(&id)
+            .filter(|row| row.removing_ms == 0)?;
+        may.then_some(kept.size)
+    }
+
+    /// THE ORDER, WHOLE OR NOT AT ALL (INSIDE A WRITE; `row` is the account's usage, brought to now, which
+    /// the caller puts). Everything is looked at first, the node signs, and only then is anything changed.
+    /// A block the asker has no pin of is adopted only if it may read it here (`readable`); any other id,
+    /// kept here by somebody or by nobody, has the one answer.
+    fn take_order(
+        who: &Who,
+        now: u64,
+        order: &wire::RootOrder,
+        adopt: &[[u8; 32]],
+        release: &[[u8; 32]],
+        row: &mut Usage,
+        roots: &RootTable,
+    ) -> Taken {
+        let pins = PinTable::new();
+        let mine = |digest: &[u8; 32]| {
+            pins.get_index_pk()
+                .get(&(who.account, who.app, Checksum256::from(*digest)))
+        };
+        let mut adopting = Vec::with_capacity(adopt.len());
+        // (Blocks of others that the account may read: pinned for it without their bytes being sent again.)
+        let mut copying = Vec::new();
+        let mut missing = Vec::new();
+        for (cid, digest) in order.adopt.iter().zip(adopt) {
+            match mine(digest) {
+                Some(pin) if !pin.is_live() => adopting.push(pin),
+                Some(_) => return Taken::Mismatch("the update adopts a block that is live already: read what this host keeps for you and sign again"),
+                None => match (readable(&pins, who, digest), wire::cid_parts(cid)) {
+                    (Some(size), Some((codec, _))) => copying.push((*digest, codec, size)),
+                    _ if missing.len() < wire::live::MISSING_NAMED => missing.push(cid.clone()),
+                    _ => {}
+                },
             }
         }
-        match answer {
-            Ok(ack) => packed(&ack),
-            Err(why) => text(409, why),
+        if !missing.is_empty() {
+            return Taken::NotStored(missing);
         }
+        let mut releasing = Vec::with_capacity(release.len());
+        for digest in release {
+            match mine(digest) {
+                Some(pin) if pin.is_live() => releasing.push(pin),
+                _ => return Taken::NotLive,
+            }
+        }
+        // WHAT THE ROOT SAYS IT NAMES IS WHAT IS LIVE AFTERWARDS: the count and the set value.
+        let mut set = [0u8; 32];
+        if row.set.len() == 32 {
+            set.copy_from_slice(&row.set);
+        }
+        for digest in adopt.iter().chain(release) {
+            wire::live::toggle(&mut set, &wire::live::mark_of(digest));
+        }
+        let live = row.live + (adopting.len() + copying.len()) as u64 - releasing.len() as u64;
+        if live != order.root.blocks || set[..] != order.root.set[..] {
+            return Taken::Mismatch("after this update the blocks you keep live here would not be the ones the root says it names: read what this host keeps for you and sign again");
+        }
+        let root_is_live = match wire::cid_parts(&order.root.root) {
+            None => live == 0,
+            Some((_, digest)) => {
+                adopt.contains(&digest)
+                    || (!release.contains(&digest)
+                        && mine(&digest).is_some_and(|pin| pin.is_live()))
+            }
+        };
+        if !root_is_live {
+            return Taken::Mismatch("the root's own block is not among the blocks it keeps live (an empty root keeps none)");
+        }
+        // A COPY IS THE ACCOUNT'S OWN STORAGE, counted and charged as if it had sent the bytes: within what this
+        // host keeps for one account.
+        let host_bytes = row.bytes - releasing.iter().map(|pin| pin.size as u64).sum::<u64>()
+            + copying.iter().map(|(_, _, size)| *size as u64).sum::<u64>();
+        if !copying.is_empty() && host_bytes > config().map_or(DEFAULT_QUOTA, |c| c.quota) {
+            return Taken::Full;
+        }
+        let Some(host_signature) = vault::sign(
+            vault::HOST,
+            &vault::Statement::RootAck {
+                root: &order.root,
+                signature: &order.signature,
+                host_time_ms: now,
+                host_bytes,
+            },
+        ) else {
+            return Taken::Stale("this node could not sign");
+        };
+        let ack = wire::RootAck {
+            root: order.root.clone(),
+            signature: order.signature.clone(),
+            host_time_ms: now,
+            host_bytes,
+            host_signature,
+        };
+        for mut pin in adopting {
+            pin.due_ms = u64::MAX;
+            pins.put(&pin).unwrap();
+        }
+        let blocks = BlockTable::new();
+        for (digest, codec, size) in copying {
+            // THE COPY'S PIN IS ITS OWN: the owner alone reads it, whatever the pin it was read through says now
+            // or later; the one file stays while this pin does.
+            let id = Checksum256::from(digest);
+            let kept = blocks.get_index_pk().get(&id).map(|r| wire::keep::Kept {
+                pins: r.pins,
+                removing_ms: r.removing_ms,
+            });
+            let kept = wire::keep::pin(kept).expect("looked at above, in this transaction");
+            blocks
+                .put(&Stored {
+                    digest: id.clone(),
+                    pins: kept.pins,
+                    size,
+                    removing_ms: 0,
+                })
+                .unwrap();
+            pins.put(&Pin {
+                account: who.account,
+                app: who.app,
+                digest: id,
+                codec,
+                size,
+                read: wire::read::LIST,
+                readers: Vec::new(),
+                stored_ms: now,
+                due_ms: u64::MAX,
+            })
+            .unwrap();
+            row.blocks += 1;
+        }
+        for pin in releasing {
+            // (Its read level and its readers' list go with it.)
+            pins.erase(&pin.pk());
+            row.blocks = row.blocks.saturating_sub(1);
+            unpin(&blocks, &pin.digest);
+        }
+        row.bytes = host_bytes;
+        row.live = live;
+        row.set = set.to_vec();
+        row.requests += 1;
+        roots
+            .put(&RootRow {
+                account: who.account,
+                app: who.app,
+                sequence: ack.root.sequence,
+                ack: psio::to_pssz(&ack),
+            })
+            .unwrap();
+        Taken::Ack(Box::new(ack))
     }
 
     #[action]
@@ -2816,6 +3057,50 @@ pub mod service {
 
     /// Every door but the envelope's.
     fn answer(request: HttpRequest, socket: Option<i32>) -> Option<HttpReply> {
+        let now = now_ms();
+        free_due(now);
+        let reply = answer_one(request, socket, now);
+        // (The files of blocks whose last pin went in this request, after its writes.)
+        let freed = FREED.with(|freed| std::mem::take(&mut *freed.borrow_mut()));
+        retire(&freed, now);
+        reply
+    }
+
+    /// THE HOST FREES BY ITSELF, AT ANY REQUEST: the first accounts (at most `SWEEP`) that have a block
+    /// stored, never adopted, and past its time are brought to now (`touch`, which frees such blocks at
+    /// their own times). There is no timer in this service: a host nobody asks anything clears nothing
+    /// meanwhile, and charges nothing for it either.
+    fn free_due(now: u64) {
+        let none = AccountNumber::new(0);
+        let all = AccountNumber::new(u64::MAX);
+        let mut due: Vec<Who> = Vec::new();
+        for pin in PinTable::read().get_index_by_due().range(
+            (0, none, none, Checksum256::from([0u8; 32]))
+                ..=(now, all, all, Checksum256::from([0xffu8; 32])),
+        ) {
+            let who = Who {
+                account: pin.account,
+                app: pin.app,
+            };
+            if !due.contains(&who) {
+                if due.len() == SWEEP {
+                    break;
+                }
+                due.push(who);
+            }
+        }
+        if due.is_empty() {
+            return;
+        }
+        subjective_tx! {
+            for who in &due {
+                let row = touch(who, now);
+                UsageTable::new().put(&row).unwrap();
+            }
+        }
+    }
+
+    fn answer_one(request: HttpRequest, socket: Option<i32>, now: u64) -> Option<HttpReply> {
         AS_JSON.with(|j| {
             j.set(
                 request
@@ -2824,7 +3109,6 @@ pub mod service {
             )
         });
         let whole = request.path().to_string();
-        let now = now_ms();
         // THE NODE'S OWNER'S DOORS, with no version: they are not part of
         // what a host and a client say to each other.
         if OPERATOR.contains(&whole.as_str()) {
@@ -2893,7 +3177,6 @@ pub mod service {
             "/blocks",
             "/root",
             "/permission",
-            "/drop",
             "/statement",
             "/statements",
             "/ice",
@@ -2915,7 +3198,6 @@ pub mod service {
             "/blocks" if request.method == "GET" => serve_blocks(&request, &who, now),
             "/root" => serve_root(&request, &who, now),
             "/permission" if request.method == "POST" => serve_permission(&request, &who, now),
-            "/drop" if request.method == "POST" => serve_drop(&request, &who, now),
             "/statement" if request.method == "GET" => serve_statement(&request, &who, now),
             "/statements" if request.method == "GET" => serve_statements(&who, now),
             "/ice" if request.method == "GET" => serve_ice(&who, now),

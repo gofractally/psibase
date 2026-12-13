@@ -998,9 +998,8 @@ fn blocks_and_roots(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
     let mut sizes: Vec<u32> = list.blocks.iter().map(|b| b.size).collect();
     sizes.sort();
     assert_eq!((sizes, list.more), (vec![one.len() as u32, 70_000], false));
-    // WHAT THE LIST SAYS OF EACH BLOCK, for the account's sweep of blocks no root names: when the account's
-    // pin was made, by this node's clock, with that clock at the answer; that the owner alone reads it; that
-    // nothing holds it.
+    // WHAT THE LIST SAYS OF EACH BLOCK: when the account's pin was made, by this node's clock, with that
+    // clock at the answer; that the owner alone reads it; that nothing holds it.
     assert!(list.now_ms > 0);
     for block in &list.blocks {
         assert!(block.stored_ms > 0 && block.stored_ms <= list.now_ms);
@@ -1072,337 +1071,490 @@ fn blocks_and_roots(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
         .status,
         201
     );
-    // A BLOCK IS DELETED ONLY ON THE ACCOUNT'S SIGNED ORDER, made at the root the host still holds: the session
-    // alone deletes nothing (the old door is gone), another account's signature is refused, and so is an order
-    // signed at a root that has moved since (the account looks again; the host never works out what to drop).
+    // ---- THE LIVE SET (XFILES.md, "The live set"). Until a root update adopts it a block is STORED, and the
+    // list says when the node frees it: its storing plus the host's window, by the node's clock.
     let raw = |bytes: &[u8]| wire::cid_bytes(wire::CODEC_RAW, &wire::sha256(bytes));
-    // (Each order here is signed a millisecond after the one before: a host takes only a later one.)
-    let signed_at = std::cell::Cell::new(now_ms(&chain));
-    let drop_order = |cids: Vec<Vec<u8>>, sequence: u64, signer: AccountNumber| {
-        signed_at.set(signed_at.get() + 1);
-        let drop = wire::Drop {
-            account: "alice".into(),
-            app: APP.into(),
-            host: "hosta".into(),
-            domain: DOMAIN.into(),
-            sequence,
-            cids,
-            time_ms: signed_at.get(),
-        };
-        let signature = vault.sign(signer, APP, wire::context::DROP, &wire::drop_digest(&drop));
-        psio::to_pssz(&wire::SignedDrop { drop, signature })
-    };
-    let dropped = |reply: HttpReply| {
-        psio::from_pssz::<wire::Dropped>(&reply.body)
+    let listed = |session: &[u8]| -> Vec<wire::BlockRef> {
+        psio::from_pssz::<wire::BlockList>(&ask(&chain, AT, "GET", "/blocks", vec![], session).body)
             .unwrap()
             .blocks
     };
-    assert_eq!(
-        ask(
-            &chain,
-            AT,
-            "POST",
-            &format!("/delete/{}", cid(&one)),
-            vec![],
-            &alice
-        )
-        .status,
-        404
-    );
-    assert_eq!(
-        ask(
-            &chain,
-            AT,
-            "POST",
-            "/drop",
-            drop_order(vec![raw(&one)], 0, BOB),
-            &alice
-        )
-        .status,
-        403
-    );
-    assert_eq!(
-        ask(
-            &chain,
-            AT,
-            "POST",
-            "/drop",
-            drop_order(vec![raw(&one)], 0, ALICE),
-            &bob
-        )
-        .status,
-        403
-    );
-    assert_eq!(
-        ask(
-            &chain,
-            AT,
-            "POST",
-            "/drop",
-            drop_order(vec![raw(&one)], 7, ALICE),
-            &alice
-        )
-        .status,
-        409
-    );
-    assert_eq!(
-        ask(
-            &chain,
-            AT,
-            "GET",
-            &format!("/block/{}", cid(&one)),
-            vec![],
-            &alice
-        )
-        .status,
-        200,
-        "nothing was deleted by any of those"
-    );
-    let first = drop_order(vec![raw(&one)], 0, ALICE);
-    assert_eq!(
-        dropped(ask(&chain, AT, "POST", "/drop", first.clone(), &alice)),
-        1
-    );
-    // AN OLD DROP PLAYED AGAIN DELETES NOTHING STORED SINCE: the same content is stored again (the root has not
-    // moved), the first order is sent again, and the block is still there. (It is the account's own signature,
-    // at the host's root: what refuses it is that it was taken already. Nor is an order older than the last
-    // one taken, nor one signed long ago.)
-    assert_eq!(
-        ask(
-            &chain,
-            AT,
-            "POST",
-            &format!("/block/{}", cid(&one)),
-            one.clone(),
-            &alice
-        )
-        .status,
-        201
-    );
-    let replayed = ask(&chain, AT, "POST", "/drop", first, &alice);
-    assert_eq!(
-        (replayed.status, says(&replayed).contains("signed later")),
-        (409, true),
-        "{}",
-        says(&replayed)
-    );
-    assert_eq!(
-        ask(
-            &chain,
-            AT,
-            "GET",
-            &format!("/block/{}", cid(&one)),
-            vec![],
-            &alice
-        )
-        .status,
-        200,
-        "a replayed drop deleted a block stored since"
-    );
-    let long_ago = {
-        let drop = wire::Drop {
-            account: "alice".into(),
-            app: APP.into(),
-            host: "hosta".into(),
-            domain: DOMAIN.into(),
-            sequence: 0,
-            cids: vec![raw(&one)],
-            time_ms: now_ms(&chain) - wire::CLOCK_SKEW_MS - 60_000,
-        };
-        let signature = vault.sign(ALICE, APP, wire::context::DROP, &wire::drop_digest(&drop));
-        psio::to_pssz(&wire::SignedDrop { drop, signature })
-    };
-    assert_eq!(
-        ask(&chain, AT, "POST", "/drop", long_ago, &alice).status,
-        403
-    );
-    assert_eq!(
-        dropped(ask(
-            &chain,
-            AT,
-            "POST",
-            "/drop",
-            drop_order(vec![raw(&one)], 0, ALICE),
-            &alice
-        )),
-        1
-    );
-    assert_eq!(
-        dropped(ask(
-            &chain,
-            AT,
-            "POST",
-            "/drop",
-            drop_order(vec![raw(&one)], 0, ALICE),
-            &alice
-        )),
-        0
-    );
-    assert_eq!(
-        ask(
-            &chain,
-            AT,
-            "GET",
-            &format!("/block/{}", cid(&one)),
-            vec![],
-            &alice
-        )
-        .status,
-        404
-    );
-    assert_eq!(
-        ask(
-            &chain,
-            AT,
-            "GET",
-            &format!("/block/{}", cid(&one)),
-            vec![],
-            &bob
-        )
-        .status,
-        200
-    );
-    assert_eq!(
-        ask(
-            &chain,
-            AT,
-            "POST",
-            &format!("/block/{}", cid(&one)),
-            one.clone(),
-            &alice
-        )
-        .status,
-        201
-    );
-    // THE LAST PIN OF A BLOCK GOES: its file goes with it, in the steps of `wire::keep` (whose every order is
-    // tested there), and the row with it: the same bytes are stored again as new and are read again.
-    let three = vec![0x33u8; 5_000];
-    for _ in 0..2 {
-        assert_eq!(
-            ask(
-                &chain,
-                AT,
-                "POST",
-                &format!("/block/{}", cid(&three)),
-                three.clone(),
-                &alice
-            )
-            .status,
-            201
-        );
-        assert_eq!(
-            ask(
-                &chain,
-                AT,
-                "GET",
-                &format!("/block/{}", cid(&three)),
-                vec![],
-                &alice
-            )
-            .status,
-            200
-        );
-        assert_eq!(
-            dropped(ask(
-                &chain,
-                AT,
-                "POST",
-                "/drop",
-                drop_order(vec![raw(&three)], 0, ALICE),
-                &alice
-            )),
-            1
-        );
-        assert_eq!(
-            ask(
-                &chain,
-                AT,
-                "GET",
-                &format!("/block/{}", cid(&three)),
-                vec![],
-                &alice
-            )
-            .status,
-            404
+    let of =
+        |list: &[wire::BlockRef], bytes: &[u8]| list.iter().find(|b| b.cid == raw(bytes)).cloned();
+    let state = |reply: &HttpReply| header(reply, "x-files-state").unwrap_or_default();
+    let who: wire::WhoAmI =
+        psio::from_pssz(&ask(&chain, AT, "GET", "/whoami", vec![], &[]).body).unwrap();
+    assert_eq!(who.window_ms, wire::live::WINDOW_MS);
+    assert!(who.features.iter().any(|f| f == wire::feature::LIVE_SET));
+    assert!(!who.features.iter().any(|f| f == wire::feature::TEST_WINDOW));
+    for block in listed(&alice) {
+        assert!(!block.live);
+        assert!(
+            block.free_at_ms > block.stored_ms
+                && block.free_at_ms <= now_ms(&chain) + wire::live::WINDOW_MS + 60_000,
+            "{block:?}"
         );
     }
-
-    // THE ROOT: signed by the account, counter-signed by the host with the key on chain.
-    let sig_key = vault.sig_key(ALICE, APP);
-    let update = |sequence: u64, previous: [u8; 32], root_bytes: &[u8]| {
+    // An order as an account's client makes it: the root, what the root names (the count and the set value),
+    // and the two lists, all under the one signature.
+    let order_by = |signer: AccountNumber,
+                    sequence: u64,
+                    previous: [u8; 32],
+                    root_bytes: Option<&[u8]>,
+                    named: &[&[u8]],
+                    adopt: &[&[u8]],
+                    release: &[&[u8]]| {
+        let ids = |of: &[&[u8]]| of.iter().map(|b| raw(b)).collect::<Vec<_>>();
+        let (adopt, release) = (ids(adopt), ids(release));
         let root = wire::Root {
             account: "alice".into(),
             app: APP.into(),
             host: "hosta".into(),
             domain: DOMAIN.into(),
-            root: wire::cid_from_text(&cid(root_bytes)).unwrap(),
+            root: root_bytes.map(raw).unwrap_or_default(),
             sequence,
             bytes: 70_039,
             files: 2,
             time_ms: now_ms(&chain),
             previous: previous.to_vec(),
+            blocks: named.len() as u64,
+            set: wire::live::set_of(&ids(named)).unwrap().to_vec(),
+            delta: wire::live::delta_digest(&adopt, &release).to_vec(),
         };
-        let signature = vault.sign(ALICE, APP, wire::context::ROOT, &wire::root_digest(&root));
-        wire::RootUpdate { root, signature }
+        let signature = vault.sign(signer, APP, wire::context::ROOT, &wire::root_digest(&root));
+        wire::RootOrder {
+            root,
+            adopt,
+            release,
+            signature,
+        }
+    };
+    let update = |sequence: u64,
+                  previous: [u8; 32],
+                  root_bytes: &[u8],
+                  named: &[&[u8]],
+                  adopt: &[&[u8]],
+                  release: &[&[u8]]| {
+        order_by(
+            ALICE,
+            sequence,
+            previous,
+            Some(root_bytes),
+            named,
+            adopt,
+            release,
+        )
+    };
+    let post = |order: &wire::RootOrder, session: &[u8]| {
+        ask(&chain, AT, "POST", "/root", psio::to_pssz(order), session)
+    };
+    let sig_key = vault.sig_key(ALICE, APP);
+    // What a refusal must leave as it was: the account's list, its figures, its root.
+    let seen = |session: &[u8]| {
+        let stats: wire::Stats =
+            psio::from_pssz(&ask(&chain, AT, "GET", "/stats", vec![], session).body).unwrap();
+        (
+            listed(session)
+                .iter()
+                .map(|b| (b.cid.clone(), b.live, b.free_at_ms, b.read))
+                .collect::<Vec<_>>(),
+            stats.bytes,
+            stats.blocks,
+            stats.root.map(|ack| ack.root.sequence),
+        )
     };
     assert_eq!(ask(&chain, AT, "GET", "/root", vec![], &alice).status, 404);
-    let unknown = update(1, [0; 32], b"a block that was never stored");
-    assert_eq!(
-        ask(&chain, AT, "POST", "/root", psio::to_pssz(&unknown), &alice).status,
-        409
-    );
-    let first = update(1, [0; 32], &one);
-    let reply = ask(&chain, AT, "POST", "/root", psio::to_pssz(&first), &alice);
-    assert_eq!(reply.status, 200, "{}", says(&reply));
-    let ack: wire::RootAck = psio::from_pssz(&reply.body).unwrap();
-    assert_eq!(wire::check_ack(&ack, &first, &key), Ok(()));
-    assert_eq!(ack.host_bytes, one.len() as u64 + 70_000);
+    let before = seen(&alice);
 
-    // Replayed, skipped, another account's session, a signature that is not the account's.
-    assert_eq!(
-        ask(&chain, AT, "POST", "/root", psio::to_pssz(&first), &alice).status,
-        409
-    );
+    // ADOPTING WHAT THE ACCOUNT NEITHER STORED NOR MAY READ IS REFUSED, WHOLE, and the answer names it. A
+    // block that another account stored FOR ITSELF ALONE is answered exactly as one nobody stored: nothing
+    // is learnt about anybody else, nothing is read that the account could not read anyway.
+    let only_bobs = vec![0xb0u8; 3_000];
     assert_eq!(
         ask(
             &chain,
             AT,
             "POST",
-            "/root",
-            psio::to_pssz(&update(3, wire::root_digest(&first.root), &two)),
+            &format!("/block/{}", cid(&only_bobs)),
+            only_bobs.clone(),
+            &bob
+        )
+        .status,
+        201
+    );
+    let nobodys = vec![0xb1u8; 3_000];
+    let refusal_for = |bytes: &[u8]| {
+        let reply = post(
+            &update(1, [0; 32], &one, &[&one, bytes], &[&one, bytes], &[]),
+            &alice,
+        );
+        (
+            reply.status,
+            state(&reply),
+            psio::from_pssz::<wire::live::Missing>(&reply.body)
+                .unwrap()
+                .cids,
+            reply.contentType.clone(),
+            reply.headers.len(),
+        )
+    };
+    let (theirs, none) = (refusal_for(&only_bobs), refusal_for(&nobodys));
+    assert_eq!(
+        (theirs.0, theirs.1.as_str(), &theirs.2),
+        (422, wire::state::NOT_STORED, &vec![raw(&only_bobs)])
+    );
+    assert_eq!(
+        (none.0, &none.1, &none.2, &none.3, none.4),
+        (
+            theirs.0,
+            &theirs.1,
+            &vec![raw(&nobodys)],
+            &theirs.3,
+            theirs.4
+        )
+    );
+    assert_eq!(seen(&alice), before, "a refused update changed something");
+    assert_eq!(
+        ask(
+            &chain,
+            AT,
+            "GET",
+            &format!("/block/{}", cid(&only_bobs)),
+            vec![],
+            &alice
+        )
+        .status,
+        404
+    );
+
+    // WHAT THE ROOT SAYS IT NAMES MUST BE WHAT IS LIVE AFTERWARDS: a wrong count, a wrong set, and a root
+    // whose own block would not be live are refused, whole.
+    for wrong in [
+        update(1, [0; 32], &one, &[&one, &two], &[&one], &[]),
+        update(1, [0; 32], &one, &[&two], &[&one], &[]),
+        update(1, [0; 32], &two, &[&one], &[&one], &[]),
+        order_by(ALICE, 1, [0; 32], None, &[&one], &[&one], &[]),
+    ] {
+        let reply = post(&wrong, &alice);
+        assert_eq!(
+            (reply.status, state(&reply).as_str()),
+            (422, wire::state::MISMATCH),
+            "{}",
+            says(&reply)
+        );
+    }
+    // Releasing what is not live (stored and not adopted; or not there at all): refused, whole.
+    for wrong in [
+        update(1, [0; 32], &one, &[&one], &[&one], &[&two]),
+        update(1, [0; 32], &one, &[&one], &[&one], &[&nobodys]),
+    ] {
+        let reply = post(&wrong, &alice);
+        assert_eq!(
+            (reply.status, state(&reply).as_str()),
+            (422, wire::state::NOT_LIVE),
+            "{}",
+            says(&reply)
+        );
+    }
+    // The lists are signed with the root: one changed on the way, an id twice, an id in both, are not orders.
+    let mut changed = update(1, [0; 32], &one, &[&one], &[&one], &[]);
+    changed.adopt = vec![raw(&two)];
+    assert_eq!(post(&changed, &alice).status, 400);
+    assert_eq!(
+        post(
+            &update(1, [0; 32], &one, &[&one], &[&one, &one], &[]),
+            &alice
+        )
+        .status,
+        400
+    );
+    assert_eq!(
+        post(&update(1, [0; 32], &one, &[&one], &[&one], &[&one]), &alice).status,
+        400
+    );
+    // AT MOST 2,048 IDS AN ORDER: one more is refused before anything is looked at.
+    let many: Vec<Vec<u8>> = (0..wire::live::ORDER_IDS as u32 + 1)
+        .map(|n| n.to_le_bytes().to_vec())
+        .collect();
+    let many: Vec<&[u8]> = many.iter().map(|b| b.as_slice()).collect();
+    let reply = post(&update(1, [0; 32], &one, &[&one], &many, &[]), &alice);
+    assert_eq!(
+        (reply.status, state(&reply).as_str()),
+        (413, wire::state::TOO_MANY)
+    );
+    let reply = post(
+        &update(
+            1,
+            [0; 32],
+            &one,
+            &[&one],
+            &many[..wire::live::ORDER_IDS],
+            &[],
+        ),
+        &alice,
+    );
+    assert_eq!(
+        (reply.status, state(&reply).as_str()),
+        (422, wire::state::NOT_STORED)
+    );
+    assert_eq!(
+        psio::from_pssz::<wire::live::Missing>(&reply.body)
+            .unwrap()
+            .cids
+            .len(),
+        wire::live::MISSING_NAMED
+    );
+    assert_eq!(seen(&alice), before, "a refused update changed something");
+    assert_eq!(ask(&chain, AT, "GET", "/root", vec![], &alice).status, 404);
+
+    // THE FIRST ROOT: signed by the account, counter-signed by the host with the key on chain. Its block is
+    // adopted by the very order that names it, and is live from then on; the other is still only stored.
+    let first = update(1, [0; 32], &one, &[&one], &[&one], &[]);
+    let reply = post(&first, &alice);
+    assert_eq!(reply.status, 200, "{}", says(&reply));
+    let ack: wire::RootAck = psio::from_pssz(&reply.body).unwrap();
+    assert_eq!(wire::check_ack(&ack, &first, &key), Ok(()));
+    assert_eq!(ack.host_bytes, one.len() as u64 + 70_000);
+    // (The host's signature is over the root, and so over the count and the set value it took it with.)
+    assert_eq!(
+        (ack.root.blocks, &ack.root.set),
+        (1, &wire::live::set_of(&[raw(&one)]).unwrap().to_vec())
+    );
+    let list = listed(&alice);
+    assert_eq!(
+        of(&list, &one).map(|b| (b.live, b.free_at_ms)),
+        Some((true, 0))
+    );
+    assert_eq!(of(&list, &two).map(|b| b.live), Some(false));
+    // Storing a live block again changes nothing of it; the answer says it is live.
+    let again = ask(
+        &chain,
+        AT,
+        "POST",
+        &format!("/block/{}", cid(&one)),
+        one.clone(),
+        &alice,
+    );
+    assert_eq!(
+        (
+            again.status,
+            psio::from_pssz::<wire::StoredBlock>(&again.body).unwrap()
+        ),
+        (
+            200,
+            wire::StoredBlock {
+                live: true,
+                free_at_ms: 0
+            }
+        )
+    );
+
+    // Replayed, skipped, another account's session, a signature that is not the account's.
+    let after_first = seen(&alice);
+    assert_eq!(post(&first, &alice).status, 409);
+    assert_eq!(
+        post(
+            &update(
+                3,
+                wire::root_digest(&first.root),
+                &two,
+                &[&one, &two],
+                &[&two],
+                &[]
+            ),
             &alice
         )
         .status,
         409
     );
     assert_eq!(
-        ask(
-            &chain,
-            AT,
-            "POST",
-            "/root",
-            psio::to_pssz(&update(2, wire::root_digest(&first.root), &one)),
+        post(
+            &update(2, wire::root_digest(&first.root), &one, &[&one], &[], &[]),
             &bob
         )
         .status,
         409
     );
-    let mut forged = update(2, wire::root_digest(&first.root), &two);
-    forged.signature = vault.sign(
+    let forged = order_by(
         BOB,
-        APP,
-        wire::context::ROOT,
-        &wire::root_digest(&forged.root),
+        2,
+        wire::root_digest(&first.root),
+        Some(&two),
+        &[&one, &two],
+        &[&two],
+        &[],
+    );
+    assert_eq!(post(&forged, &alice).status, 409);
+    // Adopting a block that is live already is not a step from the root before: refused.
+    let reply = post(
+        &update(
+            2,
+            wire::root_digest(&first.root),
+            &one,
+            &[&one],
+            &[&one],
+            &[],
+        ),
+        &alice,
     );
     assert_eq!(
-        ask(&chain, AT, "POST", "/root", psio::to_pssz(&forged), &alice).status,
-        409
+        (reply.status, state(&reply).as_str()),
+        (422, wire::state::MISMATCH)
+    );
+    assert_eq!(
+        seen(&alice),
+        after_first,
+        "a refused update changed something"
     );
 
     chain.start_block();
-    let second = update(2, wire::root_digest(&first.root), &two);
-    let reply = ask(&chain, AT, "POST", "/root", psio::to_pssz(&second), &alice);
+    let second = update(
+        2,
+        wire::root_digest(&first.root),
+        &two,
+        &[&one, &two],
+        &[&two],
+        &[],
+    );
+    let reply = post(&second, &alice);
     assert_eq!(reply.status, 200, "{}", says(&reply));
+    assert!(listed(&alice).iter().all(|b| b.live && b.free_at_ms == 0));
+
+    // (c) A RELEASE FREES AT ONCE, AND ONLY THE RELEASER'S OWN PIN. Alice and bob keep the same bytes; alice
+    // adopts hers and then releases it: it is gone for her in that very answer, with its bytes; bob's block
+    // is read as before, and HIS TIME IS AS IT WAS (one account's release never shortens another's window).
+    let three = vec![0x33u8; 5_000];
+    assert_eq!(
+        ask(
+            &chain,
+            AT,
+            "POST",
+            &format!("/block/{}", cid(&three)),
+            three.clone(),
+            &bob
+        )
+        .status,
+        201
+    );
+    let bobs_time = of(&listed(&bob), &three).unwrap().free_at_ms;
+    let mut last = second.root.clone();
+    let mut sequence = 2;
+    // THE OWNER'S RULE: "the client should *think* it uploaded twice, but the server should still dedup."
+    // Storing what another account holds already (`three`) is answered and billed as storing what nobody
+    // has (`four`): the account is counted exactly as if it were the block's only keeper.
+    // (Twice each: the second time the block is stored again after the account's own release.)
+    let four = vec![0x44u8; 5_000];
+    let mut answers = Vec::new();
+    for shared in [true, false] {
+        let block = if shared { &three } else { &four };
+        for _ in 0..2 {
+            let reply = ask(
+                &chain,
+                AT,
+                "POST",
+                &format!("/block/{}", cid(block)),
+                block.clone(),
+                &alice,
+            );
+            let told: wire::StoredBlock = psio::from_pssz(&reply.body).unwrap();
+            assert!(
+                !told.live && told.free_at_ms >= now_ms(&chain) + wire::live::WINDOW_MS - 60_000
+            );
+            let mut names: Vec<String> = reply
+                .headers
+                .iter()
+                .map(|h| h.name.to_lowercase())
+                .collect();
+            names.sort();
+            answers.push((
+                reply.status,
+                reply.contentType.clone(),
+                names,
+                reply.body.len(),
+                seen(&alice).1,
+            ));
+            assert_eq!(reply.status, 201);
+            assert_eq!(
+                ask(
+                    &chain,
+                    AT,
+                    "GET",
+                    &format!("/block/{}", cid(block)),
+                    vec![],
+                    &alice
+                )
+                .status,
+                200
+            );
+            sequence += 1;
+            let adopt = update(
+                sequence,
+                wire::root_digest(&last),
+                &two,
+                &[&one, &two, block],
+                &[block],
+                &[],
+            );
+            assert_eq!(post(&adopt, &alice).status, 200);
+            let kept = seen(&alice);
+            assert_eq!((kept.1, kept.2), (one.len() as u64 + 75_000, 3));
+            sequence += 1;
+            let release = update(
+                sequence,
+                wire::root_digest(&adopt.root),
+                &two,
+                &[&one, &two],
+                &[],
+                &[block],
+            );
+            let reply = post(&release, &alice);
+            assert_eq!(reply.status, 200, "{}", says(&reply));
+            // THE HOST'S COUNT OF WHAT IT HOLDS, in the answer it signs, is without the block already.
+            assert_eq!(
+                psio::from_pssz::<wire::RootAck>(&reply.body)
+                    .unwrap()
+                    .host_bytes,
+                one.len() as u64 + 70_000
+            );
+            last = release.root.clone();
+            let gone = seen(&alice);
+            assert_eq!(
+                (gone.0.len(), gone.1, gone.2),
+                (2, one.len() as u64 + 70_000, 2)
+            );
+            assert_eq!(
+                ask(
+                    &chain,
+                    AT,
+                    "GET",
+                    &format!("/block/{}", cid(block)),
+                    vec![],
+                    &alice
+                )
+                .status,
+                404
+            );
+        }
+        if shared {
+            assert_eq!(
+                ask(
+                    &chain,
+                    AT,
+                    "GET",
+                    &format!("/block/{}", cid(&three)),
+                    vec![],
+                    &bob
+                )
+                .status,
+                200
+            );
+            assert_eq!(
+                of(&listed(&bob), &three).map(|b| (b.live, b.free_at_ms)),
+                Some((false, bobs_time))
+            );
+        }
+    }
+    assert!(answers.iter().all(|a| *a == answers[0]), "{answers:?}");
     let stored: wire::RootAck =
         psio::from_pssz(&ask(&chain, AT, "GET", "/root", vec![], &alice).body).unwrap();
     assert_eq!(
@@ -1418,7 +1570,8 @@ fn blocks_and_roots(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
         ),
         Ok(())
     );
-    assert_eq!(stored.root.sequence, 2);
+    assert_eq!(stored.root, last);
+    assert_eq!(sequence, 10);
 
     // What the account keeps and uses, and the host's prices from its row on chain.
     let stats: wire::Stats =
@@ -1442,10 +1595,10 @@ fn blocks_and_roots(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
         ),
         (3_000, 2, 1, 4)
     );
-    assert_eq!(stats.root.as_ref().map(|a| a.root.sequence), Some(2));
+    assert_eq!(stats.root.as_ref().map(|a| a.root.sequence), Some(10));
     assert!(
         stats.bytes_in >= (one.len() * 2 + 70_000) as u64
-            && stats.bytes_out == 3 * one.len() as u64 + 10_000
+            && stats.bytes_out == one.len() as u64 + 20_000
             && stats.requests > 5,
         "{stats:?}"
     );
@@ -1532,7 +1685,7 @@ fn blocks_and_roots(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
         psio::from_pssz(&ask(&chain, AT, "GET", "/stats", vec![], &bob).body).unwrap();
     assert_eq!(
         (his.bytes, his.blocks, his.root.is_none()),
-        (one.len() as u64, 1, true)
+        (one.len() as u64 + 8_000, 3, true)
     );
 
     // The node's owner sets what one account may keep.
@@ -1567,6 +1720,547 @@ fn blocks_and_roots(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
         .status,
         201
     );
+    Ok(())
+}
+
+/// A COPY IS A PIN. The owner: "the issue is a client should be able to "copy" from another user without
+/// downloading and re-uploading. For example, copying a folder should be just a pin of the head block and a
+/// name given in files db.. So if the user asks you to pin a CID you already have that should count as an
+/// upload"; and of its bound: "That is correct, you can only pin that which you have auth to read".
+#[psibase::test_case(packages("Hosts", "KeyRoots"))]
+fn a_copy_is_a_pin_of_what_the_account_may_read(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (vault, key) = host(&mut chain);
+    let alice = open(&chain, &vault, &key, ALICE, 1);
+    let bob = open(&chain, &vault, &key, BOB, 2);
+    let raw = |bytes: &[u8]| wire::cid_bytes(wire::CODEC_RAW, &wire::sha256(bytes));
+    let read = |bytes: &[u8], session: &[u8]| {
+        ask(
+            &chain,
+            AT,
+            "GET",
+            &format!("/block/{}", cid(bytes)),
+            vec![],
+            session,
+        )
+        .status
+    };
+    let stats = |session: &[u8]| -> wire::Stats {
+        psio::from_pssz(&ask(&chain, AT, "GET", "/stats", vec![], session).body).unwrap()
+    };
+    let listed = |session: &[u8]| -> Vec<(Vec<u8>, bool, u8, u32)> {
+        let mut list: Vec<_> = psio::from_pssz::<wire::BlockList>(
+            &ask(&chain, AT, "GET", "/blocks", vec![], session).body,
+        )
+        .unwrap()
+        .blocks
+        .into_iter()
+        .map(|b| (b.cid, b.live, b.read, b.readers))
+        .collect();
+        list.sort();
+        list
+    };
+    let session_of = |who: AccountNumber| if who == ALICE { &alice } else { &bob };
+    let last: std::cell::RefCell<std::collections::HashMap<AccountNumber, wire::Root>> =
+        Default::default();
+    // The account's next root: `named` afterwards (its first the root's own block), these adopted and released.
+    let update = |who: AccountNumber, named: &[&[u8]], adopt: &[&[u8]], release: &[&[u8]]| {
+        let ids = |of: &[&[u8]]| of.iter().map(|b| raw(b)).collect::<Vec<_>>();
+        let (adopt, release) = (ids(adopt), ids(release));
+        let before = last.borrow().get(&who).cloned();
+        let root = wire::Root {
+            account: who.to_string(),
+            app: APP.into(),
+            host: "hosta".into(),
+            domain: DOMAIN.into(),
+            root: raw(named[0]),
+            sequence: before.as_ref().map_or(1, |r| r.sequence + 1),
+            bytes: 0,
+            files: 1,
+            time_ms: now_ms(&chain),
+            previous: before.as_ref().map_or([0; 32], wire::root_digest).to_vec(),
+            blocks: named.len() as u64,
+            set: wire::live::set_of(&ids(named)).unwrap().to_vec(),
+            delta: wire::live::delta_digest(&adopt, &release).to_vec(),
+        };
+        let signature = vault.sign(who, APP, wire::context::ROOT, &wire::root_digest(&root));
+        let order = wire::RootOrder {
+            root,
+            adopt,
+            release,
+            signature,
+        };
+        let reply = ask(
+            &chain,
+            AT,
+            "POST",
+            "/root",
+            psio::to_pssz(&order),
+            session_of(who),
+        );
+        if reply.status == 200 {
+            last.borrow_mut().insert(who, order.root);
+        }
+        reply
+    };
+    let time = std::cell::Cell::new(now_ms(&chain));
+    let permit = |who: AccountNumber, blocks: &[&[u8]], level: u8, readers: &[&str]| {
+        time.set(time.get() + 1);
+        let order = wire::PermitOrder {
+            account: who.to_string(),
+            app: APP.into(),
+            host: "hosta".into(),
+            domain: DOMAIN.into(),
+            sequence: last.borrow().get(&who).map_or(0, |r| r.sequence),
+            time_ms: time.get(),
+            permit: wire::Permit {
+                cids: blocks.iter().map(|b| raw(b)).collect(),
+                read: level,
+                readers: readers.iter().map(|r| r.to_string()).collect(),
+            },
+        };
+        let signature = vault.sign(
+            who,
+            APP,
+            wire::context::PERMIT,
+            &wire::permit_digest(&order),
+        );
+        ask(
+            &chain,
+            AT,
+            "POST",
+            "/permission",
+            psio::to_pssz(&wire::SignedPermit { order, signature }),
+            session_of(who),
+        )
+        .status
+    };
+    let state = |reply: &HttpReply| {
+        (
+            reply.status,
+            header(reply, "x-files-state").unwrap_or_default(),
+            reply.contentType.clone(),
+            reply.headers.len(),
+        )
+    };
+    use wire::read::{LIST, PUBLIC, SIGNED_IN};
+
+    // Alice keeps a tree of three blocks, live, hers alone to read. Bob keeps a root block of his own.
+    let (tree, shared, open_one, private) = (
+        vec![1u8; 500],
+        vec![2u8; 6_000],
+        vec![3u8; 7_000],
+        vec![4u8; 8_000],
+    );
+    for block in [&tree, &shared, &open_one, &private] {
+        assert_eq!(
+            ask(
+                &chain,
+                AT,
+                "POST",
+                &format!("/block/{}", cid(block)),
+                block.clone(),
+                &alice
+            )
+            .status,
+            201
+        );
+    }
+    assert_eq!(
+        update(
+            ALICE,
+            &[&tree, &shared, &open_one, &private],
+            &[&tree, &shared, &open_one, &private],
+            &[]
+        )
+        .status,
+        200
+    );
+    let his = vec![9u8; 300];
+    assert_eq!(
+        ask(
+            &chain,
+            AT,
+            "POST",
+            &format!("/block/{}", cid(&his)),
+            his.clone(),
+            &bob
+        )
+        .status,
+        201
+    );
+    assert_eq!(update(BOB, &[&his], &[&his], &[]).status, 200);
+    let (in_before, his_before) = (stats(&bob).bytes_in, listed(&bob));
+
+    // WHAT HE MAY NOT READ HE CANNOT PIN, and the answer is the one for an id this host never saw.
+    let nobodys = vec![5u8; 6_000];
+    let refused = update(BOB, &[&his, &shared], &[&shared], &[]);
+    let unknown = update(BOB, &[&his, &nobodys], &[&nobodys], &[]);
+    assert_eq!(
+        state(&refused),
+        (
+            422,
+            wire::state::NOT_STORED.to_string(),
+            unknown.contentType.clone(),
+            unknown.headers.len()
+        )
+    );
+    assert_eq!(state(&refused), state(&unknown));
+    assert_eq!(refused.body.len(), unknown.body.len());
+    assert_eq!(
+        psio::from_pssz::<wire::live::Missing>(&refused.body)
+            .unwrap()
+            .cids,
+        vec![raw(&shared)]
+    );
+    assert_eq!((listed(&bob), stats(&bob).bytes), (his_before.clone(), 300));
+
+    // ALICE PUTS BOB ON THE BLOCK'S LIST: now he may read it, so he may pin it. NO BYTES ARE SENT; it is his
+    // block from then on, counted and charged as if he had sent it, and ITS READ LEVEL IS HIS OWN (himself
+    // alone): a copy inherits nothing.
+    assert_eq!(permit(ALICE, &[&shared], LIST, &["bob"]), 200);
+    let copied = update(BOB, &[&his, &shared], &[&shared], &[]);
+    assert_eq!(copied.status, 200, "{}", says(&copied));
+    assert_eq!(
+        psio::from_pssz::<wire::RootAck>(&copied.body)
+            .unwrap()
+            .host_bytes,
+        6_300
+    );
+    let mine = stats(&bob);
+    assert_eq!(
+        (mine.bytes, mine.blocks, mine.bytes_in),
+        (6_300, 2, in_before)
+    );
+    let mut both = vec![(raw(&his), true, LIST, 0), (raw(&shared), true, LIST, 0)];
+    both.sort();
+    assert_eq!(listed(&bob), both);
+    assert_eq!(read(&shared, &bob), 200);
+    // A block anybody signed in may read, and one anybody may read, are pinned the same way; one of those in
+    // an order with one he may not read is refused whole, and names only the one.
+    assert_eq!(permit(ALICE, &[&open_one], SIGNED_IN, &[]), 200);
+    let mixed = update(
+        BOB,
+        &[&his, &shared, &open_one, &private],
+        &[&open_one, &private],
+        &[],
+    );
+    assert_eq!(state(&mixed).1, wire::state::NOT_STORED);
+    assert_eq!(
+        psio::from_pssz::<wire::live::Missing>(&mixed.body)
+            .unwrap()
+            .cids,
+        vec![raw(&private)]
+    );
+    assert_eq!(listed(&bob), both);
+    assert_eq!(
+        update(BOB, &[&his, &shared, &open_one], &[&open_one], &[]).status,
+        200
+    );
+    assert_eq!(permit(ALICE, &[&private], PUBLIC, &[]), 200);
+    assert_eq!(
+        update(BOB, &[&his, &shared, &open_one, &private], &[&private], &[]).status,
+        200
+    );
+    assert_eq!(
+        (stats(&bob).bytes, stats(&bob).blocks, stats(&bob).bytes_in),
+        (21_300, 4, in_before)
+    );
+
+    // ALICE TAKES THE PERMISSIONS BACK: bob's copies are untouched, his to read and his alone.
+    assert_eq!(
+        permit(ALICE, &[&shared, &open_one, &private], LIST, &[]),
+        200
+    );
+    assert_eq!(
+        (
+            read(&shared, &bob),
+            read(&open_one, &bob),
+            read(&private, &bob)
+        ),
+        (200, 200, 200)
+    );
+    assert!(listed(&bob).iter().all(|b| b.1 && b.2 == LIST && b.3 == 0));
+    // ALICE RELEASES HERS: gone for her at once; the one file stays for bob.
+    assert_eq!(
+        update(ALICE, &[&tree, &open_one, &private], &[], &[&shared]).status,
+        200
+    );
+    assert_eq!((read(&shared, &alice), read(&shared, &bob)), (404, 200));
+    assert_eq!(stats(&alice).bytes, 15_500);
+    // (She cannot pin it back by its id: bob's copy is his alone. She would send it again.)
+    assert_eq!(
+        state(&update(
+            ALICE,
+            &[&tree, &open_one, &private, &shared],
+            &[&shared],
+            &[]
+        ))
+        .1,
+        wire::state::NOT_STORED
+    );
+    // BOB RELEASES LAST: gone, and no id pins it any more for anybody.
+    assert_eq!(
+        update(BOB, &[&his, &open_one, &private], &[], &[&shared]).status,
+        200
+    );
+    assert_eq!(
+        (read(&shared, &bob), stats(&bob).bytes, stats(&bob).blocks),
+        (404, 15_300, 3)
+    );
+    assert_eq!(
+        state(&update(
+            BOB,
+            &[&his, &open_one, &private, &shared],
+            &[&shared],
+            &[]
+        ))
+        .1,
+        wire::state::NOT_STORED
+    );
+    assert_eq!(
+        ask(
+            &chain,
+            AT,
+            "POST",
+            &format!("/block/{}", cid(&shared)),
+            shared.clone(),
+            &bob
+        )
+        .status,
+        201
+    );
+
+    // A COPY IS WITHIN WHAT THE HOST KEEPS FOR ONE ACCOUNT, like a block sent: over it, nothing is taken.
+    assert_eq!(permit(BOB, &[&his], PUBLIC, &[]), 200);
+    assert_eq!(
+        ask(
+            &chain,
+            "x-files.\0",
+            "POST",
+            "/config",
+            br#"{"account":"hosta","quota":15600}"#.to_vec(),
+            &[]
+        )
+        .status,
+        200
+    );
+    let hers = listed(&alice);
+    assert_eq!(
+        update(ALICE, &[&tree, &open_one, &private, &his], &[&his], &[]).status,
+        507
+    );
+    assert_eq!((listed(&alice), stats(&alice).bytes), (hers, 15_500));
+    assert_eq!(
+        ask(
+            &chain,
+            "x-files.\0",
+            "POST",
+            "/config",
+            br#"{"account":"hosta","quota":15800}"#.to_vec(),
+            &[]
+        )
+        .status,
+        200
+    );
+    assert_eq!(
+        update(ALICE, &[&tree, &open_one, &private, &his], &[&his], &[]).status,
+        200
+    );
+    assert_eq!(stats(&alice).bytes, 15_800);
+    Ok(())
+}
+
+/// (b) WHAT IS STORED AND NEVER ADOPTED IS FREED BY THE HOST, by its own clock, with nobody asking for it: at
+/// the block's time the account's pin is gone and its charge ends AT THAT TIME, not when the host got round
+/// to it. On a host set up for tests (a window of seconds; a real one is refused under an hour).
+#[psibase::test_case(packages("Hosts", "KeyRoots"))]
+fn the_window_frees_what_was_never_adopted(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    const WINDOW: u64 = 3_000;
+    let (vault, key) = host(&mut chain);
+    let config = |body: &str| {
+        ask(
+            &chain,
+            "x-files.\0",
+            "POST",
+            "/config",
+            body.as_bytes().to_vec(),
+            &[],
+        )
+    };
+    // A host's window is an hour or more; only one that says it is for tests may go under.
+    assert_eq!(
+        config(r#"{"account":"hosta","window_ms":3599999}"#).status,
+        400
+    );
+    assert_eq!(
+        config(r#"{"account":"hosta","window_ms":3600000}"#).status,
+        200
+    );
+    assert_eq!(
+        config(r#"{"account":"hosta","window_ms":3000,"test_window":true}"#).status,
+        200
+    );
+    let who: wire::WhoAmI =
+        psio::from_pssz(&ask(&chain, AT, "GET", "/whoami", vec![], &[]).body).unwrap();
+    assert_eq!(who.window_ms, WINDOW);
+    assert!(who.features.iter().any(|f| f == wire::feature::TEST_WINDOW));
+
+    let wall = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+    };
+    let wait_until = |ms: u64| {
+        while wall() < ms {
+            std::hint::spin_loop();
+        }
+    };
+    let alice = open(&chain, &vault, &key, ALICE, 1);
+    let bob = open(&chain, &vault, &key, BOB, 2);
+    let raw = |bytes: &[u8]| wire::cid_bytes(wire::CODEC_RAW, &wire::sha256(bytes));
+    let store = |bytes: &[u8], session: &[u8]| {
+        let reply = ask(
+            &chain,
+            AT,
+            "POST",
+            &format!("/block/{}", cid(bytes)),
+            bytes.to_vec(),
+            session,
+        );
+        (
+            reply.status,
+            psio::from_pssz::<wire::StoredBlock>(&reply.body).unwrap(),
+        )
+    };
+    let read = |bytes: &[u8], session: &[u8]| {
+        ask(
+            &chain,
+            AT,
+            "GET",
+            &format!("/block/{}", cid(bytes)),
+            vec![],
+            session,
+        )
+        .status
+    };
+    let stats = |session: &[u8]| -> wire::Stats {
+        psio::from_pssz(&ask(&chain, AT, "GET", "/stats", vec![], session).body).unwrap()
+    };
+    let listed = |session: &[u8]| -> Vec<wire::BlockRef> {
+        psio::from_pssz::<wire::BlockList>(&ask(&chain, AT, "GET", "/blocks", vec![], session).body)
+            .unwrap()
+            .blocks
+    };
+    let order = |sequence: u64, previous: [u8; 32], named: &[&[u8]], adopt: &[&[u8]]| {
+        let ids = |of: &[&[u8]]| of.iter().map(|b| raw(b)).collect::<Vec<_>>();
+        let adopt = ids(adopt);
+        let root = wire::Root {
+            account: "alice".into(),
+            app: APP.into(),
+            host: "hosta".into(),
+            domain: DOMAIN.into(),
+            root: raw(named[0]),
+            sequence,
+            bytes: 0,
+            files: 1,
+            time_ms: now_ms(&chain),
+            previous: previous.to_vec(),
+            blocks: named.len() as u64,
+            set: wire::live::set_of(&ids(named)).unwrap().to_vec(),
+            delta: wire::live::delta_digest(&adopt, &[]).to_vec(),
+        };
+        let signature = vault.sign(ALICE, APP, wire::context::ROOT, &wire::root_digest(&root));
+        wire::RootOrder {
+            root,
+            adopt,
+            release: vec![],
+            signature,
+        }
+    };
+    let post =
+        |order: &wire::RootOrder| ask(&chain, AT, "POST", "/root", psio::to_pssz(order), &alice);
+
+    // Stored: the answer says when it is freed. Stored again before that: the time is counted anew.
+    let lost = vec![0x77u8; 4_000];
+    let (status, first) = store(&lost, &alice);
+    assert_eq!((status, first.live), (201, false));
+    let began = first.free_at_ms - WINDOW;
+    assert!(began <= wall() && began + 1_000 > wall());
+    wait_until(began + 1_000);
+    let (status, second) = store(&lost, &alice);
+    assert_eq!((status, second.live), (200, false));
+    assert!(
+        second.free_at_ms >= began + 1_000 + WINDOW,
+        "{second:?} {first:?}"
+    );
+    assert_eq!(listed(&alice)[0].free_at_ms, second.free_at_ms);
+    // Bob stores the same bytes later: his time is his own.
+    wait_until(second.free_at_ms - WINDOW / 2);
+    let (status, bobs) = store(&lost, &bob);
+    assert_eq!((status, bobs.live), (201, false));
+    assert!(bobs.free_at_ms >= second.free_at_ms + WINDOW / 2 - 10);
+    assert_eq!((read(&lost, &alice), read(&lost, &bob)), (200, 200));
+
+    // ALICE'S TIME PASSES. Nothing asked the host to free anything: her next request finds it gone, and SHE
+    // WAS CHARGED UP TO THE BLOCK'S TIME EXACTLY (bytes times the milliseconds it was kept for her), however
+    // much later that request came. Bob's is as it was: one account's time never shortens another's.
+    wait_until(second.free_at_ms + 300);
+    assert!(listed(&alice).is_empty());
+    let hers = stats(&alice);
+    assert_eq!((hers.bytes, hers.blocks), (0, 0));
+    assert_eq!(hers.byte_ms, 4_000 * (second.free_at_ms - began) as u128);
+    assert_eq!((read(&lost, &alice), read(&lost, &bob)), (404, 200));
+    assert_eq!(
+        listed(&bob)
+            .iter()
+            .map(|b| (b.live, b.free_at_ms))
+            .collect::<Vec<_>>(),
+        vec![(false, bobs.free_at_ms)]
+    );
+    // Adopting it now is adopting what she did not store, though bob's copy is on the disk.
+    let late = post(&order(1, [0; 32], &[&lost], &[&lost]));
+    assert_eq!(
+        (
+            late.status,
+            header(&late, "x-files-state").unwrap_or_default().as_str()
+        ),
+        (422, wire::state::NOT_STORED)
+    );
+    assert_eq!(
+        psio::from_pssz::<wire::live::Missing>(&late.body)
+            .unwrap()
+            .cids,
+        vec![raw(&lost)]
+    );
+
+    // WHAT IS ADOPTED IN TIME HAS NO TIME: it is there after any number of windows.
+    let kept = vec![0x78u8; 2_000];
+    assert_eq!(store(&kept, &alice).0, 201);
+    let adopted = post(&order(1, [0; 32], &[&kept], &[&kept]));
+    assert_eq!(adopted.status, 200, "{}", says(&adopted));
+    // (Bob's time passes meanwhile: the last pin of the lost block goes, and with it the one copy.)
+    wait_until(wall() + WINDOW + 300);
+    assert_eq!(read(&kept, &alice), 200);
+    assert_eq!(
+        listed(&alice)
+            .iter()
+            .map(|b| (b.live, b.free_at_ms))
+            .collect::<Vec<_>>(),
+        vec![(true, 0)]
+    );
+    assert_eq!(
+        (read(&lost, &bob), stats(&bob).bytes, stats(&bob).blocks),
+        (404, 0, 0)
+    );
+    assert_eq!(stats(&bob).byte_ms, 4_000 * WINDOW as u128);
+    // Stored again, it is new again.
+    assert_eq!(store(&lost, &bob).0, 201);
+    assert_eq!(store(&lost, &alice).0, 201);
     Ok(())
 }
 
@@ -1762,7 +2456,9 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
         (stats(&alice).bytes_out, stats(&alice).public_out),
         (1000, 0)
     );
-    // A permission is the account's signed order (here signed by whoever the session is).
+    // A permission is the account's signed order (here signed by whoever the session is), made at the root
+    // the host holds.
+    let at_root = std::cell::Cell::new(0u64);
     let order =
         |cids: Vec<Vec<u8>>, level: u8, readers: &[&str], signer: AccountNumber, time_ms: u64| {
             let order = wire::PermitOrder {
@@ -1770,7 +2466,7 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
                 app: APP.into(),
                 host: "hosta".into(),
                 domain: DOMAIN.into(),
-                sequence: 0,
+                sequence: at_root.get(),
                 time_ms,
                 permit: wire::Permit {
                     cids,
@@ -1819,8 +2515,54 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
         .chain([file_id.clone()])
         .collect();
     use wire::read::{LIST, PUBLIC, SIGNED_IN};
-    // Only its owner sets it, signed in; the level is one of the three; only the list level has a list.
+    // A READ LEVEL IS ONLY FOR A BLOCK A ROOT NAMES. What is stored and not adopted is freed at its time, and
+    // a level on it would be a level on something its owner's tree does not keep: refused, whole.
+    let early = permit_reply(all.clone(), PUBLIC, &[], &alice);
+    assert_eq!(
+        (
+            early.status,
+            header(&early, "x-files-state").unwrap_or_default().as_str()
+        ),
+        (422, wire::state::NOT_LIVE),
+        "{}",
+        says(&early)
+    );
+    // Another account's order for these blocks changes none: they are not his.
     assert_eq!(permit(all.clone(), PUBLIC, &[], &bob), 0, "not his");
+    {
+        let root = wire::Root {
+            account: "alice".into(),
+            app: APP.into(),
+            host: "hosta".into(),
+            domain: DOMAIN.into(),
+            root: file_id.clone(),
+            sequence: 1,
+            bytes: 3_000,
+            files: 1,
+            time_ms: now_ms(&chain),
+            previous: vec![0; 32],
+            blocks: all.len() as u64,
+            set: wire::live::set_of(&all).unwrap().to_vec(),
+            delta: wire::live::delta_digest(&all, &[]).to_vec(),
+        };
+        let signature = vault.sign(ALICE, APP, wire::context::ROOT, &wire::root_digest(&root));
+        let adopted = ask(
+            &chain,
+            AT,
+            "POST",
+            "/root",
+            psio::to_pssz(&wire::RootOrder {
+                root,
+                adopt: all.clone(),
+                release: vec![],
+                signature,
+            }),
+            &alice,
+        );
+        assert_eq!(adopted.status, 200, "{}", says(&adopted));
+        at_root.set(1);
+    }
+    // Only its owner sets it, signed in; the level is one of the three; only the list level has a list.
     assert_eq!(permit_reply(all.clone(), PUBLIC, &[], &[]).status, 401);
     // A SESSION ALONE CHANGES NOTHING: the bare permission, an order signed by another account's key, an order
     // for another host, and one signed long ago are each refused.
@@ -1858,7 +2600,7 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
             app: APP.into(),
             host: "hosta".into(),
             domain: DOMAIN.into(),
-            sequence: 0,
+            sequence: at_root.get(),
             time_ms: now_ms(&chain),
             permit: wire::Permit {
                 cids: all.clone(),
@@ -1884,7 +2626,7 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
             app: APP.into(),
             host: "hostb".into(),
             domain: DOMAIN.into(),
-            sequence: 0,
+            sequence: at_root.get(),
             time_ms: now_ms(&chain),
             permit: wire::Permit {
                 cids: all.clone(),

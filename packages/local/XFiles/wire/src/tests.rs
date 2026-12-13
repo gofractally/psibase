@@ -270,10 +270,15 @@ fn root(sequence: u64, previous: [u8; 32], cid: &[u8]) -> Root {
         files: 1,
         time_ms: NOW,
         previous: previous.to_vec(),
+        blocks: if cid.is_empty() { 0 } else { 1 },
+        set: live::set_of(std::iter::once(&cid.to_vec()).filter(|cid| !cid.is_empty()))
+            .unwrap_or([0; 32])
+            .to_vec(),
+        delta: live::delta_digest(&[], &[]).to_vec(),
     }
 }
 
-fn signed_root(r: Root, secret: &[u8; 32]) -> RootUpdate {
+fn signed_root(r: Root, secret: &[u8; 32]) -> RootOrder {
     let signature = keys::sign_for(
         secret,
         &scope(&r.account, &r.app),
@@ -282,7 +287,12 @@ fn signed_root(r: Root, secret: &[u8; 32]) -> RootUpdate {
     )
     .unwrap()
     .to_vec();
-    RootUpdate { root: r, signature }
+    RootOrder {
+        root: r,
+        adopt: Vec::new(),
+        release: Vec::new(),
+        signature,
+    }
 }
 
 #[test]
@@ -291,7 +301,7 @@ fn root_updates_follow_each_other_and_both_sign() {
     let host_secret = [3u8; 32];
     let host_key = host_public(&host_secret).unwrap();
     let cid = cid_bytes(CODEC_RAW, &[7u8; 32]);
-    let check = |u: &RootUpdate, last: Option<&Root>| {
+    let check = |u: &RootOrder, last: Option<&Root>| {
         check_root(u, last, "hosta", "a.example", "alice", "ipfs", &CHAIN, &key)
     };
 
@@ -363,7 +373,7 @@ fn root_updates_follow_each_other_and_both_sign() {
     .contains("not signed"));
 
     // The host's answer.
-    let ack = |u: &RootUpdate, time: u64, bytes: u64| RootAck {
+    let ack = |u: &RootOrder, time: u64, bytes: u64| RootAck {
         root: u.root.clone(),
         signature: u.signature.clone(),
         host_time_ms: time,
@@ -420,6 +430,7 @@ fn records_cross_as_they_were_packed() {
         account: "hosta".into(),
         domains: vec!["a.example".into()],
         key: vec![2; 33],
+        window_ms: live::WINDOW_MS,
         block: 7,
         block_ms: NOW,
         features: vec![feature::BLOCKS.into()],
@@ -939,6 +950,8 @@ fn the_sweep_takes_only_old_unnamed_blocks_that_are_the_owners_alone() {
         read: read::LIST,
         readers: 0,
         stored_ms,
+        live: false,
+        free_at_ms: 0,
         held: false,
     };
     let old = NOW - AFTER_MS - 1;
@@ -980,4 +993,109 @@ fn the_sweep_takes_only_old_unnamed_blocks_that_are_the_owners_alone() {
     // WHEN A SWEEP IS DUE: never swept; a day since; and where the device's clock went back.
     assert!(due(0, NOW) && due(NOW, NOW + EVERY_MS) && due(NOW + 5, NOW));
     assert!(!due(NOW, NOW) && !due(NOW, NOW + EVERY_MS - 1));
+}
+
+#[test]
+fn the_live_set_value_and_the_two_lists_of_a_root_update() {
+    use crate::live::{
+        delta, delta_digest, lists, set_of, toggle, window_ok, MIN_WINDOW_MS, ORDER_IDS,
+    };
+    let id = |n: u16| crate::cid_bytes(0x55, &sha256(&n.to_le_bytes()));
+    // THE SET VALUE does not depend on the order, and a block joining and leaving is the same step.
+    let (a, b, c) = (id(1), id(2), id(3));
+    assert_eq!(set_of([&a, &b, &c]), set_of([&c, &a, &b]));
+    assert_eq!(set_of(Vec::<&Vec<u8>>::new()), Some([0u8; 32]));
+    assert_ne!(set_of([&a, &b]), set_of([&a, &c]));
+    let mut set = set_of([&a, &b]).unwrap();
+    toggle(&mut set, &crate::live::mark(&c).unwrap());
+    assert_eq!(Some(set), set_of([&a, &b, &c]));
+    toggle(&mut set, &crate::live::mark(&a).unwrap());
+    assert_eq!(Some(set), set_of([&b, &c]));
+    // A block is its digest: the codec of the id is not part of it. What is not a content id has no value.
+    assert_eq!(
+        crate::live::mark(&crate::cid_bytes(0x70, &[9; 32])),
+        crate::live::mark(&crate::cid_bytes(0x55, &[9; 32]))
+    );
+    assert_eq!(set_of([&vec![1u8, 2, 3]]), None);
+    // THE TWO LISTS: what the new root names and the old did not, and the reverse; each id once, sorted.
+    let (adopt, release) = delta(
+        &[a.clone(), b.clone(), b.clone()],
+        &[c.clone(), b.clone(), c.clone()],
+    );
+    assert_eq!(
+        (adopt.clone(), release.clone()),
+        (vec![c.clone()], vec![a.clone()])
+    );
+    assert_eq!(delta(&[a.clone()], &[a.clone()]), (vec![], vec![]));
+    // Applying them to the old set's value gives the new set's.
+    let mut value = set_of([&a, &b]).unwrap();
+    for cid in adopt.iter().chain(&release) {
+        toggle(&mut value, &crate::live::mark(cid).unwrap());
+    }
+    assert_eq!(Some(value), set_of([&b, &c]));
+    // The digest the root signs tells the lists apart, and which list an id is in.
+    assert_ne!(
+        delta_digest(&adopt, &release),
+        delta_digest(&release, &adopt)
+    );
+    assert_ne!(
+        delta_digest(&[a.clone(), b.clone()], &[]),
+        delta_digest(&[a.clone()], &[b.clone()])
+    );
+    // AN ORDER'S LISTS: the root signs them; an id twice, in one list or in both, is refused; so is one id over the bound.
+    let order = |adopt: Vec<Vec<u8>>, release: Vec<Vec<u8>>| {
+        let mut r = root(2, [0; 32], &a);
+        r.delta = delta_digest(&adopt, &release).to_vec();
+        RootOrder {
+            root: r,
+            adopt,
+            release,
+            signature: Vec::new(),
+        }
+    };
+    assert_eq!(
+        lists(&order(vec![a.clone()], vec![b.clone()]))
+            .unwrap()
+            .0
+            .len(),
+        1
+    );
+    assert_eq!(
+        lists(&order(vec![a.clone(), a.clone()], vec![]))
+            .unwrap_err()
+            .0,
+        400
+    );
+    assert_eq!(
+        lists(&order(vec![a.clone()], vec![a.clone()]))
+            .unwrap_err()
+            .0,
+        400
+    );
+    assert_eq!(lists(&order(vec![vec![7; 5]], vec![])).unwrap_err().0, 400);
+    let mut changed = order(vec![a.clone()], vec![b.clone()]);
+    changed.release = vec![c.clone()];
+    assert_eq!(lists(&changed).unwrap_err().0, 400);
+    let many: Vec<Vec<u8>> = (0..ORDER_IDS as u16 + 1).map(id).collect();
+    assert!(lists(&order(many[..ORDER_IDS].to_vec(), vec![])).is_ok());
+    assert!(lists(&order(
+        many[..ORDER_IDS - 1].to_vec(),
+        vec![many[ORDER_IDS].clone()]
+    ))
+    .is_ok());
+    assert_eq!(
+        lists(&order(many.clone(), vec![])).unwrap_err(),
+        (413, state::TOO_MANY)
+    );
+    assert_eq!(
+        lists(&order(
+            many[..ORDER_IDS].to_vec(),
+            vec![many[ORDER_IDS].clone()]
+        ))
+        .unwrap_err(),
+        (413, state::TOO_MANY)
+    );
+    // THE WINDOW: never under an hour, but at a host built for tests.
+    assert!(window_ok(MIN_WINDOW_MS, false) && !window_ok(MIN_WINDOW_MS - 1, false));
+    assert!(window_ok(2_000, true) && !window_ok(0, true));
 }

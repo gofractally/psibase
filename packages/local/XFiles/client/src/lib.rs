@@ -417,7 +417,7 @@ pub async fn host_root(
     if signatures.len() != 1 {
         return Err(Error::new("the vault answered something else"));
     }
-    Ok(psio::to_pssz(&wire::RootUpdate {
+    Ok(psio::to_pssz(&wire::RootOrder {
         root: record,
         signature: signatures.remove(0),
     }))
@@ -454,7 +454,7 @@ pub async fn host_seen(domain: String, sent: Vec<u8>, ack: Vec<u8>) -> Result<Se
         return Ok(back(ack.root.sequence));
     }
     if !sent.is_empty() {
-        let Ok(sent) = psio::from_pssz::<wire::RootUpdate>(&sent) else {
+        let Ok(sent) = psio::from_pssz::<wire::RootOrder>(&sent) else {
             return Ok(unseen("not the update that was sent"));
         };
         if let Err(why) = wire::check_ack(&ack, &sent, &at.key) {

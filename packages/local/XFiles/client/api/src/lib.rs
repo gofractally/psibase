@@ -86,7 +86,7 @@ pub mod state {
 pub struct TreeRoot {
     /// The list's block: to store at the host before the update is sent.
     pub block: Vec<u8>,
-    /// `RootUpdate` bytes: to `POST …/v1/root`.
+    /// `RootOrder` bytes: to `POST …/v1/root`.
     pub update: Vec<u8>,
 }
 

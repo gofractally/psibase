@@ -177,7 +177,7 @@ impl Transport for Wire {
                     None => says(404, Vec::new()),
                 },
                 ("POST", "/root") => {
-                    let update: wire::RootUpdate = psio::from_pssz(&asked.body).unwrap();
+                    let update: wire::RootOrder = psio::from_pssz(&asked.body).unwrap();
                     if !node.blocks.contains_key(&wire::cid_text(&update.root.root)) {
                         return says(409, b"store the root's block first".to_vec());
                     }
