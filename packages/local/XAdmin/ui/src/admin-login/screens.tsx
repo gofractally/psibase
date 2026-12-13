@@ -17,6 +17,7 @@ import { Label } from "@shared/shadcn/ui/label";
 import {
     type AdminLoginState,
     CANNOT_ENROLL,
+    type VaultOutcome,
     type adminLogin,
     canEnroll,
     wasCancelled,
@@ -92,7 +93,8 @@ export const EnrollScreen = ({
 }: {
     state: AdminLoginState;
     node: Node;
-    onDone: () => Promise<void> | void;
+    /** `vault`: what the sign-in did to the node's vault (the banner of the admin pages says it). */
+    onDone: (vault?: VaultOutcome) => Promise<void> | void;
 }) => {
     const [password, setPassword] = useState("");
     const [busy, setBusy] = useState(false);
@@ -107,8 +109,7 @@ export const EnrollScreen = ({
         setFailure(undefined);
         setNote(undefined);
         try {
-            await node.enroll(password, navigator.credentials);
-            await onDone();
+            await onDone(await node.enroll(password, navigator.credentials));
         } catch (e) {
             // (The password is not spent by a prompt that was closed: the same one enrols.)
             if (wasCancelled(e))
@@ -178,15 +179,22 @@ export const NotArmedScreen = ({ state }: { state: AdminLoginState }) => (
     </Screen>
 );
 
-/** A passkey is enrolled and the visitor is not signed in. */
+/**
+ * A passkey is enrolled, and the visitor is not signed in or the node's
+ * vault is not unlocked. `locked`: the one sentence for a visitor who is
+ * signed in and not let in (the vault's own, or that the node is locked).
+ */
 export const SignInScreen = ({
     state,
     node,
     onDone,
+    locked,
 }: {
     state: AdminLoginState;
     node: Node;
-    onDone: () => Promise<void> | void;
+    locked?: string;
+    /** `vault`: what the sign-in did to the node's vault (the banner of the admin pages says it). */
+    onDone: (vault?: VaultOutcome) => Promise<void> | void;
 }) => {
     const [busy, setBusy] = useState(false);
     const [failure, setFailure] = useState<string>();
@@ -198,8 +206,7 @@ export const SignInScreen = ({
         setFailure(undefined);
         setNote(undefined);
         try {
-            await node.signIn(navigator.credentials);
-            await onDone();
+            await onDone(await node.signIn(navigator.credentials));
         } catch (e) {
             if (wasCancelled(e))
                 setNote("The passkey prompt was closed. You can try again.");
@@ -215,6 +222,15 @@ export const SignInScreen = ({
             title={`Node admin of ${hostOf(state)}`}
             description="Sign in with the passkey that was enrolled for this node's admin."
         >
+            {locked && !busy ? (
+                <p
+                    className="text-sm leading-relaxed"
+                    role="status"
+                    data-testid="admin-login-vault"
+                >
+                    {locked}
+                </p>
+            ) : null}
             {failure ? <Failure>{failure}</Failure> : null}
             {note ? <Note>{note}</Note> : null}
             <Button
