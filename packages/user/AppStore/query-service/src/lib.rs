@@ -263,6 +263,35 @@ mod service {
         }
     }
 
+    /// The block in which `account` last emitted the store's history event
+    /// `event` (`added` or `shown`: each carries the account in its column
+    /// `account`, which the package indexes); 0 if it never did. One row is
+    /// come to: the newest by the index. Its block is the node's own record
+    /// of blocks (the newest `blockStart` at or before the event), as
+    /// Exchange reads the block of a trade.
+    fn last_block_of(event: &str, account: AccountNumber) -> u32 {
+        let sql = format!(
+            "SELECT r.id AS id, b.blockNum AS block FROM \
+             (SELECT ROWID AS id FROM \"history.appstore.{event}\" WHERE account = ? \
+             ORDER BY ROWID DESC LIMIT 1) r \
+             LEFT JOIN \"history.transact.blockStart\" b ON b.ROWID=(\
+             SELECT ROWID FROM \"history.transact.blockStart\" \
+             WHERE ROWID<=r.id ORDER BY ROWID DESC LIMIT 1)"
+        );
+        let json = psibase::services::r_events::Wrapper::call()
+            .sqlQuery(sql, vec![account.to_string().into()]);
+        let rows: serde_json::Value = serde_json::from_slice(&json).unwrap_or_default();
+        let number = |value: &serde_json::Value| {
+            value
+                .as_u64()
+                .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+        };
+        rows.get(0)
+            .and_then(|row| number(&row["block"]))
+            .and_then(|block| u32::try_from(block).ok())
+            .unwrap_or(0)
+    }
+
     /// What a field that can refuse answers: the refusal is the field's
     /// error, in these words.
     type Answer<T> = Result<T, String>;
@@ -390,6 +419,29 @@ mod service {
                 my_review: self.user.and_then(|user| review_of(account, user)),
                 card,
             })
+        }
+
+        /// The number of the block in which `account` last changed which
+        /// apps it has: added one, removed one, hid a pre-added one or took
+        /// it back. 0: it never did (or the node keeps no events that far
+        /// back). PUBLIC, of any account, with or without a session: a
+        /// page that kept an account's list (`myApps`, `dock`) asks this
+        /// one number to know whether what it kept is still so, before it
+        /// has a session to ask for the list with
+        /// (gofractally/psibase#2315).
+        ///
+        /// A BLOCK NUMBER AND NOT A HASH OF THE LIST: the list is the
+        /// account's own, and a hash of a small set lets anybody test a
+        /// guess of what is in it. The number says only when.
+        ///
+        /// NO ROW IS KEPT FOR IT: it is read from the events `add` and
+        /// `remove` emit already (`added`, `shown`), by the index over
+        /// their account. A change of the network's pre-added list
+        /// (`setPreAdded`) is not an account's change and does not move it.
+        fn myAppsStamp(&self, account: String) -> Answer<u32> {
+            let account = AccountNumber::from_exact(&account)
+                .map_err(|_| "that is not an account".to_string())?;
+            Ok(last_block_of("added", account).max(last_block_of("shown", account)))
         }
 
         /// The apps of the account that asks: the pre-added ones it did
