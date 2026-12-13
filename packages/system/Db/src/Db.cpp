@@ -87,9 +87,10 @@ UniqueKvHandle Db::open(DbId db, psio::pssz_view<std::vector<char>> prefixView, 
       else if (db == DbId::service && sender == AccountNumber{"packages"})
       {
          // THE PACKAGE MANAGER'S READ: `packages` records each service's
-         // schema and lets a new one drop a table, or change its row type
-         // or its indexes, only when the table has no rows. It finds that
-         // out by reading under the service's prefix. Read only, and the
+         // schema and lets a new one declare a table number it did not
+         // have, or change a table's row type or its indexes, only when
+         // nothing is stored under that number. It finds that out by
+         // reading under the service's prefix. Read only, and the
          // `service` database only.
       }
       else
