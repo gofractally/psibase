@@ -1708,6 +1708,11 @@ barred from a statement for ever, because Remove is the ordinary cure for a row 
 and must not cost the account its statement key or the right to have one. THE LAYOUT OF `Account` AND `InitKeys`
 DID NOT MOVE (pins unchanged); only the table is new. STILL OPEN: `initAccount` checks its sender and "no row,
 no tombstone", not that the account was created in the same transaction; whatever calls it must hold to that.
+`initAccount`'s only wall is sender == auth-sig, so it is exactly as strong as the chain's producer keys; on a
+chain booted without a block key anyone can send it. (Read: package accounts are under auth-delegate owned by
+`root`, `root` by the producers' strong account, `rust/psibase/src/boot.rs`; the producers' auth counts a
+producer with an empty claim as agreeing, `packages/system/Producers/service-rs/src/lib.rs` `checkAuthSys`; the
+claim is empty where the chain was booted without `--block-key`. The second walk made its wrong row this way.)
 
 **THE BUILD MUST INCLUDE CommonApi.** Home's `key-rows` request is validated by `/common/common-lib.js`, which
 the node serves from the CommonApi package. With a CommonApi built before this branch, Supervisor's frame DROPS
