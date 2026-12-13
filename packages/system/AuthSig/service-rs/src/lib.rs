@@ -13,7 +13,16 @@ pub mod tables {
     pub const DEFAULT_FREEZE_SECONDS: u32 = 7 * 24 * 60 * 60;
 
     #[table(name = "AuthTable", index = 0)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct AuthRecord {
         pub account: AccountNumber,
         pub owner: AuthKey,
@@ -29,7 +38,12 @@ pub mod tables {
         pub nextRequestId: u32,
     }
     impl AuthRecord {
-        pub fn new(account: AccountNumber, owner: AuthKey, active: AuthKey, partner: Option<AccountNumber>) -> Self {
+        pub fn new(
+            account: AccountNumber,
+            owner: AuthKey,
+            active: AuthKey,
+            partner: Option<AccountNumber>,
+        ) -> Self {
             AuthRecord {
                 account,
                 owner,
@@ -79,7 +93,16 @@ pub mod tables {
     }
 
     #[table(name = "RecoveryTable", index = 1)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct RecoveryRequest {
         pub account: AccountNumber,
         pub id: u32,
@@ -135,7 +158,9 @@ pub mod machine {
     }
 
     pub fn apply_pending(r: &mut AuthRecord, when: TimePointSec, confirmed: bool) {
-        let Some(change) = r.pending.take() else { return };
+        let Some(change) = r.pending.take() else {
+            return;
+        };
         match change.kind {
             ChangeKind::OwnerKeys => {
                 if !confirmed {
@@ -169,7 +194,8 @@ pub mod machine {
             }
         }
         if r.state != AccountState::Frozen {
-            r.priorOwners.retain(|prior| seconds(prior.expires) > seconds(now));
+            r.priorOwners
+                .retain(|prior| seconds(prior.expires) > seconds(now));
         }
         r
     }
@@ -181,7 +207,9 @@ pub mod service {
     use crate::machine::*;
     use crate::tables::*;
     use psibase::services::accounts::{self, NewAccountMode};
-    use psibase::services::auth_sig::{AccountState, AuthKey, ChangeKind, KeySpec, PendingChange, SubjectPublicKeyInfo};
+    use psibase::services::auth_sig::{
+        AccountState, AuthKey, ChangeKind, KeySpec, PendingChange, SubjectPublicKeyInfo,
+    };
     use psibase::services::transact::{self, ServiceMethod};
     use psibase::*;
 
@@ -204,16 +232,32 @@ pub mod service {
         let Some(status) = kv_get::<StatusRow, _>(&native, &status_key()).unwrap() else {
             abort_message("missing status record")
         };
-        TimePointSec::from_ticks(status.current.time.since_epoch().ticks().div_euclid(1_000_000) as _)
+        TimePointSec::from_ticks(
+            status
+                .current
+                .time
+                .since_epoch()
+                .ticks()
+                .div_euclid(1_000_000) as _,
+        )
     }
 
     // A key is stored only with a verifier that accepts it; otherwise
     // nothing could ever authorize with it.
     fn resolve(spec: KeySpec) -> AuthKey {
-        let Some(default_verifier) = verifier_for(&spec.key.0) else { abort_message("unsupported public key") };
+        let Some(default_verifier) = verifier_for(&spec.key.0) else {
+            abort_message("unsupported public key")
+        };
         let verifier = spec.verifier.unwrap_or(default_verifier);
-        check(is_allowed_verifier(verifier, &spec.key.0), "verifier is not allowed for this type of key");
-        AuthKey { verifier, key: spec.key, seq: spec.seq }
+        check(
+            is_allowed_verifier(verifier, &spec.key.0),
+            "verifier is not allowed for this type of key",
+        );
+        AuthKey {
+            verifier,
+            key: spec.key,
+            seq: spec.seq,
+        }
     }
 
     fn method(name: &str) -> MethodNumber {
@@ -261,7 +305,9 @@ pub mod service {
     }
 
     fn claimed(verifier: AccountNumber, key: &SubjectPublicKeyInfo, claims: &[Claim]) -> bool {
-        claims.iter().any(|claim| claim.service == verifier && claim.rawData[..] == key.0[..])
+        claims
+            .iter()
+            .any(|claim| claim.service == verifier && claim.rawData[..] == key.0[..])
     }
 
     // The strongest key of the account that the claims count for. A claim
@@ -285,7 +331,10 @@ pub mod service {
     // The claims of the transaction that the current action is part of. An
     // action that needs a particular key has none outside a transaction.
     fn transaction_claims() -> Vec<Claim> {
-        check(transact::Wrapper::call().isTransaction(), "this action must be part of a signed transaction");
+        check(
+            transact::Wrapper::call().isTransaction(),
+            "this action must be part of a signed transaction",
+        );
         transact::Wrapper::call().getTransaction().claims
     }
 
@@ -297,9 +346,15 @@ pub mod service {
 
     fn load(account: AccountNumber) -> Loaded {
         let table = AuthTable::read_write();
-        let Some(row) = table.get_index_pk().get(&account) else { abort_message("account has no keys") };
+        let Some(row) = table.get_index_pk().get(&account) else {
+            abort_message("account has no keys")
+        };
         let now = current_time();
-        Loaded { table, record: effective(row, now), now }
+        Loaded {
+            table,
+            record: effective(row, now),
+            now,
+        }
     }
 
     // The sender's record and the key the transaction was signed with
@@ -319,11 +374,17 @@ pub mod service {
     }
 
     fn require_partner(r: &AuthRecord) {
-        check(r.partner == Some(get_sender()), "sender is not the recovery partner of this account");
+        check(
+            r.partner == Some(get_sender()),
+            "sender is not the recovery partner of this account",
+        );
     }
 
     fn recovery_requests(table: &RecoveryTable, account: AccountNumber) -> Vec<RecoveryRequest> {
-        table.get_index_pk().range((account, 0)..=(account, u32::MAX)).collect()
+        table
+            .get_index_pk()
+            .range((account, 0)..=(account, u32::MAX))
+            .collect()
     }
 
     fn erase_recovery_requests(account: AccountNumber) {
@@ -369,7 +430,12 @@ pub mod service {
     }
 
     #[action]
-    fn checkAuthSys(flags: u32, sender: AccountNumber, action: ServiceMethod, claims: Vec<Claim>) -> bool {
+    fn checkAuthSys(
+        flags: u32,
+        sender: AccountNumber,
+        action: ServiceMethod,
+        claims: Vec<Claim>,
+    ) -> bool {
         let Some(row) = AuthTable::read().get_index_pk().get(&sender) else {
             abort_message("sender does not have a public key")
         };
@@ -382,7 +448,8 @@ pub mod service {
                 Role::Owner => true,
                 Role::Active => !is_control_action(&action),
                 Role::Prior(prior) => {
-                    is_method(&action, "freeze") || (is_method(&action, "pause") && !r.priorOwners[prior].paused)
+                    is_method(&action, "freeze")
+                        || (is_method(&action, "pause") && !r.priorOwners[prior].paused)
                 }
                 Role::None => false,
             },
@@ -394,20 +461,36 @@ pub mod service {
     #[action]
     fn canAuthUserSys(user: AccountNumber) {
         // Anyone with keys in the AuthTable may use AuthSig
-        check(AuthTable::read().get_index_pk().get(&user).is_some(), "sender does not have a public key");
+        check(
+            AuthTable::read().get_index_pk().get(&user).is_some(),
+            "sender does not have a public key",
+        );
     }
 
     #[action]
-    fn newAccount(name: AccountNumber, owner: KeySpec, active: KeySpec, partner: Option<AccountNumber>) {
+    fn newAccount(
+        name: AccountNumber,
+        owner: KeySpec,
+        active: KeySpec,
+        partner: Option<AccountNumber>,
+    ) {
         // The partner is who the caller names: the rules of requestPartnerChange.
         if let Some(partner) = partner {
-            check(partner != name, "an account cannot be its own recovery partner");
-            check(accounts::Wrapper::call().exists(partner), "recovery partner does not exist");
+            check(
+                partner != name,
+                "an account cannot be its own recovery partner",
+            );
+            check(
+                accounts::Wrapper::call().exists(partner),
+                "recovery partner does not exist",
+            );
         }
         let table = AuthTable::read_write();
         let owner = resolve(owner);
         let active = resolve(active);
-        table.put(&AuthRecord::new(name, owner, active, partner)).unwrap();
+        table
+            .put(&AuthRecord::new(name, owner, active, partner))
+            .unwrap();
         // Aborts, and with it the record above, if the account exists.
         accounts::Wrapper::call().newAccount(name, get_service(), NewAccountMode::RequireNew);
         erase_recovery_requests(name);
@@ -425,7 +508,9 @@ pub mod service {
         let table = AuthTable::read_write();
         let owner = resolve(owner);
         let active = resolve(active);
-        table.put(&AuthRecord::new(sender, owner, active, None)).unwrap();
+        table
+            .put(&AuthRecord::new(sender, owner, active, None))
+            .unwrap();
         erase_recovery_requests(sender);
     }
 
@@ -459,8 +544,14 @@ pub mod service {
     fn requestPartnerChange(partner: Option<AccountNumber>) {
         let (mut own, role) = load_own();
         if let Some(partner) = partner {
-            check(partner != own.record.account, "an account cannot be its own recovery partner");
-            check(accounts::Wrapper::call().exists(partner), "recovery partner does not exist");
+            check(
+                partner != own.record.account,
+                "an account cannot be its own recovery partner",
+            );
+            check(
+                accounts::Wrapper::call().exists(partner),
+                "recovery partner does not exist",
+            );
         }
         let mut pending = change(ChangeKind::Partner);
         pending.partner = partner;
@@ -502,7 +593,10 @@ pub mod service {
     #[action]
     fn freeze() {
         let (mut own, role) = load_own();
-        check(matches!(role, Role::Owner | Role::Prior(_)), "this action requires an owner key");
+        check(
+            matches!(role, Role::Owner | Role::Prior(_)),
+            "this action requires an owner key",
+        );
         let r = &mut own.record;
         check(r.state != AccountState::Frozen, "account is frozen");
         // Whatever was pending must not take effect: the freeze may be the
@@ -517,13 +611,20 @@ pub mod service {
     #[action]
     fn proposeRecovery(owner: KeySpec, active: KeySpec) -> u32 {
         let (mut own, role) = load_own();
-        check(matches!(role, Role::Owner | Role::Prior(_)), "this action requires an owner key");
+        check(
+            matches!(role, Role::Owner | Role::Prior(_)),
+            "this action requires an owner key",
+        );
         let r = &mut own.record;
         check(r.state == AccountState::Frozen, "account is not frozen");
         let signed_by = match role {
             Role::Prior(index) => {
                 let prior = &r.priorOwners[index];
-                AuthKey { verifier: prior.verifier, key: prior.key.clone(), seq: prior.seq }
+                AuthKey {
+                    verifier: prior.verifier,
+                    key: prior.key.clone(),
+                    seq: prior.seq,
+                }
             }
             _ => r.owner.clone(),
         };
@@ -540,7 +641,14 @@ pub mod service {
         let owner = resolve(owner);
         let active = resolve(active);
         requests
-            .put(&RecoveryRequest { account: r.account, id, owner, active, signedBy: signed_by, time: own.now })
+            .put(&RecoveryRequest {
+                account: r.account,
+                id,
+                owner,
+                active,
+                signedBy: signed_by,
+                time: own.now,
+            })
             .unwrap();
         own.table.put(r).unwrap();
         id
@@ -576,8 +684,14 @@ pub mod service {
     fn endPause(account: AccountNumber) {
         let mut a = load(account);
         require_partner(&a.record);
-        check(a.record.state == AccountState::Paused, "account is not paused");
-        check(a.record.pending.is_none(), "account has a pending change: confirm or reject it");
+        check(
+            a.record.state == AccountState::Paused,
+            "account is not paused",
+        );
+        check(
+            a.record.pending.is_none(),
+            "account has a pending change: confirm or reject it",
+        );
         end_pause_at(&mut a.record, a.now);
         a.table.put(&a.record).unwrap();
     }
@@ -586,8 +700,14 @@ pub mod service {
     fn unfreeze(account: AccountNumber, requestId: u32) {
         let mut a = load(account);
         require_partner(&a.record);
-        check(a.record.state == AccountState::Frozen, "account is not frozen");
-        let Some(request) = RecoveryTable::read().get_index_pk().get(&(account, requestId)) else {
+        check(
+            a.record.state == AccountState::Frozen,
+            "account is not frozen",
+        );
+        let Some(request) = RecoveryTable::read()
+            .get_index_pk()
+            .get(&(account, requestId))
+        else {
             abort_message("recovery request not found")
         };
         install(&mut a, request.owner, request.active);
@@ -608,7 +728,10 @@ pub mod service {
     fn unfreezeWith(account: AccountNumber, owner: KeySpec, active: KeySpec) {
         let mut a = load(account);
         require_partner(&a.record);
-        check(a.record.state == AccountState::Frozen, "account is not frozen");
+        check(
+            a.record.state == AccountState::Frozen,
+            "account is not frozen",
+        );
         let owner = resolve(owner);
         let active = resolve(active);
         install(&mut a, owner, active);
@@ -632,7 +755,11 @@ pub mod service {
     }
 
     #[action]
-    fn isAuthSys(sender: AccountNumber, authorizers: Vec<AccountNumber>, method: Option<ServiceMethod>) -> bool {
+    fn isAuthSys(
+        sender: AccountNumber,
+        authorizers: Vec<AccountNumber>,
+        method: Option<ServiceMethod>,
+    ) -> bool {
         if !authorizers.contains(&sender) {
             return false;
         }
@@ -642,12 +769,18 @@ pub mod service {
         if method.as_ref().is_some_and(is_control_action) {
             return false;
         }
-        let Some(row) = AuthTable::read().get_index_pk().get(&sender) else { return false };
+        let Some(row) = AuthTable::read().get_index_pk().get(&sender) else {
+            return false;
+        };
         effective(row, current_time()).state == AccountState::Normal
     }
 
     #[action]
-    fn isRejectSys(sender: AccountNumber, rejecters: Vec<AccountNumber>, method: Option<ServiceMethod>) -> bool {
+    fn isRejectSys(
+        sender: AccountNumber,
+        rejecters: Vec<AccountNumber>,
+        method: Option<ServiceMethod>,
+    ) -> bool {
         rejecters.contains(&sender)
     }
 }

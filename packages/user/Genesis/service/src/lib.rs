@@ -83,13 +83,24 @@ pub mod service {
     }
 
     fn held() -> u64 {
-        Tokens::call().getBalance(config().token, Wrapper::SERVICE).value
+        Tokens::call()
+            .getBalance(config().token, Wrapper::SERVICE)
+            .value
     }
 
     /// Moves `amount` from what this service holds to `to`.
     fn pay(token: u32, to: Address, amount: u64, memo: &str) {
         if amount > 0 {
-            Tokens::call().transfer(token, own(), to, Quantity::new(amount), memo.into(), Vec::new(), 0, 0);
+            Tokens::call().transfer(
+                token,
+                own(),
+                to,
+                Quantity::new(amount),
+                memo.into(),
+                Vec::new(),
+                0,
+                0,
+            );
         }
     }
 
@@ -104,7 +115,10 @@ pub mod service {
     fn create_token() {
         assert_eq!(get_sender(), get_service(), "Unauthorized");
         let table = ConfigTable::read_write();
-        assert!(table.get_index_pk().get(&()).is_none(), "the default token already exists");
+        assert!(
+            table.get_index_pk().get(&()).is_none(),
+            "the default token already exists"
+        );
 
         // (With its issuer's name of it, "PSI": the network's token is
         // `genesis.PSI` beside its symbol, and by itself on a chain that
@@ -130,7 +144,12 @@ pub mod service {
         for setting in 0..=2u8 {
             Tokens::call().setTokenConf(token, setting, true);
         }
-        table.put(&ConfigRow { token, started: false }).unwrap();
+        table
+            .put(&ConfigRow {
+                token,
+                started: false,
+            })
+            .unwrap();
     }
 
     /// Puts the symbol `psi` on the default token, makes it the token
@@ -147,7 +166,11 @@ pub mod service {
             Nft::call().debit(symbol.ownerNft, "".into());
         }
         // The symbol service holds a symbol's NFT while the symbol is in use.
-        Nft::call().credit(symbol.ownerNft, Symbol::SERVICE, "symbol for a token".into());
+        Nft::call().credit(
+            symbol.ownerNft,
+            Symbol::SERVICE,
+            "symbol for a token".into(),
+        );
         Symbol::call().assign(token, SYMBOL);
         Symbol::call_as(Symbol::SERVICE).setSaleToken(token);
         // And the shop is opened: symbols of these lengths are on sale.
@@ -217,7 +240,11 @@ pub mod service {
     /// `/token/terms.txt`. Every other request goes to the site.
     #[action]
     #[allow(non_snake_case, unused_variables)]
-    fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
+    fn serveSys(
+        request: HttpRequest,
+        socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
         tokens_terms::serve(&request)
     }
 

@@ -49,7 +49,12 @@ pub fn new_account_key_action(
     account: AccountNumber,
     key: &AnyPublicKey,
 ) -> Action {
-    auth_sig::Wrapper::pack_from(sender).newAccount(account, single_key(key), single_key(key), Some(sender))
+    auth_sig::Wrapper::pack_from(sender).newAccount(
+        account,
+        single_key(key),
+        single_key(key),
+        Some(sender),
+    )
 }
 
 pub fn new_account_owned_action(

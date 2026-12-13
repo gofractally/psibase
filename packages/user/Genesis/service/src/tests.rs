@@ -31,7 +31,10 @@ fn fuel(chain: &Chain, _token: u32, account: AccountNumber) -> u64 {
         VirtualServer::pack_from(account).get_resources(account),
     );
     assert!(trace.error.is_none(), "{:?}", trace.error_text());
-    let has = psio::from_pssz::<psibase::services::virtual_server::Fuel>(&trace.action_traces[0].raw_retval).unwrap();
+    let has = psio::from_pssz::<psibase::services::virtual_server::Fuel>(
+        &trace.action_traces[0].raw_retval,
+    )
+    .unwrap();
     has.fuel + has.escrow
 }
 
@@ -43,7 +46,12 @@ fn waiting(chain: &Chain, token: u32, account: AccountNumber) -> Vec<AddressRow>
     chain.select_chain();
     let mut range = psio::to_key(&(tokens::SERVICE, tokens::ADDRESS_TABLE));
     range.extend_from_slice(&psio::to_key(&0u8));
-    range.extend_from_slice(&psio::to_key(&(account, token, Wrapper::SERVICE, KIND_PENDING)));
+    range.extend_from_slice(&psio::to_key(&(
+        account,
+        token,
+        Wrapper::SERVICE,
+        KIND_PENDING,
+    )));
     // The handle is the range: a key is what follows it, and the handle's
     // end is the range's end.
     let handle = KvHandle::new(DbId::Service, &range, KvMode::Read);
@@ -131,18 +139,25 @@ fn a_booted_network_has_its_token_and_billing(chain: Chain) -> Result<(), Error>
     assert_eq!(row.issued, MAX_ISSUED);
     assert_eq!(row.symbol, SYMBOL);
     assert_eq!(
-        Symbol::push_from(&chain, PRODUCER_ACCOUNT).getTokenOf(SYMBOL).get()?,
+        Symbol::push_from(&chain, PRODUCER_ACCOUNT)
+            .getTokenOf(SYMBOL)
+            .get()?,
         Some(token)
     );
     assert_eq!(
-        Symbol::push_from(&chain, PRODUCER_ACCOUNT).getSaleToken().get()?,
+        Symbol::push_from(&chain, PRODUCER_ACCOUNT)
+            .getSaleToken()
+            .get()?,
         token
     );
     // The shop is open from the boot: every length is on sale at its price,
     // and the symbol service was never billed for opening it.
     for length in crate::SYMBOL_SALE_LENGTHS {
         assert_eq!(
-            Symbol::push_from(&chain, PRODUCER_ACCOUNT).getPrice(length).get()?.value,
+            Symbol::push_from(&chain, PRODUCER_ACCOUNT)
+                .getPrice(length)
+                .get()?
+                .value,
             crate::SYMBOL_SALE_PRICE,
             "length {length}"
         );
@@ -162,7 +177,10 @@ fn a_booted_network_has_its_token_and_billing(chain: Chain) -> Result<(), Error>
 
     // Everything else stays with this service until a producer releases it.
     assert_eq!(
-        Wrapper::push_from(&chain, PRODUCER_ACCOUNT).get_remaining().get()?.value,
+        Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
+            .get_remaining()
+            .get()?
+            .value,
         MAX_ISSUED - TREASURY - PRODUCER_FUEL - ROOT_FUEL - ACCOUNTS_FUEL
     );
 
@@ -189,7 +207,10 @@ fn a_booted_network_has_its_token_and_billing(chain: Chain) -> Result<(), Error>
 #[psibase::test_case(packages("Genesis", "StagedTx"))]
 fn what_is_left_is_released_by_a_producer_only(chain: Chain) -> Result<(), Error> {
     start(&chain)?;
-    let token = Wrapper::push_from(&chain, PRODUCER_ACCOUNT).get_token().get()?.unwrap();
+    let token = Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
+        .get_token()
+        .get()?
+        .unwrap();
     let operator = account!("signupsvc");
     let carol = account!("carolcarol");
     new_account(&chain, operator)?;
@@ -197,18 +218,38 @@ fn what_is_left_is_released_by_a_producer_only(chain: Chain) -> Result<(), Error
     // (Fuel, from the producer's treasury: an account acts on its own fuel.)
     for account in [operator, carol] {
         Tokens::push_from(&chain, PRODUCER_ACCOUNT)
-            .transfer(token, Address::own(PRODUCER_ACCOUNT), fuel_address(account, None), Quantity::new(100 * PSI), "".into(), vec![], 0, 0)
+            .transfer(
+                token,
+                Address::own(PRODUCER_ACCOUNT),
+                fuel_address(account, None),
+                Quantity::new(100 * PSI),
+                "".into(),
+                vec![],
+                0,
+                0,
+            )
             .get()?;
     }
-    let left = |chain: &Chain| -> Result<u64, Error> { Ok(Wrapper::push_from(chain, PRODUCER_ACCOUNT).get_remaining().get()?.value) };
+    let left = |chain: &Chain| -> Result<u64, Error> {
+        Ok(Wrapper::push_from(chain, PRODUCER_ACCOUNT)
+            .get_remaining()
+            .get()?
+            .value)
+    };
     let before = left(&chain)?;
-    assert_eq!(before, MAX_ISSUED - TREASURY - PRODUCER_FUEL - ROOT_FUEL - ACCOUNTS_FUEL);
+    assert_eq!(
+        before,
+        MAX_ISSUED - TREASURY - PRODUCER_FUEL - ROOT_FUEL - ACCOUNTS_FUEL
+    );
 
     // NOBODY BUT A PRODUCER: not the account it would go to, not another.
     for sender in [operator, carol] {
-        let refused = Wrapper::push_from(&chain, sender).release(operator, Quantity::new(1000 * PSI));
+        let refused =
+            Wrapper::push_from(&chain, sender).release(operator, Quantity::new(1000 * PSI));
         assert!(
-            refused.trace.error_text().is_some_and(|e| e.contains("only a producer releases what the genesis service holds")),
+            refused.trace.error_text().is_some_and(
+                |e| e.contains("only a producer releases what the genesis service holds")
+            ),
             "{sender}: {:?}",
             refused.trace.error_text()
         );
@@ -219,22 +260,45 @@ fn what_is_left_is_released_by_a_producer_only(chain: Chain) -> Result<(), Error
     // A PRODUCER RELEASES: to an account that accepts PSI it is an ordinary
     // payment, in its balance at once.
     Tokens::push_from(&chain, operator).accept(token).get()?;
-    Tokens::push_from(&chain, operator).setState(token, tokens::STATE_ACCEPT).get()?;
-    Wrapper::push_from(&chain, PRODUCER_ACCOUNT).release(operator, Quantity::new(1000 * PSI)).get()?;
+    Tokens::push_from(&chain, operator)
+        .setState(token, tokens::STATE_ACCEPT)
+        .get()?;
+    Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
+        .release(operator, Quantity::new(1000 * PSI))
+        .get()?;
     assert_eq!(balance(&chain, token, operator), 1000 * PSI);
     assert_eq!(left(&chain)?, before - 1000 * PSI);
 
     // Nothing is accepted FOR an account: to one that has not accepted PSI
     // the payment waits, as any payment to it does, until its own two acts.
-    Wrapper::push_from(&chain, PRODUCER_ACCOUNT).release(carol, Quantity::new(5 * PSI)).get()?;
+    Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
+        .release(carol, Quantity::new(5 * PSI))
+        .get()?;
     assert!(!accepted(&chain, token, carol));
     assert_eq!(balance(&chain, token, carol), 0);
     let held = waiting(&chain, token, carol);
     assert_eq!(held.len(), 1, "{held:?}");
-    assert_eq!((held[0].trustee, held[0].beneficiary, held[0].kind, held[0].amount), (Wrapper::SERVICE, carol, KIND_PENDING, 5 * PSI));
+    assert_eq!(
+        (
+            held[0].trustee,
+            held[0].beneficiary,
+            held[0].kind,
+            held[0].amount
+        ),
+        (Wrapper::SERVICE, carol, KIND_PENDING, 5 * PSI)
+    );
     Tokens::push_from(&chain, carol).accept(token).get()?;
     Tokens::push_from(&chain, carol)
-        .transfer(token, waiting_address(&held[0]), Address::own(carol), Quantity::new(5 * PSI), "".into(), vec![], 0, 0)
+        .transfer(
+            token,
+            waiting_address(&held[0]),
+            Address::own(carol),
+            Quantity::new(5 * PSI),
+            "".into(),
+            vec![],
+            0,
+            0,
+        )
         .get()?;
     assert_eq!(balance(&chain, token, carol), 5 * PSI);
     assert_eq!(left(&chain)?, before - 1005 * PSI);
@@ -245,14 +309,22 @@ fn what_is_left_is_released_by_a_producer_only(chain: Chain) -> Result<(), Error
         (operator, 0, "nothing to release"),
         (account!("nosuchacct"), PSI, "no such account"),
     ] {
-        let refused = Wrapper::push_from(&chain, PRODUCER_ACCOUNT).release(to, Quantity::new(amount));
-        assert!(refused.trace.error_text().is_some_and(|e| e.contains(why)), "{why}: {:?}", refused.trace.error_text());
+        let refused =
+            Wrapper::push_from(&chain, PRODUCER_ACCOUNT).release(to, Quantity::new(amount));
+        assert!(
+            refused.trace.error_text().is_some_and(|e| e.contains(why)),
+            "{why}: {:?}",
+            refused.trace.error_text()
+        );
     }
     assert_eq!(left(&chain)?, before - 1005 * PSI);
 
     // THE NETWORK TOKEN'S ISSUER (this service) HAS GIVEN UP BOTH RIGHTS:
     // the token says so, for good, and nobody freezes an address of it.
-    let psi = Tokens::push_from(&chain, PRODUCER_ACCOUNT).getToken(token).get()?.unwrap();
+    let psi = Tokens::push_from(&chain, PRODUCER_ACCOUNT)
+        .getToken(token)
+        .get()?
+        .unwrap();
     assert_eq!(psi.flags & 3, 3, "PSI is not unrecallable and unfreezable");
     assert_eq!(psi.issuer, Wrapper::SERVICE);
     for (who, address) in [
@@ -260,7 +332,11 @@ fn what_is_left_is_released_by_a_producer_only(chain: Chain) -> Result<(), Error
         (carol, fuel_address(carol, None)),
         (operator, Address::own(carol)),
     ] {
-        assert!(Tokens::push_from(&chain, who).freeze(token, address, true).trace.error.is_some());
+        assert!(Tokens::push_from(&chain, who)
+            .freeze(token, address, true)
+            .trace
+            .error
+            .is_some());
     }
     Ok(())
 }
@@ -273,17 +349,34 @@ fn what_is_left_is_released_by_a_producer_only(chain: Chain) -> Result<(), Error
 #[psibase::test_case(packages("Genesis", "StagedTx"))]
 fn the_network_tokens_terms_are_served_on_the_issuers_host(chain: Chain) -> Result<(), Error> {
     start(&chain)?;
-    let token = Wrapper::push_from(&chain, PRODUCER_ACCOUNT).get_token().get()?.expect("no default token");
+    let token = Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
+        .get_token()
+        .get()?
+        .expect("no default token");
     let mut pages = Vec::new();
-    for target in ["/token/psi/terms".to_string(), "/token/PSI/terms".to_string(), format!("/token/{token}/terms")] {
+    for target in [
+        "/token/psi/terms".to_string(),
+        "/token/PSI/terms".to_string(),
+        format!("/token/{token}/terms"),
+    ] {
         let reply = chain.get(Wrapper::SERVICE, &target)?;
         let page = String::from_utf8(reply.body.to_vec())?;
-        assert_eq!((reply.status, reply.contentType.as_str()), (200, "text/html"), "{target}: {page}");
-        assert!(page.contains("<h1 data-testid=\"terms-title\">PSI</h1>"), "{target}: {page}");
+        assert_eq!(
+            (reply.status, reply.contentType.as_str()),
+            (200, "text/html"),
+            "{target}: {page}"
+        );
+        assert!(
+            page.contains("<h1 data-testid=\"terms-title\">PSI</h1>"),
+            "{target}: {page}"
+        );
         assert!(page.contains(&format!("Token #{token}, issued by <b>genesis</b>")));
         // Every right of an issuer: given up, for good.
         for key in ["proxies", "take", "freeze", "cancel", "holders", "sees"] {
-            assert!(page.contains(&format!("<li data-right=\"{key}\" data-held=\"false\">")), "{key}: {page}");
+            assert!(
+                page.contains(&format!("<li data-right=\"{key}\" data-held=\"false\">")),
+                "{key}: {page}"
+            );
         }
         assert!(page.contains("its issuer&#39;s contract is never asked"));
         assert!(page.contains("it can never take this token from any address"));
@@ -294,20 +387,34 @@ fn the_network_tokens_terms_are_served_on_the_issuers_host(chain: Chain) -> Resu
         assert!(page.contains("<dt>Most that can ever be minted</dt><dd>1,000,000,000.0000</dd>"));
         assert!(page.contains("All that can ever be minted has been minted."));
         // This service's own text, from its site.
-        assert!(page.contains("<div data-testid=\"terms-text\"><p>PSI is the token of this network."), "{page}");
+        assert!(
+            page.contains("<div data-testid=\"terms-text\"><p>PSI is the token of this network."),
+            "{page}"
+        );
         assert!(page.contains("adds no promise of its own"));
         // The two buttons, and the page's one script.
         assert!(page.contains("id=\"accept\"") && page.contains("id=\"reject\""));
         assert_eq!(page.matches("<script").count(), 1);
-        let policy = reply.headers.iter().find(|h| h.matches("Content-Security-Policy")).expect("a content policy");
-        assert!(policy.value.to_string_lossy().starts_with("default-src 'none';script-src 'self';"));
+        let policy = reply
+            .headers
+            .iter()
+            .find(|h| h.matches("Content-Security-Policy"))
+            .expect("a content policy");
+        assert!(policy
+            .value
+            .to_string_lossy()
+            .starts_with("default-src 'none';script-src 'self';"));
         pages.push(page);
     }
     // One page, by whichever name.
     assert!(pages.windows(2).all(|pair| pair[0] == pair[1]));
 
     // The page's script and style are served here too.
-    for path in ["/token/terms.js", "/token/terms-logic.js", "/token/terms.css"] {
+    for path in [
+        "/token/terms.js",
+        "/token/terms-logic.js",
+        "/token/terms.css",
+    ] {
         assert_eq!(chain.get(Wrapper::SERVICE, path)?.status, 200, "{path}");
     }
     // A number that is no token, and a symbol that is on none.
@@ -317,6 +424,11 @@ fn the_network_tokens_terms_are_served_on_the_issuers_host(chain: Chain) -> Resu
         assert!(String::from_utf8(reply.body.to_vec())?.contains("No such token"));
     }
     // Serving the page is a read: the service's actions are as they were.
-    assert_eq!(Wrapper::push_from(&chain, PRODUCER_ACCOUNT).get_token().get()?, Some(token));
+    assert_eq!(
+        Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
+            .get_token()
+            .get()?,
+        Some(token)
+    );
     Ok(())
 }

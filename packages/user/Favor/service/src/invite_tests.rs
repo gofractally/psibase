@@ -931,19 +931,31 @@ fn pql_as(chain: &Chain, query: &str, token: &str) -> serde_json::Value {
             psio::graphql::Post::Query(body) => chain.post_auth(
                 INVITE,
                 "/pql",
-                HttpBody { contentType: "application/octet-stream".into(), body: body.to_vec().into() },
+                HttpBody {
+                    contentType: "application/octet-stream".into(),
+                    body: body.to_vec().into(),
+                },
                 token,
             ),
         }
         .map_err(|error| error.to_string())?;
         if reply.status != 200 {
-            return Err(format!("status {}: {}", reply.status, String::from_utf8_lossy(&reply.body)));
+            return Err(format!(
+                "status {}: {}",
+                reply.status,
+                String::from_utf8_lossy(&reply.body)
+            ));
         }
         Ok(reply.body.to_vec())
     };
     let handlers = psibase::schema_handlers();
     let answer = psio::graphql::Client::plain_json()
-        .graphql::<String>(query, &psio::graphql::Variables::new(), Some(&handlers), door)
+        .graphql::<String>(
+            query,
+            &psio::graphql::Variables::new(),
+            Some(&handlers),
+            door,
+        )
         .unwrap_or_else(|error| panic!("{query}: {error}"));
     serde_json::from_str(&answer).unwrap()
 }
@@ -958,7 +970,9 @@ fn pql_as(chain: &Chain, query: &str, token: &str) -> serde_json::Value {
 /// inviter, the new account); the query `consumed` answers it to the
 /// inviter's own session and refuses everybody else.
 #[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
-fn the_inviter_is_the_recovery_partner_and_alone_reads_that_its_invite_was_used(chain: Chain) -> Result<(), Error> {
+fn the_inviter_is_the_recovery_partner_and_alone_reads_that_its_invite_was_used(
+    chain: Chain,
+) -> Result<(), Error> {
     use psibase::services::auth_sig;
     let w = World::new(chain);
     let newcomer = account!("newcomer");
@@ -968,23 +982,47 @@ fn the_inviter_is_the_recovery_partner_and_alone_reads_that_its_invite_was_used(
     let consumed = r#"{ consumed(inviter: "dantheman", last: 10) { edges { node { inviteId inviter account } } } }"#;
     let inviter_token = w.chain.login(INVITER, INVITE)?;
     let other_token = w.chain.login(PRODUCER_ACCOUNT, INVITE)?;
-    let edges = |reply: &serde_json::Value| reply["data"]["consumed"]["edges"].as_array().cloned().unwrap_or_default();
+    let edges = |reply: &serde_json::Value| {
+        reply["data"]["consumed"]["edges"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
     // Nothing yet, for the inviter.
     let before = pql_as(&w.chain, consumed, &inviter_token);
-    assert!(before.get("errors").is_none() && edges(&before).is_empty(), "{before}");
+    assert!(
+        before.get("errors").is_none() && edges(&before).is_empty(),
+        "{before}"
+    );
 
-    let created = w.push(vec![w.new_account_action(newcomer, &owner, &active)], &[&invite_key]);
+    let created = w.push(
+        vec![w.new_account_action(newcomer, &owner, &active)],
+        &[&invite_key],
+    );
     assert!(created.error.is_none(), "{:?}", created.error_text());
 
     // THE RECOVERY PARTNER is the invite's maker.
-    let record: Option<auth_sig::AuthRecord> = rpc(&w.chain, auth_sig::Wrapper::pack_from(newcomer).getRecord(newcomer));
+    let record: Option<auth_sig::AuthRecord> = rpc(
+        &w.chain,
+        auth_sig::Wrapper::pack_from(newcomer).getRecord(newcomer),
+    );
     assert_eq!(record.expect("an auth-sig account").partner, Some(INVITER));
     // It acts as one: the newcomer pauses itself with its owner key, and the
     // inviter ends the pause; a stranger cannot.
-    let paused = w.push(vec![auth_sig::Wrapper::pack_from(newcomer).pause()], &[&owner]);
+    let paused = w.push(
+        vec![auth_sig::Wrapper::pack_from(newcomer).pause()],
+        &[&owner],
+    );
     assert!(paused.error.is_none(), "{:?}", paused.error_text());
-    w.refused(vec![auth_sig::Wrapper::pack_from(PRODUCER_ACCOUNT).endPause(newcomer)], &[], "sender is not the recovery partner");
-    let ended = w.push(vec![auth_sig::Wrapper::pack_from(INVITER).endPause(newcomer)], &[]);
+    w.refused(
+        vec![auth_sig::Wrapper::pack_from(PRODUCER_ACCOUNT).endPause(newcomer)],
+        &[],
+        "sender is not the recovery partner",
+    );
+    let ended = w.push(
+        vec![auth_sig::Wrapper::pack_from(INVITER).endPause(newcomer)],
+        &[],
+    );
     assert!(ended.error.is_none(), "{:?}", ended.error_text());
 
     // THE EVENT, to the inviter: which invite, and the account it made.
@@ -993,18 +1031,35 @@ fn the_inviter_is_the_recovery_partner_and_alone_reads_that_its_invite_was_used(
     let rows = edges(&told);
     assert_eq!(rows.len(), 1, "{told}");
     let node = &rows[0]["node"];
-    assert_eq!((node["inviteId"].as_u64(), node["inviter"].as_str(), node["account"].as_str()), (Some(7), Some("dantheman"), Some("newcomer")));
+    assert_eq!(
+        (
+            node["inviteId"].as_u64(),
+            node["inviter"].as_str(),
+            node["account"].as_str()
+        ),
+        (Some(7), Some("dantheman"), Some("newcomer"))
+    );
 
     // NOBODY ELSE is told: another account's session, the new account's own,
     // and no session at all are refused, and get no row.
     for (who, token) in [("another account", other_token.as_str()), ("nobody", "")] {
         let reply = pql_as(&w.chain, consumed, token);
-        assert!(reply["errors"].to_string().contains("permission denied"), "{who}: {reply}");
+        assert!(
+            reply["errors"].to_string().contains("permission denied"),
+            "{who}: {reply}"
+        );
         assert!(edges(&reply).is_empty(), "{who}: {reply}");
     }
     // (Another account asking for its OWN invites is answered: it made none.)
-    let own = pql_as(&w.chain, r#"{ consumed(inviter: "prod", last: 10) { edges { node { inviteId } } } }"#, &other_token);
-    assert!(own.get("errors").is_none() && edges(&own).is_empty(), "{own}");
+    let own = pql_as(
+        &w.chain,
+        r#"{ consumed(inviter: "prod", last: 10) { edges { node { inviteId } } } }"#,
+        &other_token,
+    );
+    assert!(
+        own.get("errors").is_none() && edges(&own).is_empty(),
+        "{own}"
+    );
     Ok(())
 }
 

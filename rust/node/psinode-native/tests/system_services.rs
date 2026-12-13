@@ -67,7 +67,12 @@ impl Chain {
 
     /// `boot`: the rest of the genesis block, after the genesis action
     /// `delegate`: with the `auth-delg` service and the verify services
-    fn with_transact(name: &str, transact: Vec<u8>, delegate: bool, boot: impl FnOnce(&Rc<BlockContext>)) -> Chain {
+    fn with_transact(
+        name: &str,
+        transact: Vec<u8>,
+        delegate: bool,
+        boot: impl FnOnce(&Rc<BlockContext>),
+    ) -> Chain {
         Chain::with_services(name, transact, delegate, Vec::new(), boot)
     }
 
@@ -92,7 +97,12 @@ impl Chain {
         ));
         let writer = shared.create_writer();
         let revision = shared.get_head();
-        let mut chain = Chain { _scratch: scratch, system_context, writer, revision };
+        let mut chain = Chain {
+            _scratch: scratch,
+            system_context,
+            writer,
+            revision,
+        };
         let service = |name: AccountNumber, flags: u64, code: Vec<u8>| GenesisService {
             service: name,
             flags,
@@ -111,8 +121,16 @@ impl Chain {
                 ),
                 service(account("db"), CodeRow::IS_PRIVILEGED, DB_WASM.to_vec()),
                 service(account("accounts"), 0, ACCOUNTS_WASM.to_vec()),
-                service(account("setcode"), CodeRow::IS_PRIVILEGED, SETCODE_WASM.to_vec()),
-                service(account("producers"), CodeRow::IS_PRIVILEGED, PRODUCERS_WASM.to_vec()),
+                service(
+                    account("setcode"),
+                    CodeRow::IS_PRIVILEGED,
+                    SETCODE_WASM.to_vec(),
+                ),
+                service(
+                    account("producers"),
+                    CodeRow::IS_PRIVILEGED,
+                    PRODUCERS_WASM.to_vec(),
+                ),
                 service(account("auth-any"), 0, AUTH_ANY_WASM.to_vec()),
                 service(account("auth-none"), 0, AUTH_NONE_WASM.to_vec()),
                 service(
@@ -122,22 +140,46 @@ impl Chain {
                 ),
                 service(account("conformcap"), 0, CONFORMANCE_WASM.to_vec()),
                 // (an account with the privilege, to open as)
-                service(account("root"), CodeRow::IS_PRIVILEGED, CONFORMANCE_WASM.to_vec()),
+                service(
+                    account("root"),
+                    CodeRow::IS_PRIVILEGED,
+                    CONFORMANCE_WASM.to_vec(),
+                ),
             ],
         };
         if delegate {
-            data.services.push(service(account("auth-delg"), 0, AUTH_DELEGATE_WASM.to_vec()));
-            data.services.push(service(account("auth-sig"), 0, AUTH_SIG_WASM.to_vec()));
-            data.services.push(service(account("verify-k1"), CodeRow::IS_VERIFY, VERIFY_K1_WASM.to_vec()));
-            data.services.push(service(account("verify-r1"), CodeRow::IS_VERIFY, VERIFY_R1_WASM.to_vec()));
-            data.services.push(service(account("verify-bls"), CodeRow::IS_VERIFY, VERIFY_BLS_WASM.to_vec()));
+            data.services.push(service(
+                account("auth-delg"),
+                0,
+                AUTH_DELEGATE_WASM.to_vec(),
+            ));
+            data.services
+                .push(service(account("auth-sig"), 0, AUTH_SIG_WASM.to_vec()));
+            data.services.push(service(
+                account("verify-k1"),
+                CodeRow::IS_VERIFY,
+                VERIFY_K1_WASM.to_vec(),
+            ));
+            data.services.push(service(
+                account("verify-r1"),
+                CodeRow::IS_VERIFY,
+                VERIFY_R1_WASM.to_vec(),
+            ));
+            data.services.push(service(
+                account("verify-bls"),
+                CodeRow::IS_VERIFY,
+                VERIFY_BLS_WASM.to_vec(),
+            ));
         }
         for (name, flags, code) in more {
             data.services.push(service(account(name), flags, code));
         }
         let transaction = Transaction {
             tapos: Default::default(),
-            actions: vec![Action { rawData: psio::to_pssz(&data), ..Default::default() }],
+            actions: vec![Action {
+                rawData: psio::to_pssz(&data),
+                ..Default::default()
+            }],
             claims: Vec::new(),
         };
         let trx = SignedTransaction {
@@ -154,25 +196,40 @@ impl Chain {
     }
 
     fn block(&self) -> Rc<BlockContext> {
-        let bc =
-            BlockContext::new(&self.system_context, self.revision.clone(), self.writer.clone(), true)
-                .unwrap();
+        let bc = BlockContext::new(
+            &self.system_context,
+            self.revision.clone(),
+            self.writer.clone(),
+            true,
+        )
+        .unwrap();
         bc.start(None, AccountNumber::default(), 0, 0).unwrap();
         bc
     }
 
     /// A block at this time (seconds)
     fn block_at(&self, seconds: i64) -> Rc<BlockContext> {
-        let bc =
-            BlockContext::new(&self.system_context, self.revision.clone(), self.writer.clone(), true)
-                .unwrap();
-        bc.start(Some(psibase::BlockTime::from_ticks(seconds * 1_000_000)), AccountNumber::default(), 0, 0).unwrap();
+        let bc = BlockContext::new(
+            &self.system_context,
+            self.revision.clone(),
+            self.writer.clone(),
+            true,
+        )
+        .unwrap();
+        bc.start(
+            Some(psibase::BlockTime::from_ticks(seconds * 1_000_000)),
+            AccountNumber::default(),
+            0,
+            0,
+        )
+        .unwrap();
         bc
     }
 
     fn finish(&mut self, bc: Rc<BlockContext>) {
-        let (revision, _) =
-            bc.write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None).unwrap();
+        let (revision, _) = bc
+            .write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)
+            .unwrap();
         self.revision = revision;
     }
 
@@ -207,7 +264,13 @@ impl Chain {
 
     /// An action of a transaction: its return value, or the text it
     /// failed with.
-    fn call(&mut self, sender: &str, service: &str, method: &str, args: Vec<u8>) -> Result<Vec<u8>, String> {
+    fn call(
+        &mut self,
+        sender: &str,
+        service: &str,
+        method: &str,
+        args: Vec<u8>,
+    ) -> Result<Vec<u8>, String> {
         self.act(
             DbMode::transaction(),
             Action {
@@ -223,7 +286,13 @@ impl Chain {
         self.open_number(sender, db as u32, prefix, mode)
     }
 
-    fn open_number(&mut self, sender: &str, db: u32, prefix: &[u8], mode: u8) -> Result<Vec<u8>, String> {
+    fn open_number(
+        &mut self,
+        sender: &str,
+        db: u32,
+        prefix: &[u8],
+        mode: u8,
+    ) -> Result<Vec<u8>, String> {
         self.act(
             DbMode::transaction(),
             Action {
@@ -235,7 +304,11 @@ impl Chain {
         )
     }
 
-    fn query<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>>(&mut self, method: &str, args: Vec<u8>) -> T {
+    fn query<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>>(
+        &mut self,
+        method: &str,
+        args: Vec<u8>,
+    ) -> T {
         let answer = self
             .act(
                 DbMode::rpc(),
@@ -313,7 +386,10 @@ fn the_rules_of_open_and_their_texts() {
             chain.open("alice", db, &alice[..7], 2),
             "alice cannot write to another service's prefix",
         );
-        refused(chain.open("alice", db, &[], 1), "alice cannot read from another service's prefix");
+        refused(
+            chain.open("alice", db, &[], 1),
+            "alice cannot read from another service's prefix",
+        );
         assert_eq!(chain.open("alice", db, &alice[..7], 1), read);
         let mut sibling = alice.clone();
         sibling[7] ^= 1;
@@ -329,8 +405,14 @@ fn the_rules_of_open_and_their_texts() {
 
     // native: read by all, written by the privileged
     assert_eq!(chain.open("alice", DbId::Native, &[], 1), granted);
-    refused(chain.open("alice", DbId::Native, &[], 2), "alice cannot write db native");
-    refused(chain.open("conformcap", DbId::Native, &[], 3), "conformcap cannot write db native");
+    refused(
+        chain.open("alice", DbId::Native, &[], 2),
+        "alice cannot write db native",
+    );
+    refused(
+        chain.open("conformcap", DbId::Native, &[], 3),
+        "conformcap cannot write db native",
+    );
     assert_eq!(chain.open("root", DbId::Native, &[], 3), granted);
 
     // the block log and what proves blocks: the privileged, read only
@@ -342,20 +424,46 @@ fn the_rules_of_open_and_their_texts() {
         (DbId::FirstBlock, "firstBlock"),
         (DbId::DeltaReveal, "deltaReveal"),
     ] {
-        refused(chain.open("alice", db, &[], 1), &format!("alice cannot open db {name}"));
-        refused(chain.open("alice", db, &[], 2), &format!("alice cannot open db {name}"));
-        refused(chain.open("root", db, &[], 2), &format!("root cannot write db {name}"));
-        refused(chain.open("root", db, &[], 3), &format!("root cannot write db {name}"));
+        refused(
+            chain.open("alice", db, &[], 1),
+            &format!("alice cannot open db {name}"),
+        );
+        refused(
+            chain.open("alice", db, &[], 2),
+            &format!("alice cannot open db {name}"),
+        );
+        refused(
+            chain.open("root", db, &[], 2),
+            &format!("root cannot write db {name}"),
+        );
+        refused(
+            chain.open("root", db, &[], 3),
+            &format!("root cannot write db {name}"),
+        );
     }
-    refused(chain.open("merkle+1", DbId::BlockLog, &[], 1), "merkle+1 cannot open db blockLog");
-    refused(chain.open("merkle+1", DbId::BlockProof, &[], 2), "merkle+1 cannot write db blockProof");
+    refused(
+        chain.open("merkle+1", DbId::BlockLog, &[], 1),
+        "merkle+1 cannot open db blockLog",
+    );
+    refused(
+        chain.open("merkle+1", DbId::BlockProof, &[], 2),
+        "merkle+1 cannot write db blockProof",
+    );
 
     // an index thread's database: read only, by the read rule of `service`
-    for (db, name) in
-        [(DbId::Events1, "events1"), (DbId::Events2, "events2"), (DbId::Events3, "events3")]
-    {
-        refused(chain.open("alice", db, &alice, 2), &format!("alice cannot write db {name}"));
-        refused(chain.open("alice", db, &alice, 3), &format!("alice cannot write db {name}"));
+    for (db, name) in [
+        (DbId::Events1, "events1"),
+        (DbId::Events2, "events2"),
+        (DbId::Events3, "events3"),
+    ] {
+        refused(
+            chain.open("alice", db, &alice, 2),
+            &format!("alice cannot write db {name}"),
+        );
+        refused(
+            chain.open("alice", db, &alice, 3),
+            &format!("alice cannot write db {name}"),
+        );
         refused(
             chain.open("alice", db, &bob_table, 1),
             "alice cannot read from another service's prefix: bob:258",
@@ -371,11 +479,17 @@ fn the_rules_of_open_and_their_texts() {
         (DbId::NativeSession, "nativeSession"),
         (DbId::Temporary, "temporary"),
     ] {
-        refused(chain.open("root", db, &[], 1), &format!("root cannot open db {name}"));
+        refused(
+            chain.open("root", db, &[], 1),
+            &format!("root cannot open db {name}"),
+        );
     }
     // a number that is no database
     for db in [6u32, 16, 20, 63, 69, 100, u32::MAX] {
-        refused(chain.open_number("root", db, &[], 1), &format!("root cannot open db {db}"));
+        refused(
+            chain.open_number("root", db, &[], 1),
+            &format!("root cannot open db {db}"),
+        );
     }
 }
 
@@ -441,12 +555,28 @@ fn a_handle_it_granted_is_the_callers_to_use() {
     // A row put through the handle, and read through one granted again
     let out = run(
         &mut chain,
-        Script::new().open(&prefix).u32(16).u32(handles[0]).bytes(b"k").bytes(b"value").u32(0),
+        Script::new()
+            .open(&prefix)
+            .u32(16)
+            .u32(handles[0])
+            .bytes(b"k")
+            .bytes(b"value")
+            .u32(0),
     );
-    assert_eq!(out[36..44], (-1i64).to_le_bytes(), "no row was there: {out:?}");
+    assert_eq!(
+        out[36..44],
+        (-1i64).to_le_bytes(),
+        "no row was there: {out:?}"
+    );
     let out = run(
         &mut chain,
-        Script::new().open(&prefix).u32(18).u32(handles[0]).bytes(b"k").u32(5).u32(0),
+        Script::new()
+            .open(&prefix)
+            .u32(18)
+            .u32(handles[0])
+            .bytes(b"k")
+            .u32(5)
+            .u32(0),
     );
     assert_eq!(out[36..44], 5u64.to_le_bytes(), "{out:?}");
     assert_eq!(&out[44..49], b"value");
@@ -454,7 +584,10 @@ fn a_handle_it_granted_is_the_callers_to_use() {
     let bc = chain.block();
     let mut at = prefix.clone();
     at.push(b'k');
-    assert_eq!(bc.db.kv_get_raw(DbId::Service, &at).unwrap().as_deref(), Some(&b"value"[..]));
+    assert_eq!(
+        bc.db.kv_get_raw(DbId::Service, &at).unwrap().as_deref(),
+        Some(&b"value"[..])
+    );
 }
 
 #[test]
@@ -468,7 +601,11 @@ fn the_header_reads_are_the_block_logs() {
     let bc = chain.block();
     let mut rows: Vec<(u32, Vec<u8>)> = Vec::new();
     for block_num in 0..64u32 {
-        if let Some(row) = bc.db.kv_get_raw(DbId::BlockLog, &block_num.to_be_bytes()).unwrap() {
+        if let Some(row) = bc
+            .db
+            .kv_get_raw(DbId::BlockLog, &block_num.to_be_bytes())
+            .unwrap()
+        {
             rows.push((block_num, row.to_vec()));
         }
     }
@@ -497,7 +634,8 @@ fn the_header_reads_are_the_block_logs() {
     assert_eq!(range.last, last);
 
     for (i, (block_num, _)) in rows.iter().enumerate() {
-        let one: Option<BlockHeaderRead> = chain.query("blockHeader", psio::to_pssz(&(*block_num,)));
+        let one: Option<BlockHeaderRead> =
+            chain.query("blockHeader", psio::to_pssz(&(*block_num,)));
         assert_eq!(one.as_ref(), Some(&expected[i]), "block {block_num}");
     }
     let none: Option<BlockHeaderRead> = chain.query("blockHeader", psio::to_pssz(&(1_000_000u32,)));
@@ -509,18 +647,23 @@ fn the_header_reads_are_the_block_logs() {
     assert_eq!(some, expected[2..5]);
     let none: Vec<BlockHeaderRead> = chain.query("blockHeaders", psio::to_pssz(&(first, 0u32)));
     assert!(none.is_empty());
-    let none: Vec<BlockHeaderRead> = chain.query("blockHeaders", psio::to_pssz(&(1_000_000u32, 5u32)));
+    let none: Vec<BlockHeaderRead> =
+        chain.query("blockHeaders", psio::to_pssz(&(1_000_000u32, 5u32)));
     assert!(none.is_empty());
 
     // To the newest block: its id is the status row's, not the next block's
-    let to_end: Vec<BlockHeaderRead> = chain.query("blockHeaders", psio::to_pssz(&(first, 1024u32)));
+    let to_end: Vec<BlockHeaderRead> =
+        chain.query("blockHeaders", psio::to_pssz(&(first, 1024u32)));
     assert!(to_end.len() > rows.len());
     for pair in to_end.windows(2) {
         let next: BlockHeader = psio::from_pssz(&pair[1].header).unwrap();
         assert_eq!(next.previous, pair[0].id);
     }
     let newest = to_end.last().unwrap();
-    assert_eq!(newest.id, psibase::block_id(&psio::from_pssz::<BlockHeader>(&newest.header).unwrap()));
+    assert_eq!(
+        newest.id,
+        psibase::block_id(&psio::from_pssz::<BlockHeader>(&newest.header).unwrap())
+    );
 
     // A transaction is given no header
     let error = chain
@@ -546,14 +689,38 @@ fn acc(chain: &mut Chain, sender: &str, method: &str, args: Vec<u8>) -> Result<V
     chain.call(sender, "accounts", method, args)
 }
 
-fn new_account(chain: &mut Chain, sender: &str, name: &str, auth: &str, mode: NewAccountMode) -> Result<Vec<u8>, String> {
-    acc(chain, sender, "newAccount", psio::to_pssz(&(account(name), account(auth), mode)))
+fn new_account(
+    chain: &mut Chain,
+    sender: &str,
+    name: &str,
+    auth: &str,
+    mode: NewAccountMode,
+) -> Result<Vec<u8>, String> {
+    acc(
+        chain,
+        sender,
+        "newAccount",
+        psio::to_pssz(&(account(name), account(auth), mode)),
+    )
 }
 
 fn get_account(chain: &mut Chain, name: &str) -> Option<(AccountNumber, AccountNumber, u64, u32)> {
-    let answer = acc(chain, "alice", "getAccount", psio::to_pssz(&(account(name),))).unwrap();
+    let answer = acc(
+        chain,
+        "alice",
+        "getAccount",
+        psio::to_pssz(&(account(name),)),
+    )
+    .unwrap();
     let row: Option<Account> = psio::from_pssz(&answer).unwrap();
-    row.map(|row| (row.accountNum, row.authService, row.authSequence, row.txSequence))
+    row.map(|row| {
+        (
+            row.accountNum,
+            row.authService,
+            row.authSequence,
+            row.txSequence,
+        )
+    })
 }
 
 #[test]
@@ -562,14 +729,29 @@ fn accounts_its_rows_checks_and_texts() {
     let yes: Result<Vec<u8>, String> = Ok(psio::to_pssz(&true));
     let no: Result<Vec<u8>, String> = Ok(psio::to_pssz(&false));
     let nothing: Result<Vec<u8>, String> = Ok(Vec::new());
-    let no_refusal = |result: Result<Vec<u8>, String>, text: &str| refused_by("accounts", result, text);
+    let no_refusal =
+        |result: Result<Vec<u8>, String>, text: &str| refused_by("accounts", result, text);
     use NewAccountMode::*;
 
-    no_refusal(new_account(&mut chain, "accounts", "alice", "auth-any", RequireNew), "not started");
+    no_refusal(
+        new_account(&mut chain, "accounts", "alice", "auth-any", RequireNew),
+        "not started",
+    );
 
     // init: every account with code, under auth-delg; a second init changes nothing
     assert_eq!(acc(&mut chain, "alice", "init", Vec::new()), nothing);
-    for name in ["transact", "db", "accounts", "setcode", "producers", "auth-any", "auth-none", "cpu-limit", "conformcap", "root"] {
+    for name in [
+        "transact",
+        "db",
+        "accounts",
+        "setcode",
+        "producers",
+        "auth-any",
+        "auth-none",
+        "cpu-limit",
+        "conformcap",
+        "root",
+    ] {
         assert_eq!(
             get_account(&mut chain, name),
             Some((account(name), account("auth-delg"), 0, 0)),
@@ -598,7 +780,12 @@ fn accounts_its_rows_checks_and_texts() {
 
     // newAccount: the name checks, in order
     no_refusal(
-        acc(&mut chain, "accounts", "newAccount", psio::to_pssz(&(AccountNumber::new(0), account("auth-any"), RequireNew))),
+        acc(
+            &mut chain,
+            "accounts",
+            "newAccount",
+            psio::to_pssz(&(AccountNumber::new(0), account("auth-any"), RequireNew)),
+        ),
         "invalid account name",
     );
     no_refusal(
@@ -613,17 +800,50 @@ fn accounts_its_rows_checks_and_texts() {
         new_account(&mut chain, "bob", "longname+1", "auth-any", RequireNew),
         "Subaccounts can only be created by the primary account",
     );
-    no_refusal(new_account(&mut chain, "bob", "longname1", "nobody", RequireNew), "unknown auth service");
-    assert_eq!(new_account(&mut chain, "accounts", "alice", "auth-any", RequireNew), yes);
-    assert_eq!(new_account(&mut chain, "bob", "longname1", "auth-any", RequireNew), yes);
-    assert_eq!(new_account(&mut chain, "longname1", "longname1+1", "auth-any", RequireNew), yes);
-    assert_eq!(get_account(&mut chain, "alice"), Some((account("alice"), account("auth-any"), 0, 0)));
+    no_refusal(
+        new_account(&mut chain, "bob", "longname1", "nobody", RequireNew),
+        "unknown auth service",
+    );
+    assert_eq!(
+        new_account(&mut chain, "accounts", "alice", "auth-any", RequireNew),
+        yes
+    );
+    assert_eq!(
+        new_account(&mut chain, "bob", "longname1", "auth-any", RequireNew),
+        yes
+    );
+    assert_eq!(
+        new_account(
+            &mut chain,
+            "longname1",
+            "longname1+1",
+            "auth-any",
+            RequireNew
+        ),
+        yes
+    );
+    assert_eq!(
+        get_account(&mut chain, "alice"),
+        Some((account("alice"), account("auth-any"), 0, 0))
+    );
 
     // an account that exists
-    no_refusal(new_account(&mut chain, "accounts", "alice", "auth-any", RequireNew), "account already exists");
-    no_refusal(new_account(&mut chain, "accounts", "alice", "auth-none", MatchExisting), "account already exists");
-    assert_eq!(new_account(&mut chain, "accounts", "alice", "auth-any", MatchExisting), no);
-    assert_eq!(new_account(&mut chain, "accounts", "alice", "auth-none", KeepExisting), no);
+    no_refusal(
+        new_account(&mut chain, "accounts", "alice", "auth-any", RequireNew),
+        "account already exists",
+    );
+    no_refusal(
+        new_account(&mut chain, "accounts", "alice", "auth-none", MatchExisting),
+        "account already exists",
+    );
+    assert_eq!(
+        new_account(&mut chain, "accounts", "alice", "auth-any", MatchExisting),
+        no
+    );
+    assert_eq!(
+        new_account(&mut chain, "accounts", "alice", "auth-none", KeepExisting),
+        no
+    );
     // (the name checks come before the look for the row)
     no_refusal(
         new_account(&mut chain, "bob", "alice", "auth-any", KeepExisting),
@@ -631,36 +851,98 @@ fn accounts_its_rows_checks_and_texts() {
     );
 
     // preapproveAcc
-    no_refusal(acc(&mut chain, "bob", "preapproveAcc", psio::to_pssz(&(account("carolina"),))), "unauthorized");
     no_refusal(
-        acc(&mut chain, "bob", "preapproveAcc", psio::to_pssz(&(account("x-carol"),))),
+        acc(
+            &mut chain,
+            "bob",
+            "preapproveAcc",
+            psio::to_pssz(&(account("carolina"),)),
+        ),
+        "unauthorized",
+    );
+    no_refusal(
+        acc(
+            &mut chain,
+            "bob",
+            "preapproveAcc",
+            psio::to_pssz(&(account("x-carol"),)),
+        ),
         "The 'x-' account prefix is reserved for infrastructure providers",
     );
     no_refusal(
-        acc(&mut chain, "bob", "preapproveAcc", psio::to_pssz(&(account("alice+2"),))),
+        acc(
+            &mut chain,
+            "bob",
+            "preapproveAcc",
+            psio::to_pssz(&(account("alice+2"),)),
+        ),
         "subaccount alice+2 can only be created by alice",
     );
-    assert_eq!(acc(&mut chain, "namemarket", "preapproveAcc", psio::to_pssz(&(account("carolina"),))), nothing);
+    assert_eq!(
+        acc(
+            &mut chain,
+            "namemarket",
+            "preapproveAcc",
+            psio::to_pssz(&(account("carolina"),))
+        ),
+        nothing
+    );
 
     // exists, getAuthOf
-    assert_eq!(acc(&mut chain, "bob", "exists", psio::to_pssz(&(account("alice"),))), yes);
-    assert_eq!(acc(&mut chain, "bob", "exists", psio::to_pssz(&(account("zed"),))), no);
     assert_eq!(
-        acc(&mut chain, "bob", "getAuthOf", psio::to_pssz(&(account("alice"),))),
+        acc(
+            &mut chain,
+            "bob",
+            "exists",
+            psio::to_pssz(&(account("alice"),))
+        ),
+        yes
+    );
+    assert_eq!(
+        acc(
+            &mut chain,
+            "bob",
+            "exists",
+            psio::to_pssz(&(account("zed"),))
+        ),
+        no
+    );
+    assert_eq!(
+        acc(
+            &mut chain,
+            "bob",
+            "getAuthOf",
+            psio::to_pssz(&(account("alice"),))
+        ),
         Ok(psio::to_pssz(&account("auth-any")))
     );
     no_refusal(
-        acc(&mut chain, "bob", "getAuthOf", psio::to_pssz(&(account("zed"),))),
+        acc(
+            &mut chain,
+            "bob",
+            "getAuthOf",
+            psio::to_pssz(&(account("zed"),)),
+        ),
         "account zed does not exist",
     );
 
     // useTxSeq
     no_refusal(
-        acc(&mut chain, "bob", "useTxSeq", psio::to_pssz(&(account("alice"), 1u32))),
+        acc(
+            &mut chain,
+            "bob",
+            "useTxSeq",
+            psio::to_pssz(&(account("alice"), 1u32)),
+        ),
         "only transact may use a transaction sequence",
     );
     assert_eq!(
-        acc(&mut chain, "transact", "useTxSeq", psio::to_pssz(&(account("alice"), 5u32))),
+        acc(
+            &mut chain,
+            "transact",
+            "useTxSeq",
+            psio::to_pssz(&(account("alice"), 5u32))
+        ),
         Ok(psio::to_pssz(&account("auth-any")))
     );
     for sequence in [5u32, 2] {
@@ -670,40 +952,112 @@ fn accounts_its_rows_checks_and_texts() {
         );
     }
     no_refusal(
-        acc(&mut chain, "transact", "useTxSeq", psio::to_pssz(&(account("zed"), 1u32))),
+        acc(
+            &mut chain,
+            "transact",
+            "useTxSeq",
+            psio::to_pssz(&(account("zed"), 1u32)),
+        ),
         "account zed does not exist",
     );
-    assert_eq!(get_account(&mut chain, "alice"), Some((account("alice"), account("auth-any"), 0, 5)));
+    assert_eq!(
+        get_account(&mut chain, "alice"),
+        Some((account("alice"), account("auth-any"), 0, 5))
+    );
 
     // setAuthServ asks the auth service (canAuthUserSys), then counts
-    assert_eq!(acc(&mut chain, "alice", "setAuthServ", psio::to_pssz(&(account("auth-none"),))), nothing);
-    assert_eq!(get_account(&mut chain, "alice"), Some((account("alice"), account("auth-none"), 1, 5)));
+    assert_eq!(
+        acc(
+            &mut chain,
+            "alice",
+            "setAuthServ",
+            psio::to_pssz(&(account("auth-none"),))
+        ),
+        nothing
+    );
+    assert_eq!(
+        get_account(&mut chain, "alice"),
+        Some((account("alice"), account("auth-none"), 1, 5))
+    );
     no_refusal(
-        acc(&mut chain, "zed", "setAuthServ", psio::to_pssz(&(account("auth-none"),))),
+        acc(
+            &mut chain,
+            "zed",
+            "setAuthServ",
+            psio::to_pssz(&(account("auth-none"),)),
+        ),
         "account zed does not exist",
     );
     // incAuthSeq: the account's auth service only
-    assert_eq!(acc(&mut chain, "bob", "incAuthSeq", psio::to_pssz(&(account("alice"),))), nothing);
-    assert_eq!(get_account(&mut chain, "alice"), Some((account("alice"), account("auth-none"), 1, 5)));
-    assert_eq!(acc(&mut chain, "auth-none", "incAuthSeq", psio::to_pssz(&(account("alice"),))), nothing);
-    assert_eq!(get_account(&mut chain, "alice"), Some((account("alice"), account("auth-none"), 2, 5)));
+    assert_eq!(
+        acc(
+            &mut chain,
+            "bob",
+            "incAuthSeq",
+            psio::to_pssz(&(account("alice"),))
+        ),
+        nothing
+    );
+    assert_eq!(
+        get_account(&mut chain, "alice"),
+        Some((account("alice"), account("auth-none"), 1, 5))
+    );
+    assert_eq!(
+        acc(
+            &mut chain,
+            "auth-none",
+            "incAuthSeq",
+            psio::to_pssz(&(account("alice"),))
+        ),
+        nothing
+    );
+    assert_eq!(
+        get_account(&mut chain, "alice"),
+        Some((account("alice"), account("auth-none"), 2, 5))
+    );
 
     // freeze and unfreeze
     let both = psio::to_pssz(&(vec![account("longname1")], Some("why".to_string())));
-    no_refusal(acc(&mut chain, "bob", "freeze", both.clone()), "unauthorized");
-    no_refusal(acc(&mut chain, "bob", "unfreeze", both.clone()), "unauthorized");
     no_refusal(
-        acc(&mut chain, "accounts", "freeze", psio::to_pssz(&(vec![account("zed")], None::<String>))),
+        acc(&mut chain, "bob", "freeze", both.clone()),
+        "unauthorized",
+    );
+    no_refusal(
+        acc(&mut chain, "bob", "unfreeze", both.clone()),
+        "unauthorized",
+    );
+    no_refusal(
+        acc(
+            &mut chain,
+            "accounts",
+            "freeze",
+            psio::to_pssz(&(vec![account("zed")], None::<String>)),
+        ),
         "account zed does not exist",
     );
     assert_eq!(acc(&mut chain, "accounts", "freeze", both.clone()), nothing);
-    assert_eq!(get_account(&mut chain, "longname1"), Some((account("longname1"), account("auth-none"), 1, 0)));
+    assert_eq!(
+        get_account(&mut chain, "longname1"),
+        Some((account("longname1"), account("auth-none"), 1, 0))
+    );
     assert_eq!(acc(&mut chain, "accounts", "freeze", both.clone()), nothing);
-    assert_eq!(get_account(&mut chain, "longname1"), Some((account("longname1"), account("auth-none"), 1, 0)));
-    assert_eq!(acc(&mut chain, "accounts", "unfreeze", both.clone()), nothing);
-    assert_eq!(get_account(&mut chain, "longname1"), Some((account("longname1"), account("auth-any"), 2, 0)));
+    assert_eq!(
+        get_account(&mut chain, "longname1"),
+        Some((account("longname1"), account("auth-none"), 1, 0))
+    );
+    assert_eq!(
+        acc(&mut chain, "accounts", "unfreeze", both.clone()),
+        nothing
+    );
+    assert_eq!(
+        get_account(&mut chain, "longname1"),
+        Some((account("longname1"), account("auth-any"), 2, 0))
+    );
     assert_eq!(acc(&mut chain, "accounts", "unfreeze", both), nothing);
-    assert_eq!(get_account(&mut chain, "longname1"), Some((account("longname1"), account("auth-any"), 2, 0)));
+    assert_eq!(
+        get_account(&mut chain, "longname1"),
+        Some((account("longname1"), account("auth-any"), 2, 0))
+    );
 }
 
 #[test]
@@ -711,15 +1065,36 @@ fn the_small_services_answer() {
     let mut chain = Chain::new("small-services");
     let list = psio::to_pssz(&(account("alice"), vec![account("bob"), account("alice")]));
     let other = psio::to_pssz(&(account("alice"), vec![account("bob")]));
-    assert_eq!(chain.call("x", "auth-any", "isAuthSys", list.clone()), Ok(psio::to_pssz(&true)));
-    assert_eq!(chain.call("x", "auth-any", "isAuthSys", other.clone()), Ok(psio::to_pssz(&false)));
-    assert_eq!(chain.call("x", "auth-any", "isRejectSys", list.clone()), Ok(psio::to_pssz(&true)));
-    assert_eq!(chain.call("x", "auth-any", "isRejectSys", other), Ok(psio::to_pssz(&false)));
-    assert_eq!(chain.call("x", "auth-none", "isAuthSys", list.clone()), Ok(psio::to_pssz(&false)));
-    assert_eq!(chain.call("x", "auth-none", "isRejectSys", list), Ok(psio::to_pssz(&true)));
+    assert_eq!(
+        chain.call("x", "auth-any", "isAuthSys", list.clone()),
+        Ok(psio::to_pssz(&true))
+    );
+    assert_eq!(
+        chain.call("x", "auth-any", "isAuthSys", other.clone()),
+        Ok(psio::to_pssz(&false))
+    );
+    assert_eq!(
+        chain.call("x", "auth-any", "isRejectSys", list.clone()),
+        Ok(psio::to_pssz(&true))
+    );
+    assert_eq!(
+        chain.call("x", "auth-any", "isRejectSys", other),
+        Ok(psio::to_pssz(&false))
+    );
+    assert_eq!(
+        chain.call("x", "auth-none", "isAuthSys", list.clone()),
+        Ok(psio::to_pssz(&false))
+    );
+    assert_eq!(
+        chain.call("x", "auth-none", "isRejectSys", list),
+        Ok(psio::to_pssz(&true))
+    );
     let user = psio::to_pssz(&(account("alice"),));
     for service in ["auth-any", "auth-none"] {
-        assert_eq!(chain.call("x", service, "canAuthUserSys", user.clone()), Ok(Vec::new()));
+        assert_eq!(
+            chain.call("x", service, "canAuthUserSys", user.clone()),
+            Ok(Vec::new())
+        );
         assert_eq!(
             chain.call("x", service, "getDlgsSys", user.clone()),
             Ok(psio::to_pssz(&Vec::<AccountNumber>::new()))
@@ -727,21 +1102,40 @@ fn the_small_services_answer() {
     }
     refused_by(
         "cpu-limit",
-        chain.call("alice", "cpu-limit", "setCpuLimit", psio::to_pssz(&(Some(1_000_000_000u64),))),
+        chain.call(
+            "alice",
+            "cpu-limit",
+            "setCpuLimit",
+            psio::to_pssz(&(Some(1_000_000_000u64),)),
+        ),
         "Unauthorized call to setCpuLimit",
     );
     assert_eq!(
-        chain.call("vserver", "cpu-limit", "setCpuLimit", psio::to_pssz(&(None::<u64>,))),
+        chain.call(
+            "vserver",
+            "cpu-limit",
+            "setCpuLimit",
+            psio::to_pssz(&(None::<u64>,))
+        ),
         Ok(Vec::new())
     );
     assert_eq!(
-        chain.call("vserver", "cpu-limit", "setCpuLimit", psio::to_pssz(&(Some(10_000_000_000u64),))),
+        chain.call(
+            "vserver",
+            "cpu-limit",
+            "setCpuLimit",
+            psio::to_pssz(&(Some(10_000_000_000u64),))
+        ),
         Ok(Vec::new())
     );
     // AN ACTION THAT TAKES NO ARGUMENTS takes the packed empty list and
     // nothing else: no bytes and other bytes are refused, as the C++
     // dispatch refuses them
-    for (service, method) in [("accounts", "init"), ("producers", "getProducers"), ("db", "blockRange")] {
+    for (service, method) in [
+        ("accounts", "init"),
+        ("producers", "getProducers"),
+        ("db", "blockRange"),
+    ] {
         for bytes in [Vec::new(), vec![1u8], vec![0u8, 0], b"junk".to_vec()] {
             let error = chain
                 .act_as_given(
@@ -754,14 +1148,25 @@ fn the_small_services_answer() {
                     },
                 )
                 .expect_err("arguments of an action that takes none");
-            let start = format!("invalid argument encoding for {}: ", MethodNumber::from(method));
-            assert!(error.starts_with(&start), "{service}::{method} {bytes:?}: {error}");
+            let start = format!(
+                "invalid argument encoding for {}: ",
+                MethodNumber::from(method)
+            );
+            assert!(
+                error.starts_with(&start),
+                "{service}::{method} {bytes:?}: {error}"
+            );
         }
     }
 
     // The clock is not a transaction's
-    let error = chain.call("transact", "cpu-limit", "getCpuTime", Vec::new()).unwrap_err();
-    assert_eq!(error, "clockGetTime cannot be called in a deterministic context");
+    let error = chain
+        .call("transact", "cpu-limit", "getCpuTime", Vec::new())
+        .unwrap_err();
+    assert_eq!(
+        error,
+        "clockGetTime cannot be called in a deterministic context"
+    );
     let time = chain
         .act(
             DbMode::rpc(),
@@ -797,15 +1202,26 @@ fn setcode_row(chain: &Chain, table: u16, key: &[u8]) -> Option<Vec<u8>> {
     let bc = chain.block();
     let mut at = psio::to_key(&(account("setcode"), table, 0u8));
     at.extend_from_slice(key);
-    bc.db.kv_get_raw(DbId::Service, &at).unwrap().map(|row| row.to_vec())
+    bc.db
+        .kv_get_raw(DbId::Service, &at)
+        .unwrap()
+        .map(|row| row.to_vec())
 }
 
 fn code_of(chain: &Chain, name: &str) -> Option<CodeRow> {
-    chain.block().db.kv_get(CodeRow::DB, &psibase::code_key(account(name))).unwrap()
+    chain
+        .block()
+        .db
+        .kv_get(CodeRow::DB, &psibase::code_key(account(name)))
+        .unwrap()
 }
 
 fn code_by_hash(chain: &Chain, hash: &psibase::Checksum256) -> Option<psibase::CodeByHashRow> {
-    chain.block().db.kv_get(DbId::Native, &psibase::code_by_hash_key(hash, 0, 1)).unwrap()
+    chain
+        .block()
+        .db
+        .kv_get(DbId::Native, &psibase::code_by_hash_key(hash, 0, 1))
+        .unwrap()
 }
 
 fn refs(chain: &Chain, hash: &psibase::Checksum256) -> Option<u32> {
@@ -834,13 +1250,37 @@ fn setcode_its_rows_checks_and_texts() {
     assert_eq!(refs(&chain, &psibase::sha256(CONFORMANCE_WASM)), Some(2));
 
     // the default version
-    assert_eq!(sc(&mut chain, "alice", "defaultVmVersion", Vec::new()), Ok(psio::to_pssz(&1u8)));
+    assert_eq!(
+        sc(&mut chain, "alice", "defaultVmVersion", Vec::new()),
+        Ok(psio::to_pssz(&1u8))
+    );
     no(
-        sc(&mut chain, "alice", "setDefaultVmVersion", psio::to_pssz(&(1u8,))),
+        sc(
+            &mut chain,
+            "alice",
+            "setDefaultVmVersion",
+            psio::to_pssz(&(1u8,)),
+        ),
         "only setcode may set the default version",
     );
-    no(sc(&mut chain, "setcode", "setDefaultVmVersion", psio::to_pssz(&(2u8,))), "unsupported type or version");
-    assert_eq!(sc(&mut chain, "setcode", "setDefaultVmVersion", psio::to_pssz(&(1u8,))), nothing);
+    no(
+        sc(
+            &mut chain,
+            "setcode",
+            "setDefaultVmVersion",
+            psio::to_pssz(&(2u8,)),
+        ),
+        "unsupported type or version",
+    );
+    assert_eq!(
+        sc(
+            &mut chain,
+            "setcode",
+            "setDefaultVmVersion",
+            psio::to_pssz(&(1u8,))
+        ),
+        nothing
+    );
     assert_eq!(setcode_row(&chain, 3, &[]), Some(psio::to_pssz(&(1u8,))));
 
     // setCode: the account itself
@@ -851,83 +1291,266 @@ fn setcode_its_rows_checks_and_texts() {
         sc(&mut chain, "bob", "setCode", set("alice", 0, 0, &one)),
         "sender must match service account, or the account must have authorised this code, with this vmType and vmVersion, (authCode) in this transaction",
     );
-    no(sc(&mut chain, "alice", "setCode", set("alice", 1, 0, &one)), "unsupported type or version");
-    no(sc(&mut chain, "alice", "setCode", set("alice", 0, 2, &one)), "unsupported type or version");
-    assert_eq!(sc(&mut chain, "alice", "setCode", set("alice", 0, 0, &one)), nothing);
+    no(
+        sc(&mut chain, "alice", "setCode", set("alice", 1, 0, &one)),
+        "unsupported type or version",
+    );
+    no(
+        sc(&mut chain, "alice", "setCode", set("alice", 0, 2, &one)),
+        "unsupported type or version",
+    );
+    assert_eq!(
+        sc(&mut chain, "alice", "setCode", set("alice", 0, 0, &one)),
+        nothing
+    );
     let row = code_of(&chain, "alice").unwrap();
-    assert_eq!((row.codeNum, row.flags, row.codeHash, row.vmType, row.vmVersion), (account("alice"), 0, h1, 0, 1));
-    assert_eq!(code_by_hash(&chain, &h1).map(|row| row.code), Some(one.clone()));
+    assert_eq!(
+        (
+            row.codeNum,
+            row.flags,
+            row.codeHash,
+            row.vmType,
+            row.vmVersion
+        ),
+        (account("alice"), 0, h1, 0, 1)
+    );
+    assert_eq!(
+        code_by_hash(&chain, &h1).map(|row| row.code),
+        Some(one.clone())
+    );
     assert_eq!(refs(&chain, &h1), Some(1));
     // the same code again changes nothing; a second account shares it
-    assert_eq!(sc(&mut chain, "alice", "setCode", set("alice", 0, 1, &one)), nothing);
+    assert_eq!(
+        sc(&mut chain, "alice", "setCode", set("alice", 0, 1, &one)),
+        nothing
+    );
     assert_eq!(refs(&chain, &h1), Some(1));
-    assert_eq!(sc(&mut chain, "bob", "setCode", set("bob", 0, 0, &one)), nothing);
+    assert_eq!(
+        sc(&mut chain, "bob", "setCode", set("bob", 0, 0, &one)),
+        nothing
+    );
     assert_eq!(refs(&chain, &h1), Some(2));
     // other code: the old count drops, and the code goes with its last user
-    assert_eq!(sc(&mut chain, "alice", "setCode", set("alice", 0, 0, &two)), nothing);
+    assert_eq!(
+        sc(&mut chain, "alice", "setCode", set("alice", 0, 0, &two)),
+        nothing
+    );
     assert_eq!((refs(&chain, &h1), refs(&chain, &h2)), (Some(1), Some(1)));
-    assert_eq!(sc(&mut chain, "bob", "setCode", set("bob", 0, 0, &[])), nothing);
+    assert_eq!(
+        sc(&mut chain, "bob", "setCode", set("bob", 0, 0, &[])),
+        nothing
+    );
     assert_eq!(refs(&chain, &h1), None);
     assert!(code_by_hash(&chain, &h1).is_none());
     assert!(code_of(&chain, "bob").is_none());
 
     // authCode
     no(
-        sc(&mut chain, "bob", "authCode", psio::to_pssz(&(account("alice"), h1, 0u8, 0u8))),
+        sc(
+            &mut chain,
+            "bob",
+            "authCode",
+            psio::to_pssz(&(account("alice"), h1, 0u8, 0u8)),
+        ),
         "only the account itself, or the primary account of a sub-account, may authorise its code",
     );
     no(
-        sc(&mut chain, "alice", "authCode", psio::to_pssz(&(account("alice"), [0u8; 32], 0u8, 0u8))),
+        sc(
+            &mut chain,
+            "alice",
+            "authCode",
+            psio::to_pssz(&(account("alice"), [0u8; 32], 0u8, 0u8)),
+        ),
         "authCode names the hash of the code to be set",
     );
-    assert_eq!(sc(&mut chain, "alice", "authCode", psio::to_pssz(&(account("alice+1"), h1, 0u8, 0u8))), nothing);
+    assert_eq!(
+        sc(
+            &mut chain,
+            "alice",
+            "authCode",
+            psio::to_pssz(&(account("alice+1"), h1, 0u8, 0u8))
+        ),
+        nothing
+    );
 
     // staged code
-    let stage = |service: &str, id: u64, code: &[u8]| psio::to_pssz(&(account(service), id, 0u8, 0u8, code.to_vec()));
-    no(sc(&mut chain, "carolina", "stageCode", stage("bob", 7, &[])), "Cannot stage empty code");
-    assert_eq!(sc(&mut chain, "carolina", "stageCode", stage("bob", 7, &one)), nothing);
-    no(sc(&mut chain, "carolina", "stageCode", stage("bob", 7, &two)), "staged code id must be unique");
-    assert_eq!(refs(&chain, &h1), Some(1));
-    assert_eq!(code_by_hash(&chain, &h1).map(|row| row.code), Some(one.clone()));
+    let stage = |service: &str, id: u64, code: &[u8]| {
+        psio::to_pssz(&(account(service), id, 0u8, 0u8, code.to_vec()))
+    };
+    no(
+        sc(&mut chain, "carolina", "stageCode", stage("bob", 7, &[])),
+        "Cannot stage empty code",
+    );
     assert_eq!(
-        setcode_row(&chain, 1, &psio::to_key(&(account("carolina"), 7u64, account("bob")))),
-        Some(psio::to_pssz(&(account("carolina"), account("bob"), 7u64, h1, 0u8, 1u8)))
+        sc(&mut chain, "carolina", "stageCode", stage("bob", 7, &one)),
+        nothing
+    );
+    no(
+        sc(&mut chain, "carolina", "stageCode", stage("bob", 7, &two)),
+        "staged code id must be unique",
+    );
+    assert_eq!(refs(&chain, &h1), Some(1));
+    assert_eq!(
+        code_by_hash(&chain, &h1).map(|row| row.code),
+        Some(one.clone())
+    );
+    assert_eq!(
+        setcode_row(
+            &chain,
+            1,
+            &psio::to_key(&(account("carolina"), 7u64, account("bob")))
+        ),
+        Some(psio::to_pssz(&(
+            account("carolina"),
+            account("bob"),
+            7u64,
+            h1,
+            0u8,
+            1u8
+        )))
     );
     let staged = |from: &str, id: u64, version: u8, hash: psibase::Checksum256| {
         psio::to_pssz(&(account(from), id, 0u8, version, hash))
     };
-    no(sc(&mut chain, "bob", "setCodeStaged", staged("carolina", 8, 0, h1)), "staged code does not exist");
-    no(sc(&mut chain, "alice", "setCodeStaged", staged("carolina", 7, 0, h1)), "staged code does not exist");
-    no(sc(&mut chain, "bob", "setCodeStaged", staged("carolina", 7, 0, h2)), "staged code does not match");
     no(
-        sc(&mut chain, "bob", "setCodeStaged", psio::to_pssz(&(account("carolina"), 7u64, 1u8, 0u8, h1))),
+        sc(
+            &mut chain,
+            "bob",
+            "setCodeStaged",
+            staged("carolina", 8, 0, h1),
+        ),
+        "staged code does not exist",
+    );
+    no(
+        sc(
+            &mut chain,
+            "alice",
+            "setCodeStaged",
+            staged("carolina", 7, 0, h1),
+        ),
+        "staged code does not exist",
+    );
+    no(
+        sc(
+            &mut chain,
+            "bob",
+            "setCodeStaged",
+            staged("carolina", 7, 0, h2),
+        ),
+        "staged code does not match",
+    );
+    no(
+        sc(
+            &mut chain,
+            "bob",
+            "setCodeStaged",
+            psio::to_pssz(&(account("carolina"), 7u64, 1u8, 0u8, h1)),
+        ),
         "unsupported type or version",
     );
-    assert_eq!(sc(&mut chain, "bob", "setCodeStaged", staged("carolina", 7, 0, h1)), nothing);
+    assert_eq!(
+        sc(
+            &mut chain,
+            "bob",
+            "setCodeStaged",
+            staged("carolina", 7, 0, h1)
+        ),
+        nothing
+    );
     assert_eq!(code_of(&chain, "bob").map(|row| row.codeHash), Some(h1));
     assert_eq!(refs(&chain, &h1), Some(1));
-    assert!(setcode_row(&chain, 1, &psio::to_key(&(account("carolina"), 7u64, account("bob")))).is_none());
+    assert!(setcode_row(
+        &chain,
+        1,
+        &psio::to_key(&(account("carolina"), 7u64, account("bob")))
+    )
+    .is_none());
     // unstage: the stager's own
-    assert_eq!(sc(&mut chain, "carolina", "stageCode", stage("davidson", 1, &two)), nothing);
+    assert_eq!(
+        sc(
+            &mut chain,
+            "carolina",
+            "stageCode",
+            stage("davidson", 1, &two)
+        ),
+        nothing
+    );
     assert_eq!(refs(&chain, &h2), Some(2));
-    no(sc(&mut chain, "bob", "unstageCode", psio::to_pssz(&(account("davidson"), 1u64))), "staged code does not exist");
-    assert_eq!(sc(&mut chain, "carolina", "unstageCode", psio::to_pssz(&(account("davidson"), 1u64))), nothing);
+    no(
+        sc(
+            &mut chain,
+            "bob",
+            "unstageCode",
+            psio::to_pssz(&(account("davidson"), 1u64)),
+        ),
+        "staged code does not exist",
+    );
+    assert_eq!(
+        sc(
+            &mut chain,
+            "carolina",
+            "unstageCode",
+            psio::to_pssz(&(account("davidson"), 1u64))
+        ),
+        nothing
+    );
     assert_eq!(refs(&chain, &h2), Some(1));
 
     // flags, and the verify sequence
-    no(sc(&mut chain, "alice", "setFlags", psio::to_pssz(&(account("alice"), 1u64))), "incorrect sender");
-    assert_eq!(sc(&mut chain, "alice", "verifySeq", Vec::new()), Ok(psio::to_pssz(&0u64)));
+    no(
+        sc(
+            &mut chain,
+            "alice",
+            "setFlags",
+            psio::to_pssz(&(account("alice"), 1u64)),
+        ),
+        "incorrect sender",
+    );
     assert_eq!(
-        sc(&mut chain, "setcode", "setFlags", psio::to_pssz(&(account("alice"), CodeRow::IS_VERIFY))),
+        sc(&mut chain, "alice", "verifySeq", Vec::new()),
+        Ok(psio::to_pssz(&0u64))
+    );
+    assert_eq!(
+        sc(
+            &mut chain,
+            "setcode",
+            "setFlags",
+            psio::to_pssz(&(account("alice"), CodeRow::IS_VERIFY))
+        ),
         nothing
     );
-    assert_eq!(code_of(&chain, "alice").map(|row| row.flags), Some(CodeRow::IS_VERIFY));
-    assert_eq!(sc(&mut chain, "alice", "verifySeq", Vec::new()), Ok(psio::to_pssz(&1u64)));
+    assert_eq!(
+        code_of(&chain, "alice").map(|row| row.flags),
+        Some(CodeRow::IS_VERIFY)
+    );
+    assert_eq!(
+        sc(&mut chain, "alice", "verifySeq", Vec::new()),
+        Ok(psio::to_pssz(&1u64))
+    );
     assert_eq!(setcode_row(&chain, 2, &[]), Some(psio::to_pssz(&(1u64,))));
     // an account with flags and no code keeps its row; with neither it has none
-    assert_eq!(sc(&mut chain, "setcode", "setFlags", psio::to_pssz(&(account("erin"), 4u64))), nothing);
-    assert_eq!(code_of(&chain, "erin").map(|row| (row.flags, row.codeHash)), Some((4, [0u8; 32])));
-    assert_eq!(sc(&mut chain, "setcode", "setFlags", psio::to_pssz(&(account("erin"), 0u64))), nothing);
+    assert_eq!(
+        sc(
+            &mut chain,
+            "setcode",
+            "setFlags",
+            psio::to_pssz(&(account("erin"), 4u64))
+        ),
+        nothing
+    );
+    assert_eq!(
+        code_of(&chain, "erin").map(|row| (row.flags, row.codeHash)),
+        Some((4, [0u8; 32]))
+    );
+    assert_eq!(
+        sc(
+            &mut chain,
+            "setcode",
+            "setFlags",
+            psio::to_pssz(&(account("erin"), 0u64))
+        ),
+        nothing
+    );
     assert!(code_of(&chain, "erin").is_none());
 }
 
@@ -941,11 +1564,20 @@ fn pr(chain: &mut Chain, sender: &str, method: &str, args: Vec<u8>) -> Result<Ve
 }
 
 fn status(chain: &Chain) -> StatusRow {
-    chain.block().db.kv_get(DbId::Native, &psibase::status_key()).unwrap().unwrap()
+    chain
+        .block()
+        .db
+        .kv_get(DbId::Native, &psibase::status_key())
+        .unwrap()
+        .unwrap()
 }
 
 fn producer(name: &str) -> Producer {
-    Producer { name: account(name), auth: Claim::default(), finality: None }
+    Producer {
+        name: account(name),
+        auth: Claim::default(),
+        finality: None,
+    }
 }
 
 #[test]
@@ -954,19 +1586,62 @@ fn producers_its_rows_checks_and_texts() {
     let nothing: Result<Vec<u8>, String> = Ok(Vec::new());
     let no = |result: Result<Vec<u8>, String>, text: &str| refused_by("producers", result, text);
     let not_the_service = "sender must match service account";
-    let key = |service: &str| Claim { service: account(service), rawData: vec![1, 2, 3] };
+    let key = |service: &str| Claim {
+        service: account(service),
+        rawData: vec![1, 2, 3],
+    };
 
     // only the service itself changes the producers
     no(pr(&mut chain, "alice", "init", Vec::new()), not_the_service);
-    no(pr(&mut chain, "alice", "setProducers", psio::to_pssz(&(vec![producer("alice")],))), not_the_service);
     no(
-        pr(&mut chain, "alice", "setConsensus", psio::to_pssz(&(ConsensusData::default(),))),
+        pr(
+            &mut chain,
+            "alice",
+            "setProducers",
+            psio::to_pssz(&(vec![producer("alice")],)),
+        ),
         not_the_service,
     );
-    no(pr(&mut chain, "alice", "addProducer", psio::to_pssz(&(account("alice"),))), not_the_service);
-    no(pr(&mut chain, "alice", "removeProducer", psio::to_pssz(&(account("alice"),))), not_the_service);
-    no(pr(&mut chain, "alice", "setFinality", psio::to_pssz(&(None::<AccountNumber>,))), not_the_service);
-    no(pr(&mut chain, "alice", "setMaxProds", psio::to_pssz(&(3u8,))), not_the_service);
+    no(
+        pr(
+            &mut chain,
+            "alice",
+            "setConsensus",
+            psio::to_pssz(&(ConsensusData::default(),)),
+        ),
+        not_the_service,
+    );
+    no(
+        pr(
+            &mut chain,
+            "alice",
+            "addProducer",
+            psio::to_pssz(&(account("alice"),)),
+        ),
+        not_the_service,
+    );
+    no(
+        pr(
+            &mut chain,
+            "alice",
+            "removeProducer",
+            psio::to_pssz(&(account("alice"),)),
+        ),
+        not_the_service,
+    );
+    no(
+        pr(
+            &mut chain,
+            "alice",
+            "setFinality",
+            psio::to_pssz(&(None::<AccountNumber>,)),
+        ),
+        not_the_service,
+    );
+    no(
+        pr(&mut chain, "alice", "setMaxProds", psio::to_pssz(&(3u8,))),
+        not_the_service,
+    );
 
     // The chain of the test has one producer, the account 0 that makes
     // its blocks, with no key. init makes the producers' accounts: here
@@ -978,46 +1653,148 @@ fn producers_its_rows_checks_and_texts() {
         Ok(psio::to_pssz(&vec![AccountNumber::new(0)]))
     );
     assert_eq!(
-        pr(&mut chain, "alice", "getDlgsSys", psio::to_pssz(&(account("alice"),))),
+        pr(
+            &mut chain,
+            "alice",
+            "getDlgsSys",
+            psio::to_pssz(&(account("alice"),))
+        ),
         Ok(psio::to_pssz(&vec![AccountNumber::new(0)]))
     );
     for name in ["producers+2", "producers+3"] {
         assert_eq!(
-            pr(&mut chain, "alice", "getThreshold", psio::to_pssz(&(account(name),))),
+            pr(
+                &mut chain,
+                "alice",
+                "getThreshold",
+                psio::to_pssz(&(account(name),))
+            ),
             Ok(psio::to_pssz(&1u32))
         );
         assert_eq!(
-            pr(&mut chain, "alice", "antiThreshold", psio::to_pssz(&(account(name),))),
+            pr(
+                &mut chain,
+                "alice",
+                "antiThreshold",
+                psio::to_pssz(&(account(name),))
+            ),
             Ok(psio::to_pssz(&1u32))
         );
     }
-    no(pr(&mut chain, "alice", "getThreshold", psio::to_pssz(&(account("alice"),))), "Invalid account");
-    no(pr(&mut chain, "alice", "antiThreshold", psio::to_pssz(&(account("alice"),))), "Invalid account");
+    no(
+        pr(
+            &mut chain,
+            "alice",
+            "getThreshold",
+            psio::to_pssz(&(account("alice"),)),
+        ),
+        "Invalid account",
+    );
+    no(
+        pr(
+            &mut chain,
+            "alice",
+            "antiThreshold",
+            psio::to_pssz(&(account("alice"),)),
+        ),
+        "Invalid account",
+    );
     let who = |names: &[u64]| {
-        psio::to_pssz(&(account("producers+3"), names.iter().map(|n| AccountNumber::new(*n)).collect::<Vec<_>>()))
+        psio::to_pssz(&(
+            account("producers+3"),
+            names
+                .iter()
+                .map(|n| AccountNumber::new(*n))
+                .collect::<Vec<_>>(),
+        ))
     };
-    assert_eq!(pr(&mut chain, "alice", "isAuthSys", who(&[account("alice").value])), Ok(psio::to_pssz(&false)));
-    assert_eq!(pr(&mut chain, "alice", "isAuthSys", who(&[0])), Ok(psio::to_pssz(&true)));
-    assert_eq!(pr(&mut chain, "alice", "isRejectSys", who(&[account("alice").value])), Ok(psio::to_pssz(&false)));
-    assert_eq!(pr(&mut chain, "alice", "isRejectSys", who(&[0])), Ok(psio::to_pssz(&true)));
+    assert_eq!(
+        pr(
+            &mut chain,
+            "alice",
+            "isAuthSys",
+            who(&[account("alice").value])
+        ),
+        Ok(psio::to_pssz(&false))
+    );
+    assert_eq!(
+        pr(&mut chain, "alice", "isAuthSys", who(&[0])),
+        Ok(psio::to_pssz(&true))
+    );
+    assert_eq!(
+        pr(
+            &mut chain,
+            "alice",
+            "isRejectSys",
+            who(&[account("alice").value])
+        ),
+        Ok(psio::to_pssz(&false))
+    );
+    assert_eq!(
+        pr(&mut chain, "alice", "isRejectSys", who(&[0])),
+        Ok(psio::to_pssz(&true))
+    );
     // (a producer with no key asks for no claim)
     let auth = |sender: &str| {
-        psio::to_pssz(&(0u32, account(sender), (account("x"), MethodNumber::from("y")), Vec::<Claim>::new()))
+        psio::to_pssz(&(
+            0u32,
+            account(sender),
+            (account("x"), MethodNumber::from("y")),
+            Vec::<Claim>::new(),
+        ))
     };
-    assert_eq!(pr(&mut chain, "alice", "checkAuthSys", auth("producers+3")), Ok(psio::to_pssz(&true)));
-    no(pr(&mut chain, "alice", "checkAuthSys", auth("alice")), "Invalid account");
+    assert_eq!(
+        pr(&mut chain, "alice", "checkAuthSys", auth("producers+3")),
+        Ok(psio::to_pssz(&true))
+    );
     no(
-        pr(&mut chain, "alice", "canAuthUserSys", psio::to_pssz(&(account("alice"),))),
+        pr(&mut chain, "alice", "checkAuthSys", auth("alice")),
+        "Invalid account",
+    );
+    no(
+        pr(
+            &mut chain,
+            "alice",
+            "canAuthUserSys",
+            psio::to_pssz(&(account("alice"),)),
+        ),
         "Can only authorize predefined accounts",
     );
-    assert_eq!(pr(&mut chain, "alice", "canAuthUserSys", psio::to_pssz(&(account("producers+2"),))), nothing);
+    assert_eq!(
+        pr(
+            &mut chain,
+            "alice",
+            "canAuthUserSys",
+            psio::to_pssz(&(account("producers+2"),))
+        ),
+        nothing
+    );
 
     // the most producers
-    assert_eq!(pr(&mut chain, "alice", "getMaxProds", Vec::new()), Ok(psio::to_pssz(&13u8)));
-    assert_eq!(pr(&mut chain, "producers", "setMaxProds", psio::to_pssz(&(2u8,))), nothing);
-    assert_eq!(pr(&mut chain, "alice", "getMaxProds", Vec::new()), Ok(psio::to_pssz(&2u8)));
+    assert_eq!(
+        pr(&mut chain, "alice", "getMaxProds", Vec::new()),
+        Ok(psio::to_pssz(&13u8))
+    );
+    assert_eq!(
+        pr(
+            &mut chain,
+            "producers",
+            "setMaxProds",
+            psio::to_pssz(&(2u8,))
+        ),
+        nothing
+    );
+    assert_eq!(
+        pr(&mut chain, "alice", "getMaxProds", Vec::new()),
+        Ok(psio::to_pssz(&2u8))
+    );
     no(
-        pr(&mut chain, "producers", "setProducers", psio::to_pssz(&(Vec::<Producer>::new(),))),
+        pr(
+            &mut chain,
+            "producers",
+            "setProducers",
+            psio::to_pssz(&(Vec::<Producer>::new(),)),
+        ),
         "There must be at least one producer",
     );
     no(
@@ -1025,18 +1802,40 @@ fn producers_its_rows_checks_and_texts() {
             &mut chain,
             "producers",
             "setProducers",
-            psio::to_pssz(&(vec![producer("alice"), producer("bob"), producer("carolina")],)),
+            psio::to_pssz(&(vec![
+                producer("alice"),
+                producer("bob"),
+                producer("carolina"),
+            ],)),
         ),
         "Maximum producers (2) exceeded",
     );
-    let with_key = Producer { name: account("alice"), auth: key("nobody"), finality: None };
+    let with_key = Producer {
+        name: account("alice"),
+        auth: key("nobody"),
+        finality: None,
+    };
     no(
-        pr(&mut chain, "producers", "setProducers", psio::to_pssz(&(vec![with_key],))),
+        pr(
+            &mut chain,
+            "producers",
+            "setProducers",
+            psio::to_pssz(&(vec![with_key],)),
+        ),
         "Unknown service account: nobody",
     );
-    let with_key = Producer { name: account("alice"), auth: key("auth-any"), finality: None };
+    let with_key = Producer {
+        name: account("alice"),
+        auth: key("auth-any"),
+        finality: None,
+    };
     no(
-        pr(&mut chain, "producers", "setProducers", psio::to_pssz(&(vec![with_key],))),
+        pr(
+            &mut chain,
+            "producers",
+            "setProducers",
+            psio::to_pssz(&(vec![with_key],)),
+        ),
         "Service account auth-any cannot be used for block production",
     );
 
@@ -1045,63 +1844,149 @@ fn producers_its_rows_checks_and_texts() {
         psio::to_pssz(&(endpoint.to_string(), claim.clone(), proof.to_vec()))
     };
     no(
-        pr(&mut chain, "alice", "regCandidate", candidate("a:1", &Claim::default(), b"proof")),
+        pr(
+            &mut chain,
+            "alice",
+            "regCandidate",
+            candidate("a:1", &Claim::default(), b"proof"),
+        ),
         "A candidate with no key has nothing to prove",
     );
     no(
-        pr(&mut chain, "alice", "regCandidate", candidate("a:1", &key("auth-any"), b"proof")),
+        pr(
+            &mut chain,
+            "alice",
+            "regCandidate",
+            candidate("a:1", &key("auth-any"), b"proof"),
+        ),
         "Service account auth-any cannot be used for block production",
     );
     no(
-        pr(&mut chain, "alice", "regCandidate", candidate("a:1", &key("nobody"), b"proof")),
+        pr(
+            &mut chain,
+            "alice",
+            "regCandidate",
+            candidate("a:1", &key("nobody"), b"proof"),
+        ),
         "Service account nobody cannot be used for block production",
     );
-    assert_eq!(pr(&mut chain, "alice", "regCandidate", candidate("a:1", &Claim::default(), b"")), nothing);
     assert_eq!(
-        pr(&mut chain, "bob", "getCandidate", psio::to_pssz(&(account("alice"),))),
-        Ok(psio::to_pssz(&Some((account("alice"), "a:1".to_string(), Claim::default(), None::<Claim>, false))))
+        pr(
+            &mut chain,
+            "alice",
+            "regCandidate",
+            candidate("a:1", &Claim::default(), b"")
+        ),
+        nothing
     );
     assert_eq!(
-        pr(&mut chain, "bob", "getCandidate", psio::to_pssz(&(account("bob"),))),
-        Ok(psio::to_pssz(&None::<(AccountNumber, String, Claim, Option<Claim>, bool)>))
+        pr(
+            &mut chain,
+            "bob",
+            "getCandidate",
+            psio::to_pssz(&(account("alice"),))
+        ),
+        Ok(psio::to_pssz(&Some((
+            account("alice"),
+            "a:1".to_string(),
+            Claim::default(),
+            None::<Claim>,
+            false
+        ))))
+    );
+    assert_eq!(
+        pr(
+            &mut chain,
+            "bob",
+            "getCandidate",
+            psio::to_pssz(&(account("bob"),))
+        ),
+        Ok(psio::to_pssz(
+            &None::<(AccountNumber, String, Claim, Option<Claim>, bool)>
+        ))
     );
     no(
-        pr(&mut chain, "bob", "regFinality", psio::to_pssz(&(Some(key("auth-any")), Vec::<u8>::new()))),
+        pr(
+            &mut chain,
+            "bob",
+            "regFinality",
+            psio::to_pssz(&(Some(key("auth-any")), Vec::<u8>::new())),
+        ),
         "Not a registered candidate",
     );
     no(
-        pr(&mut chain, "alice", "regFinality", psio::to_pssz(&(Some(key("auth-any")), Vec::<u8>::new()))),
+        pr(
+            &mut chain,
+            "alice",
+            "regFinality",
+            psio::to_pssz(&(Some(key("auth-any")), Vec::<u8>::new())),
+        ),
         "Service account auth-any cannot be used for block production",
     );
     assert_eq!(
-        pr(&mut chain, "alice", "regFinality", psio::to_pssz(&(None::<Claim>, Vec::<u8>::new()))),
+        pr(
+            &mut chain,
+            "alice",
+            "regFinality",
+            psio::to_pssz(&(None::<Claim>, Vec::<u8>::new()))
+        ),
         nothing
     );
 
     // changes of the producers
     no(
-        pr(&mut chain, "producers", "addProducer", psio::to_pssz(&(account("zed"),))),
+        pr(
+            &mut chain,
+            "producers",
+            "addProducer",
+            psio::to_pssz(&(account("zed"),)),
+        ),
         "zed is not a registered candidate",
     );
     no(
-        pr(&mut chain, "producers", "removeProducer", psio::to_pssz(&(account("zed"),))),
+        pr(
+            &mut chain,
+            "producers",
+            "removeProducer",
+            psio::to_pssz(&(account("zed"),)),
+        ),
         "zed is not a producer",
     );
     no(
-        pr(&mut chain, "producers", "setFinality", psio::to_pssz(&(Some(account("verify-bls")),))),
+        pr(
+            &mut chain,
+            "producers",
+            "setFinality",
+            psio::to_pssz(&(Some(account("verify-bls")),)),
+        ),
         "Finality by one aggregated signature cannot be chosen yet: no node proves or checks it",
     );
     // The first producers: asked for in the status row, for this block
     let before = status(&chain);
-    assert!(before.consensus.next.is_none(), "{:?}", before.consensus.next);
+    assert!(
+        before.consensus.next.is_none(),
+        "{:?}",
+        before.consensus.next
+    );
     assert_eq!(
-        pr(&mut chain, "producers", "setProducers", psio::to_pssz(&(vec![producer("alice")],))),
+        pr(
+            &mut chain,
+            "producers",
+            "setProducers",
+            psio::to_pssz(&(vec![producer("alice")],))
+        ),
         nothing
     );
     let after = status(&chain);
-    let asked = ConsensusData::CftConsensus(CftConsensus { producers: vec![producer("alice")] });
+    let asked = ConsensusData::CftConsensus(CftConsensus {
+        producers: vec![producer("alice")],
+    });
     assert!(
-        after.consensus.next.as_ref().is_some_and(|next| next.consensus.data == asked)
+        after
+            .consensus
+            .next
+            .as_ref()
+            .is_some_and(|next| next.consensus.data == asked)
             || after.consensus.current.data == asked
     );
 
@@ -1112,11 +1997,26 @@ fn producers_its_rows_checks_and_texts() {
             || error == "Cannot unregister: account is scheduled to become a producer",
         "{error}"
     );
-    assert_eq!(pr(&mut chain, "bob", "regCandidate", candidate("b:1", &Claim::default(), b"")), nothing);
+    assert_eq!(
+        pr(
+            &mut chain,
+            "bob",
+            "regCandidate",
+            candidate("b:1", &Claim::default(), b"")
+        ),
+        nothing
+    );
     assert_eq!(pr(&mut chain, "bob", "unregCand", Vec::new()), nothing);
     assert_eq!(
-        pr(&mut chain, "bob", "getCandidate", psio::to_pssz(&(account("bob"),))),
-        Ok(psio::to_pssz(&None::<(AccountNumber, String, Claim, Option<Claim>, bool)>))
+        pr(
+            &mut chain,
+            "bob",
+            "getCandidate",
+            psio::to_pssz(&(account("bob"),))
+        ),
+        Ok(psio::to_pssz(
+            &None::<(AccountNumber, String, Claim, Option<Claim>, bool)>
+        ))
     );
 }
 
@@ -1137,7 +2037,11 @@ fn action(sender: &str, service: &str, method: &str, args: Vec<u8>) -> Action {
 
 fn signed(tapos: Tapos, actions: Vec<Action>) -> SignedTransaction {
     let actions = actions.into_iter().map(packed_empty).collect();
-    let transaction = Transaction { tapos, actions, claims: Vec::new() };
+    let transaction = Transaction {
+        tapos,
+        actions,
+        claims: Vec::new(),
+    };
     SignedTransaction {
         transaction: psio::pssz::Nested::new(&transaction).unwrap(),
         proofs: Vec::new(),
@@ -1151,7 +2055,11 @@ fn push(bc: &Rc<BlockContext>, tapos: Tapos, actions: Vec<Action>) -> Result<Vec
     let (trace, result) = bc.push_transaction(signed(tapos, actions), true, true);
     result.map_err(|e| e.what())?;
     let answer: Vec<u8> = trace.action_traces[0].raw_retval.clone().into();
-    Ok(if answer.is_empty() { Vec::new() } else { psio::from_pssz(&answer).unwrap() })
+    Ok(if answer.is_empty() {
+        Vec::new()
+    } else {
+        psio::from_pssz(&answer).unwrap()
+    })
 }
 
 fn seconds(time: psibase::BlockTime) -> i64 {
@@ -1185,25 +2093,83 @@ fn transact_refused_by(service: &str, result: Result<Vec<Vec<u8>>, String>, text
 
 #[test]
 fn transact_runs_the_transactions_of_blocks() {
-    let get_auth = |name: &str| action("alice", "accounts", "getAuthOf", psio::to_pssz(&(account(name),)));
+    let get_auth = |name: &str| {
+        action(
+            "alice",
+            "accounts",
+            "getAuthOf",
+            psio::to_pssz(&(account(name),)),
+        )
+    };
     // THE BOOT, all of it in the genesis block: there is no block to name
     // and no authority is checked until finishBoot has run.
     let mut chain = Chain::with_transact("transact", TRANSACT_WASM.to_vec(), true, |bc| {
-        let boot = Tapos { expiration: TimePointSec::from_ticks(3), ..Default::default() };
+        let boot = Tapos {
+            expiration: TimePointSec::from_ticks(3),
+            ..Default::default()
+        };
         let mut named = boot.clone();
         named.refBlockSuffix = 1;
-        transact_refused(push(bc, named, vec![get_auth("alice")]), "transaction references non-existing block");
+        transact_refused(
+            push(bc, named, vec![get_auth("alice")]),
+            "transaction references non-existing block",
+        );
         let answer = push(
             bc,
             boot.clone(),
             vec![
                 action("accounts", "accounts", "init", Vec::new()),
-                action("accounts", "accounts", "newAccount", psio::to_pssz(&(account("alice"), account("auth-any"), NewAccountMode::RequireNew))),
-                action("accounts", "accounts", "newAccount", psio::to_pssz(&(account("nobody"), account("auth-none"), NewAccountMode::RequireNew))),
+                action(
+                    "accounts",
+                    "accounts",
+                    "newAccount",
+                    psio::to_pssz(&(
+                        account("alice"),
+                        account("auth-any"),
+                        NewAccountMode::RequireNew,
+                    )),
+                ),
+                action(
+                    "accounts",
+                    "accounts",
+                    "newAccount",
+                    psio::to_pssz(&(
+                        account("nobody"),
+                        account("auth-none"),
+                        NewAccountMode::RequireNew,
+                    )),
+                ),
                 // carol is alice's, dave is carol's, eve is nobody's
-                action("alice", "auth-delg", "newAccount", psio::to_pssz(&(account("carolina"), account("alice"), NewAccountMode::RequireNew))),
-                action("alice", "auth-delg", "newAccount", psio::to_pssz(&(account("davidson"), account("carolina"), NewAccountMode::RequireNew))),
-                action("alice", "auth-delg", "newAccount", psio::to_pssz(&(account("evelynne"), account("nobody"), NewAccountMode::RequireNew))),
+                action(
+                    "alice",
+                    "auth-delg",
+                    "newAccount",
+                    psio::to_pssz(&(
+                        account("carolina"),
+                        account("alice"),
+                        NewAccountMode::RequireNew,
+                    )),
+                ),
+                action(
+                    "alice",
+                    "auth-delg",
+                    "newAccount",
+                    psio::to_pssz(&(
+                        account("davidson"),
+                        account("carolina"),
+                        NewAccountMode::RequireNew,
+                    )),
+                ),
+                action(
+                    "alice",
+                    "auth-delg",
+                    "newAccount",
+                    psio::to_pssz(&(
+                        account("evelynne"),
+                        account("nobody"),
+                        NewAccountMode::RequireNew,
+                    )),
+                ),
                 action("transact", "transact", "finishBoot", Vec::new()),
             ],
         );
@@ -1212,45 +2178,103 @@ fn transact_runs_the_transactions_of_blocks() {
         // under auth-delg (accounts' init) and have no owner
         transact_refused_by(
             "auth-delg",
-            push(bc, boot, vec![action("transact", "transact", "finishBoot", Vec::new())]),
+            push(
+                bc,
+                boot,
+                vec![action("transact", "transact", "finishBoot", Vec::new())],
+            ),
             "account does not have an owning account",
         );
     });
 
     let bc = chain.block();
-    transact_refused(push(&bc, tapos_of(&chain, 5), vec![get_auth("alice")]), "startBlock has not been run");
+    transact_refused(
+        push(&bc, tapos_of(&chain, 5), vec![get_auth("alice")]),
+        "startBlock has not been run",
+    );
     bc.call_start_block().unwrap();
     // One entry per action once any of them returned something
     let nothing = action("alice", "transact", "setWork", psio::to_pssz(&(false,)));
     assert_eq!(
-        push(&bc, tapos_of(&chain, 5), vec![nothing.clone(), get_auth("alice"), nothing.clone()]),
-        Ok(vec![Vec::new(), psio::to_pssz(&account("auth-any")), Vec::new()])
+        push(
+            &bc,
+            tapos_of(&chain, 5),
+            vec![nothing.clone(), get_auth("alice"), nothing.clone()]
+        ),
+        Ok(vec![
+            Vec::new(),
+            psio::to_pssz(&account("auth-any")),
+            Vec::new()
+        ])
     );
-    assert_eq!(push(&bc, tapos_of(&chain, 6), vec![nothing.clone()]), Ok(Vec::new()));
+    assert_eq!(
+        push(&bc, tapos_of(&chain, 6), vec![nothing.clone()]),
+        Ok(Vec::new())
+    );
     // Applied once
-    transact_refused(push(&bc, tapos_of(&chain, 6), vec![nothing.clone()]), "duplicate transaction");
+    transact_refused(
+        push(&bc, tapos_of(&chain, 6), vec![nothing.clone()]),
+        "duplicate transaction",
+    );
     // The header
-    transact_refused(push(&bc, tapos_of(&chain, -1), vec![get_auth("alice")]), "transaction has expired");
+    transact_refused(
+        push(&bc, tapos_of(&chain, -1), vec![get_auth("alice")]),
+        "transaction has expired",
+    );
     transact_refused(
         push(&bc, tapos_of(&chain, 11), vec![get_auth("alice")]),
         "transaction was submitted too early: it may expire at most 10 seconds after the block's time",
     );
     let mut wrong = tapos_of(&chain, 5);
     wrong.refBlockSuffix ^= 1;
-    transact_refused(push(&bc, wrong, vec![get_auth("alice")]), "transaction references non-existing block");
+    transact_refused(
+        push(&bc, wrong, vec![get_auth("alice")]),
+        "transaction references non-existing block",
+    );
     let mut wrong = tapos_of(&chain, 5);
     wrong.refBlockIndex = wrong.refBlockIndex.wrapping_add(1);
-    transact_refused(push(&bc, wrong, vec![get_auth("alice")]), "transaction references non-existing block");
+    transact_refused(
+        push(&bc, wrong, vec![get_auth("alice")]),
+        "transaction references non-existing block",
+    );
     let mut wrong = tapos_of(&chain, 5);
     wrong.flags = 4;
-    transact_refused(push(&bc, wrong, vec![get_auth("alice")]), "unsupported flags on transaction");
-    transact_refused(push(&bc, tapos_of(&chain, 5), Vec::new()), "transaction has no actions");
+    transact_refused(
+        push(&bc, wrong, vec![get_auth("alice")]),
+        "unsupported flags on transaction",
+    );
+    transact_refused(
+        push(&bc, tapos_of(&chain, 5), Vec::new()),
+        "transaction has no actions",
+    );
     // Authority: the sender's auth service is asked
-    let error = push(&bc, tapos_of(&chain, 5), vec![action("nobody", "accounts", "getAuthOf", psio::to_pssz(&(account("alice"),)))]).unwrap_err();
-    assert_eq!(error, "Authorization for nobody -> accounts::getauthof failed");
+    let error = push(
+        &bc,
+        tapos_of(&chain, 5),
+        vec![action(
+            "nobody",
+            "accounts",
+            "getAuthOf",
+            psio::to_pssz(&(account("alice"),)),
+        )],
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        "Authorization for nobody -> accounts::getauthof failed"
+    );
     // Work a sender left undone
     transact_refused(
-        push(&bc, tapos_of(&chain, 7), vec![action("alice", "transact", "setWork", psio::to_pssz(&(true,)))]),
+        push(
+            &bc,
+            tapos_of(&chain, 7),
+            vec![action(
+                "alice",
+                "transact",
+                "setWork",
+                psio::to_pssz(&(true,)),
+            )],
+        ),
         "Work not completed: alice",
     );
     // A sequenced transaction: its sequence in place of a time, kept by
@@ -1258,40 +2282,74 @@ fn transact_runs_the_transactions_of_blocks() {
     let mut sequenced = tapos_of(&chain, 0);
     sequenced.flags = Tapos::SEQUENCED_FLAG;
     sequenced.expiration = TimePointSec::from_ticks(1);
-    assert_eq!(push(&bc, sequenced.clone(), vec![nothing.clone()]), Ok(Vec::new()));
+    assert_eq!(
+        push(&bc, sequenced.clone(), vec![nothing.clone()]),
+        Ok(Vec::new())
+    );
     let error = push(&bc, sequenced.clone(), vec![nothing.clone()]).unwrap_err();
     assert_eq!(
         error,
         "transaction sequence 1 is not above the last of alice, 1: this or a later transaction of the account was applied"
     );
     sequenced.expiration = TimePointSec::from_ticks(0);
-    transact_refused(push(&bc, sequenced.clone(), vec![nothing.clone()]), "transaction sequence must be above 0");
+    transact_refused(
+        push(&bc, sequenced.clone(), vec![nothing.clone()]),
+        "transaction sequence must be above 0",
+    );
     // runAs: an account as itself, and the answer of the action passed on
     let inner = get_auth("nobody");
     assert_eq!(
         push(
             &bc,
             tapos_of(&chain, 8),
-            vec![action("alice", "transact", "runAs", psio::to_pssz(&(inner, Vec::<psibase::ServiceMethod>::new())))]
+            vec![action(
+                "alice",
+                "transact",
+                "runAs",
+                psio::to_pssz(&(inner, Vec::<psibase::ServiceMethod>::new()))
+            )]
         ),
         Ok(vec![psio::to_pssz(&psio::to_pssz(&account("auth-none")))])
     );
     // as another: its auth service says (auth-none: nobody is), and
     // auth-any's says yes
-    let as_nobody = action("nobody", "accounts", "getAuthOf", psio::to_pssz(&(account("alice"),)));
+    let as_nobody = action(
+        "nobody",
+        "accounts",
+        "getAuthOf",
+        psio::to_pssz(&(account("alice"),)),
+    );
     let error = push(
         &bc,
         tapos_of(&chain, 9),
-        vec![action("alice", "transact", "runAs", psio::to_pssz(&(as_nobody, Vec::<psibase::ServiceMethod>::new())))],
+        vec![action(
+            "alice",
+            "transact",
+            "runAs",
+            psio::to_pssz(&(as_nobody, Vec::<psibase::ServiceMethod>::new())),
+        )],
     )
     .unwrap_err();
     assert_eq!(error, "runAs: caller is not authorized");
     // auth-delg: an account's authority is its owner's, and its owner's
     // owner's
-    let as_ = |sender: &str| action(sender, "accounts", "getAuthOf", psio::to_pssz(&(account(sender),)));
+    let as_ = |sender: &str| {
+        action(
+            sender,
+            "accounts",
+            "getAuthOf",
+            psio::to_pssz(&(account(sender),)),
+        )
+    };
     let delegated = vec![psio::to_pssz(&account("auth-delg"))];
-    assert_eq!(push(&bc, tapos_of(&chain, 5), vec![as_("carolina")]), Ok(delegated.clone()));
-    assert_eq!(push(&bc, tapos_of(&chain, 5), vec![as_("davidson")]), Ok(delegated.clone()));
+    assert_eq!(
+        push(&bc, tapos_of(&chain, 5), vec![as_("carolina")]),
+        Ok(delegated.clone())
+    );
+    assert_eq!(
+        push(&bc, tapos_of(&chain, 5), vec![as_("davidson")]),
+        Ok(delegated.clone())
+    );
     transact_refused(
         push(&bc, tapos_of(&chain, 5), vec![as_("evelynne")]),
         "Authorization for evelynne -> accounts::getauthof failed",
@@ -1300,35 +2358,101 @@ fn transact_runs_the_transactions_of_blocks() {
     // (through carol) dave, not behind eve; carol does not stand behind
     // alice
     let run_as = |requester: &str, inner: Action| {
-        action(requester, "transact", "runAs", psio::to_pssz(&(inner, Vec::<psibase::ServiceMethod>::new())))
+        action(
+            requester,
+            "transact",
+            "runAs",
+            psio::to_pssz(&(inner, Vec::<psibase::ServiceMethod>::new())),
+        )
     };
     let inner_answer = vec![psio::to_pssz(&psio::to_pssz(&account("auth-delg")))];
-    assert_eq!(push(&bc, tapos_of(&chain, 5), vec![run_as("alice", as_("carolina"))]), Ok(inner_answer.clone()));
-    assert_eq!(push(&bc, tapos_of(&chain, 5), vec![run_as("alice", as_("davidson"))]), Ok(inner_answer.clone()));
-    transact_refused(push(&bc, tapos_of(&chain, 5), vec![run_as("alice", as_("evelynne"))]), "runAs: caller is not authorized");
-    transact_refused(push(&bc, tapos_of(&chain, 5), vec![run_as("carolina", as_("alice"))]), "runAs: caller is not authorized");
+    assert_eq!(
+        push(
+            &bc,
+            tapos_of(&chain, 5),
+            vec![run_as("alice", as_("carolina"))]
+        ),
+        Ok(inner_answer.clone())
+    );
+    assert_eq!(
+        push(
+            &bc,
+            tapos_of(&chain, 5),
+            vec![run_as("alice", as_("davidson"))]
+        ),
+        Ok(inner_answer.clone())
+    );
+    transact_refused(
+        push(
+            &bc,
+            tapos_of(&chain, 5),
+            vec![run_as("alice", as_("evelynne"))],
+        ),
+        "runAs: caller is not authorized",
+    );
+    transact_refused(
+        push(
+            &bc,
+            tapos_of(&chain, 5),
+            vec![run_as("carolina", as_("alice"))],
+        ),
+        "runAs: caller is not authorized",
+    );
     // isAuth: the same graph, asked about
     let is_auth = |sender: &str, authorizers: &[&str]| {
         let targets = vec![(account(sender), None::<psibase::ServiceMethod>)];
-        let authorizers: Vec<AccountNumber> = authorizers.iter().map(|name| account(name)).collect();
-        push(&bc, tapos_of(&chain, 5), vec![action("alice", "transact", "isAuth", psio::to_pssz(&(targets, authorizers)))])
+        let authorizers: Vec<AccountNumber> =
+            authorizers.iter().map(|name| account(name)).collect();
+        push(
+            &bc,
+            tapos_of(&chain, 5),
+            vec![action(
+                "alice",
+                "transact",
+                "isAuth",
+                psio::to_pssz(&(targets, authorizers)),
+            )],
+        )
     };
-    assert_eq!(is_auth("davidson", &["alice"]), Ok(vec![psio::to_pssz(&true)]));
-    assert_eq!(is_auth("davidson", &["carolina"]), Ok(vec![psio::to_pssz(&true)]));
-    assert_eq!(is_auth("davidson", &["nobody"]), Ok(vec![psio::to_pssz(&false)]));
-    assert_eq!(is_auth("evelynne", &["alice", "carolina", "davidson"]), Ok(vec![psio::to_pssz(&false)]));
+    assert_eq!(
+        is_auth("davidson", &["alice"]),
+        Ok(vec![psio::to_pssz(&true)])
+    );
+    assert_eq!(
+        is_auth("davidson", &["carolina"]),
+        Ok(vec![psio::to_pssz(&true)])
+    );
+    assert_eq!(
+        is_auth("davidson", &["nobody"]),
+        Ok(vec![psio::to_pssz(&false)])
+    );
+    assert_eq!(
+        is_auth("evelynne", &["alice", "carolina", "davidson"]),
+        Ok(vec![psio::to_pssz(&false)])
+    );
     chain.finish(bc);
 
     // The rows: the summary names the head; the applied rows
     let bc = chain.block();
     bc.call_start_block().unwrap();
-    assert_eq!(push(&bc, tapos_of(&chain, 5), vec![get_auth("alice")]), Ok(vec![psio::to_pssz(&account("auth-any"))]));
+    assert_eq!(
+        push(&bc, tapos_of(&chain, 5), vec![get_auth("alice")]),
+        Ok(vec![psio::to_pssz(&account("auth-any"))])
+    );
     let (tapos_index, suffix): (u8, u32) = psio::from_pssz(
-        &push(&bc, tapos_of(&chain, 4), vec![action("alice", "transact", "headTapos", Vec::new())]).unwrap()[0],
+        &push(
+            &bc,
+            tapos_of(&chain, 4),
+            vec![action("alice", "transact", "headTapos", Vec::new())],
+        )
+        .unwrap()[0],
     )
     .unwrap();
     let expected = tapos_of(&chain, 0);
-    assert_eq!((tapos_index, suffix), (expected.refBlockIndex, expected.refBlockSuffix));
+    assert_eq!(
+        (tapos_index, suffix),
+        (expected.refBlockIndex, expected.refBlockSuffix)
+    );
     chain.finish(bc);
 }
 
@@ -1338,11 +2462,12 @@ fn transact_runs_the_transactions_of_blocks() {
 // test_verifier_keys.cpp has the same cases).
 
 const K1_ALGORITHM: &[u8] = &[
-    0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x0a,
+    0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05, 0x2b, 0x81, 0x04,
+    0x00, 0x0a,
 ];
 const R1_ALGORITHM: &[u8] = &[
-    0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d,
-    0x03, 0x01, 0x07,
+    0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48,
+    0xce, 0x3d, 0x03, 0x01, 0x07,
 ];
 
 fn spki(algorithm: &[u8], point: &[u8]) -> Vec<u8> {
@@ -1383,8 +2508,14 @@ fn k1() -> Curve {
         algorithm: K1_ALGORITHM,
         other_algorithm: R1_ALGORITHM,
         points: [
-            key.verifying_key().to_encoded_point(false).as_bytes().to_vec(),
-            key.verifying_key().to_encoded_point(true).as_bytes().to_vec(),
+            key.verifying_key()
+                .to_encoded_point(false)
+                .as_bytes()
+                .to_vec(),
+            key.verifying_key()
+                .to_encoded_point(true)
+                .as_bytes()
+                .to_vec(),
         ],
         signature: signature.to_bytes().to_vec(),
         high_s: high.to_bytes().to_vec(),
@@ -1400,16 +2531,23 @@ fn r1() -> Curve {
     let signature = signature.normalize_s().unwrap_or(signature);
     let high = Signature::from_scalars(signature.r(), -*signature.s()).unwrap();
     let prime: [u8; 32] = [
-        0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff,
     ];
     Curve {
         service: "verify-r1",
         algorithm: R1_ALGORITHM,
         other_algorithm: K1_ALGORITHM,
         points: [
-            key.verifying_key().to_encoded_point(false).as_bytes().to_vec(),
-            key.verifying_key().to_encoded_point(true).as_bytes().to_vec(),
+            key.verifying_key()
+                .to_encoded_point(false)
+                .as_bytes()
+                .to_vec(),
+            key.verifying_key()
+                .to_encoded_point(true)
+                .as_bytes()
+                .to_vec(),
         ],
         signature: signature.to_bytes().to_vec(),
         high_s: high.to_bytes().to_vec(),
@@ -1419,7 +2557,12 @@ fn r1() -> Curve {
 
 #[test]
 fn the_verify_services_accept_and_refuse_as_the_cpp_services_do() {
-    let mut chain = Chain::with_transact("verify", wat::parse_str(TRANSACT_WAT).unwrap(), true, |_| {});
+    let mut chain = Chain::with_transact(
+        "verify",
+        wat::parse_str(TRANSACT_WAT).unwrap(),
+        true,
+        |_| {},
+    );
     for curve in [k1(), r1()] {
         let name = curve.service;
         let mut verify = |hash: &[u8; 32], key: Vec<u8>, proof: &[u8]| {
@@ -1429,7 +2572,15 @@ fn the_verify_services_accept_and_refuse_as_the_cpp_services_do() {
                     sender: AccountNumber::default(),
                     service: account(name),
                     method: MethodNumber::from("verifySys"),
-                    rawData: psio::to_pssz(&(*hash, Claim { service: account(name), rawData: key.into() }, proof.to_vec())).into(),
+                    rawData: psio::to_pssz(&(
+                        *hash,
+                        Claim {
+                            service: account(name),
+                            rawData: key.into(),
+                        },
+                        proof.to_vec(),
+                    ))
+                    .into(),
                 },
             )
         };
@@ -1440,17 +2591,37 @@ fn the_verify_services_accept_and_refuse_as_the_cpp_services_do() {
         let compressed = spki(curve.algorithm, &curve.points[1]);
 
         // Both encodings of the point
-        assert_eq!(verify(&HASH, uncompressed.clone(), &curve.signature), Ok(Vec::new()), "{name}");
-        assert_eq!(verify(&HASH, compressed.clone(), &curve.signature), Ok(Vec::new()), "{name}");
+        assert_eq!(
+            verify(&HASH, uncompressed.clone(), &curve.signature),
+            Ok(Vec::new()),
+            "{name}"
+        );
+        assert_eq!(
+            verify(&HASH, compressed.clone(), &curve.signature),
+            Ok(Vec::new()),
+            "{name}"
+        );
         // Another hash, a changed signature
-        refused_by(name, verify(&[0x5b; 32], uncompressed.clone(), &curve.signature), invalid);
+        refused_by(
+            name,
+            verify(&[0x5b; 32], uncompressed.clone(), &curve.signature),
+            invalid,
+        );
         let mut changed = curve.signature.clone();
         changed[5] ^= 1;
         refused_by(name, verify(&HASH, uncompressed.clone(), &changed), invalid);
         // Only the low-S form
-        refused_by(name, verify(&HASH, uncompressed.clone(), &curve.high_s), invalid);
+        refused_by(
+            name,
+            verify(&HASH, uncompressed.clone(), &curve.high_s),
+            invalid,
+        );
         // The signature's length; r or s zero; r or s all ones (not below n)
-        refused_by(name, verify(&HASH, uncompressed.clone(), &curve.signature[..63]), invalid);
+        refused_by(
+            name,
+            verify(&HASH, uncompressed.clone(), &curve.signature[..63]),
+            invalid,
+        );
         let mut long = curve.signature.clone();
         long.push(0);
         refused_by(name, verify(&HASH, uncompressed.clone(), &long), invalid);
@@ -1458,23 +2629,39 @@ fn the_verify_services_accept_and_refuse_as_the_cpp_services_do() {
         for (from, byte) in [(0, 0u8), (32, 0), (0, 0xff), (32, 0xff)] {
             let mut signature = curve.signature.clone();
             signature[from..from + 32].fill(byte);
-            refused_by(name, verify(&HASH, uncompressed.clone(), &signature), invalid);
+            refused_by(
+                name,
+                verify(&HASH, uncompressed.clone(), &signature),
+                invalid,
+            );
         }
         // The other parity: a point of the curve, another key
         let mut other = curve.points[1].clone();
         other[0] ^= 1;
-        refused_by(name, verify(&HASH, spki(curve.algorithm, &other), &curve.signature), invalid);
+        refused_by(
+            name,
+            verify(&HASH, spki(curve.algorithm, &other), &curve.signature),
+            invalid,
+        );
         // The hybrid form, and prefixes that are no encoding at all
         let y_odd = curve.points[0][64] & 1;
         for prefix in [0x06 | y_odd, 0x06 | (y_odd ^ 1), 0x00, 0x05, 0x02, 0x03] {
             let mut point = curve.points[0].clone();
             point[0] = prefix;
-            refused_by(name, verify(&HASH, spki(curve.algorithm, &point), &curve.signature), bad_key);
+            refused_by(
+                name,
+                verify(&HASH, spki(curve.algorithm, &point), &curve.signature),
+                bad_key,
+            );
         }
         for prefix in [0x00, 0x04, 0x05, 0x06] {
             let mut point = curve.points[1].clone();
             point[0] = prefix;
-            refused_by(name, verify(&HASH, spki(curve.algorithm, &point), &curve.signature), bad_key);
+            refused_by(
+                name,
+                verify(&HASH, spki(curve.algorithm, &point), &curve.signature),
+                bad_key,
+            );
         }
         // Unused bits in the bit string; trailing data; a wrong length
         let mut bits = uncompressed.clone();
@@ -1484,21 +2671,53 @@ fn the_verify_services_accept_and_refuse_as_the_cpp_services_do() {
         let mut trailing = uncompressed.clone();
         trailing.push(0);
         refused_by(name, verify(&HASH, trailing, &curve.signature), unsupported);
-        refused_by(name, verify(&HASH, uncompressed[..uncompressed.len() - 1].to_vec(), &curve.signature), unsupported);
+        refused_by(
+            name,
+            verify(
+                &HASH,
+                uncompressed[..uncompressed.len() - 1].to_vec(),
+                &curve.signature,
+            ),
+            unsupported,
+        );
         // No key; a key of the other curve
-        refused_by(name, verify(&HASH, Vec::new(), &curve.signature), unsupported);
-        refused_by(name, verify(&HASH, spki(curve.other_algorithm, &curve.points[0]), &curve.signature), unsupported);
+        refused_by(
+            name,
+            verify(&HASH, Vec::new(), &curve.signature),
+            unsupported,
+        );
+        refused_by(
+            name,
+            verify(
+                &HASH,
+                spki(curve.other_algorithm, &curve.points[0]),
+                &curve.signature,
+            ),
+            unsupported,
+        );
         // A point that is not on the curve
         let mut off = curve.points[0].clone();
         off[64] ^= 1;
-        refused_by(name, verify(&HASH, spki(curve.algorithm, &off), &curve.signature), bad_key);
+        refused_by(
+            name,
+            verify(&HASH, spki(curve.algorithm, &off), &curve.signature),
+            bad_key,
+        );
         // A coordinate that is not below the field prime
         let mut above = curve.points[0].clone();
         above[1..33].copy_from_slice(&curve.prime);
-        refused_by(name, verify(&HASH, spki(curve.algorithm, &above), &curve.signature), bad_key);
+        refused_by(
+            name,
+            verify(&HASH, spki(curve.algorithm, &above), &curve.signature),
+            bad_key,
+        );
         let mut above = curve.points[1].clone();
         above[1..33].copy_from_slice(&curve.prime);
-        refused_by(name, verify(&HASH, spki(curve.algorithm, &above), &curve.signature), bad_key);
+        refused_by(
+            name,
+            verify(&HASH, spki(curve.algorithm, &above), &curve.signature),
+            bad_key,
+        );
         // The key is looked at before the signature
         refused_by(name, verify(&HASH, Vec::new(), &curve.high_s), unsupported);
     }
@@ -1508,7 +2727,9 @@ fn the_verify_services_accept_and_refuse_as_the_cpp_services_do() {
 // auth-sig: accounts controlled by keys, through the Rust transact, with
 // the claims of signed transactions and the Rust verify-k1.
 
-use psibase::services::auth_sig::{AccountState, AuthRecord, ChangeKind, KeySpec, SubjectPublicKeyInfo};
+use psibase::services::auth_sig::{
+    AccountState, AuthRecord, ChangeKind, KeySpec, SubjectPublicKeyInfo,
+};
 
 struct Key {
     signing: k256::ecdsa::SigningKey,
@@ -1518,7 +2739,10 @@ struct Key {
 fn k1_key(seed: u8) -> Key {
     let signing = k256::ecdsa::SigningKey::from_slice(&[seed; 32]).unwrap();
     let point = signing.verifying_key().to_encoded_point(true);
-    Key { spki: spki(K1_ALGORITHM, point.as_bytes()), signing }
+    Key {
+        spki: spki(K1_ALGORITHM, point.as_bytes()),
+        signing,
+    }
 }
 
 impl Key {
@@ -1530,35 +2754,87 @@ impl Key {
 /// A transaction with a claim and a proof for each key
 fn signed_by(tapos: Tapos, actions: Vec<Action>, keys: &[&Key]) -> SignedTransaction {
     use k256::ecdsa::signature::hazmat::PrehashSigner;
-    let claims = keys.iter().map(|key| Claim { service: account("verify-k1"), rawData: key.spki.clone().into() }).collect();
+    let claims = keys
+        .iter()
+        .map(|key| Claim {
+            service: account("verify-k1"),
+            rawData: key.spki.clone().into(),
+        })
+        .collect();
     let actions: Vec<Action> = actions.into_iter().map(packed_empty).collect();
-    let transaction = psio::pssz::Nested::new(&Transaction { tapos, actions, claims }).unwrap();
+    let transaction = psio::pssz::Nested::new(&Transaction {
+        tapos,
+        actions,
+        claims,
+    })
+    .unwrap();
     let id = psibase::sha256(transaction.bytes());
     let proofs = keys
         .iter()
         .map(|key| {
             let signature: k256::ecdsa::Signature = key.signing.sign_prehash(&id).unwrap();
-            signature.normalize_s().unwrap_or(signature).to_bytes().to_vec().into()
+            signature
+                .normalize_s()
+                .unwrap_or(signature)
+                .to_bytes()
+                .to_vec()
+                .into()
         })
         .collect();
-    SignedTransaction { transaction, proofs, subjectiveData: None }
+    SignedTransaction {
+        transaction,
+        proofs,
+        subjectiveData: None,
+    }
 }
 
 #[test]
 fn auth_sig_keys_and_the_states_of_an_account() {
-    let (owner, active, active2, owner2, owner3) = (k1_key(1), k1_key(2), k1_key(3), k1_key(4), k1_key(5));
+    let (owner, active, active2, owner2, owner3) =
+        (k1_key(1), k1_key(2), k1_key(3), k1_key(4), k1_key(5));
     const USER: &str = "keyholder";
     let mut chain = Chain::with_transact("auth-sig", TRANSACT_WASM.to_vec(), true, |bc| {
-        let boot = Tapos { expiration: TimePointSec::from_ticks(3), ..Default::default() };
+        let boot = Tapos {
+            expiration: TimePointSec::from_ticks(3),
+            ..Default::default()
+        };
         push(
             bc,
             boot,
             vec![
                 action("accounts", "accounts", "init", Vec::new()),
-                action("accounts", "accounts", "newAccount", psio::to_pssz(&(account("alice"), account("auth-any"), NewAccountMode::RequireNew))),
-                action("accounts", "accounts", "newAccount", psio::to_pssz(&(account("bob"), account("auth-any"), NewAccountMode::RequireNew))),
+                action(
+                    "accounts",
+                    "accounts",
+                    "newAccount",
+                    psio::to_pssz(&(
+                        account("alice"),
+                        account("auth-any"),
+                        NewAccountMode::RequireNew,
+                    )),
+                ),
+                action(
+                    "accounts",
+                    "accounts",
+                    "newAccount",
+                    psio::to_pssz(&(
+                        account("bob"),
+                        account("auth-any"),
+                        NewAccountMode::RequireNew,
+                    )),
+                ),
                 // alice makes the account, and names herself its recovery partner
-                action("alice", "auth-sig", "newAccount", psio::to_pssz(&(account(USER), owner.spec(), active.spec(), Some(account("alice"))))),
+                action(
+                    "alice",
+                    "auth-sig",
+                    "newAccount",
+                    psio::to_pssz(&(
+                        account(USER),
+                        owner.spec(),
+                        active.spec(),
+                        Some(account("alice")),
+                    )),
+                ),
                 action("transact", "transact", "finishBoot", Vec::new()),
             ],
         )
@@ -1570,37 +2846,49 @@ fn auth_sig_keys_and_the_states_of_an_account() {
     let mut nonce = 0u32;
     // One transaction of one action in a block of its own at `now + 1`:
     // what the action returned, or the refusal
-    let mut run = |chain: &mut Chain, now: &mut i64, act: Action, keys: &[&Key]| -> Result<Vec<u8>, String> {
-        *now += 1;
-        nonce += 1;
-        let bc = chain.block_at(*now);
-        bc.call_start_block().unwrap();
-        let head = status(chain).head.unwrap();
-        let id = &head.blockId;
-        let tapos = Tapos {
-            expiration: TimePointSec::from_ticks(*now + 1 + (nonce % 8) as i64),
-            refBlockSuffix: u32::from_le_bytes([id[28], id[29], id[30], id[31]]),
-            flags: 0,
-            refBlockIndex: (head.header.blockNum & 0x7f) as u8,
+    let mut run =
+        |chain: &mut Chain, now: &mut i64, act: Action, keys: &[&Key]| -> Result<Vec<u8>, String> {
+            *now += 1;
+            nonce += 1;
+            let bc = chain.block_at(*now);
+            bc.call_start_block().unwrap();
+            let head = status(chain).head.unwrap();
+            let id = &head.blockId;
+            let tapos = Tapos {
+                expiration: TimePointSec::from_ticks(*now + 1 + (nonce % 8) as i64),
+                refBlockSuffix: u32::from_le_bytes([id[28], id[29], id[30], id[31]]),
+                flags: 0,
+                refBlockIndex: (head.header.blockNum & 0x7f) as u8,
+            };
+            let trx = Rc::new(signed_by(tapos, vec![act], keys));
+            // The node's check of each proof: the claim's verify service
+            for i in 0..keys.len() {
+                let (_, verified) = bc.verify_proof(&trx, i, None, &[0; 32]);
+                verified.map_err(|e| e.what()).expect("proof");
+            }
+            let (trace, result, _) = bc.push_shared(trx, true, true);
+            let answer = result.map_err(|e| e.what()).map(|_| {
+                let answer: Vec<u8> = trace.action_traces[0].raw_retval.clone().into();
+                let results: Vec<Vec<u8>> = if answer.is_empty() {
+                    Vec::new()
+                } else {
+                    psio::from_pssz(&answer).unwrap()
+                };
+                results.into_iter().next().unwrap_or_default()
+            });
+            chain.finish(bc);
+            answer
         };
-        let trx = Rc::new(signed_by(tapos, vec![act], keys));
-        // The node's check of each proof: the claim's verify service
-        for i in 0..keys.len() {
-            let (_, verified) = bc.verify_proof(&trx, i, None, &[0; 32]);
-            verified.map_err(|e| e.what()).expect("proof");
-        }
-        let (trace, result, _) = bc.push_shared(trx, true, true);
-        let answer = result.map_err(|e| e.what()).map(|_| {
-            let answer: Vec<u8> = trace.action_traces[0].raw_retval.clone().into();
-            let results: Vec<Vec<u8>> = if answer.is_empty() { Vec::new() } else { psio::from_pssz(&answer).unwrap() };
-            results.into_iter().next().unwrap_or_default()
-        });
-        chain.finish(bc);
-        answer
-    };
     let sig = |method: &str, args: Vec<u8>| action(USER, "auth-sig", method, args);
     let by = |sender: &str, method: &str, args: Vec<u8>| action(sender, "auth-sig", method, args);
-    let ordinary = || action(USER, "accounts", "getAuthOf", psio::to_pssz(&(account(USER),)));
+    let ordinary = || {
+        action(
+            USER,
+            "accounts",
+            "getAuthOf",
+            psio::to_pssz(&(account(USER),)),
+        )
+    };
     let ok: Result<Vec<u8>, String> = Ok(Vec::new());
     let unauthorized = |method: &str, service: &str| {
         Err::<Vec<u8>, String>(format!(
@@ -1609,77 +2897,226 @@ fn auth_sig_keys_and_the_states_of_an_account() {
         ))
     };
     let refused = |text: &str| Err::<Vec<u8>, String>(format!("{text}"));
-    let record = |chain: &mut Chain, now: &mut i64, run: &mut dyn FnMut(&mut Chain, &mut i64, Action, &[&Key]) -> Result<Vec<u8>, String>| -> AuthRecord {
-        let answer = run(chain, now, action("alice", "auth-sig", "getRecord", psio::to_pssz(&(account(USER),))), &[]).unwrap();
-        psio::from_pssz::<Option<AuthRecord>>(&answer).unwrap().unwrap()
-    };
+    let record =
+        |chain: &mut Chain,
+         now: &mut i64,
+         run: &mut dyn FnMut(&mut Chain, &mut i64, Action, &[&Key]) -> Result<Vec<u8>, String>|
+         -> AuthRecord {
+            let answer = run(
+                chain,
+                now,
+                action(
+                    "alice",
+                    "auth-sig",
+                    "getRecord",
+                    psio::to_pssz(&(account(USER),)),
+                ),
+                &[],
+            )
+            .unwrap();
+            psio::from_pssz::<Option<AuthRecord>>(&answer)
+                .unwrap()
+                .unwrap()
+        };
 
     // NORMAL. The active key: ordinary actions, no control action. No key:
     // nothing. A key that is not the account's: nothing.
-    assert_eq!(run(&mut chain, &mut now, ordinary(), &[&active]), Ok(psio::to_pssz(&account("auth-sig"))));
-    assert_eq!(run(&mut chain, &mut now, ordinary(), &[]), unauthorized("getAuthOf", "accounts"));
-    assert_eq!(run(&mut chain, &mut now, ordinary(), &[&owner2]), unauthorized("getAuthOf", "accounts"));
     assert_eq!(
-        run(&mut chain, &mut now, sig("setActive", psio::to_pssz(&(active2.spec(),))), &[&active]),
+        run(&mut chain, &mut now, ordinary(), &[&active]),
+        Ok(psio::to_pssz(&account("auth-sig")))
+    );
+    assert_eq!(
+        run(&mut chain, &mut now, ordinary(), &[]),
+        unauthorized("getAuthOf", "accounts")
+    );
+    assert_eq!(
+        run(&mut chain, &mut now, ordinary(), &[&owner2]),
+        unauthorized("getAuthOf", "accounts")
+    );
+    assert_eq!(
+        run(
+            &mut chain,
+            &mut now,
+            sig("setActive", psio::to_pssz(&(active2.spec(),))),
+            &[&active]
+        ),
         unauthorized("setActive", "auth-sig")
     );
     // The owner key: everything
-    assert_eq!(run(&mut chain, &mut now, sig("setActive", psio::to_pssz(&(active2.spec(),))), &[&owner]), ok);
-    assert_eq!(run(&mut chain, &mut now, ordinary(), &[&active]), unauthorized("getAuthOf", "accounts"));
-    assert_eq!(run(&mut chain, &mut now, ordinary(), &[&active2]), Ok(psio::to_pssz(&account("auth-sig"))));
+    assert_eq!(
+        run(
+            &mut chain,
+            &mut now,
+            sig("setActive", psio::to_pssz(&(active2.spec(),))),
+            &[&owner]
+        ),
+        ok
+    );
+    assert_eq!(
+        run(&mut chain, &mut now, ordinary(), &[&active]),
+        unauthorized("getAuthOf", "accounts")
+    );
+    assert_eq!(
+        run(&mut chain, &mut now, ordinary(), &[&active2]),
+        Ok(psio::to_pssz(&account("auth-sig")))
+    );
     let r = record(&mut chain, &mut now, &mut run);
-    assert_eq!((r.state, r.partner, r.pauseSeconds, r.freezeSeconds, r.nextRequestId), (AccountState::Normal, Some(account("alice")), 86_400, 604_800, 1));
-    assert_eq!((r.owner.key.0, r.active.key.0, r.owner.verifier), (owner.spki.clone(), active2.spki.clone(), account("verify-k1")));
+    assert_eq!(
+        (
+            r.state,
+            r.partner,
+            r.pauseSeconds,
+            r.freezeSeconds,
+            r.nextRequestId
+        ),
+        (
+            AccountState::Normal,
+            Some(account("alice")),
+            86_400,
+            604_800,
+            1
+        )
+    );
+    assert_eq!(
+        (r.owner.key.0, r.active.key.0, r.owner.verifier),
+        (
+            owner.spki.clone(),
+            active2.spki.clone(),
+            account("verify-k1")
+        )
+    );
     // A key no verifier takes
     assert_eq!(
-        run(&mut chain, &mut now, sig("setActive", psio::to_pssz(&(KeySpec::of(SubjectPublicKeyInfo(vec![1, 2, 3])),))), &[&owner]),
+        run(
+            &mut chain,
+            &mut now,
+            sig(
+                "setActive",
+                psio::to_pssz(&(KeySpec::of(SubjectPublicKeyInfo(vec![1, 2, 3])),))
+            ),
+            &[&owner]
+        ),
         refused("unsupported public key")
     );
     let mut wrong_verifier = active.spec();
     wrong_verifier.verifier = Some(account("verify-r1"));
     assert_eq!(
-        run(&mut chain, &mut now, sig("setActive", psio::to_pssz(&(wrong_verifier,))), &[&owner]),
+        run(
+            &mut chain,
+            &mut now,
+            sig("setActive", psio::to_pssz(&(wrong_verifier,))),
+            &[&owner]
+        ),
         refused("verifier is not allowed for this type of key")
     );
 
     // A CHANGE OF THE OWNER KEY pauses the account; the partner confirms it
     assert_eq!(
-        run(&mut chain, &mut now, sig("requestOwnerChange", psio::to_pssz(&(owner2.spec(), active.spec()))), &[&owner]),
+        run(
+            &mut chain,
+            &mut now,
+            sig(
+                "requestOwnerChange",
+                psio::to_pssz(&(owner2.spec(), active.spec()))
+            ),
+            &[&owner]
+        ),
         ok
     );
     let requested = now;
     let r = record(&mut chain, &mut now, &mut run);
     assert_eq!(r.state, AccountState::Paused);
-    assert_eq!(r.stateSince.map(|t| t.since_epoch().ticks() as i64), Some(requested));
-    assert_eq!(r.stateUntil.map(|t| t.since_epoch().ticks() as i64), Some(requested + 86_400));
-    assert_eq!(r.pending.as_ref().map(|p| p.kind), Some(ChangeKind::OwnerKeys));
+    assert_eq!(
+        r.stateSince.map(|t| t.since_epoch().ticks() as i64),
+        Some(requested)
+    );
+    assert_eq!(
+        r.stateUntil.map(|t| t.since_epoch().ticks() as i64),
+        Some(requested + 86_400)
+    );
+    assert_eq!(
+        r.pending.as_ref().map(|p| p.kind),
+        Some(ChangeKind::OwnerKeys)
+    );
     // Paused: nothing but freeze, and that with an owner key
-    assert_eq!(run(&mut chain, &mut now, ordinary(), &[&owner]), unauthorized("getAuthOf", "accounts"));
-    assert_eq!(run(&mut chain, &mut now, ordinary(), &[&active2]), unauthorized("getAuthOf", "accounts"));
+    assert_eq!(
+        run(&mut chain, &mut now, ordinary(), &[&owner]),
+        unauthorized("getAuthOf", "accounts")
+    );
+    assert_eq!(
+        run(&mut chain, &mut now, ordinary(), &[&active2]),
+        unauthorized("getAuthOf", "accounts")
+    );
     // Only the partner
     assert_eq!(
-        run(&mut chain, &mut now, by("bob", "confirm", psio::to_pssz(&(account(USER),))), &[]),
+        run(
+            &mut chain,
+            &mut now,
+            by("bob", "confirm", psio::to_pssz(&(account(USER),))),
+            &[]
+        ),
         refused("sender is not the recovery partner of this account")
     );
     assert_eq!(
-        run(&mut chain, &mut now, by("alice", "endPause", psio::to_pssz(&(account(USER),))), &[]),
+        run(
+            &mut chain,
+            &mut now,
+            by("alice", "endPause", psio::to_pssz(&(account(USER),))),
+            &[]
+        ),
         refused("account has a pending change: confirm or reject it")
     );
-    assert_eq!(run(&mut chain, &mut now, by("alice", "confirm", psio::to_pssz(&(account(USER),))), &[]), ok);
-    let r = record(&mut chain, &mut now, &mut run);
-    assert_eq!((r.state, r.stateSince, r.stateUntil, r.pending.is_none(), r.priorOwners.len()), (AccountState::Normal, None, None, true, 0));
-    assert_eq!((r.owner.key.0, r.active.key.0), (owner2.spki.clone(), active.spki.clone()));
     assert_eq!(
-        run(&mut chain, &mut now, by("alice", "confirm", psio::to_pssz(&(account(USER),))), &[]),
+        run(
+            &mut chain,
+            &mut now,
+            by("alice", "confirm", psio::to_pssz(&(account(USER),))),
+            &[]
+        ),
+        ok
+    );
+    let r = record(&mut chain, &mut now, &mut run);
+    assert_eq!(
+        (
+            r.state,
+            r.stateSince,
+            r.stateUntil,
+            r.pending.is_none(),
+            r.priorOwners.len()
+        ),
+        (AccountState::Normal, None, None, true, 0)
+    );
+    assert_eq!(
+        (r.owner.key.0, r.active.key.0),
+        (owner2.spki.clone(), active.spki.clone())
+    );
+    assert_eq!(
+        run(
+            &mut chain,
+            &mut now,
+            by("alice", "confirm", psio::to_pssz(&(account(USER),))),
+            &[]
+        ),
         refused("account has no pending change")
     );
     // The replaced key, confirmed away, is nothing
-    assert_eq!(run(&mut chain, &mut now, sig("freeze", Vec::new()), &[&owner]), unauthorized("freeze", "auth-sig"));
+    assert_eq!(
+        run(&mut chain, &mut now, sig("freeze", Vec::new()), &[&owner]),
+        unauthorized("freeze", "auth-sig")
+    );
 
     // A CHANGE NOBODY CONFIRMS takes effect when the pause runs out, and
     // leaves the replaced key its freeze window
     assert_eq!(
-        run(&mut chain, &mut now, sig("requestOwnerChange", psio::to_pssz(&(owner3.spec(), active.spec()))), &[&owner2]),
+        run(
+            &mut chain,
+            &mut now,
+            sig(
+                "requestOwnerChange",
+                psio::to_pssz(&(owner3.spec(), active.spec()))
+            ),
+            &[&owner2]
+        ),
         ok
     );
     let until = now + 86_400;
@@ -1689,85 +3126,262 @@ fn auth_sig_keys_and_the_states_of_an_account() {
     assert_eq!(r.owner.key.0, owner3.spki.clone());
     assert_eq!(r.priorOwners.len(), 1);
     assert_eq!(r.priorOwners[0].key.0, owner2.spki.clone());
-    assert_eq!(r.priorOwners[0].expires.since_epoch().ticks() as i64, until + 604_800);
-    // The replaced key: pause once, freeze; nothing else
-    assert_eq!(run(&mut chain, &mut now, ordinary(), &[&owner2]), unauthorized("getAuthOf", "accounts"));
-    assert_eq!(run(&mut chain, &mut now, sig("pause", Vec::new()), &[&owner2]), ok);
     assert_eq!(
-        run(&mut chain, &mut now, by("alice", "reject", psio::to_pssz(&(account(USER),))), &[]),
+        r.priorOwners[0].expires.since_epoch().ticks() as i64,
+        until + 604_800
+    );
+    // The replaced key: pause once, freeze; nothing else
+    assert_eq!(
+        run(&mut chain, &mut now, ordinary(), &[&owner2]),
+        unauthorized("getAuthOf", "accounts")
+    );
+    assert_eq!(
+        run(&mut chain, &mut now, sig("pause", Vec::new()), &[&owner2]),
+        ok
+    );
+    assert_eq!(
+        run(
+            &mut chain,
+            &mut now,
+            by("alice", "reject", psio::to_pssz(&(account(USER),))),
+            &[]
+        ),
         refused("account has no pending change")
     );
-    assert_eq!(run(&mut chain, &mut now, by("alice", "endPause", psio::to_pssz(&(account(USER),))), &[]), ok);
-    assert_eq!(run(&mut chain, &mut now, sig("pause", Vec::new()), &[&owner2]), unauthorized("pause", "auth-sig"));
+    assert_eq!(
+        run(
+            &mut chain,
+            &mut now,
+            by("alice", "endPause", psio::to_pssz(&(account(USER),))),
+            &[]
+        ),
+        ok
+    );
+    assert_eq!(
+        run(&mut chain, &mut now, sig("pause", Vec::new()), &[&owner2]),
+        unauthorized("pause", "auth-sig")
+    );
     // (the row as stored still has the expired pause's state until written)
-    assert_eq!(run(&mut chain, &mut now, sig("freeze", Vec::new()), &[&owner2]), ok);
+    assert_eq!(
+        run(&mut chain, &mut now, sig("freeze", Vec::new()), &[&owner2]),
+        ok
+    );
     let r = record(&mut chain, &mut now, &mut run);
     assert_eq!((r.state, r.stateUntil), (AccountState::Frozen, None));
 
     // FROZEN: an owner key proposes keys, the partner installs them
-    assert_eq!(run(&mut chain, &mut now, ordinary(), &[&owner3]), unauthorized("getAuthOf", "accounts"));
     assert_eq!(
-        run(&mut chain, &mut now, sig("proposeRecovery", psio::to_pssz(&(owner.spec(), active2.spec()))), &[&owner2]),
+        run(&mut chain, &mut now, ordinary(), &[&owner3]),
+        unauthorized("getAuthOf", "accounts")
+    );
+    assert_eq!(
+        run(
+            &mut chain,
+            &mut now,
+            sig(
+                "proposeRecovery",
+                psio::to_pssz(&(owner.spec(), active2.spec()))
+            ),
+            &[&owner2]
+        ),
         Ok(psio::to_pssz(&1u32))
     );
     assert_eq!(
-        run(&mut chain, &mut now, sig("proposeRecovery", psio::to_pssz(&(owner2.spec(), active2.spec()))), &[&owner3]),
+        run(
+            &mut chain,
+            &mut now,
+            sig(
+                "proposeRecovery",
+                psio::to_pssz(&(owner2.spec(), active2.spec()))
+            ),
+            &[&owner3]
+        ),
         Ok(psio::to_pssz(&2u32))
     );
     assert_eq!(
-        run(&mut chain, &mut now, by("alice", "unfreeze", psio::to_pssz(&(account(USER), 7u32))), &[]),
+        run(
+            &mut chain,
+            &mut now,
+            by("alice", "unfreeze", psio::to_pssz(&(account(USER), 7u32))),
+            &[]
+        ),
         refused("recovery request not found")
     );
-    assert_eq!(run(&mut chain, &mut now, by("alice", "rejectRecovery", psio::to_pssz(&(account(USER), 2u32))), &[]), ok);
     assert_eq!(
-        run(&mut chain, &mut now, by("bob", "unfreeze", psio::to_pssz(&(account(USER), 1u32))), &[]),
+        run(
+            &mut chain,
+            &mut now,
+            by(
+                "alice",
+                "rejectRecovery",
+                psio::to_pssz(&(account(USER), 2u32))
+            ),
+            &[]
+        ),
+        ok
+    );
+    assert_eq!(
+        run(
+            &mut chain,
+            &mut now,
+            by("bob", "unfreeze", psio::to_pssz(&(account(USER), 1u32))),
+            &[]
+        ),
         refused("sender is not the recovery partner of this account")
     );
-    assert_eq!(run(&mut chain, &mut now, by("alice", "unfreeze", psio::to_pssz(&(account(USER), 1u32))), &[]), ok);
-    let r = record(&mut chain, &mut now, &mut run);
-    assert_eq!((r.state, r.priorOwners.len(), r.nextRequestId), (AccountState::Normal, 0, 3));
-    assert_eq!((r.owner.key.0, r.active.key.0), (owner.spki.clone(), active2.spki.clone()));
-    assert_eq!(run(&mut chain, &mut now, ordinary(), &[&active2]), Ok(psio::to_pssz(&account("auth-sig"))));
     assert_eq!(
-        run(&mut chain, &mut now, by("alice", "unfreezeWith", psio::to_pssz(&(account(USER), owner.spec(), active.spec()))), &[]),
+        run(
+            &mut chain,
+            &mut now,
+            by("alice", "unfreeze", psio::to_pssz(&(account(USER), 1u32))),
+            &[]
+        ),
+        ok
+    );
+    let r = record(&mut chain, &mut now, &mut run);
+    assert_eq!(
+        (r.state, r.priorOwners.len(), r.nextRequestId),
+        (AccountState::Normal, 0, 3)
+    );
+    assert_eq!(
+        (r.owner.key.0, r.active.key.0),
+        (owner.spki.clone(), active2.spki.clone())
+    );
+    assert_eq!(
+        run(&mut chain, &mut now, ordinary(), &[&active2]),
+        Ok(psio::to_pssz(&account("auth-sig")))
+    );
+    assert_eq!(
+        run(
+            &mut chain,
+            &mut now,
+            by(
+                "alice",
+                "unfreezeWith",
+                psio::to_pssz(&(account(USER), owner.spec(), active.spec()))
+            ),
+            &[]
+        ),
         refused("account is not frozen")
     );
 
     // The other pending changes and their bounds
     assert_eq!(
-        run(&mut chain, &mut now, sig("requestDelays", psio::to_pssz(&(3_599u32, 86_400u32))), &[&owner]),
+        run(
+            &mut chain,
+            &mut now,
+            sig("requestDelays", psio::to_pssz(&(3_599u32, 86_400u32))),
+            &[&owner]
+        ),
         refused("pause length out of range")
     );
     assert_eq!(
-        run(&mut chain, &mut now, sig("requestDelays", psio::to_pssz(&(3_600u32, 86_399u32))), &[&owner]),
+        run(
+            &mut chain,
+            &mut now,
+            sig("requestDelays", psio::to_pssz(&(3_600u32, 86_399u32))),
+            &[&owner]
+        ),
         refused("freeze window out of range")
     );
     assert_eq!(
-        run(&mut chain, &mut now, sig("requestPartnerChange", psio::to_pssz(&(Some(account(USER)),))), &[&owner]),
+        run(
+            &mut chain,
+            &mut now,
+            sig(
+                "requestPartnerChange",
+                psio::to_pssz(&(Some(account(USER)),))
+            ),
+            &[&owner]
+        ),
         refused("an account cannot be its own recovery partner")
     );
     assert_eq!(
-        run(&mut chain, &mut now, sig("requestPartnerChange", psio::to_pssz(&(Some(account("nosuchacct")),))), &[&owner]),
+        run(
+            &mut chain,
+            &mut now,
+            sig(
+                "requestPartnerChange",
+                psio::to_pssz(&(Some(account("nosuchacct")),))
+            ),
+            &[&owner]
+        ),
         refused("recovery partner does not exist")
     );
-    assert_eq!(run(&mut chain, &mut now, sig("requestDelays", psio::to_pssz(&(3_600u32, 86_400u32))), &[&owner]), ok);
     assert_eq!(
-        run(&mut chain, &mut now, sig("requestPartnerChange", psio::to_pssz(&(Some(account("bob")),))), &[&owner]),
+        run(
+            &mut chain,
+            &mut now,
+            sig("requestDelays", psio::to_pssz(&(3_600u32, 86_400u32))),
+            &[&owner]
+        ),
+        ok
+    );
+    assert_eq!(
+        run(
+            &mut chain,
+            &mut now,
+            sig(
+                "requestPartnerChange",
+                psio::to_pssz(&(Some(account("bob")),))
+            ),
+            &[&owner]
+        ),
         unauthorized("requestPartnerChange", "auth-sig")
     );
-    assert_eq!(run(&mut chain, &mut now, by("alice", "confirm", psio::to_pssz(&(account(USER),))), &[]), ok);
-    assert_eq!(run(&mut chain, &mut now, sig("requestPartnerChange", psio::to_pssz(&(Some(account("bob")),))), &[&owner]), ok);
-    assert_eq!(run(&mut chain, &mut now, by("alice", "confirm", psio::to_pssz(&(account(USER),))), &[]), ok);
+    assert_eq!(
+        run(
+            &mut chain,
+            &mut now,
+            by("alice", "confirm", psio::to_pssz(&(account(USER),))),
+            &[]
+        ),
+        ok
+    );
+    assert_eq!(
+        run(
+            &mut chain,
+            &mut now,
+            sig(
+                "requestPartnerChange",
+                psio::to_pssz(&(Some(account("bob")),))
+            ),
+            &[&owner]
+        ),
+        ok
+    );
+    assert_eq!(
+        run(
+            &mut chain,
+            &mut now,
+            by("alice", "confirm", psio::to_pssz(&(account(USER),))),
+            &[]
+        ),
+        ok
+    );
     let r = record(&mut chain, &mut now, &mut run);
-    assert_eq!((r.state, r.partner, r.pauseSeconds, r.freezeSeconds), (AccountState::Normal, Some(account("bob")), 3_600, 86_400));
+    assert_eq!(
+        (r.state, r.partner, r.pauseSeconds, r.freezeSeconds),
+        (AccountState::Normal, Some(account("bob")), 3_600, 86_400)
+    );
 
     // Not for an account that already uses the service; no record, no say
     assert_eq!(
-        run(&mut chain, &mut now, sig("setKeys", psio::to_pssz(&(owner.spec(), active.spec()))), &[&owner]),
+        run(
+            &mut chain,
+            &mut now,
+            sig("setKeys", psio::to_pssz(&(owner.spec(), active.spec()))),
+            &[&owner]
+        ),
         refused("account already uses auth-sig: use setActive or requestOwnerChange")
     );
     assert_eq!(
-        run(&mut chain, &mut now, by("alice", "refresh", psio::to_pssz(&(account("bob"),))), &[]),
+        run(
+            &mut chain,
+            &mut now,
+            by("alice", "refresh", psio::to_pssz(&(account("bob"),))),
+            &[]
+        ),
         refused("account has no keys")
     );
 }
@@ -1780,7 +3394,12 @@ fn verify_bls_accepts_and_refuses() {
     use blst::min_pk::{AggregateSignature, SecretKey};
     const SIGNATURE_TAG: &[u8] = b"BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
     const POSSESSION_TAG: &[u8] = b"BLS_POP_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
-    let mut chain = Chain::with_transact("verify-bls", wat::parse_str(TRANSACT_WAT).unwrap(), true, |_| {});
+    let mut chain = Chain::with_transact(
+        "verify-bls",
+        wat::parse_str(TRANSACT_WAT).unwrap(),
+        true,
+        |_| {},
+    );
     let mut call = |method: &str, args: Vec<u8>| {
         chain.act(
             DbMode::verify(),
@@ -1792,10 +3411,21 @@ fn verify_bls_accepts_and_refuses() {
             },
         )
     };
-    let secrets: Vec<SecretKey> = (1u8..=3).map(|seed| SecretKey::key_gen(&[seed; 32], &[]).unwrap()).collect();
-    let keys: Vec<Vec<u8>> = secrets.iter().map(|secret| secret.sk_to_pk().compress().to_vec()).collect();
-    let signatures: Vec<_> = secrets.iter().map(|secret| secret.sign(&HASH, SIGNATURE_TAG, &[])).collect();
-    let claim = |key: &[u8]| Claim { service: account("verify-bls"), rawData: key.to_vec().into() };
+    let secrets: Vec<SecretKey> = (1u8..=3)
+        .map(|seed| SecretKey::key_gen(&[seed; 32], &[]).unwrap())
+        .collect();
+    let keys: Vec<Vec<u8>> = secrets
+        .iter()
+        .map(|secret| secret.sk_to_pk().compress().to_vec())
+        .collect();
+    let signatures: Vec<_> = secrets
+        .iter()
+        .map(|secret| secret.sign(&HASH, SIGNATURE_TAG, &[]))
+        .collect();
+    let claim = |key: &[u8]| Claim {
+        service: account("verify-bls"),
+        rawData: key.to_vec().into(),
+    };
     let ok: Result<Vec<u8>, String> = Ok(Vec::new());
     let invalid = "signature invalid";
     let bad_key = "invalid public key";
@@ -1806,46 +3436,210 @@ fn verify_bls_accepts_and_refuses() {
 
     // verifySys
     let proof = signatures[0].compress().to_vec();
-    assert_eq!(call("verifySys", psio::to_pssz(&(HASH, claim(&keys[0]), proof.clone()))), ok);
-    refused_by("verify-bls", call("verifySys", psio::to_pssz(&([0x5bu8; 32], claim(&keys[0]), proof.clone()))), invalid);
-    refused_by("verify-bls", call("verifySys", psio::to_pssz(&(HASH, claim(&keys[1]), proof.clone()))), invalid);
-    refused_by("verify-bls", call("verifySys", psio::to_pssz(&(HASH, claim(&keys[0][..47]), proof.clone()))), bad_key);
-    refused_by("verify-bls", call("verifySys", psio::to_pssz(&(HASH, claim(&infinity_key), proof.clone()))), bad_key);
+    assert_eq!(
+        call(
+            "verifySys",
+            psio::to_pssz(&(HASH, claim(&keys[0]), proof.clone()))
+        ),
+        ok
+    );
+    refused_by(
+        "verify-bls",
+        call(
+            "verifySys",
+            psio::to_pssz(&([0x5bu8; 32], claim(&keys[0]), proof.clone())),
+        ),
+        invalid,
+    );
+    refused_by(
+        "verify-bls",
+        call(
+            "verifySys",
+            psio::to_pssz(&(HASH, claim(&keys[1]), proof.clone())),
+        ),
+        invalid,
+    );
+    refused_by(
+        "verify-bls",
+        call(
+            "verifySys",
+            psio::to_pssz(&(HASH, claim(&keys[0][..47]), proof.clone())),
+        ),
+        bad_key,
+    );
+    refused_by(
+        "verify-bls",
+        call(
+            "verifySys",
+            psio::to_pssz(&(HASH, claim(&infinity_key), proof.clone())),
+        ),
+        bad_key,
+    );
     // The uncompressed form, and a coordinate that is no field element
     let uncompressed = secrets[0].sk_to_pk().serialize().to_vec();
-    refused_by("verify-bls", call("verifySys", psio::to_pssz(&(HASH, claim(&uncompressed), proof.clone()))), bad_key);
-    refused_by("verify-bls", call("verifySys", psio::to_pssz(&(HASH, claim(&uncompressed[..48]), proof.clone()))), bad_key);
-    refused_by("verify-bls", call("verifySys", psio::to_pssz(&(HASH, claim(&[0xffu8; 48]), proof.clone()))), bad_key);
-    refused_by("verify-bls", call("verifySys", psio::to_pssz(&(HASH, claim(&keys[0]), proof[..95].to_vec()))), invalid);
-    refused_by("verify-bls", call("verifySys", psio::to_pssz(&(HASH, claim(&keys[0]), infinity_signature.clone()))), invalid);
-    refused_by("verify-bls", call("verifySys", psio::to_pssz(&(HASH, claim(&keys[0]), vec![0xffu8; 96]))), invalid);
+    refused_by(
+        "verify-bls",
+        call(
+            "verifySys",
+            psio::to_pssz(&(HASH, claim(&uncompressed), proof.clone())),
+        ),
+        bad_key,
+    );
+    refused_by(
+        "verify-bls",
+        call(
+            "verifySys",
+            psio::to_pssz(&(HASH, claim(&uncompressed[..48]), proof.clone())),
+        ),
+        bad_key,
+    );
+    refused_by(
+        "verify-bls",
+        call(
+            "verifySys",
+            psio::to_pssz(&(HASH, claim(&[0xffu8; 48]), proof.clone())),
+        ),
+        bad_key,
+    );
+    refused_by(
+        "verify-bls",
+        call(
+            "verifySys",
+            psio::to_pssz(&(HASH, claim(&keys[0]), proof[..95].to_vec())),
+        ),
+        invalid,
+    );
+    refused_by(
+        "verify-bls",
+        call(
+            "verifySys",
+            psio::to_pssz(&(HASH, claim(&keys[0]), infinity_signature.clone())),
+        ),
+        invalid,
+    );
+    refused_by(
+        "verify-bls",
+        call(
+            "verifySys",
+            psio::to_pssz(&(HASH, claim(&keys[0]), vec![0xffu8; 96])),
+        ),
+        invalid,
+    );
     // The key is looked at first
-    refused_by("verify-bls", call("verifySys", psio::to_pssz(&(HASH, claim(&infinity_key), infinity_signature.clone()))), bad_key);
+    refused_by(
+        "verify-bls",
+        call(
+            "verifySys",
+            psio::to_pssz(&(HASH, claim(&infinity_key), infinity_signature.clone())),
+        ),
+        bad_key,
+    );
 
     // verifyAgg: one signature of the hash by the sum of the keys
-    let all = AggregateSignature::aggregate(&signatures.iter().collect::<Vec<_>>(), false).unwrap().to_signature().compress().to_vec();
-    assert_eq!(call("verifyAgg", psio::to_pssz(&(HASH, keys.clone(), all.clone()))), ok);
-    assert_eq!(call("verifyAgg", psio::to_pssz(&(HASH, vec![keys[0].clone()], proof.clone()))), ok);
-    refused_by("verify-bls", call("verifyAgg", psio::to_pssz(&(HASH, keys[..2].to_vec(), all.clone()))), invalid);
-    refused_by("verify-bls", call("verifyAgg", psio::to_pssz(&(HASH, Vec::<Vec<u8>>::new(), all.clone()))), "no public keys");
-    refused_by("verify-bls", call("verifyAgg", psio::to_pssz(&(HASH, vec![keys[0].clone(), infinity_key.clone()], all.clone()))), bad_key);
+    let all = AggregateSignature::aggregate(&signatures.iter().collect::<Vec<_>>(), false)
+        .unwrap()
+        .to_signature()
+        .compress()
+        .to_vec();
+    assert_eq!(
+        call(
+            "verifyAgg",
+            psio::to_pssz(&(HASH, keys.clone(), all.clone()))
+        ),
+        ok
+    );
+    assert_eq!(
+        call(
+            "verifyAgg",
+            psio::to_pssz(&(HASH, vec![keys[0].clone()], proof.clone()))
+        ),
+        ok
+    );
+    refused_by(
+        "verify-bls",
+        call(
+            "verifyAgg",
+            psio::to_pssz(&(HASH, keys[..2].to_vec(), all.clone())),
+        ),
+        invalid,
+    );
+    refused_by(
+        "verify-bls",
+        call(
+            "verifyAgg",
+            psio::to_pssz(&(HASH, Vec::<Vec<u8>>::new(), all.clone())),
+        ),
+        "no public keys",
+    );
+    refused_by(
+        "verify-bls",
+        call(
+            "verifyAgg",
+            psio::to_pssz(&(
+                HASH,
+                vec![keys[0].clone(), infinity_key.clone()],
+                all.clone(),
+            )),
+        ),
+        bad_key,
+    );
     // A key and its negative add up to nothing
     let mut negative = keys[0].clone();
     negative[0] ^= 0x20;
-    refused_by("verify-bls", call("verifyAgg", psio::to_pssz(&(HASH, vec![keys[0].clone(), negative], all.clone()))), bad_key);
+    refused_by(
+        "verify-bls",
+        call(
+            "verifyAgg",
+            psio::to_pssz(&(HASH, vec![keys[0].clone(), negative], all.clone())),
+        ),
+        bad_key,
+    );
 
     // verifyPop: the account's number, low byte first, and the key, under
     // the possession tag
     let who = account("alice");
     let mut message = who.value.to_le_bytes().to_vec();
     message.extend_from_slice(&keys[0]);
-    let possession = secrets[0].sign(&message, POSSESSION_TAG, &[]).compress().to_vec();
-    assert_eq!(call("verifyPop", psio::to_pssz(&(who, keys[0].clone(), possession.clone()))), ok);
-    refused_by("verify-bls", call("verifyPop", psio::to_pssz(&(account("bob"), keys[0].clone(), possession.clone()))), invalid);
-    refused_by("verify-bls", call("verifyPop", psio::to_pssz(&(who, keys[1].clone(), possession.clone()))), invalid);
+    let possession = secrets[0]
+        .sign(&message, POSSESSION_TAG, &[])
+        .compress()
+        .to_vec();
+    assert_eq!(
+        call(
+            "verifyPop",
+            psio::to_pssz(&(who, keys[0].clone(), possession.clone()))
+        ),
+        ok
+    );
+    refused_by(
+        "verify-bls",
+        call(
+            "verifyPop",
+            psio::to_pssz(&(account("bob"), keys[0].clone(), possession.clone())),
+        ),
+        invalid,
+    );
+    refused_by(
+        "verify-bls",
+        call(
+            "verifyPop",
+            psio::to_pssz(&(who, keys[1].clone(), possession.clone())),
+        ),
+        invalid,
+    );
     // A signature under the other tag is not a proof of possession
-    let other_tag = secrets[0].sign(&message, SIGNATURE_TAG, &[]).compress().to_vec();
-    refused_by("verify-bls", call("verifyPop", psio::to_pssz(&(who, keys[0].clone(), other_tag))), invalid);
+    let other_tag = secrets[0]
+        .sign(&message, SIGNATURE_TAG, &[])
+        .compress()
+        .to_vec();
+    refused_by(
+        "verify-bls",
+        call(
+            "verifyPop",
+            psio::to_pssz(&(who, keys[0].clone(), other_tag)),
+        ),
+        invalid,
+    );
 }
 
 // ---------------------------------------------------------------------
@@ -1862,7 +3656,10 @@ fn sdk_conform_script(code: &[u8], round: u32) -> Vec<String> {
         "sdkconform",
         wat::parse_str(TRANSACT_WAT).unwrap(),
         false,
-        vec![("sdkconform", 0, code.to_vec()), ("sdkpeer", 0, code.to_vec())],
+        vec![
+            ("sdkconform", 0, code.to_vec()),
+            ("sdkpeer", 0, code.to_vec()),
+        ],
         |_| {},
     );
     let seen: std::cell::RefCell<Vec<String>> = Default::default();
@@ -1870,7 +3667,12 @@ fn sdk_conform_script(code: &[u8], round: u32) -> Vec<String> {
     // A step: the answer's bytes, or the refusal. Of a refusal for bytes
     // that do not decode only the part before the codec's own detail is
     // kept (each SDK's codec words it its own way).
-    let step = |chain: &mut Chain, what: &str, sender: &str, method: &str, args: Vec<u8>, as_given: bool| {
+    let step = |chain: &mut Chain,
+                what: &str,
+                sender: &str,
+                method: &str,
+                args: Vec<u8>,
+                as_given: bool| {
         let action = Action {
             sender: account(sender),
             service: account("sdkconform"),
@@ -1903,58 +3705,294 @@ fn sdk_conform_script(code: &[u8], round: u32) -> Vec<String> {
     let peer = account("sdkpeer");
 
     // 1. Arguments and the return value
-    let tuple = (7u8, 70_000u32, u64::MAX, String::from("héllo"), Some(5u32), vec![(account("alice"), String::from("a")), (account("bob"), String::new())]);
-    step(&mut chain, "echo", "alice", "echo", psio::to_pssz(&tuple), false);
-    let empty = (0u8, 0u32, 0u64, String::new(), None::<u32>, Vec::<(AccountNumber, String)>::new());
-    step(&mut chain, "echo empty", "alice", "echo", psio::to_pssz(&empty), false);
+    let tuple = (
+        7u8,
+        70_000u32,
+        u64::MAX,
+        String::from("héllo"),
+        Some(5u32),
+        vec![
+            (account("alice"), String::from("a")),
+            (account("bob"), String::new()),
+        ],
+    );
+    step(
+        &mut chain,
+        "echo",
+        "alice",
+        "echo",
+        psio::to_pssz(&tuple),
+        false,
+    );
+    let empty = (
+        0u8,
+        0u32,
+        0u64,
+        String::new(),
+        None::<u32>,
+        Vec::<(AccountNumber, String)>::new(),
+    );
+    step(
+        &mut chain,
+        "echo empty",
+        "alice",
+        "echo",
+        psio::to_pssz(&empty),
+        false,
+    );
     // 2, 3, 4. No arguments; bytes that do not decode; no such method
     step(&mut chain, "nothing 00", "alice", "nothing", vec![0], true);
-    step(&mut chain, "nothing no bytes", "alice", "nothing", Vec::new(), true);
-    step(&mut chain, "nothing junk", "alice", "nothing", b"junk".to_vec(), true);
-    step(&mut chain, "echo junk", "alice", "echo", vec![0xff; 5], true);
-    step(&mut chain, "echo no bytes", "alice", "echo", Vec::new(), true);
-    step(&mut chain, "unknown", "alice", "nosuchmethod", vec![0], true);
-    step(&mut chain, "unknown junk", "alice", "nosuchmethod", b"junk".to_vec(), true);
+    step(
+        &mut chain,
+        "nothing no bytes",
+        "alice",
+        "nothing",
+        Vec::new(),
+        true,
+    );
+    step(
+        &mut chain,
+        "nothing junk",
+        "alice",
+        "nothing",
+        b"junk".to_vec(),
+        true,
+    );
+    step(
+        &mut chain,
+        "echo junk",
+        "alice",
+        "echo",
+        vec![0xff; 5],
+        true,
+    );
+    step(
+        &mut chain,
+        "echo no bytes",
+        "alice",
+        "echo",
+        Vec::new(),
+        true,
+    );
+    step(
+        &mut chain,
+        "unknown",
+        "alice",
+        "nosuchmethod",
+        vec![0],
+        true,
+    );
+    step(
+        &mut chain,
+        "unknown junk",
+        "alice",
+        "nosuchmethod",
+        b"junk".to_vec(),
+        true,
+    );
     // 7. Who
     step(&mut chain, "who", "alice", "who", Vec::new(), false);
     // 8. Calls, re-entry and the order of the refusals
-    step(&mut chain, "callEcho", "alice", "callEcho", psio::to_pssz(&(peer, String::from("through a call"))), false);
-    step(&mut chain, "callSelf", "alice", "callSelf", Vec::new(), false);
-    step(&mut chain, "callSelfAllowed", "alice", "callSelfAllowed", Vec::new(), false);
-    step(&mut chain, "reenter unknown", "alice", "reenter", psio::to_pssz(&(name("nosuchmethod"), vec![0u8], false)), false);
-    step(&mut chain, "reenter junk", "alice", "reenter", psio::to_pssz(&(name("echo"), vec![0xffu8; 5], false)), false);
-    step(&mut chain, "reenter allowed unknown", "alice", "reenter", psio::to_pssz(&(name("nosuchmethod"), vec![0u8], true)), false);
-    step(&mut chain, "reenter allowed junk", "alice", "reenter", psio::to_pssz(&(name("echo"), vec![0xffu8; 5], true)), false);
-    step(&mut chain, "reenter allowed nothing", "alice", "reenter", psio::to_pssz(&(name("nothing"), vec![0u8], true)), false);
+    step(
+        &mut chain,
+        "callEcho",
+        "alice",
+        "callEcho",
+        psio::to_pssz(&(peer, String::from("through a call"))),
+        false,
+    );
+    step(
+        &mut chain,
+        "callSelf",
+        "alice",
+        "callSelf",
+        Vec::new(),
+        false,
+    );
+    step(
+        &mut chain,
+        "callSelfAllowed",
+        "alice",
+        "callSelfAllowed",
+        Vec::new(),
+        false,
+    );
+    step(
+        &mut chain,
+        "reenter unknown",
+        "alice",
+        "reenter",
+        psio::to_pssz(&(name("nosuchmethod"), vec![0u8], false)),
+        false,
+    );
+    step(
+        &mut chain,
+        "reenter junk",
+        "alice",
+        "reenter",
+        psio::to_pssz(&(name("echo"), vec![0xffu8; 5], false)),
+        false,
+    );
+    step(
+        &mut chain,
+        "reenter allowed unknown",
+        "alice",
+        "reenter",
+        psio::to_pssz(&(name("nosuchmethod"), vec![0u8], true)),
+        false,
+    );
+    step(
+        &mut chain,
+        "reenter allowed junk",
+        "alice",
+        "reenter",
+        psio::to_pssz(&(name("echo"), vec![0xffu8; 5], true)),
+        false,
+    );
+    step(
+        &mut chain,
+        "reenter allowed nothing",
+        "alice",
+        "reenter",
+        psio::to_pssz(&(name("nothing"), vec![0u8], true)),
+        false,
+    );
     // 9, 10. Failures
-    step(&mut chain, "fail", "alice", "fail", psio::to_pssz(&(String::from("my own text"),)), false);
-    step(&mut chain, "callFail", "alice", "callFail", psio::to_pssz(&(peer, String::from("the callee's text"))), false);
-    step(&mut chain, "check true", "alice", "check", psio::to_pssz(&(true, String::from("unused"))), false);
-    step(&mut chain, "check false", "alice", "check", psio::to_pssz(&(false, String::from("the check's text"))), false);
+    step(
+        &mut chain,
+        "fail",
+        "alice",
+        "fail",
+        psio::to_pssz(&(String::from("my own text"),)),
+        false,
+    );
+    step(
+        &mut chain,
+        "callFail",
+        "alice",
+        "callFail",
+        psio::to_pssz(&(peer, String::from("the callee's text"))),
+        false,
+    );
+    step(
+        &mut chain,
+        "check true",
+        "alice",
+        "check",
+        psio::to_pssz(&(true, String::from("unused"))),
+        false,
+    );
+    step(
+        &mut chain,
+        "check false",
+        "alice",
+        "check",
+        psio::to_pssz(&(false, String::from("the check's text"))),
+        false,
+    );
     // 11. Return values of some sizes, here and through a call
     for n in [0u32, 1, 255, 256, 257, 65_536, 300_000] {
-        let action = Action { sender: account("alice"), service: me, method: name("big"), rawData: psio::to_pssz(&(n,)).into() };
+        let action = Action {
+            sender: account("alice"),
+            service: me,
+            method: name("big"),
+            rawData: psio::to_pssz(&(n,)).into(),
+        };
         let line = match chain.act(DbMode::transaction(), action) {
-            Ok(bytes) => format!("big {n}: ok {} bytes, sha256 {}", bytes.len(), hex(&psibase::sha256(&bytes))),
+            Ok(bytes) => format!(
+                "big {n}: ok {} bytes, sha256 {}",
+                bytes.len(),
+                hex(&psibase::sha256(&bytes))
+            ),
             Err(error) => format!("big {n}: refused {error}"),
         };
         seen.borrow_mut().push(line);
-        step(&mut chain, &format!("callBig {n}"), "alice", "callBig", psio::to_pssz(&(peer, n)), false);
+        step(
+            &mut chain,
+            &format!("callBig {n}"),
+            "alice",
+            "callBig",
+            psio::to_pssz(&(peer, n)),
+            false,
+        );
     }
     // 13. The status row (the block's number and time differ by step: only
     // that it answers)
-    let status = chain.act(DbMode::transaction(), Action { sender: account("alice"), service: me, method: name("status"), rawData: Vec::new().into() });
-    seen.borrow_mut().push(format!("status: {}", if status.is_ok_and(|bytes| bytes.len() == 13) { "ok, 13 bytes" } else { "NOT as expected" }));
+    let status = chain.act(
+        DbMode::transaction(),
+        Action {
+            sender: account("alice"),
+            service: me,
+            method: name("status"),
+            rawData: Vec::new().into(),
+        },
+    );
+    seen.borrow_mut().push(format!(
+        "status: {}",
+        if status.is_ok_and(|bytes| bytes.len() == 13) {
+            "ok, 13 bytes"
+        } else {
+            "NOT as expected"
+        }
+    ));
 
     // 5, 6. The table
-    for (id, owner, note) in [(5u32, "alice", "five"), (1, "bob", "one"), (3, "alice", "three"), (2, "carol", ""), (4, "bob", "four")] {
-        step(&mut chain, &format!("put {id}"), "alice", "put", psio::to_pssz(&(id, account(owner), String::from(note))), false);
+    for (id, owner, note) in [
+        (5u32, "alice", "five"),
+        (1, "bob", "one"),
+        (3, "alice", "three"),
+        (2, "carol", ""),
+        (4, "bob", "four"),
+    ] {
+        step(
+            &mut chain,
+            &format!("put {id}"),
+            "alice",
+            "put",
+            psio::to_pssz(&(id, account(owner), String::from(note))),
+            false,
+        );
     }
-    step(&mut chain, "nextPut", "alice", "nextPut", psio::to_pssz(&(0u32,)), false);
-    step(&mut chain, "get 3", "alice", "get", psio::to_pssz(&(3u32,)), false);
-    step(&mut chain, "get 9", "alice", "get", psio::to_pssz(&(9u32,)), false);
-    step(&mut chain, "byOwner alice", "alice", "byOwner", psio::to_pssz(&(account("alice"),)), false);
-    step(&mut chain, "byOwner nobody", "alice", "byOwner", psio::to_pssz(&(account("nobody"),)), false);
+    step(
+        &mut chain,
+        "nextPut",
+        "alice",
+        "nextPut",
+        psio::to_pssz(&(0u32,)),
+        false,
+    );
+    step(
+        &mut chain,
+        "get 3",
+        "alice",
+        "get",
+        psio::to_pssz(&(3u32,)),
+        false,
+    );
+    step(
+        &mut chain,
+        "get 9",
+        "alice",
+        "get",
+        psio::to_pssz(&(9u32,)),
+        false,
+    );
+    step(
+        &mut chain,
+        "byOwner alice",
+        "alice",
+        "byOwner",
+        psio::to_pssz(&(account("alice"),)),
+        false,
+    );
+    step(
+        &mut chain,
+        "byOwner nobody",
+        "alice",
+        "byOwner",
+        psio::to_pssz(&(account("nobody"),)),
+        false,
+    );
     for (lower, upper, reverse, limit) in [
         (0u32, u32::MAX, false, 100u32),
         (0, u32::MAX, true, 100),
@@ -1968,27 +4006,125 @@ fn sdk_conform_script(code: &[u8], round: u32) -> Vec<String> {
         (3, 3, false, 100),
         (5, u32::MAX, false, 100),
     ] {
-        step(&mut chain, &format!("range {lower}..{upper} reverse={reverse} limit={limit}"), "alice", "range", psio::to_pssz(&(lower, upper, reverse, limit)), false);
+        step(
+            &mut chain,
+            &format!("range {lower}..{upper} reverse={reverse} limit={limit}"),
+            "alice",
+            "range",
+            psio::to_pssz(&(lower, upper, reverse, limit)),
+            false,
+        );
     }
     // 6. Another owner for a row that is there
-    step(&mut chain, "put 3 again", "alice", "put", psio::to_pssz(&(3u32, account("bob"), String::from("three, moved"))), false);
-    step(&mut chain, "byOwner alice after", "alice", "byOwner", psio::to_pssz(&(account("alice"),)), false);
-    step(&mut chain, "byOwner bob after", "alice", "byOwner", psio::to_pssz(&(account("bob"),)), false);
+    step(
+        &mut chain,
+        "put 3 again",
+        "alice",
+        "put",
+        psio::to_pssz(&(3u32, account("bob"), String::from("three, moved"))),
+        false,
+    );
+    step(
+        &mut chain,
+        "byOwner alice after",
+        "alice",
+        "byOwner",
+        psio::to_pssz(&(account("alice"),)),
+        false,
+    );
+    step(
+        &mut chain,
+        "byOwner bob after",
+        "alice",
+        "byOwner",
+        psio::to_pssz(&(account("bob"),)),
+        false,
+    );
     // A long key in the third index: 100 bytes of note, and 200
-    step(&mut chain, "put long 100", "alice", "put", psio::to_pssz(&(6u32, account("alice"), "n".repeat(100))), false);
-    step(&mut chain, "put long 200", "alice", "put", psio::to_pssz(&(7u32, account("alice"), "n".repeat(200))), false);
-    step(&mut chain, "range after long", "alice", "range", psio::to_pssz(&(6u32, 8u32, false, 100u32)), false);
+    step(
+        &mut chain,
+        "put long 100",
+        "alice",
+        "put",
+        psio::to_pssz(&(6u32, account("alice"), "n".repeat(100))),
+        false,
+    );
+    step(
+        &mut chain,
+        "put long 200",
+        "alice",
+        "put",
+        psio::to_pssz(&(7u32, account("alice"), "n".repeat(200))),
+        false,
+    );
+    step(
+        &mut chain,
+        "range after long",
+        "alice",
+        "range",
+        psio::to_pssz(&(6u32, 8u32, false, 100u32)),
+        false,
+    );
     // The singleton
-    step(&mut chain, "oneGet none", "alice", "oneGet", Vec::new(), false);
-    step(&mut chain, "onePut", "alice", "onePut", psio::to_pssz(&(77u64,)), false);
+    step(
+        &mut chain,
+        "oneGet none",
+        "alice",
+        "oneGet",
+        Vec::new(),
+        false,
+    );
+    step(
+        &mut chain,
+        "onePut",
+        "alice",
+        "onePut",
+        psio::to_pssz(&(77u64,)),
+        false,
+    );
     step(&mut chain, "oneGet", "alice", "oneGet", Vec::new(), false);
     // Only if new, only if there
-    step(&mut chain, "putExisting none", "alice", "putExisting", psio::to_pssz(&(b"k".to_vec(), b"v0".to_vec())), false);
-    step(&mut chain, "putNew", "alice", "putNew", psio::to_pssz(&(b"k".to_vec(), b"v1".to_vec())), false);
-    step(&mut chain, "putNew again", "alice", "putNew", psio::to_pssz(&(b"k".to_vec(), b"v2".to_vec())), false);
-    step(&mut chain, "putExisting", "alice", "putExisting", psio::to_pssz(&(b"k".to_vec(), b"v3".to_vec())), false);
+    step(
+        &mut chain,
+        "putExisting none",
+        "alice",
+        "putExisting",
+        psio::to_pssz(&(b"k".to_vec(), b"v0".to_vec())),
+        false,
+    );
+    step(
+        &mut chain,
+        "putNew",
+        "alice",
+        "putNew",
+        psio::to_pssz(&(b"k".to_vec(), b"v1".to_vec())),
+        false,
+    );
+    step(
+        &mut chain,
+        "putNew again",
+        "alice",
+        "putNew",
+        psio::to_pssz(&(b"k".to_vec(), b"v2".to_vec())),
+        false,
+    );
+    step(
+        &mut chain,
+        "putExisting",
+        "alice",
+        "putExisting",
+        psio::to_pssz(&(b"k".to_vec(), b"v3".to_vec())),
+        false,
+    );
     // 12. Events
-    step(&mut chain, "emit", "alice", "emit", psio::to_pssz(&(9u32, String::from("an event"))), false);
+    step(
+        &mut chain,
+        "emit",
+        "alice",
+        "emit",
+        psio::to_pssz(&(9u32, String::from("an event"))),
+        false,
+    );
 
     // THE ROWS as they lie under the service's prefix, every table and
     // index, and what a handle reads of one
@@ -1997,9 +4133,17 @@ fn sdk_conform_script(code: &[u8], round: u32) -> Vec<String> {
         let prefix = me.value.to_be_bytes().to_vec();
         let mut key = prefix.clone();
         let mut count = 0;
-        while let Some(row) = bc.db.kv_greater_equal_raw(DbId::Service, &key, prefix.len()).unwrap() {
+        while let Some(row) = bc
+            .db
+            .kv_greater_equal_raw(DbId::Service, &key, prefix.len())
+            .unwrap()
+        {
             let (found, value) = (row.key, row.value);
-            seen.borrow_mut().push(format!("{what} row {} = {}", hex(&found[prefix.len()..]), hex(&value)));
+            seen.borrow_mut().push(format!(
+                "{what} row {} = {}",
+                hex(&found[prefix.len()..]),
+                hex(&value)
+            ));
             key = found.to_vec();
             key.push(0);
             count += 1;
@@ -2010,14 +4154,63 @@ fn sdk_conform_script(code: &[u8], round: u32) -> Vec<String> {
     let mut first = Vec::new();
     first.extend_from_slice(&[0, 0, 0]);
     first.extend_from_slice(&3u32.to_be_bytes());
-    step(&mut chain, "readRaw", "alice", "readRaw", psio::to_pssz(&(DbId::Service as u32, me.value.to_be_bytes().to_vec(), first)), false);
+    step(
+        &mut chain,
+        "readRaw",
+        "alice",
+        "readRaw",
+        psio::to_pssz(&(DbId::Service as u32, me.value.to_be_bytes().to_vec(), first)),
+        false,
+    );
     // Removals: one row, a range, the singleton
-    step(&mut chain, "remove 1", "alice", "remove", psio::to_pssz(&(1u32,)), false);
-    step(&mut chain, "remove 1 again", "alice", "remove", psio::to_pssz(&(1u32,)), false);
-    step(&mut chain, "removeRange 3..7", "alice", "removeRange", psio::to_pssz(&(3u32, 7u32)), false);
-    step(&mut chain, "removeRange none", "alice", "removeRange", psio::to_pssz(&(3u32, 7u32)), false);
-    step(&mut chain, "oneRemove", "alice", "oneRemove", Vec::new(), false);
-    step(&mut chain, "oneGet after", "alice", "oneGet", Vec::new(), false);
+    step(
+        &mut chain,
+        "remove 1",
+        "alice",
+        "remove",
+        psio::to_pssz(&(1u32,)),
+        false,
+    );
+    step(
+        &mut chain,
+        "remove 1 again",
+        "alice",
+        "remove",
+        psio::to_pssz(&(1u32,)),
+        false,
+    );
+    step(
+        &mut chain,
+        "removeRange 3..7",
+        "alice",
+        "removeRange",
+        psio::to_pssz(&(3u32, 7u32)),
+        false,
+    );
+    step(
+        &mut chain,
+        "removeRange none",
+        "alice",
+        "removeRange",
+        psio::to_pssz(&(3u32, 7u32)),
+        false,
+    );
+    step(
+        &mut chain,
+        "oneRemove",
+        "alice",
+        "oneRemove",
+        Vec::new(),
+        false,
+    );
+    step(
+        &mut chain,
+        "oneGet after",
+        "alice",
+        "oneGet",
+        Vec::new(),
+        false,
+    );
     rows(&chain, "after removals");
     if round < 2 {
         return seen.into_inner();
@@ -2033,11 +4226,25 @@ fn sdk_conform_script(code: &[u8], round: u32) -> Vec<String> {
     // (In PSSZ a byte after the last variable-size member is that
     // member's: the last text, "", becomes the one byte aa, which is no
     // UTF-8.)
-    step(&mut chain, "echo last text not UTF-8", "alice", "echo", trailing, true);
+    step(
+        &mut chain,
+        "echo last text not UTF-8",
+        "alice",
+        "echo",
+        trailing,
+        true,
+    );
     // A byte after arguments that are all of fixed size belongs to nothing
     let mut after = psio::to_pssz(&(1u32, 9u32, false, 5u32));
     after.push(0xaa);
-    step(&mut chain, "range with a byte after its arguments", "alice", "range", after, true);
+    step(
+        &mut chain,
+        "range with a byte after its arguments",
+        "alice",
+        "range",
+        after,
+        true,
+    );
     let mut gap = valid.clone();
     let fixed = 4 + u32::from_le_bytes(gap[..4].try_into().unwrap()) as usize;
     for at in [fixed - 12, fixed - 8, fixed - 4] {
@@ -2045,22 +4252,96 @@ fn sdk_conform_script(code: &[u8], round: u32) -> Vec<String> {
         gap[at..at + 4].copy_from_slice(&offset.to_le_bytes());
     }
     gap.insert(fixed, 0);
-    step(&mut chain, "echo heap a byte late", "alice", "echo", gap, true);
+    step(
+        &mut chain,
+        "echo heap a byte late",
+        "alice",
+        "echo",
+        gap,
+        true,
+    );
     // 15. A secondary key that two rows would share
-    step(&mut chain, "tagPut 1 red", "alice", "tagPut", psio::to_pssz(&(1u32, String::from("red"))), false);
-    step(&mut chain, "tagPut 2 blue", "alice", "tagPut", psio::to_pssz(&(2u32, String::from("blue"))), false);
-    step(&mut chain, "tagPut 3 red", "alice", "tagPut", psio::to_pssz(&(3u32, String::from("red"))), false);
-    step(&mut chain, "tagPut 1 red again", "alice", "tagPut", psio::to_pssz(&(1u32, String::from("red"))), false);
-    step(&mut chain, "tagPut 1 blue", "alice", "tagPut", psio::to_pssz(&(1u32, String::from("blue"))), false);
-    step(&mut chain, "tagPut 1 green", "alice", "tagPut", psio::to_pssz(&(1u32, String::from("green"))), false);
-    step(&mut chain, "tagPut 3 red now", "alice", "tagPut", psio::to_pssz(&(3u32, String::from("red"))), false);
+    step(
+        &mut chain,
+        "tagPut 1 red",
+        "alice",
+        "tagPut",
+        psio::to_pssz(&(1u32, String::from("red"))),
+        false,
+    );
+    step(
+        &mut chain,
+        "tagPut 2 blue",
+        "alice",
+        "tagPut",
+        psio::to_pssz(&(2u32, String::from("blue"))),
+        false,
+    );
+    step(
+        &mut chain,
+        "tagPut 3 red",
+        "alice",
+        "tagPut",
+        psio::to_pssz(&(3u32, String::from("red"))),
+        false,
+    );
+    step(
+        &mut chain,
+        "tagPut 1 red again",
+        "alice",
+        "tagPut",
+        psio::to_pssz(&(1u32, String::from("red"))),
+        false,
+    );
+    step(
+        &mut chain,
+        "tagPut 1 blue",
+        "alice",
+        "tagPut",
+        psio::to_pssz(&(1u32, String::from("blue"))),
+        false,
+    );
+    step(
+        &mut chain,
+        "tagPut 1 green",
+        "alice",
+        "tagPut",
+        psio::to_pssz(&(1u32, String::from("green"))),
+        false,
+    );
+    step(
+        &mut chain,
+        "tagPut 3 red now",
+        "alice",
+        "tagPut",
+        psio::to_pssz(&(3u32, String::from("red"))),
+        false,
+    );
     // 16. Raw rows, and ranges of them removed by the host
     for key in [&b"a"[..], b"b", b"ba", b"c", b"d", b"e"] {
-        step(&mut chain, &format!("rawPut {}", String::from_utf8_lossy(key)), "alice", "rawPut", psio::to_pssz(&(key.to_vec(), key.to_vec())), false);
+        step(
+            &mut chain,
+            &format!("rawPut {}", String::from_utf8_lossy(key)),
+            "alice",
+            "rawPut",
+            psio::to_pssz(&(key.to_vec(), key.to_vec())),
+            false,
+        );
     }
     let remove = |chain: &mut Chain, lower: &[u8], upper: &[u8], max: u32| {
-        let what = format!("rawRemoveRange {:?}..{:?} at most {max}", String::from_utf8_lossy(lower), String::from_utf8_lossy(upper));
-        step(chain, &what, "alice", "rawRemoveRange", psio::to_pssz(&(lower.to_vec(), upper.to_vec(), max)), false);
+        let what = format!(
+            "rawRemoveRange {:?}..{:?} at most {max}",
+            String::from_utf8_lossy(lower),
+            String::from_utf8_lossy(upper)
+        );
+        step(
+            chain,
+            &what,
+            "alice",
+            "rawRemoveRange",
+            psio::to_pssz(&(lower.to_vec(), upper.to_vec(), max)),
+            false,
+        );
     };
     remove(&mut chain, b"b", b"c", 10);
     remove(&mut chain, b"b", b"c", 10);
@@ -2069,10 +4350,24 @@ fn sdk_conform_script(code: &[u8], round: u32) -> Vec<String> {
     remove(&mut chain, b"", b"", 10);
     remove(&mut chain, b"", b"", 10);
     // 17. Who is asking, after a call returned
-    step(&mut chain, "callThenWho", "alice", "callThenWho", psio::to_pssz(&(peer,)), false);
+    step(
+        &mut chain,
+        "callThenWho",
+        "alice",
+        "callThenWho",
+        psio::to_pssz(&(peer,)),
+        false,
+    );
     // 18. The service calling itself, to the chain's depth and past it
     for depth in [0u32, 1, 2, 3, 4, 5, 11, 12, 13, 14, 15] {
-        step(&mut chain, &format!("nest {depth}"), "alice", "nest", psio::to_pssz(&(depth,)), false);
+        step(
+            &mut chain,
+            &format!("nest {depth}"),
+            "alice",
+            "nest",
+            psio::to_pssz(&(depth,)),
+            false,
+        );
     }
     rows(&chain, "second round");
     seen.into_inner()
@@ -2085,7 +4380,10 @@ fn the_sdks_agree_in_the_second_round() {
     let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
     let second = |code: &[u8]| -> Vec<String> {
         let lines = sdk_conform_script(code, 2);
-        let at = lines.iter().position(|line| line == "second round").unwrap();
+        let at = lines
+            .iter()
+            .position(|line| line == "second round")
+            .unwrap();
         lines[at + 1..].to_vec()
     };
     let rust = second(&std::fs::read(data.join("sdkconform-rs.wasm")).unwrap());
@@ -2095,12 +4393,20 @@ fn the_sdks_agree_in_the_second_round() {
     let cpp = data.join("sdkconform-cpp.wasm");
     if cpp.exists() {
         let cpp = second(&std::fs::read(cpp).unwrap());
-        if cpp.iter().any(|line| line == "tagPut 1 red: refused unknown service action: tagput") {
-            println!("(tests/data/sdkconform-cpp.wasm has no second round yet: the Rust service alone)");
+        if cpp
+            .iter()
+            .any(|line| line == "tagPut 1 red: refused unknown service action: tagput")
+        {
+            println!(
+                "(tests/data/sdkconform-cpp.wasm has no second round yet: the Rust service alone)"
+            );
             return;
         }
         for (i, (r, c)) in rust.iter().zip(&cpp).enumerate() {
-            assert_eq!(r, c, "step {i}: the Rust service (left) and the C++ service (right) differ");
+            assert_eq!(
+                r, c,
+                "step {i}: the Rust service (left) and the C++ service (right) differ"
+            );
         }
         assert_eq!(rust.len(), cpp.len());
     }
@@ -2115,27 +4421,58 @@ fn the_sdks_agree() {
     }
     let line = |what: &str| -> &str {
         let start = format!("{what}: ");
-        rust.iter().find_map(|line| line.strip_prefix(&start)).unwrap_or_else(|| panic!("no step {what}"))
+        rust.iter()
+            .find_map(|line| line.strip_prefix(&start))
+            .unwrap_or_else(|| panic!("no step {what}"))
     };
     // What is fixed whatever the SDK
     assert_eq!(line("nothing 00"), "ok ");
-    assert_eq!(line("nothing no bytes"), "refused invalid argument encoding for nothing: <detail>");
-    assert_eq!(line("nothing junk"), "refused invalid argument encoding for nothing: <detail>");
-    assert_eq!(line("echo junk"), "refused invalid argument encoding for echo: <detail>");
-    assert_eq!(line("unknown"), "refused unknown service action: nosuchmethod");
-    assert_eq!(line("unknown junk"), "refused unknown service action: nosuchmethod");
+    assert_eq!(
+        line("nothing no bytes"),
+        "refused invalid argument encoding for nothing: <detail>"
+    );
+    assert_eq!(
+        line("nothing junk"),
+        "refused invalid argument encoding for nothing: <detail>"
+    );
+    assert_eq!(
+        line("echo junk"),
+        "refused invalid argument encoding for echo: <detail>"
+    );
+    assert_eq!(
+        line("unknown"),
+        "refused unknown service action: nosuchmethod"
+    );
+    assert_eq!(
+        line("unknown junk"),
+        "refused unknown service action: nosuchmethod"
+    );
     assert_eq!(line("callSelf"), "refused Cannot reenter service");
     // Re-entry is refused before the method is looked at, and the method
     // before its arguments
     assert_eq!(line("reenter unknown"), "refused Cannot reenter service");
     assert_eq!(line("reenter junk"), "refused Cannot reenter service");
-    assert_eq!(line("reenter allowed unknown"), "refused unknown service action: nosuchmethod");
-    assert_eq!(line("reenter allowed junk"), "refused invalid argument encoding for echo: <detail>");
+    assert_eq!(
+        line("reenter allowed unknown"),
+        "refused unknown service action: nosuchmethod"
+    );
+    assert_eq!(
+        line("reenter allowed junk"),
+        "refused invalid argument encoding for echo: <detail>"
+    );
     assert_eq!(line("reenter allowed nothing"), "ok ");
     assert_eq!(line("fail"), "refused my own text");
     assert_eq!(line("check false"), "refused the check's text");
     assert_eq!(line("status"), "ok, 13 bytes");
-    assert_eq!(line("range 0..4294967295 reverse=false limit=0"), format!("ok {}", rust.iter().find_map(|l| l.strip_prefix("byOwner nobody: ok ")).unwrap()));
+    assert_eq!(
+        line("range 0..4294967295 reverse=false limit=0"),
+        format!(
+            "ok {}",
+            rust.iter()
+                .find_map(|l| l.strip_prefix("byOwner nobody: ok "))
+                .unwrap()
+        )
+    );
     assert_eq!(line("putExisting none"), "ok 00");
     assert_eq!(line("putNew"), "ok 01");
     assert_eq!(line("putNew again"), "ok 00");
@@ -2147,7 +4484,10 @@ fn the_sdks_agree() {
     if cpp.exists() {
         let cpp = sdk_conform_script(&std::fs::read(cpp).unwrap(), 1);
         for (i, (r, c)) in rust.iter().zip(&cpp).enumerate() {
-            assert_eq!(r, c, "step {i}: the Rust service (left) and the C++ service (right) differ");
+            assert_eq!(
+                r, c,
+                "step {i}: the Rust service (left) and the C++ service (right) differ"
+            );
         }
         assert_eq!(rust.len(), cpp.len());
     } else {

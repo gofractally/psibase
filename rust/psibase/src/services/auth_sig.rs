@@ -430,7 +430,12 @@ mod service {
     /// not be the new account. A caller that has a single key passes it as
     /// both (`KeySpec::of`).
     #[action]
-    fn newAccount(name: AccountNumber, owner: KeySpec, active: KeySpec, partner: Option<AccountNumber>) {
+    fn newAccount(
+        name: AccountNumber,
+        owner: KeySpec,
+        active: KeySpec,
+        partner: Option<AccountNumber>,
+    ) {
         unimplemented!()
     }
 
