@@ -76,7 +76,8 @@ class TestProxy(unittest.TestCase):
         # Through its own host, a page asks another service
         self.assertResponse(a.get('/proxy/foo/hello.txt', 'bar'), 'foo hello')
         self.assertResponse(a.get('/proxy/foo/hello.txt', 'bar', headers={'Sec-Fetch-Site': 'same-origin'}), 'foo hello')
-        self.assertResponse(a.get('/proxy/foo/', 'bar', headers=NAVIGATE), 'foo home')
+        # ... data, not its pages (test_proxied_reply_is_data)
+        self.assertEqual(a.get('/proxy/foo/', 'bar', headers=NAVIGATE).status_code, 403)
         # ... but only from a page of that host
         self.assertRefused(a.get('/proxy/foo/hello.txt', 'bar', headers=page_of('baz')))
         # A name that only redirects is asked where it is served
@@ -270,7 +271,11 @@ class TestProxy(unittest.TestCase):
 
         # What the other service does not have is still not found
         with a.get('/proxy/foo/nope.txt', 'bar') as reply:
-            assertNotServed(reply, 'not found', status=404)
+            self.assertEqual(reply.status_code, 404)
+            self.assertEqual(reply.headers.get('Content-Type'), 'text/plain')
+            self.assertEqual(reply.headers.get('Content-Security-Policy'), POLICY)
+            self.assertEqual(reply.headers.get('X-Content-Type-Options'), 'nosniff')
+            self.assertEqual(reply.text, "The resource '/nope.txt' was not found")
 
     def assertResponse(self, response, expected):
         response.raise_for_status()
