@@ -10,6 +10,7 @@ import { failure } from "./events";
 import { AT_LEAST_BLOCK, WAITED, blockNumber } from "./floor";
 import type { HostDeps, SubmitRequest, Submitted } from "./host";
 import { createPql } from "./pql";
+import { refusedQuery } from "./refused-query";
 import { createTableStore, indexedDbBackend, memoryBackend } from "./tables";
 import { idbSubscribed, memorySubscribed } from "./subscribed";
 import { idbVouches, memoryVouches } from "./vouches";
@@ -91,7 +92,7 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
             throw new Error(failure("not-signed-in", "the network no longer takes this sign-in"));
         }
         if (!res.ok)
-            throw new Error(failure("refused", `the node refused the query (${res.status}): ${(await res.text()).slice(0, 200)}`));
+            throw new Error(refusedQuery(res.status, await res.text().catch(() => "")));
         // The block the answer is as of, where the node says it (gofractally/psibase#2357).
         // (Both are exposed to a page of another origin by the node's Access-Control-Expose-Headers.)
         const block = Number(res.headers.get("Psibase-Block") ?? 0);

@@ -3,6 +3,7 @@ import {
     QualifiedFunctionCallArgs,
     QualifiedResourceCallArgs,
     assertTruthy,
+    failedAnswer,
 } from "@psibase/common-lib";
 
 import {
@@ -325,8 +326,12 @@ export class PluginHost implements HostInterface {
                         code: REFUSED_PUSH,
                     };
                 }
+                // ANY OTHER REQUEST WHOSE RUN FAILED (a query): the node's
+                // answer is the refusal too, or from an older node the
+                // words as text. The plugin is given the plain words
+                // (common-lib refusal.ts).
                 throw this.recoverableError(
-                    `Http request error: ${bytes ? decodeText(bytes) : "No response body"}`,
+                    `Http request error: ${bytes ? failedAnswer(500, bytes).words : "No response body"}`,
                 );
             }
             const headers: Array<[string, string]> = [];

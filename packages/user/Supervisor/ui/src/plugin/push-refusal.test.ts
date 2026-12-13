@@ -33,9 +33,11 @@ describe("the error of finish-tx", () => {
         }
     });
 
-    it("the node's cause is worded by its code, whatever text came", () => {
-        const payload = { code: REFUSED_PUSH, producer, message: "timeout", refusal: { ...refusal, cause: "node", text: "timeout", bytes: new Uint8Array([1, 0, 0, 0]) } };
-        expect(failureWords(payload as never)).toBe("The transaction took too long to run.");
+    it("the node's cause is the node's own words; with none (or only the cause's name) the sentence of its code", () => {
+        const payload = (text: string) => ({ code: REFUSED_PUSH, producer, message: text, refusal: { ...refusal, cause: "node", text, bytes: new Uint8Array([1, 0, 0, 0]) } });
+        expect(failureWords(payload("the action ran for 3 seconds") as never)).toBe("the action ran for 3 seconds");
+        expect(failureWords(payload("timeout") as never)).toBe("The transaction took too long to run.");
+        expect(failureWords(payload("") as never)).toBe("The transaction took too long to run.");
     });
 
     it("a refusal inside the push request itself has no transaction: an id of no bytes", () => {
@@ -76,8 +78,13 @@ describe("a push answered with status 500", () => {
     }
 
     const request = (path: string) => ({ uri: `https://transact.psibase.localhost${path}`, method: "POST", headers: [], body: { tag: "bytes", val: "x" } });
-    const sendNow = (path: string) => {
-        vi.stubGlobal("XMLHttpRequest", FakeXhr);
+    const sendNow = (path: string, body = answer) => {
+        vi.stubGlobal(
+            "XMLHttpRequest",
+            class extends FakeXhr {
+                responseText = body;
+            },
+        );
         vi.spyOn(console, "error").mockImplementation(() => {});
         const host = new PluginHost({} as Supervisor) as unknown as { sendRequestNow(req: unknown): unknown };
         try {
@@ -98,10 +105,19 @@ describe("a push answered with status 500", () => {
         expect(getRecoverableError(thrown)).toBeDefined();
     });
 
-    it("any other request's 500 is an http error with the node's text", () => {
+    it("any other request's 500 (a query whose run failed) is an http error with the refusal's plain words", () => {
+        // (a) a service's abort: the node's object
         const thrown = sendNow("/graphql");
         expect(thrown.code).toBe(0);
-        expect(thrown.message).toBe(`Http request error: ${answer}`);
+        expect(thrown.message).toBe("Http request error: insufficient balance");
+        // (b) the node's cause, with its words
+        const node = `{"cause":"node","error":{"trxId":"","actionIndex":null,"service":null,"method":null,"bytes":"01000000"},"text":"transaction timed out"}`;
+        expect(sendNow("/graphql", node).message).toBe("Http request error: transaction timed out");
+        // (c) an older node: the words as text
+        expect(sendNow("/graphql", "no such thread\n").message).toBe("Http request error: no such thread");
+        // A 500 a service answered itself, in JSON of its own: as it is.
+        expect(sendNow("/graphql", `{"errors":[{"message":"x"}]}`).message).toBe(`Http request error: {"errors":[{"message":"x"}]}`);
+        expect(sendNow("/graphql", "").message).toBe("Http request error: No response body");
     });
 
     it("a push is known by its path", () => {

@@ -41,6 +41,7 @@ import { readVerifiers } from "./verifiers";
 import { PQL, door } from "./door";
 import type { Compiled, Pql } from "./pql";
 import { type EventSocket, type EventSocketDeps, PREPARED_MS, type SocketState, createEventSocket, failure } from "./events";
+import { refusedQuery } from "./refused-query";
 import { FLOOR_STATED_MS } from "./floor-record";
 import { DOCK_APP } from "./origin";
 import { SHELL_APP } from "./shell";
@@ -1554,8 +1555,7 @@ export class ClientHost {
                         this.subs.delete(number);
                         this.socket?.unsubscribe(number);
                         this.subFailed(sub.app);
-                        const text = new TextDecoder().decode(body).slice(0, 200);
-                        return this.fail(sub.call, failure("refused", `the node refused the query (${status}): ${text}`));
+                        return this.fail(sub.call, refusedQuery(status, body));
                     }
                     // The answer to a query this host compiled, as the GraphQL answer the plugin asked for.
                     if (sub.compiled) {

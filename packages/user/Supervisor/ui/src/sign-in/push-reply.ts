@@ -8,7 +8,7 @@ import { readRefusal, refusalOfReply, refusalWords } from "@psibase/common-lib";
 export const requireInBlock = async (res: Response): Promise<void> => {
     const text = await res.text();
     // The node refused the transaction (status 500): the service's own
-    // words, or the sentence of the node's cause.
+    // words, or the node's (`refusalWords`).
     if (res.status === 500) {
         let words: string;
         try {

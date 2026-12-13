@@ -16,7 +16,9 @@ describe("the answer to a sign-in transaction's push", () => {
         await expect(requireInBlock(refused("service", "00", "the key is already the account's"))).rejects.toThrow(/^the key is already the account's$/);
     });
 
-    it("the node's refusal is the sentence of its cause", async () => {
+    it("the node's refusal is the node's own words; with none (or only the cause's name) the sentence of its cause", async () => {
+        await expect(requireInBlock(refused("node", "0a000000", "unknown service account: alice"))).rejects.toThrow(/^unknown service account: alice$/);
+        await expect(requireInBlock(refused("node", "01000000", ""))).rejects.toThrow("The transaction took too long to run.");
         await expect(requireInBlock(refused("node", "01000000", "timeout"))).rejects.toThrow("The transaction took too long to run.");
     });
 
