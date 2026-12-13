@@ -256,9 +256,23 @@ for (const [app, title] of OWN) {
     );
 }
 
-// AN ACCOUNT'S PICTURE is kept by the Profile app and shown by other apps from its address. The Profile page has
-// no control for it yet, so it is set as a view sets it: through the Profile app's client plugin, on its own page.
-const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+// AN ACCOUNT'S PICTURE (gofractally/psibase#2524) IS A FILE OF THE PERSON'S OWN FILES, at one path
+// (`apps/profiles/avatar`): the Profile page hands the chosen file to its plugin, which asks the FILES app's plugin
+// to write it; Files asks the person, once, whether Profile may keep files for them. Other apps show it from the
+// Profile app's address THROUGH THEIR OWN HOST (`/proxy/profiles/avatar/<account>`), which answers by reading that
+// file and only where its bytes are a picture.
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+const MARK = `ran-${rand()}`;
+/** What a hostile "picture" would do if anything ran it: it says so in the title and asks the host for a marked address. */
+const SCRIPT = `<script>document.title="ran";new Image().src="/common/${MARK}";fetch("/common/${MARK}")</script>`;
+const HOSTILE_PAGE = Buffer.from(`<!doctype html><html><head><title>before</title></head><body>${SCRIPT}</body></html>`);
+const HOSTILE_SVG = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8" onload="document.title='ran'">${SCRIPT}<rect width="8" height="8"/></svg>`);
+/** A real picture that goes on as a page. */
+const BOTH = Buffer.concat([PNG, HOSTILE_PAGE]);
+const NOT_A_PICTURE = "That file is not a picture. A picture is a PNG, JPEG or WebP image.";
+const ran = [];
+const watch = (ctx) => ctx.on("request", (r) => r.url().includes(MARK) && ran.push(r.url()));
+watch(context);
 const pictureLoads = (scope, src) =>
     scope.evaluate(
         (src) =>
@@ -270,38 +284,267 @@ const pictureLoads = (scope, src) =>
             }),
         src,
     );
+/** What `url` is answered with, asked with this person's cookies and by no page: the status, the headers, the bytes. */
+const answer = async (person, url, headers = {}) => {
+    const r = await person.context.request.get(url, { headers, maxRedirects: 0, failOnStatusCode: false });
+    return { status: r.status(), headers: r.headers(), body: await r.body().catch(() => Buffer.alloc(0)) };
+};
+const AVATAR = `${originOf("profiles")}/avatar/${A}`;
+const FOLDER = `${originOf("ipfs")}/@${A}/apps/profiles/`;
+/** The Profile page, entered as this account, with what it says of the picture. */
+const profilePage = async () => {
+    await page.goto(`${originOf("profiles")}/`);
+    await carryOn(p, A, async () => hostIs("profiles") && (await page.evaluate(READY.profiles)), 90000);
+    await until("the picture control", async () => !(await page.locator("#choose-picture").isDisabled()));
+};
+const shownPicture = () => page.locator("#picture img").evaluate((img) => (img.complete ? img.naturalWidth : -1)).catch(() => 0);
+const pictureSays = () => page.locator("#picture-status").textContent();
+const choose = (name, mimeType, buffer) => page.locator("#picture-file").setInputFiles([{ name, mimeType, buffer }]);
+/** Puts a file named `avatar` in the folder of the picture, in the Files page, as the account itself (no plugin of Profile's is asked). */
+const putInFiles = async (buffer, expect) => {
+    await page.goto(FOLDER);
+    await carryOn(p, A, async () => hostIs("ipfs") && (await page.evaluate(READY.ipfs)), 90000);
+    await page.locator('[data-testid="files-input"]').setInputFiles([{ name: "avatar", mimeType: "application/octet-stream", buffer }]);
+    await page.locator('[data-testid="upload-dialog"]').waitFor({ timeout: T });
+    await until("the upload's estimate", async () => !(await page.locator('[data-testid="confirm-upload"]').isDisabled()));
+    await page.locator('[data-testid="confirm-upload"]').click();
+    await until("the file of the folder to be the one put there", async () => (await answer(p, `${FOLDER}avatar`)).body.equals(buffer));
+    return until(`the picture's address to answer ${expect}`, async () => {
+        const got = await answer(p, AVATAR);
+        return got.status === expect ? got : undefined;
+    });
+};
+let b, B;
+
 await step(
     p,
-    `${A} sets a picture; it is shown on the Profile app's own page, and to ANOTHER account on another app's page, by both addresses pages use`,
+    `${A} chooses a picture on the Profile page: Files asks, once, whether Profile may keep files; allowed, the picture is on the page`,
     async () => {
         const since = violations.length;
-        await page.goto(`${originOf("profiles")}/`);
-        await carryOn(p, A, async () => hostIs("profiles") && (await page.evaluate(READY.profiles)), 90000);
-        check((await pictureLoads(page, `/avatar/${A}?before`)) === 0, "the account has a picture before it set one");
-        const sent = await page.evaluate(async (image) => {
-            const lib = await import("/common/common-lib.js");
-            const plugin = lib.clientPlugin();
-            const id = await plugin.call("set_picture", { image, content_type: "image/png" });
-            const mine = await plugin.call("my_profile", {});
-            return { id, avatar: mine.avatar };
-        }, PNG);
-        await until("the picture at the Profile app's address", async () => (await pictureLoads(page, `/avatar/${A}?after=${Date.now()}`)) === 1);
-        const mine = await page.evaluate(async () => (await (await import("/common/common-lib.js")).clientPlugin().call("my_profile", {})).avatar);
-        check(mine === `/avatar/${A}`, `the Profile app says the picture is at "${mine}"`);
-        // Another account, in a browser profile of its own, on the Files app's page.
-        const b = await person({ width: 1000, height: 700 });
-        const B = `ob${rand()}`;
-        await signUpAtWww(b, B);
-        await b.page.goto(`${originOf("ipfs")}/`);
-        await carryOn(b, B, async () => new URL(b.page.url()).host === `ipfs.${root}` && (await b.page.evaluate(READY.ipfs)), 90000);
-        const direct = await pictureLoads(b.page, `${originOf("profiles")}/avatar/${A}`);
-        const proxied = await pictureLoads(b.page, `/proxy/profiles/avatar/${A}`);
-        const nobody = await pictureLoads(b.page, `/proxy/profiles/avatar/${B}`);
-        await b.context.close();
-        check(direct === 1 || proxied === 1, `${B} sees no picture of ${A}: profiles.${root}/avatar/ gave ${direct}, /proxy/profiles/avatar/ gave ${proxied}`);
-        check(nobody === 0, `${B}, who set no picture, has one`);
+        await profilePage();
+        check((await answer(p, AVATAR)).status === 404, "the account has a picture before it set one");
+        check((await page.locator("#picture img").count()) === 0, "the page shows a picture before one was set");
+        await choose("me.png", "image/png", PNG);
+        // No grant yet: the page says whose decision it is, in that app's words, beside one button.
+        await until("the page to say that Files decides", async () => (await page.locator("#picture-decide").isVisible()) || /Saved/.test(await pictureSays()));
+        let asked = "nothing was asked";
+        if (await page.locator("#picture-decide").isVisible()) {
+            asked = `the page said "${(await pictureSays()).trim()}"`;
+            await page.locator("#picture-decide").click();
+            await carryOn(p, A, async () => hostIs("ipfs") && new URL(page.url()).pathname === "/approve.html" && (await page.locator('[data-testid="approve-yes"]').isVisible()), 90000);
+            const question = `${await page.locator('[data-testid="approve-asker"]').innerText()} ${await page.locator('[data-testid="approve-asks"]').innerText()}`.replace(/\s+/g, " ");
+            check(/profiles/.test(question), `Files' question does not name the app: "${question}"`);
+            asked += `; Files asked "${question}"`;
+            await shot("4-files-asks-for-profile");
+            await page.locator('[data-testid="approve-yes"]').click();
+            await page.locator("#other-link").waitFor({ timeout: T });
+            await page.locator("#other-link").click();
+            await carryOn(p, A, async () => hostIs("profiles") && (await page.evaluate(READY.profiles)), 90000);
+        }
+        // Back on the Profile page the picture that was chosen is saved without choosing it again.
+        await until("the picture to be saved", async () => /^(Saved|Not saved)/.test(await pictureSays()), 90000);
+        check((await pictureSays()) === "Saved", `the page says "${await pictureSays()}"`);
+        await until("the picture on the page", async () => (await shownPicture()) === 1);
+        const got = await answer(p, AVATAR);
+        check(got.status === 200 && got.body.equals(PNG), `the picture's address answers ${got.status} with ${got.body.length} bytes`);
+        // Chosen again (another picture, as another kind would be): nothing is asked the second time.
+        await choose("again.png", "image/png", PNG);
+        await until("the second save", async () => /^(Saved|Not saved)/.test(await pictureSays()));
+        check((await pictureSays()) === "Saved" && !(await page.locator("#picture-decide").isVisible()), `the second time the page says "${await pictureSays()}"`);
+        await page.reload();
+        await until("the picture after the page is loaded again", async () => (await shownPicture()) === 1);
+        await shot("4-profile-with-picture");
         noViolations(since);
-        return `the Profile app says its picture is at ${sent.avatar}; to ${B} on Files' page: by the Profile app's address ${direct ? "shown" : "NOT shown"}, by /proxy/profiles ${proxied ? "shown" : "NOT shown"}`;
+        return asked;
+    },
+    false,
+);
+
+await step(
+    p,
+    "what is not a picture is refused in plain words: text, an SVG and a page, each named .png; the picture stays",
+    async () => {
+        await profilePage();
+        const said = [];
+        for (const [what, buffer] of [
+            ["text", Buffer.from("hello")],
+            ["an SVG", HOSTILE_SVG],
+            ["a page", HOSTILE_PAGE],
+        ]) {
+            await choose("holiday.png", "image/png", buffer);
+            await until(`an answer for ${what}`, async () => /^Not saved|^Saved/.test(await pictureSays()));
+            check((await pictureSays()) === `Not saved: ${NOT_A_PICTURE}`, `${what} named .png: the page says "${await pictureSays()}"`);
+            said.push(await pictureSays());
+        }
+        const got = await answer(p, AVATAR);
+        check(got.status === 200 && got.body.equals(PNG), "the picture is not the one that was set");
+        check(ran.length === 0, `something ran: ${ran.join(", ")}`);
+        return said[0];
+    },
+    false,
+);
+
+await step(
+    p,
+    `another account sees ${A}'s picture: on the Profile app, and on Contacts (through Contacts' own host); the Profile app's host refuses another app's page`,
+    async () => {
+        b = await person({ width: 1000, height: 700 });
+        watch(b.context);
+        B = `ob${rand()}`;
+        await signUpAtWww(b, B);
+        const on = async (app, ready) => {
+            await b.page.goto(`${originOf(app)}/`);
+            await carryOn(b, B, async () => new URL(b.page.url()).host === `${app}.${root}` && (await b.page.evaluate(ready)), 90000);
+        };
+        // On the Profile app, as the other account. (It lets Contacts read profiles here, as its own page's list does.)
+        await on("profiles", READY.profiles);
+        check((await pictureLoads(b.page, `/avatar/${A}`)) === 1, `${B} is not shown ${A}'s picture at the Profile app's address`);
+        check((await pictureLoads(b.page, `/avatar/${B}`)) === 0, `${B}, who set no picture, has one`);
+        await b.page.evaluate(async () => (await import("/common/common-lib.js")).clientPlugin().call("grant", { app: "contacts" }));
+        // On Contacts: the person is added, and the row has their picture.
+        await on("contacts", () => !!document.querySelector('[data-testid="add"]'));
+        const refusals = [];
+        b.page.on("response", async (r) => {
+            if (r.url().startsWith(`${originOf("profiles")}/avatar/`)) refusals.push(`${r.status()} ${(await r.text().catch(() => "")).slice(0, 120)}`);
+        });
+        const direct = await pictureLoads(b.page, AVATAR);
+        const proxied = await pictureLoads(b.page, `/proxy/profiles/avatar/${A}`);
+        check(proxied === 1, `through Contacts' own host the picture is not shown`);
+        await b.page.locator('[data-testid="add"]').first().click();
+        await b.page.locator('[data-testid="add-form"] #account').fill(A);
+        await b.page.locator('[data-testid="add-form"] button[type="submit"]').click();
+        const row = b.page.locator(`[data-testid="contact-row"]`, { hasText: A }).first();
+        await row.waitFor({ timeout: T });
+        const show = b.page.locator('[data-testid="profiles-line"] button', { hasText: "Show them" });
+        if (await show.isVisible().catch(() => false)) await show.click();
+        const face = row.locator('[data-testid="picture"]');
+        const end = Date.now() + T;
+        while (!(await face.evaluate((img) => img.complete && img.naturalWidth > 0).catch(() => false))) {
+            if (Date.now() > end) throw new Error(`Contacts does not show ${A}'s picture: the row says "${(await row.innerText()).replace(/\s+/g, " ")}"; the line says "${(await b.page.locator('[data-testid="profiles-line"]').innerText().catch(() => "")).replace(/\s+/g, " ")}"`);
+            await b.page.waitForTimeout(200);
+        }
+        const src = await face.getAttribute("src");
+        check(src === `/proxy/profiles/avatar/${A}`, `Contacts asks for the picture at ${src}`);
+        check((await row.innerText()).includes(NAME), `the row does not say "${NAME}": ${(await row.innerText()).replace(/\s+/g, " ")}`);
+        await b.page.screenshot({ path: `${shots}/5-contacts-shows-the-picture.png` }).catch(() => {});
+        return `to ${B}: on the Profile app shown; on Contacts shown from ${src}; asked of profiles.${root} by Contacts' page: ${direct ? "shown" : `NOT shown (the node answered ${refusals[0] ?? "nothing"})`}`;
+    },
+    false,
+);
+
+await step(
+    p,
+    `the picture is a file of ${A}'s own files: Files lists it at apps/profiles/avatar, and the Profile app's address answers with that file`,
+    async () => {
+        await page.goto(FOLDER);
+        await carryOn(p, A, async () => hostIs("ipfs") && (await page.evaluate(READY.ipfs)), 90000);
+        await until("avatar in the list", async () => (await fileRows(page)).includes("avatar"));
+        check((await page.locator('[data-testid="file-row"][data-name="avatar"]').getAttribute("data-kind")) === "file", "avatar is not listed as a file");
+        await shot("6-files-lists-the-picture");
+        const file = await answer(p, `${FOLDER}avatar`);
+        check(file.status === 200 && file.body.equals(PNG), `the file answers ${file.status} with ${file.body.length} bytes`);
+        const got = await answer(p, AVATAR);
+        // The file's content id is the picture's tag: the picture is read from the file, and kept nowhere else.
+        const listed = await page.evaluate(async (who) => (await (await fetch("/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: `{ resolve(account: "${who}", folder: "", path: "apps/profiles/avatar") { handle size } }` })).json()).data.resolve, A);
+        check(got.headers.etag === `"${listed.handle}"`, `the picture's tag is ${got.headers.etag}; the file's id is ${listed.handle}`);
+        // The package that is installed does not need `sites`.
+        if (process.env.PACKAGES) {
+            const { execFileSync } = await import("node:child_process");
+            const meta = JSON.parse(execFileSync("unzip", ["-p", `${process.env.PACKAGES}/Profiles.psi`, "meta.json"]).toString());
+            check(!meta.depends.some((d) => d.name === "Sites"), `the package Profiles depends on ${meta.depends.map((d) => d.name).join(", ")}`);
+        }
+        return `${(await fileRows(page)).join(", ")} in ${FOLDER}; ${listed.size} bytes, id ${listed.handle}`;
+    },
+    false,
+);
+
+await step(
+    p,
+    "the picture's address opened by itself in a tab: a picture, sandboxed, that runs nothing; a page put there by the account's own hand is not served; a picture that goes on as a page is a picture",
+    async () => {
+        const opened = async () => {
+            const response = await page.goto(AVATAR);
+            await page.waitForTimeout(700);
+            const kind = await Promise.race([page.evaluate(() => document.contentType), new Promise((resolve) => setTimeout(() => resolve("(the document runs no script)"), 1500))]).catch(() => "(the document runs no script)");
+            return { status: response.status(), headers: response.headers(), kind };
+        };
+        const safe = (got, what) => {
+            check(got.headers["x-content-type-options"] === "nosniff", `${what}: X-Content-Type-Options is ${got.headers["x-content-type-options"]}`);
+            check(!/html|svg|xml|javascript/.test(got.headers["content-type"] ?? ""), `${what}: Content-Type is ${got.headers["content-type"]}`);
+            check(ran.length === 0, `${what}: something ran (${ran.join(", ")})`);
+        };
+        // The picture as it was set.
+        const picture = await opened();
+        check(picture.status === 200 && picture.headers["content-type"] === "image/png", `the picture is answered ${picture.status} ${picture.headers["content-type"]}`);
+        check(picture.headers["content-security-policy"] === "sandbox; default-src 'none'", `Content-Security-Policy is ${picture.headers["content-security-policy"]}`);
+        safe(picture, "the picture");
+        await shot("7-the-picture-in-a-tab");
+        fs.writeFileSync(`${shots}/picture-headers.json`, JSON.stringify(picture.headers, null, 1));
+        const lines = ["content-type", "x-content-type-options", "content-security-policy", "cache-control", "etag", "cross-origin-resource-policy", "access-control-allow-origin", "content-disposition"].map((name) => `${name}: ${picture.headers[name] ?? "(not sent)"}`);
+        console.log(`     the picture's response headers:\n       ${lines.join("\n       ")}`);
+        // A page, and an SVG, put at the path in Files by the account itself: not a picture, so not served.
+        for (const [what, buffer] of [["a page", HOSTILE_PAGE], ["an SVG", HOSTILE_SVG]]) {
+            const got = await putInFiles(buffer, 404);
+            safe(got, `${what} at the path (asked for)`);
+            const tab = await opened();
+            check(tab.status === 404, `${what} at the path is answered ${tab.status} in a tab`);
+            safe(tab, `${what} at the path (in a tab)`);
+            check((await page.title().catch(() => "")) !== "ran", `${what} at the path ran its script`);
+        }
+        // A real picture that goes on as a page: served as the picture it begins as, and nothing of the rest runs.
+        const both = await putInFiles(BOTH, 200);
+        check(both.headers["content-type"] === "image/png" && both.body.equals(BOTH), `a picture that goes on as a page is answered as ${both.headers["content-type"]}`);
+        const tab = await opened();
+        check(tab.status === 200 && tab.headers["content-type"] === "image/png" && tab.headers["content-security-policy"] === "sandbox; default-src 'none'", `in a tab: ${tab.status} ${tab.headers["content-type"]}; ${tab.headers["content-security-policy"]}`);
+        safe(tab, "a picture that goes on as a page");
+        check((await page.title().catch(() => "")) !== "ran", "a picture that goes on as a page ran its script");
+        // ... and where pages show it: as an image on the Profile page, and nothing runs there either.
+        await profilePage();
+        await until("the picture on the page", async () => (await shownPicture()) === 1);
+        await page.waitForTimeout(500);
+        check(ran.length === 0 && (await page.title()) !== "ran", `shown as a picture, something ran (${ran.join(", ")})`);
+        return `in a tab the document is ${picture.kind}; a page and an SVG at the path: 404; a picture that goes on as a page: ${tab.headers["content-type"]}, nothing ran`;
+    },
+    false,
+);
+
+await step(
+    p,
+    `${A} deletes the file in Files: the picture is gone from the Profile page, from its address, and from Contacts as the other account sees it`,
+    async () => {
+        await page.goto(FOLDER);
+        await carryOn(p, A, async () => hostIs("ipfs") && (await page.evaluate(READY.ipfs)), 90000);
+        await until("avatar in the list", async () => (await fileRows(page)).includes("avatar"));
+        await page.locator('[data-testid="file-row"][data-name="avatar"] [data-testid="row-menu"]').click();
+        await page.locator('[role="menuitem"][data-action="unpin"]').click();
+        await page.locator('[data-testid="unpin-dialog"]').waitFor({ timeout: T });
+        await until("the delete's summary", async () => !(await page.locator('[data-testid="confirm-unpin"]').isDisabled()));
+        await page.locator('[data-testid="confirm-unpin"]').click();
+        await until("the file to be gone from the list", async () => !(await fileRows(page)).includes("avatar"));
+        await until("the picture's address to say not found", async () => (await answer(p, AVATAR)).status === 404);
+        await profilePage();
+        await page.waitForTimeout(800);
+        check((await page.locator("#picture img").count()) === 0, "the Profile page still shows a picture");
+        check(await page.locator("#remove-picture").isHidden(), "the Profile page still offers to remove a picture");
+        // The other account, on Contacts: the page loaded again shows the identicon, and the picture's address says not found.
+        check((await answer(b, `${originOf("contacts")}/proxy/profiles/avatar/${A}`)).status === 404, "through Contacts' own host the picture is still answered");
+        await b.page.reload();
+        const row = b.page.locator(`[data-testid="contact-row"]`, { hasText: A }).first();
+        await row.waitFor({ timeout: T });
+        await until("the identicon in the row", async () => (await row.locator('[data-testid="identicon"]').count()) === 1 && (await row.locator('[data-testid="picture"]').count()) === 0);
+        // Set again from the Profile page and removed THERE: the same, and nothing is asked.
+        await choose("me.png", "image/png", PNG);
+        await until("the picture to be saved again", async () => /^(Saved|Not saved)/.test(await pictureSays()));
+        check((await pictureSays()) === "Saved", `the page says "${await pictureSays()}"`);
+        await until("the picture on the page", async () => (await shownPicture()) === 1);
+        await page.locator("#remove-picture").click();
+        await until("the removal", async () => /^(Removed|Not removed)/.test(await pictureSays()));
+        check((await pictureSays()) === "Removed", `the page says "${await pictureSays()}"`);
+        await until("the picture's address to say not found", async () => (await answer(p, AVATAR)).status === 404);
+        check((await page.locator("#picture img").count()) === 0, "the Profile page still shows a picture after Remove");
+        await b.context.close();
+        check(ran.length === 0, `something ran: ${ran.join(", ")}`);
+        return "gone from the Profile page, the address (404) and Contacts; set again and removed on the Profile page";
     },
     false,
 );

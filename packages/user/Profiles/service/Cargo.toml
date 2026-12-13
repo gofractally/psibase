@@ -18,8 +18,9 @@ data = [
 ]
 # The site is kept in Files: the folder `site` of this account's files in
 # `ipfs`, which the query service serves (`serve_site`), so the store can
-# list the app (gofractally/psibase#2524). The accounts' pictures
-# (`/avatar/<account>`) are still rows of `sites`.
+# list the app (gofractally/psibase#2524). An account's picture is a file of
+# that account's own files (`apps/profiles/avatar`), which the query service
+# reads to answer `/avatar/<account>`: nothing of this package is in `sites`.
 site-store = "files"
 server = "r-profiles"
 plugins = ["profiles-plugin"]
@@ -36,3 +37,6 @@ psibase-user-workspace-hack.workspace = true
 
 [dev-dependencies]
 profiles-pkg = { path = "..", version = "0.29.0" }
+# An account's picture is a file of its own files: the tests put it there.
+ipfs = { path = "../../Ipfs/service", version = "0.29.0" }
+ipfs-core = { path = "../../Ipfs/core", version = "0.29.0" }
