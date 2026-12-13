@@ -5,6 +5,9 @@ import { describe, expect, it } from "vitest";
 
 import type { Delivery, Link } from "./intro-link";
 import { KIND, MAX_BLOB, type Status } from "./intro-wire";
+import { CALL_MS } from "./peer-calls";
+import { type Published, type SchemaCheck, schemaCheck } from "./peer-schema";
+import { MessageEnvelope, MessageSchema, schemaCodec } from "./peer-schema-codec";
 import { ANSWER_MS, ASK_MS, HOLD_MAX, HOLD_MS, REQUESTS_PER_SENDER, REQUEST_WINDOW_MS, peerRouter } from "./peer";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -35,21 +38,26 @@ const clock = () => {
 
 /** What x-intro does, in a few lines: connections that are present for labels, and blobs passed between them. */
 const node = () => {
-    const sockets: { account: string; labels: string[]; delivery(d: Delivery): void }[] = [];
-    const sent: { from: string; to: string; app: string; kind: number; data: Uint8Array }[] = [];
+    const sockets: { account: string; instance: string; labels: string[]; delivery(d: Delivery): void }[] = [];
+    const sent: { from: string; to: string; app: string; kind: number; data: Uint8Array; instance?: string }[] = [];
+    let made = 0;
     return {
         sent,
         sockets,
-        link: (account: string, delivery: (d: Delivery) => void): Link => {
-            const mine = { account, labels: [] as string[], delivery };
+        link: (account: string, delivery: (d: Delivery) => void, opened?: (instance: string) => void): Link => {
+            // (As the node does: an instance id for each connection, new each time.)
+            const mine = { account, instance: (++made).toString(16).padStart(16, "0"), labels: [] as string[], delivery };
             sockets.push(mine);
+            opened?.(mine.instance);
             return {
                 cost: { sent: 0, received: 0, messagesOut: 0, messagesIn: 0, opened: 1 },
                 labels: (apps) => void (mine.labels = apps),
-                send: async (to, app, kind, data): Promise<Status> => {
+                send: async (to, app, kind, data, instance): Promise<Status> => {
                     if (!mine.labels.includes(app)) return "not-present";
-                    sent.push({ from: account, to, app, kind, data });
-                    for (const other of sockets) if (other !== mine && other.account === to && other.labels.includes(app)) other.delivery({ type: "delivery", from: account, app, kind, data });
+                    const targets = sockets.filter((other) => other !== mine && other.account === to && other.labels.includes(app) && (instance === undefined || other.instance === instance));
+                    if (instance !== undefined && targets.length === 0) return "no-instance";
+                    sent.push({ from: account, to, app, kind, data, instance });
+                    for (const other of targets) other.delivery({ type: "delivery", from: account, app, kind, data, instance: mine.instance });
                     return "accepted";
                 },
                 close: () => void sockets.splice(sockets.indexOf(mine), 1),
@@ -59,7 +67,8 @@ const node = () => {
 };
 
 /** One account's dock: its router, what its pages were told, what it woke. */
-const dockOf = (account: string, net: ReturnType<typeof node>, time: ReturnType<typeof clock>, more: { contacts?: string[]; reach?: string[]; apps?: string[]; providers?: Record<string, string> } = {}) => {
+const dockOf = (account: string, net: ReturnType<typeof node>, time: ReturnType<typeof clock>, more: { contacts?: string[]; reach?: string[]; apps?: string[]; providers?: Record<string, string>; schema?: SchemaCheck } = {}) => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const told: { page: number; message: any }[] = [];
     const woke: string[] = [];
     const state = { who: account as string | null, contacts: more.contacts ?? [], reach: more.reach ?? [], apps: more.apps ?? ["chat", "mailapp", "otherapp"], changes: 0, foreign: [] as (string | undefined)[] };
@@ -71,10 +80,13 @@ const dockOf = (account: string, net: ReturnType<typeof node>, time: ReturnType<
         reachClosed: () => state.reach.filter((app) => state.apps.includes(app)),
         isContact: async (other) => state.contacts.includes(other),
         providerOf: async (other) => more.providers?.[other],
-        link: (provider, delivery) => {
+        // (The routing is what these tests are of: every blob passes. The check itself: ./peer-schema.test.ts, and
+        // the two together at the end of this file.)
+        schema: more.schema ?? { check: async () => ({ ok: true }), reset: () => undefined },
+        link: (provider, delivery, opened) => {
             state.foreign.push(provider);
             if (provider !== undefined) return { cost: { sent: 0, received: 0, messagesOut: 0, messagesIn: 0, opened: 0 }, labels: () => undefined, send: () => Promise.reject(new Error("no ticket for the node's introducer")), close: () => undefined };
-            return net.link(account, delivery);
+            return net.link(account, delivery, opened);
         },
         wake: (app) => woke.push(app),
         changed: () => void state.changes++,
@@ -255,9 +267,9 @@ describe("who may reach the account", () => {
         await settle();
         // Carol, and bob himself with a made-up number, say "yes" to alice's chat label.
         const alices = net.sockets.find((s) => s.account === "alice")!;
-        alices.delivery({ type: "delivery", from: "carol", app: "chat", kind: KIND.here, data: new Uint8Array(8).fill(1) });
-        alices.delivery({ type: "delivery", from: "bob", app: "chat", kind: KIND.here, data: new Uint8Array(8).fill(99) });
-        alices.delivery({ type: "delivery", from: "bob", app: "otherapp", kind: KIND.here, data: new Uint8Array(8).fill(1) });
+        alices.delivery({ type: "delivery", from: "carol", app: "chat", kind: KIND.here, data: new Uint8Array(8).fill(1), instance: "00000000000000ee" });
+        alices.delivery({ type: "delivery", from: "bob", app: "chat", kind: KIND.here, data: new Uint8Array(8).fill(99), instance: "00000000000000ee" });
+        alices.delivery({ type: "delivery", from: "bob", app: "otherapp", kind: KIND.here, data: new Uint8Array(8).fill(1), instance: "00000000000000ee" });
         expect(alice.replies(1)).toHaveLength(1);
         time.pass(ASK_MS);
         expect(alice.replies(1).at(-1)).toMatchObject({ id: 2, value: false });
@@ -309,7 +321,7 @@ describe("an app that is not open", () => {
         alice.say(1, "chat", { op: "present", id: 1 });
         alice.say(1, "chat", { op: "send", id: 2, account: "bob", data: bytes("ring") });
         await settle();
-        net.sockets.find((s) => s.account === "bob")!.delivery({ type: "delivery", from: "alice", app: "chat", kind: KIND.blob, data: bytes("anyway") });
+        net.sockets.find((s) => s.account === "bob")!.delivery({ type: "delivery", from: "alice", app: "chat", kind: KIND.blob, data: bytes("anyway"), instance: "00000000000000ee" });
         await settle();
         expect(bob.router.held()).toEqual([]);
         expect(bob.woke).toEqual([]);
@@ -351,5 +363,293 @@ describe("accounts and providers", () => {
         expect(alice.replies(1).at(-1)).toMatchObject({ id: 2, ok: false, code: "unreachable" });
         // Nothing for dave went to this node.
         expect(net.sent).toEqual([]);
+    });
+});
+
+// ---------------------------------------------------------------------
+// THE ENVELOPE AND THE APP'S PUBLISHED SCHEMA (./peer-schema.ts), with the router: what is refused on the way out
+// is said to the page with a typed code; what is refused on the way in is dropped.
+
+const envelope = (app: string, type: string, more: { version?: number; sealed?: boolean; body?: string; id?: bigint } = {}) =>
+    MessageEnvelope.encodeChecked({ app, type, version: more.version ?? 1, sealed: more.sealed ?? false, body: bytes(more.body ?? ""), id: more.id ?? null });
+const published = (app: string, version = 1): Published => ({
+    app,
+    version,
+    messages: [
+        { name: "note", sealed: true, inside: "" },
+        { name: "text", sealed: false, inside: "note" },
+        { name: "knock", sealed: false, inside: "" },
+        { name: "welcome", sealed: false, inside: "" },
+    ],
+    calls: [{ name: "knock", request: "knock", reply: "welcome" }],
+});
+const packed = (schema: Published) => MessageSchema.encodeChecked({ ...schema, messages: schema.messages.map((m) => ({ ...m, schema: new Uint8Array() })) });
+/** A dock's check over what the apps publish: `chat` does, `mailapp` does not. */
+const checking = (time: ReturnType<typeof clock>, apps: Record<string, Published> = { chat: published("chat") }) => {
+    const fetched: string[] = [];
+    const check = schemaCheck({
+        fetch: async (app) => {
+            fetched.push(app);
+            return apps[app] ? packed(apps[app]) : null;
+        },
+        codec: async () => schemaCodec,
+        now: time.now,
+        warn: () => undefined,
+    });
+    return { check, fetched, apps };
+};
+const strictPair = () => {
+    const time = clock();
+    const net = node();
+    const a = checking(time);
+    const b = checking(time);
+    const alice = dockOf("alice", net, time, { contacts: ["bob"], schema: a.check });
+    const bob = dockOf("bob", net, time, { contacts: ["alice"], schema: b.check });
+    alice.say(1, "chat", { op: "present", id: 1 });
+    bob.say(1, "chat", { op: "present", id: 1 });
+    const raw = (dock: typeof alice, page: number) => dock.told.filter((t) => t.page === page && t.message.type === "peer-message").map((t) => t.message.data as Uint8Array);
+    return { time, net, alice, bob, a, b, raw };
+};
+const long = async () => {
+    for (let i = 0; i < 60; ++i) await Promise.resolve();
+};
+
+describe("the envelope, by the app's published schema", () => {
+    it("passes a declared type, sealed where declared, and never touches the body", async () => {
+        const { net, alice, bob, raw, a } = strictPair();
+        const sent = envelope("chat", "note", { sealed: true, body: "\u0000not for the dockÿ" });
+        alice.say(1, "chat", { op: "send", id: 2, account: "bob", data: sent });
+        alice.say(1, "chat", { op: "send", id: 3, account: "bob", data: envelope("chat", "knock") });
+        await long();
+        expect(alice.replies(1).slice(-2)).toMatchObject([{ id: 2, ok: true }, { id: 3, ok: true }]);
+        expect(raw(bob, 1)[0]).toEqual(sent);
+        expect(net.sent[0].data).toEqual(sent);
+        // Fetched once for the app, whatever was sent.
+        expect(a.fetched).toEqual(["chat"]);
+    });
+
+    it("refuses with a typed code: not an envelope, another app's label, an unknown type, sealed sent clear, clear claiming sealed, an inner type", async () => {
+        const { net, alice, bob } = strictPair();
+        const tries: [Uint8Array, string][] = [
+            [bytes("raw bytes"), "bad-envelope"],
+            [envelope("mailapp", "note", { sealed: true }), "bad-envelope"],
+            [envelope("chat", "poke"), "unknown-type"],
+            [envelope("chat", "note", { sealed: false }), "unknown-type"],
+            [envelope("chat", "knock", { sealed: true }), "unknown-type"],
+            [envelope("chat", "text"), "unknown-type"],
+            [envelope("chat", "note", { sealed: true, id: 5n }), "bad-envelope"],
+            [envelope("chat", "knock", { version: 0 }), "bad-envelope"],
+        ];
+        let id = 2;
+        for (const [data, code] of tries) {
+            alice.say(1, "chat", { op: "send", id, account: "bob", data });
+            await long();
+            expect(alice.replies(1).at(-1)).toMatchObject({ id, ok: false, code });
+            id++;
+        }
+        expect(net.sent).toEqual([]);
+        expect(bob.got(1)).toEqual([]);
+    });
+
+    it("an app that publishes no schema sends nothing: no-schema", async () => {
+        const { net, alice } = strictPair();
+        alice.say(2, "mailapp", { op: "present", id: 1 });
+        alice.say(2, "mailapp", { op: "send", id: 2, account: "bob", data: envelope("mailapp", "note") });
+        await long();
+        expect(alice.replies(2).at(-1)).toMatchObject({ id: 2, ok: false, code: "no-schema" });
+        expect(net.sent).toEqual([]);
+    });
+
+    it("the receiving dock makes the same check: what fails is dropped, held for nobody, and counts as nobody's request", async () => {
+        const time = clock();
+        const net = node();
+        const b = checking(time);
+        // Alice's dock checks nothing (a dock that is not this one): everything reaches the node.
+        const alice = dockOf("alice", net, time, { contacts: ["bob"] });
+        const bob = dockOf("bob", net, time, { contacts: [], reach: ["chat"], schema: b.check });
+        bob.router.sync();
+        alice.say(1, "chat", { op: "present", id: 1 });
+        let id = 2;
+        for (const data of [bytes("raw"), envelope("mailapp", "note", { sealed: true }), envelope("chat", "poke"), envelope("chat", "note"), envelope("chat", "knock", { sealed: true }), envelope("chat", "knock", { version: 2 })]) alice.say(1, "chat", { op: "send", id: id++, account: "bob", data });
+        await long();
+        expect(net.sent).toHaveLength(6);
+        expect(bob.router.held()).toEqual([]);
+        expect(bob.woke).toEqual([]);
+        // None of them was a request: the three an hour are all still there.
+        for (let n = 0; n < REQUESTS_PER_SENDER; ++n) alice.say(1, "chat", { op: "send", id: id++, account: "bob", data: envelope("chat", "knock") });
+        await long();
+        expect(bob.router.held()).toEqual([{ app: "chat", from: "alice", count: REQUESTS_PER_SENDER }]);
+    });
+
+    it("a higher version than the one held: the schema is fetched again (not more than once a minute), and refused if still not published", async () => {
+        const { time, alice, a, net } = strictPair();
+        alice.say(1, "chat", { op: "send", id: 2, account: "bob", data: envelope("chat", "poke", { version: 2 }) });
+        await long();
+        // (Just fetched: not again so soon.)
+        expect(a.fetched).toEqual(["chat"]);
+        expect(alice.replies(1).at(-1)).toMatchObject({ id: 2, ok: false, code: "unknown-type" });
+        time.pass(60_000);
+        alice.say(1, "chat", { op: "send", id: 3, account: "bob", data: envelope("chat", "poke", { version: 2 }) });
+        await long();
+        expect(a.fetched).toEqual(["chat", "chat"]);
+        expect(alice.replies(1).at(-1)).toMatchObject({ id: 3, ok: false, code: "unknown-type" });
+        // The app publishes version 2, with the new type: the next one that names it is fetched for, and passes.
+        a.apps.chat = { ...published("chat", 2), messages: [...published("chat").messages, { name: "poke", sealed: false, inside: "" }] };
+        time.pass(60_000);
+        alice.say(1, "chat", { op: "send", id: 4, account: "bob", data: envelope("chat", "poke", { version: 2 }) });
+        await long();
+        expect(a.fetched).toEqual(["chat", "chat", "chat"]);
+        expect(alice.replies(1).at(-1)).toMatchObject({ id: 4, ok: true });
+        expect(net.sent).toHaveLength(1);
+        // And an older version of a type that is still there passes.
+        alice.say(1, "chat", { op: "send", id: 5, account: "bob", data: envelope("chat", "knock", { version: 1 }) });
+        await long();
+        expect(alice.replies(1).at(-1)).toMatchObject({ id: 5, ok: true });
+    });
+});
+
+describe("instances and calls", () => {
+    /** Alice in one dock; bob in two (two browser profiles of the one account): each connection its own instance. */
+    const three = () => {
+        const time = clock();
+        const net = node();
+        const alice = dockOf("alice", net, time, { contacts: ["bob"], schema: checking(time).check });
+        const phone = dockOf("bob", net, time, { contacts: ["alice"], schema: checking(time).check });
+        const laptop = dockOf("bob", net, time, { contacts: ["alice"], schema: checking(time).check });
+        for (const dock of [alice, phone, laptop]) dock.say(1, "chat", { op: "present", id: 1 });
+        const messages = (dock: typeof alice) => dock.told.filter((t) => t.message.type === "peer-message").map((t) => t.message);
+        const callReplies = (dock: typeof alice) => dock.told.filter((t) => t.message.type === "peer-call-reply").map((t) => t.message);
+        const instanceOf = (dock: typeof alice) => dock.told.find((t) => t.message.type === "peer-instance")?.message.instance as string;
+        return { time, net, alice, phone, laptop, messages, callReplies, instanceOf };
+    };
+
+    it("each connection has an instance id, the node's word: the page is told its own and cannot claim one", async () => {
+        const { alice, phone, laptop, messages, instanceOf } = three();
+        await long();
+        const ids = [alice, phone, laptop].map(instanceOf);
+        expect(new Set(ids).size).toBe(3);
+        for (const id of ids) expect(id).toMatch(/^[0-9a-f]{16}$/);
+        // A page that says an instance of its own, every way it can: what bob is told is the node's.
+        alice.say(1, "chat", { op: "send", id: 2, account: "bob", data: envelope("chat", "knock"), from: "ffffffffffffffff", fromInstance: "ffffffffffffffff", sender: "ffffffffffffffff" });
+        await long();
+        expect(messages(phone)).toMatchObject([{ from: "alice", instance: ids[0] }]);
+        expect(messages(laptop)).toMatchObject([{ from: "alice", instance: ids[0] }]);
+    });
+
+    it("a broadcast reaches both instances of the account; both replies are delivered, each labelled; a follow-up reaches only the one addressed", async () => {
+        const { alice, phone, laptop, messages, callReplies, instanceOf } = three();
+        await long();
+        alice.say(1, "chat", { op: "call", id: 2, account: "bob", data: envelope("chat", "knock", { id: 7n }) });
+        await long();
+        expect(messages(phone)).toHaveLength(1);
+        expect(messages(laptop)).toHaveLength(1);
+        const asker = messages(phone)[0].instance as string;
+        expect(asker).toBe(instanceOf(alice));
+        phone.say(1, "chat", { op: "send", id: 2, account: "alice", instance: asker, data: envelope("chat", "welcome", { id: 7n, body: "phone" }) });
+        laptop.say(1, "chat", { op: "send", id: 2, account: "alice", instance: asker, data: envelope("chat", "welcome", { id: 7n, body: "laptop" }) });
+        await long();
+        // BOTH, each with the replier's full address: the dock picked neither.
+        expect(callReplies(alice)).toMatchObject([
+            { id: 2, from: "bob", instance: instanceOf(phone) },
+            { id: 2, from: "bob", instance: instanceOf(laptop) },
+        ]);
+        // (They went to the call, not to the page's messages; the call is not answered until it is over.)
+        expect(messages(alice)).toEqual([]);
+        expect(alice.replies(1).filter((r) => r.id === 2)).toEqual([]);
+        // The same instance answering again is refused by its own dock: its request is answered.
+        phone.say(1, "chat", { op: "send", id: 3, account: "alice", instance: asker, data: envelope("chat", "welcome", { id: 7n }) });
+        await long();
+        expect(phone.replies(1).at(-1)).toMatchObject({ id: 3, ok: false, code: "unsolicited-reply" });
+        // The app closes the call: it is told how many came.
+        alice.say(1, "chat", { op: "call-close", id: 3, account: "bob", call: 2 });
+        expect(alice.replies(1).find((r) => r.id === 2)).toMatchObject({ ok: true, value: 2 });
+        // A FOLLOW-UP TO ONE INSTANCE (stop ringing the others; set up media with the one that answered).
+        alice.say(1, "chat", { op: "send", id: 4, account: "bob", instance: instanceOf(laptop), data: envelope("chat", "note", { sealed: true, body: "only you" }) });
+        await long();
+        expect(messages(laptop)).toHaveLength(2);
+        expect(messages(phone)).toHaveLength(1);
+        // An instance that is not there: a typed error. One that is no id at all: bad-arguments.
+        alice.say(1, "chat", { op: "send", id: 5, account: "bob", instance: "00000000000000aa", data: envelope("chat", "knock") });
+        await long();
+        expect(alice.replies(1).at(-1)).toMatchObject({ id: 5, ok: false, code: "no-instance" });
+        alice.say(1, "chat", { op: "send", id: 6, account: "bob", instance: "laptop", data: envelope("chat", "knock") });
+        expect(alice.replies(1).at(-1)).toMatchObject({ id: 6, ok: false, code: "bad-arguments" });
+    });
+
+    it("a reply from an instance that was never sent the request is refused", async () => {
+        const { net, alice, phone, laptop, messages, instanceOf } = three();
+        await long();
+        // The request names ONE instance of bob.
+        alice.say(1, "chat", { op: "send", id: 2, account: "bob", instance: instanceOf(phone), data: envelope("chat", "knock", { id: 7n }) });
+        await long();
+        expect(messages(laptop)).toEqual([]);
+        // The laptop answers it all the same: its own dock refuses (nobody asked IT)...
+        laptop.say(1, "chat", { op: "send", id: 2, account: "alice", instance: instanceOf(alice), data: envelope("chat", "welcome", { id: 7n }) });
+        await long();
+        expect(laptop.replies(1).at(-1)).toMatchObject({ id: 2, ok: false, code: "unsolicited-reply" });
+        // ...and from a dock that checks nothing, alice's dock drops it: only the phone's reply is handed on.
+        const rogue = dockOf("bob", net, alice.state.who ? clock() : clock(), { contacts: ["alice"] });
+        rogue.say(1, "chat", { op: "present", id: 1 });
+        rogue.say(1, "chat", { op: "send", id: 2, account: "alice", data: envelope("chat", "welcome", { id: 7n, body: "rogue" }) });
+        await long();
+        expect(messages(alice)).toEqual([]);
+        phone.say(1, "chat", { op: "send", id: 2, account: "alice", instance: instanceOf(alice), data: envelope("chat", "welcome", { id: 7n }) });
+        await long();
+        expect(messages(alice)).toMatchObject([{ from: "bob", instance: instanceOf(phone) }]);
+        // A reply with no instance named is not a reply to anybody.
+        alice.say(1, "chat", { op: "send", id: 3, account: "bob", data: envelope("chat", "welcome", { id: 1n }) });
+        await long();
+        expect(alice.replies(1).at(-1)).toMatchObject({ id: 3, ok: false, code: "unsolicited-reply" });
+    });
+
+    it("an unsolicited reply is refused: sent, with a typed error; arriving, dropped", async () => {
+        const { net, alice, phone, messages, instanceOf } = three();
+        await long();
+        // Nobody asked bob anything.
+        phone.say(1, "chat", { op: "send", id: 2, account: "alice", instance: instanceOf(alice), data: envelope("chat", "welcome", { id: 7n }) });
+        await long();
+        expect(phone.replies(1).at(-1)).toMatchObject({ id: 2, ok: false, code: "unsolicited-reply" });
+        expect(net.sent).toEqual([]);
+        // Alice asks with id 7; bob answers another id: refused.
+        alice.say(1, "chat", { op: "send", id: 2, account: "bob", data: envelope("chat", "knock", { id: 7n }) });
+        await long();
+        phone.say(1, "chat", { op: "send", id: 3, account: "alice", instance: instanceOf(alice), data: envelope("chat", "welcome", { id: 8n }) });
+        await long();
+        expect(phone.replies(1).at(-1)).toMatchObject({ id: 3, ok: false, code: "unsolicited-reply" });
+        // From a dock that checks nothing, a reply nobody waits for arrives and is dropped.
+        const rogue = dockOf("carol", net, clock(), {});
+        rogue.say(1, "chat", { op: "present", id: 1 });
+        rogue.say(1, "chat", { op: "send", id: 2, account: "alice", data: envelope("chat", "welcome", { id: 7n }) });
+        await long();
+        expect(messages(alice)).toEqual([]);
+    });
+
+    it("a call times out: it is over with what came, and a reply that comes after is dropped", async () => {
+        const { time, alice, phone, messages, callReplies, instanceOf } = three();
+        await long();
+        alice.say(1, "chat", { op: "call", id: 2, account: "bob", data: envelope("chat", "knock", { id: 9n }) });
+        await long();
+        time.pass(CALL_MS - 1);
+        expect(alice.replies(1).filter((r) => r.id === 2)).toEqual([]);
+        time.pass(1);
+        expect(alice.replies(1).at(-1)).toMatchObject({ id: 2, ok: true, value: 0 });
+        // Bob's dock no longer lets the answer out either.
+        phone.say(1, "chat", { op: "send", id: 2, account: "alice", instance: instanceOf(alice), data: envelope("chat", "welcome", { id: 9n }) });
+        await long();
+        expect(phone.replies(1).at(-1)).toMatchObject({ id: 2, ok: false, code: "unsolicited-reply" });
+        expect(messages(alice)).toEqual([]);
+        expect(callReplies(alice)).toEqual([]);
+    });
+
+    it("`call` takes only a call's request, and one id waits once", async () => {
+        const { alice } = three();
+        alice.say(1, "chat", { op: "call", id: 2, account: "bob", data: envelope("chat", "knock") });
+        alice.say(1, "chat", { op: "call", id: 3, account: "bob", data: envelope("chat", "note", { sealed: true }) });
+        await long();
+        expect(alice.replies(1).slice(-2)).toMatchObject([{ id: 2, ok: false, code: "bad-arguments" }, { id: 3, ok: false, code: "bad-arguments" }]);
+        alice.say(1, "chat", { op: "call", id: 4, account: "bob", data: envelope("chat", "knock", { id: 1n }) });
+        alice.say(1, "chat", { op: "call", id: 5, account: "bob", data: envelope("chat", "knock", { id: 1n }) });
+        await long();
+        expect(alice.replies(1).at(-1)).toMatchObject({ id: 5, ok: false, code: "rate" });
     });
 });

@@ -50,6 +50,7 @@ import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, ope
 import { type Asked, type Carrier, type PageId, CARRIES, startCarrier } from "./carry";
 import { introLink } from "./intro-link";
 import { isAccount, peerRouter } from "./peer";
+import { schemaCheck } from "./peer-schema";
 // (The one list of what each app is called: read as text, as it is written.)
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 
@@ -291,7 +292,21 @@ const peer = peerRouter({
         const named = ((await reply.json()) as { data?: { provider?: unknown } }).data?.provider;
         return typeof named === "string" && named && named !== ownProvider() ? named : undefined;
     },
-    link: (provider, delivery) => {
+    // WHAT AN APP MAY SEND IS WHAT ITS PUBLISHED MESSAGE SCHEMA NAMES (peer-schema.ts): the schema is the file
+    // `/message-schema` of the app's own site, read once an app a session.
+    schema: schemaCheck({
+        fetch: async (app) => {
+            const reply = await fetch(`${originOf(app, here)}/message-schema`, { cache: "no-store" });
+            if (reply.status === 404) return null;
+            if (!reply.ok) throw new Error(`${app}: /message-schema: ${reply.status}`);
+            // (A site kept as a page answers an unknown path with its page: that is no schema, and reads as none.)
+            return new Uint8Array(await reply.arrayBuffer());
+        },
+        codec: () => import("./peer-schema-codec").then((m) => m.schemaCodec),
+        now: () => Date.now(),
+        warn: (text) => console.warn(text),
+    }),
+    link: (provider, delivery, opened) => {
         const as = who ?? "";
         return introLink({
             as,
@@ -300,6 +315,7 @@ const peer = peerRouter({
             // (psio, which packs the records, is most of what the introducer weighs: loaded when the dock first connects.)
             codec: () => import("./intro-codec").then((m) => m.introCodec),
             delivery,
+            opened,
             later: (run, ms) => {
                 const timer = window.setTimeout(run, ms);
                 return () => window.clearTimeout(timer);

@@ -450,7 +450,7 @@ the platform).
 
 ## 12. Reaching another account that is online, with no transaction — there only
 
-`dock.peer` (common-lib `dock.ts`) passes a small sealed blob between YOUR app's page under one account's dock and
+`dock.peer` (common-lib `dock.ts`) passes a small message between YOUR app's page under one account's dock and
 YOUR app's page under another's, while both are online: the offer and the answer of a direct connection, say. No
 action, no block, nothing stored. It exists only in the dock: at your app's own address every call rejects with
 `PeerError` code `not-in-dock`.
@@ -458,27 +458,58 @@ action, no block, nothing stored. It exists only in the dock: at your app's own 
 ```ts
 import { dock, PeerError, PEER_MAX_BYTES } from "@psibase/common-lib/account";
 
-const stop = dock.peer.onMessage(({ from, data }) => { /* `from`: the node's word for the account; `data`: Uint8Array */ });
-await dock.peer.present();                     // this page takes blobs for (account, this app) from now
-if (await dock.peer.isPresent("bob")) await dock.peer.send("bob", bytes);   // bytes.length <= PEER_MAX_BYTES (4096)
+const stop = dock.peer.onMessage(({ from, instance, data }) => { /* the node's word for the account and its instance */ });
+await dock.peer.present();                     // this page takes messages for (account, this app) from now
+if (await dock.peer.isPresent("bob")) await dock.peer.send("bob", envelope);   // every instance of bob; <= PEER_MAX_BYTES (4096)
+await dock.peer.send("bob", envelope, instance);                               // that one instance only
+const call = dock.peer.call("bob", request, { onReply: ({ from, instance, data }) => {} });
+const all = await call.replies;                // 0..N, when its 15 s are up or after call.close()
+const mine = await dock.peer.instance();       // this dock's own instance id
 const { stun, turn } = await dock.peer.iceServers();   // empty lists today
 ```
 
-- **The address is (account, app), and you never say the app.** The dock knows it by the frame it made for you and
-  says it to the node; what you send reaches the same app's page of the other account and no other app's.
-- **`send` resolves when the node took the blob**, never when (or whether) somebody received it: nobody is told
+- **What you send is an envelope of YOUR APP'S PUBLISHED MESSAGE SCHEMA**, and nothing else passes. Your app
+  declares its message types once (Rust: `psibase_client_plugin::messages!`; each a name, a pssz type, `clear` or
+  `sealed`), serves the packed schema as the file `/message-schema` of its site, and packs every message in the one
+  envelope `{ app, type, version, sealed, body, id? }` (`Messages::pack`). The dock reads the envelope's HEADER,
+  on the way out and again on the way in, and checks: `app` is your app (the dock is the witness: the frame it
+  made), `type` is in your schema at that version, `sealed` is set exactly where your schema says sealed. It never
+  reads a body. Refusals: `bad-envelope`, `unknown-type`, `no-schema` (your app publishes none: it sends
+  nothing). An envelope that fails on the way in is dropped. The whole design, with Chat as the first user:
+  `packages/user/Chat/MESSAGE-SCHEMA.md`. (Strict is one constant, `PEER_SCHEMA_STRICT` in Home
+  `ui/src/peer-schema.ts`; whether it stays strict or becomes warn-and-pass AWAITS THE OWNER.)
+- **The address is (account, app, instance), and you never say the app or your own instance.** The dock knows the
+  app by the frame it made for you and says it to the node; what you send reaches the same app's page of the other
+  account and no other app's. An INSTANCE is one dock's connection to the node (a browser profile, an installed
+  app, a terminal): the node gives it an id when it connects. Sent with no instance, a message goes to every
+  instance of the account; what arrives says which instance sent it, and you may address that one (`no-instance`
+  if it is gone). An instance id is a routing label, not a key: nothing on chain, no per-device secret; it is
+  authentic only in that its connection proved the account to the node. VISIBILITY (a working default, NOT YET
+  RULED BY THE OWNER): the id is fresh for each connection, so another account cannot tell two sessions of one
+  device apart from two devices, nor follow a device across reconnects. A stable id and a name for the account's
+  OWN instances (kept sealed in its settings in Files) is designed and not built.
+- **Calls.** Your schema may pair two types as a call: `{ name, request, reply }`. It only documents what a peer
+  answers with. A request carries an `id` in its envelope (`Messages::pack_call`) and may reach several instances,
+  so there are 0..N replies; each is handed to you with the replier's full address and THE DOCK NEVER PICKS among
+  them. The dock passes a reply only for a request that waits for it (15 s), from where the request was sent, once
+  from each instance, and lets a reply out only to the instance that asked: otherwise `unsolicited-reply`. A call
+  is live only: never put one in a mailbox. (Types alone, or types and calls: AWAITS THE OWNER; the pairing is a
+  module of its own on both sides.)
+- **`send` resolves when the node took the message**, never when (or whether) somebody received it: nobody is told
   that. An answer, if one comes, comes to `onMessage`. Rejections: `too-large`, `rate` (20 at once, then 2 a
   second, for the whole account), `unreachable` (the other account's provider is another node: not built yet),
-  `unavailable`, `signed-out`, `bad-arguments`.
+  `unavailable`, `signed-out`, `bad-arguments`, and those above.
 - **Who is let through is the receiving account's dock's decision**: its contacts, and answers to what its own
-  page of your app just sent that account; from anybody else three blobs an hour (a "request") and no more.
+  page of your app just sent that account; from anybody else three messages an hour (a "request") and no more.
   `isPresent` is `true` only from the dock of an account that has the asker in ITS contacts; otherwise `false`
   after a few seconds, the same as for an account that is away.
-- **Seal the blob yourself** for the account it is for: the node passes the bytes on and could read them.
-- **While your page is closed** the dock takes blobs for your app only if the account's Settings say your app may
-  reach it then ("May reach you when closed": on for `chat`, off for every other app until the account turns it
-  on). It then holds them for a minute, says in its own bar who is trying to reach the account in which app, and
-  loads your page in the background; they are handed to your page when it calls `present()`. So: call
+- **Seal the body yourself** for the account it is for, and declare the type `sealed`: the node passes the bytes
+  on and could read them. A `clear` type is for what must be readable by somebody who has no key yet, and should
+  be signed and carry no content.
+- **While your page is closed** the dock takes messages for your app only if the account's Settings say your app
+  may reach it then ("May reach you when closed": on for `chat`, off for every other app until the account turns
+  it on). It then holds them for a minute, says in its own bar who is trying to reach the account in which app,
+  and loads your page in the background; they are handed to your page when it calls `present()`. So: call
   `onMessage` and then `present()` as your page starts, on every page of yours that should take them.
 
 ## Rules that do not change

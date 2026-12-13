@@ -82,10 +82,13 @@ const open = (url: string): Promise<Peer | undefined> =>
 const present = async (account: string, apps: string[]) => {
     const peer = (await open(`${ws}/socket?ticket=${await ticket(account)}`))!;
     expect(peer).toBeDefined();
-    expect(await peer.next((m) => m.type === "hello")).toEqual({ type: "hello", account });
+    const hello = await peer.next((m) => m.type === "hello");
+    expect(hello).toMatchObject({ type: "hello", account });
+    const instance = hello?.type === "hello" ? hello.instance : "";
+    expect(instance).toMatch(/^[0-9a-f]{16}$/);
     peer.say({ present: apps });
     expect(await peer.next((m) => m.type === "result")).toEqual({ type: "result", id: 0, status: "accepted" });
-    return peer;
+    return Object.assign(peer, { instance });
 };
 const blob = (text: string) => new TextEncoder().encode(text);
 const text = (m: Message | undefined) => (m?.type === "delivery" ? new TextDecoder().decode(m.data) : undefined);
@@ -105,6 +108,41 @@ describe.skipIf(!live)("the introducer on a node", () => {
         expect(first).toBeDefined();
         expect(await open(`${ws}/socket?ticket=${once}`)).toBeUndefined();
         first!.close();
+    });
+
+    it("INSTANCES: each connection gets its own id; a blob with no instance reaches every connection of the account, one with an instance only that one; each delivery says which instance sent it; an unknown instance is said so", async () => {
+        const a = await present("introa", ["chat"]);
+        const phone = await present("introb", ["chat"]);
+        const laptop = await present("introb", ["chat"]);
+        expect(new Set([a.instance, phone.instance, laptop.instance]).size).toBe(3);
+        // To the account: both of its connections, each told who sent it (the node's word for the instance).
+        a.say({ send: { id: 1, to: "introb", app: "chat", kind: KIND.blob, data: blob("ring") } });
+        expect(await a.next(result(1))).toEqual({ type: "result", id: 1, status: "accepted" });
+        for (const b of [phone, laptop]) expect(await b.next(delivery)).toMatchObject({ from: "introa", app: "chat", instance: a.instance });
+        // Both answer the ONE instance that asked: each answer is labelled with its own sender.
+        phone.say({ send: { id: 1, to: "introa", app: "chat", kind: KIND.blob, data: blob("phone"), instance: a.instance } });
+        laptop.say({ send: { id: 1, to: "introa", app: "chat", kind: KIND.blob, data: blob("laptop"), instance: a.instance } });
+        const answers = [await a.next(delivery), await a.next(delivery)];
+        expect(answers.map((m) => (m?.type === "delivery" ? `${text(m)}:${m.instance}` : "")).sort()).toEqual([`laptop:${laptop.instance}`, `phone:${phone.instance}`].sort());
+        // A follow-up to one instance reaches that one only.
+        a.say({ send: { id: 2, to: "introb", app: "chat", kind: KIND.blob, data: blob("you"), instance: laptop.instance } });
+        expect(await a.next(result(2))).toEqual({ type: "result", id: 2, status: "accepted" });
+        expect(text(await laptop.next(delivery))).toBe("you");
+        expect(await phone.next(delivery, 300)).toBeUndefined();
+        // An instance that is nobody's, another account's instance, and one that is gone: `no-instance`.
+        a.say({ send: { id: 3, to: "introb", app: "chat", kind: KIND.blob, data: blob("x"), instance: "00000000000000aa" } });
+        expect(await a.next(result(3))).toEqual({ type: "result", id: 3, status: "no-instance" });
+        a.say({ send: { id: 4, to: "introb", app: "chat", kind: KIND.blob, data: blob("x"), instance: a.instance } });
+        expect(await a.next(result(4))).toEqual({ type: "result", id: 4, status: "no-instance" });
+        laptop.close();
+        await laptop.closed;
+        await new Promise((r) => setTimeout(r, 300));
+        a.say({ send: { id: 5, to: "introb", app: "chat", kind: KIND.blob, data: blob("x"), instance: laptop.instance } });
+        expect(await a.next(result(5))).toEqual({ type: "result", id: 5, status: "no-instance" });
+        // A new connection of the same account has another id.
+        const again = await present("introb", ["chat"]);
+        expect([phone.instance, laptop.instance]).not.toContain(again.instance);
+        for (const peer of [a, phone, again]) peer.close();
     });
 
     it("passes a blob from (A, chat) to (B, chat) and B's answer back, named by the node", async () => {

@@ -171,12 +171,80 @@ test("peer: a blob is heard with the sender the dock named, until the handler is
     const { peer, said } = peerPage();
     const got = [];
     const stop = peer.onMessage((m) => got.push(m));
+    const I = "00000000000000b1";
+    said({ type: "peer-message", from: "bob", instance: I, data: new Uint8Array([7]) });
+    said({ type: "peer-message", from: "bob", instance: I, data: "text" });
+    said({ type: "peer-message", from: 7, instance: I, data: new Uint8Array([7]) });
+    // (Without the node's word for the instance it is not a delivery of this dock's.)
     said({ type: "peer-message", from: "bob", data: new Uint8Array([7]) });
-    said({ type: "peer-message", from: "bob", data: "text" });
-    said({ type: "peer-message", from: 7, data: new Uint8Array([7]) });
+    said({ type: "peer-message", from: "bob", instance: "phone", data: new Uint8Array([7]) });
     stop();
-    said({ type: "peer-message", from: "bob", data: new Uint8Array([8]) });
-    assert.deepEqual(got, [{ from: "bob", data: new Uint8Array([7]) }]);
+    said({ type: "peer-message", from: "bob", instance: I, data: new Uint8Array([8]) });
+    assert.deepEqual(got, [{ from: "bob", instance: I, data: new Uint8Array([7]) }]);
+});
+
+test("peer: the schema's refusals and the calls' come as their own codes", async () => {
+    for (const code of ["bad-envelope", "unknown-type", "no-schema", "unsolicited-reply", "no-instance"]) {
+        const { peer, said, settle } = peerPage();
+        const sent = peer.send("bob", new Uint8Array(1));
+        await settle();
+        said({ type: "peer-reply", id: 1, ok: true });
+        await settle();
+        said({ type: "peer-reply", id: 2, ok: false, code, message: "no" });
+        await refused(sent, code);
+    }
+});
+
+test("peer: a blob may name the instance it is for, and never the page's own; the page's own is the dock's word", async () => {
+    const { peer, posted, said, settle } = peerPage();
+    await refused(peer.send("bob", new Uint8Array(1), "laptop"), "bad-arguments");
+    const mine = peer.instance();
+    await settle();
+    said({ type: "peer-reply", id: 1, ok: true, value: "00000000000000a1" });
+    assert.equal(await mine, "00000000000000a1");
+    // (The dock connected again: another id.)
+    said({ type: "peer-instance", instance: "00000000000000a2" });
+    assert.equal(await peer.instance(), "00000000000000a2");
+    const sent = peer.send("bob", new Uint8Array([1]), "00000000000000b1");
+    await settle();
+    assert.deepEqual(posted[1], { type: "peer", op: "send", id: 2, account: "bob", data: new Uint8Array([1]), instance: "00000000000000b1" });
+    said({ type: "peer-reply", id: 2, ok: true });
+    await sent;
+});
+
+test("peer: a call hears every reply, each with who sent it, and is over when the dock says so or the page closes it", async () => {
+    const { peer, posted, said, settle } = peerPage();
+    const heard = [];
+    const got = [];
+    peer.onMessage((m) => got.push(m));
+    const call = peer.call("bob", new Uint8Array([5]), { onReply: (r) => heard.push(r.instance) });
+    await settle();
+    said({ type: "peer-reply", id: 1, ok: true });
+    await settle();
+    assert.deepEqual(posted[1], { type: "peer", op: "call", id: 2, account: "bob", data: new Uint8Array([5]) });
+    said({ type: "peer-call-reply", id: 2, from: "bob", instance: "00000000000000b1", data: new Uint8Array([1]) });
+    said({ type: "peer-call-reply", id: 2, from: "bob", instance: "00000000000000b2", data: new Uint8Array([2]) });
+    // (A reply to another call, or to none, is nobody's.)
+    said({ type: "peer-call-reply", id: 9, from: "bob", instance: "00000000000000b3", data: new Uint8Array([3]) });
+    assert.deepEqual(heard, ["00000000000000b1", "00000000000000b2"]);
+    call.close();
+    assert.deepEqual(posted[2], { type: "peer", op: "call-close", id: 3, account: "bob", call: 2 });
+    said({ type: "peer-reply", id: 2, ok: true, value: 2 });
+    assert.deepEqual(await call.replies, [
+        { from: "bob", instance: "00000000000000b1", data: new Uint8Array([1]) },
+        { from: "bob", instance: "00000000000000b2", data: new Uint8Array([2]) },
+    ]);
+    // (They went to the call and not to the page's messages.)
+    assert.deepEqual(got, []);
+    // No reply at all is not an error; a refusal is.
+    const none = peer.call("bob", new Uint8Array([5]));
+    await settle();
+    said({ type: "peer-reply", id: 4, ok: true, value: 0 });
+    assert.deepEqual(await none.replies, []);
+    const bad = peer.call("bob", new Uint8Array([5]));
+    await settle();
+    said({ type: "peer-reply", id: 5, ok: false, code: "bad-arguments", message: "not a call's request" });
+    await refused(bad.replies, "bad-arguments");
 });
 
 test("peer: the ICE servers are empty lists today, and no node is asked (one constant says where it will be)", async () => {

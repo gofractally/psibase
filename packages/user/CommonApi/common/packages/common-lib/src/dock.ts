@@ -452,9 +452,22 @@ export const takeDockPreferences = (said: unknown) => {
 // node-local service `x-intro`), and a small sealed blob (an offer and an answer of a direct connection, say) is
 // passed from the one's dock to the other's. Nothing is stored and no block is touched.
 //
-// AN ADDRESS IS (account, app). What this app's page sends reaches the SAME app's page of the other account and
-// no other app's: the dock says which app a blob is from, by the frame it made for it (never by anything a page
-// said), and hands a blob for an app to that app's frame only. A page cannot send as another app.
+// AN ADDRESS IS (account, app, instance). What this app's page sends reaches the SAME app's page of the other
+// account and no other app's: the dock says which app a blob is from, by the frame it made for it (never by
+// anything a page said), and hands a blob for an app to that app's frame only. A page cannot send as another app.
+// AN INSTANCE is one dock's connection (a browser profile, an installed app, a terminal): the node gives it an id
+// when it connects, new each time. A blob sent with no instance goes to EVERY instance of the account; what
+// arrives says which instance sent it (`PeerMessage.instance`, the node's word), so that an answer or a follow-up
+// can go to that one. A page never says its own instance. It is a routing label, not a key.
+//
+// WHAT A BLOB IS: a message envelope of THIS APP'S PUBLISHED MESSAGE SCHEMA (the file `/message-schema` of the
+// app's site; rust/psibase_client_plugin `message`). The dock reads the envelope's header and passes only a type
+// the schema names, sealed where the schema says sealed; it never reads the body. Anything else is refused:
+// `bad-envelope`, `unknown-type`, `no-schema`.
+//
+// A CALL is a request whose type the schema pairs with a reply type. A request may reach several instances, so
+// `call` hears 0..N replies, each with who sent it; the dock never picks among them. A reply is passed only for a
+// request that waits for it (`unsolicited-reply`), to the instance that asked.
 //
 // ONLY IN THE DOCK. A page at its own address has no introducer: every call rejects with a `PeerError` whose code
 // is "not-in-dock". There is no second way.
@@ -495,7 +508,17 @@ export type PeerErrorCode =
     /** Too many, too fast: try again in a moment. */
     | "rate"
     /** That account's provider is another node, which this dock cannot reach yet. */
-    | "unreachable";
+    | "unreachable"
+    /** Not a message envelope, or one that names another app than this page's. */
+    | "bad-envelope"
+    /** This app's published message schema has no such type (at that version), or the type is sealed and was sent clear, or clear and says sealed. */
+    | "unknown-type"
+    /** This app publishes no message schema (`/message-schema` of its site): it sends nothing. */
+    | "no-schema"
+    /** A call's reply that no request waits for (none came, it is answered already, its time is over), or one with no instance named. */
+    | "unsolicited-reply"
+    /** The instance named is no connection of that account here now. */
+    | "no-instance";
 
 export class PeerError extends Error {
     readonly code: PeerErrorCode;
@@ -509,7 +532,17 @@ export class PeerError extends Error {
 /** A blob from `from` (the node's word for the account, never the blob's), for this app. */
 export interface PeerMessage {
     from: string;
+    /** Which instance of `from` sent it (the node's word): what `send(…, instance)` answers that one connection with. */
+    instance: string;
     data: Uint8Array;
+}
+
+/** A call that was made: its replies as they come, and all of them when it is over (its time is up, or `close`). */
+export interface PeerCall {
+    /** Every reply that came, each with who sent it. The dock picks none: the app does. */
+    replies: Promise<PeerMessage[]>;
+    /** Over now: `replies` resolves with what came. */
+    close(): void;
 }
 
 export interface Peer {
@@ -532,32 +565,55 @@ export interface Peer {
      * node took it: NOT when, or whether, anybody received it (that is not said, to anyone). An answer comes, if
      * one does, to `onMessage`. Makes this page present first if it is not.
      */
-    send(account: string, bytes: Uint8Array): Promise<void>;
+    send(account: string, bytes: Uint8Array, instance?: string): Promise<void>;
+    /**
+     * Sends a call's request (an envelope with a call's id, of a type this app's schema declares as a request) to
+     * every instance of `account`, or to the one named, and hears the replies: `onReply` for each as it comes,
+     * `replies` for all of them when the call is over. Zero replies is not an error.
+     */
+    call(account: string, bytes: Uint8Array, options?: { instance?: string; onReply?(reply: PeerMessage): void }): PeerCall;
+    /** This page's own instance id, as the node gave it to the dock's connection (it changes when the dock connects again). */
+    instance(): Promise<string>;
     /** Hears the blobs for this app. Returns how to stop hearing. Say `present()` to be sent any. */
     onMessage(handler: (message: PeerMessage) => void): () => void;
     /** The STUN and TURN servers a direct connection may try: see `ICE_SERVERS_PATH`. Today: empty lists. */
     iceServers(): Promise<IceServers>;
 }
 
-type PeerWaits = { resolve(value: unknown): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> };
+type PeerWaits = { resolve(value: unknown): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout>; onReply?(reply: PeerMessage): void };
 export interface PeerState {
     waiting: Map<number, PeerWaits>;
     nextId: number;
     handlers: Set<(message: PeerMessage) => void>;
     presented?: Promise<void>;
+    /** The dock's word for this page's instance, and who waits for the first. */
+    instance?: string;
+    instanceWaits?: ((instance: string) => void)[];
 }
 const peerState = (): PeerState => (known().peer ??= { waiting: new Map(), nextId: 1, handlers: new Set() });
 
 /** How long an answer of the dock's is waited for. */
 export const PEER_WAIT_MS = 15_000;
-const PEER_CODES: ReadonlySet<string> = new Set(["unavailable", "signed-out", "bad-arguments", "too-large", "rate", "unreachable"]);
+const PEER_CODES: ReadonlySet<string> = new Set(["unavailable", "signed-out", "bad-arguments", "too-large", "rate", "unreachable", "bad-envelope", "unknown-type", "no-schema", "unsolicited-reply", "no-instance"]);
+/** How long a call is waited for: the dock's own time for one (Home ui/src/peer-calls.ts `CALL_MS`) and a little. */
+export const PEER_CALL_WAIT_MS = 20_000;
+const INSTANCE_ID = /^[0-9a-f]{16}$/;
+const instanceSaid = (state: PeerState, instance: unknown) => {
+    if (typeof instance !== "string" || !INSTANCE_ID.test(instance)) return;
+    state.instance = instance;
+    for (const waits of state.instanceWaits?.splice(0) ?? []) waits(instance);
+};
 const ACCOUNT_NAME = /^[a-z][a-z0-9-]{0,9}$/;
 
 /** What the dock said to this page about the introducer (already known to be the dock's word). */
-export const peerHeard = (state: PeerState, said: { type?: unknown; id?: unknown; ok?: unknown; value?: unknown; code?: unknown; message?: unknown; from?: unknown; data?: unknown }) => {
-    if (said.type === "peer-message") {
-        if (typeof said.from !== "string" || !(said.data instanceof Uint8Array)) return;
-        for (const handler of [...state.handlers]) handler({ from: said.from, data: said.data });
+export const peerHeard = (state: PeerState, said: { type?: unknown; id?: unknown; ok?: unknown; value?: unknown; code?: unknown; message?: unknown; from?: unknown; data?: unknown; instance?: unknown }) => {
+    if (said.type === "peer-instance") return instanceSaid(state, said.instance);
+    if (said.type === "peer-message" || said.type === "peer-call-reply") {
+        if (typeof said.from !== "string" || !(said.data instanceof Uint8Array) || typeof said.instance !== "string" || !INSTANCE_ID.test(said.instance)) return;
+        const message = { from: said.from, instance: said.instance, data: said.data };
+        // (A reply to a call this page made goes to the call, and to nobody else.)
+        if (said.type === "peer-call-reply") return void (typeof said.id === "number" && state.waiting.get(said.id)?.onReply?.(message));
+        for (const handler of [...state.handlers]) handler(message);
         return;
     }
     if (said.type !== "peer-reply" || typeof said.id !== "number") return;
@@ -580,28 +636,36 @@ export const peerOf = (deps: { hello(): Promise<DockHello | null>; post(message:
         if (!hello.carries?.includes("peer")) throw new PeerError("unavailable", "this dock has no introducer");
         if (!hello.account) throw new PeerError("signed-out", "nobody is signed in");
     };
-    const ask = <T>(op: string, more: object = {}): Promise<T> =>
+    const ask = <T>(op: string, more: object = {}, call?: { onReply(reply: PeerMessage): void; made(id: number): void }): Promise<T> =>
         ready().then(
             () =>
                 new Promise<T>((resolve, reject) => {
                     const state = deps.state();
                     const id = state.nextId++;
-                    const timer = setTimeout(() => {
-                        state.waiting.delete(id);
-                        reject(new PeerError("unavailable", "the dock did not answer"));
-                    }, PEER_WAIT_MS);
-                    state.waiting.set(id, { resolve: resolve as (value: unknown) => void, reject, timer });
+                    const timer = setTimeout(
+                        () => {
+                            state.waiting.delete(id);
+                            reject(new PeerError("unavailable", "the dock did not answer"));
+                        },
+                        call ? PEER_CALL_WAIT_MS : PEER_WAIT_MS,
+                    );
+                    state.waiting.set(id, { resolve: resolve as (value: unknown) => void, reject, timer, onReply: call?.onReply });
+                    call?.made(id);
                     deps.post({ type: "peer", op, id, ...more });
                 }),
         );
+    const instanceNamed = (instance: string | undefined) => {
+        if (instance !== undefined && (typeof instance !== "string" || !INSTANCE_ID.test(instance))) throw new PeerError("bad-arguments", "not an instance's id");
+        return instance === undefined ? {} : { instance };
+    };
     const named = (account: string) => {
         if (typeof account !== "string" || !ACCOUNT_NAME.test(account) || account.endsWith("-")) throw new PeerError("bad-arguments", "not an account's name");
     };
     const peer: Peer = {
         present() {
             const state = deps.state();
-            return (state.presented ??= ask<void>("present").then(
-                () => undefined,
+            return (state.presented ??= ask<unknown>("present").then(
+                (instance) => instanceSaid(state, instance),
                 (why) => {
                     state.presented = undefined;
                     throw why;
@@ -618,13 +682,52 @@ export const peerOf = (deps: { hello(): Promise<DockHello | null>; post(message:
             named(account);
             return (await ask<unknown>("is-present", { account })) === true;
         },
-        async send(account, bytes) {
+        async send(account, bytes, instance) {
             named(account);
             if (!(bytes instanceof Uint8Array)) throw new PeerError("bad-arguments", "not bytes");
             if (bytes.length > PEER_MAX_BYTES) throw new PeerError("too-large", `more than ${PEER_MAX_BYTES} bytes are not passed on`);
+            const to = instanceNamed(instance);
             await peer.present();
             // (A copy: what the page holds is its own to change after.)
-            await ask<void>("send", { account, data: bytes.slice() });
+            await ask<void>("send", { account, data: bytes.slice(), ...to });
+        },
+        call(account, bytes, options = {}) {
+            const heard: PeerMessage[] = [];
+            let made: number | undefined;
+            let closed = false;
+            const close = () => {
+                closed = true;
+                if (made !== undefined) deps.post({ type: "peer", op: "call-close", id: deps.state().nextId++, account, call: made });
+            };
+            const replies = (async () => {
+                named(account);
+                if (!(bytes instanceof Uint8Array)) throw new PeerError("bad-arguments", "not bytes");
+                if (bytes.length > PEER_MAX_BYTES) throw new PeerError("too-large", `more than ${PEER_MAX_BYTES} bytes are not passed on`);
+                const to = instanceNamed(options.instance);
+                await peer.present();
+                await ask<unknown>(
+                    "call",
+                    { account, data: bytes.slice(), ...to },
+                    {
+                        onReply: (reply) => {
+                            heard.push(reply);
+                            options.onReply?.(reply);
+                        },
+                        made: (id) => {
+                            made = id;
+                            if (closed) close();
+                        },
+                    },
+                );
+                return heard;
+            })();
+            return { replies, close };
+        },
+        async instance() {
+            await peer.present();
+            const state = deps.state();
+            if (state.instance) return state.instance;
+            return new Promise<string>((resolve) => (state.instanceWaits ??= []).push(resolve));
         },
         onMessage(handler) {
             const state = deps.state();
