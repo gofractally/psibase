@@ -11,6 +11,9 @@
 //
 // (with signin-lib.mjs beside it). Without CHAIN_DIR and PSIBASE the
 // command-line check is skipped, and the run says so.
+// The Tokens suite's welcome.mjs and groups.mjs are beside it too, or their
+// directory is named with TOKENS_E2E: the account that sends a transfer
+// first accepts the network's token and claims its welcome, in the wallet.
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -43,6 +46,9 @@ import {
     wallet,
     welcome,
 } from "./signin-lib.mjs";
+
+const tokensE2e = process.env.TOKENS_E2E ?? new URL("./", import.meta.url).href;
+const { claimWelcome } = await import(new URL("welcome.mjs", tokensE2e).href);
 
 const A = `ma${rand()}1`;
 const B = `mb${rand()}1`;
@@ -422,6 +428,22 @@ const sendOne = async (p) => {
     return { sent: false, said: `(neither sent nor refused in 20 s) ${(await text(p.page)).slice(-200)}` };
 };
 
+/**
+ * What a sign-up is sent WAITS, held by `genesis`, until the person accepts
+ * the network's token: until then their own balance is 0 and the wallet has
+ * no transfer for them to make. The person presses, in the wallet (the
+ * token's row says what waits; its screen has the acceptance and the claim,
+ * one transaction). Returns what was claimed of which token.
+ */
+const acceptWaiting = async (p) => {
+    await p.page.goto(`${S}://${wallet}.${root}/`);
+    const row = p.page.locator('a[href^="/token/"]').filter({ has: p.page.locator('[data-testid="token-waiting"]') });
+    await row.first().waitFor({ timeout: T });
+    check((await row.count()) === 1, `${await row.count()} tokens wait for a new account`);
+    const psi = (await row.getAttribute("href")).slice("/token/".length);
+    return `${await claimWelcome(p.page, { root, psi })} (token ${psi})`;
+};
+
 let c;
 let d;
 let stale;
@@ -436,6 +458,9 @@ await step(a, `${C} is made in a first browser and signed in to in a second with
     const kept = await vaultKeys(c);
     check(kept.length === 1 && xOf(kept[0].id) === xOf(first.key), `the first browser's vault keeps ${JSON.stringify(kept)}`);
     stale = kept[0].id;
+    // While its key is the chain's: the person accepts the network's token
+    // and claims what the sign-up sent, so that there is something to send.
+    const claimed = await acceptWaiting(c);
     // The second browser: the same passkey, and its password typed.
     d = await person("D", false);
     for (const credential of (await c.cdp.send("WebAuthn.getCredentials", { authenticatorId: c.authenticatorId })).credentials)
@@ -452,7 +477,7 @@ await step(a, `${C} is made in a first browser and signed in to in a second with
     const now = await chainKey(d, C);
     check(String(now.seq) === "1" && xOf(now.key) !== xOf(first.key), `the chain's signing key is ${JSON.stringify(now)}`);
     check(xOf((await vaultKeys(c))[0].id) === xOf(first.key), "the first browser's vault changed by itself");
-    return `signing key number ${now.seq} on the chain; the first browser's vault still keeps number 0`;
+    return `${claimed}; signing key number ${now.seq} on the chain; the first browser's vault still keeps number 0`;
 });
 
 await step(c, `the terminal sign-in page, in the first browser, which still keeps the OLD key: it reads ${C}'s present key from the chain, the passkey is used once, and the PRESENT key is handed over; the vault keeps the present key afterwards`, async () => {
@@ -491,7 +516,17 @@ await step(c, `in the first browser, NOT signed out: a transfer in the open wall
     // The wallet's page is sent to the sign-in page, which asks for the
     // account's passkey (and, for this passkey, its password) on the
     // vault's page, and then says what happened.
-    await withPassword(c, c.password, () => visible(page, "#view-done:not([hidden]) #done-go:not([hidden])"));
+    // A KNOWN GAP STOPS THE WALK HERE, NAMED (2026-12-13; not this walk's to bless, and the steps below stay as
+    // they are): the supervisor's frame says PSIBASE_SIGN_IN_REQUIRED to the page and fails the call with
+    // "needs-user: no key for …", but only common-lib's legacy `Supervisor` class listens for that message. The
+    // wallet is on the client-plugin channel, which has no listener for it: the visitor stays on /send.
+    const pressed = Date.now();
+    await withPassword(c, c.password, async () => {
+        if (await visible(page, "#view-done:not([hidden]) #done-go:not([hidden])")) return true;
+        if (Date.now() - pressed > 15000 && new URL(page.url()).host === `${wallet}.${root}` && c.log.some((l) => l.includes("needs-user: no key for")))
+            throw new Error("KNOWN GAP: PSIBASE_SIGN_IN_REQUIRED has no listener on the client-plugin channel (common-lib client-plugin.ts / account.ts): the wallet's page was told \"needs-user: no key for the account\" and the visitor was NOT taken to the sign-in page. The steps after this one were not run");
+        return false;
+    });
     told = (await page.locator("#done-detail").innerText()).trim();
     check(new URL(page.url()).host === `supervisor.${root}`, `the visitor is at ${page.url()}`);
     check(told.includes(`${C}'s signing key was changed on another device`) && told.includes("was not sent") && told.includes("do it again"), `the page says: ${told}`);
