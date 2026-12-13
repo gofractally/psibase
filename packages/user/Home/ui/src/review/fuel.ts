@@ -16,6 +16,7 @@
 import { type Fuel, type Pending, type Spend, type SpendAll, type SpendLimit, data } from "@/data";
 
 import { h, put, why } from "./dom";
+import { appTile, icon } from "./icons";
 
 type Go = (to: string) => void;
 
@@ -93,7 +94,7 @@ export const firstSheet = async (stage: HTMLElement, asked: Pending, pulse: () =
         h("div", { class: "by" }, "Psinet asks · not the app"),
         h("h2", {}, `${who} wants to send its first transaction`),
         h("ul", { class: "tx-does" }, ...asked.tx.actions.map((action) => h("li", {}, "It calls ", h("code", {}, action.method), " of the service ", h("code", {}, `@${action.service}`), action.service === asked.app ? ", its own." : ", which is not its own."))),
-        asked.tx.publishesKey && h("p", { class: "dimmed" }, `It also publishes ${asked.name}'s key for this account: one small extra action, this once.`),
+        !!asked.tx.publishesKey && h("p", { class: "dimmed" }, `It also publishes ${asked.name}'s key for this account: one small extra action, this once.`),
         h(
             "p",
             { class: "tx-estimate" },
@@ -180,8 +181,9 @@ export const limitsPanel = async (panel: HTMLElement, opened: string | null, go:
             const top = h(
                 "button",
                 { class: "item", type: "button", "aria-expanded": String(open === spend.app), onclick: () => ((open = open === spend.app ? null : spend.app), draw()) },
-                h("span", { class: "grow" }, h("span", { class: "name" }, appName(spend)), h("small", { class: reached ? "relay-bad" : "" }, reached ? `Limit reached. ${line}` : line), limit && h("span", { class: `fuel${reached ? " low" : ""}` }, h("i", { style: `width:${Math.min(100, pct(Number(spend.spent), Number(limit.budget)))}%` }))),
-                h("span", { class: "dim", "aria-hidden": "true" }, open === spend.app ? "▾" : "›"),
+                appTile(spend.app, spend.name),
+                h("span", { class: "grow" }, h("span", { class: "name" }, appName(spend)), h("small", { class: reached ? "relay-bad" : "" }, reached ? `Limit reached. ${line}` : line)),
+                icon("chevron", `icon go${open === spend.app ? " down" : ""}`),
             );
             if (open !== spend.app) return h("div", { class: "limit-row" }, top);
             const fields = limitFields(`row-${spend.app}`, limit ?? proposed, () => undefined);
@@ -205,18 +207,40 @@ export const limitsPanel = async (panel: HTMLElement, opened: string | null, go:
         const allPer = h("select", { id: "all-per", "aria-label": "Period" }, ...PERIODS.map(([seconds, name]) => h("option", { value: String(seconds), selected: seconds === every.limit.per }, `each ${name}`)));
         const above = h("input", { id: "ask-above", type: "text", inputmode: "decimal", value: every.askAbove, "aria-label": "Ask about one transaction above, in PSI", autocomplete: "off" });
         const allReached = Number(every.spent) >= Number(every.limit.budget);
+        // THE METER: all apps together as a ring (used of the budget), and each app with a limit as a bar, the most used first.
+        const share = Math.min(1, Number(every.limit.budget) > 0 ? Number(every.spent) / Number(every.limit.budget) : 0);
+        const ring = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        ring.setAttribute("viewBox", "0 0 120 120");
+        ring.setAttribute("class", `ring${allReached ? " reached" : ""}`);
+        ring.setAttribute("role", "img");
+        ring.setAttribute("aria-label", `All apps together have used ${every.spent} of ${every.limit.budget} PSI this ${periodName(every.limit.per)}`);
+        // (A round cap draws a dot for a line of no length: nothing used draws no line at all.)
+        ring.innerHTML = `<circle class="ring-track" cx="60" cy="60" r="52"/>${share > 0 ? `<circle class="ring-used" cx="60" cy="60" r="52" pathLength="100" stroke-dasharray="${(share * 100).toFixed(1)} 100" transform="rotate(-90 60 60)"/>` : ""}`;
+        const bars = spends
+            .filter((spend) => spend.limit && !spend.limit.ask && Number(spend.limit.budget) > 0)
+            .sort((a, b) => Number(b.spent) - Number(a.spent))
+            .map((spend) => {
+                const part = Math.min(1, Number(spend.spent) / Number(spend.limit!.budget));
+                return h("div", { class: "gauge-app" }, appTile(spend.app, spend.name, "small"), h("div", { class: "gauge-words" }, h("span", {}, spend.name), h("small", {}, `${spend.spent} of ${spend.limit!.budget} PSI`), h("span", { class: `meter${part >= 1 ? " reached" : ""}` }, part > 0 && h("i", { style: `width:${Math.round(part * 100)}%` }))));
+            });
+        const gauge = h(
+            "div",
+            { class: "gauge" },
+            h("div", { class: "gauge-ring" }, ring, h("div", { class: "gauge-figure" }, h("b", {}, every.spent), h("small", {}, `of ${every.limit.budget} PSI`))),
+            h("div", { class: "gauge-side" }, h("b", {}, allReached ? "All apps together: limit reached" : `All apps together, this ${periodName(every.limit.per)}`), h("small", {}, every.periodEnds ? `The ${periodName(every.limit.per)} ends in ${until(every.periodEnds)}.` : "Nothing has been sent in it yet."), ...bars),
+        );
         put(
             panel,
             head,
-            h("p", { class: "said" }, "What each app may use of your fuel without asking. Past its limit an app waits and you are asked: no app can use more than you set here. While an app with a limit is in front, a thin bar under its name in the bar at the top shows how much of it is used."),
+            gauge,
+            h("p", { class: "said" }, "Past its limit an app waits and you are asked: no app can use more than you set here. While an app with a limit is in front, a thin bar under its name in the bar at the top shows how much of it is used."),
             h("div", { class: "head" }, h("span", {}, "All apps together")),
-            h("p", { class: `said${allReached ? " relay-bad" : ""}` }, `${allReached ? "Limit reached. " : ""}${every.spent} of ${every.limit.budget} PSI this ${periodName(every.limit.per)}${every.periodEnds ? ` · ends in ${until(every.periodEnds)}` : ""}`, h("span", { class: `fuel${allReached ? " low" : ""}` }, h("i", { style: `width:${Math.min(100, pct(Number(every.spent), Number(every.limit.budget)))}%` }))),
             h("div", { class: "limit-fields" }, h("label", {}, h("span", {}, "Budget"), h("span", { class: "with-unit" }, allBudget, h("i", {}, "PSI")), allPer), h("label", {}, h("span", {}, "Ask above"), h("span", { class: "with-unit" }, above, h("i", {}, "PSI in one transaction")))),
-            h("p", { class: "said" }, "One transaction estimated above that always asks first, whatever its app's budget."),
             h("div", { class: "relay-acts" }, h("button", { class: "link strong", type: "button", onclick: () => void data.setSpendAll({ budget: allBudget.value.trim() || "0", per: Number(allPer.value) }, above.value.trim() || "0").then(async () => ((every = await data.spendAll()), draw())) }, "Save")),
+            h("p", { class: "said" }, "One transaction estimated above that always asks first, whatever its app's budget."),
             h("div", { class: "rule" }),
             h("div", { class: "head" }, h("span", {}, "Each app")),
-            ...(spends.length ? spends.map(row) : [h("p", { class: "said" }, "None of your apps has sent a transaction yet. Each asks before its first.")]),
+            ...(spends.length ? spends.map(row) : [h("div", { class: "empty" }, h("span", { class: "empty-icon" }, icon("limits")), h("p", {}, "None of your apps has sent a transaction yet. Each asks before its first."))]),
             h("div", { class: "rule" }),
             h("div", { class: "head" }, h("span", {}, "For a new app")),
             h("p", { class: "said" }, "A new app always asks before its first transaction. The question then proposes this, and an app you never set a limit for has it:"),

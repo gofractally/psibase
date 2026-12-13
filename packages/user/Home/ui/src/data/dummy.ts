@@ -86,11 +86,15 @@ let account: string | null = is("signed-out") ? null : "alice";
 const session = (): Session => ({ account, network: "Psinet" });
 
 const app = (a: Partial<StoreApp> & Pick<StoreApp, "account" | "name" | "summary" | "category">): StoreApp => ({ icon: null, publisher: a.account, stars: 4.5, reviews: 120, about: "", installed: false, ...a });
+// (The icons of the listings this tree has: packages/user/AppStore/icons. Chat, Mail and PsiTube have none there yet, so a letter is drawn for them.)
+const LISTED = { forum: new URL("../../../../AppStore/icons/forum.svg", import.meta.url).href, ipfs: new URL("../../../../AppStore/icons/ipfs.svg", import.meta.url).href };
+// (Apps that come with the network: not in the store's list, and known by their account all the same.)
+const BUNDLED: StoreApp[] = [{ account: "ipfs", name: "Files", summary: "Your files, kept by the hosts you choose", category: "Productivity", icon: LISTED.ipfs, publisher: "ipfs", stars: 4.5, reviews: 120, about: "", installed: true }];
 const APPS: StoreApp[] = [
     app({ account: "psitube", name: "PsiTube", summary: "Watch and publish video, kept by the hosts people choose", category: "Video", publisher: "psitube", stars: 4.3, reviews: 86, installed: is("installed"),
         about: "Channels, comments, likes and subscriptions. A video is kept by its uploader's host; you can keep a copy at yours.\n\nWatching a video kept by a host outside Psinet asks you first." }),
     app({ account: "chat", name: "Chat", summary: "Messages and calls, sealed between your devices", category: "Social", stars: 4.7, reviews: 412, installed: true }),
-    app({ account: "forum", name: "Forum", summary: "Communities with topics and members", category: "Social", stars: 4.4, reviews: 203 }),
+    app({ account: "forum", name: "Forum", summary: "Communities with topics and members", category: "Social", stars: 4.4, reviews: 203, icon: LISTED.forum }),
     app({ account: "mail", name: "Mail", summary: "Sealed mail between accounts", category: "Productivity", stars: 4.2, reviews: 57 }),
 ];
 
@@ -101,7 +105,7 @@ export const data: Data = {
         account = "alice";
         return session();
     },
-    storeApp: (name) => answer(() => (is("unknown-app") ? null : (APPS.find((a) => a.account === name) ?? null)), { sure: true }),
+    storeApp: (name) => answer(() => (is("unknown-app") ? null : ([...APPS, ...BUNDLED].find((a) => a.account === name) ?? null)), { sure: true }),
     storeApps: () => answer(() => APPS, { sure: true }),
     install: async (name) => {
         await act("The app was not installed: the network did not answer.");

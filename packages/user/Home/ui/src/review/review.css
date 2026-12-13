@@ -132,32 +132,6 @@ body[data-width="narrow"] .fuel-state { grid-template-columns: minmax(0, 1fr); }
 body[data-width="narrow"] .fuel-words small { font-size: 15px; }
 .said .fuel { margin-top: 6px; }
 
-/* SETTINGS AS A FULL FRAME (src/review/settings.ts): the sections down the side and one open beside; on a phone the list, then a section. */
-.settings { display: grid; grid-template-columns: 280px minmax(0, 1fr); min-height: calc(100vh - var(--top)); }
-.settings-list { padding: 18px 10px; border-right: 1px solid var(--line); }
-.settings-list h1 { margin: 0 9px 10px; font-size: 20px; }
-.settings-list .item { min-height: 44px; text-align: left; }
-.settings-list .item .grow { flex: 1; min-width: 0; }
-.settings-list .item .name { display: block; font-weight: 600; }
-.settings-list .item small { white-space: normal; }
-.settings-main { padding: 18px 24px 60px; max-width: 680px; min-width: 0; }
-.settings-main h2 { margin: 0 0 10px; font-size: 20px; }
-.settings-back { display: none; }
-.settings-pane.own-head > .head:first-child { display: none; }
-.settings-pane .item { text-align: left; }
-.settings-pane .item > div { flex: 1; min-width: 0; }
-.settings-pane .item small { white-space: normal; }
-.settings-pane .limit-fields { padding: 4px 9px 6px; }
-.settings-pane .choice .seg { max-width: 320px; }
-.settings-pane .relay-form { max-width: 420px; }
-.settings.narrow-list { display: block; }
-.settings.narrow-list .settings-list { border-right: 0; padding: 12px 8px; }
-body[data-width="narrow"] .settings { display: block; }
-body[data-width="narrow"] .settings:not(.narrow-list) .settings-list { display: none; }
-body[data-width="narrow"] .settings-main { padding: 6px 10px 40px; }
-body[data-width="narrow"] .settings-back { display: inline-flex; }
-body[data-width="narrow"] .settings-list .item small, body[data-width="narrow"] .settings-pane .item small { font-size: 14px; }
-body[data-width="narrow"] .settings-pane .item { min-height: 44px; }
 /* THE QUOTA BAR under the app in front. */
 #here { position: relative; }
 .quota { position: absolute; left: 0; right: 0; bottom: -5px; height: 3px; border-radius: 2px; background: var(--track); overflow: hidden; }

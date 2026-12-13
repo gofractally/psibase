@@ -49,7 +49,7 @@ export const connectionsPanel = async (panel: HTMLElement, go: Go) => {
             head,
             h("p", { class: "said" }, "Calls and direct messages go straight between two devices. Where the devices cannot reach each other, a server helps: a STUN server tells a device its address, a TURN relay passes the sealed data on."),
             h("div", { class: "head" }, h("span", {}, "Your host")),
-            h("p", { class: "said", id: "relay-host" }, hostWords(host)),
+            h("div", { class: "item words", id: "relay-host" }, hostWords(host)),
             h("div", { class: "head" }, h("span", {}, "Your own servers")),
             ...(relays.servers.length
                 ? relays.servers.map((server) => {
@@ -75,6 +75,7 @@ export const connectionsPanel = async (panel: HTMLElement, go: Go) => {
                       );
                   })
                 : [h("p", { class: "said" }, "None. Nothing is preset: add a server only if you or someone you trust runs one, or you have an account with one.")]),
+            h("div", { class: "head" }, h("span", {}, "Add a server")),
             h(
                 "form",
                 {

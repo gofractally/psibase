@@ -13,7 +13,11 @@ export const h = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<s
 };
 
 /** Puts these in `parent`, in place of what it holds. */
-export const put = (parent: HTMLElement, ...kids: Kid[]) => parent.replaceChildren(...kids.filter((kid): kid is Node | string => kid !== false && kid !== null && kid !== undefined));
+export const put = (parent: HTMLElement, ...kids: Kid[]) => {
+    parent.replaceChildren(...kids.filter((kid): kid is Node | string => kid !== false && kid !== null && kid !== undefined));
+    // (Told to whoever lays the rows out: the Settings frame gathers them into cards each time they are drawn.)
+    parent.dispatchEvent(new Event("put"));
+};
 
 export const why = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 

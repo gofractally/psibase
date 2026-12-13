@@ -18,17 +18,43 @@ import { type Grants, type KeyRow, type Session, data } from "@/data";
 
 import { connectionsPanel } from "./connections";
 import { h, mark, put, why } from "./dom";
+import { type Colour, type IconName, appTile, icon, tile } from "./icons";
+import "./settings.css";
 import { appName, limitsPanel } from "./fuel";
 
 type Go = (to: string) => void;
 
-const SECTIONS: [string, string, string][] = [
-    ["general", "General", "Appearance, installing, where apps open"],
-    ["apps", "Apps", "What each app may do while closed, and whom it may contact"],
-    ["limits", "Fuel limits", "What each app may use of your fuel without asking"],
-    ["keys", "Published keys", "The keys others seal messages to you with"],
-    ["connections", "Connections", "The servers that help two devices reach each other"],
+const SECTIONS: [string, string, string, IconName, Colour][] = [
+    ["general", "General", "Appearance, installing, where apps open", "general", "gray"],
+    ["apps", "Apps", "What each app may do while closed, and whom it may contact", "apps", "indigo"],
+    ["limits", "Fuel limits", "What each app may use of your fuel without asking", "limits", "green"],
+    ["keys", "Published keys", "The keys others seal messages to you with", "keys", "orange"],
+    ["connections", "Connections", "The servers that help two devices reach each other", "connections", "blue"],
 ];
+
+/**
+ * THE ROWS OF A SECTION, GATHERED INTO CARDS, each time they are drawn (dom.ts `put`): a head becomes the title over
+ * a card, the rows after it go into the card with hairlines between them, a line of plain words stands outside
+ * the card as its note, and a rule only ends a card.
+ */
+const gather = (pane: HTMLElement) => {
+    const out: HTMLElement[] = [];
+    let card: HTMLElement | undefined;
+    for (const kid of [...pane.children] as HTMLElement[]) {
+        if (kid.classList.contains("rule")) card = undefined;
+        else if (kid.classList.contains("head") || kid.classList.contains("said") || kid.classList.contains("empty") || kid.classList.contains("gauge")) {
+            out.push(kid.classList.contains("head") ? h("h3", { class: "group-title" }, ...kid.childNodes) : kid);
+            card = undefined;
+        } else {
+            if (!card) out.push((card = h("div", { class: "card" })));
+            card.append(kid);
+        }
+    }
+    pane.replaceChildren(...out);
+};
+
+/** Where a section has nothing: an icon and a sentence. */
+export const empty = (name: IconName, words: string) => h("div", { class: "empty" }, h("span", { class: "empty-icon" }, icon(name)), h("p", {}, words));
 
 /** THE ACCOUNT'S DROP-DOWN, short: who, fuel, the wallet, other accounts, and the four rows it ends with (main.ts `mePanel`). */
 export const menuPanel = (panel: HTMLElement, session: Session, go: Go, signOut: () => void) => {
@@ -52,8 +78,11 @@ export const menuPanel = (panel: HTMLElement, session: Session, go: Go, signOut:
     );
 };
 
+const row = (name: IconName, colour: Colour, title: string, small: string, press?: () => void, end?: Node | string) =>
+    h("button", { class: "item", type: "button", ...(press ? { onclick: press } : {}) }, tile(name, colour, "small"), h("div", {}, title, h("small", {}, small)), end ?? icon("chevron", "icon go"));
+
 const flip = (app: { app: string; name: string }, small: string, on: boolean, press: () => void) =>
-    h("button", { class: "item switch-row", type: "button", role: "switch", "aria-checked": String(on), onclick: press }, mark(app.app, app.name), h("div", {}, appName(app), h("small", {}, small)), h("span", { class: `switch${on ? " on" : ""}`, "aria-hidden": "true" }));
+    h("button", { class: "item switch-row", type: "button", role: "switch", "aria-checked": String(on), onclick: press }, appTile(app.app, app.name), h("div", {}, appName(app), h("small", {}, small)), h("span", { class: `switch${on ? " on" : ""}`, "aria-hidden": "true" }));
 
 const general = (pane: HTMLElement, session: Session) => {
     let look = "Auto";
@@ -61,13 +90,14 @@ const general = (pane: HTMLElement, session: Session) => {
     const draw = () =>
         put(
             pane,
-            h("div", { class: "choice" }, h("span", {}, "Appearance"), h("div", { class: "seg", role: "radiogroup", "aria-label": "Appearance" }, ...["Dark", "Auto", "Light"].map((name) => h("button", { type: "button", role: "radio", "aria-checked": String(name === look), onclick: () => ((look = name), draw()) }, name))), h("small", {}, "Every app follows this.")),
+            h("div", { class: "head" }, h("span", {}, "Appearance")),
+            h("div", { class: "choice" }, h("div", { class: "seg", role: "radiogroup", "aria-label": "Appearance" }, ...["Dark", "Auto", "Light"].map((name) => h("button", { type: "button", role: "radio", "aria-checked": String(name === look), onclick: () => ((look = name), draw()) }, name)))),
+            h("p", { class: "said" }, "Every app follows this."),
+            row("install", "blue", `Install ${session.network}`, "As an app on this device: its own window, and what it keeps stays"),
+            row("star", "orange", "Favourite apps", "Which apps the network's button lists first"),
+            row("ways", "indigo", `Ways to use ${session.network}`, "Web, installed, or the desktop app: what each gives"),
             h("div", { class: "rule" }),
-            h("button", { class: "item", type: "button" }, h("div", {}, `Install ${session.network}`, h("small", {}, "As an app on this device: its own window, and what it keeps stays"))),
-            h("button", { class: "item", type: "button" }, h("div", {}, "Favourite apps", h("small", {}, "Which apps the network's button lists first"))),
-            h("button", { class: "item", type: "button" }, h("div", {}, `Ways to use ${session.network}`, h("small", {}, "Web, installed, or the desktop app: what each gives"))),
-            h("div", { class: "rule" }),
-            h("button", { class: "item", type: "button", onclick: () => ((forgot = true), draw()) }, h("div", {}, forgot ? "Forgotten" : "Forget where each app was", h("small", {}, "Each app then opens at its first page"))),
+            row("forget", "red", forgot ? "Forgotten" : "Forget where each app was", "Each app then opens at its first page", () => ((forgot = true), draw()), ""),
             h("p", { class: "said" }, "Kept in your files, sealed with your passkey: the same wherever you sign in."),
         );
     draw();
@@ -86,7 +116,7 @@ const apps = async (pane: HTMLElement) => {
         void data.setGrant(kind, app, on);
     };
     const group = (title: string, kind: "reach" | "ring" | "media", yes: string, no: string) =>
-        grants[kind].length ? [h("div", { class: "head" }, h("span", {}, title)), ...grants[kind].map((row) => flip(row, row.on ? yes : no, row.on, () => set(kind, row.app, !row.on))), h("div", { class: "rule" })] : [];
+        grants[kind].length ? [h("div", { class: "head" }, icon(kind), h("span", {}, title)), ...grants[kind].map((row) => flip(row, row.on ? yes : no, row.on, () => set(kind, row.app, !row.on))), h("div", { class: "rule" })] : [];
     const draw = () => {
         const rows = [
             ...group("May reach you when closed", "reach", "People can reach you here while it is closed", "Only while you have it open"),
@@ -94,20 +124,20 @@ const apps = async (pane: HTMLElement) => {
             ...group("May use the camera and microphone", "media", "For calls. Your browser still asks you first", "Not allowed. Holds from the next time it is opened"),
             ...(grants.hosts.length
                 ? [
-                      h("div", { class: "head" }, h("span", {}, "May contact hosts outside this network")),
+                      h("div", { class: "head" }, icon("host"), h("span", {}, "May contact hosts outside this network")),
                       ...grants.hosts.map((row) =>
                           h(
                               "button",
                               { class: "item switch-row", type: "button", "aria-label": `Stop ${row.name} contacting ${row.domain}`, onclick: () => void data.removeHost(row.app, row.domain).then(async () => ((grants = await data.grants()), draw())) },
-                              mark(row.app, row.name),
+                              appTile(row.app, row.name),
                               h("div", {}, row.domain, h("small", {}, `${appName(row)} keeps files there. They stay there if you remove this`)),
-                              h("span", { class: "dim" }, "Remove"),
+                              h("span", { class: "act danger" }, "Remove"),
                           ),
                       ),
                   ]
                 : []),
         ];
-        put(pane, ...(rows.length ? rows : [h("p", { class: "said" }, "None of your apps has asked for anything yet. An app that wants to reach you while closed, ring, use the camera or contact a host outside this network asks first, and its switch then stands here.")]));
+        put(pane, ...(rows.length ? rows : [empty("apps", "None of your apps has asked for anything yet. An app that wants to reach you while closed, ring, use the camera or contact a host outside this network asks first, and its switch then stands here.")]));
     };
     draw();
 };
@@ -137,6 +167,7 @@ const keys = async (pane: HTMLElement) => {
                       h(
                           "button",
                           { class: "item", type: "button", onclick: () => act(row) },
+                          appTile(row.app, row.app),
                           h(
                               "div",
                               {},
@@ -151,10 +182,10 @@ const keys = async (pane: HTMLElement) => {
                                         : `Others seal messages to you in ${row.app} with this key. Press to remove it: until ${row.app} publishes it again, people who have not written to you there before reach you by your first-contact key.`,
                               ),
                           ),
-                          h("span", { class: "dim" }, row.state === "removed" ? "Publish again" : "Remove"),
+                          h("span", { class: `act${row.state === "removed" ? "" : " danger"}` }, row.state === "removed" ? "Publish again" : "Remove"),
                       ),
                   )
-                : [h("p", { class: "said" }, "Your account has published no key in any app yet. An app publishes one with the first thing you do in it that needs one.")]),
+                : [empty("keys", "Your account has published no key in any app yet. An app publishes one with the first thing you do in it that needs one.")]),
             said && h("p", { class: "said", role: "status" }, said),
         );
     draw();
@@ -168,11 +199,26 @@ export const settingsFrame = (stage: HTMLElement, session: Session, section: str
         "nav",
         { class: "settings-list", "aria-label": "Settings" },
         h("h1", {}, "Settings"),
-        ...SECTIONS.map(([id, name, small]) => h("button", { class: `item${at?.[0] === id ? " on" : ""}`, type: "button", "aria-current": at?.[0] === id ? "page" : false, onclick: () => go(`settings/${id}`) }, h("span", { class: "grow" }, h("span", { class: "name" }, name), h("small", {}, small)), h("span", { class: "dim", "aria-hidden": "true" }, "›"))),
+        // (Beside an open section: a plain list, the open one on a tinted pill. On a phone: a card of rows that lead on.)
+        h(
+            "div",
+            { class: narrow ? "card" : "side" },
+            ...SECTIONS.map(([id, name, , glyph, colour]) =>
+                h("button", { class: `item${at?.[0] === id ? " on" : ""}`, type: "button", "aria-current": at?.[0] === id ? "page" : false, onclick: () => go(`settings/${id}`) }, tile(glyph, colour), h("span", { class: "grow" }, name), narrow && icon("chevron", "icon go")),
+            ),
+        ),
     );
     if (!at) return stage.replaceChildren(h("section", { class: "settings narrow-list" }, list));
     const pane = h("div", { class: "settings-pane" });
-    stage.replaceChildren(h("section", { class: "settings" }, list, h("div", { class: "settings-main" }, h("button", { class: "back settings-back", type: "button", onclick: () => go("settings") }, "‹ Settings"), h("h2", {}, at[1]), pane)));
+    pane.addEventListener("put", () => gather(pane));
+    stage.replaceChildren(
+        h(
+            "section",
+            { class: "settings" },
+            list,
+            h("div", { class: "settings-main" }, h("button", { class: "settings-back", type: "button", onclick: () => go("settings") }, icon("back"), "Settings"), h("header", { class: "settings-head" }, tile(at[3], at[4], "big"), h("h2", {}, at[1]), h("p", {}, `${at[2]}.`)), pane),
+        ),
+    );
     if (at[0] === "general") return general(pane, session);
     if (at[0] === "apps") return void apps(pane);
     if (at[0] === "keys") return void keys(pane);
