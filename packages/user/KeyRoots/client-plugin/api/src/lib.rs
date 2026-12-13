@@ -159,6 +159,140 @@ impl AppKeys {
     }
 }
 
+/// What [`KeyOf::state`] says.
+pub mod key_state {
+    /// There is a key to seal to: [`KeyOf::key`](super::KeyOf).
+    pub const KEY: u8 = 1;
+    /// The account exists and has published no key: it cannot be
+    /// written to privately yet. Nothing stands in for a key.
+    pub const NO_KEYS: u8 = 2;
+    /// The network has no account of that name.
+    pub const NO_ACCOUNT: u8 = 3;
+    /// THE ACCOUNT'S PUBLISHED KEY IS NOT THE ONE THIS DEVICE LAST USED
+    /// FOR IT. There is NO key in the answer: nothing is sealed to the
+    /// new key or the old one until the person has been shown the change
+    /// and chosen ([`Api::review_key`](super::api)). This is what a new
+    /// passkey looks like, and what somebody else holding the account
+    /// looks like.
+    pub const CHANGED: u8 = 4;
+}
+
+/// What to seal to for an account in an app ([`Api::key_of`](api)).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct KeyOf {
+    pub account: String,
+    pub app: String,
+    /// One of [`key_state`].
+    pub state: u8,
+    /// 33 bytes when `state` is [`key_state::KEY`]: the account's
+    /// first-contact key's child for the app. Its vault opens what is
+    /// sealed to it with `host::AppKey::first_contact()`. Otherwise empty.
+    pub key: Vec<u8>,
+    /// The account's published first-contact extended key (65 bytes) the
+    /// chain holds now; empty where it holds none.
+    pub first_contact: Vec<u8>,
+    /// The block this device first read that published key at (0: the
+    /// node did not say).
+    pub block: u32,
+    /// [`key_state::CHANGED`] only: the published key this device used
+    /// before (65 bytes).
+    pub was: Vec<u8>,
+}
+
+/// What the directory said of an account's published key, with the block
+/// it was read at.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AccountRead {
+    /// One of [`key_state`]'s `KEY`, `NO_KEYS`, `NO_ACCOUNT`.
+    pub state: u8,
+    pub suite: u8,
+    pub first_contact: Vec<u8>,
+    pub block: u32,
+}
+
+/// What this device remembers of an account: the published key it has
+/// used for it, and the block it first read that key at.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Remembered {
+    pub account: String,
+    pub first_contact: Vec<u8>,
+    pub block: u32,
+}
+
+// (The plugin's one table on the device; declared here, where the row is.)
+psibase_client_plugin::table!(Remembered as "AccountKey", persistent, String, |row| row.account.clone());
+
+/// THE APP'S KEY OF AN ACCOUNT FROM ITS PUBLISHED ROW ALONE: the child of
+/// the first-contact extended key (`row`, 65 bytes) that is the app's.
+/// By anybody; nobody need be online and the app needs no row.
+pub fn first_contact_key(row: &[u8], app: &str) -> Result<[u8; 33], NoKeys> {
+    let parent = keys::Xpub::decode(row).map_err(|_| NoKeys::BadRoots)?;
+    let app = number_of(app).ok_or(NoKeys::Invalid)?;
+    keys::child_public(&parent, app).map_err(|_| NoKeys::BadRoots)
+}
+
+/// THE ANSWER for (`account`, `app`) from what the chain says now and
+/// what this device remembers, and what the device is to remember from
+/// now on (`None`: what it remembers stays as it is).
+///
+/// A published key this device has not used before, where it remembers
+/// none: used, and remembered with its block. The one remembered: used.
+/// ANOTHER THAN THE ONE REMEMBERED: [`key_state::CHANGED`], no key, and
+/// NOTHING IS REMEMBERED ANEW: only [`adopted`] does that, after the
+/// person chose. A row that is gone leaves what is remembered in place,
+/// so that a key published after it is compared with the one before.
+pub fn decide(account: &str, app: &str, read: &AccountRead, remembered: Option<&Remembered>) -> Result<(KeyOf, Option<Remembered>), NoKeys> {
+    let none = |state: u8| KeyOf { account: account.into(), app: app.into(), state, ..KeyOf::default() };
+    match read.state {
+        key_state::KEY => {}
+        key_state::NO_KEYS => return Ok((none(key_state::NO_KEYS), None)),
+        key_state::NO_ACCOUNT => return Ok((none(key_state::NO_ACCOUNT), None)),
+        _ => return Err(NoKeys::BadRoots),
+    }
+    if read.suite != keys::APP_KEYS_SUITE {
+        return Err(NoKeys::BadRoots);
+    }
+    // (Made before anything is compared: a row that is not a key is an error whatever is remembered.)
+    let key = first_contact_key(&read.first_contact, app)?;
+    let said = |block: u32| KeyOf { key: key.to_vec(), first_contact: read.first_contact.clone(), block, ..none(key_state::KEY) };
+    match remembered {
+        None => Ok((said(read.block), Some(Remembered { account: account.into(), first_contact: read.first_contact.clone(), block: read.block }))),
+        Some(held) if held.first_contact == read.first_contact => Ok((said(held.block), None)),
+        Some(held) => Ok((KeyOf { first_contact: read.first_contact.clone(), block: read.block, was: held.first_contact.clone(), ..none(key_state::CHANGED) }, None)),
+    }
+}
+
+/// What the device remembers once THE PERSON has said to use the
+/// account's changed key: the key the chain holds now.
+pub fn adopted(account: &str, read: &AccountRead) -> Option<Remembered> {
+    (read.state == key_state::KEY && read.suite == keys::APP_KEYS_SUITE && keys::Xpub::decode(&read.first_contact).is_ok()).then(|| Remembered { account: account.into(), first_contact: read.first_contact.clone(), block: read.block })
+}
+
+/// A key's fingerprint as a person compares it: the first 8 bytes of the
+/// SHA-256 of its bytes, as four groups of four hex digits.
+pub fn fingerprint(key: &[u8]) -> String {
+    let digest = keys::sha256(key);
+    digest[..8].chunks(2).map(|pair| format!("{:02x}{:02x}", pair[0], pair[1])).collect::<Vec<_>>().join(" ")
+}
+
+impl KeyOf {
+    /// `eph || box`: `plaintext` sealed to the account's key in the app
+    /// on the network `chain`, as a message of the kind `context` names.
+    /// `ephemeral`: 32 fresh random bytes, used for this one box. No key
+    /// ([`NoKeys::NoRoots`]) in every state but [`key_state::KEY`]: a
+    /// changed key is sealed to by nobody until the person chose.
+    pub fn seal(&self, chain: &[u8; 32], context: &[u8], plaintext: &[u8], ephemeral: &[u8; 32]) -> Result<Vec<u8>, NoKeys> {
+        match self.state {
+            key_state::KEY => {}
+            key_state::NO_ACCOUNT => return Err(NoKeys::NoAccount),
+            _ => return Err(NoKeys::NoRoots),
+        }
+        let key: [u8; 33] = self.key[..].try_into().map_err(|_| NoKeys::BadRoots)?;
+        let (Some(account), Some(app)) = (number_of(&self.account), number_of(&self.app)) else { return Err(NoKeys::Invalid) };
+        keys::seal_to(&key, &keys::Scope { chain_id: *chain, account, app }, context, plaintext, ephemeral).map_err(|_| NoKeys::Invalid)
+    }
+}
+
 /// What a box holds, opened with the secret the host's `app_decap` gave
 /// for its one-time key. `None`: it is not a box for this key, app,
 /// account and context (or the secret is not one).
@@ -188,5 +322,22 @@ interface! {
         /// signed-in account; nobody signed in: an error of the kind
         /// `not-signed-in`. Asks nobody anything.
         fn roots_of(accounts: Vec<String>) -> Vec<Entry>;
+
+        /// WHAT TO SEAL TO for `account` in `app`: the one way a plugin
+        /// learns an account's key. Today: the app's child of the
+        /// account's published first-contact key, which needs nobody
+        /// online and no row of the app's. The device remembers the
+        /// published key it used; one that differs is answered
+        /// [`key_state::CHANGED`] with no key. For ANY app's plugin, as
+        /// the signed-in account; asks nobody anything.
+        fn key_of(account: String, app: String) -> KeyOf;
+
+        /// THE PERSON IS SHOWN that `account`'s published key changed (the
+        /// client's own question, with both fingerprints) and chooses.
+        /// True: they said to use the new key, and it is the one
+        /// remembered from now on. False: they did not, or nothing had
+        /// changed. A client that cannot ask answers its own refusal, and
+        /// nothing is adopted: no plugin can adopt a key by itself.
+        fn review_key(account: String) -> bool;
     }
 }
