@@ -654,6 +654,20 @@ namespace SystemService
          return code && code->codeHash != Checksum256{};
       }
 
+      // What the file store is sent of a request: its host, method, target
+      // and headers, NEVER its body. Only GET and HEAD get this far
+      // (siteFallbackApplies, isNavigation); one that carries a body all
+      // the same does not have it copied into another call.
+      HttpRequest withoutBody(const HttpRequest& req)
+      {
+         HttpRequest out;
+         out.host     = req.host;
+         out.method   = req.method;
+         out.target   = req.target;
+         out.headers  = req.headers;
+         return out;
+      }
+
       // Step 4 for a page load that nothing answered: the "Nothing here
       // yet" page, with status 404. It is a file of the shared library
       // (`common-api`'s site), which `sites` read from its own rows while
@@ -691,9 +705,10 @@ namespace SystemService
                                                const HttpRequest&                  req)
       {
          auto folder = std::string{IpfsSiteInterface::siteFolder};
+         auto ask    = withoutBody(req);
          if (registered)
-            return ipfs.serveSiteFiles(account, folder, req);
-         return ipfs.serveSite(account, folder, req);
+            return ipfs.serveSiteFiles(account, folder, ask);
+         return ipfs.serveSite(account, folder, ask);
       }
    }  // namespace
 
