@@ -236,6 +236,31 @@ pub struct VaultCall {
     pub digest: Vec<u8>,
 }
 
+/// The host services by which a plugin has its user's key IN ITS OWN APP
+/// used (`psibase_client_plugin::host::app_decap`, `app_sign`).
+pub const APP_DECAP: &str = "app_decap";
+pub const APP_SIGN: &str = "app_sign";
+
+/// What the host is to have the vault do with the signed-in user's key in
+/// ONE APP: open boxes sealed to it, or sign digests under it. Only
+/// [`Broker::app_keys`] makes one. `app` is the app of the plugin that
+/// asked, by the broker's own record of whose module sent the request: no
+/// argument of the request is an app or an account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppKeyCall {
+    /// The host call it is the answer to.
+    pub call: u64,
+    pub user: String,
+    pub app: String,
+    /// `app_sign`; false: `app_decap`.
+    pub sign: bool,
+    /// The user's public key in the app as the plugin derived it from the
+    /// chain (33 bytes), or empty.
+    pub expected: Vec<u8>,
+    /// Each item's one-time key (33 bytes) or digest (32), and its context.
+    pub items: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
 /// A transaction that is open: actions are being added.
 struct Tx {
     opener: String,
@@ -407,6 +432,10 @@ pub struct Broker {
     /// Transactions handed to the host to be signed and pushed, by their
     /// host call's id: whether a signature was asked for already.
     submits: HashMap<u64, bool>,
+    /// Requests for the user's key in an app that were handed to the host
+    /// ([`APP_DECAP`], [`APP_SIGN`]), by their host call's id, until the
+    /// host takes one ([`Broker::app_keys`]): once.
+    app_key_calls: HashMap<u64, AppKeyCall>,
     /// The presentations that are open, by app and request id.
     presentations: HashMap<(String, String), Presentation>,
     next_id: u64,
@@ -466,6 +495,7 @@ impl Broker {
             pending: HashMap::new(),
             txs: HashMap::new(),
             submits: HashMap::new(),
+            app_key_calls: HashMap::new(),
             presentations: HashMap::new(),
             next_id: 0,
             next_instance: 0,
@@ -1129,6 +1159,10 @@ impl Broker {
             // So is who vouches for a standing permission, and where.
             if matches!(call.method.as_str(), VOUCH | UNVOUCH) {
                 return self.vouch(call);
+            }
+            // And whose key in which app the vault is asked to use.
+            if matches!(call.method.as_str(), APP_DECAP | APP_SIGN) {
+                return self.app_key_call(call);
             }
             self.host_calls.push(call);
             return;
@@ -1999,6 +2033,67 @@ impl Broker {
         }
     }
 
+    /// A plugin asks to have its user's key in ITS OWN APP used. What is
+    /// decided here, for every host: only a PLUGIN asks (a view has no
+    /// key to ask for); somebody is signed in; the request is within the
+    /// contract's bounds ([`psibase_client_plugin::host::app_request_fault`]).
+    /// A request that is not one is answered here and never reaches a
+    /// host; one that is, is handed out, and noted for [`Broker::app_keys`].
+    fn app_key_call(&mut self, call: HostCall) {
+        let id = call.id;
+        let sign = call.method == APP_SIGN;
+        let checked = (|| -> std::result::Result<AppKeyCall, String> {
+            if call.kind != Kind::Plugin {
+                return Err(failure(kind::HOST, format!("{}: only an app's plugin has its user's key in the app used", call.method)));
+            }
+            if self.user.is_empty() {
+                return Err(failure(kind::NOT_SIGNED_IN, "sign in first"));
+            }
+            let bad = |e: psio::pssz::PsszError| failure(kind::HOST, format!("{}: bad arguments: {e}", call.method));
+            let (expected, items): (Vec<u8>, Vec<(Vec<u8>, Vec<u8>)>) = if sign {
+                let a: args::app_sign = psio::from_pssz(&call.body).map_err(bad)?;
+                (a.expected, a.items.into_iter().map(|item| (item.digest, item.context)).collect())
+            } else {
+                let a: args::app_decap = psio::from_pssz(&call.body).map_err(bad)?;
+                (a.expected, a.items.into_iter().map(|item| (item.eph, item.context)).collect())
+            };
+            if let Some(fault) = psibase_client_plugin::host::app_request_fault(sign, &expected, items.iter().map(|(value, context)| (&value[..], &context[..]))) {
+                return Err(failure(kind::HOST, format!("{}: {fault}", call.method)));
+            }
+            Ok(AppKeyCall { call: id, user: self.user.clone(), app: call.app.clone(), sign, expected, items })
+        })();
+        if call.notification {
+            // Nobody to answer: nothing is asked of a vault for it.
+            self.counters.refused += 1;
+            return;
+        }
+        match checked {
+            Ok(asked) => {
+                self.app_key_calls.insert(id, asked);
+                self.host_calls.push(call);
+            }
+            Err(why) => {
+                self.counters.refused += 1;
+                self.reply(HOST, id, ERROR, psio::to_pssz(&why));
+            }
+        }
+    }
+
+    /// The host takes what its vault is to do for the host call `id`
+    /// ([`APP_DECAP`], [`APP_SIGN`]): the ONLY way a request for a key's
+    /// use reaches a vault. For a call the broker handed out, while its
+    /// asker still wants it, and once. The app and the user in it are the
+    /// broker's.
+    pub fn app_keys(&mut self, id: u64) -> std::result::Result<AppKeyCall, String> {
+        if !self.pending.contains_key(&id) {
+            self.app_key_calls.remove(&id);
+        }
+        self.app_key_calls.remove(&id).ok_or_else(|| {
+            self.counters.refused += 1;
+            "the vault uses a key in an app only for a request the broker handed out, while it is still wanted, and once".to_string()
+        })
+    }
+
     /// The host asks for the signature that signs this broker's user in:
     /// the digest of the node's sign-in transaction. No module is part of
     /// signing in, but the vault is still reached through the broker and
@@ -2038,6 +2133,7 @@ impl Broker {
         self.sweep_transactions();
         let pending = &self.pending;
         self.submits.retain(|id, _| pending.contains_key(id));
+        self.app_key_calls.retain(|id, _| pending.contains_key(id));
         std::mem::take(&mut self.host_calls)
     }
 
@@ -3517,6 +3613,117 @@ mod tests {
         assert_eq!((call.user.as_str(), call.digest.len()), ("alice", 32));
         assert!(broker.sign_in(vec![1; 32]).unwrap_err().contains("once"));
         assert!(Broker::new("", "c").sign_in(vec![1; 32]).is_err(), "nobody to sign in");
+    }
+
+    // ---- the user's key in an app ----
+
+    use psibase_client_plugin::host::{DecapItem, SignItem, MAX_APP_CONTEXT, MAX_APP_ITEMS};
+
+    fn decap_item() -> DecapItem {
+        DecapItem { eph: vec![2; 33], context: b"note/1".to_vec() }
+    }
+
+    fn decap(request: u64, expected: Vec<u8>, items: Vec<DecapItem>) -> Envelope {
+        Envelope { to: "host".into(), method: APP_DECAP.into(), request, body: psio::to_pssz(&(expected, items)), ..Envelope::default() }
+    }
+
+    /// What `plugin` was answered for its request `local`, as text (an error's sentence).
+    fn said_no(plugin: &Fake, local: u64) -> String {
+        let reply = answer_to(plugin, local);
+        assert_eq!(reply.method, "error");
+        psio::from_pssz::<String>(&reply.body).unwrap()
+    }
+
+    #[test]
+    fn a_keys_use_is_for_the_app_whose_plugin_asked_by_the_brokers_stamp_and_nothing_the_plugin_says_changes_it() {
+        let mut broker = Broker::new("alice", "c");
+        let notes = Fake::default();
+        // The plugin of `notes` LIES about who it is: `from` says chat's plugin, and `origin` chat's view.
+        let mut lie = decap(1, vec![3; 33], vec![decap_item()]);
+        lie.from = "chat".into();
+        lie.origin = Some("chat/view".into());
+        notes.send_next(lie);
+        notes.send_next(Envelope { to: "host".into(), method: APP_SIGN.into(), request: 2, body: psio::to_pssz(&(Vec::<u8>::new(), vec![SignItem { digest: vec![9; 32], context: b"signed/1".to_vec() }])), ..Envelope::default() });
+        broker.add_plugin("notes", Box::new(notes.clone()));
+        let calls = broker.pump();
+        assert_eq!(calls.iter().map(|c| (c.app.as_str(), c.from.as_str(), c.method.as_str())).collect::<Vec<_>>(), [("notes", "notes", APP_DECAP), ("notes", "notes", APP_SIGN)]);
+        let asked = broker.app_keys(calls[0].id).unwrap();
+        assert_eq!(asked, AppKeyCall { call: calls[0].id, user: "alice".into(), app: "notes".into(), sign: false, expected: vec![3; 33], items: vec![(vec![2; 33], b"note/1".to_vec())] });
+        let signed = broker.app_keys(calls[1].id).unwrap();
+        assert_eq!((signed.app.as_str(), signed.user.as_str(), signed.sign, signed.items.len()), ("notes", "alice", true, 1));
+        // The arguments have no member that is an app or an account: there is nothing to name another with.
+        assert_eq!(psio::from_pssz::<args::app_decap>(&calls[0].body).unwrap().items.len(), 1);
+    }
+
+    #[test]
+    fn a_keys_use_reaches_a_vault_only_through_the_broker_for_a_call_it_handed_out_and_once() {
+        let mut broker = Broker::new("alice", "c");
+        let notes = Fake::default();
+        notes.send_next(decap(1, vec![], vec![decap_item()]));
+        notes.send_next(request("host", "query", 2));
+        broker.add_plugin("notes", Box::new(notes.clone()));
+        let calls = broker.pump();
+        assert!(broker.app_keys(calls[0].id + 100).is_err(), "not a call of the broker's");
+        assert!(broker.app_keys(calls[1].id).is_err(), "a host call that is not a key's use");
+        assert!(broker.app_keys(calls[0].id).is_ok());
+        assert!(broker.app_keys(calls[0].id).unwrap_err().contains("once"));
+        // Answered (or given up): no longer wanted.
+        notes.send_next(decap(3, vec![], vec![decap_item()]));
+        let again = poke(&mut broker, "notes");
+        broker.host_fail(again[0].id, "no");
+        assert!(broker.app_keys(again[0].id).is_err());
+    }
+
+    #[test]
+    fn a_keys_use_out_of_bounds_is_answered_by_the_broker_and_never_reaches_a_host() {
+        let mut broker = Broker::new("alice", "c");
+        let notes = Fake::default();
+        let item = decap_item;
+        let cases: Vec<(Envelope, &str)> = vec![
+            (decap(1, vec![], vec![]), "nothing to do: no items"),
+            (decap(2, vec![], vec![item(); MAX_APP_ITEMS + 1]), "at most 256 items"),
+            (decap(3, vec![], vec![DecapItem { context: vec![], ..item() }]), "a context is 1 to 256 bytes"),
+            (decap(4, vec![], vec![DecapItem { context: vec![7; MAX_APP_CONTEXT + 1], ..item() }]), "a context is 1 to 256 bytes"),
+            (decap(5, vec![], vec![DecapItem { eph: vec![2; 32], ..item() }]), "one-time key is 33 bytes"),
+            // ONE bad item among good ones: the whole request is refused, nothing is done for the others.
+            (decap(6, vec![], vec![item(), DecapItem { eph: vec![2; 34], ..item() }, item()]), "one-time key is 33 bytes"),
+            (decap(7, vec![1; 32], vec![item()]), "the expected key is 33 bytes, or empty"),
+            (Envelope { to: "host".into(), method: APP_SIGN.into(), request: 8, body: psio::to_pssz(&(Vec::<u8>::new(), vec![SignItem { digest: vec![9; 33], context: b"s/1".to_vec() }])), ..Envelope::default() }, "a digest is 32 bytes"),
+            (Envelope { to: "host".into(), method: APP_DECAP.into(), request: 9, body: vec![1, 2, 3], ..Envelope::default() }, "bad arguments"),
+        ];
+        for (envelope, _) in &cases {
+            notes.send_next(envelope.clone());
+        }
+        // The bounds themselves are taken.
+        notes.send_next(decap(20, vec![3; 33], vec![DecapItem { context: vec![7; MAX_APP_CONTEXT], ..item() }; MAX_APP_ITEMS]));
+        broker.add_plugin("notes", Box::new(notes.clone()));
+        let calls = broker.pump();
+        assert_eq!(calls.len(), 1, "only the one within bounds came out");
+        assert_eq!(broker.app_keys(calls[0].id).unwrap().items.len(), MAX_APP_ITEMS);
+        for (envelope, why) in &cases {
+            let said = said_no(&notes, envelope.request);
+            assert!(said.starts_with("host: app_") && said.contains(why), "{}: {said}", envelope.request);
+        }
+        assert_eq!(broker.counters.refused, cases.len() as u64);
+    }
+
+    #[test]
+    fn a_view_has_no_key_to_ask_for_nor_has_anybody_when_nobody_is_signed_in_and_a_notification_asks_nothing() {
+        let mut broker = Broker::new("alice", "c");
+        let (view, notes) = (Fake::default(), Fake::default());
+        view.send_next(decap(1, vec![], vec![decap_item()]));
+        // A notification: nobody to answer, so nothing to ask a vault.
+        notes.send_next(decap(0, vec![], vec![decap_item()]));
+        broker.add_plugin("notes", Box::new(notes.clone()));
+        broker.add_view("notes", Box::new(view.clone()));
+        assert!(broker.pump().is_empty());
+        assert!(said_no(&view, 1).contains("only an app's plugin"));
+        let mut nobody = Broker::new("", "c");
+        let plugin = Fake::default();
+        plugin.send_next(decap(1, vec![], vec![decap_item()]));
+        nobody.add_plugin("notes", Box::new(plugin.clone()));
+        assert!(nobody.pump().is_empty());
+        assert_eq!(said_no(&plugin, 1), "not-signed-in: sign in first");
     }
 
     // ---- fuel ----
