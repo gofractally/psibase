@@ -102,9 +102,16 @@ fn graphql(chain: &Chain, user: AccountNumber, query: &str) -> serde_json::Value
 /// `Err`: the request itself failed (a service the query called aborted).
 fn try_graphql(chain: &Chain, user: AccountNumber, query: &str) -> Result<serde_json::Value, String> {
     let login = chain.login(user, Wrapper::SERVICE).unwrap();
-    chain
-        .graphql_auth::<serde_json::Value>(Wrapper::SERVICE, &format!("query {{ {query} }}"), &login)
-        .map_err(|e| format!("{e:#}"))
+    // A query that fails is answered 500 with the refusal as JSON
+    // (doc/consensus/host-api.md, section 16): its words are in the body,
+    // which `graphql_auth` does not give for a reply that is not 200.
+    let reply = chain
+        .post_auth(Wrapper::SERVICE, "/graphql", HttpBody::graphql(&format!("query {{ {query} }}")), &login)
+        .map_err(|e| format!("{e:#}"))?;
+    if reply.status != 200 {
+        return Err(format!("Request returned {} {}", reply.status, String::from_utf8_lossy(&reply.body)));
+    }
+    serde_json::from_slice(&reply.body).map_err(|e| format!("{e:#}"))
 }
 
 /// AN ISSUER THAT IS A SERVICE ANSWERS WHO MAY HOLD ITS TOKEN: the ACCEPT
