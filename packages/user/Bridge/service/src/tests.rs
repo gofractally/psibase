@@ -77,13 +77,11 @@ fn the_pool() -> Address {
     Address { trustee: BRIDGE, beneficiary: BRIDGE, kind: KIND_POOL, tag: String::new() }
 }
 
-/// A refusal as the refusing service worded it: the tester names the
-/// service before it.
+/// A refusal as the refusing service worded it: its words alone, with no
+/// service named before them.
 fn plain(error: String) -> String {
-    match error.split_once("' aborted with message: ") {
-        Some((service, message)) if service.starts_with("service '") => message.to_string(),
-        _ => error,
-    }
+    assert!(!error.contains("aborted with message"), "a refusal is the service's words alone: {error}");
+    error
 }
 
 /// The bridge's refusal for a reason: its words.

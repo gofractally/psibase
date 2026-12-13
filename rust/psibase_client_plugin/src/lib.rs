@@ -305,8 +305,9 @@ mod tests {
         assert_eq!((own.kind(), own.text()), (kind::PLUGIN, "bob: not an account"));
         // No reply: nothing is known of what became of it.
         assert_eq!(Error::timeout().kind(), kind::UNKNOWN_OUTCOME);
-        let chain = Error::new("chain: service 'tokens' aborted with message: insufficient balance");
-        assert_eq!((chain.kind(), chain.text()), (kind::CHAIN, "service 'tokens' aborted with message: insufficient balance"));
+        // The chain's refusal: the service's own sentence, with no service named before it.
+        let chain = Error::new("chain: insufficient balance");
+        assert_eq!((chain.kind(), chain.text()), (kind::CHAIN, "insufficient balance"));
     }
 
     #[test]

@@ -443,8 +443,8 @@ mod tests {
         assert!(reviews_query("todo\") {", &Page::first(20)).is_err());
         assert!(reviews_query("todo", &Page::after(20, "a\") {")).is_err());
         assert_eq!((average_says(46), average_says(50), average_says(0)), ("4.6".to_string(), "5.0".to_string(), String::new()));
-        // The store's own sentence is what the person reads, whatever is wrapped around it.
-        assert_eq!(refusal("service 'appstore' aborted with message: Add this app to review it"), Some("Add this app to review it"));
+        // The store's own sentence is what the person reads: the chain's refusal is that sentence alone.
+        assert_eq!(refusal("Add this app to review it"), Some("Add this app to review it"));
         assert_eq!(refusal("…: You have not reviewed this app"), Some("You have not reviewed this app"));
         assert_eq!(refusal("out of fuel"), None);
     }

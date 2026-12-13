@@ -1332,7 +1332,7 @@ fn send_refuses_before_anything_is_signed_what_the_service_would_refuse() {
 #[test]
 fn a_refusal_of_the_chain_is_said_in_the_services_own_words() {
     let mut host = Host::start();
-    host.refusals = vec![Some("chain: service 'tokens' aborted with message: insufficient balance".to_string())];
+    host.refusals = vec![Some("chain: insufficient balance".to_string())];
     assert_eq!(host.send("cfe", "10", &there(), "bob", 7), Err("chain: insufficient balance".to_string()));
     assert!(host.sent().is_empty(), "nothing is kept of a transfer that was not sent");
     // The user says no to the transaction.
@@ -1906,7 +1906,7 @@ fn a_refused_first_transaction_is_said_in_the_chains_words_and_the_link_stays() 
     host.arriving(&there(), 0, &body);
     host.add_link(&there(), 0, &text(&body)).unwrap();
     // The chain refuses the receive (the vault frozen since the page asked, say).
-    host.refusals = vec![Some("chain: service 'bridge' aborted with message: the token's issuer has frozen it".to_string())];
+    host.refusals = vec![Some("chain: the token's issuer has frozen it".to_string())];
     assert_eq!(host.receive(&there(), 0, ""), Err("chain: the token's issuer has frozen it".to_string()));
     // The user says no.
     host.refusals = vec![Some("declined: you did not approve the transaction".to_string())];
@@ -2020,7 +2020,7 @@ fn take_back_refuses_before_anything_is_signed_what_cannot_be_taken_back() {
     assert_eq!(host.take_back(&there(), 1), Err("This device does not have that transfer's link, and it is taken back only with it.".to_string()));
     assert_eq!(host.applied.len(), 2, "the two sends, and nothing else");
     // The chain refuses the refund (the vault frozen): its words, and it can still be taken back.
-    host.refusals = vec![Some("chain: service 'bridge' aborted with message: the token's issuer has frozen it".to_string())];
+    host.refusals = vec![Some("chain: the token's issuer has frozen it".to_string())];
     assert_eq!(host.take_back(&there(), 0), Err("chain: the token's issuer has frozen it".to_string()));
     assert_eq!(host.status(&there(), 0).unwrap().state, state::CAN_TAKE_BACK);
     assert_eq!(host.take_back(&there(), 0).unwrap().text, "Given back: 10.00 CFE is held for you by the bridge. Take it into your balance under “Received, not yet in your balance”.");
@@ -2758,7 +2758,7 @@ fn take_moves_all_that_is_in_the_deposit_and_refuses_an_empty_one() {
     assert_eq!(host.applied, vec![logic::take_actions(account("bob"), 12, 250)[1..].to_vec()]);
     assert_eq!(host.names(), [["tokens.transfer"]]);
     assert_eq!(taken.text, "2.50 #12 is in your balance.");
-    host.refusals = vec![Some("chain: service 'tokens' aborted with message: the receiver rejects this token".to_string())];
+    host.refusals = vec![Some("chain: the receiver rejects this token".to_string())];
     host.deposits.insert(12, 1);
     assert_eq!(host.take(12), Err("chain: the receiver rejects this token".to_string()));
 }
