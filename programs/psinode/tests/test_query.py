@@ -200,5 +200,19 @@ class TestQuery(unittest.TestCase):
         self.assertEqual(len(sockets), 3, sockets)
         self.assertIn(sockets[2] & 0xfffff, (0, 2), sockets)
 
+        # The limit is of a run, not of a request. A request that the
+        # service kept for later (deferReply) is answered by the run that
+        # sends its reply, whatever became of the run that kept it: that
+        # run may abort (/send_async_and_abort above), and it may be
+        # stopped at its limit, as here (it goes on for 3 s after it kept
+        # the request, with 300 ms allowed). Only a request that nobody
+        # has answered or kept when its run is stopped is answered with
+        # the timeout.
+        start = time.monotonic()
+        with a.post('/send_async?delay=3', service='as-query', json={"i":14}, headers={'Psibase-Query-Budget': '300'}) as reply:
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertEqual(reply.json(), {"i":14})
+        self.assertLess(time.monotonic() - start, 2.5)
+
 if __name__ == '__main__':
     testutil.main()
