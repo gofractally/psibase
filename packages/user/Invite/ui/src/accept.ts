@@ -41,6 +41,7 @@ type Record = {
     gift: string;
     favor: string;
     state: string;
+    /** The account it made, in the document its inviter is given; empty for everybody else. Not read here. */
     account: string;
     expires: number;
     secret: string;
@@ -359,7 +360,7 @@ const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; pu
                 return create(said as Parameters<typeof create>[0]).catch(() => ({ created: false, code: "not-confirmed" }));
             case "claim": {
                 if (!created) return {};
-                const { claim } = await ask<{ claim: { accept: string; take: string } | null }>(`{ claim(id: ${parseInt(record.id, 36)}) { accept take } }`);
+                const { claim } = await ask<{ claim: { accept: string; take: string } | null }>(`{ claim(id: ${parseInt(record.id, 36)}, account: "${plain(name)}") { accept take } }`);
                 return claim ? { actions: [{ method: "accept", rawData: claim.accept }, { method: "transfer", rawData: claim.take }] } : {};
             }
             case "send": {

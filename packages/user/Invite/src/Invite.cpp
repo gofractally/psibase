@@ -544,9 +544,26 @@ Quantity Invite::reclaim(uint32_t inviteId)
    return closeInvite(*this, *invite, GiftState::expired, InviteEventType::expired);
 }
 
+namespace
+{
+   // WHICH ACCOUNT AN INVITE MADE is told to the invite's maker and to this
+   // service's own accounts (its query services, which answer it to the
+   // inviter's session): to any other caller the record says what the
+   // invite carried and what became of it, and names no account.
+   GiftRecord toldTo(AccountNumber asker, GiftRecord gift)
+   {
+      if (asker != gift.inviter && asker.base() != Invite::service)
+         gift.account = AccountNumber{};
+      return gift;
+   }
+}  // namespace
+
 optional<GiftRecord> Invite::getGift(uint32_t inviteId)
 {
-   return Tables(getReceiver(), KvMode::read).open<GiftTable>().get(inviteId);
+   auto gift = Tables(getReceiver(), KvMode::read).open<GiftTable>().get(inviteId);
+   if (!gift)
+      return std::nullopt;
+   return toldTo(getSender(), std::move(*gift));
 }
 
 std::vector<GiftRecord> Invite::getGifts(AccountNumber inviter, optional<uint32_t> after, uint16_t limit)
@@ -556,7 +573,7 @@ std::vector<GiftRecord> Invite::getGifts(AccountNumber inviter, optional<uint32_
    auto most  = std::min<std::size_t>(limit, 100);
    for (auto it = after ? index.upper_bound(*after) : index.begin();
         it != index.end() && result.size() < most; ++it)
-      result.push_back(*it);
+      result.push_back(toldTo(getSender(), *it));
    return result;
 }
 

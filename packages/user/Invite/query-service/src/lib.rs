@@ -214,7 +214,7 @@ pub fn came_through_another_app(request: &psibase::HttpRequest) -> bool {
         .any(|header| header.matches(VIA_HEADER))
 }
 
-/// The refusal of `consumed` to anybody but the inviter.
+/// The refusal of `consumed` and of `giftInvites` to anybody but the inviter.
 pub fn not_the_inviter(inviter: &str) -> String {
     format!("permission denied: which accounts the invites of '{inviter}' made is answered to '{inviter}' only, signed in to invite")
 }
@@ -391,10 +391,11 @@ mod service {
         favor_symbol: String,
         /// From when on the invite cannot be used: seconds since 1970.
         expires: u32,
-        /// `open`: it can be used. `used`: it created `account`. `expired`:
+        /// `open`: it can be used. `used`: it created an account. `expired`:
         /// it ran out unused. `cancelled`: its inviter took it back.
         state: String,
-        /// The account it created; empty while there is none.
+        /// The account it created, FOR THE INVITER'S OWN SESSION; empty
+        /// while there is none, and for everybody else.
         account: String,
         /// Whether what it held still waits to be given back: it ran out
         /// and nobody has sent `reclaim` yet.
@@ -435,7 +436,6 @@ mod service {
     /// itself sends them.
     #[derive(psio::GraphqlObject)]
     struct Claim {
-        account: String,
         token: u32,
         /// The gift, as a decimal.
         amount: String,
@@ -476,7 +476,13 @@ mod service {
         }
     }
 
-    fn gift_of(gift: invite::GiftRecord) -> GiftInvite {
+    /// The record as `asker` is told it (who is signed in to the invite
+    /// service's own host; nobody otherwise). WHICH ACCOUNT THE INVITE
+    /// MADE is the inviter's to know: for anybody else there is none.
+    fn gift_of(mut gift: invite::GiftRecord, asker: Option<AccountNumber>) -> GiftInvite {
+        if asker != Some(gift.inviter) {
+            gift.account = AccountNumber::new(0);
+        }
         let row = tokens::Wrapper::call().getToken(gift.token);
         let precision = row.as_ref().map_or(0, |token| token.precision);
         let expires = gift.expires.ticks();
@@ -508,7 +514,9 @@ mod service {
 
     /// The invite as its page and its picture say it. `written`: the id as
     /// the address has it.
-    fn shown(written: &str, host: &str) -> Shown {
+    /// `asker`: who is signed in; the account the invite made is said to
+    /// its inviter alone ([`gift_of`]).
+    fn shown(written: &str, host: &str, asker: Option<AccountNumber>) -> Shown {
         let network = crate::network_of(host);
         let unknown = || Shown {
             id: written.to_string(),
@@ -522,7 +530,7 @@ mod service {
         let Some(gift) = invite::Wrapper::call().getGift(id) else {
             return unknown();
         };
-        let gift = gift_of(gift);
+        let gift = gift_of(gift, asker);
         let amount = |decimal: &str, units: &str| {
             if units == "0" {
                 String::new()
@@ -596,19 +604,39 @@ mod service {
         }
 
         /// The gift invite with this id, whatever became of it; null for an
-        /// id that never was a gift invite. Public.
+        /// id that never was a gift invite. For anybody: what it carries
+        /// and whether it is open, used, expired or cancelled. `account`,
+        /// the account it made, is the inviter's own session's to read and
+        /// empty for everybody else.
         fn gift_invite(&self, id: u32) -> Option<GiftInvite> {
-            invite::Wrapper::call().getGift(id).map(gift_of)
+            invite::Wrapper::call()
+                .getGift(id)
+                .map(|gift| gift_of(gift, self.user))
         }
 
         /// The gift invites `inviter` made, whatever became of them: at
-        /// most 100, by id. Public, as each of them is.
-        fn gift_invites(&self, inviter: AccountNumber) -> Vec<GiftInvite> {
-            invite::Wrapper::call()
+        /// most 100, by id. The inviter only, as `consumed`: anybody else,
+        /// and a request with no session, is refused.
+        fn gift_invites(&self, inviter: AccountNumber) -> Result<Vec<GiftInvite>, String> {
+            if self.user != Some(inviter) {
+                return Err(crate::not_the_inviter(&inviter.to_string()));
+            }
+            Ok(invite::Wrapper::call()
                 .getGifts(inviter, None, 100)
                 .into_iter()
-                .map(gift_of)
-                .collect()
+                .map(|gift| gift_of(gift, self.user))
+                .collect())
+        }
+
+        /// Whether the gift invite `id` made the account `account`. The
+        /// asker names the account: an account's welcome asks it of its
+        /// own name, and who does not know the name is told nothing.
+        fn made(&self, id: u32, account: String) -> bool {
+            invite::Wrapper::call().getGift(id).is_some_and(|gift| {
+                gift.state == invite::GIFT_USED
+                    && gift.account.value != 0
+                    && gift.account.to_string() == account
+            })
         }
 
         /// What a gift invite costs beyond what it gives, and what
@@ -712,12 +740,19 @@ mod service {
             })
         }
 
-        /// The actions by which the account that the gift invite `id`
-        /// created takes its gift; null where nothing waits for it (no such
-        /// invite, not used, no gift, or taken already).
-        fn claim(&self, id: u32) -> Option<Claim> {
+        /// The actions by which `account`, the account that the gift
+        /// invite `id` created, takes its gift; null where nothing waits
+        /// for it (no such invite, not used, no gift, or taken already),
+        /// AND NULL WHERE `account` IS NOT THE ACCOUNT THE INVITE MADE.
+        /// The asker names the account (the accept page has just made it):
+        /// the actions carry its name as their sender, so they are given
+        /// only to who said that name.
+        fn claim(&self, id: u32, account: String) -> Option<Claim> {
             let gift = invite::Wrapper::call().getGift(id)?;
             if gift.state != invite::GIFT_USED || gift.account.value == 0 || gift.gift.value == 0 {
+                return None;
+            }
+            if gift.account.to_string() != account {
                 return None;
             }
             // What the invite service holds for the account, after the row no tag comes after.
@@ -755,7 +790,6 @@ mod service {
                 .getToken(gift.token)
                 .map_or(0, |token| token.precision);
             Some(Claim {
-                account: gift.account.to_string(),
                 token: gift.token,
                 amount: crate::decimal(waits.amount, precision),
                 accept: crate::hex(&accept.rawData),
@@ -769,7 +803,7 @@ mod service {
     }
 
     /// An invite's own address: its document and its picture.
-    fn serve_invite(request: &HttpRequest) -> Option<HttpReply> {
+    fn serve_invite(request: &HttpRequest, user: Option<AccountNumber>) -> Option<HttpReply> {
         if request.method != "GET" && request.method != "HEAD" {
             return None;
         }
@@ -777,7 +811,7 @@ mod service {
         let host = crate::reached_at(&request.host, &request.headers);
         match crate::asked(&target)? {
             crate::Asked::Page(written) => {
-                let shown = shown(&written, &host);
+                let shown = shown(&written, &host, user);
                 Some(HttpReply {
                     status: 200,
                     contentType: "text/html".into(),
@@ -791,7 +825,8 @@ mod service {
                 })
             }
             crate::Asked::Picture(id, version) => {
-                let shown = shown(&crate::id_text(id), &host);
+                // (The picture is one for everybody, and kept by caches: it is made as for nobody.)
+                let shown = shown(&crate::id_text(id), &host, None);
                 if shown.state == "unknown" {
                     return Some(HttpReply {
                         status: 404,
@@ -839,7 +874,8 @@ mod service {
         socket: Option<i32>,
         user: Option<AccountNumber>,
     ) -> Option<HttpReply> {
-        // WHO ASKS matters to one query (`consumed`). It is the word of the
+        // WHO ASKS matters to which account an invite made (`consumed`,
+        // `giftInvites`, `giftInvite`'s `account`, the invite's page). It is the word of the
         // invite service's first query service (`invite+1`, which hands
         // these paths here and takes it from `http-server`), for a request
         // to the invite service's own host that no other app's page made
@@ -857,7 +893,7 @@ mod service {
                 root.to_string_lossy()
             ))
         });
-        serve_pql(&request, &Query { user }).or_else(|| serve_invite(&request))
+        serve_pql(&request, &Query { user }).or_else(|| serve_invite(&request, user))
     }
 }
 
