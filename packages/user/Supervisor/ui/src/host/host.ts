@@ -894,7 +894,9 @@ export class ClientHost {
                 // for `key-roots`' own page, or where the vault or the directory did not answer: the user's
                 // transaction then goes exactly as it was.
                 const publications = this.publications();
-                let added: Awaited<ReturnType<Publications<Channel>["suffix"]>> = { actions: [], account: false };
+                let added: Awaited<ReturnType<Publications<Channel>["suffix"]>> = { actions: [], account: false, carrier: "" };
+                /** Whether the transaction passed this host's own check and was handed on to be signed and pushed. */
+                let handedOn = false;
                 // THE CHECK, on the bytes: consent.ts. It is made again by
                 // the frame that signs and by the key store's side.
                 return void settle(
@@ -906,7 +908,7 @@ export class ClientHost {
                             actions.push(...suffix.actions.map((a) => ({ ...a, data: Uint8Array.from(a.data) })));
                         })
                         .then(() => checkSubmit({ ...request, opener: call.app, ...(channel.terminal ? { terminal: true } : {}) }, channel.app, this.deps.user, this.deps.chain, this.stores(channel), channel.shell))
-                        .then(() => this.deps.submit(request))
+                        .then(() => ((handedOn = true), this.deps.submit(request)))
                         .then(
                             (applied) => {
                                 // The rows are read once, at the receipt's block, and marked by what they HOLD. Not waited for.
@@ -915,9 +917,11 @@ export class ClientHost {
                                 return applied;
                             },
                             async (e) => {
-                                // IT FAILED, for whatever reason: what it carried is not added again for a day (the
-                                // user's retry goes without it), and stays pending. Nothing is sent a second time.
-                                await publications.failed(added);
+                                // IT DID NOT APPLY: what it carried stays pending, and nothing is sent a second time.
+                                // Where THE CHAIN refused it, it is not added again for a day (the user's retry goes
+                                // without it); a refusal before anything was pushed (the check's, the vault's) marks
+                                // nothing.
+                                await publications.failed(added, handedOn ? String((e as Error)?.message ?? e) : failure("host", "not sent"));
                                 throw e;
                             },
                         )

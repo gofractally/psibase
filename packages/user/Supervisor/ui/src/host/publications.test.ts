@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type SubmitRequest } from "./host";
-import { MARKS_TABLE, MARK_FOR_MS, MAX_ACTIONS, NO_VAULT, OTHER_KIND, OTHER_PASSKEY, PENDING, PUBLISHED, REMOVED, UNREAD_FOR_MS, appOfMarkKey, isRemovedMark, markKey, removedMark, rowsOf, rowsQuery } from "./publications";
+import { MARKS_TABLE, MARK_FOR_MS, MAX_ACTIONS, NO_VAULT, OTHER_KIND, OTHER_PASSKEY, PENDING, PUBLISHED, REMOVED, UNREAD_FOR_MS, appOfMarkKey, chainRefused, isRemovedMark, markKey, removedMark, rowsOf, rowsQuery } from "./publications";
 import { KEY_EXTENDED, KEY_PLAIN, accountNumber, packPublishAccount, packPublishAppKey } from "./transaction";
 import { memoryVouches } from "./vouches";
 
@@ -315,8 +315,8 @@ describe("the row holds ANOTHER KEY than this device's passkey makes", () => {
     });
 });
 
-describe("the transaction that carried a publication FAILS", () => {
-    it("for whatever reason: it stays pending, the retry goes WITHOUT it, and it is not added again for a day", async () => {
+describe("the transaction that carried a publication DOES NOT APPLY", () => {
+    it("THE CHAIN REFUSED IT: it stays pending, the retry goes WITHOUT it, and it is not added again for a day", async () => {
         const h = made();
         await h.publish("shop", KEY_PLAIN);
         h.world.submitFails = "chain: out of fuel";
@@ -327,17 +327,82 @@ describe("the transaction that carried a publication FAILS", () => {
         const retry = await h.submit("shop");
         expect([retry.answer?.method, retry.methods]).toEqual(["ok", ["shop.act"]]);
         expect(await h.publish("shop", KEY_PLAIN)).toBe(PENDING);
-        // Another app's transaction does not carry the account's row either, for that day.
-        expect((await h.submit("chat")).methods).toEqual(["chat.act"]);
         h.world.now += MARK_FOR_MS + 1;
         expect(await h.publish("shop", KEY_PLAIN)).toBe(PENDING);
         expect((await h.submit("shop")).suffix).toEqual([accountAction(), keyAction("shop")]);
+    });
+    it("THE ACCOUNT'S ROW IS KEPT OFF THE APP WHOSE TRANSACTION FAILED, AND NO OTHER: another app's next transaction carries it", async () => {
+        const h = made();
+        h.world.submitFails = "chain: the service aborted";
+        expect((await h.submit("shop")).suffix).toEqual([accountAction()]);
+        h.world.submitFails = undefined;
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        expect((await h.submit("chat")).suffix).toEqual([accountAction()]);
+        expect(h.chain.firstContact).toBe(firstOf("this"));
+    });
+    it("NO SUPPRESSION FOR FREE: a transaction THE CHECK refuses (a hostile app's, on every load) marks nothing; the next honest transaction carries the row", async () => {
+        const h = made();
+        await h.publish("shop", KEY_PLAIN);
+        for (let i = 0; i < 3; ++i) {
+            // (An action of another service, unasked: refused by this host's own check, nothing signed, nothing pushed.)
+            const refused = await h.submit("shop", 1, { json: JSON.stringify({ actions: [{ service: "tokens", method: "transfer", data: "01" }] }) });
+            expect(refused.answer?.method).toBe("error");
+            expect(refused.sent).toBeUndefined();
+        }
+        expect(h.submitted).toEqual([]);
+        expect([...h.rows.keys()]).toEqual([]);
+        expect((await h.submit("shop")).suffix).toEqual([accountAction(), keyAction("shop")]);
+        expect((await made().submit("chat")).suffix).toEqual([accountAction()]);
+    });
+    it("nor does a refusal where it is signed, before anything is pushed: the session, the vault, a question nobody could be asked", async () => {
+        for (const why of ["not-signed-in: shop is not entered as alice in this browser", "vault-locked: your vault is locked on this device", "needs-user: this needs your confirmation", "host: the page that asked for this is gone", "publication: your vault could not say your keys on this device"]) {
+            const h = made();
+            h.world.submitFails = why;
+            expect((await h.submit("shop")).suffix).toEqual([accountAction()]);
+            expect([...h.rows.keys()]).toEqual([]);
+            h.world.submitFails = undefined;
+            expect((await h.submit("shop")).suffix).toEqual([accountAction()]);
+        }
+        expect(chainRefused("chain: refused")).toBe(true);
+        expect(chainRefused("out-of-fuel: no fuel")).toBe(true);
+        expect(chainRefused("host: x")).toBe(false);
     });
     it("ONE transaction is sent for one request: nothing is sent a second time by the host", async () => {
         const h = made();
         h.world.submitFails = "chain: refused";
         await h.submit("shop");
         expect(h.submitted.length).toBe(1);
+    });
+});
+
+describe("TWO TRANSACTIONS ASKED FOR TOGETHER: a row rides ONE of them", () => {
+    it("the second carries nothing while the first is not settled (it would pay for an action that does nothing); `same` is final", async () => {
+        const h = made();
+        await h.publish("shop", KEY_PLAIN);
+        await Promise.all([h.submit("shop"), h.submit("shop"), h.submit("chat")]);
+        expect(h.submitted.length).toBe(3);
+        const suffixes = h.submitted.map((sent) => sent.actions.filter((a) => a.service === "key-roots").map((a) => a.method));
+        expect(suffixes.flat().sort()).toEqual(["publishAccount", "publishAppKey"]);
+        expect(await h.publish("shop", KEY_PLAIN)).toBe(PUBLISHED);
+        // A later failure does not take back what this device knows is there.
+        h.world.submitFails = "chain: refused";
+        await h.submit("shop");
+        expect(await h.publish("shop", KEY_PLAIN)).toBe(PUBLISHED);
+    });
+    it("a row that rode a transaction which did not apply rides the next one (nothing is left as riding)", async () => {
+        const h = made();
+        await h.publish("shop", KEY_PLAIN);
+        h.world.submitFails = "host: the page that asked for this is gone";
+        await h.submit("shop");
+        h.world.submitFails = undefined;
+        expect((await h.submit("shop")).suffix).toEqual([accountAction(), keyAction("shop")]);
+    });
+    it("`app_publish` in a loop is answered from the list: no vault message and no query while it is pending", async () => {
+        const h = made();
+        expect(await h.publish("shop", KEY_PLAIN)).toBe(PENDING);
+        const [queries, asked] = [h.queries.length, h.vaultAsked.length];
+        for (let i = 0; i < 20; ++i) expect(await h.publish("shop", KEY_PLAIN)).toBe(PENDING);
+        expect([h.queries.length, h.vaultAsked.length]).toEqual([queries, asked]);
     });
 });
 

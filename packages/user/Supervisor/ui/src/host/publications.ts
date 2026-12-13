@@ -56,6 +56,19 @@ const unhex = (h: string) => new TextDecoder().decode(Uint8Array.from(h.match(/.
 const bytes = (h: string) => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16));
 /** The key of an app's mark in the table (hex, as every key of the host's tables is); `ACCOUNT_MARK`: the account's row. */
 export const markKey = (app: string) => hex(`row:${app}`);
+/**
+ * The key of "a transaction of `app`'s page that carried THE ACCOUNT'S row was refused by the chain": kept an app,
+ * so that one app's failing transactions keep the account's row off THAT app's transactions only, and every other
+ * app's still carry it.
+ */
+export const accountFailedKey = (app: string) => hex(`account-failed:${app}`);
+/**
+ * Whether a failed submit's words say THE CHAIN refused a transaction that was pushed. What is refused before
+ * anything is pushed (the checks, the session, the vault, a question nobody could be asked) is not the chain's
+ * word and marks nothing: such a refusal costs nothing, so it must not be able to hold a publication back.
+ */
+const LOCAL_KINDS = /^(?:host|not-signed-in|vault-locked|vault-apart|needs-user|declined|publication|other-passkey|key-replaced|instance-ended|no-place|not-allowed|unknown-outcome): /;
+export const chainRefused = (why: string) => !LOCAL_KINDS.test(why);
 
 type Mark = { what: "same"; kind: number; at: number } | { what: "other"; at: number } | { what: "failed"; at: number } | { what: "removed"; at: number };
 /** The mark the dock's door writes when the person's press removed an app's row (hex, as the table keeps it). */
@@ -112,30 +125,48 @@ export type PublicationDeps<Page> = {
 
 type Action = { service: string; method: string; data: Uint8Array };
 /** What was added to one transaction: the actions, and which rows they are for. */
-export type Suffix = { actions: Action[]; account: boolean; app?: string };
-const NOTHING: Suffix = { actions: [], account: false };
+export type Suffix = { actions: Action[]; account: boolean; app?: string; /** The app whose page's transaction carries them. */ carrier: string };
+const NOTHING: Suffix = { actions: [], account: false, carrier: "" };
 
 export class Publications<Page = unknown> {
     /** An app's row that is to ride that app's next transaction, and of which kind. */
     private readonly pending = new Map<string, PublishKind>();
+    /**
+     * THE ROWS THAT RIDE A TRANSACTION NOT YET SETTLED (`ACCOUNT_MARK`: the account's; an app's name: that app's).
+     * A second transaction asked for meanwhile does not carry them too: it would pay for an action that does
+     * nothing. In memory: this host is the one of the user and network, for every tab.
+     */
+    private readonly flying = new Set<string>();
     /** Until when the directory is not read again (it could not be). */
     private unreadUntil = 0;
 
     constructor(private readonly deps: PublicationDeps<Page>) {}
 
-    private async mark(app: string): Promise<Mark | undefined> {
+    private mark(app: string): Promise<Mark | undefined> {
+        return this.markAt(markKey(app));
+    }
+    private setMark(app: string, mark: Mark | undefined): Promise<void> {
+        return this.setMarkAt(markKey(app), mark);
+    }
+    private async markAt(key: string): Promise<Mark | undefined> {
         try {
-            return markOf(await this.deps.tables.get(KEY_ROOTS_APP, MARKS_TABLE, markKey(app)), this.deps.now());
+            return markOf(await this.deps.tables.get(KEY_ROOTS_APP, MARKS_TABLE, key), this.deps.now());
         } catch {
             return undefined;
         }
     }
-    private async setMark(app: string, mark: Mark | undefined): Promise<void> {
+    private async setMarkAt(key: string, mark: Mark | undefined): Promise<void> {
         try {
-            await this.deps.tables.apply(KEY_ROOTS_APP, [{ table: MARKS_TABLE, key: markKey(app), value: mark ? markText(mark) : null, check: false, expect: null }]);
+            await this.deps.tables.apply(KEY_ROOTS_APP, [{ table: MARKS_TABLE, key, value: mark ? markText(mark) : null, check: false, expect: null }]);
         } catch {
             // (Not kept: the next transaction reads the row again.)
         }
+    }
+
+    /** The row holds this vault's key: marked, and said once (when this device learns it). */
+    private async same(app: string, kind: number, at: number): Promise<void> {
+        if ((await this.mark(app))?.what !== "same") this.deps.log?.(`publication: key-roots holds this device's key for ${app || "the account"}`);
+        await this.setMark(app, { what: "same", kind, at });
     }
 
     private async rows(app: string, atLeast?: number): Promise<RowsRead | undefined> {
@@ -170,7 +201,7 @@ export class Publications<Page = unknown> {
         const at = this.deps.now();
         let account = false;
         if (rows.firstContact === "") account = own.firstContact !== undefined;
-        else if (rows.firstContact === own.firstContact) await this.setMark(ACCOUNT_MARK, { what: "same", kind: 0, at });
+        else if (rows.firstContact === own.firstContact) await this.same(ACCOUNT_MARK, 0, at);
         else if ((await this.mark(ACCOUNT_MARK))?.what !== "other") {
             await this.setMark(ACCOUNT_MARK, { what: "other", at });
             this.deps.other?.("");
@@ -179,12 +210,12 @@ export class Publications<Page = unknown> {
         if (rows.key === "") return { account, key: "absent" };
         const [mine, theOther] = kind === KEY_PLAIN ? [own.plain, own.extended] : [own.extended, own.plain];
         if (rows.kind === kind && rows.key === mine) {
-            await this.setMark(app, { what: "same", kind, at });
+            await this.same(app, kind, at);
             this.pending.delete(app);
             return { account, key: "same" };
         }
         if (rows.kind !== kind && (rows.kind === KEY_PLAIN || rows.kind === KEY_EXTENDED) && rows.key === theOther) {
-            await this.setMark(app, { what: "same", kind: rows.kind, at });
+            await this.same(app, rows.kind, at);
             this.pending.delete(app);
             return { account, key: "other-kind" };
         }
@@ -209,6 +240,9 @@ export class Publications<Page = unknown> {
         if (mark?.what === "removed") return this.pending.delete(app), REMOVED;
         // (After a failed transaction it stays queued; it is not added again while the mark lasts.)
         if (mark?.what === "failed") return this.pending.set(app, kind), PENDING;
+        // ALREADY QUEUED, of this kind (or riding a transaction now): answered from the list. A plugin that asks in a
+        // loop costs no vault message and no query; what the chain holds is read when the transaction comes.
+        if (this.pending.get(app) === kind || this.flying.has(app)) return PENDING;
         const own = await this.own(app);
         if (!own) return NO_VAULT;
         const rows = await this.rows(app);
@@ -230,8 +264,11 @@ export class Publications<Page = unknown> {
         try {
             if (!allowed || !this.deps.user || !this.deps.appKeys || app === KEY_ROOTS_APP || accountNumber(app) === undefined) return NOTHING;
             const kind = this.pending.get(app);
-            const [accountMark, appMark] = await Promise.all([this.mark(ACCOUNT_MARK), kind === undefined ? undefined : this.mark(app)]);
-            const wantKey = kind !== undefined && !appMark;
+            const [accountKnown, accountFailed, appMark] = await Promise.all([this.mark(ACCOUNT_MARK), this.markAt(accountFailedKey(app)), kind === undefined ? undefined : this.mark(app)]);
+            // (Not for a row that rides another transaction of this moment; not for the account's row where THIS
+            // app's transaction was refused by the chain with it, within the day.)
+            const accountMark = accountKnown !== undefined || accountFailed !== undefined || this.flying.has(ACCOUNT_MARK);
+            const wantKey = kind !== undefined && !appMark && !this.flying.has(app);
             if (accountMark && !wantKey) return NOTHING;
             if (count + 1 > MAX_ACTIONS) return NOTHING;
             const rows = await this.rows(app);
@@ -249,7 +286,16 @@ export class Publications<Page = unknown> {
             // What does not fit is left for the next transaction: the app's row first (it is what the app asked for).
             while (count + actions.length > MAX_ACTIONS) actions.shift();
             const kept = (method: string) => actions.some((a) => a.method === method);
-            return actions.length === 0 ? NOTHING : { actions, account: kept(PUBLISH_ACCOUNT), ...(kept(PUBLISH_APP_KEY) ? { app } : {}) };
+            if (actions.length === 0) return NOTHING;
+            // (The reads above yield, and another transaction may have taken a row meanwhile: tested again, and
+            // taken, with no await between.)
+            const [account2, key2] = [kept(PUBLISH_ACCOUNT) && !this.flying.has(ACCOUNT_MARK), kept(PUBLISH_APP_KEY) && !this.flying.has(app)];
+            const riding = actions.filter((a) => (a.method === PUBLISH_ACCOUNT ? account2 : key2));
+            if (riding.length === 0) return NOTHING;
+            if (account2) this.flying.add(ACCOUNT_MARK);
+            if (key2) this.flying.add(app);
+            this.deps.log?.(`publication: ${riding.map((a) => a.method).join(" and ")} added to this transaction of ${app}`);
+            return { actions: riding, account: account2, ...(key2 ? { app } : {}), carrier: app };
         } catch (e) {
             this.deps.log?.(`publication: nothing added (${String((e as Error)?.message ?? e)})`);
             return NOTHING;
@@ -262,6 +308,7 @@ export class Publications<Page = unknown> {
      */
     async applied(added: Suffix, app: string, block: number, page?: Page): Promise<void> {
         if (added.actions.length === 0) return;
+        this.landed(added);
         try {
             const rows = await this.rows(app, block);
             const own = rows && (await this.own(app, page));
@@ -271,10 +318,25 @@ export class Publications<Page = unknown> {
         }
     }
 
-    /** The transaction that carried `added` FAILED, for whatever reason: what it carried is not added again for a day. It stays pending. */
-    async failed(added: Suffix): Promise<void> {
+    /** What `added` carried rides no transaction any more. */
+    private landed(added: Suffix): void {
+        if (added.account) this.flying.delete(ACCOUNT_MARK);
+        if (added.app !== undefined) this.flying.delete(added.app);
+    }
+
+    /**
+     * The transaction that carried `added` DID NOT APPLY; `why`: the failure's words. It stays pending.
+     * ONLY WHEN THE CHAIN REFUSED IT (`chainRefused`) is what it carried kept off for a day, so that the person's
+     * retry goes without it: the app's row for that app, THE ACCOUNT'S ROW FOR THE APP THAT CARRIED IT and no
+     * other. A refusal before anything was pushed marks nothing (it costs an app nothing to cause one). A row
+     * this device knows is there (`same`) is never marked over.
+     */
+    async failed(added: Suffix, why: string): Promise<void> {
+        if (added.actions.length === 0) return;
+        this.landed(added);
+        if (!chainRefused(why)) return;
         const at = this.deps.now();
-        if (added.account) await this.setMark(ACCOUNT_MARK, { what: "failed", at });
-        if (added.app !== undefined) await this.setMark(added.app, { what: "failed", at });
+        if (added.account && (await this.mark(ACCOUNT_MARK))?.what !== "same") await this.setMarkAt(accountFailedKey(added.carrier), { what: "failed", at });
+        if (added.app !== undefined && (await this.mark(added.app))?.what !== "same") await this.setMark(added.app, { what: "failed", at });
     }
 }
