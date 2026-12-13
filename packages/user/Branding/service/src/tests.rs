@@ -37,7 +37,11 @@ mod tests {
         chain: psibase::Chain,
     ) -> Result<(), psibase::Error> {
         // Where a request to `name`'s host is sent: the host and the rest.
-        let sent = |chain: &psibase::Chain, name: &str| -> (u16, Vec<String>) {
+        // The answer is a redirect a browser does not keep, 307 with
+        // `Cache-Control: no-store`, and nothing else will do: a name the
+        // network had leads to the name it has NOW, and a browser that
+        // kept a permanent redirect would go on to where it led before.
+        let sent = |chain: &psibase::Chain, name: &str| -> Vec<String> {
             let reply = chain
                 .http(&HttpRequest {
                     host: format!("{name}.psibase.io"),
@@ -57,10 +61,20 @@ mod tests {
                     to.split_once("//").map(|(_, rest)| rest.to_string()).unwrap_or(to)
                 })
                 .collect();
-            (reply.status, location)
+            let kept: Vec<String> = reply
+                .headers
+                .iter()
+                .filter(|h| h.matches("Cache-Control"))
+                .map(|h| h.value.to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(
+                (reply.status, kept),
+                (307, vec!["no-store".to_string()]),
+                "the answer of {name}'s host: its status and Cache-Control"
+            );
+            location
         };
         let to = |name: &str| vec![format!("{name}.psibase.io/a/b?c=1")];
-        let redirect = |status: u16| status == 307 || status == 308;
         let proxy_in_sites = |chain: &psibase::Chain, name: &str| {
             chain
                 .graphql::<serde_json::Value>(
@@ -75,9 +89,7 @@ mod tests {
             .setNetworkName("renamed1".to_string())
             .get()?;
         chain.finish_block();
-        let (status, location) = sent(&chain, "renamed1");
-        assert!(redirect(status), "the name's host answered {status}");
-        assert_eq!(location, to("www"));
+        assert_eq!(sent(&chain, "renamed1"), to("www"));
         assert_eq!(proxy_in_sites(&chain, "renamed1"), "");
 
         // Named again: the new name leads to www, the old name to the new.
@@ -85,8 +97,8 @@ mod tests {
             .setNetworkName("renamed2".to_string())
             .get()?;
         chain.finish_block();
-        assert_eq!(sent(&chain, "renamed2").1, to("www"));
-        assert_eq!(sent(&chain, "renamed1").1, to("renamed2"));
+        assert_eq!(sent(&chain, "renamed2"), to("www"));
+        assert_eq!(sent(&chain, "renamed1"), to("renamed2"));
         assert_eq!(proxy_in_sites(&chain, "renamed2"), "");
 
         // Back to the name it had: that name leads to www again (not round
@@ -95,8 +107,8 @@ mod tests {
             .setNetworkName("renamed1".to_string())
             .get()?;
         chain.finish_block();
-        assert_eq!(sent(&chain, "renamed1").1, to("www"));
-        assert_eq!(sent(&chain, "renamed2").1, to("renamed1"));
+        assert_eq!(sent(&chain, "renamed1"), to("www"));
+        assert_eq!(sent(&chain, "renamed2"), to("renamed1"));
         Ok(())
     }
 
