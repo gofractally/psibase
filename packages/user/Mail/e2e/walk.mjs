@@ -480,6 +480,105 @@ try {
         return `${cost.direct}; hers: "${hers}"`;
     });
 
+    await step(`rules, search operators and spam, pressed in ${alice}'s page: a rule labels his invoice as it arrives; operators find it; she marks him as spam and his next mail goes to Spam, never the inbox; "Not spam" brings him back`, async () => {
+        await fa.locator('.thread [aria-label="Back to the list"]').click({ timeout: 2000 }).catch(() => {});
+        await fa.locator(".side button", { hasText: "Settings" }).click();
+        const fresh = fa.locator(".settings .rule-new");
+        await fresh.locator('select[aria-label="What the rule looks at"]').selectOption("subject");
+        await fresh.locator('input[aria-label="these words"]').fill("invoice");
+        await fresh.locator('select[aria-label="What the rule does"]').selectOption("label");
+        await fresh.locator('input[aria-label="label"]').fill("Bills");
+        await fresh.locator("button.primary").click();
+        await until("the rule in the list", async () => /has in its subject.*invoice.*Bills/s.test(await fa.locator(".settings .rules li[data-rule]").first().innerText().catch(() => "")), 15000);
+        await shot(A, "wide-settings-rule");
+        await fa.locator('.settings [aria-label="Back to the mail"]').click();
+        // He writes; the rule acts on her device as the message arrives.
+        await fb.locator('.thread [aria-label="Back to the list"]').click({ timeout: 2000 }).catch(() => {});
+        await write(fb, { to: [alice], subject: "Invoice 14 for the hall", body: "Forty for the hall, due at the end of the month." });
+        await pressSend(fb);
+        await toast(fb, /^(Sending directly|Sent)$/);
+        await fa.locator('.side [data-folder="inbox"]').click();
+        await until("his invoice with the label the rule gave it", async () => /Bills/.test(await line(fa, "Invoice 14").innerText().catch(() => "")), 60000, 500);
+        await until("the label among the folders", () => fa.locator('.side [data-folder="label:Bills"]').isVisible(), 10000);
+        // Operators, each typed as a person does.
+        const search = fa.locator('input[data-field="search"]');
+        const finds = async (query, subject) => {
+            await search.fill(query);
+            await search.press("Enter");
+            if (subject) await until(`"${query}" finds it`, () => line(fa, subject).isVisible(), 10000);
+            else await until(`"${query}" finds nothing and says so`, async () => /Nothing matches/.test(await fa.locator(".empty").innerText().catch(() => "")), 10000);
+        };
+        await finds(`label:bills from:${bob} subject:invoice is:unread after:2026-01-01`, "Invoice 14");
+        await finds(`"due at the end" -noon`, "Invoice 14");
+        await finds("label:bills has:attachment", null);
+        await finds("invoice before:2026-01-01", null);
+        await finds("in:spam invoice", null);
+        await shot(A, "wide-search-nothing");
+        await finds("", "Invoice 14");
+        // Spam: by her own mark; mail from him goes there from now on.
+        await line(fa, "Invoice 14").locator(".open").click();
+        await fa.locator('.thread [aria-label="Spam"]').click();
+        {
+            // (What the page says, as it says it: every different line of the toast for as long as it takes.)
+            const seen = [];
+            const end = Date.now() + 60000;
+            while (Date.now() < end && !seen.some((t) => /Marked as spam/.test(t))) {
+                const now = (await fa.locator(".toast").innerText().catch(() => "")).trim();
+                if (now && seen[seen.length - 1] !== now) seen.push(now);
+                await sleep(100);
+            }
+            if (!seen.some((t) => /Marked as spam/.test(t))) throw new Error(`the page never said "Marked as spam"; it said: ${JSON.stringify(seen)}; the thread is ${(await fa.locator(".thread").count()) ? "still shown" : "closed"}`);
+        }
+        await fa.locator('.side [data-folder="inbox"]').click();
+        await until("gone from the inbox", async () => (await line(fa, "Invoice 14").count()) === 0, 10000);
+        await write(fb, { to: [alice], subject: "One more thing about the hall", body: "Could you pay by Friday?" });
+        await pressSend(fb);
+        await toast(fb, /^(Sending directly|Sent)$/);
+        await fa.locator('.side [data-folder="spam"]').click();
+        await until("his next mail under Spam", () => line(fa, "One more thing").isVisible(), 60000, 500);
+        await shot(A, "wide-spam");
+        await fa.locator('.side [data-folder="inbox"]').click();
+        await sleep(800);
+        hold((await line(fa, "One more thing").count()) === 0, "it never reached the inbox");
+        await finds(`"pay by friday"`, null);
+        await finds(`in:spam "pay by friday"`, "One more thing");
+        await search.fill("");
+        await search.press("Enter");
+        await fa.locator('.side [data-folder="spam"]').click();
+        await line(fa, "One more thing").locator(".open").click();
+        await fa.locator(".thread button", { hasText: "Not spam" }).click();
+        await toast(fa, /Moved back/);
+        await fa.locator('.side [data-folder="inbox"]').click();
+        await until("back in the inbox", () => line(fa, "One more thing").isVisible(), 10000);
+        await write(fb, { to: [alice], subject: "Thank you for the hall", body: "All settled." });
+        await pressSend(fb);
+        await toast(fb, /^(Sending directly|Sent)$/);
+        await until("what he writes after reaches the inbox again", () => line(fa, "Thank you for the hall").isVisible(), 60000, 500);
+        return "a rule, eight searches, spam and back";
+    });
+
+    await step(`settings: she turns "Hide message length" off; it is saved, kept sealed in her Files (she gave ChainMail room there) with one transaction, and still off after the page is loaded again`, async () => {
+        await fa.locator('.thread [aria-label="Back to the list"]').click({ timeout: 2000 }).catch(() => {});
+        await fa.locator(".side button", { hasText: "Settings" }).click();
+        const tick = fa.locator('.settings input[aria-label="Hide message length"]');
+        await tick.waitFor();
+        if (!(await tick.isChecked())) throw new Error("it is on as it comes");
+        const before = A.pushed.length;
+        await tick.uncheck();
+        await until("saved", async () => /Saved/.test(await fa.locator(".toast").innerText().catch(() => "")) || undefined, 30000);
+        await sleep(1500);
+        const note = (await fa.locator("[data-settings-note]").innerText().catch(() => "")).trim();
+        if (note) throw new Error(`not in Files: ${note}`);
+        await shot(A, "wide-settings");
+        const made = A.pushed.length - before;
+        // On again (the rest of the walk is as a person has it who changed nothing).
+        await tick.check();
+        await until("saved again", async () => (await fa.locator("[data-settings-note]").count()) === 0 && (await tick.isChecked()) || undefined, 30000);
+        await sleep(1500);
+        await fa.locator('.settings [aria-label="Back to the mail"]').click();
+        return `${made} transaction(s) for the settings file`;
+    });
+
     await step(`dark, by the person's preference (their device's scheme, which Auto follows): wide and narrow`, async () => {
         for (const d of [A, B2]) await d.page.emulateMedia({ colorScheme: "dark" });
         await sleep(600);

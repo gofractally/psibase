@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 
 import { BodyField, LineField, Tick } from "@/components/fields";
 import { sizeOf, span } from "@/lib/format";
+import { askLeave, browserDevice } from "@/lib/notify";
 import { ms, type RuleView, type Settings as Kept, type Space } from "@/plugin";
 import { useMail } from "@/use-mail";
 
@@ -35,11 +36,17 @@ export const Settings = ({ onSaved }: { onSaved: (settings: Kept) => void }) => 
     const readRules = () => void plugin.call("rules", {}).then(setRules, () => undefined);
     useEffect(readRules, [plugin]);
 
+    /** Why the settings are on this device only (the plugin's words); empty: they are in the account's Files. */
+    const [note, setNote] = useState("");
+    const readNote = () => void plugin.call("settings_note", {}).then(setNote, () => undefined);
+    useEffect(readNote, [plugin]);
     const keep = (part: Partial<Kept>) => {
         const next = { ...draft, ...part };
         setDraft(next);
-        void run(plugin.call("set_settings", { settings: next }), "Saved").then((ok) => ok && onSaved(next));
+        void run(plugin.call("set_settings", { settings: next }), "Saved").then((ok) => (ok && onSaved(next), readNote()));
     };
+    /** Whether this device may show notices of its own (a tab or window of ChainMail's own; a framed page has none to give). */
+    const [leave, setLeave] = useState(() => browserDevice(ownTab).leave());
     const labels = folders.filter((f) => f.label);
     /** A browser tab that is not an installed app: the browser may clear what it keeps. */
     const plainTab = ownTab && typeof window.matchMedia === "function" && !window.matchMedia("(display-mode: standalone)").matches;
@@ -53,6 +60,11 @@ export const Settings = ({ onSaved }: { onSaved: (settings: Kept) => void }) => 
                 <h1>Settings</h1>
             </header>
             <div className="sheet">
+                {note !== "" && (
+                    <p className="hint" role="status" data-settings-note>
+                        {note}
+                    </p>
+                )}
                 <h2>Where your mail is kept</h2>
                 <label className="choice">
                     <Tick words="Leave mail on the network until it disappears" checked={draft.keep_network} onChange={(event) => keep({ keep_network: event.target.checked })} />
@@ -103,6 +115,17 @@ export const Settings = ({ onSaved }: { onSaved: (settings: Kept) => void }) => 
                     </select>
                 </label>
                 <p className="hint">You can choose another time for any one message as you write it. After that date nobody keeps a copy: not the network, not the people you wrote to.</p>
+                <label className="choice">
+                    <Tick words="Hide message length" checked={draft.hide_length} onChange={(event) => keep({ hide_length: event.target.checked })} />
+                    <span>
+                        <b>Hide message length</b>
+                        <small>
+                            What you send is sealed, and then filled out to one of a few lengths, so nobody reading the network can tell a short note from a longer one. The filling is kept on the network and you pay for it: up to about 500 units of fuel on an ordinary message (a short note cost 2,136 units instead
+                            of 1,857 when we measured), and at most 6% more on a long message or on the last megabyte of a file you attach. Off: nothing is added, and anyone reading the network can see how long each message and file is once compressed. Never what it says. Mail that goes straight from your
+                            device to theirs is always filled out: that costs nothing.
+                        </small>
+                    </span>
+                </label>
                 <h3>Signature</h3>
                 <BodyField words="Added under what you write" className="signature" value={draft.signature} maxLength={2000} onChange={(event) => setDraft({ ...draft, signature: event.target.value })} onBlur={() => draft.signature !== settings.signature && keep({})} />
 
@@ -127,6 +150,21 @@ export const Settings = ({ onSaved }: { onSaved: (settings: Kept) => void }) => 
                         <option value="none">Never</option>
                     </select>
                 </label>
+                {draft.notify !== "none" && (
+                    <p className="hint" data-notices={leave}>
+                        {leave === "granted" && "While ChainMail is open you are told in the page; when its window is behind another, this device shows a notice."}
+                        {leave === "denied" && "While ChainMail is open you are told in the page. This device's notices are turned off for ChainMail in the browser's own settings."}
+                        {leave === "default" && (
+                            <>
+                                While ChainMail is open you are told in the page.{" "}
+                                <button type="button" className="quiet" onClick={() => void askLeave().then(setLeave)}>
+                                    Let this device show a notice too
+                                </button>
+                            </>
+                        )}
+                        {leave === "no" && "You are told in the page while ChainMail is the app shown. A notice while another app is in front is the dock's to give, and it has none yet."}
+                    </p>
+                )}
 
                 <h2>Rules</h2>
                 <p className="hint">A rule looks at each new message as it arrives.</p>

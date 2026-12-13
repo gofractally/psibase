@@ -73,7 +73,7 @@ Knock       { from, from_version, to, at_ms, nonce[16], sig }      Welcome { fro
 - Addresses: `name` (this network) or `name@network`. Threads: `references` begins with the thread's first id;
   a reply appends its parent (16 at most, the first kept). A thread's key is `references[0]` or the id.
 
-## The text is Markdown; what is sealed is compressed, then padded (schema version 3)
+## The text is Markdown; what is sealed is compressed, then padded if the sender hides lengths (schema version 4)
 
 A message's `body` is MARKDOWN: what the editor writes, what is sent, what is kept. The page's editor is a text
 box with a toolbar that writes the Markdown (bold, italic, strikethrough, heading, lists, quote, link, code, code
@@ -94,8 +94,13 @@ unchanged (`script-src 'self'`). Licences: `packages/shared-ui/lib/markdown/NOTI
 For a place with no formatting, `mail-core::markdown` over `pulldown-cmark` (MIT; the one place it is named):
 `readable` (the terminal: shape kept, marks gone), `plain` (a list's snippet), `searchable` (the search index).
 It is app-independent and should move to a crate of its own (`rust/psibase_markdown`) when a second app wants it.
-CommonMark's own behaviour to know: a line of `-- ` directly under text makes that text a heading, so the
-signature is written after a blank line.
+SETEXT HEADINGS ARE OFF IN MAIL. In CommonMark a line of `---`, `-- ` or `===` directly under text makes that
+text a heading, so a signature typed without a blank line would be drawn as one. The shared parse module has an
+option (`parseMarkdown(text, { setextHeadings })`, `<Markdown setextHeadings>`; default on, CommonMark, for other
+apps) that disables micromark's `setextUnderline` construct; Mail passes `false`. pulldown-cmark has no such
+switch, so `mail-core::markdown::without_setext` normalises before parsing (a blank line before an underline that
+could only be a rule; `=` and `-- ` lines stay text): the terminal, the snippet and the search index read a
+message as the page draws it.
 
 COMPRESSION (`mail-core::pack`): `seal` compresses the packed `Mail` (headers and body together) with Brotli
 (level 11 up to 32 KiB, level 9 above; window 256 KiB), then seals; `open` unseals, then decompresses into a buffer bounded by the largest
@@ -106,15 +111,43 @@ An attachment's chunks are compressed (level 5) before they are sealed UNLESS th
 already (`pack::already_compressed`: images but svg/bmp/tiff, audio but wav/aiff, video, zip/gzip/7z/rar/xz/bz2/
 zstd, pdf, epub, office documents, woff; with no type, by the name's ending); the attachment record says which
 (`packed`), and a chunk must open to exactly the slice of the file it stands for.
-PADDING (`mail-core::pack`: `bucket`, `pad`, `unpad`; owner's ruling). Compressing before sealing makes the sealed
-length depend on the content, and sealed lengths are public. So the compressed bytes are padded INSIDE the seal,
-always, messages and attachment chunks alike: `u32 LE count | compressed bytes | zeros` up to the next bucket: a
-multiple of 256 bytes up to 4 KiB, above that a multiple of 1/16 of the power of two at or below the length. At
-most 255 bytes more for a short message, at most 6.25% for a long one. A reader refuses what is not exactly this
-(another length than a bucket's, padding that is not zeros, a count beyond the bytes): a sender cannot signal in
-the padding. Chunks are padded the same way for one reason: one form. A full chunk is the largest bucket that fits
-a file of Files with the seal's 16 bytes (1,015,808 + 16), so the file's part of a chunk is 1,014,780 bytes.
-What still shows: the bucket, the number of chunks of a file, who sent to whom and when.
+PADDING (`mail-core::pack`: `bucket`, `frame`, `unframe`). Compressing before sealing makes the sealed length
+depend on the content, and sealed lengths are public. OWNER'S RULING: "padding should be user configurable for on
+chain messages because of the cost of storage". So:
+- ONE FRAME, inside the seal, for messages and attachment chunks alike: `u32 LE count | compressed bytes | zeros`.
+  The zeros either fill it to the next bucket (a multiple of 256 bytes up to 4 KiB; above that a multiple of 1/16
+  of the power of two at or below the length: at most 255 bytes more for a short message, at most 6.25% for a long
+  one) or there are none. A reader takes both and refuses everything else (a length that is neither the count's
+  nor a bucket's, padding that is not zeros, a count beyond the bytes): a sender cannot signal in the padding.
+- THE SENDER'S SETTING, "Hide message length" (`Settings.hide_length`, on as it comes: privacy by default; the
+  owner may flip it). It governs what the sender's devices keep ON CHAIN: a message in the mailbox, the chunks of
+  a file in Files. On: the ladder. Off: no padding, and whoever reads the chain sees the compressed length of
+  each (never the content). Two choices, no third: a coarser ladder saves little of what the ladder costs and
+  hides less, and would be a number nobody can judge. No switch in compose: a per-message choice is a second
+  thing to explain for a saving of a fraction of a cent.
+- DEVICE TO DEVICE IS ALWAYS PADDED, whatever the setting: it costs nothing. A message that went by the channel
+  and was not acknowledged goes by the mailbox after ten seconds: with the setting off, the same mail is SEALED
+  AGAIN without padding (a new content key, new envelopes) and that is what the chain keeps; the padded envelopes
+  stay only in the sender's sealed local store until the message goes. A reader who had the first keeps one
+  message (a mail is known by its id, not by its envelope).
+- VERSION 4, because a version-3 reader refuses a frame with no padding (it would say "malformed"); a version-4
+  reader opens everything a version-3 sender made. Scratch chains only so far: nothing to migrate.
+- WHAT IT COSTS (measured on the scratch chain at DevDefault prices, `e2e/sizes.mjs`, one reader, the sender's
+  own slot included; units of fuel, 10,000 to the PSI): a short note 2,136 hidden against 1,857 shown (+279); 4 kB
+  of text 4,443 against 3,932 (+511); 60 kB of text 28,088 against 27,996 (+92). A byte kept costs about 2 units,
+  so the ladder costs between nothing and about 510 units under 4 KiB compressed (where the length falls in its
+  256-byte step) and at most 6.25% above. A full chunk of a file is the largest bucket that fits a file of Files
+  with the seal's 16 bytes (1,015,808 + 16), so the file's part of a chunk is 1,014,780 bytes and ONLY THE LAST
+  chunk of a file is ever padded: at most 1/16 of its own length (at most about 14 PSI at 236.6 PSI per MiB).
+- WHAT STILL SHOWS with the setting on: the bucket, the number of chunks of a file, who sent to whom and when.
+
+THE SETTINGS are one file of the app's folder in the account's Files (`settings`: `SettingsFile { at_ms,
+settings }`, pssz), sealed with the store key (the vault's secret for this app: every device of the passkey opens
+it, nobody else, and a changed file is not believed), and the same record in the device's sealed store. A device
+reads the file when it opens the mail and takes the newer of the two. Saving asks the person nothing: where
+ChainMail has no room in Files yet (no file was ever attached) the settings hold on the device and the page says
+why, in the plugin's words (`settings_note`). One transaction a save. Not yet: a device that is already open
+learns of a change made elsewhere only when it is next opened.
 
 ## Room in the account's Files (attachments)
 
@@ -171,8 +204,23 @@ envelopes, marks, drafts; then push live changes.
 Search runs on the device's copy: words of subject, body, names, attachment names; operators `from: to:
 subject: has:attachment label: in: is:unread|read|starred before: after: net:`, `-word`, `"a phrase"`.
 
-Settings (signature, self-destruct default, receiver timer, where mail is kept, notifications) are one file,
-`apps/mail/settings` in the account's Files, sealed with the app's key (through the plugin).
+Settings (signature, self-destruct default, receiver timer, where mail is kept, notifications, whether lengths
+are hidden) are one sealed file of the app's folder in the account's Files: see "THE SETTINGS" above.
+
+THE TWO TIMERS. The sender's (`ttl_s`, an hour to a year, the default from Settings, another for any one message in
+compose): the chain's pointer carries the expiry, every send clears up to two expired, and past the date no device
+keeps or shows a copy. The receiver's (`read_timer_s`, off as it comes): so long after a message was first read,
+this account's devices delete their copy; nobody else is told and no other copy is touched.
+
+NEW MAIL, SAID TO THE PERSON (`ui/src/lib/notify.ts`). The plugin decides WHETHER (`notify`: all, what reaches the
+inbox, never: spam and what a rule archived or put in the trash are not "the inbox") and says `arrived`; the page
+says it: a line in the page while the page is shown; a notice of the device's (the Notification API) when the
+page is not shown AND ChainMail has a tab or window of its own (installed, or opened by its address) AND the
+person allowed it by their own press in Settings. Several that arrive together are one notice ("3 new messages,
+from …"). INSIDE THE DOCK'S FRAME there is no notice while another app is in front: a browser gives a framed page
+of another origin none, and the dock has no way to show one for an app yet (asked of the dock's owner: a notice
+and a count on the app's icon, said by the app through `dock`). No push from a server: nothing here runs while
+no page of the network is open.
 
 ## Reused from Chat, and what should become a shared crate
 

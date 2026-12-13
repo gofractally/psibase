@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { LineField } from "@/components/fields";
 import { hueOf } from "@/lib/format";
+import { browserDevice, makeTeller } from "@/lib/notify";
 import { type Route, useRoute } from "@/lib/route";
 import { Compose } from "@/pages/compose";
 import { List, typing } from "@/pages/list";
@@ -33,7 +34,7 @@ export type AppProps = {
 };
 
 const ICONS: Record<string, typeof Inbox> = { inbox: Inbox, starred: Star, sent: Send, drafts: FileText, all: MailIcon, spam: OctagonAlert, trash: Trash2 };
-const DEFAULTS: Kept = { signature: "", ttl_s: 30 * 86400, read_timer_s: 0, keep_network: true, copy_host: false, keep_device: true, sync_devices: true, notify: "inbox" };
+const DEFAULTS: Kept = { signature: "", ttl_s: 30 * 86400, read_timer_s: 0, keep_network: true, copy_host: false, keep_device: true, sync_devices: true, notify: "inbox", hide_length: true };
 
 const Screen = ({ title, children }: { title: string; children?: React.ReactNode }) => (
     <main className="screen">
@@ -146,6 +147,11 @@ const Shell = ({ plugin, user, status, ownTab, openFiles, every, onRoute, carrie
         [say],
     );
     useEffect(() => plugin.on("changed", () => setVersion((n) => n + 1)), [plugin]);
+    // New mail the person asked to be told of (the plugin says which): here while the page is shown, else by the device where it may.
+    useEffect(() => {
+        const open = (thread: string) => go(thread ? { at: "thread", thread, folder: "inbox", query: "" } : { at: "list", folder: "inbox", query: "" });
+        return plugin.on("arrived", makeTeller({ device: browserDevice(ownTab), say, open }));
+    }, [plugin, ownTab, say, go]);
     useEffect(() => void plugin.call("folders", {}).then(setFolders, () => undefined), [plugin, version]);
     useEffect(() => void plugin.call("settings", {}).then(setSettings, () => undefined), [plugin]);
     // New mail is looked for while the page is shown.
