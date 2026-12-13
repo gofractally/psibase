@@ -1,0 +1,30 @@
+# A service whose build script starts a cargo of its own for the service
+# target (build.rs builds ./inner). cargo-psibase cannot make what that
+# cargo compiles reproducible, and must say so in every build, also the
+# ones that do not run the build script again; under the test's strict
+# variable the build must fail and show why. Built by the
+# rs-reproducible-wasm test (gofractally/psibase#2518), in the target
+# directory and with the lock file of packages/user (see ../service).
+[workspace]
+
+[package]
+name = "repro-nested"
+version = "0.1.0"
+edition = "2021"
+publish = false
+build = "build.rs"
+
+[dependencies]
+psio = { path = "../../../external/psio/rust/psio" }
+psibase = { path = "../../psibase" }
+psibase_service = { path = "../../psibase_service" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0.135"
+psibase-user-workspace-hack = { path = "../../../packages/user/user-workspace-hack" }
+
+[profile.release]
+codegen-units = 1
+opt-level = "s"
+debug = false
+strip = true
+lto = true
