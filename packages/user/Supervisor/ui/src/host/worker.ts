@@ -26,6 +26,7 @@ const connect = serveHost(
                 submit: services.submit,
                 refused: services.refused,
                 outside: services.outside,
+                ask: services.ask,
                 log: (line) => console.debug(`client host (worker): ${line}`),
             }),
         ),

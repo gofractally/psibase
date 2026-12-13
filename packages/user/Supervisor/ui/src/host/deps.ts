@@ -16,6 +16,7 @@ import { idbSubscribed, memorySubscribed } from "./subscribed";
 import { idbVouches, memoryVouches } from "./vouches";
 import { idbOutside, memoryOutside } from "./outside-store";
 import type { OutsideRequest, OutsideResponse } from "./outside";
+import type { AskQuestion, Asked } from "./ask";
 import type { Channel } from "./host";
 import { compileResponse } from "./wasm-module";
 
@@ -34,6 +35,8 @@ export type Environment = {
     refused?(): void;
     /** A request to a host outside the network, for the plugin of `via`, made through the `/host.html` frame of `channel` (outside.ts). */
     outside(request: OutsideRequest, channel: Channel, via: string): Promise<OutsideResponse>;
+    /** A plugin's question to the person, put through the `/host.html` frame of `channel` (ask.ts). None: nowhere to ask. */
+    ask?(question: AskQuestion, channel: Channel): Promise<Asked>;
     log(line: string): void;
 };
 
@@ -179,6 +182,7 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         // (No IndexedDB: no host is on the list in this context, and none is contacted.)
         outsideStore: typeof indexedDB !== "undefined" ? idbOutside(indexedDB) : memoryOutside(),
         outside: env.outside,
+        ask: env.ask,
         now: () => Date.now(),
         setTimeout: (run, ms) => setTimeout(run, ms),
         clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),

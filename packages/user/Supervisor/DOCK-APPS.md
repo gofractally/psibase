@@ -448,6 +448,163 @@ the dock's `settings_read` / `settings_write`, or `app_list` for more than
 one file, and the `openSettings` lines above; none needs anything new of
 the platform).
 
+## 12. A plugin's question to the person (`host::ask`) — the modal
+
+gofractally/psibase: `Supervisor/ui/src/host/ask.ts` (the supervisor's half,
+built), common-lib `clientPlugin().onAsk` (the dialog page's half, built). The
+dock's half (the modal) is the dock's to build against this section.
+
+A client plugin can put a yes/no question to the person:
+`psibase_client_plugin::host::ask(Question { title, text, choices })`, answered
+with the index of the choice taken. In a browser:
+
+**WHO IS ASKED ABOUT WHOM.** `asker` is the app whose plugin called
+`host::ask` (the broker's stamp on the call). `page` is the app of the PAGE
+whose call started the chain of requests: the supervisor's own knowledge of
+the window that made that call (its origin; under the dock, the app the dock
+made that frame for). Not the plugin that called last, and never anything in
+a plugin's arguments or a page's message. For A's page → A's plugin → B's
+plugin → C's plugin, a question of C's has `asker` C and `page` A.
+
+**`asker` == `page`: nobody is asked, and the answer is yes at once.** You
+never have to ask your own app to do something while you are in it. No
+message goes to the dock or to any page, with or without a dock. Whatever
+that app wants confirmed, its own page confirms before it calls its plugin.
+
+**`host::ask` is a question to the person, not an authorization.** A yes
+grants nothing by itself: what a transaction needs before it is signed is the
+supervisor's consent check, unchanged (`host/consent.ts`). An app in front
+answering yes to itself is the trust that app's page already has: it could
+have called the same plugin method without asking.
+
+**`asker` != `page`, under the dock: a modal with the ASKER's own dialog.**
+The supervisor shows no text and draws nothing. The dock draws a modal (not
+full screen on a desktop) whose title bar says who asks, and whose body is a
+NEW frame of the asker's app at the fixed address
+
+```
+https://<asker>.<root>/ask.html
+```
+
+**`asker` != `page`, no dock** (a page at its own address, the terminal
+page): declined, `declined: this client cannot ask that question yet`.
+
+### The messages
+
+All in the envelopes the dock already speaks: supervisor → dock is
+`{ type: "CLIENT_PLUGIN_MESSAGE", channel, action, …, payload: { kind: <action>, … } }`
+(the members beside `action` are repeated in `payload`, whose `kind` is the
+action: the dock's reader goes by `payload.kind`); dock → supervisor is
+`{ type: "CLIENT_PLUGIN_REQUEST", channel, action, … }`. `id` is a number of
+the supervisor's own. The dock's channel is `dock/<page>`: the dock's own
+channel name for the app whose page was in front (it need not be open).
+
+| # | Who → whom | Message |
+|---|---|---|
+| 1 | supervisor → dock, `dock/<page>` | `{ action: "ask-open", id, asker, page, payload: { kind: "ask-open", id, asker, page } }` |
+| 2 | dock → supervisor, `dock/<page>` | `{ action: "ask-opened", id, ok: true }` once the modal with `<asker>`'s `/ask.html` is up; or `{ action: "ask-opened", id, ok: false, why }`, `why` one of `"not-installed"`, `"no-press"`, `"busy"`, `"dismissed"` |
+| 3 | dialog page → supervisor, on the page's own channel (carried by the dock like any page's) | `{ action: "ask-ready" }` |
+| 4 | supervisor → that page, same channel | `payload: { kind: "ask", id, from: <page>, text, data? }` |
+| 5 | that page → supervisor, same channel | `{ action: "ask-answer", id, answer: "yes" \| "no" }` |
+| 6 | supervisor → dock, `dock/<page>` | `{ action: "ask-done", id, payload: { kind: "ask-done", id } }`: take the modal down, the app that was in front is in front again |
+| – | dock → supervisor, `dock/<page>`, any time after 1 | `{ action: "ask-dismissed", id }`: the person closed the modal. A no. Answered with 6. |
+
+`text` is the plugin's `title` and `text`, each on a line of its own (an empty
+one left out), at most 1,024 characters (UTF-16 units); `data` is bytes
+(`Uint8Array`), at most 16 KiB, there only if the plugin's question carried
+some (today's `Question` in Rust has no such field: it is always absent).
+Both are the asker's plugin's words for the asker's own page: the supervisor
+bounds them and reads neither. The `choices` are not passed: a dialog answers
+yes or no, and yes is answered to the plugin as the first choice (`0`), as a
+terminal answers it.
+
+### What the plugin is answered
+
+Yes: `0` (the `u32` index `host::ask` returns). Everything else is a failure
+of the kind `declined` (`Error::kind() == kind::DECLINED`; the text begins
+`declined: `), with why:
+
+| When | Sentence after `declined: ` |
+|---|---|
+| no dock (and `asker` != `page`); no page's call at the root | `this client cannot ask that question yet` |
+| the dialog answered no | `you answered no` |
+| the dialog answered something else | `the answer could not be read` |
+| the person closed the modal (`ask-dismissed`, or `why: "dismissed"`) | `the question was dismissed` |
+| no `ask-ready` within 15 s of `ask-opened` | `this app has no permission dialog` |
+| no answer within 120 s of the plugin's asking | `the question was not answered in time` |
+| the dock said nothing within 120 s | `the question could not be shown in time` |
+| `why: "not-installed"` / `"no-press"` / `"busy"` | `the app that asks is not installed` / `the question was not answered` / `another question is being shown` |
+| another question is open for this dock | `another question is being asked` |
+| the asker's seventh question in a minute | `too many questions were asked in the last minute` |
+| over the bounds | `the question is too long` / `the question's data is too large` |
+
+### What the supervisor enforces
+
+- `asker` and `page` as above; neither is ever taken from an argument.
+- Only under the dock: the page at the root is one the dock carries, and the
+  dock's page is the supervisor frame's parent and the top window, at the
+  dock's origin. `ask-opened` and `ask-dismissed` are taken only from that
+  window at that origin, on the channel the `ask-open` went out on, for the
+  id that is open. (The proof the outside-hosts actions use.)
+- The question (4) is sent only to a page of the ASKER's app that the dock
+  carries and that said `ask-ready`, and only after `ask-opened { ok: true }`
+  (a ready that came first is answered then). A ready from any other app's
+  page, or from the asker's app when no question of its plugin is open, gets
+  nothing, then or later. No ordinary page is ever sent a question: not the
+  page that was in front, not the asker's own.
+- The answer (5) is taken only from a page the supervisor sent that id to,
+  once. Another app's page naming the id is ignored.
+- One question at a time for a dock; a second is declined at once and nothing
+  is sent for it. At most 6 a minute from one asker. 120 s in all.
+- `ask-done` is sent whenever an `ask-open` went out, unless the dock itself
+  refused it (`ok: false`): after an answer, a timeout, a missing dialog, an
+  `ask-dismissed`, a word of the dock's that could not be read, and when the
+  dock never said whether it opened.
+
+### What it takes on the dock's word
+
+That the modal is up, that its body is `<asker>`'s `/ask.html` (the supervisor
+cannot see a carried page's address: which app a carried channel is the view
+of is the dock's word already), and that the person closed it. This adds no
+trust the dock does not have.
+
+### What the dock must do
+
+- On `ask-open`: if `asker` is not an app the account has, answer
+  `not-installed`; if a modal is up, `busy`. Otherwise draw the modal over
+  the app in front: the title bar names `asker` (and `page`, when the two
+  differ they always do here), in the dock's own text; the body is a new
+  frame of `https://<asker>.<root>/ask.html` and nothing else. Then answer
+  `{ ok: true }`. Draw none of the question's text: the dock is not sent it.
+- Carry that frame's channel like any page's of `asker`, and carry two more
+  actions for it: `ask-ready` and `ask-answer` forward, and the payload kind
+  `ask` back. Carry them for no frame but a modal's.
+- On `ask-done` for the id: take the modal down. Always expect it.
+- If the person closes the modal: `ask-dismissed`, and wait for `ask-done`.
+- The supervisor sends nothing when its 120 s end other than `ask-done`.
+
+### What an app's dialog page must do
+
+Serve `/ask.html`, framable by the dock (section 1). Keep it small: the
+question and two buttons, no header (the modal's title bar says who asks).
+
+```ts
+import { clientPlugin } from "@psibase/common-lib";
+const stop = clientPlugin().onAsk((question) => {
+    // question.from: the app whose page the person was using (the supervisor's word)
+    // question.text, question.data: exactly what YOUR plugin passed to host::ask
+    show(question, (yes: boolean) => question.answer(yes ? "yes" : "no"));
+});
+```
+
+`onAsk` says `ask-ready` once the page's channel is open and does so only on
+`/ask.html`; on any other page it does nothing. Answer from the person's
+press, once (a second `answer` is dropped). The page need not close itself:
+the dock takes the modal down. Draw `text` as text (it is your own plugin's,
+but it may hold what another app passed your plugin). An app without
+`/ask.html` cannot ask across apps: its plugin is answered
+`declined: this app has no permission dialog` after 15 s.
+
 ## Rules that do not change
 
 - A page reaches its own app's plugin and no other.

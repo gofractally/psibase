@@ -123,6 +123,13 @@ export type ClientPluginRequest = {
     | { action: "undecided"; app: string; request: string }
     /** The person pressed: the page asks to go where its refusal pointed (`needsUser.hop`, as the frame gave it). */
     | { action: "proceed"; hop: string }
+    /**
+     * AN APP'S PERMISSION DIALOG (`/ask.html`, shown by the dock in a modal; Supervisor DOCK-APPS.md, section 12):
+     * `ask-ready`: this page is the dialog, send it the question its app's plugin asked (an `ask`); `ask-answer`:
+     * the person's answer to the `ask` of that `id`. Taken only from a page of the app whose plugin asked.
+     */
+    | { action: "ask-ready" }
+    | { action: "ask-answer"; id: number; answer: "yes" | "no" }
     | { action: "close" }
     | { action: "session"; id: number }
     | { action: "network-name"; id: number }
@@ -188,6 +195,12 @@ export type ClientPluginPayload =
     | { kind: "user-preferences"; id: number; ok: false }
     /** The host asks the network's terminal page (the user's own files); answered by a `host-answer`. Sent to no other page. */
     | { kind: "host-ask"; id: number; method: string; json: string }
+    /**
+     * THIS APP'S PLUGIN ASKS THE PERSON (`host::ask`): sent only to this app's dialog page, after its `ask-ready`.
+     * `from`: the app whose page the person was using (the supervisor's word). `text` and `data` are this app's
+     * own plugin's, as it gave them. Answered by an `ask-answer` of the same `id`.
+     */
+    | { kind: "ask"; id: number; from: string; text: string; data?: Uint8Array }
     /** For the terminal page: an app's terminal view file and its plugin's packed schema, or why not; and which apps have a view. */
     | { kind: "view-module"; id: number; ok: true; wasm: Uint8Array; schema: Uint8Array }
     | { kind: "view-module"; id: number; ok: false; message: string }
@@ -205,6 +218,8 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
     typeof data.channel === "string" &&
     ((data.action === "open" && (data.view === undefined || typeof data.view === "string") && (data.terminal === undefined || typeof data.terminal === "boolean")) ||
         data.action === "close" ||
+        data.action === "ask-ready" ||
+        (data.action === "ask-answer" && typeof data.id === "number" && typeof data.answer === "string") ||
         (data.action === "view-module" && typeof data.id === "number") ||
         (data.action === "views" && typeof data.id === "number" && Array.isArray(data.apps) && data.apps.every((a: unknown) => typeof a === "string")) ||
         (data.action === "host-answer" && typeof data.id === "number" && typeof data.ok === "boolean" && typeof data.json === "string") ||

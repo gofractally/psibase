@@ -29,6 +29,7 @@ import { statedBlock } from "./floor-record";
 import { isShell } from "./shell";
 import type { OutsideRequest, OutsideResponse } from "./outside";
 import type { OutsideDoor } from "./outside-client";
+import { type AskQuestion, type Asked, NO_SURFACE } from "./ask";
 import type { Channel, ClientHost, HostErrorCode, Payload, SubmitRequest, Submitted } from "./host";
 
 export type ToHost =
@@ -66,6 +67,8 @@ export type ToHost =
     /** What became of `outside` number `n`: the outside host's answer, or why there is none. */
     | { t: "outside-answer"; n: number; ok: true; answer: OutsideResponse }
     | { t: "outside-answer"; n: number; ok: false; error: string }
+    /** What became of `ask` number `n` (./ask.ts). */
+    | { t: "asked"; n: number; outcome: Asked }
     /** The user's token, read from the key store (the answer to `welcome` and `renew`); none: there is none for this user. */
     | { t: "token"; token: string | undefined };
 
@@ -81,6 +84,11 @@ export type FromHost =
      * checked the user's list; that page checks it again.
      */
     | { t: "outside"; n: number; ch: string; via: string; request: OutsideRequest }
+    /**
+     * A plugin's question to the person (./ask.ts), for the page `ch` of this frame, whose call led to it. `asker`
+     * (in `question`) is the host's word for the app whose plugin asks. Answered by `asked`.
+     */
+    | { t: "ask"; n: number; ch: string; question: AskQuestion }
     /** The node no longer takes the token: read it again and say it (`token`). */
     | { t: "renew" }
     | { t: "refused"; reason: string };
@@ -159,6 +167,8 @@ export const serveHost = (
             refused(): void;
             /** A request to an outside host for the plugin of `via`, made through the frame that has the page `channel`. */
             outside(request: OutsideRequest, channel: Channel, via: string): Promise<OutsideResponse>;
+            /** A plugin's question, put through the frame that has the page `channel` (./ask.ts). Always resolves. */
+            ask(question: AskQuestion, channel: Channel): Promise<Asked>;
         },
     ) => Promise<ClientHost>,
     whenGone: (lock: string, run: () => void) => void,
@@ -221,6 +231,19 @@ export const serveHost = (
             found.frame.port.post({ t: "outside", n, ch: found.ch, via, request });
         });
 
+    // A question is put by the frame that owns the page whose call led to it: that frame is the one under the
+    // dock that carries the page. With no such frame there is nowhere to ask.
+    const waitingAsk = new Map<number, { resolve(v: Asked): void; frame: Connected }>();
+    const ask = (question: AskQuestion, page: Channel) =>
+        new Promise<Asked>((resolve) => {
+            let found: { frame: Connected; ch: string } | undefined;
+            for (const frame of frames) for (const [ch, channel] of frame.channels) if (channel === page) found = { frame, ch };
+            if (!found) return resolve({ yes: false, declined: NO_SURFACE });
+            const n = ++lastSubmit;
+            waitingAsk.set(n, { resolve, frame: found.frame });
+            found.frame.port.post({ t: "ask", n, ch: found.ch, question });
+        });
+
     const needToken = () => !!first && first.user !== "" && token === undefined;
 
     const tellSignedOut = (channel: Channel) =>
@@ -246,7 +269,7 @@ export const serveHost = (
     };
 
     /** Asks every frame for the token, and ends the session if none states one the node may take. */
-    const ask = () => {
+    const askToken = () => {
         if (clock.now() - askedAt < ASK_AGAIN_MS) return;
         askedAt = clock.now();
         for (const frame of frames) frame.port.post({ t: "renew" });
@@ -336,7 +359,7 @@ export const serveHost = (
         signedOut = false;
         attached = new WeakSet();
         // (Told its floor before anybody is given the host: its first read is already held to it.)
-        const made = make(first, { token: () => token, submit, refused: ask, outside }).then((h) => {
+        const made = make(first, { token: () => token, submit, refused: askToken, outside, ask }).then((h) => {
             if (floor) h.notBelow(floor);
             return h;
         });
@@ -376,6 +399,11 @@ export const serveHost = (
             if (w.frame === frame) {
                 waitingOutside.delete(n);
                 w.reject(new Error(failure("host", "the page that asked for this is gone")));
+            }
+        for (const [n, w] of waitingAsk)
+            if (w.frame === frame) {
+                waitingAsk.delete(n);
+                w.resolve({ yes: false, declined: NO_SURFACE });
             }
     };
 
@@ -424,6 +452,16 @@ export const serveHost = (
                 waitingOutside.delete(message.n);
                 if (message.ok) asked.resolve(message.answer);
                 else asked.reject(new Error(message.error));
+                return;
+            }
+            if (message.t === "asked") {
+                const asked = waitingAsk.get(message.n);
+                if (!asked || asked.frame !== frame) return;
+                waitingAsk.delete(message.n);
+                // Yes only as it is said; anything else is a failure of the kind `declined`.
+                const said = message.outcome as { yes?: unknown; declined?: unknown } | null | undefined;
+                if (said?.yes === true) asked.resolve({ yes: true });
+                else asked.resolve({ yes: false, declined: typeof said?.declined === "string" && said.declined.startsWith("declined: ") ? said.declined : NO_SURFACE });
                 return;
             }
             if (message.t === "attach") {
@@ -542,6 +580,8 @@ export const remoteHost = (
     refused: (reason: string) => void,
     /** Has a request to an outside host made, for a page of this frame (outside-client.ts). None: this frame makes none. */
     outside: OutsideDoor = () => Promise.reject(new Error(failure("host", "this client makes no outside requests"))),
+    /** Puts a plugin's question, for a page of this frame (./ask.ts). None: this frame has nowhere to ask. */
+    ask: (question: AskQuestion, channel: Channel) => Promise<Asked> = () => Promise.resolve({ yes: false, declined: NO_SURFACE }),
 ): HostLike => {
     const channels = new Map<string, Channel>();
     const names = new Map<Channel, string>();
@@ -560,6 +600,14 @@ export const remoteHost = (
             (page ? outside(message.request, { chain: hello.chain, user: hello.user, app: page.app, via: message.via }) : Promise.reject(new Error(failure("host", "the page that asked for this is gone")))).then(
                 (answer) => port.post({ t: "outside-answer", n: message.n, ok: true, answer }),
                 (e) => port.post({ t: "outside-answer", n: message.n, ok: false, error: String((e as Error)?.message ?? e) }),
+            );
+        } else if (message.t === "ask") {
+            // Put only for a page this frame still has: which page it is, is this frame's own knowledge of the channel.
+            const page = channels.get(message.ch);
+            const none: Asked = { yes: false, declined: NO_SURFACE };
+            (page ? ask(message.question, page) : Promise.resolve(none)).then(
+                (outcome) => port.post({ t: "asked", n: message.n, outcome }),
+                () => port.post({ t: "asked", n: message.n, outcome: none }),
             );
         } else if (message.t === "submit") {
             const answer = (work: Promise<Submitted>) =>

@@ -71,6 +71,7 @@ import { HOST_IDENTITY_KEY } from "./storage-keys";
 import { type OutsideDoor, outsideDoor } from "./outside-client";
 import { type DockOutsideRequest, dockOutside, dockOutsideMessage, isDockOutsideRequest, showsApp } from "./outside-dock";
 import { idbOutside } from "./outside-store";
+import { type AskPage, NO_SURFACE, isDockAskSaid, pageAsker } from "./ask";
 
 /** What the legacy supervisor does for the host. */
 /** The token of an identity the key store gave, only if it is `user`'s: never another account's for this user's work. */
@@ -129,6 +130,8 @@ export type Legacy = {
 type Page = {
     key: string;
     channel: Channel;
+    /** The page as a plugin's question sees it (./ask.ts). */
+    ask: AskPage;
     /**
      * The app of the page's ORIGIN: whose session the page has. It is the
      * channel's app for every page but the network's terminal page, whose
@@ -287,6 +290,29 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     /** Outside requests go through this frame's one child, `/outside.html` (outside-client.ts): made when first needed. */
     let door: OutsideDoor | undefined;
     const outside: OutsideDoor = (request, who) => (door ??= outsideDoor())(request, who);
+    /**
+     * A PLUGIN'S QUESTION TO THE PERSON (./ask.ts; ../../../DOCK-APPS.md, section 12): asked by the asking app's
+     * own dialog page in a modal the dock draws. This frame's part: tell the dock (its top page, found as the
+     * window and origin that opened a channel as the dock's, and held there to this frame's parent and top),
+     * hand the question to the page of the asking app that says `ask-ready`, take that page's answer.
+     */
+    const asker = pageAsker({
+        mine: window.origin,
+        frame: { parent: window.parent, top: window.top },
+        dock: () => {
+            for (const p of pages.values())
+                if (!p.closed && p.channel.shell === DOCK_APP) return { origin: p.origin, window: p.window, post: (message) => p.window.postMessage(message, p.origin) };
+            return undefined;
+        },
+        now: () => Date.now(),
+        setTimeout: (run, ms) => setTimeout(run, ms),
+        clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    });
+    /** Puts the host's question for the page behind `channel`, if this frame still has it. */
+    const ask = (question: Parameters<typeof asker.ask>[0], channel: Channel) => {
+        for (const p of pages.values()) if (p.channel === channel && !p.closed) return asker.ask(question, p.ask);
+        return Promise.resolve({ yes: false as const, declined: NO_SURFACE });
+    };
     const refusedFrame = (reason: string) => console.error(`client host: the host refused this frame: ${reason}`);
 
     /** A host in this frame: where there is no SharedWorker, or when asked for (`?host=frame` in tests). The same messages, with both ends here. */
@@ -307,13 +333,14 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                         submit: services.submit,
                         refused: services.refused,
                         outside: services.outside,
+                        ask: services.ask,
                         log: (line) => console.debug(`client host: ${line}`),
                     }),
                 ),
             // This frame is gone when its host is.
             () => undefined,
         )(ports.host);
-        return remoteHost(ports.frame, await greeting(user, ""), sign(origin, user), tokenOf(origin, user), refusedFrame, outside);
+        return remoteHost(ports.frame, await greeting(user, ""), sign(origin, user), tokenOf(origin, user), refusedFrame, outside, ask);
     };
 
     /** PLAN A: the user's one host, in a SharedWorker shared by their tabs. */
@@ -344,6 +371,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             tokenOf(origin, user),
             refusedFrame,
             outside,
+            ask,
         );
     };
 
@@ -460,11 +488,15 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 console.error(`client host: a page of ${app} named the app it is a view of: refused (only the network's terminal page does)`);
                 return;
             }
+            const channel: Channel = { app: viewed.app, ...(viewed.shell ? { shell: viewed.shell } : {}), ...(viewed.shell === DOCK_APP && request.terminal === true ? { terminal: true } : {}), send: post };
             const page: Page = {
                 key,
                 // (THE TERMINAL PAGE IN THE DOCK: the dock's word, taken only on a channel this frame made as the dock's,
                 // which it did because the ORIGIN that posted is the dock's.)
-                channel: { app: viewed.app, ...(viewed.shell ? { shell: viewed.shell } : {}), ...(viewed.shell === DOCK_APP && request.terminal === true ? { terminal: true } : {}), send: post },
+                channel,
+                // (AN APP'S PAGE THE DOCK CARRIES: a channel made as the dock's, not the terminal page's, and not one
+                // of the dock's own, `dock` and `dock/<app>`, which no page is behind.)
+                ask: { app: channel.app, docked: channel.shell === DOCK_APP && !channel.terminal && request.channel !== "dock" && !request.channel.startsWith("dock/"), send: post },
                 sessionApp: app,
                 origin: event.origin,
                 window: from,
@@ -485,6 +517,13 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             pages.delete(key);
             entering.delete(key);
             page.host?.detach(page.channel);
+            return;
+        }
+        if (request.action === "ask-ready" || request.action === "ask-answer") {
+            // THE ASKING APP'S DIALOG PAGE (./ask.ts): which page this is, is this frame's own record of the channel
+            // (the window and origin that opened it); the message names no app.
+            if (request.action === "ask-ready") asker.ready(page.ask);
+            else asker.answered(page.ask, request.id, request.answer);
             return;
         }
         if (request.action === "session") {
@@ -710,8 +749,13 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
 
     return {
         // (A message is one of the page library's requests, or one of the dock's three on the list of outside
-        // hosts, or nothing: an action that is neither is dropped, on every channel.)
-        handle: (event: MessageEvent) => void (isClientPluginRequest(event.data) ? handle(event) : isDockOutsideRequest(event.data) && dockOutsideList(event)),
+        // hosts, or the dock's word on a plugin's question, or nothing: any other action is dropped, on every channel.)
+        handle: (event: MessageEvent) =>
+            void (isClientPluginRequest(event.data)
+                ? handle(event)
+                : isDockOutsideRequest(event.data)
+                  ? dockOutsideList(event)
+                  : isDockAskSaid(event.data) && asker.dockSaid({ origin: event.origin, source: event.source, data: event.data })),
         reread,
         /** The apps of the pages this frame serves. */
         serves: () => [...new Set([...pages.values()].map((page) => page.sessionApp))],

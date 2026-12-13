@@ -53,6 +53,7 @@ import { ALLOWING_MEANS, NOT_ALLOWED, type OutsideRequest, type OutsideResponse,
 import type { OutsideStore } from "./outside-store";
 import type { SubscribedStore } from "./subscribed";
 import { compilePlugin, startPlugin } from "./wasm-module";
+import { type AskQuestion, type Asked, NO_SURFACE, readQuestion } from "./ask";
 
 // What a page is told. (The same shapes as common-lib's client-plugin.ts.)
 export type HostStatus = "starting" | "live" | "stale" | "not live";
@@ -119,6 +120,12 @@ export type Payload =
      * and `json` its arguments; nothing in either is a plugin's text except a chooser's title.
      */
     | { kind: "host-ask"; id: number; method: string; json: string }
+    /**
+     * A PLUGIN'S QUESTION, for the asking app's own dialog page (./ask.ts): sent only by the frame, only to a page
+     * of the app whose plugin asked that the dock carries and that said `ask-ready`. `from`: the app whose page
+     * started it. The text and the data are that plugin's, for its own page; this host reads neither.
+     */
+    | { kind: "ask"; id: number; from: string; text: string; data?: Uint8Array }
     /**
      * For the network's terminal page only (./shell.ts): the channel's app's terminal view file and its client
      * plugin's packed schema; or why there is none.
@@ -279,6 +286,12 @@ export type HostDeps = {
      * failure's text.
      */
     outside(request: OutsideRequest, channel: Channel, via: string): Promise<OutsideResponse>;
+    /**
+     * Has a plugin's question put to the person (./ask.ts), through the `/host.html` frame of `channel`: the page
+     * whose call led to it. `question.asker` is the app whose plugin asks (the broker's word). Always resolves.
+     * None: this client has nowhere to ask, and every question is declined.
+     */
+    ask?(question: AskQuestion, channel: Channel): Promise<Asked>;
     /** Whether an app's plugin subscribed the last time it ran here (subscribed.ts). */
     subscribed: SubscribedStore;
     /**
@@ -1175,11 +1188,34 @@ export class ClientHost {
                     (e) => this.fail(id, String((e as Error)?.message ?? e)),
                 );
             }
-            case "ask":
-                // The host's own question to the user: this host has no
-                // surface of its own to ask on yet, and never asks through
-                // a page. Unanswered is declined.
-                return this.fail(id, failure("declined", "this client cannot ask that question yet"));
+            // A PLUGIN'S QUESTION TO THE PERSON (./ask.ts; ../../../DOCK-APPS.md, section 12). This host has no
+            // surface of its own and shows no text: under the dock the asking app's own dialog page asks, in a
+            // modal the dock draws; anywhere else the question is declined as it always was.
+            //   - WHO ASKS is the broker's stamp on the call (`call.app`), and WHOSE PAGE started it is this
+            //     host's own knowledge of the call at the root (`pageThatAsked`). Nothing in the arguments
+            //     names either;
+            //   - only inside a call a page started, and that page still attached;
+            //   - THE PAGE'S OWN APP'S PLUGIN (`call.app` is the app of the page at the root) is answered yes at
+            //     once and nobody is asked: an app is not asked about itself while the person is in it. The
+            //     page's app is the channel's (the origin of the window that made the call; under the dock, the
+            //     app the dock made that frame for), and `pageThatAsked` has held the broker's origin to it. Not
+            //     the plugin that called last: for A's page -> B's plugin -> C's plugin, C's question is put to
+            //     the person. A yes authorizes nothing: a transaction's consent is consent.ts, as before;
+            //   - yes is answered as the terminal answers the first choice: the index 0 (`host::ask` -> u32).
+            //     Everything else is a failure of the kind `declined`, with why.
+            case "ask": {
+                if (call.notification) return;
+                const page = pageThatAsked(this.open, call.root, call.origin);
+                if (typeof page === "string" || !this.channels.has(page)) return this.fail(id, NO_SURFACE);
+                if (call.app === page.app) return this.reply(id, "ok", 0);
+                const question = readQuestion(args?.question);
+                if ("declined" in question) return this.fail(id, question.declined);
+                if (!this.deps.ask) return this.fail(id, NO_SURFACE);
+                return void this.deps.ask({ asker: call.app, ...question }, page).then(
+                    (outcome) => (outcome.yes === true ? this.reply(id, "ok", 0) : this.fail(id, outcome.declined)),
+                    () => this.fail(id, NO_SURFACE),
+                );
+            }
             default:
                 // A service this host does not have: said in the ONE form a plugin recognises
                 // (`psibase_client_plugin::Error::is_unknown_method`), with no kind before it, so

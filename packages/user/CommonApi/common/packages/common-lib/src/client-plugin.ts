@@ -300,6 +300,17 @@ export interface ClientPlugin<
      */
     onPresent(handler: (asked: ClientPluginPresent) => void): () => void;
     /**
+     * FOR THIS APP'S PERMISSION DIALOG PAGE ONLY (`/ask.html`: `ASK_PAGE`; Supervisor DOCK-APPS.md, section 12).
+     * When this app's plugin asks the person a question (`host::ask`), the dock shows this app's `/ask.html` in a
+     * modal, and that page draws the question and answers it. Registering says to the supervisor "this page is
+     * the dialog" (once, when the channel is open); the handler is then given the question that waits: `from`,
+     * the app whose page the person was using (the supervisor's word), and `text` and `data` exactly as this
+     * app's plugin gave them. Call `answer("yes" | "no")` from the person's press, once. On any other page of
+     * the app this does nothing (and says so in the console): no question is sent to an ordinary page.
+     * Returns the stop.
+     */
+    onAsk(handler: (question: ClientPluginAsk) => void): () => void;
+    /**
      * Who this app is entered as and the accounts connected to it, read
      * fresh from the device's key store; or `{ unavailable: true }`: ask
      * the legacy supervisor (always so on WebKit). Never rejects. See WHO
@@ -361,6 +372,18 @@ export type ClientPluginSession =
       }
     | { unavailable: true };
 
+/** The path of an app's permission dialog page, on the app's own site. */
+export const ASK_PAGE = "/ask.html";
+
+export interface ClientPluginAsk {
+    /** The app whose page the person was using when this app's plugin asked (it may be this app). */
+    from: string;
+    text: string;
+    data?: Uint8Array;
+    /** The person's answer. Only the first call counts. */
+    answer(answer: "yes" | "no"): void;
+}
+
 export interface ClientPluginPresent {
     route: string;
     request: string;
@@ -408,6 +431,9 @@ const connect = (): ClientPlugin => {
     const sessionHandlers = new Set<(state: ClientPluginState) => void>();
     const presentHandlers = new Set<(asked: ClientPluginPresent) => void>();
     const sessionChangedHandlers = new Set<() => void>();
+    const askHandlers = new Set<(question: ClientPluginAsk) => void>();
+    /** This page said it is its app's dialog (`ask-ready`): said once. */
+    let saidReady = false;
     /**
      * What was asked besides calls, by id: `session` and `accounts` of the
      * frame itself, `network-name` of the host behind it.
@@ -533,6 +559,22 @@ const connect = (): ClientPlugin => {
             a.answer(payload);
         } else if (payload.kind === "session-changed") {
             sessionChangedHandlers.forEach((h) => safely(h));
+        } else if (payload.kind === "ask") {
+            // (Only a page that said `ask-ready` is sent one; a page that did not takes none.)
+            const { id, from, text, data } = payload;
+            if (!saidReady || typeof id !== "number" || typeof from !== "string" || typeof text !== "string") return;
+            let answered = false;
+            const question: ClientPluginAsk = {
+                from,
+                text,
+                ...(data instanceof Uint8Array ? { data } : {}),
+                answer: (answer) => {
+                    if (answered || (answer !== "yes" && answer !== "no")) return;
+                    answered = true;
+                    post({ action: "ask-answer", id, answer });
+                },
+            };
+            askHandlers.forEach((h) => safely(() => h(question)));
         }
     };
     window.addEventListener("message", received);
@@ -695,7 +737,9 @@ const connect = (): ClientPlugin => {
             | { action: "switch-intent"; id: number; account: string; n: string }
             | { action: "seal" | "unseal"; id: number; name: string; data: string; as: string }
             | { action: "user-preferences"; id: number }
-            | { action: "proceed"; hop: string },
+            | { action: "proceed"; hop: string }
+            | { action: "ask-ready" }
+            | { action: "ask-answer"; id: number; answer: "yes" | "no" },
     ) =>
         target!.frame.postMessage(
             { type: CLIENT_PLUGIN_REQUEST, channel, ...request },
@@ -829,6 +873,21 @@ const connect = (): ClientPlugin => {
         },
         onSession: (handler) => listen(sessionHandlers, handler),
         onPresent: (handler) => listen(presentHandlers, handler),
+        onAsk: (handler) => {
+            if (window.location.pathname !== ASK_PAGE) {
+                console.error(`client plugin: onAsk is for the app's dialog page (${ASK_PAGE}) only: nothing is asked of this page`);
+                return () => undefined;
+            }
+            const stop = listen(askHandlers, handler);
+            if (!saidReady) {
+                saidReady = true;
+                void opened.then(
+                    () => post({ action: "ask-ready" }),
+                    () => undefined,
+                );
+            }
+            return stop;
+        },
         proceed: (need) => {
             if (!need || typeof need.hop !== "string") return;
             proceeding = true;
