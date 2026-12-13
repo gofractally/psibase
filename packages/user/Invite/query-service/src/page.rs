@@ -24,6 +24,8 @@ pub struct Shown {
     pub favor: String,
     /// `open`, `used`, `expired`, `cancelled`; `unknown` for no record.
     pub state: String,
+    /// The account it made, in the document its inviter is given; empty
+    /// for everybody else.
     pub account: String,
     /// Seconds since 1970.
     pub expires: u32,

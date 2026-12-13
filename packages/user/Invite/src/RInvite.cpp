@@ -64,6 +64,9 @@ namespace UserService
 
       struct Query
       {
+         /// Who is signed in to the invite service's own host; nobody otherwise.
+         std::optional<AccountNumber> user;
+
          auto inviteById(uint32_t inviteId) const
          {
             auto invite =
@@ -111,8 +114,24 @@ namespace UserService
             return Decimal{cost, Precision{token->precision}};
          }
 
+         /// What happened to an invite, and by whom: who made it, who
+         /// accepted it, WHICH ACCOUNT IT CREATED. The inviter's own
+         /// session only: anybody else, and a request with no session, is
+         /// refused. (Who the inviter is, is the invite's own record's
+         /// word: the record of a gift invite, which is kept, or the
+         /// invite itself while it exists. An id with neither has no
+         /// inviter, and nobody is answered.)
          auto history(uint32_t inviteId, psio::graphql::page_args page) const
          {
+            auto                         tables = Invite::Tables(Invite::service, KvMode::read);
+            std::optional<AccountNumber> inviter;
+            if (auto gift = tables.open<GiftTable>().get(inviteId))
+               inviter = gift->inviter;
+            else if (auto invite = tables.open<InviteTable>().get(inviteId))
+               inviter = invite->inviter;
+            check(user.has_value() && inviter.has_value() && *user == *inviter,
+                  "permission denied: the history of an invite is answered to its inviter only, "
+                  "signed in to invite");
             return EventQuery<InviteEvent>("history.invite.updated")
                 .condition(std::format("inviteId = {}", inviteId))
                 .page(std::move(page))
@@ -153,7 +172,8 @@ namespace UserService
                if (!Native::tables(KvMode::read).open<CodeTable>().get(pqlService))
                   return std::nullopt;
                // With who is signed in: one of its queries (`consumed`) is
-               // answered to the inviter alone.
+               // answered to the inviter alone, and so is which account an
+               // invite made, wherever it is said.
                return Actor<ServerInterface>{service, pqlService}.serveSys(std::move(request),
                                                                            std::nullopt, user);
             }
@@ -161,7 +181,7 @@ namespace UserService
             if (auto result = serveSimpleUI<Invite, false>(request))
                return result;
 
-            if (auto result = serveGraphQL(request, Query{}))
+            if (auto result = serveGraphQL(request, Query{user}))
                return result;
 
             // The app's site (its page, the accept page's script and style,
