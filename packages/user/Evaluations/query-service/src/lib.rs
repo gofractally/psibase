@@ -222,5 +222,10 @@ mod service {
         None.or_else(|| serve_graphql(&request, Query))
             // Serves a GraphiQL UI interface at the /graphiql endpoint
             .or_else(|| serve_graphiql(&request))
+            // The pages: the folder `site` of this account's files in the
+            // file store (`site-store = "files"` in ../service/Cargo.toml).
+            // Served here, and not left to the http service, because the
+            // page is single-page (`_spa`): its routes are this app's.
+            .or_else(|| psibase::serve_site(&request, "site"))
     }
 }
