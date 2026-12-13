@@ -5,10 +5,19 @@ namespace psibase
    namespace
    {
       // A return value this long is in the caller's hands after one host
-      // call. It is on the stack, and a service has 8 KiB of that: an
-      // entry of this service that the callee makes cannot write to it,
-      // which it could to a buffer of the instance.
-      constexpr std::uint32_t firstResultSize = 256;
+      // call; a longer one takes a second (getResult). It is on the stack:
+      // an entry of this service that the callee makes cannot write to
+      // it, which it could to a buffer of the instance.
+      //
+      // It is small because a service has 8 KiB of stack, and every entry
+      // of a service that is in a call holds one of these. At 256 bytes
+      // an entry of the test service Nest took 720 bytes of stack:
+      // entered again and again, the service ran out at its twelfth
+      // entry, and its transaction failed with a trap before the chain's
+      // limit on nested calls (14) stopped it. At 64 an entry takes 528,
+      // and the deepest chain the limit allows fits
+      // (packages/psibase_tests/test/test_trace_depth.cpp).
+      constexpr std::uint32_t firstResultSize = 64;
 
       const internal::RunningAction& runningAction()
       {
