@@ -367,15 +367,11 @@ form as the fuel prefix:
 - WHO PAYS: the person. The fuel of one to five small actions in a transaction they were sending anyway, and
   the storage of the rows (about 100 bytes each; at most 1 + 64 an account).
 
-### Can account creation carry the Account row
+### The Account row at creation
 
-Not as the tree is. The creation transaction is the node's sign-up service's (`x-signup`, told the name, a ticket
-and two public keys by the vault's page: `Vault/ui/src/passkey/signup.ts`); the new account sends nothing in it,
-and `publishAccount`'s writer is `get_sender()`. To carry it, the vault's page would tell the sign-up service a
-third public value and `key-roots` would take a create-only write for a new account from the service that
-creates accounts. That adds no trust (the same service already sets the account's ACTIVE key from what it was
-told) and it would mean no new account is ever without a first-contact key. It is a sponsor path, which this
-note refuses elsewhere, so it is NOT BUILT and is a question for the owner (10).
+Ruled (question 10): section 6B. What is left for this pending path is the REMAINDER: an account made any other
+way (a service's or a CLI's direct `auth-sig::newAccount`, `invite::createAccount` with its one key), and every
+account that existed before this shipped.
 
 ### Until it is published
 
@@ -404,6 +400,101 @@ Done alone ONLY when the person said so. Two forms, one built:
 clpsi assembles and signs its own transactions (`rust/clpsi/src/driver.rs`), with no `consent.ts`. The same rule
 belongs there (the suffix, the read before, pending kept in the session) and is built with the terminal's step,
 not with milestone 3.
+
+## 6B. The account's init keys: handed over at creation
+
+THE OWNER'S RULING (2026-12-13, to the coordinator, on question 10): "Yes.. and invite acceptance too.. you give
+it the init keys you need on your account."
+
+ONE NOTION: the account's INIT KEYS are the public keys a new account hands over when it is made. Today: owner
+and active (to `auth-sig`). Now also the first-contact extended public key (to `key-roots`). The record that
+carries what is `key-roots`'s:
+
+```
+InitKeys { suite: u8 = 2, first_contact: [65] }
+```
+
+(If the owner chooses an account statement key for signing, section 9, it is one more member of this record and
+of the `Account` row. It is not there now.) A new account is then reachable from its first block and never needs
+a publication of its own for the `Account` row.
+
+### The vault derives them before the account exists
+
+Confirmed on the branch. `Vault/ui/src/passkey/page.ts` makes the passkey (548), unlocks with its PRF (563), and
+derives owner and active from that and the NAME, which was chosen first (on the sign-up service's pages, or the
+invite's page) and is in the page's address; it tells them at 617, `ask({ name, owner, active })`, before
+anything exists on the chain. M and the first-contact key need exactly the same three things (section 2: the
+passkey's secret, the chain's id, the account's number), so the page derives `InitKeys` there and adds it to that
+one call: `ask({ name, owner, active, init })`. Both paths start from that line.
+
+### Path 1: the sign-up service
+
+`page.ts` -> `signup.ts` `finalise` (POST `x-signup.<root>/finalise`, `{ ticket, name, owner, active }`) ->
+`packages/local/XSignup/src/XSignup.cpp` `finaliseTicket` -> `creationActions(sponsor, name, owner, active,
+funded)` (1170), a transaction SENT BY THE NETWORK'S SPONSOR ACCOUNT: `auth-sig::newAccount(name, owner,
+active)` (which calls `accounts::newAccount(name, auth-sig, RequireNew)` and records the sender as the account's
+recovery partner), then `genesis::welcome(name)` where the network funds new accounts. (`serveCreate`, 1200, the
+service's other entry, builds the same actions.)
+
+THE CHANGE: `FinaliseRequest` and `CreateRequest` gain `init`; `creationActions` adds, after `newAccount`,
+`Action{ sender = sponsor, service = key-roots, method = initAccount, (name, init) }`. Omitted where the network
+has no `key-roots`.
+
+### Path 2: an invite
+
+`page.ts` (`via`: the invite's page asked) -> `Invite/ui/src/accept.ts` `create` (303) -> the invite query
+service's `creation(account, owner, ownerSeq, active, activeSeq)` (query-service/src/lib.rs:455), which answers
+the packed action -> ONE action, `invite::newAccount(newAccount, owner, active)`, sent by the credential sender
+and signed with the invite's key -> `Invite.cpp` `Invite::newAccount` (397): counts the invite, then
+`auth-sig::newAccount` (the invite service is the sender, so it is the recovery partner), the inviter, the gift.
+
+THE CHANGE: `creation(...)` and `invite::newAccount` gain `init: InitKeys`; `Invite::newAccount` calls
+`key-roots::initAccount(newAccount, init)` right after `auth-sig::newAccount`. `invite::createAccount(name, key)`
+(one key, no passkey behind it) is left as it is: such an account is the remainder.
+
+### Why key-roots accepts the write, exactly
+
+`initAccount(account, init)` writes the `Account` row (version 1) only when ALL of:
+
+1. THE ACCOUNT WAS CREATED EARLIER IN THIS SAME TRANSACTION. `accounts` says so: a new read-only action,
+   `createdNow(name) -> bool`, answered from a list in the service's memory of the names its `newAccount` made
+   in this transaction. (It keeps such a list already for `preapproveAcc`: `PREAPPROVED` in
+   `Accounts/service-rs/src/lib.rs`, `preapprovedAccounts` in `Accounts.cpp`, "for as long as this instance
+   lives (a transaction)".) THIS IS A CHANGE TO A SYSTEM SERVICE, in both its implementations, and the node's
+   promise that a service's memory lasts the transaction and no longer must be confirmed before it is built on.
+2. THE CALLER IS WHO CREATED IT: `get_sender()` is the account's recovery partner in `auth-sig` (the sender of
+   its `newAccount`: the sponsor, or `invite`).
+3. THERE IS NO `Account` ROW for it.
+
+Otherwise it ABORTS, and with it the creation: here that is right (nothing of a person's is taken down; the
+creator sent something wrong). Because of 1, NO EXISTING ACCOUNT can ever be given keys by this action: not by
+its partner, not by the sponsor, not when it has no row. Because of 2, another action smuggled into the creating
+transaction by somebody else cannot do it either. The key is checked as every key is (a point of the curve).
+
+WHAT THE CREATOR IS TRUSTED WITH: it could hand over another first-contact key than the vault told it. It can
+already do that with the ACTIVE key, which is worse. And it is found: the account's first host reads the row and
+compares it with its vault's answer (section 6A, "the row holds another key"), and says so.
+
+If item 1 cannot be had from `accounts`, the fallback is that only rule 2 and 3 hold, which lets a recovery
+partner set the key of an EXISTING account that has no row. That is not acceptable and is not proposed: without
+item 1 this is not built, and new accounts use the remainder path.
+
+### Accounts made any other way
+
+No row at creation; the `Account` row is pending and rides the account's first transaction (section 6A).
+`keysOf` answers `no-account` until then.
+
+### Tests
+
+- Chain: `initAccount` in the creating transaction by the creator writes the row; refused: for an account made
+  in an earlier transaction (by its partner, with no row); by a sender that is not the creator, in the creating
+  transaction; a second time; a key that is no point (and the account is then not created).
+  `accounts::createdNow`: true after `newAccount` in the transaction, false in the next one.
+- XSignup: the finalise transaction has the action after `newAccount`; the row is there in the block the account
+  is; a request without `init` is refused; a network without `key-roots` creates as before.
+- Invite: `newAccount` with `init` writes the row; a bad `init` creates nothing and the invite is not counted.
+- Vault: the `init` the page tells equals what `ks/account-keys` answers for the account after sign-in.
+- Host: an account whose row was written at creation has nothing pending at its first sign-in.
 
 ## 7. Two passkeys on one account
 
@@ -576,8 +667,7 @@ THE OWNER'S QUESTIONS (the review's nine, being put to him by the coordinator):
 7. Generation: raised when, and then everything of section 2's "not specified".
 8. May a person remove an app's published key?
 9. Two passkeys on one account: accept for now, or bridge first?
-10. May the sign-up service write a new account's `Account` row at creation (section 6A)? Without it a new
-    account cannot be written to first until its first transaction.
+10. RULED 2026-12-13: yes, and invite acceptance too (section 6B).
 
 Also for his eyes, outside this change: a terminal keeps the account's ACTIVE key in a file under a passphrase,
 as on head. After this change it is the only thing of the account on a terminal's disk, and it is a key at rest
