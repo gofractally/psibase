@@ -1,7 +1,6 @@
 // What the sign-in suites share: a visitor with a device of virtual
 // passkeys, the steps a visitor takes through sign-up and log-in, and what
-// the chain and the browser say afterwards. Lifted from sign-in-flow.mjs,
-// which keeps its own copy.
+// the chain and the browser say afterwards. Lifted from sign-in-flow.mjs.
 //
 // A script that uses this is run from a directory that holds both files:
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node <script>.mjs <port>
@@ -43,7 +42,7 @@ export const browser = await chromium.launch({ executablePath: exe, headless: tr
  * What a page of a visitor is given: this script's ears on it, and the device's passkeys (a virtual authenticator
  * is one page's). `from`: another page of the same visitor, whose passkeys this one is to have too.
  */
-const equip = async (p, page, hasPrf, from) => {
+export const equip = async (p, page, hasPrf, from) => {
     page.on("console", (m) => {
         const at = /^PASSKEY_PROMPT .* at=(\S+)/.exec(m.text());
         if (at) promptedAt.push(at[1]);
@@ -279,10 +278,8 @@ export const carryOn = async (p, name, { password, host = `${app}.${root}`, swit
                 await page.fill("#name", name);
                 await page.waitForFunction((want) => document.getElementById("name-says")?.textContent?.includes(`${want} is free`), name, { timeout: T });
                 p.nameForm.button = (await page.locator('form button[type="submit"]').innerText()).trim();
-                const [vault] = await Promise.all([p.context.waitForEvent("page", { timeout: T }), page.click('form button[type="submit"]')]);
                 const invitePage = page;
-                const had = { cdp: p.cdp, authenticatorId: p.authenticatorId };
-                Object.assign(p, await equip(p, vault, p.hasPrf ?? true, had));
+                const { vault } = await openVault(p, page);
                 p.page = page = vault;
                 p.invitePage = invitePage;
             });
@@ -311,6 +308,29 @@ export const carryOn = async (p, name, { password, host = `${app}.${root}`, swit
         await page.waitForTimeout(300);
     }
 };
+/**
+ * On the invite's page, with a name that is free typed in: "Create passkey". Gives the vault's window, which that
+ * press opens and where the passkey is made.
+ *
+ * THE DEVICE IS THAT WINDOW'S FROM HERE. A virtual authenticator is one page's, so the new window is given one with
+ * the passkeys the visitor had; `p.cdp` and `p.authenticatorId` are then the window's. A PASSKEY COPIED TO ANOTHER
+ * PAGE NO LONGER GIVES ITS SECRET (Chromium keeps that apart from what it lets a script copy): an account's passkey
+ * opens the account only in the window it was made in. A script that logs in with a passkey later does it in that
+ * window (after a sign-up through carryOn, `p.page`), and not after a further sign-up on the same device.
+ *
+ * `release()`: the device the visitor had before, for a window that closed having made no passkey.
+ */
+export const openVault = async (p, page = p.page) => {
+    const [vault] = await Promise.all([p.context.waitForEvent("page", { timeout: T }), page.click(`${NAME_FORM} button[type="submit"]`)]);
+    const had = { cdp: p.cdp, authenticatorId: p.authenticatorId };
+    try {
+        Object.assign(p, await equip(p, vault, p.hasPrf ?? true, had));
+    } catch (e) {
+        // (The window had gone already: the invite's page said the sign-up could not go on.)
+        if (!vault.isClosed()) throw e;
+    }
+    return { vault, release: () => Object.assign(p, had) };
+};
 /** "New here?": the first screen's button for the sign-in provider. */
 export const PROVIDER = "#start-new:not([hidden]) #start-providers button >> nth=0";
 /** Signs up from the first screen: the provider, the username, its passkey, in. */
@@ -325,10 +345,14 @@ export const toNameScreen = async (p, handle) => {
     // it made, on the invite's own page, which asks for the name (gofractally/psibase#2532).
     await p.page.waitForSelector(HOW, { timeout: T });
     await p.page.click(HOW);
-    await p.page.waitForSelector("#login", { timeout: T });
-    await p.page.fill("#login", handle);
-    await p.page.click("#approve");
-    await p.page.waitForSelector(`${NAME_FORM} #name`, { timeout: T });
+    // (A provider with a page of its own, #login and #approve, is told the handle. The development provider has no
+    // page, and every sign-up through it is an identity of its own.)
+    await p.page.waitForSelector(`#login, ${NAME_FORM} #name`, { timeout: T });
+    if (await visible(p.page, "#login")) {
+        await p.page.fill("#login", handle);
+        await p.page.click("#approve");
+    }
+    await p.page.waitForSelector(`${NAME_FORM} #name:not([disabled])`, { timeout: T });
 };
 /** The sign-up service's first page: its first way. And the form of the invite's page, where the name is chosen. */
 export const HOW = "#providers button >> nth=0";
