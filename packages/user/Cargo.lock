@@ -2792,6 +2792,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "key-roots"
+version = "0.29.0"
+dependencies = [
+ "key-roots-pkg",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_app_keys",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "key-roots-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_app_keys",
+ "psibase_client_plugin",
+ "psibase_names",
+ "psio",
+ "serde_json",
+]
+
+[[package]]
+name = "key-roots-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "key-roots-client-api",
+ "psibase_client_plugin",
+ "psio",
+ "serde_json",
+]
+
+[[package]]
+name = "key-roots-pkg"
+version = "0.29.0"
+dependencies = [
+ "key-roots",
+ "psibase-user-workspace-hack",
+ "r-key-roots",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3712,6 +3757,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "psibase_app_keys"
+version = "0.29.0"
+dependencies = [
+ "aes-gcm",
+ "hkdf",
+ "hmac",
+ "k256",
+ "sha2",
+]
+
+[[package]]
 name = "psibase_client_plugin"
 version = "0.29.0"
 dependencies = [
@@ -4004,6 +4060,19 @@ dependencies = [
  "async-graphql",
  "ipfs",
  "ipfs-core",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "r-key-roots"
+version = "0.29.0"
+dependencies = [
+ "key-roots",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_service",
