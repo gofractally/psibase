@@ -1949,7 +1949,8 @@ impl Driver {
             // (it started after the sign-in that handed them over) says
             // so, and the plugin is told to sign in through the browser
             // again: no passphrase brings them back.
-            "app_decap" | "app_sign" => {
+            // (`app_pub`, `app_xpub`: the app's own keys. This terminal's vault cannot say them yet, and says so.)
+            "app_decap" | "app_sign" | "app_pub" | "app_xpub" => {
                 let asked = self.broker.app_keys(id).map_err(|why| anyhow!("{}", failure(kind::HOST, why)))?;
                 let of_the_vault = crate::appkeys::asked_of_the_vault(&asked).map_err(|why| anyhow!("{why}"))?;
                 let said = self.vault.app_keys(&asked.user, asked.sign, &of_the_vault);

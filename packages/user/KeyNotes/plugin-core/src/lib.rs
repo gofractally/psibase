@@ -166,7 +166,7 @@ macro_rules! plugin {
             // (What is not a box is left out of the call: a vault refuses a whole call for one bad one-time key.)
             let parts: Vec<_> = sealed.iter().map(|s| keys::split_sealed(s).ok()).collect();
             let items: Vec<DecapItem> = parts.iter().flatten().map(|(eph, _)| DecapItem { eph: eph.to_vec(), context: NOTE.to_vec() }).collect();
-            let mut secrets = if items.is_empty() { Vec::new() } else { host::app_decap(mine.enc.to_vec(), items).await? }.into_iter();
+            let mut secrets = if items.is_empty() { Vec::new() } else { host::app_decap(host::AppKey::root(), mine.enc.to_vec(), items).await? }.into_iter();
             Ok(parts
                 .iter()
                 .map(|part| {

@@ -75,7 +75,7 @@
 use anyhow::Result;
 use psibase_client_plugin::envelope::{self, Envelope, ERROR, HELD, HOST, LOGIN, NEXT, OK, VAULT, VIEWS};
 use psibase_client_plugin::host::api::args;
-use psibase_client_plugin::host::{Allowed, Evidence};
+use psibase_client_plugin::host::{app_key, Allowed, AppKey, Evidence, MAX_APP_LABELS};
 use psibase_client_plugin::{failure, kind};
 use psio::{JsonText, PsszPack, PsszUnpack};
 use std::collections::{HashMap, VecDeque};
@@ -240,6 +240,10 @@ pub struct VaultCall {
 /// used (`psibase_client_plugin::host::app_decap`, `app_sign`).
 pub const APP_DECAP: &str = "app_decap";
 pub const APP_SIGN: &str = "app_sign";
+/// And by which it is told its user's public keys in its own app
+/// (`psibase_client_plugin::host::app_pub`, `app_xpub`).
+pub const APP_PUB: &str = "app_pub";
+pub const APP_XPUB: &str = "app_xpub";
 
 /// What the host is to have the vault do with the signed-in user's key in
 /// ONE APP: open boxes sealed to it, or sign digests under it. Only
@@ -252,8 +256,16 @@ pub struct AppKeyCall {
     pub call: u64,
     pub user: String,
     pub app: String,
-    /// `app_sign`; false: `app_decap`.
+    /// `app_sign`; false: `app_decap`, or (see `public`) a public key.
     pub sign: bool,
+    /// `app_pub` or `app_xpub`: the vault is to answer the PUBLIC key of
+    /// `key` (a plain key, 33 bytes; an extended key, 65) and use nothing.
+    /// There are then no items and no expected key.
+    pub public: bool,
+    /// Which of the user's keys in the app: for `app_decap` the key the
+    /// boxes were sealed to; for a public key, the key. For `app_sign`:
+    /// `AppKey::root()` (what signs is not chosen by the plugin).
+    pub key: AppKey,
     /// The user's public key in the app as the plugin derived it from the
     /// chain (33 bytes), or empty.
     pub expected: Vec<u8>,
@@ -436,6 +448,9 @@ pub struct Broker {
     /// ([`APP_DECAP`], [`APP_SIGN`]), by their host call's id, until the
     /// host takes one ([`Broker::app_keys`]): once.
     app_key_calls: HashMap<u64, AppKeyCall>,
+    /// The labels each app's plugin has named for its user's keys in this
+    /// session (a broker is one session): at most [`MAX_APP_LABELS`] an app.
+    app_labels: HashMap<String, std::collections::HashSet<String>>,
     /// The presentations that are open, by app and request id.
     presentations: HashMap<(String, String), Presentation>,
     next_id: u64,
@@ -496,6 +511,7 @@ impl Broker {
             txs: HashMap::new(),
             submits: HashMap::new(),
             app_key_calls: HashMap::new(),
+            app_labels: HashMap::new(),
             presentations: HashMap::new(),
             next_id: 0,
             next_instance: 0,
@@ -1161,7 +1177,7 @@ impl Broker {
                 return self.vouch(call);
             }
             // And whose key in which app the vault is asked to use.
-            if matches!(call.method.as_str(), APP_DECAP | APP_SIGN) {
+            if matches!(call.method.as_str(), APP_DECAP | APP_SIGN | APP_PUB | APP_XPUB) {
                 return self.app_key_call(call);
             }
             self.host_calls.push(call);
@@ -2050,17 +2066,41 @@ impl Broker {
                 return Err(failure(kind::NOT_SIGNED_IN, "sign in first"));
             }
             let bad = |e: psio::pssz::PsszError| failure(kind::HOST, format!("{}: bad arguments: {e}", call.method));
-            let (expected, items): (Vec<u8>, Vec<(Vec<u8>, Vec<u8>)>) = if sign {
+            let public = matches!(call.method.as_str(), APP_PUB | APP_XPUB);
+            let (key, expected, items): (AppKey, Vec<u8>, Vec<(Vec<u8>, Vec<u8>)>) = if sign {
                 let a: args::app_sign = psio::from_pssz(&call.body).map_err(bad)?;
-                (a.expected, a.items.into_iter().map(|item| (item.digest, item.context)).collect())
+                (AppKey::root(), a.expected, a.items.into_iter().map(|item| (item.digest, item.context)).collect())
+            } else if call.method == APP_PUB {
+                let a: args::app_pub = psio::from_pssz(&call.body).map_err(bad)?;
+                (AppKey::plain(&a.label), Vec::new(), Vec::new())
+            } else if call.method == APP_XPUB {
+                let a: args::app_xpub = psio::from_pssz(&call.body).map_err(bad)?;
+                (AppKey::extended(&a.label), Vec::new(), Vec::new())
             } else {
                 let a: args::app_decap = psio::from_pssz(&call.body).map_err(bad)?;
-                (a.expected, a.items.into_iter().map(|item| (item.eph, item.context)).collect())
+                (a.key, a.expected, a.items.into_iter().map(|item| (item.eph, item.context)).collect())
             };
-            if let Some(fault) = psibase_client_plugin::host::app_request_fault(sign, &expected, items.iter().map(|(value, context)| (&value[..], &context[..]))) {
+            // (A public key is asked for a label and nothing else: the label is checked as a plain key's is.)
+            let named = AppKey { kind: if public && key.kind == app_key::EXTENDED { app_key::PLAIN } else { key.kind }, ..key.clone() };
+            if let Some(fault) = psibase_client_plugin::host::app_key_fault(&named) {
                 return Err(failure(kind::HOST, format!("{}: {fault}", call.method)));
             }
-            Ok(AppKeyCall { call: id, user: self.user.clone(), app: call.app.clone(), sign, expected, items })
+            if !public {
+                if let Some(fault) = psibase_client_plugin::host::app_request_fault(sign, &expected, items.iter().map(|(value, context)| (&value[..], &context[..]))) {
+                    return Err(failure(kind::HOST, format!("{}: {fault}", call.method)));
+                }
+            }
+            // A label is the app's own, and an app has so many in a session: one more is refused, whatever it is for.
+            if !key.label.is_empty() {
+                let labels = self.app_labels.entry(call.app.clone()).or_default();
+                if !labels.contains(&key.label) {
+                    if labels.len() >= MAX_APP_LABELS {
+                        return Err(failure(kind::HOST, format!("{}: at most {MAX_APP_LABELS} labels an app in a session", call.method)));
+                    }
+                    labels.insert(key.label.clone());
+                }
+            }
+            Ok(AppKeyCall { call: id, user: self.user.clone(), app: call.app.clone(), sign, public, key, expected, items })
         })();
         if call.notification {
             // Nobody to answer: nothing is asked of a vault for it.
@@ -3624,7 +3664,7 @@ mod tests {
     }
 
     fn decap(request: u64, expected: Vec<u8>, items: Vec<DecapItem>) -> Envelope {
-        Envelope { to: "host".into(), method: APP_DECAP.into(), request, body: psio::to_pssz(&(expected, items)), ..Envelope::default() }
+        Envelope { to: "host".into(), method: APP_DECAP.into(), request, body: psio::to_pssz(&(AppKey::root(), expected, items)), ..Envelope::default() }
     }
 
     /// What `plugin` was answered for its request `local`, as text (an error's sentence).
@@ -3648,11 +3688,108 @@ mod tests {
         let calls = broker.pump();
         assert_eq!(calls.iter().map(|c| (c.app.as_str(), c.from.as_str(), c.method.as_str())).collect::<Vec<_>>(), [("notes", "notes", APP_DECAP), ("notes", "notes", APP_SIGN)]);
         let asked = broker.app_keys(calls[0].id).unwrap();
-        assert_eq!(asked, AppKeyCall { call: calls[0].id, user: "alice".into(), app: "notes".into(), sign: false, expected: vec![3; 33], items: vec![(vec![2; 33], b"note/1".to_vec())] });
+        assert_eq!(asked, AppKeyCall { call: calls[0].id, user: "alice".into(), app: "notes".into(), sign: false, public: false, key: AppKey::root(), expected: vec![3; 33], items: vec![(vec![2; 33], b"note/1".to_vec())] });
         let signed = broker.app_keys(calls[1].id).unwrap();
         assert_eq!((signed.app.as_str(), signed.user.as_str(), signed.sign, signed.items.len()), ("notes", "alice", true, 1));
         // The arguments have no member that is an app or an account: there is nothing to name another with.
         assert_eq!(psio::from_pssz::<args::app_decap>(&calls[0].body).unwrap().items.len(), 1);
+    }
+
+    fn decap_with(request: u64, key: AppKey) -> Envelope {
+        Envelope { to: "host".into(), method: APP_DECAP.into(), request, body: psio::to_pssz(&(key, vec![3u8; 33], vec![decap_item()])), ..Envelope::default() }
+    }
+
+    fn public(request: u64, method: &str, label: &str) -> Envelope {
+        Envelope { to: "host".into(), method: method.into(), request, body: psio::to_pssz(&(label.to_string(),)), ..Envelope::default() }
+    }
+
+    #[test]
+    fn which_key_of_the_app_is_the_plugins_to_say_and_whose_app_never_is() {
+        let mut broker = Broker::new("alice", "c");
+        let notes = Fake::default();
+        notes.send_next(decap_with(1, AppKey::plain("enc")));
+        notes.send_next(decap_with(2, AppKey::child("room", 7)));
+        notes.send_next(decap_with(3, AppKey::first_contact()));
+        notes.send_next(public(4, APP_PUB, "enc"));
+        notes.send_next(public(5, APP_XPUB, "room"));
+        broker.add_plugin("notes", Box::new(notes.clone()));
+        let calls = broker.pump();
+        let asked: Vec<AppKeyCall> = calls.iter().map(|c| broker.app_keys(c.id).unwrap()).collect();
+        assert!(asked.iter().all(|a| a.app == "notes" && a.user == "alice" && !a.sign));
+        assert_eq!(asked.iter().map(|a| (a.key.clone(), a.public)).collect::<Vec<_>>(), [
+            (AppKey::plain("enc"), false),
+            (AppKey::child("room", 7), false),
+            (AppKey::first_contact(), false),
+            (AppKey::plain("enc"), true),
+            (AppKey::extended("room"), true),
+        ]);
+        // A public key is asked with a label and nothing else: no item, no expected key.
+        assert!(asked[3].items.is_empty() && asked[3].expected.is_empty() && asked[4].items.is_empty());
+    }
+
+    #[test]
+    fn a_key_that_is_not_one_of_the_kinds_or_a_label_that_is_not_a_label_never_reaches_a_host() {
+        let mut broker = Broker::new("alice", "c");
+        let notes = Fake::default();
+        let long = "a".repeat(33);
+        let cases: Vec<Envelope> = vec![
+            decap_with(1, AppKey::plain("")),
+            decap_with(2, AppKey::plain("Enc")),
+            decap_with(3, AppKey::plain(&long)),
+            decap_with(4, AppKey::plain(".enc")),
+            // An extended key opens nothing itself: a CHILD of it does.
+            decap_with(5, AppKey::extended("room")),
+            decap_with(6, AppKey { kind: 9, ..AppKey::default() }),
+            // What a kind does not take is not carried along.
+            decap_with(7, AppKey { label: "enc".into(), ..AppKey::root() }),
+            decap_with(8, AppKey { child: 1, ..AppKey::plain("enc") }),
+            decap_with(9, AppKey { label: "x".into(), ..AppKey::first_contact() }),
+            public(10, APP_PUB, ""),
+            public(11, APP_XPUB, "a b"),
+            public(12, APP_PUB, &long),
+        ];
+        let count = cases.len() as u64;
+        for case in cases {
+            notes.send_next(case);
+        }
+        broker.add_plugin("notes", Box::new(notes.clone()));
+        assert!(broker.pump().is_empty(), "none of them reaches a host");
+        for local in 1..=count {
+            assert!(said_no(&notes, local).starts_with("host: "), "request {local}");
+        }
+    }
+
+    #[test]
+    fn an_app_names_so_many_labels_in_a_session_and_one_more_is_refused_whatever_it_is_for() {
+        let mut broker = Broker::new("alice", "c");
+        let notes = Fake::default();
+        let chat = Fake::default();
+        for i in 0..MAX_APP_LABELS as u64 {
+            // (The three uses of a label count as one label.)
+            notes.send_next(match i % 3 {
+                0 => public(i + 1, APP_PUB, &format!("l{i}")),
+                1 => public(i + 1, APP_XPUB, &format!("l{i}")),
+                _ => decap_with(i + 1, AppKey::child(&format!("l{i}"), i)),
+            });
+        }
+        // A label already named, again and for another kind: not one more.
+        notes.send_next(decap_with(100, AppKey::plain("l0")));
+        notes.send_next(public(101, APP_XPUB, "l0"));
+        // One more label: refused, for every kind of use.
+        notes.send_next(public(102, APP_PUB, "more"));
+        notes.send_next(decap_with(103, AppKey::plain("more")));
+        // What needs no label is not counted.
+        notes.send_next(decap_with(104, AppKey::first_contact()));
+        notes.send_next(decap_with(105, AppKey::root()));
+        // Another app has its own count.
+        chat.send_next(public(1, APP_PUB, "more"));
+        broker.add_plugin("notes", Box::new(notes.clone()));
+        broker.add_plugin("chat", Box::new(chat.clone()));
+        let calls = broker.pump();
+        assert_eq!(calls.iter().filter(|c| c.app == "notes").count(), MAX_APP_LABELS + 4);
+        assert_eq!(calls.iter().filter(|c| c.app == "chat").count(), 1);
+        assert!(said_no(&notes, 102).contains("at most 32 labels"));
+        assert!(said_no(&notes, 103).contains("at most 32 labels"));
     }
 
     #[test]

@@ -16,6 +16,10 @@ const DIGEST = "33".repeat(32);
 const CONTEXT = Buffer.from("note/1").toString("hex");
 const SECRET = "ab".repeat(32);
 const SIGNATURE = "cd".repeat(64);
+/** The plugin's `AppKey` as its JSON carries it (rust/psibase_client_plugin/src/host.rs): the key under the account's key root. */
+const ROOT = { kind: 0, label: "", child: 0 };
+const PUB = "02" + "44".repeat(32);
+const XPUB = "03" + "55".repeat(64);
 
 const made = (user: string, vault: (request: AppKeyRequest) => AppKeySaid, withDoor = true) => {
     const asked: AppKeyRequest[] = [];
@@ -44,12 +48,12 @@ const made = (user: string, vault: (request: AppKeyRequest) => AppKeySaid, withD
 };
 
 const opens = (request: AppKeyRequest): AppKeySaid =>
-    request.op === "ks/app-decap" ? { ok: true, value: { secrets: request.items.map(() => SECRET) } } : { ok: true, value: { signatures: request.items.map(() => SIGNATURE) } };
+    request.op === "ks/app-pub" ? { ok: true, value: { key: PUB } } : request.op === "ks/app-xpub" ? { ok: true, value: { key: XPUB } } : request.op === "ks/app-decap" ? { ok: true, value: { secrets: request.items.map(() => SECRET) } } : { ok: true, value: { signatures: request.items.map(() => SIGNATURE) } };
 
 describe("the host calls `app_decap` and `app_sign`", () => {
     it("ask the vault for the app WHOSE PLUGIN ASKS, by the broker's word: an argument that names an app or an account is not read", async () => {
         const h = made("bob", opens);
-        const said = await h.ask("notes", "app_decap", { expected: KEY, items: [{ eph: EPH, context: CONTEXT }], app: "chat", account: "alice" });
+        const said = await h.ask("notes", "app_decap", { key: ROOT, expected: KEY, items: [{ eph: EPH, context: CONTEXT }], app: "chat", account: "alice" });
         expect(said).toEqual({ method: "ok", value: [SECRET] });
         expect(h.asked).toEqual([{ op: "ks/app-decap", app: "notes", expected: KEY, items: [{ eph: EPH, context: CONTEXT }] }]);
         // (No account crosses from the host: the frame that asks the vault says its own user. See below.)
@@ -59,18 +63,68 @@ describe("the host calls `app_decap` and `app_sign`", () => {
         expect(h.asked[1]).toEqual({ op: "ks/app-sign", app: "chat", items: [{ digest: DIGEST, context: CONTEXT }] });
     });
 
+    it("say WHICH KEY of the app the boxes were sealed to as the plugin said it, and nothing that is not one of the kinds reaches the vault", async () => {
+        const h = made("bob", opens);
+        const items = [{ eph: EPH, context: CONTEXT }];
+        for (const [key, told] of [
+            [ROOT, undefined],
+            [{ kind: 1, label: "enc", child: 0 }, { kind: "plain", label: "enc" }],
+            [{ kind: 2, label: "room", child: 7 }, { kind: "child", label: "room", child: "7" }],
+            // (A 64-bit number that JSON cannot carry as a number comes as its decimal text.)
+            [{ kind: 2, label: "room", child: "18446744073709551615" }, { kind: "child", label: "room", child: "18446744073709551615" }],
+            [{ kind: 3, label: "", child: 0 }, { kind: "first-contact" }],
+        ] as const) {
+            expect(await h.ask("notes", "app_decap", { key, expected: "", items })).toEqual({ method: "ok", value: [SECRET] });
+            expect(h.asked.pop()).toEqual({ op: "ks/app-decap", app: "notes", ...(told ? { key: told } : {}), items });
+        }
+        for (const key of [
+            undefined,
+            { kind: 1, label: "", child: 0 },
+            { kind: 1, label: "Enc", child: 0 },
+            { kind: 1, label: "a".repeat(33), child: 0 },
+            { kind: 1, label: "enc", child: 1 },
+            { kind: 2, label: "room", child: 0 },
+            { kind: 2, label: "room", child: "18446744073709551616" },
+            { kind: 2, label: "room", child: -1 },
+            { kind: 0, label: "enc", child: 0 },
+            { kind: 3, label: "", child: 5 },
+            // An extended key opens nothing itself.
+            { kind: 4, label: "room", child: 0 },
+            { kind: "plain", label: "enc", child: 0 },
+        ])
+            expect((await h.ask("notes", "app_decap", { key, expected: "", items }))?.value, JSON.stringify(key)).toMatch(/^host: app_decap: a (key|label|child) is /);
+        expect(h.asked).toEqual([]);
+    });
+
+    it("answer the app's PUBLIC keys, for the app whose plugin asks: one key of exactly its size, and nothing else of the vault's answer", async () => {
+        const h = made("bob", opens);
+        expect(await h.ask("notes", "app_pub", { label: "enc", app: "chat" })).toEqual({ method: "ok", value: PUB });
+        expect(await h.ask("notes", "app_xpub", { label: "room" })).toEqual({ method: "ok", value: XPUB });
+        expect(h.asked).toEqual([
+            { op: "ks/app-pub", app: "notes", label: "enc" },
+            { op: "ks/app-xpub", app: "notes", label: "room" },
+        ]);
+        for (const label of ["", "Enc", ".enc", "a b", "a".repeat(33), 7, undefined]) expect((await h.ask("notes", "app_pub", { label }))?.value).toMatch(/^host: app_pub: a label is 1 to 32/);
+        expect(h.asked.length).toBe(2);
+        // The vault's answer of another size, or with a private member beside it: a failure, or only the key.
+        for (const value of [{ key: XPUB }, { key: PUB.slice(2) }, { key: 7 }, {}, { secrets: [SECRET] }])
+            expect((await made("bob", () => ({ ok: true, value })).ask("notes", "app_pub", { label: "enc" }))?.value).toMatch(/^host: the vault's answer was not understood$/);
+        expect(await made("bob", () => ({ ok: true, value: { key: PUB, scalar: "ff".repeat(32) } })).ask("notes", "app_pub", { label: "enc" })).toEqual({ method: "ok", value: PUB });
+        expect((await made("bob", () => ({ ok: false, code: "locked", message: "x" }) as AppKeySaid).ask("notes", "app_xpub", { label: "room" }))?.value).toMatch(/^vault-locked: /);
+    });
+
     it("take bytes as a plugin's arguments carry them, hex (of either case: a plugin's JSON writes capitals) or numbers", async () => {
         const h = made("bob", opens);
-        expect(await h.ask("notes", "app_decap", { expected: KEY.toUpperCase(), items: [{ eph: "02" + "AB".repeat(32), context: CONTEXT.toUpperCase() }] })).toEqual({ method: "ok", value: [SECRET] });
+        expect(await h.ask("notes", "app_decap", { key: ROOT, expected: KEY.toUpperCase(), items: [{ eph: "02" + "AB".repeat(32), context: CONTEXT.toUpperCase() }] })).toEqual({ method: "ok", value: [SECRET] });
         expect(h.asked.pop()).toEqual({ op: "ks/app-decap", app: "notes", expected: KEY, items: [{ eph: "02" + "ab".repeat(32), context: CONTEXT }] });
         const numbers = (hex: string) => Array.from(Buffer.from(hex, "hex"));
-        expect(await h.ask("notes", "app_decap", { expected: [], items: [{ eph: numbers(EPH), context: numbers(CONTEXT) }] })).toEqual({ method: "ok", value: [SECRET] });
+        expect(await h.ask("notes", "app_decap", { key: ROOT, expected: [], items: [{ eph: numbers(EPH), context: numbers(CONTEXT) }] })).toEqual({ method: "ok", value: [SECRET] });
         expect(h.asked[0]).toEqual({ op: "ks/app-decap", app: "notes", items: [{ eph: EPH, context: CONTEXT }] });
     });
 
     it("refuse, before the vault is asked, what is not a request: nobody signed in, no items, too many, a wrong size, no context", async () => {
         const nobody = made("", opens);
-        expect(await nobody.ask("notes", "app_decap", { expected: "", items: [{ eph: EPH, context: CONTEXT }] })).toEqual({ method: "error", value: "not-signed-in: sign in first" });
+        expect(await nobody.ask("notes", "app_decap", { key: ROOT, expected: "", items: [{ eph: EPH, context: CONTEXT }] })).toEqual({ method: "error", value: "not-signed-in: sign in first" });
         const h = made("bob", opens);
         const item = { eph: EPH, context: CONTEXT };
         for (const [args, why] of [
@@ -84,17 +138,17 @@ describe("the host calls `app_decap` and `app_sign`", () => {
             [{ expected: "0203", items: [item] }, /the expected key is 33 bytes, or empty/],
             [{ expected: "", items: [null] }, /one-time key/],
         ] as const)
-            expect((await h.ask("notes", "app_decap", args))?.value, JSON.stringify(args).slice(0, 80)).toMatch(why);
+            expect((await h.ask("notes", "app_decap", { key: ROOT, ...args }))?.value, JSON.stringify(args).slice(0, 80)).toMatch(why);
         expect((await h.ask("notes", "app_sign", { expected: "", items: [{ digest: EPH, context: CONTEXT }] }))?.value).toMatch(/^host: app_sign: a digest is 32 bytes/);
         expect(h.asked).toEqual([]);
         // A notification has nobody to answer: nothing is asked of the vault for it.
-        expect(await h.ask("notes", "app_decap", { expected: "", items: [item] }, true)).toBeUndefined();
+        expect(await h.ask("notes", "app_decap", { key: ROOT, expected: "", items: [item] }, true)).toBeUndefined();
         expect(h.asked).toEqual([]);
     });
 
     it("pass on ONLY secrets or signatures of the right size and count: any other answer of the vault's is a failure, and no other member is carried", async () => {
         const item = { eph: EPH, context: CONTEXT };
-        const request = appKeyRequest("app_decap", "notes", { expected: "", items: [item, item] }) as AppKeyRequest;
+        const request = appKeyRequest("app_decap", "notes", { key: ROOT, expected: "", items: [item, item] }) as AppKeyRequest;
         expect(appKeyAnswer(request, { ok: true, value: { secrets: [SECRET, SECRET], scalar: "ff".repeat(32), root: "x" } })).toEqual([SECRET, SECRET]);
         for (const value of [
             { secrets: [SECRET] },
@@ -115,7 +169,7 @@ describe("the host calls `app_decap` and `app_sign`", () => {
 
     it("say each refusal of the vault's as a kind a plugin can branch on, in the host's words and never the vault's", async () => {
         const item = { eph: EPH, context: CONTEXT };
-        const refusal = async (said: AppKeySaid) => (await made("bob", () => said).ask("notes", "app_decap", { expected: "", items: [item] }))?.value as string;
+        const refusal = async (said: AppKeySaid) => (await made("bob", () => said).ask("notes", "app_decap", { key: ROOT, expected: "", items: [item] }))?.value as string;
         expect(await refusal({ ok: false, code: "locked", message: "THE VAULT'S OWN TEXT" })).toBe("vault-locked: your vault is locked on this device: open it with your passkey");
         expect(await refusal({ ok: false, code: "not-here", message: "x", detail: { account: "bob", partition: true } })).toMatch(/^vault-apart: this browser keeps your vault apart from this page/);
         expect(await refusal({ ok: false, code: "not-here" })).toMatch(/^vault-locked: your vault is not on this device/);
@@ -128,7 +182,7 @@ describe("the host calls `app_decap` and `app_sign`", () => {
 
     it("are not this host's where it has no vault to ask: answered as any method it does not have", async () => {
         const h = made("bob", opens, false);
-        const said = await h.ask("notes", "app_decap", { expected: "", items: [{ eph: EPH, context: CONTEXT }] });
+        const said = await h.ask("notes", "app_decap", { key: ROOT, expected: "", items: [{ eph: EPH, context: CONTEXT }] });
         expect(said).toEqual({ method: "error", value: "no such method: app_decap" });
     });
 });
@@ -143,7 +197,7 @@ describe("from a host in the worker to a frame's vault", () => {
             },
             () => undefined,
         );
-        const request = appKeyRequest("app_decap", "notes", { expected: "", items: [{ eph: EPH, context: CONTEXT }] }) as AppKeyRequest;
+        const request = appKeyRequest("app_decap", "notes", { key: ROOT, expected: "", items: [{ eph: EPH, context: CONTEXT }] }) as AppKeyRequest;
         const asked: { account: string; request: AppKeyRequest }[] = [];
         const ports = memoryPorts();
         connect(ports.host as Port<ToHost, FromHost>);

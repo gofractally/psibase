@@ -20,11 +20,16 @@
 import { failure } from "./failure";
 import type { VaultSaid } from "./seal";
 
-export type AppKeyMethod = "app_decap" | "app_sign";
+export type AppKeyMethod = "app_decap" | "app_sign" | "app_pub" | "app_xpub";
+
+/** Which of the user's keys in the app (packages/user/Vault/ui/src/keystore.ts `KeyRefSaid`). Absent: the key under the account's key root. */
+export type AppKeyRef = { kind: "plain"; label: string } | { kind: "child"; label: string; child: string } | { kind: "first-contact" };
 
 /** What the vault's frame is asked (packages/user/Vault/ui/src/keystore.ts, `ks/app-decap` and `ks/app-sign`), less the account: the frame that asks says whose it is. */
 export type AppKeyRequest =
-    | { op: "ks/app-decap"; app: string; expected?: string; items: { eph: string; context: string }[] }
+    | { op: "ks/app-decap"; app: string; expected?: string; key?: AppKeyRef; items: { eph: string; context: string }[] }
+    | { op: "ks/app-pub"; app: string; label: string }
+    | { op: "ks/app-xpub"; app: string; label: string }
     | { op: "ks/app-sign"; app: string; expected?: string; items: { digest: string; context: string }[] };
 
 /** The vault's frame's answer as it comes, with what it says goes with a refusal (never anything secret). */
@@ -50,9 +55,44 @@ const hexOf = (value: unknown): string | undefined => {
     return undefined;
 };
 
+/** As the vault and the runtime have them (app-keys.ts `isLabel`, host.rs `is_app_label`). */
+const LABEL = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+const NOT_A_LABEL = "a label is 1 to 32 of a-z, 0-9, '.', '_' and '-', and starts with a letter or a digit";
+const NOT_A_KEY = "a key is the app's plain key, a child of its extended key, or its first-contact key";
+/** The kinds of rust/psibase_client_plugin/src/host.rs `app_key`. */
+const KEY_KIND = { root: 0, plain: 1, child: 2, firstContact: 3 } as const;
+
+/** The plugin's `AppKey { kind, label, child }` as the vault's frame is told it; undefined: the root's key; a string: why it is not one. */
+const keyRef = (said: unknown): AppKeyRef | undefined | string => {
+    const { kind, label, child } = (said ?? {}) as { kind?: unknown; label?: unknown; child?: unknown };
+    // (A 64-bit number comes as a number or as its decimal text.)
+    const selector = typeof child === "number" && Number.isSafeInteger(child) && child >= 0 ? String(child) : typeof child === "string" && /^(?:0|[1-9][0-9]{0,19})$/.test(child) ? child : undefined;
+    if (selector === undefined || BigInt(selector) >= 1n << 64n || typeof label !== "string") return NOT_A_KEY;
+    const bare = label === "" && selector === "0";
+    switch (kind) {
+        case KEY_KIND.root:
+            return bare ? undefined : NOT_A_KEY;
+        case KEY_KIND.firstContact:
+            return bare ? { kind: "first-contact" } : NOT_A_KEY;
+        case KEY_KIND.plain:
+            return !LABEL.test(label) ? NOT_A_LABEL : selector !== "0" ? NOT_A_KEY : { kind: "plain", label };
+        case KEY_KIND.child:
+            return !LABEL.test(label) ? NOT_A_LABEL : selector === "0" ? "a child is a number that is not 0" : { kind: "child", label, child: selector };
+        default:
+            return NOT_A_KEY;
+    }
+};
+
 /** The request for the vault's frame, or (a string) why the arguments are not one. `app`: the broker's stamp. */
 export const appKeyRequest = (method: AppKeyMethod, app: string, args: unknown): AppKeyRequest | string => {
+    if (method === "app_pub" || method === "app_xpub") {
+        const label = (args as { label?: unknown } | undefined)?.label;
+        if (typeof label !== "string" || !LABEL.test(label)) return NOT_A_LABEL;
+        return { op: method === "app_pub" ? "ks/app-pub" : "ks/app-xpub", app, label };
+    }
     const { expected, items } = (args ?? {}) as { expected?: unknown; items?: unknown };
+    const ref = method === "app_decap" ? keyRef((args as { key?: unknown } | undefined)?.key) : undefined;
+    if (typeof ref === "string") return ref;
     const key = hexOf(expected ?? "");
     if (key === undefined || (key.length !== 0 && key.length !== 66)) return "the expected key is 33 bytes, or empty";
     if (!Array.isArray(items) || items.length === 0) return "nothing to do: no items";
@@ -68,7 +108,7 @@ export const appKeyRequest = (method: AppKeyMethod, app: string, args: unknown):
     }
     const with_ = key ? { expected: key } : {};
     return method === "app_decap"
-        ? { op: "ks/app-decap", app, ...with_, items: out.map(({ value, context }) => ({ eph: value, context })) }
+        ? { op: "ks/app-decap", app, ...with_, ...(ref ? { key: ref } : {}), items: out.map(({ value, context }) => ({ eph: value, context })) }
         : { op: "ks/app-sign", app, ...with_, items: out.map(({ value, context }) => ({ digest: value, context })) };
 };
 
@@ -77,8 +117,14 @@ export const appKeyRequest = (method: AppKeyMethod, app: string, args: unknown):
  * operation makes, and nothing else of the answer. A refusal THROWS the failure, in this side's own words: the
  * vault's text is not passed on.
  */
-export const appKeyAnswer = (request: AppKeyRequest, said: AppKeySaid): string[] => {
+export const appKeyAnswer = (request: AppKeyRequest, said: AppKeySaid): string[] | string => {
     if (said.ok) {
+        if (request.op === "ks/app-pub" || request.op === "ks/app-xpub") {
+            // A PUBLIC key, of exactly its size: 33 bytes, or 65 for an extended one.
+            const key = (said.value as Record<string, unknown> | undefined)?.key;
+            if (typeof key === "string" && key.length === (request.op === "ks/app-pub" ? 66 : 130) && HEX.test(key)) return key;
+            throw new Error(failure("host", "the vault's answer was not understood"));
+        }
         const [member, size] = request.op === "ks/app-decap" ? (["secrets", 64] as const) : (["signatures", 128] as const);
         const out = (said.value as Record<string, unknown> | undefined)?.[member];
         if (Array.isArray(out) && out.length === request.items.length && out.every((o) => typeof o === "string" && o.length === size && HEX.test(o))) return out as string[];

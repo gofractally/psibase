@@ -77,7 +77,7 @@ impl ApiHandler for Plugin {
     async fn keys(&self, sign: bool) -> Result<Vec<u32>> {
         let answers = match sign {
             true => broker::app_sign(vec![], vec![broker::SignItem { digest: vec![9; 32], context: b"signed/1".to_vec() }]).await?,
-            false => broker::app_decap(vec![3; 33], vec![broker::DecapItem { eph: vec![2; 33], context: b"note/1".to_vec() }; 2]).await?,
+            false => broker::app_decap(broker::AppKey::plain("enc"), vec![3; 33], vec![broker::DecapItem { eph: vec![2; 33], context: b"note/1".to_vec() }; 2]).await?,
         };
         Ok(answers.iter().map(|answer| answer.len() as u32).collect())
     }
@@ -376,10 +376,11 @@ fn a_keys_use_is_asked_of_the_host_and_of_nobody_else_and_names_no_app_and_no_ac
     ask("test/view", 1, "keys", psio::to_pssz(&(false,)));
     let call = one(host::sent());
     assert_eq!((call.to.as_str(), call.method.as_str()), (HOST, "app_decap"));
-    // The whole of what is sent: the expected key and the items. No member is an app or an account.
+    // The whole of what is sent: which of the app's keys, the expected key and the items. No member is an app or an account.
     let sent: args::app_decap = psio::from_pssz(&call.body).unwrap();
     assert_eq!((sent.expected.len(), sent.items.len()), (33, 2));
-    assert_eq!(psio::to_pssz(&(sent.expected.clone(), sent.items.clone())), call.body, "and nothing beside them");
+    assert_eq!(sent.key, pcp::host::AppKey::plain("enc"));
+    assert_eq!(psio::to_pssz(&(sent.key.clone(), sent.expected.clone(), sent.items.clone())), call.body, "and nothing beside them");
     assert_eq!((sent.items[0].eph.len(), sent.items[0].context.as_slice()), (33, &b"note/1"[..]));
     // The host's answer is one secret an item.
     host::reply(__dispatcher, call.request, OK, psio::to_pssz(&vec![vec![7u8; 32], vec![8u8; 32]]));

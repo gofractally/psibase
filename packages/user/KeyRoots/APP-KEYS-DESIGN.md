@@ -749,3 +749,8 @@ vault's storage apart, an app's grant could carry that one app's extension, endi
   library, reached by nothing: question 4.)
 - The vault's operations: `ks/account-keys`, `ks/app-pub`, `ks/app-xpub`, `ks/app-decap` with a `key`,
   `ks/child-public` (`Vault/ui/src/session.ts`, `keystore.ts`, `app-keys-ops.test.ts`).
+- The plugin runtime and the hosts: `host::app_pub`, `app_xpub`, `app_decap(key, ...)` with `AppKey`
+  (`rust/psibase_client_plugin/src/host.rs`); the broker's stamp, the kinds, the label's form and the 32 labels an
+  app a session (`rust/psibase_broker/src/broker.rs`); Supervisor's host (`host/app-keys.ts`). THE TERMINAL
+  answers the root's key only and refuses the rest in words until it is handed the master
+  (`rust/clpsi/src/appkeys.rs`). Key notes still uses the root's key (`AppKey::root()`).
