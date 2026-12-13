@@ -218,7 +218,7 @@ export const AppSpaceSheet = ({ app, network, shut }: { app: string; network: st
     const a = asked.data;
     const MB = 2 ** 20;
     // (What is needed, rounded up to whole MB, then twice and four times that.)
-    const least = a ? Math.ceil((a.usedBytes + a.needBytes) / MB) * MB : 0;
+    const least = a ? Math.ceil((a.quotaBytes + a.needBytes) / MB) * MB : 0;
     const choices = [least, least * 2, least * 4];
     const pick = chosen ?? least;
     return (

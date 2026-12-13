@@ -169,7 +169,7 @@ export const data: Data = {
         await act("Your room was not changed: the host did not answer.");
         of(location)!.quotaBytes = quotaBytes;
     },
-    appSpace: (app) => answer(() => ({ app, name: "ChainMail", quotaBytes: appQuota, usedBytes: 1.5 * MB, needBytes: Math.max(0, 1.5 * MB + 512 * KB - appQuota), what: "this attachment", pricePerMb: "0.42" }), { words: "Files could not read what ChainMail uses. Try again." }),
+    appSpace: (app) => answer(() => ({ app, name: "ChainMail", quotaBytes: appQuota, usedBytes: 1.5 * MB, needBytes: Math.max(0, 1.5 * MB + MB - appQuota), what: "this attachment", pricePerMb: "0.42" }), { words: "Files could not read what ChainMail uses. Try again." }),
     giveAppSpace: async (_app, quotaBytes) => {
         await act("ChainMail's room was not changed: the network did not answer.");
         appQuota = quotaBytes;
