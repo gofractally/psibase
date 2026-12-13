@@ -1285,8 +1285,11 @@ states:
   (`/whoami`), 24 hours unless the operator set another, and NEVER UNDER
   ONE HOUR: the host refuses to be set lower, and the library refuses to
   store at a host that publishes less (`window-too-short`). Only a host
-  built for tests (the feature `test-window`, which the test node runs
-  and says in `/whoami`) takes a shorter one.
+  its operator SET UP FOR TESTS takes a shorter one: the operator's
+  setting `test_window` (over the node's socket, as all of `/config`),
+  which the host then says to everybody as the feature `test-window` in
+  `/whoami`. (A setting and not a separate build: the chain tests run
+  the one service that is shipped. A real client refuses such a host.)
 - LIVE: a root move adopted it. It stays until a root move releases it.
 
 and for each (account, app), beside the root: the number of LIVE blocks
@@ -1303,28 +1306,25 @@ and each released id's hash). The host, in ONE transaction of its
 node-local database, all or nothing:
 
 1. `sequence` is not the next: 409, as today. Nothing is applied.
-2. every id in `adopt` is a STORED block OF THIS (ACCOUNT, APP): one this
-   account itself sent to this host, inside its own window. Else 422
-   `not-stored`, with the ids that are not (at most 64), so the client
-   stores those again and signs again. Nothing is applied. ANOTHER
-   ACCOUNT HAVING STORED THE SAME BYTES DOES NOT MAKE AN ADOPT SUCCEED:
-   it would tell the asker that the block exists and how large it is,
-   put it on the asker's bill at somebody else's upload, and let it read
-   what was never sent to it. The disk keeps one file for the same bytes
-   of several accounts; that an account HAS the bytes is shown only by
-   its own upload. The answer for an id only another account stored is
-   the answer for an id nobody stored, made by the same lines of code
-   (one lookup of the asker's own pin row; no other row is read).
+2. every id in `adopt` is either a STORED block OF THIS (ACCOUNT, APP)
+   (one it sent to this host itself, inside its own window), or A BLOCK
+   THIS HOST KEEPS THAT THE ACCOUNT MAY READ HERE TODAY (below, "A copy
+   is a pin"). Else 422 `not-stored`, with the ids that are not (at most
+   64), so the client stores those and signs again. Nothing is applied.
+   An id that is already LIVE for the account is not a step from the
+   root before: `mismatch`.
 3. every id in `release` is a LIVE block of this (account, app), and no
    id is in both lists or twice; else 422 `not-live`. Nothing is applied.
 4. after the change the host's count equals `root.blocks`, its set value
    equals `root.set`, and the root's own block is LIVE (or the root is
    empty and nothing is live); else 422 `mismatch`. Nothing is applied.
 5. the adopted become LIVE, the released pins go (with their read level
-   and readers' list), the root moves. The answer is the `RootAck`, which
-   now carries, under the host's signature, `blocks` and `set` as the
-   host has them, both signed, so that a host cannot say another count
-   beside the same set: THE HOST'S WORD TO THE ACCOUNT ON WHICH SET IT
+   and readers' list), the root moves. The answer is the `RootAck`. The
+   count and the set value are members of the `Root` it counter-signs
+   (`blocks`, `set`), and the host takes a root only if they ARE its own
+   count and set after the change: so the host's signature is on both,
+   and it cannot say another count beside the same set. It is THE HOST'S
+   WORD TO THE ACCOUNT ON WHICH SET IT
    HOLDS for that root. IT IS NOT EVIDENCE FOR A THIRD PARTY: an XOR of
    hashes is easy to collide for whoever chooses the ids, and the account
    chooses them. If a receipt is ever to lean on `set`, it must be a set
@@ -1412,9 +1412,10 @@ signature there, and is done.
 **A lying or buggy client.** Releases a block its root still names: its
 own reads of that block fail (and its readers'); it harmed itself, as a
 client that signs a root for a tree it never stored does today. Adopts a
-block it never stored, or one only ANOTHER account stored: refused,
-`not-stored`, in the same words either way, so the refusal tells nothing
-about other accounts. Says a wrong count or set: refused, `mismatch`.
+block it never stored and may not read: refused, `not-stored`, in the
+same words whether somebody else keeps it or nobody does, so the refusal
+tells nothing about other accounts. Says a wrong count or set: refused,
+`mismatch`.
 So the host's LIVE set cannot drift away from what the roots say without
 an order being refused at once; what a client cannot be kept from is
 signing a tree that does not match the ids it adopted, which only it can
@@ -1442,6 +1443,73 @@ is the owner deleting what it shared, said by its own signed order.
 block somebody may read is one a root names. (Today a block with a read
 level other than "the owner alone" is left by the sweep whether a root
 names it or not; that case ends. See the questions.)
+
+**A copy is a pin.** THE OWNER: "the client should *think* it uploaded
+twice, but the server should still dedup." And, overruling a first
+reading of that (under which an account could adopt only what it had
+itself sent): "the issue is a client should be able to "copy" from
+another user without downloading and re-uploading. For example, copying
+a folder should be just a pin of the head block and a name given in
+files db.. So if the user asks you to pin a CID you already have that
+should count as an upload". Its bound, his too: "That is correct, you
+can only pin that which you have auth to read".
+
+So: the host keeps ONE file for a block however many accounts keep it,
+and each account is counted and charged for it exactly as if it were the
+only one. AN `adopt` OF AN ID THE ACCOUNT NEVER SENT SUCCEEDS, with no
+bytes moved, IF THE ACCOUNT MAY READ THAT BLOCK AT THIS HOST TODAY: some
+account's pin of it has the read level "anybody" or "anybody signed in",
+or has this account on its list (in the same app, as the read door has
+it). It then COUNTS AS THE ACCOUNT'S OWN UPLOAD: its own pin, LIVE, its
+size on the account's `bytes` and under its quota (507 over it, nothing
+applied), the block's count of pins one more. FOR ANY OTHER ID THE ANSWER
+IS THE ONE FOR AN ID THE HOST DOES NOT KEEP: `not-stored`, from the same
+lines (one function says "may read, and this size" or nothing). The
+reason for the bound: whoever may fetch a block could send it again
+anyway, so pinning it by its id gives them nothing new; whoever may not
+must learn nothing by guessing ids. (The host looks at no more than 64
+pins of one block for one that lets the asker read; a block kept by more
+accounts than that, none of the first 64 readable, is answered
+`not-stored` and the client sends it. A block being removed in that
+moment likewise.)
+
+- THE COPY'S PIN IS ITS OWN. Its read level is "the owner alone" and its
+  list is empty: A COPY INHERITS NOTHING. What the source does afterwards
+  does not touch it: the source lowers its read level, or releases its
+  block, and the copy is as it was; the file stays while the copy's pin
+  is live. And the reverse: a copy gives its maker no way to pin the
+  block again once it released it, unless it may still read somebody's.
+- THE FOLDER, his example. v1: THE COPIER NAMES THE IDS. It can read the
+  tree (it was shared with it: for a sealed tree it has the keys, for a
+  plain one it reads the blocks), so it walks it and adopts every block's
+  id, 2,048 an order, several orders for more, each a valid root of its
+  own on the way; no byte of content moves, only the tree is read. Every
+  one of those blocks must be readable to it at this host: a folder
+  shared by read level has that on each block already (a level is set
+  per block).
+- PROPOSED, NOT BUILT: A HEAD PIN FOR PLAIN TREES. `adopt_tree: [id]` in
+  the order: the host walks the links itself from one id the account may
+  read and pins every block it reaches that the account may read, the
+  root's `blocks` and `set` covering all of them (the client must still
+  have read the tree to know them, so what is saved is the list on the
+  wire, not the walk). Cost bound: the same 2,048 blocks an order, the
+  walk stopping and the whole order refused (`too-many`) beyond it; each
+  block the host opens to find links is read from its own disk and is
+  counted to the account as a request, not as bytes out. It CANNOT EXIST
+  FOR SEALED TREES: the host cannot read a sealed directory or a sealed
+  file's list of parts, which is the point of sealing; there the copier,
+  who has the keys, names the ids.
+- THE FILES APP'S SIDE ("a name given in files db"), PROPOSED, built
+  after the service: the Files plugin's `copy(source, name)`. It reads
+  the source's tree (what was shared with the person), adopts its block
+  ids at the person's own host in root orders that add ONE DIRECTORY
+  ENTRY of the person's own, under the name given, pointing at the same
+  head block; a sealed copy's keys are wrapped anew under the person's
+  own folder key, as any file it adds. Where source and copy are at
+  DIFFERENT hosts nothing can be pinned by id: the answer is `not-stored`
+  and the library fetches and stores, as for any block the host lacks;
+  the same call, slower. A copy is the person's storage from that moment
+  and is shown and charged as such.
 
 **Outbox holds** (designed, not built): a hold is its own count on the
 block, beside pins. A block that is held and not LIVE is not freed by
@@ -1520,14 +1588,18 @@ any window, the test node sets two seconds, and `/whoami` says so.
   with the rows compared before and after); 2,048 ids taken and 2,049
   refused; the set value after any order of adopts and releases equals
   the XOR recomputed from the list; a permission for a STORED block is
-  refused.
+  refused; a copy (readable: pinned with no bytes sent, charged, its own
+  level; not readable: the unknown-id answer; the source's release and
+  its lowered level leave the copy; the last release frees); the window
+  (charged to `free_at_ms` exactly, one account's time never another's).
+  BUILT, 8 tests.
 - library tests against the played host: the lists from two named sets;
   the repair after a `mismatch`; a folder larger than one order goes in
   whole moves.
 
 **Ruled (the coordinator, 2026-12-13; the supervisor's builder read the
-text and added the points on adoption per account, the count that frees,
-the bound, and the signed count):** the window is the host's published
+text and added the points on the count that frees, the bound, and the
+signed count; the owner ruled adoption by id, "A copy is a pin"):** the window is the host's published
 setting with a floor of one hour, as above; storing again resets the
 time; a read level only for LIVE blocks, so AN APP THAT SHARES A BLOCK
 NAMES IT IN ITS MANIFEST OR HOLDS IT (written into "What an app calls",
