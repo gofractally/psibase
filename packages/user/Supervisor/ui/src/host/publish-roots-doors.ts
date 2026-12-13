@@ -97,6 +97,25 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
             if (entry?.account !== account || typeof entry.state !== "string") throw new Error(failure("host", "the key roots directory's answer was not understood"));
             return entry.state === "first-contact";
         },
+        mine: async (account, app) => {
+            const said = async (query: string) => (JSON.parse(new TextDecoder().decode((await pql.post(KEY_ROOTS, GRAPHQL, text.encode(query), false)).body)) as { data?: Record<string, unknown> }).data;
+            const own = async (request: Parameters<RootsDoors["vault"]>[0], member: string) => {
+                const answer = await vault(request);
+                const key = answer.ok ? (answer.value as Record<string, unknown> | undefined)?.[member] : undefined;
+                return typeof key === "string" ? key.toLowerCase() : undefined;
+            };
+            if (app === ACCOUNT_MARK) {
+                const row = (await said(`query { account(account: ${JSON.stringify(account)}) { account state firstContact } }`))?.account as { account?: unknown; state?: unknown; firstContact?: unknown } | undefined;
+                if (row?.account !== account || row.state !== "first-contact" || typeof row.firstContact !== "string") return undefined;
+                const key = await own({ op: "ks/account-keys", account }, "firstContact");
+                return key === undefined ? undefined : key === row.firstContact.toLowerCase();
+            }
+            const rows = (await said("query { myAppKeys { app kind key } }"))?.myAppKeys;
+            const row = Array.isArray(rows) ? (rows as { app?: unknown; kind?: unknown; key?: unknown }[]).find((r) => r?.app === app) : undefined;
+            if (!row || typeof row.key !== "string" || (row.kind !== 1 && row.kind !== 2)) return undefined;
+            const key = await own({ op: row.kind === 1 ? "ks/app-pub" : "ks/app-xpub", account, app, label: "enc" }, "key");
+            return key === undefined ? undefined : key === row.key.toLowerCase();
+        },
         others: async (account) =>
             (await indexedDbBackend(chain, account)(KEY_ROOTS, MARKS_TABLE).rows())
                 .filter(([, mark]) => isOtherMark(mark))

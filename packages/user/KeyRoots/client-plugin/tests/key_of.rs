@@ -255,3 +255,21 @@ fn only_the_directorys_own_view_reviews_and_adopts() {
         assert!(!is_own_view(other), "{other}");
     }
 }
+
+/// WHAT ONE APP CAN MAKE A DEVICE REMEMBER IS BOUNDED, and whose ask it is.
+#[test]
+fn an_app_makes_the_device_remember_only_so_many_keys() {
+    use key_roots_client_api::{asking_app, may_remember, MAX_REMEMBERED_BY_APP};
+    assert!(may_remember(0, 2));
+    assert!(may_remember(MAX_REMEMBERED_BY_APP - 2, 2));
+    assert!(may_remember(MAX_REMEMBERED_BY_APP - 1, 1));
+    assert!(!may_remember(MAX_REMEMBERED_BY_APP - 1, 2));
+    assert!(!may_remember(MAX_REMEMBERED_BY_APP, 1));
+    assert!(!may_remember(u32::MAX, 1));
+    assert!(may_remember(MAX_REMEMBERED_BY_APP, 0));
+    // The app an ask is counted against: the plugin's own name, and a view's app.
+    assert_eq!(asking_app("chat"), "chat");
+    assert_eq!(asking_app("chat/view"), "chat");
+    assert_eq!(asking_app("key-roots/view"), "key-roots");
+    assert_eq!(asking_app(""), "");
+}

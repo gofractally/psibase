@@ -1191,6 +1191,10 @@ type ChangedKey = { account: string; app: string; was: string; now: string };
 const KEY_ROOTS_APP = "key-roots";
 const FINGERPRINT = /^[0-9a-f]{4}(?: [0-9a-f]{4}){3}$/;
 let changedKeys: ChangedKey[] = [];
+/** The last read of them was refused or not answered; and why the last press changed nothing. */
+let changedUnread = false;
+let changedSaid = "";
+const UNREAD_CHANGED = "Could not read whether anybody's key has changed.";
 let changedBusy = "";
 const changedId = (key: ChangedKey) => `${key.account} ${key.app}`;
 const changedOf = (answer: unknown): ChangedKey[] =>
@@ -1207,9 +1211,16 @@ const readChangedKeys = () => {
         (answer) => {
             if (who !== as || changedBusy) return;
             changedKeys = changedOf(answer);
+            changedUnread = false;
             drawPanels();
         },
-        () => undefined,
+        // (Refused, or no answer: the panel says so in a sentence, since this list is the only place a changed key is shown.)
+        (why: unknown) => {
+            console.debug(`dock: the keys that changed were not said: ${String((why as Error)?.message ?? why)}`);
+            if (who !== as) return;
+            changedUnread = true;
+            drawPanels();
+        },
     );
 };
 /** THE PERSON'S PRESS on "Use the new key" of one of them (`pressed`: the browser's word that a person made it). */
@@ -1222,8 +1233,9 @@ const adoptChangedKey = (id: string, pressed: boolean) => {
     void carry
         .ask(KEY_ROOTS_APP, "adopt_key", { account: key.account, app: key.app, now: key.now })
         .then(
-            () => undefined,
-            () => undefined,
+            // (`false`: it is no longer the key that was shown, or nothing was held: the list is read again below.)
+            (adopted) => void (changedSaid = adopted === true ? "" : "Not changed: the key is no longer the one shown. Look again."),
+            (why: unknown) => void (changedSaid = `Not changed: ${String((why as Error)?.message ?? why)}`.slice(0, 200)),
         )
         .finally(() => {
             if (who !== as) return;
@@ -1234,7 +1246,11 @@ const adoptChangedKey = (id: string, pressed: boolean) => {
         });
 };
 const changedKeysList = (): Node[] => {
-    if (!changedKeys.length) return [];
+    const said = [
+        ...(changedUnread ? [el("div", { class: "item", id: "me-changed-keys-unread", role: "status" }, el("small", {}, UNREAD_CHANGED))] : []),
+        ...(changedSaid ? [el("div", { class: "item", id: "me-changed-keys-said", role: "status" }, el("small", {}, changedSaid))] : []),
+    ];
+    if (!changedKeys.length) return said.length ? [el("div", { class: "head", id: "me-changed-keys" }, el("span", {}, "Keys that changed")), ...said] : [];
     return [
         el("div", { class: "head", id: "me-changed-keys" }, el("span", {}, "Keys that changed")),
         ...changedKeys.map((key) => {
@@ -1254,6 +1270,7 @@ const changedKeysList = (): Node[] => {
                 ),
             );
         }),
+        ...said,
     ];
 };
 /** The rows: a head, then an app a row with its "Remove". Nothing where the account has published no key. */
@@ -2386,6 +2403,8 @@ const start = (account_: string | null) => {
     keysSaid = "";
     rows = undefined;
     changedKeys = [];
+    changedUnread = false;
+    changedSaid = "";
     changedBusy = "";
     rowBusy = "";
     rowSaid = "";

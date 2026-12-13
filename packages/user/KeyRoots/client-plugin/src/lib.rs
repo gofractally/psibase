@@ -184,18 +184,41 @@ impl ApiHandler for KeyRoots {
         let read = account_now(&account, &app).await?;
         let (accounts, apps) = (Table::<Remembered>::new(), Table::<RememberedApp>::new());
         let key = (account.clone(), app.clone());
-        let (answer, remember, remember_app) = decided(&account, &app, &read, accounts.get(&account).await?.as_ref(), apps.get(&key).await?.as_ref())?;
-        // (Only where nothing was remembered: another task that remembered one meanwhile is not written over,
-        // and the answer is made again from what it wrote.)
-        let mut again = false;
-        if let Some(row) = remember {
-            again |= !accounts.put_if(&row, None).await?;
+        let (mut answer, remember, remember_app) = decided(&account, &app, &read, accounts.get(&account).await?.as_ref(), apps.get(&key).await?.as_ref())?;
+        // WHAT ONE APP CAN MAKE THE DEVICE REMEMBER IS BOUNDED (`MAX_REMEMBERED_BY_APP`): past it the answer is
+        // the same and nothing new is remembered for that app's asks.
+        let more = remember.is_some() as u32 + remember_app.is_some() as u32;
+        if more > 0 {
+            let (asked, by) = (Table::<api::AskedBy>::new(), api::asking_app(&host::sender()).to_string());
+            let before = asked.get(&by).await?;
+            let count = before.as_ref().map_or(0, |row| row.remembered);
+            if api::may_remember(count, more) {
+                // (Only where nothing was remembered: another task that remembered one meanwhile is not written
+                // over, and the answer is made again from what it wrote.)
+                let mut again = false;
+                let mut put = 0;
+                if let Some(row) = remember {
+                    let done = accounts.put_if(&row, None).await?;
+                    again |= !done;
+                    put += done as u32;
+                }
+                if let Some(row) = remember_app {
+                    let done = apps.put_if(&row, None).await?;
+                    again |= !done;
+                    put += done as u32;
+                }
+                if put > 0 {
+                    asked.put(&api::AskedBy { app: by, remembered: count.saturating_add(put) }).await?;
+                }
+                if again {
+                    answer = decided(&account, &app, &read, accounts.get(&account).await?.as_ref(), apps.get(&key).await?.as_ref())?.0;
+                }
+            }
         }
-        if let Some(row) = remember_app {
-            again |= !apps.put_if(&row, None).await?;
-        }
-        if again {
-            return Ok(decided(&account, &app, &read, accounts.get(&account).await?.as_ref(), apps.get(&key).await?.as_ref())?.0);
+        // A KEY THAT CHANGED is noted where the account's panel lists from (`changed_keys`).
+        if answer.state == key_state::CHANGED {
+            let seen = api::ChangedSeen { account: account.clone(), app: if answer.changed == 2 { app.clone() } else { String::new() } };
+            Table::<api::ChangedSeen>::new().put(&seen).await?;
         }
         Ok(answer)
     }
@@ -225,46 +248,69 @@ impl ApiHandler for KeyRoots {
 
     async fn changed_keys(&self) -> Result<Vec<Changed>> {
         own_view()?;
+        // FROM THE TABLE OF WHAT `key_of` FOUND CHANGED, every row of it: however many keys the device
+        // remembers, none that changed is left out. Each is checked against the chain now.
+        let seen = Table::<api::ChangedSeen>::new();
         let mut found = Vec::new();
-        let accounts = Table::<Remembered>::new().range(Page::first(api::MAX_REVIEWED as u32)).await?;
-        for held in accounts.edges.iter().map(|edge| &edge.node) {
-            // (An account that cannot be read now is left out: nothing is said of it, and nothing changes.)
-            let Ok(read) = account_now(&held.account, api::SERVICE).await else { continue };
-            if let Ok((answer, _)) = api::decide(&held.account, api::SERVICE, &read, Some(held)) {
-                if answer.state == key_state::CHANGED {
-                    found.push(Changed { account: held.account.clone(), app: String::new(), was: api::fingerprint(&held.first_contact), now: api::fingerprint(&read.first_contact) });
+        let mut page = Page::first(psibase_client_plugin::page::MAX_PAGE);
+        loop {
+            let rows = seen.range(page).await?;
+            for row in rows.edges.iter().map(|edge| &edge.node) {
+                if found.len() >= api::MAX_REVIEWED {
+                    return Ok(found);
+                }
+                let key = (row.account.clone(), row.app.clone());
+                let held = Table::<Remembered>::new().get(&row.account).await?;
+                if row.app.is_empty() {
+                    // (An account that cannot be read now is left as it is: nothing is said of it.)
+                    let Ok(read) = account_now(&row.account, api::SERVICE).await else { continue };
+                    match (api::decide(&row.account, api::SERVICE, &read, held.as_ref()), held) {
+                        (Ok((answer, _)), Some(held)) if answer.state == key_state::CHANGED => {
+                            found.push(Changed { account: row.account.clone(), app: String::new(), was: api::fingerprint(&held.first_contact), now: api::fingerprint(&read.first_contact) })
+                        }
+                        // The chain holds the remembered key again (or it was adopted): no longer one that changed.
+                        (Ok(_), _) => seen.erase(&key).await?,
+                        _ => {}
+                    }
+                    continue;
+                }
+                let Ok(read) = account_now(&row.account, &row.app).await else { continue };
+                let held_app = Table::<RememberedApp>::new().get(&key).await?;
+                match (decided(&row.account, &row.app, &read, held.as_ref(), held_app.as_ref()), held_app) {
+                    (Ok((answer, _, _)), Some(held_app)) if answer.state == key_state::CHANGED && answer.changed == 2 => {
+                        found.push(Changed { account: row.account.clone(), app: row.app.clone(), was: api::fingerprint(&held_app.key), now: api::fingerprint(&read.key) })
+                    }
+                    // (The ACCOUNT's key changed since: that is another row's, written when `key_of` next finds it.)
+                    (Ok((answer, _, _)), _) if answer.state == key_state::CHANGED => {}
+                    (Ok(_), _) => seen.erase(&key).await?,
+                    _ => {}
                 }
             }
-        }
-        let apps = Table::<RememberedApp>::new().range(Page::first(api::MAX_REVIEWED as u32)).await?;
-        for held in apps.edges.iter().map(|edge| &edge.node) {
-            // (One whose account's own key changed is said once, above.)
-            if found.iter().any(|said| said.account == held.account && said.app.is_empty()) {
-                continue;
+            if !rows.page_info.has_next_page {
+                return Ok(found);
             }
-            let Ok(read) = account_now(&held.account, &held.app).await else { continue };
-            let account = Table::<Remembered>::new().get(&held.account).await?;
-            if let Ok((answer, _, _)) = decided(&held.account, &held.app, &read, account.as_ref(), Some(held)) {
-                if answer.state == key_state::CHANGED && answer.changed == 2 {
-                    found.push(Changed { account: held.account.clone(), app: held.app.clone(), was: api::fingerprint(&held.key), now: api::fingerprint(&read.key) });
-                }
-            }
+            page = Page::after(psibase_client_plugin::page::MAX_PAGE, rows.page_info.end_cursor.clone());
         }
-        Ok(found)
     }
 
     async fn adopt_key(&self, account: String, app: String, now: String) -> Result<bool> {
         own_view()?;
-        if app.is_empty() {
+        let seen = (account.clone(), app.clone());
+        let adopted = if app.is_empty() {
             let Some(held) = Table::<Remembered>::new().get(&account).await? else { return Ok(false) };
             let read = account_now(&account, api::SERVICE).await?;
             let Some(row) = api::adopted(&account, &read).filter(|row| row.first_contact != held.first_contact && api::fingerprint(&row.first_contact) == now) else { return Ok(false) };
-            return Table::<Remembered>::new().put_if(&row, Some(&held)).await;
+            Table::<Remembered>::new().put_if(&row, Some(&held)).await?
+        } else {
+            let Some(held) = Table::<RememberedApp>::new().get(&(account.clone(), app.clone())).await? else { return Ok(false) };
+            let read = account_now(&account, &app).await?;
+            let Some(row) = api::adopted_app(&account, &app, &read).filter(|row| (row.kind, &row.key) != (held.kind, &held.key) && api::fingerprint(&row.key) == now) else { return Ok(false) };
+            Table::<RememberedApp>::new().put_if(&row, Some(&held)).await?
+        };
+        if adopted {
+            Table::<api::ChangedSeen>::new().erase(&seen).await?;
         }
-        let Some(held) = Table::<RememberedApp>::new().get(&(account.clone(), app.clone())).await? else { return Ok(false) };
-        let read = account_now(&account, &app).await?;
-        let Some(row) = api::adopted_app(&account, &app, &read).filter(|row| (row.kind, &row.key) != (held.kind, &held.key) && api::fingerprint(&row.key) == now) else { return Ok(false) };
-        Table::<RememberedApp>::new().put_if(&row, Some(&held)).await
+        Ok(adopted)
     }
 
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {

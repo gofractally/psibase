@@ -229,8 +229,52 @@ pub struct Changed {
     pub now: String,
 }
 
-/// The most remembered keys of each kind one `changed_keys` looks at.
-pub const MAX_REVIEWED: usize = 64;
+/// The most changed keys one `changed_keys` answers.
+pub const MAX_REVIEWED: usize = 128;
+
+/// A REMEMBERED KEY THAT `key_of` FOUND CHANGED: whose, and in which app
+/// (empty: the account's own published key). Written when `key_of`
+/// answers `changed`, so that the account's panel lists what changed
+/// from THIS table and never has to look through everything remembered.
+/// Erased when the key is adopted, or when the chain is found to hold
+/// the remembered key again.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct ChangedSeen {
+    pub account: String,
+    pub app: String,
+}
+psibase_client_plugin::table!(ChangedSeen as "ChangedKey", persistent, (String, String), |row| (row.account.clone(), row.app.clone()));
+
+/// HOW MANY KEYS ONE APP'S PLUGIN HAS MADE THIS DEVICE REMEMBER. `key_of`
+/// is open to every app's plugin for any account, and remembers what it
+/// first reads; this bounds what one app can make it keep.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct AskedBy {
+    pub app: String,
+    pub remembered: u32,
+}
+psibase_client_plugin::table!(AskedBy as "AskedBy", persistent, String, |row| row.app.clone());
+
+/// The most keys one app's plugin can make a device remember. PAST IT
+/// `key_of` STILL ANSWERS, from the chain, and remembers nothing new for
+/// that app's asks: an account first asked about after that is sealed to
+/// as the chain says each time, and a later change of ITS key is not
+/// noticed on this device. (Refusing instead would stop the app writing
+/// to anybody new; forgetting the oldest instead would let an app flush
+/// what the person relies on.) What was remembered stays and is checked.
+pub const MAX_REMEMBERED_BY_APP: u32 = 1024;
+
+/// Whether an app that has made the device remember `remembered` keys
+/// may make it remember `more`.
+pub fn may_remember(remembered: u32, more: u32) -> bool {
+    remembered.saturating_add(more) <= MAX_REMEMBERED_BY_APP
+}
+
+/// The app a request came from: the sender's own name, or the app whose
+/// view it is (`chat/view` is `chat`).
+pub fn asking_app(sender: &str) -> &str {
+    sender.split('/').next().unwrap_or(sender)
+}
 
 /// What the directory said of an account's published key, with the block
 /// it was read at.
@@ -449,8 +493,10 @@ interface! {
         /// FOR THE ACCOUNT'S OWN PANEL (the dock, as this directory's
         /// view) AND NOBODY ELSE: the accounts whose published key is no
         /// longer the one this device used, each with both fingerprints.
-        /// Reads the chain once for each key remembered (at most
-        /// [`MAX_REVIEWED`]); changes and sends nothing.
+        /// Listed from the keys `key_of` found changed (a table of its
+        /// own, so that however many keys the device remembers, none
+        /// that changed is left out); reads the chain once for each, at
+        /// most [`MAX_REVIEWED`]; sends nothing.
         fn changed_keys() -> Vec<Changed>;
 
         /// THE PERSON'S PRESS in that panel on one of them: the key the

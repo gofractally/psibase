@@ -426,6 +426,8 @@ describe("the transaction that carried a publication DOES NOT APPLY", () => {
         expect(chainRefused("chain: refused")).toBe(true);
         expect(chainRefused("out-of-fuel: no fuel")).toBe(true);
         expect(chainRefused("host: x")).toBe(false);
+        // A NODE THAT COULD NOT BE REACHED IS NOT A REFUSAL, nor is an answer that was lost, late, or of no kind.
+        for (const why of ["lost: the connection was lost", "too-slow: no answer", "reset: the node was restarted", "unavailable: no node", "refused: the node refused the request (502)", "unknown-outcome: it may have applied", "TypeError: Failed to fetch", "Failed to fetch", ""]) expect(chainRefused(why), why).toBe(false);
     });
     it("ONE transaction is sent for one request: nothing is sent a second time by the host", async () => {
         const h = made();

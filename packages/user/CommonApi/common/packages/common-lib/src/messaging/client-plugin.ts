@@ -218,7 +218,7 @@ export type ClientPluginPayload =
     | { kind: "key-roots"; id: number; ok: true; state: "published" | "unpublished" | "other-passkey" | "no-vault" }
     | { kind: "key-roots"; id: number; ok: false; code: ClientPluginErrorCode; message: string }
     /** The answer to `key-rows`: the account's published keys, an app each (`kind` 1: a plain key; 2: an extended one), or why they could not be read or the row removed. */
-    | { kind: "key-rows"; id: number; ok: true; rows: { app: string; kind: number }[] }
+    | { kind: "key-rows"; id: number; ok: true; rows: { app: string; kind: number; other?: true }[] }
     | { kind: "key-rows"; id: number; ok: false; code: ClientPluginErrorCode; message: string }
     /** The answer to `user-preferences`: what the account keeps (unknown keys left out by the reader), or that it cannot be said now. */
     | { kind: "user-preferences"; id: number; ok: true; preferences: Record<string, unknown> }

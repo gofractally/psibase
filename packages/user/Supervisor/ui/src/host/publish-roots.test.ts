@@ -18,7 +18,7 @@ const OTHER: Roots = { enc: "02" + "33".repeat(64), sig: "03" + "44".repeat(64) 
 const DER = "3059301306072a8648ce3d020106082a8648ce3d030107034200" + "ab".repeat(32);
 const SIGNATURE = "cd".repeat(64);
 
-const made = (o: { vault?: Roots | AppKeySaid; chain?: Roots | null | Error; signs?: AppKeySaid; push?: Error; rows?: KeyRow[] | Error; others?: string[]; accountRow?: boolean } = {}) => {
+const made = (o: { vault?: Roots | AppKeySaid; chain?: Roots | null | Error; signs?: AppKeySaid; push?: Error; rows?: KeyRow[] | Error; others?: string[]; accountRow?: boolean; mine?: boolean | "untold" } = {}) => {
     let rows: KeyRow[] | Error = o.rows ?? [];
     const asked: string[] = [];
     const pushed: Uint8Array[] = [];
@@ -63,6 +63,8 @@ const made = (o: { vault?: Roots | AppKeySaid; chain?: Roots | null | Error; sig
         release: async (account, app) => void (asked.push(`release ${account} ${app}`), held.delete(app), others.delete(app)),
         accountRow: async () => accountRow,
         others: async () => [...others],
+        // (What the chain and the vault say now of a row: by default a marked row is not this device's.)
+        mine: async (account, app) => (asked.push(`mine ${account} ${app}`), o.mine === "untold" ? undefined : (o.mine ?? !others.has(app))),
         held: async () => [...held],
         now: () => now,
     };
@@ -275,7 +277,15 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
         expect(actions.map((a) => [a.sender, a.service, a.method, hex(a.data)])).toEqual([[accountNumber("bob"), accountNumber("key-roots"), methodNumber("removeAppKey"), hex(packRemove("chat")!)]]);
         expect(claimsOf(transaction).map((c) => [c.service, hex(c.data)])).toEqual([[accountNumber("verify-sig"), DER]]);
         expect(proofs.map(hex)).toEqual([SIGNATURE]);
-        expect(h.asked).toEqual(["rows bob", `sign ${DER} ${hex(sha256(transaction))}`, "hold bob chat", "rows bob"]);
+        // (THE HOLD IS WRITTEN BEFORE ANYTHING IS SENT: a frame closed while the transaction is out leaves the row held.)
+        expect(h.asked).toEqual(["rows bob", "hold bob chat", `sign ${DER} ${hex(sha256(transaction))}`, "rows bob"]);
+        // A vault that does not sign, and a chain that refuses: nothing stays held.
+        for (const o of [{ signs: { ok: false, code: "locked", message: "locked" } as AppKeySaid }, { push: new Error("chain: refused") }]) {
+            const not = made({ rows: ROWS, ...o });
+            await expect(keyRowsAsked("bob", "chat", true, not.doors)).rejects.toThrow();
+            expect([...not.held]).toEqual([]);
+            expect(not.asked.filter((a) => a.startsWith("hold") || a.startsWith("release"))).toEqual(["hold bob chat", "release bob chat"]);
+        }
         // THE REMOVE HOLDS: the app is not let publish the row again from this device.
         expect([...h.held]).toEqual(["chat"]);
     });
@@ -305,6 +315,14 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
         expect(h.asked.filter((a) => a.startsWith("hold") || a.startsWith("release"))).toEqual(["release bob chat"]);
         expect([...h.held]).toEqual([]);
         expect([...h.others]).toEqual([]);
+        // A STALE MARK (the wrong key was removed elsewhere and this device's published since): what the chain and
+        // the vault say NOW decides. The row is this device's own, so ITS REMOVE HOLDS, as any own key's does.
+        for (const mine of [true, "untold"] as const) {
+            const stale = made({ rows: ROWS, others: ["chat"], mine });
+            expect(await keyRowsAsked("bob", "chat", true, stale.doors)).toEqual([{ app: "notes-x", kind: 1 }, { app: "chat", kind: 0 }]);
+            expect(stale.pushed.length).toBe(1);
+            expect([...stale.held]).toEqual(["chat"]);
+        }
         // (A mark of a row that is gone lists nothing.)
         const gone = made({ rows: [{ app: "notes-x", kind: 1 }], others: ["chat"] });
         expect(await keyRowsAsked("bob", undefined, false, gone.doors)).toEqual([{ app: "notes-x", kind: 1 }]);
@@ -331,6 +349,17 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
         expect(h.hasAccountRow()).toBe(false);
         expect(h.asked.filter((a) => a.startsWith("hold") || a.startsWith("release"))).toEqual(["release bob "]);
         expect([...h.held]).toEqual([]);
+        // A STALE MARK on the account's row: the row holds this device's key. NOTHING IS REMOVED, and the mark goes.
+        const stale = made({ rows: ROWS, accountRow: true, others: [""], mine: true });
+        expect(await keyRowsAsked("bob", "", true, stale.doors)).toEqual(ROWS);
+        expect(stale.pushed).toEqual([]);
+        expect(stale.hasAccountRow()).toBe(true);
+        expect([...stale.others]).toEqual([]);
+        // Where it cannot be told whose key the row holds: nothing is removed, and the person is told.
+        const untold = made({ rows: ROWS, accountRow: true, others: [""], mine: "untold" });
+        await expect(keyRowsAsked("bob", "", true, untold.doors)).rejects.toThrow(/could not be told/);
+        expect(untold.pushed).toEqual([]);
+        expect(untold.hasAccountRow()).toBe(true);
         // A vault that does not sign: nothing is sent and the mark stays.
         const locked = made({ rows: ROWS, accountRow: true, others: [""], signs: { ok: false, code: "locked", message: "locked" } as AppKeySaid });
         await expect(keyRowsAsked("bob", "", true, locked.doors)).rejects.toThrow(/^vault-locked: /);

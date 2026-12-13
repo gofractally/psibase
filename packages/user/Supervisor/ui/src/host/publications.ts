@@ -114,12 +114,14 @@ export const markKey = (app: string) => hex(`row:${app}`);
  */
 export const accountFailedKey = (app: string) => hex(`account-failed:${app}`);
 /**
- * Whether a failed submit's words say THE CHAIN refused a transaction that was pushed. What is refused before
- * anything is pushed (the checks, the session, the vault, a question nobody could be asked) is not the chain's
- * word and marks nothing: such a refusal costs nothing, so it must not be able to hold a publication back.
+ * Whether a failed submit's words say THE CHAIN refused a transaction that was pushed: the chain's own two kinds
+ * (`chain`: it was applied and aborted; `out-of-fuel`). NOTHING ELSE marks anything: what is refused before
+ * anything is pushed (the checks, the session, the vault, a question nobody could be asked) costs an app nothing
+ * to cause; and A NODE THAT COULD NOT BE REACHED, did not answer in time, or whose answer was lost is not the
+ * chain's word on the transaction, so it must not hold a publication back.
  */
-const LOCAL_KINDS = /^(?:host|not-signed-in|vault-locked|vault-apart|needs-user|declined|publication|other-passkey|key-replaced|instance-ended|no-place|not-allowed|unknown-outcome): /;
-export const chainRefused = (why: string) => !LOCAL_KINDS.test(why);
+const CHAIN_KINDS = /^(?:chain|out-of-fuel): /;
+export const chainRefused = (why: string) => CHAIN_KINDS.test(why);
 
 type Mark = { what: "same"; kind: number; at: number } | { what: "other"; at: number } | { what: "failed"; at: number } | { what: "removed"; at: number };
 /** The mark the dock's door writes when the person's press removed an app's row (hex, as the table keeps it). */
