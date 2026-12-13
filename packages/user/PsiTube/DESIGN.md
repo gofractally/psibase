@@ -555,7 +555,7 @@ in to keep browsing" and a button, never an error (D4, P5).
 
 ## 4. Finding peers
 
-### 4.1 The tracker (RULED: on the network's own nodes, admitted by the host's pass; PROPOSED in detail; the proof runs a stand-in)
+### 4.1 The tracker (RULED: on the network's own nodes, admitted by the host's pass; BUILT: `packages/local/XSwarm`, shown live on a node)
 
 The library needs a WebTorrent-style tracker on a websocket: a peer
 announces "I am in swarm X" with some WebRTC offers; the tracker hands
@@ -568,6 +568,38 @@ PsiTube's `connect-src` gains. Not at the host: a page may not connect to
 a host, and a socket cannot go through `/outside.html`. Ruled with the
 platform's builder, who sees no smaller way. A video kept at two hosts
 has one swarm.
+
+AS BUILT (2026-12-13), where it differs from the list below or settles
+what the list left open:
+
+- The tracker is the node-local Rust service `x-swarm` (package
+  `XSwarm`; `psibase install --local XSwarm`), at
+  `x-swarm.<root>/v1/socket?pass=…`. Its words are the crate
+  `x-swarm-core`. It holds no key and no secret and has no timer.
+- The host's door is `POST /v1/swarm-pass` with a session and the body
+  `{ manifest }` (pssz). The owner and app are not asked: the door uses
+  the read door's own rule (the asker's own live pin, or some account's
+  pin that lets the asker read today) and the read door's own refusal for
+  every other id.
+- The pass is `{ host, id, manifest, account, charged, expires_ms }`
+  (pssz), signed by the host key as a fourth kind of statement with its
+  own tag. `host` was added: the tracker looks the key up in the Hosts
+  registry BY THAT ACCOUNT. `id` is 16 random bytes. In the address the
+  pass is the hex of its pssz.
+- Bounds built: one pass one socket (used ids kept until they end, in
+  the node's own store); 4 sockets an account; 16 KB a message; 10 offers
+  an announce; a burst of 20 messages then 2 a second, a socket; at most
+  4 rooms a socket; a socket lives an hour; a frame that is not text
+  closes it. Offers of one announce go to at most 64 peers looked at.
+- NOT BUILT: the charge to the viewer's usage at the node; the cap of
+  2,000 peers a swarm; closing a socket that went silent before its hour;
+  a new pass when a socket drops (the page's part, step 2).
+- Shown: on a scratch C++ head node, with real sockets and passes signed
+  by a scratch host key whose public half that chain's registry has
+  (`packages/local/XSwarm/live/tracker.mjs`, 24 checks). NOT YET SHOWN:
+  the library itself (in a browser) against this tracker, and a pass
+  from the host's door carried to the tracker in one run; each half is
+  tested on its side of `xfiles_wire::swarm_pass_open`.
 
 THE RIGHT TO JOIN IS STILL THE HOST'S DECISION, carried by a pass:
 
@@ -855,9 +887,11 @@ uploads it; the proof's fixture is made exactly that way.
 
 HOST (x-files):
 
-- H1. `POST /v1/swarm-pass { owner, app, manifest }` with a session ->
-  the host key's signature over `{ id, manifest, account, charged,
-  expires_ms }` (pssz), only to an account that may read the manifest.
+- H1. BUILT on this branch, in the host's own crate (4.1, "as built"):
+  `POST /v1/swarm-pass { manifest }` with a session -> the host key's
+  signature over `{ host, id, manifest, account, charged, expires_ms }`
+  (pssz), only to an account that may read the manifest. For the host's
+  builder to read: it adds one kind to what the host key signs.
 - H2. Confirm that a raw block read through `/read` with `Range:
   bytes=<n>-` (open end) is answered 206 to the block's end. The library
   resumes a peer's partial download that way.
