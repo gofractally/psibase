@@ -2,6 +2,7 @@
 // and no video. What the address says decides what they answer, so that
 // every state of the page can be looked at:
 //   ?account=alice   who is signed in ("" or absent: nobody)
+//   ?framed=1        as inside the dock (also true when the page really is in a frame)
 //   ?rtc=0           a browser that cannot share (no RTCPeerConnection)
 //   ?gate=1          a node that asks for a sign-in before it answers a guest more
 //   ?instant=1       the player reports a whole video at once (for pictures)
@@ -62,6 +63,7 @@ const play = (video, { sharing, frame }, tell) => {
 
 export const hooks = {
     account,
+    framed: params.get("framed") === "1" || window.parent !== window,
     canShare: params.get("rtc") === "0" ? false : browserCanShare(globalThis),
     openSettings,
     seal: account ? seal : undefined,

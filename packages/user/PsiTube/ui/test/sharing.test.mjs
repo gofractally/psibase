@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { openSettings } from "../../../CommonApi/common/packages/common-lib/src/settings.ts";
-import { browserCanShare, clean, mayShare, openPsiTubeSettings, sharingState, sourceLine } from "../src/sharing.mjs";
+import { browserCanShare, clean, mayShare, openPsiTubeSettings, paysLine, sharingState, sourceLine } from "../src/sharing.mjs";
 import { OPT_IN, fromViewers, whoPays } from "../src/words.mjs";
 
 /** A person's files and vault, as memory: what was written, and each device's own cache. */
@@ -86,6 +86,20 @@ test("the line under the player says where the segments came from", () => {
     assert.equal(sourceLine("on", { played: 0, peers: 0 }), null, "nothing yet: nothing said");
     assert.equal(sourceLine("off", null), null);
     assert.equal(fromViewers(14, 30), "14 of 30 segments came from other viewers");
+});
+
+test("with sharing on, paying is said for what the host sent and no more", () => {
+    const video = (read, owner = "bob") => ({ read, owner });
+    assert.equal(paysLine("on", { played: 30, peers: 14 }, video(2), "alice"), "You pay the host for the 16 it sent.");
+    assert.equal(paysLine("on", { played: 30, peers: 14 }, video(1), "alice"), "The channel pays the host for the 16 it sent.");
+    assert.equal(paysLine("on", { played: 30, peers: 14 }, video(1, "alice"), "alice"), "You pay the host for the 16 it sent.", "the channel is the person");
+    assert.equal(paysLine("on", { played: 3, peers: 3 }, video(2), "alice"), "The host sent none of them, so you pay it nothing for them.");
+    assert.equal(paysLine("on", { played: 3, peers: 9 }, video(1), "alice"), "The host sent none of them, so the channel pays it nothing for them.");
+    assert.equal(paysLine("on", { played: 2, peers: 1 }, video(3), "alice"), "You pay the host for the 1 it sent.");
+    // Off, or nothing taken yet: the general sentence, with no count.
+    assert.equal(paysLine("off", { played: 30, peers: 0 }, video(2), "alice"), "You pay the host for what you watch from it.");
+    assert.equal(paysLine("on", { played: 0, peers: 0 }, video(2), "alice"), "You pay the host for what you watch from it.");
+    assert.equal(paysLine("unavailable", { played: 30, peers: 14 }, video(2), "alice"), "You pay the host for what you watch from it.", "no count of peers where there are none");
 });
 
 test("the opt-in says plainly what peers see, and who pays is said for each side", () => {

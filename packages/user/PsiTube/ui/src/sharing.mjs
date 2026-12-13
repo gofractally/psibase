@@ -5,7 +5,7 @@
 // the vault with this app's own key, through common-lib `openSettings`.
 // IT IS OFF UNTIL THE PERSON TURNS IT ON: absent, unreadable, or anything
 // but the value `true` is off.
-import { fromHost, fromViewers } from "./words.mjs";
+import { fromHost, fromViewers, paysForSent, whoPays } from "./words.mjs";
 
 export const APP = "psitube";
 export const SETTINGS_FILE = "settings";
@@ -33,6 +33,18 @@ export const sharingState = ({ account, canShare, values }) => {
     if (!canShare) return "unavailable";
     if (!account) return "guest";
     return values?.peer_sharing === true ? "on" : "off";
+};
+
+/**
+ * The sentence about paying, under the player. With sharing on and
+ * something taken, it counts what the host sent; otherwise the general
+ * sentence for this video and this person.
+ */
+export const paysLine = (state, counts, video, me) => {
+    const played = Math.max(0, Math.trunc(counts?.played ?? 0));
+    if (state !== "on" || played === 0) return whoPays(video, me);
+    const peers = Math.min(played, Math.max(0, Math.trunc(counts.peers ?? 0)));
+    return paysForSent(video, me, played - peers);
 };
 
 /** Whether the player may load the sharing library and ask for a swarm pass at all. */

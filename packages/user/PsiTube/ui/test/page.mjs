@@ -49,7 +49,7 @@ try {
     await a.open("account=alice&instant=1", "#/v/4");
     check((await a.told()) === "off", "nothing chosen: the player is started with sharing OFF");
     check((await line(a)) === "All 30 segments came from the host", "and the line says every segment came from the host");
-    check((await a.text()).includes("You pay the host for what you watch from it."), "who pays is said under the player");
+    check((await a.page.innerText(".pays")) === "You pay the host for what you watch from it.", "who pays is said under the player");
     check((await a.page.innerText(".card.setting")).replace(/\s+/g, " ") === "Share video with other viewers Off", "the setting is shown as Off, and leads to its own screen");
     check(await a.fits(), "390 px wide: nothing runs off the side (watch)");
     await a.shot("watch-off-narrow-light");
@@ -80,6 +80,12 @@ try {
     await a.open("account=alice&instant=1", "#/v/4");
     check((await a.told()) === "on", "after it: the player is started with sharing ON");
     check((await line(a)) === "14 of 30 segments came from other viewers", 'and the line reads "14 of 30 segments came from other viewers"');
+    check((await a.page.innerText(".pays")) === "You pay the host for the 16 it sent.", 'and paying is said for the rest only: "You pay the host for the 16 it sent."');
+    check((await a.page.innerText("nav.top")).includes("alice"), "standing alone, the page says who is signed in");
+    await a.open("account=alice&instant=1&framed=1", "#/v/4");
+    check(!(await a.page.innerText("nav.top")).includes("alice") && (await a.page.$("nav .account")) === null, "inside the dock it does not: the dock's bar already says it");
+    await a.shot("watch-on-framed-narrow-light");
+    await a.open("account=alice&instant=1", "#/v/4");
     await a.shot("watch-on-narrow-light");
 
     // 5. Another device of the same account (the same files, a fresh cache) reads the choice from the file.

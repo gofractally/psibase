@@ -5,6 +5,7 @@
 // (`../mock/hooks.mjs`) answers them from memory; the real ones answer
 // from the app's client plugin and the player (DESIGN.md, 3).
 //   account      the signed-in account's name; "": nobody
+//   framed       whether the page is inside the dock (which shows the account in its own bar)
 //   canShare     whether this browser can share at all (RTCPeerConnection)
 //   openSettings common-lib's; with `seal`, `store`, `cache` (settings.ts)
 //   latest()     -> { videos, signIn }   signIn: the node asks for a sign-in before more is answered
@@ -13,8 +14,8 @@
 //                tell({ played, peers }) as segments arrive. `sharing` false: THE PLAYER LOADS NO SHARING
 //                CODE AND OPENS NO CONNECTION TO ANYBODY BUT THE HOST.
 //   signIn()     the person asked to sign in
-import { mayShare, openPsiTubeSettings, sharingState, sourceLine } from "./sharing.mjs";
-import { OPT_IN, SHARING_NAME, SIGN_IN, SIGN_IN_TO_BROWSE, fromViewers, whoPays } from "./words.mjs";
+import { mayShare, openPsiTubeSettings, paysLine, sharingState, sourceLine } from "./sharing.mjs";
+import { OPT_IN, SHARING_NAME, SIGN_IN, SIGN_IN_TO_BROWSE, fromViewers } from "./words.mjs";
 
 /** An element: attributes (`on…`: a listener; `class`), then children (text or elements; null: none). */
 const h = (tag, attributes = {}, ...children) => {
@@ -110,11 +111,12 @@ export const start = (root, hooks) => {
         const where = state();
         const frame = h("div", { class: "player" }, tile(record));
         const line = h("p", { class: "source", "aria-live": "polite", hidden: true });
+        const pays = h("p", { class: "pays" }, paysLine(where, null, record, hooks.account));
         body.replaceChildren(
             frame,
             h("h1", {}, record.title),
             h("p", { class: "quiet" }, `${record.owner} · ${clock(record.duration_ms)} · ${record.width}×${record.height}`),
-            h("section", { class: "cost" }, line, h("p", {}, whoPays(record, hooks.account))),
+            h("section", { class: "cost" }, line, pays),
             sharingCard(where),
         );
         // ONE PLACE decides whether the player may share: the state, which is "on" only by the person's own setting.
@@ -123,6 +125,7 @@ export const start = (root, hooks) => {
             const text = sourceLine(where, counts);
             line.textContent = text ?? "";
             line.hidden = text === null;
+            pays.textContent = paysLine(where, counts, record, hooks.account);
         });
     };
 
@@ -170,7 +173,8 @@ export const start = (root, hooks) => {
             { class: "top" },
             h("a", { href: "#/", class: "name" }, "PsiTube"),
             hooks.canShare && hooks.account ? h("a", { href: "#/sharing" }, "Sharing") : null,
-            hooks.account ? h("span", { class: "quiet" }, hooks.account) : h("button", { onclick: () => hooks.signIn() }, SIGN_IN),
+            // WHO IS SIGNED IN is the dock's to show, in its own bar: inside the dock this page does not say it again.
+            hooks.account ? (hooks.framed ? null : h("span", { class: "quiet account" }, hooks.account)) : h("button", { onclick: () => hooks.signIn() }, SIGN_IN),
         );
 
     const draw = () => {

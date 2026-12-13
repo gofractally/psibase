@@ -46,5 +46,15 @@ export const whoPays = (video, me) => {
     return mine ? "Only the accounts you listed at the host can watch. Each pays the host for what they take." : "Only listed accounts can watch.";
 };
 
+/**
+ * Who pays, UNDER A PLAY WITH SHARING ON: only what the host itself sent is
+ * paid for, so the count is said ("You pay the host for the 16 it sent.").
+ * `host`: how many of the segments taken so far the host sent.
+ */
+export const paysForSent = (video, me, host) => {
+    const payer = video.read === 1 && !(me !== "" && video.owner === me) ? "The channel pays" : "You pay";
+    return host === 0 ? `The host sent none of them, so ${payer === "You pay" ? "you pay" : "the channel pays"} it nothing for them.` : `${payer} the host for the ${host} it sent.`;
+};
+
 export const SIGN_IN_TO_BROWSE = "Sign in to keep browsing";
 export const SIGN_IN = "Sign in";
