@@ -1,17 +1,14 @@
 {
     "name": "@psibase/host-stores",
-    "description": "For a page: the network's store over the Files plugin, the shapes of the plugin's hosts interface, content ids. Also a TEST-ONLY TypeScript client of a host (./test-client), which no page imports.",
+    "description": "For a page: the shapes of the Files plugin's chain methods, content ids, hex.",
     "private": true,
     "version": "0.0.0",
     "type": "module",
     "exports": {
-        ".": "./src/index.ts",
-        "./test-client": "./src/test-client.ts",
-        "./testing": "./src/testing/fake-host.ts"
+        ".": "./src/index.ts"
     },
     "scripts": {
-        "check": "tsc --noEmit -p .",
-        "test": "vitest run"
+        "check": "tsc --noEmit -p ."
     },
     "dependencies": {
         "@psibase/common-lib": "workspace:*"

@@ -288,7 +288,7 @@ new from the host, only from clients, and is reserved as `sealed-readers`.
 reader's session, which a `src` cannot carry. Until the reserved `ticket`
 (a signed-in reader's own short-lived address for one file; `?t=` at this
 door is refused as `unknown-feature` today) a page reads such a file with
-its own requests (`HostStore.readOf`) and hands the bytes to the player. A
+its own requests (through its plugin) and hands the bytes to the player. A
 public file plays from its address as it is.
 
 OPEN, THE OWNER'S, AND NOT BUILT: whether there is a `ticket` at all. Two
@@ -641,8 +641,7 @@ block THE ROOT and re-seals nothing of Files'. Such an app's blocks are
 not "a folder in Files": they are that app's space at the host, which
 Files can show the size of (`GET /account`) and not the content.
 
-**Moving the root with two writers** (`xfiles-client`, `store`; the
-TypeScript store does the same for Files' tree): a writer that is refused
+**Moving the root with two writers** (`xfiles-client`, `store`; `files` does the same for Files' tree): a writer that is refused
 (409) reads the root again, MERGES, and asks again, at most 6 times with a
 short random wait. The merge:
 
@@ -864,11 +863,9 @@ dock's question with the registry check, the press and the kept refusal.
 Built before this design and TO BE REMOVED when the two missing pieces
 below exist, with nothing kept beside the one path: Home's own list of
 approvals (`hosts` in the account's settings, which the supervisor's list
-replaces), and the TS library's `directTransport` (a request made by
-whoever holds the library to a host under the root; a test-only client
-now, below). The Files page then
-stores through its plugin's Rust store, as Chat does. Neither works in a browser as packaged today (no policy allows it),
-so nothing that works is lost.
+replaces). (The TypeScript client of a host and its `directTransport`
+are REMOVED: below.) The Files page stores through its plugin's Rust
+store, as Chat does.
 
 REMOVED (2026-12-13), with nothing kept beside the one path:
 - the library's stores "as a page in the dock has them" (`liveStores`)
@@ -889,39 +886,46 @@ writes only Home's own list of approvals, which nothing reads for a
 request any more: it is where the dock's call to the supervisor's list
 goes when the supervisor takes it (below).
 
-KEPT AS A TEST-ONLY CLIENT: the TypeScript client of a host (`HostStore`,
-the seam with `directTransport`, `DeviceStore`, `Transfers`). No page
-imports it and the package does not export it to pages
-(`@psibase/host-stores/test-client`, `stores/README.md`); the Files page
-takes from the package the chain's store, types and hex. IT SPEAKS THE PROTOCOL OF BEFORE THE LIVE SET and cannot
-run against a host of today; it is removed when the list below is
-covered. It
-stays because `stores/src/walk.live.test.ts` (from Node, against running
-nodes) is the only live proof of much of a host. WHAT THE RUST LIVE WALKS
-(`client/tests/live.rs`) MUST COVER BEFORE IT GOES; today they cover one
-host's session, blocks, roots, logs, the files list, the live set with
-its repair, the window (two seconds, at a test host) and a ranged read of
-a block:
+THE TYPESCRIPT CLIENT OF A HOST IS REMOVED (`HostStore`, the seam with
+`directTransport`, `DeviceStore`, `Transfers`, the played host, and its
+walk from Node). It spoke the protocol of before the live set, which no
+host answers. There is no TypeScript signer of root orders and no second
+client: the client of a host is the Rust library, and
+`client/tests/live.rs` against running nodes is the live proof. That walk
+covers today, on the head C++ node: one host's session, blocks, roots,
+logs, the live set with its repair, the window (two seconds, at a test
+host) and a ranged read of a block. THE SEVEN CASES BELOW WERE LAST SHOWN
+LIVE BY THE REMOVED CLIENT, BEFORE THE LIVE SET; each is the Rust live
+walk's to show again, and until it has, it is NOT SHOWN LIVE SINCE THE
+LIVE SET (each is still covered by the service's chain tests where those
+reach it):
 1. a SECOND host outside the network: a file moved from one host to the
    other, checked by content id, and each host refusing what is the
    other's (a session, a statement, a challenge answered by an impostor);
+   NOT SHOWN LIVE SINCE THE LIVE SET.
 2. READ LEVELS: a file made public and read with no session, by ranges; a
    file for signed-in accounts and for listed readers, read by another
    account, and refused to one not listed; who is charged for each;
+   NOT SHOWN LIVE SINCE THE LIVE SET.
 3. STATEMENTS: the open and a closed month, the digest, the charge
    recomputed from the statement's own numbers and the prices on chain;
+   NOT SHOWN LIVE SINCE THE LIVE SET.
 4. WHAT IS LEFT: `Stats` with `owed`, `balance`, `grace`, `left`; reads
    refused at the limit and allowed again;
+   NOT SHOWN LIVE SINCE THE LIVE SET.
 5. DEPOSITS: the account's transfer, nothing counted before the cap,
    `setCap`, a claim over the cap and over the balance refused, a claim
    naming the statement's digest, notice and taking back;
+   NOT SHOWN LIVE SINCE THE LIVE SET.
 6. THE RELAY: a credential asked, checked against the secret, the 30 an
    hour limit, and (with the real coturn) bytes relayed counted in the
    statement;
+   NOT SHOWN LIVE SINCE THE LIVE SET.
 7. THE OPERATOR'S DOORS over the node's socket: `/unlock`, `/grace`,
    `/config`, and that TCP is refused them.
-(Copying to the device's own folder, `DeviceStore`, has no Rust
-counterpart and goes with the client: no page uses it.)
+   NOT SHOWN LIVE SINCE THE LIVE SET.
+(Copying to the device's own folder had no Rust counterpart and went
+with the client: no page used it.)
 
 **What is missing, and is not this package's to build (the supervisor's):**
 
@@ -1057,8 +1061,8 @@ account's key.
 
 ## The Files page through its plugin: how bytes cross (PROPOSED; not built)
 
-Today Files' page drives a host from TypeScript and asks its plugin only to
-sign. The direction is the other: the page asks its plugin for FILES, and
+Files' page reaches no host for a file's bytes today. The direction
+proposed: the page asks its plugin for FILES, and
 the plugin's Rust store (the one Chat uses) talks to the host through the
 platform's way out. The one real question is how a large file crosses
 between page and plugin, since an exchange with a plugin is capped at
@@ -1070,7 +1074,7 @@ is cut twice.
 
 | Call (the Files app's own page only) | Takes | Answers |
 |---|---|---|
-| `put_begin(place, path, size, first_part_sha256, sealed)` | where and what | `{ upload, part_size, have }`: an id, the size of a part, and how many parts the place holds already (a resumed upload: the plugin kept its list of parts in its own table, keyed by place, path, size and that hash) |
+| `put_begin(place, path, size, first_part_sha256, sealed)` | where and what | REFUSED HERE, before a byte is sent, where the file is over what one root update can name (2,048 parts, 2 GB): the page says "This file is larger than 2 GB. A host cannot take a file that large yet." at the moment it is chosen, not after hours of upload. Else `{ upload, part_size, have }`: an id, the size of a part, and how many parts the place holds already (a resumed upload: the plugin kept its list of parts in its own table, keyed by place, path, size and that hash) |
 | `put_part(upload, index, bytes)` | one part, at most `part_size` | `{ stored }`: sealed where the file is sealed, stored, its id kept in the plugin's list. Any order; the same index again is the same part |
 | `put_end(upload)` | | `{ cid, sequence }`: the file's top block written, the list of files moved to name it, the plugin's list of parts forgotten |
 | `put_abort(upload)` | | nothing is sent: parts no root update adopted are freed by the host after its window |
@@ -1092,15 +1096,14 @@ is cut twice.
   supervisor.
 - The plugin asks the person what it asks today (making a file public), in
   `put_end` or in the permission call, never per part.
-- GONE WITH THIS: the eleven signing methods a page reaches now
-  (`hosts_handler!`), the TypeScript host store, its transports and Home's
-  fetch for an app. The device store and the content-id code stay in
-  TypeScript: they touch no host.
+- GONE WITH THIS: the signing methods a page reaches now
+  (`hosts_handler!`) and Home's fetch for an app. The content-id code
+  stays in TypeScript: it touches no host.
 
 Not known until it is built and measured: what a part costs crossing page,
 supervisor and plugin twice (each crossing may copy 1 MiB), and so what
-speed an upload reaches against the 40 to 50 MiB/s the TypeScript store
-measures on one machine. If that is poor the cure is the supervisor
+speed an upload reaches (the removed TypeScript client reached 40 to 50
+MiB/s on one machine). If that is poor the cure is the supervisor
 handing the plugin a part by reference, not a larger part.
 
 ## The live set: the host frees by itself (RULED 2026-12-13; BUILT: wire, service, library, plugins; it replaced the sweep)
@@ -1397,12 +1400,12 @@ no reading of rows without a state.
 - the Files page: `lib/sweep.ts`, `hooks/use-sweep.ts`, the device's
   `files.swept.<account>` note; `stores/src/sweep-due.ts`.
 
-STILL THERE, AND BROKEN AGAINST A HOST OF TODAY: the test-only TypeScript
-client (`stores/src/host-store.ts` and what it needs). It signs the old
-root update and the old drop. It is not moved to the new order (no
-TypeScript signer of root orders); it is removed when the Rust live walks
-cover its seven cases ("Reaching a host", the list). Until then only its
-played tests run.
+- THE TYPESCRIPT CLIENT OF A HOST, whole (`stores/src/host-store.ts`,
+  `seam.ts`, `transfer.ts`, `device-store.ts`, `chain-store.ts`,
+  `plugin-keys.ts`, `ping.ts`, the played host and every test of them, the
+  walk from Node). It signed the old root update and the old drop. What
+  it alone showed live is listed under "Reaching a host" as not shown
+  live since the live set.
 
 **What was added:** `RootOrder`; `blocks`, `set` and `delta` in `Root`
 (`RootAck` has no new member: it signs the `Root`, and so the count and
@@ -1493,9 +1496,9 @@ NAMES IT IN ITS MANIFEST OR HOLDS IT (written into "What an app calls",
 3A); the XOR set value stays, with what it is not; no timer (asked of
 the node side: may a node-local service be run on a timer; not a
 blocker); the wire version moves and nothing signed before is carried
-over; the test-only TypeScript client's seven live cases are covered by
-the Rust walks first and the client is then removed with this change (no
-TypeScript signer of root orders); more root moves for large changes are
+over; the test-only TypeScript client is removed with this change (no
+TypeScript signer of root orders) and its seven live cases become the
+Rust walks' to show; more root moves for large changes are
 accepted; and an app the account stopped using keeps its live set and
 its charge until the person empties it, which the Files page will say
 where it later offers "empty this app's storage" (its words, for then:
@@ -3461,26 +3464,21 @@ outside the root, so a page reaches it only through Home).
    certificates' public keys (`--ignore-certificate-errors-spki-list`); it
    is put in no keychain and no browser profile. The command-line tool goes
    through the node's socket.
-4. The walk without a browser:
-   `packages/local/XFiles/stores/src/walk.live.test.ts`, run with
-   `XFILES_WALK=1`, `WALK_KEYS` (the built example `walk_keys` of the wire
-   crate: a test vault from a seed, never part of a node or a page),
-   `WALK_PSIBASE` (the `psibase` tool), `WALK_CHAIN_ID`, and where the two
-   hosts are (`WALK_ROOT`, `WALK_PORT`, `WALK_OUTSIDE`, `WALK_OUTSIDE_PORT`).
-   It makes an account, publishes its key roots (two transactions, the only
-   ones), then: stores a 20 MiB file sealed, reads it back in a new session
-   and checks it by content id, copies host to device, is refused at the
-   outside host until that domain is approved, moves host to host (copy,
-   read back, delete at the source), and checks that a statement made for
-   one host is refused by the other, that a statement is taken once, that
-   one host's token opens nothing at the other, and that a node signs no
-   challenge for a domain its account did not register.
-
-5. The Rust store and the logs against the node:
+4. The walk without a browser, the Rust store and the logs against the node:
    `packages/local/XFiles/client/tests/live.rs`, run with `XFILES_LIVE=1`
    and the `LIVE_*` variables its head names (the account's key roots
-   published from `LIVE_SEED` first). The supervisor is the test broker and
+   published from `LIVE_SEED` first: the built example `walk_keys` of the
+   wire crate prints them, a test vault from a seed, never part of a node
+   or a page). The supervisor is the test broker and
    the way out is `curl` to `POST /v1/as`; everything else is real.
+
+SINCE THE LIVE SET (the same test on the head C++ node over its socket, no
+TLS): a session opens in 3 requests (`/whoami` first, for the window); an
+append is 3 requests and EXACTLY ONE signature (there is no drop order),
+9,104 bytes sent on average over a tail of 53 appends (the order's two
+lists ride in the root update); the merge is 19 requests, 318,229 bytes
+and one signature. The table below is of before the live set and is kept
+for its sizes, which did not change.
 
 **What an append costs at a real node** (that test, 2026-12-13, one machine,
 https, a new `curl` process and TLS handshake for every request, so the

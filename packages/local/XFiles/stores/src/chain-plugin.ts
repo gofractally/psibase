@@ -1,4 +1,4 @@
-// WHAT THE NETWORK'S STORE (chain-store.ts) USES OF THE FILES APP'S CLIENT PLUGIN: the folder that is open, its
+// THE FILES APP'S CLIENT PLUGIN, ITS CHAIN METHODS: the folder that is open, its
 // entries, an upload in pieces, a download in chunks, taking a file away. The Files page's own plugin type is
 // these and the rest of what the page does (packages/user/Ipfs/ui/src/lib/plugin.ts).
 export type Page = {
