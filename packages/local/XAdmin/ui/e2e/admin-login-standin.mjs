@@ -191,13 +191,15 @@ export const adminLoginStandIn = ({ host, rootHost, password }) => {
                     s.wrong += 1;
                     return refuse(403, s.wrong >= 5 ? "Wrong password. Enrolment is closed until the node is started again." : "Wrong password.");
                 }
+                const made = challenge("enroll");
                 return json(200, {
-                    challenge: challenge("enroll"),
+                    challenge: made,
                     rpId,
                     rpName: `${rootHost} node admin`,
                     user: { id: b64(Buffer.from("admin")), name: "admin" },
                     pubKeyCredParams: [{ type: "public-key", alg: -7 }],
                     timeout: 300000,
+                    ...vaultChallenge(made),
                 });
             }
             case "/admin-login/enroll/finish": {
@@ -206,6 +208,8 @@ export const adminLoginStandIn = ({ host, rootHost, password }) => {
                 const lacking = fields(body, ["challenge", "credentialId", "clientDataJSON", "authenticatorData", "publicKey"]);
                 if (lacking) return refuse(400, `${lacking} is missing, or is not base64url.`);
                 if (body.algorithm !== -7) return refuse(400, "Only ES256 passkeys are accepted.");
+                const kept = s.vaultChallenges.get(body.challenge);
+                s.vaultChallenges.delete(body.challenge);
                 const wrong = checked(body, "webauthn.create", "enroll");
                 if (wrong) return refuse(400, `The passkey was not accepted: ${wrong}.`);
                 try {
@@ -216,7 +220,8 @@ export const adminLoginStandIn = ({ host, rootHost, password }) => {
                 }
                 s.passkey = { id: body.credentialId, publicKey: body.publicKey };
                 s.password = undefined; // Spent.
-                return signIn();
+                // A passkey that gave its secret at its making: the vault is asked with the enrolment.
+                return signIn(body.box !== undefined && kept ? unlock(kept, body.box) : undefined);
             }
             case "/admin-login/begin": {
                 if (!s.passkey) return refuse(409, "No passkey is enrolled for this node's admin.");
