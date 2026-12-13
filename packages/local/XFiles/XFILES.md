@@ -1021,7 +1021,7 @@ speed an upload reaches against the 40 to 50 MiB/s the TypeScript store
 measures on one machine. If that is poor the cure is the supervisor
 handing the plugin a part by reference, not a larger part.
 
-## Inbox (DESIGN ONLY; nothing of it is built; for review before any code)
+## Inbox and outbox (DESIGN ONLY; nothing of it is built; for review before any code)
 
 THE OWNER'S DESIGN, in his words: "chain mail would work best if the
 receiver's host gave each user an inbox, any other user may post a single
@@ -1092,16 +1092,23 @@ An entry past `expires_ms` is removed by the host (a few with each post,
 as nonces are swept). The sender sets it (default thirty days, at most
 ninety).
 
-### 2. What the sender keeps
+### 2. The outbox: what the sender keeps, and who may take it
 
-A FOLDER FOR EACH RECEIVER, in the sender's own space for the app at the
-sender's own host, named by the sender's root there like everything else
-of the app:
+THE OWNER'S RULING on this, in his words: "if the ipfs file has meta data
+of "guest users", each guest may download the file one time while billing
+the user who pinned it.. or the host can use the free grace to cover the
+user from the other hosting provider. The file can be set to auto-delete
+after fetch... so in effect each host has an inbox and an out box... and
+IPFS links can pass through them".
 
-- each message: one or more blocks, SEALED under a key of the message's
-  own; a message to several receivers is stored ONCE;
+AN OUTBOX ITEM is a file (or a folder's top block) the sender keeps at its
+own host with GUESTS named on it. For mail there is one folder for each
+receiver:
+
+- each message: one file, SEALED under a key of the message's own; a
+  message to several receivers is stored ONCE, with all of them its guests;
 - the folder's top block, sealed to the receiver: the list of what waits
-  for this receiver, oldest first: for each, the message's block ids and
+  for this receiver, oldest first: for each, the message's content id and
   the message's key BOXED TO THE RECEIVER'S KEY IN THE APP. Its content id
   is the offer's `root`. A new message is a new top block and an offer
   with the next sequence.
@@ -1115,27 +1122,82 @@ the receiver's, and the answer comes in the receiver's reply, bound as
 6C.2 binds it. A receiver with no `Account` row cannot be sealed to: no
 offer is made (`no-keys`), as in every app.
 
-**How the receiver is let read it: the level is a LIST of one, and the
-content is sealed. These are two separate things.**
+**Guests are the permission's list of readers, with three things added.
+Not a second mechanism.** What is built already: the owner's signed
+permission (`Permit { cids, read, readers }`) with the level `LIST` and at
+most 64 readers. It gains three fields:
 
-- *Read level* (who the host will hand the bytes to): `LIST`, with the
-  receivers of the message on it, by the sender's signed permission for
-  the message's blocks and the folder's top block (one signature for all
-  of them). The host hands them to those accounts, signed in at it in the
-  app, and to nobody else.
-- *Sealed* (who can read what the bytes say): the receiver alone. The
-  sender's host and its operators hold the bytes and cannot read them.
+    once: bool            // GUESTS: each reader may take each of these ONE time, and the owner pays for it
+    delete_fetched: bool  // delete each of these when every guest has it
+    expires_ms: u64       // 0: never. Past it nobody but the owner reads them, and with `delete_fetched` they are deleted
 
-NOT CHOSEN: "anyone who knows the content id may read" (the public level).
-The receiver's host sees the content id in the entry, so its operators,
-and anyone they tell, could fetch the bytes: they could not read them, but
-they would see their size and when they change, and every such read would
-be paid by the sender (a public file is its owner's to pay for).
+and the host keeps one small row for each (content id, guest):
+`Taken { owner, app, cid, guest, drawn, got }`. "The outbox" is the
+permissions with `once` set: `GET /v1/outbox` lists the owner's own, each
+guest's row with it, so a sender sees at its own host who has taken what.
+
+AN OUTBOX ITEM IS HELD BY ITS PERMISSION, NOT BY THE APP'S ROOT: the
+sender's manifest need not name it, the host keeps it while the permission
+stands, and the sweep of blocks no root names (below) spares it. That is
+what lets the host delete it without leaving the sender's root naming
+something gone.
+
+*Read level and sealed stay two separate things.* Read level: `LIST`: the
+host hands the bytes to the guests, signed in at it in the app, and to
+nobody else. Sealed: the receiver alone can read what they say; the
+sender's host and its operators hold the bytes and cannot read them. NOT
+CHOSEN: "anyone who knows the content id may read" (the public level): the
+receiver's host sees the content id in the entry.
+
+**"One time", made exact.** Per guest, per content id on the permission (a
+file by its top block, or one block). `drawn` counts the bytes the host has
+sent that guest of that file. THE OWNER PAYS FOR A GUEST'S READS OF A FILE
+UNTIL `drawn` REACHES THE FILE'S SIZE: one whole download, in as many
+requests and ranges as it takes. So:
+
+- a download cut halfway is RESUMED and never refused: the rest is still
+  inside the one time;
+- bytes past the file's size (a second download, a range read twice) are
+  no longer the owner's: they are the guest's own (4);
+- `got`: the guest's signed word "I have these" (`POST /v1/got`, the
+  content ids, one signature, nobody asked). It ends the guest's one time
+  at once whatever was drawn, and is what "fetched" means for deleting.
+  Without it a file counts as fetched 24 hours after `drawn` reached its
+  size;
+- AN UPDATE GIVES ONE FRESH DOWNLOAD OF ONLY WHAT IS NEW, with nothing
+  more built: the new root is a new top block (a new content id: small,
+  a fresh one time), and the files it lists that the guest already took
+  keep their rows. The receiver's app fetches the top block and then only
+  the content ids it does not have.
+
+WHAT THE PINNER IS EXPOSED TO, in bytes: the sum over its outbox items of
+size × guests, and no more, whatever a guest does. For one 1 MB message to
+64 guests: 64 MB of reads at most (a cent's fraction at the prices in
+"Trying it"); the rows are 64 bytes each and count as the owner's.
+
+**Deleting after the fetch.** With `delete_fetched` the host deletes a file
+when every guest named for it has it (`got`, or the 24 hours), and in any
+case at `expires_ms`; the rows go with it. WHO THE DELETER IS: the pinner.
+The host deletes on the pinner's own signed word given in advance (the
+permission); it is the pinner's kept bytes that fall from that moment, and
+the host takes nothing for doing it. (At a host there is no credit to pay
+out: keeping is charged by the month and deleting ends the charge. The
+standing rule about credit to the deleter is the chain's, and applies to
+the last-resort row in 7.) A guest who comes after: 410, "its owner had it
+deleted once it was fetched".
 
 What a send costs the sender: the blocks; three signatures, none of which
-asks the person anything (the permission at its own host, its root move
-there, the offer); two requests to the receiver's host with a session
-open, four without.
+asks the person anything (the permission at its own host, the offer, and
+its root there only if the app also keeps a copy of what it sent); two
+requests to the receiver's host with a session open, four without.
+
+**The general form: inbox and outbox are not Mail's.** They are the
+host's: ANY app passes a root from one account to another through them. An
+app puts something in its outbox (a file or folder with guests), and posts
+the root to each guest's inbox for that app. Chat's messages for somebody
+who is offline, a file shared with three people, an invitation to a room,
+Mail's letters: the same two doors. What differs is only what the app
+seals inside.
 
 ### 3. The fetch
 
@@ -1162,14 +1224,18 @@ HOW THE RECEIVER FINDS THE SENDER'S HOST: THE OFFER SAYS IT (`at`, under
 the sender's signature). Nothing is read from the registry's `hostsOf`,
 which by default now tells a stranger nothing.
 
-HOW THE SENDER FINDS THE RECEIVER'S HOST, which the registry also no
-longer tells a stranger: (i) the receiver SHOWED it (`showHosts`: "I can
-be written to here"; this is what that choice is for); (ii) they are in
-contact already: every offer names its sender's host, so a reply needs no
-look-up, and a contact's card can carry it; (iii) the receiver is online
-and reachable: the dock asks it. None of these: the last resort (7). SAID
-PLAINLY: A PERSON WHO SHOWS NO HOST IS WRITTEN TO BY STRANGERS ONLY
-THROUGH THE CHAIN.
+HOW THE SENDER FINDS THE RECEIVER'S HOST: THE REGISTRY SAYS IT, TO ANY
+SIGNED-IN ACCOUNT, BY DEFAULT. The host an account takes its inbox at (the
+first of its list unless it names another) is readable by signed-in
+accounts, as the rows of its keys are: without that nobody could write to
+anybody. Nothing else of the list is told (the other hosts, the deposit
+and what was drawn stay with the account and the host named). THE PERSON
+MAY HIDE IT, and the setting says in plain words what that does:
+"Strangers can then reach you only through the network itself, where it
+is recorded for good that they wrote to you, and when." Hidden, the
+sender still learns it where the two are in contact already (every offer
+names its sender's host, so a reply needs no look-up) or the receiver is
+online and the dock asks it; otherwise the last resort (7).
 
 ONE PATH, NO EXCEPTION, AND WHAT THAT COSTS: an app reaches a host only if
 the person's list has it for that app. Mail from somebody at a host the
@@ -1182,21 +1248,26 @@ device clears only after what it fetched is in the app's OWN store at the
 receiver's host (Chat's logs, Mail's folders), where its other devices
 read it.
 
-### 4. Who pays what (the third line is a PROPOSAL and may be the owner's to decide)
+### 4. Who pays what
 
 | What | Who pays | Bound |
 |---|---|---|
-| The folder at the sender's host | the sender, from its deposit there, as for anything it stores | its allowance |
+| The outbox item at the sender's host | the sender (the account that pinned it), from its deposit there, as for anything it stores | its allowance |
 | The entry at the receiver's host (256 bytes) and the post | NOBODY IS CHARGED. It is not counted to the receiver's allowance, and a sender needs no deposit at a host it only posts to | the caps in 5: that is the whole bound, and why they are hard |
-| The receiver's FETCH from the sender's host, where the receiver has no deposit | PROPOSED: THE SENDER, up to a stated amount. A permission gains one number, `paid`: bytes of reads by its listed readers that the owner pays for, in all, for those blocks (0, as today: the reader pays). A sender's app sets it to four times the bytes offered (a fetch, a retry, other devices). Past it the standing rule returns: the reader is signed in, so the reader pays, from what that host lets any account run up, and is refused over it | the number the sender signed |
+| A guest's FETCH at the sender's host | THE PINNER, one time for each guest (2). The guest is known by its session at that host (`/v1/as`) and needs no deposit there | size × guests |
+| A guest's reads past its one time, or when the pinner is over its own allowance | the guest, out of what that host lets any account run up without a deposit (the host's `credit_limit`, its "free grace"); refused over it | the host's figure |
 
-Why the third line departs from "the signed-in user pays": the reader did
-not choose this host and has no deposit at it; to read a stranger's letter
-one would first pay the stranger's host. The sender chose the host, has
-the deposit, and chose to write. It stays bounded because the sender names
-the amount and only listed readers draw on it. The alternative that keeps
-the rule whole is that every host lets any account read a little unpaid;
-then the host carries strangers' reads, and nothing says how many.
+THE HOST'S CHOICE (a setting of the node, `guest_reads`): `pinner` (THE
+DEFAULT: as the table says) or `grace`: the host does not bill the pinner
+for guests at all and lets each guest's reads fall on the free grace it
+gives any account. A host that sets `grace` is carrying other hosts'
+customers' reads itself, up to its own figure for each; that is its
+business decision and the default does not make it for it.
+
+This is the standing rule ("the signed-in user pays") with one stated
+exception that the payer signs for: the pinner names the guests and so
+agrees to one download each. The byte budget `paid` of the first draft is
+withdrawn: the owner ruled this instead.
 
 ### 5. Abuse and its bounds
 
@@ -1241,7 +1312,7 @@ and posting from each. The invitations are the bound.
 
 ### 7. A receiver with no host that will take an entry
 
-No host shown and none learned (3), or every one refuses or does not
+The receiver hid its inbox's host and none was learned (3), or it has no host, or every one refuses or does not
 answer for a day: THE LAST RESORT, and only then. Its form on chain is the
 offer and nothing else: ONE ROW for each (receiver, app, sender), replaced
 by a greater sequence, in a small service of its own:
@@ -1258,21 +1329,24 @@ this sender wrote to this receiver, and when, for good. An app says so
 before the first such send ("<receiver> has no host you can write to;
 this will be recorded on the network").
 
-### 8. When the sender may delete
+### 8. When the sender's copy goes
 
 "The receiver cleared its entry" is said to the receiver's host, not to
-the sender. The sender learns in one of two ways:
+the sender. What tells the sender's side is the ACK, in whichever of its
+two forms reached it:
 
-- AN ACK: `acked` in any offer the receiver makes to the sender ("I have
-  everything of yours up to sequence N"), whether it carries a reply or
-  nothing (`root` all zero). The receiver's app sends one when it has
-  stored what it fetched. From then the sender may take those messages
-  out of the folder, and delete a message's blocks when no receiver's
-  folder names them.
-- A TIME: `expires_ms`. Past it the sender may delete whatever was said.
-
-Until one of the two the sender keeps the folder: that is what its
-deposit pays for.
+- fetched FROM THE SENDER'S HOST: the guest's signed `got` there (2). With
+  `delete_fetched` the host deletes the file when every guest has it,
+  with nothing more for the sender to do; without it the sender's app
+  sees the same in `GET /v1/outbox` and drops what it chooses;
+- fetched DIRECTLY from the sender: the host saw nothing. The receiver
+  says it in `acked` of any offer it makes to the sender ("I have
+  everything of yours up to sequence N", with a reply or with `root` all
+  zero), and where it can reach the sender's host it says `got` there too.
+  The sender's app, on an `acked` that covers a message all of whose
+  guests have it, drops the item itself (its own signed drop);
+- and A TIME: `expires_ms` on the permission, the same figure the offer
+  carries. Past it the item is gone whatever was said.
 
 ### 9. What would move onto this (A LIST; nothing is moved)
 
@@ -1291,17 +1365,20 @@ Chat (`packages/user/Chat`): the mailbox of `send` (the body row and one
 inbox row a recipient), `ack`, `sweep`. Not `signal` (a live event, kept
 nowhere), and not the rooms.
 
-### Open, for the reviewer and the owner
+### Decided since the first draft, and still open
 
-1. Who pays a non-customer's fetch (4): the proposal is the sender, up to
-   a signed amount.
-2. Whether a stranger's first letter should need the receiver to have
-   SHOWN a host, or whether the last resort is acceptable as the default
-   door for strangers (3, 7).
-3. Whether the question "fetch from this host?" is acceptable for every
+DECIDED: who pays a guest's fetch (the owner's ruling, in 2 and 4); the
+host an account takes its inbox at is readable by signed-in accounts
+unless the person hides it (3).
+
+OPEN:
+
+1. Whether the question "fetch from this host?" is acceptable for every
    new host, or mail needs a narrower rule (3).
-4. Two more statement types (`offer`, `clear`) beside session, root,
-   permit, drop.
+2. Two more statement types beside session, root, permit, drop: `offer`
+   and `clear`; and a third, `got`, at the sender's host.
+3. The 24 hours after which a fully drawn file counts as fetched with no
+   `got` (2): a figure, proposed.
 
 ## What somebody in the middle can and cannot do
 
