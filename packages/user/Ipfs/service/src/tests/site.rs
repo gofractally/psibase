@@ -308,7 +308,7 @@ fn a_site_goes_from_one_tree_to_another_in_one_write_and_every_reply_says_which_
 fn an_apps_own_server_answers_first_and_where_it_has_no_answer_the_files_of_its_site_folder_are_served(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let app = account!("site-app");
     let files = Wrapper::push_from(&chain, app);
-    let v1: Vec<(&str, &[u8])> = vec![("index.html", b"<p>app one</p>"), ("api", b"a file named api"), ("js/app.js", b"one()")];
+    let v1: Vec<(&str, &[u8])> = vec![("index.html", b"<p>app one</p>"), ("api", b"a file named api"), ("js/app.js", b"one()"), ("admin.html", b"<p>old admin</p>")];
     let v2: Vec<(&str, &[u8])> = vec![("index.html", b"<p>app two</p>"), ("js/app.js", b"two()"), ("_csp", b"default-src 'none'")];
     let id1 = publish(&chain, app, "/site", &v1);
     files.mkdir("/releases".into()).get()?;
@@ -335,6 +335,13 @@ fn an_apps_own_server_answers_first_and_where_it_has_no_answer_the_files_of_its_
     let reply = get(&chain, "site-app", "/js/app.js");
     assert_eq!((body(&reply).as_str(), header(&reply, VERSION)), ("two()", id2.to_string()));
     assert_eq!(body(&get(&chain, "site-app", "/api")), "the app's own answer");
+    // THE SERVER'S 404 IS ITS ANSWER. It serves `releases/v2`, which has no `admin.html`; the folder `site` still
+    // holds the page of the release before. That folder is NOT a second place to look: the page is gone.
+    for reply in [get(&chain, "site-app", "/admin.html"), page(&chain, "site-app", "/admin.html")] {
+        assert_eq!(reply.status, 404);
+        assert!(!body(&reply).contains("old admin"), "{}", body(&reply));
+        assert_eq!(header(&reply, VERSION), id2.to_string(), "the 404 of the folder the server names");
+    }
 
     // WHERE THE REGISTERED SERVER HAS NO ANSWER, THE FILES OF THE ACCOUNT'S `site` FOLDER ARE ASKED (HttpServer.cpp,
     // siteFallbackApplies): FILES ONLY. Here the server names a folder that is not there, so it answers nothing but `/api`.
@@ -345,6 +352,11 @@ fn an_apps_own_server_answers_first_and_where_it_has_no_answer_the_files_of_its_
     // What the server answers is the server's, with the server's headers: none of the folder's.
     let reply = get(&chain, "site-app", "/api");
     assert_eq!((reply.status, body(&reply).as_str(), header(&reply, VERSION).as_str(), header(&reply, "Content-Security-Policy").as_str()), (200, "the app's own answer", "", ""));
+    // A 404 the server answers itself is sent as it is, body and headers, though the folder has an index.html.
+    for reply in [get(&chain, "site-app", "/api/order/7"), page(&chain, "site-app", "/api/order/7")] {
+        assert_eq!((reply.status, reply.contentType.as_str(), body(&reply).as_str()), (404, "application/json", r#"{"error":"no such order"}"#));
+        assert_eq!((header(&reply, VERSION).as_str(), header(&reply, "Content-Security-Policy").as_str()), ("", ""));
+    }
     // A file the folder names is that file, with the FOLDER'S headers (its `_csp`, its version, its tag).
     for (target, text, kind) in [("/js/app.js", "three()", "text/javascript"), ("/plugin.wasm", "\0asm three", "application/wasm"), ("/", "<p>app three</p>", "text/html"), ("/index.html", "<p>app three</p>", "text/html"), ("/docs/", "<p>docs</p>", "text/html")] {
         let reply = page(&chain, "site-app", target);
