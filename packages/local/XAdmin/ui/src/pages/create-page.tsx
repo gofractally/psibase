@@ -23,6 +23,7 @@ import { Steps } from "@/components/steps";
 
 import { bootSender, prepareBoot } from "@/lib/boot-chain";
 import { type BootRun, type BootView, bootRun } from "@/lib/boot-run";
+import { bootPackageList, chainPackages } from "@/lib/chain-packages";
 import { Step, type StepKey, createSteps } from "@/lib/create-steps";
 import { getId } from "@/lib/get-id";
 import { getRequiredPackages } from "@/lib/get-required-packages";
@@ -144,7 +145,11 @@ export const CreatePage = () => {
         })),
     );
 
-    const { data: packages } = usePackages();
+    // The chain's packages only: the node's own services (scope "local")
+    // are not offered, and are refused at the boot whatever was chosen
+    // (src/lib/chain-packages.ts).
+    const { data: index } = usePackages();
+    const packages = useMemo(() => chainPackages(index), [index]);
 
     const suggestedSelection = useMemo(
         () =>
@@ -219,13 +224,10 @@ export const CreatePage = () => {
                     txSigningKeyPair = crypto.generateKeypair();
                     setTxSigningPrivateKey(txSigningKeyPair?.[1]);
                 }
-                const desiredPackageIds = Object.keys(rows);
-                const desiredPackages = packages.filter((pack) =>
-                    desiredPackageIds.some((id) => id == getId(pack)),
-                );
-                const requiredPackages = getRequiredPackages(
-                    packages,
-                    desiredPackages.map((pack) => pack.name),
+                const requiredPackages = bootPackageList(
+                    index,
+                    Object.keys(rows),
+                    getRequiredPackages,
                 );
                 const plan = await prepareBoot({
                     packages: requiredPackages,
@@ -258,7 +260,7 @@ export const CreatePage = () => {
         rows,
         config,
         isDev,
-        packages,
+        index,
         vaultBlockSigningKey,
         blockProducerForm,
         attempt,
