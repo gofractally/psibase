@@ -48,6 +48,14 @@ fn ask(chain: &Chain, user: Option<AccountNumber>, query: &str) -> serde_json::V
     reply["data"].clone()
 }
 
+/// What a refused question is answered with.
+fn refused(chain: &Chain, user: Option<AccountNumber>, query: &str) -> String {
+    let session = user.map(|user| chain.login(user, HOSTS).unwrap()).unwrap_or_default();
+    let reply: serde_json::Value = chain.graphql_auth(HOSTS, query, &session).unwrap();
+    assert!(reply.get("errors").is_some(), "it was answered: {reply}");
+    reply["errors"].to_string()
+}
+
 fn people(chain: &Chain) {
     for who in [ALICE, BOB, CAROL] {
         chain.new_account(who).unwrap();
@@ -202,7 +210,28 @@ fn my_hosts(chain: psibase::Chain) -> Result<(), psibase::Error> {
 
     let data = ask(&chain, Some(dave), r#"query { myHosts hostsOf(account: "carol") byPrimary: hosts(sort: "primary") { hosts { account primary listed } } byListed: hosts(sort: "listed") { hosts { account } } }"#);
     assert_eq!(data["myHosts"], serde_json::json!(["carol", "bob"]));
-    assert_eq!(data["hostsOf"], serde_json::json!(["bob", "alice", "carol"]));
+    // WHICH HOSTS AN ACCOUNT LISTS IS ITS OWN TO SAY. Carol's list is bob, alice, carol: she is told all of it;
+    // dave (another account) and nobody (not signed in) are told nothing; a host of the list is told only that
+    // it is in it.
+    assert_eq!(data["hostsOf"], serde_json::json!([]), "another account is told nothing of a list not shown");
+    let carols = r#"query { hostsOf(account: "carol") }"#;
+    assert_eq!(ask(&chain, Some(CAROL), carols)["hostsOf"], serde_json::json!(["bob", "alice", "carol"]));
+    assert_eq!(ask(&chain, None, carols)["hostsOf"], serde_json::json!([]), "nor is anybody not signed in");
+    assert_eq!(ask(&chain, Some(BOB), carols)["hostsOf"], serde_json::json!(["bob"]), "a host of the list is told it is in it, and no other");
+    assert_eq!(ask(&chain, Some(ALICE), carols)["hostsOf"], serde_json::json!(["alice"]));
+    // She shows one: everybody is told that one, in the list's order with what they were told already.
+    assert!(error!(Wrapper::push_from(&chain, CAROL).showHosts(vec![dave])).contains("only a host of your list"));
+    assert!(error!(Wrapper::push_from(&chain, CAROL).showHosts(vec![ALICE, ALICE])).contains("shown once"));
+    assert!(error!(Wrapper::push_from(&chain, HOSTS).showHosts(vec![])).contains("you list no hosts"));
+    Wrapper::push_from(&chain, CAROL).showHosts(vec![ALICE]).get()?;
+    assert_eq!(ask(&chain, Some(dave), carols)["hostsOf"], serde_json::json!(["alice"]));
+    assert_eq!(ask(&chain, None, carols)["hostsOf"], serde_json::json!(["alice"]));
+    assert_eq!(ask(&chain, Some(BOB), carols)["hostsOf"], serde_json::json!(["bob", "alice"]));
+    assert_eq!(ask(&chain, Some(CAROL), r#"query { myShown }"#)["myShown"], serde_json::json!(["alice"]));
+    // A host taken off the list is no longer shown, and one put back is not shown again by that.
+    Wrapper::push_from(&chain, CAROL).setMyHosts(vec![BOB, CAROL]).get()?;
+    Wrapper::push_from(&chain, CAROL).setMyHosts(vec![BOB, ALICE, CAROL]).get()?;
+    assert_eq!(ask(&chain, Some(dave), carols)["hostsOf"], serde_json::json!([]));
     assert_eq!(data["byPrimary"]["hosts"], serde_json::json!([{ "account": "bob", "primary": 1, "listed": 2 }, { "account": "carol", "primary": 1, "listed": 2 }, { "account": "alice", "primary": 0, "listed": 1 }]));
 
     // A host leaves: the lists are not rewritten; it is not shown in them,
@@ -331,6 +360,19 @@ fn paid_in_advance(chain: psibase::Chain) -> Result<(), psibase::Error> {
     assert_eq!((month.amount, month.statement), (5_000, Checksum256::from([8u8; 32])));
     assert_eq!(ClaimedTable::with_service(HOSTS).get_index_pk().get(&(ALICE, BOB)).unwrap().total, 5_000);
     assert!(Wrapper::push_from(&chain, ALICE).claim(BOB, app, 202612, 5_001, digest.clone()).get().is_err(), "more than is there");
+    // WHAT AN ACCOUNT PAID A HOST AND WHAT THE HOST DREW IS TOLD TO THE TWO OF THEM AND NOBODY ELSE: bob (the
+    // account) and alice (the host) are answered; carol (another account) and nobody (not signed in) are refused,
+    // each question.
+    let deposit = r#"query { deposit(account: "bob", host: "alice") { claimed noticeGiven tag } }"#;
+    let drawn = r#"query { drawn(account: "bob", host: "alice") { app period amount statement } }"#;
+    for party in [BOB, ALICE] {
+        assert_eq!(ask(&chain, Some(party), deposit)["deposit"]["claimed"], "5000");
+        assert_eq!(ask(&chain, Some(party), drawn)["drawn"], serde_json::json!([{ "app": app.to_string(), "period": 202612, "amount": "5000", "statement": "08".repeat(32) }]));
+    }
+    for question in [deposit, drawn] {
+        assert!(refused(&chain, Some(CAROL), question).contains("told only to the account and to the host"), "{question}");
+        assert!(refused(&chain, None, question).contains("sign in"), "{question}");
+    }
     assert_eq!(held(token, &at), 5_000);
     assert!(error!(Wrapper::push_from(&chain, CAROL).claim(BOB, app, 202612, 1, digest.clone())).contains("not a registered host"));
     // Another host has no claim on what was paid to this one.

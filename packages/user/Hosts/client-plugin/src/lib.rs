@@ -220,6 +220,11 @@ impl OwnHandler for Hosts {
         own_page()?;
         act("setMyHosts", my_hosts_action(&hosts)?).await
     }
+    async fn show_hosts(&self, hosts: Vec<String>) -> Result<String> {
+        own_page()?;
+        // (The same form as the list itself: account names, none twice, at most as many.)
+        act("showHosts", my_hosts_action(&hosts)?).await
+    }
     async fn post_review(&self, host: String, stars: u8, text: String) -> Result<String> {
         own_page()?;
         act("review", review_action(&host, stars, &text)?).await

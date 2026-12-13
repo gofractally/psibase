@@ -242,6 +242,11 @@ pub mod tables {
         #[primary_key]
         pub account: AccountNumber,
         pub hosts: Vec<AccountNumber>,
+        /// Those of `hosts` the account chose to let anybody see
+        /// (`showHosts`). NONE UNTIL IT SAYS SO: which hosts an account
+        /// keeps its files at is told only to the account and, each of
+        /// itself, to those hosts (the query service's `hostsOf`).
+        pub shown: Vec<AccountNumber>,
     }
 
     /// How many accounts chose `host`: `listed` anywhere in their list,
@@ -489,7 +494,7 @@ pub mod service {
     /// this account. (A DEPOSIT has no event here: it is the account's own
     /// transfer in the token ledger, to the deposit's address.)
     #[event(history)]
-    pub fn claimed(host: AccountNumber, account: AccountNumber, app: AccountNumber, period: u32, amount: u64, statement: Checksum256, month: u64, total: u64, time: u32) {}
+    pub fn claimed(host: AccountNumber, account: AccountNumber, amount: u64, total: u64, time: u32) {}
 
     /// `account` gave `host` notice (it may take its deposit back from
     /// `until`), or took the notice back (`until` 0).
@@ -756,7 +761,27 @@ pub mod service {
         if hosts.is_empty() {
             table.erase(&account);
         } else {
-            table.put(&MyHosts { account, hosts }).unwrap();
+            // (What was shown stays shown while it is listed; a host new to the list is not shown.)
+            let shown = table.get_index_pk().get(&account).map(|row| row.shown).unwrap_or_default().into_iter().filter(|host| hosts.contains(host)).collect();
+            table.put(&MyHosts { account, hosts, shown }).unwrap();
+        }
+    }
+
+    /// Which of the sender's hosts ANYBODY may see it lists: each one of
+    /// its list, none twice. Empty: none (as it is until this is called).
+    /// The whole choice is replaced.
+    #[action]
+    fn showHosts(hosts: Vec<AccountNumber>) {
+        let account = get_sender();
+        let table = MyHostsTable::new();
+        let Some(mut row) = table.get_index_pk().get(&account) else { abort_message("you list no hosts") };
+        for (i, host) in hosts.iter().enumerate() {
+            check(!hosts[..i].contains(host), "a host is shown once");
+            check(row.hosts.contains(host), "only a host of your list is shown");
+        }
+        if row.shown != hosts {
+            row.shown = hosts;
+            table.put(&row).unwrap();
         }
     }
 
@@ -898,7 +923,7 @@ pub mod service {
         let mut all = totals.get_index_pk().get(&(host, account)).unwrap_or(Claimed { host, account, total: 0 });
         all.total = all.total.checked_add(amount).unwrap_or_else(|| abort_message("too much"));
         totals.put(&all).unwrap();
-        Wrapper::emit().history().claimed(host, account, app, period, amount, statement, month.amount, all.total, time);
+        Wrapper::emit().history().claimed(host, account, amount, all.total, time);
     }
 
     /// The sender will take back what it has paid `host` in advance: it

@@ -155,7 +155,8 @@ per claim.** Built in the `hosts` service and read by `x-files`:
   a claim over what is there fails, and nothing lets a host take from
   anywhere else. Kept: per (host, account, app, month) what was drawn and
   the last statement digest named; per (host, account) the total; an event
-  for every claim.
+  for every claim, which says the host, the account, the amount and the
+  total and NOT the app or the month.
 - **Taking it back**: `giveNotice(host)`, then `takeBack(host)` once the
   host's published wait is over (`setNotice`, at most ninety days; seven if
   the host set none; the wait is fixed when notice is given). Meanwhile the
@@ -371,6 +372,40 @@ they are exact.
   settings live in Files, sealed: the owner asked for local storage here.
 
 ---
+
+### Who is told what of an account (default deny, built 2026-12-13)
+
+What the query service (`hosts+1`) answers about ONE ACCOUNT is refused
+unless the asker has a reason to know:
+
+| Question | The account itself | The host named | Anybody else, signed in or not |
+|---|---|---|---|
+| `deposit(account, host)`: where it pays, what was drawn in all, its notice | answered | answered | REFUSED |
+| `drawn(account, host)`: per app and month, the amount and the statement digest | answered | answered | REFUSED |
+| `hostsOf(account)`: which hosts it lists | the whole list | only that it is itself in it | only the hosts the account chose to show (`showHosts`): NONE until it does |
+
+A request another app's page passed on is answered as nobody. Reviews stay
+public: that is what they are for. The counts a host is listed by
+(`primary`, `listed`) stay public: they name no account.
+
+`showHosts(hosts)` (the plugin's `show_hosts`, the Hosts app's own page
+only) is the account's choice of which hosts of its list anybody may see.
+A host taken off the list is no longer shown; one added is not shown by
+being added.
+
+**What this costs.** Whatever finds a person through their host has to be
+shown that host: the proposals below that read `hostsOf(peer)[0]` (Profiles'
+"Hosts" on a profile, Chat's introductions) now see a peer's host only
+where the peer chose to show it. A person who wants to be reachable that
+way shows their first host; one who does not is not found that way.
+
+**The honest limit.** This hides an account's dealings from apps and from
+other accounts. IT DOES NOT HIDE THEM FROM WHOEVER RUNS A NODE: the rows
+(`MyHosts`, `Claim`, `Claimed`, `Notice`) are chain state, read by any node
+whatever this service answers, and the events (`claimed`, `notice`,
+`tookBack`) still say which account paid which host how much in all.
+Hiding that needs the amounts off chain or blinded, which is another
+design and not this one.
 
 ## Requests to a host: judged by the requester's profile (owner's input, 2026-12-13; design only)
 

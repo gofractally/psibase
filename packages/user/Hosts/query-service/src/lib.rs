@@ -274,6 +274,23 @@ mod service {
         }
     }
 
+    /// WHAT IS SAID OF ONE ACCOUNT'S DEALINGS WITH ONE HOST (its deposit,
+    /// what was drawn from it) is said only to that account and that
+    /// host, signed in: to nobody else, and not to a request another
+    /// app's page passed on (it is answered as nobody). The honest limit:
+    /// the rows themselves are chain state, which whoever runs a node
+    /// reads; this hides them from apps and from other accounts, not
+    /// from node operators.
+    impl Query {
+        fn party(&self, account: AccountNumber, host: AccountNumber) -> Answer<()> {
+            match self.user {
+                Some(user) if user == account || user == host => Ok(()),
+                Some(_) => Err("that is told only to the account and to the host".to_string()),
+                None => Err("sign in: that is told only to the account and to the host".to_string()),
+            }
+        }
+    }
+
     #[psio::graphql_object]
     impl Query {
         /// One host. None: the account is not a registered host.
@@ -388,19 +405,27 @@ mod service {
         }
 
         /// `account`'s hosts, the one it prefers first; only those that
-        /// are registered hosts now.
+        /// are registered hosts now. TOLD WHOLE ONLY TO THE ACCOUNT
+        /// ITSELF. A host of the list is told that it is in it (itself,
+        /// and no other host). Anybody else, signed in or not, is told
+        /// only the hosts the account chose to show (`showHosts`): none,
+        /// until it does.
         fn hostsOf(&self, account: String) -> Vec<String> {
             let Ok(account) = AccountNumber::from_exact(&account) else { return Vec::new() };
             let hosts = HostTable::with_service(HOSTS);
-            MyHostsTable::with_service(HOSTS)
-                .get_index_pk()
-                .get(&account)
-                .map(|row| row.hosts)
-                .unwrap_or_default()
-                .into_iter()
+            let Some(row) = MyHostsTable::with_service(HOSTS).get_index_pk().get(&account) else { return Vec::new() };
+            let own = self.user == Some(account);
+            row.hosts
+                .iter()
+                .filter(|host| own || row.shown.contains(host) || self.user == Some(**host))
                 .filter(|host| hosts.get_index_pk().get(host).is_some())
                 .map(|host| host.to_string())
                 .collect()
+        }
+
+        /// Which of its hosts the asker lets anybody see.
+        fn myShown(&self) -> Vec<String> {
+            self.user.and_then(|user| MyHostsTable::with_service(HOSTS).get_index_pk().get(&user)).map(|row| row.shown.iter().map(|host| host.to_string()).collect()).unwrap_or_default()
         }
 
         /// The asker's own list.
@@ -418,9 +443,10 @@ mod service {
             all
         }
 
-        /// `account`'s deposit with `host`: what the chain's public rows say of it.
+        /// `account`'s deposit with `host`. TOLD ONLY TO THE TWO OF THEM.
         fn deposit(&self, account: String, host: String) -> Answer<Deposit> {
             let (who, at) = (account_of(&account)?, account_of(&host)?);
+            self.party(who, at)?;
             let token = ConfigTable::with_service(HOSTS).get_index_pk().get(&()).map_or(0, |c| c.token);
             let address = hosts::deposits::address(HOSTS, who, at);
             let notice = NoticeTable::with_service(HOSTS).get_index_pk().get(&(who, at));
@@ -440,10 +466,13 @@ mod service {
         }
 
         /// The claims of `host` on `account`'s deposit, the latest month
-        /// first, at most 48. PUBLIC: a claim names the month and the
-        /// statement, so that it can be held against the statement.
+        /// first, at most 48. TOLD ONLY TO THE TWO OF THEM: a claim names
+        /// the app, the month and the statement, so that the account can
+        /// hold it against the statement it has, and show it to whom it
+        /// likes.
         fn drawn(&self, account: String, host: String) -> Answer<Vec<ClaimNode>> {
             let (who, at) = (account_of(&account)?, account_of(&host)?);
+            self.party(who, at)?;
             let zero = AccountNumber::new(0);
             let mut rows: Vec<ClaimNode> = ClaimTable::with_service(HOSTS)
                 .get_index_pk()

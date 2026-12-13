@@ -111,9 +111,13 @@ interface! {
     /// is shown and signs. FOR THE HOSTS APP'S OWN PAGE, and nobody else.
     /// Each answers the transaction's id.
     pub trait Own = "hosts.own" {
-        /// Replaces the account's public list of hosts, in this order (at
-        /// most `MAX_MY_HOSTS`, none twice; empty: no list).
+        /// Replaces the account's list of hosts, in this order (at most
+        /// `MAX_MY_HOSTS`, none twice; empty: no list). The list is told
+        /// to the account alone until it shows some of it (`show_hosts`).
         fn set_my_hosts(hosts: Vec<String>) -> String;
+        /// Which hosts of the account's list anybody may see it lists
+        /// (each of the list, none twice; empty: none). Replaces the choice.
+        fn show_hosts(hosts: Vec<String>) -> String;
         /// The account's one review of `host` (1 to 5 stars); sending
         /// again replaces it.
         fn post_review(host: String, stars: u8, text: String) -> String;
