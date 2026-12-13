@@ -23,6 +23,7 @@ test-faults = []
 psibase = { path = "../../psibase" }
 psio = { path = "../../../external/psio/rust/psio" }
 psinode-native = { path = "../psinode-native" }
+psinode-vault = { path = "../psinode-vault" }
 psinode-storage = { path = "../psinode-storage" }
 psizam = { path = "../psizam", features = ["engine"] }
 # The test binary gives itself a chain by replaying a captured one, and

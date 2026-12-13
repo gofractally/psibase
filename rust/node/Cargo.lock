@@ -2825,6 +2825,7 @@ dependencies = [
  "psinode-options",
  "psinode-replay",
  "psinode-storage",
+ "psinode-vault",
  "psio",
  "psizam",
  "rustls-native-certs",
