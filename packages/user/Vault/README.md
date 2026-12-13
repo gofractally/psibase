@@ -279,6 +279,32 @@ key gives the root's private key, and with it the account's key in every app
 (`key-roots.test.ts`, "WHAT IT COSTS", does the subtraction). So an app is
 given OPERATIONS, never a key:
 
+**Stated property (deliberate).** An account's key in an app is a
+NON-HARDENED child of the published root: three BIP32 steps whose tweaks
+are computed from public things alone (the root's public key and chain
+code, both in the chain's row, and the app's account number). That is what
+lets anybody compute an account's per-app PUBLIC key from the published
+root, and it is chosen for that. Its consequence is exact: an app's private
+key is the root's private key plus those three public tweaks, so one app's
+private key together with the public root IS the root's private key
+(subtract the tweaks), and from it the account's key in every app. THIS
+HOLDS FOR BOTH ROOTS, each for itself: `enc` and `sig` are derived to an
+app by the same path and the same function (`app_path`, `ckd_priv`,
+`ckd_pub` in `rust/psibase_app_keys/src/lib.rs`; `appPrivate` in
+`ui/src/key-roots.ts`), so a leaked sealing key of one app gives the `enc`
+root (everything sealed to the account in any app), and a leaked signing
+key of one app gives the `sig` root (the account's signature in any app).
+One root does not give the other: each comes from P by its own one-way step
+(`root_private`, HMAC under the kind 8 or 9), and nothing leads from a root
+back to P or to the account's signing key on the chain. Therefore:
+
+- a per-app private key never crosses a process boundary: it is made inside
+  the vault (the browser's vault frame, the terminal's `vault.wasm`), used
+  for the one operation and wiped; a plugin, a page, the supervisor and the
+  broker get only the answers of `app-decap` and `app-sign`;
+- nothing exports "one app's key", and nothing may be added that does: an
+  export of one app's key is an export of the root.
+
 | `ks/` operation (Supervisor's `host` only, `keystore.ts`) | answers |
 |---|---|
 | `ks/roots { account }` | the two public roots (what the platform publishes) |
