@@ -54,12 +54,13 @@ import { schemaCheck } from "./peer-schema";
 // (The one list of what each app is called: read as text, as it is written.)
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 
-import { type Desk, type HomeSettings, type Named, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT } from "./desk";
+import { type Desk, type HomeSettings, type Named, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, isShown, makeFront } from "./desk";
 import "./dock.css";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
+import { brand } from "./brand";
 import { pwa } from "./pwa";
 // (The app store: what the dock makes of its answers. Who asks is below, "the store".)
 import { type DockApp, type StoreCard, DOCK_KEY, STORE_APP, cardOf, cardsOf, categoriesOf, categoryLabel, dockOf, keepDock, keptDock, namedOf, pageOf, searchOf, storePage } from "./store";
@@ -73,7 +74,11 @@ const CANDIDATES: readonly Named[] = appsOf(names);
 type App = DockApp;
 
 const here = { protocol: location.protocol, host: location.host };
-/** The network's name, where it has one (asked of the supervisor once somebody is signed in). */
+/**
+ * The network's PROVEN name, an account name, where it has one (asked of the supervisor once somebody is signed in).
+ * What the bar shows first is the name AS PEOPLE READ IT, with the network's logo, where its profile document says
+ * them (brand.ts; README, decision 42): the dock's own reading, signed in or not.
+ */
 let networkName: string | undefined;
 /** The network's host, without the port: what the header shows where the network has no name. */
 const NETWORK = location.hostname.slice(location.hostname.indexOf(".") + 1);
@@ -146,6 +151,21 @@ type Shown = { app: string; frame: HTMLIFrameElement; asked?: Asked };
 const pages = new Map<PageId, Shown>();
 let nextPage = 1;
 const pageOfFrame = (frame: HTMLIFrameElement) => [...pages].find(([, shown]) => shown.frame === frame)?.[0];
+/**
+ * SHOWN TO THE PERSON OR NOT (README, decision 40; desk.ts `isShown`). Every frame is kept while the account is
+ * signed in and only the one in front is drawn; a page that is not drawn is still told by its browser that it is
+ * visible. So the dock tells each page: in its hello, and here whenever that changes (another app in front, the
+ * desktop, this tab hidden or shown again, the installed app put away). common-lib's `dock.visible()` is how a page asks.
+ */
+const front = makeFront<PageId>();
+const shownNow = (page: Shown) => isShown(page, { active, visible: document.visibilityState === "visible" });
+const tellShown = () => {
+    for (const [id, shown] of front.changes([...pages].map(([id, page]) => [id, shownNow(page)] as const))) {
+        const page = pages.get(id);
+        page?.frame.contentWindow?.postMessage({ dock: 1, type: "shown", shown }, originOf(page.app, here));
+    }
+};
+document.addEventListener("visibilitychange", tellShown);
 const forget = (frame: HTMLIFrameElement | undefined) => {
     const id = frame && pageOfFrame(frame);
     if (id === undefined) return;
@@ -502,6 +522,7 @@ const draw = () => {
     drawPanels();
 
     for (const [app, frame] of frames) frame.classList.toggle("on", app === active);
+    tellShown();
     $("desktop").hidden = !!active || !who || apart !== undefined;
     $("tiles").hidden = !!stray;
     $("welcome").hidden = !!who;
@@ -845,8 +866,6 @@ const stepWelcome = () => {
     const step = welcomeStep();
     if (step) return show(step.app, step.path, true);
     endWelcome();
-    // (Where the welcome ends: the invitation to install is there, once. pwa.ts.)
-    pwa.welcomed();
     drawDesktop();
     showDesktop(true);
 };
@@ -977,7 +996,12 @@ const readSoon = () => {
 };
 
 const hereNow = () => `${location.pathname}${location.search}${location.hash}`;
-const networkLabel = () => networkName ?? NETWORK;
+const networkLabel = () => brand.name ?? networkName ?? NETWORK;
+// (The network's profile was read, or is another: the bar, the landing page and what pwa.ts says are drawn again.)
+brand.onChange(() => {
+    drawDesktop();
+    draw();
+});
 
 /** The fuel as a line: under the account's name, under its picture, and across its section of the panel. */
 const fuelLine = () => {
@@ -991,7 +1015,9 @@ const only = <T>(...nodes: (T | undefined | false)[]) => nodes.filter((n): n is 
 const drawTop = () => {
     const net = networkLabel();
     const netButton = $("net");
-    netButton.replaceChildren(mark(`network ${NETWORK}`, net, "mark net"), el("b", {}, net), el("span", { class: "caret", "aria-hidden": "true" }, "▾"));
+    // (The network's own logo where it has one; else a letter, as for an app with no picture.)
+    const logo = brand.logo ? el("img", { class: "mark net icon", id: "net-logo", alt: "", "aria-hidden": "true", src: brand.logo }) : mark(`network ${NETWORK}`, net, "mark net");
+    netButton.replaceChildren(logo, el("b", {}, net), el("span", { class: "caret", "aria-hidden": "true" }, "▾"));
     netButton.setAttribute("aria-label", who ? `${net}: your apps` : net);
     netButton.setAttribute("aria-expanded", String(panel === "net"));
     (netButton as HTMLButtonElement).disabled = !who;
@@ -1096,7 +1122,7 @@ const netPanel = (): (Node | string)[] => {
         .filter((a): a is App => !!a);
     const home = (cls: string, label: Node[]) => el("button", { class: `${cls}${active ? "" : " on"}`, type: "button", "data-do": "desktop", title: "All your apps" }, ...label);
     return [
-        // (A new build of the dock is ready: "Update", and only then. pwa.ts.)
+        // (In a tab of a browser, on a narrow window: "Improve your experience", the first row. And "Update", only while a new build of the dock is ready. pwa.ts.)
         ...pwa.rows("net"),
         el("div", { class: "head" }, el("span", {}, document.body.dataset.width === "narrow" ? `${net} · favourites` : "Favourites"), el("button", { class: "link", type: "button", "data-do": "net-all" }, document.body.dataset.width === "narrow" ? "All apps" : "Edit")),
         // (Wide: a list. The same apps as a grid on a phone, with Home first; one of the two is shown.)
@@ -1293,13 +1319,13 @@ const mePanel = (): (Node | string)[] => {
     if (view === "settings")
         return [
             el("div", { class: "head" }, el("span", {}, "Settings"), el("button", { class: "link", type: "button", "data-do": "me-main" }, "Back")),
-            // (Installing the network on this device, where it is not; "Reload" in the installed app: pwa.ts.)
+            // (Installing the network on this device, where it is not, shown as it is done here; "Reload" in the installed app: pwa.ts.)
             ...pwa.rows("settings"),
             appearanceRow(),
             el("div", { class: "rule" }),
             el("button", { class: "item", type: "button", "data-do": "net-all" }, el("div", {}, "Favourite apps", el("small", {}, "Which apps the network's button lists first"))),
-            // (The web, the installed app, the program: what each gives and whose word each takes. A document of its own: ways.ts.)
-            el("a", { class: "item", id: "me-ways", href: "/ways.html" }, el("div", {}, `Ways to use ${networkLabel()}`, el("small", {}, "Web, installed, or the app: what each gives"))),
+            // (The web, the installed app, the desktop app: what each gives and whose word each takes. A document of its own: ways.ts.)
+            el("a", { class: "item", id: "me-ways", href: "/ways.html" }, el("div", {}, `Ways to use ${networkLabel()}`, el("small", {}, "Web, installed, or the desktop app: what each gives"))),
             ...reachRows(),
             ...mediaRows(),
             el("div", { class: "rule" }),
@@ -1409,8 +1435,9 @@ document.addEventListener("keydown", (event) => {
 document.addEventListener("click", (event) => {
     const target = event.target as Element;
     const t = target.closest<HTMLElement>("[data-open],[data-do],[data-switch],[data-continue],[data-star],[data-add],[data-cat]");
-    // (A press anywhere else than in what the bar opened closes it.)
-    if (!t) return void (panel && !target.closest(".panel") && closePanel());
+    // (A press anywhere else than in what the bar opened closes it. Asked of the path the press came by: a row of
+    // pwa.ts that redraws its panel under the press, "Install <network>" in Settings, is no longer in the page by now.)
+    if (!t) return void (panel && !event.composedPath().some((node) => node instanceof Element && node.classList.contains("panel")) && closePanel());
     // THE ONE PRESS that enters this device's supervisor as the account (the dock's note, `apart`): a round at the
     // network's sign-in page as that account, at the top, which comes back to this address. For the account the node
     // already names it is the account's own confirmation (its passkey) and no more; nothing here signs anybody in.
@@ -1561,21 +1588,27 @@ window.addEventListener("message", (event: MessageEvent) => {
                 // (Said after the wait ran out, by a slow page: it is there after all.)
                 page.frame.hidden = false;
             }
-            page.frame.contentWindow?.postMessage({ dock: 1, type: "hello", account: who, supervisor: true, carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme }, originOf(app, here));
+            const shown = shownNow(page);
+            front.greeted(page.id, shown);
+            page.frame.contentWindow?.postMessage({ dock: 1, type: "hello", account: who, supervisor: true, carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme, shown }, originOf(app, here));
             drawAsking();
         }
         return;
     }
     switch (m.type) {
-        case "hello":
+        case "hello": {
             greeted.set(app, Date.now());
             delete page.frame.dataset.waiting;
             // (Said after the wait ran out, by a slow page: the page is there after all.)
             if (silent.delete(app) && app === active) draw();
             // (THE LOOK: the account's preferences, which every page under the bar takes from this word; `scheme` is
             // what they come to here, for a page built against the library from before them.)
-            tell(app, { type: "hello", account: who, supervisor: !!carry, carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme });
+            // (SHOWN OR NOT: a page loaded in the back, or under a hidden tab, starts knowing it; `tellShown` says every change.)
+            const shown = shownNow(page);
+            front.greeted(page.id, shown);
+            tell(app, { type: "hello", account: who, supervisor: !!carry, carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme, shown });
             return void keyboardTo(app);
+        }
         case "height":
             // KEPT, AND NOT USED TO SIZE THE FRAME. The mock made each frame as tall as its page, so that the
             // tab has one scroll bar. Tried with the real apps, that breaks what they place against the window:

@@ -910,24 +910,38 @@ async function readEverything() {
   readLiveness();
   readAccess();
 }
+// ---- shown to the person or not (packages/user/Supervisor/DOCK-APPS.md, "Shown or not")
+// In the dock this page is kept while another app is in front, and news of the chain still arrives (a new head every
+// block, every change of the book). `lib.dock.visible()` is the dock's word on whether anybody sees the page (the
+// document's own says "visible" behind another app). While it is not shown NOTHING IS READ: what the news called for
+// is noted, and each is read ONCE when the page is shown again.
+const missed = new Set();
+function whenShown(read) { if (lib.dock.visible()) read(); else missed.add(read); }
+function readMissed() { const reads = [...missed]; missed.clear(); for (const read of reads) read(); }
+function readExecuted() {
+  if ($('#trade-view').hidden) return;
+  if (state.bookView === 'trades') readTrades();
+  if (state.chart === 'price' && !state.candles.get(`${state.market}:${state.interval}`)?.before) readCandles();
+}
+function readPositionsNews() { readOwn(); if ($('#account-dialog').open && state.accountTab === 'positions' && state.positions.read) loadOwnPositions(); }
+
 let backFromWallet = false;
 async function initialize() {
   // Subscribe first, then read: events are not replayed.
-  exchange.on('market_changed', ({ market }) => { if (key(market) === state.market) readMarket(); });
-  exchange.on('book_changed', ({ market }) => { if (key(market) === state.market) readBook(); });
-  exchange.on('executed', ({ market }) => {
-    if (key(market) !== state.market || $('#trade-view').hidden) return;
-    if (state.bookView === 'trades') readTrades();
-    if (state.chart === 'price' && !state.candles.get(`${state.market}:${state.interval}`)?.before) readCandles();
-  });
-  exchange.on('positions_changed', () => { readOwn(); if ($('#account-dialog').open && state.accountTab === 'positions' && state.positions.read) loadOwnPositions(); });
-  exchange.on('funds_changed', () => { readFunds(); });
-  exchange.on('access_changed', () => { readAccess(); });
+  // (Each read goes through `whenShown`: nothing is read for a page nobody is looking at.)
+  exchange.on('market_changed', ({ market }) => { if (key(market) === state.market) whenShown(readMarket); });
+  exchange.on('book_changed', ({ market }) => { if (key(market) === state.market) whenShown(readBook); });
+  exchange.on('executed', ({ market }) => { if (key(market) === state.market) whenShown(readExecuted); });
+  exchange.on('positions_changed', () => { whenShown(readPositionsNews); });
+  exchange.on('funds_changed', () => { whenShown(readFunds); });
+  exchange.on('access_changed', () => { whenShown(readAccess); });
   exchange.on('history_added', ({ row }) => historyAdded(row));
   // News of the chain, as the host delivers it: no request is made for it.
-  exchange.on('head_changed', () => { readLiveness(); });
-  // The age on the footer's line counts up by this clock: a display clock, nothing is asked on it.
-  setInterval(drawLiveness, 1000);
+  exchange.on('head_changed', () => { whenShown(readLiveness); });
+  lib.dock.onVisibility(visible => { if (visible) readMissed(); });
+  // The age on the footer's line counts up by this clock: a display clock, nothing is asked on it. It stands still
+  // while the page is not shown, and is drawn at once when it is shown again.
+  lib.dock.every(1000, drawLiveness);
   window.addEventListener('popstate', () => setView(accountRoute(location.pathname, location.search) ? 'account' : 'trade', { address: false }));
   exchange.onState(drawHostState);
   exchange.onSession(() => { readEverything(); });

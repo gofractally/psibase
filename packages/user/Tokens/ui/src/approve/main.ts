@@ -8,6 +8,7 @@ import {
     type ClientPluginState,
     account,
     clientPlugin,
+    dock,
 } from "@psibase/common-lib";
 
 import { framed, leaveTo } from "../lib/host";
@@ -169,7 +170,10 @@ const approvable = () =>
         clock(),
         shownAt,
         focusedAt,
-        document.visibilityState === "visible",
+        // (Shown to the person: the dock's word under the dock, where this
+        // page's document says "visible" also while the app it is on top
+        // of is behind another; the document's own at the wallet's host.)
+        dock.visible(),
     );
 
 const only = (section: "wait" | "decide" | "other") => {
@@ -606,7 +610,7 @@ const refocused = () => {
     focusedAt = clock();
     if (asked && !$("decide").hidden) drawDecide(asked);
 };
-document.addEventListener("visibilitychange", refocused);
+dock.onVisibility(refocused);
 // FOCUS, AT THE TOP OF A WINDOW ONLY. A window that was behind another
 // can be brought forward by the very press that lands on Approve, so
 // there the moment starts again. IN A FRAME (under the dock) focus says
@@ -661,8 +665,9 @@ plugin.onState((next) => {
     }
 });
 // The minutes left are counted here; when they are gone the plugin is asked what became of it.
+// (Only while the page is shown; once at once when it is shown again.)
 let ranOut: Asking | null = null;
-window.setInterval(() => {
+dock.every(15000, () => {
     if (!asked || asked.state !== "pending" || asked === ranOut) return;
     const screen = screenOf(asked);
     if (screen.kind === "over") {
@@ -671,5 +676,5 @@ window.setInterval(() => {
         draw(screen);
         quietly();
     } else if (screen.kind === "decide" && !pressing) drawDecide(asked);
-}, 15000);
+});
 if (!id) draw({ kind: "unknown" });

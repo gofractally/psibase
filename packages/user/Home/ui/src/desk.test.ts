@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import page from "../index.html?raw";
 
-import { HOME_SETTINGS, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeSteps, STORE_KEY } from "./desk";
+import { HOME_SETTINGS, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeSteps, STORE_KEY, isShown, makeFront } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -362,5 +362,68 @@ describe("the account's settings", () => {
         expect(frameAllow({ media: { chat: false } }, "chat")).toBe("clipboard-write");
         expect(mayUseMedia({ media: { mailapp: true } }, "mailapp")).toBe(true);
         expect(settingsKeyOf("alice")).toBe("home.settings.v1.alice");
+    });
+});
+
+describe("shown to the person or not: what the dock tells each page (decision 40)", () => {
+    it("the app in front is shown, and no other, though every frame is kept", () => {
+        const at = { active: "forum", visible: true };
+        expect(isShown({ app: "forum" }, at)).toBe(true);
+        expect(isShown({ app: "mining" }, at)).toBe(false);
+        // The desktop in front: no app's page is shown.
+        expect(isShown({ app: "forum" }, { active: undefined, visible: true })).toBe(false);
+    });
+    it("with the dock's own tab hidden nothing is shown, the app in front included", () => {
+        expect(isShown({ app: "forum" }, { active: "forum", visible: false })).toBe(false);
+    });
+    it("an approval page is on top of the app that asked: shown while that app is in front, whose page it is does not matter", () => {
+        const approval = { app: "tokens", asked: { askerApp: "invite" } };
+        expect(isShown(approval, { active: "invite", visible: true })).toBe(true);
+        expect(isShown(approval, { active: "tokens", visible: true })).toBe(false);
+        expect(isShown(approval, { active: "invite", visible: false })).toBe(false);
+    });
+
+    const state = (active: string | undefined, visible: boolean, pages: [number, string][]) => pages.map(([id, app]) => [id, isShown({ app }, { active, visible })] as const);
+    const PAGES: [number, string][] = [
+        [1, "forum"],
+        [2, "mining"],
+    ];
+    it("a page is told nothing before its hello: the hello says how it starts", () => {
+        const front = makeFront<number>();
+        expect(front.changes(state("forum", true, PAGES))).toEqual([]);
+    });
+    it("switching to another app tells the one that went to the back, and the one that came to the front, once each", () => {
+        const front = makeFront<number>();
+        front.greeted(1, true);
+        expect(front.changes(state("forum", true, PAGES))).toEqual([]);
+        // Mining is opened: its frame is made, Forum goes to the back. Mining has not said hello yet.
+        expect(front.changes(state("mining", true, PAGES))).toEqual([[1, false]]);
+        front.greeted(2, true);
+        // Said again with nothing changed (the dock draws often): nobody is told twice.
+        expect(front.changes(state("mining", true, PAGES))).toEqual([]);
+        // Back to Forum: both are told.
+        expect(front.changes(state("forum", true, PAGES))).toEqual([
+            [1, true],
+            [2, false],
+        ]);
+    });
+    it("hiding the dock's tab tells the app in front; the ones in the back were told already; showing it again tells the one in front alone", () => {
+        const front = makeFront<number>();
+        front.greeted(1, true);
+        front.greeted(2, false);
+        expect(front.changes(state("forum", false, PAGES))).toEqual([[1, false]]);
+        expect(front.changes(state("forum", true, PAGES))).toEqual([[1, true]]);
+    });
+    it("a page loaded in the back is told so in its hello, and then only when it comes to the front", () => {
+        const front = makeFront<number>();
+        front.greeted(2, false);
+        expect(front.changes(state("forum", true, PAGES))).toEqual([]);
+        expect(front.changes(state("mining", true, PAGES))).toEqual([[2, true]]);
+    });
+    it("a frame that is gone is forgotten: a new page under the same number starts from its own hello", () => {
+        const front = makeFront<number>();
+        front.greeted(1, true);
+        expect(front.changes([])).toEqual([]);
+        expect(front.changes(state(undefined, true, PAGES))).toEqual([]);
     });
 });
