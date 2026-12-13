@@ -394,6 +394,26 @@ fn a_video_opens_only_from_the_host_the_record_names_with_the_manifest_it_names(
 /// THE FAULTS THIS CATCHES: a pass asked for something other than the
 /// video's manifest; a pass for a video that is not open; the pass's
 /// text mangled on the way to the page.
+/// WHERE A VIDEO IS KEPT is said from the record and the registry alone: no host is contacted to say it
+/// (the page asks before the person has allowed the app to reach the host).
+#[test]
+fn where_a_video_is_kept_is_said_without_contacting_any_host() {
+    use psitube_client_plugin::api::HostAt;
+    let f = fixture();
+    RECORDS.with(|r| r.borrow_mut().insert(8, record(8, "bob", &f.manifest_id, &["gone", "nodomain", "hosta"])));
+    let kept = |video: u64| call("where_kept", psio::to_pssz(&(video,))).map(|bytes| psio::from_pssz::<Vec<HostAt>>(&bytes).unwrap());
+    assert_eq!(kept(7).unwrap(), vec![HostAt { account: "hosta".into(), domain: DOMAIN.into() }]);
+    // Of the hosts a record names, those that are registered and have a domain, in the record's order.
+    assert_eq!(kept(8).unwrap(), vec![HostAt { account: "hosta".into(), domain: DOMAIN.into() }]);
+    RECORDS.with(|r| r.borrow_mut().insert(10, record(10, "bob", &f.manifest_id, &["hostb", "hosta"])));
+    RECORDS.with(|r| r.borrow_mut().insert(11, record(11, "bob", &f.manifest_id, &["gone"])));
+    assert_eq!(kept(10).unwrap(), vec![HostAt { account: "hostb".into(), domain: DOMAIN.into() }, HostAt { account: "hosta".into(), domain: DOMAIN.into() }]);
+    assert_eq!(kept(11).unwrap(), Vec::new(), "kept at no host that can be reached");
+    assert!(kept(9).unwrap_err().contains("no such video"));
+    assert_eq!(NODE.with(|node| node.borrow().asked.len()), 0, "the host was asked nothing");
+    assert!(call_from("ipfs/view", "ipfs", "where_kept", psio::to_pssz(&(7u64,))).is_err());
+}
+
 #[test]
 fn a_swarm_pass_is_asked_for_the_open_videos_manifest_and_handed_on_whole() {
     let f = fixture();

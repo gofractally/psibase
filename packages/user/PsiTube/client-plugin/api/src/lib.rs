@@ -94,6 +94,31 @@ pub struct Playing {
     pub bytes: u64,
 }
 
+/// A host, and the domain it is reached at (the first it registered).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct HostAt {
+    pub account: String,
+    pub domain: String,
+}
+
+/// A prepared video whose blocks a host now keeps for the account, as
+/// its checked manifest says it: what `publish` is then given.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Stored {
+    /// The manifest block's content id, 36 bytes.
+    pub manifest: Vec<u8>,
+    pub duration_ms: u32,
+    pub width: u16,
+    pub height: u16,
+    /// The media's bytes (the first rendition's segments; an init's size is not in a manifest).
+    pub bytes: u64,
+    /// How many blocks were adopted, the manifest's own among them.
+    pub blocks: u32,
+}
+
+/// The most blocks one upload holds before it is adopted.
+pub const MAX_UPLOAD_BLOCKS: usize = 4096;
+
 /// The most a sealed settings file is.
 pub const MAX_SETTINGS: usize = 4096;
 /// The settings file's name in the app's folder of the account's files.
@@ -134,6 +159,27 @@ interface! {
         fn settings_write(bytes: Vec<u8>);
 
         // ---- actions: each one transaction of the signed-in account; each answers its id ----
+        // ---- a video already prepared (cut into blocks, with its manifest) ----
+        /// The signed-in account's own hosts (its list in the registry)
+        /// that have a domain: where it may keep a video.
+        fn my_hosts() -> Vec<HostAt>;
+        /// The hosts a video's record names that are registered with a
+        /// domain, in the record's order. Nothing is asked of any host.
+        fn where_kept(video: u64) -> Vec<HostAt>;
+        /// Stores one block of a prepared video (an init, a segment or
+        /// the manifest: at most one block's size) at `host`, one of the
+        /// account's own hosts: its content id. Stored is not kept: a
+        /// block no root names goes after the host's window.
+        fn upload_block(host: String, bytes: Vec<u8>) -> Vec<u8>;
+        /// Adopts what `upload_block` stored at `host` since the last
+        /// adoption there: exactly ONE of the blocks is a manifest, and
+        /// EVERY block it names was stored. One root order, signed with
+        /// the account's key in this app, lets `read` (2 anyone signed
+        /// in, 3 nobody else yet) read them. Then `publish`.
+        fn upload_adopt(host: String, read: u8) -> Stored;
+        /// Forgets what `upload_block` stored at `host` and was not adopted.
+        fn upload_cancel(host: String);
+
         /// Publishes a video whose blocks are stored and whose read
         /// level is set at `hosts`. THE ONE TRANSACTION A PERSON SIGNS
         /// TO PUBLISH.

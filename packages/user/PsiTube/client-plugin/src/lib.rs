@@ -8,14 +8,15 @@
 
 pub use psitube_client_api as api;
 
-use api::{ApiHandler, NewVideo, Playing, Video, Videos, CID_LEN, LIST, MAX_HOSTS, MAX_PAGE, MAX_TITLE, PUBLIC};
+use api::{ApiHandler, HostAt, NewVideo, Playing, Stored, Video, Videos, CID_LEN, LIST, MAX_HOSTS, MAX_PAGE, MAX_TITLE, PUBLIC, SIGNED_IN};
 use psibase_client_plugin::{envelope, host, kind, rt, Error, Remote, Result};
 use psitube_core::VideoManifest;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use xfiles_client::store::{Outside, Store};
+use xfiles_client::store::{Moved, Outside, Store};
+use xfiles_wire as wire;
 
 struct PsiTube;
 
@@ -322,7 +323,18 @@ const MAX_OPENED: usize = 8;
 /// A session is the host's for thirty minutes: one older than twenty is not used again.
 const KEPT_MS: u64 = 20 * 60 * 1000;
 
+/// What `upload_block` stored for one person at one host and no root names yet.
+#[derive(Default)]
+struct Draft {
+    /// id -> the block's size.
+    stored: BTreeMap<Vec<u8>, u64>,
+    /// The blocks among them that are manifests: id and bytes.
+    manifests: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
 thread_local! {
+    /// (the person, the host's account) -> the upload in hand.
+    static DRAFTS: RefCell<BTreeMap<(String, String), Draft>> = const { RefCell::new(BTreeMap::new()) };
     /// (the person, the video) -> what `play` opened, the oldest first.
     static OPENED: RefCell<Vec<((String, u64), Rc<Opened>)>> = const { RefCell::new(Vec::new()) };
     /// (the person, the domain) -> an open session and when it was opened.
@@ -386,7 +398,155 @@ async fn open_video(user: &str, record: &Video) -> Result<Opened> {
     Err(why)
 }
 
+/// A registered host's row with its first domain. None: not a host, or it has no domain.
+async fn host_at(account: &str) -> Result<Option<HostAt>> {
+    let row = hosts_client_api::api::Proxy(Remote::new(hosts_client_api::SERVICE)).host(account.to_string()).await?;
+    Ok(row.and_then(|row| row.domains.first().map(|domain| HostAt { account: account.to_string(), domain: domain.clone() })))
+}
+
+/// ONE OF THE ACCOUNT'S OWN HOSTS, by the registry's list for the account: a video is kept only there.
+async fn own_host(host: &str) -> Result<HostAt> {
+    // ("": the signed-in account's own list.)
+    let mine = hosts_client_api::api::Proxy(Remote::new(hosts_client_api::SERVICE)).hosts_of(String::new()).await?;
+    if !mine.iter().any(|one| one == host) {
+        return Err(Error::new(format!("{host} is not one of your hosts")));
+    }
+    host_at(host).await?.ok_or_else(|| Error::new(format!("{host} is not a registered host with a domain")))
+}
+
+/// Whose upload to which host: what one account stored is not another's to adopt.
+fn draft_of(user: &str, host: &str) -> (String, String) {
+    (user.to_string(), host.to_string())
+}
+
+/// The session with `at`, which must be the host the registry names.
+async fn session_as(user: &str, at: &HostAt) -> Result<Rc<Store<Outside>>> {
+    let store = session(user, &at.domain).await?;
+    if store.host != at.account {
+        forget(user, &at.domain);
+        return Err(Error::of(xfiles_client::store::kind::NOT_VERIFIED, format!("the node at {} is {}, not {}", at.domain, store.host, at.account)));
+    }
+    Ok(store)
+}
+
 impl ApiHandler for PsiTube {
+    async fn my_hosts(&self) -> Result<Vec<HostAt>> {
+        own_page()?;
+        let mut out = Vec::new();
+        for account in hosts_client_api::api::Proxy(Remote::new(hosts_client_api::SERVICE)).hosts_of(String::new()).await? {
+            out.extend(host_at(&account).await?);
+        }
+        Ok(out)
+    }
+
+    async fn where_kept(&self, video: u64) -> Result<Vec<HostAt>> {
+        own_page()?;
+        let record = read_video(video, &host::query(video_query(video)).await?)?.ok_or_else(|| Error::new("no such video that you may watch"))?;
+        let mut out = Vec::new();
+        for account in &record.hosts {
+            out.extend(host_at(account).await?);
+        }
+        Ok(out)
+    }
+
+    async fn upload_block(&self, host: String, bytes: Vec<u8>) -> Result<Vec<u8>> {
+        let user = own_page()?;
+        if bytes.is_empty() || bytes.len() > psitube_core::MAX_BLOCK as usize {
+            return Err(Error::new(format!("a block is at most {} bytes", psitube_core::MAX_BLOCK)));
+        }
+        let key = draft_of(&user, &host);
+        if DRAFTS.with(|d| d.borrow().get(&key).is_some_and(|draft| draft.stored.len() >= api::MAX_UPLOAD_BLOCKS)) {
+            return Err(Error::new(format!("an upload holds at most {} blocks", api::MAX_UPLOAD_BLOCKS)));
+        }
+        let at = own_host(&host).await?;
+        let store = session_as(&user, &at).await?;
+        let cid = match store.put(&bytes).await {
+            Ok(cid) => cid,
+            Err(error) => {
+                forget(&user, &at.domain);
+                return Err(error);
+            }
+        };
+        DRAFTS.with(|d| {
+            let mut d = d.borrow_mut();
+            let draft = d.entry(key).or_default();
+            draft.stored.insert(cid.clone(), bytes.len() as u64);
+            if psitube_core::open(&cid, &bytes).is_ok() && !draft.manifests.iter().any(|(id, _)| *id == cid) {
+                draft.manifests.push((cid.clone(), bytes));
+            }
+        });
+        Ok(cid)
+    }
+
+    async fn upload_adopt(&self, host: String, read: u8) -> Result<Stored> {
+        let user = own_page()?;
+        if read != SIGNED_IN && read != LIST {
+            return Err(Error::new("a video is published for anyone signed in, or for nobody else yet"));
+        }
+        let key = draft_of(&user, &host);
+        let (manifest_id, manifest, sizes) = DRAFTS.with(|d| {
+            let d = d.borrow();
+            let draft = d.get(&key).ok_or_else(|| Error::new("nothing was stored there to adopt"))?;
+            let [(id, bytes)] = draft.manifests.as_slice() else {
+                return Err(Error::new(format!("one manifest is adopted with its blocks: {} were stored", draft.manifests.len())));
+            };
+            let manifest = psitube_core::open(id, bytes).map_err(Error::new)?;
+            Ok((id.clone(), manifest, draft.stored.clone()))
+        })?;
+        // EVERY BLOCK THE MANIFEST NAMES WAS STORED IN THIS UPLOAD; what it does not name is not adopted.
+        let mut adopt = vec![manifest_id.clone()];
+        for rendition in &manifest.renditions {
+            for id in psitube_core::named(rendition) {
+                if !sizes.contains_key(id.as_slice()) {
+                    return Err(Error::new("the manifest names a block that was not stored"));
+                }
+                if !adopt.iter().any(|one| one[..] == id[..]) {
+                    adopt.push(id.to_vec());
+                }
+            }
+        }
+        let added: u64 = adopt.iter().map(|id| sizes[id]).sum();
+        let at = own_host(&host).await?;
+        // (A root order needs the root as it is now: a store of this call's own.)
+        let mut store = Store::open(&at.domain, Outside).await?;
+        if store.host != at.account {
+            return Err(Error::of(xfiles_client::store::kind::NOT_VERIFIED, format!("the node at {} is {}, not {}", at.domain, store.host, at.account)));
+        }
+        // What the account said it keeps there before this video (its last root order; none: nothing).
+        let before = store.root().await?;
+        let (had_bytes, had_files) = if before.ack.is_empty() {
+            (0, 0)
+        } else {
+            let ack: wire::RootAck = psio::from_pssz(&before.ack).map_err(|_| Error::new("the host's answer about your root is not one"))?;
+            (ack.root.bytes, ack.root.files)
+        };
+        // WHO MAY READ THEM. For nobody else yet the order says nothing: a block with no share is its owner's alone.
+        let shares: Vec<wire::Share> = if read == SIGNED_IN { vec![wire::Share { read, readers: Vec::new(), cids: adopt.clone() }] } else { Vec::new() };
+        // THE ROOT IS THE NEWEST VIDEO'S MANIFEST; earlier videos stay adopted (nothing is released here).
+        match store.move_root(&manifest_id, had_bytes + added, had_files + 1, &adopt, &[], &shares).await? {
+            Moved::Taken(_) => {}
+            Moved::Stale => return Err(Error::new("another device changed what you keep there: try again")),
+            Moved::NotStored(missing) => return Err(Error::new(format!("the host no longer has {} of the blocks: store them again", missing.len()))),
+            Moved::Mismatch => return Err(Error::new("what the host keeps for you is not what this device knew: open your files there first")),
+        }
+        DRAFTS.with(|d| d.borrow_mut().remove(&key));
+        let first = &manifest.renditions[0];
+        Ok(Stored {
+            manifest: manifest_id,
+            duration_ms: psitube_core::duration_ms(first).min(u32::MAX as u64) as u32,
+            width: first.width,
+            height: first.height,
+            bytes: psitube_core::media_bytes(first),
+            blocks: adopt.len() as u32,
+        })
+    }
+
+    async fn upload_cancel(&self, host: String) -> Result<()> {
+        let user = own_page()?;
+        DRAFTS.with(|d| d.borrow_mut().remove(&draft_of(&user, &host)));
+        Ok(())
+    }
+
     async fn play(&self, video: u64, origin: String) -> Result<Playing> {
         let user = own_page()?;
         let record = read_video(video, &host::query(video_query(video)).await?)?.ok_or_else(|| Error::new("no such video that you may watch"))?;
