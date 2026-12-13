@@ -2,11 +2,13 @@
 // three typed failures, and when the list is asked for again.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { type IceList, NO_RELAY, REFRESH_BEFORE_MS, REFRESH_LEAST_MS, RELAY_ONLY_NO_RELAY, RETRY_MS, iceFor, iceKeeper, pathSaid, refreshIn, relayOf } from "./ice";
+import { ALLOWANCE_USED, type IceList, NO_RELAY, REFRESH_LEAST_MS, RELAY_ONLY_NO_RELAY, RETRY_MS, iceFor, iceKeeper, pathSaid, refreshIn, relayOf } from "./ice";
 import type { IceServers } from "./types";
 
 const T0 = 1_800_000_000_000;
-const turn = (expiresMs: number, name = "u") => ({ urls: "turn:relay.host.example:3478", username: name, credential: "c", expires: expiresMs / 1000 });
+/** A relay whose credential holds until `expiresMs` and is to be asked for again a minute before (0: never). */
+const BEFORE = 60_000;
+const turn = (expiresMs: number, name = "u") => ({ urls: "turn:relay.host.example:3478", username: name, credential: "c", expires: expiresMs / 1000, refreshAt: expiresMs ? (expiresMs - BEFORE) / 1000 : 0 });
 const settle = async () => {
     for (let i = 0; i < 6; i++) await Promise.resolve();
 };
@@ -14,7 +16,7 @@ const settle = async () => {
 beforeEach(() => void vi.useFakeTimers({ now: T0 }));
 afterEach(() => void vi.useRealTimers());
 
-const NONE = { config: { iceServers: [] }, turn: [], relay: false, relayOnly: false, blocked: false, expires_ms: 0, failure: null };
+const NONE = { config: { iceServers: [] }, turn: [], relay: false, relayOnly: false, blocked: false, expires_ms: 0, refresh_ms: 0, failure: null };
 
 describe("the ICE list of a connection", () => {
     it("today is the dock's two empty lists: no server, no relay, nothing that expires, and NO failure", async () => {
@@ -40,7 +42,7 @@ describe("the ICE list of a connection", () => {
             { urls: ["turn:relay.host.example:3478"], from: "host" },
             { urls: ["turn:127.0.0.1:3478", "turns:127.0.0.1:5349"], from: "own" },
         ]);
-        expect([list.relay, list.expires_ms, list.failure, list.blocked]).toEqual([true, T0 + 300_000, null, false]);
+        expect([list.relay, list.expires_ms, list.refresh_ms, list.failure, list.blocked]).toEqual([true, T0 + 300_000, T0 + 240_000, null, false]);
     });
 
     it.each(["no-host", "no-allowance", "host-unreachable"] as const)("types the host's failure %s: host candidates only, and never rejects", async (code) => {
@@ -49,14 +51,14 @@ describe("the ICE list of a connection", () => {
 
     it("keeps the person's own servers when the host fails", async () => {
         const list = await iceFor(async () => ({ stun: [], turn: [{ urls: "turn:127.0.0.1:3478", username: "me", credential: "pw", expires: 0, from: "own" as const }], hostFailure: "host-unreachable" as const }));
-        expect([list.relay, list.failure, list.expires_ms]).toEqual([true, "host-unreachable", 0]);
+        expect([list.relay, list.failure, list.expires_ms, list.refresh_ms]).toEqual([true, "host-unreachable", 0, 0]);
         expect(list.config.iceServers).toEqual([{ urls: "turn:127.0.0.1:3478", username: "me", credential: "pw" }]);
     });
 
     it("reads a rejection, and a failure it cannot name, as host-unreachable; the screen's words carry none of the error's", async () => {
         expect(await iceFor(() => Promise.reject(new Error("TypeError: fetch failed at 10.0.0.7")))).toEqual({ ...NONE, failure: "host-unreachable" });
         expect((await iceFor(async () => ({ stun: [], turn: [], hostFailure: "teapot" as never }))).failure).toBe("host-unreachable");
-        expect(NO_RELAY + RELAY_ONLY_NO_RELAY).not.toMatch(/Error|fetch|raw/);
+        expect(NO_RELAY + RELAY_ONLY_NO_RELAY + ALLOWANCE_USED).not.toMatch(/Error|fetch|raw/);
     });
 
     it("relay only makes the connection with the relay policy, and with no relay server is blocked: nothing is attempted", async () => {
@@ -68,13 +70,23 @@ describe("the ICE list of a connection", () => {
         expect((await iceFor(async () => ({ stun: [], turn: [] }))).config.iceTransportPolicy).toBeUndefined();
     });
 
-    it("is asked again a minute before the credential expires, never sooner than five seconds, and two minutes after the host's failure", () => {
+    it("is asked again at the earliest `refreshAt` (a host's: ten minutes before its hour ends), never sooner than five seconds, and two minutes after the host's failure", () => {
         const list = (more: Partial<IceList>): IceList => ({ ...NONE, relay: true, ...more });
         expect(refreshIn(list({ relay: false }), T0)).toBeNull();
-        expect(refreshIn(list({ expires_ms: T0 + 600_000 }), T0)).toBe(600_000 - REFRESH_BEFORE_MS);
-        expect(refreshIn(list({ expires_ms: T0 + 30_000 }), T0)).toBe(REFRESH_LEAST_MS);
+        // (A credential that expires but names no time to ask again is not asked for again.)
+        expect(refreshIn(list({ expires_ms: T0 + 600_000 }), T0)).toBeNull();
+        expect(refreshIn(list({ expires_ms: T0 + 3_600_000, refresh_ms: T0 + 3_000_000 }), T0)).toBe(3_000_000);
+        expect(refreshIn(list({ refresh_ms: T0 + 1000 }), T0)).toBe(REFRESH_LEAST_MS);
+        expect(refreshIn(list({ refresh_ms: T0 - 1000 }), T0)).toBe(REFRESH_LEAST_MS);
         expect(refreshIn(list({ relay: false, failure: "no-host" }), T0)).toBe(RETRY_MS);
-        expect(refreshIn(list({ failure: "no-host", expires_ms: T0 + 100_000 }), T0)).toBe(40_000);
+        expect(refreshIn(list({ failure: "no-host", refresh_ms: T0 + 40_000 }), T0)).toBe(40_000);
+    });
+
+    it("takes a host's one entry (its STUN and TURN addresses together) whole", async () => {
+        const urls = ["stun:relay.host.example:3478", "turn:relay.host.example:3478?transport=udp", "turns:relay.host.example:5349"];
+        const list = await iceFor(async () => ({ stun: [], turn: [{ urls, username: "1800003600:alice", credential: "c", expires: T0 / 1000 + 3600, refreshAt: T0 / 1000 + 3000, from: "host" as const }] }));
+        expect(list.config.iceServers).toEqual([{ urls, username: "1800003600:alice", credential: "c" }]);
+        expect([list.expires_ms, list.refresh_ms]).toEqual([T0 + 3_600_000, T0 + 3_000_000]);
     });
 });
 
@@ -119,7 +131,7 @@ describe("the ICE list of a call, kept fresh", () => {
         const keeper = iceKeeper(source, (list) => changed.push(list));
         expect(asked).toBe(1);
         expect((await keeper.list()).expires_ms).toBe(T0 + 600_000);
-        await vi.advanceTimersByTimeAsync(600_000 - REFRESH_BEFORE_MS - 1);
+        await vi.advanceTimersByTimeAsync(600_000 - BEFORE - 1);
         expect(asked).toBe(1);
         await vi.advanceTimersByTimeAsync(1);
         await settle();
@@ -154,7 +166,7 @@ describe("the ICE list of a call, kept fresh", () => {
         await settle();
         expect(changed.map((l) => [l.relay, l.failure])).toEqual([[true, null]]);
         // The refresh (a minute before the expiry) fails while the credential still holds: the relay stays.
-        await vi.advanceTimersByTimeAsync(200_000 - REFRESH_BEFORE_MS);
+        await vi.advanceTimersByTimeAsync(200_000 - BEFORE);
         await settle();
         expect(asked).toBe(3);
         expect(changed).toHaveLength(1);

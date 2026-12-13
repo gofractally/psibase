@@ -1268,6 +1268,10 @@ describe("a call", () => {
         expect(find("call-no-relay")).toBeNull();
         await say(() => setMedia(CALL, { relay: "host-unreachable" }));
         expect(text(find("call-no-relay"))).toBe("No relay available: this call works only where the two devices can reach each other directly, such as on the same network.");
+        expect(find("call-allowance-used")).toBeNull();
+        await say(() => setMedia(CALL, { relay: null, allowanceUsed: true }));
+        expect(find("call-no-relay")).toBeNull();
+        expect(text(find("call-allowance-used"))).toBe("This month's transfer at your host is used: the call goes on without its relay.");
         await tell(plugin, { state: "active", active_ms: NOON, verified: false });
         expect(find("call-verified")).toBeNull();
     });
@@ -1361,6 +1365,23 @@ describe("a call", () => {
         expect(text(find("call")!.querySelector(".call-title b"))).toBe("Garden");
         expect(Array.from(find("call")!.querySelectorAll(".call-word"), (w) => w.textContent).at(-1)).toBe("Leave");
         expect(find("call-on")).toBeNull();
+    });
+
+    it("a group's call that was left and joined again inside the few seconds its ended line shows stays on the screen", async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: NOON, shouldAdvanceTime: true });
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(3)}`);
+        const group = { conv: hex16(3), group: true, outgoing: true, from: "alice" };
+        await tell(plugin, { ...group, state: "active", active_ms: NOON });
+        await tell(plugin, { ...group, state: "ended" });
+        expect(find("call-ended")).toBeTruthy();
+        // Joined again: the same call.
+        await tell(plugin, { ...group, state: "active", active_ms: NOON });
+        expect(find("call")).toBeTruthy();
+        await act(async () => void vi.advanceTimersByTime(7000));
+        await settle();
+        expect(find("call")).toBeTruthy();
+        expect(find("call-ended")).toBeNull();
     });
 
     it("writes a call's line in the conversation: how long, missed, declined, no answer", async () => {

@@ -486,6 +486,7 @@ describe("the ICE list of a call", () => {
         const call = await connected(t);
         expect(t.pcs[0].config).toEqual({ iceServers: [] });
         expect(t.calls.media(call).relay).toBe(code);
+        expect(t.calls.media(call).allowanceUsed).toBe(code === "no-allowance");
         expect(t.plugin.made("call_connected")).toHaveLength(1);
     });
 
@@ -534,7 +535,7 @@ describe("the ICE list of a call", () => {
         vi.stubGlobal("setTimeout", ((run: () => void, ms = 0) => (ms >= 1000 ? (waits.push({ ms, run }), 0) : real(run, ms))) as unknown as typeof setTimeout);
         try {
             let n = 0;
-            const t = made({ ice: async () => ({ stun: [], turn: [{ urls: "turn:relay.host.example", username: `u${++n}`, credential: "c", expires: 1_800_000_000 + 600, from: "host" }] }) });
+            const t = made({ ice: async () => ({ stun: [], turn: [{ urls: "turn:relay.host.example", username: `u${++n}`, credential: "c", expires: 1_800_000_000 + 600, refreshAt: 1_800_000_000 + 540, from: "host" }] }) });
             await connected(t);
             expect(t.pcs[0].config.iceServers?.[0]).toMatchObject({ username: "u1" });
             const refresh = waits.find((w) => w.ms === 540_000)!;

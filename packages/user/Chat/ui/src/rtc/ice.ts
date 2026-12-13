@@ -10,10 +10,11 @@
 //
 //   - `iceFor(source)` is ASKED AT THE START OF EVERY CALL (and of every
 //     data-channel connection), never kept for the session;
-//   - its answer says WHEN IT EXPIRES (the earliest credential that
-//     expires at all), and `iceKeeper` asks again `REFRESH_BEFORE_MS`
-//     before that, for as long as the call lasts, and hands the new list
-//     to whoever applies it (`pc.setConfiguration`);
+//   - each relay's entry says WHEN TO ASK AGAIN (`refreshAt`; a host's
+//     credential lasts an hour and its `refreshAt` is ten minutes before
+//     the end), and `iceKeeper` asks again at the earliest of them, for as
+//     long as the call lasts, and hands the new list to whoever applies
+//     it (`pc.setConfiguration`);
 //   - THE HOST'S FAILURE IS TYPED (`hostFailure`): "no-host" (the account
 //     lists no host), "no-allowance" (its host gives this account no
 //     relay), "host-unreachable" (it did not answer; a rejection of the
@@ -49,12 +50,13 @@ export type IceList = {
     blocked: boolean;
     /** When the earliest credential stops holding (ms since 1970); 0: nothing here expires. */
     expires_ms: number;
+    /** When the list is to be asked for again (ms since 1970: the earliest `refreshAt`); 0: never. */
+    refresh_ms: number;
     /** Why the host gave nothing; null: it answered (an empty answer included). */
     failure: IceFailure | null;
 };
 
-/** How long before a credential expires the list is asked for again, and the least time between two asks. */
-export const REFRESH_BEFORE_MS = 60_000;
+/** The least time between two asks. */
 export const REFRESH_LEAST_MS = 5_000;
 /** After the host's failure it is asked again this much later, while the call lasts. */
 export const RETRY_MS = 120_000;
@@ -68,6 +70,7 @@ export const iceFor = async (source: IceSource): Promise<IceList> => {
         said = { stun: [], turn: [], hostFailure: "host-unreachable" };
     }
     const expires = said.turn.map((turn) => turn.expires).filter((at) => at > 0);
+    const refresh = said.turn.map((turn) => turn.refreshAt ?? 0).filter((at) => at > 0);
     const failure = typeof said.hostFailure === "string" ? (FAILURES.includes(said.hostFailure) ? said.hostFailure : "host-unreachable") : null;
     const relayOnly = said.relayOnly === true;
     return {
@@ -77,15 +80,16 @@ export const iceFor = async (source: IceSource): Promise<IceList> => {
         relayOnly,
         blocked: relayOnly && said.turn.length === 0,
         expires_ms: expires.length ? Math.min(...expires) * 1000 : 0,
+        refresh_ms: refresh.length ? Math.min(...refresh) * 1000 : 0,
         failure,
     };
 };
 
 /** When the list is to be asked for again, from `now`; null: never (nothing expires, and nothing failed). */
 export const refreshIn = (list: IceList, now: number): number | null => {
-    const expiry = list.expires_ms ? Math.max(REFRESH_LEAST_MS, list.expires_ms - REFRESH_BEFORE_MS - now) : null;
-    if (list.failure) return expiry === null ? RETRY_MS : Math.min(expiry, RETRY_MS);
-    return expiry;
+    const due = list.refresh_ms ? Math.max(REFRESH_LEAST_MS, list.refresh_ms - now) : null;
+    if (list.failure) return due === null ? RETRY_MS : Math.min(due, RETRY_MS);
+    return due;
 };
 
 export type IceKeeper = {
@@ -146,6 +150,7 @@ export const relayOf = (stats: Record<string, unknown>[], turn: IceList["turn"])
 
 /** What the call's screen says: plain words, never an error's. */
 export const NO_RELAY = "No relay available: this call works only where the two devices can reach each other directly, such as on the same network.";
+export const ALLOWANCE_USED = "This month's transfer at your host is used: the call goes on without its relay.";
 export const RELAY_ONLY_NO_RELAY = "Relay only is on in Settings and there is no relay server: this call cannot connect.";
 /** The path in use, in words. */
 export const pathSaid = (route: "direct" | "relayed", from: "host" | "own" | null): string => (route === "direct" ? "Direct" : from === "host" ? "Via your host's relay" : from === "own" ? "Via your own relay server" : "Via a relay");

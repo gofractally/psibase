@@ -29,7 +29,7 @@ import { Face, GroupFace } from "@/components/face";
 import { useChat, useInfo } from "@/hooks/use-chat";
 import { timer } from "@/lib/format";
 import { ring } from "@/lib/ring";
-import { NO_RELAY, RELAY_ONLY_NO_RELAY, pathSaid } from "@/rtc/ice";
+import { ALLOWANCE_USED, NO_RELAY, RELAY_ONLY_NO_RELAY, pathSaid } from "@/rtc/ice";
 import { type CallLine, type CallPeer, type ConvInfo, ms, why } from "@/plugin";
 import type { CallMedia, MediaRefusal, Rtc } from "@/rtc/types";
 
@@ -261,6 +261,11 @@ const Live = ({ call, over }: { call: CallLine; over: HTMLElement | null }) => {
                     {error && (
                         <p role="alert" className="error center">
                             {error}
+                        </p>
+                    )}
+                    {media.allowanceUsed && (
+                        <p className="call-note" data-testid="call-allowance-used">
+                            {ALLOWANCE_USED}
                         </p>
                     )}
                     {media.relay && (

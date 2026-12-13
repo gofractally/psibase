@@ -59,7 +59,7 @@ export type CallsPart = Pick<Rtc, "startCall" | "accept" | "decline" | "hangup" 
     told(): void;
 };
 
-export const NO_MEDIA: CallMedia = { muted: false, camera: false, route: null, relayFrom: null, relay: null, cameras: 0, outputs: [], output: "", self: null, remote: [] };
+export const NO_MEDIA: CallMedia = { muted: false, camera: false, route: null, relayFrom: null, relay: null, allowanceUsed: false, cameras: 0, outputs: [], output: "", self: null, remote: [] };
 
 /** Whether the frame may use a feature, by the document's Permissions Policy where the browser tells. */
 export const framePolicy = (feature: "microphone" | "camera"): boolean | undefined => {
@@ -103,6 +103,7 @@ type Live = {
     /** The call's ICE list, kept fresh; why it has none from the host. */
     ice: IceKeeper;
     relay: CallMedia["relay"];
+    allowanceUsed: boolean;
 };
 
 export const mediaCalls = (given: MediaDeps): CallsPart => {
@@ -175,6 +176,7 @@ export const mediaCalls = (given: MediaDeps): CallsPart => {
         // THE ICE LIST IS ASKED FOR AT THE START OF THIS CALL (`first`: the press asked already), and kept fresh while it lasts.
         const keeper = iceKeeper(ice, (list) => {
             live.relay = noRelay(list);
+            live.allowanceUsed = list.failure === "no-allowance";
             for (const leg of live.legs.values()) {
                 try {
                     leg.pc.setConfiguration(list.config);
@@ -184,10 +186,11 @@ export const mediaCalls = (given: MediaDeps): CallsPart => {
             }
             told();
         }, first);
-        const live: Live = { call, local, muted: false, camera: local.getVideoTracks().length > 0, legs: new Map(), cameras: 0, outputs: [], output: "", ice: keeper, relay: null };
+        const live: Live = { call, local, muted: false, camera: local.getVideoTracks().length > 0, legs: new Map(), cameras: 0, outputs: [], output: "", ice: keeper, relay: null, allowanceUsed: false };
         void keeper.list().then((list) => {
             live.relay = noRelay(list);
-            if (live.relay) told();
+            live.allowanceUsed = list.failure === "no-allowance";
+            if (list.failure) told();
         });
         lives.set(call, live);
         void look(live);
@@ -470,6 +473,7 @@ export const mediaCalls = (given: MediaDeps): CallsPart => {
                 route,
                 relayFrom: route === "relayed" ? (verified.find((leg) => leg.relayFrom)?.relayFrom ?? null) : null,
                 relay: live.relay,
+                allowanceUsed: live.allowanceUsed,
                 cameras: live.cameras,
                 outputs: live.outputs,
                 output: live.output,

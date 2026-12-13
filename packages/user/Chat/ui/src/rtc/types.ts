@@ -180,8 +180,12 @@ export interface RtcPlugin {
  */
 export type IceServers = {
     stun: string[];
-    /** `expires`: seconds since 1970 until when the credential holds; 0: it does not expire. `from`: whose server it is. */
-    turn: { urls: string | string[]; username: string; credential: string; expires: number; from?: "host" | "own" }[];
+    /**
+     * `expires`: seconds since 1970 until when the credential holds; 0: it does not expire. `refreshAt`: seconds
+     * since 1970 when to ask again and hand the new entry to the connection; 0 or absent: never. `from`: whose
+     * server it is. A host's entry is ONE entry whose `urls` holds its STUN and TURN addresses together.
+     */
+    turn: { urls: string | string[]; username: string; credential: string; expires: number; refreshAt?: number; from?: "host" | "own" }[];
     /** The person's choice "never show my address": connections are made through a relay or not at all. */
     relayOnly?: boolean;
     /** Why the account's host gave nothing (the person's own servers still hold); null: it answered. */
@@ -207,6 +211,8 @@ export type CallMedia = {
      * offers none included), or there is a relay.
      */
     relay: "no-host" | "no-allowance" | "host-unreachable" | null;
+    /** The account's host gives it no more relay this month ("no-allowance"): said on the screen, whatever else carries the call. */
+    allowanceUsed: boolean;
     /** How many cameras this device has: "switch camera" is offered only above one. */
     cameras: number;
     /**

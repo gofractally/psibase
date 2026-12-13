@@ -123,7 +123,9 @@ export const ChatProvider = ({
         };
     }, [plugin]);
 
-    const dismissCall = useCallback((call: Hex) => setCalls((had) => had.filter((c) => c.call !== call)), []);
+    // (Only a call that ENDED is ever taken off the screen: a group's call that was left and joined again has the
+    // same id, and the line that said it ended must not take the call that is on with it.)
+    const dismissCall = useCallback((call: Hex) => setCalls((had) => had.filter((c) => c.call !== call || c.state !== "ended")), []);
     const [refused, setRefused] = useState<Chat["refused"]>(null);
     const [callShown, showCall] = useState(true);
     const dismissRefused = useCallback(() => setRefused(null), []);

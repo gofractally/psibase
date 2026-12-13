@@ -274,35 +274,42 @@ type IceServers = {
     stun: string[];
     turn: { urls: string | string[]; username: string; credential: string;   // "" and "": none
             expires: number;            // seconds since 1970; 0: does not expire
+            refreshAt?: number;         // seconds since 1970: ask again then; 0 or absent: never
             from?: "host" | "own" }[];  // absent: "host"
     relayOnly?: boolean;                // absent: false
     hostFailure?: null | "no-host" | "no-allowance" | "host-unreachable";   // absent: null
 };
 iceFor(source: IceSource): Promise<IceList>          // never rejects
 type IceList = { config: RTCConfiguration; turn: { urls: string[]; from: "host" | "own" }[]; relay: boolean;
-                 relayOnly: boolean; blocked: boolean; expires_ms: number; failure: IceFailure | null };
+                 relayOnly: boolean; blocked: boolean; expires_ms: number; refresh_ms: number;
+                 failure: IceFailure | null };
 ```
 
-(The three fields a dock may not say are optional in Chat's type so that the page builds against the dock's
+(The four fields a dock may not say are optional in Chat's type so that the page builds against the dock's
 answer as it was and as it is; an absent one means what is written beside it.)
 
 - ASKED AT THE START OF EVERY CALL, in the press that starts or accepts it (after the microphone was had), and for
   every data-channel connection. Never kept for the session.
-- EXPIRY AND REFRESH (`iceKeeper`, one for each call): `expires_ms` is the earliest `expires` that is not 0. The
-  list is asked for again `REFRESH_BEFORE_MS` (60 s) before that, never sooner than `REFRESH_LEAST_MS` (5 s) after
-  the last ask, for as long as the call lasts; after a host's failure, `RETRY_MS` (120 s) later. BUILT: the new
-  list is put on every connection of the call with `pc.setConfiguration`, and a connection made later in the call
-  (somebody joins) starts with it. An answer that lost its relays through the host's failure does not take away
-  relays whose credentials still hold. ONLY PREPARED: an ICE RESTART. A restart needs a new offer and answer, which
-  would have to be sealed, signed and sent as the first were, and no signal for that exists (calls never
-  renegotiate). So a call whose relay allocation dies mid-call ends as a failed connection; it is not repaired.
+- EXPIRY AND REFRESH (`iceKeeper`, one for each call): each relay's entry may say `refreshAt` (seconds since 1970;
+  0 or absent: never; a host's credential lasts an hour and its `refreshAt` is ten minutes before the end). The
+  list is asked for again at the EARLIEST non-zero `refreshAt`, never sooner than `REFRESH_LEAST_MS` (5 s) after
+  the last ask, for as long as the call lasts; after a host's failure, `RETRY_MS` (120 s) later. A host's entry is
+  ONE entry whose `urls` holds its STUN and TURN addresses together and is handed to the connection whole. BUILT:
+  the new list is put on every connection of the call with `pc.setConfiguration`, and a connection made later in
+  the call (somebody joins) starts with it. An answer that lost its relays through the host's failure does not
+  take away relays whose credentials still hold. ONLY PREPARED: an ICE RESTART. A restart needs a new offer and
+  answer, which would have to be sealed, signed and sent as the first were, and no signal for that exists (calls
+  never renegotiate). So a call whose relay allocation dies mid-call ends as a failed connection; it is not
+  repaired. (`setConfiguration` gives the browser the new credential for allocations it makes from then on.)
 - THE HOST'S FAILURE IS TYPED and is not an error of the call: `hostFailure` "no-host" (the account lists no host),
   "no-allowance" (its host gives this account no relay), "host-unreachable" (no answer). A REJECTION of the whole
   request is read as "host-unreachable", and so is a failure with a name this page does not know. The person's own
   servers still hold. Where there is then NO RELAY AT ALL, the call goes on with the devices' own addresses and its
   screen says in plain words: "No relay available: this call works only where the two devices can reach each other
   directly, such as on the same network." No raw error text reaches the screen. WHERE THE LIST IS SIMPLY EMPTY AND
-  NOTHING FAILED (today), THAT LINE IS NOT SHOWN: an empty list is the design, not a fault.
+  NOTHING FAILED (today), THAT LINE IS NOT SHOWN: an empty list is the design, not a fault. "no-allowance" is
+  also said by itself, whatever else carries the call: "This month's transfer at your host is used: the call goes
+  on without its relay." Each side of a call uses its own host's relay.
 - RELAY ONLY (`relayOnly`): connections are made with `iceTransportPolicy: "relay"`. With no relay server there is
   nothing to connect through: the call is NOT ATTEMPTED (the media is released, the plugin is told nothing) and
   the typed screen says "Relay only is on in Settings and there is no relay server: this call cannot connect." A

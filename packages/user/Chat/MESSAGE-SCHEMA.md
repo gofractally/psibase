@@ -85,11 +85,13 @@ Chat's types (`core/src/schema.rs`, app `chat`, version 2: the envelopes sealed 
 | `knock`, `welcome` | clear | signed with the sender's chain-registered key; no content (§9) |
 | `room-line` | clear | a public room's line: signed by its author, readable by anyone by design |
 | `hello`, `proof` | clear | the channel handshake; they carry public keys and proofs only |
-| `part`, `typing`, `ack`, `call`, `call-offer`, `call-answer`, `call-bind`, `summary`, `have`, `want`, `fetched`, `state` | clear in the envelope | only ever on an already encrypted channel between two verified ends (the carrier rule below) |
+| `call-offer`, `call-answer`, `call` | sealed | every signal of a call: sealed to the other account's key in Chat and signed by the sender's, on whatever carries it; each holds a `message` whose body is a call's signal. The offer and the answer carry the DTLS fingerprints (DESIGN.md, "Calls, AS BUILT") |
+| `part`, `typing`, `ack`, `summary`, `have`, `want`, `fetched`, `state` | clear in the envelope | only ever on an already encrypted channel between two verified ends (the carrier rule below) |
 
 Which type may ride which carrier is also declared once (`Carrier::takes`): the mailbox takes `mail` only;
-`dock.peer` takes `intro`, `knock`, `welcome`, and `part`; a channel takes everything but those three and
-`room-line`. A type on the wrong carrier is refused.
+`dock.peer` takes `intro`, `knock`, `welcome`, `part`, and the three sealed types of a call (`call-offer`,
+`call-answer`, `call`); a channel takes everything but `mail`, `knock`, `welcome` and `room-line`. A type on the
+wrong carrier is refused. A call's signal is never put in the mailbox.
 
 `part` THROUGH `dock.peer` is the one case of a `part` outside a verified channel, and it carries one thing
 only: the pieces of a sealed `intro` that is larger than the introducer passes in one blob (4096 bytes; an
@@ -107,6 +109,14 @@ it is dropped and acknowledged.
 Additive. One number for the whole schema, raised when a type is added. A receiver handed a higher version
 reads a type it knows by its own definition and refuses a name it does not know. A type's meaning never
 changes under its name: a changed message is a new name.
+
+Chat's schema is at VERSION 3 (calls). The context a key is derived under and a signature is made under names
+the version AT WHICH THE TYPE WAS DEFINED AS IT IS (`chat_core::keys::since`): `chat/mail/2` stays `chat/mail/2`,
+so what was sealed before version 3 still opens; the three call types are `chat/call-offer/3`,
+`chat/call-answer/3`, `chat/call/3`. ONE EXCEPTION TO "a changed message is a new name", said plainly: version 2
+declared `call`, `call-offer`, `call-answer` and `call-bind` as clear types for calls that were not built. Nothing
+ever sent one. Version 3 defines the first three as sealed types and removes `call-bind`; a version 2 receiver
+refuses them (it expects them clear, on a channel), which is what it should do with a call it cannot take.
 
 ## 6. What the dock checks — STRICT OR WARN AWAITS THE OWNER
 
@@ -143,7 +153,9 @@ Chat declares `knock: knock -> welcome`, `call: call-offer -> call-answer`, `syn
 `fetch: want -> fetched`. In use: `knock` (through the dock), and `sync` and `fetch` over a data channel between
 two devices of one account (`client-plugin/src/direct.rs`: each device asks the other what it holds of a space
 and then for what it lacks; a `have` list longer than one frame goes on in plain `have` frames after the reply).
-`call` is for the calls, which are not built.
+The pairing `call: call-offer -> call-answer` stays declared; Chat's calls send the two types as plain messages
+(no `id`): an offer goes to an account and is answered by ONE of its devices, later, after a person pressed
+Accept, which the dock's short wait for replies is not for.
 
 On the app side: `dock.peer.send` / `dock.peer.call` in the page library
 (`CommonApi/common/packages/common-lib/src/dock.ts`); in Rust, `Pairing` (`message_calls.rs`), which is
@@ -185,8 +197,7 @@ Open:
 
 ## 10. Not done
 
-- Calls are not built, so `call`, `call-offer`, `call-answer`, `call-bind` are declarations. Every other channel
-  type is sent and taken by the direct carrier (DESIGN.md, "Transport": as built).
+- (Calls are built: version 3. `call-bind` is gone: what it bound is inside `call-offer` and `call-answer`.)
 - Chat's CLI view decodes nothing yet; `describe` exists and is tested for it.
 - The stable id and name of one's own instances (§8).
 - The room line is a type with sign and verify; nothing sends one.
