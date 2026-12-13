@@ -1281,3 +1281,115 @@ fn the_first_install_sets_the_packages_own_pre_added_list(
     );
     Ok(())
 }
+
+/// The block the chain finished last.
+fn head_block(chain: &Chain) -> u64 {
+    chain
+        .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
+        .unwrap()
+        .unwrap()
+        .head
+        .unwrap()
+        .header
+        .blockNum as u64
+}
+
+/// `myAppsStamp(account)`: the number of the block in which the account
+/// last changed which apps it has (added one, removed one, hid a pre-added
+/// one or took it back); 0 if it never did. Anybody may ask, signed in or
+/// not, of any account: a block number says nothing of WHICH apps (a hash
+/// of the list would let anybody test a guess of it). A page that kept the
+/// list asks this one number to know whether what it kept is still so
+/// (gofractally/psibase#2315). Answered from the events the changes emit
+/// already: no row is kept for it.
+#[psibase::test_case(packages("AppStore"))]
+fn anybody_reads_the_block_of_an_accounts_last_change_to_its_apps_and_nothing_else_of_them(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let who = apps(&chain, &["todo", "alice", "bob"]);
+    let (todo, alice, bob) = (who[0], who[1], who[2]);
+    let tokens = account!("tokens");
+    deploy(&chain, todo, "/todo-1", "<p>one</p>", true);
+    assert_eq!(list(&chain, todo, "/site", "To do", "productivity"), "");
+    chain.finish_block();
+
+    // With NO session, and with somebody else's.
+    let stamp = |of: &str| {
+        let query = format!("query {{ myAppsStamp(account: \"{of}\") }}");
+        let reply = ask(&chain, None, &query);
+        assert!(reply.get("errors").is_none(), "{reply}");
+        let got = reply["data"]["myAppsStamp"].as_u64().unwrap();
+        assert_eq!(
+            ask(&chain, Some(bob), &query)["data"]["myAppsStamp"].as_u64(),
+            Some(got)
+        );
+        got
+    };
+    // Never changed (the pre-added apps are everybody's with no row), and an account that is not there.
+    assert_eq!((stamp("alice"), stamp("bob"), stamp("nobody")), (0, 0, 0));
+
+    // Adding: the block the add is in.
+    chain.start_block();
+    Wrapper::push_from(&chain, alice).add(todo).get()?;
+    chain.finish_block();
+    let added = head_block(&chain);
+    assert!(added > 0);
+    assert_eq!(stamp("alice"), added);
+    // Blocks that go by change nothing, nor does another account's change.
+    chain.start_block();
+    chain.start_block();
+    Wrapper::push_from(&chain, bob).add(todo).get()?;
+    chain.finish_block();
+    let bobs = head_block(&chain);
+    assert!(bobs > added);
+    assert_eq!((stamp("alice"), stamp("bob")), (added, bobs));
+    // A refused change is none.
+    chain.start_block();
+    assert!(error!(Wrapper::push_from(&chain, alice).add(todo)).contains("already"));
+    chain.finish_block();
+    assert_eq!(stamp("alice"), added);
+
+    // Removing what it added.
+    chain.start_block();
+    Wrapper::push_from(&chain, alice).remove(todo).get()?;
+    chain.finish_block();
+    let removed = head_block(&chain);
+    assert!(removed > bobs);
+    assert_eq!((stamp("alice"), stamp("bob")), (removed, bobs));
+
+    // Hiding a pre-added app, and taking it back.
+    chain.start_block();
+    Wrapper::push_from(&chain, alice).remove(tokens).get()?;
+    chain.finish_block();
+    let hidden = head_block(&chain);
+    assert!(hidden > removed);
+    assert_eq!(stamp("alice"), hidden);
+    chain.start_block();
+    Wrapper::push_from(&chain, alice).add(tokens).get()?;
+    chain.finish_block();
+    let shown = head_block(&chain);
+    assert!(shown > hidden);
+    assert_eq!((stamp("alice"), stamp("bob")), (shown, bobs));
+
+    // A name that is no account name is refused in words.
+    assert!(ask(
+        &chain,
+        None,
+        "query { myAppsStamp(account: \"Not A Name\") }"
+    )["errors"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("account"));
+    // The list itself is still the account's own.
+    assert!(
+        ask(&chain, None, "query { myApps }")["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("sign in")
+    );
+    assert_eq!(
+        ask(&chain, Some(alice), "query { myApps }")["data"]["myApps"],
+        serde_json::json!(["tokens", "ipfs", "appstore", "profiles", "vserver", "contacts"])
+    );
+    Ok(())
+}
