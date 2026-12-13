@@ -3812,18 +3812,38 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
         "{}",
         says(&refused)
     );
-    // The answer says what was used and what the host allows (no balance: this node reads no deposits).
+    // WHOEVER READS HER PUBLIC FILE WITH NO SESSION IS TOLD NOTHING OF HER MONEY: that it cannot be read now,
+    // and no figure (what she used, what the host allows her, what she paid ahead are hers and the host's).
     assert_eq!(
         (
             header(&refused, "X-Files-Owed"),
             header(&refused, "X-Files-Grace"),
             header(&refused, "X-Files-Balance")
         ),
-        (Some((used + 1).to_string()), Some(used.to_string()), None)
+        (None, None, None),
+        "{}",
+        says(&refused)
     );
+    assert!(
+        !says(&refused).contains(&used.to_string()),
+        "{}",
+        says(&refused)
+    );
+    // SHE HERSELF is told what was used and what the host allows (no balance: this node reads no deposits).
+    let her_own = read(&format!("/block/{}", cid(&leaves[1])), "", &alice);
     assert_eq!(
-        read(&format!("/block/{}", cid(&leaves[1])), "", &alice).status,
-        429
+        (
+            her_own.status,
+            header(&her_own, "X-Files-Owed"),
+            header(&her_own, "X-Files-Grace"),
+            header(&her_own, "X-Files-Balance")
+        ),
+        (
+            429,
+            Some((used + 1).to_string()),
+            Some(used.to_string()),
+            None
+        )
     );
     // AND NOTHING NEW IS STORED for it (the same bound).
     let fresh = b"one more block, while nothing is left".to_vec();
@@ -3928,9 +3948,14 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
     );
     grace(r#"{"account":"bob"}"#);
     assert_eq!(read(&at, "bytes=0-0", &[]).status, 206);
-    // Lowered to nothing: refused, with that figure.
+    // Lowered to nothing: refused; the figure is told to her, not to who reads with no session.
     grace(r#"{"account":"alice","grace":0}"#);
     let refused = read(&at, "bytes=0-0", &[]);
+    assert_eq!(
+        (refused.status, header(&refused, "X-Files-Grace").as_deref()),
+        (429, None)
+    );
+    let refused = read(&at, "bytes=0-0", &alice);
     assert_eq!(
         (refused.status, header(&refused, "X-Files-Grace").as_deref()),
         (429, Some("0"))
@@ -4110,7 +4135,18 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
         206,
         "at the limit, not over it"
     );
-    let spent = read(&at, "bytes=0-0", &[]);
+    // (To who reads with no session: refused and no figure. To her: what is owed, paid ahead and allowed.)
+    let stranger = read(&at, "bytes=0-0", &[]);
+    assert_eq!(
+        (
+            stranger.status,
+            header(&stranger, "X-Files-Owed"),
+            header(&stranger, "X-Files-Balance"),
+            header(&stranger, "X-Files-Grace")
+        ),
+        (429, None, None, None)
+    );
+    let spent = read(&at, "bytes=0-0", &alice);
     assert_eq!(
         (
             spent.status,
@@ -4168,7 +4204,8 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
         Some(0),
         "all of it is under the notice"
     );
-    let leaving = read(&at, "bytes=0-0", &[]);
+    assert_eq!(read(&at, "bytes=0-0", &[]).status, 429);
+    let leaving = read(&at, "bytes=0-0", &alice);
     assert_eq!(
         (leaving.status, header(&leaving, "X-Files-Balance")),
         (429, Some("0".to_string()))

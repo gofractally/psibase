@@ -150,7 +150,7 @@ sessions open in one app; one more ends the oldest.
 | `catching-up` | the node's head block is more than `MAX_LAG_MS` (60 s) older than the node's own clock: it cannot vouch for what the chain says now | "This host is catching up with the network. Try again shortly." |
 | `not-set-up` | the node's owner has not said which host account it is | "This host is not set up yet." |
 | `no-chain` | the node has no chain | the same |
-| `over-allowance` (429) | what the account used this month costs more than it paid in advance plus what this host lets an account run up; the answer says the figures (`X-Files-Charge`, `X-Files-Grace`, and `X-Files-Balance` where the node reads deposits) | "You have used what this host allows before paying. Nothing is deleted." |
+| `over-allowance` (429) | what the account used this month costs more than it paid in advance plus what this host lets an account run up; the answer says the figures (`X-Files-Owed`, `X-Files-Grace`, and `X-Files-Balance` where the node reads deposits) TO THE ACCOUNT THAT PAYS ONLY: a reader with no session of somebody's public file is told 429 and no figure | "You have used what this host allows before paying. Nothing is deleted." |
 | `sign-in` (401, the read door) | the file is not one anyone may read, and no session was sent | "Sign in at this host to read this." |
 | `not-listed` (404, the read door) | there is no file of that id that this signed-in reader may read (not there, or not for them: answered alike) | "This file is not shared with you." |
 | `unknown-feature` (400) | the request uses something of a later version (`?t=` at the read door) | (a client that sent it falls back) |
@@ -446,7 +446,9 @@ what it has used and the host has not drawn for (`owed`).
 While `owed > balance + grace`, reads (the account's own, and everybody's of
 its public files) and relay credentials are refused with 429
 `over-allowance`, carrying `X-Files-Owed`, `X-Files-Grace` and
-`X-Files-Balance`. STORING IS REFUSED THE SAME WAY (`POST /block`, and a
+`X-Files-Balance` WHERE THE REQUEST IS THE PAYING ACCOUNT'S OWN (its session):
+whoever reads its public file with no session gets the 429 and no figure,
+for an account's money is told to the account and the host only. STORING IS REFUSED THE SAME WAY (`POST /block`, and a
 block pinned by its id; the library says `files-full`: seen live, an
 account with the listed credit of 20,000 units was refused a 300,000-byte
 block at one unit a byte). Releasing, root updates that adopt nothing new

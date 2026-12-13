@@ -2665,7 +2665,17 @@ pub mod service {
             UsageTable::new().put(&row).unwrap();
         }
         if over {
-            return over_allowance(owes);
+            // THE FIGURES ARE THE PAYER'S OWN, and told to nobody else: whoever reads somebody's public file
+            // with no session is told that it cannot be read now, and nothing of its owner's money.
+            return if own || by_reader {
+                over_allowance(owes)
+            } else {
+                refused(
+                    429,
+                    wire::state::OVER_ALLOWANCE,
+                    "this file cannot be read here now: its owner has used more at this host than is paid for",
+                )
+            };
         }
         send(
             &block,
