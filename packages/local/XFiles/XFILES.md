@@ -2211,21 +2211,24 @@ service checks no order or proof, so there is nothing to play again.
 
 | Table | Key | Fields | Bytes of fields |
 |---|---|---|---|
-| `Link` (the outbox) | `account` | `account: AccountNumber` (8); `root`: the content id of the account's directory (36, as everywhere here); `at: AccountNumber` (8): the registered HOST's account where it is pinned, or the zero account for the chain's own Files; `version: u32` (4) | 56 |
+| `Link` (the outbox) | `account` | `account: AccountNumber` (8); `root`: the content id of the account's directory (36, as everywhere here); `at: AccountNumber` (8): the registered HOST's account where it is pinned, or the zero account for the chain's own Files; `version: u32` (4): THE NUMBER OF THE BLOCK THAT WROTE THE ROW, stamped by the service | 56 |
 | `Slot` (the inbox) | `(to, from)`: `to` first, so a receiver reads its own in one range; a sender needs only point reads | `to: AccountNumber` (8); `from: AccountNumber` (8); `expires: u32` (4): a TIME, seconds since 1970, as the chain's blocks say time | 20 |
 | `Slot`, second index | `(expires, to, from)` | the same rows, in the order `sweep` takes them | |
 
 Rows are pssz, as every table's. NOT KEPT: an ack, a sequence, a count
 of messages, a size, a day's count for a sender, a setting, a fee.
 `at` is an account and not a domain: the receiver takes the host's
-domain from the registry and verifies it as for any host (3); the
-service checks `at` against nothing.
+domain from the registry and verifies it as for any host (3). THE
+SERVICE CHECKS `at` AGAINST NOTHING, ON PURPOSE: a wrong host harms only
+the sender's own mail. As packed, a row is one byte more than its
+fields (57 and 21), and the bytes of every action and row are pinned in
+the service's tests.
 
 **The actions. Four.**
 
 | Action | Who may send it | What it does, exactly |
 |---|---|---|
-| `link(root, at, version)` | the account (the transaction's sender) | writes the sender's ONE `Link` row. `version` MUST BE EXACTLY ONE ABOVE THE ROW'S (1 where there is none): of two devices writing at once one is refused, reads again, merges and tries again. A `root` of all zeros DELETES the row (an account that stopped sending keeps none); a later `link` starts at 1 again |
+| `link(root, at)` | the account (the transaction's sender) | writes the sender's ONE `Link` row. THE VERSION IS NOT THE SENDER'S TO SAY: the service stamps the row with the number of the block. So a version never repeats and never goes back, ACROSS A DELETE AND A NEW LINK TOO. ONE LINK A BLOCK for an account: a second in the same block is refused (Home gathers anyway). A `root` of all zeros DELETES the row (an account that stopped sending keeps none), and it is truly gone |
 | `notify(to, expires)` | `from` = the transaction's sender, nobody for it | writes the ONE `Slot` (to, from): "look at my outbox link". UPSERT: a slot that is there, expired or not, is replaced, and that is how it is renewed. `to` must be an account that exists and not the sender; `expires` must be after the block's time and at most NINETY DAYS after it. It says nothing else. NOT sent for each message: only where the sender has no slot there |
 | `clear(entries: [(from, version)])`, at most 200 | the receiver (the transaction's sender is `to`) | for each entry: deletes the slot (sender, `from`) ONLY IF `from`'s link is AT OR BELOW `version` (or `from` has no link). A slot whose sender has moved its link past what the receiver says it handled STAYS, silently: there is something new under it |
 | `sweep(n)`, n at most 64 | anybody | deletes up to n slots past their expiry, oldest first, by the second index |
@@ -2239,8 +2242,10 @@ service checks `at` against nothing.
   here.
 - WHOEVER'S TRANSACTION DELETES A ROW IS CREDITED as the standing rule
   says (the deleter, with the share to everyone; the exact rule is the
-  chain's and is NOT DETERMINED here). So a receiver that clears is
-  credited for a row its sender paid for; a sweeper for an expired one.
+  chain's and is NOT DETERMINED here). IN BOTH CASES THE DELETER: when
+  `to` clears a slot that `from` paid for, `to` is credited; when a
+  stranger sweeps an expired slot, the stranger is. Never "back to the
+  payer". That is also the sweeper's reason to sweep.
 - NO CAP ON THE SLOTS OF ONE RECEIVER: what a sender pays is the bound.
   It costs the receiver nothing on chain.
 
@@ -2321,8 +2326,10 @@ it is not a guest's item, nothing of it is billed to the pinner however
 many accounts ask or however often the link moves, and K (2) does not
 apply. The version before is dropped when the new link is in a block; a
 reader that asks for one that is gone reads the link again. TWO DEVICES
-write it as they write the link: `version` exactly one above, the loser
-reads the manifest again, merges, and tries again.
+of one account: the directory is made from the coordinator's manifest,
+which is merged before it is written (2), so whichever device writes
+the link last writes what both knew; two in one block, and the second
+is refused and tries again in the next.
 
 WHEN THE LINK ON CHAIN CHANGES, AND WHAT THAT COSTS. A receiver who got
 its notice in A HOST'S INBOX is handed its folder's root in the offer
@@ -2339,8 +2346,8 @@ KiB each, at its own cost.
 HOW A RECEIVER READS THE CHAIN PATH. At a look its coordinator asks its
 own node for its slots (`mySlots`, by pages; slots of accounts that are
 not contacts are looked at less often, every ten minutes by default)
-and, for those, the senders' links (`links`). Where a link's (version,
-root) is not the one it last handled, it fetches the directory from
+and, for those, the senders' links (`links`). Where a link's version is
+ABOVE the one it last handled, it fetches the directory from
 where it is pinned, finds its entry, and where the top block there is
 not the one it handled, fetches as in 3. Reading costs the receiver
 nothing on chain.
@@ -2362,7 +2369,14 @@ has a slot from. So:
 
 Either the clear was applied before the link moved, and the sender,
 looking after its move, finds no slot and buys it again; or after, and
-the clear did nothing. No order of the two loses the notice.
+the clear did nothing. No order of the two loses the notice. THE ORDER
+THAT WOULD HAVE LOST IT, had the version been the sender's own counter
+starting over after a delete: S's link is at 50; R reads it and sends
+`clear([(S, 50)])`; before that lands S deletes its link, links again
+at 1 with new mail and notifies; the clear lands, 1 is at or below 50,
+the slot goes, and nobody looks. With the block's number the new link
+is above 50 whatever happened in between, and the slot stays. The
+service's tests run exactly that order.
 
 THE SEQUENCE OF A PAIR AND THE ACK, ON THIS PATH, ARE INSIDE SEALED TOP
 BLOCKS, NEVER IN A ROW OR AN ACTION: a slot is not rewritten for a
@@ -2411,8 +2425,9 @@ Files (the `ipfs` service), and `at` is the zero account:
   HAS NO EXPIRY OF ITS OWN (read: `packages/user/Ipfs/service`: only the
   owner's `unpin(path)` takes a path away; `collect(max)`, which anybody
   may call, releases only what was already unpinned). So if that
-  coordinator never opens again, its blocks stay in state, at its own
-  account's cost, for good. WHAT IS ASKED OF FILES, NOT BUILT AND NOT
+  coordinator never opens again, ITS BLOCKS STAY IN STATE, at its own
+  account's cost, for good: UNTIL FILES HAS AN EXPIRY, A NO-HOST
+  SENDER'S BLOCKS STAY. WHAT IS ASKED OF FILES, NOT BUILT AND NOT
   MINE TO BUILD: a path may be given an expiry when it is set, and
   anybody may unpin a path past its expiry (credited as the standing
   rule says), the way `sweep` does for slots. Until then "nothing stays
@@ -2756,10 +2771,16 @@ FOR THE OWNER:
    anybody may sweep (7). Without it, what a person with no host sent
    and never came back for stays in state.
 
+BUILT: the `mailbox` service, its query service, its plugin and its
+terminal view (`packages/user/Mailbox`; 7: two tables, four actions,
+four queries), with chain tests. It is in no default set of packages,
+and nothing calls it yet. Its plugin signs each transaction with the
+person's yes; the standing permission for what Home gathers (7) is not
+built.
+
 OPEN FOR THE BUILD: the orders `offer`, `clear`, `inbox-rule` and four
-fields more on the permit; the dock's `pass` calls; the `mailbox`
-service, its query service and its plugin (7: two tables, four
-actions); at a host, a store answered only when durable.
+fields more on the permit; the dock's `pass` calls; at a host, a store
+answered only when durable.
 
 ## What somebody in the middle can and cannot do
 
