@@ -307,6 +307,9 @@ crate::interface! {
         /// The extended public key of the asking plugin's app's extended
         /// key under a label. Use [`app_xpub`].
         fn app_xpub(label: String) -> Vec<u8>;
+        /// Has the user's ONE key in the asking plugin's app published,
+        /// with the next transaction they make there. Use [`app_publish`].
+        fn app_publish(kind: u8) -> u8;
         /// A signature for each digest, under the user's signing key in
         /// the asking plugin's app. Use [`app_sign`].
         fn app_sign(expected: Vec<u8>, items: Vec<SignItem>) -> Vec<Vec<u8>>;
@@ -506,6 +509,49 @@ pub fn app_pub(label: &str) -> Call<Vec<u8>> {
 /// from [`app_pub`] is another, unrelated key.
 pub fn app_xpub(label: &str) -> Call<Vec<u8>> {
     api::Proxy(Remote::new(HOST)).app_xpub(label.to_string())
+}
+
+/// What [`app_publish`] answers: what is true of the user's published
+/// key in the app NOW.
+pub mod published {
+    /// The directory holds this vault's key of the kind asked for.
+    pub const PUBLISHED: u8 = 0;
+    /// It will go with the user's next transaction from the app's own
+    /// page. Nothing was sent for it and nothing will be sent alone.
+    pub const PENDING: u8 = 1;
+    /// The directory holds a key that this device's passkey does not
+    /// make. Nothing is published over it.
+    pub const OTHER_PASSKEY: u8 = 2;
+    /// The directory holds this vault's key of the OTHER kind: an app
+    /// has one row. The user removes it first (their account's panel).
+    pub const OTHER_KIND: u8 = 3;
+    /// The vault could not be asked (locked, not on this device, or a
+    /// host that has none): nothing is pending.
+    pub const NO_VAULT: u8 = 4;
+}
+
+/// The kinds of key an app publishes ([`app_publish`]): the directory's.
+pub mod publish_kind {
+    /// The app's plain key under the label `enc`: what [`AppKey::plain`]
+    /// `("enc")` opens and `app_pub("enc")` says.
+    pub const PLAIN: u8 = 1;
+    /// The app's extended key under the label `enc` (`app_xpub("enc")`):
+    /// senders seal to its children ([`AppKey::child`]).
+    pub const EXTENDED: u8 = 2;
+}
+
+/// HAS THE USER'S KEY IN THE ASKING PLUGIN'S APP PUBLISHED, so that
+/// others can seal to it: ONE key an app and an account, of the `kind`
+/// the app chose ([`publish_kind`]), always under the label `enc`.
+///
+/// NOTHING IS SENT FOR IT. The host adds the publication to the next
+/// transaction the user makes from this app's own page, and the answer
+/// ([`published`]) says what is true now; it never waits. Nothing is
+/// remembered across sessions: a plugin calls this every time it starts.
+/// Only for a call chain the app's own view or the plugin itself began:
+/// a plugin serving another app's request cannot queue a publication.
+pub fn app_publish(kind: u8) -> Call<u8> {
+    api::Proxy(Remote::new(HOST)).app_publish(kind)
 }
 
 /// A signature (64 bytes: r, s; secp256k1, low s) for each digest, under

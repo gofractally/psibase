@@ -244,6 +244,9 @@ pub const APP_SIGN: &str = "app_sign";
 /// (`psibase_client_plugin::host::app_pub`, `app_xpub`).
 pub const APP_PUB: &str = "app_pub";
 pub const APP_XPUB: &str = "app_xpub";
+/// And by which it has its user's ONE key in its own app published with
+/// the user's next transaction (`psibase_client_plugin::host::app_publish`).
+pub const APP_PUBLISH: &str = "app_publish";
 
 /// What the host is to have the vault do with the signed-in user's key in
 /// ONE APP: open boxes sealed to it, or sign digests under it. Only
@@ -1180,6 +1183,10 @@ impl Broker {
             if matches!(call.method.as_str(), APP_DECAP | APP_SIGN | APP_PUB | APP_XPUB) {
                 return self.app_key_call(call);
             }
+            // And whose key is queued to be published: the app's own, asked by its own view's chain.
+            if call.method == APP_PUBLISH {
+                return self.app_publish_call(call);
+            }
             self.host_calls.push(call);
             return;
         }
@@ -2115,6 +2122,45 @@ impl Broker {
             Err(why) => {
                 self.counters.refused += 1;
                 self.reply(HOST, id, ERROR, psio::to_pssz(&why));
+            }
+        }
+    }
+
+    /// A plugin asks to have its user's key in ITS OWN APP published with
+    /// the user's next transaction there. Decided here, for every host:
+    /// only a PLUGIN asks; somebody is signed in; the kind is one of the
+    /// two; and THE CHAIN OF CALLS IS THE APP'S OWN (`origin`: the app of
+    /// the view that began it, or the plugin's own where none did): a
+    /// plugin serving another app's request queues nothing. The app is
+    /// the broker's word ([`HostCall::app`]); no argument names one.
+    fn app_publish_call(&mut self, call: HostCall) {
+        use psibase_client_plugin::host::publish_kind;
+        let checked = (|| -> std::result::Result<(), String> {
+            if call.kind != Kind::Plugin {
+                return Err(failure(kind::HOST, format!("{APP_PUBLISH}: only an app's plugin has its user's key in the app published")));
+            }
+            if self.user.is_empty() {
+                return Err(failure(kind::NOT_SIGNED_IN, "sign in first"));
+            }
+            if call.origin != call.app {
+                return Err(failure(kind::HOST, format!("{APP_PUBLISH}: a key is published for the app the user is in ({}), not for an app whose plugin it called", call.origin)));
+            }
+            let a: args::app_publish = psio::from_pssz(&call.body).map_err(|e| failure(kind::HOST, format!("{APP_PUBLISH}: bad arguments: {e}")))?;
+            if !matches!(a.kind, publish_kind::PLAIN | publish_kind::EXTENDED) {
+                return Err(failure(kind::HOST, format!("{APP_PUBLISH}: a published key is plain (1) or extended (2)")));
+            }
+            Ok(())
+        })();
+        if call.notification {
+            // Nobody to answer: nothing is queued for it.
+            self.counters.refused += 1;
+            return;
+        }
+        match checked {
+            Ok(()) => self.host_calls.push(call),
+            Err(why) => {
+                self.counters.refused += 1;
+                self.reply(HOST, call.id, ERROR, psio::to_pssz(&why));
             }
         }
     }
@@ -3697,6 +3743,67 @@ mod tests {
 
     fn decap_with(request: u64, key: AppKey) -> Envelope {
         Envelope { to: "host".into(), method: APP_DECAP.into(), request, body: psio::to_pssz(&(key, vec![3u8; 33], vec![decap_item()])), ..Envelope::default() }
+    }
+
+    fn publish(request: u64, kind: u8) -> Envelope {
+        Envelope { to: "host".into(), method: APP_PUBLISH.into(), request, body: psio::to_pssz(&(kind,)), ..Envelope::default() }
+    }
+
+    #[test]
+    fn a_key_is_queued_for_publication_by_the_apps_own_plugin_for_its_own_app_and_never_for_an_app_it_serves() {
+        let mut broker = Broker::new("alice", "c");
+        let notes = Fake::default();
+        // Of its own accord (as it starts): the two kinds reach the host, as the app's.
+        notes.send_next(publish(1, 1));
+        notes.send_next(publish(2, 2));
+        // What is no kind never does; nor a notification (nobody to answer).
+        notes.send_next(publish(3, 0));
+        notes.send_next(publish(4, 3));
+        notes.send_next(publish(0, 1));
+        broker.add_plugin("notes", Box::new(notes.clone()));
+        let calls = broker.pump();
+        assert_eq!(calls.iter().map(|c| (c.app.as_str(), c.origin.as_str(), c.method.as_str())).collect::<Vec<_>>(), [("notes", "notes", APP_PUBLISH), ("notes", "notes", APP_PUBLISH)]);
+        assert_eq!(calls.iter().map(|c| psio::from_pssz::<(u8,)>(&c.body).unwrap().0).collect::<Vec<_>>(), [1, 2]);
+        for local in [3, 4] {
+            assert!(said_no(&notes, local).contains("a published key is plain (1) or extended (2)"), "request {local}");
+        }
+        // Nobody signed in: refused.
+        let mut nobody = Broker::new("", "c");
+        let guest = Fake::default();
+        guest.send_next(publish(1, 1));
+        nobody.add_plugin("notes", Box::new(guest.clone()));
+        assert!(nobody.pump().is_empty());
+        assert!(said_no(&guest, 1).starts_with("not-signed-in: "));
+
+        // A PLUGIN SERVING ANOTHER APP queues nothing: the view of `shop` asks shop's plugin, which asks `notes`'
+        // plugin, which asks while serving that request. The chain is shop's, and the key would be notes'.
+        let mut broker = Broker::new("alice", "c");
+        let (view, shop, notes) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("shop", Box::new(shop.clone()));
+        broker.add_plugin("notes", Box::new(notes.clone()));
+        view.send_next(request("shop", "open", 1));
+        broker.add_view("shop", Box::new(view.clone()));
+        broker.pump();
+        shop.send_next(Envelope { on_behalf_of: Some(shop.last().request), ..request("notes", "open", 2) });
+        broker.notify("shop", "poke", vec![]);
+        broker.pump();
+        let incoming = notes.last();
+        assert_eq!(incoming.origin.as_deref(), Some("shop"));
+        notes.send_next(Envelope { on_behalf_of: Some(incoming.request), ..publish(7, 1) });
+        broker.notify("notes", "poke", vec![]);
+        assert!(broker.pump().iter().all(|c| c.method != APP_PUBLISH));
+        assert!(said_no(&notes, 7).contains("not for an app whose plugin it called"), "{}", said_no(&notes, 7));
+        // Its OWN app's view asking it: the chain is the app's own, and it is queued.
+        let mut broker = Broker::new("alice", "c");
+        let (view, notes) = (Fake::default(), Fake::default());
+        broker.add_plugin("notes", Box::new(notes.clone()));
+        view.send_next(request("notes", "open", 1));
+        broker.add_view("notes", Box::new(view.clone()));
+        broker.pump();
+        let incoming = notes.last();
+        notes.send_next(Envelope { on_behalf_of: Some(incoming.request), ..publish(7, 2) });
+        broker.notify("notes", "poke", vec![]);
+        assert_eq!(broker.pump().iter().filter(|c| c.method == APP_PUBLISH && c.app == "notes").count(), 1);
     }
 
     fn public(request: u64, method: &str, label: &str) -> Envelope {
