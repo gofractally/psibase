@@ -10,6 +10,13 @@ publish = false
 [package.metadata.psibase]
 server = "branding"
 plugins = ["branding-plugin"]
+# The package's one site file, the plugin (`/plugin.wasm`), is kept in
+# Files: the folder `site` of this account's files in `ipfs`, which this
+# service serves (`serve_site`). The network's logo is a file of the same
+# account's files (`network_logo`), which this service reads to answer
+# `/network_logo`. Nothing of this account is in `sites`
+# (gofractally/psibase#2524).
+site-store = "files"
 
 [dependencies]
 # pjson: the profile document is checked to be one, and made from JSON text.
@@ -17,8 +24,8 @@ psio = { workspace = true, features = ["pjson"] }
 psibase.workspace = true
 psibase_service.workspace = true
 psibase_macros.workspace = true
-# The network's logo is stored through the content store, and named by
-# its content id.
+# The network's logo and its profile document are files of this account's
+# own files in the file store, written and read here.
 ipfs = { path = "../../Ipfs/service", version = "0.29.0" }
 ipfs-core = { path = "../../Ipfs/core", version = "0.29.0" }
 async-graphql.workspace = true

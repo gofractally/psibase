@@ -90,11 +90,60 @@ pub const MAX_LOGO: usize = 32 * 1024;
 /// account's files in the content store. (Each is found by its id; the
 /// path is what keeps it stored.)
 pub const PROFILE_PATH: &str = "network_profile";
+/// THE LOGO IS THIS ONE FILE of the `branding` account's own files in the
+/// file store (gofractally/psibase#2524): `setLogo` writes it, `removeLogo`
+/// takes it out, and `/network_logo` on this service's host answers with it
+/// where its bytes are an image. Nothing of it is kept anywhere else.
 pub const LOGO_PATH: &str = "network_logo";
+/// The logo's address on this service's host: what every page asks for,
+/// through its own host (`/proxy/branding/network_logo`).
+pub const LOGO_ADDRESS: &str = "/network_logo";
+
+/// What these bytes are, by their first bytes: `image/png`, `image/jpeg`
+/// or `image/webp`; none for anything else (SVG, HTML and GIF among them).
+/// Nothing is decoded: the logo is only ever sent as an image, never as a
+/// document, so what follows the first bytes cannot act.
+pub fn image_kind(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
 
 /// Whether these bytes begin as a PNG, a JPEG or a WebP image does.
 pub fn is_image(bytes: &[u8]) -> bool {
-    matches!(bytes, [0x89, b'P', b'N', b'G', ..] | [0xff, 0xd8, 0xff, ..] | [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..])
+    image_kind(bytes).is_some()
+}
+
+/// Why these bytes are not stored as the network's logo, in plain words;
+/// none: they are one. (The same words the action refuses with, so that a
+/// plugin can say them before anything is sent.)
+pub fn logo_refusal(bytes: &[u8]) -> Option<&'static str> {
+    if !is_image(bytes) {
+        Some("a network's logo is a PNG, JPEG or WebP image")
+    } else if bytes.len() > MAX_LOGO {
+        Some("a network's logo is at most 32 KiB")
+    } else {
+        None
+    }
+}
+
+#[test]
+fn an_image_is_told_by_its_first_bytes() {
+    assert_eq!(image_kind(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"), Some("image/png"));
+    assert_eq!(image_kind(b"\xff\xd8\xff\xe0\0\x10JFIF"), Some("image/jpeg"));
+    assert_eq!(image_kind(b"RIFF\x24\0\0\0WEBPVP8 "), Some("image/webp"));
+    for not in [&b""[..], b"GIF89a", b"<svg xmlns=\"http://www.w3.org/2000/svg\">", b"<!doctype html>", b"RIFF\x24\0\0\0WAVE", b"\x89PNG", b"hello"] {
+        assert_eq!(image_kind(not), None, "{not:?}");
+        assert!(logo_refusal(not).unwrap().contains("PNG, JPEG or WebP"));
+    }
+    assert_eq!(logo_refusal(b"\x89PNG\r\n\x1a\n"), None);
+    assert!(logo_refusal(&[b"\x89PNG\r\n\x1a\n".to_vec(), vec![0; MAX_LOGO]].concat()).unwrap().contains("at most 32 KiB"));
 }
 
 /// The key of the name event: the four bytes `name`.
@@ -114,6 +163,9 @@ mod service {
     use async_graphql::Object;
     use psibase::services::auth_delegate::Wrapper as AuthDelegate;
     use psibase::services::http_server::Wrapper as HttpServer;
+    // (The one thing still asked of `sites`: that the host named after the
+    // network answers with `www`'s pages, in `setNetworkName`. Nothing of
+    // this account is kept there.)
     use psibase::services::sites::Wrapper as Sites;
     use psibase::*;
 
@@ -238,23 +290,119 @@ mod service {
         emit_name(&name);
     }
 
-    /// STORES AN IMAGE FOR THE NETWORK'S LOGO and answers its content id
-    /// in text (`bafkrei…`): a PNG, JPEG or WebP image (told by its first
-    /// bytes) of at most 32 KiB, kept in the content store under this
-    /// account's files. Only the `branding` account. A CONVENIENCE: it
-    /// proves nothing by itself. The logo other chains are shown is the
-    /// one the profile document names (`icon`: this id).
+    /// SETS THE NETWORK'S LOGO and answers its content id in text
+    /// (`bafkrei…`): a PNG, JPEG or WebP image (told by its first bytes;
+    /// an SVG is not one) of at most 32 KiB. Only the `branding` account.
+    ///
+    /// The image becomes the file `network_logo` of this account's own
+    /// files in the file store, in place of what was there; this service
+    /// keeps no row for it. Pages show it from `/network_logo` on this
+    /// service's host, which answers with that file as an image and as
+    /// nothing else. The storage is the transaction's payer's, by the
+    /// file store's rule.
+    ///
+    /// It proves nothing to another chain by itself: the logo other
+    /// chains are shown is the one the profile document names (`icon`:
+    /// this id).
     #[action]
     #[allow(non_snake_case)]
     fn setLogo(content: Vec<u8>) -> String {
         assert_eq!(get_sender(), SERVICE, "Only the 'branding' account is authorized to set network branding");
-        if content.is_empty() || content.len() > crate::MAX_LOGO {
-            abort_message("a network's logo is at most 32 KiB");
+        if let Some(why) = crate::logo_refusal(&content) {
+            abort_message(why);
         }
-        if !crate::is_image(&content) {
-            abort_message("a network's logo is a PNG, JPEG or WebP image");
-        }
+        // (Whatever is at the path, a folder put there by hand among it, is replaced.)
         stored(crate::LOGO_PATH, content).to_string()
+    }
+
+    /// Removes the network's logo: the file leaves this account's files
+    /// in the file store (whatever is at the logo's path does). Only the
+    /// `branding` account. With nothing at that path the file store
+    /// refuses, in its own words ("nothing is at that path").
+    #[action]
+    #[allow(non_snake_case)]
+    fn removeLogo() {
+        assert_eq!(get_sender(), SERVICE, "Only the 'branding' account is authorized to set network branding");
+        ipfs::Wrapper::call().unpin(crate::LOGO_PATH.to_string());
+    }
+
+    /// THE LOGO AS IT IS SERVED: its kind (`image/png`, ...), its bytes and
+    /// the file's content id as the file store tags it (`"<id>"`). None:
+    /// this account has no file at the logo's path, or what is there is
+    /// not a logo.
+    ///
+    /// The file is this account's, and the account can put anything at
+    /// that path with the file store's own actions. So what is there is
+    /// looked at each time it is read, and it is the logo ONLY where its
+    /// first bytes are a PNG's, a JPEG's or a WebP's and it is at most
+    /// 32 KiB.
+    ///
+    /// Read through the file store's own door for a folder of an account's
+    /// files (`ipfs+1`'s `serveSite`; a service does not read another
+    /// service's rows): the folder is this account's top folder, the path
+    /// the one file. Of its reply only a plain `200` with a body is taken:
+    /// a file of more than one chunk (its reply names rows and has no
+    /// bytes), a file stored compressed, a redirect (a folder of that
+    /// name), an index page and its "not found" are all "no logo". Nothing
+    /// of the store's reply but the bytes and the file's id is passed on.
+    fn logo_file(host: &str) -> Option<(&'static str, Vec<u8>, String)> {
+        // (Asked for as a client that takes Brotli: a file stored compressed
+        // is then sent as it is stored and SAYS so, and is refused below.
+        // Nothing is decoded for a logo.)
+        let asked = HttpRequest {
+            host: host.to_string(),
+            method: "GET".into(),
+            target: crate::LOGO_ADDRESS.into(),
+            contentType: String::new(),
+            headers: vec![HttpHeader::new("Accept-Encoding", "br")],
+            body: Vec::new().into(),
+        };
+        let reply = psibase::services::r_ipfs::Wrapper::call().serveSite(SERVICE, String::new(), asked)?;
+        let sent_as = |name: &str| reply.headers.iter().find(|h| h.matches(name)).map(|h| h.value.to_string_lossy().to_string());
+        if reply.status != 200 || sent_as(psibase::SEND_ROWS_HEADER).is_some() || sent_as("Content-Encoding").is_some() || reply.body.len() > crate::MAX_LOGO {
+            return None;
+        }
+        let tag = sent_as("ETag")?;
+        let kind = crate::image_kind(&reply.body)?;
+        Some((kind, reply.body.to_vec(), tag))
+    }
+
+    /// `GET /network_logo` (and `HEAD`): the logo, in a reply made here,
+    /// whole. It is shown on every page of every app, asked for through
+    /// each app's own host (`/proxy/branding/network_logo`: the reply is
+    /// then of THAT app's origin), so it is sent as an image and can be
+    /// nothing else:
+    ///
+    ///     Content-Type: image/png | image/jpeg | image/webp   (from the bytes)
+    ///     X-Content-Type-Options: nosniff                      (and read as nothing else)
+    ///     Content-Security-Policy: sandbox; default-src 'none' (opened by itself: a document that can do nothing)
+    ///     Cache-Control: no-cache                              (asked about each time; 304 where it is the same)
+    ///     ETag: "<the file's content id>"
+    ///
+    /// No `Set-Cookie`, no `Location`, no `Access-Control-Allow-Origin`.
+    /// No logo, or another method: `404`, as text. None: the path is not
+    /// the logo's.
+    fn serve_logo(request: &HttpRequest) -> Option<HttpReply> {
+        if request.path() != crate::LOGO_ADDRESS {
+            return None;
+        }
+        let common = || vec![HttpHeader::new("X-Content-Type-Options", "nosniff"), HttpHeader::new("Cache-Control", "no-cache")];
+        let not_found = || HttpReply { status: 404, contentType: "text/plain".into(), body: b"Not found".to_vec().into(), headers: common() };
+        if request.method != "GET" && request.method != "HEAD" {
+            return Some(not_found());
+        }
+        let Some((kind, bytes, tag)) = logo_file(&request.host) else {
+            return Some(not_found());
+        };
+        let mut headers = common();
+        headers.push(HttpHeader::new("Content-Security-Policy", "sandbox; default-src 'none'"));
+        headers.push(HttpHeader::new("ETag", &tag));
+        // The browser's copy is this one: no bytes again.
+        if request.get_header("if-none-match").is_some_and(|held| held.split(',').any(|one| one.trim() == tag)) {
+            return Some(HttpReply { status: 304, contentType: String::new(), body: Vec::new().into(), headers });
+        }
+        let body = if request.method == "HEAD" { Vec::new() } else { bytes };
+        Some(HttpReply { status: 200, contentType: kind.into(), body: body.into(), headers })
     }
 
     fn status() -> StatusRow {
@@ -331,20 +479,26 @@ mod service {
             curr_val.unwrap_or_default().name
         }
 
-        /// Where the network's logo is served on this service's own site
+        /// Where the network's logo is served on this service's host
         /// (`/network_logo`); EMPTY: the network has none. A page asks
         /// this before it asks for the logo: most networks have none, and
         /// the logo's address then answers "not found", which every page
         /// that shows the network's name logged as an error on every load
-        /// (seen 2026-12-10). The logo is a file of this account's site
-        /// (the plugin's `set_logo`), so whether there is one is read
-        /// from the site's rows.
+        /// (seen 2026-12-10). The logo is a file of this account's own
+        /// files in the file store; "it has one" is said only where that
+        /// file is an image, so this and the address never disagree.
         async fn logo(&self) -> String {
-            let path = "/network_logo";
-            match psibase::services::sites::Wrapper::call().getProps(SERVICE, path.to_string().into()) {
-                Some(_) => path.to_string(),
+            match logo_file("") {
+                Some(_) => crate::LOGO_ADDRESS.to_string(),
                 None => String::new(),
             }
+        }
+
+        /// The content id of the logo's file, in text (`bafkrei…`); null:
+        /// the network has no logo. It changes when the logo does: a page
+        /// asks for `/network_logo?v=<id>` to show the one that is set now.
+        async fn logo_id(&self) -> Option<String> {
+            logo_file("").map(|(_, _, tag)| tag.trim_matches('"').to_string())
         }
     }
 
@@ -356,7 +510,10 @@ mod service {
         socket: Option<i32>,
         user: Option<AccountNumber>,
     ) -> Option<HttpReply> {
-        None.or_else(|| serve_graphql(&request, Query))
+        // The package's one site file, the plugin, is in the folder `site`
+        // of this account's files in the file store. The logo is answered
+        // here, before the site is asked: no file of the site is at its path.
+        None.or_else(|| serve_graphql(&request, Query)).or_else(|| serve_logo(&request)).or_else(|| serve_site(&request, "site"))
     }
 }
 

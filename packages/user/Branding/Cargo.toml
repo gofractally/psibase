@@ -17,8 +17,14 @@ Host = "0.29.0"
 HttpServer = "0.29.0"
 # The network's name is emitted as a merkle event.
 Merkle = "0.29.0"
-# The network's logo is kept in the content store.
+# Files: the network's logo and profile document are files of this
+# account's own files, and so is the package's site (the plugin).
 Ipfs = "0.29.0"
+# NOTHING OF THIS ACCOUNT IS KEPT IN `sites`. One call is left
+# (service/src/lib.rs, `setNetworkName`): `sites.setProxy`, by which the
+# host named after the network answers with `www`'s pages. It goes when the
+# http service can say that itself; until then the package needs `sites`
+# installed (gofractally/psibase#2524).
 Sites = "0.29.0"
 StagedTx = "0.29.0"
 Transact = "0.29.0"

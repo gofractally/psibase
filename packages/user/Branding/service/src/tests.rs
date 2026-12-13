@@ -157,12 +157,12 @@ mod tests {
         assert_eq!(set_logo(&chain, Wrapper::SERVICE, WEBP), "");
         assert_eq!(logo_of(&chain).contentType, "image/webp");
 
-        // Removed: none, as data and at the address. Removed again: nothing to do.
+        // Removed: none, as data and at the address. Removed again: the file store says nothing is there.
         Wrapper::push_from(&chain, Wrapper::SERVICE).removeLogo().get()?;
         next_block(&chain);
         assert_eq!(says(&chain), (serde_json::json!(""), serde_json::Value::Null));
         assert_eq!(logo_of(&chain).status, 404);
-        Wrapper::push_from(&chain, Wrapper::SERVICE).removeLogo().get()?;
+        assert!(Wrapper::push_from(&chain, Wrapper::SERVICE).removeLogo().get().unwrap_err().to_string().contains("nothing is at that path"));
         Ok(())
     }
 
@@ -230,10 +230,11 @@ mod tests {
         for path in ["/plugin.wasm", "/network_logo", "/index.html"] {
             assert!(Sites::push(&chain).getProps(Wrapper::SERVICE, path.to_string().into()).get().ok().flatten().is_none(), "sites holds {path} for branding");
         }
-        let reply = asked(&chain, "GET", "/plugin.wasm", vec![]);
+        // (The package's site is stored compressed where that saves: asked for as a browser asks.)
+        let reply = asked(&chain, "GET", "/plugin.wasm", vec![HttpHeader::new("Accept-Encoding", "br")]);
         assert_eq!((reply.status, reply.contentType.as_str()), (200, "application/wasm"));
-        assert!(reply.body.starts_with(b"\0asm"));
-        let at = chain.http(&HttpRequest { host: "ipfs.psibase.io".into(), method: "GET".into(), target: "/@branding/site/plugin.wasm".into(), contentType: "".into(), body: Vec::new().into(), headers: vec![] }).unwrap();
+        assert!(header(&reply, "Content-Encoding") == "br" || reply.body.starts_with(b"\0asm"));
+        let at = chain.http(&HttpRequest { host: "ipfs.psibase.io".into(), method: "GET".into(), target: "/@branding/site/plugin.wasm".into(), contentType: "".into(), body: Vec::new().into(), headers: vec![HttpHeader::new("Accept-Encoding", "br")] }).unwrap();
         assert_eq!(at.status, 200);
         Ok(())
     }
