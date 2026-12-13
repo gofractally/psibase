@@ -93,6 +93,7 @@ members = [
     "Relay/client-plugin/api",
     "Hosts",
     "Hosts/client-plugin",
+    "Hosts/cli-view",
     "Hosts/client-plugin/api",
     "../local/XFiles/wire",
     "../local/XFiles/service",
