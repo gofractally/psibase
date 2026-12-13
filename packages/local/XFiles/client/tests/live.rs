@@ -1,0 +1,458 @@
+//! THE RUST STORE AND THE LOGS AGAINST A REAL NODE. Skipped unless
+//! `XFILES_LIVE` is set (it needs a chain, a node with x-files unlocked,
+//! and an account whose key roots were published from `LIVE_SEED`): see
+//! `XFILES.md`, "Trying it".
+//!
+//! What is real: the node (every door, through `POST /v1/as` over https),
+//! the registry's row and the chain id (given by the runner as the chain
+//! has them), every signature and check, this crate. What stands in: the
+//! supervisor (the test broker: it answers the registry's row, the
+//! account's key roots and the vault's signatures from the seed), and the
+//! way out (`curl`, where a plugin has `host::outside`).
+//!
+//! It measures what an append costs at a real node: requests, bytes sent,
+//! signatures the vault makes, and time.
+//!
+//! Environment: `LIVE_DOMAIN` `LIVE_PORT` `LIVE_CHAIN` (hex) `LIVE_ACCOUNT`
+//! `LIVE_SEED` (hex) `LIVE_HOST` `LIVE_HOST_KEY` (hex) `LIVE_CA` (a PEM
+//! file) and `LIVE_APP` (default `ipfs`).
+
+use hosts_client_api::Host as Row;
+use key_roots_client_api::keys::{self, KIND_ENC, KIND_SIG};
+use key_roots_client_api::{number_of, state as roots_state, Entry};
+use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
+use psibase_client_plugin::host::api::args;
+use psibase_client_plugin::rt::{self, testing as broker};
+use psibase_client_plugin::{Error, Result};
+use std::cell::RefCell;
+use std::io::Write;
+use std::process::{Command, Stdio};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use xfiles_client::logs::Memory;
+use xfiles_client::store::{Logs, Seal, Store, Transport};
+use xfiles_wire as wire;
+
+fn env(name: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"))
+}
+fn bytes32(name: &str) -> [u8; 32] {
+    wire::from_hex(&env(name).to_lowercase())
+        .and_then(|b| b.try_into().ok())
+        .unwrap_or_else(|| panic!("{name} is 32 bytes of hex"))
+}
+fn app() -> String {
+    std::env::var("LIVE_APP").unwrap_or_else(|_| "ipfs".into())
+}
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+thread_local! {
+    /// Requests that left, the bytes of their bodies, and the vault's signatures.
+    static COUNT: RefCell<(Vec<String>, u64, u32)> = const { RefCell::new((Vec::new(), 0, 0)) };
+    static TABLES: RefCell<[psibase_client_plugin::store::Store; 2]> = RefCell::new(Default::default());
+    static DEVICE: RefCell<usize> = const { RefCell::new(0) };
+}
+fn device(n: usize) {
+    DEVICE.with(|d| *d.borrow_mut() = n);
+}
+fn mark() -> (usize, u64, u32) {
+    COUNT.with(|c| {
+        let c = c.borrow();
+        (c.0.len(), c.1, c.2)
+    })
+}
+fn cost(since: (usize, u64, u32)) -> (Vec<String>, u64, u32) {
+    COUNT.with(|c| {
+        let c = c.borrow();
+        (c.0[since.0..].to_vec(), c.1 - since.1, c.2 - since.2)
+    })
+}
+
+/// The way out, played by `curl`: one enveloped request to the node's `/v1/as`, as `host::outside` sends it.
+struct Curl;
+impl Transport for Curl {
+    async fn send(&self, domain: &str, asked: wire::Enveloped) -> Result<wire::EnvelopedAnswer> {
+        broker::set_now(now_ms());
+        COUNT.with(|c| {
+            let mut c = c.borrow_mut();
+            c.0.push(format!(
+                "{} {}",
+                asked.method,
+                asked.path.split('/').take(2).collect::<Vec<_>>().join("/")
+            ));
+            c.1 += asked.body.len() as u64;
+        });
+        let url = format!(
+            "https://{}.{domain}:{}{}/as",
+            wire::SERVICE,
+            env("LIVE_PORT"),
+            wire::PATH
+        );
+        let mut child = Command::new("curl")
+            .args(["-s", "-m", "30", "--cacert", &env("LIVE_CA"), "-X", "POST"])
+            .args(["-H", "Content-Type: application/octet-stream"])
+            .args(["--data-binary", "@-", "-w", "%{stderr}%{http_code}", &url])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| Error::new(format!("curl: {e}")))?;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&psio::to_pssz(&asked))
+            .map_err(|e| Error::new(format!("curl: {e}")))?;
+        let out = child
+            .wait_with_output()
+            .map_err(|e| Error::new(format!("curl: {e}")))?;
+        broker::set_now(now_ms());
+        let status = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if status != "200" {
+            return Err(Error::new(format!(
+                "the node at {domain} does not take enveloped requests ({status}): {}",
+                String::from_utf8_lossy(&out.stdout)
+            )));
+        }
+        psio::from_pssz(&out.stdout)
+            .map_err(|_| Error::new(format!("the node at {domain} answered something else")))
+    }
+}
+
+/// The app's seal, played: the place is bound into the block.
+struct Bound;
+impl Seal for Bound {
+    fn seal(&self, place: &[u8], plain: &[u8]) -> Result<Vec<u8>> {
+        Ok([&[place.len() as u8][..], place, plain].concat())
+    }
+    fn open(&self, place: &[u8], block: &[u8]) -> Result<Vec<u8>> {
+        let at = 1 + *block.first().ok_or_else(|| Error::new("empty"))? as usize;
+        if block.get(1..at) != Some(place) {
+            return Err(Error::new("a block that is not of this place"));
+        }
+        Ok(block[at..].to_vec())
+    }
+}
+
+fn check(ok: bool, what: &str) -> Result<()> {
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::new(format!("NOT SO: {what}")))
+    }
+}
+fn record(n: usize, size: usize) -> Vec<u8> {
+    (0..size).map(|i| (n * 31 + i) as u8).collect()
+}
+
+/// A segment is closed at this many bytes: the largest an open segment is rewritten at.
+const CLOSE_AT: usize = 256 * 1024;
+
+async fn walk() -> Result<String> {
+    let domain = env("LIVE_DOMAIN");
+    let first_holds = |mine: &[u8], theirs: &[u8]| mine > theirs;
+    let mut said = Vec::new();
+    let opening = (mark(), Instant::now());
+    let mut a = Logs::new(Store::open(&domain, Curl).await?, Bound, "aaaa", CLOSE_AT);
+    let (requests, _, signatures) = cost(opening.0);
+    said.push(format!(
+        "session opened at {domain} (host account {}): {} requests, {} signatures, {} ms",
+        a.store.host,
+        requests.len(),
+        signatures,
+        opening.1.elapsed().as_millis()
+    ));
+    check(
+        a.store.host == env("LIVE_HOST"),
+        "the host is the one the registry names for the domain",
+    )?;
+    let mut seen_a = Memory::default();
+    check(a.store.room().await?.takes(1000), "the host has room")?;
+
+    // ---- the first append of a log: the open segment, the manifest, the root
+    let (before, at) = (mark(), Instant::now());
+    let one = a
+        .append(vec![record(1, 300)], None, &mut seen_a, first_holds)
+        .await?;
+    let (requests, bytes, signatures) = cost(before);
+    let ack: wire::RootAck = psio::from_pssz(&one.ack).map_err(|_| Error::new("no ack"))?;
+    check(
+        one.sequence == 1 && ack.root.sequence == 1 && !ack.host_signature.is_empty(),
+        "the first append is root 1, counter-signed by the host",
+    )?;
+    said.push(format!(
+        "first append (300 bytes): {} requests [{}], {bytes} bytes sent, {signatures} signatures, {} ms",
+        requests.len(),
+        requests.join(", "),
+        at.elapsed().as_millis()
+    ));
+
+    // ---- twenty more of 300 bytes: what one costs once the log is going
+    let (before, at) = (mark(), Instant::now());
+    let mut slowest = 0u128;
+    for n in 2..22 {
+        let each = Instant::now();
+        a.append(vec![record(n, 300)], None, &mut seen_a, first_holds)
+            .await?;
+        slowest = slowest.max(each.elapsed().as_millis());
+    }
+    let (requests, bytes, signatures) = cost(before);
+    said.push(format!(
+        "20 appends of 300 bytes: {:.1} requests, {} bytes sent, {:.2} signatures and {} ms each on average (slowest {slowest} ms); the drops among them: {}",
+        requests.len() as f64 / 20.0,
+        bytes / 20,
+        signatures as f64 / 20.0,
+        at.elapsed().as_millis() / 20,
+        requests.iter().filter(|r| r.as_str() == "POST /drop").count()
+    ));
+
+    // ---- the open segment grown to its largest: what the rewrite of a 256 KiB segment costs, and the append that closes it
+    let mut n = 22;
+    let mut largest = (0u64, 0u128, 0usize, 0u32);
+    let mut closing = None;
+    while closing.is_none() && n < 60 {
+        let (before, at) = (mark(), Instant::now());
+        let did = a
+            .append(vec![record(n, 20_000)], None, &mut seen_a, first_holds)
+            .await?;
+        let (requests, bytes, signatures) = cost(before);
+        let ms = at.elapsed().as_millis();
+        if did.closed {
+            closing = Some((bytes, ms, requests.len(), signatures));
+        } else if bytes > largest.0 {
+            largest = (bytes, ms, requests.len(), signatures);
+        }
+        n += 1;
+    }
+    let closing = closing.ok_or_else(|| Error::new("NOT SO: a segment closes at 256 KiB"))?;
+    said.push(format!(
+        "an append of 20,000 bytes to an open segment near 256 KiB: {} bytes sent (the segment is written again whole), {} requests, {} signatures, {} ms",
+        largest.0, largest.2, largest.3, largest.1
+    ));
+    said.push(format!(
+        "the append that closes the segment: {} bytes sent, {} requests, {} signatures, {} ms",
+        closing.0, closing.2, closing.3, closing.1
+    ));
+    let (before, at) = (mark(), Instant::now());
+    a.append(vec![record(n, 300)], None, &mut seen_a, first_holds)
+        .await?;
+    let (requests, bytes, signatures) = cost(before);
+    said.push(format!(
+        "the next append of 300 bytes (a new open segment): {bytes} bytes sent, {} requests, {signatures} signatures, {} ms",
+        requests.len(),
+        at.elapsed().as_millis()
+    ));
+    let written = n as u64;
+
+    // ---- a second device of the account: its own session and log; it reads the first one's records
+    device(1);
+    let mut b = Logs::new(Store::open(&domain, Curl).await?, Bound, "bbbb", CLOSE_AT);
+    let mut seen_b = Memory::default();
+    b.refresh(&mut seen_b).await?;
+    let at = Instant::now();
+    let read = b.since("aaaa", 0).await?;
+    let records: usize = read.iter().map(|(_, r)| r.len()).sum();
+    check(
+        records as u64 == written
+            // (Newest segment first: the oldest record is the last segment's first.)
+            && read.last().and_then(|(_, r)| r.first()) == Some(&record(1, 300)),
+        "the second device reads every record the first appended, the same bytes",
+    )?;
+    said.push(format!(
+        "a second device read the first one's {records} records in {} ms",
+        at.elapsed().as_millis()
+    ));
+    // Both write at once: each append lands (a refused root move is merged and asked again).
+    let (before, at) = (mark(), Instant::now());
+    b.append(vec![record(900, 300)], None, &mut seen_b, first_holds)
+        .await?;
+    device(0);
+    a.append(vec![record(901, 300)], None, &mut seen_a, first_holds)
+        .await?;
+    let (requests, _, signatures) = cost(before);
+    said.push(format!(
+        "both devices appended, the first over the second's root move: {} requests, {signatures} signatures, {} ms; refused root moves among them were merged and asked again",
+        requests.len(),
+        at.elapsed().as_millis()
+    ));
+    device(1);
+    b.refresh(&mut seen_b).await?;
+    check(
+        b.since("aaaa", written)
+            .await?
+            .iter()
+            .map(|(_, r)| r.len())
+            .sum::<usize>()
+            == 1,
+        "the second device sees the first one's append made over its own",
+    )?;
+
+    // ---- what nothing names is dropped by the account's signed orders
+    device(0);
+    a.refresh(&mut seen_a).await?;
+    let dropped_a = a.flush().await?;
+    device(1);
+    b.refresh(&mut seen_b).await?;
+    let dropped_b = b.flush().await?;
+    let room = b.store.room().await?;
+    said.push(format!(
+        "superseded blocks dropped on the account's signed orders: {dropped_a} + {dropped_b}; the host now keeps {} bytes for the account in this app",
+        room.used
+    ));
+    Ok(said.join("\n"))
+}
+
+mod t {
+    psibase_client_plugin::interface! {
+        pub trait Api = "live.walk" {
+            fn walk() -> String;
+        }
+    }
+}
+struct Plugin;
+impl t::ApiHandler for Plugin {
+    async fn walk(&self) -> Result<String> {
+        walk().await
+    }
+}
+psibase_client_plugin::export! {
+    interfaces: [t::api::Tag],
+    tables: [xfiles_client::RootSeen],
+    dispatch: |m: psibase_client_plugin::Incoming| async move { t::api_dispatch(&Plugin, &m.method, &m.body).await },
+}
+use __dispatcher as plugin;
+
+/// Plays the supervisor until the plugin answers `request`: the registry's row and the account's key roots as
+/// the chain has them (the runner read them), and the vault from the seed.
+fn serve(request: u64) -> Envelope {
+    let (chain, account, app) = (bytes32("LIVE_CHAIN"), env("LIVE_ACCOUNT"), app());
+    let (number, app_number) = (number_of(&account).unwrap(), number_of(&app).unwrap());
+    let seed = bytes32("LIVE_SEED");
+    let root = |kind| keys::root_private(&seed, &chain, number, kind).unwrap();
+    let (enc, sig) = (root(KIND_ENC), root(KIND_SIG));
+    let scope = keys::Scope {
+        chain_id: chain,
+        account: number,
+        app: app_number,
+    };
+    for _ in 0..10_000_000 {
+        broker::set_now(now_ms());
+        for envelope in broker::sent() {
+            if envelope.in_reply_to == Some(request) {
+                return envelope;
+            }
+            if envelope.in_reply_to.is_some() || envelope.request == 0 {
+                continue;
+            }
+            let body =
+                match (envelope.to.as_str(), envelope.method.as_str()) {
+                    ("hosts", "host") => psio::to_pssz(&Some(Row {
+                        account: env("LIVE_HOST"),
+                        domains: vec![env("LIVE_DOMAIN")],
+                        key: wire::from_hex(&env("LIVE_HOST_KEY").to_lowercase()).unwrap(),
+                        ..Row::default()
+                    })),
+                    ("key-roots", "roots_of") => psio::to_pssz(&vec![Entry {
+                        account: account.clone(),
+                        state: roots_state::ROOTS,
+                        version: 1,
+                        suite: keys::SUITE,
+                        enc_root: enc.public().unwrap().encode().to_vec(),
+                        sig_root: sig.public().unwrap().encode().to_vec(),
+                    }]),
+                    (HOST, "app_sign") => {
+                        let a: args::app_sign = psio::from_pssz(&envelope.body).unwrap();
+                        let secret = keys::app_private(&sig, app_number).unwrap();
+                        COUNT.with(|c| c.borrow_mut().2 += a.items.len() as u32);
+                        psio::to_pssz(
+                            &a.items
+                                .iter()
+                                .map(|item| {
+                                    keys::sign_for(
+                                        &secret,
+                                        &scope,
+                                        &item.context,
+                                        item.digest.as_slice().try_into().unwrap(),
+                                    )
+                                    .unwrap()
+                                    .to_vec()
+                                })
+                                .collect::<Vec<Vec<u8>>>(),
+                        )
+                    }
+                    (HOST, "app_decap") => {
+                        let a: args::app_decap = psio::from_pssz(&envelope.body).unwrap();
+                        let secret = keys::app_private(&enc, app_number).unwrap();
+                        psio::to_pssz(
+                            &a.items
+                                .iter()
+                                .map(|item| {
+                                    keys::decapsulate(
+                                        &secret,
+                                        &scope,
+                                        &item.context,
+                                        item.eph.as_slice().try_into().unwrap(),
+                                    )
+                                    .unwrap()
+                                    .to_vec()
+                                })
+                                .collect::<Vec<Vec<u8>>>(),
+                        )
+                    }
+                    (HOST, "table_get") => {
+                        let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
+                        psio::to_pssz(&TABLES.with(|t| {
+                            t.borrow()[DEVICE.with(|d| *d.borrow())].get(&a.table, &a.key)
+                        }))
+                    }
+                    (HOST, "table_apply") => {
+                        let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
+                        psio::to_pssz(&TABLES.with(|t| {
+                            t.borrow_mut()[DEVICE.with(|d| *d.borrow())].apply(&a.writes)
+                        }))
+                    }
+                    (HOST, "subscribe") => continue,
+                    (to, method) => panic!("the plugin asked {to} for {method}"),
+                };
+            broker::reply(plugin, envelope.request, OK, body);
+        }
+    }
+    panic!("the plugin never answered");
+}
+
+#[test]
+fn the_rust_store_and_the_logs_at_a_real_node() {
+    if std::env::var("XFILES_LIVE").is_err() {
+        println!("skipped: XFILES_LIVE is not set (this test needs a running node)");
+        return;
+    }
+    let app = app();
+    broker::reset();
+    broker::set_now(now_ms());
+    broker::login(plugin, &env("LIVE_ACCOUNT"), &app, &env("LIVE_CHAIN"));
+    // NO PAGE ASKS: the call comes from the plugin's own app, not from a view.
+    rt::deliver(
+        Envelope {
+            instance: rt::instance(),
+            request: 7,
+            from: app.clone(),
+            origin: Some(app),
+            method: "walk".to_string(),
+            body: psio::to_pssz(&()),
+            ..Envelope::default()
+        },
+        plugin,
+    );
+    let reply = serve(7);
+    assert_ne!(
+        reply.method,
+        ERROR,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    println!("{}", psio::from_pssz::<String>(&reply.body).unwrap());
+}

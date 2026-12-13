@@ -642,12 +642,10 @@ async fn sign_order(user: &str, label: &[u8], digest: [u8; 32]) -> Result<Vec<u8
 /// apart all the same.
 fn later_than_the_last(now_ms: u64) -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
+    // (A plugin is one thread: a load and a store are enough.)
     static LAST: AtomicU64 = AtomicU64::new(0);
-    let mut at = now_ms;
-    let _ = LAST.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |last| {
-        at = now_ms.max(last + 1);
-        Some(at)
-    });
+    let at = now_ms.max(LAST.load(Ordering::Relaxed) + 1);
+    LAST.store(at, Ordering::Relaxed);
     at
 }
 

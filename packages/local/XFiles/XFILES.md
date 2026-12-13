@@ -806,12 +806,10 @@ allows them), so nothing that works is lost.
    be) to add and remove a line and to read the list; or the supervisor
    draws the question itself. Either way no app's page and no plugin can
    write it, as now.
-2. **A development network.** `/outside.html` connects to `https:` only; a
-   scratch network is plain `http` on a port under `localhost`. Needed: the
-   same page allowed `http://*.localhost:*` where the network itself is
-   served that way, or the scratch network served over https. Until then
-   this path is proven in tests against a played host and not against a
-   running node.
+2. **A development network.** `/outside.html` connects to `https:` only.
+   Settled: no `http` exception; a development network is served over https
+   with a development CA ("Trying it"). The x-files walks run that way; the
+   supervisor's path itself is still proven only against a played host.
 
 ### The dock's call to the supervisor's outside list (PROPOSED to the supervisor; not built)
 
@@ -1013,8 +1011,18 @@ outside the root, so a page reaches it only through Home).
    `POST /unlock` gives the host's key to the node's memory (again after
    every start). `GET /whoami` then answers, and the key it names is the one
    to publish with `setKey`.
+   Both nodes are served over https: `--host <name>.lvh.me --listen
+   https://127.0.0.1:<port> --tls-cert <pem> --tls-key <key>` (the second
+   also `--tls-trustfile <ca.pem>`, to peer with the first), with
+   certificates of a development CA for `<name>.lvh.me` and
+   `*.<name>.lvh.me` (`lvh.me` and every name under it is this machine).
+   The CA is trusted by nothing but the test's own clients: `curl
+   --cacert`, node's `NODE_EXTRA_CA_CERTS`, a headless Chromium told the
+   certificates' public keys (`--ignore-certificate-errors-spki-list`); it
+   is put in no keychain and no browser profile. The command-line tool goes
+   through the node's socket.
 4. The walk without a browser:
-   `packages/user/Ipfs/ui/src/stores/walk.live.test.ts`, run with
+   `packages/local/XFiles/stores/src/walk.live.test.ts`, run with
    `XFILES_WALK=1`, `WALK_KEYS` (the built example `walk_keys` of the wire
    crate: a test vault from a seed, never part of a node or a page),
    `WALK_PSIBASE` (the `psibase` tool), `WALK_CHAIN_ID`, and where the two
@@ -1028,7 +1036,35 @@ outside the root, so a page reaches it only through Home).
    one host's token opens nothing at the other, and that a node signs no
    challenge for a domain its account did not register.
 
-What that walk does not show: a real domain with a certificate, a browser,
-two machines. A registered domain carries no port, so on a development
+5. The Rust store and the logs against the node:
+   `packages/local/XFiles/client/tests/live.rs`, run with `XFILES_LIVE=1`
+   and the `LIVE_*` variables its head names (the account's key roots
+   published from `LIVE_SEED` first). The supervisor is the test broker and
+   the way out is `curl` to `POST /v1/as`; everything else is real.
+
+**What an append costs at a real node** (that test, 2026-12-13, one machine,
+https, a new `curl` process and TLS handshake for every request, so the
+times are an upper bound for a connection that is kept):
+
+| | requests | bytes sent | vault signatures | time |
+|---|---|---|---|---|
+| opening a session | 2 | | 1 | 122 ms |
+| the first append of a log (300 bytes) | 4 (`GET /root`, 2 × `POST /block`, `POST /root`) | 644 | 1 | 201 ms |
+| an append of 300 bytes, average of 20 | 3.1 | 3,915 (the open segment again, growing) | 1.10 (one a root move, one drop order every 8 appends) | 261 ms (slowest 433) |
+| an append to an open segment near 256 KiB | 4 | 247,563 (the segment whole) | 2 | 369 ms |
+| the append that closes a 256 KiB segment | 4 | 267,023 | 2 | 176 ms |
+| the append after (a new open segment) | 3 | 697 | 1 | 223 ms |
+
+A second device read the first one's 35 records in 120 ms; both devices
+appending at once took 10 requests and 3 signatures between them (the
+refused root move merged and asked again). **What can be lost:** an append
+returns only when the host has counter-signed the root that names the
+record, so nothing that returned is lost by this device going away; what is
+lost is what the app had not yet appended, or an append still in flight
+(here up to about 0.4 s). An app that gathers records before appending
+adds its own gathering time to that.
+
+What these walks do not show: a real domain with a certificate, Safari or
+Firefox, two machines. A registered domain carries no port, so on a development
 network the outside host's port is given beside it; on a real network every
 host is at `https://x-files.<domain>` and nothing else is asked.
