@@ -1078,15 +1078,25 @@ published key of the host's that is FOR AGREEMENT. Today the host's one key SIGN
 statements); agreeing with the same key would be, for the host, the mixing refused above for accounts. So: a
 second key in the `hosts` row, or a public child of an extended one. The hosts' work's to design.
 
+WHAT STILL HOLDS UNDER (a) (the review's facts, 2026-12-13):
+- THE RECEIVER'S HOST STILL KNOWS WHO POSTED: by a session bound to ITS OWN key (the account's `host` key with
+  the host's), which nobody else can open for that account at that host. Its caps a sender hold.
+- THE HOST CANNOT FORGE AN OFFER (its proof is under the two accounts' keys).
+- THE RECEIVER'S OWN CHECK COVERS REPLAY: the offer's `sequence` and times are inside what is proved, and the
+  receiver's coordinator takes only a greater sequence from a sender, whatever its host hands it.
+- ON THE CHAIN nothing of this is needed in either way: an action's SENDER is the proof there (the transaction
+  is signed by the account's key), so what a chain service must know of an order it learns from an action the
+  account sends, not from a proof it checks.
+
 WHAT IS LOST AGAINST SIGNATURES, plainly:
 
 1. NO THIRD PARTY CAN VERIFY ANYTHING. A proof convinces exactly the one it was made for, and that one could
    have made it itself (tested: bob makes alice's proof byte for byte). So: the receiver cannot show anybody an
    offer was the sender's; a host cannot show anybody an account ordered a clear, a rule or a permit; AND THE
-   CHAIN CANNOT CHECK ANY OF THEM. The hosts' text says the offer's signature is verified by "the host, the
-   receiver's coordinator and the chain's service each": under (a) THE HOST VERIFIES ONLY WHO POSTED, the
-   receiver verifies the offer, and A CHAIN SERVICE VERIFIES NOTHING. Whatever was to rest on the chain checking
-   a coordinator's order must be named by the hosts' work and either dropped or kept under (b).
+   CHAIN CANNOT CHECK ANY OF THEM AS PROOFS. The hosts' text says the offer's signature is verified by "the
+   host, the receiver's coordinator and the chain's service each": under (a) THE HOST VERIFIES ONLY WHO POSTED,
+   the receiver verifies the offer, and a chain service checks no proof; what it needs it has from the sender
+   of an action (above), which is so in either way.
 2. THIS IS ALSO WHAT IS GAINED: deniability, which the owner asked for in the ask. Nothing an account's
    coordinator ever sent proves to an outsider that it sent it.
 3. WHAT A HOST COULD FORGE, since it can make every proof that only it checks: a session of any account AT
@@ -1097,6 +1107,10 @@ WHAT IS LOST AGAINST SIGNATURES, plainly:
    makes the pinner pay for a guest's fetch) a host could claim a permit that was never given, and its word is
    then all there is. The month's statement is the host's own signed word in either way; under (b) the orders
    behind it could be shown, under (a) they cannot.
+   SPELLED OUT: THE HOST CAN FORGE A `clear` AND AN `inbox-rule` (and a `permit`). And two proofs are lost with
+   signatures: THE REPLY PROOF (a receiver's ack, or anything a host or a receiver hands back, shows nothing to
+   anybody but the one it was made for), and THE PERMIT AS PROOF OF CONSENT (a host that let a guest fetch, and
+   charged for it, has nothing to show that the account allowed it).
 4. WHAT A HOST CANNOT FORGE: AN OFFER. Its proof is under (sender, receiver), and the host has neither private
    half. A host can still withhold an offer or hand back an older one it was told to replace, as the hosts' text
    already says, and the same end-to-end ack catches it. And a sender can post an offer whose (sender, receiver)
@@ -1117,11 +1131,10 @@ WHAT IS LOST AGAINST SIGNATURES, plainly:
 The coordinator's orders are TYPED STATEMENTS under the account's ONE statement key, which comes from P and not
 from M, and is published in the `Account` row.
 
-- WHAT MUST BE ADDED, and it is the hard-to-change point: the `Account` row's `statement` member (33 bytes).
-  The row is CREATE-ONLY. So either the member is there FROM THE FIRST ROW ANY LIVE NETWORK MAKES
-  (`initAccount`, `publishAccount`), or 9A's one exception is built (a later `publishAccount` FILLS the empty
-  member and changes nothing else). **FLAGGED: the publication work that is about to land makes rows without
-  it.** On a network where rows already exist, (b) needs the exception or a second row.
+- WHAT IT NEEDS OF THE ROW IS BUILT (section 9A): the `Account` row's optional last member `statement`, and
+  the one rule that fills it where it is empty (`publishStatement`; `InitKeys`' trailing member at creation). It
+  went in with the service's first version, so that rows made before the owner answers can still gain a
+  statement key. Nothing makes one yet.
 - THE FRAME has an app's NUMBER in it and the label has none. So a statement of the coordinator's has a domain
   of its own, `psibase/coordinator-statement/v1 || chain || account || u8(len(type)) || type || u32le(len) ||
   body`, with no app field: it differs from every app's statement at the ninth byte, and no `app_state`
@@ -1138,7 +1151,7 @@ from M, and is published in the `Account` row.
 
 | | (a) key agreement | (b) statement key |
 |---|---|---|
-| Published, new | nothing | `statement` in the `Account` row (create-only: from the start, or 9A's exception) |
+| Published, new | nothing | `statement` in the `Account` row (the member and its fill-once rule are built; nothing fills it yet) |
 | Root that authenticates | the encryption root (agrees; never signs) | P's statement key; the encryption root only opens |
 | A host verifies an offer | no: only who posted it | yes |
 | The receiver verifies an offer | yes | yes |
@@ -1149,7 +1162,10 @@ from M, and is published in the `Account` row.
 | Terminal with M alone | is the coordinator | opens top blocks; orders need the statement key |
 | Depends on | nothing unanswered | the owner's word on the statement key |
 
-The review leans (a) for mail. It goes to the owner with the statement-key question.
+The review's lean (2026-12-13, after reading this): (b) FOR EVERYTHING A HOST CHECKS. An order is an account
+instructing a provider about data and about who pays; under (a) the host can forge each one, neither side
+keeps evidence, and every host needs a new vault operation and a second key. The seal child stays for content,
+and nothing from the encryption root signs. THE CHOICE IS THE OWNER'S, with the statement-key question.
 
 ## 7. Two passkeys on one account
 
@@ -1286,13 +1302,24 @@ statement = scalar( K(P, 15, u32le(sequence), u8(counter)) )        S = statemen
 `K` is section 2's (the chain's id and the account are in it). `sequence` is 0. Nothing replaces the key yet, so
 no row holds a sequence and there is no history; when a replace action is built it adds them.
 
-WHERE IT IS PUBLISHED: the `Account` row gains `statement: Option<Vec<u8>>`, 33 bytes, a point. At creation it is
-the trailing member of `InitKeys` that section 6B left room for. For an account that exists it rides with the
-first-contact key: `publishAccount(suite, firstContact, statement)`. An `Account` row made before this has none;
-`publishAccount` then ADDS the statement key to the row that is there (and nothing else of it changes): the one
-case in which it writes over a row: it FILLS A MEMBER THAT IS EMPTY, changes nothing else of the row, and never
-replaces a statement key that is there (tested: both). The query `account` and `keysOf` answer
-it beside `first_contact`.
+WHERE IT IS PUBLISHED: the `Account` row's last member, `statement: Option<Vec<u8>>`, 33 bytes, a point.
+**THE MEMBER AND ITS ONE RULE ARE BUILT, FROM THE SERVICE'S FIRST VERSION; NOTHING MAKES OR USES A STATEMENT KEY**
+(no derivation in any vault, no signing, no verifier). They are there so that what lands does not decide the
+owner's question for him: a create-only row without the member could never have gained it.
+- At creation it is the trailing optional member of `InitKeys` (`initAccount`): none, or a key that is checked.
+- For a row that exists: `publishStatement(statement)`, sent by the account. It FILLS THE MEMBER WHERE IT IS
+  EMPTY and changes nothing else of the row; where the row has a statement key (this one or another) nothing is
+  done and the action succeeds, as `publishAccount` does (it may one day ride a person's transaction); NOTHING
+  EVER REPLACES ONE. No row: refused. It has no account among its arguments: the sender's row and no other's.
+  This is the one write to an `Account` row that is there.
+- A row and a record WITHOUT a statement key are packed byte for byte as before the member existed, and what
+  was packed then reads as "none" (pinned). The query `account` answers `statement` (hex, or no text).
+- A row removed and published again (`removeAccount`) is a new row with no statement key.
+Tests (`an_account_fills_its_rows_empty_statement_key_once_and_it_is_never_replaced`, and the pins in
+`the_init_keys_record_is_these_bytes...`): filled when empty; a second fill with the same key or another changes
+nothing; another account's send is its own row's; auth-sig cannot touch a row that is there; what is not a point
+is refused; a row without one reads in the table and in the query; at creation with one, without one, with a
+bad one.
 
 WHAT A LEAK COSTS: forged statements as the person in every app. No decryption, no transaction: the key is in no
 auth-sig row and nothing is derived from it.
@@ -1508,6 +1535,9 @@ vault's storage apart, an app's grant could carry that one app's extension, endi
   app a session (`rust/psibase_broker/src/broker.rs`); Supervisor's host (`host/app-keys.ts`). THE TERMINAL
   answers the root's key only and refuses the rest in words until it is handed the master
   (`rust/clpsi/src/appkeys.rs`). Key notes still uses the root's key (`AppKey::root()`).
+- `key-roots`: the `Account` row's optional last member `statement` and `publishStatement` (fills it once where
+  it is empty; never replaces), `InitKeys`' trailing optional member: THE LAYOUT AND THE RULE ONLY, so that the
+  statement-key question stays open (9A, 6D). Nothing makes, publishes or uses a statement key.
 - `key-roots`: the rows `Account` and `AppKey`, `publishAccount`, `publishAppKey`, `removeAppKey`, `initAccount`
   (auth-sig alone, no row), the queries `account` and `keysOf` (`service/src/lib.rs`, `query-service/src/lib.rs`,
   `service/src/app_key_tests.rs`). The chain tests RUN AND PASS (17: the 8 of the roots and

@@ -98,6 +98,9 @@ mod service {
         pub version: u32,
         pub suite: u32,
         pub first_contact: String,
+        /// The account's statement key (hex, 33 bytes), or no text: none
+        /// is published. (Nothing makes or uses one yet.)
+        pub statement: String,
     }
 
     /// What to seal to for an account in one app. `state`: above. `kind`
@@ -193,6 +196,7 @@ mod service {
                     version: row.version,
                     suite: row.suite as u32,
                     first_contact: psio::hex::to_hex_lower(&row.first_contact),
+                    statement: row.statement.as_deref().map_or(String::new(), psio::hex::to_hex_lower),
                 },
                 None => AccountKeys {
                     account,
@@ -200,6 +204,7 @@ mod service {
                     version: 0,
                     suite: 0,
                     first_contact: String::new(),
+                    statement: String::new(),
                 },
             })
         }

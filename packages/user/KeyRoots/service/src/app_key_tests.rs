@@ -83,6 +83,7 @@ fn init(first_contact: Vec<u8>) -> InitKeys {
     InitKeys {
         suite: APP_KEYS_SUITE,
         first_contact,
+        statement: None,
     }
 }
 
@@ -102,6 +103,7 @@ fn an_account_publishes_its_first_contact_key_once_and_a_second_publication_does
         version: 1,
         suite: 2,
         first_contact: first(1, alice),
+        statement: None,
     };
     assert_eq!(account_row(&chain, alice), Some(row.clone()));
     // THE SAME KEY AGAIN (another device of the same passkey lost the race): it succeeds and changes nothing.
@@ -176,6 +178,115 @@ fn a_first_contact_key_is_65_bytes_with_a_point_first_and_the_suite_is_2(
 
 /// The record and the action's arguments, byte for byte, as `auth-sig` packs them: the first case of
 /// `rust/psibase_app_keys/vectors/app-keys.json` (chain `08..08`, `alice`).
+/// A statement key: 33 bytes, a point. (Nothing makes one from a passkey yet; any point serves the service's rule.)
+fn statement(p: u8, account: AccountNumber) -> Vec<u8> {
+    plain(p, account, account!("statement"))
+}
+
+/// THE ONE WRITE TO A ROW THAT IS THERE: the account fills its row's EMPTY statement key, once.
+#[psibase::test_case(packages("KeyRoots"))]
+fn an_account_fills_its_rows_empty_statement_key_once_and_it_is_never_replaced(
+    chain: psibase::Chain,
+) -> Outcome {
+    let [alice, bob, carol] = people(&chain)?;
+    // No row: there is nothing to fill, and no row is made by this.
+    let refused = why(Wrapper::push_from(&chain, alice)
+        .publishStatement(statement(1, alice))
+        .get());
+    assert!(refused.contains(NO_ACCOUNT_ROW), "{refused}");
+    assert_eq!(account_rows(&chain), vec![]);
+
+    Wrapper::push_from(&chain, alice)
+        .publishAccount(APP_KEYS_SUITE, first(1, alice))
+        .get()?;
+    Wrapper::push_from(&chain, bob)
+        .publishAccount(APP_KEYS_SUITE, first(1, bob))
+        .get()?;
+    let without = Account {
+        account: alice,
+        version: 1,
+        suite: 2,
+        first_contact: first(1, alice),
+        statement: None,
+    };
+    // A ROW WITHOUT ONE READS FINE, in the table and in the query.
+    assert_eq!(account_row(&chain, alice), Some(without.clone()));
+    let said = |name: &str| {
+        answer(&chain, carol, &format!("query {{ account(account: \"{name}\") {{ state version firstContact statement }} }}"))["account"].clone()
+    };
+    assert_eq!(
+        (said("alice")["state"].as_str(), said("alice")["statement"].as_str()),
+        (Some("first-contact"), Some(""))
+    );
+
+    // NOT A KEY: refused, and the row is as it was.
+    for bad in [vec![], vec![2; 32], vec![2; 34], vec![4; 33], first(1, alice), [vec![2u8], vec![0xff; 32]].concat()] {
+        let refused = why(Wrapper::push_from(&chain, alice).publishStatement(bad.clone()).get());
+        assert!(refused.contains(NOT_A_STATEMENT_KEY), "{}: {refused}", hex(&bad));
+    }
+    assert_eq!(account_row(&chain, alice), Some(without.clone()));
+
+    // ANOTHER ACCOUNT cannot fill alice's: the action has no field for an account, and what bob sends is bob's.
+    Wrapper::push_from(&chain, bob)
+        .publishStatement(statement(9, alice))
+        .get()?;
+    assert_eq!(account_row(&chain, alice), Some(without.clone()));
+    assert_eq!(account_row(&chain, bob).unwrap().statement, Some(statement(9, alice)));
+    // Nor auth-sig, whose one action never touches a row that is there.
+    let refused = why(Wrapper::push_from(&chain, AUTH_SIG)
+        .initAccount(alice, InitKeys { statement: Some(statement(9, alice)), ..init(first(1, alice)) })
+        .get());
+    assert!(refused.contains(HAS_KEYS), "{refused}");
+    assert_eq!(account_row(&chain, alice), Some(without.clone()));
+
+    // EMPTY: FILLED, and nothing else of the row changes.
+    Wrapper::push_from(&chain, alice)
+        .publishStatement(statement(1, alice))
+        .get()?;
+    let filled = Account {
+        statement: Some(statement(1, alice)),
+        ..without.clone()
+    };
+    assert_eq!(account_row(&chain, alice), Some(filled.clone()));
+    assert_eq!(unhex(said("alice")["statement"].as_str().unwrap()), statement(1, alice));
+    assert_eq!(unhex(said("alice")["firstContact"].as_str().unwrap()), first(1, alice));
+
+    // A SECOND FILL, with the same key or another: it succeeds (it may ride a person's transaction) and
+    // REPLACES NOTHING.
+    for again in [statement(1, alice), statement(2, alice)] {
+        Wrapper::push_from(&chain, alice).publishStatement(again).get()?;
+        assert_eq!(account_row(&chain, alice), Some(filled.clone()));
+    }
+    // Nor does a publication of the account's key over it change the row.
+    Wrapper::push_from(&chain, alice)
+        .publishAccount(APP_KEYS_SUITE, first(2, alice))
+        .get()?;
+    assert_eq!(account_row(&chain, alice), Some(filled.clone()));
+
+    // THE ROW REMOVED AND PUBLISHED AGAIN is a new row: it has no statement key until one is filled.
+    Wrapper::push_from(&chain, alice).removeAccount().get()?;
+    Wrapper::push_from(&chain, alice)
+        .publishAccount(APP_KEYS_SUITE, first(1, alice))
+        .get()?;
+    assert_eq!(account_row(&chain, alice), Some(without));
+
+    // AT CREATION: auth-sig hands a statement key over with the first-contact key, or none; one that is not a
+    // key aborts (and the creation with it).
+    let refused = why(Wrapper::push_from(&chain, AUTH_SIG)
+        .initAccount(carol, InitKeys { statement: Some(vec![2; 32]), ..init(first(1, carol)) })
+        .get());
+    assert!(refused.contains(NOT_A_STATEMENT_KEY), "{refused}");
+    assert_eq!(account_row(&chain, carol), None);
+    Wrapper::push_from(&chain, AUTH_SIG)
+        .initAccount(carol, InitKeys { statement: Some(statement(1, carol)), ..init(first(1, carol)) })
+        .get()?;
+    assert_eq!(account_row(&chain, carol).unwrap().statement, Some(statement(1, carol)));
+    // And that one is not replaced either.
+    Wrapper::push_from(&chain, carol).publishStatement(statement(2, carol)).get()?;
+    assert_eq!(account_row(&chain, carol).unwrap().statement, Some(statement(1, carol)));
+    Ok(())
+}
+
 const VECTOR_FIRST: &str = "03ef766a964d4744e1311fc4230eeb3cd36f4634b5a2ad36a3e830239fbbb619b55a3eb9ea4645ff56fe738b84aeadea0a83471b33a88dba4b8156a73e3eeac139";
 
 #[psibase::test_case(packages("KeyRoots"))]
@@ -202,25 +313,73 @@ fn the_init_keys_record_is_these_bytes_and_a_later_member_changes_none_of_them(
         psio::to_pssz(&(alice, record.clone()))
     );
 
-    /// What the record is when it has a statement key too.
+    // THE STATEMENT KEY is the last member and optional. WITHOUT ONE THE RECORD IS THE BYTES IT WAS BEFORE THE
+    // MEMBER EXISTED (above), and what was written then reads as "none".
+    /// The record as it was before it had the member.
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
-    struct Later {
+    struct Before {
         suite: u8,
         first_contact: Vec<u8>,
-        statement: Option<Vec<u8>>,
     }
-    let none = Later {
+    let before = Before {
+        suite: 2,
+        first_contact: unhex(VECTOR_FIRST),
+    };
+    assert_eq!(psio::to_pssz(&before), packed);
+    assert_eq!(psio::from_pssz::<InitKeys>(&packed).unwrap(), record);
+    let with = InitKeys {
+        statement: Some(vec![2; 33]),
+        ..record.clone()
+    };
+    assert_eq!(
+        hex(&psio::to_pssz(&with)),
+        "0900000002090000004a00000003ef766a964d4744e1311fc4230eeb3cd36f4634b5a2ad36a3e830239fbbb619b55a3eb9ea4645ff56fe738b84aeadea0a83471b33a88dba4b8156a73e3eeac13901020202020202020202020202020202020202020202020202020202020202020202"
+    );
+    assert_eq!(psio::from_pssz::<InitKeys>(&psio::to_pssz(&with)).unwrap(), with);
+    assert_eq!(psio::from_pssz::<Before>(&psio::to_pssz(&with)).unwrap(), before);
+
+    // THE ROW, the same: without a statement key it is the bytes of the row before the member existed, and
+    // such a row reads as one with none.
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+    struct RowBefore {
+        account: AccountNumber,
+        version: u32,
+        suite: u8,
+        first_contact: Vec<u8>,
+    }
+    let row = Account {
+        account: alice,
+        version: 1,
         suite: 2,
         first_contact: unhex(VECTOR_FIRST),
         statement: None,
     };
-    assert_eq!(psio::to_pssz(&none), packed);
-    assert_eq!(psio::from_pssz::<Later>(&packed).unwrap(), none);
-    let with = psio::to_pssz(&Later {
+    let row_before = RowBefore {
+        account: alice,
+        version: 1,
+        suite: 2,
+        first_contact: unhex(VECTOR_FIRST),
+    };
+    assert_eq!(psio::to_pssz(&row), psio::to_pssz(&row_before));
+    assert_eq!(
+        hex(&psio::to_pssz(&row)),
+        "1100000000b82a1b83aedf0401000000021100000003ef766a964d4744e1311fc4230eeb3cd36f4634b5a2ad36a3e830239fbbb619b55a3eb9ea4645ff56fe738b84aeadea0a83471b33a88dba4b8156a73e3eeac139"
+    );
+    assert_eq!(psio::from_pssz::<Account>(&psio::to_pssz(&row_before)).unwrap(), row);
+    let filled = Account {
         statement: Some(vec![2; 33]),
-        ..none
-    });
-    assert_eq!(psio::from_pssz::<InitKeys>(&with).unwrap(), record);
+        ..row.clone()
+    };
+    assert_eq!(
+        hex(&psio::to_pssz(&filled)),
+        "1500000000b82a1b83aedf040100000002150000005600000003ef766a964d4744e1311fc4230eeb3cd36f4634b5a2ad36a3e830239fbbb619b55a3eb9ea4645ff56fe738b84aeadea0a83471b33a88dba4b8156a73e3eeac13901020202020202020202020202020202020202020202020202020202020202020202"
+    );
+    assert_eq!(psio::from_pssz::<RowBefore>(&psio::to_pssz(&filled)).unwrap(), row_before);
+    // publishStatement's argument.
+    assert_eq!(
+        hex(&psio::to_pssz(&(vec![0x44u8; 33],))),
+        "0400000004000000444444444444444444444444444444444444444444444444444444444444444444"
+    );
     Ok(())
 }
 
@@ -269,7 +428,8 @@ fn only_auth_sig_hands_over_an_accounts_first_keys_and_only_where_it_has_none(
             account: alice,
             version: 1,
             suite: 2,
-            first_contact: first(1, alice)
+            first_contact: first(1, alice),
+            statement: None,
         })
     );
     // A SECOND TIME, with this key or another: refused, and the row is as it was. (Here an abort is right: it
@@ -303,6 +463,7 @@ fn only_auth_sig_hands_over_an_accounts_first_keys_and_only_where_it_has_none(
             InitKeys {
                 suite: 1,
                 first_contact: good.clone(),
+                statement: None,
             },
             UNKNOWN_SUITE,
         ),

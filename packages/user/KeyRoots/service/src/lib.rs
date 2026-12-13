@@ -87,11 +87,17 @@ pub const NOT_AN_APP: &str = "not an app's account";
 pub const ONLY_AUTH_SIG: &str =
     "only auth-sig hands over an account's first keys, where it creates the account";
 pub const HAS_KEYS: &str = "the account has its first-contact key already";
+pub const NOT_A_STATEMENT_KEY: &str =
+    "a statement key is 33 bytes: a compressed point of secp256k1";
+pub const NO_ACCOUNT_ROW: &str =
+    "the account has published no first-contact key: a statement key is added to that row";
 
 /// What a new account hands over, when it is made, for this service: its
-/// first-contact extended public key. (A statement key, if there is to be
-/// one, is one more member AFTER these, optional: what is packed today
-/// reads the same then.)
+/// first-contact extended public key, and A STATEMENT KEY IF IT HAS ONE.
+/// The statement key is the last member and optional: a record without
+/// it is packed as it always was. NOTHING MAKES OR USES A STATEMENT KEY
+/// YET (the design's section 9A awaits the owner's word): the member is
+/// here from the first version so that the choice stays open.
 #[derive(
     Debug,
     Clone,
@@ -110,6 +116,8 @@ pub struct InitKeys {
     pub suite: u8,
     /// 65 bytes: a compressed point, then its chain code.
     pub first_contact: Vec<u8>,
+    /// 33 bytes, a compressed point; or none.
+    pub statement: Option<Vec<u8>>,
 }
 
 /// Whether `key` is a key of `kind` as a row holds it.
@@ -186,6 +194,12 @@ pub mod tables {
         pub suite: u8,
         /// The first-contact extended public key: 65 bytes.
         pub first_contact: Vec<u8>,
+        /// The account's statement key, 33 bytes, or none. THE ONE MEMBER
+        /// THAT IS EVER WRITTEN AFTER THE ROW IS MADE: filled once, by
+        /// the account, where it is empty (`publishStatement`); never
+        /// replaced. The last member and optional: a row without it is
+        /// packed as a row was before the member existed.
+        pub statement: Option<Vec<u8>>,
     }
 
     /// The one key an account publishes for an app. Public.
@@ -303,7 +317,30 @@ pub mod service {
         if table.get_index_pk().get(&account).is_some() {
             return;
         }
-        stored(table.put(&Account { account, version: 1, suite, first_contact: firstContact }));
+        stored(table.put(&Account { account, version: 1, suite, first_contact: firstContact, statement: None }));
+    }
+
+    /// FILLS the statement key of the SENDER's `Account` row, where the
+    /// row has none: the one write to a row that is there, and it
+    /// changes nothing else of it. Where the row has a statement key
+    /// (this one or another) NOTHING IS DONE and the action succeeds, as
+    /// `publishAccount` does: a key that is there is never replaced.
+    /// Aborts on a key that is not 33 bytes with a point, and where the
+    /// account has no row. The sender's own row and no other's: there is
+    /// no account among the arguments.
+    #[action]
+    fn publishStatement(statement: Vec<u8>) {
+        if !psibase_app_keys::is_public_key(&statement) {
+            abort_message(NOT_A_STATEMENT_KEY);
+        }
+        let account = get_sender();
+        let table = AccountTable::new();
+        let Some(mut row) = table.get_index_pk().get(&account) else { abort_message(NO_ACCOUNT_ROW) };
+        if row.statement.is_some() {
+            return;
+        }
+        row.statement = Some(statement);
+        stored(table.put(&row));
     }
 
     /// The first-contact key a NEW account handed over with its owner and
@@ -317,6 +354,9 @@ pub mod service {
             abort_message(ONLY_AUTH_SIG);
         }
         first_contact(init.suite, &init.first_contact);
+        if init.statement.as_ref().is_some_and(|key| !psibase_app_keys::is_public_key(key)) {
+            abort_message(NOT_A_STATEMENT_KEY);
+        }
         let table = AccountTable::new();
         if table.get_index_pk().get(&account).is_some() {
             abort_message(HAS_KEYS);
@@ -326,6 +366,7 @@ pub mod service {
             version: 1,
             suite: init.suite,
             first_contact: init.first_contact,
+            statement: init.statement,
         }));
     }
 
