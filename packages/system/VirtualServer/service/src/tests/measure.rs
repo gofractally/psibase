@@ -84,8 +84,8 @@ fn describe(label: &str, chain: &Chain, trace: &TransactionTrace) -> (usize, usi
         println!("MEASURE {label}: stored {settled:?}");
     }
     let calls = calls(trace);
-    let own = format!(" => {}::", Wrapper::SERVICE);
-    println!("MEASURE {label}: the billing service was called {} times", calls.iter().filter(|call| call.contains(&own)).count());
+    let to_billing = format!(" => {}::", Wrapper::SERVICE);
+    println!("MEASURE {label}: the billing service was called {} times", calls.iter().filter(|call| call.contains(&to_billing)).count());
     for call in calls {
         println!("MEASURE {label}: call {call}");
     }
