@@ -109,7 +109,7 @@ Everything below is about the session's own (account, app) and nothing else.
 | `GET /blocks[?after=<cid>]` | → `BlockList { blocks: [{ cid, size }], more }`, 1,000 at a time. |
 | `GET /root` | → the stored `RootAck`, or 404. |
 | `POST /root` | `RootUpdate { root, signature }` → `RootAck`; 409 if it is not the next. |
-| `GET /stats` | → `Stats { account, app, bytes, blocks, files, root, storage_price, net_price, cpu_price, credit_limit, period, bytes_in, bytes_out, requests, byte_ms, block }`. Prices are the host's row on chain; `storage_price` is per GB for thirty days. |
+| `GET /stats` | → `Stats { account, app, bytes, blocks, files, root, storage_price, net_price, cpu_price, credit_limit, period, bytes_in, bytes_out, requests, byte_ms, block, quota }`. Prices are the host's row on chain; `storage_price` is per GB for thirty days. |
 
 **The root update**: `Root { account, app, host, domain, root (a content id,
 or empty), sequence, bytes, files, time_ms, previous }`, signed by the account

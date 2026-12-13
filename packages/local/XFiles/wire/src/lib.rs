@@ -258,6 +258,8 @@ pub struct Stats {
     /// Storage is billed by time; this is what a bill is computed from.
     pub byte_ms: u128,
     pub block: u32,
+    /// The most bytes the host keeps for one account in one app.
+    pub quota: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]

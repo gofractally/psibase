@@ -551,6 +551,7 @@ pub mod service {
             requests: row.requests,
             byte_ms: row.byte_ms,
             block: head(now).map_or(0, |h| h.block),
+            quota: config.quota,
         })
     }
 
