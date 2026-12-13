@@ -291,7 +291,9 @@ the network lets visitors in:
 - Queries, served as pql (`serve_pql`; the service holds no GraphQL server. GraphQL text POSTed to
   `/graphql` is compiled to pql by the network's proxy, which is how the page and the plugin ask):
   `categories`, `featured`, `apps(category, search, first, after)` (by name;
-  `search` is the start of a name; at most 48 at a time), `app(account)`
+  `search` is the start of a name, or an app's account named whole, whatever
+  its case and spacing: "BTC Wallet" finds `btcwallet`; at most 48 at a
+  time), `app(account)`
   (the card, the developer's Profile name, control, the description, the
   screenshots there are, works-with, the source link, the terms' text, and whether the asker has the
   app, the app's rating and the asker's own review), `rating(app)` (the count, the average in

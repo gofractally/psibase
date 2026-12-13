@@ -770,3 +770,44 @@ fn the_terminal_files_and_profile_list_themselves_as_their_packages_install_them
     assert_eq!(none.status, 404);
     Ok(())
 }
+
+/// Somebody who knows an app by its ACCOUNT finds it, whatever its title
+/// is (gofractally/psibase#2524: "BTC Wallet" did not find `btcwallet`,
+/// which is titled "Bitcoin wallet"). The account is named whole; the
+/// title is still found by its start.
+#[psibase::test_case(packages("AppStore"))]
+fn a_search_finds_an_app_by_its_account_as_well_as_by_the_start_of_its_title(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let who = apps(&chain, &["btcwallet", "bitmap", "tal", "tally"]);
+    for (app, name, category) in [(who[0], "Bitcoin wallet", "money"), (who[1], "Bitmap", "tools"), (who[2], "Notes", "productivity"), (who[3], "Tally", "money")] {
+        deploy(&chain, app, "/rel-1", &format!("<p>{name}</p>"), false);
+        assert_eq!(list(&chain, app, "/site", name, category), "");
+    }
+    chain.finish_block();
+
+    // By the start of the title, as before.
+    assert_eq!(names(&chain, r#"(search: "bit")"#), ["btcwallet", "bitmap"]);
+    assert_eq!(names(&chain, r#"(search: "bitcoin w")"#), ["btcwallet"]);
+    // By the account: whole, in any case, with or without spaces.
+    assert_eq!(names(&chain, r#"(search: "btcwallet")"#), ["btcwallet"]);
+    assert_eq!(names(&chain, r#"(search: "BTC Wallet")"#), ["btcwallet"]);
+    assert_eq!(names(&chain, r#"(search: " BtcWallet ")"#), ["btcwallet"]);
+    // Not by a part of the account, and not what is no account's name at all.
+    assert_eq!(names(&chain, r#"(search: "btcw")"#), Vec::<String>::new());
+    assert_eq!(names(&chain, r#"(search: "BTC-Wallet!")"#), Vec::<String>::new());
+    // Within a category, only if the app is of it.
+    assert_eq!(names(&chain, r#"(category: "money", search: "btcwallet")"#), ["btcwallet"]);
+    assert_eq!(names(&chain, r#"(category: "tools", search: "btcwallet")"#), Vec::<String>::new());
+    // An app whose title starts with what was searched for is in its place among the names, once.
+    assert_eq!(names(&chain, r#"(search: "tally")"#), ["tally"]);
+    assert_eq!(names(&chain, r#"(search: "bitmap")"#), ["bitmap"]);
+    // The account's app is first, before the titles that start so; and the pages go on to them.
+    assert_eq!(names(&chain, r#"(search: "tal")"#), ["tal", "tally"]);
+    let page = ask(&chain, None, r#"query { apps(search: "tal", first: 1) { edges { node { account } } hasNextPage endCursor } }"#);
+    assert_eq!(page["data"]["apps"], serde_json::json!({ "edges": [{ "node": { "account": "tal" } }], "hasNextPage": true, "endCursor": "tal" }));
+    assert_eq!(names(&chain, r#"(search: "tal", first: 1, after: "tal")"#), ["tally"]);
+    // An app that is no longer listed is not found by its account either.
+    Wrapper::push_from(&chain, who[0]).unlist().get()?;
+    chain.finish_block();
+    assert_eq!(names(&chain, r#"(search: "btcwallet")"#), Vec::<String>::new());
+    Ok(())
+}
