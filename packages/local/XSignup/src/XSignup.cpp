@@ -388,10 +388,13 @@ namespace
    //               letters, digits and hyphens, a letter first. So there is
    //               no scheme (`:` before the first `/`), host, port or
    //               userinfo in front
-   //   the page    no `//`, no `\`, no `@`, no `#`, no control character
-   //               (C0, DEL, C1); and no `..` segment in its path, written
-   //               out or as `%2e` (an address made of the text would have
-   //               the browser walk up)
+   //   the page    no `//`, no `\`, no `#`, no control character (C0, DEL,
+   //               C1); no `@` but one that begins a segment of the path
+   //               (`home/@exchange/x`: the dock's address of an app's
+   //               page. It comes after a `/`, so it is no userinfo, and
+   //               `user@host` anywhere stays refused); and no `..`
+   //               segment in its path, written out or as `%2e` (an
+   //               address made of the text would have the browser walk up)
    //
    // It is asked when the text is taken (`/begin`) and again when it is
    // given out (`/arrival`): what is stored is not believed for being stored.
@@ -410,19 +413,21 @@ namespace
       AccountNumber name{app};
       if (name == AccountNumber{} || name.str() != app)
          return false;
-      auto page = next.substr(slash);
+      auto page  = next.substr(slash);
+      auto query = page.find('?');
       for (std::size_t i = 0; i < page.size(); ++i)
       {
          unsigned char c = page[i];
-         if (c < 0x20 || c == 0x7f || c == '\\' || c == '@' || c == '#')
+         if (c < 0x20 || c == 0x7f || c == '\\' || c == '#')
+            return false;
+         if (c == '@' && (i > query || page[i - 1] != '/'))
             return false;
          if (c == 0xc2 && i + 1 < page.size() && static_cast<unsigned char>(page[i + 1]) < 0xa0)
             return false;
       }
       if (page.find("//") != std::string_view::npos)
          return false;
-      auto path = page.substr(1, page.find('?') == std::string_view::npos ? std::string_view::npos
-                                                                         : page.find('?') - 1);
+      auto path = page.substr(1, query == std::string_view::npos ? std::string_view::npos : query - 1);
       while (true)
       {
          auto        end = path.find('/');
@@ -444,6 +449,16 @@ namespace
          path.remove_prefix(end + 1);
       }
       return true;
+   }
+
+   // A destination as it is TAKEN: without its fragment. A fragment never
+   // leaves a browser in a request, so nothing of where the visitor was
+   // going is lost with it; what is before the first `#` is then held to
+   // `validNext` whole. The text is cut as it is: nothing is decoded here,
+   // so a `%23` in it is three characters of the page.
+   std::string_view withoutFragment(std::string_view next)
+   {
+      return next.substr(0, next.find('#'));
    }
 
    // A destination as ONE value of a query: every byte but letters, digits,
@@ -2412,11 +2427,11 @@ namespace
       if (!chainIsBooted() || !config.open)
          return ownError(HttpStatus::forbidden, closedText);
       // WHERE THE VISITOR WAS GOING is taken here, at the start, and nowhere
-      // later. One that has not the shape is dropped, and nothing is said:
+      // later, without its fragment. One that has not the shape is dropped, and nothing is said:
       // the sign-up is not the worse for a link somebody wrote badly.
       std::string next;
-      if (body.next && validNext(*body.next))
-         next = std::move(*body.next);
+      if (body.next && validNext(withoutFragment(*body.next)))
+         next = std::string{withoutFragment(*body.next)};
 
       if (body.provider == devProvider)
       {
