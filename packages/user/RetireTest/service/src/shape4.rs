@@ -29,7 +29,9 @@ pub mod service {
     /// its cleanup as it sees fit
     #[action]
     fn cleanup(max: u32) -> u32 {
-        check(get_sender() == get_service(), "cleanup is the service's own");
+        if get_sender() != get_service() {
+            abort_message("cleanup is the service's own");
+        }
         psibase_retire::sweep_tables(RETIRED_TABLES, max)
     }
 }
