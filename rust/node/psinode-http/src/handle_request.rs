@@ -967,14 +967,15 @@ impl HttpSocket {
     }
 
     /// A reply whose body is part of a file in the node's file store
-    /// (`HttpFileReply`). This node has no file store (plan T29): the
-    /// answer is the C++'s for a file that is not there.
-    fn send_file(&self, data: &[u8], _head: Option<&BlockStamp>) -> Result<()> {
+    /// (`HttpFileReply`). The headers come from the service; the bytes go
+    /// from the file to the connection without passing through a service,
+    /// a piece at a time.
+    fn send_file(&self, data: &[u8], head: Option<&BlockStamp>) -> Result<()> {
         if self.reply_sent() {
             return Ok(());
         }
         type HttpFileReply = (HttpReply, AccountNumber, String, u64, u64);
-        let file: HttpFileReply =
+        let (reply, service, name, offset, length): HttpFileReply =
             psio::from_pssz(data).map_err(|e| Error::msg(format!("HttpFileReply: {e}")))?;
         let fail = |status: u16, message: &str| {
             // The node's own words: no state was read for them
@@ -988,11 +989,40 @@ impl HttpSocket {
                 None,
             )));
         };
-        if file.0.status < 200 || file.0.status > 599 {
+        if reply.status < 200 || reply.status > 599 {
             fail(500, "Invalid status code");
-        } else {
-            fail(404, "The file is not on this node");
+            return Ok(());
         }
+        let store = self
+            .node
+            .upgrade()
+            .and_then(|node| node.system.files.borrow().clone());
+        let Some(file) = store.and_then(|store| store.open(service, name.as_bytes())) else {
+            fail(404, "The file is not on this node");
+            return Ok(());
+        };
+        let size = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+        if offset > size || length > size - offset {
+            fail(500, "The file is shorter than expected");
+            return Ok(());
+        }
+        let no_type = reply.contentType.is_empty();
+        let mut response = self.builder.service_reply(
+            HttpReply {
+                body: Vec::new(),
+                ..reply
+            },
+            head,
+        );
+        if no_type {
+            response.headers.erase("Content-Type");
+        }
+        response.file = Some(Box::new(crate::message::FileBody {
+            file: std::sync::Arc::new(file),
+            offset,
+            length,
+        }));
+        self.send_outcome(Outcome::Response(response));
         Ok(())
     }
 

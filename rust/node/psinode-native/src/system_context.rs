@@ -115,6 +115,9 @@ impl SystemContext {
         self.usage.borrow().clone().filter(|meter| meter.enabled())
     }
     pub fn new(shared_database: SharedDatabase, wasm_cache: WasmCache) -> SystemContext {
+        // C++ `SharedState`: `FileStore(db.directory() / "files")`. Nothing
+        // is made on disk until a service appends to a file.
+        let files = Rc::new(FileStore::new(shared_database.directory().join("files")));
         SystemContext {
             shared_database,
             wasm_cache,
@@ -125,7 +128,7 @@ impl SystemContext {
             watchdog_manager: RefCell::new(None),
             thread_budget: RefCell::new(None),
             sockets: RefCell::new(None),
-            files: RefCell::new(None),
+            files: RefCell::new(Some(files)),
             event_indexer: RefCell::new(None),
             block_compressor: RefCell::new(None),
             received_row: RefCell::new(None),
