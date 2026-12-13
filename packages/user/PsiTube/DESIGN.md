@@ -26,6 +26,65 @@ because it never sent them.
 What is in `proof/` beside this file is a proof on one machine with
 stand-ins (section 9). Everything else is PROPOSED.
 
+## The four rules (RULED 2026-12-13 by the coordinator with the platform's builder)
+
+These bind every section below. Each says where the proof shows it, or
+that it is not yet shown.
+
+R1. EVERY BYTE FROM A PEER IS CHECKED BEFORE USE. What a peer sent is
+hashed and compared with the content id from the manifest, which came by
+the trusted path (the manifest block is itself checked against the id in
+PsiTube's record on chain), before it reaches Media Source. A mismatch
+drops that peer. SHOWN: `proof/run.mjs` step 3, a peer holding three
+segments with one changed byte each: the check refused the first one it
+sent, the library closed the peer (`validation-failed`), all three
+reached the player from the host with the right bytes, playback went on.
+Unit tests: `proof/test/verify.test.mjs`.
+
+R2. THE PASS. The tracker admits a socket only on a pass SIGNED BY THE
+HOST that keeps the video: short-lived (30 seconds to be used), naming the
+manifest id, the viewer's ACCOUNT (no anonymous socket: a guest cannot
+share), and who is charged for the tracker's work (the viewer, on the
+subjective side, at the node that runs the tracker). One pass is one
+socket. The tracker carries announce, offer and answer, filed under the
+manifest id, AND NEVER MEDIA. SHOWN with stand-ins (`proof/tracker.mjs`,
+`proof/lib/pass.mjs`; run step 0: no pass, another key's pass and a pass
+used twice are refused; tests for the expiry, the account, a forged body,
+that an offer never reaches another video's peers, that a socket cannot
+speak as another peer). NOT YET SHOWN: the host's real key and the check
+against the chain; the charge; the pass as pssz; a socket that reconnects
+(it needs a new pass: the page must fetch one and hand the library the
+new address, not built).
+
+R3. PRIVACY AT THE OPT-IN, in plain words, and OFF by default. The words:
+"others watching this video can see your network address while you share;
+the network's tracker sees which video you watch". With it off the page
+opens NO tracker socket and NO peer connection at all. SHOWN: run step 2,
+page C: zero `WebSocket` and zero `RTCPeerConnection` constructed (counted
+by a wrapper installed before any page code), no pass asked, no ICE
+candidate. FOUND BY THAT TEST: merely IMPORTING the library constructs one
+`RTCPeerConnection` (a probe of the browser at module load,
+`webtorrent-client/webrtc-utils.ts`; it gathers no candidates and sends
+nothing). So with sharing off THE LIBRARY IS NOT LOADED: the page plays
+with plain hls.js and its own small fragment loader (3.1). The words on
+the screen and the setting's storage are NOT BUILT.
+
+R4. THE PAGE'S POLICY AND THE LIBRARY'S DEFAULTS. `connect-src` names the
+tracker's one host and nothing else new. The library's default public
+trackers and Google/Twilio STUN are overridden in ONE place
+(`proof/lib/p2p-config.mjs`), with a test on the configuration the library
+itself reports after merging its defaults
+(`proof/test/p2p-config.test.mjs`: it first shows that the library's bare
+defaults DO name those five addresses, and that leaving either key out
+still reaches them). STUN only from the network's own relay; NO TURN
+relaying of video: a pair that cannot connect directly falls back to the
+host (the function refuses a `turn:` address). SHOWN: the test; and in the
+run, every request and socket of every page was to 127.0.0.1 (anything
+else is refused by the browser's resolver and by a rule on each request,
+and would be listed: none was), and no peer connection was given any ICE
+server. NOT YET SHOWN: the real page's policy (there is no real page), and
+STUN at all (the proof is one machine).
+
 ## 0. Facts this design stands on (read from the tree, not assumed)
 
 From `packages/local/XFiles/XFILES.md` at 9723519def:
@@ -244,40 +303,91 @@ library's README names that version; UNVERIFIED here).
 ONE FUNCTION BUILDS THE LIBRARY'S CONFIGURATION (BUILT for the proof:
 `proof/lib/p2p-config.mjs`), and nothing else constructs the engine:
 
-- `announceTrackers`: exactly the one tracker address the caller gives;
-- `rtcConfig.iceServers`: exactly what the caller gives, `[]` by default;
+- `announceTrackers`: exactly the one tracker address of the swarm's
+  entry, with the pass;
+- `rtcConfig.iceServers`: exactly the entry's `stun:` addresses, `[]` in
+  the proof; a `turn:` address is refused;
 - `swarmId`: the manifest's content id;
 - `validateP2PSegment`: 1.4;
 - `isP2PDisabled`: true unless the person's setting is on.
 
-A test asserts that the merged configuration the library reports
-(`getConfig()`) names no address but the ones passed in, for both streams,
-so a default that reaches outside cannot survive a careless edit. SECOND
-GUARD, ASK (section 8, P1): the PsiTube page's `connect-src` names no
-outside host, so a later version of the library that adds a default
-cannot reach it either: a websocket is refused by the policy. (A browser's
-policy does not stop STUN: `iceServers` has no policy directive in any
-browser today. For that the one function and its test are the guard.)
+WHERE PEERS ARE FOUND AND WHAT ADMITS THE VIEWER IS ONE SEAM: one function
+of the page, `swarmEntry()`, answers `{ tracker, pass, stun }`. In PsiTube
+it asks the plugin, which asks the host for the pass; in the proof it asks
+the stand-in host. Nothing else knows a tracker's address.
 
-### 3.2 Where "HTTP" goes: the plugin, not the network (ASK P2)
+WITH SHARING OFF THE LIBRARY IS NOT LOADED AT ALL (rule R3: importing it
+makes a peer connection). The page then plays with plain hls.js. With
+sharing on, the library is imported at that moment (a dynamic import).
 
-In the real page the library's HTTP download of
-`https://<own origin>/_block/<cid>` must not reach any server. PROPOSED:
-the page answers it from its plugin:
+ON OR OFF, hls.js's own loader is replaced by one of about 70 lines
+(BUILT: `proof/page/block-loader.mjs`): whatever hls.js itself loads under
+the block prefix is asked of the one block function below (with sharing
+off every fragment; with sharing on the init block, which the library
+leaves to hls.js: the first run of the proof showed that block going
+around the check, and this closed it). Only the playlist, a `blob:`
+address the page made, goes to hls.js's own loader.
 
-    page: fetch for /_block/<cid> (with or without Range)
+### 3.2 Where "HTTP" goes: one function, and a door that serves blocks only (ASK P2)
+
+ONE FUNCTION OF THE PAGE REACHES THE HOST FOR A BLOCK: `block(cid)`. It
+answers the bytes of one raw block, already checked against the id, or it
+throws. In PsiTube it calls the plugin:
+
+    block(cid)
       -> psitube plugin `block(video, cid)` -> the plugin's Rust store
       -> supervisor -> /outside.html -> POST /v1/as { GET /read/<owner>/psitube/<cid> }
-      <- bytes, checked against the id by the plugin
-    page: Response(200, or 206 with Content-Range for a Range)
+      <- at most 1,040,000 bytes, checked against the id by the plugin
 
-How the fetch is caught, two ways, to be chosen with the supervisor's
-builder: (a) the PsiTube page wraps `window.fetch` for that one path
-prefix and passes everything else through untouched (about 30 lines, no
-new platform piece; the library has no hook, so this is a shim around it);
-(b) a service worker of the PsiTube origin that asks the open page. (a) is
-my lean. Longer term: propose to the library an option for the HTTP
-function, and drop the shim.
+Two callers and no third: hls.js's loader (3.1), and the answer to the
+library (sharing on). The library asks for a segment with
+`window.fetch` and has no hook for another way, so the page answers ITS
+requests for a block's name itself (BUILT in the proof,
+`proof/page/player.mjs`, `answerLibrary`; about 25 lines):
+
+THE DOOR, AND WHAT KEEPS IT FROM BECOMING "THE PLUGIN SERVES ARBITRARY
+RESPONSES TO ITS PAGE". It is not a server and not a general interception:
+
+1. A FIXED PREFIX. Only a `GET` of `<the page's own origin>/_block/<id>`
+   is answered by it: the path is exactly the prefix and one content id
+   written the one canonical way (59 characters), with no query and no
+   fragment. Every other request goes to the network untouched and is
+   subject to the page's policy as before. The prefix is a constant of the
+   page, not a parameter.
+2. CONTENT-ID CHECKED. The answer is the bytes whose sha2-256 the address
+   itself names, or no answer (502). The plugin cannot choose what a given
+   address answers: whatever the plugin, the host or anyone between sends,
+   only the one byte string that the id names passes. An address therefore
+   means the same bytes for every page, every viewer and every peer.
+3. BYTES ONLY. The answer is `200` (or `206` for a `Range` of the same
+   checked block) with exactly these headers and no other: `Content-Type:
+   application/octet-stream`, `Content-Length`, `Content-Range` (206),
+   and, where it is ever a real response (a service worker, way b), the
+   data-only set the read door and `/proxy/` data carry:
+   `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox;
+   default-src 'none'`, `Cross-Origin-Resource-Policy: same-origin`,
+   `Cache-Control: no-store`. Never a content type that a browser runs or
+   renders, never a redirect, never a cookie, never a header from the
+   plugin or the host passed through.
+4. ONLY TO CODE THAT ASKED BY `fetch`, AND ONLY AS DATA. As built (way a,
+   below) the answer is a `Response` object handed to the caller of
+   `fetch` in the same page: it is never a navigation, never a frame's
+   document, never a script or style source, never in the HTTP cache. The
+   bytes go to Media Source, which decodes and does not execute.
+5. NOT A WAY TO READ THE STORE. The plugin's `block(video, cid)` answers
+   only an id that the checked manifest of that video names (the init or a
+   segment) or the manifest's own id from the record: the page cannot use
+   it to fetch any block of the account.
+6. SIZE: one block, at most 1,040,000 bytes; larger is refused.
+
+How the library's `fetch` is caught, two ways, for the platform's builder
+to weigh: (a) the page wraps `window.fetch` for that one prefix (what the
+proof does; no new platform piece; nothing outside the page can observe or
+reach it); (b) a service worker of the PsiTube origin that asks the open
+page. (a) is my lean: (b) creates a real same-origin URL space that a
+navigation or a `<script src>` could name, which is exactly what points 3
+and 4 then have to defend. Longer term: propose to the library an option
+for its HTTP function, and drop the wrapper.
 
 THIS IS WHY NO READER TICKET IS NEEDED, at any read level. The ticket
 exists for a `src` that cannot carry a session. Here no `src` reaches a
@@ -312,12 +422,13 @@ sealed with the app's own key; a device cache only for first paint). A
 guest (nobody signed in) has no settings file: for a guest it is off and
 cannot be turned on in v1.
 
-EXACTLY WHAT DIFFERS WHEN IT IS OFF: `isP2PDisabled: true`. The library
-then opens no tracker socket, creates no `RTCPeerConnection`, sends and
-receives nothing to or from any viewer; the page asks no tracker ticket
-and no STUN address; every segment is one request to the host through the
-plugin. Nobody learns the viewer's address but the host. Turning it off
-during play destroys the peers at once (`applyDynamicConfig`).
+EXACTLY WHAT DIFFERS WHEN IT IS OFF: the sharing library is not loaded
+(3.1). No tracker socket is opened, no `RTCPeerConnection` exists, nothing
+is sent to or received from any viewer; the page asks no pass and no STUN
+address; every segment is one request to the host through the plugin.
+Nobody learns the viewer's address but the host. Turning it off during
+play destroys the engine and its peers at once and play goes on from the
+host (the player is made again at the current time; NOT BUILT).
 
 When it is ON: both directions. The person receives from peers and gives
 to peers what they already hold in memory for this video (the library
@@ -331,9 +442,10 @@ WHAT THE PERSON IS SHOWN. At the switch, once, before it turns on:
 > Share video with other viewers
 > While you watch, parts of this video come from other people watching
 > it, and parts you have are sent to them. What comes from other viewers
-> is not charged by the host. Other viewers of the same video can see your
-> IP address while you watch, and sharing uses your own connection's
-> upload. You can turn this off at any time.
+> is not charged by the host. Others watching this video can see your
+> network address while you share; the network's tracker sees which video
+> you watch. Sharing uses your own connection's upload. You can turn this
+> off at any time.
 
 And under the player, always, one line of the real numbers for this play:
 "From the host: 12.4 MB (you pay) · From viewers: 30.1 MB (free) · Sent to
@@ -344,82 +456,85 @@ Sharing with viewers is off". The numbers are the library's own events
 
 ## 4. Finding peers
 
-### 4.1 The tracker (PROPOSED; ASK H1; the proof runs a stand-in)
+### 4.1 The tracker (RULED: on the network's own nodes, admitted by the host's pass; PROPOSED in detail; the proof runs a stand-in)
 
 The library needs a WebTorrent-style tracker on a websocket: a peer
 announces "I am in swarm X" with some WebRTC offers; the tracker hands
 each offer to another peer of X and carries the answer back. After that
 the two talk directly and the tracker is out of it.
 
-WHERE: at the host that keeps the video, as a door of the node-local
-service (feature `swarm` of x-files, or a small service beside it as
-XIntro is beside XHttp). It is the one party that already knows who may
-read which block, already has the viewer's session, and already has
-websockets. Nothing outside the project is involved.
+WHERE: a node-local service on THE NETWORK'S OWN NODES, at ONE FIXED NAME
+under the network's root (say `x-swarm.<root>`), which is the one name
+PsiTube's `connect-src` gains. Not at the host: a page may not connect to
+a host, and a socket cannot go through `/outside.html`. Ruled with the
+platform's builder, who sees no smaller way. A video kept at two hosts
+has one swarm.
 
-- `POST /v1/swarm-ticket` with the session (or with nothing for a public
-  video): `{ owner, app, manifest }` -> `{ ticket, expires_ms }`. The host
+THE RIGHT TO JOIN IS STILL THE HOST'S DECISION, carried by a pass:
+
+- The plugin asks the host, the normal way out, with the viewer's
+  session: `POST /v1/swarm-pass { owner, app, manifest }`. The host
   answers only where the asker MAY READ THE MANIFEST BLOCK TODAY, by the
-  same function as the read door, and in the same words when not (so the
-  door tells nothing about what an account keeps). The ticket is random,
-  kept in a row, good once, for 30 seconds: XIntro's pattern, for XIntro's
-  reason (a socket carries no header).
-- `GET /v1/swarm?t=<ticket>` upgrades to a websocket. The socket is bound
-  to ONE video: every message on it is filed under (owner, app, manifest)
-  whatever `info_hash` it states. Someone with a ticket for video X cannot
-  reach the peers of video Y by naming Y's hash.
-- WHO MAY ANNOUNCE OR GET PEERS: whoever may read the video, and nobody
-  else. A reader taken off a list gets no new ticket; open sockets end at
-  the session's end (at most an hour).
+  same function as the read door and in the same words when not.
+- The pass is the host key's signature over `{ id, manifest, account,
+  charged, expires_ms }`: the manifest id, THE VIEWER'S ACCOUNT, who is
+  charged for the tracker's work (the viewer), good for 30 seconds.
+- `wss://x-swarm.<root>/v1/socket?pass=…`. The tracker checks the
+  signature against the host's key on chain, the expiry, and that it has
+  not seen the pass's id (ONE PASS, ONE SOCKET), then upgrades. NO
+  ANONYMOUS SOCKET: a guest, even of a public video, cannot share.
+- The socket is bound to that ONE video: every message on it is filed
+  under the pass's manifest id whatever `info_hash` it states, and a
+  socket is one peer id. Someone admitted for video X cannot reach the
+  peers of video Y by naming Y's hash, nor speak as another peer.
+- The tracker carries three kinds of message (announce, offer, answer),
+  copies only their known members, and drops everything else. IT NEVER
+  RELAYS MEDIA.
+- A reader taken off a list gets no new pass. A socket lives at most as
+  long as the tracker says (PROPOSED: one hour, then a new pass); a
+  socket that drops needs a new pass (the page fetches one and gives the
+  library the new address: `applyDynamicConfig`; NOT BUILT).
 
-WHAT THE TRACKER LEARNS: which accounts are watching which video now, and
-each socket's IP address (it has both already from the read door); the
-offers and answers it passes, which contain the peers' candidate
-addresses. It learns nothing of which segments move between peers, and it
-sees no media. WHAT A PEER LEARNS: the IP address of each peer it connects
-to, and that that address is watching this video. It does not learn the
+The pass rides in the socket's address because a browser's socket carries
+no header: XIntro's ticket has the same shape for the same reason. It is
+good once and for seconds, so an address that leaks afterwards admits
+nobody.
+
+WHAT THE TRACKER LEARNS: which ACCOUNT is watching which video now (the
+pass says both), each socket's network address, the offers and answers it
+passes (they contain the peers' candidate addresses), and the two counters
+the library puts in each announce (`uploaded`, `downloaded`: bytes this
+peer exchanged with peers). It learns nothing of which segments move, and
+it sees no media. WHAT A PEER LEARNS: the network address of each peer it
+connects to, and that that address is watching this video. Not the
 account: the peer id is random for each play.
 
-WHAT IT COSTS THE HOST: one socket a viewer who has sharing on, and one
-small JSON exchange for each announce (the library's default interval is
-the tracker's to state; PROPOSED 60 seconds) and for each offer passed.
-PROPOSED billing: each ticket and each announce counts as a `request` of
-the announcing account (of the video's owner, for a guest of a public
-video); no bytes. Sharing saves the host bandwidth it would have sold, so
-a host may also choose not to run the door: `/whoami` says the feature,
-and a host without it is a host (the setting then reads "This host does
-not offer sharing between viewers").
+WHAT IT COSTS, AND WHO PAYS: one socket a viewer who shares, and one small
+JSON exchange for each announce (the interval is the tracker's to state;
+PROPOSED 60 seconds; the proof says 20) and each offer passed. The
+viewer's account is charged for it on the subjective side at the node
+that runs the tracker, as for any request it makes of that node.
 
-ABUSE BOUNDS, PROPOSED: at most 4 swarm sockets an account (8 an IP
-address for guests); a message at most 16 KB (an announce with 5 offers is
-about 6 KB); at most 10 offers an announce; a rate allowance per socket as
-XIntro's (burst 20, 2 a second); at most 2,000 peers a swarm kept in
-memory, the oldest silent ones dropped first; a socket silent for two
-announce intervals is closed. Nothing is written to disk but the ticket
-row.
+ABUSE BOUNDS, PROPOSED: at most 4 swarm sockets an account; a message at
+most 16 KB (an announce with 5 offers is about 6 KB; the proof allows 65);
+at most 10 offers an announce; a rate allowance per socket as XIntro's
+(burst 20, 2 a second); at most 2,000 peers a swarm kept in memory, the
+oldest silent ones dropped first; a socket silent for two announce
+intervals is closed. Nothing is written to disk but the used pass ids
+until they expire.
 
-THE WIRE FORMAT is the library's (JSON text frames), not pssz: it is the
-protocol of a library we do not own, at the one door that speaks to it.
-The ticket door is pssz like every other door. Said here because the
+THE WIRE FORMAT on the socket is the library's (JSON text frames), not
+pssz: it is the protocol of a library we do not own, at the one door that
+speaks to it. The pass is pssz (JSON in the proof). Said here because the
 project's rule is pssz/pjson for our own data: this is the exception and
 its reason.
 
-HARD TO UNDO, FOR THE COORDINATOR (question Q1 in the report): how the
-PAGE reaches that socket. The page's policy names no host, and a
-websocket cannot be carried through `/outside.html` (one request, one
-answer). Three ways: (a) the supervisor gains a second narrow way out, a
-socket to a host on the person's list, relayed to the page as messages;
-(b) the tracker lives on the NETWORK's own nodes at one fixed name under
-the root that the PsiTube policy names (as it names `profiles.{{root}}`),
-and takes a "swarm pass" signed by the host's key (`{manifest, reader or
-none, expires}`) that the plugin fetched through the normal way out, so
-the network's node checks the pass against the host key on chain and
-needs to know nothing else; (c) the PsiTube policy names hosts. (c) breaks
-the rule and is not proposed. My lean is (b): no new way out of the page,
-the right to read is still decided by the host, and a video kept at two
-hosts has ONE swarm, not one per host. Its cost: the network's nodes carry
-the sockets, so that cost needs a payer (the announcing account's
-`requests` on the network, by the usual rule).
+A PEER THAT LIES IS DROPPED, NOT BANNED (seen in the proof): the library
+closed the lying peer at the first wrong segment, and connected to it
+again at a later announce, taking true segments from it. Each new lie
+costs one segment's download and is caught the same way. A ban for the
+rest of the play would need the page to remember the peer id (random, so
+a liar can change it by reloading): NOT BUILT, and of limited worth.
 
 ### 4.2 Signalling and the limit across networks
 
@@ -431,8 +546,9 @@ the other can reach:
   `iceServers: []`. This is the proof.
 - ACROSS THE INTERNET, each behind a home router: each browser must learn
   its public address from a STUN server, or no pair connects. PROPOSED:
-  the STUN service of the host's own relay (`GET /v1/ice` already lists
-  it), and ONLY its `stun:` address. A host that runs no relay: sharing
+  the STUN service of the network's own relay (the swarm's entry lists it;
+  `GET /v1/ice` at a host that runs a relay already has the address), and
+  ONLY a `stun:` address. A host that runs no relay: sharing
   works only between viewers that can already reach each other (the same
   network, or a public address); otherwise every viewer falls back to the
   host. The setting stays on and the line under the player shows 0 from
@@ -631,10 +747,9 @@ uploads it; the proof's fixture is made exactly that way.
 
 HOST (x-files):
 
-- H1. The swarm door: `POST /v1/swarm-ticket` and the websocket, or (Q1,
-  way b) a signed swarm pass: `POST /v1/swarm-pass { owner, app, manifest }`
-  -> the host key's signature over `{manifest, reader, expires_ms}`, given
-  only to who may read the manifest.
+- H1. `POST /v1/swarm-pass { owner, app, manifest }` with a session ->
+  the host key's signature over `{ id, manifest, account, charged,
+  expires_ms }` (pssz), only to an account that may read the manifest.
 - H2. Confirm that a raw block read through `/read` with `Range:
   bytes=<n>-` (open end) is answered 206 to the block's end. The library
   resumes a peer's partial download that way.
@@ -651,13 +766,17 @@ HOST (x-files):
 
 SUPERVISOR / PLATFORM:
 
-- P1. PsiTube's site policy: `connect-src 'self'` plus at most the one
-  tracker name of Q1(b); no host, no outside name. (The second guard on
-  the library's defaults.)
-- P2. Bytes of one block from the plugin to the page per call (exists as
-  the Files page proposal's `get_part`); and, for 3.2(b) only, nothing
-  more. Wanted soon after: a part handed over by reference, not copied.
-- P3. Q1(a) only: a socket way out. Not asked unless (a) is chosen.
+- P1. PsiTube's site policy: `connect-src 'self'` plus the tracker's one
+  name (`wss://x-swarm.{{root}}`); no host, no outside name. (The second
+  guard on the library's defaults: a websocket to any other name is
+  refused by the browser.)
+- P2. The block door of 3.2: bytes of one checked block from the plugin
+  to the page per call (the Files page proposal's `get_part` is the same
+  crossing). To weigh: way (a) or (b), and the six bounds. Wanted soon
+  after: a part handed over by reference, not copied.
+- P3. The tracker: a node-local service on the network's nodes (4.1),
+  websockets as XIntro has them, the host key read from the chain, the
+  subjective charge to the pass's account.
 - P4. WebRTC in a framed app page: confirm the dock's frame policy does
   not forbid `RTCPeerConnection` (no `Permissions-Policy` is needed for
   data channels in Chromium; UNVERIFIED in Safari inside a cross-origin
@@ -666,8 +785,8 @@ SUPERVISOR / PLATFORM:
 HOME / DOCK:
 
 - D1. Settings (full frame) lists PsiTube's "Share video with other
-  viewers" with the same sentence, since it discloses the person's IP
-  address to other people. The value lives in PsiTube's settings file; if
+  viewers" with the same sentence, since it discloses the person's
+  network address to other people. The value lives in PsiTube's settings file; if
   Home cannot read another app's sealed file, PsiTube answers it over the
   app's own channel.
 - D2. Nothing in the dock bar: the cost line is under the player, in the
@@ -675,26 +794,78 @@ HOME / DOCK:
 - D3. "Fund this host" from an `over-allowance` during play: the standing
   ask-for-more flow, opened by PsiTube's request.
 
-NETWORK NODE (Q1(b) only): a node-local tracker service that checks a
-host-signed pass against the host key on chain.
-
 ## 9. The proof (BUILT: `proof/`; what stands in for what)
 
-Run: `node proof/run.mjs` (needs a Chromium that plays H.264; it uses the
-"Chrome for Testing" build already in Playwright's cache, headless, with a
-throwaway profile, and refuses every address that is not 127.0.0.1).
+Run, from `proof/` after `npm ci --ignore-scripts`:
+
+    node --test "test/*.test.mjs"          # 20 tests of the pure code
+    PLAYWRIGHT_CORE=<a directory holding playwright-core> \
+      node run.mjs <a clip cut by ffmpeg into fMP4 HLS> <a directory for the blocks>
+
+It drives headless "Chrome for Testing" (the build in Playwright's cache;
+the open Chromium build has no H.264) with a profile Playwright makes and
+removes, and refuses every address that is not 127.0.0.1.
 
 | in the design | in the proof |
 |---|---|
-| the host's read door, through the plugin | a static server on 127.0.0.1 that answers `/block/<cid>` whole or by `Range`, and logs each request with the page that made it |
-| the swarm door at the host | a tracker of about 150 lines on 127.0.0.1 (`proof/tracker.mjs`): the announce, offer and answer messages only, no ticket, no check of who may read |
-| upload and in-browser transcoding | a clip made by the ffmpeg already on this machine (a test pattern and a tone; no outside file), cut into fMP4 by ffmpeg, then `proof/cut.mjs` names each piece by its content id and writes the manifest |
-| the manifest as pssz | the same members as JSON |
-| PsiTube's record, the chain, sessions, billing | none. Bytes are counted, nothing is billed |
-| STUN from the host's relay | none; host candidates on one machine |
-| the setting in the person's sealed settings file | a query parameter of the test page |
+| the host's read door, reached through the plugin | a server on 127.0.0.1 (`server.mjs`) that answers `/_block/<cid>` whole or by `Range` and logs each request with the page that made it; the page's `block()` asks it directly |
+| the host's pass door and key | the same server signs passes with a P-256 key made at start, for anyone who asks (no session, no check of who may read) |
+| the tracker service on the network's nodes | `tracker.mjs` on 127.0.0.1, about 110 lines, with websocket framing of our own (`ws-min.mjs`; no library was fetched): admission by pass, the three messages, nothing else |
+| upload and in-browser transcoding | a clip made by the ffmpeg already on this machine (a test pattern and a tone, 60 s, 640x360; no outside file) and cut into fMP4 by ffmpeg; `cut.mjs` names each piece by its content id and writes the manifest. NOTHING IS ENCODED IN A BROWSER |
+| the manifest and the pass as pssz | the same members as JSON |
+| PsiTube's record, the chain, sessions, read levels, billing | none. Bytes are counted on both sides and compared; nothing is billed |
+| STUN from the network's relay | none: `iceServers: []`; the peers' candidates are this machine's own interface address |
+| the setting in the person's sealed settings file, and its words | a query parameter of the test page; the cost line is drawn, the opt-in is not |
+| a lying peer | a page told not to check what its "host" sends, and a server that gives that one page three segments with one changed byte |
 
-What is real in it: hls.js and p2p-media-loader as published, unmodified;
-the one configuration function; the content-id check on every block from
-either source; the playlist built in the page from the manifest; WebRTC
-data channels between separate browser contexts.
+What is real in it: hls.js 1.7.5 and p2p-media-loader 5.0.0 as published,
+unmodified; the one configuration function; the content-id code of the
+tree (`common-lib/src/cid.ts`, the same file in Node and in the page); the
+check on every block from either source; the playlist built in the page
+from the manifest; WebRTC data channels between separate browser contexts.
+
+WHAT IT SHOWED (2026-12-13; four runs, each 28 checks passed and none
+failed; 30 segments of 2 s, 7.52 MB, the largest 265,456 bytes). How much
+came from the peer differed from run to run with the moment the two
+browsers connected; the two extremes seen:
+
+| page | sharing | from the host (page's count and the server's log agree) | from peers | segments by peer |
+|---|---|---|---|---|
+| A, first and alone | on | 7.52 MB | 0 (it sent 3.51 to 6.28 MB) | 0 of 30 |
+| B, after A had it all | on | 4.02 MB to 1.43 MB | 3.51 MB to 6.09 MB | 14 to 24 of 30 |
+| C | off | 7.52 MB | 0 | 0 of 30 |
+| V, beside a lying peer | on | 5.26 MB to 1.49 MB | 2.50 MB to 6.27 MB | 9 to 24 of 30 |
+
+- B took its later segments from A over WebRTC (16 to 29 in three runs,
+  6 to 29 in one); the server's log has no request by B for any of them;
+  every block B played had been checked against its id, the peer's by the
+  library's hook and the host's by the page's block function (the
+  manifest and the init block too); none was refused; B played.
+- B's first segments always came from the host: they were inside the
+  urgent buffer (4 seconds in the run) or asked before the peer was
+  connected. THIS IS ONE LATE VIEWER BESIDE ONE EARLY ONE, ON ONE MACHINE,
+  AND NOT A FORECAST of what a swarm saves.
+- A SEGMENT A PEER BEGAN AND THE HOST FINISHED (seen once): the library
+  asks the host for the rest with `Range`; the page's block function
+  fetches the WHOLE block from the host, so that its own check covers
+  every byte the host sent, and answers the part. That viewer pays the
+  host for the whole block (65,535 bytes more than needed, that once).
+  The alternative (pass the `Range` to the host, and rely on the
+  library's check of the joined whole) costs less and is one check
+  fewer; kept simple here.
+- C constructed no socket and no peer connection, asked for no pass, and
+  took every segment from the host.
+- V: the check refused the first corrupted segment the lying peer sent
+  (number 20); the library closed that peer (`validation-failed`); all
+  three corrupted segments reached the player from the host with the
+  right bytes; V had the whole video and went on playing. The peer was
+  connected again later and gave true segments (4.1, "dropped, not
+  banned").
+- No page asked for any address but 127.0.0.1; every socket was the
+  tracker's; no peer connection was given an ICE server.
+
+WHAT IT DOES NOT SHOW: anything across two machines or networks (NAT,
+STUN); more than two peers; a real host, session, read level or bill; the
+plugin's crossing and its speed; Safari or Firefox; a phone; seeking,
+pausing, a slow peer (the library's own timeouts were not exercised); the
+setting turned off during play; upload.
