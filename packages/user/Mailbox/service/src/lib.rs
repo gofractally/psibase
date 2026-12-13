@@ -48,7 +48,17 @@ pub mod tables {
 
     /// THE OUTBOX: an account's one link. 56 bytes of fields.
     #[table(name = "LinkTable", index = 0)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+    )]
     pub struct Link {
         #[primary_key]
         pub account: AccountNumber,
@@ -69,7 +79,19 @@ pub mod tables {
     /// THE INBOX: the one slot of a pair. "Look at `from`'s outbox link."
     /// 20 bytes of fields.
     #[table(name = "SlotTable", index = 1)]
-    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Slot {
         pub to: AccountNumber,
         pub from: AccountNumber,
@@ -95,7 +117,19 @@ pub mod tables {
 
 /// One entry of a `clear`: "I have handled everything under `from`'s link
 /// up to the one written in block `version`."
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct Handled {
     pub from: psibase::AccountNumber,
     pub version: u32,
@@ -138,14 +172,24 @@ pub mod service {
         let (number, _) = block();
         let table = LinkTable::new();
         let old = table.get_index_pk().get(&account);
-        check(old.as_ref().map_or(true, |row| row.version != number), "one link a block: the next block takes this one");
+        check(
+            old.as_ref().map_or(true, |row| row.version != number),
+            "one link a block: the next block takes this one",
+        );
         if root == [0u8; 36] {
             if old.is_some() {
                 table.erase(&account);
             }
             return;
         }
-        table.put(&Link { account, root, at, version: number }).unwrap();
+        table
+            .put(&Link {
+                account,
+                root,
+                at,
+                version: number,
+            })
+            .unwrap();
     }
 
     /// THE INBOX. The sender's one slot at `to`: "look at my outbox
@@ -160,7 +204,10 @@ pub mod service {
         check(Accounts::call().exists(to), "no such account");
         let (_, now) = block();
         check(expires > now, "the expiry is a time after this block's");
-        check(expires - now <= MAX_LIFE, "a slot lives ninety days at most");
+        check(
+            expires - now <= MAX_LIFE,
+            "a slot lives ninety days at most",
+        );
         SlotTable::new().put(&Slot { to, from, expires }).unwrap();
     }
 
@@ -173,14 +220,21 @@ pub mod service {
     #[action]
     fn clear(entries: Vec<Handled>) {
         let to = get_sender();
-        check(entries.len() <= MAX_CLEAR, "at most 200 slots are cleared at once");
+        check(
+            entries.len() <= MAX_CLEAR,
+            "at most 200 slots are cleared at once",
+        );
         let slots = SlotTable::new();
         let links = LinkTable::read();
         for entry in entries {
             if slots.get_index_pk().get(&(to, entry.from)).is_none() {
                 continue;
             }
-            if links.get_index_pk().get(&entry.from).map_or(true, |link| link.version <= entry.version) {
+            if links
+                .get_index_pk()
+                .get(&entry.from)
+                .map_or(true, |link| link.version <= entry.version)
+            {
                 slots.erase(&(to, entry.from));
             }
         }
@@ -193,7 +247,12 @@ pub mod service {
         check(n <= MAX_SWEEP, "at most 64 slots are swept at once");
         let (_, now) = block();
         let table = SlotTable::new();
-        let expired: Vec<Slot> = table.get_index_by_expiry().iter().take_while(|slot| slot.expires <= now).take(n as usize).collect();
+        let expired: Vec<Slot> = table
+            .get_index_by_expiry()
+            .iter()
+            .take_while(|slot| slot.expires <= now)
+            .take(n as usize)
+            .collect();
         for slot in expired {
             table.erase(&(slot.to, slot.from));
         }

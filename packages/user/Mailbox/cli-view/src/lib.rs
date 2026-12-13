@@ -46,12 +46,19 @@ pub fn day(seconds: u32) -> String {
 /// A content id's 36 bytes, shortened for a line: its first and last bytes in hex.
 pub fn short(root: &[u8]) -> String {
     let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    if root.len() <= 12 { hex(root) } else { format!("{}…{}", hex(&root[..6]), hex(&root[root.len() - 4..])) }
+    if root.len() <= 12 {
+        hex(root)
+    } else {
+        format!("{}…{}", hex(&root[..6]), hex(&root[root.len() - 4..]))
+    }
 }
 
 /// The screen, as text.
 pub fn lines(m: &Model) -> Vec<String> {
-    let mut out = vec!["Mailbox: what the network itself holds of your mail".to_string(), String::new()];
+    let mut out = vec![
+        "Mailbox: what the network itself holds of your mail".to_string(),
+        String::new(),
+    ];
     if let Some(why) = &m.failed {
         out.push(format!("  It could not be read: {why}"));
         return out;
@@ -59,22 +66,41 @@ pub fn lines(m: &Model) -> Vec<String> {
     out.push("Your outbox link (one for everything you send through the network; it does not say to whom):".to_string());
     match &m.link {
         None => out.push("  Reading…".to_string()),
-        Some(None) => out.push("  None. Nothing of yours is waiting to be found through the network.".to_string()),
+        Some(None) => out.push(
+            "  None. Nothing of yours is waiting to be found through the network.".to_string(),
+        ),
         Some(Some(link)) => {
-            let at = if link.at.is_empty() { "in the network's own Files".to_string() } else { format!("at the host {}, as you said it", link.at) };
-            out.push(format!("  {}  pinned {at}  written in block {}", short(&link.root), link.version));
+            let at = if link.at.is_empty() {
+                "in the network's own Files".to_string()
+            } else {
+                format!("at the host {}, as you said it", link.at)
+            };
+            out.push(format!(
+                "  {}  pinned {at}  written in block {}",
+                short(&link.root),
+                link.version
+            ));
         }
     }
     out.push(String::new());
-    out.push("Waiting for you (each account here paid to leave you a notice on the network):".to_string());
+    out.push(
+        "Waiting for you (each account here paid to leave you a notice on the network):"
+            .to_string(),
+    );
     match &m.slots {
         None => out.push("  Reading…".to_string()),
         Some(slots) if slots.is_empty() => out.push("  Nobody.".to_string()),
         Some(slots) => {
-            out.extend(slots.iter().map(|slot| format!("  {:<18} until {} (UTC)", slot.from, day(slot.expires))));
+            out.extend(
+                slots
+                    .iter()
+                    .map(|slot| format!("  {:<18} until {} (UTC)", slot.from, day(slot.expires))),
+            );
             out.push(String::new());
             out.push("  The network records for good that each of them wrote to you. It holds no message:".to_string());
-            out.push("  Home fetches what is waiting, for every app, and clears the notice.".to_string());
+            out.push(
+                "  Home fetches what is waiting, for every app, and clears the notice.".to_string(),
+            );
         }
     }
     out
@@ -99,16 +125,26 @@ fn plugin() -> api::api::Proxy<Remote> {
 
 fn redraw() {
     with(|s| {
-        let Some(mut screen) = s.screen.take() else { return };
+        let Some(mut screen) = s.screen.take() else {
+            return;
+        };
         let text: Vec<Line> = lines(&s.model)
             .into_iter()
             .enumerate()
             .map(|(i, line)| match i {
-                0 => Line::styled(line, Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+                0 => Line::styled(
+                    line,
+                    Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                ),
                 _ => Line::from(line),
             })
             .collect();
-        screen.draw(|frame| frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), frame.area()));
+        screen.draw(|frame| {
+            frame.render_widget(
+                Paragraph::new(text).wrap(Wrap { trim: false }),
+                frame.area(),
+            )
+        });
         s.screen = Some(screen);
     });
 }

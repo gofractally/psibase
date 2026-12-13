@@ -87,17 +87,36 @@ mod service {
 
     /// The slot (to, from), where it is there and has not expired.
     fn live(to: AccountNumber, from: AccountNumber, time: u32) -> Option<Slot> {
-        SlotTable::with_service(MAILBOX).get_index_pk().get(&(to, from)).filter(|slot| slot.expires > time)
+        SlotTable::with_service(MAILBOX)
+            .get_index_pk()
+            .get(&(to, from))
+            .filter(|slot| slot.expires > time)
     }
 
     impl Query {
         /// `account`'s link, where the asker may read it.
-        fn link_for(&self, asker: AccountNumber, account: AccountNumber, time: u32) -> Option<LinkNode> {
+        fn link_for(
+            &self,
+            asker: AccountNumber,
+            account: AccountNumber,
+            time: u32,
+        ) -> Option<LinkNode> {
             if asker != account && live(asker, account, time).is_none() {
                 return None;
             }
-            let row = LinkTable::with_service(MAILBOX).get_index_pk().get(&account)?;
-            Some(LinkNode { account: row.account.to_string(), root: hex(&row.root), at: if row.at.value == 0 { String::new() } else { row.at.to_string() }, version: row.version })
+            let row = LinkTable::with_service(MAILBOX)
+                .get_index_pk()
+                .get(&account)?;
+            Some(LinkNode {
+                account: row.account.to_string(),
+                root: hex(&row.root),
+                at: if row.at.value == 0 {
+                    String::new()
+                } else {
+                    row.at.to_string()
+                },
+                version: row.version,
+            })
         }
     }
 
@@ -107,23 +126,37 @@ mod service {
         /// most 100 at a time; `after`: the `endCursor` of the page
         /// before. Nobody signed in: none.
         fn mySlots(&self, after: Option<String>, first: Option<u32>) -> Answer<SlotPage> {
-            let Some(user) = self.user else { return Ok(SlotPage::default()) };
+            let Some(user) = self.user else {
+                return Ok(SlotPage::default());
+            };
             let first = (first.unwrap_or(MAX_PAGE as u32) as usize).clamp(1, MAX_PAGE);
             let start = match after.as_deref() {
                 None | Some("") => 0,
-                Some(text) => AccountNumber::from_exact(text).map_err(|_| "after is not a page's end".to_string())?.value.checked_add(1).ok_or("after is not a page's end")?,
+                Some(text) => AccountNumber::from_exact(text)
+                    .map_err(|_| "after is not a page's end".to_string())?
+                    .value
+                    .checked_add(1)
+                    .ok_or("after is not a page's end")?,
             };
             let time = now();
             let mut page = SlotPage::default();
             let table = SlotTable::with_service(MAILBOX);
-            for (read, slot) in table.get_index_pk().range((user, AccountNumber::new(start))..).take_while(|slot| slot.to == user).enumerate() {
+            for (read, slot) in table
+                .get_index_pk()
+                .range((user, AccountNumber::new(start))..)
+                .take_while(|slot| slot.to == user)
+                .enumerate()
+            {
                 if page.slots.len() == first || read == MAX_SCAN {
                     page.has_next_page = true;
                     break;
                 }
                 page.end_cursor = slot.from.to_string();
                 if slot.expires > time {
-                    page.slots.push(SlotNode { from: slot.from.to_string(), expires: slot.expires });
+                    page.slots.push(SlotNode {
+                        from: slot.from.to_string(),
+                        expires: slot.expires,
+                    });
                 }
             }
             Ok(page)
@@ -135,7 +168,10 @@ mod service {
         fn sentSlot(&self, to: String) -> Option<SentNode> {
             let to = AccountNumber::from_exact(&to).ok()?;
             let slot = live(to, self.user?, now())?;
-            Some(SentNode { to: slot.to.to_string(), expires: slot.expires })
+            Some(SentNode {
+                to: slot.to.to_string(),
+                expires: slot.expires,
+            })
         }
 
         /// `account`'s outbox link: to the account itself, and to an
@@ -152,19 +188,33 @@ mod service {
             if accounts.len() > MAX_LINKS {
                 return Err("at most 64 links are asked for at once".to_string());
             }
-            let Some(user) = self.user else { return Ok(Vec::new()) };
+            let Some(user) = self.user else {
+                return Ok(Vec::new());
+            };
             let time = now();
-            Ok(accounts.iter().filter_map(|account| self.link_for(user, AccountNumber::from_exact(account).ok()?, time)).collect())
+            Ok(accounts
+                .iter()
+                .filter_map(|account| {
+                    self.link_for(user, AccountNumber::from_exact(account).ok()?, time)
+                })
+                .collect())
         }
     }
 
     #[action]
-    fn serveSys(request: HttpRequest, _socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
+    fn serveSys(
+        request: HttpRequest,
+        _socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
         if get_sender() != http_server::SERVICE {
             abort_message("only the HTTP service may call serveSys");
         }
         // A request passed on from another app's page is answered as nobody.
-        let passed_on = request.headers.iter().any(|header| header.matches("X-Psibase-Via"));
+        let passed_on = request
+            .headers
+            .iter()
+            .any(|header| header.matches("X-Psibase-Via"));
         let user = if passed_on { None } else { user };
         serve_pql(&request, &Query { user }).or_else(|| psibase::serve_site(&request, "site"))
     }

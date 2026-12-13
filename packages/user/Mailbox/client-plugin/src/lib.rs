@@ -19,20 +19,27 @@ pub const COORDINATOR: &str = "home";
 
 /// Only `a-z`, `0-9`, `-`: what an account's name is made of.
 pub fn is_account(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 18 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    !name.is_empty()
+        && name.len() <= 18
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// WHO MAY CALL: the page of `COORDINATOR` or of this app itself (a
 /// terminal's `call` and this app's terminal view come as its own page).
 /// Never a plugin, Home's own included, and never another app's page.
 pub fn may_call(origin: &str, sender: &str, service: &str) -> bool {
-    let page_of = |app: &str| origin == app && envelope::is_view(sender) && envelope::app_of(sender) == app;
+    let page_of =
+        |app: &str| origin == app && envelope::is_view(sender) && envelope::app_of(sender) == app;
     page_of(COORDINATOR) || page_of(service)
 }
 
 fn coordinator() -> Result<String> {
     if !may_call(&host::origin(), &host::sender(), &host::service()) {
-        return Err(Error::new("the coordinator only: mail on the network is read and sent by Home, for every app"));
+        return Err(Error::new(
+            "the coordinator only: mail on the network is read and sent by Home, for every app",
+        ));
     }
     let user = host::user();
     if user.is_empty() {
@@ -42,19 +49,29 @@ fn coordinator() -> Result<String> {
 }
 
 fn named(name: &str) -> Result<&str> {
-    if is_account(name) { Ok(name) } else { Err(Error::new(format!("{name:?} is not an account name"))) }
+    if is_account(name) {
+        Ok(name)
+    } else {
+        Err(Error::new(format!("{name:?} is not an account name")))
+    }
 }
 
 /// An account's number, as an action takes it.
 fn number_of(name: &str) -> Result<u64> {
-    Some(name).filter(|name| is_account(name)).map(psibase_names::account_number_from_str).filter(|n| *n != 0).ok_or_else(|| Error::new(format!("{name:?} is not an account name")))
+    Some(name)
+        .filter(|name| is_account(name))
+        .map(psibase_names::account_number_from_str)
+        .filter(|n| *n != 0)
+        .ok_or_else(|| Error::new(format!("{name:?} is not an account name")))
 }
 
 // ---- the actions' packed arguments ----
 
 /// `link(root, at)`: `at` empty is the zero account, the chain's own Files.
 pub fn link_action(root: &[u8], at: &str) -> Result<Vec<u8>> {
-    let root: [u8; ROOT_LEN] = root.try_into().map_err(|_| Error::new("a content id here is 36 bytes"))?;
+    let root: [u8; ROOT_LEN] = root
+        .try_into()
+        .map_err(|_| Error::new("a content id here is 36 bytes"))?;
     let at = if at.is_empty() { 0 } else { number_of(at)? };
     Ok(psio::to_pssz(&(root, at)))
 }
@@ -71,16 +88,23 @@ pub fn notify_action(to: &str, expires: u32) -> Result<Vec<u8>> {
 /// `clear(entries)`.
 pub fn clear_action(entries: &[Handled]) -> Result<Vec<u8>> {
     if entries.len() > MAX_CLEAR {
-        return Err(Error::new(format!("at most {MAX_CLEAR} slots are cleared at once")));
+        return Err(Error::new(format!(
+            "at most {MAX_CLEAR} slots are cleared at once"
+        )));
     }
-    let entries = entries.iter().map(|entry| Ok((number_of(&entry.from)?, entry.version))).collect::<Result<Vec<(u64, u32)>>>()?;
+    let entries = entries
+        .iter()
+        .map(|entry| Ok((number_of(&entry.from)?, entry.version)))
+        .collect::<Result<Vec<(u64, u32)>>>()?;
     Ok(psio::to_pssz(&(entries,)))
 }
 
 /// `sweep(n)`.
 pub fn sweep_action(n: u32) -> Result<Vec<u8>> {
     if n > MAX_SWEEP {
-        return Err(Error::new(format!("at most {MAX_SWEEP} slots are swept at once")));
+        return Err(Error::new(format!(
+            "at most {MAX_SWEEP} slots are swept at once"
+        )));
     }
     Ok(psio::to_pssz(&(n,)))
 }
@@ -95,21 +119,35 @@ pub fn slots_query(after: &str) -> Result<String> {
 }
 
 pub fn sent_query(to: &str) -> Result<String> {
-    Ok(format!("query {{ sentSlot(to: \"{}\") {{ to expires }} }}", named(to)?))
+    Ok(format!(
+        "query {{ sentSlot(to: \"{}\") {{ to expires }} }}",
+        named(to)?
+    ))
 }
 
 const LINK_FIELDS: &str = "account root at version";
 
 pub fn link_query(account: &str) -> Result<String> {
-    Ok(format!("query {{ link(account: \"{}\") {{ {LINK_FIELDS} }} }}", named(account)?))
+    Ok(format!(
+        "query {{ link(account: \"{}\") {{ {LINK_FIELDS} }} }}",
+        named(account)?
+    ))
 }
 
 pub fn links_query(accounts: &[String]) -> Result<String> {
     if accounts.len() > MAX_LINKS {
-        return Err(Error::new(format!("at most {MAX_LINKS} links are asked for at once")));
+        return Err(Error::new(format!(
+            "at most {MAX_LINKS} links are asked for at once"
+        )));
     }
-    let names = accounts.iter().map(|account| named(account).map(|name| format!("\"{name}\""))).collect::<Result<Vec<_>>>()?;
-    Ok(format!("query {{ links(accounts: [{}]) {{ {LINK_FIELDS} }} }}", names.join(", ")))
+    let names = accounts
+        .iter()
+        .map(|account| named(account).map(|name| format!("\"{name}\"")))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(format!(
+        "query {{ links(accounts: [{}]) {{ {LINK_FIELDS} }} }}",
+        names.join(", ")
+    ))
 }
 
 fn bad(what: &str) -> Error {
@@ -118,9 +156,17 @@ fn bad(what: &str) -> Error {
 
 fn data(answer: &str) -> Result<Value> {
     let mut value: Value = serde_json::from_str(answer).map_err(|_| bad("not an answer"))?;
-    if let Some(errors) = value.get("errors").and_then(|errors| errors.as_array()).filter(|errors| !errors.is_empty()) {
+    if let Some(errors) = value
+        .get("errors")
+        .and_then(|errors| errors.as_array())
+        .filter(|errors| !errors.is_empty())
+    {
         let text = errors[0]["message"].as_str().unwrap_or("refused");
-        return Err(if text.starts_with("permission denied") { Error::of(kind::NOT_SIGNED_IN, text) } else { bad(text) });
+        return Err(if text.starts_with("permission denied") {
+            Error::of(kind::NOT_SIGNED_IN, text)
+        } else {
+            bad(text)
+        });
     }
     Ok(value["data"].take())
 }
@@ -129,24 +175,53 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
     if text.len() % 2 != 0 || !text.is_ascii() {
         return None;
     }
-    (0..text.len()).step_by(2).map(|at| u8::from_str_radix(&text[at..at + 2], 16).ok()).collect()
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).ok())
+        .collect()
 }
 
 fn account_in(row: &Value, name: &str) -> Result<String> {
-    row[name].as_str().filter(|text| is_account(text)).map(str::to_string).ok_or_else(|| bad(&format!("{name} is not an account's name")))
+    row[name]
+        .as_str()
+        .filter(|text| is_account(text))
+        .map(str::to_string)
+        .ok_or_else(|| bad(&format!("{name} is not an account's name")))
 }
 
 fn number_in(row: &Value, name: &str) -> Result<u32> {
-    row[name].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| bad(&format!("{name} is not a number")))
+    row[name]
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .ok_or_else(|| bad(&format!("{name} is not a number")))
 }
 
 /// One page of `mySlots`: the slots, and where the next page starts (None: that was the last).
 pub fn read_slots(answer: &str) -> Result<(Vec<Slot>, Option<String>)> {
     let data = data(answer)?;
     let page = &data["mySlots"];
-    let slots = page["slots"].as_array().ok_or_else(|| bad("slots is not a list"))?.iter().map(|row| Ok(Slot { from: account_in(row, "from")?, expires: number_in(row, "expires")? })).collect::<Result<Vec<_>>>()?;
-    let more = page["hasNextPage"].as_bool().ok_or_else(|| bad("hasNextPage is missing"))?;
-    Ok((slots, if more { Some(account_in(page, "endCursor")?) } else { None }))
+    let slots = page["slots"]
+        .as_array()
+        .ok_or_else(|| bad("slots is not a list"))?
+        .iter()
+        .map(|row| {
+            Ok(Slot {
+                from: account_in(row, "from")?,
+                expires: number_in(row, "expires")?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let more = page["hasNextPage"]
+        .as_bool()
+        .ok_or_else(|| bad("hasNextPage is missing"))?;
+    Ok((
+        slots,
+        if more {
+            Some(account_in(page, "endCursor")?)
+        } else {
+            None
+        },
+    ))
 }
 
 /// The expiry of an answer to [`sent_query`] for `to`.
@@ -163,9 +238,22 @@ pub fn read_sent(to: &str, answer: &str) -> Result<Option<u32>> {
 }
 
 fn link_of(row: &Value) -> Result<Link> {
-    let root = row["root"].as_str().and_then(unhex).filter(|root| root.len() == ROOT_LEN).ok_or_else(|| bad("a root that is not 36 bytes"))?;
-    let at = row["at"].as_str().filter(|at| at.is_empty() || is_account(at)).ok_or_else(|| bad("at is not an account's name"))?.to_string();
-    Ok(Link { account: account_in(row, "account")?, root, at, version: number_in(row, "version")? })
+    let root = row["root"]
+        .as_str()
+        .and_then(unhex)
+        .filter(|root| root.len() == ROOT_LEN)
+        .ok_or_else(|| bad("a root that is not 36 bytes"))?;
+    let at = row["at"]
+        .as_str()
+        .filter(|at| at.is_empty() || is_account(at))
+        .ok_or_else(|| bad("at is not an account's name"))?
+        .to_string();
+    Ok(Link {
+        account: account_in(row, "account")?,
+        root,
+        at,
+        version: number_in(row, "version")?,
+    })
 }
 
 /// The link of an answer to [`link_query`] for `account`.
@@ -185,7 +273,12 @@ pub fn read_link(account: &str, answer: &str) -> Result<Option<Link>> {
 /// The links of an answer to [`links_query`] for `asked`: each is of an account that was asked about.
 pub fn read_links(asked: &[String], answer: &str) -> Result<Vec<Link>> {
     let data = data(answer)?;
-    let links = data["links"].as_array().ok_or_else(|| bad("links is not a list"))?.iter().map(link_of).collect::<Result<Vec<_>>>()?;
+    let links = data["links"]
+        .as_array()
+        .ok_or_else(|| bad("links is not a list"))?
+        .iter()
+        .map(link_of)
+        .collect::<Result<Vec<_>>>()?;
     if links.iter().any(|link| !asked.contains(&link.account)) {
         return Err(bad("a link of an account that was not asked about"));
     }
