@@ -165,6 +165,36 @@ namespace UserService
    using PackageSourcesTable = psibase::Table<PackageSources, &PackageSources::owner>;
    PSIO_REFLECT_TYPENAME(PackageSourcesTable)
 
+   /// A table that a service's schema no longer declares and whose rows
+   /// have not all been deleted yet. The rows are the service's: only its
+   /// code can delete them (by key, under `prefix`). Until they are gone
+   /// the table's number cannot be declared again.
+   struct RetiringTable
+   {
+      psibase::AccountNumber     service;
+      std::string                db;      ///< name of the database, as in a schema
+      std::uint16_t              table;   ///< table number
+      std::optional<std::string> name;    ///< table type name, as the schema had it
+      std::vector<char>          prefix;  ///< every key of the table starts with this
+      psibase::BlockNum          since;   ///< the block whose schema dropped the table
+
+      using Key = psibase::CompositeKey<&RetiringTable::service,
+                                        &RetiringTable::db,
+                                        &RetiringTable::table>;
+   };
+   PSIO_REFLECT(RetiringTable, service, attr(db, utf8), table, attr(name, utf8), prefix, since)
+   using RetiringTableTable = psibase::Table<RetiringTable, RetiringTable::Key{}>;
+   PSIO_REFLECT_TYPENAME(RetiringTableTable)
+
+   /// A retiring table and whether it still has rows. `hasRows` is absent
+   /// for a table of a database that cannot be read in a transaction.
+   struct RetiringStatus
+   {
+      RetiringTable       table;
+      std::optional<bool> hasRows;
+   };
+   PSIO_REFLECT(RetiringStatus, table, hasRows)
+
    struct Packages : psibase::Service
    {
       static constexpr auto service = psibase::AccountNumber{"packages"};
@@ -173,10 +203,26 @@ namespace UserService
                                                              TransactionOrderTable,
                                                              InstalledSchemaTable,
                                                              PublishedPackageTable,
-                                                             PackageSourcesTable>;
+                                                             PackageSourcesTable,
+                                                             RetiringTableTable>;
       // This should be the last action run when installing a package
       void postinstall(PackageMeta package, std::vector<char> manifest);
+      /// Records the schema of the sender, which replaces the one recorded
+      /// before. Two things are refused:
+      /// - a table whose row type or indexes change incompatibly while it
+      ///   has rows (an empty table takes any row type and any indexes)
+      /// - a table whose number was retired and whose old rows are not all
+      ///   deleted yet
+      ///
+      /// A table that the new schema leaves out is retired: nothing is
+      /// refused, and if it has rows it is listed by `retiring` until the
+      /// service has deleted them.
       void setSchema(psibase::ServiceSchema schema);
+      /// The retiring tables of `service`
+      auto retiring(psibase::AccountNumber service) -> std::vector<RetiringStatus>;
+      /// Forgets the retiring tables of `service` that have no rows left
+      /// and returns how many are still retiring. Anyone may call it.
+      std::uint32_t retired(psibase::AccountNumber service);
       auto getSchema(psibase::AccountNumber service) -> std::optional<psibase::ServiceSchema>;
 
       void publish(PackageMeta package, psibase::Checksum256 sha256, std::string file);
@@ -194,6 +240,8 @@ namespace UserService
    PSIO_REFLECT(Packages,
                 method(postinstall, package, manifest),
                 method(setSchema, schema),
+                method(retiring, service),
+                method(retired, service),
                 method(getSchema, service),
                 method(publish, package, sha256, attr(file, utf8)),
                 method(setSources, sources),
