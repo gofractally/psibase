@@ -4770,10 +4770,17 @@ fn what_an_account_may_run_up_is_one_figure_for_all_its_apps(
         "{:?}",
         all.total
     );
+    // (What is owed grows with the time the megabyte is kept, and "chat" asked a moment later.)
     assert_eq!(
-        (own.owed, own.grace, own.balance),
-        (all.owed, all.grace, all.balance),
-        "what the account owes is one figure, told to both"
+        (own.grace, own.balance),
+        (all.grace, all.balance),
+        "what the account may run up is one figure, told to both"
+    );
+    assert!(
+        own.owed >= all.owed && all.owed >= owed_before && all.owed > 0,
+        "what the account owes is the account's, told to both: {} {}",
+        own.owed,
+        all.owed
     );
     // The sessions of the name that went are sessions no more (no request of a session makes a row).
     assert_eq!(
