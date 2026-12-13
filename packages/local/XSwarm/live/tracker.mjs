@@ -1,19 +1,24 @@
 // THE TRACKER ON A RUNNING NODE, spoken to as a viewer's page speaks to it:
 // real sockets, real passes signed by a scratch host key whose public half
 // the scratch chain's Hosts registry has.
-//   node tracker.mjs <port> <root host name> <swarm_pass tool> <file with the scratch host's secret (hex)>
-// (The node is reached at 127.0.0.1 with the service's name in `Host`, so
-// that no name needs resolving.)
+//   node tracker.mjs <port> <root host name> <swarm_pass tool> <file with the scratch host's secret (hex)> <the scratch CA's certificate (pem)>
+// OVER TLS ONLY (wss): a node answers no plain HTTP on a TCP port. The
+// node is reached at 127.0.0.1 with the service's name as the TLS server
+// name and in `Host`, so that no name needs resolving; its certificate is
+// checked against the scratch CA given, which is in no keychain.
 import crypto from "node:crypto";
 import fs from "node:fs";
-import http from "node:http";
+import https from "node:https";
 import { execFileSync } from "node:child_process";
 
-const [port, root, tool, secretFile] = process.argv.slice(2);
-if (!port || !root || !tool || !secretFile) {
-    console.error("usage: node tracker.mjs <port> <root host name> <swarm_pass tool> <file with the scratch host's secret (hex)>");
+const [port, root, tool, secretFile, caFile] = process.argv.slice(2);
+if (!port || !root || !tool || !secretFile || !caFile) {
+    console.error("usage: node tracker.mjs <port> <root host name> <swarm_pass tool> <file with the scratch host's secret (hex)> <the scratch CA's certificate (pem)>");
     process.exit(2);
 }
+const ca = fs.readFileSync(caFile);
+/** How a service of the node is reached: TLS to 127.0.0.1 under the service's own name. */
+const at = (service) => ({ host: "127.0.0.1", port, ca, servername: `${service}.${root}` });
 const secret = fs.readFileSync(secretFile, "utf8").trim();
 let bad = 0;
 const check = (ok, what) => (ok || bad++, console.log(`${ok ? "ok  " : "FAIL"} ${what}`));
@@ -22,8 +27,8 @@ const hex = (bytes) => Buffer.from(bytes).toString("hex");
 const manifest = (seed) => hex(Buffer.concat([Buffer.from([1, 0x55, 0x12, 0x20]), crypto.createHash("sha256").update(seed).digest()]));
 /** The network's id, as any service of the node answers it (`/common/chainid`). */
 const chainId = await new Promise((resolve, reject) =>
-    http
-        .get({ host: "127.0.0.1", port, path: "/common/chainid", headers: { Host: `transact.${root}` } }, (reply) => {
+    https
+        .get({ ...at("transact"), path: "/common/chainid", headers: { Host: `transact.${root}` } }, (reply) => {
             let text = "";
             reply.on("data", (part) => (text += part)).on("end", () => resolve(JSON.parse(text).toLowerCase()));
         })
@@ -35,9 +40,8 @@ const pass = ({ video, account = "alice", host = "hosta", key = secret, life = 2
 /** A socket to the tracker. Resolves `{ status }` when refused, or an open end with `got` (the messages received). */
 const open = (query) =>
     new Promise((resolve, reject) => {
-        const request = http.request({
-            host: "127.0.0.1",
-            port,
+        const request = https.request({
+            ...at("x-swarm"),
             path: `/v1/socket${query}`,
             headers: { Host: `x-swarm.${root}`, Upgrade: "websocket", Connection: "Upgrade", "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": crypto.randomBytes(16).toString("base64") },
         });
