@@ -31,6 +31,8 @@
 #                     `max_per_day`, `max_total`, `providers` go here.
 #   INVITER_FUEL      its fuel, in the token's smallest unit (default 1,000.0000)
 #   INVITER_BALANCE   what it is sent to give (default 100,000.0000)
+#   TMPDIR            where its scratch directory is made (default /tmp); it is
+#                     removed when the script ends
 set -euo pipefail
 USAGE="usage: open-signup.sh <socket> <host> <psibase> [connection arguments...]"
 SOCKET=${1:?$USAGE}
@@ -42,7 +44,12 @@ INVITER=${INVITER:-signupsvc}
 SIGNUP_CONFIG=${SIGNUP_CONFIG:-'"dev_provider":true'}
 INVITER_FUEL=${INVITER_FUEL:-10000000}
 INVITER_BALANCE=${INVITER_BALANCE:-1000000000}
-WORK=$(mktemp -d /tmp/open-signup.XXXXXX)
+# Scratch files, in a directory of this run's own under TMPDIR, removed when
+# the script ends however it ends. What a failure has to show is printed
+# before that: nothing is left to look at afterwards.
+TMP=${TMPDIR:-/tmp}
+WORK=$(mktemp -d "${TMP%/}/open-signup.XXXXXX")
+trap 'rm -rf -- "$WORK"' EXIT
 
 A() { curl -sS --unix-socket "$SOCKET" "$@"; }
 cli() { local sub=$1; shift; "$CLI" "$sub" "$@" ${CONN[@]+"${CONN[@]}"}; }
@@ -54,7 +61,7 @@ code=$(A -o "$WORK/config.out" -w '%{http_code}' -X PUT "http://x-signup.$HOST/c
 
 A -f "http://x-signup.$HOST/inviter" | python3 -c "import json,sys;open('$WORK/inviter.pem','w').write(json.load(sys.stdin)['key'])"
 cli create -k "$WORK/inviter.pem" "$INVITER" > "$WORK/create.log" 2>&1 \
-    || echo "creating the account $INVITER failed (it may exist already): see $WORK/create.log" >&2
+    || { echo "creating the account $INVITER failed (it may exist already):" >&2; tail -5 "$WORK/create.log" >&2; }
 
 # The network's token: the one the boot made, in which resources are billed.
 TOKEN=$(echo '[{"sender":"prod","service":"genesis","method":"get_token","data":{}}]' | cli push --trace json - 2>/dev/null | python3 -c '
@@ -83,7 +90,7 @@ for _ in $(seq 1 120); do
     case "$(A "http://x-signup.$HOST/inviter" || true)" in *'"ready":true'*) ready=1; break;; esac
     sleep 0.5
 done
-[ "${ready:-}" = 1 ] || { echo "the account $INVITER does not exist with this node's key: see $WORK" >&2; exit 1; }
+[ "${ready:-}" = 1 ] || { echo "the account $INVITER does not exist with this node's key. Creating it said:" >&2; tail -5 "$WORK/create.log" >&2; exit 1; }
 code=$(A -o "$WORK/accept.out" -w '%{http_code}' -X POST "http://x-signup.$HOST/inviter/accept" -H "Content-Type: application/json" -d '{}')
 [ "$code" = 200 ] || { echo "$INVITER could not accept the network's token ($code): $(cat "$WORK/accept.out")" >&2; exit 1; }
 # (The acceptance is in a block before the payment is sent: a payment to an
@@ -96,5 +103,5 @@ for _ in $(seq 1 20); do
     case "$STATUS" in *'"open":true'*) echo "sign-up is open: $STATUS"; exit 0;; esac
     sleep 0.5
 done
-echo "sign-up did not open: $STATUS (logs in $WORK)" >&2
+echo "sign-up did not open: $STATUS" >&2
 exit 1
