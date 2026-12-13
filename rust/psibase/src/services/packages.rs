@@ -17,6 +17,14 @@ pub struct PackageSource {
     pub account: Option<crate::AccountNumber>,
 }
 
+/// Tables that a service's schema left out, as they were last declared.
+/// `types` is the document that the tables' types resolve in.
+#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct DroppedTables {
+    pub types: psio::pssz::schema_ir::Schema,
+    pub database: crate::DatabaseMap,
+}
+
 #[crate::service(name = "packages", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 mod service {
@@ -92,6 +100,9 @@ mod service {
         #[primary_key]
         pub account: AccountNumber,
         pub schema: ServiceSchema,
+        /// The tables that `schema` no longer declares while something
+        /// may still be stored under their numbers, as last declared
+        pub dropped: Option<Vec<super::DroppedTables>>,
     }
 
     #[action]

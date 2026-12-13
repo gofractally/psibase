@@ -134,12 +134,27 @@ namespace UserService
    };
    PSIO_REFLECT(PackageManifest, attr(name, utf8), owner, data)
 
+   /// Tables that a service's schema left out, as they were last declared.
+   /// `types` is the document that the tables' types resolve in (the one
+   /// of the schema that declared them last).
+   struct DroppedTables
+   {
+      psio::schema_types::Schema                            types;
+      std::map<std::string, psibase::ServiceDatabaseSchema> database;
+   };
+   PSIO_REFLECT(DroppedTables, types, database)
+
    struct InstalledSchema
    {
       psibase::AccountNumber account;
       psibase::ServiceSchema schema;
+      /// The tables that `schema` no longer declares while something may
+      /// still be stored under their numbers. A number that comes back is
+      /// compared with what is kept here. Not part of the schema: nothing
+      /// that reads `schema` sees them.
+      std::optional<std::vector<DroppedTables>> dropped;
    };
-   PSIO_REFLECT(InstalledSchema, account, schema)
+   PSIO_REFLECT(InstalledSchema, account, schema, dropped)
 
    using InstalledSchemaTable = psibase::Table<InstalledSchema, &InstalledSchema::account>;
    PSIO_REFLECT_TYPENAME(InstalledSchemaTable)
@@ -179,12 +194,16 @@ namespace UserService
       /// Records the schema of the sender, which replaces the one recorded
       /// before.
       /// - A table that the new schema leaves out is accepted. Its rows
-      ///   stay where they are: only the service can read or delete them.
-      /// - A table whose row type evolves (optional members appended) and
-      ///   whose indexes stay as they are is accepted.
-      /// - Any other table that the new schema declares (a number that the
-      ///   recorded schema does not have, another row type, other indexes)
-      ///   is accepted only if no row is stored under the table's number.
+      ///   stay where they are, and its last declaration is kept for as
+      ///   long as something may be stored under its number.
+      /// - A table that the new schema declares is compared with the last
+      ///   declaration of its number, whether the schema recorded before
+      ///   has it or left it out: if its row type evolves from that one
+      ///   (optional members appended) and its indexes are the same, it
+      ///   is accepted, rows or not.
+      /// - Any other table that the new schema declares (a number never
+      ///   declared, another row type, other indexes) is accepted only if
+      ///   no row is stored under the table's number.
       /// - An event cannot be removed and its type can only evolve.
       ///
       /// Nothing is compared when the service has no recorded schema.

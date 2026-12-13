@@ -90,17 +90,38 @@ namespace UserService
          return raw::kvGreaterEqual(handle, nullptr, 0, 0) != static_cast<std::uint32_t>(-1);
       }
 
-      const TableInfo* findTable(const ServiceSchema& schema,
-                                 const std::string&   db,
-                                 std::uint16_t        table)
+      const TableInfo* findTable(const std::map<std::string, ServiceDatabaseSchema>& database,
+                                 const std::string&                                  db,
+                                 std::uint16_t                                       table)
       {
-         if (!schema.database)
-            return nullptr;
-         auto pos = schema.database->find(db);
-         if (pos == schema.database->end())
+         auto pos = database.find(db);
+         if (pos == database.end())
             return nullptr;
          auto result = std::ranges::find_if(pos->second, [&](auto& t) { return t.table == table; });
          return result == pos->second.end() ? nullptr : &*result;
+      }
+
+      // The last declaration of a table number and the document its types
+      // resolve in
+      struct Declared
+      {
+         const Schema*    types = nullptr;
+         const TableInfo* table = nullptr;
+      };
+
+      // What is recorded for a table number of `db`: the table of the
+      // schema, or the declaration that was kept when a schema left the
+      // table out
+      Declared lastDeclared(const InstalledSchema& row, const std::string& db, std::uint16_t table)
+      {
+         if (row.schema.database)
+            if (auto* result = findTable(*row.schema.database, db, table))
+               return {&row.schema.types, result};
+         if (row.dropped)
+            for (const auto& group : *row.dropped)
+               if (auto* result = findTable(group.database, db, table))
+                  return {&group.types, result};
+         return {};
       }
    }  // namespace
 
@@ -145,19 +166,19 @@ namespace UserService
       auto service = getSender();
       schema.checkValid();
       auto schemas = Tables(getReceiver()).open<InstalledSchemaTable>();
+      std::vector<DroppedTables> dropped;
       // Nothing is compared when nothing is recorded: a service's first
       // schema says what its rows are, whatever is stored already. (The
       // services of a chain's first block have rows before any schema is
       // recorded, the table of schemas itself among them.)
       if (auto existing = schemas.get(service))
       {
-         const auto& prevTypes = existing->schema.types;
-         // A table that the new schema leaves out is not looked at: its
-         // rows stay where they are, and only the service can read or
-         // delete them. Every table that the new schema declares either
-         // continues the recorded table of that number (optional members
-         // are appended, the indexes stay as they are) or starts on a
-         // number under which nothing is stored.
+         // The last declaration of a table number stands for as long as
+         // something may be stored under the number, whether the schema
+         // recorded before has the table or left it out. So every table
+         // that the new schema declares either continues that declaration
+         // (optional members are appended, the indexes stay as they are)
+         // or starts on a number under which nothing is stored.
          //
          // TODO: Changing the row type or the indexes of a table
          // that has rows is possible, but requires migration.
@@ -173,18 +194,18 @@ namespace UserService
             {
                for (const TableInfo& next : tables)
                {
-                  const TableInfo* prev = findTable(existing->schema, db, next.table);
-                  std::string      change;
+                  auto [prevTypes, prev] = lastDeclared(*existing, db, next.table);
+                  std::string change;
                   if (!prev)
                   {
                      change = "Cannot declare table " + next.str();
                   }
-                  else if (auto err = upgradeError(prevTypes, prev->type, schema.types, next.type);
+                  else if (auto err = upgradeError(*prevTypes, prev->type, schema.types, next.type);
                            !err.empty())
                   {
                      change = "Incompatible update for table " + prev->str() + err;
                   }
-                  else if (!indexesEqual(prevTypes, prev->type, prev->indexes, schema.types,
+                  else if (!indexesEqual(*prevTypes, prev->type, prev->indexes, schema.types,
                                          next.type, next.indexes))
                   {
                      change = "Cannot change indexes for table " + prev->str();
@@ -200,8 +221,10 @@ namespace UserService
                   if (!rows)
                   {
                      // A database that no transaction can read. A number
-                     // that is new to it is accepted: otherwise no service
-                     // could ever add a table there.
+                     // that was never declared there is accepted:
+                     // otherwise no service could ever add a table there.
+                     // One that was keeps its type for good, in the schema
+                     // or left out of it: nothing can show it empty.
                      if (prev)
                         abortMessage(change + ": " + stored + " is in the " + db +
                                      " database, whose rows cannot be read in a transaction");
@@ -213,6 +236,31 @@ namespace UserService
                }
             }
          }
+         // A table that the new schema leaves out is accepted: its rows
+         // stay where they are, and only the service can read or delete
+         // them. Its declaration is kept until the number is declared
+         // again (that declaration is the record from then on) or nothing
+         // is stored under it.
+         auto keep = [&](const Schema& types, const auto& database)
+         {
+            DroppedTables group;
+            for (const auto& [db, tables] : database)
+               for (const TableInfo& table : tables)
+                  if (!(schema.database && findTable(*schema.database, db, table.table)) &&
+                      hasRows(service, db, table.table) != false)
+                     group.database[db].push_back(table);
+            if (!group.database.empty())
+            {
+               group.types = types;
+               dropped.push_back(std::move(group));
+            }
+         };
+         if (existing->schema.database)
+            keep(existing->schema.types, *existing->schema.database);
+         if (existing->dropped)
+            for (const auto& group : *existing->dropped)
+               keep(group.types, group.database);
+         const auto& prevTypes = existing->schema.types;
          for (const auto& [name, ty] : existing->schema.history)
          {
             auto pos = schema.history.find(name);
@@ -247,7 +295,8 @@ namespace UserService
             }
          }
       }
-      schemas.put({service, std::move(schema)});
+      schemas.put({service, std::move(schema),
+                   dropped.empty() ? std::nullopt : std::optional{std::move(dropped)}});
    }
 
    std::optional<ServiceSchema> Packages::getSchema(AccountNumber service)
