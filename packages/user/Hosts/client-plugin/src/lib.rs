@@ -8,7 +8,7 @@
 
 pub use hosts_client_api as api;
 
-use api::{ApiHandler, DepositsHandler, Host};
+use api::{ApiHandler, DepositsHandler, Host, OwnHandler};
 use psibase_client_plugin::{envelope, host, kind, Error, Result};
 use serde_json::Value;
 
@@ -183,7 +183,7 @@ pub fn claim_action(account: &str, app: &str, period: u32, amount: &str, stateme
 /// THE GATE of what changes anything: the Hosts app's own page, signed in.
 fn own_page() -> Result<()> {
     if host::origin() != host::service() || !envelope::is_view(&host::sender()) || envelope::app_of(&host::sender()) != host::service() {
-        return Err(Error::new("own page only: a deposit is handled by the Hosts app's own page"));
+        return Err(Error::new("own page only: this is done by the Hosts app's own page"));
     }
     signed_in().map(|_| ())
 }
@@ -193,6 +193,41 @@ async fn act(method: &str, data: Vec<u8>) -> Result<String> {
     let mut transaction = host::transaction();
     transaction.add(method, data);
     Ok(transaction.submit().await?.id)
+}
+
+/// The packed arguments of the service's `setMyHosts`.
+pub fn my_hosts_action(hosts: &[String]) -> Result<Vec<u8>> {
+    if hosts.len() > api::MAX_MY_HOSTS {
+        return Err(Error::new(format!("a list is at most {} hosts", api::MAX_MY_HOSTS)));
+    }
+    let numbers = hosts.iter().map(|host| number_of(host)).collect::<Result<Vec<u64>>>()?;
+    if (1..numbers.len()).any(|i| numbers[..i].contains(&numbers[i])) {
+        return Err(Error::new("a host is in the list once"));
+    }
+    Ok(psio::to_pssz(&(numbers,)))
+}
+
+/// The packed arguments of the service's `review`.
+pub fn review_action(host: &str, stars: u8, text: &str) -> Result<Vec<u8>> {
+    if !(1..=5).contains(&stars) {
+        return Err(Error::new("1 to 5 stars"));
+    }
+    Ok(psio::to_pssz(&(number_of(host)?, stars, text.to_string())))
+}
+
+impl OwnHandler for Hosts {
+    async fn set_my_hosts(&self, hosts: Vec<String>) -> Result<String> {
+        own_page()?;
+        act("setMyHosts", my_hosts_action(&hosts)?).await
+    }
+    async fn post_review(&self, host: String, stars: u8, text: String) -> Result<String> {
+        own_page()?;
+        act("review", review_action(&host, stars, &text)?).await
+    }
+    async fn remove_review(&self, host: String) -> Result<String> {
+        own_page()?;
+        act("removeReview", host_action(&host)?).await
+    }
 }
 
 impl DepositsHandler for Hosts {
@@ -222,11 +257,14 @@ impl DepositsHandler for Hosts {
 }
 
 psibase_client_plugin::export! {
-    interfaces: [api::api::Tag, api::deposits::Tag],
+    interfaces: [api::api::Tag, api::deposits::Tag, api::own::Tag],
     tables: [],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         match api::api_dispatch(&Hosts, &m.method, &m.body).await {
-            Err(error) if error.is_unknown_method() => api::deposits_dispatch(&Hosts, &m.method, &m.body).await,
+            Err(error) if error.is_unknown_method() => match api::deposits_dispatch(&Hosts, &m.method, &m.body).await {
+                Err(error) if error.is_unknown_method() => api::own_dispatch(&Hosts, &m.method, &m.body).await,
+                other => other,
+            },
             other => other,
         }
     },

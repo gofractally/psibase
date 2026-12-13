@@ -104,3 +104,20 @@ interface! {
         fn claim(account: String, app: String, period: u32, amount: String, statement: Vec<u8>) -> String;
     }
 }
+
+interface! {
+    /// WHAT THE SIGNED-IN ACCOUNT SAYS IN THE REGISTRY: its own list of
+    /// hosts and its review of a host. Each is one transaction the person
+    /// is shown and signs. FOR THE HOSTS APP'S OWN PAGE, and nobody else.
+    /// Each answers the transaction's id.
+    pub trait Own = "hosts.own" {
+        /// Replaces the account's public list of hosts, in this order (at
+        /// most `MAX_MY_HOSTS`, none twice; empty: no list).
+        fn set_my_hosts(hosts: Vec<String>) -> String;
+        /// The account's one review of `host` (1 to 5 stars); sending
+        /// again replaces it.
+        fn post_review(host: String, stars: u8, text: String) -> String;
+        /// Takes the account's review of `host` away.
+        fn remove_review(host: String) -> String;
+    }
+}

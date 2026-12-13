@@ -365,6 +365,26 @@ they are exact.
 
 ---
 
+## Requests to a host: judged by the requester's profile (owner's input, 2026-12-13; design only)
+
+Peering and hosting are PER HOST. A node registers its identity once,
+under an account; then that account asks each host it wants, and pays each
+one. A host's operator judges a request by THE REQUESTING ACCOUNT'S PROFILE
+and may ask the requester questions. So, wherever a host's operator looks
+at a request (the Hosts page and its terminal view, and any list of
+`askings`):
+
+- the requester's profile (name, picture, what the Profiles app has) is
+  shown beside the request, read from Profiles;
+- a "Message this account" control opens the network's mail app (account
+  `mail`) or chat app (account `chat`) at that account, THROUGH THE DOCK
+  (the dock opens the other app; the page never navigates there itself).
+
+Not built here: there is no request-to-a-host record yet beyond a
+producer's asking (`askProduce`); the screens above are the review
+track's. What "a request" is on chain (who asks, for what, what is paid
+with it) is to be designed with the node set-up wizard.
+
 ## Proposals for packages that are not mine
 
 ### 1. A shared reviews crate (AppStore and Hosts)

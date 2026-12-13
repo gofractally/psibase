@@ -3,7 +3,7 @@
 //! that is not a name, an amount or a digest goes in.
 
 use hosts_client_plugin::__dispatcher as plugin;
-use hosts_client_plugin::{claim_action, host_action};
+use hosts_client_plugin::{claim_action, host_action, my_hosts_action, review_action};
 use psibase::AccountNumber;
 use psibase_client_plugin::envelope::{Envelope, HOST, OK};
 use psibase_client_plugin::host::api::args;
@@ -22,6 +22,14 @@ fn the_plugin_packs_what_the_service_unpacks() {
         assert!(claim_action(who, app, period, amount, statement).is_err(), "{who} {app} {period} {amount}");
     }
     assert!(host_action("not a name").is_err());
+    // The account's own list and its review.
+    let list: hosts::action_structs::setMyHosts = psio::from_pssz(&my_hosts_action(&["hostb".to_string(), "hosta".to_string()]).unwrap()).unwrap();
+    assert_eq!(list.hosts, vec![account("hostb"), account("hosta")]);
+    assert!(my_hosts_action(&["hosta".to_string(), "hosta".to_string()]).is_err());
+    assert!(my_hosts_action(&(0..6).map(|i| format!("host{i}")).collect::<Vec<_>>()).is_err());
+    let review: hosts::action_structs::review = psio::from_pssz(&review_action("hostb", 4, "steady").unwrap()).unwrap();
+    assert_eq!((review.host, review.stars, review.text.as_str()), (account("hostb"), 4, "steady"));
+    assert!(review_action("hostb", 0, "").is_err() && review_action("hostb", 6, "").is_err());
 }
 
 /// Delivers a call and serves the host's part: a submitted transaction is
@@ -62,6 +70,8 @@ fn only_the_hosts_apps_own_page_changes_a_deposit() {
         }
         assert!(call(from, origin, 5, "set_notice", psio::to_pssz(&(0u32,)), &mut submitted).is_err());
         assert!(call(from, origin, 5, "claim", psio::to_pssz(&("alice".to_string(), "ipfs".to_string(), 202612u32, "1".to_string(), vec![7u8; 32])), &mut submitted).is_err());
+        assert!(call(from, origin, 5, "set_my_hosts", psio::to_pssz(&(vec!["hostb".to_string()],)), &mut submitted).is_err());
+        assert!(call(from, origin, 5, "post_review", psio::to_pssz(&("hostb".to_string(), 5u8, "good".to_string())), &mut submitted).is_err());
     }
     assert!(submitted.is_empty(), "nothing was submitted for anybody else");
     // Its own page: one action each, as the service names them.
@@ -70,6 +80,9 @@ fn only_the_hosts_apps_own_page_changes_a_deposit() {
     call("hosts/view", "hosts", 7, "take_back", host.clone(), &mut submitted).unwrap();
     call("hosts/view", "hosts", 8, "claim", psio::to_pssz(&("alice".to_string(), "ipfs".to_string(), 202612u32, "25000".to_string(), vec![7u8; 32])), &mut submitted).unwrap();
     assert!(call("hosts/view", "hosts", 9, "set_notice", psio::to_pssz(&(91u32 * 86_400,)), &mut submitted).is_err());
-    assert_eq!(submitted.iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(), ["giveNotice", "takeBack", "claim"]);
+    call("hosts/view", "hosts", 10, "set_my_hosts", psio::to_pssz(&(vec!["hostb".to_string()],)), &mut submitted).unwrap();
+    call("hosts/view", "hosts", 11, "post_review", psio::to_pssz(&("hostb".to_string(), 5u8, "good".to_string())), &mut submitted).unwrap();
+    call("hosts/view", "hosts", 12, "remove_review", host.clone(), &mut submitted).unwrap();
+    assert_eq!(submitted.iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(), ["giveNotice", "takeBack", "claim", "setMyHosts", "review", "removeReview"]);
     assert_eq!(submitted[0].1, host_action("hostb").unwrap());
 }
