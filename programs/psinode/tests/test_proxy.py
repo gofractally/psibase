@@ -276,6 +276,8 @@ class TestProxy(unittest.TestCase):
         with a.get('/proxy/foo/pic.svg', 'bar', headers=IMG) as reply:
             assertData(reply, 'image/svg+xml')
             self.assertIn('<svg', reply.text)
+            # ... and a browser does not hand its kept copy to a request of another kind
+            self.assertIn('Sec-Fetch-Dest', reply.headers.get('Vary', ''))
         # opened in a tab, read by a script, asked by a client that says nothing
         with a.get('/proxy/foo/pic.svg', 'bar', headers={**NAVIGATE, 'Sec-Fetch-Site': 'none', 'Sec-Fetch-Dest': 'document'}) as reply:
             assertNotServed(reply, 'svg in a tab')
