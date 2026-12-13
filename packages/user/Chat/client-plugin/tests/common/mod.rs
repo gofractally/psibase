@@ -345,7 +345,7 @@ impl Host {
         }
         match self.chain.lock().unwrap().apply(&self.user, &actions) {
             Ok(()) => broker::reply(plugin, request, OK, psio::to_pssz(&Applied { id: "00".to_string(), block: None })),
-            Err(why) => broker::reply(plugin, request, ERROR, psio::to_pssz(&format!("chain: service 'chat' aborted with message: {why}"))),
+            Err(why) => broker::reply(plugin, request, ERROR, psio::to_pssz(&format!("chain: {why}"))),
         }
     }
 
