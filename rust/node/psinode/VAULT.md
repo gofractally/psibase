@@ -324,14 +324,23 @@ The owner, 2026-12-13: "we shouldn't serve anything over plain http";
 otherwise even localhost should refuse http"; "a proxy on unix sockets
 where the proxy serves https is acceptable... I think."
 
+Of a port of plain HTTP that only redirects to https: "redirect is ok".
+
 So a TCP listener of the node is HTTPS, on loopback too (a loopback port
 is reached by every process of the machine and by any page open in a
-browser on it). The node refuses at start a `listen` that is plain HTTP
-on TCP. What is not HTTPS is a UNIX socket, which is no port: the tests,
+browser on it). A `listen` that is plain HTTP on TCP serves nothing:
+beside an HTTPS listener it answers every request with a 308 to the same
+host and target over https (the HTTPS listener's port), and with no HTTPS
+listener the node refuses to start. What is not HTTPS is a UNIX socket, which is no port: the tests,
 the tools of the same machine, and a proxy that serves HTTPS and forwards
-to the socket. The port of a web to CLI key handoff is the CLI's and not
-the node's; if the node ever opens one, it is open only while the
-handoff is expected. A listener added through x-admin's
+to the socket. The certificate comes first: "the ssl cert must be specified in
+config before starting a node on commandline" (the owner, the same day).
+A node started without one says so and stops (`listen = https://<addr>
+needs a certificate: set tls-cert and tls-key`); the configuration a new
+node is given has an https listener and no certificate, for the person
+to fill in. So there is no port of plain HTTP for the first sign-in
+either, on any address. (The port of a web to CLI key handoff is the
+CLI's own, not the node's.) A listener added through x-admin's
 configuration is opened at the next start, and is refused there.
 
 ## 9. Development and tests
