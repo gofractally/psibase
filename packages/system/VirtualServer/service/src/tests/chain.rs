@@ -972,16 +972,21 @@ fn disk_accounting_invariant(chain: psibase::Chain) -> Result<(), psibase::Error
 
     // The status row is written by native internally during an isVerify service upload.
     // The service is never called, but its code is checked when it is stored: the
-    // smallest thing that is admitted is a module that exports the two entry points
-    // every service must have, `start: (i64) -> ()` and `called: (i64, i64) -> ()`,
-    // here with empty bodies.
+    // module here has the entry point of doc/consensus/host-api.md, section 9, with
+    // empty bodies (wat2wasm; the node refuses `called` of the old type (i64, i64)
+    // when the code is set):
+    // (module (memory (export "memory") 1)
+    //         (func (export "start") (param i64))
+    //         (func (export "called") (param i64 i64 i64 i32 i32))
+    //         (func (export "psibase_alloc") (param i32) (result i32) i32.const 1024))
     chain.deploy_service_with_flags(
         account!("vrfy-svc"),
         b"\0asm\x01\0\0\0\
-          \x01\x0a\x02\x60\x01\x7e\0\x60\x02\x7e\x7e\0\
-          \x03\x03\x02\0\x01\
-          \x07\x12\x02\x05start\0\0\x06called\0\x01\
-          \x0a\x07\x02\x02\0\x0b\x02\0\x0b",
+          \x01\x12\x03\x60\x01\x7e\0\x60\x05\x7e\x7e\x7e\x7f\x7f\0\x60\x01\x7f\x01\x7f\
+          \x03\x04\x03\0\x01\x02\
+          \x05\x03\x01\0\x01\
+          \x07\x2b\x04\x06memory\x02\0\x05start\0\0\x06called\0\x01\x0dpsibase_alloc\0\x02\
+          \x0a\x0d\x03\x02\0\x0b\x02\0\x0b\x05\0\x41\x80\x08\x0b",
         psibase::CodeRow::IS_VERIFY,
     )?;
     chain.finish_block();
