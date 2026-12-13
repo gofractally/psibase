@@ -190,7 +190,11 @@ target_compile_definitions(PsizamTests PRIVATE
 target_link_directories(PsizamTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(PsizamTests psibase Catch2::Catch2WithMain Threads::Threads)
 add_test(NAME PsizamTests COMMAND PsizamTests "~[limits]~[storage-billing]")
-set_tests_properties(PsizamTests PROPERTIES TIMEOUT 30)
+# About 7 s by itself, half of it in the system: every case makes a node of
+# its own (a database and the engine's reservations mapped and unmapped). It
+# stretches to three and four times that beside other tests that do the
+# same, so the limit leaves room for a loaded machine.
+set_tests_properties(PsizamTests PROPERTIES TIMEOUT 120)
 # What kvPut and kvRemove count (gofractally/psibase#2437) against the
 # vectors both nodes run (doc/consensus/storage-billing.md).
 add_test(NAME StorageBillingTests COMMAND PsizamTests "[storage-billing]")

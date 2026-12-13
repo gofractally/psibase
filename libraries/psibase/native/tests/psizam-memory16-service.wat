@@ -2,7 +2,8 @@
 ;; fixed page, and the custom section `psizam.execution`), for the test of
 ;; the span rule in PsizamTests.cpp: the host checks where an empty span
 ;; starts in such a memory, which it does not in an ordinary one. The custom
-;; section is written as an annotation, which wat2wasm keeps:
+;; section is written as an annotation, which wat2wasm keeps (a wabt before
+;; annotations were read by default, 1.0.39 for one, wants --enable-annotations):
 ;;   wat2wasm psizam-memory16-service.wat -o psizam-memory16-service.wasm
 ;;
 ;; called hands setRetval the span its sender's number names: the start in
