@@ -26,8 +26,17 @@ impl Sealed {
     }
 }
 
-fn touch(vault: &mut NodeVault, credential: &[u8], secret: &[u8; 32]) -> Sealed {
+fn sign_in(vault: &mut NodeVault, credential: &[u8], secret: &[u8; 32]) -> Sealed {
     let challenge = vault.challenge();
+    sealed_to(challenge, credential, secret)
+}
+
+fn touch(vault: &mut NodeVault, credential: &[u8], secret: &[u8; 32]) -> Sealed {
+    let challenge = vault.touch_challenge();
+    sealed_to(challenge, credential, secret)
+}
+
+fn sealed_to(challenge: Challenge, credential: &[u8], secret: &[u8; 32]) -> Sealed {
     let to = PublicKey::from_sec1_bytes(&challenge.public).unwrap();
     Sealed {
         credential: credential.to_vec(),
@@ -177,7 +186,7 @@ fn the_first_sign_in_makes_the_vault_and_a_restart_locks_it() {
         "the node has no vault yet"
     );
 
-    let alice = touch(&mut vault, ALICE, &U_ALICE);
+    let alice = sign_in(&mut vault, ALICE, &U_ALICE);
     assert_eq!(vault.unlock("alice", &alice.touch()).unwrap(), Unlock::Made);
     assert_eq!(vault.state(), State::Unlocked);
     // A sealed secret is good once
@@ -238,10 +247,10 @@ fn the_first_sign_in_makes_the_vault_and_a_restart_locks_it() {
     assert_eq!(vault.state(), State::Locked);
     assert_eq!(vault.spki(SIGNING, None).unwrap_err(), LOCKED);
     // Another secret for the same passkey does not open it
-    let wrong = touch(&mut vault, ALICE, &U_BOB);
+    let wrong = sign_in(&mut vault, ALICE, &U_BOB);
     assert_eq!(vault.unlock("alice", &wrong.touch()).unwrap_err(), WRONG);
     assert_eq!(vault.state(), State::Locked);
-    let alice = touch(&mut vault, ALICE, &U_ALICE);
+    let alice = sign_in(&mut vault, ALICE, &U_ALICE);
     assert_eq!(
         vault.unlock("alice", &alice.touch()).unwrap(),
         Unlock::Unlocked
@@ -264,7 +273,7 @@ fn a_second_admin_waits_for_a_touch_of_the_first() {
     vault.ensure_key(SIGNING).unwrap();
     let spki = vault.spki(SIGNING, None).unwrap();
 
-    let bob = touch(&mut vault, BOB, &U_BOB);
+    let bob = sign_in(&mut vault, BOB, &U_BOB);
     assert_eq!(vault.unlock("bob", &bob.touch()).unwrap(), Unlock::Waiting);
     assert_eq!(
         vault.view().admins[1],
@@ -318,7 +327,33 @@ fn a_second_admin_waits_for_a_touch_of_the_first() {
         vault.remove_admin(&bob.touch(), BOB).unwrap_err(),
         "this is the only passkey that unlocks the vault"
     );
-    // Alice is a stranger now: recorded as waiting again, unlocks nothing
+    // A sign-in's challenge is not a touch's, nor the other way
+    let bob = sign_in(&mut vault, BOB, &U_BOB);
+    assert_eq!(
+        vault.remove_admin(&bob.touch(), ALICE).unwrap_err(),
+        "the sign-in took too long; try again"
+    );
+    let bob = touch(&mut vault, BOB, &U_BOB);
+    assert_eq!(
+        vault.unlock("bob", &bob.touch()).unwrap_err(),
+        "the sign-in took too long; try again"
+    );
+    // and a sign-in's challenges, which anybody asks for, do not push
+    // out the challenge of a touch
+    let bob = touch(&mut vault, BOB, &U_BOB);
+    for _ in 0..40 {
+        vault.challenge();
+    }
+    // Alice was removed: her sign-in is refused and leaves no request
+    assert_eq!(
+        vault
+            .unlock_with_secret(ALICE, "alice", &U_ALICE)
+            .unwrap_err(),
+        "this passkey was removed from the node's vault"
+    );
+    assert_eq!(vault.view().admins.len(), 1);
+    // until an admin lets her ask again; then she waits, as a new one
+    vault.approve(&bob.touch(), ALICE).unwrap();
     drop(vault);
     let mut vault = NodeVault::open(dir.path()).unwrap();
     assert_eq!(
@@ -608,6 +643,24 @@ fn a_service_asks_for_its_own_and_x_admin_administers() {
     );
     assert_eq!(vault.handle("x-admin", true, &unlock).text, "made");
     assert!(ask(&mut vault, "x-files", method::UNLOCKED, "", &[]).flag);
+
+    // The node's own names are no service's, whatever it is called
+    assert_eq!(
+        vault
+            .handle(
+                "node",
+                false,
+                &Request {
+                    method: method::SIGN.into(),
+                    name: "block-signing".into(),
+                    bytes: vec![7; 32],
+                    ..Request::default()
+                }
+            )
+            .error
+            .unwrap(),
+        "node is the node's own name in the vault: a service does not ask under it"
+    );
 
     // A service's key is its own name under its account
     let spki = ask(&mut vault, "x-files", method::SPKI, "host", &[]);

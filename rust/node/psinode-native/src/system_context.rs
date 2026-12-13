@@ -62,6 +62,9 @@ pub struct SystemContext {
     /// The node's vault: the keys and secrets of the node and of its
     /// node-local services (the host function `vault`).
     pub vault: RefCell<Option<Arc<std::sync::Mutex<psinode_vault::NodeVault>>>>,
+    /// Closed while the node has no key (`psinode_vault::Gate`): read by
+    /// every thread without the vault's lock.
+    pub vault_gate: Arc<psinode_vault::Gate>,
     /// C++ `eventIndexer`: what builds the history index of a block
     /// (`event_indexer.rs`). The node and `psitest` set it.
     pub event_indexer: RefCell<Option<Rc<EventIndexer>>>,
@@ -139,6 +142,7 @@ impl SystemContext {
         if let Some(reason) = unusable {
             log::error!(target: "psinode", "The node's vault cannot be used: {reason}. Its file is left as it is; keys and secrets in it are not available");
         }
+        let vault_gate = vault.lock().unwrap_or_else(|e| e.into_inner()).gate();
         let vault = Some(vault);
         SystemContext {
             shared_database,
@@ -152,6 +156,7 @@ impl SystemContext {
             sockets: RefCell::new(None),
             files: RefCell::new(Some(files)),
             vault: RefCell::new(vault),
+            vault_gate,
             event_indexer: RefCell::new(None),
             block_compressor: RefCell::new(None),
             received_row: RefCell::new(None),
