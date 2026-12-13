@@ -48,6 +48,29 @@ def raw_request(socketpath, request):
         return None
     return int(data[9:12])
 
+class RecordingHandler(BaseHTTPRequestHandler):
+    """Keeps the headers of each request it is sent, and answers with cookies of its own."""
+    def do_GET(self):
+        self.server.received.append(self.headers)
+        body = expected.encode('utf-8')
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/plain')
+        self.send_header('Content-Length', str(len(body)))
+        for cookie in self.server.set_cookies:
+            self.send_header('Set-Cookie', cookie)
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, format, *args):
+        pass
+
+def cookie_names(headers):
+    """The names of the cookies of a request, in order"""
+    result = []
+    for value in headers.get_all('Cookie') or []:
+        for item in value.split(';'):
+            result.append(item.strip().partition('=')[0])
+    return result
+
 class HTTPSServer(HTTPServer):
     def __init__(self, certfile):
         self.certfile = certfile
@@ -168,6 +191,73 @@ class TestFetch(unittest.TestCase):
                 status = reply.status_code
 
             self.assertEqual(status, 502)
+        finally:
+            server.shutdown()
+            t.join()
+            server.server_close()
+
+    # A proxied subdomain's server is somebody else's: it is sent the visitor's
+    # request without anything this network gave the browser to say who the
+    # visitor is, and it sets no such thing on a host of this network.
+    @testutil.psinode_test
+    def test_proxy_credentials(self, cluster):
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        a.boot(packages=['Minimal', 'Explorer'])
+        a.install_local(['XProxy'])
+
+        server = HTTPServer(('', 0), RecordingHandler)
+        server.received = []
+        server.set_cookies = []
+        t = threading.Thread(target=server.serve_forever)
+        t.start()
+        try:
+            upstream = "localhost:%d" % server.server_address[1]
+            # outside: no service of the chain has this name
+            # transact: the chain has a server for it, which has nothing at /nothing-here
+            # x-proxy: the proxy's own host, where the admin's requests carry the admin's authority
+            for subdomain in ['outside', 'transact']:
+                with a.post('/register_server', service='x-http', json={"service": subdomain, "server": "x-proxy"}) as reply:
+                    reply.raise_for_status()
+            for subdomain in ['outside', 'transact', 'x-proxy']:
+                with a.post('/set_origin_server', service='x-proxy', json={"subdomain": subdomain, "host": upstream}) as reply:
+                    reply.raise_for_status()
+
+            sent = ('theme=dark; __Host-SESSION=s; __Secure-VISITOR=v; __Secure-ANON=n; __Host-ADMIN=x; '
+                    '__Host-TRANSIT-key=t; __Host-VE-1=e; __Host-SIGNED=g; __Host-SIGNUP-T-1=u; '
+                    '__HOST-SESSION=h; __secure-visitor=w; __Host-anything=y; other=1')
+            for subdomain in ['outside', 'transact', 'x-proxy']:
+                server.received.clear()
+                with a.get('/nothing-here', service=subdomain, headers={'Cookie': sent, 'Authorization': 'Bearer b', 'X-Mine': 'kept'}) as reply:
+                    self.assertEqual(reply.status_code, 200, subdomain)
+                    self.assertEqual(reply.text, expected, subdomain)
+                self.assertEqual(len(server.received), 1, subdomain)
+                got = server.received[0]
+                self.assertEqual(cookie_names(got), ['theme', 'other'], subdomain)
+                self.assertEqual(got.get_all('Cookie'), ['theme=dark; other=1'], subdomain)
+                self.assertIsNone(got.get('Authorization'), subdomain)
+                self.assertEqual(got.get('X-Mine'), 'kept', subdomain)
+
+            # Only this network's: with nothing of the site's own, no Cookie header at all
+            server.received.clear()
+            with a.get('/nothing-here', service='outside', headers={'Cookie': '__Host-SESSION=s; __Secure-VISITOR=v'}) as reply:
+                self.assertEqual(reply.status_code, 200)
+            self.assertIsNone(server.received[0].get('Cookie'))
+
+            # What the server sets: its own cookies, for its own host only
+            root = a.hostname
+            server.set_cookies = ['site=1; Path=/',
+                                  '__Host-SESSION=planted; Path=/; Secure',
+                                  '__Secure-VISITOR=planted; Domain=%s; Path=/; Secure' % root,
+                                  '__secure-anon=planted; Path=/; Secure',
+                                  '__Host-ADMIN=planted; Path=/; Secure',
+                                  ' __Host-TRANSIT-key=planted; Path=/; Secure',
+                                  'wide=1; Domain=%s; Path=/' % root,
+                                  'wider=1; Path=/; domain = .%s; HttpOnly' % root]
+            for subdomain in ['outside', 'transact']:
+                with a.get('/nothing-here', service=subdomain) as reply:
+                    self.assertEqual(reply.status_code, 200, subdomain)
+                    self.assertEqual(reply.raw.headers.getlist('Set-Cookie'),
+                                     ['site=1; Path=/', 'wide=1; Path=/', 'wider=1; Path=/; HttpOnly'], subdomain)
         finally:
             server.shutdown()
             t.join()
