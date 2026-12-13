@@ -80,6 +80,26 @@ class TestQuery(unittest.TestCase):
             self.assertEqual(reply.status_code, 500)
             self.assertEqual(reply.text, "test send and abort async")
 
+        # Both of those answers are the node's own, and a page on another
+        # host of the network that asked can read them: the answer names
+        # that page, with credentials (the rule of a service's answers to
+        # a sibling page). Nobody else is named: a page of elsewhere and a
+        # request with no Origin get no such header, and never "*".
+        sibling = 'http://supervisor.%s' % a.hostname
+        for (path, body, content_type) in (('/abort', {"i":2}, 'application/json'),
+                                           ('/send_and_abort_async', {"i":3}, 'text/html')):
+            with a.post(path, service='as-query', json=body, headers={'Origin': sibling}) as reply:
+                self.assertEqual(reply.status_code, 500)
+                self.assertEqual(reply.headers['Content-Type'], content_type)
+                self.assertEqual(reply.headers.get('Access-Control-Allow-Origin'), sibling)
+                self.assertEqual(reply.headers.get('Access-Control-Allow-Credentials'), 'true')
+                self.assertIn('Origin', reply.headers.get('Vary', ''))
+            for headers in ({'Origin': 'http://supervisor.elsewhere.example'}, {}):
+                with a.post(path, service='as-query', json=body, headers=headers) as reply:
+                    self.assertEqual(reply.status_code, 500)
+                    self.assertNotIn('Access-Control-Allow-Origin', reply.headers)
+                    self.assertNotIn('Access-Control-Allow-Credentials', reply.headers)
+
         # A response takes precedence over abort
         with a.post('/send_and_abort', service='as-query', json={"t":"send-abort"}) as reply:
             reply.raise_for_status()

@@ -326,6 +326,21 @@ namespace psibase::http
             res.set(bhttp::field::access_control_allow_headers, requested_headers);
       }
 
+      // The node's own answer to a run of `serve` that failed, made
+      // readable by the sibling page that asked (as fixSiblingCors makes a
+      // service's answer): the service did not get to say who may read its
+      // answer, and without this a browser gives the page no status and no
+      // body, only its own error. Nobody else is named: no wildcard. (The
+      // Rust node's failure_for_sibling.)
+      void failureForSibling(auto& res) const
+      {
+         if (sibling_origin.empty())
+            return;
+         res.set(bhttp::field::access_control_allow_origin, sibling_origin);
+         res.set(bhttp::field::access_control_allow_credentials, "true");
+         res.insert(bhttp::field::vary, "Origin");
+      }
+
       void setCors(auto& res, bool allow_cors) const
       {
          if (allow_cors)
@@ -1637,8 +1652,10 @@ namespace psibase::http
                 },
                 [builder](const std::string& message, bool refusal)
                 {
-                   return builder.error(bhttp::status::internal_server_error, message, false,
-                                        refusal ? "application/json" : "text/html");
+                   auto res = builder.error(bhttp::status::internal_server_error, message, false,
+                                            refusal ? "application/json" : "text/html");
+                   builder.failureForSibling(res);
+                   return res;
                 });
             socket->setUsage(usageRecord);
             usageSocket = socket;
