@@ -8,9 +8,14 @@
 
 pub use psitube_client_api as api;
 
-use api::{ApiHandler, NewVideo, Video, Videos, CID_LEN, LIST, MAX_HOSTS, MAX_PAGE, MAX_TITLE, PUBLIC};
-use psibase_client_plugin::{envelope, host, kind, Error, Result};
+use api::{ApiHandler, NewVideo, Playing, Video, Videos, CID_LEN, LIST, MAX_HOSTS, MAX_PAGE, MAX_TITLE, PUBLIC};
+use psibase_client_plugin::{envelope, host, kind, rt, Error, Remote, Result};
+use psitube_core::VideoManifest;
 use serde_json::Value;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use xfiles_client::store::{Outside, Store};
 
 struct PsiTube;
 
@@ -300,7 +305,153 @@ async fn act(method: &str, data: Vec<u8>) -> Result<String> {
     Ok(transaction.submit().await?.id)
 }
 
+// ---- a video's bytes ----
+
+/// A video `play` opened: where its blocks are, and THE CHECKED MANIFEST,
+/// which says every id `block` may answer.
+struct Opened {
+    owner: String,
+    host: String,
+    domain: String,
+    manifest_id: Vec<u8>,
+    manifest: VideoManifest,
+}
+
+/// At most this many videos are open at once in one page's life (the oldest goes).
+const MAX_OPENED: usize = 8;
+/// A session is the host's for thirty minutes: one older than twenty is not used again.
+const KEPT_MS: u64 = 20 * 60 * 1000;
+
+thread_local! {
+    /// (the person, the video) -> what `play` opened, the oldest first.
+    static OPENED: RefCell<Vec<((String, u64), Rc<Opened>)>> = const { RefCell::new(Vec::new()) };
+    /// (the person, the domain) -> an open session and when it was opened.
+    static SESSIONS: RefCell<BTreeMap<(String, String), (Rc<Store<Outside>>, u64)>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+async fn session(user: &str, domain: &str) -> Result<Rc<Store<Outside>>> {
+    let at = (user.to_string(), domain.to_string());
+    let kept = SESSIONS.with(|s| s.borrow().get(&at).filter(|(_, opened)| rt::now_ms().saturating_sub(*opened) < KEPT_MS).map(|(store, _)| store.clone()));
+    if let Some(store) = kept {
+        return Ok(store);
+    }
+    let store = Rc::new(Store::open(domain, Outside).await?);
+    SESSIONS.with(|s| s.borrow_mut().insert(at, (store.clone(), rt::now_ms())));
+    Ok(store)
+}
+
+/// (A session a call failed with is not used again: the next call opens one anew.)
+fn forget(user: &str, domain: &str) {
+    SESSIONS.with(|s| s.borrow_mut().remove(&(user.to_string(), domain.to_string())));
+}
+
+fn opened(user: &str, video: u64) -> Option<Rc<Opened>> {
+    OPENED.with(|o| o.borrow().iter().find(|(key, _)| key.0 == user && key.1 == video).map(|(_, opened)| opened.clone()))
+}
+
+/// Reads the video's manifest from the first of its hosts that is a
+/// registered host with a domain, answers as that host, and has it.
+/// WHAT THE RECORD SAYS OF A HOST IS THE OWNER'S WORD: the session is
+/// opened only with the node the registry's key verifies
+/// (`Store::open`), and that node must be the account the record names.
+async fn open_video(user: &str, record: &Video) -> Result<Opened> {
+    let mut why = Error::new("the video names no host");
+    for account in &record.hosts {
+        let Some(row) = hosts_client_api::api::Proxy(Remote::new(hosts_client_api::SERVICE)).host(account.clone()).await? else {
+            why = Error::new(format!("{account} is not a registered host"));
+            continue;
+        };
+        let Some(domain) = row.domains.first() else {
+            why = Error::new(format!("{account} has registered no domain"));
+            continue;
+        };
+        let read = async {
+            let store = session(user, domain).await?;
+            if store.host != *account {
+                return Err(Error::of(xfiles_client::store::kind::NOT_VERIFIED, format!("the node at {domain} is {}, not {account}", store.host)));
+            }
+            store.read_block(&record.owner, api::SERVICE, &record.manifest).await
+        };
+        match read.await {
+            Ok(bytes) => {
+                let manifest = psitube_core::open(&record.manifest, &bytes).map_err(Error::new)?;
+                return Ok(Opened { owner: record.owner.clone(), host: account.clone(), domain: domain.clone(), manifest_id: record.manifest.clone(), manifest });
+            }
+            Err(error) => {
+                forget(user, domain);
+                why = error;
+            }
+        }
+    }
+    Err(why)
+}
+
 impl ApiHandler for PsiTube {
+    async fn play(&self, video: u64, origin: String) -> Result<Playing> {
+        let user = own_page()?;
+        let record = read_video(video, &host::query(video_query(video)).await?)?.ok_or_else(|| Error::new("no such video that you may watch"))?;
+        let found = open_video(&user, &record).await?;
+        let playlist = psitube_core::playlist(&found.manifest, 0, &origin).map_err(Error::new)?;
+        let rendition = &found.manifest.renditions[0];
+        let playing = Playing {
+            playlist,
+            host: found.host.clone(),
+            domain: found.domain.clone(),
+            segments: rendition.segments.len() as u32,
+            bytes: psitube_core::media_bytes(rendition),
+        };
+        OPENED.with(|o| {
+            let mut o = o.borrow_mut();
+            o.retain(|(key, _)| !(key.0 == user && key.1 == video));
+            if o.len() >= MAX_OPENED {
+                o.remove(0);
+            }
+            o.push(((user, video), Rc::new(found)));
+        });
+        Ok(playing)
+    }
+
+    async fn block(&self, video: u64, cid: Vec<u8>) -> Result<Vec<u8>> {
+        let user = own_page()?;
+        let found = opened(&user, video).ok_or_else(|| Error::new("the video is not open: play it first"))?;
+        // ONLY WHAT THE CHECKED MANIFEST NAMES (bound 5): no other id is asked of any host for a page.
+        if !psitube_core::names(&found.manifest, &cid) {
+            return Err(Error::new("not a block of this video"));
+        }
+        let store = session(&user, &found.domain).await?;
+        // (Checked there to be the block the id names: bound 2.)
+        let read = store.read_block(&found.owner, api::SERVICE, &cid).await;
+        if read.is_err() {
+            forget(&user, &found.domain);
+        }
+        read
+    }
+
+    async fn swarm_pass(&self, video: u64) -> Result<String> {
+        let user = own_page()?;
+        let found = opened(&user, video).ok_or_else(|| Error::new("the video is not open: play it first"))?;
+        let store = session(&user, &found.domain).await?;
+        let pass = store.swarm_pass(&found.manifest_id).await;
+        if pass.is_err() {
+            forget(&user, &found.domain);
+        }
+        pass
+    }
+
+    async fn settings_read(&self) -> Result<Option<Vec<u8>>> {
+        own_page()?;
+        ipfs_client_api::apps::api::Proxy(Remote::new(ipfs_client_api::SERVICE)).app_read(api::SETTINGS_FILE.to_string()).await
+    }
+
+    async fn settings_write(&self, bytes: Vec<u8>) -> Result<()> {
+        own_page()?;
+        if bytes.is_empty() || bytes.len() > api::MAX_SETTINGS {
+            return Err(Error::new(format!("the sealed settings are at most {} bytes", api::MAX_SETTINGS)));
+        }
+        // (Files asks the person, once, whether PsiTube may keep files for the account: no time of the plugin's.)
+        ipfs_client_api::apps::api::Proxy(Remote::new(ipfs_client_api::SERVICE).timeout(0)).app_write(api::SETTINGS_FILE.to_string(), bytes).await
+    }
+
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
         Ok(())
     }

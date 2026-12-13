@@ -622,6 +622,12 @@ what the list left open:
   less of the host's bytes, and its cost (one signature, one socket, a
   few small messages a minute) is the chooser's. Were it the owner's, any
   signed-in account could run up a channel's count by asking for passes.
+  CHANGING (ruled 2026-12-13, not yet in the tree): a signed-in reader
+  will pay for what it reads AT EVERY LEVEL, and the owner only for reads
+  with no session. The Hosts builder changes `read::reader_pays`; when
+  that is merged here the page says "You pay the host for the N it sent"
+  to anyone signed in, on public videos too, and "The channel pays ..."
+  only to a guest. Until then the page says what the host does today:
   THE VIEWER'S WHO-PAYS LINE FOLLOWS THE READ, NOT THE PASS: it speaks of
   the host's bytes ("The channel pays the host for the 16 it sent" on a
   public video, "You pay ..." otherwise) and does not mention the

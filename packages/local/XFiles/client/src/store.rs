@@ -33,6 +33,11 @@ pub mod kind {
     pub const WINDOW_TOO_SHORT: &str = "window-too-short";
     /// More blocks change than one root update carries.
     pub const TOO_MANY: &str = "too-many";
+    /// The read door's one answer: no such block of that account's, or
+    /// it is not this account's to read.
+    pub const NOT_LISTED: &str = "not-listed";
+    /// Asked too often: later.
+    pub const TOO_OFTEN: &str = "too-often";
 }
 
 /// The word a failure of this crate begins with (`kind::*`), or "" for
@@ -306,6 +311,77 @@ impl<T: Transport> Store<T> {
             ));
         }
         Ok(answer.body)
+    }
+
+    /// A RAW BLOCK THAT `account` KEEPS IN `app`, through the read door
+    /// (`GET /read/<account>/<app>/<id>`), whole, checked to be the bytes
+    /// its id names. The host answers where the block's owner lets the
+    /// signed-in account read it, and charges whom its read level says.
+    /// What is not there and what may not be read are one failure
+    /// ([`kind::NOT_LISTED`]).
+    pub async fn read_block(&self, account: &str, app: &str, cid: &[u8]) -> Result<Vec<u8>> {
+        if !matches!(wire::cid_parts(cid), Some((wire::CODEC_RAW, _))) {
+            return Err(Error::new("a raw block's content id is asked for"));
+        }
+        let answer = self
+            .call(
+                "GET",
+                format!("/read/{account}/{app}/{}", wire::cid_text(cid)),
+                Vec::new(),
+                String::new(),
+            )
+            .await?;
+        if answer.status == 404 || answer.status == 401 {
+            return Err(Error::of(
+                kind::NOT_LISTED,
+                format!("{} has no such block that this account may read", self.domain),
+            ));
+        }
+        if answer.status != 200 {
+            return Err(fault(&self.domain, "reading a block", &answer));
+        }
+        if wire::cid_bytes(wire::CODEC_RAW, &wire::sha256(&answer.body)) != cid {
+            return Err(Error::of(
+                kind::NOT_VERIFIED,
+                format!(
+                    "{} answered bytes that are not the block asked for",
+                    self.domain
+                ),
+            ));
+        }
+        Ok(answer.body)
+    }
+
+    /// THE HOST'S PASS TO THE NETWORK'S TRACKER for the video whose
+    /// manifest block is `manifest` (`POST /swarm-pass`), as the text a
+    /// socket's address carries. Given where the signed-in account may
+    /// read that block here; good once, for seconds. NOT CHECKED HERE:
+    /// the tracker checks it, and a pass that does not check admits
+    /// nobody.
+    pub async fn swarm_pass(&self, manifest: &[u8]) -> Result<String> {
+        let answer = self
+            .call(
+                "POST",
+                "/swarm-pass".into(),
+                psio::to_pssz(&wire::SwarmPassAsk { manifest: manifest.to_vec() }),
+                String::new(),
+            )
+            .await?;
+        if answer.status == 404 {
+            return Err(Error::of(
+                kind::NOT_LISTED,
+                format!("{} has no such block that this account may read", self.domain),
+            ));
+        }
+        if answer.status == 429 && answer.state == wire::state::TOO_OFTEN {
+            return Err(Error::of(kind::TOO_OFTEN, "asked for swarm passes too often"));
+        }
+        if answer.status != 200 {
+            return Err(fault(&self.domain, "asking for a swarm pass", &answer));
+        }
+        let signed: wire::SignedSwarmPass = psio::from_pssz(&answer.body)
+            .map_err(|_| Error::new(format!("{} answered what is no swarm pass", self.domain)))?;
+        Ok(wire::swarm_pass_text(&signed))
     }
 
     /// Bytes `first..=last` of a block, and the block's whole size. NOT

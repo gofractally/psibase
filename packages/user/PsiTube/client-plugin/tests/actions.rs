@@ -193,3 +193,13 @@ fn only_its_own_page_reads_or_publishes() {
     assert_eq!(submitted[0].1, publish_action(&new_video()).unwrap());
     assert_eq!(submitted[2].1, remove_action(3));
 }
+
+/// THE FAULT THIS CATCHES: an interface added to the plugin that brings a
+/// type with a name another of its interfaces already uses. The host asks
+/// a plugin for its schema when it starts it; one that cannot state it
+/// never starts and every call of the page is answered "unreachable"
+/// (seen so in a browser with the Files plugin; nothing native asked).
+#[test]
+fn the_plugin_states_its_schema() {
+    assert!(!psitube_client_plugin::__schema().is_empty());
+}

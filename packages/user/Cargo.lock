@@ -4009,13 +4009,19 @@ dependencies = [
 name = "psitube-client-plugin"
 version = "0.29.0"
 dependencies = [
+ "hosts-client-api",
+ "ipfs-client-api",
+ "key-roots-client-api",
  "psibase",
  "psibase_client_plugin",
  "psibase_names",
  "psio",
  "psitube",
  "psitube-client-api",
+ "psitube-core",
  "serde_json",
+ "xfiles-client",
+ "xfiles-wire",
 ]
 
 [[package]]

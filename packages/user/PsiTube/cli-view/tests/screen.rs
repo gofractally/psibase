@@ -59,3 +59,10 @@ fn the_screen_says_each_state_in_words() {
     assert!(shown.contains("it is off until you turn it on"));
     assert!(!flat(&Model { videos: Some(vec![video(9, "alice", 2)]), ..Model::default() }).contains("older videos"));
 }
+
+/// THE FAULT THIS CATCHES: two types of one name among the interfaces the
+/// view exports: a view that cannot state its schema never starts.
+#[test]
+fn the_view_states_its_schema() {
+    assert!(!psitube_cli_view::__schema().is_empty());
+}

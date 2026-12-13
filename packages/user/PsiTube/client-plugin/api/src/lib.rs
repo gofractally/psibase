@@ -6,10 +6,11 @@
 //! may see. A plugin's action names no service: the host stamps the
 //! calling plugin's own.
 //!
-//! WHAT IS NOT HERE YET: a video's bytes. `block(video, cid)`, the one
-//! call by which a page is handed a block of a video from a host
-//! (`DESIGN.md`, 3.2), and storing an upload, come with the plugin's
-//! store.
+//! A VIDEO'S BYTES reach the page by `play` (the playlist of a manifest
+//! the plugin read from the host and checked) and `block` (one block
+//! that manifest names, checked against its id): `DESIGN.md`, 3.2.
+//!
+//! WHAT IS NOT HERE YET: storing an upload.
 
 use psibase_client_plugin::interface;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -76,6 +77,28 @@ pub struct NewVideo {
     pub read: u8,
 }
 
+/// A video opened for playing: its manifest was read from a host that
+/// was verified against the registry, and checked against the record.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Playing {
+    /// The HLS media playlist of the first rendition. Every address in
+    /// it is `<origin>/_block/<content id>`, and names a block that
+    /// `block` answers.
+    pub playlist: String,
+    /// The host the blocks come from: its account, and the domain it was
+    /// reached at.
+    pub host: String,
+    pub domain: String,
+    /// How many media segments the playlist has, and their bytes.
+    pub segments: u32,
+    pub bytes: u64,
+}
+
+/// The most a sealed settings file is.
+pub const MAX_SETTINGS: usize = 4096;
+/// The settings file's name in the app's folder of the account's files.
+pub const SETTINGS_FILE: &str = "settings";
+
 interface! {
     pub trait Api = "psitube" {
         fn login(user: String, service: String, chain: String);
@@ -90,6 +113,25 @@ interface! {
         fn channel(owner: String, before: u64) -> Videos;
         /// The latest videos of every channel, the newest first.
         fn latest(before: u64) -> Videos;
+
+        // ---- a video's bytes ----
+        /// Opens a video for playing by the page at `origin` (the page's
+        /// own `location.origin`: a scheme, a host, a port).
+        fn play(video: u64, origin: String) -> Playing;
+        /// One block of a video that `play` opened: an init or a segment
+        /// THE CHECKED MANIFEST NAMES, and no other id. The bytes are
+        /// the block the id names, or the call fails.
+        fn block(video: u64, cid: Vec<u8>) -> Vec<u8>;
+        /// The host's pass to the network's tracker for the video (good
+        /// once, for seconds), as the text a socket's address carries.
+        /// The page asks only when the person turned sharing on.
+        fn swarm_pass(video: u64) -> String;
+
+        // ---- the person's settings: a sealed file in the account's own files ----
+        /// The sealed settings (the page seals and opens them with the
+        /// vault). None: none were written.
+        fn settings_read() -> Option<Vec<u8>>;
+        fn settings_write(bytes: Vec<u8>);
 
         // ---- actions: each one transaction of the signed-in account; each answers its id ----
         /// Publishes a video whose blocks are stored and whose read
