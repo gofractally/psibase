@@ -488,7 +488,12 @@ namespace
       return native.open<CodeTable>().get(account).has_value();
    }
 
-   // The invite service's record of a gift invite, if there is one
+   bool inviterReady(const SignupConfig& config);
+   AccountNumber madeBy(const SignupConfig& config, std::uint32_t id);
+
+   // The invite service's record of a gift invite, if there is one, as it is
+   // told to anybody: what the invite carries and what became of it. (Which
+   // account it made is its maker's to ask: madeBy.)
    std::optional<UserService::InviteNs::GiftRecord> giftOf(std::uint32_t id)
    {
       if (!hasCode(Invite::service))
@@ -504,10 +509,12 @@ namespace
       if (link.account || !link.invite)
          return link;
       auto gift = giftOf(*link.invite);
-      if (!gift || gift->state != UserService::InviteNs::GiftState::used ||
-          gift->account == AccountNumber{})
+      if (!gift || gift->state != UserService::InviteNs::GiftState::used)
          return link;
-      link.account = gift->account;
+      auto account = madeBy(readConfig(), *link.invite);
+      if (account == AccountNumber{})
+         return link;
+      link.account = account;
       PSIBASE_SUBJECTIVE_TX
       {
          auto table = XSignup{}.open<SignupLinkTable>();
@@ -3019,6 +3026,21 @@ namespace
    {
       return psio::from_pssz<R>(
           to<XKeys>().askAs(actionAs(inviter, service, method, std::move(args))));
+   }
+
+   // The account the invite `id` made: the null account if it made none,
+   // and if there is no inviting account to ask as. The invite service
+   // tells it to the invite's maker alone (gofractally/psibase#2532), so it
+   // is asked AS the inviting account. (An invite this node made as another
+   // account, before the operator named this one, is not this account's to
+   // ask about: it is told no account, and the identity is not settled.)
+   AccountNumber madeBy(const SignupConfig& config, std::uint32_t id)
+   {
+      if (!inviterReady(config))
+         return {};
+      auto gift = askAsInviter<std::optional<UserService::InviteNs::GiftRecord>>(
+          config.inviter, Invite::service, "getGift", psio::to_pssz(std::tuple{id}));
+      return gift ? gift->account : AccountNumber{};
    }
 
    void tellFunds(const SignupConfig& config, InviterInfo& info)

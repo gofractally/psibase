@@ -124,7 +124,7 @@ namespace UserService
          /// set aside for the creating transaction is not given back: it is the
          /// fuel of the invite's credential, which the billing service keeps.
          ///
-         /// The record of it (`getGift`) is public and holds no secret.
+         /// The record of it (`getGift`) holds no secret.
          uint32_t giftInvite(uint32_t              inviteId,
                              std::vector<uint8_t>  payload,
                              UserService::Quantity fuel,
@@ -172,12 +172,14 @@ namespace UserService
          Quantity reclaim(uint32_t inviteId);
 
          /// The terms of a gift invite and what became of it; nothing for an id
-         /// that never was one. Public: it holds no secret.
+         /// that never was one. It holds no secret. `account`, the account the
+         /// invite made, is told to the invite's maker and to this service's
+         /// own accounts; for any other sender it is the null account.
          std::optional<GiftRecord> getGift(uint32_t inviteId);
 
          /// The gift invites `inviter` made, whatever became of them, by id:
          /// at most `limit` (and never more than 100) of those whose id is
-         /// above `after`. Public, as `getGift` is.
+         /// above `after`. Each as `getGift` says it to the sender.
          std::vector<GiftRecord> getGifts(psibase::AccountNumber inviter,
                                           std::optional<uint32_t> after,
                                           uint16_t                limit);

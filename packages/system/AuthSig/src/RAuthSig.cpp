@@ -71,6 +71,21 @@ namespace SystemService
 
       struct AuthQuery
       {
+         /// Who is signed in to auth-sig's own host; nobody otherwise.
+         std::optional<AccountNumber> user;
+
+         // WHICH ACCOUNTS A PARTNER STANDS FOR is the partner's to know
+         // (gofractally/psibase#2532): an account an invite made has the
+         // invite's maker as its partner, and who invited whom is told to
+         // the inviter alone. Anybody else, and a request with no session,
+         // is refused.
+         void partnerOnly(AccountNumber partner) const
+         {
+            check(user.has_value() && *user == partner,
+                  "permission denied: the accounts of the recovery partner '" + partner.str() +
+                      "' are answered to '" + partner.str() + "' only, signed in to auth-sig");
+         }
+
          /// The accounts whose active key is this key
          auto accWithKey(string                                  pubkeyPem,
                          psio::graphql::key_range<AccountNumber> range,
@@ -99,11 +114,13 @@ namespace SystemService
             return status(std::move(*row));
          }
 
-         /// The accounts whose recovery partner is `partner`
+         /// The accounts whose recovery partner is `partner`: for the
+         /// partner's own session.
          auto accountsByPartner(AccountNumber                           partner,
                                 psio::graphql::key_range<AccountNumber> range,
                                 psio::graphql::page_args                page) const
          {
+            partnerOnly(partner);
             return accounts(authTable().getIndex<2>().subindex<AccountNumber>(partner), range,
                             page);
          }
@@ -116,12 +133,16 @@ namespace SystemService
          /// The accounts are found by the state that is stored. An account whose pause
          /// has run out since its record was last written is still listed, in its
          /// normal state, until its record is written again (`auth-sig::refresh`).
+         ///
+         /// For the partner's own session, as `accountsByPartner`: these are some of
+         /// the same accounts.
          auto requestsForPartner(AccountNumber                           partner,
                                  psio::graphql::key_range<AccountNumber> range,
                                  psio::graphql::page_args                page) const
          {
             // The null account is where the accounts that wait for nobody are indexed.
             check(partner != AccountNumber{}, "partner required");
+            partnerOnly(partner);
             return accounts(authTable().getIndex<3>().subindex<AccountNumber>(partner), range,
                             page);
          }
@@ -135,9 +156,16 @@ namespace SystemService
       );
       PSIO_TYPE_ATTRS(AuthQuery, psio::graphql::name_as{"Query"})
 
-      std::optional<HttpReply> RAuthSig::serveSys(HttpRequest request)
+      std::optional<HttpReply> RAuthSig::serveSys(HttpRequest                  request,
+                                                  std::optional<std::int32_t>  socket,
+                                                  std::optional<AccountNumber> user)
       {
-         if (auto result = serveGraphQL(request, AuthQuery{}))
+         // Who is signed in is http-server's word, and nobody else's. (A
+         // request another app's page makes through the node,
+         // `/proxy/auth-sig/...`, comes from http-server as nobody's.)
+         if (getSender() != SystemService::HttpServer::service)
+            user.reset();
+         if (auto result = serveGraphQL(request, AuthQuery{user}))
             return result;
 
          if (auto result = serveSimpleUI<AuthSig, false>(request))
