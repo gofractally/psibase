@@ -96,6 +96,8 @@ members = [
     "Hosts/client-plugin/api",
     "../local/XFiles/wire",
     "../local/XFiles/service",
+    "../local/XFiles/client",
+    "../local/XFiles/client/api",
     "Hosts/service",
     "Hosts/query-service",
     "Registry",
