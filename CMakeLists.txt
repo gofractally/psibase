@@ -849,10 +849,10 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "All transactions enter the chain through this service"
     SERVICE transact
-        DATA ${Plugins_OUTPUT_FILE_transact} /plugin.wasm
-        DATA ${Plugins_OUTPUT_FILE_transact_admin} /admin.wasm
+        SITE ${Plugins_OUTPUT_FILE_transact} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_transact_admin} /admin.wasm
     DEPENDS ${Plugins_DEP}
-    PACKAGE_DEPENDS "TransactService(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "ClientData(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "TransactService(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "ClientData(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(
@@ -880,10 +880,10 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "This service facilitates the creation of new accounts"
     SERVICE accounts
-        DATA ${Plugins_OUTPUT_FILE_accounts} /plugin.wasm
-        DATA ${Plugins_OUTPUT_FILE_accounts_query} /query.wasm
+        SITE ${Plugins_OUTPUT_FILE_accounts} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_accounts_query} /query.wasm
     DEPENDS ${Plugins_DEP}
-    PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(
@@ -891,9 +891,9 @@ psibase_package(
     NAME Base64
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Base64 encoding and decoding"
-    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
     SERVICE base64
-        DATA ${Plugins_OUTPUT_FILE_base64} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_base64} /plugin.wasm
     DEPENDS ${Plugins_DEP}
 )
 
@@ -902,9 +902,9 @@ psibase_package(
     NAME BrotliCodec
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Brotli compression/decompression plugin"
-    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
     SERVICE brotli
-        DATA ${Plugins_OUTPUT_FILE_brotli_codec} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_brotli_codec} /plugin.wasm
     DEPENDS ${Plugins_DEP}
 )
 
@@ -913,9 +913,9 @@ psibase_package(
     NAME Kdf
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Key Derivation Function"
-    PACKAGE_DEPENDS "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
     SERVICE kdf
-        DATA ${Plugins_OUTPUT_FILE_kdf} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_kdf} /plugin.wasm
     DEPENDS ${Plugins_DEP}
 )
 
@@ -924,9 +924,9 @@ psibase_package(
     NAME Kvtests
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "KvStore tests"
-    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Chainmail(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Chainmail(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
     SERVICE kvtests
-        DATA ${Plugins_OUTPUT_FILE_kvtests} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_kvtests} /plugin.wasm
     DEPENDS ${Plugins_DEP}
 )
 
@@ -935,9 +935,9 @@ psibase_package(
     NAME Aes
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "AES encryption"
-    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Kdf(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Kdf(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
     SERVICE aes
-        DATA ${Plugins_OUTPUT_FILE_aes} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_aes} /plugin.wasm
     DEPENDS ${Plugins_DEP}
 )
 
@@ -946,9 +946,9 @@ psibase_package(
     NAME ClientData
     DESCRIPTION "Plugin for enabling simpler interactions with client-side data storage"
     VERSION ${PSIBASE_VERSION}.0
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)"
     SERVICE clientdata
-        DATA ${Plugins_OUTPUT_FILE_clientdata} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_clientdata} /plugin.wasm
     DEPENDS ${Plugins_DEP}
 )
 
@@ -958,9 +958,9 @@ psibase_package(
     DESCRIPTION "Plugin that provides a shim for browser's SubtleCrypto api"
     VERSION ${PSIBASE_VERSION}.0
     SERVICE webcrypto
-        DATA ${Plugins_OUTPUT_FILE_web_crypto} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_web_crypto} /plugin.wasm
     DEPENDS ${Plugins_DEP}
-    PACKAGE_DEPENDS "ClientData(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "ClientData(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
 )
 psibase_package(
     OUTPUT ${SERVICE_DIR}/Host.psi
@@ -1345,13 +1345,13 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Auth service using Botan to verify signatures"
     SERVICE auth-sig
-        DATA ${Plugins_OUTPUT_FILE_auth_sig} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_auth_sig} /plugin.wasm
     DEPENDS ${Plugins_DEP}
     # VirtualServer: auth-sig's plugin imports virtual-server:plugin (the
     # creator fuels an account it creates), and a plugin's imports are
     # resolved to service accounts through the exports of the packages its
     # own package depends on (PackagedService::link).
-    PACKAGE_DEPENDS "AuthSigService(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "AuthSigService(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
 )
 
 set(COMMON_API ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/CommonApi)
@@ -1410,10 +1410,10 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Auth service that delegates authorization to another account"
     SERVICE auth-delg
-        DATA ${Plugins_OUTPUT_FILE_auth_delegate} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_auth_delegate} /plugin.wasm
         EXPORT auth-delegate
     DEPENDS ${Plugins_DEP}
-    PACKAGE_DEPENDS "AuthDelegateService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "AuthDelegateService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(
@@ -1424,10 +1424,10 @@ psibase_package(
     SERVICE auth-any
         WASM ${CMAKE_CURRENT_BINARY_DIR}/AuthAny.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/AuthAny-schema.json
-        DATA ${Plugins_OUTPUT_FILE_auth_any} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_auth_any} /plugin.wasm
     DEPENDS wasm
     DEPENDS ${Plugins_DEP}
-    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(
@@ -1634,7 +1634,7 @@ psibase_package(
     SERVICE producers
         WASM ${CMAKE_CURRENT_BINARY_DIR}/Producers.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Producers-schema.json
-        DATA ${Plugins_OUTPUT_FILE_producers} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_producers} /plugin.wasm
         FLAGS isPrivileged
         SERVER producers+1
     SERVICE producers+1
@@ -1642,7 +1642,7 @@ psibase_package(
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RProducers-schema.json
     POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Producers/src/postinstall.json
     DEPENDS wasm
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "AccountsService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION})" "Sites(^${PSIBASE_VERSION}.0)" "StagedTx(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "AccountsService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION})" "Ipfs(^${PSIBASE_VERSION}.0)" "StagedTx(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(
@@ -1950,12 +1950,12 @@ psibase_package(
         WASM ${CMAKE_CURRENT_BINARY_DIR}/Packages.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Packages-schema.json
         SERVER packages+1
-        DATA ${Plugins_OUTPUT_FILE_packages} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_packages} /plugin.wasm
     SERVICE packages+1
         WASM ${CMAKE_CURRENT_BINARY_DIR}/RPackages.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RPackages-schema.json
     DEPENDS wasm ${Plugins_DEP}
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "StagedTx(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Nop(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "StagedTx(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Nop(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(

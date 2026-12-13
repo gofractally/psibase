@@ -8,6 +8,9 @@ edition.workspace = true
 publish = false
 
 [package.metadata.psibase]
+# The site (the plugin) is kept in Files: the folder `site` of this
+# account's files in `ipfs` (packages/user/Ipfs/SITES.md).
+site-store = "files"
 flags = ["isPrivileged"]
 server = "r-staged-tx"
 plugins = ["staged-tx-plugin"]
