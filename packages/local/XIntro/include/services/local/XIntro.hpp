@@ -35,7 +35,11 @@ namespace LocalService
       /// into it and passes it on.
       std::uint8_t      kind = 0;
       std::vector<char> data;
-      PSIO_REFLECT(IntroSend, id, to, app, kind, data)
+      /// None: every live socket of (`to`, `app`). Otherwise the ONE socket
+      /// of (`to`, `app`) with this instance id (`IntroDelivery::instance`
+      /// of something it sent): none such is `noInstance`.
+      std::optional<std::uint64_t> instance;
+      PSIO_REFLECT(IntroSend, id, to, app, kind, data, instance)
    };
 
    /// A message from the client: binary, this record packed (pssz), with
@@ -50,11 +54,17 @@ namespace LocalService
       PSIO_REFLECT(IntroRequest, present, send)
    };
 
-   /// The first message on a socket: who the node took it to be.
+   /// The first message on a socket: who the node took it to be, and the
+   /// INSTANCE id it gave this connection. An instance is one connection:
+   /// the id is random, made here when the socket opens, and gone when it
+   /// closes. It is a routing label and nothing more: no key, nothing on
+   /// the chain; what stands behind it is that this connection proved the
+   /// account. The full address of an end is (account, app, instance).
    struct IntroHello
    {
       psibase::AccountNumber account;
-      PSIO_REFLECT(IntroHello, account)
+      std::uint64_t          instance = 0;
+      PSIO_REFLECT(IntroHello, account, instance)
    };
 
    enum class IntroStatus : std::uint8_t
@@ -68,6 +78,8 @@ namespace LocalService
       rate       = 3,
       /// `present` named too many labels, or a name that is no account's.
       invalid = 4,
+      /// `send` named an instance that is no live socket of (to, app).
+      noInstance = 5,
    };
 
    /// The answer to each message from the client that asked for something.
@@ -87,7 +99,11 @@ namespace LocalService
       psibase::AccountNumber app;
       std::uint8_t           kind = 0;
       std::vector<char>      data;
-      PSIO_REFLECT(IntroDelivery, from, app, kind, data)
+      /// The instance id of the socket that sent it, as this node gave it
+      /// (never as the sender says): what an answer to that one connection
+      /// is addressed to.
+      std::uint64_t instance = 0;
+      PSIO_REFLECT(IntroDelivery, from, app, kind, data, instance)
    };
 
    /// A message to the client: binary, this record packed, with one member.
@@ -111,9 +127,10 @@ namespace LocalService
       std::int32_t                        socket;
       psibase::AccountNumber              account;
       std::vector<psibase::AccountNumber> apps;
+      std::uint64_t                       instance = 0;
       using ByAccount =
           psibase::CompositeKey<&IntroSocketRow::account, &IntroSocketRow::socket>;
-      PSIO_REFLECT(IntroSocketRow, socket, account, apps)
+      PSIO_REFLECT(IntroSocketRow, socket, account, apps, instance)
    };
    using IntroSocketTable =
        psibase::Table<IntroSocketRow, &IntroSocketRow::socket, IntroSocketRow::ByAccount{}>;
@@ -161,9 +178,12 @@ namespace LocalService
    /// It is how two parties who are online find each other (an offer and an
    /// answer of a direct connection, say) without a transaction: no action,
    /// no block, no table that outlives the node's session. An address is
-   /// (account, app). What (A, app) sends reaches the live sockets of
-   /// (B, app) and no other label of B: this service has no way to say
-   /// "from app X, to app Y".
+   /// (account, app, instance): an instance is one connection (a browser
+   /// profile's dock, an installed app, a terminal), named by an id this
+   /// node makes when the socket opens. What (A, app) sends reaches the live
+   /// sockets of (B, app), all of them or the one instance it names, and no
+   /// other label of B: this service has no way to say "from app X, to app
+   /// Y". Each delivery says which instance of A sent it.
    ///
    /// WHO A SOCKET IS. A socket is one account's, and it is decided when the
    /// socket is opened and nowhere else: by a ticket (`?ticket=`), which
