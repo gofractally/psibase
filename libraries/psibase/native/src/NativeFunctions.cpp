@@ -2492,16 +2492,34 @@ namespace psibase
       check(code.flags & ExecutionContext::isLocal, Cause::refused,
             "Service is not allowed to ask the node's vault");
       const std::span<const char> request = bytesAt(requestPtr, len);
-      // This node has no vault yet. It answers as the Rust node answers
-      // where it has none to ask (psinode-vault, `handle_packed` with no
-      // vault): bytes that are a request are told that there is no vault,
-      // whatever they ask; bytes that are none are told that they are
-      // none. Nothing is written and no run is aborted. (The checked read
-      // is the one `psio::from_pssz` of the Rust node is: members that a
-      // newer request appends are accepted.)
+      // This node has no vault yet. It answers as the Rust node's vault
+      // answers a service before one is made (psinode-vault: `handle_packed`,
+      // and `NodeVault::handle` in the state "none"). Nothing is written and
+      // no run is aborted.
       VaultReply reply;
-      reply.error = std::string(psio::validate_pssz<VaultRequest>(request).ok() ? vaultNoVault
-                                                                                : vaultNotARequest);
+      // Bytes that are no request are told that. (The checked read is the
+      // one `psio::from_pssz` of the Rust node is: members that a newer
+      // request appends are accepted.)
+      if (!psio::validate_pssz<VaultRequest>(request).ok())
+         reply.error = std::string(vaultNotARequest);
+      else
+      {
+         const std::string_view method = psio::pssz_view<VaultRequest>(request).method();
+         const bool             needsTheVault =
+             std::ranges::find(vaultKeyMethods, method) != std::end(vaultKeyMethods);
+         if (method == vaultUnlocked)
+         {
+            // It is not unlocked: the flag is false, and nothing else is said
+         }
+         else if (needsTheVault || code.codeNum == AccountNumber{"x-admin"})
+            // What needs the vault. And whatever else x-admin asks: its own
+            // methods make a vault and open it, which this node cannot do
+            // yet (there the Rust node answers otherwise)
+            reply.error = std::string(vaultNoVault);
+         else
+            // Not a service's to ask; said before the vault is looked for
+            reply.error = std::string(method) + std::string(vaultNotAServicesMethod);
+      }
       return setResult(*this, psio::to_pssz(reply));
    }
 

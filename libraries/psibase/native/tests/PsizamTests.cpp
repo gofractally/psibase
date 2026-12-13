@@ -2100,12 +2100,27 @@ TEST_CASE("The vault of a node that has none: the reply says so, and who may not
    const std::string_view notARequest =
        "11000000110000002c0000002c0000002c00000000016e6f742061207265717565737420746f207468652076"
        "61756c74";
+   // A reply that says nothing, and one of the replies to a method that is
+   // not a service's to ask (the Rust node's bytes for `public`)
+   const std::string_view nothingSaid = "11000000110000001200000012000000120000000000";
+   const std::string_view publicIsNotAServices =
+       "110000001100000047000000470000004700000000017075626c6963206973206e6f742061206d6574686f64"
+       "20612073657276696365206d61792061736b206f6620746865207661756c74";
    // (the types pack to them)
    CHECK(hexed(psio::to_pssz(psibase::VaultRequest{.method = "spki", .name = "host"})) == request);
    CHECK(hexed(psio::to_pssz(psibase::VaultReply{.error = std::string(psibase::vaultNoVault)})) ==
          noVault);
    CHECK(hexed(psio::to_pssz(
              psibase::VaultReply{.error = std::string(psibase::vaultNotARequest)})) == notARequest);
+   CHECK(hexed(psio::to_pssz(psibase::VaultReply{})) == nothingSaid);
+   // What a service that asks `method` is told when the method is not one
+   // of a service's
+   auto notAServices = [&](std::string_view method)
+   {
+      return hexed(psio::to_pssz(psibase::VaultReply{
+          .error = std::string(method) + std::string(psibase::vaultNotAServicesMethod)}));
+   };
+   CHECK(notAServices("public") == publicIsNotAServices);
 
    NativeService fixture;
    const auto    local = psibase::ExecutionContext::isLocal;
@@ -2118,19 +2133,19 @@ TEST_CASE("The vault of a node that has none: the reply says so, and who may not
       std::optional<psibase::Cause> cause;
       std::string                   error;
    };
-   auto ask = [&](psibase::DbMode mode, std::uint64_t flags, std::span<const char> bytes)
+   auto ask = [&](psibase::DbMode mode, std::uint64_t flags, std::span<const char> bytes,
+                  psibase::AccountNumber caller = {})
    {
+      if (caller == psibase::AccountNumber{})
+         caller = fixture.service;
       psibase::TransactionContext transaction{fixture.block, fixture.signedTransaction,
                                               fixture.trace, mode};
       auto                        action = fixture.action();
       psibase::ActionTrace        trace;
       psibase::ActionContext      context{transaction, action, trace};
-      HostOfATest                 host{{fixture.block.db,
-                                        transaction,
-                                        mode,
-                                        {.codeNum = fixture.service, .flags = flags},
-                                        &context}};
-      Outcome                     result;
+      HostOfATest                 host{
+          {fixture.block.db, transaction, mode, {.codeNum = caller, .flags = flags}, &context}};
+      Outcome result;
       try
       {
          result.size  = host.vault(bytes);
@@ -2155,103 +2170,187 @@ TEST_CASE("The vault of a node that has none: the reply says so, and who may not
          // What is returned is the size of the result
          CHECK(answered.size == noVault.size() / 2);
       }
-   // Whatever a request asks, and of whichever name
-   for (const char* method : {"unlocked", "sign", "mac", "secret", "epoch", "state", "challenge",
-                              "unlock", "lock", "no such method", ""})
+   // What a request asks decides the answer, as on the Rust node before a
+   // vault is made; the other members do not
+   auto asking = [](std::string_view method)
+   {
+      return psio::to_pssz(psibase::VaultRequest{.method     = std::string(method),
+                                                 .name       = "any.name",
+                                                 .passphrase = "zz",
+                                                 .text       = "x",
+                                                 .bytes      = std::vector<char>(5, 'd'),
+                                                 .file       = {'f'},
+                                                 .entropy    = {'e'}});
+   };
+   const auto xAdmin = psibase::AccountNumber{"x-admin"};
+   // Whether it is unlocked: it is not, and that is no error. For any caller
+   for (auto caller : {fixture.service, xAdmin})
+   {
+      const auto answered = ask(rpc, local, asking("unlocked"), caller);
+      CHECK(!answered.cause);
+      CHECK(answered.reply == nothingSaid);
+      CHECK(answered.size == nothingSaid.size() / 2);
+   }
+   // What needs the vault: there is none. For any caller
+   for (const char* method : {"spki", "sign", "mac", "secret", "epoch"})
+      for (auto caller : {fixture.service, xAdmin})
+      {
+         INFO(method);
+         CHECK(ask(rpc, local, asking(method), caller).reply == noVault);
+      }
+   // What is not a service's to ask: the methods of an admin, those of the
+   // vault module that the node does not give a service, and what is no
+   // method at all. A service is told so, by the method's name
+   const char* const others[] = {"public",
+                                 "seal",
+                                 "open",
+                                 "app-sign",
+                                 "app-decap",
+                                 "challenge",
+                                 "unlock",
+                                 "state",
+                                 "lock",
+                                 "approve",
+                                 "remove-admin",
+                                 "set-secret",
+                                 "remove-secret",
+                                 "import",
+                                 "export",
+                                 "prepare",
+                                 "activate",
+                                 "no such method",
+                                 "",
+                                 "UNLOCKED",
+                                 "unlocked ",
+                                 "\xc3\xa9\xc3\xa8"};
+   for (const char* method : others)
    {
       INFO(method);
-      const psibase::VaultRequest asked{.method     = method,
-                                        .name       = "any.name",
-                                        .passphrase = "00",
-                                        .text       = "1",
-                                        .bytes      = std::vector<char>(32, 'd'),
-                                        .file       = {'f'},
-                                        .entropy    = {'e'}};
-      CHECK(ask(rpc, local, psio::to_pssz(asked)).reply == noVault);
+      const auto answered = ask(rpc, local, asking(method));
+      CHECK(!answered.cause);
+      CHECK(answered.reply == notAServices(method));
+      CHECK(answered.size == answered.reply.size() / 2);
+      // x-admin asks the same of a node that cannot make a vault yet
+      CHECK(ask(rpc, local, asking(method), xAdmin).reply == noVault);
+   }
+   CHECK(ask(rpc, local, asking("public")).reply == publicIsNotAServices);
+   {
+      // The whole method is in the reply, however long
+      const std::string long300(300, 'm');
+      CHECK(ask(rpc, local, asking(long300)).reply == notAServices(long300));
    }
 
    // Bytes that are no request are told that; the call does not fail. Which
-   // bytes are one: these 25 were given to the Rust node's psinode-vault
-   // (handle_packed, no vault) and it answers each as here.
+   // bytes are one, and what each is answered: these 25 were given to the
+   // Rust node's psinode-vault (a vault in the state "none", asked by a
+   // service) and it answers each with the bytes expected here.
+   enum class Told
+   {
+      notARequest,
+      noVault,
+      nothing,
+      notAServices,  // (of the method "")
+   };
    struct Bytes
    {
       const char*      what;
       std::string_view hex;
-      bool             isRequest;
+      Told             told;
    };
    const Bytes cases[] = {
-       {"no bytes", "", false},
-       {"three bytes", "010203", false},
-       {"the request", request, true},
-       {"a reply", noVault, false},
-       {"a reply with no error", "11000000110000001200000012000000120000000000", false},
+       {"no bytes", "", Told::notARequest},
+       {"three bytes", "010203", Told::notARequest},
+       {"the request", request, Told::noVault},
+       {"a reply", noVault, Told::notARequest},
+       {"a reply with no error", "11000000110000001200000012000000120000000000", Told::notARequest},
        {"the request without its last byte",
-        "1c0000001c00000020000000240000002400000024000000240000002400000073706b69686f73", false},
+        "1c0000001c00000020000000240000002400000024000000240000002400000073706b69686f73",
+        Told::notARequest},
        {"method not UTF-8",
-        "1c0000001c000000200000002400000024000000240000002400000024000000ff706b69686f7374", false},
+        "1c0000001c000000200000002400000024000000240000002400000024000000ff706b69686f7374",
+        Told::notARequest},
        {"name not UTF-8",
-        "1c0000001c00000020000000240000002400000024000000240000002400000073706b69ff6f7374", false},
+        "1c0000001c00000020000000240000002400000024000000240000002400000073706b69ff6f7374",
+        Told::notARequest},
        {"passphrase not UTF-8",
         "1c0000001c00000020000000240000002500000025000000250000002500000073706b69686f7374"
         "ff",
-        false},
+        Told::notARequest},
        {"text not UTF-8",
         "1c0000001c00000020000000240000002400000025000000250000002500000073706b69686f7374"
         "ff",
-        false},
+        Told::notARequest},
        {"bytes of one byte ff",
         "1c0000001c00000020000000240000002400000024000000250000002500000073706b69686f7374"
         "ff",
-        true},
+        Told::noVault},
        {"an offset before the one before it",
-        "1c0000001c00000020000000240000002000000024000000240000002400000073706b69686f7374", false},
+        "1c0000001c00000020000000240000002000000024000000240000002400000073706b69686f7374",
+        Told::notARequest},
        {"an offset past the end",
-        "1c0000001c00000020000000240000002400000024000000240000002800000073706b69686f7374", false},
+        "1c0000001c00000020000000240000002400000024000000240000002800000073706b69686f7374",
+        Told::notARequest},
        // (what follows the name is the last member's: its end is the end)
        {"the request and one byte",
         "1c0000001c00000020000000240000002400000024000000240000002400000073706b69686f7374"
         "00",
-        true},
+        Told::noVault},
        // (a request of a later text, with a member more, is still a request)
        {"8 members, the last an optional that is there",
         "20000000200000002400000028000000280000002800000028000000280000002800000073706b69"
         "686f73740178",
-        true},
+        Told::noVault},
        {"8 members, the last a text",
         "20000000200000002400000028000000280000002800000028000000280000002800000073706b69"
         "686f737478",
-        true},
+        Told::noVault},
        {"8 members, the last empty",
         "20000000200000002400000028000000280000002800000028000000280000002800000073706b69"
         "686f7374",
-        true},
+        Told::noVault},
        // (one with a member less is not)
        {"6 members", "18000000180000001c0000002000000020000000200000002000000073706b69686f7374",
-        false},
+        Told::notARequest},
        // (the header says where the members begin, and the first begins there)
        {"a gap before the first member",
         "1c000000200000002400000028000000280000002800000028000000280000000000000073706b69"
         "686f7374",
-        false},
+        Told::notARequest},
        {"a header that cuts a member",
         "1d0000001d0000002100000025000000250000002500000025000000250000000073706b69686f73"
         "74",
-        false},
+        Told::notARequest},
        {"a header of 0xffffffff",
-        "ffffffff1c00000020000000240000002400000024000000240000002400000073706b69686f7374", false},
-       {"a header of zero", "00000000", false},
-       {"the header alone", "1c000000", false},
+        "ffffffff1c00000020000000240000002400000024000000240000002400000073706b69686f7374",
+        Told::notARequest},
+       {"a header of zero", "00000000", Told::notARequest},
+       {"the header alone", "1c000000", Told::notARequest},
        {"all members empty", "1c0000001c0000001c0000001c0000001c0000001c0000001c0000001c000000",
-        true},
+        Told::notAServices},
        {"method unlocked",
-        "1c0000001c000000240000002400000024000000240000002400000024000000756e6c6f636b6564", true},
+        "1c0000001c000000240000002400000024000000240000002400000024000000756e6c6f636b6564",
+        Told::nothing},
    };
    for (const auto& item : cases)
    {
       INFO(item.what);
       const auto answered = ask(rpc, local, unhexed(item.hex));
       CHECK(!answered.cause);
-      CHECK(answered.reply == (item.isRequest ? noVault : notARequest));
+      switch (item.told)
+      {
+         case Told::notARequest:
+            CHECK(answered.reply == notARequest);
+            break;
+         case Told::noVault:
+            CHECK(answered.reply == noVault);
+            break;
+         case Told::nothing:
+            CHECK(answered.reply == nothingSaid);
+            break;
+         case Told::notAServices:
+            CHECK(answered.reply == notAServices(""));
+            break;
+      }
       CHECK(answered.size == answered.reply.size() / 2);
    }
 
