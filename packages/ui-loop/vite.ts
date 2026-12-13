@@ -103,8 +103,9 @@ export function uiLoop(config: ConfigEnv, options: UiLoopOptions): Plugin {
         }),
         transformIndexHtml: {
             order: "pre",
-            handler: (html) => {
-                if (!dummy || !review) return html;
+            handler: (html, ctx) => {
+                // (The page itself: a second document of the app, an approval page or a helper frame, is as it is.)
+                if (!dummy || !review || ctx.path !== "/index.html") return html;
                 const entry = /<script type="module" src="[^"]+"><\/script>/;
                 if (!entry.test(html)) throw new Error("ui-loop: the page has no module entry to put the review in place of");
                 return html.replace(entry, `<script type="module" src="${review}"></script>`);
