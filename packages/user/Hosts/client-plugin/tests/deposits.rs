@@ -158,11 +158,79 @@ fn call(
                     );
                 }
                 (HOST, "subscribe") => {}
+                // (The chain's answer to the cap query: recorded as asked, so that a test sees whether the
+                // chain was asked at all.)
+                (HOST, "query") => {
+                    let a: args::query = psio::from_pssz(&envelope.body).unwrap();
+                    submitted.push(("query".to_string(), a.request.body.clone()));
+                    broker::reply(
+                        plugin,
+                        envelope.request,
+                        OK,
+                        psio::to_pssz(&CAP_ANSWER.as_bytes().to_vec()),
+                    );
+                }
                 (to, method) => panic!("the plugin asked {to} for {method}"),
             }
         }
     }
     panic!("no answer");
+}
+
+const CAP_ANSWER: &str = r#"{"data":{"deposit":{"account":"alice","host":"hostb","cap":"700","capLower":"0","capLowerFrom":0,"month":202612,"drawnThisMonth":"250"}}}"#;
+
+/// THE PERSON'S CAP AND WHAT A HOST DREW ARE TOLD TO THE HOSTS PAGE AND THE DOCK, and to no other app (S2 of
+/// the landing review: any app's plugin could ask, signed in). A gate that lets any signed-in caller through,
+/// or one that asks the chain before it looks who asks, fails here.
+#[test]
+fn the_cap_is_told_to_the_own_page_and_the_dock_only() {
+    broker::reset();
+    broker::login(
+        plugin,
+        "alice",
+        "hosts",
+        "0707070707070707070707070707070707070707070707070707070707070707",
+    );
+    let mut asked = Vec::new();
+    let host = psio::to_pssz(&("hostb".to_string(),));
+    for (from, origin) in [
+        ("ipfs/view", "ipfs"),
+        ("ipfs", "ipfs"),
+        ("ipfs", "hosts"),
+        ("chat", "www"),
+        ("hosts", "hosts"),
+    ] {
+        assert!(
+            call(from, origin, 5, "my_cap", host.clone(), &mut asked)
+                .unwrap_err()
+                .contains("own page only"),
+            "{from} from {origin}"
+        );
+    }
+    assert!(asked.is_empty(), "and the chain was not asked for them");
+    for (n, (from, origin)) in [("hosts/view", "hosts"), ("www", "www")]
+        .into_iter()
+        .enumerate()
+    {
+        let cap: hosts_client_api::Cap = psio::from_pssz(
+            &call(
+                from,
+                origin,
+                6 + n as u64,
+                "my_cap",
+                host.clone(),
+                &mut asked,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            (cap.cap.as_str(), cap.drawn.as_str(), cap.month),
+            ("700", "250", 202612),
+            "{from}"
+        );
+    }
+    assert_eq!(asked.len(), 2);
 }
 
 #[test]

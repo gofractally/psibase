@@ -80,7 +80,7 @@ interface! {
     pub trait Api = "hosts" {
         fn login(user: String, service: String, chain: String);
 
-        // ---- for any app's plugin, and the page: reads ----
+        // ---- for any app's plugin, and the page: reads (but `my_cap`) ----
         /// One host. None: the account is not a registered host.
         fn host(account: String) -> Option<Host>;
         /// The accounts that claim `domain` (at most 20). More than one
@@ -93,7 +93,9 @@ interface! {
         /// offline tries them in this order.
         fn hosts_of(account: String) -> Vec<String>;
         /// The signed-in account's own cap for `host` (the chain tells it
-        /// to the account and to that host only).
+        /// to the account and to that host only). ANSWERED TO THE HOSTS
+        /// APP'S OWN PAGE AND TO THE DOCK ONLY: no other app's plugin is
+        /// told what the person lets a host draw, nor what it drew.
         fn my_cap(host: String) -> Cap;
     }
 }
