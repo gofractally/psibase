@@ -458,6 +458,39 @@ pub struct PushReply {
     /// Present iff `outcome` is not `"ok"`.
     #[serde(default)]
     pub error: Option<String>,
+    /// A failed trial (`"trial_failed"`): who refused it and with what
+    /// (doc/consensus/host-api.md, section 16).
+    #[serde(default)]
+    pub refusal: Option<PushRefusal>,
+}
+
+/// The answer to a refused push (doc/consensus/host-api.md, section 16):
+/// the body of a status 500, and `PushReply::refusal`. Every member is
+/// text, as the reply's own are.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, Serialize, Deserialize)]
+pub struct PushRefusal {
+    /// `"service"` or `"node"`.
+    pub cause: String,
+    pub error: PushRefusalError,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushRefusalError {
+    /// The transaction id, 64 lower-case hex digits.
+    pub trx_id: String,
+    /// The top-level action that failed; none of the three when the
+    /// failure is outside an action.
+    #[serde(default)]
+    pub action_index: Option<u32>,
+    #[serde(default)]
+    pub service: Option<String>,
+    #[serde(default)]
+    pub method: Option<String>,
+    /// Lower-case hex: a service's bytes as they are, or the node's cause
+    /// code as a u32, low byte first.
+    pub bytes: String,
 }
 
 /// Answered when a block containing the transaction is published: a query

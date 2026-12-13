@@ -370,19 +370,31 @@ the REFUSAL:
   "error": { "trxId": hex, "actionIndex": u32, "service": name, "method": name, "bytes": hex },
   "text":  string }
 ```
+- THE TYPE, one for JSON and for the packed reply, members in this order, every member text
+  as `PushReply`'s own are (Rust: `PushRefusal` in `rust/psibase/src/rpc.rs`):
+  `PushRefusal { cause: string, error: PushRefusalError, text: string }`,
+  `PushRefusalError { trxId: string, actionIndex: optional<u32>, service: optional<string>,
+  method: optional<string>, bytes: string }`. `trxId` and `bytes` are LOWER-CASE hex;
+  `service` and `method` are the names as text. An optional member with no value is written
+  as the reply's other optional members are; a reader takes `null` and an absent member alike.
 - `cause` is the WORD: "service" when the trace's `cause` is 0, "node" otherwise. For a node
-  cause `error.bytes` is ONE byte, the node's cause code (`causes` in the table); for a service
-  cause it is the top-level service's bytes as they are. The number is nowhere else in this
-  object. (The trace itself, where one is sent, keeps `cause` as the number.)
+  cause `error.bytes` is the node's cause code (`causes` in the table) as a u32, low byte
+  first (8 hex digits); for a service cause it is the top-level service's bytes as they are.
+  The number is nowhere else in this object. (The trace itself, where one is sent, keeps
+  `cause` as the number.)
 - `actionIndex`, `service`, `method` are the top-level action's that failed: Transact's
-  statement of what it called. All three are absent when the failure is outside an action
+  statement of what it called. All three have no value when the failure is outside an action
   (authorization, expiry, a duplicate).
-- `text`: for a service cause the bytes read as text (alternative 0 of the error type, until
-  typed errors exist: the bytes as UTF-8); for a node cause the node's text where a trace is
+- `text`: for a service cause the bytes read as UTF-8. Today both SDKs abort with the bare
+  words (no index of an alternative before them), so `bytes` and `text` say the same and a
+  typed error cannot be told from text; when typed errors are defined (section 15, 6) this
+  line and the SDKs change together. For a node cause: the node's text where a trace is
   kept, otherwise the cause's name.
-- A push refused before anything is kept for it (RTransact's own refusal: there is no trace):
-  status 500, `Content-Type: application/json`, the refusal with `cause` "service" and
-  `error` holding `trxId` and `bytes` only.
-- A failed trial stays status 200 with a `PushReply`; `PushReply` gains a trailing optional
-  member `refusal` holding the same object. Its `error` text stays as it is.
-
+- A push refused before anything is kept for it (RTransact's own refusal, there is no trace;
+  the used-sequence refusal of PUSH-LEVELS.md is the case): status 500,
+  `Content-Type: application/json`, the refusal with `cause` "service" and `error` holding
+  `trxId` and `bytes` only.
+- A failed trial (`trial_failed`; a duplicate is one, with the id and no action) stays status
+  200 with a `PushReply`; `PushReply` gains a trailing optional member `refusal` holding the
+  same object. Its `error` text stays as it is. Replies whose outcome is `failed` or `expired`
+  carry no `refusal`.
