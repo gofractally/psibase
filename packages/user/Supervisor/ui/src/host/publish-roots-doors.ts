@@ -4,7 +4,7 @@ import { siblingUrl } from "@psibase/common-lib/rpc";
 
 import { failure } from "./failure";
 import { GRAPHQL, createPql } from "./pql";
-import { MARKS_TABLE, appOfMarkKey, isRemovedMark, markKey, removedMark } from "./publications";
+import { ACCOUNT_MARK, MARKS_TABLE, appOfMarkKey, isOtherMark, isRemovedMark, markKey, removedMark } from "./publications";
 import { indexedDbBackend } from "./tables";
 import { KEY_ROOTS, type KeyRow, type Roots, type RootsDoors } from "./publish-roots";
 
@@ -90,6 +90,17 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
             (await indexedDbBackend(chain, account)(KEY_ROOTS, MARKS_TABLE).rows())
                 .filter(([, mark]) => isRemovedMark(mark))
                 .map(([key]) => appOfMarkKey(key))
+                .filter((app): app is string => app !== undefined),
+        accountRow: async (account) => {
+            const answer = await pql.post(KEY_ROOTS, GRAPHQL, text.encode(`query { account(account: ${JSON.stringify(account)}) { account state } }`), false);
+            const entry = (JSON.parse(new TextDecoder().decode(answer.body)) as { data?: { account?: { account?: unknown; state?: unknown } } }).data?.account;
+            if (entry?.account !== account || typeof entry.state !== "string") throw new Error(failure("host", "the key roots directory's answer was not understood"));
+            return entry.state === "first-contact";
+        },
+        others: async (account) =>
+            (await indexedDbBackend(chain, account)(KEY_ROOTS, MARKS_TABLE).rows())
+                .filter(([, mark]) => isOtherMark(mark))
+                .map(([key]) => (key === markKey(ACCOUNT_MARK) ? ACCOUNT_MARK : appOfMarkKey(key)))
                 .filter((app): app is string => app !== undefined),
         sha256: async (bytes) => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as BufferSource)),
         kept: {

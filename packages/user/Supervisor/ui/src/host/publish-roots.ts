@@ -74,9 +74,20 @@ export const packSet = (roots: Roots): Uint8Array => SetArgs.encodeChecked({ exp
 
 /** One of the account's own published keys, an app each (`key-roots`' `AppKey` row): 1 a plain key, 2 an extended one. */
 /** `kind` 0: NO ROW, and the person's remove holds (the app is not let publish it again from this device until they say). */
-export type KeyRow = { app: string; kind: number };
+/**
+ * `other`: THE ROW HOLDS A KEY THIS DEVICE'S PASSKEY DOES NOT MAKE (the host learnt it when it would have published,
+ * ./publications.ts): what is sealed to it cannot be opened here. THE ACCOUNT'S OWN ROW is listed only then, as the
+ * app `ACCOUNT_ROW` with `kind` `KIND_ACCOUNT`.
+ */
+export type KeyRow = { app: string; kind: number; other?: true };
+/** The account's own row (its first-contact key) among the rows: no app's name. */
+export const ACCOUNT_ROW = "";
+export const KIND_ACCOUNT = 3;
 /** `key-roots::removeAppKey`'s argument, as the service reads it. */
 const RemoveArgs = psio.record("removeAppKey", { app: psio.u64 });
+/** `key-roots::removeAccount`'s arguments: none. */
+const NoArgs = psio.record("removeAccount", {});
+export const packRemoveAccount = (): Uint8Array => NoArgs.encodeChecked({});
 
 export type RootsDoors = {
     /** The chain's id, hex. */
@@ -94,6 +105,10 @@ export type RootsDoors = {
     /** Sends the signed transaction and waits for its block. Throws with the node's reason. */
     push(signed: Uint8Array): Promise<void>;
     sha256(bytes: Uint8Array): Promise<Uint8Array>;
+    /** Whether the account has its own row (`key-roots`' `Account`: the first-contact key). Throws where that cannot be read. */
+    accountRow(account: string): Promise<boolean>;
+    /** The apps whose row the host marked as holding a key this device's passkey does not make (`ACCOUNT_ROW`: the account's own). */
+    others(account: string): Promise<string[]>;
     /** What this device remembers (this origin's storage): nothing secret is kept in it. */
     kept: { get(key: string): string | null; set(key: string, value: string): void };
     /**
@@ -230,14 +245,27 @@ export const packRemove = (app: string): Uint8Array | undefined => {
  */
 export const keyRowsAsked = async (account: string, remove: string | undefined, press: boolean, doors: RootsDoors): Promise<KeyRow[]> => {
     if (accountNumber(account) === undefined) throw new Error(failure("host", "not an account"));
-    if (remove !== undefined && press === true) {
+    const others = () => doors.others(account).catch(() => [] as string[]);
+    const unsigned = () => new Error(failure("vault-locked", "this device's vault could not sign for the account just now: nothing was sent"));
+    if (remove === ACCOUNT_ROW && press === true) {
+        // THE ACCOUNT'S OWN ROW goes only where it holds a key this device's passkey does not make, and it is there.
+        // NO HOLD: the person removed a WRONG key, and this device's goes with the next thing they do.
+        if ((await others()).includes(ACCOUNT_ROW) && (await doors.accountRow(account))) {
+            if (!(await sendAlone(account, "removeAccount", packRemoveAccount(), doors))) throw unsigned();
+            await doors.release(account, ACCOUNT_ROW);
+        }
+    } else if (remove !== undefined && press === true) {
         const data = packRemove(remove);
         if (!data) throw new Error(failure("host", "not an app"));
         // (Only a row that is there: a press on a row another device already removed sends nothing.)
         if ((await doors.rows(account)).some((row) => row.app === remove)) {
-            if (!(await sendAlone(account, "removeAppKey", data, doors))) throw new Error(failure("vault-locked", "this device's vault could not sign for the account just now: nothing was sent"));
-            // THE REMOVE HOLDS: the app's plugin is answered `removed` and queues nothing, until the person says otherwise.
-            await doors.hold(account, remove);
+            const wrong = (await others()).includes(remove);
+            if (!(await sendAlone(account, "removeAppKey", data, doors))) throw unsigned();
+            // A WRONG KEY REMOVED DOES NOT HOLD: the mark goes, and the app publishes this device's key with the
+            // person's next transaction there. THE REMOVE OF THIS DEVICE'S OWN KEY HOLDS: the app's plugin is
+            // answered `removed` and queues nothing, until the person says otherwise.
+            if (wrong) await doors.release(account, remove);
+            else await doors.hold(account, remove);
         } else if ((await doors.held(account)).includes(remove)) {
             // THE PRESS ON A REMOVED APP ("Publish again"): the hold is lifted and nothing is sent. The app's next
             // `app_publish` queues its row, and it rides the person's next transaction there.
@@ -246,5 +274,8 @@ export const keyRowsAsked = async (account: string, remove: string | undefined, 
     }
     const rows = await doors.rows(account);
     const held = await doors.held(account).catch(() => [] as string[]);
-    return [...rows, ...held.filter((app) => !rows.some((row) => row.app === app)).map((app) => ({ app, kind: 0 }))];
+    const other = await others();
+    // (A mark is this device's memory: the account's row is listed only while the chain still has one.)
+    const own = other.includes(ACCOUNT_ROW) && (await doors.accountRow(account).catch(() => false)) ? [{ app: ACCOUNT_ROW, kind: KIND_ACCOUNT, other: true as const }] : [];
+    return [...own, ...rows.map((row) => (other.includes(row.app) ? { ...row, other: true as const } : row)), ...held.filter((app) => !rows.some((row) => row.app === app)).map((app) => ({ app, kind: 0 }))];
 };

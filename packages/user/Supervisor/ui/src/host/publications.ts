@@ -75,6 +75,8 @@ type Mark = { what: "same"; kind: number; at: number } | { what: "other"; at: nu
 export const removedMark = (now: number) => hex(`removed:${now}`);
 /** Whether a kept mark is that one. It does not lapse. */
 export const isRemovedMark = (kept: string | null) => !!kept && /^removed:\d{1,16}$/.test(unhex(kept));
+/** Whether a kept mark says THE ROW HOLDS A KEY THIS DEVICE'S PASSKEY DOES NOT MAKE, whenever it was written: what the dock's panel lists (./publish-roots.ts). */
+export const isOtherMark = (kept: string | null) => !!kept && /^other:\d{1,16}$/.test(unhex(kept));
 /** The app a mark's key is for; undefined: the account's own row, or no mark's key. */
 export const appOfMarkKey = (key: string) => /^row:(.+)$/.exec(unhex(key))?.[1];
 const markText = (mark: Mark) => hex(mark.what === "same" ? `same:${mark.kind}:${mark.at}` : `${mark.what}:${mark.at}`);

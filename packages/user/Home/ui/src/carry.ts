@@ -171,13 +171,26 @@ export interface Carrier {
  * One of the account's published keys (common-lib messaging, `key-rows`): `kind` 1 a plain key, 2 an extended one.
  * `kind` 0: NO KEY IS PUBLISHED for the app because the person removed it here, and the app is held from
  * publishing it again from this device until they press "Publish again" (the same request, naming the app).
+ * `other`: THE ROW HOLDS A KEY THE PASSKEY ON THIS DEVICE DOES NOT MAKE (what is sealed to it cannot be opened here);
+ * its removal does not hold.
  */
-export type KeyRow = { app: string; kind: number };
+export type KeyRow = { app: string; kind: number; other?: true };
+/** THE ACCOUNT'S OWN ROW among them (its first-contact key): no app's name, `kind` 3. Listed only with `other`. */
+export const ACCOUNT_ROW = "";
+export const KIND_ACCOUNT = 3;
 const APP_NAME = /^[a-z][a-z0-9-]{0,17}$/;
 /** The rows of an answer, if it is one: at most 256, each an app's name and a kind. */
 const keyRowsOf = (rows: unknown): KeyRow[] | undefined =>
-    Array.isArray(rows) && rows.length <= 256 && rows.every((row) => typeof row?.app === "string" && APP_NAME.test(row.app) && (row.kind === 0 || row.kind === 1 || row.kind === 2))
-        ? (rows as KeyRow[]).map((row) => ({ app: row.app, kind: row.kind }))
+    Array.isArray(rows) &&
+    rows.length <= 257 &&
+    rows.every(
+        (row) =>
+            typeof row?.app === "string" &&
+            (row.other === undefined || row.other === true) &&
+            // (The account's own row is said only as another passkey's; an app's removed-and-held row never is.)
+            (row.app === ACCOUNT_ROW ? row.kind === KIND_ACCOUNT && row.other === true : APP_NAME.test(row.app) && (row.kind === 1 || row.kind === 2 || (row.kind === 0 && row.other === undefined))),
+    )
+        ? (rows as KeyRow[]).map((row) => ({ app: row.app, kind: row.kind, ...(row.other === true ? { other: true as const } : {}) }))
         : undefined;
 
 /** What the supervisor's frame says of an account's key roots (common-lib messaging, `key-roots`). */
