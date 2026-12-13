@@ -45,13 +45,16 @@ namespace LocalService
    PSIO_REFLECT_TYPENAME(AdminPasskeyTable)
 
    /// A signed-in browser. The cookie's value is not kept: `id` is the
-   /// SHA-256 of it, in hex.
+   /// SHA-256 of it, in hex. `credential` is the id of the passkey that
+   /// made the session (enrolled it or signed in with it): who is acting
+   /// on the node's vault is read from here and from nowhere else.
    struct AdminSessionRow
    {
-      std::string  id;
-      std::int64_t expires = 0;
-      std::int64_t created = 0;
-      PSIO_REFLECT(AdminSessionRow, id, expires, created)
+      std::string       id;
+      std::int64_t      expires = 0;
+      std::int64_t      created = 0;
+      std::vector<char> credential;
+      PSIO_REFLECT(AdminSessionRow, id, expires, created, credential)
    };
    using AdminSessionTable = psibase::Table<AdminSessionRow, &AdminSessionRow::id>;
    PSIO_REFLECT_TYPENAME(AdminSessionTable)
@@ -76,7 +79,11 @@ namespace LocalService
    PSIO_REFLECT_TYPENAME(AdminEnrollTriesTable)
 
    /// A challenge that was issued and not yet used. `challenge` is 32 random
-   /// bytes in base64url.
+   /// bytes in base64url. `vaultNonce`, of a sign-in challenge: the nonce of
+   /// the challenge the node's vault gave with it (32 bytes), which names
+   /// the node's key the page seals the passkey's unlock secret to; empty
+   /// if the vault gave none. It is used with this challenge and never
+   /// taken from a request.
    struct AdminChallengeRow
    {
       static constexpr std::uint8_t enroll = 0;
@@ -85,7 +92,8 @@ namespace LocalService
       std::uint8_t                  purpose = 0;
       std::int64_t                  expires = 0;
       std::int64_t                  issued  = 0;
-      PSIO_REFLECT(AdminChallengeRow, challenge, purpose, expires, issued)
+      std::vector<char>             vaultNonce;
+      PSIO_REFLECT(AdminChallengeRow, challenge, purpose, expires, issued, vaultNonce)
    };
    using AdminChallengeTable = psibase::Table<AdminChallengeRow, &AdminChallengeRow::challenge>;
    PSIO_REFLECT_TYPENAME(AdminChallengeTable)
