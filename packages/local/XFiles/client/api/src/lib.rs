@@ -167,31 +167,6 @@ pub struct HostFile {
     pub time_ms: u64,
 }
 
-/// A block the host keeps for the account in the app, as the host lists it
-/// (`xfiles_wire::BlockRef`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct KeptBlock {
-    pub cid: Vec<u8>,
-    pub size: u32,
-    /// Who may read it (`xfiles_wire::read`): 3 with no `readers` is the
-    /// owner alone.
-    pub read: u8,
-    pub readers: u32,
-    /// When the account's pin was made, by the host's clock.
-    pub stored_ms: u64,
-    /// An outbox permission holds it.
-    pub held: bool,
-}
-
-/// One page of the host's list of blocks (`xfiles_wire::BlockList`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct Kept {
-    pub blocks: Vec<KeptBlock>,
-    pub more: bool,
-    /// The host's clock at this answer.
-    pub now_ms: u64,
-}
-
 /// A month's use at a host, as the host signed it (`xfiles_wire::Statement`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Statement {
@@ -253,21 +228,6 @@ macro_rules! hosts_interface {
         /// page asks BEFORE it contacts a name at all: nothing is sent to
         /// a domain no host registered.
         fn host_listed(domain: String) -> Vec<String>;
-        /// The domains of the hosts the signed-in account lists as its
-        /// own in the Hosts registry (`hosts_of`, its first sixteen), in
-        /// its order: where the page's sweep looks. Read through the
-        /// person's own node; nothing is sent to any of them by this.
-        fn my_host_domains() -> Vec<String>;
-        /// THE SWEEP at one host (XFILES.md, "The sweep of blocks no
-        /// root names"), done by the plugin itself: the host verified
-        /// and a session opened as for any request of this app, the
-        /// account's list of files read, and what the host keeps that
-        /// neither the list nor a file of it names dropped by the
-        /// account's ordinary signed order. How many blocks went.
-        /// REACHED BY THE ONE PATH (`host::outside`): a host that is not
-        /// on the person's list for this app is an error (the
-        /// platform's `not-allowed`), and nobody is asked anything.
-        fn sweep_host(domain: String) -> u32;
         /// `answer`: what the node answered to the last `host_hello` for
         /// `domain` (the bytes, as they came). See the module's words for
         /// what is checked. A nonce is used once: ask `host_hello` again
@@ -300,13 +260,16 @@ macro_rules! hosts_interface {
         /// is no longer kept by the new list (deleted, or replaced by
         /// other content), THE PERSON IS ASKED by the client, naming the
         /// files and the host, before anything is signed. None: the
-        /// account has no key roots.
+        /// account has no key roots. THE UPDATE SAYS WHAT IS KEPT: it
+        /// adopts the blocks the new list names that the old one did not
+        /// (every file's parts; for a file kept unsealed the block of its
+        /// own content id; the list's block) and releases the reverse, as
+        /// the plugin works them out from the two lists. The page stores
+        /// those blocks BEFORE it sends the update: a host answers 422
+        /// `not-stored` with the ids it lacks. More than 2,048 blocks
+        /// changed: a failure of kind `too-many`, and the page makes the
+        /// change in several lists.
         fn tree_root(domain: String, last: Vec<u8>, tree: Vec<u8>, files: Vec<$crate::HostFile>) -> Option<$crate::TreeRoot>;
-        /// The account's signed word that it no longer keeps these blocks
-        /// (`SignedDrop` bytes, to `POST …/v1/drop`). Signed ONLY for
-        /// blocks the list the host holds now (`last`, `tree`, as in
-        /// `tree_root`) does not name: a part of a listed file is refused.
-        fn drop_body(domain: String, last: Vec<u8>, tree: Vec<u8>, cids: Vec<Vec<u8>>) -> Vec<u8>;
         /// WHO MAY READ ONE FILE of the list the host holds now (`last`,
         /// `tree`): the account's signed word (`SignedPermit` bytes, to
         /// `POST …/v1/permission`). `read` 1 anyone, with no sign-in, AND
@@ -323,12 +286,6 @@ macro_rules! hosts_interface {
         /// give at its own prices. `state::OK`, or `state::NOT_VERIFIED`
         /// with the numbers left at zero.
         fn host_statement(domain: String, body: Vec<u8>) -> $crate::Statement;
-        /// ONE PAGE OF THE HOST'S LIST OF THE ACCOUNT'S BLOCKS
-        /// (`GET …/v1/blocks`, the bytes as they came), read: for the
-        /// page's sweep of blocks no root names. Nothing is signed or
-        /// decided here; what the sweep drops still goes through
-        /// `drop_body`, which signs for no block the list names.
-        fn kept_blocks(list: Vec<u8>) -> $crate::Kept;
     }
         }
     };

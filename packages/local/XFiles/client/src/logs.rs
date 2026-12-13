@@ -197,16 +197,6 @@ pub fn named(manifest: &Manifest) -> Vec<Vec<u8>> {
     out
 }
 
-/// The blocks `old` names and `new` does not: what is deleted at the host
-/// after the root has moved to `new`.
-pub fn dropped(old: &Manifest, new: &Manifest) -> Vec<Vec<u8>> {
-    let kept = named(new);
-    named(old)
-        .into_iter()
-        .filter(|id| !kept.contains(id))
-        .collect()
-}
-
 /// WHAT A DEVICE REMEMBERS of an (host, account, app): kept by the app in
 /// its own tables (pssz), handed to the library with every read.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]

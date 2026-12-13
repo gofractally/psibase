@@ -145,7 +145,6 @@ async fn walk() -> Result<String> {
         a.merge_due() && mine(&a).tails.len() == 4,
         "four tails: a segment's worth",
     )?;
-    a.flush().await?;
     let named_before = logs::named(&a.manifest).len() + 1;
     check(stored() == named_before, "nothing unnamed before the merge")?;
     CUT.with(|cut| *cut.borrow_mut() = Some(("POST", "/root", 0)));
@@ -172,14 +171,17 @@ async fn walk() -> Result<String> {
         mine(&a).closed.len() == 1 && mine(&a).closed[0].records == 16 && mine(&a).tails.is_empty(),
         "the four tails are one closed segment of 16 records",
     )?;
-    a.flush().await?;
+    // (The stopped try left its segment and its manifest stored and unnamed: the try that finishes ADOPTS those
+    // very blocks, and releases the four tails and the manifest before, in its one update.)
     check(
-        stored() == logs::named(&a.manifest).len() + 1,
+        left == 2 && stored() == logs::named(&a.manifest).len() + 1,
         &format!("after it nothing unnamed is left, the stopped try's blocks among them ({left} were left by it)"),
     )?;
     check(
         merge_sent < (SEGMENT + 1000) as u64,
-        &format!("a merge sends the segment once (and the manifest, the root and the order to drop): {merge_sent}"),
+        &format!(
+            "a merge sends the segment once (and the manifest and the root update): {merge_sent}"
+        ),
     )?;
 
     // ---- READING AFTER A MERGE: the device that merged, and one that last saw the tails
@@ -217,22 +219,19 @@ async fn walk() -> Result<String> {
         "the merged segment and the other device's record are both in the root",
     )?;
 
-    // ---- A MERGE THAT STOPS AFTER THE ROOT MOVED (the device goes away before the drop): merged, readable, and
-    // the old tails are what is left at the host
+    // ---- (a) A DEVICE THAT GOES AWAY RIGHT AFTER ITS UPDATE WAS TAKEN LEAVES NOTHING: the update that named the
+    // merged segment released the four tails and the manifest before. There is no second step to be cut off.
     for n in 32..48 {
         a.append(vec![record(n)], None, &mut seen_a, holds).await?;
         written.push(record(n));
     }
-    a.flush().await?;
-    // (What the other device has not yet dropped of its own is there already, and is not this merge's.)
+    // (What the other device's refused tries left stored is there already, and is not this merge's.)
     let unnamed_before = stored() - (logs::named(&a.manifest).len() + 1);
-    CUT.with(|cut| *cut.borrow_mut() = Some(("POST", "/drop", 0)));
     check(
         a.merge(&mut seen_a, holds).await?,
         "the root moved: the merge is done",
     )?;
     drop(a);
-    CUT.with(|cut| *cut.borrow_mut() = None);
     let mut a = logs_of("aaaa").await?;
     a.refresh(&mut seen_a).await?;
     check(
@@ -240,7 +239,17 @@ async fn walk() -> Result<String> {
         "the device, back, reads every record from three closed segments",
     )?;
     let leftover = stored() - (logs::named(&a.manifest).len() + 1) - unnamed_before;
-    check(leftover == 5, &format!("what was not dropped stays at the host, costing room: the four tails and the top block before ({leftover})"))?;
+    check(
+        leftover == 0,
+        &format!("nothing is left at the host that the root does not name ({leftover})"),
+    )?;
+    // ...and what the other device's refused tries left goes at its time, by the host's clock, with nobody asking.
+    NODE.with(|n| n.borrow_mut().now_ms += xfiles_wire::live::WINDOW_MS + 1);
+    a.refresh(&mut seen_a).await?;
+    check(
+        stored() == logs::named(&a.manifest).len() + 1,
+        "after the window the host keeps exactly what the root names",
+    )?;
 
     // ---- AN APP THAT NEVER MERGES: at four segments' worth of tails an append merges the oldest itself
     let mut most = 0;

@@ -401,8 +401,6 @@ fn every_call() -> Vec<(&'static str, Vec<u8>)> {
             psio::to_pssz(&(DOMAIN.to_string(), vec![1u8; 8])),
         ),
         ("host_listed", psio::to_pssz(&(DOMAIN.to_string(),))),
-        ("my_host_domains", psio::to_pssz(&())),
-        ("sweep_host", psio::to_pssz(&(DOMAIN.to_string(),))),
         (
             "tree_root",
             psio::to_pssz(&(
@@ -410,15 +408,6 @@ fn every_call() -> Vec<(&'static str, Vec<u8>)> {
                 Vec::<u8>::new(),
                 Vec::<u8>::new(),
                 Vec::<HostFile>::new(),
-            )),
-        ),
-        (
-            "drop_body",
-            psio::to_pssz(&(
-                DOMAIN.to_string(),
-                Vec::<u8>::new(),
-                Vec::<u8>::new(),
-                vec![wire::cid_bytes(0x55, &[6; 32])],
             )),
         ),
         (
@@ -443,7 +432,6 @@ fn every_call() -> Vec<(&'static str, Vec<u8>)> {
             "host_statement",
             psio::to_pssz(&(DOMAIN.to_string(), vec![1u8; 8])),
         ),
-        ("kept_blocks", psio::to_pssz(&(vec![1u8; 8],))),
     ]
 }
 
@@ -758,8 +746,22 @@ fn a_root_update_is_built_here_in_sequence_and_the_hosts_answer_is_checked_again
             bytes: 5000,
             files: 2,
             time_ms: NOW,
-            previous: vec![0; 32]
+            previous: vec![0; 32],
+            // WHAT THE LIST NAMES, said in the update itself: the list's own block and the one part (a sealed
+            // file's own id is of its plain bytes, which no host has: not named; an empty file has no part).
+            blocks: 2,
+            set: wire::live::set_of(&[cid.clone(), wire::cid_bytes(0x55, &[101; 32])])
+                .unwrap()
+                .to_vec(),
+            delta: wire::live::delta_digest(&update.adopt, &update.release).to_vec(),
         }
+    );
+    assert_eq!(
+        (update.adopt.clone(), update.release.len()),
+        (
+            wire::live::delta(&[], &[cid.clone(), wire::cid_bytes(0x55, &[101; 32])]).0,
+            0
+        )
     );
     assert_eq!(
         wire::check_root(&update, None, "hosta", DOMAIN, "alice", "ipfs", &CHAIN, &key),
@@ -977,90 +979,45 @@ fn what_the_files_page_cannot_do_without_the_person_pressing_what_the_client_dra
         vec![file("a.txt", 10, 1), file("docs/b.txt", 20, 2)],
     );
 
-    // ---- DROPPING BLOCKS: the plugin signs the order only for blocks the list the host holds now does not name.
-    let drop = |world: &mut World, last: &[u8], tree: &[u8], cids: Vec<Vec<u8>>| {
-        world
-            .view(
-                "drop_body",
-                psio::to_pssz(&(DOMAIN.to_string(), last.to_vec(), tree.to_vec(), cids)),
-            )
-            .map(|b| psio::from_pssz::<Vec<u8>>(&b).unwrap())
-    };
+    // ---- WHAT IS KEPT AND WHAT GOES IS SAID BY THE UPDATE, and the plugin works both lists out itself from the
+    // list it opened and the list it sealed: the page names no block to adopt or to release. A file deleted (the
+    // person pressed) and a file added: the new part and the new list adopted, the old part and the old list
+    // released, in the one signed update.
     let part = |n: u8| wire::cid_bytes(0x55, &[n + 100; 32]);
-    let signed = world.signed.len();
-    assert!(
-        drop(&mut world, &ack2, &tree2, vec![part(3), part(1)])
-            .unwrap_err()
-            .contains("not dropped"),
-        "a part of a listed file"
-    );
-    assert!(
-        drop(
-            &mut world,
-            &ack2,
-            &tree2,
-            vec![wire::cid_bytes(0x55, &[2; 32])]
-        )
-        .unwrap_err()
-        .contains("not dropped"),
-        "a listed file's own id (the block others read it by)"
-    );
-    assert!(drop(
-        &mut world,
-        &ack2,
-        &tree2,
-        vec![wire::cid_bytes(0x55, &wire::sha256(&tree2))]
-    )
-    .unwrap_err()
-    .contains("itself"));
-    // With an older root and its list (where the file was not yet kept): refused, the device has seen a later one.
-    assert!(drop(&mut world, &[], &[], vec![part(1)])
-        .unwrap_err()
-        .contains("stale"));
-    assert_eq!(world.signed.len(), signed);
-    // The deleted file's part, and the list before: dropped, by an order made at the root the plugin checked.
-    let order: wire::SignedDrop = psio::from_pssz(
-        &drop(
-            &mut world,
-            &ack2,
-            &tree2,
-            vec![part(3), wire::cid_bytes(0x55, &wire::sha256(&tree))],
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(
-        (
-            order.drop.sequence,
-            order.drop.host.as_str(),
-            order.drop.domain.as_str(),
-            order.drop.account.as_str(),
-            order.drop.app.as_str(),
-            order.drop.cids.len()
-        ),
-        (2, "hosta", DOMAIN, "alice", "ipfs", 2)
-    );
-    assert_eq!(
-        wire::check_order(
-            (
-                &order.drop.account,
-                &order.drop.app,
-                &order.drop.host,
-                &order.drop.domain
-            ),
-            "hosta",
+    let made = world
+        .tree_root(
             DOMAIN,
-            "alice",
-            "ipfs",
-            &CHAIN,
-            &sig_key(1, "alice", "ipfs"),
-            wire::context::DROP,
-            &wire::drop_digest(&order.drop),
-            &order.signature
-        ),
-        Ok(())
+            &ack2,
+            &tree2,
+            vec![file("a.txt", 10, 1), file("e.txt", 50, 5)],
+        )
+        .unwrap();
+    let order: wire::RootOrder = psio::from_pssz(&made.update).unwrap();
+    let (old_top, new_top) = (
+        wire::cid_bytes(0x55, &wire::sha256(&tree2)),
+        wire::cid_bytes(0x55, &wire::sha256(&made.block)),
     );
-    assert_eq!(world.signed.last().unwrap().0, wire::context::DROP.to_vec());
+    assert_eq!(
+        (order.adopt.clone(), order.release.clone()),
+        wire::live::delta(
+            &[old_top, part(1), part(2)],
+            &[new_top.clone(), part(1), part(5)]
+        )
+    );
+    assert_eq!((order.adopt.len(), order.release.len()), (2, 2));
+    assert_eq!(
+        (order.root.blocks, order.root.set.clone()),
+        (
+            3,
+            wire::live::set_of(&[new_top, part(1), part(5)])
+                .unwrap()
+                .to_vec()
+        )
+    );
+    assert_eq!(
+        wire::live::lists(&order).map(|(adopt, release)| (adopt.len(), release.len())),
+        Ok((2, 2))
+    );
 
     // ---- PUBLIC, I PAY: asked with the file's name, the host and that the person pays for every read.
     let permit = |world: &mut World, path: &str, read: u8, readers: &[&str]| {
@@ -1457,39 +1414,4 @@ fn the_page_learns_whether_a_domain_is_a_registered_hosts_before_it_contacts_it(
     assert!(world
         .view("host_listed", psio::to_pssz(&("not a domain".to_string(),)))
         .is_err());
-}
-
-#[test]
-fn the_page_learns_the_domains_of_the_accounts_own_hosts() {
-    let mut world = World::start();
-    let mine = |world: &mut World| -> Vec<String> {
-        psio::from_pssz(&world.view("my_host_domains", psio::to_pssz(&())).unwrap()).unwrap()
-    };
-    assert!(mine(&mut world).is_empty(), "no list: nowhere to look");
-    // In the account's order; one that is no host any more has no domain; a name twice is once; a domain that
-    // is not one a host can register is left out.
-    world.registry.insert(
-        "hostc".into(),
-        (
-            vec![DOMAIN.into(), "c.example".into(), "not a domain".into()],
-            Vec::new(),
-        ),
-    );
-    world.listed.insert(
-        "alice".into(),
-        vec![
-            "hostb".into(),
-            "gone".into(),
-            "hosta".into(),
-            "hostc".into(),
-        ],
-    );
-    assert_eq!(
-        mine(&mut world),
-        vec![
-            "b.example".to_string(),
-            DOMAIN.to_string(),
-            "c.example".to_string()
-        ]
-    );
 }

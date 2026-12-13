@@ -2749,7 +2749,6 @@ pub mod service {
                 readers: pin.readers.len() as u32,
                 stored_ms: pin.stored_ms,
                 // (No outbox here yet: nothing is held by a permission.)
-                held: false,
                 live: pin.is_live(),
                 free_at_ms: pin.free_at_ms(),
             });

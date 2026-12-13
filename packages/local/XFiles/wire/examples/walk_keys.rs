@@ -369,37 +369,11 @@ fn main() {
                     json!({ "body": wire::hex(&psio::to_pssz(&wire::SignedPermit { order, signature })) })
                 }
             },
-            "dropBody" => match verified.get(&domain) {
-                None => json!({ "error": "this host has not been verified" }),
-                Some(at) => {
-                    let drop = wire::Drop {
-                        account: user.clone(),
-                        app: app.clone(),
-                        host: at.0.clone(),
-                        domain: domain.clone(),
-                        sequence: c["sequence"].as_u64().unwrap_or(0),
-                        cids: c["cids"]
-                            .as_array()
-                            .map(|a| a.iter().map(&h).collect())
-                            .unwrap_or_default(),
-                        time_ms: now_ms(),
-                    };
-                    let signature = keys::sign_for(
-                        &sig_secret,
-                        &scope,
-                        wire::context::DROP,
-                        &wire::drop_digest(&drop),
-                    )
-                    .unwrap()
-                    .to_vec();
-                    json!({ "body": wire::hex(&psio::to_pssz(&wire::SignedDrop { drop, signature })) })
-                }
-            },
-            // One page of the host's list of the account's blocks, read (the plugin's `kept_blocks`).
+            // One page of the host's list of the account's blocks, read.
             "keptBlocks" => match psio::from_pssz::<wire::BlockList>(&h(&c["list"])) {
                 Err(_) => json!({ "error": "this is not a host's list of blocks" }),
                 Ok(page) => json!({
-                    "blocks": page.blocks.iter().map(|b| json!({ "cid": wire::hex(&b.cid), "size": b.size, "read": b.read, "readers": b.readers, "storedMs": b.stored_ms, "held": b.held })).collect::<Vec<_>>(),
+                    "blocks": page.blocks.iter().map(|b| json!({ "cid": wire::hex(&b.cid), "size": b.size, "read": b.read, "readers": b.readers, "storedMs": b.stored_ms, "live": b.live, "freeAtMs": b.free_at_ms })).collect::<Vec<_>>(),
                     "more": page.more,
                     "nowMs": page.now_ms,
                 }),

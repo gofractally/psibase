@@ -13,7 +13,7 @@ use psibase_client_plugin::envelope::{Envelope, ERROR, OK};
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::{Error, Result};
 use xfiles_client::logs::{self, Memory};
-use xfiles_client::store::{kind, word, Logs, Seal, Store, Transport};
+use xfiles_client::store::{kind, word, Logs, Seal, Store};
 use xfiles_wire as wire;
 
 /// The app's seal, played: the place is bound into the block, and a block
@@ -99,20 +99,18 @@ async fn walk() -> Result<String> {
         .await?;
     let (requests, bytes, signatures) = cost(before);
     let steady = format!("a later append of 300 bytes (open segment of 2 records): {requests:?}, {bytes} bytes sent, {signatures} signature(s)");
-    // The open segment's earlier copy and the earlier top block wait to be dropped (one signed order for many, not
-    // one an append); dropped now, on one more signature, the host holds the two blocks the manifest names.
+    // THE MOVE ITSELF SAID WHAT IS KEPT: the open segment's earlier copy and the earlier top block were released by
+    // the update that superseded them. No second request, no second signature, nothing waiting on this device.
     check(
-        NODE.with(|n| n.borrow().blocks.len()) == 4 && a.store.garbage.len() == 2,
-        "two superseded blocks wait",
+        requests == ["POST /block", "POST /block", "POST /root"] && signatures == 1,
+        "an append is two blocks and one signed update",
     )?;
-    let before = mark();
-    check(a.flush().await? == 2, "the order drops both")?;
-    let (requests, _, signatures) = cost(before);
     check(
-        requests == ["POST /drop"]
-            && signatures == 1
-            && NODE.with(|n| n.borrow().blocks.len()) == 2,
-        "one request, one signature",
+        NODE.with(|n| {
+            let n = n.borrow();
+            n.blocks.len() == 2 && n.due.values().all(|due| *due == played::LIVE)
+        }),
+        "the host keeps exactly the two blocks the manifest names, both live",
     )?;
 
     // ---- TWO WRITERS AT ONCE: b read the root before a wrote again; b's move is refused, united and taken
@@ -279,13 +277,26 @@ async fn walk() -> Result<String> {
         "the same record appended again is there once",
     )?;
 
-    // ---- nothing is kept that no manifest names: the blocks at the host are exactly the manifest's and the top
-    // (What waits is dropped: each device looks at the root again first, and keeps whatever it names.)
-    a.refresh(&mut seen_a).await?;
-    a.flush().await?;
+    // ---- nothing is kept that no manifest names. What is live is exactly the manifest's blocks and the top; what a
+    // refused move left stored (its top block) is not named, and THE HOST FREES IT AT ITS TIME with nobody asking.
     b.refresh(&mut seen_b).await?;
-    b.flush().await?;
     let named = logs::named(&b.manifest).len() + 1;
+    check(
+        NODE.with(|n| {
+            n.borrow()
+                .due
+                .values()
+                .filter(|due| **due == played::LIVE)
+                .count()
+        }) == named,
+        "what is live is what the root names",
+    )?;
+    check(
+        NODE.with(|n| n.borrow().blocks.len()) > named,
+        "a refused move left a stored block",
+    )?;
+    NODE.with(|n| n.borrow_mut().now_ms += wire::live::WINDOW_MS + 1);
+    b.refresh(&mut seen_b).await?;
     check(
         NODE.with(|n| n.borrow().blocks.len()) == named,
         "no block is left that nothing names",

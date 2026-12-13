@@ -7,7 +7,7 @@
 //! The app seals (`Seal`): this crate has no key for an app's blocks.
 
 use crate::logs::{self, Log, Manifest, Memory, Segment};
-use crate::{host_hello, host_open, host_root, host_seen, sign_drop};
+use crate::{host_hello, host_open, host_root, host_seen, Change};
 use psibase_client_plugin::host::{self, OutsideRequest};
 use psibase_client_plugin::{Error, Result};
 use xfiles_client_api::state;
@@ -24,6 +24,15 @@ pub mod kind {
     pub const NOT_VERIFIED: &str = "not-verified";
     /// Other devices kept moving the root: tried `TRIES` times.
     pub const BUSY: &str = "files-busy";
+    /// A root update named a block the host does not keep for the account
+    /// (its time passed before the update, or it was never sent): what
+    /// was being written is written again.
+    pub const NOT_STORED: &str = "not-stored";
+    /// The host frees what is stored and not yet named sooner than an
+    /// hour: nothing is stored there (`wire::live::MIN_WINDOW_MS`).
+    pub const WINDOW_TOO_SHORT: &str = "window-too-short";
+    /// More blocks change than one root update carries.
+    pub const TOO_MANY: &str = "too-many";
 }
 
 /// The word a failure of this crate begins with (`kind::*`), or "" for
@@ -92,6 +101,14 @@ pub enum Moved {
     Taken(RootNow),
     /// Another device moved it first: read, merge, ask again.
     Stale,
+    /// The update adopts blocks the host does not keep for the account
+    /// (these, at most 64 named): they are stored (again), and the update
+    /// signed again. Nothing was applied.
+    NotStored(Vec<Vec<u8>>),
+    /// What this device takes the root before to name is not what the
+    /// host keeps live: `move_root_to` makes the update against the
+    /// host's own list. Nothing was applied.
+    Mismatch,
 }
 
 /// Room at the host, asked BEFORE a write.
@@ -120,10 +137,9 @@ pub struct Store<T: Transport> {
     token: Vec<u8>,
     last: RootNow,
     read: bool,
-    /// Blocks put down to be dropped, not yet gone (`delete`, `flush`).
-    pub garbage: Vec<Vec<u8>>,
-    /// How many wait before the order for them is signed and sent (1: at once).
-    pub drop_at: usize,
+    /// How long the host keeps a block that no root update has adopted
+    /// yet, as it publishes it (`/whoami`).
+    pub window_ms: u64,
 }
 
 fn fault(domain: &str, doing: &str, answer: &wire::EnvelopedAnswer) -> Error {
@@ -140,6 +156,45 @@ impl<T: Transport> Store<T> {
     /// asking: the node's signed answer against the Hosts registry on
     /// chain, then the person's signature in this app (the vault's).
     pub async fn open(domain: &str, transport: T) -> Result<Store<T>> {
+        Self::open_at(domain, transport, false).await
+    }
+
+    /// `open`, and where `test_host`: at a host that says it is set up
+    /// for tests (`feature::TEST_WINDOW`) a window under an hour is
+    /// taken. For walks and tests; no app passes true.
+    pub async fn open_at(domain: &str, transport: T, test_host: bool) -> Result<Store<T>> {
+        // WHAT THE HOST PUBLISHES OF ITSELF, before anything is stored there: it keeps a live set, and what is
+        // stored and not yet named by a root is kept for an hour at least (a slow upload must not lose its first
+        // blocks before its root update).
+        let said = transport
+            .send(
+                domain,
+                wire::Enveloped {
+                    method: "GET".into(),
+                    path: "/whoami".into(),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        let who: wire::WhoAmI = (said.status == 200)
+            .then(|| psio::from_pssz(&said.body).ok())
+            .flatten()
+            .ok_or_else(|| fault(domain, "asking what it keeps", &said))?;
+        let has = |word: &str| who.features.iter().any(|f| f == word);
+        if !has(wire::feature::LIVE_SET) {
+            return Err(Error::new(format!(
+                "{domain} does not free blocks by itself (no `live-set`): nothing is stored there by this version"
+            )));
+        }
+        if !wire::live::window_ok(who.window_ms, test_host && has(wire::feature::TEST_WINDOW)) {
+            return Err(Error::of(
+                kind::WINDOW_TOO_SHORT,
+                format!(
+                    "{domain} keeps a block that is not yet named for {} seconds only: under an hour nothing is stored there",
+                    who.window_ms / 1000
+                ),
+            ));
+        }
         let hello = host_hello(domain.to_string()).await?;
         let ask = |path: &str, body: Vec<u8>| wire::Enveloped {
             method: "POST".into(),
@@ -179,8 +234,7 @@ impl<T: Transport> Store<T> {
             token: session.token,
             last: RootNow::default(),
             read: false,
-            garbage: Vec::new(),
-            drop_at: 1,
+            window_ms: who.window_ms,
         })
     }
 
@@ -273,54 +327,6 @@ impl<T: Transport> Store<T> {
         Ok((answer.body, size))
     }
 
-    /// BLOCKS NOTHING NAMES ANY MORE are put down to be dropped. They go
-    /// with the account's signed order (`sign_drop`: one signature for
-    /// all that wait), sent at once, or when `drop_at` of them wait (a log
-    /// that rewrites its open segment at every append does not sign a
-    /// drop for each). Until then they cost room, never a record.
-    pub async fn delete(&mut self, cids: &[Vec<u8>]) -> Result<()> {
-        for cid in cids {
-            if !self.garbage.contains(cid) {
-                self.garbage.push(cid.clone());
-            }
-        }
-        if self.garbage.len() >= self.drop_at {
-            self.flush().await?;
-        }
-        Ok(())
-    }
-
-    /// Sends the order for what waits: how many blocks went. THE ORDER IS
-    /// MADE AT THE ROOT THIS STORE LAST READ and the host takes it only
-    /// while that is its root. After another device moved the root
-    /// nothing is dropped (0): the caller reads the root again, takes out
-    /// of `garbage` whatever the new root names, and the order is signed
-    /// anew. Nobody ever drops "whatever is unnamed now" on the host's
-    /// reckoning.
-    pub async fn flush(&mut self) -> Result<u32> {
-        if self.garbage.is_empty() || !self.read {
-            return Ok(0);
-        }
-        let mut gone = 0;
-        while !self.garbage.is_empty() {
-            let batch: Vec<Vec<u8>> = self.garbage.iter().take(wire::LIST_PAGE).cloned().collect();
-            let order = sign_drop(self.domain.clone(), self.last.sequence, batch.clone()).await?;
-            let answer = self
-                .call("POST", "/drop".into(), order, String::new())
-                .await?;
-            if answer.status == 409 {
-                self.read = false;
-                return Ok(gone);
-            }
-            if answer.status != 200 {
-                return Err(fault(&self.domain, "dropping blocks", &answer));
-            }
-            gone += psio::from_pssz::<wire::Dropped>(&answer.body).map_or(0, |d| d.blocks);
-            self.garbage.retain(|cid| !batch.contains(cid));
-        }
-        Ok(gone)
-    }
-
     /// The root the host holds now, both signatures checked.
     pub async fn root(&mut self) -> Result<RootNow> {
         let answer = self
@@ -369,17 +375,79 @@ impl<T: Transport> Store<T> {
 
     /// Asks the host to move the root from the one last read to `root`
     /// (a block stored already): ONE signature of the person's key in
-    /// this app. `bytes`, `files`: what the account says it keeps.
-    pub async fn move_root(&mut self, root: &[u8], bytes: u64, files: u32) -> Result<Moved> {
+    /// this app, over the root AND what it adopts and releases
+    /// (`wire::live::delta` of what the root before names and what this
+    /// one does, the root's own block included). The host takes all of it
+    /// or none. `bytes`, `files`: what the account says it keeps.
+    pub async fn move_root(
+        &mut self,
+        root: &[u8],
+        bytes: u64,
+        files: u32,
+        adopt: &[Vec<u8>],
+        release: &[Vec<u8>],
+    ) -> Result<Moved> {
         if !self.read {
             self.root().await?;
         }
+        self.order(
+            root,
+            bytes,
+            files,
+            Change::Lists {
+                adopt: adopt.to_vec(),
+                release: release.to_vec(),
+            },
+        )
+        .await
+    }
+
+    /// THE REPAIR, after `Moved::Mismatch` and never otherwise: the same
+    /// move, with its lists made against WHAT THE HOST KEEPS LIVE (its own
+    /// list, read here) in place of what this device remembered. `named`:
+    /// everything the new root names, its own block included.
+    pub async fn move_root_to(
+        &mut self,
+        root: &[u8],
+        bytes: u64,
+        files: u32,
+        named: &[Vec<u8>],
+    ) -> Result<Moved> {
+        self.root().await?;
+        let live = self
+            .kept()
+            .await?
+            .0
+            .into_iter()
+            .filter(|block| block.live)
+            .map(|block| block.cid)
+            .collect();
+        self.order(
+            root,
+            bytes,
+            files,
+            Change::Whole {
+                named: named.to_vec(),
+                live,
+            },
+        )
+        .await
+    }
+
+    async fn order(
+        &mut self,
+        root: &[u8],
+        bytes: u64,
+        files: u32,
+        change: Change,
+    ) -> Result<Moved> {
         let update = match host_root(
             self.domain.clone(),
             self.last.ack.clone(),
             root.to_vec(),
             bytes,
             files,
+            change,
         )
         .await
         {
@@ -394,12 +462,27 @@ impl<T: Transport> Store<T> {
         let answer = self
             .call("POST", "/root".into(), update.clone(), String::new())
             .await?;
-        if answer.status == 409 {
-            self.read = false;
-            return Ok(Moved::Stale);
-        }
-        if answer.status != 200 {
-            return Err(fault(&self.domain, "moving the root", &answer));
+        match (answer.status, answer.state.as_str()) {
+            (200, _) => {}
+            (409, _) => {
+                self.read = false;
+                return Ok(Moved::Stale);
+            }
+            (422, wire::state::NOT_STORED) => {
+                return Ok(Moved::NotStored(
+                    psio::from_pssz::<wire::live::Missing>(&answer.body)
+                        .map(|missing| missing.cids)
+                        .unwrap_or_default(),
+                ))
+            }
+            (422, wire::state::MISMATCH | wire::state::NOT_LIVE) => return Ok(Moved::Mismatch),
+            (413, _) => {
+                return Err(Error::of(
+                    kind::TOO_MANY,
+                    "more blocks change than one root update carries",
+                ))
+            }
+            _ => return Err(fault(&self.domain, "moving the root", &answer)),
         }
         let seen = host_seen(self.domain.clone(), update, answer.body.clone()).await?;
         if seen.state != state::OK {
@@ -464,41 +547,6 @@ impl<T: Transport> Store<T> {
             }
         }
     }
-
-    /// THE SWEEP OF BLOCKS NO ROOT NAMES (`wire::sweep`): drops what the
-    /// host keeps that `named` does not name, except blocks stored within
-    /// 24 hours, blocks an outbox permission holds and blocks somebody
-    /// was let read. `named` MUST BE EVERYTHING THE ROOT THIS STORE LAST
-    /// READ NAMES, the root's own block included: the caller read the
-    /// root and its manifest just before (`Logs::sweep` and `Files::sweep`
-    /// do). The order is the account's ordinary signed drop, at that
-    /// root. `Some(n)`: n blocks went. `None`: the root had moved, nothing
-    /// (more) was dropped; read it again and sweep again. Never on the
-    /// send path: at open or when idle (`wire::sweep::due`).
-    pub async fn sweep(&mut self, named: &[Vec<u8>]) -> Result<Option<u32>> {
-        if !self.read {
-            return Ok(None);
-        }
-        let (kept, now_ms) = self.kept().await?;
-        let candidates = wire::sweep::candidates(&kept, named, now_ms);
-        let mut gone = 0;
-        for batch in candidates.chunks(wire::LIST_PAGE) {
-            let order = sign_drop(self.domain.clone(), self.last.sequence, batch.to_vec()).await?;
-            let answer = self
-                .call("POST", "/drop".into(), order, String::new())
-                .await?;
-            if answer.status == 409 {
-                self.read = false;
-                return Ok(None);
-            }
-            if answer.status != 200 {
-                return Err(fault(&self.domain, "sweeping blocks", &answer));
-            }
-            gone += psio::from_pssz::<wire::Dropped>(&answer.body).map_or(0, |d| d.blocks);
-            self.garbage.retain(|cid| !batch.contains(cid));
-        }
-        Ok(Some(gone))
-    }
 }
 
 /// THE APP'S SEAL: the library hands over plain bytes and a block's
@@ -519,12 +567,6 @@ pub struct Appended {
     /// This call closed a segment.
     pub closed: bool,
 }
-
-/// How many superseded blocks of a log wait before the order to drop them
-/// is signed (an append supersedes two: the open segment's earlier copy
-/// and the earlier manifest): one more signature every eight appends, not
-/// one an append. Up to that many blocks cost room meanwhile.
-pub const DROP_AT: usize = 16;
 
 /// THE LOGS OF AN APP AT A HOST, for one device.
 pub struct Logs<T: Transport, S: Seal> {
@@ -551,8 +593,6 @@ pub type Extra = Option<(Vec<u8>, Vec<Vec<u8>>)>;
 
 impl<T: Transport, S: Seal> Logs<T, S> {
     pub fn new(store: Store<T>, seal: S, device: &str, close_at: usize) -> Self {
-        let mut store = store;
-        store.drop_at = DROP_AT;
         Logs {
             store,
             seal,
@@ -595,41 +635,8 @@ impl<T: Transport, S: Seal> Logs<T, S> {
         };
         logs::remember(memory, now.sequence, &manifest)
             .map_err(|back| Error::of(kind::WENT_BACK, back.0))?;
-        // What waits to be dropped is looked at again against THIS root: whatever it names stays.
-        let named = logs::named(&manifest);
-        self.store
-            .garbage
-            .retain(|cid| !named.contains(cid) && *cid != now.root);
         self.manifest = manifest;
         Ok(now)
-    }
-
-    /// Drops now what waits to be dropped (an app calls it when it is idle, or after the person deleted something).
-    pub async fn flush(&mut self) -> Result<u32> {
-        self.store.flush().await
-    }
-
-    /// THE SWEEP (`Store::sweep`) for an app's logs: reads the root and
-    /// its manifest, and drops what the host keeps that the manifest of
-    /// NO device names, less what is not a sweep's to take. How many
-    /// blocks went. It needs nothing of the device that left them. Call
-    /// it at open or when idle, when `wire::sweep::due` says so (the app
-    /// keeps when it last did), never while sending.
-    pub async fn sweep(&mut self, memory: &mut Memory) -> Result<u32> {
-        for _ in 0..TRIES {
-            let now = self.refresh(memory).await?;
-            let mut named = logs::named(&self.manifest);
-            if !now.root.is_empty() {
-                named.push(now.root);
-            }
-            if let Some(gone) = self.store.sweep(&named).await? {
-                return Ok(gone);
-            }
-        }
-        Err(Error::of(
-            kind::BUSY,
-            "the root kept moving: nothing more was swept",
-        ))
     }
 
     /// The sequence of the root whose manifest this is.
@@ -768,7 +775,7 @@ impl<T: Transport, S: Seal> Logs<T, S> {
         let mut mine = self.manifest.clone();
         mine.logs.retain(|l| l.device != self.device);
         mine.logs.push(log);
-        self.commit(mine, Vec::new(), true, memory, holds).await?;
+        self.commit(mine, memory, holds).await?;
         Ok(true)
     }
 
@@ -826,7 +833,6 @@ impl<T: Transport, S: Seal> Logs<T, S> {
             };
             self.opened = true;
         }
-        let was_open = log.open.clone();
         self.open.extend(records);
         let run = logs::frame(&self.open);
         // The open segment is sealed at the smaller of the two sizes: as a small tail (to be merged later), or,
@@ -867,10 +873,7 @@ impl<T: Transport, S: Seal> Logs<T, S> {
             mine.extra = entry;
             mine.extra_blocks = blocks;
         }
-        // (The order to drop is signed when `DROP_AT` blocks wait, and when a closed segment is written.)
-        let (sequence, ack) = self
-            .commit(mine, was_open, closes && !small, memory, holds)
-            .await?;
+        let (sequence, ack) = self.commit(mine, memory, holds).await?;
         if closes {
             self.open.clear();
         }
@@ -884,18 +887,24 @@ impl<T: Transport, S: Seal> Logs<T, S> {
 
     /// MOVES THE ROOT to `mine` (this device's change on the manifest it
     /// read), united with what the host holds where another device moved
-    /// the root meanwhile; then gives what nothing names any more to be
-    /// dropped. Returns the root's sequence and the host's signed answer.
+    /// the root meanwhile. THE UPDATE ITSELF SAYS WHAT IS KEPT: it adopts
+    /// what the new manifest names that the one before did not (with the
+    /// manifest's own block) and releases the reverse, so a block nothing
+    /// names any more is gone with the move and no device is left to
+    /// clear it. Returns the root's sequence and the host's signed answer.
     async fn commit(
         &mut self,
         mine: Manifest,
-        was_open: Vec<u8>,
-        flush: bool,
         memory: &mut Memory,
         holds: &impl Fn(&[u8], &[u8]) -> bool,
     ) -> Result<(u64, Vec<u8>)> {
-        let before = self.manifest.clone();
-        let mut old_top = self.store.last.root.clone();
+        let all = |manifest: &Manifest, top: &[u8]| {
+            let mut named = logs::named(manifest);
+            if !top.is_empty() {
+                named.push(top.to_vec());
+            }
+            named
+        };
         for _ in 0..TRIES {
             let united = logs::unite(&mine, &self.manifest, &self.device, holds).map_err(|d| {
                 Error::of(
@@ -912,39 +921,49 @@ impl<T: Transport, S: Seal> Logs<T, S> {
                         .seal(&logs::manifest_place(sequence), &psio::to_pssz(&united))?,
                 )
                 .await?;
-            let bytes = 0;
-            match self
+            // (`self.manifest` is the manifest of the root this store last read, `last.root` its block.)
+            let now_named = all(&united, &top);
+            let (adopt, release) =
+                wire::live::delta(&all(&self.manifest, &self.store.last.root), &now_named);
+            let files = united.logs.len() as u32;
+            let mut moved = self
                 .store
-                .move_root(&top, bytes, united.logs.len() as u32)
-                .await?
-            {
+                .move_root(&top, 0, files, &adopt, &release)
+                .await?;
+            if matches!(moved, Moved::Mismatch) {
+                // This device's picture of what the host keeps live was wrong: once, against the host's own.
+                moved = self.store.move_root_to(&top, 0, files, &now_named).await?;
+            }
+            match moved {
                 Moved::Taken(now) => {
                     logs::remember(memory, now.sequence, &united)
                         .map_err(|back| Error::of(kind::WENT_BACK, back.0))?;
-                    // What nothing names any more: the open segment's earlier copy, merged tails, the earlier top block, a replaced extra.
-                    let mut gone = logs::dropped(&before, &united);
-                    gone.extend(logs::dropped(&self.manifest, &united));
-                    if !was_open.is_empty() && !logs::named(&united).contains(&was_open) {
-                        gone.push(was_open.clone());
-                    }
-                    if !old_top.is_empty() && old_top != top {
-                        gone.push(old_top);
-                    }
-                    gone.sort();
-                    gone.dedup();
-                    // (A drop that fails or waits costs room, never a record: it is not this change's failure.)
-                    let _ = self.store.delete(&gone).await;
-                    if flush {
-                        let _ = self.store.flush().await;
-                    }
                     self.manifest = united;
                     return Ok((now.sequence, now.ack));
                 }
+                // Another device moved the root: its manifest is read and united with this change. (This try's top
+                // block was stored and is not adopted: the host frees it at its time.)
                 Moved::Stale => {
-                    // Another device moved the root: its manifest is read and united with this change; this try's top block goes.
-                    let _ = self.store.delete(&[top]).await;
                     self.refresh(memory).await?;
-                    old_top = self.store.last.root.clone();
+                }
+                // A block of this change is not at the host (any more): the caller writes the change again.
+                Moved::NotStored(_) => {
+                    return Err(Error::of(
+                        kind::NOT_STORED,
+                        format!(
+                            "{} no longer keeps a block of this change: write it again",
+                            self.store.domain
+                        ),
+                    ))
+                }
+                Moved::Mismatch => {
+                    return Err(Error::of(
+                        kind::NOT_VERIFIED,
+                        format!(
+                            "{} does not keep the blocks its own list says it keeps",
+                            self.store.domain
+                        ),
+                    ))
                 }
             }
         }

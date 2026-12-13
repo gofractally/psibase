@@ -940,62 +940,6 @@ fn no_pin_is_left_without_its_file() {
 }
 
 #[test]
-fn the_sweep_takes_only_old_unnamed_blocks_that_are_the_owners_alone() {
-    use crate::sweep::{candidates, due, AFTER_MS, EVERY_MS};
-    const NOW: u64 = 1_800_000_000_000;
-    let id = |n: u8| crate::cid_bytes(0x55, &[n; 32]);
-    let block = |n: u8, stored_ms: u64| BlockRef {
-        cid: id(n),
-        size: 10,
-        read: read::LIST,
-        readers: 0,
-        stored_ms,
-        live: false,
-        free_at_ms: 0,
-        held: false,
-    };
-    let old = NOW - AFTER_MS - 1;
-    let kept = vec![
-        block(1, old),            // a leftover: the one that goes
-        block(2, old),            // named by the root
-        block(3, NOW - AFTER_MS), // 24 hours exactly: MORE than 24 hours is the rule
-        block(4, NOW - 1),        // just stored, not named yet
-        block(5, 0),              // the host gave no time for it
-        block(6, NOW + 5),        // a time after the host's own clock
-        BlockRef {
-            held: true,
-            ..block(7, old)
-        }, // an outbox permission holds it
-        BlockRef {
-            read: read::SIGNED_IN,
-            ..block(8, old)
-        }, // somebody signed in may read it
-        BlockRef {
-            read: read::PUBLIC,
-            ..block(9, old)
-        },
-        BlockRef {
-            readers: 1,
-            ..block(10, old)
-        }, // an account is on its list
-        block(11, 1), // very old: goes
-    ];
-    assert_eq!(candidates(&kept, &[id(2)], NOW), vec![id(1), id(11)]);
-    // Named, nothing goes; nothing kept, nothing goes; the device's own clock is not asked.
-    assert!(candidates(&kept, &[id(1), id(2), id(11)], NOW).is_empty());
-    assert!(candidates(&[], &[id(1)], NOW).is_empty());
-    assert!(
-        candidates(&kept, &[], 0).is_empty(),
-        "a host that says no time: nothing is old"
-    );
-    assert_eq!((AFTER_MS, EVERY_MS), (86_400_000, 86_400_000));
-
-    // WHEN A SWEEP IS DUE: never swept; a day since; and where the device's clock went back.
-    assert!(due(0, NOW) && due(NOW, NOW + EVERY_MS) && due(NOW + 5, NOW));
-    assert!(!due(NOW, NOW) && !due(NOW, NOW + EVERY_MS - 1));
-}
-
-#[test]
 fn the_live_set_value_and_the_two_lists_of_a_root_update() {
     use crate::live::{
         delta, delta_digest, lists, set_of, toggle, window_ok, MIN_WINDOW_MS, ORDER_IDS,

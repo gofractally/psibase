@@ -48,6 +48,28 @@ fn check(ok: bool, what: &str) -> Result<()> {
         Err(Error::new(format!("NOT SO: {what}")))
     }
 }
+/// A block put at the host by another writer of the account (the page), stored and not yet named.
+fn at_host(cid: &[u8], block: Vec<u8>) {
+    NODE.with(|n| {
+        let mut n = n.borrow_mut();
+        let id = wire::cid_text(&wire::cid_bytes(0x55, &wire::cid_parts(cid).unwrap().1));
+        let due = n.now_ms + wire::live::WINDOW_MS;
+        n.blocks.insert(id.clone(), block);
+        n.due.insert(id, due);
+    })
+}
+fn stored() -> usize {
+    NODE.with(|n| n.borrow().blocks.len())
+}
+fn live() -> usize {
+    NODE.with(|n| {
+        n.borrow()
+            .due
+            .values()
+            .filter(|due| **due == played::LIVE)
+            .count()
+    })
+}
 fn vector_path() -> String {
     format!("{}/../vectors/files-v1.json", env!("CARGO_MANIFEST_DIR"))
 }
@@ -85,6 +107,7 @@ async fn walk() -> Result<String> {
             // As the TS store writes it (blocks of 1 MiB, more than a plugin's request carries): the blocks are
             // put at the host as they are, and the file named.
             let mut parts = Vec::new();
+            let mut links = Vec::new();
             for (index, piece) in bytes
                 .chunks(if part > 0 { part - 16 } else { CHUNK })
                 .enumerate()
@@ -94,8 +117,19 @@ async fn walk() -> Result<String> {
                     None => piece.to_vec(),
                 };
                 let cid = wire::cid_bytes(0x55, &wire::sha256(&block));
-                NODE.with(|n| n.borrow_mut().blocks.insert(wire::cid_text(&cid), block));
+                links.push(ipfs_core::Link {
+                    cid: ipfs_core::Cid::raw(wire::sha256(&block)),
+                    size: block.len() as u64,
+                    tsize: block.len() as u64,
+                });
+                at_host(&cid, block);
                 parts.push(cid);
+            }
+            // A FILE KEPT UNSEALED IN SEVERAL BLOCKS HAS A BLOCK OF ITS OWN ID (the node that links them: what the
+            // host's read door is asked for). Its writer stores it, and the list names it with the parts.
+            if key.is_none() && links.len() > 1 {
+                let node = ipfs_core::file_node(&links);
+                at_host(&wire::cid_bytes(0x70, &wire::sha256(&node)), node);
             }
             let file = HostFile {
                 path: path.clone(),
@@ -229,10 +263,21 @@ async fn walk() -> Result<String> {
         played::ASKED.with(|asked| asked.borrow().is_empty()),
         "no question was drawn for a delete made by the plugin's own code",
     )?;
-    // ---- nothing is kept that the list does not name
-    let named: usize = c.list().await?.iter().map(|f| f.parts.len()).sum::<usize>() + 1;
+    // ---- WHAT IS LIVE IS WHAT THE LIST NAMES, exactly: every file's parts, the block of an unsealed file's own id,
+    // and the list's own block. A file removed or replaced released its parts in the update that did it.
+    c.refresh().await?;
+    let top = c.store.root().await?.root;
+    let named = xfiles_client::named(&c.list().await?, &top).len();
     check(
-        NODE.with(|n| n.borrow().blocks.len()) == named,
+        live() == named,
+        &format!("what is live is what the list names ({} / {named})", live()),
+    )?;
+    // What refused moves left stored (their list blocks) the host frees at its time, with nobody asking.
+    check(stored() > named, "refused moves left stored blocks")?;
+    NODE.with(|n| n.borrow_mut().now_ms += wire::live::WINDOW_MS + 1);
+    c.refresh().await?;
+    check(
+        stored() == named,
         "no block is left at the host that the list does not name",
     )?;
     // ---- a file kept unsealed, of more than a request carries, is refused from here, and nothing of it stays
@@ -240,63 +285,127 @@ async fn walk() -> Result<String> {
         c.write("w/large-open", &bytes_of(2 * CHUNK, 1), false, NOW)
             .await
             .is_err()
-            && NODE.with(|n| n.borrow().blocks.len()) == named,
+            && stored() == named,
         "an unsealed file over one block is not written from a plugin",
     )?;
-    // ---- THE SWEEP: a device goes away between a root move and its drop; another device of the account
-    // finds what no list names and drops it, but nothing stored within 24 hours (by the host's clock).
-    let hour = 60 * 60 * 1000u64;
-    NODE.with(|n| n.borrow_mut().now_ms = NOW);
+    // ---- (c) A FILE REMOVED IS GONE AT ONCE, in the one update: its part and the list before it. No second
+    // request that a device could fail to make.
     c.write("w/gone", &bytes_of(700, 20), false, NOW).await?;
-    played::CUT.with(|cut| *cut.borrow_mut() = Some(("POST", "/drop", 0)));
-    let _ = c.remove("w/gone").await;
-    drop(c);
-    played::CUT.with(|cut| *cut.borrow_mut() = None);
-    let mut d = Files::new(Store::open(DOMAIN, Wire).await?);
-    let before = d.list().await?;
-    let named: usize = before.iter().map(|f| f.parts.len()).sum::<usize>() + 1;
-    let left = NODE.with(|n| n.borrow().blocks.len()) - named;
+    let part = c
+        .list()
+        .await?
+        .iter()
+        .find(|f| f.path == "w/gone")
+        .unwrap()
+        .parts[0]
+        .clone();
     check(
-        left >= 2,
-        &format!("the removed file's block and the list before it are left at the host ({left})"),
+        stored() == named + 1 && live() == named + 1,
+        "one file more: one block more",
+    )?;
+    let before = NODE.with(|n| n.borrow().requests.len());
+    c.remove("w/gone").await?;
+    check(
+        NODE.with(|n| n.borrow().requests[before..].to_vec()) == ["POST /block", "POST /root"],
+        "a removal is the new list and one signed update",
     )?;
     check(
-        d.sweep().await? == 0,
-        "nothing stored within 24 hours is swept",
+        stored() == named && live() == named && c.store.get(&part).await.is_err(),
+        "the removed file's block is gone with the update",
     )?;
-    NODE.with(|n| n.borrow_mut().now_ms = NOW + 23 * hour);
+    // ---- (b) A WRITE THAT NEVER FINISHED: the device stores a part and goes away. Nobody comes back for it; the
+    // host frees it at its time. Stored again before then, its time is counted anew.
+    let hour = 60 * 60 * 1000u64;
+    let lost = c.store.put(&bytes_of(300, 21)).await?;
+    NODE.with(|n| n.borrow_mut().now_ms += 23 * hour);
+    check(c.store.get(&lost).await.is_ok(), "there at 23 hours")?;
+    c.store.put(&bytes_of(300, 21)).await?;
+    NODE.with(|n| n.borrow_mut().now_ms += 23 * hour);
     check(
-        d.sweep().await? == 0 && NODE.with(|n| n.borrow().blocks.len()) == named + left,
-        "nor at 23 hours",
+        c.store.get(&lost).await.is_ok(),
+        "stored again: there 23 hours after that",
     )?;
-    // A PART STORED AND NOT YET NAMED (a writer between its store and its root move) is never taken inside 24 hours.
-    NODE.with(|n| n.borrow_mut().now_ms = NOW + 25 * hour);
-    let part = d.store.put(&bytes_of(300, 21)).await?;
+    NODE.with(|n| n.borrow_mut().now_ms += 2 * hour);
     check(
-        d.sweep().await? as usize == left,
-        "after 24 hours the leftovers go, by the account's own signed drop",
+        c.store.get(&lost).await.is_err() && stored() == named,
+        "after its time it is gone, and only what the list names is kept",
     )?;
-    check(
-        NODE.with(|n| n.borrow().blocks.len()) == named + 1
-            && d.store.get(&part).await? == bytes_of(300, 21),
-        "the part stored a moment ago stays: its writer has not named it yet",
-    )?;
-    check(d.sweep().await? == 0, "a second sweep finds nothing")?;
-    // Every file the list names is whole. (The files written before the host kept times have none, and are named anyway.)
-    for file in &before {
+    // Every file the list names is whole.
+    for file in c.list().await? {
         check(
-            d.read(&file.path).await?.len() as u64 == file.size,
-            "a named file is untouched by the sweep",
+            c.read(&file.path).await?.len() as u64 == file.size,
+            "a named file is untouched",
         )?;
     }
-    NODE.with(|n| n.borrow_mut().now_ms = NOW + 50 * hour);
+    // ---- A WRITE SLOWER THAN THE HOST'S WINDOW: the part is gone before the list names it. The update is refused
+    // (`not-stored`), the part is stored again and the update signed again; the file is written.
+    // (Played by a host whose clock jumps a day at the list's block.)
+    played::JUMP
+        .with(|jump| *jump.borrow_mut() = Some(("POST", "/block", 1, wire::live::WINDOW_MS + 1)));
+    let before = NODE.with(|n| n.borrow().requests.len());
+    c.write("w/slow", &bytes_of(900, 22), false, NOW).await?;
+    let asked = NODE.with(|n| n.borrow().requests[before..].to_vec());
     check(
-        d.sweep().await? == 1,
-        "a part never named within 24 hours was given up: it goes",
+        asked
+            == [
+                "POST /block",
+                "POST /block",
+                "POST /root",
+                "POST /block",
+                "POST /block",
+                "POST /root",
+            ],
+        &format!("stored, refused, stored again, taken: {asked:?}"),
+    )?;
+    check(c.read("w/slow").await? == bytes_of(900, 22), "and it reads")?;
+    c.remove("w/slow").await?;
+
+    // ---- A COPY IS A PIN. A block ANOTHER ACCOUNT keeps at this host that this one may read is named in the list
+    // with no bytes sent: the update pins it for this account. One it may not read, and one the host does not
+    // keep, fail alike (`not-stored`): the caller then fetches and stores, as for any block the host lacks.
+    let theirs = bytes_of(4_000, 30);
+    let private = bytes_of(4_000, 31);
+    let id = |bytes: &[u8]| wire::cid_bytes(0x55, &wire::sha256(bytes));
+    NODE.with(|n| {
+        let mut n = n.borrow_mut();
+        n.readable
+            .insert(wire::cid_text(&id(&theirs)), theirs.clone());
+        n.private
+            .insert(wire::cid_text(&id(&private)), private.clone());
+    });
+    let copy = |path: &str, bytes: &[u8]| HostFile {
+        path: path.to_string(),
+        size: bytes.len() as u64,
+        cid: files::file_id(bytes),
+        sealed_key: Vec::new(),
+        parts: vec![id(bytes)],
+        time_ms: NOW,
+    };
+    let (before, sent) = (
+        NODE.with(|n| n.borrow().requests.len()),
+        NODE.with(|n| n.borrow().sent),
+    );
+    c.name(copy("w/copied", &theirs)).await?;
+    check(
+        NODE.with(|n| n.borrow().requests[before..].to_vec()) == ["POST /block", "POST /root"]
+            && NODE.with(|n| n.borrow().sent) - sent < 4_000,
+        "a copy is the new list and one update: the file's bytes are not sent",
     )?;
     check(
-        NODE.with(|n| n.borrow().blocks.len()) == named,
-        "and only what the list names is kept",
+        c.read("w/copied").await? == theirs && live() == named + 1,
+        "it is this account's now, and reads",
+    )?;
+    let no = c.name(copy("w/not-mine", &private)).await;
+    let none = c.name(copy("w/nowhere", &bytes_of(4_000, 32))).await;
+    check(
+        no.as_ref().err().map(xfiles_client::store::word) == Some("not-stored")
+            && none.as_ref().err().map(xfiles_client::store::word) == Some("not-stored"),
+        "what the account may not read is answered as what the host does not keep",
+    )?;
+    c.remove("w/copied").await?;
+    check(
+        live() == named,
+        "the copy released is this account's no more",
     )?;
     Ok(format!(
         "{} files as the vectors name them, read whole and in part; two devices wrote at once",

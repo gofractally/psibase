@@ -999,12 +999,12 @@ fn blocks_and_roots(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
     sizes.sort();
     assert_eq!((sizes, list.more), (vec![one.len() as u32, 70_000], false));
     // WHAT THE LIST SAYS OF EACH BLOCK: when the account's pin was made, by this node's clock, with that
-    // clock at the answer; that the owner alone reads it; that nothing holds it.
+    // clock at the answer; that the owner alone reads it; that no root update has adopted it yet.
     assert!(list.now_ms > 0);
     for block in &list.blocks {
         assert!(block.stored_ms > 0 && block.stored_ms <= list.now_ms);
         assert_eq!(
-            (block.read, block.readers, block.held),
+            (block.read, block.readers, block.live),
             (wire::read::LIST, 0, false)
         );
     }

@@ -217,32 +217,6 @@ pub async fn host_listed(domain: String) -> Result<Vec<String>> {
         .await
 }
 
-/// The most hosts of an account's list `my_host_domains` reads.
-pub const MY_HOSTS_READ: usize = 16;
-
-pub async fn my_host_domains() -> Result<Vec<String>> {
-    let user = user()?;
-    let registry = registry::api::Proxy(Remote::new(registry::SERVICE));
-    let mut domains: Vec<String> = Vec::new();
-    for account in registry
-        .hosts_of(user)
-        .await?
-        .into_iter()
-        .take(MY_HOSTS_READ)
-    {
-        // (An account on the list that is no host any more has no row, and no domain.)
-        let Some(row) = registry.host(account).await? else {
-            continue;
-        };
-        for domain in row.domains {
-            if domain_ok(&domain).is_ok() && !domains.contains(&domain) {
-                domains.push(domain);
-            }
-        }
-    }
-    Ok(domains)
-}
-
 pub async fn host_open(domain: String, answer: Vec<u8>) -> Result<Opening> {
     let user = user()?;
     domain_ok(&domain)?;
@@ -360,15 +334,36 @@ fn went_back(domain: &str, seen: u64, now: u64) -> Error {
     Error::of(state::WENT_BACK, format!("{domain} {says}, and this device has seen update {seen} from it: the host went back, and nothing is signed on top of that"))
 }
 
+/// What a root update changes in the blocks the account keeps live.
+pub enum Change {
+    /// The blocks the new root names that the root before did not, and
+    /// the reverse (`wire::live::delta`): the count and the set value
+    /// are those of the root before, moved by these.
+    Lists {
+        adopt: Vec<Vec<u8>>,
+        release: Vec<Vec<u8>>,
+    },
+    /// THE REPAIR after the host answered `mismatch`: everything the new
+    /// root names, and what the host keeps live now (its own list): the
+    /// lists are made against the host's set, the count and the set
+    /// value are those of `named`.
+    Whole {
+        named: Vec<Vec<u8>>,
+        live: Vec<Vec<u8>>,
+    },
+}
+
 /// IN-PLUGIN (an app's own plugin code; no page reaches it): a signed
-/// update of the root to `root`, whatever block that is. A page gets a
-/// root signed only through `page::tree_root`.
+/// update of the root to `root`, whatever block that is, with what it
+/// adopts and releases (`RootOrder` bytes). A page gets a root signed
+/// only through `page::tree_root`.
 pub async fn host_root(
     domain: String,
     last: Vec<u8>,
     root: Vec<u8>,
     bytes: u64,
     files: u32,
+    change: Change,
 ) -> Result<Vec<u8>> {
     let user = user()?;
     let at = verified(&user, &domain)?;
@@ -379,14 +374,14 @@ pub async fn host_root(
         .await?
         .map_err(|no| Error::new(format!("{no}")))?;
     let before = remembered(&user, &domain).await?;
-    let (sequence, previous) = if last.is_empty() {
+    let (sequence, previous, had) = if last.is_empty() {
         // NEVER A SECOND "FIRST" ROOT, and never a second update N: what the caller holds must be the latest this
         // device has seen. Otherwise it reads the host's root again (and a host that then answers the older one,
         // or none, is told apart there: `host_seen`).
         if before > 0 {
             return Err(stale(&domain));
         }
-        (1, vec![0u8; 32])
+        (1, vec![0u8; 32], (0, Vec::new()))
     } else {
         let last = checked(&last, &user, &domain, &at, &mine).map_err(Error::new)?;
         if last.root.sequence < before {
@@ -395,8 +390,29 @@ pub async fn host_root(
         (
             last.root.sequence + 1,
             wire::root_digest(&last.root).to_vec(),
+            (last.root.blocks, last.root.set),
         )
     };
+    let not_ids = || Error::new("a block the update names is not a content id");
+    let (adopt, release, blocks, set) = match change {
+        Change::Lists { adopt, release } => {
+            let (blocks, set) =
+                wire::live::after(had.0, &had.1, &adopt, &release).ok_or_else(not_ids)?;
+            (adopt, release, blocks, set)
+        }
+        Change::Whole { named, live } => {
+            let (adopt, release) = wire::live::delta(&live, &named);
+            let (blocks, set) = wire::live::after(0, &[], &wire::live::delta(&[], &named).0, &[])
+                .ok_or_else(not_ids)?;
+            (adopt, release, blocks, set)
+        }
+    };
+    if adopt.len() + release.len() > wire::live::ORDER_IDS {
+        return Err(Error::of(
+            wire::state::TOO_MANY,
+            "at most 2,048 blocks are adopted and released in one root update: a larger change goes in several",
+        ));
+    }
     let record = wire::Root {
         account: user,
         app: host::service(),
@@ -408,6 +424,9 @@ pub async fn host_root(
         files,
         time_ms: rt::now_ms(),
         previous,
+        blocks,
+        set: set.to_vec(),
+        delta: wire::live::delta_digest(&adopt, &release).to_vec(),
     };
     let item = SignItem {
         digest: wire::root_digest(&record).to_vec(),
@@ -419,8 +438,31 @@ pub async fn host_root(
     }
     Ok(psio::to_pssz(&wire::RootOrder {
         root: record,
+        adopt,
+        release,
         signature: signatures.remove(0),
     }))
+}
+
+/// EVERYTHING A LIST OF FILES NAMES AT A HOST, with the list's own block
+/// (`top`; empty: none): each file's parts, and FOR A FILE KEPT UNSEALED
+/// the block of its own content id (what the host's read door is asked
+/// for; whoever writes such a file stores that block). A sealed file's
+/// content id is of its plain bytes, which no host has: not named. These
+/// are the blocks a root update keeps live.
+pub fn named(files: &[HostFile], top: &[u8]) -> Vec<Vec<u8>> {
+    let mut all: Vec<Vec<u8>> = Vec::new();
+    if !top.is_empty() {
+        all.push(top.to_vec());
+    }
+    for file in files {
+        all.extend(file.parts.iter().cloned());
+        if file.sealed_key.is_empty() {
+            all.extend(wire::cid_from_text(&file.cid));
+        }
+    }
+    // (Each block once, by its digest.)
+    wire::live::delta(&[], &all).0
 }
 
 pub async fn host_seen(domain: String, sent: Vec<u8>, ack: Vec<u8>) -> Result<Seen> {
@@ -727,31 +769,6 @@ pub async fn sign_permit(
     Ok(psio::to_pssz(&wire::SignedPermit { order, signature }))
 }
 
-/// IN-PLUGIN: the account's signed word that it no longer keeps these
-/// blocks (`SignedDrop` bytes), made at root `sequence` (0: none). No
-/// question is asked and nothing is checked against a list: an app's own
-/// plugin code manages its own space (a log's rewritten segment, a
-/// message the person deleted in that app). A page reaches only
-/// `page::drop_body`, which signs for unnamed blocks alone.
-pub async fn sign_drop(domain: String, sequence: u64, cids: Vec<Vec<u8>>) -> Result<Vec<u8>> {
-    let user = user()?;
-    let at = verified(&user, &domain)?;
-    if cids.len() > wire::LIST_PAGE || cids.iter().any(|cid| wire::cid_parts(cid).is_none()) {
-        return Err(Error::new("at most 1,000 content ids at a time"));
-    }
-    let drop = wire::Drop {
-        account: user.clone(),
-        app: host::service(),
-        host: at.host,
-        domain,
-        sequence,
-        cids,
-        time_ms: later_than_the_last(rt::now_ms()),
-    };
-    let signature = sign_order(&user, wire::context::DROP, wire::drop_digest(&drop)).await?;
-    Ok(psio::to_pssz(&wire::SignedDrop { drop, signature }))
-}
-
 /// The files that were kept and that `new` no longer keeps: a path of
 /// `old` whose content (its content id) no file of `new` has.
 pub fn lost<'a>(old: &'a [HostFile], new: &[HostFile]) -> Vec<&'a HostFile> {
@@ -906,16 +923,6 @@ pub mod page {
         own_page()?;
         super::host_listed(domain).await
     }
-    pub async fn my_host_domains() -> Result<Vec<String>> {
-        own_page()?;
-        super::my_host_domains().await
-    }
-    pub async fn sweep_host(domain: String) -> Result<u32> {
-        own_page()?;
-        domain_ok(&domain)?;
-        let store = crate::store::Store::open(&domain, crate::store::Outside).await?;
-        crate::files::Files::new(store).sweep().await
-    }
     pub async fn host_open(domain: String, answer: Vec<u8>) -> Result<Opening> {
         own_page()?;
         super::host_open(domain, answer).await
@@ -976,6 +983,11 @@ pub mod page {
     ) -> Result<Option<TreeRoot>> {
         own_page()?;
         let (_, old) = current(&domain, &last, &tree).await?;
+        let old_top = if tree.is_empty() {
+            Vec::new()
+        } else {
+            wire::cid_bytes(wire::CODEC_RAW, &wire::sha256(&tree))
+        };
         let gone = lost(&old, &files);
         if !gone.is_empty() {
             let replaced = gone
@@ -1005,64 +1017,20 @@ pub mod page {
             return Ok(None);
         };
         let root = wire::cid_bytes(wire::CODEC_RAW, &wire::sha256(&block));
+        // WHAT THE NEW LIST NAMES AND THE OLD ONE DID NOT is adopted, the reverse released, in the update itself:
+        // the plugin opened the old list and sealed the new one, so the page chooses neither list of blocks.
+        let (adopt, release) =
+            wire::live::delta(&super::named(&old, &old_top), &super::named(&files, &root));
         let update = super::host_root(
             domain,
             last,
             root,
             files.iter().map(|f| f.size).sum(),
             files.len() as u32,
+            super::Change::Lists { adopt, release },
         )
         .await?;
         Ok(Some(TreeRoot { block, update }))
-    }
-
-    pub async fn drop_body(
-        domain: String,
-        last: Vec<u8>,
-        tree: Vec<u8>,
-        cids: Vec<Vec<u8>>,
-    ) -> Result<Vec<u8>> {
-        own_page()?;
-        let (sequence, files) = current(&domain, &last, &tree).await?;
-        let named = |cid: &Vec<u8>| {
-            files
-                .iter()
-                .any(|f| f.parts.contains(cid) || wire::cid_from_text(&f.cid).as_ref() == Some(cid))
-        };
-        if cids.iter().any(named) {
-            return Err(Error::new(
-                "a block the list of files names is not dropped: the file is deleted first",
-            ));
-        }
-        // (The list's own block is the root's: the host would refuse to lose it, and the plugin does not sign it.)
-        if !tree.is_empty()
-            && cids.contains(&wire::cid_bytes(wire::CODEC_RAW, &wire::sha256(&tree)))
-        {
-            return Err(Error::new("the list of files itself is not dropped"));
-        }
-        super::sign_drop(domain, sequence, cids).await
-    }
-
-    pub async fn kept_blocks(list: Vec<u8>) -> Result<crate::api::Kept> {
-        own_page()?;
-        let page: wire::BlockList = psio::from_pssz(&list)
-            .map_err(|_| Error::new("this is not a host's list of blocks"))?;
-        Ok(crate::api::Kept {
-            blocks: page
-                .blocks
-                .into_iter()
-                .map(|block| crate::api::KeptBlock {
-                    cid: block.cid,
-                    size: block.size,
-                    read: block.read,
-                    readers: block.readers,
-                    stored_ms: block.stored_ms,
-                    held: block.held,
-                })
-                .collect(),
-            more: page.more,
-            now_ms: page.now_ms,
-        })
     }
 
     pub async fn permit_body(
@@ -1103,12 +1071,6 @@ macro_rules! hosts_handler {
             async fn host_listed(&self, domain: String) -> $crate::Result<Vec<String>> {
                 $crate::page::host_listed(domain).await
             }
-            async fn my_host_domains(&self) -> $crate::Result<Vec<String>> {
-                $crate::page::my_host_domains().await
-            }
-            async fn sweep_host(&self, domain: String) -> $crate::Result<u32> {
-                $crate::page::sweep_host(domain).await
-            }
             async fn host_open(&self, domain: String, answer: Vec<u8>) -> $crate::Result<$crate::api::Opening> {
                 $crate::page::host_open(domain, answer).await
             }
@@ -1127,17 +1089,11 @@ macro_rules! hosts_handler {
             async fn tree_root(&self, domain: String, last: Vec<u8>, tree: Vec<u8>, files: Vec<$crate::api::HostFile>) -> $crate::Result<Option<$crate::api::TreeRoot>> {
                 $crate::page::tree_root(domain, last, tree, files).await
             }
-            async fn drop_body(&self, domain: String, last: Vec<u8>, tree: Vec<u8>, cids: Vec<Vec<u8>>) -> $crate::Result<Vec<u8>> {
-                $crate::page::drop_body(domain, last, tree, cids).await
-            }
             async fn permit_body(&self, domain: String, last: Vec<u8>, tree: Vec<u8>, path: String, read: u8, readers: Vec<String>) -> $crate::Result<Vec<u8>> {
                 $crate::page::permit_body(domain, last, tree, path, read, readers).await
             }
             async fn host_statement(&self, domain: String, body: Vec<u8>) -> $crate::Result<$crate::api::Statement> {
                 $crate::page::host_statement(domain, body).await
-            }
-            async fn kept_blocks(&self, list: Vec<u8>) -> $crate::Result<$crate::api::Kept> {
-                $crate::page::kept_blocks(list).await
             }
         }
     };

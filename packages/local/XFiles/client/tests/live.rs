@@ -15,7 +15,10 @@
 //!
 //! Environment: `LIVE_DOMAIN` `LIVE_PORT` `LIVE_CHAIN` (hex) `LIVE_ACCOUNT`
 //! `LIVE_SEED` (hex) `LIVE_HOST` `LIVE_HOST_KEY` (hex) `LIVE_CA` (a PEM
-//! file) and `LIVE_APP` (default `ipfs`).
+//! file) and `LIVE_APP` (default `ipfs`). `LIVE_SOCKET`: the node's unix
+//! socket, in place of the port and the CA. `LIVE_TEST_WINDOW`: the host
+//! is set up for tests with a window of that many milliseconds, and the
+//! walk waits it out.
 
 use hosts_client_api::Host as Row;
 use key_roots_client_api::keys::{self, KIND_ENC, KIND_SIG};
@@ -86,14 +89,24 @@ impl Transport for Curl {
             ));
             c.1 += asked.body.len() as u64;
         });
-        let url = format!(
-            "https://{}.{domain}:{}{}/as",
-            wire::SERVICE,
-            env("LIVE_PORT"),
-            wire::PATH
-        );
+        // (`LIVE_SOCKET`: the node's own unix socket, for a node that listens on no port.)
+        let socket = std::env::var("LIVE_SOCKET").ok();
+        let url = match &socket {
+            Some(_) => format!("http://{}.{domain}{}/as", wire::SERVICE, wire::PATH),
+            None => format!(
+                "https://{}.{domain}:{}{}/as",
+                wire::SERVICE,
+                env("LIVE_PORT"),
+                wire::PATH
+            ),
+        };
+        let reach: Vec<String> = match socket {
+            Some(socket) => vec!["--unix-socket".into(), socket],
+            None => vec!["--cacert".into(), env("LIVE_CA")],
+        };
         let mut child = Command::new("curl")
-            .args(["-s", "-m", "30", "--cacert", &env("LIVE_CA"), "-X", "POST"])
+            .args(["-s", "-m", "30", "-X", "POST"])
+            .args(&reach)
             .args(["-H", "Content-Type: application/octet-stream"])
             .args(["--data-binary", "@-", "-w", "%{stderr}%{http_code}", &url])
             .stdin(Stdio::piped())
@@ -157,7 +170,12 @@ async fn walk() -> Result<String> {
     let first_holds = |mine: &[u8], theirs: &[u8]| mine > theirs;
     let mut said = Vec::new();
     let opening = (mark(), Instant::now());
-    let mut a = Logs::new(Store::open(&domain, Curl).await?, Bound, "aaaa", CLOSE_AT);
+    let mut a = Logs::new(
+        Store::open_at(&domain, Curl, std::env::var("LIVE_TEST_WINDOW").is_ok()).await?,
+        Bound,
+        "aaaa",
+        CLOSE_AT,
+    );
     let (requests, _, signatures) = cost(opening.0);
     said.push(format!(
         "session opened at {domain} (host account {}): {} requests, {} signatures, {} ms",
@@ -251,7 +269,6 @@ async fn walk() -> Result<String> {
         n += 1;
         check(n < 400, "sixteen tails are a segment's worth")?;
     }
-    a.flush().await?;
     let (before, at) = (mark(), Instant::now());
     check(a.merge(&mut seen_a, first_holds).await?, "the merge")?;
     let (requests, bytes, signatures) = cost(before);
@@ -274,7 +291,12 @@ async fn walk() -> Result<String> {
 
     // ---- a second device of the account: its own session and log; it reads the first one's records
     device(1);
-    let mut b = Logs::new(Store::open(&domain, Curl).await?, Bound, "bbbb", CLOSE_AT);
+    let mut b = Logs::new(
+        Store::open_at(&domain, Curl, std::env::var("LIVE_TEST_WINDOW").is_ok()).await?,
+        Bound,
+        "bbbb",
+        CLOSE_AT,
+    );
     let mut seen_b = Memory::default();
     b.refresh(&mut seen_b).await?;
     let at = Instant::now();
@@ -315,55 +337,134 @@ async fn walk() -> Result<String> {
         "the second device sees the first one's append made over its own",
     )?;
 
-    // ---- what nothing names is dropped by the account's signed orders
-    device(0);
-    a.refresh(&mut seen_a).await?;
-    let dropped_a = a.flush().await?;
-    device(1);
-    b.refresh(&mut seen_b).await?;
-    let dropped_b = b.flush().await?;
-    // ---- THE SWEEP at a real node: the host's list says when each block was stored, by its own clock. A
-    // block stored now and named by no root is listed, and is NOT swept: it is under 24 hours old.
+    // ---- THE LIVE SET AT A REAL NODE. What the host keeps live is what the root names, exactly: every block an
+    // append or a merge superseded went with the update that superseded it, and no request was made for it.
+    let named = |logs: &Logs<Curl, Bound>, top: &[u8]| {
+        let mut all = xfiles_client::logs::named(&logs.manifest);
+        all.push(top.to_vec());
+        all.sort();
+        all
+    };
+    let top = b.store.root().await?.root;
+    let (kept, host_now) = b.store.kept().await?;
+    let mut live: Vec<Vec<u8>> = kept
+        .iter()
+        .filter(|k| k.live)
+        .map(|k| k.cid.clone())
+        .collect();
+    live.sort();
+    check(
+        live == named(&b, &top),
+        "what the host keeps live is what the root names",
+    )?;
+    let waiting: Vec<&wire::BlockRef> = kept.iter().filter(|k| !k.live).collect();
+    check(
+        waiting
+            .iter()
+            .all(|k| k.free_at_ms > host_now && k.free_at_ms <= host_now + b.store.window_ms),
+        "what is stored and not live (refused updates' blocks) has its time, within the host's window",
+    )?;
+    said.push(format!(
+        "the host keeps {} blocks live, exactly the root's; {} more are stored and not adopted (refused updates), each with the time it is freed at",
+        live.len(),
+        waiting.len()
+    ));
+
+    // (b) A BLOCK STORED AND NEVER NAMED: listed with its time, by the host's clock.
     let stray = b
         .store
-        .put(b"stored and not named: a writer between its store and its root move")
+        .put(b"stored and not named: a writer that went away before its root update")
         .await?;
     let (kept, host_now) = b.store.kept().await?;
     let listed = kept.iter().find(|block| block.cid == stray);
     check(
         listed.is_some_and(|block| {
-            block.stored_ms > 0
-                && block.stored_ms <= host_now
-                && host_now - block.stored_ms < 600_000
-                && !block.held
+            !block.live
+                && block.free_at_ms > host_now
+                && block.free_at_ms <= host_now + b.store.window_ms
                 && block.readers == 0
                 && block.read == wire::read::LIST
         }),
-        "the host lists the block with the time it was stored",
+        "the host lists the block, not live, with the time it frees it at",
     )?;
+    // A DEVICE WHOSE PICTURE IS WRONG: this one takes the root before to name the stray block. Its update would
+    // release what is not live: refused, nothing applied; it reads the host's list once and signs against that.
+    b.manifest.extra_blocks.push(stray.clone());
+    let before = mark();
+    // (The append gives a new extra entry that names no block: the stray one is no longer named, to this device.)
+    b.append(
+        vec![record(9_001, 300)],
+        Some((b"zz: an entry that names no block".to_vec(), Vec::new())),
+        &mut seen_b,
+        first_holds,
+    )
+    .await?;
+    let (requests, _, signatures) = cost(before);
     check(
-        kept.iter()
-            .all(|block| block.stored_ms > 0 && block.stored_ms <= host_now),
-        "every block has its time",
+        requests
+            .iter()
+            .filter(|r| r.as_str() == "POST /root")
+            .count()
+            == 2
+            && requests.iter().any(|r| r.as_str() == "GET /blocks"),
+        &format!("refused, the list read, signed again: {requests:?}"),
     )?;
-    let swept = b.sweep(&mut seen_b).await?;
+    let top = b.store.root().await?.root;
+    let (kept, _) = b.store.kept().await?;
+    let mut live: Vec<Vec<u8>> = kept
+        .iter()
+        .filter(|k| k.live)
+        .map(|k| k.cid.clone())
+        .collect();
+    live.sort();
     check(
-        swept == 0
-            && b.store
-                .kept()
-                .await?
-                .0
-                .iter()
-                .any(|block| block.cid == stray),
-        "nothing under 24 hours old is swept",
+        live == named(&b, &top),
+        "after the repair the live set is the root's",
     )?;
     said.push(format!(
-        "the host lists {} blocks with their times; a sweep dropped none (all under 24 hours old)",
-        kept.len()
+        "a device with a wrong picture of the live set: its update refused (mismatch), the host's list read once, the update signed against it and taken: {} requests, {signatures} signatures",
+        requests.len()
     ));
+    if let Ok(window) = std::env::var("LIVE_TEST_WINDOW") {
+        // ON A HOST SET UP FOR TESTS the window is seconds: wait it out. Nobody asks for the stray block to go;
+        // the next request of any kind finds it gone, and the account's bytes without it.
+        let window: u64 = window.parse().map_err(|_| Error::new("LIVE_TEST_WINDOW"))?;
+        let used = b.store.room().await?.used;
+        let stray = b.store.put(b"stored, never named, and left").await?;
+        check(
+            b.store.room().await?.used > used,
+            "it is counted while it is kept",
+        )?;
+        std::thread::sleep(std::time::Duration::from_millis(window + 500));
+        let (kept, _) = b.store.kept().await?;
+        let mut live: Vec<Vec<u8>> = kept.iter().map(|k| k.cid.clone()).collect();
+        live.sort();
+        check(
+            !kept.iter().any(|k| k.cid == stray) && b.store.get(&stray).await.is_err(),
+            "after its time the host freed it itself",
+        )?;
+        check(
+            kept.iter().all(|k| k.live) && live == named(&b, &top),
+            "and everything else that was stored and not adopted: the host keeps what the root names",
+        )?;
+        check(
+            b.store.room().await?.used <= used,
+            "its bytes are the account's no more",
+        )?;
+        // A ranged read of a live block, after windows have passed over it.
+        let (part, size) = b.store.get_range(&top, 1, 16).await?;
+        check(
+            part.len() == 16 && size > 16,
+            "a live block is there, read in part",
+        )?;
+        said.push(format!(
+            "(b) with a window of {window} ms: a block stored and never adopted was freed by the host with nobody asking; the host keeps {} blocks, all live, exactly the root's",
+            kept.len()
+        ));
+    }
     let room = b.store.room().await?;
     said.push(format!(
-        "superseded blocks dropped on the account's signed orders: {dropped_a} + {dropped_b}; the host now keeps {} bytes for the account in this app",
+        "the host now keeps {} bytes for the account in this app",
         room.used
     ));
     Ok(said.join("\n"))

@@ -160,52 +160,9 @@ impl<T: Transport> Files<T> {
                 )
             })?
         };
-        // What waits to be dropped is looked at again against THIS list: whatever it names stays.
-        let files = &self.files;
-        self.store.garbage.retain(|cid| {
-            *cid != now.root
-                && !files.iter().any(|f| {
-                    f.parts.contains(cid) || wire::cid_from_text(&f.cid).as_ref() == Some(cid)
-                })
-        });
         self.top = now.root;
         self.fresh = true;
-        let _ = self.store.flush().await;
         Ok(())
-    }
-
-    /// THE SWEEP (`Store::sweep`) for an account's files: reads the list
-    /// as the host holds it, and drops what the host keeps that neither
-    /// the list nor any file of it names, less what is not a sweep's to
-    /// take. How many blocks went. At open or when idle
-    /// (`wire::sweep::due`), never while a file is being written from
-    /// this device: a part stored and not yet named is safe for 24 hours
-    /// and no longer.
-    pub async fn sweep(&mut self) -> Result<u32> {
-        for _ in 0..TRIES {
-            self.refresh().await?;
-            let mut named: Vec<Vec<u8>> = self
-                .files
-                .iter()
-                .flat_map(|file| {
-                    // (Its parts, and the block of its own id where it has one.)
-                    file.parts
-                        .iter()
-                        .cloned()
-                        .chain(wire::cid_from_text(&file.cid))
-                })
-                .collect();
-            if !self.top.is_empty() {
-                named.push(self.top.clone());
-            }
-            if let Some(gone) = self.store.sweep(&named).await? {
-                return Ok(gone);
-            }
-        }
-        Err(Error::of(
-            kind::BUSY,
-            "the root kept moving: nothing more was swept",
-        ))
     }
 
     /// The files, in the order of their paths.
@@ -331,44 +288,43 @@ impl<T: Transport> Files<T> {
             None if bytes.len() > MAX_BLOCK => return Err(Error::new("from here a file kept unsealed is at most one block (1,040,000 bytes): seal it, or store it from the page")),
             None => bytes.chunks(CHUNK).map(<[u8]>::to_vec).collect(),
         };
-        let mut parts = Vec::with_capacity(blocks.len());
-        for block in &blocks {
-            match self.store.put(block).await {
-                Ok(cid) => parts.push(cid),
-                Err(error) => {
-                    // Nothing of a write that did not finish is kept (unless a file names the same part).
-                    let named: Vec<&Vec<u8>> = self.files.iter().flat_map(|f| &f.parts).collect();
-                    parts.retain(|part| !named.contains(&part));
-                    let _ = self.store.delete(&parts).await;
-                    return Err(error);
-                }
-            }
-        }
         let file = HostFile {
             path: path.to_string(),
             size: bytes.len() as u64,
             cid: file_id(bytes),
             sealed_key: key.map(|k| k.sealed.clone()).unwrap_or_default(),
-            parts,
+            parts: self.put_all(&blocks).await?,
             time_ms: now_ms,
         };
         match self.change(path, Some(file.clone())).await {
-            Ok(()) => Ok(file),
-            Err(error) => {
-                let named: Vec<&Vec<u8>> = self.files.iter().flat_map(|f| &f.parts).collect();
-                let left: Vec<Vec<u8>> = file
-                    .parts
-                    .into_iter()
-                    .filter(|part| !named.contains(&part))
-                    .collect();
-                let _ = self.store.delete(&left).await;
-                Err(error)
+            // The host no longer keeps a part (the write took longer than the host's window): all are stored
+            // again, which counts their time anew, and the list is signed again. Once.
+            Err(error) if crate::store::word(&error) == kind::NOT_STORED => {
+                self.put_all(&blocks).await?;
+                self.change(path, Some(file.clone())).await?;
             }
+            other => other?,
         }
+        Ok(file)
     }
 
-    /// Names in the list a file whose blocks are at the host already (a
-    /// copy made host-side, an upload gone on from).
+    /// (A part of a write that does not finish is stored and never named:
+    /// the host frees it at its time, and nobody has to come back for it.)
+    async fn put_all(&self, blocks: &[Vec<u8>]) -> Result<Vec<Vec<u8>>> {
+        let mut parts = Vec::with_capacity(blocks.len());
+        for block in blocks {
+            parts.push(self.store.put(block).await?);
+        }
+        Ok(parts)
+    }
+
+    /// Names in the list a file whose blocks are at the host already: an
+    /// upload gone on from, or A COPY (the owner: "copying ... should be
+    /// just a pin ... and a name given in files db"): blocks this account
+    /// never sent are pinned for it by the root update where it may read
+    /// them at this host, with no bytes moved; where it may not, or they
+    /// are at another host, the failure is `not-stored` and the caller
+    /// fetches and stores them.
     pub async fn name(&mut self, file: HostFile) -> Result<()> {
         let path = file.path.clone();
         self.change(&path, Some(file)).await
@@ -380,10 +336,14 @@ impl<T: Transport> Files<T> {
     }
 
     /// ONE PATH BECOMES `file` (None: it is gone), whatever another
-    /// device wrote meanwhile.
+    /// device wrote meanwhile. THE UPDATE ITSELF SAYS WHAT IS KEPT: it
+    /// adopts what the new list names that the one before did not (the
+    /// file's parts, the list's own block) and releases the reverse, so
+    /// the parts of a file deleted or replaced are gone with the move.
     async fn change(&mut self, path: &str, file: Option<HostFile>) -> Result<()> {
         for _ in 0..TRIES {
             let mut files = self.list().await?;
+            let before = crate::named(&files, &self.top);
             let old = files
                 .iter()
                 .position(|f| f.path == path)
@@ -397,31 +357,53 @@ impl<T: Transport> Files<T> {
                 .await?
                 .ok_or_else(|| Error::of(NO_ROOTS, "this account has published no key roots"))?;
             let top = self.store.put(&sealed).await?;
-            match self
-                .store
-                .move_root(&top, files.iter().map(|f| f.size).sum(), files.len() as u32)
-                .await
+            let after = crate::named(&files, &top);
+            let (adopt, release) = wire::live::delta(&before, &after);
+            if adopt.len() + release.len() > wire::live::ORDER_IDS
+                && old.is_some()
+                && file.is_some()
             {
-                Err(error) => {
-                    let _ = self.store.delete(std::slice::from_ref(&top)).await;
-                    return Err(error);
-                }
-                Ok(Moved::Stale) => {
-                    // Another device moved the root first: its list is read, and the change made to that.
-                    let _ = self.store.delete(std::slice::from_ref(&top)).await;
-                    self.fresh = false;
-                }
-                Ok(Moved::Taken(_)) => {
-                    // What the new list no longer names: the list before, and the parts of the file replaced.
-                    let mut gone: Vec<Vec<u8>> = old.map(|f| f.parts).unwrap_or_default();
-                    gone.retain(|part| !files.iter().any(|f| f.parts.contains(part)));
-                    if !self.top.is_empty() && self.top != top {
-                        gone.push(self.top.clone());
-                    }
-                    let _ = self.store.delete(&gone).await;
+                // A large file in the place of a large file is more than one update carries: the old one goes
+                // first (a root of its own), then this one is named.
+                self.fresh = true;
+                Box::pin(self.change(path, None)).await?;
+                continue;
+            }
+            let (bytes, count) = (files.iter().map(|f| f.size).sum(), files.len() as u32);
+            let mut moved = self
+                .store
+                .move_root(&top, bytes, count, &adopt, &release)
+                .await?;
+            if matches!(moved, Moved::Mismatch) {
+                // This device's picture of what the host keeps live was wrong: once, against the host's own.
+                moved = self.store.move_root_to(&top, bytes, count, &after).await?;
+            }
+            match moved {
+                // Another device moved the root first: its list is read, and the change made to that. (This
+                // try's list block was stored and is not adopted: the host frees it at its time.)
+                Moved::Stale => self.fresh = false,
+                Moved::Taken(_) => {
                     self.files = files;
                     self.top = top;
                     return Ok(());
+                }
+                Moved::NotStored(_) => {
+                    return Err(Error::of(
+                        kind::NOT_STORED,
+                        format!(
+                        "{} does not keep a block of {path} for you: it is stored (again) first",
+                        self.store.domain
+                    ),
+                    ))
+                }
+                Moved::Mismatch => {
+                    return Err(Error::of(
+                        kind::NOT_VERIFIED,
+                        format!(
+                            "{} does not keep the blocks its own list says it keeps",
+                            self.store.domain
+                        ),
+                    ))
                 }
             }
         }

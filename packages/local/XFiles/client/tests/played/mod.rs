@@ -1,5 +1,6 @@
 //! A PLAYED HOST that keeps the real rules (the node's signed challenge, the session and each root checked with
-//! `xfiles_wire` as x-files checks them, compare-and-swap on the root, the quota), and the supervisor's side of a
+//! `xfiles_wire` as x-files checks them, compare-and-swap on the root, the live set and the window, the quota), and
+//! the supervisor's side of a
 //! plugin under test. Shared by the tests of this crate.
 #![allow(dead_code)]
 
@@ -29,6 +30,8 @@ pub const CHAIN: [u8; 32] = [7; 32];
 pub const DOMAIN: &str = "psinet.example";
 pub const NOW: u64 = 1_800_000_000_000;
 pub const HOST_SECRET: [u8; 32] = [0xA1; 32];
+/// A block's time when it is live.
+pub const LIVE: u64 = u64::MAX;
 
 pub fn secrets() -> (keys::Xprv, keys::Xprv) {
     let number = number_of("alice").unwrap();
@@ -58,14 +61,22 @@ pub struct Node {
     pub sent: u64,
     /// Answers `GET /root` with this instead (a host that goes back).
     pub old: Option<wire::RootAck>,
-    /// The node's clock (the tests move it), and when each block's pin
-    /// was made by it: set when the block is first stored, not when it is
-    /// stored again.
+    /// The node's clock (the tests move it), and each block's state: the
+    /// time it is freed at, or `LIVE` (a root update adopted it).
     pub now_ms: u64,
-    pub stored: BTreeMap<String, u64>,
-    /// Blocks an outbox permission holds, and blocks somebody was let
-    /// read: (level, accounts on the list).
-    pub held: Vec<String>,
+    pub due: BTreeMap<String, u64>,
+    /// How long a stored block waits for its root update (0: a day), and
+    /// whether this host says it is set up for tests.
+    pub window_ms: u64,
+    pub test_window: bool,
+    /// A host of before the live set (it does not say `live-set`).
+    pub old_host: bool,
+    /// Blocks ANOTHER ACCOUNT keeps here that this one may read: adopted
+    /// by id, they are pinned for it with no bytes sent.
+    pub readable: BTreeMap<String, Vec<u8>>,
+    /// Blocks another account keeps here for itself alone.
+    pub private: BTreeMap<String, Vec<u8>>,
+    /// Blocks somebody was let read: (level, accounts on the list).
     pub shared: BTreeMap<String, (u8, u32)>,
     /// How many blocks a page of the list names (0: `wire::LIST_PAGE`).
     pub page: usize,
@@ -84,6 +95,9 @@ thread_local! {
     pub static ANSWER: RefCell<u32> = const { RefCell::new(0) };
     /// A request that does not arrive: the method, how its path begins, and how many such still pass first.
     pub static CUT: RefCell<Option<(&'static str, &'static str, usize)>> = const { RefCell::new(None) };
+    /// The node's clock jumps: at the request of this method whose path begins so, after this many such passed,
+    /// by this many milliseconds (once).
+    pub static JUMP: RefCell<Option<(&'static str, &'static str, usize, u64)>> = const { RefCell::new(None) };
     /// The app the plugin under test is of.
     pub static APP: RefCell<&'static str> = const { RefCell::new("chat") };
 }
@@ -120,16 +134,72 @@ impl Transport for Wire {
         }) {
             return Err(psibase_client_plugin::Error::new("the line dropped"));
         }
+        let jump = JUMP.with(|jump| {
+            let mut jump = jump.borrow_mut();
+            match jump.as_mut() {
+                Some((method, path, left, by))
+                    if asked.method == *method && asked.path.starts_with(*path) =>
+                {
+                    if *left == 0 {
+                        let by = *by;
+                        *jump = None;
+                        by
+                    } else {
+                        *left -= 1;
+                        0
+                    }
+                }
+                _ => 0,
+            }
+        });
         Ok(NODE.with(|node| {
             let mut node = node.borrow_mut();
+            node.now_ms += jump;
             node.requests.push(format!(
                 "{} {}",
                 asked.method,
                 asked.path.split('/').take(2).collect::<Vec<_>>().join("/")
             ));
             node.sent += asked.body.len() as u64;
+            // WHAT WAS STORED AND NOT ADOPTED BY ITS TIME IS GONE, with nobody asking for it.
+            let now = node.now_ms;
+            let gone: Vec<String> = node
+                .due
+                .iter()
+                .filter(|(_, due)| **due <= now)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in gone {
+                node.due.remove(&id);
+                node.blocks.remove(&id);
+            }
+            let window = if node.window_ms == 0 {
+                wire::live::WINDOW_MS
+            } else {
+                node.window_ms
+            };
             let used = |node: &Node| node.blocks.values().map(|b| b.len() as u64).sum::<u64>();
             match (asked.method.as_str(), asked.path.as_str()) {
+                ("GET", "/whoami") => {
+                    let mut features = vec![wire::feature::LIVE_SET.to_string()];
+                    if node.old_host {
+                        features.clear();
+                    }
+                    if node.test_window {
+                        features.push(wire::feature::TEST_WINDOW.into());
+                    }
+                    says(
+                        200,
+                        psio::to_pssz(&wire::WhoAmI {
+                            version: wire::VERSION,
+                            account: "hosta".into(),
+                            domains: vec![DOMAIN.into()],
+                            features,
+                            window_ms: window,
+                            ..Default::default()
+                        }),
+                    )
+                }
                 ("POST", "/challenge") => {
                     let c: wire::Challenge = psio::from_pssz(&asked.body).unwrap();
                     let signed = wire::ChallengeSigned {
@@ -178,9 +248,6 @@ impl Transport for Wire {
                 },
                 ("POST", "/root") => {
                     let update: wire::RootOrder = psio::from_pssz(&asked.body).unwrap();
-                    if !node.blocks.contains_key(&wire::cid_text(&update.root.root)) {
-                        return says(409, b"store the root's block first".to_vec());
-                    }
                     match wire::check_root(
                         &update,
                         node.root.as_ref().map(|a| &a.root),
@@ -193,6 +260,76 @@ impl Transport for Wire {
                     ) {
                         Err(why) => says(409, why.into()),
                         Ok(()) => {
+                            // THE ORDER, WHOLE OR NOT AT ALL, by the service's rules.
+                            let refused =
+                                |status: u16, word: &str, body: Vec<u8>| wire::EnvelopedAnswer {
+                                    status,
+                                    state: word.into(),
+                                    body,
+                                    ..Default::default()
+                                };
+                            let (adopt, release) = match wire::live::lists(&update) {
+                                Ok(lists) => lists,
+                                Err((status, word)) => return refused(status, word, Vec::new()),
+                            };
+                            let raw =
+                                |digest: &[u8; 32]| wire::cid_text(&wire::cid_bytes(0x55, digest));
+                            let missing: Vec<Vec<u8>> = adopt
+                                .iter()
+                                .zip(&update.adopt)
+                                .filter(|(digest, _)| {
+                                    let id = raw(digest);
+                                    !node.due.contains_key(&id) && !node.readable.contains_key(&id)
+                                })
+                                .map(|(_, cid)| cid.clone())
+                                .take(wire::live::MISSING_NAMED)
+                                .collect();
+                            if !missing.is_empty() {
+                                return refused(
+                                    422,
+                                    wire::state::NOT_STORED,
+                                    psio::to_pssz(&wire::live::Missing { cids: missing }),
+                                );
+                            }
+                            if adopt.iter().any(|d| node.due.get(&raw(d)) == Some(&LIVE)) {
+                                return refused(422, wire::state::MISMATCH, Vec::new());
+                            }
+                            if release.iter().any(|d| node.due.get(&raw(d)) != Some(&LIVE)) {
+                                return refused(422, wire::state::NOT_LIVE, Vec::new());
+                            }
+                            let mut live: Vec<String> = node
+                                .due
+                                .iter()
+                                .filter(|(_, due)| **due == LIVE)
+                                .map(|(id, _)| id.clone())
+                                .collect();
+                            live.retain(|id| !release.iter().any(|d| raw(d) == *id));
+                            live.extend(adopt.iter().map(raw));
+                            let ids: Vec<Vec<u8>> = live
+                                .iter()
+                                .map(|id| wire::cid_from_text(id).unwrap())
+                                .collect();
+                            let root_live = match wire::cid_parts(&update.root.root) {
+                                None => live.is_empty(),
+                                Some((_, digest)) => live.contains(&raw(&digest)),
+                            };
+                            if update.root.blocks != live.len() as u64
+                                || update.root.set != wire::live::set_of(&ids).unwrap()
+                                || !root_live
+                            {
+                                return refused(422, wire::state::MISMATCH, Vec::new());
+                            }
+                            for digest in &adopt {
+                                let id = raw(digest);
+                                if let Some(copy) = node.readable.get(&id).cloned() {
+                                    node.blocks.entry(id.clone()).or_insert(copy);
+                                }
+                                node.due.insert(id, LIVE);
+                            }
+                            for digest in &release {
+                                node.due.remove(&raw(digest));
+                                node.blocks.remove(&raw(digest));
+                            }
                             let host_bytes = used(&node);
                             let host_signature = wire::host_sign(
                                 &HOST_SECRET,
@@ -228,11 +365,16 @@ impl Transport for Wire {
                         );
                     }
                     let new = node.blocks.insert(id.to_string(), asked.body).is_none();
-                    if new {
-                        let now = node.now_ms;
-                        node.stored.insert(id.to_string(), now);
+                    // (Stored again before its time: the time is counted anew. A live block has none.)
+                    let due = node.due.entry(id.to_string()).or_insert(0);
+                    if *due != LIVE {
+                        *due = now + window;
                     }
-                    says(if new { 201 } else { 200 }, Vec::new())
+                    let stored = wire::StoredBlock {
+                        live: *due == LIVE,
+                        free_at_ms: if *due == LIVE { 0 } else { *due },
+                    };
+                    says(if new { 201 } else { 200 }, psio::to_pssz(&stored))
                 }
                 ("GET", path) if path.starts_with("/block/") => {
                     match node.blocks.get(&path["/block/".len()..]) {
@@ -280,44 +422,17 @@ impl Transport for Wire {
                             size: block.len() as u32,
                             read,
                             readers,
-                            stored_ms: node.stored.get(id).copied().unwrap_or(0),
-                            held: node.held.contains(id),
+                            stored_ms: 0,
+                            live: node.due.get(id) == Some(&LIVE),
+                            free_at_ms: node
+                                .due
+                                .get(id)
+                                .copied()
+                                .filter(|due| *due != LIVE)
+                                .unwrap_or(0),
                         });
                     }
                     says(200, psio::to_pssz(&list))
-                }
-                ("POST", "/drop") => {
-                    // Only the account's signed order, made at the root this host still holds.
-                    let Ok(signed) = psio::from_pssz::<wire::SignedDrop>(&asked.body) else {
-                        return says(400, b"not a signed drop".to_vec());
-                    };
-                    let d = &signed.drop;
-                    if let Err(why) = wire::check_order(
-                        (&d.account, &d.app, &d.host, &d.domain),
-                        "hosta",
-                        DOMAIN,
-                        "alice",
-                        app(),
-                        &CHAIN,
-                        &sig_key(),
-                        wire::context::DROP,
-                        &wire::drop_digest(d),
-                        &signed.signature,
-                    ) {
-                        return says(403, why.into());
-                    }
-                    if d.sequence != node.root.as_ref().map_or(0, |a| a.root.sequence) {
-                        return says(409, b"the root moved since this was signed".to_vec());
-                    }
-                    let blocks = d
-                        .cids
-                        .iter()
-                        .filter(|cid| {
-                            node.stored.remove(&wire::cid_text(cid));
-                            node.blocks.remove(&wire::cid_text(cid)).is_some()
-                        })
-                        .count() as u32;
-                    says(200, psio::to_pssz(&wire::Dropped { blocks }))
                 }
                 _ => says(404, Vec::new()),
             }

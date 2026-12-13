@@ -67,8 +67,9 @@ preflight) before each.
 Three rules keep v1 itself open:
 
 1. **`/v1/whoami` lists `features`** (`xfiles_wire::feature`): `blocks`,
-   `roots`, `permissions`, `range`, `allowance`, `statement`, `account`, `envelope`, `write-bound`, and `ice`
-   where the owner configured a relay. A client uses a door only if its word is
+   `roots`, `live-set`, `permissions`, `range`, `allowance`, `statement`, `account`, `envelope`, `write-bound`, and `ice`
+   where the owner configured a relay, and `test-window` at a host its
+   operator set up for tests (a real client refuses such a host). A client uses a door only if its word is
    listed. New doors come with new words; a word is never reused. Reserved
    and not served: `receipts`, `mirror`, `host-keys`, `charge`, `ticket`,
    `sealed-readers`, `trial`, `sponsored` (each said where it belongs
@@ -109,7 +110,7 @@ list of blocks, the numbers). Whatever is **signed** (`ChallengeAnswer`,
 | | body → answer |
 |---|---|
 | `GET /ping` | → 200, empty, `Cache-Control: no-store`. For measuring the round trip. Nothing is recorded. |
-| `GET /whoami` | → `WhoAmI { version, account, domains, key, block, block_ms, features }`. `account` is "" until the node's owner sets it. Unsigned: believed only with the two checks above. |
+| `GET /whoami` | → `WhoAmI { version, account, domains, key, block, block_ms, features, window_ms }`. `window_ms`: how long this host keeps a block that no root update has adopted ("The live set"). `account` is "" until the node's owner sets it. Unsigned: believed only with the two checks above. |
 | `POST /challenge` | `Challenge { nonce: 32 bytes, domain }` → `ChallengeAnswer { signed: { account, domain, time_ms, nonce, host_nonce: 16 bytes }, signature }`. Signature: the host key over `sha256("psibase/x-files/challenge/v1" ‖ len ‖ pssz(signed))`. Refused unless `domain` is the domain the request came to **and** the account claims it on chain. `host_nonce` is good for one session statement for 2 minutes. |
 | `POST /session` | `SessionRequest { session: { host, domain, account, app, expires_ms, host_nonce }, signature }` → `SessionAnswer { token: 32 bytes, expires_ms, block, roots_version }`. |
 
@@ -171,16 +172,15 @@ Everything below is about the session's own (account, app) and nothing else.
 
 | | |
 |---|---|
-| `POST /block/<cid>` | the block's bytes → 201 stored, 200 stored already, 400 the bytes are not the id's, 413 over 1 MiB, 507 over the account's quota. |
+| `POST /block/<cid>` | the block's bytes → 201 stored, 200 stored already, each with `StoredBlock { live, free_at_ms }` (`free_at_ms`: when the host frees it unless a root update adopts it first; storing again moves it later; 0 beside `live`), 400 the bytes are not the id's, 413 over 1 MiB, 507 over the account's quota. |
 | `GET /block/<cid>` | → the bytes, if this account stored it here; else 404. With `Range: bytes=a-b`, those bytes (206). 429 `over-allowance` when nothing is left (below). (The node sends the file itself.) |
-| `POST /drop` | `SignedDrop { drop: { account, app, host, domain, sequence, cids, time_ms }, signature }` → `Dropped { blocks }`: THE ACCOUNT'S SIGNED ORDER that it no longer keeps these blocks (below). 403 where the signature is not the account's key in the app, or `time_ms` is more than five minutes from the host's clock; 409 where `sequence` is not the root the host holds now, and 409 where `time_ms` is not later than the last drop taken for the account in the app. There is no deleting on a session alone. A file goes when no account keeps it. |
-| `GET /blocks[?after=<cid>]` | → `BlockList { blocks: [{ cid, size, read, readers, stored_ms, held }], more, now_ms }`, 1,000 at a time, in the order of the ids. `readers`: how many accounts are on the block's list beside the owner. `stored_ms`: when the ACCOUNT'S PIN was made, by this host's clock (storing the same block again does not change it). `held`: an outbox permission holds it (always false until a host has an outbox). `now_ms`: the host's clock at the answer. What the account's sweep of blocks no root names reads. |
-| `POST /permission` | `SignedPermit { order: { account, app, host, domain, sequence, time_ms, permit: Permit { cids, read, readers } }, signature }` → `Permitted { blocks }`: who may read these files of the account's from now on (below). THE ACCOUNT'S SIGNED ORDER, taken within five minutes of its time; a session alone changes no permission. 409 where `sequence` is not the root the host holds now, and 409 where `time_ms` is not later than the last order taken for the account in the app: an order is taken once, and never after a later one. |
+| `GET /blocks[?after=<cid>]` | → `BlockList { blocks: [{ cid, size, read, readers, stored_ms, live, free_at_ms }], more, now_ms }`, 1,000 at a time, in the order of the ids. `readers`: how many accounts are on the block's list beside the owner. `stored_ms`: when the account's pin was made, by this host's clock. `live`: a root update adopted it; else `free_at_ms` is when the host frees it. A block past its time is not listed. `now_ms`: the host's clock at the answer. What an upload that was cut off reads to send only what is missing, and what the repair after a `mismatch` reads. |
+| `POST /permission` | `SignedPermit { order: { account, app, host, domain, sequence, time_ms, permit: Permit { cids, read, readers } }, signature }` → `Permitted { blocks }`: who may read these files of the account's from now on (below). THE ACCOUNT'S SIGNED ORDER, taken within five minutes of its time; a session alone changes no permission. Only for blocks the account holds LIVE (one not adopted yet counts for nothing in `blocks`). 409 where `sequence` is not the root the host holds now, and 409 where `time_ms` is not later than the last order taken for the account in the app: an order is taken once, and never after a later one. |
 | `GET /statement[?period=YYYYMM]` | → `SignedStatement` (below). |
 | `GET /statements` | → `Periods { periods }`: the months a statement can be asked for. |
 | `GET /ice` | → `Ice { urls, username, credential, expires_ms, refresh_ms }` (below); 404 `no-relay` where the host runs none. |
 | `GET /root` | → the stored `RootAck`, or 404. |
-| `POST /root` | `RootUpdate { root, signature }` → `RootAck`; 409 if it is not the next. |
+| `POST /root` | `RootOrder { root, adopt, release, signature }` → `RootAck`: the root update with the block ids it begins and ceases to name, at most 2,048 together ("The live set"). 409 if it is not the next; 413 `too-many`; 422 `not-stored` (with `Missing { cids }`, at most 64 named), `not-live`, `mismatch`; 507 where a block adopted by id (a copy) is over the quota. A refusal applies nothing. THERE IS NO DELETING DOOR: a block goes when no account holds it live and its last store window has passed. |
 | `POST /as` | ONE REQUEST IN AN ENVELOPE (feature `envelope`), for a client that can say no header: a client plugin's request to an outside host carries none (`OUTSIDE-HOSTS.md`), so the session's token cannot ride in `Authorization` and a part cannot be asked with `Range`. Body: `Enveloped { token (32 bytes or none), method, path (a door under /v1, never /as), range, json, body }`; the token is never in an address. → always 200 with `EnvelopedAnswer { status, state, size, body }`: the door's own status, its `X-Files-State` word, for a part the whole's size, and the door's own answer. Answered exactly as the request itself would be. The platform caps such an exchange at 1 MiB each way, so through an envelope a block is at most 1 MiB less the envelope (keep blocks to 1,040,000 bytes). |
 | `GET /account` | → `AccountUse { account, apps: [AppUse { app, bytes, blocks, period, bytes_in, bytes_out, public_out, relay_bytes, requests, byte_ms, charge }], storage_price, net_price, quota, owed, grace, balance, unlimited, block }`: THE ACCOUNT AT THIS HOST IN EVERY APP (at most 64), answered to a session of ANY of the account's apps (feature `account`), so that one page shows all an account uses here. It names the apps the account uses at this host and their totals, and no file of any: an app the person opened a session with learns that much about the others. Not signed. |
 | `GET /stats` | → `Stats { account, app, bytes, blocks, files, root, storage_price, net_price, cpu_price, credit_limit, period, bytes_in, bytes_out, requests, byte_ms, block, quota, charge, public_out, relay_bytes, balance, owed }`. What is left before reads stop is `balance + grace - owed` (`owed`: all the account has used at the host, in every app and month, that the host has not drawn for). Prices are the host's row on chain; `storage_price` is per GB for thirty days. Not signed: for showing. The signed word is the statement. |
@@ -217,17 +217,11 @@ the one before, so an order that put a reader ON a list, sent again after
 the order that took the reader off, would put the reader back. Whatever
 holds a session of the account (a page) has seen both orders go by and
 could send the first again. So the order names the root it was signed at
-(`sequence`, as a drop does: refused once the root has moved), and the
+(`sequence`: refused once the root has moved), and the
 host keeps the `time_ms` of the last order it took for the account in the
 app (`PermitSeen`, one row of 24 bytes) and takes only a later one. The
 plugin signs each order later than the one before it, whatever the clock
 says.
-
-**Nor does an old drop.** A signed drop sent again while the root has not
-moved would delete a block of the same content stored since. The host
-keeps the `time_ms` of the last drop it took for the account in the app
-(`DropSeen`) and takes only a later one (409), and takes none signed more
-than five minutes from its own clock (403).
 
 *What this costs.* Two devices of one account whose clocks differ: an
 order signed on the slower one within that difference after the faster
@@ -436,12 +430,13 @@ without this door.
 
 
 **The root update**: `Root { account, app, host, domain, root (a content id,
-or empty), sequence, bytes, files, time_ms, previous }`, signed by the account
-(context `x-files.Root.v1`). `sequence` is the last one plus one (1 first);
+or empty), sequence, bytes, files, time_ms, previous, blocks, set, delta }`, signed by the account
+(context `x-files.Root.v2`; `blocks`, `set`, `delta`: the live set after
+the update and the hash of its two lists, "The live set"). `sequence` is the last one plus one (1 first);
 `previous` is `sha256(pssz(last Root))` (zeros first). The host checks that,
 the signature, and that the root's block is stored; then answers
 `RootAck { root, signature, host_time_ms, host_bytes, host_signature }`, its
-key over `sha256("psibase/x-files/root-ack/v1" ‖ pssz(root) ‖ signature ‖
+key over `sha256("psibase/x-files/root-ack/v2" ‖ pssz(root) ‖ signature ‖
 host_time_ms ‖ host_bytes)`. The client verifies it against the key on chain;
 and verifies **both** signatures on any root it reads back. So neither the
 host nor anybody between can hand back a root the account did not sign, or
@@ -515,9 +510,15 @@ What holds with the stand-in and will hold with the vault:
 ### The node's owner
 
 `POST /config {"account": "<host account>", "quota": <bytes kept per account
-and app; 1 GiB if never set>, "relay": ["stun:…", "turn:…", "turns:…"]}`
+and app; 1 GiB if never set>, "relay": ["stun:…", "turn:…", "turns:…"], "window_ms": <how long a block no
+root update adopted is kept; a day if never set; an hour or more>,
+"test_window": <true: a host for tests, any window, said as `test-window`>}`
 (all but `account` optional; `"relay": []` ends the relay) → `{account, key,
-quota, relay, locked}`; `GET /config` the same. `key` is the public key, as
+quota, relay, locked, window_ms, test_window, disk: {files, bytes}, billed:
+{blocks, bytes}}`; `GET /config` the same. `disk` is what the node holds
+(distinct files, after dedup), `billed` what accounts are charged for (a
+block two accounts keep is one file and two billed blocks); both count from
+the install. `key` is the public key, as
 last unlocked. (What an account may use before paying is not set here: it is
 `credit_limit` in the host's listing.) The relay's secret is given with the
 host's key at `/unlock`; no door answers either.
@@ -568,25 +569,22 @@ DIFFERENCE IS STRUCTURAL, not a setting either could change:
   **Files** acting on the person's own files.
 - **An app's own plugin code** (Chat's history, Mail's attachments) links
   the crate and calls its Rust functions (`store`, `logs`, `files`,
-  `sign_drop`, `sign_permit`, `host_root`). No page reaches them: a page
+  `sign_permit`, `host_root`, `named`). No page reaches them: a page
   reaches only what that app's plugin chooses to export as its own
   methods. They ask the person nothing: the person already pressed in
   that app (deleted a message, left a chat), and a log that rewrites and
-  drops its own segments is the app's logic.
+  releases its own segments is the app's logic.
 
 | Page method | Takes from the page | Checks | Signs / returns | Asks the person |
 |---|---|---|---|---|
 | `host_hello(domain)` | a domain | shape | a challenge with the plugin's nonce (2 minutes) | no |
 | `host_listed(domain)` | a domain | shape | the accounts that claim it in the Hosts registry | no |
-| `my_host_domains()` | nothing | | the domains of the hosts the signed-in account lists as its own (its first sixteen, in its order) | no |
-| `sweep_host(domain)` | a domain | shape; the host verified; on the person's list for this app (the platform's check) | how many unnamed blocks went, by the account's ordinary signed drop | no |
 | `host_open(domain, answer)` | the node's answer | the nonce, once; the registry row of the account the node names lists the domain; the answer is signed by the key in that row | signs `Session` (30 minutes, this host, this app) | no |
 | `host_seen(domain, sent, ack)` | the host's answer for a root | both signatures; not older than the device has seen (`went-back`); `ack` empty ("no root here") only where the device never saw one | a verdict; remembers the sequence | no |
 | `seal_keys(count)` | a count (1..256) | | fresh content keys with their boxes | no |
 | `open_keys([sealed])` | ONE box | one a call | that file's content key | after 120 keys in ten minutes, once (below) |
 | `tree_open(block)` | a block | it is this account's list | the list of files | no |
-| `tree_root(domain, last, tree, files)` | the new list; the host's last answer and the block of the list it names | `last` (both signatures, not stale); `tree` is the very block it names; the plugin OPENS THE OLD LIST ITSELF | seals the new list, signs `Root` for the block IT made | where a file that was kept is no longer kept (deleted, or replaced by other content): names the files and the host |
-| `drop_body(domain, last, tree, cids)` | block ids | as above; NONE of the ids is a part of a listed file, a listed file's own id, or the list | signs `Drop` at the root it checked | no (it drops nothing the list names) |
+| `tree_root(domain, last, tree, files)` | the new list; the host's last answer and the block of the list it names | `last` (both signatures, not stale); `tree` is the very block it names; the plugin OPENS THE OLD LIST ITSELF | seals the new list, signs `Root` for the block IT made, with the adopt and release lists IT computed from the two lists (what each names: `xfiles_client::named`) | where a file that was kept is no longer kept (deleted, or replaced by other content): names the files and the host |
 | `permit_body(domain, last, tree, path, read, readers)` | a path of the list, a level, accounts | as above; the file is in the list; the id is the plugin's own reading of it | signs `PermitOrder` | for "anyone, the owner pays": names the file, the host, and that the person pays for every read |
 | `host_statement(domain, body)` | a host's statement | the host's signature; its own numbers | the numbers | no |
 
@@ -691,23 +689,16 @@ segment's first record`, which is the same for a segment while it is open,
 when it is sealed, and when the tails before it are merged. An append is:
 the open segment's new block, the manifest, the root. Blocks no manifest
 names any more (the open segment's earlier copies, merged tails, a
-replaced snapshot) are deleted after the root move that drops them, by the
-account's signed order (`POST /drop`). A log does not sign an order at
-every append: superseded blocks wait until 16 of them do (eight appends)
-or a closed segment is written, so up to that many blocks cost room
-meanwhile, and their room comes back when the order is taken.
+replaced snapshot) are RELEASED IN THE ROOT UPDATE that stops naming them
+(`Logs::commit` computes the two lists from the manifest before and
+after), and the host frees them at once where no other account keeps
+them. Nothing waits in the device's memory to be dropped.
 
 *A merge that stops.* Before the root moves: nothing changed; the block it
-stored is the very block the next try stores, and is dropped with the
-tails if never named. After the root moved and before the drop (the
-device goes away): the log is merged and read whole; the sixteen old
-tails and the top block before stay at the host, unnamed, costing room,
-until something drops them: what waits to be dropped is in the device's
-memory only. (The same holds for the open segment's superseded copies of
-a device that goes away.) THE SWEEP of an app's unnamed blocks
-(`GET /blocks` against what the manifest names) drops them, from any
-device of the account, once they are more than 24 hours old: "The sweep
-of blocks no root names", below.
+stored is the very block the next try stores, and the host frees it by
+itself after its window if it is never adopted. After the root moved: the
+merged tails and the top block before are released by that very order, so
+a device that goes away then leaves nothing behind ("The live set").
 
 *Why not append at an offset.* The cheaper design for the person is a host
 door that takes "the root before, and these bytes added to this block":
@@ -717,7 +708,7 @@ get wrong: a block is its content id today, checked by anybody; a block
 grown in place has an id only its whole content gives, so the host must
 rehash (or keep a running hash state, per open block, across restarts),
 the client must still be able to check the result without the bytes, the
-two-writer rule and the drop rule must cover a block that changes, and
+two-writer rule and the live set must cover a block that changes, and
 the statement must count it. Small tails cost about 9 KB an append in
 place of 125 KB with no change at the host. Append at an offset is the
 later option, if 9 KB an append proves too much.
@@ -876,8 +867,7 @@ approvals (`hosts` in the account's settings, which the supervisor's list
 replaces), and the TS library's `directTransport` (a request made by
 whoever holds the library to a host under the root; a test-only client
 now, below). The Files page then
-stores through its plugin's Rust store, as Chat does; its sweep already
-does. Neither works in a browser as packaged today (no policy allows it),
+stores through its plugin's Rust store, as Chat does. Neither works in a browser as packaged today (no policy allows it),
 so nothing that works is lost.
 
 REMOVED (2026-12-13), with nothing kept beside the one path:
@@ -903,11 +893,15 @@ KEPT AS A TEST-ONLY CLIENT: the TypeScript client of a host (`HostStore`,
 the seam with `directTransport`, `DeviceStore`, `Transfers`). No page
 imports it and the package does not export it to pages
 (`@psibase/host-stores/test-client`, `stores/README.md`); the Files page
-takes from the package the chain's store, types, hex and `sweepDue`. It
+takes from the package the chain's store, types and hex. IT SPEAKS THE PROTOCOL OF BEFORE THE LIVE SET and cannot
+run against a host of today; it is removed when the list below is
+covered. It
 stays because `stores/src/walk.live.test.ts` (from Node, against running
 nodes) is the only live proof of much of a host. WHAT THE RUST LIVE WALKS
 (`client/tests/live.rs`) MUST COVER BEFORE IT GOES; today they cover one
-host's session, blocks, roots, logs, the files list and the sweep:
+host's session, blocks, roots, logs, the files list, the live set with
+its repair, the window (two seconds, at a test host) and a ranged read of
+a block:
 1. a SECOND host outside the network: a file moved from one host to the
    other, checked by content id, and each host refusing what is the
    other's (a session, a statement, a challenge answered by an impostor);
@@ -1079,12 +1073,12 @@ is cut twice.
 | `put_begin(place, path, size, first_part_sha256, sealed)` | where and what | `{ upload, part_size, have }`: an id, the size of a part, and how many parts the place holds already (a resumed upload: the plugin kept its list of parts in its own table, keyed by place, path, size and that hash) |
 | `put_part(upload, index, bytes)` | one part, at most `part_size` | `{ stored }`: sealed where the file is sealed, stored, its id kept in the plugin's list. Any order; the same index again is the same part |
 | `put_end(upload)` | | `{ cid, sequence }`: the file's top block written, the list of files moved to name it, the plugin's list of parts forgotten |
-| `put_abort(upload)` | | the parts stored for it are dropped by the account's signed order |
+| `put_abort(upload)` | | nothing is sent: parts no root update adopted are freed by the host after its window |
 | `stat(place, path)` | | `{ cid, size, parts, sealed, read }` |
 | `get_part(place, cid, index)` | | one part's bytes, checked against its id and opened where sealed. No state: any order, again after a failure |
 | `copy(from, to, path)` / `move(...)` | two places | `{ job }`. Between two hosts the plugin carries the parts itself: no byte passes through the page |
 | `job(job)` | | `{ parts_done, parts, state }`; the plugin also says `changed` on its event channel when it moves |
-| `cancel(job)` | | stops it; what it had stored at the destination is dropped |
+| `cancel(job)` | | stops it; what it had stored at the destination and no root adopted is freed by that host after its window |
 
 - PROGRESS is the page's own count of parts answered (and `job` for what the
   plugin carries alone). CANCEL for an upload or a download is the page
@@ -1109,168 +1103,13 @@ speed an upload reaches against the 40 to 50 MiB/s the TypeScript store
 measures on one machine. If that is poor the cure is the supervisor
 handing the plugin a part by reference, not a larger part.
 
-## The sweep of blocks no root names
-
-THE GAP IT CLOSES. A device stores blocks, moves the root, and then
-signs the order to drop what the move superseded. What waits to be
-dropped is in that device's memory only. A device that goes away between
-the root move and the drop (a closed tab, a crash, a lost phone) leaves
-blocks at the host that no root names: the old open segment's copies,
-the tails a merge replaced, the manifest before. They cost the account
-room for ever and nothing removes them.
-
-WHO MAY SWEEP: THE ACCOUNT, IN THE APP, AND NOBODY ELSE. A sweep is the
-client's work ending in the account's ordinary signed drop. THE HOST
-NEVER SWEEPS AND CANNOT: what a root names is sealed, and "the host
-never works out what is unnamed now" stays true. Any device of the
-account may do it; it needs nothing of the device that left.
-
-HOW BLOCKS NAMED BY NO ROOT ARE FOUND (by the library, the same in Rust
-and TypeScript):
-
-1. Read the root and the manifest; note the root's sequence.
-2. NAMED = the root's own block, every block the manifest names (for
-   logs: `logs::named`, every device's closed segments, tails and open
-   segment; for files: every file's top block and its parts, through
-   every folder), and whatever the app's one extra entry names (a
-   snapshot).
-3. KEPT = the account's blocks in the app as the host lists them
-   (`GET /v1/blocks`, by pages).
-4. CANDIDATES = KEPT less NAMED, less three things:
-   - BLOCKS STORED A SHORT WHILE AGO. A writer stores a block FIRST and
-     moves the root to name it AFTER; between the two the block is
-     unnamed and must not be taken from under it. The drop's own rule
-     (taken only while the root is still the one looked at) does not
-     cover this: the root has not moved yet. So a candidate must have
-     been stored MORE THAN 24 HOURS ago. This needs one thing new at
-     the host: the pin's row keeps WHEN IT WAS STORED (`stored_ms`, set
-     when the account's pin is made, not changed by storing the same
-     block again), and the list answers it. A writer that stored a block
-     and has not named it within 24 hours has given up; its next try
-     stores it again;
-   - BLOCKS AN OUTBOX PERMISSION HOLDS ("Inbox and outbox", 2): an
-     outbox item is held by its permission and named by no root on
-     purpose. The list says so for each block (`held`), and the sweep
-     leaves them; they go by their own rules;
-   - BLOCKS WITH A READ LEVEL OTHER THAN "the owner alone" (the list
-     answers `read`): somebody was let read them, so they are not
-     leftovers of a root move. The app decides about those, not a sweep.
-5. Sign ONE drop for the candidates (at most `LIST_PAGE` an order) at
-   the sequence of step 1. The host takes it only while that is still
-   the root and only if it is later than the last drop taken; 409:
-   start again from step 1.
-
-WHEN: at open and when idle, never on the send path; at most once a day
-for an app at a host (the app keeps when it last swept, in the
-device's own tables, and asks `due`); and at once where `room()` says the account is
-near full. One request a page of 1,000 blocks, one signature when there
-is something to drop, none when there is not.
-
-WHAT IT COSTS AND WHO IS CREDITED. The list is the account's own read.
-At a host nothing is paid out for deleting: keeping is charged by the
-month, and from the moment the drop is taken THE ACCOUNT WHOSE SIGNED
-ORDER DELETED THEM (the deleter, who is here also the one who was
-paying) stops being charged for those bytes. The host takes nothing for
-it. (The standing rule's credit to the deleter with a share to everyone
-is the chain's, where storage is bought; it has no counterpart at a
-host, and this text does not invent one.)
-
-WHAT IT MUST NOT DO, and the tests that hold it: drop a block stored
-under 24 hours ago, or at 24 hours exactly (a writer between store and
-root move keeps its block; a block stored again keeps its first time);
-drop a block an outbox permission holds, or one somebody else may read,
-however old; drop anything after the root moved (409, nothing dropped,
-and the next sweep takes it); drop a block another device's log or file
-names (two devices, one sweeping while the other writes); and it must
-drop the leftovers of a merge cut after its root move, which is the
-case it exists for, with ONE signed drop.
-
-BUILT, and where:
-- the host (`service`): the pin's row keeps `stored_ms`; the list
-  answers it with `readers`, `held` and its own clock (chain test
-  `blocks_and_roots`: every block has its time, and storing a block
-  again does not change it);
-- the rule (`wire::sweep`): `candidates(kept, named, now_ms)` and
-  `due(last_ms, now_ms)`, with a test of each exclusion;
-- the Rust library (`client`): `Store::kept` and `Store::sweep(named)`,
-  `Logs::sweep` (named = `logs::named` of the merged manifest and the
-  root's block) and `Files::sweep` (every file's parts, its own block
-  and the list); `client/tests/sweep.rs` plays the cut merge and every
-  case above against a played host whose clock is moved, and
-  `tests/files.rs` sweeps an account's files;
-- the TypeScript library (`stores`): `HostStore.sweep()`,
-  `sweepCandidates` and `sweepDue`, the same rule; the plugin only READS
-  the host's list for the page (`kept_blocks`), and what goes still goes
-  through `drop_body`, which signs for no block the list of files names;
-- at real nodes both live walks read the list and sweep: every block is
-  under 24 hours old there, so the walks hold that NOTHING is dropped
-  and every file is whole. That a day-old leftover goes cannot be shown
-  on a live node without waiting a day; it is shown with the played
-  hosts.
-
-- THE FILES PAGE CALLS IT (`Ipfs/ui/src/lib/sweep.ts`,
-  `hooks/use-sweep.ts`): once the page is open and idle, for each host
-  the signed-in account lists as its own (`my_host_domains`: the Hosts
-  registry's `hostsOf` and each host's domains, read by the page's own
-  plugin), where a day has passed since this device last swept there.
-  THE PAGE CONTACTS NO HOST: it calls its plugin (`sweep_host(domain)`),
-  which runs the Rust library's `Files::sweep` over the one path
-  ("Reaching a host", `host::outside`). NOBODY IS ASKED ANYTHING: a host
-  that is not on the person's list for Files is refused by the platform
-  and left out (under the network's root or outside it alike), and so is
-  a host that does not answer or a locked vault; the next opening tries
-  again. The line is written by the person's "Allow" in the dock
-  (`e2e` walk `host-allow-list.mjs`, 2026-12-13: a real press in Files, a
-  real press on "Allow", the line on the supervisor's list, the sweep
-  answered 200 by the host; "Remove" in Settings, and the next request is
-  refused by the platform). The earlier walk, with the line put there by
-  hand:
-  WALKED in a headless browser on the scratch nodes (the page as
-  installed, its plugin, the vault, Home): an account that lists no
-  host asks no host anything; one that lists two is refused both by the
-  platform, nobody is asked, nothing is noted and no transaction is
-  pushed; with a host's line put on the list by hand the request leaves
-  by `/outside.html` to `https://x-files.<domain>/v1/as` and nowhere
-  else, HOST A ANSWERS each request (200), the sweep runs to its end
-  and the device notes when; opened again the same day the host is not
-  asked. (The scratch nodes listen on 8840 and 8841 and a host's address
-  carries no port: the headless browser alone is given a resolver rule
-  for the two names at 443. The page, the plugin and the supervisor keep
-  `https://x-files.<domain>` as in production.)
-
-WHERE "LAST SWEPT" IS KEPT: ON THE DEVICE ONLY (the page's own
-`localStorage`, `files.swept.<account>`: `{ "<domain>": ms }`), and NOT
-in the account's settings in Files. A settings write is a transaction
-the person's fuel pays for (measured: 0.058 PSI each), and bookkeeping
-nobody asked for rides only in a transaction the person already makes.
-THE COST: two devices of one account may each sweep the same host on
-the same day. That is harmless: the second lists what the host keeps,
-finds nothing to drop, and signs nothing. The signed drop itself is a
-request to the host, not a transaction.
-
-NOT BUILT: Chat's and Mail's own calls (their builders' lines: the
-library keeps no "last swept" of its own, an app keeps it on the device
-and asks `due`); `held` is never set, since no host has an outbox.
-
-A HOST THAT ALREADY KEEPS PINS FROM BEFORE THIS FIELD: those rows have
-no `stored_ms`. Nobody runs such a host yet (the scratch nodes are made
-anew, and whether a row packed without the field still reads was not
-tried). A block with no time is never a candidate, so where such a row
-reads as time 0 the failure is on the safe side.
-
-NOT COVERED: blocks of a root the account no longer has a manifest for
-(an app it stopped using). Nothing names them and nothing sweeps them
-unless the app is opened; the Files page could offer "remove everything
-of <app> at <host>" as the person's own act. Not designed here.
-
-## The live set: the host frees by itself (RULED 2026-12-13; BEING BUILT; it replaces the sweep)
+## The live set: the host frees by itself (RULED 2026-12-13; BUILT: wire, service, library, plugins; it replaced the sweep)
 
 THE OWNER'S QUESTION: "why doesn't the host do proper reference counting
-on each block and auto free when ref goes to 0?" As built it cannot: what
-a root names is sealed, so the host counts only pins per account, and a
-pin goes only by a signed drop that a device may never send. THE ANSWER
-PROPOSED HERE: the account TELLS the host what each root move names and
-no longer names, in the root move itself. The host then knows, for each
+on each block and auto free when ref goes to 0?" Before this it could not: what a root names is sealed, so the host
+counted only pins per account, and a pin went only by a signed drop that
+a device might never send. THE ANSWER: the account TELLS the host what
+each root move names and no longer names, in the root move itself. The host then knows, for each
 (account, app), which of its blocks are LIVE, without reading anything
 sealed, and frees the rest by itself. The client's sweep, the drop order
 and their doors go; nothing of them is kept beside this.
@@ -1440,9 +1279,9 @@ does not touch the other's, and the file goes when the last pin does.
 Releasing a block takes its read level and readers' list with it: that
 is the owner deleting what it shared, said by its own signed order.
 `POST /permission` is taken only for LIVE blocks (422 `not-live`): a
-block somebody may read is one a root names. (Today a block with a read
-level other than "the owner alone" is left by the sweep whether a root
-names it or not; that case ends. See the questions.)
+block somebody may read is one a root names. AN APP THAT SHARES A BLOCK
+NAMES IT IN ITS MANIFEST (or, once there is an outbox, holds it): a block
+no root names cannot be shared.
 
 **A copy is a pin.** THE OWNER: "the client should *think* it uploaded
 twice, but the server should still dedup." And, overruling a first
@@ -1544,31 +1383,59 @@ Files page's idle sweep was only ever for hosts and goes.
 The scratch nodes are made anew with the new rows; NO MIGRATION CODE and
 no reading of rows without a state.
 
-**What is removed** (not kept beside the new path):
+**What was removed** (nothing of it is kept beside the new path):
 
 - the host: `POST /drop`, `SignedDrop`/`Drop`/`Dropped`, `DropSeen`; the
-  `held` and sweep-only members of `GET /blocks`;
+  `held` member of `GET /blocks`;
 - `wire::sweep` (`candidates`, `due`); the library's `Store::sweep`,
-  `Logs::sweep`, `Files::sweep`, the logs' list of blocks waiting to be
-  dropped and its "sixteen" rule;
+  `Store::delete`, `Logs::sweep`, `Logs::flush`, `Files::sweep`,
+  `sign_drop`, the logs' list of blocks waiting to be dropped and its
+  "sixteen" rule;
 - the plugin interface: `sweep_host`, `kept_blocks`, `drop_body`, and
-  `my_host_domains` (its one use is the sweep; it comes back with the
+  `my_host_domains` (its one use was the sweep; it comes back with the
   page's host locations if those need it);
 - the Files page: `lib/sweep.ts`, `hooks/use-sweep.ts`, the device's
-  `files.swept.<account>` note; `stores/src/sweep-due.ts`;
-- the test-only TypeScript client's sweep and drop. (That client signs
-  root moves too, so it must either be moved to the new order or go; see
-  the questions.)
+  `files.swept.<account>` note; `stores/src/sweep-due.ts`.
 
-**What is added:** `RootOrder` and the two members of `Root` and of
-`RootAck`; the pin's state and `free_at_ms`; the count and set value for
-each (account, app); the refusals `not-stored`, `not-live`, `mismatch`;
-the window in `/whoami` and the operator's setting for it. The library:
-`Store::move_root(root, adopt, release)` and one function that gives the
-two lists and the new set value from two named sets; `Files` and `Logs`
-call it wherever they move a root today. `GET /blocks` stays, answering
-each block's state and `free_at_ms`: an upload cut off reads it to send
-only what is missing, and it is what a repair reads (below).
+STILL THERE, AND BROKEN AGAINST A HOST OF TODAY: the test-only TypeScript
+client (`stores/src/host-store.ts` and what it needs). It signs the old
+root update and the old drop. It is not moved to the new order (no
+TypeScript signer of root orders); it is removed when the Rust live walks
+cover its seven cases ("Reaching a host", the list). Until then only its
+played tests run.
+
+**What was added:** `RootOrder`; `blocks`, `set` and `delta` in `Root`
+(`RootAck` has no new member: it signs the `Root`, and so the count and
+set, as before); the pin's state and `free_at_ms`; the count and set
+value for each (account, app); the refusals `not-stored`, `not-live`,
+`mismatch`, `too-many`; `window_ms` in `/whoami` and the operator's
+setting for it; `StoredBlock` as the answer to a store. `stored_ms`
+stays in `GET /blocks` (a page shows it). The library:
+`Store::move_root(root, bytes, files, adopt, release)`,
+`Store::move_root_to(root, bytes, files, named)` (the repair), and
+`wire::live::delta` / `live::after` (the two lists, and the count and set
+after them); `Files` and `Logs` call them wherever they move a root.
+`GET /blocks` answers each block's state and `free_at_ms`: an upload cut
+off reads it to send only what is missing, and it is what a repair reads
+(below).
+
+**What a root NAMES** (`xfiles_client::named`), the one rule every
+writer of the Files list follows: the list's own block; every part of
+every file; and, for an UNSEALED file, the block of the file's own
+content id (the block the read door serves it by: for a file of one part
+that IS the part; for several parts the writer stores that top block and
+it is named). A sealed file's content id is the id of its plain bytes,
+which no host holds, and is not named. A log names its manifest's
+segments, snapshot and the manifest block.
+
+**Larger than one order.** An order carries at most 2,048 ids. The
+library writes a change that is larger as several root updates, each a
+valid root (a folder of many files: some files an update; replacing a
+large file by a large file: the removal, then the addition). What it
+cannot split it refuses (`too-many`): ONE FILE OF MORE THAN 2,048 PARTS
+(2 GB) cannot be written by the library in one call. The page-side path
+for such a file (parts adopted as they arrive, under a partial entry) is
+NOT BUILT.
 
 **Does the sweep have to stay for some case? No. One repair stays, and
 it is not a sweep.** A client whose own idea of the named set is wrong
@@ -1631,7 +1498,9 @@ the Rust walks first and the client is then removed with this change (no
 TypeScript signer of root orders); more root moves for large changes are
 accepted; and an app the account stopped using keeps its live set and
 its charge until the person empties it, which the Files page will say
-where it later offers "empty this app's storage".
+where it later offers "empty this app's storage" (its words, for then:
+"<app> still keeps <size> at <host>, and you are charged for it. Empty
+it: everything <app> stored there is removed. This cannot be undone.").
 
 ## Inbox and outbox (DESIGN ONLY; nothing of it is built; for review before any code)
 
@@ -2038,8 +1907,7 @@ BUILT FROM ONE DEVICE'S MEMORY:
   coordinator signs takes ONLY what the MERGED manifest does not name:
   so one device never drops a file another has just `put` for an offer
   on its way. A `put` that no offer has named after 24 HOURS is dropped
-  (3A says so to apps); the sweep of unnamed blocks has the same 24
-  hours for the same reason.
+  (3A says so to apps).
 
 AN UPDATE IN ONE APP RE-ROOTS THE WHOLE FOLDER: the app hands the
 coordinator its new sub-folder block; the coordinator writes a new top
@@ -2109,9 +1977,8 @@ each guest's row, and the last sequence for each receiver.
 
 AN OUTBOX ITEM IS HELD BY ITS PERMISSION, NOT BY A ROOT OF THE ACCOUNT'S:
 no manifest need name it, and the host keeps it while the permission
-stands. (The sweep of blocks no root names spares what an outbox
-permission holds: the list says `held` for each block, and the sweep
-leaves those. No host sets it yet: there is no outbox.) That is what lets
+stands. (A hold is its own count on the block, beside the live set: "The live
+set", "Outbox holds". No host has one yet: there is no outbox.) That is what lets
 the host delete it without leaving a root naming something gone. THE
 PERMISSION OF AN OUTBOX ITEM IS KEPT WITH THE ITEM, under the `mail`
 root, not on the block's row ("Where it is stored").
@@ -3451,9 +3318,27 @@ cannot be changed with it.
 
 ## What v1 records so that receipts need no migration
 
-For each (account, app): the whole last `RootAck` (statement with sequence,
-`previous`, bytes, files, time; the account's signature; the host's time, its
-measured bytes, its signature), and usage as byte-milliseconds in the month.
+For each (account, app): the whole last `RootAck` (the `Root` with its
+sequence, `previous`, bytes, files, time, and THE LIVE SET IT LEAVES:
+`blocks`, `set`, and `delta`, the hash of the order's two lists; the
+account's signature; the host's time, its measured bytes, its signature),
+and usage as byte-milliseconds in the month. `Root`'s context is
+`x-files.Root.v2` and the ack's tag `root-ack/v2`: nothing signed under
+v1 verifies, and nothing of before is carried over (there was no
+production host; scratch hosts are made anew).
+
+WHAT THE SIGNED `set` IS AND IS NOT. It is the XOR of `sha256(block id)`
+over the live blocks: enough for the two ends to notice that they
+disagree (`mismatch`), which is all it is used for. IT IS NOT EVIDENCE
+FOR A THIRD PARTY of which blocks an account kept: whoever chooses block
+ids can find two different sets with one XOR (a linear problem, cheap for
+a few hundred ids), and the account chooses its own ids. If receipts ever
+lean on it (a host proving to somebody else what it was asked to keep),
+`set` must become a set hash that resists that: a multiset hash over a
+prime-order group (each id hashed to a curve point, the points added;
+ECMH) or a product in a large prime field (MuHash). Either still adds and
+removes one block in one step. That is a change of `Root` (a new
+context), made then.
 
 ## A block's file and its pins
 
@@ -3495,7 +3380,12 @@ read path is as described above.
 
 ## What the node itself limits
 
-`x-files` AS BUILT needs nothing new in the psinode binary. (What is
+`x-files` AS BUILT needs nothing new in the psinode binary. ASKED OF THE
+NODE SIDE, NOT A BLOCKER: may a node-local service be run on a timer? It
+has none, so a host that gets no request frees no disk meanwhile; the
+charge is right regardless (it ends at each block's `free_at_ms`), and the
+disk is freed at the next request from anybody. With a timer the host
+would free at the time itself. (What is
 DESIGNED above and not built does ask something of the node: a named top
 root for `mail`, "Where it is stored", and a store answered only when it
 has reached the disk, "Inbox and outbox", 3.) One limit of the binary
@@ -3521,15 +3411,12 @@ nothing else changes: it is the same door.
 - Deposits made before the cap count for nothing until the account sets
   one (`hosts.setCap`); there is no other path for them.
 
-- ON HEAD NO NODE KEEPS FILES FOR A NODE-LOCAL SERVICE YET, so x-files
-  cannot store or serve a block on a head node. The Rust node gives a
-  service no file store (`rust/node/psinode-native/src/file_store.rs`: "No
-  node sets `SystemContext::files` … `psitest` does"; `fileRead` answers
-  "This node has no file store"), and the C++ node still has the old forms
-  of `fileSize`/`fileRead`. Until the node's own file store lands (the
-  port plan's task T29), x-files is proven by its chain tests on
-  `psitest-rs` only; the live walks ran on a node from before head (the
-  C++ node of befa19a504) with the services built before the merge.
+- THE NODE'S FILE STORE. The head C++ node keeps files for a node-local
+  service: x-files of this branch was walked on it (store, ranged read,
+  root orders, the repair, freeing after a two-second window; the files
+  seen and gone under `<db>/files/x-files/files/`). The Rust node keeps
+  them from bytemaster/head 3589d50cca on (the same layout); x-files on it,
+  ranged reads especially, is still to be walked.
 - x-files' chain tests build the KeyRoots service, which must be on head's
   host forms first (`call_or_abort(sender, service, method, args, flags)`;
   no `get_result_bytes`).

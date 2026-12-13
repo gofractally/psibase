@@ -15,7 +15,6 @@ import { UploadSummary, uploadTitle } from "@/components/upload-summary";
 import { type StripRow, UploadsStrip } from "@/components/uploads-strip";
 
 import { useFiles } from "@/hooks/use-files";
-import { useSweep } from "@/hooks/use-sweep";
 import { fromOutside, pickedOfDrop, pickedOfFiles } from "@/lib/drop";
 import {
     type Begun,
@@ -88,8 +87,6 @@ const quoted = (path: string, mine: boolean, account: string) =>
 
 export const App = ({ plugin }: { plugin: FilesPlugin }) => {
     const files = useFiles(plugin);
-    // (Blocks no root names, at the account's own hosts: when the page is idle, at most once a day a host.)
-    useSweep(plugin, files.user);
     const { opened, entries, user, place } = files;
     const { mutate: signIn } = useConnectAccount();
 
