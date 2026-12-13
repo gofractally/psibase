@@ -615,38 +615,71 @@ namespace SystemService
          return out;
       }
 
-      // WHO ANSWERS A REQUEST TO `<account>.<host>`, in this order (nothing
-      // that was answered before the file store existed is answered
-      // otherwise now):
+      // WHO ANSWERS A REQUEST TO `<account>.<host>`, in this order:
       //
-      //   1. the server the account registered (registerServer);
+      //   1. the server the account registered (registerServer). Its
+      //      answer is sent with its own headers;
       //   2. the `sites` service: where there is no registered server, or
-      //      the registered server has no answer;
+      //      the registered server has no answer. (Deprecated: it leaves
+      //      this list when the last package's site has left it.)
       //   3. the folder `site` of the account's files in the `ipfs`
-      //      service (gofractally/psibase#2431): only where the account
-      //      has NO registered server and `sites` has nothing at that path
-      //      for it (no answer, or its 404);
+      //      service (gofractally/psibase#2431), where `sites` has nothing
+      //      at that path for the account (no answer, or its 404):
+      //        - an account with NO registered server: the folder as a
+      //          site (`serveSite`: its files, its index pages, and with
+      //          `_spa` its `index.html` for a path that names no file);
+      //        - an account WITH a registered server that had no answer:
+      //          the folder's FILES ONLY (`serveSiteFiles`): a path that
+      //          names a file (or a folder's index) is that file, with the
+      //          folder's own headers (`_csp`, `_csp-paths`, caching); a
+      //          path that names nothing is 404 and NEVER the document, so
+      //          a mistyped `/graphql` or a missing JSON answer is never an
+      //          HTML 200. A server that wants single-page routing, or
+      //          another folder, answers itself with the SDK's
+      //          serveSite(request, folder), which is step 1.
+      //      `/common/...` is never a file of a site: the file store has
+      //      no answer for it on either path.
       //   4. not found: what `sites` said (its "Nothing here yet" page for
       //      a page load), or this service's plain 404.
       //
-      // An account with a registered server names its folder itself: its
-      // server calls the SDK's serveSite(request, folder). An account
-      // without one needs nothing: the rule is here.
-      //
       // The file store may not be installed (it is not part of every
       // chain): its query service is asked only if it has code.
-      bool siteFallbackApplies(const std::optional<AccountNumber>& registered,
-                               const std::optional<HttpReply>&     sitesReply,
-                               const HttpRequest&                  req)
+      bool siteFallbackApplies(const std::optional<HttpReply>& sitesReply, const HttpRequest& req)
       {
-         if (registered)
-            return false;
          if (sitesReply && sitesReply->status != HttpStatus::notFound)
             return false;
          if (req.method != "GET" && req.method != "HEAD")
             return false;
          auto code = Native::tables(KvMode::read).open<CodeTable>().get(IpfsSiteInterface::service);
          return code && code->codeHash != Checksum256{};
+      }
+
+      // What the file store is sent of a request: its host, method, target
+      // and headers, NEVER its body. Only GET and HEAD get this far
+      // (siteFallbackApplies, isNavigation); one that carries a body all
+      // the same does not have it copied into another call.
+      HttpRequest withoutBody(const HttpRequest& req)
+      {
+         HttpRequest out;
+         out.host     = req.host;
+         out.method   = req.method;
+         out.target   = req.target;
+         out.headers  = req.headers;
+         return out;
+      }
+
+      // Step 3 of the list above. `ipfs` is the caller's
+      // recurse().to<IpfsSiteInterface>(IpfsSiteInterface::service).
+      std::optional<HttpReply> siteFolderReply(auto&&                              ipfs,
+                                               AccountNumber                       account,
+                                               const std::optional<AccountNumber>& registered,
+                                               const HttpRequest&                  req)
+      {
+         auto folder = std::string{IpfsSiteInterface::siteFolder};
+         auto ask    = withoutBody(req);
+         if (registered)
+            return ipfs.serveSiteFiles(account, folder, ask);
+         return ipfs.serveSite(account, folder, ask);
       }
    }  // namespace
 
@@ -1113,7 +1146,7 @@ namespace SystemService
                // signed-out visitor to the sign-in page as before #2380.
                auto reply = recurse().to<ServerInterface>("sites"_a).serveSys(
                    ask, std::optional<std::int32_t>{}, std::optional<AccountNumber>{});
-               if (siteFallbackApplies(std::nullopt, reply, ask))
+               if (siteFallbackApplies(reply, ask))
                {
                   if (auto site = recurse()
                                       .to<IpfsSiteInterface>(IpfsSiteInterface::service)
@@ -1288,10 +1321,10 @@ namespace SystemService
       // Then the account's `site` folder in the file store (the order is
       // stated at siteFallbackApplies). Where that has nothing either,
       // what `sites` said stands.
-      if (owned.get(sock) && siteFallbackApplies(registered, result, req))
+      if (owned.get(sock) && siteFallbackApplies(result, req))
       {
-         if (auto site = recurse().to<IpfsSiteInterface>(IpfsSiteInterface::service)
-                             .serveSite(service, std::string{IpfsSiteInterface::siteFolder}, req))
+         if (auto site = siteFolderReply(recurse().to<IpfsSiteInterface>(IpfsSiteInterface::service), service,
+                                         registered, req))
             result = std::move(site);
       }
 
@@ -1406,10 +1439,10 @@ namespace SystemService
          result = recurse().to<ServerInterface>("sites"_a)
                       .serveSys(req, std::optional<std::int32_t>{}, user);
       // The same order as serve (stated at siteFallbackApplies)
-      if (siteFallbackApplies(registered, result, req))
+      if (siteFallbackApplies(result, req))
       {
-         if (auto site = recurse().to<IpfsSiteInterface>(IpfsSiteInterface::service)
-                             .serveSite(service, std::string{IpfsSiteInterface::siteFolder}, req))
+         if (auto site = siteFolderReply(recurse().to<IpfsSiteInterface>(IpfsSiteInterface::service), service,
+                                         registered, req))
             result = std::move(site);
       }
       return result;

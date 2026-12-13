@@ -217,6 +217,16 @@ use core::site_policy::{names_content, sent_path};
 /// that path and no `index.html` of its own (it is not a site): the
 /// caller's own not-found applies.
 pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Option<HttpReply> {
+    serve_as(account, folder, request, true)
+}
+
+/// As `serve`. With `single_page` false the folder's `_spa` is not used: a
+/// path that names no file is not answered with the folder's `index.html`
+/// (a folder's own index, `/` and `<folder>/`, is a file it names and is
+/// served). That is what the http service asks for an account WITH a
+/// server whose server had no answer (`serveSiteFiles`): a query that the
+/// server does not know must stay a 404, never a document with 200.
+pub fn serve_as(account: AccountNumber, folder: &str, request: &HttpRequest, single_page: bool) -> Option<HttpReply> {
     if request.method != "GET" && request.method != "HEAD" {
         return None;
     }
@@ -266,7 +276,7 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
     };
     let site = if app { &pages } else { &top };
     let index = site.file(INDEX);
-    let spa = site.get(SPA_FILE).is_some();
+    let spa = single_page && site.get(SPA_FILE).is_some();
     // Where the path's first name is looked up.
     let start = if reserved { &top } else { site };
 
